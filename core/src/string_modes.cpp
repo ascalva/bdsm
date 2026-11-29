@@ -35,15 +35,27 @@ double string_mode_decay(const StringPhysics& s, int n) noexcept {
 }
 
 int string_mode_count(const StringPhysics& s, double fs) noexcept {
+  if (!(fs > 0.0) || !std::isfinite(fs)) return 0;
+  // A NaN max_freq_hz or mode frequency fails the comparison, so it keeps no mode.
   const double limit = std::min(s.max_freq_hz, 0.45 * fs);
   int n = 0;
   while (n < s.max_modes && string_mode_freq(s, n + 1) < limit) ++n;
-  return std::max(n, 1);
+  return n;
 }
 
 double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept {
   const double c = 2.0 * s.length_m * f0_hz;
   return string_mu(s) * c * c;
+}
+
+bool string_physics_valid(const StringPhysics& s) noexcept {
+  const auto finite_at_least = [](double x, double lo) { return std::isfinite(x) && x >= lo; };
+  const auto finite_positive = [](double x) { return std::isfinite(x) && x > 0.0; };
+  return finite_positive(s.length_m) && finite_at_least(s.core_diameter_m, 0.0) &&
+         finite_at_least(s.density_kg_m3, 0.0) && finite_at_least(s.youngs_pa, 0.0) &&
+         finite_positive(s.tension_n) && finite_at_least(s.winding_mass_kg_m, 0.0) &&
+         finite_at_least(s.b1, 0.0) && finite_at_least(s.b2, 0.0) && s.max_freq_hz > 0.0 &&
+         s.max_modes >= 1 && finite_positive(string_mu(s));
 }
 
 }  // namespace pm

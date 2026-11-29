@@ -27,8 +27,10 @@ struct StringPhysics {
   double winding_mass_kg_m = 0.0;    ///< extra mass per length of a winding (0 for plain strings)
   double b1 = 0.5;                   ///< frequency-independent loss [1/s]
   double b2 = 1.0e-9;                ///< frequency-dependent loss [s]
-  double max_freq_hz = 16000.0;      ///< keep modes below min(max_freq_hz, 0.45 fs)
-  int max_modes = 96;                ///< mode cap per polarization
+  /// Modes are kept while f_n < min(max_freq_hz, 0.45 fs), up to max_modes. A string whose
+  /// fundamental is not below that limit keeps no mode and cannot be built at that fs.
+  double max_freq_hz = 16000.0;
+  int max_modes = 96;  ///< mode cap per polarization
 };
 
 /// Linear density mu [kg/m]: core plus winding.
@@ -41,13 +43,20 @@ double string_inharmonicity(const StringPhysics& s) noexcept;
 double string_mode_freq(const StringPhysics& s, int n) noexcept;
 /// Decay rate of mode n [1/s].
 double string_mode_decay(const StringPhysics& s, int n) noexcept;
-/// Number of modes kept at sample rate fs.
+/// Number of modes kept at sample rate fs: the n >= 1 with f_n < min(max_freq_hz, 0.45 fs),
+/// at most max_modes. 0 when not even the fundamental fits, when the physics give no
+/// finite frequency or when fs is not finite and positive: no string can be built then.
 int string_mode_count(const StringPhysics& s, double fs) noexcept;
 /// Tension that tunes the flexible string to f0_hz with the given geometry.
 double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept;
+/// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
+/// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1.
+bool string_physics_valid(const StringPhysics& s) noexcept;
 
 /// Fill a ModalBank with the string's modes and point weights sin(n pi x_i) at
-/// positions x_i (fractions of L) for ports 0..positions.size()-1.
+/// positions x_i (fractions of L) for ports 0..positions.size()-1. Every mode is designed
+/// and checked first, so a failure (invalid_argument for a mode at or above Nyquist, a
+/// negative decay or a non-finite position) leaves the bank untouched.
 template <class T>
 Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
                               std::span<const double> positions) noexcept {
@@ -55,12 +64,20 @@ Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
   const double m_n = 0.5 * mu * s.length_m;
   const int n_modes = bank.modes();
   if (static_cast<int>(positions.size()) > bank.ports()) return Status::invalid_argument;
+  for (const double x : positions)
+    if (!std::isfinite(x)) return Status::invalid_argument;
+  for (int k = 0; k < n_modes; ++k) {  // check pass: nothing is written until every mode designs
+    ModeCoeffs c;
+    const int n = k + 1;
+    if (const Status st =
+            design_resonant_mode(string_mode_freq(s, n), string_mode_decay(s, n), m_n, bank.fs(), c);
+        st != Status::ok)
+      return st;
+  }
   for (int k = 0; k < n_modes; ++k) {
     const int n = k + 1;
     ModeCoeffs c;
-    const Status st =
-        design_resonant_mode(string_mode_freq(s, n), string_mode_decay(s, n), m_n, bank.fs(), c);
-    if (st != Status::ok) return st;
+    (void)design_resonant_mode(string_mode_freq(s, n), string_mode_decay(s, n), m_n, bank.fs(), c);
     bank.set_mode(k, c);
     for (std::size_t i = 0; i < positions.size(); ++i)
       bank.set_weight(static_cast<int>(i), k, std::sin(n * std::numbers::pi * positions[i]));
@@ -69,7 +86,9 @@ Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
 }
 
 /// Configure a Craig-Bampton string: modes, interior weights at positions (fractions of
-/// L), the beta coupling weights and the boundary constants. Calls prepare().
+/// L), the beta coupling weights and the boundary constants. Calls prepare(). Fails before
+/// touching the string when configure_string_modes would (see there); prepare() reports
+/// Status::unstable only for inconsistent Craig-Bampton matrices.
 template <class T>
 Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
                            std::span<const double> positions) noexcept {
