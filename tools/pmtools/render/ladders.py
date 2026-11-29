@@ -77,8 +77,9 @@ def aliasing_comparison(note: int, velocity: int, fs: int, seconds: float = 0.5)
     return {
         "note": note,
         "velocity": velocity,
-        "contact_ms_1x": 1e3 * F.contact_duration(t1["force"], fs),
-        "contact_ms_2x": 1e3 * F.contact_duration(t2["force"], 2 * fs),
+        # Telemetry is sampled at the internal rate (2 fs for the HQ take), stored as "fs".
+        "contact_ms_1x": 1e3 * F.contact_duration(t1["force"], int(t1["fs"])),
+        "contact_ms_2x": 1e3 * F.contact_duration(t2["force"], int(t2["fs"])),
         "band_level_diff_db": bands,
         "waveform_difference_db": float(10 * np.log10(np.sum((x1 - x2) ** 2) / np.sum(x2**2))),
     }
@@ -104,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
                 "note": name,
                 "velocity": vel,
                 "hammer_speed_mps": float(np.max(tel["hammer_velocity"])),
-                "contact_ms": 1e3 * F.contact_duration(tel["force"], fs),
+                "contact_ms": 1e3 * F.contact_duration(tel["force"], int(tel["fs"])),
                 "peak_force_n": float(np.max(tel["force"])),
                 "peak_dbfs": float(20 * np.log10(np.max(np.abs(x)))),
                 "lufs": F.loudness_lufs(x, fs),

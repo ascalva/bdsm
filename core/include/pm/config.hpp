@@ -47,7 +47,8 @@ constexpr const char* to_string(Status s) noexcept {
 }  // namespace pm
 
 // [[clang::nonblocking]] marks audio-path functions for clang's function-effect
-// analysis and RealtimeSanitizer. It is a no-op on compilers without it.
+// analysis (-Wfunction-effects, which pm_warnings enables where the compiler has it) and
+// RealtimeSanitizer (the rtsan preset). It is a no-op on compilers without it.
 #if defined(__clang__) && defined(__has_cpp_attribute)
 #if __has_cpp_attribute(clang::nonblocking)
 #define PM_NONBLOCKING [[clang::nonblocking]]

@@ -7,10 +7,20 @@
 // with f+ = flow_free + Y0 e exactly. State is physical (q, v) per mode, advanced in
 // the decay-separated delta form of mode_design.hpp.
 //
+// Sleep and wake (ADR-0001 section 8): a bank with sleep enabled zeroes its state and
+// sleeps once, for at least the hold time, its energy has stayed below the sleep energy
+// and every port effort at or below that port's quiet threshold. The discarded energy
+// is reported. A sleeping bank reports zero flows, keeps its Y0, and wakes on any
+// nonzero effort (a known external effort in free_pass or a solved one in apply); that
+// step is computed exactly like a step of an awake bank at rest, so no effort is ever
+// dropped. A Cluster locks sleep on banks whose sleep its audit cannot follow exactly.
+//
 // Memory is struct-of-arrays from an Arena; the per-sample functions never allocate.
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <span>
 
 #include "pm/config.hpp"
@@ -42,9 +52,11 @@ class ModalBank {
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     return 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) + Arena::bytes_for<double>(p * p) +
-           5 * Arena::bytes_for<double>(p);
+           6 * Arena::bytes_for<double>(p);
   }
 
+  /// Carve the bank from the arena. Also resets every sleep setting and state (sleep
+  /// disabled, unlocked, awake), so a re-initialized bank starts fresh.
   Status init(Arena& arena, int modes, int ports, double fs) noexcept {
     if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs > 0.0)) return Status::invalid_argument;
     n_ = modes;
@@ -52,6 +64,16 @@ class ModalBank {
     fs_ = fs;
     T_ = 1.0 / fs;
     half_T_ = static_cast<T>(0.5 * T_);
+    prepared_ = false;
+    audit_ = BankStepAudit{};
+    asleep_ = false;
+    sleep_locked_ = false;
+    sleep_energy_ = 0.0;
+    hold_s_ = kDefaultHoldS;
+    hold_ticks_ = hold_ticks_for(kDefaultHoldS);
+    quiet_ticks_ = 0;
+    active_ = false;
+    quiet_override_ = 0;
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     q_ = arena.alloc<T>(n);
@@ -70,9 +92,10 @@ class ModalBank {
     flow_end_ = arena.alloc<double>(p);
     ext_ = arena.alloc<double>(p);
     eff_ = arena.alloc<double>(p);
+    quiet_ = arena.alloc<double>(p);
     if (arena.failed()) return Status::out_of_memory;
     for (std::size_t i = 0; i < n; ++i) mass_[i] = T(1);
-    prepared_ = false;
+    update_quiet_thresholds();
     return Status::ok;
   }
 
@@ -110,41 +133,103 @@ class ModalBank {
       }
     }
     recompute_flows();
+    update_quiet_thresholds();
     prepared_ = true;
   }
 
-  /// Sleep when the bank's energy stays below energy_j for hold_s and no port effort
-  /// exceeds wake_effort. energy_j <= 0 disables sleeping (the default).
-  void set_sleep(double energy_j, double wake_effort, double hold_s = 0.05) noexcept {
-    sleep_energy_ = energy_j;
-    wake_effort_ = wake_effort;
-    hold_ticks_ = static_cast<int>(std::ceil(hold_s * fs_ / kControlPeriod));
+  // ---------------------------------------------------------------- sleep and wake
+
+  static constexpr double kDefaultHoldS = 0.05;  ///< DESIGN.md: quiet for 50 ms
+
+  /// Enable sleep (ADR-0001 section 8). The bank zeroes its state and sleeps once it has
+  /// been observed quiet for at least hold_s: its energy below energy_j at every control
+  /// tick of that span, and every port effort at or below the port's quiet threshold at
+  /// every step of it. The hold is counted in control ticks at the bank's own fs.
+  /// energy_j <= 0 disables sleep (the default after init) and wakes a sleeping bank.
+  /// Returns not_ready before init, invalid_argument for a non-finite energy_j or a
+  /// negative or non-finite hold_s, and invalid_argument (sleep stays disabled) when
+  /// sleep is locked: Cluster::prepare() locks it on banks whose sleep the cluster's
+  /// energy audit cannot follow exactly (Craig-Bampton string banks, hosts of strings,
+  /// banks with a rigid-junction port).
+  Status set_sleep(double energy_j, double hold_s = kDefaultHoldS) noexcept {
+    if (p_ < 1) return Status::not_ready;
+    if (!std::isfinite(energy_j) || !std::isfinite(hold_s) || hold_s < 0.0) return Status::invalid_argument;
+    const bool enable = energy_j > 0.0;
+    if (enable && sleep_locked_) return Status::invalid_argument;
+    sleep_energy_ = enable ? energy_j : 0.0;
+    hold_s_ = hold_s;
+    hold_ticks_ = hold_ticks_for(hold_s);
     quiet_ticks_ = 0;
+    active_ = false;
+    if (!enable) asleep_ = false;  // a sleeping bank is at rest: waking it changes nothing
+    update_quiet_thresholds();
+    return Status::ok;
+  }
+
+  /// Override port p's quiet threshold (in the port's effort unit; ADR-0001 section 8's
+  /// e_wake,p). The default, sqrt(2 E_sleep / (T Y0_pp)), is the effort that puts at most
+  /// E_sleep into the port's driving point in one step from rest. A negative threshold
+  /// restores the default. Returns not_ready before init, invalid_argument for a bad
+  /// port or a NaN threshold.
+  Status set_quiet_effort(int port, double threshold) noexcept {
+    if (p_ < 1) return Status::not_ready;
+    if (port < 0 || port >= p_ || std::isnan(threshold)) return Status::invalid_argument;
+    const auto bit = static_cast<std::uint32_t>(1u << static_cast<unsigned>(port));
+    if (threshold < 0.0) {
+      quiet_override_ &= ~bit;
+    } else {
+      quiet_override_ |= bit;
+      quiet_[static_cast<std::size_t>(port)] = threshold;
+    }
+    update_quiet_thresholds();
+    return Status::ok;
+  }
+
+  /// Lock (or unlock) sleep. A locked bank never sleeps, and set_sleep() refuses to
+  /// enable it. Cluster::prepare() sets the lock from the cluster's topology; other
+  /// callers should not need it. Locking a sleeping bank wakes it (its state is zero).
+  void set_sleep_locked(bool locked) noexcept {
+    sleep_locked_ = locked;
+    if (locked) {
+      asleep_ = false;
+      quiet_ticks_ = 0;
+    }
+  }
+
+  [[nodiscard]] bool sleep_enabled() const noexcept { return sleep_energy_ > 0.0; }
+  [[nodiscard]] bool sleep_locked() const noexcept { return sleep_locked_; }
+  [[nodiscard]] double sleep_energy() const noexcept { return sleep_energy_; }
+  [[nodiscard]] double sleep_hold() const noexcept { return hold_s_; }
+  /// The hold in control periods, ceil(hold_s fs / kControlPeriod): the bank sleeps on the
+  /// quiet tick that follows this many consecutive quiet ticks.
+  [[nodiscard]] int sleep_hold_ticks() const noexcept { return hold_ticks_; }
+  /// Effective quiet threshold of port p. A port on the default is infinite while sleep
+  /// is disabled or its Y0_pp is zero (it cannot move the bank).
+  [[nodiscard]] double quiet_effort(int port) const noexcept {
+    return quiet_[static_cast<std::size_t>(port)];
   }
 
   // ---------------------------------------------------------------- per sample
 
   /// Phase 2: free response. ext (nullable, one per port) are known efforts for this
-  /// step (injections, test impulses); they are folded into flow_free.
+  /// step (injections, test impulses); they are folded into flow_free. A sleeping bank
+  /// wakes on any nonzero ext and runs the step from rest.
   void free_pass(const double* ext) noexcept PM_NONBLOCKING {
     const auto P = static_cast<std::size_t>(p_);
-    const auto N = static_cast<std::size_t>(n_);
+    bool has_ext = false;
     for (std::size_t a = 0; a < P; ++a) {
       flow_now_[a] = flow_end_[a];
-      ext_[a] = ext != nullptr ? ext[a] : 0.0;
+      const double x = ext != nullptr ? ext[a] : 0.0;
+      ext_[a] = x;
+      has_ext = has_ext || x != 0.0;
     }
     if (asleep_) {
-      bool wake = false;
-      for (std::size_t a = 0; a < P; ++a) wake = wake || std::fabs(ext_[a]) > wake_effort_;
-      if (!wake) {
+      if (!has_ext) {
         for (std::size_t a = 0; a < P; ++a) flow_free_[a] = 0.0;
         return;
       }
-      asleep_ = false;  // state, dv and flows are zero: proceed normally
-      quiet_ticks_ = 0;
+      wake();  // state, dv and flows are zero: the step runs from rest
     }
-    bool has_ext = false;
-    for (std::size_t a = 0; a < P; ++a) has_ext = has_ext || ext_[a] != 0.0;
     switch (p_) {
       case 1:
         has_ext ? free_loop<1, true>() : free_loop<1, false>();
@@ -162,28 +247,27 @@ class ModalBank {
         free_generic(has_ext);
         break;
     }
-    (void)N;
-    for (std::size_t a = 0; a < P; ++a) max_effort_ = std::fmax(max_effort_, std::fabs(ext_[a]));
   }
 
   /// Phase 4: apply the solved efforts (nullable, one per port) and advance the state.
+  /// A sleeping bank wakes on any nonzero effort and integrates it from rest (its free
+  /// pass then had no external effort, so its flow_free of zero was exact).
   template <bool Audit = false>
   void apply(const double* e) noexcept PM_NONBLOCKING {
     const auto P = static_cast<std::size_t>(p_);
-    const auto N = static_cast<std::size_t>(n_);
-    for (std::size_t a = 0; a < P; ++a) eff_[a] = e != nullptr ? e[a] : 0.0;
+    bool has_e = false;
+    for (std::size_t a = 0; a < P; ++a) {
+      const double x = e != nullptr ? e[a] : 0.0;
+      eff_[a] = x;
+      has_e = has_e || x != 0.0;
+    }
     if (asleep_) {
-      bool wake = false;
-      for (std::size_t a = 0; a < P; ++a) wake = wake || std::fabs(eff_[a]) > wake_effort_;
-      if (!wake) {
+      if (!has_e) {
         if constexpr (Audit) audit_ = BankStepAudit{};
         return;
       }
-      asleep_ = false;
-      quiet_ticks_ = 0;
+      wake();
     }
-    bool has_e = false;
-    for (std::size_t a = 0; a < P; ++a) has_e = has_e || eff_[a] != 0.0;
     double diss = 0.0;
     switch (p_) {
       case 1:
@@ -202,8 +286,10 @@ class ModalBank {
         diss = apply_generic<Audit>(has_e);
         break;
     }
-    (void)N;
-    for (std::size_t a = 0; a < P; ++a) max_effort_ = std::fmax(max_effort_, std::fabs(eff_[a]));
+    // Quiet test, once per step and outside the mode loops: the net effort on each port
+    // against that port's threshold.
+    if (sleep_energy_ > 0.0)
+      for (std::size_t a = 0; a < P; ++a) active_ = active_ || std::fabs(ext_[a] + eff_[a]) > quiet_[a];
     if constexpr (Audit) {
       BankStepAudit au;
       au.dissipated = diss;
@@ -219,26 +305,26 @@ class ModalBank {
     }
   }
 
-  /// Control-rate housekeeping (every kControlPeriod samples): sleep decisions.
-  /// Returns the energy discarded if the bank went to sleep.
+  /// Control-rate housekeeping, after the apply of every kControlPeriod-th step: the sleep
+  /// decision. A tick is quiet if the energy is below the sleep energy now and no port
+  /// effort exceeded its quiet threshold since the previous tick. The bank sleeps on the
+  /// quiet tick that follows hold_ticks consecutive quiet ticks, so the energy has been
+  /// observed below the threshold over at least hold_ticks control periods (>= hold_s)
+  /// and the efforts over one period more. Returns the energy discarded (the bank's whole
+  /// energy, also left in last_audit().discarded) if the bank went to sleep, else 0.
   double control_tick() noexcept PM_NONBLOCKING {
-    if (asleep_ || !(sleep_energy_ > 0.0)) {
-      max_effort_ = 0.0;
+    const bool was_active = active_;
+    active_ = false;
+    if (asleep_ || sleep_locked_ || !(sleep_energy_ > 0.0)) return 0.0;
+    const double e = energy();
+    if (was_active || !(e < sleep_energy_)) {
+      quiet_ticks_ = 0;
       return 0.0;
     }
-    const double e = energy();
-    if (e < sleep_energy_ && max_effort_ <= wake_effort_) {
-      if (++quiet_ticks_ >= hold_ticks_) {
-        go_to_sleep();
-        max_effort_ = 0.0;
-        audit_.discarded = e;
-        return e;
-      }
-    } else {
-      quiet_ticks_ = 0;
-    }
-    max_effort_ = 0.0;
-    return 0.0;
+    if (++quiet_ticks_ <= hold_ticks_) return 0.0;
+    go_to_sleep();
+    audit_.discarded = e;
+    return e;
   }
 
   // ---------------------------------------------------------------- queries
@@ -269,7 +355,7 @@ class ModalBank {
   [[nodiscard]] const BankStepAudit& last_audit() const noexcept { return audit_; }
 
   /// Stored energy sum m/2 (v^2 + Omega^2 q^2), accumulated in double.
-  [[nodiscard]] double energy() const noexcept {
+  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
     double e = 0.0;
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
       const auto vi = static_cast<double>(v_[i]);
@@ -286,16 +372,31 @@ class ModalBank {
     return static_cast<double>(v_[static_cast<std::size_t>(n)]);
   }
 
-  /// Set one mode's state (tests and initial conditions; not for the audio thread).
-  void set_state(int n, double q, double v) noexcept {
+  /// Displacement at port p, sum_n w_pn q_n, accumulated in double (the flow's integral:
+  /// [m] for a point port). Cluster::sync_boundaries() reads it from host ports.
+  [[nodiscard]] double port_displacement(int p) const noexcept PM_NONBLOCKING {
+    const T* w = w_[static_cast<std::size_t>(p)].data();
+    double x = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
+      x += static_cast<double>(w[i]) * static_cast<double>(q_[i]);
+    return x;
+  }
+
+  /// Set one mode's state and the cached port flows; wakes a sleeping bank. Real-time
+  /// safe (no allocation, O(N P)): StringKey calls it on the audio thread to throw and to
+  /// catch the hammer. On a bank that hosts Craig-Bampton strings, call
+  /// Cluster::sync_boundaries() afterwards, or the next step snaps the strings'
+  /// boundaries to the new host motion with energy no audit reports.
+  void set_state(int n, double q, double v) noexcept PM_NONBLOCKING {
     q_[static_cast<std::size_t>(n)] = static_cast<T>(q);
     v_[static_cast<std::size_t>(n)] = static_cast<T>(v);
     asleep_ = false;
     recompute_flows();
   }
 
-  /// Zero every mode (and the cached flows).
-  void clear() noexcept {
+  /// Zero every mode (and the cached flows). On a host, follow it with
+  /// Cluster::sync_boundaries() (see set_state).
+  void clear() noexcept PM_NONBLOCKING {
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) q_[i] = v_[i] = dv_[i] = T(0);
     recompute_flows();
   }
@@ -602,7 +703,7 @@ class ModalBank {
     }
   }
 
-  void recompute_flows() noexcept {
+  void recompute_flows() noexcept PM_NONBLOCKING {
     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
       const double f = static_cast<double>(simd::dot(w_[a].data(), v_.data(), static_cast<std::size_t>(n_)));
       flow_end_[a] = f;
@@ -610,10 +711,33 @@ class ModalBank {
     }
   }
 
-  void go_to_sleep() noexcept {
+  // ---- sleep helpers
+
+  [[nodiscard]] int hold_ticks_for(double hold_s) const noexcept {
+    return static_cast<int>(std::ceil(hold_s * fs_ / static_cast<double>(kControlPeriod)));
+  }
+
+  /// Default quiet thresholds sqrt(2 E_sleep / (T Y0_pp)) on every port not overridden.
+  void update_quiet_thresholds() noexcept {
+    const auto P = static_cast<std::size_t>(p_);
+    for (std::size_t a = 0; a < P; ++a) {
+      if ((quiet_override_ >> a) & 1u) continue;
+      const double ypp = Y0_[a * P + a];
+      quiet_[a] = sleep_energy_ > 0.0 && ypp > 0.0 ? std::sqrt(2.0 * sleep_energy_ / (T_ * ypp))
+                                                   : std::numeric_limits<double>::infinity();
+    }
+  }
+
+  void wake() noexcept PM_NONBLOCKING {
+    asleep_ = false;
+    quiet_ticks_ = 0;
+  }
+
+  void go_to_sleep() noexcept PM_NONBLOCKING {
     clear();
     asleep_ = true;
     quiet_ticks_ = 0;
+    active_ = false;
   }
 
   int n_ = 0;
@@ -626,12 +750,15 @@ class ModalBank {
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
   BankStepAudit audit_;
   bool prepared_ = false;
-  // sleep and wake
+  // sleep and wake (ADR-0001 section 8)
+  std::span<double> quiet_;           ///< per-port quiet thresholds
+  std::uint32_t quiet_override_ = 0;  ///< bit p: port p's threshold was set explicitly
   bool asleep_ = false;
+  bool sleep_locked_ = false;
+  bool active_ = false;  ///< a port effort exceeded its quiet threshold since the last tick
   double sleep_energy_ = 0.0;
-  double wake_effort_ = 0.0;
-  double max_effort_ = 0.0;
-  int hold_ticks_ = 1;
+  double hold_s_ = kDefaultHoldS;
+  int hold_ticks_ = 75;  ///< set by init from the bank's fs (75 is 50 ms at 48 kHz)
   int quiet_ticks_ = 0;
 };
 

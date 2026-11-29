@@ -95,9 +95,11 @@ def _render_string_key(
 
     for ev in events:
         advance(round(ev.time_s * fs))
+        if ev.note != note:
+            continue  # another key's event: a scene plays one key before M3
         if ev.kind == "strike" and ev.speed_mps is not None:
             key.strike(float(ev.speed_mps))
-        elif ev.kind in ("strike", "note_on") and ev.note == note and ev.velocity > 0:
+        elif ev.kind in ("strike", "note_on") and ev.velocity > 0:
             key.strike_velocity(float(ev.velocity))
         # note_off: no dampers before M3.
     advance(frames)

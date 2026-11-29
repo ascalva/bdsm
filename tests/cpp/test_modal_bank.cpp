@@ -1,5 +1,9 @@
-// ModalBank: pole matching, T1 accuracy, port contract (Y0, flow_free), per-mode energy balance.
+// ModalBank: pole matching, T1 accuracy, port contract (Y0, flow_free) for 1 to 16 ports,
+// per-mode energy balance, sleep and wake.
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -8,10 +12,149 @@
 
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/mode_design.hpp"
+#include "pm/rt/arena.hpp"
 
 #include "test_util.hpp"
 
 using pmtest::kPi;
+
+namespace {
+
+// Lower Cholesky factor of a symmetric n x n matrix in place; false if a pivot is not
+// positive (the matrix is not positive definite).
+bool cholesky_in_place(std::vector<double>& a, int n) {
+  for (int j = 0; j < n; ++j) {
+    double d = a[static_cast<std::size_t>(j * n + j)];
+    for (int k = 0; k < j; ++k)
+      d -= a[static_cast<std::size_t>(j * n + k)] * a[static_cast<std::size_t>(j * n + k)];
+    if (!(d > 0.0)) return false;
+    const double l = std::sqrt(d);
+    a[static_cast<std::size_t>(j * n + j)] = l;
+    for (int i = j + 1; i < n; ++i) {
+      double s = a[static_cast<std::size_t>(i * n + j)];
+      for (int k = 0; k < j; ++k)
+        s -= a[static_cast<std::size_t>(i * n + k)] * a[static_cast<std::size_t>(j * n + k)];
+      a[static_cast<std::size_t>(i * n + j)] = s / l;
+    }
+  }
+  return true;
+}
+
+// A bank of N lightly damped modes with P point ports (weights sin of distinct positions).
+template <class T>
+std::vector<pm::ModeCoeffs> configure_test_bank(pm::ModalBank<T>& bank, double fs) {
+  std::vector<pm::ModeCoeffs> coeffs;
+  for (int n = 0; n < bank.modes(); ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(97.0 * (n + 1) * (1.0 + 0.003 * n), 2.0 + 1.5 * n, 0.01 * (1 + n % 3),
+                                     fs, c) == pm::Status::ok);
+    bank.set_mode(n, c);
+    for (int p = 0; p < bank.ports(); ++p)
+      bank.set_weight(p, n, std::sin((n + 1) * kPi * (0.07 + 0.83 * (p + 0.5) / bank.ports())));
+    coeffs.push_back(c);
+  }
+  bank.prepare();
+  return coeffs;
+}
+
+// Port contract against a plain double reference of the per-mode update, from the bank's
+// own state each step: flow_free (with ext folded in), flow_end, f+ = flow_free + Y0 e.
+// Exercises the fused kernels (P <= 4) and the blocked generic path (P > 4).
+template <class T>
+void check_port_contract(int P, int N, double tol) {
+  const double fs = 48000.0;
+  const double h = 0.5 / fs;
+  pmtest::OwnedBank<T> ob(N, P, fs);
+  const std::vector<pm::ModeCoeffs> coeffs = configure_test_bank(ob.bank, fs);
+  for (int n = 0; n < N; ++n) ob.bank.set_state(n, 1e-4 * ((n % 5) - 2), 0.1 * (((n * 7) % 5) - 2));
+  std::vector<double> ext(static_cast<std::size_t>(P)), eff(static_cast<std::size_t>(P));
+  std::vector<double> dv(static_cast<std::size_t>(N)), ref_free(static_cast<std::size_t>(P)),
+      ref_end(static_cast<std::size_t>(P));
+  double prev_end[pm::ModalBank<T>::kMaxPorts] = {};
+  for (int step = 0; step < 24; ++step) {
+    // Known efforts on every third port in the first steps, solved efforts on the odd
+    // ports and the last one; some steps have neither (the HasE = false kernels).
+    for (int p = 0; p < P; ++p) {
+      ext[static_cast<std::size_t>(p)] = (step < 6 && p % 3 == 0) ? 0.4 - 0.1 * p : 0.0;
+      eff[static_cast<std::size_t>(p)] =
+          (step % 4 != 3 && (p % 2 == 1 || p == P - 1)) ? 0.3 * std::sin(1.0 + p + step) : 0.0;
+    }
+    // Reference from the bank's current state.
+    for (int p = 0; p < P; ++p)
+      ref_free[static_cast<std::size_t>(p)] = ref_end[static_cast<std::size_t>(p)] = 0.0;
+    for (int n = 0; n < N; ++n) {
+      const auto& c = coeffs[static_cast<std::size_t>(n)];
+      const double q = ob.bank.position(n), v = ob.bank.velocity(n);
+      double u_ext = 0.0, u_eff = 0.0;
+      for (int p = 0; p < P; ++p) {
+        u_ext += ob.bank.weight(p, n) * ext[static_cast<std::size_t>(p)];
+        u_eff += ob.bank.weight(p, n) * eff[static_cast<std::size_t>(p)];
+      }
+      dv[static_cast<std::size_t>(n)] = -(c.c_q * (q + h * v) + c.delta * v) + c.y0 * u_ext;
+      const double v1 = v + dv[static_cast<std::size_t>(n)] + c.y0 * u_eff;
+      for (int p = 0; p < P; ++p) {
+        ref_free[static_cast<std::size_t>(p)] += ob.bank.weight(p, n) * (v + dv[static_cast<std::size_t>(n)]);
+        ref_end[static_cast<std::size_t>(p)] += ob.bank.weight(p, n) * v1;
+      }
+    }
+    ob.bank.free_pass(ext.data());
+    double pred[pm::ModalBank<T>::kMaxPorts];
+    for (int p = 0; p < P; ++p) {
+      if (step > 0) CHECK(ob.bank.flow_now(p) == prev_end[p]);
+      CHECK(ob.bank.flow_free(p) == Catch::Approx(ref_free[static_cast<std::size_t>(p)]).margin(tol));
+      pred[p] = ob.bank.flow_free(p);
+      for (int q = 0; q < P; ++q) pred[p] += ob.bank.Y0(p, q) * eff[static_cast<std::size_t>(q)];
+    }
+    ob.bank.apply(eff.data());
+    for (int p = 0; p < P; ++p) {
+      INFO("P=" << P << " N=" << N << " step " << step << " port " << p);
+      CHECK(ob.bank.flow_end(p) == Catch::Approx(ref_end[static_cast<std::size_t>(p)]).margin(tol));
+      CHECK(ob.bank.flow_end(p) == Catch::Approx(pred[p]).margin(tol));
+      prev_end[p] = ob.bank.flow_end(p);
+    }
+  }
+  // Y0 is symmetric positive semidefinite: positive definite (Cholesky succeeds) when the
+  // ports are independent (P <= N), otherwise after a regularization far below its scale.
+  double max_diag = 0.0;
+  for (int p = 0; p < P; ++p) {
+    CHECK(ob.bank.Y0(p, p) > 0.0);
+    max_diag = std::fmax(max_diag, ob.bank.Y0(p, p));
+    for (int q = 0; q < P; ++q) CHECK(ob.bank.Y0(p, q) == ob.bank.Y0(q, p));
+  }
+  std::vector<double> a(static_cast<std::size_t>(P * P));
+  for (int p = 0; p < P; ++p)
+    for (int q = 0; q < P; ++q)
+      a[static_cast<std::size_t>(p * P + q)] = ob.bank.Y0(p, q) + (p == q && P > N ? 1e-12 * max_diag : 0.0);
+  CHECK(cholesky_in_place(a, P));
+}
+
+// Run a bank at rest-or-decaying with control ticks every kControlPeriod steps; returns
+// the step after whose tick the bank fell asleep (-1 if it never did within max_steps).
+template <class T>
+int run_until_asleep(pm::ModalBank<T>& bank, int max_steps, int& below_at, double e_sleep) {
+  below_at = -1;
+  for (int k = 0; k < max_steps; ++k) {
+    bank.free_pass(nullptr);
+    bank.apply(nullptr);
+    if (below_at < 0 && bank.energy() < e_sleep) below_at = k;
+    if ((k + 1) % pm::kControlPeriod == 0) bank.control_tick();
+    if (bank.asleep()) return k;
+  }
+  return -1;
+}
+
+template <class T>
+void configure_sleep_bank(pm::ModalBank<T>& bank, double fs, double sigma) {
+  for (int n = 0; n < bank.modes(); ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(200.0 * (n + 1), sigma, 0.01, fs, c) == pm::Status::ok);
+    bank.set_mode(n, c);
+    for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, n, p == 0 ? 1.0 : std::sin(0.3 * (n + 1)));
+  }
+  bank.prepare();
+}
+
+}  // namespace
 
 TEST_CASE("pole matching puts the discrete poles on the targets", "[mode][design]") {
   const double fs = GENERATE(44100.0, 48000.0, 96000.0);
@@ -126,107 +269,269 @@ TEST_CASE("T1 modal bank accuracy, float audio path", "[mode][T1]") {
 
 TEST_CASE("T1 modal bank accuracy, double", "[mode][T1]") { run_t1<double>(48000.0); }
 
-TEST_CASE("port contract: flow_end = flow_free + Y0 e exactly", "[mode][port]") {
-  const double fs = 48000.0;
-  pmtest::OwnedBank<double> ob(12, 3, fs);
-  for (int n = 0; n < 12; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(100.0 * (n + 1), 2.0 + n, 0.01 * (1 + n % 3), fs, c) == pm::Status::ok);
-    ob.bank.set_mode(n, c);
-    for (int p = 0; p < 3; ++p) ob.bank.set_weight(p, n, std::sin((n + 1) * kPi * (0.13 + 0.29 * p)));
-  }
-  ob.bank.prepare();
-  for (int n = 0; n < 12; ++n) ob.bank.set_state(n, 1e-4 * (n % 4), 0.01 * ((n * 7) % 5 - 2));
-  const double e[3] = {0.3, -1.2, 0.7};
-  for (int step = 0; step < 50; ++step) {
-    ob.bank.free_pass(nullptr);
-    double pred[3];
-    for (int p = 0; p < 3; ++p) {
-      pred[p] = ob.bank.flow_free(p);
-      for (int q = 0; q < 3; ++q) pred[p] += ob.bank.Y0(p, q) * e[q];
-    }
-    ob.bank.apply(e);
-    for (int p = 0; p < 3; ++p) CHECK(ob.bank.flow_end(p) == Catch::Approx(pred[p]).margin(1e-13));
-  }
-  // Y0 is symmetric positive semidefinite.
-  for (int p = 0; p < 3; ++p) {
-    CHECK(ob.bank.Y0(p, p) > 0.0);
-    for (int q = 0; q < 3; ++q) CHECK(ob.bank.Y0(p, q) == ob.bank.Y0(q, p));
-  }
+TEST_CASE("port contract for 1 to 16 ports: flows match a reference, f+ = flow_free + Y0 e, Y0 PSD",
+          "[mode][port]") {
+  const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16);
+  const int N = GENERATE(12, 37);
+  check_port_contract<double>(P, N, 1e-13);
+  check_port_contract<float>(P, N, 1e-5);
 }
 
-TEST_CASE("bank energy balance is exact per step in double", "[mode][energy]") {
+TEST_CASE("bank energy balance is exact per step in double, 1 to 16 ports", "[mode][energy]") {
   const double fs = 48000.0;
-  pmtest::OwnedBank<double> ob(20, 2, fs);
-  for (int n = 0; n < 20; ++n) {
+  const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16);
+  const int N = 20;
+  pmtest::OwnedBank<double> ob(N, P, fs);
+  for (int n = 0; n < N; ++n) {
     pm::ModeCoeffs c;
     REQUIRE(pm::design_resonant_mode(60.0 * (n + 1) * (1.0 + 0.01 * n), 0.5 + 3.0 * n, 0.003, fs, c) ==
             pm::Status::ok);
     ob.bank.set_mode(n, c);
-    ob.bank.set_weight(0, n, std::sin((n + 1) * kPi / 7.0));
-    ob.bank.set_weight(1, n, std::sin((n + 1) * kPi * 0.61));
+    for (int p = 0; p < P; ++p)
+      ob.bank.set_weight(p, n, std::sin((n + 1) * kPi * (1.0 / 7.0 + 0.61 * p / P)));
   }
   ob.bank.prepare();
+  std::vector<double> ext(static_cast<std::size_t>(P)), eff(static_cast<std::size_t>(P));
   double worst = 0.0;
   for (int step = 0; step < 4000; ++step) {
-    const double ext[2] = {step < 10 ? 1.0 : 0.0, 0.0};
-    const double eff[2] = {0.0, 0.2 * std::sin(0.01 * step)};
+    // External efforts on the even ports for 10 steps, solved efforts on the last port and
+    // every third one, a quiet stretch in the middle.
+    for (int p = 0; p < P; ++p) {
+      ext[static_cast<std::size_t>(p)] = (step < 10 && p % 2 == 0) ? 1.0 / (1 + p) : 0.0;
+      eff[static_cast<std::size_t>(p)] = ((p == P - 1 || p % 3 == 1) && (step < 1500 || step > 2500))
+                                             ? 0.2 * std::sin(0.01 * step + p)
+                                             : 0.0;
+    }
     const double e0 = ob.bank.energy();
-    ob.bank.free_pass(ext);
-    ob.bank.apply<true>(eff);
+    ob.bank.free_pass(ext.data());
+    ob.bank.apply<true>(eff.data());
     const double e1 = ob.bank.energy();
     const auto& au = ob.bank.last_audit();
     const double err = (e1 - e0) - (au.port_work - au.dissipated);
     const double denom = std::fmax(std::fmax(e0, e1), std::fabs(au.port_work) + au.dissipated);
     worst = std::fmax(worst, std::fabs(err) / denom);
   }
+  INFO("P = " << P);
   CHECK(worst < 1e-12);
 }
 
-TEST_CASE("sleep after 50 ms below threshold, wake on effort, plan unchanged", "[mode][sleep]") {
-  const double fs = 48000.0;
-  pmtest::OwnedBank<float> ob(4, 1, fs);
-  for (int n = 0; n < 4; ++n) {
-    pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(200.0 * (n + 1), 40.0, 0.01, fs, c) == pm::Status::ok);
-    ob.bank.set_mode(n, c);
-    ob.bank.set_weight(0, n, 1.0);
-  }
-  ob.bank.prepare();
-  const double e_sleep = 1e-12;
-  ob.bank.set_sleep(e_sleep, 1e-6);
-  ob.bank.set_state(0, 0.0, 0.1);
-  int asleep_at = -1, below_at = -1;
-  for (int k = 0; k < static_cast<int>(2.0 * fs); ++k) {
-    ob.bank.free_pass(nullptr);
-    ob.bank.apply(nullptr);
-    if (below_at < 0 && ob.bank.energy() < e_sleep) below_at = k;
-    if ((k + 1) % pm::kControlPeriod == 0) ob.bank.control_tick();
-    if (ob.bank.asleep()) {
-      asleep_at = k;
-      break;
+TEST_CASE("ModalBank::required_bytes is exactly what init uses", "[mode][arena]") {
+  for (int n : {1, 7, 16, 40, 97}) {
+    for (int p : {1, 2, 5, 16}) {
+      pm::HeapArena arena(pm::ModalBank<float>::required_bytes(n, p));
+      pm::ModalBank<float> bank;
+      REQUIRE(bank.init(arena, n, p, 48000.0) == pm::Status::ok);
+      CHECK(arena.used() == pm::ModalBank<float>::required_bytes(n, p));
+      pm::HeapArena arena_d(pm::ModalBank<double>::required_bytes(n, p));
+      pm::ModalBank<double> bank_d;
+      REQUIRE(bank_d.init(arena_d, n, p, 48000.0) == pm::Status::ok);
+      CHECK(arena_d.used() == pm::ModalBank<double>::required_bytes(n, p));
     }
   }
+}
+
+// ---------------------------------------------------------------- sleep and wake
+
+// DESIGN.md: sleep after the energy has stayed below the threshold for 50 ms. The bank
+// observes energy at control ticks, so it sleeps on the tick that ends at least 50 ms of
+// quiet ticks, and at most one control period plus the tick phase later.
+TEST_CASE("sleep only after at least 50 ms of observed quiet, within one control period", "[mode][sleep]") {
+  const double fs = GENERATE(44100.0, 48000.0, 96000.0);
+  pmtest::OwnedBank<float> ob(4, 1, fs);
+  configure_sleep_bank(ob.bank, fs, 40.0);
+  const double e_sleep = 1e-12;
+  REQUIRE(ob.bank.set_sleep(e_sleep) == pm::Status::ok);
+  const int hold_samples = ob.bank.sleep_hold_ticks() * pm::kControlPeriod;
+  CHECK(hold_samples >= 0.050 * fs);                      // the hold follows the bank's own fs
+  CHECK(hold_samples < 0.050 * fs + pm::kControlPeriod);  // and is no longer than needed
+  ob.bank.set_state(0, 0.0, 0.1);
+  int below_at = -1;
+  const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, e_sleep);
   REQUIRE(below_at > 0);
   REQUIRE(asleep_at > below_at);
+  // The first tick that saw the energy below the threshold.
+  const int first_quiet_tick = (below_at / pm::kControlPeriod + 1) * pm::kControlPeriod - 1;
+  CHECK(asleep_at - first_quiet_tick == hold_samples);
   const double held_s = (asleep_at - below_at) / fs;
-  CHECK(held_s >= 0.050 - 2.0 * pm::kControlPeriod / fs);
-  CHECK(held_s <= 0.050 + 2.0 * pm::kControlPeriod / fs);
-  // Asleep: zero flows, Y0 unchanged.
+  INFO("fs " << fs << ": slept " << 1e3 * held_s << " ms after the energy fell below the threshold");
+  CHECK(held_s >= 0.050);
+  CHECK(asleep_at - below_at < hold_samples + pm::kControlPeriod);
+  if (fs == 48000.0) CHECK(held_s < 0.050 + pm::kControlPeriod / fs);  // 50 ms is 75 periods here
+  CHECK(ob.bank.last_audit().discarded > 0.0);
+  CHECK(ob.bank.last_audit().discarded < e_sleep);
+  // Asleep: zero flows and energy, Y0 unchanged.
   const double y00 = ob.bank.Y0(0, 0);
   ob.bank.free_pass(nullptr);
   CHECK(ob.bank.flow_free(0) == 0.0);
   ob.bank.apply(nullptr);
   CHECK(ob.bank.flow_end(0) == 0.0);
+  CHECK(ob.bank.energy() == 0.0);
   CHECK(ob.bank.Y0(0, 0) == y00);
-  // A small effort below the wake threshold is ignored; a larger one wakes it.
-  const double tiny[1] = {1e-9};
-  ob.bank.free_pass(tiny);
-  ob.bank.apply(nullptr);
   CHECK(ob.bank.asleep());
-  const double kick[1] = {0.5};
+}
+
+// ADR-0001 section 8: any nonzero effort wakes a sleeping bank, which integrates it from
+// rest. The waking step must equal the same step of an awake bank at rest, and the audit
+// must count exactly the efforts that acted (conf02: a sub-threshold injection pending in
+// free_pass while a solved effort wakes the bank in apply).
+TEST_CASE("a sleeping bank wakes on any nonzero effort and integrates it exactly", "[mode][sleep][energy]") {
+  const double fs = 48000.0;
+  enum class Wake { ext_in_free_pass, solved_in_apply, ext_and_solved };
+  const Wake how = GENERATE(Wake::ext_in_free_pass, Wake::solved_in_apply, Wake::ext_and_solved);
+  pmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
+  configure_sleep_bank(ob.bank, fs, 40.0);
+  configure_sleep_bank(twin.bank, fs, 40.0);
+  const double e_sleep = 1e-12;
+  REQUIRE(ob.bank.set_sleep(e_sleep) == pm::Status::ok);
+  ob.bank.set_state(0, 0.0, 1e-7);
+  int below_at = -1;
+  REQUIRE(run_until_asleep(ob.bank, 200000, below_at, e_sleep) > 0);
+  // Asleep with no effort: stays asleep, reports an empty audit.
   ob.bank.free_pass(nullptr);
-  ob.bank.apply(kick);
-  CHECK_FALSE(ob.bank.asleep());
-  CHECK(ob.bank.flow_end(0) == Catch::Approx(y00 * 0.5).epsilon(1e-6));
+  ob.bank.apply<true>(nullptr);
+  CHECK(ob.bank.asleep());
+  CHECK(ob.bank.last_audit().port_work == 0.0);
+  // A tiny injection (far below the quiet threshold) and/or a solved effort.
+  const double tiny = 1e-6 * ob.bank.quiet_effort(0);
+  const double ext[2] = {how == Wake::solved_in_apply ? 0.0 : tiny, 0.0};
+  const double eff[2] = {0.0, how == Wake::ext_in_free_pass ? 0.0 : 0.5};
+  for (int k = 0; k < 3; ++k) {
+    const double e0 = ob.bank.energy();
+    ob.bank.free_pass(k == 0 ? ext : nullptr);
+    twin.bank.free_pass(k == 0 ? ext : nullptr);
+    if (k == 0) CHECK(ob.bank.asleep() == (how == Wake::solved_in_apply));
+    for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_free(p) == twin.bank.flow_free(p));
+    ob.bank.apply<true>(k == 0 ? eff : nullptr);
+    twin.bank.apply(k == 0 ? eff : nullptr);
+    CHECK_FALSE(ob.bank.asleep());
+    for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_end(p) == twin.bank.flow_end(p));
+    const auto& au = ob.bank.last_audit();
+    const double err = (ob.bank.energy() - e0) - (au.port_work - au.dissipated);
+    const double denom = std::fmax(ob.bank.energy(), std::fabs(au.port_work) + au.dissipated);
+    INFO("step " << k << ": dE " << ob.bank.energy() - e0 << ", port work " << au.port_work);
+    CHECK(std::fabs(err) <= 1e-12 * denom);
+  }
+}
+
+// ADR-0001 section 8 (corrected): the default quiet threshold of port p is the effort
+// that puts the sleep energy into its driving point in one step from rest,
+// sqrt(2 E_sleep / (T Y0_pp)); each port has its own.
+TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on the hold", "[mode][sleep]") {
+  const double fs = 48000.0;
+  const double T = 1.0 / fs;
+  const double e_sleep = 1e-10;
+  auto make = [&](pmtest::OwnedBank<double>& ob, double sigma) {
+    for (int n = 0; n < 6; ++n) {
+      pm::ModeCoeffs c;
+      REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), sigma, 0.02, fs, c) == pm::Status::ok);
+      ob.bank.set_mode(n, c);
+      ob.bank.set_weight(0, n, std::sin((n + 1) * kPi * 0.3));
+      ob.bank.set_weight(1, n, 1e-3 * std::sin((n + 1) * kPi * 0.7));  // a weak port
+    }
+    ob.bank.prepare();
+    REQUIRE(ob.bank.set_sleep(e_sleep, 0.01) == pm::Status::ok);
+  };
+  pmtest::OwnedBank<double> a(6, 2, fs);
+  make(a, 2.0);
+  for (int p = 0; p < 2; ++p) {
+    const double expect = std::sqrt(2.0 * e_sleep / (T * a.bank.Y0(p, p)));
+    CHECK(a.bank.quiet_effort(p) == Catch::Approx(expect).epsilon(1e-14));
+  }
+  CHECK(a.bank.quiet_effort(1) > 500.0 * a.bank.quiet_effort(0));
+  // One step of exactly the threshold effort from rest stores E_sleep, minus the step's
+  // own dissipation (the stored fraction per mode is 1 - T Sigma / Delta <= 1).
+  for (int p = 0; p < 2; ++p) {
+    pmtest::OwnedBank<double> fresh(6, 2, fs);
+    make(fresh, 2.0);
+    double e[2] = {0.0, 0.0};
+    e[p] = fresh.bank.quiet_effort(p);
+    fresh.bank.free_pass(e);
+    fresh.bank.apply(nullptr);
+    INFO("port " << p << ": stored " << fresh.bank.energy() / e_sleep << " E_sleep");
+    CHECK(fresh.bank.energy() <= e_sleep * (1.0 + 1e-12));
+    CHECK(fresh.bank.energy() > 0.999 * e_sleep);
+  }
+  // Effect on the hold, on heavily damped banks at rest: a kick of 1.5 x port 0's
+  // threshold marks its control period active (the hold restarts) even though the
+  // energy has decayed below E_sleep by the next tick; 0.9 x does not; and 1.5 x port 0's
+  // threshold is quiet on port 1, whose own threshold is far higher.
+  int slept[3] = {-1, -1, -1};
+  for (int which = 0; which < 3; ++which) {
+    pmtest::OwnedBank<double> ob(6, 2, fs);
+    make(ob, 2000.0);
+    const double thr0 = ob.bank.quiet_effort(0);
+    for (int k = 0; k < 4000 && slept[which] < 0; ++k) {
+      double e[2] = {0.0, 0.0};
+      if (k == 69) {
+        if (which == 0) e[0] = 1.5 * thr0;
+        if (which == 1) e[0] = 0.9 * thr0;
+        if (which == 2) e[1] = 1.5 * thr0;
+      }
+      ob.bank.free_pass(e);
+      ob.bank.apply(nullptr);
+      if ((k + 1) % pm::kControlPeriod == 0) {
+        if (k == 95) CHECK(ob.bank.energy() < e_sleep);  // the energy test alone would pass
+        ob.bank.control_tick();
+      }
+      if (ob.bank.asleep()) slept[which] = k;
+    }
+  }
+  REQUIRE(slept[1] > 0);
+  CHECK(slept[0] == slept[1] + 3 * pm::kControlPeriod);  // hold restarted at the tick after the kick
+  CHECK(slept[2] == slept[1]);
+  // An explicit threshold overrides the default; a negative one restores it.
+  const double def0 = a.bank.quiet_effort(0);
+  REQUIRE(a.bank.set_quiet_effort(0, 0.25 * def0) == pm::Status::ok);
+  CHECK(a.bank.quiet_effort(0) == 0.25 * def0);
+  REQUIRE(a.bank.set_sleep(4.0 * e_sleep, 0.01) == pm::Status::ok);  // override survives
+  CHECK(a.bank.quiet_effort(0) == 0.25 * def0);
+  REQUIRE(a.bank.set_quiet_effort(0, -1.0) == pm::Status::ok);
+  CHECK(a.bank.quiet_effort(0) == Catch::Approx(2.0 * def0).epsilon(1e-14));
+  CHECK(a.bank.set_quiet_effort(2, 1.0) == pm::Status::invalid_argument);
+  CHECK(a.bank.set_quiet_effort(0, std::nan("")) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refused", "[mode][sleep]") {
+  const double fs = 96000.0;
+  auto arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 1));
+  pm::ModalBank<float> bank;
+  CHECK(bank.set_sleep(1e-12) == pm::Status::not_ready);  // before init: no fs, no ports
+  REQUIRE(bank.init(*arena, 4, 1, fs) == pm::Status::ok);
+  configure_sleep_bank(bank, fs, 40.0);
+  CHECK(bank.set_sleep(1e-12, -0.01) == pm::Status::invalid_argument);
+  CHECK(bank.set_sleep(std::nan(""), 0.05) == pm::Status::invalid_argument);
+  CHECK_FALSE(bank.sleep_enabled());
+  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  CHECK(bank.sleep_hold_ticks() == 150);  // 50 ms at the bank's 96 kHz
+  bank.set_state(0, 0.0, 1e-4);
+  int below_at = -1;
+  REQUIRE(run_until_asleep(bank, static_cast<int>(2.0 * fs), below_at, 1e-12) > 0);
+  // Re-initializing makes a fresh bank: awake, sleep disabled, unlocked.
+  arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 1));
+  REQUIRE(bank.init(*arena, 4, 1, 48000.0) == pm::Status::ok);
+  CHECK_FALSE(bank.asleep());
+  CHECK_FALSE(bank.sleep_enabled());
+  CHECK_FALSE(bank.sleep_locked());
+  CHECK(bank.sleep_hold_ticks() == 75);
+  // A locked bank never sleeps, even with sleep enabled before the lock, and refuses to
+  // enable it afterwards.
+  configure_sleep_bank(bank, 48000.0, 40.0);
+  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  bank.set_sleep_locked(true);
+  CHECK(bank.sleep_locked());
+  for (int k = 0; k < 20000; ++k) {  // at rest: an unlocked bank would sleep after 50 ms
+    bank.free_pass(nullptr);
+    bank.apply(nullptr);
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(bank.control_tick() == 0.0);
+  }
+  CHECK_FALSE(bank.asleep());
+  CHECK(bank.set_sleep(1e-12) == pm::Status::invalid_argument);
+  CHECK(bank.set_sleep(0.0) == pm::Status::ok);  // disabling is always allowed
+  CHECK_FALSE(bank.sleep_enabled());
+  bank.set_sleep_locked(false);
+  CHECK(bank.set_sleep(1e-12) == pm::Status::ok);
+  // Disabling sleep wakes a sleeping bank (its state is zero, so nothing changes).
+  REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
+  REQUIRE(bank.set_sleep(0.0) == pm::Status::ok);
+  CHECK_FALSE(bank.asleep());
 }

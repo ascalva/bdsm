@@ -2,32 +2,58 @@
 
     pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
 
-``--hq`` renders at twice the sample rate and decimates (DESIGN.md "HQ mode").
+``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
+telemetry stays at the internal rate, which the .npz records as ``fs``.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 
 from .midi import read_midi
-from .scene import load_scene, scene_events
+from .scene import FS_RANGE_HZ, SceneError, SceneEvent, load_scene, scene_events
 from .wav import write_wav
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pmrender", description=__doc__.splitlines()[0])
     p.add_argument("scene", type=Path, help="scene JSON file")
-    p.add_argument("--midi", type=Path, default=None, help="Standard MIDI File with notes")
+    p.add_argument(
+        "--midi",
+        type=Path,
+        default=None,
+        help="Standard MIDI File with notes; the render lasts at least to its last event "
+        "plus the scene's tail_s",
+    )
     p.add_argument("--out", type=Path, required=True, help="output WAV path")
-    p.add_argument("--fs", type=int, default=None, help="sample rate (default: scene or 48000)")
-    p.add_argument("--hq", action="store_true", help="render at 2x and decimate")
-    p.add_argument("--duration", type=float, default=None, help="override duration in seconds")
+    p.add_argument(
+        "--fs",
+        type=int,
+        default=None,
+        help=f"sample rate, {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz (default: scene or 48000)",
+    )
+    p.add_argument(
+        "--hq", action="store_true", help="render at 2x and decimate the audio (telemetry stays 2x)"
+    )
+    p.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        help="render exactly this many seconds (overrides the scene and the MIDI length)",
+    )
     p.add_argument("--bits", type=int, choices=(16, 24, 32), default=32, help="WAV sample format")
-    p.add_argument("--telemetry", type=Path, default=None, help="write telemetry to this .npz")
+    p.add_argument(
+        "--telemetry",
+        type=Path,
+        default=None,
+        help="write telemetry to this .npz, sampled at the internal rate (2x fs with --hq) "
+        "and stored with it as 'fs'",
+    )
     p.add_argument("--spectrogram", type=Path, default=None, help="write a spectrogram PNG")
     return p
 
@@ -35,29 +61,62 @@ def build_parser() -> argparse.ArgumentParser:
 def render_scene(
     scene: dict, midi_path: Path | None, fs: int, hq: bool = False, duration_s: float | None = None
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Render to (frames x channels) float64 audio and a telemetry dict."""
+    """Render to (frames x channels) float64 audio at fs and a telemetry dict.
+
+    Length: ``duration_s`` when given (``--duration``); else the scene's render.duration_s,
+    extended to the last MIDI event + tail_s when there is MIDI; else the last event +
+    tail_s. Events at or after the last frame cannot sound, and are reported on stderr.
+
+    Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
+    (a 0-d integer array) so a saved .npz says how to read it.
+    """
     from . import engine
 
     midi = read_midi(midi_path) if midi_path is not None else None
     events = scene_events(scene, midi)
     render_cfg = scene.get("render", {})
+    tail_s = float(render_cfg.get("tail_s", 3.0))
     if duration_s is None:
-        duration_s = render_cfg.get("duration_s")
-    if duration_s is None:
-        last = max((e.time_s for e in events), default=0.0)
-        duration_s = last + float(render_cfg.get("tail_s", 3.0))
+        scene_s = render_cfg.get("duration_s")
+        if scene_s is None:
+            duration_s = max((e.time_s for e in events), default=0.0) + tail_s
+        elif midi is not None and midi.events:
+            duration_s = max(float(scene_s), midi.duration_s + tail_s)
+        else:
+            duration_s = float(scene_s)
     channels = int(render_cfg.get("channels", 2))
     internal_fs = 2 * fs if hq else fs
+    _warn_late_events(events, internal_fs, duration_s)
     audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels)
     if hq:
         audio = engine.decimate_by_two(audio)
+    telemetry["fs"] = np.array(internal_fs)
     return audio, telemetry
 
 
+def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) -> None:
+    """Report events the renderer would apply at or after the last frame (no effect)."""
+    frames = round(duration_s * fs)
+    late = [e for e in events if round(e.time_s * fs) >= frames - 1]
+    if late:
+        print(
+            f"pmrender: warning: {len(late)} event(s) at or after the last frame are dropped "
+            f"(the render ends at {duration_s:.3f} s, the last event is at "
+            f"{late[-1].time_s:.3f} s); raise render.duration_s or --duration",
+            file=sys.stderr,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    scene = load_scene(args.scene)
-    fs = args.fs or int(scene.get("render", {}).get("fs", 48000))
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        scene = load_scene(args.scene)
+    except SceneError as e:
+        parser.error(f"{args.scene}: {e}")
+    fs = args.fs if args.fs is not None else int(scene.get("render", {}).get("fs", 48000))
+    if not FS_RANGE_HZ[0] <= fs <= FS_RANGE_HZ[1]:
+        parser.error(f"--fs must be {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz, got {fs}")
     audio, telemetry = render_scene(scene, args.midi, fs, hq=args.hq, duration_s=args.duration)
     write_wav(args.out, audio, fs, bits=args.bits)
     if args.telemetry is not None:

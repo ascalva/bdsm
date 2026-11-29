@@ -10,6 +10,9 @@
 //   f_i+  = ftilde_i + sum_j Y_ij e_j - G_i delta
 //
 // with delta = v_b+ - v_b.
+//
+// The bank never sleeps inside a Cluster (ADR-0001 section 8: sleep for Craig-Bampton
+// components is M3 work); Cluster::prepare() locks it.
 
 #include <cmath>
 #include <cstddef>
@@ -25,22 +28,28 @@ template <class T>
 class CBString {
  public:
   static constexpr int kMaxInterior = ModalBank<T>::kMaxPorts - 1;
+  /// prepare() requires the mass matrix's Schur complement S > kSchurTolerance * M_bb.
+  static constexpr double kSchurTolerance = 1e-6;
 
+  /// Arena bytes init() uses (exactly). A string with no interior port still gets one
+  /// slot per boundary array.
   static std::size_t required_bytes(int modes, int interior_ports) noexcept {
-    const auto pi = static_cast<std::size_t>(interior_ports);
+    const auto pi = static_cast<std::size_t>(interior_ports > 0 ? interior_ports : 1);
     return ModalBank<T>::required_bytes(modes, interior_ports + 1) + 3 * Arena::bytes_for<double>(pi);
   }
 
   Status init(Arena& arena, int modes, int interior_ports, double fs) noexcept {
-    if (interior_ports < 0 || interior_ports > kMaxInterior) return Status::invalid_argument;
+    if (interior_ports < 0 || interior_ports > kMaxInterior || !(fs > 0.0)) return Status::invalid_argument;
     pi_ = interior_ports;
-    if (Status s = bank_.init(arena, modes, interior_ports + 1, fs); s != Status::ok) return s;
-    const auto pi = static_cast<std::size_t>(interior_ports);
-    psi_ = arena.alloc<double>(pi > 0 ? pi : 1);
-    G_ = arena.alloc<double>(pi > 0 ? pi : 1);
-    ftilde_ = arena.alloc<double>(pi > 0 ? pi : 1);
-    if (arena.failed()) return Status::out_of_memory;
     T_ = 1.0 / fs;
+    m_bb_ = k_bb_ = schur_mass_ = residual_mass_ = Z_ = R0_ = 0.0;
+    reset_boundary();
+    if (Status s = bank_.init(arena, modes, interior_ports + 1, fs); s != Status::ok) return s;
+    const auto pi = static_cast<std::size_t>(interior_ports > 0 ? interior_ports : 1);
+    psi_ = arena.alloc<double>(pi);
+    G_ = arena.alloc<double>(pi);
+    ftilde_ = arena.alloc<double>(pi);
+    if (arena.failed()) return Status::out_of_memory;
     return Status::ok;
   }
 
@@ -58,15 +67,30 @@ class CBString {
   void set_psi(int i, double psi) noexcept { psi_[static_cast<std::size_t>(i)] = psi; }
   [[nodiscard]] double psi(int i) const noexcept { return psi_[static_cast<std::size_t>(i)]; }
 
-  /// Recompute Y0 and the boundary constants. Fails (Status::unstable) if the boundary
-  /// impedance is not positive, which would mean inconsistent Craig-Bampton matrices.
+  /// Recompute Y0 and the boundary constants. Returns Status::unstable unless the
+  /// Craig-Bampton matrices are passive (ADR-0001 3.3): every modal mass m_n > 0, the
+  /// mass matrix positive definite, i.e. its Schur complement
+  /// S = M_bb - sum_n M_qb,n^2 / m_n > kSchurTolerance * M_bb (from the values the bank
+  /// stores), and K_bb >= 0. The discrete residual mass M_bb - Y_bb / T and the boundary
+  /// impedance Z then exceed S / T > 0; they are checked as well.
   Status prepare() noexcept {
     bank_.prepare();
     const int b = beta_port();
+    bool masses_ok = true;
+    double coupled = 0.0;  // sum_n M_qb,n^2 / m_n
+    for (int n = 0; n < bank_.modes(); ++n) {
+      const double m = bank_.mass(n);
+      const double w = bank_.weight(b, n);
+      masses_ok = masses_ok && m > 0.0;
+      coupled += w * w / m;
+    }
+    schur_mass_ = m_bb_ - coupled;
     const double ybb = bank_.Y0(b, b);
     residual_mass_ = m_bb_ - ybb / T_;
     Z_ = residual_mass_ / T_ + 0.25 * k_bb_ * T_;
     for (int i = 0; i < pi_; ++i) G_[static_cast<std::size_t>(i)] = bank_.Y0(b, i) / T_ - psi(i);
+    if (!masses_ok || !(m_bb_ > 0.0) || !(schur_mass_ > kSchurTolerance * m_bb_)) return Status::unstable;
+    if (!(k_bb_ >= 0.0) || !std::isfinite(k_bb_)) return Status::unstable;
     if (!(residual_mass_ > 0.0) || !(Z_ > 0.0)) return Status::unstable;
     return Status::ok;
   }
@@ -124,7 +148,11 @@ class CBString {
   [[nodiscard]] double R0() const noexcept { return R0_; }
   [[nodiscard]] double G(int i) const noexcept { return G_[static_cast<std::size_t>(i)]; }
   [[nodiscard]] double ftilde(int i) const noexcept { return ftilde_[static_cast<std::size_t>(i)]; }
+  /// Discrete boundary residual mass M_bb - Y_bb / T [kg] (what Z uses).
   [[nodiscard]] double residual_mass() const noexcept { return residual_mass_; }
+  /// Schur complement of the Craig-Bampton mass matrix, M_bb - sum_n M_qb,n^2 / m_n [kg]:
+  /// the mass the truncated modes leave at the boundary. Positive iff M is positive definite.
+  [[nodiscard]] double schur_mass() const noexcept { return schur_mass_; }
   [[nodiscard]] double boundary_mass() const noexcept { return m_bb_; }
   [[nodiscard]] double boundary_stiffness() const noexcept { return k_bb_; }
   [[nodiscard]] double u_b() const noexcept { return u_b_; }
@@ -136,12 +164,22 @@ class CBString {
   [[nodiscard]] double flow_end(int i) const noexcept { return bank_.flow_end(i) + psi(i) * v_b_; }
 
   /// H = 1/2 vhat^T M vhat + 1/2 qhat^T K qhat (ADR-0001 3.2).
-  [[nodiscard]] double energy() const noexcept {
+  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
     const double coupling = bank_.flow_end(beta_port());  // sum_n M_qb,n v_n
     return bank_.energy() + v_b_ * coupling + 0.5 * m_bb_ * v_b_ * v_b_ + 0.5 * k_bb_ * u_b_ * u_b_;
   }
 
-  void reset_boundary() noexcept { u_b_ = v_b_ = v_b_now_ = 0.0; }
+  /// Set the boundary displacement u_b [m] and velocity v_b [m/s]. On an attached string
+  /// they must equal w times the host port's displacement and velocity (ADR-0001 3.4);
+  /// Cluster::sync_boundaries() sets them that way.
+  void set_boundary_state(double displacement_m, double velocity_mps) noexcept PM_NONBLOCKING {
+    u_b_ = displacement_m;
+    v_b_ = velocity_mps;
+    v_b_now_ = velocity_mps;
+  }
+  /// Boundary at rest (u_b = v_b = 0). On a string attached to a moving host, follow it
+  /// with Cluster::sync_boundaries().
+  void reset_boundary() noexcept PM_NONBLOCKING { set_boundary_state(0.0, 0.0); }
 
  private:
   ModalBank<T> bank_;
@@ -149,6 +187,7 @@ class CBString {
   double T_ = 1.0 / 48000.0;
   double m_bb_ = 0.0;
   double k_bb_ = 0.0;
+  double schur_mass_ = 0.0;
   double residual_mass_ = 0.0;
   double Z_ = 0.0;
   double R0_ = 0.0;

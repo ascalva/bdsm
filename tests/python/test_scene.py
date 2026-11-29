@@ -1,0 +1,242 @@
+"""Scene schema and validation: one packaged schema, a hand fallback with the same limits."""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+import pytest
+
+import pmtools
+from pmtools.render import scene as S
+
+REPO = Path(__file__).resolve().parents[2]
+PACKAGE_SCHEMA = Path(pmtools.__file__).resolve().parent / "render" / "scene.schema.json"
+SCENES = sorted((REPO / "scenes").glob("*.json"))
+
+
+def test_scenes_schema_is_a_copy_of_the_packaged_schema() -> None:
+    """The package copy is the source of truth (it ships in the wheel); the scenes/ copy
+    must match it byte for byte. Fix a failure by copying the package file over."""
+    scenes_copy = REPO / "scenes" / "schema" / "scene.schema.json"
+    assert PACKAGE_SCHEMA.read_bytes() == scenes_copy.read_bytes()
+
+
+def test_packaged_schema_loads_and_is_a_valid_schema() -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = S.load_schema()
+    jsonschema.Draft202012Validator.check_schema(schema)
+    assert schema["properties"]["schema"]["const"] == S.SCHEMA_ID
+
+
+def test_schema_limits_match_the_hand_validation() -> None:
+    schema = S.load_schema()
+    then = schema["properties"]["assembly"]["allOf"][0]["then"]["properties"]
+    event = schema["properties"]["events"]["items"]["properties"]
+    render = schema["properties"]["render"]["properties"]
+
+    def span(p: dict) -> tuple[int, int]:
+        return (p["minimum"], p["maximum"])
+
+    assert span(then["note"]) == S.NOTE_RANGE
+    assert span(then["unison"]) == S.UNISON_RANGE
+    assert tuple(then["precision"]["enum"]) == S.PRECISIONS
+    assert tuple(schema["properties"]["assembly"]["properties"]["type"]["enum"]) == S.ASSEMBLY_TYPES
+    assert span(event["note"]) == S.MIDI_RANGE
+    assert span(event["velocity"]) == S.MIDI_RANGE
+    assert tuple(event["type"]["enum"]) == S.EVENT_TYPES
+    assert span(render["channels"]) == S.CHANNELS_RANGE
+    assert span(render["fs"]) == S.FS_RANGE_HZ
+
+
+def test_fs_floor_keeps_every_fundamental_below_the_mode_limit() -> None:
+    """crit02: at the lowest schema rate every key still has its first mode below
+    0.45 fs, where T1 holds (and below Nyquist, so the key builds)."""
+    import pmcore
+
+    fs = float(S.FS_RANGE_HZ[0])
+    for note in range(S.NOTE_RANGE[0], S.NOTE_RANGE[1] + 1):
+        spec = pmcore.default_piano_key(note, fs)
+        assert spec.strings[0].mode_freq(1) < 0.45 * fs, note
+        pmcore.StringKey(spec)  # builds (C8 did not at the old 8000 Hz floor)
+
+
+@pytest.mark.parametrize("path", SCENES, ids=lambda p: p.name)
+def test_reference_scenes_validate(path: Path) -> None:
+    scene = S.load_scene(path)
+    S.validate_scene_basic(scene)
+
+
+def _c4() -> dict:
+    return json.loads((REPO / "scenes" / "string_key_c4.json").read_text())
+
+
+def _with(path: str, value, base: dict | None = None) -> dict:
+    """A copy of base (default: the C4 scene) with the dotted path set (DELETE removes)."""
+    scene = copy.deepcopy(base if base is not None else _c4())
+    *parents, last = path.split(".")
+    obj = scene
+    for p in parents:
+        obj = obj[int(p)] if isinstance(obj, list) else obj.setdefault(p, {})
+    if value is DELETE:
+        del obj[last]
+    elif isinstance(obj, list):
+        obj[int(last)] = value
+    else:
+        obj[last] = value
+    return scene
+
+
+DELETE = object()
+STRIKE = {"time_s": 0.0, "type": "strike"}
+
+GOOD = {
+    "c4": _c4(),
+    "minimal string_key": {
+        "schema": "pm-scene/1",
+        "name": "k",
+        "assembly": {"type": "string_key", "note": 21},
+    },
+    "unison 3, double, overrides": _with(
+        "assembly",
+        {
+            "type": "string_key",
+            "note": 108,
+            "unison": 3,
+            "precision": "double",
+            "output_gain": 2.0,
+            "hammer": {"mass_kg": 0.01},
+        },
+    ),
+    "strike by speed": _with("events", [{**STRIKE, "speed_mps": 2.0}]),
+    "strike at velocity 1": _with("events", [{**STRIKE, "velocity": 1}]),
+    "note_on velocity 0": _with("events", [{"time_s": 1.0, "type": "note_on", "velocity": 0}]),
+    "note_off, other note": _with("events", [{"time_s": 1, "type": "note_off", "note": 127}]),
+    "integral float note": _with("assembly.note", 60.0),
+    "fs floor": _with("render.fs", 22050),
+    "fs ceiling": _with("render.fs", 384000),
+    "mono, no tail": _with("render", {"channels": 1, "tail_s": 0}),
+    "silence with extra assembly fields": {
+        "schema": "pm-scene/1",
+        "name": "s",
+        "assembly": {"type": "silence", "anything": 1},
+    },
+}
+
+BAD = {
+    "schema id": _with("schema", "nope"),
+    "no name": _with("name", DELETE),
+    "empty name": _with("name", ""),
+    "unknown top-level field": _with("extra", 1),
+    "unknown assembly type": _with("assembly.type", "piano"),
+    "no note": _with("assembly.note", DELETE),
+    "note 20": _with("assembly.note", 20),
+    "note 109": _with("assembly.note", 109),
+    "note as text": _with("assembly.note", "60"),
+    "note as bool": _with("assembly.note", True),
+    "unison 0": _with("assembly.unison", 0),
+    "unison 4": _with("assembly.unison", 4),
+    "unison 100000": _with("assembly.unison", 100000),
+    "unison 1.5": _with("assembly.unison", 1.5),
+    "precision": _with("assembly.precision", "half"),
+    "output_gain 0": _with("assembly.output_gain", 0),
+    "unknown assembly field": _with("assembly.notes", 60),
+    "string group not an object": _with("assembly.string", [1]),
+    "events not a list": _with("events", {"time_s": 0}),
+    "event without time": _with("events", [{"type": "note_on", "velocity": 10}]),
+    "negative time": _with("events", [{"time_s": -1, "type": "note_on", "velocity": 10}]),
+    "event type": _with("events", [{"time_s": 0, "type": "hit", "velocity": 10}]),
+    "event note 128": _with("events", [{**STRIKE, "velocity": 9, "note": 128}]),
+    "velocity 128": _with("events", [{"time_s": 0, "type": "note_on", "velocity": 128}]),
+    "speed 0": _with("events", [{**STRIKE, "speed_mps": 0}]),
+    "unknown event field": _with("events", [{**STRIKE, "velocity": 9, "gain": 1}]),
+    "strike with neither": _with("events", [STRIKE]),
+    "strike at velocity 0": _with("events", [{**STRIKE, "velocity": 0}]),
+    "duration 0": _with("render.duration_s", 0),
+    "negative tail": _with("render.tail_s", -1),
+    "3 channels": _with("render.channels", 3),
+    "fs 8000": _with("render.fs", 8000),
+    "fs 22049": _with("render.fs", 22049),
+    "fs 384001": _with("render.fs", 384001),
+    "fractional fs": _with("render.fs", 44100.5),
+    "unknown render field": _with("render.gain", 1),
+}
+
+
+@pytest.mark.parametrize("scene", GOOD.values(), ids=GOOD.keys())
+def test_good_scenes_pass_both_validators(scene: dict) -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    jsonschema.validate(scene, S.load_schema())
+    S.validate_scene_basic(scene)
+
+
+@pytest.mark.parametrize("scene", BAD.values(), ids=BAD.keys())
+def test_bad_scenes_fail_both_validators(scene: dict) -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(scene, S.load_schema())
+    with pytest.raises(S.SceneError):
+        S.validate_scene_basic(scene)
+    with pytest.raises(S.SceneError):
+        S.validate_scene(scene)
+
+
+def test_validate_scene_falls_back_without_jsonschema(monkeypatch) -> None:
+    """Without jsonschema (it is only a dev dependency) validate_scene still rejects what
+    the engine cannot take: a unison of 100000 used to reach the out-of-bounds read."""
+    monkeypatch.setitem(sys.modules, "jsonschema", None)  # import jsonschema -> ImportError
+    S.validate_scene(_c4())
+    for name in ("unison 100000", "note 109", "fs 8000", "strike with neither", "duration 0"):
+        with pytest.raises(S.SceneError):
+            S.validate_scene(BAD[name])
+
+
+def test_load_scene_rejects_non_finite_numbers(tmp_path: Path) -> None:
+    for literal in ("NaN", "Infinity", "-Infinity", "1e999"):
+        path = tmp_path / "bad.json"
+        path.write_text(json.dumps(_c4()).replace('"duration_s": 4.0', f'"duration_s": {literal}'))
+        with pytest.raises(S.SceneError):
+            S.load_scene(path)
+
+
+def test_scene_validation_works_outside_the_source_tree(tmp_path: Path) -> None:
+    """Only the pmtools package is installed (what the wheel ships), far from scenes/:
+    loading a scene must find the packaged schema (it looked for scenes/schema by walking
+    up from the module and raised FileNotFoundError)."""
+    pytest.importorskip("jsonschema")
+    site = tmp_path / "site"
+    src = Path(pmtools.__file__).resolve().parent
+    shutil.copytree(src, site / "pmtools", ignore=shutil.ignore_patterns("__pycache__"))
+    scene_file = tmp_path / "c4.json"
+    scene_file.write_text(json.dumps(_c4()))
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text(json.dumps(BAD["unison 100000"]))
+    code = "\n".join(
+        [
+            "import sys",
+            f"sys.path.insert(0, {str(site)!r})",
+            # -S: no site module, so the editable install's path hook is not loaded;
+            # site-packages goes last for jsonschema and its dependencies only.
+            f"sys.path.append({sysconfig.get_paths()['purelib']!r})",
+            "import jsonschema",
+            "from pmtools.render import scene",
+            f"assert scene.__file__.startswith({str(site)!r}), scene.__file__",
+            f"print(scene.load_scene({str(scene_file)!r})['name'])",
+            "try:",
+            f"    scene.load_scene({str(bad_file)!r})",
+            "except scene.SceneError as e:",
+            "    print('rejected', e)",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", code], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "string_key_c4"
+    assert lines[1].startswith("rejected $.assembly.unison"), lines

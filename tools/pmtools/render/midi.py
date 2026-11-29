@@ -119,7 +119,10 @@ def read_midi(path: str | Path) -> MidiFile:
             order += 1
         pos = end
 
-    tempos.sort()
+    # Stable sort by tick only: the implicit 120 BPM default stays first, and at equal ticks
+    # the tempo that comes later in the file wins (a file tempo at tick 0 replaces the
+    # default). Sorting the (tick, tempo) tuples would order same-tick tempos by value.
+    tempos.sort(key=lambda t: t[0])
     # Collapse to a piecewise-linear tick -> seconds map.
     segments: list[tuple[int, float, int]] = []  # (start tick, start seconds, us per quarter)
     t_s = 0.0

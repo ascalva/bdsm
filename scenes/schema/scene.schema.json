@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://pm-engine.local/schema/scene-1.json",
+  "$comment": "Source of truth: tools/pmtools/render/scene.schema.json, shipped in the pmtools package and loaded with importlib.resources. scenes/schema/scene.schema.json is a byte-identical copy for people and editors (tests/python/test_scene.py checks this). Edit the package copy, then copy it over. pmtools.render.scene.validate_scene_basic checks the same limits by hand when jsonschema is not installed.",
   "title": "pm scene",
   "description": "A renderable scene: one assembly, its parameters, optional scripted events. Tables are referenced by content hash (none yet in M0-M2).",
   "type": "object",
@@ -50,7 +51,19 @@
           "note": { "type": "integer", "minimum": 0, "maximum": 127 },
           "velocity": { "type": "integer", "minimum": 0, "maximum": 127 },
           "speed_mps": { "type": "number", "exclusiveMinimum": 0 }
-        }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "type": { "const": "strike" } }, "required": ["type"] },
+            "then": {
+              "description": "A strike needs a hammer speed or a velocity of at least 1 (velocity 0 strikes nothing). speed_mps wins when both are given.",
+              "anyOf": [
+                { "required": ["speed_mps"] },
+                { "required": ["velocity"], "properties": { "velocity": { "minimum": 1 } } }
+              ]
+            }
+          }
+        ]
       }
     },
     "render": {
@@ -60,7 +73,12 @@
         "duration_s": { "type": "number", "exclusiveMinimum": 0 },
         "tail_s": { "type": "number", "minimum": 0 },
         "channels": { "type": "integer", "minimum": 1, "maximum": 2 },
-        "fs": { "type": "integer", "minimum": 8000, "maximum": 384000 }
+        "fs": {
+          "type": "integer",
+          "minimum": 22050,
+          "maximum": 384000,
+          "description": "Sample rate [Hz]. Strings keep modes below 0.45 fs, so 0.45 fs must stay above the highest string fundamental (C8, about 4.2 kHz); 22050 Hz is the floor."
+        }
       }
     }
   }

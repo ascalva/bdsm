@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 #include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -35,7 +36,9 @@ struct HammerSpec {
   [[nodiscard]] ContactLaw felt_law() const noexcept {
     return ContactLaw::from_reference(felt_force_1mm_n, 1e-3, felt_alpha, felt_lambda_s_m);
   }
-  /// v = v_min (v_max / v_min)^(vel / 127), DESIGN.md "Dynamics".
+  /// v = v_min (v_max / v_min)^(vel / 127), DESIGN.md "Dynamics". Real-time safe and called
+  /// from strike_velocity on the audio thread, but not marked PM_NONBLOCKING: the attribute
+  /// is part of a clang function type, and pybind11 cannot bind such a member pointer.
   [[nodiscard]] double speed_for_velocity(double midi_velocity) const noexcept {
     return v_min_mps * std::pow(v_max_mps / v_min_mps, midi_velocity / 127.0);
   }
@@ -54,11 +57,12 @@ struct StringKeySpec {
   int midi_note = 60;
   int unison = 1;
   StringPhysics strings[kMaxUnison];
+  /// Offset of each unison string's first partial [cents], applied through its tension.
   double detune_cents[kMaxUnison] = {0.0, 0.0, 0.0};
   HammerSpec hammer;
   LumpedBoardSpec board;
   double horizontal_admittance_factor = 0.1;  ///< horizontal polarization sees this x Y_segment
-  /// Frequency offset of the horizontal polarization [cents]. With none, the combination of
+  /// First-partial offset of the horizontal polarization [cents]. With none, the combination of
   /// polarizations that does not move the bridge is an exact dark mode and the aftersound
   /// never reaches the board (Weinreich's mechanism needs a small mistuning).
   double polarization_detune_cents = 0.0;
@@ -87,7 +91,51 @@ class StringKey {
   static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;
   static constexpr int kInterior = 2;  // hammer port, pickup port
 
+  /// The first field of spec that init() rejects, as a short name ("unison", "fs",
+  /// "hammer.felt", "strings", ...), or nullptr when spec is valid. Off the audio thread.
+  /// strings and detune_cents are read only below a unison already checked to be in
+  /// [1, kMaxUnison]. "strings" covers physics out of range (string_physics_valid) and a
+  /// polarization whose fundamental is not below min(max_freq_hz, 0.45 fs).
+  static const char* invalid_field(const StringKeySpec& spec) noexcept {
+    if (spec.unison < 1 || spec.unison > kMaxUnison) return "unison";
+    if (!finite_positive(spec.fs)) return "fs";
+    const HammerSpec& hs = spec.hammer;
+    if (!finite_positive(hs.mass_kg)) return "hammer.mass_kg";
+    // felt_force_1mm_n, felt_alpha and felt_lambda_s_m, through the law they make.
+    const ContactLaw law = hs.felt_law();
+    if (!law.valid() || !std::isfinite(law.k) || !std::isfinite(law.c) || !std::isfinite(law.alpha))
+      return "hammer.felt";
+    if (!inside_unit(hs.strike_position)) return "hammer.strike_position";
+    if (!(hs.horizontal_fraction >= 0.0 && hs.horizontal_fraction <= 1.0))
+      return "hammer.horizontal_fraction";
+    if (!finite_positive(hs.v_min_mps)) return "hammer.v_min_mps";
+    if (!finite_positive(hs.v_max_mps)) return "hammer.v_max_mps";
+    if (!finite_positive(hs.catch_distance_m)) return "hammer.catch_distance_m";
+    const LumpedBoardSpec& bs = spec.board;
+    ModeCoeffs bc;
+    if (!finite_positive(bs.mass_kg) || !std::isfinite(bs.resistance_kg_s) ||
+        !std::isfinite(bs.stiffness_n_m) ||
+        design_physical_mode(bs.mass_kg, bs.resistance_kg_s, bs.stiffness_n_m, spec.fs, bc) != Status::ok)
+      return "board";
+    if (!(spec.horizontal_admittance_factor >= 0.0) || !std::isfinite(spec.horizontal_admittance_factor))
+      return "horizontal_admittance_factor";
+    if (!std::isfinite(spec.polarization_detune_cents)) return "polarization_detune_cents";
+    if (!inside_unit(spec.pickup_position)) return "pickup_position";
+    if (!std::isfinite(spec.output_gain)) return "output_gain";
+    for (int i = 0; i < spec.unison; ++i) {
+      if (!std::isfinite(spec.detune_cents[i])) return "detune_cents";
+      for (int pol = 0; pol < 2; ++pol) {
+        const StringPhysics sp = polarized(spec, i, pol);
+        if (!string_physics_valid(sp) || string_mode_count(sp, spec.fs) < 1) return "strings";
+      }
+    }
+    return nullptr;
+  }
+
+  /// Arena bytes init() needs for spec, or 0 when spec is invalid (invalid_field(spec)
+  /// names a field; init() then returns invalid_argument without touching the arena).
   static std::size_t required_bytes(const StringKeySpec& spec) noexcept {
+    if (invalid_field(spec) != nullptr) return 0;
     std::size_t b = ModalBank<T>::required_bytes(1, 1) * 2;
     for (int i = 0; i < spec.unison; ++i)
       for (int pol = 0; pol < 2; ++pol)
@@ -96,9 +144,16 @@ class StringKey {
     return b + 4 * Arena::kAlign;
   }
 
-  /// Build the key in the arena. Off the audio thread.
+  /// Build the key in the arena. Off the audio thread. An invalid spec (invalid_field)
+  /// returns invalid_argument before the arena or this key is touched; out_of_memory means
+  /// the arena is too small, and leaves the key not ready().
   Status init(Arena& arena, const StringKeySpec& spec) noexcept {
-    if (spec.unison < 1 || spec.unison > kMaxUnison || !(spec.fs > 0.0)) return Status::invalid_argument;
+    if (invalid_field(spec) != nullptr) return Status::invalid_argument;
+    ready_ = false;
+    caught_ = false;
+    max_balance_error_ = 0.0;
+    prev_gross_ = 0.0;
+    for (int& c : contacts_) c = -1;
     spec_ = spec;
     const double fs = spec.fs;
     // Board: one mode at the segment port.
@@ -142,6 +197,7 @@ class StringKey {
       const Term row[3] = {{ph, 1.0},
                            {cluster_.string_port(sv, 0), -std::cos(theta)},
                            {cluster_.string_port(sh, 0), -std::sin(theta)}};
+      // The felt law was validated above, so only a full contact table fails here.
       contacts_[i] = cluster_.add_contact(row, spec.hammer.felt_law());
       if (contacts_[i] < 0) return Status::out_of_memory;
     }
@@ -152,21 +208,41 @@ class StringKey {
     return Status::ok;
   }
 
-  /// Throw the hammer at the strings with speed v [m/s]: it starts a gap of two samples
-  /// of travel below them, so the first contact step has a zero force at its start.
-  void strike(double speed_mps) noexcept {
+  /// Throw the hammer at the strings with speed v [m/s]. All unison contacts share one
+  /// rigid hammer (d_i = x_H - y_i at string i's strike point), so the throw moves that
+  /// hammer: every d_i shifts by the same amount, and the nearest string ends a gap of two
+  /// samples of travel above it, so the first contact step has a zero force at its start.
+  /// Strings still ringing at other heights keep their offsets (from rest, all d_i are
+  /// equal and each ends at -gap). Audio thread (note-on). Returns false and changes
+  /// nothing when the key is not ready() or speed_mps is not finite and positive.
+  bool strike(double speed_mps) noexcept PM_NONBLOCKING {
+    if (!ready_ || !(speed_mps > 0.0) || !std::isfinite(speed_mps)) return false;
     const double gap = 2.0 * speed_mps / spec_.fs;
-    for (int i = 0; i < spec_.unison; ++i) cluster_.set_contact_compression(contacts_[i], -gap);
+    double dmax = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < spec_.unison; ++i)
+      dmax = std::fmax(dmax, cluster_.contact_state(contacts_[i]).compression);
+    for (int i = 0; i < spec_.unison; ++i) {
+      const double d = cluster_.contact_state(contacts_[i]).compression;
+      cluster_.set_contact_compression(contacts_[i], d - dmax - gap);
+    }
     hammer_.set_state(0, 0.0, speed_mps);
     caught_ = false;
+    return true;
   }
-  void strike_velocity(double midi_velocity) noexcept {
-    strike(spec_.hammer.speed_for_velocity(midi_velocity));
+  /// strike() at the hammer speed of a MIDI velocity (HammerSpec::speed_for_velocity).
+  bool strike_velocity(double midi_velocity) noexcept PM_NONBLOCKING {
+    return strike(spec_.hammer.speed_for_velocity(midi_velocity));
   }
 
-  /// Render n samples into out (nullable) and the telemetry buffers (nullable).
+  /// Render n samples into out (nullable) and the telemetry buffers (nullable). A key that
+  /// is not ready() renders silence into out and leaves the telemetry untouched.
   template <bool Audit = false>
   void process(float* out, int n, const KeyTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
+    if (!ready_) {
+      if (out != nullptr)
+        for (int k = 0; k < n; ++k) out[k] = 0.0f;
+      return;
+    }
     for (int k = 0; k < n; ++k) {
       double e0 = 0.0;
       if constexpr (Audit) e0 = cluster_.energy();
@@ -199,29 +275,49 @@ class StringKey {
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return cluster_.newton_failures(); }
   [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return cluster_.newton_iterations(); }
   [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
-  [[nodiscard]] int string_modes(int i) const noexcept { return strings_[2 * i].bank().modes(); }
+  /// Modes per polarization of unison string i; 0 when i is outside [0, spec().unison) or
+  /// the key is not ready().
+  [[nodiscard]] int string_modes(int i) const noexcept {
+    return (ready_ && in_unison(i)) ? strings_[2 * i].bank().modes() : 0;
+  }
+  /// Precondition: 0 <= unison_index < spec().unison, polarization 0 (vertical) or 1.
   [[nodiscard]] const CBString<T>& string(int unison_index, int polarization) const noexcept {
     return strings_[2 * unison_index + polarization];
   }
   [[nodiscard]] const ModalBank<T>& hammer() const noexcept { return hammer_; }
   [[nodiscard]] const ModalBank<T>& board() const noexcept { return board_; }
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
-  [[nodiscard]] int contact_id(int unison_index) const noexcept { return contacts_[unison_index]; }
-
-  /// The string physics of unison string i after detuning.
-  static StringPhysics tuned(const StringKeySpec& spec, int i) noexcept {
-    StringPhysics sp = spec.strings[i];
-    sp.tension_n *= std::pow(2.0, 2.0 * spec.detune_cents[i] / 1200.0);  // f0 ~ sqrt(T)
-    return sp;
+  /// Cluster contact of unison string i, or -1 when i is outside [0, spec().unison).
+  [[nodiscard]] int contact_id(int unison_index) const noexcept {
+    return in_unison(unison_index) ? contacts_[unison_index] : -1;
   }
-  /// ... and of its polarization (0 vertical, 1 horizontal, offset by polarization_detune_cents).
+
+  /// The string physics of unison string i after detuning: retensioned so that its stiff
+  /// first partial moves by detune_cents[i] (string_detuned). For i outside
+  /// [0, kMaxUnison) there is no string: the result has a NaN tension, keeps no mode and
+  /// is rejected.
+  static StringPhysics tuned(const StringKeySpec& spec, int i) noexcept {
+    if (i < 0 || i >= kMaxUnison) {
+      StringPhysics none;
+      none.tension_n = std::numeric_limits<double>::quiet_NaN();
+      return none;
+    }
+    return string_detuned(spec.strings[i], spec.detune_cents[i]);
+  }
+  /// ... and of its polarization (0 vertical, 1 horizontal: first partial a further
+  /// polarization_detune_cents up).
   static StringPhysics polarized(const StringKeySpec& spec, int i, int pol) noexcept {
-    StringPhysics sp = tuned(spec, i);
-    if (pol == 1) sp.tension_n *= std::pow(2.0, 2.0 * spec.polarization_detune_cents / 1200.0);
-    return sp;
+    const StringPhysics sp = tuned(spec, i);
+    return pol == 1 ? string_detuned(sp, spec.polarization_detune_cents) : sp;
   }
 
  private:
+  static bool finite_positive(double x) noexcept { return std::isfinite(x) && x > 0.0; }
+  static bool inside_unit(double x) noexcept { return x > 0.0 && x < 1.0; }
+  // spec_.unison <= kMaxUnison always holds; the explicit bound lets compilers prove the
+  // array accesses in range (gcc -Warray-bounds).
+  [[nodiscard]] bool in_unison(int i) const noexcept { return i >= 0 && i < kMaxUnison && i < spec_.unison; }
+
   static Cluster<T>::Capacity capacity(const StringKeySpec& spec) noexcept {
     typename Cluster<T>::Capacity cap;
     cap.banks = 2;

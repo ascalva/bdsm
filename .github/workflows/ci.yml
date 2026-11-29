@@ -12,10 +12,18 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
+# CMake reads it from the environment even for project()'s compiler check, so a job
+# without ccache would fail at configure time.
 env:
   CMAKE_GENERATOR: Ninja
-  CMAKE_CXX_COMPILER_LAUNCHER: ccache
   UV_PYTHON: "3.12"
+
+# bash -eo pipefail on every OS: a command that fails inside a pipe (cmake | tee,
+# wget | bash, git ls-files | xargs) fails its step instead of taking the last command's status.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   lint:
@@ -29,8 +37,8 @@ jobs:
         run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
       - name: ruff
         run: |
-          uv run --only-group dev ruff check tools tests/python
-          uv run --only-group dev ruff format --check tools tests/python
+          uv run --only-group dev ruff check tools tests/python bench
+          uv run --only-group dev ruff format --check tools tests/python bench
       - name: clang-tidy (core)
         run: |
           CXX=clang++-18 cmake --preset dev -DPM_BUILD_BENCH=OFF
@@ -48,6 +56,8 @@ jobs:
           - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
           - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v4
       - uses: hendrikmuhs/ccache-action@v1.2
@@ -60,7 +70,6 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ninja
       - name: Configure
-        shell: bash
         run: |
           if [ -n "${{ matrix.generator }}" ]; then export CMAKE_GENERATOR="${{ matrix.generator }}"; unset CMAKE_CXX_COMPILER_LAUNCHER; fi
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
@@ -72,6 +81,8 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v4
       - uses: hendrikmuhs/ccache-action@v1.2
@@ -84,6 +95,8 @@ jobs:
 
   rtsan:
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v4
       - uses: hendrikmuhs/ccache-action@v1.2
@@ -93,12 +106,15 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build lsb-release wget software-properties-common gnupg
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 20
-      - run: CXX=clang++-20 cmake --preset rtsan
+      # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
+      - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
       - run: ctest --preset rtsan
 
   double-audits:
     runs-on: ubuntu-24.04
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v4
       - uses: hendrikmuhs/ccache-action@v1.2

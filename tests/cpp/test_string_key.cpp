@@ -1,0 +1,544 @@
+// StringKey (the M2 key): spec validation before anything is built, string mode counts
+// against the sample rate, strike() on keys that cannot take it, restrikes of ringing
+// unison strings (one rigid hammer), and the tuning of the default key table.
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <string>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/string_key.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/denormal.hpp"
+
+#include "test_util.hpp"
+
+namespace {
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+/// A key with its own arena (bytes = 0: exactly required_bytes(spec)).
+template <class T>
+struct OwnedKey {
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::StringKey<T>> key = std::make_unique<pm::StringKey<T>>();
+  pm::Status status = pm::Status::not_ready;
+  explicit OwnedKey(const pm::StringKeySpec& spec, std::size_t bytes = 0) {
+    arena = std::make_unique<pm::HeapArena>(bytes != 0 ? bytes : pm::StringKey<T>::required_bytes(spec));
+    status = key->init(*arena, spec);
+  }
+};
+
+std::string invalid_field(const pm::StringKeySpec& spec) {
+  const char* f = pm::StringKey<float>::invalid_field(spec);
+  return f != nullptr ? f : "(valid)";
+}
+
+/// Heap spec, as the Python bindings hold it.
+std::unique_ptr<pm::StringKeySpec> c4_spec(int unison) {
+  auto spec = std::make_unique<pm::StringKeySpec>(pm::default_piano_key(60, 48000.0));
+  spec->unison = unison;
+  return spec;
+}
+
+/// init() must reject the spec before it touches the arena or the key.
+void check_rejected(const pm::StringKeySpec& spec, const std::string& field) {
+  INFO("expected field " << field);
+  CHECK(invalid_field(spec) == field);
+  CHECK(pm::StringKey<float>::required_bytes(spec) == 0);
+  CHECK(pm::StringKey<double>::required_bytes(spec) == 0);
+  pm::HeapArena arena(std::size_t{1} << 20);
+  auto key = std::make_unique<pm::StringKey<float>>();
+  CHECK(key->init(arena, spec) == pm::Status::invalid_argument);
+  CHECK(arena.used() == 0);
+  CHECK_FALSE(key->ready());
+  CHECK(key->string_modes(0) == 0);
+}
+
+/// The StringKey topology built from its parts (board, hammer, 2 x unison CB strings, one
+/// felt contact per string, the backcheck), with its own re-throw of the hammer:
+///   rigid: the one hammer moves, every compression shifts by the same amount and the
+///          largest ends at -gap (the strings keep their offsets);
+///   reset: every contact is set to -gap on its own (what strike() used to do).
+struct PartsKey {
+  enum class Throw { rigid, reset };
+  pm::StringKeySpec spec;
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::ModalBank<double> board, hammer;
+  pm::CBString<double> strings[2 * pm::StringKeySpec::kMaxUnison];
+  pm::Cluster<double> cluster;
+  int contacts[pm::StringKeySpec::kMaxUnison] = {-1, -1, -1};
+  bool caught = false;
+
+  explicit PartsKey(const pm::StringKeySpec& s) : spec(s) {
+    const double fs = s.fs;
+    const int u = s.unison;
+    arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(s));
+    pm::ModeCoeffs mc;
+    REQUIRE(board.init(*arena, 1, 1, fs) == pm::Status::ok);
+    REQUIRE(pm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs,
+                                     mc) == pm::Status::ok);
+    board.set_mode(0, mc);
+    board.set_weight(0, 0, 1.0);
+    board.prepare();
+    REQUIRE(hammer.init(*arena, 1, 1, fs) == pm::Status::ok);
+    REQUIRE(pm::design_rigid_body(s.hammer.mass_kg, fs, mc) == pm::Status::ok);
+    hammer.set_mode(0, mc);
+    hammer.set_weight(0, 0, 1.0);
+    hammer.prepare();
+    const double pos[2] = {s.hammer.strike_position, s.pickup_position};
+    for (int i = 0; i < u; ++i) {
+      for (int pol = 0; pol < 2; ++pol) {
+        const pm::StringPhysics sp = pm::StringKey<double>::polarized(s, i, pol);
+        pm::CBString<double>& str = strings[2 * i + pol];
+        REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
+        REQUIRE(pm::configure_cb_string(str, sp, pos) == pm::Status::ok);
+      }
+    }
+    const pm::Cluster<double>::Capacity cap{.banks = 2,
+                                            .strings = 2 * u,
+                                            .ports = 1 + 2 * u,
+                                            .junctions = 0,
+                                            .contacts = u,
+                                            .terms = 3 * u,
+                                            .host_ports = 1};
+    REQUIRE(cluster.init(*arena, cap, fs) == pm::Status::ok);
+    const int ib = cluster.add_bank(&board);
+    const int ih = cluster.add_bank(&hammer);
+    const double wh = std::sqrt(s.horizontal_admittance_factor);
+    const int ph = cluster.bank_port(ih, 0);  // one solver port for the one hammer
+    const double h = s.hammer.horizontal_fraction;
+    const double theta = std::atan2(h, 1.0 - h);
+    for (int i = 0; i < u; ++i) {
+      const int sv = cluster.add_string(&strings[2 * i], ib, 0, 1.0);
+      const int sh = cluster.add_string(&strings[2 * i + 1], ib, 0, wh);
+      const pm::Term row[3] = {{ph, 1.0},
+                               {cluster.string_port(sv, 0), -std::cos(theta)},
+                               {cluster.string_port(sh, 0), -std::sin(theta)}};
+      contacts[i] = cluster.add_contact(row, s.hammer.felt_law());
+      REQUIRE(contacts[i] >= 0);
+    }
+    REQUIRE(cluster.prepare() == pm::Status::ok);
+    for (int i = 0; i < u; ++i) cluster.set_contact_compression(contacts[i], -s.hammer.catch_distance_m);
+  }
+
+  [[nodiscard]] double compression(int i) const { return cluster.contact_state(contacts[i]).compression; }
+  [[nodiscard]] double force(int i) const { return cluster.contact_state(contacts[i]).force; }
+
+  void rethrow(double v, Throw how) {
+    const double gap = 2.0 * v / spec.fs;
+    double dmax = -kInf;
+    for (int i = 0; i < spec.unison; ++i) dmax = std::fmax(dmax, compression(i));
+    for (int i = 0; i < spec.unison; ++i)
+      cluster.set_contact_compression(contacts[i], how == Throw::rigid ? compression(i) - dmax - gap : -gap);
+    hammer.set_state(0, 0.0, v);
+    caught = false;
+  }
+
+  void step() {
+    cluster.step();
+    if (caught || hammer.velocity(0) >= 0.0) return;
+    for (int i = 0; i < spec.unison; ++i)
+      if (compression(i) > -spec.hammer.catch_distance_m) return;
+    hammer.set_state(0, 0.0, 0.0);
+    caught = true;
+  }
+};
+
+}  // namespace
+
+// ------------------------------------------------------------------ mode counts (crit02)
+
+TEST_CASE("string_mode_count keeps no mode when the fundamental does not fit", "[string_key][modes]") {
+  pm::StringPhysics s;
+  s.tension_n = pm::string_tension_for_f0(s, 4000.0);
+  REQUIRE(pm::string_mode_freq(s, 1) > 0.45 * 8000.0);
+  CHECK(pm::string_mode_count(s, 8000.0) == 0);
+  CHECK(pm::string_mode_count(s, 48000.0) >= 1);
+  s.max_freq_hz = 0.9 * pm::string_mode_freq(s, 1);
+  CHECK(pm::string_mode_count(s, 48000.0) == 0);
+  s.max_freq_hz = 16000.0;
+  s.max_modes = 0;
+  CHECK(pm::string_mode_count(s, 48000.0) == 0);
+  s.max_modes = 96;
+  for (double fs : {0.0, -48000.0, kNaN, kInf}) CHECK(pm::string_mode_count(s, fs) == 0);
+  s.tension_n = -1.0;  // no finite frequency
+  CHECK(pm::string_mode_count(s, 48000.0) == 0);
+  // The kept modes are exactly those below min(max_freq_hz, 0.45 fs), up to the cap.
+  pm::StringPhysics c4 = pm::default_piano_key(60, 48000.0).strings[0];
+  for (double fs : {44100.0, 48000.0, 96000.0}) {
+    const int n = pm::string_mode_count(c4, fs);
+    const double limit = std::fmin(c4.max_freq_hz, 0.45 * fs);
+    REQUIRE(n >= 1);
+    CHECK(pm::string_mode_freq(c4, n) < limit);
+    CHECK((n == c4.max_modes || pm::string_mode_freq(c4, n + 1) >= limit));
+  }
+}
+
+TEST_CASE("a key whose fundamental is not below 0.45 fs is rejected before anything is built",
+          "[string_key][modes]") {
+  const pm::StringKeySpec c8 = pm::default_piano_key(108, 8000.0);
+  CHECK(pm::string_mode_count(c8.strings[0], 8000.0) == 0);
+  check_rejected(c8, "strings");
+  // At 8 kHz a key builds exactly when every string's fundamental is below 3600 Hz:
+  // the top three keys do not (A#7 and up), A7 does.
+  const double fs = 8000.0;
+  int rejected = 0;
+  for (int note = 21; note <= 108; ++note) {
+    const pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+    bool fits = true;
+    for (int i = 0; i < spec.unison; ++i)
+      for (int pol = 0; pol < 2; ++pol)
+        fits = fits && pm::string_mode_freq(pm::StringKey<float>::polarized(spec, i, pol), 1) < 0.45 * fs;
+    OwnedKey<float> k(spec, std::size_t{1} << 20);
+    INFO("note " << note);
+    CHECK(k.status == (fits ? pm::Status::ok : pm::Status::invalid_argument));
+    if (!fits) {
+      ++rejected;
+      CHECK(k.arena->used() == 0);
+      CHECK_FALSE(k.key->ready());
+    }
+  }
+  CHECK(rejected == 3);
+  CHECK(OwnedKey<float>(pm::default_piano_key(105, fs)).status == pm::Status::ok);
+}
+
+TEST_CASE("all 88 keys build at 44.1, 48 and 96 kHz with every mode below the limit", "[string_key][modes]") {
+  for (double fs : {44100.0, 48000.0, 96000.0}) {
+    for (int note = 21; note <= 108; ++note) {
+      const pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+      INFO("fs " << fs << " note " << note);
+      CHECK(invalid_field(spec) == "(valid)");
+      OwnedKey<float> k(spec);
+      REQUIRE(k.status == pm::Status::ok);
+      for (int i = 0; i < spec.unison; ++i) {
+        const pm::StringPhysics sp = pm::StringKey<float>::polarized(spec, i, 0);
+        const int n = k.key->string_modes(i);
+        CHECK(n >= 1);
+        CHECK(n == pm::string_mode_count(sp, fs));
+        CHECK(pm::string_mode_freq(sp, n) < std::fmin(sp.max_freq_hz, 0.45 * fs));
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ validation (conf29, conf14)
+
+TEST_CASE("unison outside [1, 3] is rejected without reading past the spec arrays",
+          "[string_key][validation]") {
+  for (int unison : {0, -1, 4, 100000, INT_MAX, INT_MIN}) {
+    INFO("unison " << unison);
+    check_rejected(*c4_spec(unison), "unison");
+  }
+  // Only the first `unison` strings and detunes are read.
+  auto spec = c4_spec(2);
+  spec->strings[2].tension_n = kNaN;
+  spec->detune_cents[2] = kNaN;
+  CHECK(invalid_field(*spec) == "(valid)");
+  CHECK(OwnedKey<float>(*spec).status == pm::Status::ok);
+  spec->unison = 3;
+  CHECK(invalid_field(*spec) == "detune_cents");
+  spec->detune_cents[2] = 0.0;
+  CHECK(invalid_field(*spec) == "strings");
+}
+
+TEST_CASE("string_modes and contact_id are bounds-checked", "[string_key][validation]") {
+  OwnedKey<float> k(*c4_spec(1));
+  REQUIRE(k.status == pm::Status::ok);
+  const pm::StringKeySpec& spec = k.key->spec();
+  CHECK(k.key->string_modes(0) ==
+        pm::string_mode_count(pm::StringKey<float>::polarized(spec, 0, 0), spec.fs));
+  CHECK(k.key->string_modes(0) > 0);
+  for (int i : {1, 2, 3, 6, -1, 1000, INT_MAX, INT_MIN}) {
+    INFO("index " << i);
+    CHECK(k.key->string_modes(i) == 0);
+    CHECK(k.key->contact_id(i) == -1);
+  }
+  CHECK(k.key->contact_id(0) >= 0);
+  OwnedKey<float> k3(*c4_spec(3));
+  REQUIRE(k3.status == pm::Status::ok);
+  for (int i = 0; i < 3; ++i) CHECK(k3.key->string_modes(i) > 0);
+  CHECK(k3.key->string_modes(3) == 0);
+  // No string past the table: tuned() of a bad index is not a string.
+  CHECK(pm::string_mode_count(pm::StringKey<float>::tuned(spec, 3), 48000.0) == 0);
+  CHECK(pm::string_mode_count(pm::StringKey<float>::tuned(spec, -1), 48000.0) == 0);
+}
+
+TEST_CASE("init rejects out-of-range spec fields before touching the arena", "[string_key][validation]") {
+  struct Case {
+    const char* field;
+    std::function<void(pm::StringKeySpec&)> set;
+  };
+  const Case cases[] = {
+      {"fs", [](pm::StringKeySpec& s) { s.fs = 0.0; }},
+      {"fs", [](pm::StringKeySpec& s) { s.fs = -48000.0; }},
+      {"fs", [](pm::StringKeySpec& s) { s.fs = kInf; }},
+      {"fs", [](pm::StringKeySpec& s) { s.fs = kNaN; }},
+      {"hammer.mass_kg", [](pm::StringKeySpec& s) { s.hammer.mass_kg = 0.0; }},
+      {"hammer.mass_kg", [](pm::StringKeySpec& s) { s.hammer.mass_kg = kInf; }},
+      {"hammer.mass_kg", [](pm::StringKeySpec& s) { s.hammer.mass_kg = kNaN; }},
+      {"hammer.strike_position", [](pm::StringKeySpec& s) { s.hammer.strike_position = 0.0; }},
+      {"hammer.strike_position", [](pm::StringKeySpec& s) { s.hammer.strike_position = 1.0; }},
+      {"hammer.strike_position", [](pm::StringKeySpec& s) { s.hammer.strike_position = kNaN; }},
+      {"hammer.horizontal_fraction", [](pm::StringKeySpec& s) { s.hammer.horizontal_fraction = -0.1; }},
+      {"hammer.horizontal_fraction", [](pm::StringKeySpec& s) { s.hammer.horizontal_fraction = kNaN; }},
+      {"hammer.v_min_mps", [](pm::StringKeySpec& s) { s.hammer.v_min_mps = 0.0; }},
+      {"hammer.v_max_mps", [](pm::StringKeySpec& s) { s.hammer.v_max_mps = kInf; }},
+      {"hammer.catch_distance_m", [](pm::StringKeySpec& s) { s.hammer.catch_distance_m = -0.01; }},
+      {"board", [](pm::StringKeySpec& s) { s.board.mass_kg = 0.0; }},
+      {"board", [](pm::StringKeySpec& s) { s.board.mass_kg = -1.0; }},
+      {"board", [](pm::StringKeySpec& s) { s.board.mass_kg = kNaN; }},
+      {"board", [](pm::StringKeySpec& s) { s.board.resistance_kg_s = -1.0; }},
+      {"board", [](pm::StringKeySpec& s) { s.board.stiffness_n_m = kInf; }},
+      {"board", [](pm::StringKeySpec& s) { s.board.stiffness_n_m = 1e15; }},  // resonance above Nyquist
+      {"horizontal_admittance_factor", [](pm::StringKeySpec& s) { s.horizontal_admittance_factor = -0.1; }},
+      {"polarization_detune_cents", [](pm::StringKeySpec& s) { s.polarization_detune_cents = kNaN; }},
+      {"pickup_position", [](pm::StringKeySpec& s) { s.pickup_position = 0.0; }},
+      {"pickup_position", [](pm::StringKeySpec& s) { s.pickup_position = 1.0; }},
+      {"pickup_position", [](pm::StringKeySpec& s) { s.pickup_position = 1.5; }},
+      {"pickup_position", [](pm::StringKeySpec& s) { s.pickup_position = kNaN; }},
+      {"output_gain", [](pm::StringKeySpec& s) { s.output_gain = kInf; }},
+      {"detune_cents", [](pm::StringKeySpec& s) { s.detune_cents[1] = kInf; }},
+      {"strings", [](pm::StringKeySpec& s) { s.strings[0].tension_n = -1.0; }},
+      {"strings", [](pm::StringKeySpec& s) { s.strings[1].length_m = 0.0; }},
+      {"strings", [](pm::StringKeySpec& s) { s.strings[2].youngs_pa = -2e11; }},
+      {"strings", [](pm::StringKeySpec& s) { s.strings[0].b1 = -0.5; }},
+      {"strings", [](pm::StringKeySpec& s) { s.strings[0].max_modes = 0; }},
+      {"strings", [](pm::StringKeySpec& s) { s.strings[0].winding_mass_kg_m = kNaN; }},
+  };
+  CHECK(invalid_field(*c4_spec(3)) == "(valid)");
+  for (const Case& c : cases) {
+    auto spec = c4_spec(3);
+    c.set(*spec);
+    check_rejected(*spec, c.field);
+  }
+}
+
+TEST_CASE("an invalid felt law is invalid_argument; only a small arena is out_of_memory",
+          "[string_key][validation]") {
+  const std::function<void(pm::HammerSpec&)> bad_felt[] = {
+      [](pm::HammerSpec& h) { h.felt_alpha = 0.8; },
+      [](pm::HammerSpec& h) { h.felt_alpha = kNaN; },
+      [](pm::HammerSpec& h) { h.felt_alpha = 1e6; },  // d_ref^alpha underflows: k = inf
+      [](pm::HammerSpec& h) { h.felt_force_1mm_n = 0.0; },
+      [](pm::HammerSpec& h) { h.felt_force_1mm_n = kInf; },
+      [](pm::HammerSpec& h) { h.felt_lambda_s_m = -0.1; },
+      [](pm::HammerSpec& h) { h.felt_lambda_s_m = kInf; },
+  };
+  for (const auto& set : bad_felt) {
+    auto spec = c4_spec(3);
+    set(spec->hammer);
+    check_rejected(*spec, "hammer.felt");
+  }
+  // A valid spec in an arena that is too small: a real arena failure.
+  auto spec = c4_spec(3);
+  const std::size_t bytes = pm::StringKey<float>::required_bytes(*spec);
+  REQUIRE(bytes > 0);
+  OwnedKey<float> small(*spec, bytes / 2);
+  CHECK(small.status == pm::Status::out_of_memory);
+  CHECK_FALSE(small.key->ready());
+  OwnedKey<float> exact(*spec, bytes);
+  CHECK(exact.status == pm::Status::ok);
+  CHECK(exact.key->ready());
+}
+
+// ------------------------------------------------------------------ strike guards (conf19)
+
+TEST_CASE("strike is ignored on a key that is not ready and for a speed that is not finite and positive",
+          "[string_key][strike]") {
+  auto idle = std::make_unique<pm::StringKey<double>>();  // never initialized
+  CHECK_FALSE(idle->strike(2.0));
+  CHECK_FALSE(idle->strike_velocity(64.0));
+  float out[16];
+  for (float& x : out) x = 1.0f;
+  idle->process(out, 16);
+  for (float x : out) CHECK(x == 0.0f);
+
+  auto spec = c4_spec(3);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  const double rest = -spec->hammer.catch_distance_m;
+  for (double v : {0.0, -1.0, kNaN, kInf, -kInf}) {
+    INFO("speed " << v);
+    CHECK_FALSE(k.key->strike(v));
+    CHECK(k.key->hammer().velocity(0) == 0.0);
+    for (int i = 0; i < 3; ++i)
+      CHECK(k.key->cluster().contact_state(k.key->contact_id(i)).compression == rest);
+  }
+  CHECK_FALSE(k.key->strike_velocity(kNaN));
+  CHECK(k.key->strike_velocity(64.0));
+  CHECK(k.key->hammer().velocity(0) == spec->hammer.speed_for_velocity(64.0));
+}
+
+// ------------------------------------------------------------------ restrikes (crit00)
+
+// All unison contacts share one rigid hammer: d_i = x_H - y_i at string i's strike point.
+// A restrike moves that hammer, so the d_i differences (the strings' offsets) must survive.
+TEST_CASE("strike moves the one rigid hammer and keeps the unison strings' offsets", "[string_key][strike]") {
+  pm::DenormalGuard guard;
+  auto spec = c4_spec(3);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::StringKey<double>& key = *k.key;
+  const auto d = [&key](int i) { return key.cluster().contact_state(key.contact_id(i)).compression; };
+  // From rest all contacts sit at -catch_distance, so the first strike puts each string
+  // two samples of travel away (what a per-contact reset gives too).
+  const double v1 = spec->hammer.speed_for_velocity(127.0);
+  REQUIRE(key.strike(v1));
+  for (int i = 0; i < 3; ++i) CHECK(d(i) == Catch::Approx(-2.0 * v1 / spec->fs).epsilon(1e-12));
+  key.process(nullptr, static_cast<int>(0.45 * spec->fs));
+  double before[3];
+  for (int i = 0; i < 3; ++i) before[i] = d(i);
+  const double spread = *std::max_element(before, before + 3) - *std::min_element(before, before + 3);
+  REQUIRE(spread > 1e-4);  // the ringing strings sit at different heights (0.1 mm and more)
+
+  const double v2 = spec->hammer.speed_for_velocity(20.0);
+  REQUIRE(key.strike(v2));
+  double after[3];
+  for (int i = 0; i < 3; ++i) after[i] = d(i);
+  CHECK(*std::max_element(after, after + 3) == Catch::Approx(-2.0 * v2 / spec->fs).epsilon(1e-9));
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      INFO("strings " << i << ", " << j);
+      CHECK(after[i] - after[j] == Catch::Approx(before[i] - before[j]).margin(1e-15));
+    }
+  CHECK(key.hammer().velocity(0) == v2);
+}
+
+// A vel-127 strike of a unison-3 C4, 0.45 s of ringing, then a vel-20 restrike: each
+// string's impulse over the next 10 ms must match the same key re-thrown as one rigid
+// hammer. Resetting each contact on its own (the old strike) gets them badly wrong.
+TEST_CASE("a restrike of a ringing unison matches a rigid-hammer reference", "[string_key][strike]") {
+  pm::DenormalGuard guard;
+  auto spec = c4_spec(3);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::StringKey<double>& key = *k.key;
+  PartsKey rigid(*spec), reset(*spec);
+  const double v1 = spec->hammer.speed_for_velocity(127.0);
+  REQUIRE(key.strike(v1));
+  rigid.rethrow(v1, PartsKey::Throw::rigid);
+  reset.rethrow(v1, PartsKey::Throw::rigid);
+  const int ring = static_cast<int>(0.45 * spec->fs);
+  key.process(nullptr, ring);
+  for (int n = 0; n < ring; ++n) {
+    rigid.step();
+    reset.step();
+  }
+  // The parts are the key: same state before the restrike.
+  for (int i = 0; i < 3; ++i) {
+    INFO("string " << i);
+    CHECK(rigid.compression(i) == key.cluster().contact_state(key.contact_id(i)).compression);
+    CHECK(reset.compression(i) == rigid.compression(i));
+  }
+
+  const double v2 = spec->hammer.speed_for_velocity(20.0);
+  REQUIRE(key.strike(v2));
+  rigid.rethrow(v2, PartsKey::Throw::rigid);
+  reset.rethrow(v2, PartsKey::Throw::reset);
+  double imp_key[3] = {0, 0, 0}, imp_rigid[3] = {0, 0, 0}, imp_reset[3] = {0, 0, 0};
+  int onset_key[3] = {-1, -1, -1}, onset_rigid[3] = {-1, -1, -1};
+  const int window = static_cast<int>(0.01 * spec->fs);
+  for (int n = 0; n < window; ++n) {
+    key.process(nullptr, 1);
+    rigid.step();
+    reset.step();
+    for (int i = 0; i < 3; ++i) {
+      const double fk = key.cluster().contact_state(key.contact_id(i)).force;
+      imp_key[i] += fk / spec->fs;
+      imp_rigid[i] += rigid.force(i) / spec->fs;
+      imp_reset[i] += reset.force(i) / spec->fs;
+      if (onset_key[i] < 0 && fk > 0.0) onset_key[i] = n;
+      if (onset_rigid[i] < 0 && rigid.force(i) > 0.0) onset_rigid[i] = n;
+    }
+  }
+  double worst_reset = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    INFO("string " << i << ": impulse key " << 1e3 * imp_key[i] << " mN s, rigid " << 1e3 * imp_rigid[i]
+                   << ", reset " << 1e3 * imp_reset[i] << "; onset key " << onset_key[i] << ", rigid "
+                   << onset_rigid[i]);
+    REQUIRE(imp_rigid[i] > 0.0);
+    CHECK(imp_key[i] == Catch::Approx(imp_rigid[i]).epsilon(1e-9));
+    CHECK(onset_key[i] == onset_rigid[i]);
+    worst_reset = std::fmax(worst_reset, std::fabs(imp_reset[i] / imp_rigid[i] - 1.0));
+  }
+  // The scenario tells the two apart: resetting each contact moves some string's
+  // excitation by far more than the tolerance above (3.5x for the middle string at M2).
+  CHECK(worst_reset > 0.25);
+  CHECK(key.newton_failures() == 0);
+}
+
+// ------------------------------------------------------------------ tuning (conf30)
+
+TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked", "[string_key][tuning]") {
+  pm::StringPhysics s;  // C4-like plain steel
+  s.tension_n = pm::string_tension_for_f1(s, 261.6255653005986);
+  CHECK(pm::string_mode_freq(s, 1) == Catch::Approx(261.6255653005986).epsilon(1e-13));
+  CHECK(s.tension_n < pm::string_tension_for_f0(s, 261.6255653005986));  // stiffness supplies the rest
+  CHECK(pm::string_bending_term_n(s) ==
+        Catch::Approx(pm::string_inharmonicity(s) * s.tension_n).epsilon(1e-13));
+  // A winding sized for f1 at a given tension.
+  pm::StringPhysics w;
+  w.length_m = 1.9;
+  w.core_diameter_m = 1.5e-3;
+  w.tension_n = 1700.0;
+  w.winding_mass_kg_m = pm::string_mu_for_f1(w, 29.135) - pm::string_mu(w);
+  REQUIRE(w.winding_mass_kg_m > 0.0);
+  CHECK(pm::string_mode_freq(w, 1) == Catch::Approx(29.135).epsilon(1e-13));
+  // Detuning moves f1 by exactly the asked cents (B follows the tension); 0 is the identity.
+  for (double c : {-3.0, -1.0, 0.3, 1.0, 3.0, 100.0}) {
+    INFO("cents " << c);
+    const pm::StringPhysics d = pm::string_detuned(s, c);
+    CHECK(pmtest::cents(pm::string_mode_freq(d, 1), pm::string_mode_freq(s, 1)) ==
+          Catch::Approx(c).margin(1e-9));
+    CHECK(pm::string_bending_term_n(d) == pm::string_bending_term_n(s));
+  }
+  CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
+}
+
+// The default table tunes every string's first partial f1 = f0 sqrt(1 + B), not the
+// flexible f0, to equal temperament with A4 = 440 Hz; unison and polarization detunes are
+// offsets of f1 in cents.
+TEST_CASE("every default key's first partial is equal-tempered, A4 = 440 Hz", "[string_key][tuning]") {
+  double worst_et = 0.0, worst_detune = 0.0;
+  for (int note = 21; note <= 108; ++note) {
+    const pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+    const double et = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    INFO("note " << note);
+    CHECK(pm::midi_note_hz(note) == Catch::Approx(et).epsilon(1e-14));
+    const double f1 = pm::string_mode_freq(spec.strings[0], 1);
+    const double err = pmtest::cents(f1, et);
+    worst_et = std::fmax(worst_et, std::fabs(err));
+    CHECK(std::fabs(err) < 0.01);
+    // Layout: one string up to E1, two up to F#2, three from G2; wound strings are F#2
+    // and down (the bass break sits between F#2 and G2).
+    CHECK(spec.unison == (note < 29 ? 1 : (note < 43 ? 2 : 3)));
+    CHECK((spec.strings[0].winding_mass_kg_m > 0.0) == (note <= 42));
+    const double detune[3] = {0.0, spec.unison >= 2 ? 1.0 : 0.0, spec.unison >= 3 ? -1.0 : 0.0};
+    for (int i = 0; i < spec.unison; ++i) {
+      CHECK(spec.detune_cents[i] == detune[i]);
+      const double fi = pm::string_mode_freq(pm::StringKey<float>::tuned(spec, i), 1);
+      const double fh = pm::string_mode_freq(pm::StringKey<float>::polarized(spec, i, 1), 1);
+      const double e_unison = pmtest::cents(fi, et) - spec.detune_cents[i];
+      const double e_pol = pmtest::cents(fh, fi) - spec.polarization_detune_cents;
+      worst_detune = std::fmax(worst_detune, std::fmax(std::fabs(e_unison), std::fabs(e_pol)));
+      CHECK(std::fabs(e_unison) < 0.01);
+      CHECK(std::fabs(e_pol) < 1e-6);
+    }
+  }
+  INFO("worst first-partial error " << worst_et << " cents, worst detune error " << worst_detune << " cents");
+  CHECK(worst_et < 1e-6);
+  CHECK(worst_detune < 1e-6);
+}
