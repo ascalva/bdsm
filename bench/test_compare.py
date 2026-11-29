@@ -129,6 +129,16 @@ def test_an_aggregates_only_file_is_compared_through_its_medians() -> None:
     assert rc == 0 and "-20.0%" in out and "1 benchmark(s) compared" in out, out
 
 
+def test_a_file_mixing_iteration_rows_and_aggregates_compares_every_benchmark() -> None:
+    # With --benchmark_report_aggregates_only, Google Benchmark still writes the iteration
+    # rows of a benchmark that has fewer than two successful repetitions (Repetitions(1), or
+    # repetitions that errored), so one file can hold both kinds of row.
+    current = [*_aggregates("BM_A", (90.0, 125.0, 126.0)), _iteration("BM_B", 200.0)]
+    base = [_iteration("BM_A", 100.0), _iteration("BM_B", 200.0)]
+    rc, out = _run(base, current, strict=True)
+    assert rc == 1 and "+25.0%  REGRESSION" in out and "2 benchmark(s) compared" in out, out
+
+
 def test_repetitions_compare_their_median_not_the_last_row() -> None:
     # pm_bench --benchmark_repetitions=3 writes three iteration rows and the aggregates.
     times = (105.0, 104.0, 250.0)

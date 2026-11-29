@@ -3,9 +3,9 @@
     python bench/compare.py baseline.json current.json --threshold 0.15
 
 Compares real_time per benchmark, in nanoseconds whatever each file's time_unit. A
-benchmark's time is the median of its iteration rows (one row per repetition); a file
-written with --benchmark_report_aggregates_only has no iteration rows, and its median
-aggregates are used instead. Rows that errored or were skipped are not compared.
+benchmark's time is the median of its iteration rows (one row per repetition). A benchmark
+with no iteration rows (--benchmark_report_aggregates_only) uses its median aggregate
+instead. Rows that errored or were skipped are not compared.
 
 Without PM_BENCH_STRICT=1 it only reports. With PM_BENCH_STRICT=1 (a stable, dedicated
 runner) it exits non-zero on a regression above the threshold, and also when nothing could
@@ -30,21 +30,21 @@ def _real_time_ns(row: dict) -> float:
 
 
 def _load(path: Path) -> dict[str, float]:
-    """Real time [ns] per benchmark name."""
-    rows = [
-        b
-        for b in json.loads(path.read_text()).get("benchmarks", [])
-        if not b.get("error_occurred") and not b.get("skipped")
-    ]
-    iterations = [b for b in rows if b.get("run_type", "iteration") == "iteration"]
-    times: dict[str, list[float]] = {}
-    if iterations:
-        for b in iterations:
-            times.setdefault(b.get("run_name", b["name"]), []).append(_real_time_ns(b))
-    else:  # --benchmark_report_aggregates_only: the median over the repetitions
-        for b in rows:
-            if b.get("run_type") == "aggregate" and b.get("aggregate_name") == "median":
-                times.setdefault(b["run_name"], []).append(_real_time_ns(b))
+    """Real time [ns] per benchmark (its run_name)."""
+    iterations: dict[str, list[float]] = {}
+    medians: dict[str, list[float]] = {}
+    for b in json.loads(path.read_text()).get("benchmarks", []):
+        if b.get("error_occurred") or b.get("skipped"):
+            continue
+        name = b.get("run_name", b["name"])
+        if b.get("run_type", "iteration") == "iteration":
+            iterations.setdefault(name, []).append(_real_time_ns(b))
+        elif b.get("aggregate_name") == "median":
+            medians.setdefault(name, []).append(_real_time_ns(b))
+    # Per benchmark, not per file: with --benchmark_report_aggregates_only, Google Benchmark
+    # still writes the iteration rows of a benchmark with fewer than two successful
+    # repetitions, so one file can hold both kinds.
+    times = {**medians, **iterations}
     out = {name: statistics.median(t) for name, t in times.items()}
     return {name: t for name, t in out.items() if math.isfinite(t) and t > 0.0}
 
