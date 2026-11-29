@@ -97,6 +97,19 @@ def test_bad_fs_raises_value_error(fs: float) -> None:
         pmcore.StringKey(spec)
 
 
+def test_out_of_range_field_is_named_in_the_value_error() -> None:
+    spec = c4_spec()
+    spec.pickup_position = 1.5
+    with pytest.raises(ValueError, match="pickup_position"):
+        pmcore.StringKey(spec)
+    spec = c4_spec()
+    hammer = spec.hammer
+    hammer.felt_alpha = 0.8  # below 1: not a valid Hunt-Crossley exponent
+    spec.hammer = hammer
+    with pytest.raises(ValueError, match=r"hammer\.felt"):
+        pmcore.StringKey(spec)
+
+
 @pytest.mark.parametrize("key_cls", KEYS)
 def test_string_modes_index_is_bounds_checked(key_cls) -> None:
     key = key_cls(c4_spec(unison=1))

@@ -19,6 +19,9 @@ dist/
 # Generated large tables (small ones are committed under tables/)
 /tables/generated/
 
+# Agent worktrees (Claude Code)
+/.claude/worktrees/
+
 # Editors and OS
 .DS_Store
 .idea/

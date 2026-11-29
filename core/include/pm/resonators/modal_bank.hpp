@@ -268,7 +268,7 @@ class ModalBank {
       }
       wake();
     }
-    double diss = 0.0;
+    [[maybe_unused]] double diss = 0.0;  // read only by the audit
     switch (p_) {
       case 1:
         diss = has_e ? apply_loop<1, true, Audit>() : apply_loop<1, false, Audit>();
@@ -430,9 +430,9 @@ class ModalBank {
 
   template <int P, bool HasE>
   static void free_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q, const T* PM_RESTRICT v,
-                          const T* PM_RESTRICT dk, const T* PM_RESTRICT cq, const T* PM_RESTRICT y0,
-                          const T* const* PM_RESTRICT wp, const T* PM_RESTRICT ep, T h,
-                          double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+                          const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
+                          [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
+                          const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
     constexpr int L = lanes_for<P>();
     const T* PM_RESTRICT w[P];
     T e[P];
@@ -470,9 +470,9 @@ class ModalBank {
 
   template <int P, bool HasE, bool Audit>
   static double apply_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
-                             const T* PM_RESTRICT y0, const T* PM_RESTRICT dsp,
-                             const T* const* PM_RESTRICT wp, const T* PM_RESTRICT ep, T h,
-                             double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+                             [[maybe_unused]] const T* PM_RESTRICT y0,
+                             [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
+                             const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
     constexpr int L = lanes_for<P>();
     const T* PM_RESTRICT w[P];
     T e[P];
@@ -584,7 +584,7 @@ class ModalBank {
 
   template <bool Audit>
   static double update_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
-                              const T* PM_RESTRICT dsp, T h) noexcept PM_NONBLOCKING {
+                              [[maybe_unused]] const T* PM_RESTRICT dsp, T h) noexcept PM_NONBLOCKING {
     double diss = 0.0;
     for (std::size_t i = 0; i < N; ++i) {
       const T v0 = v[i];

@@ -244,7 +244,7 @@ class StringKey {
       return;
     }
     for (int k = 0; k < n; ++k) {
-      double e0 = 0.0;
+      [[maybe_unused]] double e0 = 0.0;  // read only by the audit
       if constexpr (Audit) e0 = cluster_.energy();
       cluster_.template step<Audit>();
       double caught = 0.0;

@@ -53,6 +53,9 @@ class PyStringKey {
  public:
   explicit PyStringKey(const pm::StringKeySpec& spec) {
     validate_key_spec(spec);
+    // Name the first out-of-range field instead of a bare 'init: invalid_argument'.
+    if (const char* field = pm::StringKey<T>::invalid_field(spec))
+      throw std::invalid_argument(std::string("StringKeySpec.") + field + " is out of range");
     arena_ = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
     key_ = std::make_unique<pm::StringKey<T>>();
     check(key_->init(*arena_, spec), "StringKey.init");
@@ -157,12 +160,14 @@ class PyStringKey {
 
 template <class T>
 void bind_key(py::module_& m, const char* name) {
-  py::class_<PyStringKey<T>>(m, name,
-                             "One piano key: unison strings, hammer, one bridge segment on a lumped board.\n\n"
-                             "Calls on one key are serialized (render releases the GIL and holds the key's\n"
-                             "lock); render separate keys in separate threads to run in parallel.")
+  py::class_<PyStringKey<T>>(
+      m, name,
+      "One piano key: unison strings, hammer, one bridge segment on a lumped board.\n\n"
+      "Calls on one key are serialized (render releases the GIL and holds the key's\n"
+      "lock); render separate keys in separate threads to run in parallel.")
       .def(py::init<const pm::StringKeySpec&>(), py::arg("spec"),
-           "Build the key. Raises ValueError for unison outside 1..3 or a bad fs, RuntimeError if init fails")
+           "Build the key. Raises ValueError naming the first out-of-range spec field, RuntimeError if\n"
+           "init fails")
       .def("strike", &PyStringKey<T>::strike, py::arg("speed_mps"), "Throw the hammer at the strings [m/s]")
       .def("strike_velocity", &PyStringKey<T>::strike_velocity, py::arg("midi_velocity"),
            "Strike with v = v_min (v_max/v_min)^(vel/127)")
@@ -174,8 +179,9 @@ void bind_key(py::module_& m, const char* name) {
       .def_property_readonly("max_balance_error", &PyStringKey<T>::max_balance_error)
       .def("string_modes", &PyStringKey<T>::string_modes, py::arg("unison_index") = 0,
            "Modes per polarization of unison string i (IndexError outside 0..unison-1)")
-      .def_property_readonly("spec", &PyStringKey<T>::spec,
-                             "A copy of the spec the key was built from; changing it does not change the key");
+      .def_property_readonly(
+          "spec", &PyStringKey<T>::spec,
+          "A copy of the spec the key was built from; changing it does not change the key");
 }
 
 }  // namespace
