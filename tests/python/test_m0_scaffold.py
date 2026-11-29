@@ -53,6 +53,70 @@ def test_midi_round_trip(tmp_path: Path) -> None:
         assert abs(a.time_s - b.time_s) < 1e-3
 
 
+@pytest.mark.parametrize("tempo_us", [250_000, 400_000, 500_000, 750_000, 1_000_000])
+def test_midi_round_trip_at_tempo(tmp_path: Path, tempo_us: int) -> None:
+    """Times survive a round trip at tempos faster and slower than the 120 BPM default."""
+    events = [
+        midi.MidiEvent(0.25, midi.NOTE_ON, 0, 60, 100),
+        midi.MidiEvent(1.0, midi.NOTE_OFF, 0, 60, 0),
+        midi.MidiEvent(2.5, midi.NOTE_ON, 0, 62, 90),
+    ]
+    path = tmp_path / "t.mid"
+    midi.write_midi(path, events, tempo_us=tempo_us)
+    back = midi.read_midi(path)
+    tick_s = tempo_us / (1e6 * 960)
+    assert [e.kind for e in back.events] == [e.kind for e in events]
+    for a, b in zip(back.events, events, strict=True):
+        assert abs(a.time_s - b.time_s) <= tick_s, (tempo_us, a, b)
+    assert back.duration_s == pytest.approx(2.5, abs=tick_s)
+
+
+def _smf(fmt: int, tpq: int, tracks: list[bytes]) -> bytes:
+    def track(body: bytes) -> bytes:
+        body += midi._varlen(0) + b"\xff\x2f\x00"  # end of track
+        return b"MTrk" + len(body).to_bytes(4, "big") + body
+
+    header = b"MThd" + (6).to_bytes(4, "big")
+    header += fmt.to_bytes(2, "big") + len(tracks).to_bytes(2, "big") + tpq.to_bytes(2, "big")
+    return header + b"".join(track(t) for t in tracks)
+
+
+def _tempo(delta: int, us_per_quarter: int) -> bytes:
+    return midi._varlen(delta) + b"\xff\x51\x03" + us_per_quarter.to_bytes(3, "big")
+
+
+def test_midi_format1_tempo_track(tmp_path: Path) -> None:
+    """Format 1: the tempo map lives in track 0 and applies to the note track."""
+    tpq = 480
+    # Track 0: 150 BPM from tick 0, 100 BPM from tick 960 (two quarters = 0.8 s).
+    tempo_track = _tempo(0, 400_000) + _tempo(960, 600_000)
+    notes = b"".join(
+        midi._varlen(d) + bytes(msg)
+        for d, msg in ((480, (0x90, 60, 100)), (1440, (0x80, 60, 0)), (960, (0x90, 64, 80)))
+    )
+    path = tmp_path / "fmt1.mid"
+    path.write_bytes(_smf(1, tpq, [tempo_track, notes]))
+    back = midi.read_midi(path)
+    # Tick 480 -> 0.4 s; tick 1920 -> 0.8 + 2 x 0.6 = 2.0 s; tick 2880 -> 0.8 + 4 x 0.6 = 3.2 s.
+    assert [(e.kind, e.data1) for e in back.events] == [
+        (midi.NOTE_ON, 60),
+        (midi.NOTE_OFF, 60),
+        (midi.NOTE_ON, 64),
+    ]
+    np.testing.assert_allclose([e.time_s for e in back.events], [0.4, 2.0, 3.2], atol=1e-12)
+
+
+def test_midi_same_tick_tempos_follow_file_order(tmp_path: Path) -> None:
+    """Two tempos at one tick: the later one in the file wins, whatever their values."""
+    tpq = 480
+    for first, second in ((400_000, 300_000), (300_000, 700_000)):
+        track = _tempo(0, first) + _tempo(0, second) + midi._varlen(480) + bytes((0x90, 60, 100))
+        path = tmp_path / f"same_{first}_{second}.mid"
+        path.write_bytes(_smf(0, tpq, [track]))
+        back = midi.read_midi(path)
+        assert back.events[0].time_s == pytest.approx(second / 1e6, abs=1e-12)
+
+
 def test_silence_scene_validates() -> None:
     scene = load_scene(REPO / "scenes" / "silence.json")
     assert scene["assembly"]["type"] == "silence"
