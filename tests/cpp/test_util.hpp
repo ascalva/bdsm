@@ -109,6 +109,12 @@ struct AuditRun {
   double cumulative_dissipated = 0.0;
   double max_constraint_work = 0.0;
   double prev_gross = 0.0;
+  /// Most negative step dissipation, relative to the step scale (the balance holds for an
+  /// element that books created energy as negative dissipation; this does not).
+  double min_rel_dissipation = 0.0;
+  /// Most negative per-contact actual dissipation F dd - dV, relative to the step scale:
+  /// the contacts' passivity, converged or not.
+  double min_rel_contact_dissipation = 0.0;
 
   // Balance error relative to the step's energy scale: stored energy, input and
   // dissipation, and the gross port work of this and the previous step (a rigid
@@ -123,6 +129,9 @@ struct AuditRun {
                                    std::fmax(std::fmax(au.gross_work, prev_gross), energy_floor));
     prev_gross = au.gross_work;
     max_rel_error = std::fmax(max_rel_error, std::fabs(err) / denom);
+    min_rel_dissipation = std::fmin(min_rel_dissipation, au.dissipated / denom);
+    min_rel_contact_dissipation =
+        std::fmin(min_rel_contact_dissipation, au.contact_actual_dissipated_min / denom);
     cumulative_input += au.ext_work;
     cumulative_dissipated += au.dissipated;
     max_constraint_work = std::fmax(max_constraint_work, std::fabs(au.constraint_work));

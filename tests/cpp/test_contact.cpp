@@ -1,7 +1,12 @@
 // Hunt-Crossley contact: discrete-gradient identities, Newton solver, and T3 (energy
 // balance with contacts, double build, zero Newton non-convergences).
 #include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
 #include <memory>
+#include <random>
+#include <string>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -11,6 +16,112 @@
 #include "pm/junctions/contact.hpp"
 
 #include "test_util.hpp"
+
+namespace {
+
+constexpr double kT = 1.0 / 48000.0;
+
+/// |F - Phi(x(F))| of the scalar problem F = Phi(d0, d0 + ddf - h F).
+double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+  double phi = 0.0;
+  double dphi = 0.0;
+  law.force(d0, d0 + ddf - h * F, kT, phi, dphi);
+  return std::fabs(F - phi);
+}
+
+/// The scalar root by bisection of the increasing R(F) on [0, Phi(d0 + ddf)], to the last bit.
+double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h) {
+  double hi = 0.0;
+  double dphi = 0.0;
+  law.force(d0, d0 + ddf, kT, hi, dphi);
+  double lo = 0.0;
+  for (int i = 0; i < 2000; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    if (mid <= lo || mid >= hi) break;
+    double phi = 0.0;
+    law.force(d0, d0 + ddf - h * mid, kT, phi, dphi);
+    if (mid - phi > 0.0)
+      hi = mid;
+    else
+      lo = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+/// A converged result must be a root: residual within 1e-9 of the force, or within 4x the
+/// residual of the bisection root (the precision floor: evaluation noise times 1 + kappa).
+bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+  const double ref = bisection_root(law, d0, ddf, h);
+  const double allowed =
+      std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), 4.0 * contact_residual(law, d0, ddf, h, ref));
+  return contact_residual(law, d0, ddf, h, F) <= allowed &&
+         std::fabs(F - ref) <= 1e-8 * std::fmax(ref, pm::kContactTinyForce);
+}
+
+/// Checks after every step of a double run with contacts.
+struct ContactRun {
+  std::uint64_t failures = 0;
+  double max_balance = 0.0;  ///< per-step balance (T3)
+  /// max (E - E0 - W) / (1e-9 (E0 + W+) + 100 eps sum G): T4's double energy bound, < 1
+  double worst_excess = 0.0;
+  double min_passivity = 0.0;    ///< most negative per-contact F dd - dV over the step scale
+  double min_dissipation = 0.0;  ///< most negative booked step dissipation over the step scale
+  /// Active contacts: the scalar problem in ContactState (the other contacts' final
+  /// forces) solved again, against the force applied.
+  double max_replay_error = 0.0;
+  int bad_inactive = 0;  ///< inactive contacts with F != 0 or converged false
+  long active_steps = 0;
+};
+
+/// Run n steps; push(cl) adds the step's external efforts.
+template <class Push>
+ContactRun run_contacts(pm::Cluster<double>& cl, int n, Push push) {
+  ContactRun r;
+  pmtest::AuditRun<double> audit;
+  const double e0 = cl.energy();
+  double work = 0.0;
+  double gross = 0.0;
+  for (int k = 0; k < n; ++k) {
+    push(cl);
+    audit.step(cl, 1e-30);
+    const pm::ClusterAudit& au = cl.last_audit();
+    work += au.ext_work;
+    gross += au.gross_work;
+    const double allowed =
+        1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * std::numeric_limits<double>::epsilon() * gross + 1e-300;
+    r.worst_excess = std::fmax(r.worst_excess, (cl.energy() - e0 - work) / allowed);
+    for (int c = 0; c < cl.contacts(); ++c) {
+      const pm::ContactState& st = cl.contact_state(c);
+      if (!st.active) {
+        if (st.force != 0.0 || !st.converged) ++r.bad_inactive;
+        continue;
+      }
+      ++r.active_steps;
+      const pm::ContactSolve replay = pm::solve_contact(cl.contact_law(c), st.start_compression,
+                                                        st.free_increment, st.half_T_b, kT, st.force, 50);
+      r.max_replay_error = std::fmax(r.max_replay_error, std::fabs(replay.force - st.force) /
+                                                             std::fmax(st.force, pm::kContactTinyForce));
+    }
+  }
+  r.failures = cl.newton_failures();
+  r.max_balance = audit.max_rel_error;
+  r.min_passivity = audit.min_rel_contact_dissipation;
+  r.min_dissipation = audit.min_rel_dissipation;
+  return r;
+}
+
+void check_contact_run(const ContactRun& r) {
+  CHECK(r.failures == 0);
+  CHECK(r.max_balance < 1e-9);
+  CHECK(r.worst_excess < 1.0);
+  CHECK(r.min_passivity > -1e-12);
+  CHECK(r.min_dissipation > -1e-12);  // the balance alone accepts energy booked as negative dissipation
+  CHECK(r.bad_inactive == 0);
+  CHECK(r.max_replay_error < 1e-8);
+  CHECK(r.active_steps > 0);
+}
+
+}  // namespace
 
 TEST_CASE("discrete-gradient force conserves the potential exactly", "[contact]") {
   const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.0);
@@ -53,31 +164,175 @@ TEST_CASE("damping dissipates and never creates energy, clamped or not", "[conta
   }
 }
 
+TEST_CASE("contact law validation: from_reference and valid() refuse bad or non-finite input", "[contact]") {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  using pm::ContactLaw;
+  CHECK(ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1).valid());
+  CHECK(ContactLaw::from_reference(2000.0, 1e-3, 1.0, 0.0).valid());
+  for (const double f : {0.0, -1.0, inf, nan})
+    CHECK_FALSE(ContactLaw::from_reference(f, 1e-3, 2.6, 0.1).valid());
+  // d_ref = 0 used to give k = c = inf, which valid() accepted (a contact that never pushes).
+  for (const double d : {0.0, -1e-3, inf, nan})
+    CHECK_FALSE(ContactLaw::from_reference(130.0, d, 2.6, 0.1).valid());
+  for (const double a : {0.8, -2.0, inf, nan})
+    CHECK_FALSE(ContactLaw::from_reference(130.0, 1e-3, a, 0.1).valid());
+  for (const double l : {-0.1, inf, nan})
+    CHECK_FALSE(ContactLaw::from_reference(130.0, 1e-3, 2.6, l).valid());
+  CHECK_FALSE(ContactLaw::from_reference(130.0, 1e-300, 3.5, 0.0).valid());  // k overflows
+  CHECK_FALSE(ContactLaw::from_reference(1e300, 1e-3, 3.5, 1.0).valid());    // c overflows
+  ContactLaw law = ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  law.k = inf;
+  CHECK_FALSE(law.valid());
+  law = ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  law.c = inf;
+  CHECK_FALSE(law.valid());
+  law = ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  law.alpha = inf;
+  CHECK_FALSE(law.valid());
+}
+
 TEST_CASE("solve_contact converges and returns a passive force when capped", "[contact]") {
-  const double T = 1.0 / 48000.0;
+  const double T = kT;
   const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
   // Piano regime: warm start near the previous force.
-  pm::ContactSolve s = pm::solve_contact(felt, 4e-4, 1e-6, 0.5 * T * 0.22, T, 10.0);
+  const double h_felt = 0.5 * T * 0.22;
+  pm::ContactSolve s = pm::solve_contact(felt, 4e-4, 1e-6, h_felt, T, 10.0);
   CHECK(s.converged);
   CHECK(s.iterations <= 6);
-  double phi = 0.0, dphi = 0.0;
-  felt.force(4e-4, 4e-4 + 1e-6 - 0.5 * T * 0.22 * s.force, T, phi, dphi);
-  CHECK(s.force == Catch::Approx(phi).epsilon(1e-9));
+  CHECK(contact_residual(felt, 4e-4, 1e-6, h_felt, s.force) <= 1e-9 * s.force);
   // Open and cannot close: exactly zero, no iterations.
   s = pm::solve_contact(felt, -1e-4, 5e-5, 1e-6, T, 0.0);
   CHECK(s.force == 0.0);
   CHECK(s.iterations == 0);
-  // A brutally stiff contact with a cold start still converges in the log-x variable.
+  // A brutally stiff contact with a cold start still converges in the log-x variable, also
+  // from d0 > 0 when the root releases past x = 0 (an F step: log x cannot reach it).
   const pm::ContactLaw stiff = pm::ContactLaw::from_reference(2000.0, 1e-3, 3.5, 0.0);
-  s = pm::solve_contact(stiff, 0.0, 2e-4, 0.5 * T * 50.0, T, 0.0, 12);
-  CHECK(s.converged);
+  const double h_stiff = 0.5 * T * 50.0;
+  for (const double d0 : {0.0, 1e-4, 2e-4, 3e-4, 4e-4}) {
+    const double ddf = 2e-4 - 1.5 * d0;
+    s = pm::solve_contact(stiff, d0, ddf, h_stiff, T, 0.0, 12);
+    INFO("d0 " << d0);
+    CHECK(s.converged);
+    CHECK(contact_residual(stiff, d0, ddf, h_stiff, s.force) <= 1e-9 * s.force);
+    CHECK(is_root(stiff, d0, ddf, h_stiff, s.force));
+  }
   // Capped at one iteration: the fallback must not create energy.
-  s = pm::solve_contact(stiff, 1e-4, 3e-4, 0.5 * T * 50.0, T, 0.0, 1);
+  s = pm::solve_contact(stiff, 1e-4, 3e-4, h_stiff, T, 0.0, 1);
   CHECK_FALSE(s.converged);
-  const double x = 1e-4 + 3e-4 - 0.5 * T * 50.0 * s.force;
+  const double x = 1e-4 + 3e-4 - h_stiff * s.force;
   double fe = 0.0, dfe = 0.0;
   stiff.elastic(1e-4, x, fe, dfe);
   CHECK((s.force - fe) * (x - 1e-4) >= -1e-18);  // work beyond the stored energy is >= 0
+}
+
+TEST_CASE("solve_contact: a release past x = 0 from d0 > 0 is solved, not stalled (conf11)", "[contact]") {
+  // The root has x* < 0 (the contact opens within the step). The secant Phi(d0, x) tends to
+  // V(d0) / d0 as x -> 0+, so log-x iterates crept to x = 3e-20 and the step test reported
+  // convergence at F = 0.069 N against a root of 0.106 N (residual 109%).
+  pm::ContactLaw law;
+  law.k = 90222490.250208214;
+  law.alpha = 1.635864466557615;
+  law.c = 0.0;
+  const double d0 = 7.6022432586094172e-06;
+  const double ddf = -2.4703357449652418e-06;
+  const double h = 7.4019077889652082e-05;
+  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, 0.003346742941209499);
+  CHECK(s.converged);
+  CHECK(s.force == Catch::Approx(0.10633538449).epsilon(1e-9));
+  CHECK(d0 + ddf - h * s.force < 0.0);
+  CHECK(contact_residual(law, d0, ddf, h, s.force) <= 1e-9 * s.force);
+}
+
+TEST_CASE("solve_contact: an overflowing log-x step bisects instead of converging (conf13)", "[contact]") {
+  // Warm start 5e-20 m above x = 0 and above the root: L / L' overflowed exp, the step went
+  // to F = -inf, inf <= 1e-9 inf passed the step test, and the solver returned F = 0 flagged
+  // converged while the contact compressed (about 0.47 J created in one step).
+  const pm::ContactLaw law = pm::ContactLaw::from_reference(2000.0, 1e-3, 3.0, 0.0);
+  const double d0 = 5e-4, ddf = 5e-4, h = 1.2e-5;
+  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, 83.333333333333329);
+  CHECK(s.converged);
+  CHECK(s.force == Catch::Approx(75.9295978983).epsilon(1e-9));
+  CHECK(contact_residual(law, d0, ddf, h, s.force) <= 1e-9 * s.force);
+}
+
+TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bisection", "[contact]") {
+  // Four families of 30 000 problems: general, releasing from d0 > 0 (roots on both sides
+  // of x = 0), stiff near release (constructed with 0 < x* < d0/20 and kappa* in [1, 1e4]),
+  // and damped felt (lambda 0.3-1.5 s/m) releasing. Warm starts: cold, near the root,
+  // anywhere in the bracket, or far. Every converged result must be a root (is_root); every
+  // capped one must be passive up to the rounding of its compression increment.
+  std::mt19937_64 rng(0x5a3b1eULL);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  auto log_u = [&](double lo, double hi) {
+    return std::exp(std::log(lo) + u(rng) * (std::log(hi) - std::log(lo)));
+  };
+  constexpr double kEps = std::numeric_limits<double>::epsilon();
+  long total_unconverged = 0;
+  for (int fam = 0; fam < 4; ++fam) {
+    long problems = 0, unconverged = 0, false_converged = 0, active_fallbacks = 0;
+    while (problems < 30000) {
+      const double alpha = fam == 3 ? 2.2 + 1.3 * u(rng) : 1.5 + 2.0 * u(rng);
+      const double lambda = fam == 3 ? 0.3 + 1.2 * u(rng) : (u(rng) < 0.3 ? 0.0 : u(rng));
+      const pm::ContactLaw law = pm::ContactLaw::from_reference(log_u(1.0, 2000.0), 1e-3, alpha, lambda);
+      double d0 = 0.0, ddf = 0.0, h = 0.0;
+      if (fam == 0) {
+        d0 = (u(rng) - 0.5) * 2e-3;
+        ddf = (u(rng) < 0.5 ? -1.0 : 1.0) * log_u(1e-8, 1e-3);
+        h = 0.5 * kT * log_u(1e-4, 1e3);
+      } else if (fam == 1) {
+        d0 = log_u(1e-6, 1e-3);
+        ddf = -d0 * log_u(0.2, 3.0);
+        h = 0.5 * kT * log_u(1e-4, 1e3);
+      } else if (fam == 2) {
+        d0 = log_u(1e-5, 1e-3);
+        const double xs = d0 * log_u(1e-6, 0.05);
+        double phi = 0.0, dphi = 0.0;
+        law.force(d0, xs, kT, phi, dphi);
+        if (!(phi > 0.0 && dphi > 0.0)) continue;
+        h = log_u(1.0, 1e4) / dphi;
+        ddf = xs + h * phi - d0;
+      } else {
+        d0 = log_u(1e-5, 1e-3);
+        ddf = (u(rng) - 0.5) * 2.0 * d0;
+        h = 0.5 * kT * log_u(1e-2, 10.0);
+      }
+      if (d0 <= 0.0 && d0 + ddf <= 0.0) continue;
+      double phi_hi = 0.0, dphi = 0.0;
+      law.force(d0, d0 + ddf, kT, phi_hi, dphi);
+      if (!(phi_hi > 0.0)) continue;
+      const double ref = bisection_root(law, d0, ddf, h);
+      if (fam == 3 && !(d0 + ddf - h * ref < d0)) continue;
+      const double w = u(rng);
+      const double warm = w < 0.25   ? 0.0
+                          : w < 0.5  ? ref * (1.0 + 0.05 * (u(rng) - 0.5))
+                          : w < 0.75 ? 1.2 * phi_hi * u(rng)
+                                     : log_u(1e-3, 1e4);
+      ++problems;
+      const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, warm);
+      if (s.converged) {
+        if (!is_root(law, d0, ddf, h, s.force)) ++false_converged;
+        continue;
+      }
+      ++unconverged;
+      const double x = d0 + ddf - h * s.force;
+      double fe = 0.0, dfe = 0.0;
+      law.elastic(d0, x, fe, dfe);
+      const double size = std::fabs(s.force) + std::fabs(fe);
+      const double tol =
+          1e-12 * size * std::fabs(x - d0) + 16.0 * kEps * size * (std::fabs(d0) + std::fabs(ddf));
+      if ((s.force - fe) * (x - d0) < -tol) ++active_fallbacks;  // F dd - dV < 0
+    }
+    INFO("family " << fam);
+    CHECK(false_converged == 0);
+    CHECK(active_fallbacks == 0);
+    CHECK(unconverged < problems / 5);  // a coarse guard: the counts are reported below
+    WARN("solve_contact family " << fam << ": " << problems << " problems, " << unconverged
+                                 << " not converged in 6 iterations, " << false_converged
+                                 << " false convergences");
+    total_unconverged += unconverged;
+  }
+  WARN("solve_contact: " << total_unconverged << " of 120000 random problems not converged in 6 iterations");
 }
 
 TEST_CASE("hammer bouncing off a rigid wall: restitution and energy", "[contact]") {
@@ -109,8 +364,197 @@ TEST_CASE("hammer bouncing off a rigid wall: restitution and energy", "[contact]
       CHECK(-v_out > 1.0);
     }
     CHECK(audit.max_rel_error < 1e-12);
+    CHECK(audit.min_rel_contact_dissipation > -1e-12);
+    CHECK(audit.min_rel_dissipation > -1e-12);
     CHECK(cl.newton_failures() == 0);
   }
+}
+
+// disp07: the audit books each contact's actual work, F dd - (V(d+) - V(d)), next to the
+// law's dissipation (Phi - F_el) dd. Where the law is met they agree; the actual one is the
+// passivity measure that holds converged or not.
+TEST_CASE("contact audit: actual dissipation matches the law's and is never negative", "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> hammer(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(0.008, fs, c) == pm::Status::ok);
+  hammer.bank.set_mode(0, c);
+  hammer.bank.set_weight(0, 0, 1.0);
+  for (const double lambda : {0.0, 0.3, 1.0}) {
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 2, .host_ports = 1},
+        fs);
+    auto& cl = oc.cluster;
+    const int ih = cl.add_bank(&hammer.bank);
+    const pm::Term row[1] = {{cl.bank_port(ih, 0), 1.0}};
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, lambda)) == 0);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_contact_compression(0, -1e-5);
+    hammer.bank.set_state(0, 0.0, 2.0);
+    double worst_gap = 0.0, total_actual = 0.0, total_law = 0.0, min_actual = 0.0;
+    for (int k = 0; k < 2000; ++k) {
+      const double e = cl.energy();
+      cl.step<true>();
+      const pm::ClusterAudit& au = cl.last_audit();
+      const double scale = std::fmax(std::fmax(e, cl.energy()), au.gross_work);
+      worst_gap =
+          std::fmax(worst_gap, std::fabs(au.contact_actual_dissipated - au.contact_dissipated) / scale);
+      min_actual = std::fmin(min_actual, au.contact_actual_dissipated_min / scale);
+      total_actual += au.contact_actual_dissipated;
+      total_law += au.contact_dissipated;
+    }
+    INFO("lambda " << lambda);
+    CHECK(cl.newton_failures() == 0);
+    CHECK(worst_gap < 1e-12);
+    CHECK(min_actual > -1e-15);
+    CHECK(total_actual == Catch::Approx(total_law).epsilon(1e-9).margin(1e-15));
+    if (lambda == 0.0) CHECK(std::fabs(total_actual) < 1e-12 * 0.5 * 0.008 * 4.0);  // lossless
+    if (lambda > 0.0) CHECK(total_actual > 0.0);
+  }
+}
+
+// conf12: block Gauss-Seidel stopped after 8 sweeps with forces that were not passive
+// against the actual motion. A 10 mg mass pressed into two stiff lossless walls on one port
+// (B rank 1, Gauss-Seidel rate about 0.96 per sweep) hit the cap on 2 237 steps and created
+// 170 E0, while every per-contact flag read converged.
+TEST_CASE("two stiff walls on one light port: the joint contact solve is exact and passive", "[contact]") {
+  struct Wall {
+    double f1, a1, f2, a2, push_n;
+  };
+  for (const Wall wall : {Wall{2000.0, 1.0, 2000.0, 1.0, 10.0}, Wall{2000.0, 2.5, 1000.0, 3.5, 30.0}}) {
+    const double fs = 48000.0;
+    pmtest::OwnedBank<double> mass(1, 1, fs);
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+    mass.bank.set_mode(0, c);
+    mass.bank.set_weight(0, 0, 1.0);
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
+        fs);
+    auto& cl = oc.cluster;
+    const int ib = cl.add_bank(&mass.bank);
+    const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(wall.f1, 1e-3, wall.a1, 0.0)) == 0);
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(wall.f2, 1e-3, wall.a2, 0.0)) == 1);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_contact_compression(0, 0.0);
+    cl.set_contact_compression(1, -2e-6);
+    mass.bank.set_state(0, 0.0, 0.3);
+    const ContactRun r = run_contacts(
+        cl, 48000, [&](pm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, wall.push_n); });
+    INFO("walls " << wall.f1 << " N^" << wall.a1 << ", " << wall.f2 << " N^" << wall.a2 << ", push "
+                  << wall.push_n << " N: excess " << r.worst_excess << " of the bound, passivity "
+                  << r.min_passivity);
+    check_contact_run(r);
+  }
+}
+
+TEST_CASE("a light hammer on two heavy bodies: the joint impact conserves energy", "[contact]") {
+  // Both contacts share the 0.1 g hammer's port (coupling B01^2 / (B00 B11) = 0.9998).
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> hammer(1, 1, fs), body_a(1, 1, fs), body_b(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-4, fs, c) == pm::Status::ok);
+  hammer.bank.set_mode(0, c);
+  REQUIRE(pm::design_rigid_body(1.0, fs, c) == pm::Status::ok);
+  body_a.bank.set_mode(0, c);
+  REQUIRE(pm::design_rigid_body(1.3, fs, c) == pm::Status::ok);
+  body_b.bank.set_mode(0, c);
+  for (auto* b : {&hammer.bank, &body_a.bank, &body_b.bank}) b->set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 3, .strings = 0, .ports = 3, .junctions = 0, .contacts = 2, .terms = 4, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ih = cl.add_bank(&hammer.bank), ia = cl.add_bank(&body_a.bank), ibb = cl.add_bank(&body_b.bank);
+  const int ph = cl.bank_port(ih, 0), pa = cl.bank_port(ia, 0), pb = cl.bank_port(ibb, 0);
+  const pm::Term r0[2] = {{ph, 1.0}, {pa, -1.0}}, r1[2] = {{ph, 1.0}, {pb, -1.0}};
+  const pm::ContactLaw law = pm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0);
+  REQUIRE(cl.add_contact(r0, law) == 0);
+  REQUIRE(cl.add_contact(r1, law) == 1);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, -1e-5);
+  cl.set_contact_compression(1, -1.3e-5);
+  hammer.bank.set_state(0, 0.0, 3.0);
+  const double e0 = cl.energy();
+  const ContactRun r = run_contacts(cl, 48000, [](pm::Cluster<double>&) {});
+  check_contact_run(r);
+  CHECK(std::fabs(cl.energy() / e0 - 1.0) < 1e-9);  // lossless and no input
+}
+
+// conf14: the control-rate setters skipped the checks of add_spring_damper / add_contact,
+// so a negative damper (energy x3.2 in 1 s) or an invalid law got in.
+TEST_CASE("control-rate setters validate like add_spring_damper and add_contact", "[contact][cluster]") {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs), m(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(0.02, fs, c) == pm::Status::ok);
+  a.bank.set_mode(0, c);
+  REQUIRE(pm::design_rigid_body(0.05, fs, c) == pm::Status::ok);
+  b.bank.set_mode(0, c);
+  REQUIRE(pm::design_rigid_body(0.03, fs, c) == pm::Status::ok);
+  m.bank.set_mode(0, c);
+  for (auto* bk : {&a.bank, &b.bank, &m.bank}) bk->set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 3, .strings = 0, .ports = 3, .junctions = 2, .contacts = 1, .terms = 8, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ia = cl.add_bank(&a.bank), ib = cl.add_bank(&b.bank), im = cl.add_bank(&m.bank);
+  const int pa = cl.bank_port(ia, 0), pb = cl.bank_port(ib, 0), pm_ = cl.bank_port(im, 0);
+  const pm::Term spring_row[2] = {{pa, 1.0}, {pb, -1.0}};
+  const pm::Term rigid_row[2] = {{pb, 1.0}, {pm_, -1.0}};
+  const pm::Term contact_row[1] = {{pa, 1.0}};
+  CHECK(cl.add_spring_damper(spring_row, 1e4, -0.02) == -1);
+  CHECK(cl.add_spring_damper(spring_row, inf, 1.0) == -1);
+  const int j = cl.add_spring_damper(spring_row, 1e4, 1.0);
+  const int jr = cl.add_rigid(rigid_row);
+  REQUIRE(j == 0);
+  REQUIRE(jr == 1);
+  CHECK(cl.add_contact(contact_row, pm::ContactLaw::from_reference(130.0, 0.0, 2.6, 0.1)) == -1);
+  const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  REQUIRE(cl.add_contact(contact_row, felt) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, -1.0);  // far away: the contact stays open
+
+  const std::string before = cl.describe();
+  for (const double damping : {-0.02, nan, inf})
+    CHECK(cl.set_spring_damper(j, 1e4, damping) == pm::Status::invalid_argument);
+  for (const double stiffness : {-1.0, nan, inf})
+    CHECK(cl.set_spring_damper(j, stiffness, 1.0) == pm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(j, 0.0, 0.0) == pm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(-1, 1e4, 1.0) == pm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(2, 1e4, 1.0) == pm::Status::invalid_argument);
+  CHECK(cl.set_spring_damper(jr, 1e4, 1.0) == pm::Status::invalid_argument);  // rigid
+  CHECK(cl.describe() == before);
+  CHECK(cl.prepared());
+  CHECK(cl.set_spring_damper(j, 2e4, 0.5) == pm::Status::ok);
+  CHECK_FALSE(cl.prepared());
+  REQUIRE(cl.prepare() == pm::Status::ok);
+
+  CHECK(cl.set_contact_law(0, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, -0.1)) ==
+        pm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(0, pm::ContactLaw::from_reference(130.0, 1e-3, 0.8, 0.1)) ==
+        pm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(1, felt) == pm::Status::invalid_argument);
+  CHECK(cl.set_contact_law(-1, felt) == pm::Status::invalid_argument);
+  CHECK(cl.contact_law(0).k == felt.k);
+  CHECK(cl.contact_law(0).c == felt.c);
+  const pm::ContactLaw harder = pm::ContactLaw::from_reference(400.0, 1e-3, 2.6, 0.1);
+  CHECK(cl.set_contact_law(0, harder) == pm::Status::ok);
+  CHECK(cl.contact_law(0).k == harder.k);
+  cl.set_contact_compression(3, 5.0);  // a bad index is ignored
+  CHECK(cl.contact_state(0).compression == -1.0);
+
+  // The accepted damper is passive: after a kick, energy never rises.
+  cl.external_bank_effort(ia, 0, 1.0);
+  cl.step<true>();
+  double prev = cl.energy();
+  bool rose = false;
+  for (int k = 0; k < 4800; ++k) {
+    cl.step<true>();
+    rose = rose || cl.energy() > prev * (1.0 + 1e-12);
+    prev = cl.energy();
+  }
+  CHECK_FALSE(rose);
 }
 
 // T3: per-sample balance error < 1e-9 (double), zero Newton non-convergences, on the M2
@@ -131,6 +575,32 @@ TEST_CASE("T3 energy balance with contacts on the M2 key", "[contact][T3]") {
         CHECK(key->max_balance_error() < 1e-9);
         CHECK(key->newton_failures() == 0);
         CHECK(key->newton_iterations() > 0);
+      }
+    }
+  }
+}
+
+// T3 with damped felt (crit01): lambda = c/k of 0.5-1.0 s/m is ordinary felt, and there the
+// damping slope dominates Phi', which log x does not linearize. Treble keys at mf-ff, where
+// the contact is shortest and the release fastest.
+TEST_CASE("T3 on the treble with damped felt", "[contact][T3]") {
+  const double fs = 48000.0;
+  for (const int unison : {1, 3}) {  // 3: the joint solve of the unison contacts
+    for (const double lambda : {0.1, 0.5, 1.0}) {
+      for (int note = 88; note <= 108; ++note) {
+        for (const double vel : {64.0, 100.0, 127.0}) {
+          pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+          spec.unison = unison;
+          spec.hammer.felt_lambda_s_m = lambda;
+          auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+          auto key = std::make_unique<pm::StringKey<double>>();
+          REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+          key->strike_velocity(vel);
+          key->process<true>(nullptr, static_cast<int>(0.03 * fs));
+          INFO("note " << note << " unison " << unison << " velocity " << vel << " lambda " << lambda);
+          CHECK(key->newton_failures() == 0);
+          CHECK(key->max_balance_error() < 1e-9);
+        }
       }
     }
   }

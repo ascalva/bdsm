@@ -19,14 +19,26 @@ struct ContactLaw {
   double alpha = 2.5;  ///< exponent (felt 2.2-3.5; Hertz 1.5)
   double c = 0.0;      ///< Hunt-Crossley damping [N s / m^(alpha+1)]: F = k d^a + c d^a d'
 
-  [[nodiscard]] bool valid() const noexcept { return k > 0.0 && alpha >= 1.0 && c >= 0.0; }
+  /// Finite k > 0, finite alpha >= 1 and finite c >= 0. Cluster::add_contact and
+  /// Cluster::set_contact_law refuse anything else.
+  [[nodiscard]] bool valid() const noexcept PM_NONBLOCKING {
+    return std::isfinite(k) && k > 0.0 && std::isfinite(alpha) && alpha >= 1.0 && std::isfinite(c) &&
+           c >= 0.0;
+  }
 
   /// Law from the force at a reference compression: k = force_ref / d_ref^alpha, c = lambda k.
-  static ContactLaw from_reference(double force_ref_n, double d_ref_m, double alpha,
+  /// An input out of range (force_ref or d_ref not finite and positive, the exponent not
+  /// finite and >= 1, lambda not finite and >= 0), or a k or c that overflows, gives a law
+  /// whose valid() is false.
+  static ContactLaw from_reference(double force_ref_n, double d_ref_m, double exponent,
                                    double lambda_s_per_m) noexcept {
     ContactLaw law;
-    law.alpha = alpha;
-    law.k = force_ref_n / std::pow(d_ref_m, alpha);
+    law.alpha = exponent;
+    const bool ok = std::isfinite(force_ref_n) && force_ref_n > 0.0 && std::isfinite(d_ref_m) &&
+                    d_ref_m > 0.0 && std::isfinite(exponent) && exponent >= 1.0 &&
+                    std::isfinite(lambda_s_per_m) && lambda_s_per_m >= 0.0;
+    if (!ok) return law;  // k = 0: not valid
+    law.k = force_ref_n / std::pow(d_ref_m, exponent);
     law.c = lambda_s_per_m * law.k;
     return law;
   }
@@ -62,20 +74,33 @@ struct ContactLaw {
     df = (k * dw1 - f) / h2;
   }
 
-  /// Phi(d0, d1) and dPhi/dd1.
-  void force(double d0, double d1, double T, double& f, double& df) const noexcept PM_NONBLOCKING {
+  /// Phi(d0, d1) with its slope dPhi/dd1 = dphi_el + F_el (c/k) / T, where dphi_el is
+  /// dF_el/dd1 times the damping factor (the elastic part of the slope), and F_el itself,
+  /// which stays available where Phi is clamped to zero.
+  struct Eval {
+    double phi = 0.0;
+    double dphi = 0.0;
+    double dphi_el = 0.0;
     double fe = 0.0;
+  };
+  [[nodiscard]] Eval eval(double d0, double d1, double T) const noexcept PM_NONBLOCKING {
+    Eval e;
     double dfe = 0.0;
-    elastic(d0, d1, fe, dfe);
+    elastic(d0, d1, e.fe, dfe);
     const double lam = c / k;
     const double factor = 1.0 + lam * (d1 - d0) / T;
-    if (factor <= 0.0 || fe <= 0.0) {
-      f = 0.0;
-      df = 0.0;
-      return;
-    }
-    f = fe * factor;
-    df = dfe * factor + fe * lam / T;
+    if (factor <= 0.0 || e.fe <= 0.0) return e;  // clamped: no adhesion
+    e.phi = e.fe * factor;
+    e.dphi_el = dfe * factor;
+    e.dphi = e.dphi_el + e.fe * lam / T;
+    return e;
+  }
+
+  /// Phi(d0, d1) and dPhi/dd1.
+  void force(double d0, double d1, double T, double& f, double& df) const noexcept PM_NONBLOCKING {
+    const Eval e = eval(d0, d1, T);
+    f = e.phi;
+    df = e.dphi;
   }
 
   /// Dissipation over a step that moved the compression from d0 to d1 under this law.
@@ -96,6 +121,9 @@ struct ContactSolve {
   bool converged = true;
 };
 
+/// Force below which a contact force counts as zero in relative tolerances [N].
+inline constexpr double kContactTinyForce = 1e-15;
+
 /// Solve F = Phi(d0, d0 + ddf - half_T_b F) for the step force F >= 0.
 ///   d0        compression at the start of the step
 ///   ddf       compression increment if F = 0 (the free prediction)
@@ -103,15 +131,32 @@ struct ContactSolve {
 ///   f_warm    warm start (previous step's force)
 ///
 /// R(F) = F - Phi(x(F)) with x(F) = d0 + ddf - half_T_b F (end compression) is strictly
-/// increasing, with its root in [0, Phi(x(0))]. Each iteration takes a Newton step in the
-/// variable that keeps the problem nearly linear:
-///   - soft (kappa = half_T_b Phi' <= 1): Newton on R in F;
-///   - stiff (kappa > 1, x > 0): Newton on log Phi(x) - log F(x) in log x, which turns the
-///     power law into a near-linear function (F-space Newton converges only linearly,
-///     by a factor of about 1 - 1/alpha per step, when the free prediction overshoots).
-/// Steps leaving the bracket become bisections. If the tolerance is not met in max_iter
-/// iterations, the bracket end on the passive side is returned: F >= Phi while
-/// compressing and F <= Phi while releasing, so the contact never creates energy.
+/// increasing, with its root in [0, Phi(x(0))].
+///
+/// Root side. The force f0 = (d0 + ddf) / half_T_b ends the step at x = 0. One law
+/// evaluation at x = 0 exactly (not at x(f0), which rounds) tells on which side of x = 0
+/// the root lies, and f0 becomes a bracket end. When it is the upper end its residual is
+/// known, and a warm start outside the bracket starts at the secant point instead.
+///
+/// Step variable. Each iteration takes a Newton step in the variable that keeps the
+/// problem nearly linear:
+///   - log x, when all of these hold: stiff (kappa = half_T_b Phi' > 1); elastic (the
+///     elastic part of Phi' at least the damping part: log x linearizes the power law,
+///     not the damping factor); power-law-like (log-log slope x Phi' / Phi >= 1); x > 0
+///     and a root with x* > 0. Newton on log Phi(x) - log F(x) in log x then converges
+///     where F-space Newton would crawl, by a factor of about 1 - 1/alpha per step, after
+///     the free prediction overshoots. log x cannot reach a root with x* <= 0, and with
+///     d0 > 0 the secant Phi(d0, x) flattens as x -> 0+ (log-log slope -> 0), where log x
+///     would stall and an F step converges;
+///   - F otherwise.
+/// A step that leaves the bracket or is not finite becomes a bisection. From the clamped
+/// region (Phi = 0, where Newton would jump to F = 0) the bracket shrinks to the clamp
+/// boundary and the step uses the boundary's one-sided slope.
+///
+/// Convergence needs a finite step below rel_tol and a residual that agrees with it. If the
+/// tolerance is not met in max_iter iterations, the bracket end on the passive side is
+/// returned: F >= Phi while compressing and F <= Phi while releasing, so a single contact
+/// never creates energy.
 inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, double half_T_b, double T,
                                   double f_warm, int max_iter = 6,
                                   double rel_tol = 1e-9) noexcept PM_NONBLOCKING {
@@ -129,15 +174,43 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
   }
   double lo = 0.0;
   double hi = phi_hi;
-  double f = f_warm > lo && f_warm < hi ? f_warm : (f_warm >= hi ? hi : lo);
-  constexpr double kTinyForce = 1e-15;
+  // Root side of x = 0. For d0 <= 0, Phi(d0, 0) = 0, so R(f0) = f0 > 0 with no evaluation.
+  bool log_ok = c > 0.0;  // c <= 0 (with d0 > 0): every iterate ends at x <= 0
+  double r_hi = 0.0;      // R(hi) when known (> 0), else 0
+  if (c > 0.0) {
+    const double f0 = c / half_T_b;
+    if (f0 < hi) {
+      double p0 = 0.0;
+      double dp0 = 0.0;
+      if (d0 > 0.0) law.force(d0, 0.0, T, p0, dp0);
+      const double r0 = f0 - p0;
+      if (r0 < 0.0) {
+        lo = f0;  // the contact releases fully within the step: x* < 0
+        log_ok = false;
+      } else if (r0 == 0.0) {
+        out.force = f0;
+        out.iterations = 1;
+        return out;
+      } else {
+        hi = f0;
+        r_hi = r0;
+      }
+    }
+  }
+  double f = lo;
+  if (f_warm > lo && f_warm < hi) {
+    f = f_warm;
+  } else if (lo == 0.0 && r_hi > 0.0) {
+    f = hi * phi_hi / (phi_hi + r_hi);  // secant between (0, -phi_hi) and (hi, r_hi)
+    if (!(f > lo && f < hi)) f = 0.5 * (lo + hi);
+  } else if (f_warm >= hi) {
+    f = hi;
+  }
   out.converged = false;
   for (int it = 0; it < max_iter; ++it) {
     const double x = c - half_T_b * f;
-    double phi = 0.0;
-    double dp = 0.0;
-    law.force(d0, x, T, phi, dp);
-    const double r = f - phi;  // increasing in f
+    const ContactLaw::Eval ev = law.eval(d0, x, T);
+    const double r = f - ev.phi;  // increasing in f
     if (r > 0.0)
       hi = f;
     else
@@ -147,21 +220,43 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
       out.converged = true;
       break;
     }
+    if (ev.phi == 0.0) {
+      // Clamped, r = f > 0: the root is below f. When the damping factor clamps (F_el > 0),
+      // Phi is zero for x <= x_c = d0 - T k / c, i.e. for F >= f_c, and rises from the
+      // boundary with slope F_el (c/k) / T: shrink the bracket to f_c and take the Newton
+      // step from there. Otherwise bisect.
+      double f_next = 0.5 * (lo + hi);
+      if (ev.fe > 0.0 && law.c > 0.0) {
+        const double lam = law.c / law.k;
+        const double f_c = (ddf + T / lam) / half_T_b;  // x(f_c) = x_c
+        if (f_c > lo && f_c < hi) hi = f_c;
+        const double kd = half_T_b * ev.fe * lam / T;
+        const double f_step = hi * kd / (1.0 + kd);  // R(f_c) = f_c, R'(f_c-) = 1 + kd
+        if (f_step > lo && f_step < hi) f_next = f_step;
+      }
+      f = f_next;
+      continue;
+    }
     double f_new = f;
-    const double kappa = half_T_b * dp;
-    if (kappa > 1.0 && x > 0.0 && phi > 0.0 && f > 0.0) {
+    const double kappa = half_T_b * ev.dphi;
+    if (log_ok && kappa > 1.0 && x > 0.0 && f > 0.0 && ev.dphi_el >= ev.dphi - ev.dphi_el &&
+        x * ev.dphi >= ev.phi) {
       // log-x Newton on L(x) = log Phi(x) - log((c - x) / half_T_b).
-      const double L = std::log(phi / f);
-      const double dLdlogx = x * (dp / phi + 1.0 / (c - x));
+      const double L = std::log(ev.phi / f);
+      const double dLdlogx = x * (ev.dphi / ev.phi + 1.0 / (c - x));
       const double x_new = x * std::exp(-L / dLdlogx);
       f_new = (c - x_new) / half_T_b;
     } else {
       f_new = f - r / (1.0 + kappa);
     }
     // Convergence is judged on the Newton step itself, before the bracket guard: at
-    // convergence the step can land within an ulp of the bracket end that was just
-    // moved to f, and a strict bracket test would then bisect away from the root.
-    if (std::fabs(f_new - f) <= rel_tol * std::fmax(std::fabs(f_new), kTinyForce)) {
+    // convergence the step can land within an ulp of the bracket end that was just moved
+    // to f, and a strict bracket test would then bisect away from the root. The residual
+    // must agree with the step (|r| = (1 + kappa) |step| near the root in both variables):
+    // a log-x step can be tiny far from the root, where x -> 0+, or overflow to -inf.
+    const double step_scale = std::fmax(std::fabs(f_new), kContactTinyForce);
+    if (std::isfinite(f_new) && std::fabs(f_new - f) <= rel_tol * step_scale &&
+        std::fabs(r) <= 2.0 * (1.0 + kappa) * rel_tol * std::fmax(f, kContactTinyForce)) {
       f = std::fmin(std::fmax(f_new, lo), hi);
       out.converged = true;
       break;
