@@ -5,7 +5,7 @@ on:
     branches: [main, "milestone/**"]
   pull_request:
   schedule:
-    - cron: "17 3 * * *" # nightly: full T4 fuzz and benchmark history
+    - cron: "17 3 * * *" # nightly: every job, plus fuzz-full (T4, 10 000 scenes per precision)
   workflow_dispatch:
 
 concurrency:
@@ -207,8 +207,10 @@ jobs:
       - run: cmake --build --preset release --target pm_bench
       - name: Run benchmarks
         run: ./build/release/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=bench.json --benchmark_out_format=json
-      - name: Compare with baseline (fails above +15% on a stable runner)
-        # Hosted runners are noisy, so this job reports; set PM_BENCH_STRICT=1 on a dedicated runner.
+      - name: Compare with baseline (report-only on hosted runners; strict with PM_BENCH_STRICT=1)
+        # Hosted runners are noisy, so this step only reports. It warns when it compares
+        # nothing, as now: no bench/baseline.json is committed yet. On a dedicated runner,
+        # PM_BENCH_STRICT=1 fails it on a regression above 15% or on an empty comparison.
         run: uv run --no-project python bench/compare.py bench/baseline.json bench.json --threshold 0.15
       - uses: actions/upload-artifact@v4
         with:
