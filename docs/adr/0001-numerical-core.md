@@ -184,7 +184,8 @@ constant, stay exact. The impedance level, however, shifts at every frequency, D
 included. Two examples:
 
 - The M2 lumped board (0.02 kg, 500 kg/s, 2e5 N/m) is realized as 489.5 kg/s and
-  1.957e5 N/m, so the bridge mobility is 2.0-2.2% high from 10 Hz to 3 kHz.
+  1.957e5 N/m, so the bridge mobility is 2.0-2.2% high from 10 Hz to 1 kHz (0.9% at
+  3 kHz).
 - A felt- or damper-like element of 2 g, 2000 kg/s and 2e6 N/m would come out near a
   tenth of its physical impedance.
 

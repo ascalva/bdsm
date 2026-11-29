@@ -1,7 +1,8 @@
 // StringKey (the M2 key): spec validation before anything is built (including the
 // physical magnitude bounds), string mode counts against the sample rate, strike() on keys
 // that cannot take it, restrikes of ringing unison strings (one rigid hammer), the tuning
-// of the default key table (isolated strings) and the pitch the key renders on its board.
+// of the default key table (isolated strings), the pitch the key renders on its board, and
+// the board's realized mobility (ADR-0001 2.3).
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -824,5 +825,90 @@ TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression b
     CHECK(c_vertical == Catch::Approx(c_predicted).margin(b.physics_cents));
     CHECK(c_pickup == Catch::Approx(b.pickup_cents).margin(b.band_cents));
     CHECK(c_out == Catch::Approx(b.out_cents).margin(b.band_cents));
+  }
+}
+
+// ------------------------------------------------------------------ board mobility (ADR-0001 2.3)
+
+namespace {
+
+/// Driving-point mobility [m/(N s)] of a one-mode bank at f_hz (fs / f_hz an integer): a
+/// cosine effort, held over each step, drives the port, and once the transient has died
+/// the step-mean flow (flow_now + flow_end) / 2 is projected on the effort over whole
+/// periods.
+std::complex<double> bank_mobility(const pm::ModeCoeffs& c, double fs, double f_hz) {
+  pmtest::OwnedBank<double> b(1, 1, fs);
+  b.bank.set_mode(0, c);
+  b.bank.set_weight(0, 0, 1.0);
+  b.bank.prepare();
+  const double w = 2.0 * pmtest::kPi * f_hz / fs;
+  const long settle = std::lround(0.25 * fs);  // the slow poles below decay in 1-2.5 ms
+  const long span = 4 * std::lround(fs / f_hz);
+  std::complex<double> fu = 0.0, uu = 0.0;
+  for (long n = 0; n < settle + span; ++n) {
+    const double u = std::cos(w * static_cast<double>(n));
+    b.bank.free_pass(nullptr);
+    b.bank.apply(&u);
+    if (n < settle) continue;
+    const std::complex<double> ph = std::polar(1.0, -w * static_cast<double>(n));
+    fu += 0.5 * (b.bank.flow_now(0) + b.bank.flow_end(0)) * ph;
+    uu += u * ph;
+  }
+  return fu / uu;
+}
+
+}  // namespace
+
+// Pole matching keeps a heavily damped physical mode's poles but not its impedance level
+// (ADR-0001 2.3): for a fast real pole s_f the mapped damping and stiffness are c and k
+// scaled by about tanh(x)/x, x = |s_f| / (2 fs), while the mass is not. This pins the
+// figures the ADR and design_physical_mode quote: the key's lumped board is realized as
+// 489.5 kg/s and 1.957e5 N/m and is 2.0-2.2% too mobile from 10 Hz to 1 kHz, 0.9% at
+// 3 kHz (where the unscaled mass starts to count); a damper-like element of 2 g,
+// 2000 kg/s and 2e6 N/m is about 10 times too mobile.
+TEST_CASE("the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (ADR-0001 2.3)",
+          "[string_key][board]") {
+  const double fs = 48000.0;
+  const pm::LumpedBoardSpec board = pm::default_piano_key(60, fs).board;
+  REQUIRE(board.mass_kg == 0.02);
+  REQUIRE(board.resistance_kg_s == 500.0);
+  REQUIRE(board.stiffness_n_m == 2.0e5);
+  pm::ModeCoeffs realized;
+  REQUIRE(pm::design_physical_mode(board.mass_kg, board.resistance_kg_s, board.stiffness_n_m, fs, realized) ==
+          pm::Status::ok);
+  CHECK(realized.damping == Catch::Approx(489.5).margin(0.05));
+  CHECK(realized.stiffness == Catch::Approx(1.957e5).margin(50.0));
+  struct Element {
+    const char* name;
+    double mass_kg, damping_kg_s, stiffness_n_m;
+    double lo, hi;  ///< |Y| over the physical |Y| from 10 Hz to 1 kHz
+    double at_3k;   ///< ... at 3 kHz, within 0.0005 (0: not checked)
+  };
+  const Element elements[] = {
+      {"M2 board", board.mass_kg, board.resistance_kg_s, board.stiffness_n_m, 1.020, 1.022, 1.0085},
+      {"damper-like", 2.0e-3, 2000.0, 2.0e6, 10.0, 10.5, 0.0},
+  };
+  for (const Element& e : elements) {
+    INFO(e.name);
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_physical_mode(e.mass_kg, e.damping_kg_s, e.stiffness_n_m, fs, c) == pm::Status::ok);
+    const double disc = e.damping_kg_s * e.damping_kg_s - 4.0 * e.mass_kg * e.stiffness_n_m;
+    REQUIRE(disc > 0.0);  // overdamped: two real poles
+    const double x = (e.damping_kg_s + std::sqrt(disc)) / (2.0 * e.mass_kg) / (2.0 * fs);
+    const double scale = std::tanh(x) / x;
+    CHECK(c.damping == Catch::Approx(e.damping_kg_s * scale).epsilon(0.02));
+    CHECK(c.stiffness == Catch::Approx(e.stiffness_n_m * scale).epsilon(0.02));
+    const auto ratio = [&](double f_hz) {
+      const double w = 2.0 * pmtest::kPi * f_hz;
+      const std::complex<double> z_phys(e.damping_kg_s, w * e.mass_kg - e.stiffness_n_m / w);
+      return std::abs(bank_mobility(c, fs, f_hz)) * std::abs(z_phys);
+    };
+    for (double f : {10.0, 30.0, 100.0, 300.0, 1000.0}) {
+      INFO(f << " Hz");
+      const double r = ratio(f);
+      CHECK(r >= e.lo);
+      CHECK(r <= e.hi);
+    }
+    if (e.at_3k > 0.0) CHECK(ratio(3000.0) == Catch::Approx(e.at_3k).margin(0.0005));
   }
 }
