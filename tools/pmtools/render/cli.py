@@ -5,8 +5,8 @@
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
 telemetry stays at the internal rate, which the .npz records as ``fs``.
 
-Exit status: 0 on success; 2 for a usage error (bad arguments, or a scene or MIDI file
-that cannot be read or is not valid).
+Exit status: 0 on success; 2 for a usage error (bad arguments, a scene or MIDI file that
+cannot be read, is not valid, or has a value the engine rejects).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .midi import MidiError, read_midi
-from .scene import FS_RANGE_HZ, SceneError, SceneEvent, load_scene, scene_events
+from .scene import FS_RANGE_HZ, SceneError, SceneEvent, frame_index, load_scene, scene_events
 from .wav import write_wav
 
 
@@ -85,7 +85,8 @@ def render_scene(
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
 
-    Raises MidiError for a bad MIDI file and OSError for one that cannot be read.
+    Raises SceneError for a scene value the engine rejects, MidiError for a bad MIDI file
+    and OSError for one that cannot be read.
     """
     from . import engine
 
@@ -103,8 +104,8 @@ def render_scene(
             duration_s = float(scene_s)
     channels = int(render_cfg.get("channels", 2))
     internal_fs = 2 * fs if hq else fs
-    _warn_late_events(events, internal_fs, duration_s)
     audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels)
+    _warn_late_events(events, internal_fs, duration_s)  # after render() checked the length
     if hq:
         audio = engine.decimate_by_two(audio)
     telemetry["fs"] = np.array(internal_fs)
@@ -113,8 +114,8 @@ def render_scene(
 
 def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) -> None:
     """Report events the renderer would apply at or after the last frame (no effect)."""
-    frames = round(duration_s * fs)
-    late = [e for e in events if round(e.time_s * fs) >= frames - 1]
+    frames = frame_index(duration_s, fs)
+    late = [e for e in events if frame_index(e.time_s, fs) >= frames - 1]
     if late:
         print(
             f"pmrender: warning: {len(late)} event(s) at or after the last frame are dropped "
@@ -136,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--fs must be {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz, got {fs}")
     try:
         audio, telemetry = render_scene(scene, args.midi, fs, hq=args.hq, duration_s=args.duration)
+    except SceneError as e:
+        parser.error(f"{args.scene}: {e}")
     except (MidiError, OSError) as e:  # only the MIDI file is read while rendering
         parser.error(f"--midi: {e}")
     write_wav(args.out, audio, fs, bits=args.bits)

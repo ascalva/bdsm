@@ -38,7 +38,8 @@ PRECISIONS = ("float", "double")
 
 
 class SceneError(ValueError):
-    """The scene does not match the schema."""
+    """The scene is invalid: it does not match the schema, or the engine rejects one of
+    its values (a parameter override, or a key the core cannot build)."""
 
 
 def load_schema() -> dict[str, Any]:
@@ -193,6 +194,16 @@ class SceneEvent:
     note: int = 60
     velocity: int = 0
     speed_mps: float | None = None
+
+
+_FAR_FRAME = 2**62  # past any render: engine.MAX_FRAMES is 2**31 - 1
+
+
+def frame_index(time_s: float, fs: float) -> int:
+    """The frame an event at time_s lands on, round(time_s fs), saturated far past any
+    render so that a huge time (1e305 s times fs overflows to inf) cannot raise."""
+    x = time_s * fs
+    return round(x) if x < _FAR_FRAME else _FAR_FRAME
 
 
 def _reject_constant(name: str) -> Any:

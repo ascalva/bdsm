@@ -1,5 +1,5 @@
 """pmrender: render length with MIDI, late events, strike filtering, telemetry rate, usage
-errors."""
+errors, and the engine's handling of scene overrides."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ import numpy as np
 import pytest
 
 from pmtools.analysis import features as F
-from pmtools.render import cli, midi, wav
+from pmtools.render import cli, engine, midi, wav
 from pmtools.render.cli import render_scene
-from pmtools.render.scene import load_scene, validate_scene
+from pmtools.render.scene import SceneError, load_scene, validate_scene
 
 REPO = Path(__file__).resolve().parents[2]
 C4_SCENE = REPO / "scenes" / "string_key_c4.json"  # render.duration_s 4.0, strike at 10 ms
@@ -168,6 +168,22 @@ USAGE_ERRORS = {
         [],
         "does not fit a double",
     ),
+    "unknown hammer field": (
+        _c4_text(hammer={"bogus": 1}),
+        [],
+        "$.assembly.hammer.bogus: unknown field",
+    ),
+    "hammer method": (_c4_text(hammer={"speed_for_velocity": 1}), [], "unknown field"),
+    "hammer field of the wrong type": (
+        _c4_text(hammer={"mass_kg": "heavy"}),
+        [],
+        "$.assembly.hammer.mass_kg: must be of type number",
+    ),
+    "string the core rejects": (
+        _c4_text(string={"tension_n": -1.0}),
+        [],
+        "$.assembly: the key cannot be built: StringKeySpec.strings is out of range",
+    ),
     "--duration -1": (_c4_text(), ["--duration", "-1"], "argument --duration"),
     "--duration 0": (_c4_text(), ["--duration", "0"], "argument --duration"),
     "--duration nan": (_c4_text(), ["--duration", "nan"], "argument --duration"),
@@ -176,6 +192,18 @@ USAGE_ERRORS = {
     "--midi missing": (_c4_text(), ["--midi", "MISSING"], "--midi: [Errno"),
     "--midi not a MIDI file": (_c4_text(), ["--midi", "NOTSMF"], "not a Standard MIDI File"),
     "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
+    "events past the render limit": (
+        json.dumps(
+            {
+                "schema": "pm-scene/1",
+                "name": "far",
+                "assembly": {"type": "string_key", "note": 60},
+                "events": [{"time_s": 1e300, "type": "strike", "velocity": 9}],
+            }
+        ),
+        [],
+        "frames long",
+    ),
 }
 
 
@@ -184,8 +212,9 @@ def test_pmrender_usage_errors_exit_2_and_write_nothing(
     tmp_path: Path, capsys, scene, args, message
 ) -> None:
     """Each of these ended in a Python traceback with exit status 1 (JSONDecodeError,
-    FileNotFoundError, numpy's ValueError for --duration -1, OverflowError for inf). They
-    are usage errors: exit 2, the reason on stderr, no WAV."""
+    FileNotFoundError, the engine's ValueError or TypeError for an override, numpy's
+    ValueError for --duration -1, OverflowError for inf). They are usage errors: exit 2,
+    the reason on stderr, no WAV."""
     path = tmp_path / "scene.json"
     if scene is None:
         path = tmp_path / "missing.json"
@@ -220,3 +249,86 @@ def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
     assert proc.returncode == 2
     assert "Traceback" not in proc.stderr
     assert proc.stderr.strip().splitlines()[-1].startswith("pmrender: error: ")
+
+
+# --------------------------------------------------------------------------- engine
+
+
+def test_override_values_must_match_the_field_type() -> None:
+    base = {"type": "string_key", "note": 60}
+
+    def build(**groups):
+        return engine.build_string_key_spec({**base, **groups}, FS)
+
+    with pytest.raises(SceneError, match="mass_kg: must be of type number, got True"):
+        build(hammer={"mass_kg": True})  # the binding took it as 1 kg
+    with pytest.raises(SceneError, match="attach_to_board: must be of type boolean"):
+        build(coupling={"attach_to_board": 1})
+    with pytest.raises(SceneError, match="max_modes: must be an integer"):
+        build(string={"max_modes": 3.5})
+    assert build(string={"max_modes": 3.0}).strings[0].max_modes == 3
+    with pytest.raises(SceneError, match=r"detune_cents: \[1.0\] is not accepted"):
+        build(coupling={"detune_cents": [1.0]})
+    with pytest.raises(SceneError, match="detune_cents: must be of type array of numbers"):
+        build(coupling={"detune_cents": [True, False, True]})  # the binding took 1, 0, 1
+    with pytest.raises(SceneError, match=r"\$\.assembly\.board: must be an object"):
+        build(board=[1.0])
+
+
+def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
+    """strike and strike_velocity return False when the core ignores the strike; the engine
+    used to drop it and render silence."""
+    import pmcore
+
+    class RefusingKey(pmcore.StringKey):
+        def strike_velocity(self, midi_velocity):
+            return False
+
+    scene = json.loads(_c4_text())
+    monkeypatch.setattr(pmcore, "StringKey", RefusingKey)
+    with pytest.raises(SceneError, match=r"the key rejected the strike at 0\.01 s"):
+        render_scene(scene, None, FS)
+    monkeypatch.undo()
+    # A hammer whose velocity map overflows: v_max / v_min is inf, so is every speed. The
+    # core rejects the spec or the strike; either is a SceneError, never a silent render.
+    scene["assembly"]["hammer"] = {"v_min_mps": 1e-300, "v_max_mps": 1e300}
+    with pytest.raises(SceneError):
+        render_scene(scene, None, FS)
+
+
+@pytest.mark.parametrize("time_s", [1e300, 1e306])
+def test_a_render_past_the_engine_limit_is_a_scene_error(time_s: float, capsys) -> None:
+    """A valid event time of 1e300 s asked numpy for an impossible array, and 1e306 s times
+    fs overflowed to inf (OverflowError in the late-event check). The length is checked
+    first: no late-event warning before the error."""
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "far",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [{"time_s": time_s, "type": "strike", "velocity": 9}],
+        "render": {"channels": 1},
+    }
+    validate_scene(scene)
+    with pytest.raises(SceneError, match="frames long"):
+        render_scene(scene, None, FS)
+    assert "warning" not in capsys.readouterr().err
+
+
+def test_an_event_far_past_a_short_render_is_only_warned(capsys) -> None:
+    """1e306 s times fs is inf: round() of it raised OverflowError, in the renderer and in
+    the late-event check. It is a late event like any other."""
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "far",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [
+            {"time_s": 0.01, "type": "strike", "velocity": 100},
+            {"time_s": 1e306, "type": "strike", "velocity": 9},
+        ],
+        "render": {"duration_s": 0.25, "channels": 1},
+    }
+    validate_scene(scene)
+    audio, tel = render_scene(scene, None, FS)
+    assert audio.shape[0] == round(0.25 * FS)
+    np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.01], atol=1e-3)
+    assert "pmrender: warning: 1 event(s)" in capsys.readouterr().err

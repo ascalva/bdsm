@@ -1,4 +1,9 @@
-"""Bridge between scenes and the pmcore bindings: one render function per assembly type."""
+"""Bridge between scenes and the pmcore bindings: one render function per assembly type.
+
+A scene value the engine cannot use (an unknown or mistyped override, a key the core
+cannot build, a strike the key rejects, a render too long to address) raises SceneError,
+naming the scene field where it can.
+"""
 
 from __future__ import annotations
 
@@ -8,11 +13,13 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
-from .scene import SceneEvent
+from .scene import SceneError, SceneEvent, frame_index
 
 Renderer = Callable[
     [dict, Sequence[SceneEvent], int, float, int], tuple[np.ndarray, dict[str, np.ndarray]]
 ]
+
+MAX_FRAMES = 2**31 - 1  # pmcore's render takes an int sample count
 
 
 def _render_silence(
@@ -22,15 +29,70 @@ def _render_silence(
     return np.zeros((frames, channels)), {}
 
 
-def _apply_overrides(obj: Any, overrides: dict[str, Any], what: str) -> None:
+def spec_fields(obj: Any) -> tuple[str, ...]:
+    """The data fields of a pmcore spec object: its properties with a setter. Methods
+    (speed_for_velocity) and read-only values (mu, f0) are not fields."""
+    return tuple(
+        sorted(
+            name
+            for name, v in vars(type(obj)).items()
+            if isinstance(v, property) and v.fset is not None and not name.startswith("_")
+        )
+    )
+
+
+def _is_json_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _same_kind(current: Any, value: Any) -> bool:
+    """value can replace current: a bool for a bool, a number (not a bool) for a number, a
+    list of numbers for a list (the binding checks its length; it took true as 1.0)."""
+    if isinstance(current, bool):
+        return isinstance(value, bool)
+    if isinstance(current, int | float):
+        return _is_json_number(value)
+    if isinstance(current, list):
+        return isinstance(value, list) and all(_is_json_number(v) for v in value)
+    return True
+
+
+def _json_kind(value: Any) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, list):
+        return "array of numbers"
+    return {int: "integer", float: "number"}.get(type(value), type(value).__name__)
+
+
+def _apply_overrides(obj: Any, overrides: Any, path: str) -> None:
+    """Set each scene override on obj, a pmcore spec object, or raise SceneError naming it.
+    Only the data fields of obj (spec_fields) are accepted."""
+    if not isinstance(overrides, dict):
+        raise SceneError(f"{path}: must be an object")
+    names = spec_fields(obj)
     for name, value in overrides.items():
-        if not hasattr(obj, name):
-            raise ValueError(f"unknown {what} parameter '{name}'")
-        setattr(obj, name, value)
+        where = f"{path}.{name}"
+        if name not in names:
+            raise SceneError(f"{where}: unknown field (known: {', '.join(names)})")
+        current = getattr(obj, name)
+        if not _same_kind(current, value):
+            raise SceneError(f"{where}: must be of type {_json_kind(current)}, got {value!r}")
+        if isinstance(current, int) and not isinstance(current, bool) and isinstance(value, float):
+            if not value.is_integer():
+                raise SceneError(f"{where}: must be an integer, got {value!r}")
+            value = int(value)
+        try:
+            setattr(obj, name, value)
+        except (TypeError, ValueError) as e:  # the binding's own checks (detune length)
+            reason = str(e).splitlines()[0] if str(e) else type(e).__name__
+            raise SceneError(f"{where}: {value!r} is not accepted ({reason})") from None
 
 
 def build_string_key_spec(assembly: dict, fs: int):
-    """StringKeySpec from the per-key defaults plus the scene's overrides."""
+    """StringKeySpec from the per-key defaults plus the scene's overrides. Raises
+    SceneError for an override that is not a field of its group or that the binding
+    refuses."""
     import pmcore
 
     spec = pmcore.default_piano_key(int(assembly["note"]), float(fs))
@@ -40,18 +102,18 @@ def build_string_key_spec(assembly: dict, fs: int):
     if "string" in assembly:
         strings = spec.strings
         for s in strings:
-            _apply_overrides(s, assembly["string"], "string")
+            _apply_overrides(s, assembly["string"], "$.assembly.string")
         spec.strings = strings
     if "hammer" in assembly:
         hammer = spec.hammer
-        _apply_overrides(hammer, assembly["hammer"], "hammer")
+        _apply_overrides(hammer, assembly["hammer"], "$.assembly.hammer")
         spec.hammer = hammer
     if "board" in assembly:
         board = spec.board
-        _apply_overrides(board, assembly["board"], "board")
+        _apply_overrides(board, assembly["board"], "$.assembly.board")
         spec.board = board
     if "coupling" in assembly:
-        _apply_overrides(spec, assembly["coupling"], "coupling")
+        _apply_overrides(spec, assembly["coupling"], "$.assembly.coupling")
     return spec
 
 
@@ -75,7 +137,10 @@ def _render_string_key(
     assembly = scene["assembly"]
     spec = build_string_key_spec(assembly, fs)
     key_cls = pmcore.StringKeyD if assembly.get("precision") == "double" else pmcore.StringKey
-    key = key_cls(spec)
+    try:
+        key = key_cls(spec)
+    except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
+        raise SceneError(f"$.assembly: the key cannot be built: {e}") from None
     frames = round(duration_s * fs)
     out = np.zeros(frames, dtype=np.float32)
     tel = {name: np.zeros(frames) for name in TELEMETRY_CHANNELS}
@@ -94,14 +159,22 @@ def _render_string_key(
         pos += n
 
     for ev in events:
-        advance(round(ev.time_s * fs))
+        advance(frame_index(ev.time_s, fs))
         if ev.note != note:
             continue  # another key's event: a scene plays one key before M3
         if ev.kind == "strike" and ev.speed_mps is not None:
-            key.strike(float(ev.speed_mps))
+            speed_mps = float(ev.speed_mps)
+            struck = key.strike(speed_mps)
         elif ev.kind in ("strike", "note_on") and ev.velocity > 0:
-            key.strike_velocity(float(ev.velocity))
-        # note_off: no dampers before M3.
+            speed_mps = spec.hammer.speed_for_velocity(float(ev.velocity))
+            struck = key.strike_velocity(float(ev.velocity))
+        else:
+            continue  # note_off: no dampers before M3.
+        if not struck:  # the core ignores a speed that is not finite and positive
+            raise SceneError(
+                f"the key rejected the {ev.kind} at {ev.time_s:.6g} s (hammer speed "
+                f"{speed_mps!r} m/s; it takes finite, positive speeds: check $.assembly.hammer)"
+            )
     advance(frames)
     tel["newton_failures"] = np.array([key.newton_failures])
     audio = np.repeat(out.astype(np.float64)[:, None], channels, axis=1)
@@ -122,6 +195,10 @@ def render(
         renderer = RENDERERS[kind]
     except KeyError:
         raise ValueError(f"no renderer for assembly type '{kind}'") from None
+    if not 0.0 <= duration_s * fs <= MAX_FRAMES:  # also NaN and inf
+        raise SceneError(
+            f"a {duration_s:.6g} s render at {fs} Hz is not 0..{MAX_FRAMES} frames long"
+        )
     return renderer(scene, events, fs, duration_s, channels)
 
 
