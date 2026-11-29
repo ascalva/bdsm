@@ -1,8 +1,9 @@
-"""pmcore binding contract: spec copies, input validation, per-key locking."""
+"""pmcore binding contract: spec copies, input validation, strike results, per-key locking."""
 
 from __future__ import annotations
 
 import faulthandler
+import math
 import subprocess
 import sys
 import threading
@@ -121,6 +122,24 @@ def test_string_modes_index_is_bounds_checked(key_cls) -> None:
     assert all(key3.string_modes(i) > 0 for i in range(3))
     with pytest.raises(IndexError):
         key3.string_modes(3)
+
+
+# --------------------------------------------------------------------------- strike
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_strike_returns_whether_the_key_took_it(key_cls) -> None:
+    """The core ignores a strike whose hammer speed is not finite and positive and says so;
+    the binding returned None either way, so a dropped strike was silent."""
+    key = key_cls(c4_spec())
+    for speed in (0.0, -2.0, math.nan, math.inf, -math.inf):
+        assert key.strike(speed) is False, speed
+    assert key.strike_velocity(math.nan) is False
+    assert key.strike_velocity(1e6) is False  # v_min (v_max / v_min)^(1e6 / 127) is inf
+    assert np.max(np.abs(key.render(int(0.05 * FS))["out"])) == 0.0  # nothing struck
+    assert key.strike(3.0) is True
+    assert np.max(np.abs(key.render(int(0.05 * FS))["out"])) > 0.0
+    assert key_cls(c4_spec()).strike_velocity(100) is True
 
 
 # --------------------------------------------------------------------------- threads
