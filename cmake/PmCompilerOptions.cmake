@@ -4,6 +4,8 @@
 #   pm_core_rules   - core-only rules: no exceptions, no RTTI
 #   pm_sanitizers   - flags selected by PM_SANITIZE
 
+include(CheckCXXCompilerFlag)
+
 add_library(pm_warnings INTERFACE)
 if(MSVC)
   target_compile_options(pm_warnings INTERFACE /W4 /permissive- /Zc:__cplusplus /utf-8 /wd4324)
@@ -14,6 +16,15 @@ else()
   target_compile_options(pm_warnings INTERFACE
     -Wall -Wextra -Wpedantic -Wshadow -Wcast-align -Wnon-virtual-dtor
     -Wimplicit-fallthrough -Wnull-dereference -Wdouble-promotion)
+  # Clang 20+: check PM_NONBLOCKING ([[clang::nonblocking]]) at compile time, in every
+  # instantiation a target compiles (allocation, static locals, locks, calls to functions
+  # not known to be nonblocking). -Wall does not enable it; PM_WERROR makes it an error.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    check_cxx_compiler_flag(-Wfunction-effects PM_HAS_WFUNCTION_EFFECTS)
+    if(PM_HAS_WFUNCTION_EFFECTS)
+      target_compile_options(pm_warnings INTERFACE -Wfunction-effects)
+    endif()
+  endif()
   if(PM_WERROR)
     target_compile_options(pm_warnings INTERFACE -Werror)
   endif()
