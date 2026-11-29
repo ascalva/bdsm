@@ -1,7 +1,8 @@
 # ADR-0001: Numerical core
 
 - Status: proposed (awaiting review; M1 and M2 implemented against it, with the
-  amendments marked "amended during M1")
+  amendments marked "amended during M1" and "amended during/after the M2 review": 2.3,
+  3.3, 3.4, 5.4, 7, 8 and questions 18-22)
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake

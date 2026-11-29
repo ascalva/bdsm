@@ -1163,9 +1163,10 @@ class Cluster {
     }
     // Strings: delta, reaction, apply; their reactions load the hosts. Attachment is
     // decided by hidx (set by prepare), for the reaction and the boundary sync alike.
-    double ext_work = 0.0;
-    double dissipated = 0.0;
-    double gross = 0.0;
+    // Read only by step<true> (maybe_unused: MSVC may flag them in step<false>, C4189).
+    [[maybe_unused]] double ext_work = 0.0;
+    [[maybe_unused]] double dissipated = 0.0;
+    [[maybe_unused]] double gross = 0.0;
     for (int s = 0; s < n_strings_; ++s) {
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
@@ -1226,7 +1227,7 @@ class Cluster {
       }
       audit_.prediction_error = worst;
     }
-    double constraint_work = 0.0;
+    [[maybe_unused]] double constraint_work = 0.0;  // step<true> only
     for (int j = 0; j < n_junctions_; ++j) {
       JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
       const double frel1 = row_dot(js.first, js.count, f_end_);

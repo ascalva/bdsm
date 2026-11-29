@@ -10,7 +10,7 @@ namespace pm::la {
 
 /// In-place Cholesky A = L L^T (lower triangle overwritten with L). False if A is not
 /// positive definite to working precision (a redundant constraint set).
-inline bool cholesky_factor(double* a, int n) noexcept {
+inline bool cholesky_factor(double* a, int n) noexcept PM_NONBLOCKING {
   double max_diag = 0.0;
   for (int i = 0; i < n; ++i) max_diag = std::fmax(max_diag, std::fabs(a[i * n + i]));
   const double tol = 1e-13 * (max_diag > 0.0 ? max_diag : 1.0);
@@ -44,8 +44,9 @@ inline void cholesky_solve(const double* l, int n, double* b) noexcept PM_NONBLO
   }
 }
 
-/// In-place LU with partial pivoting. False if singular to working precision.
-inline bool lu_factor(double* a, int n, int* piv) noexcept {
+/// In-place LU with partial pivoting. False if singular to working precision. Runs on the
+/// audio path (the joint contact solve).
+inline bool lu_factor(double* a, int n, int* piv) noexcept PM_NONBLOCKING {
   for (int k = 0; k < n; ++k) {
     int p = k;
     double best = std::fabs(a[k * n + k]);

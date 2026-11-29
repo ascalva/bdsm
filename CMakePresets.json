@@ -100,7 +100,14 @@
     { "name": "dev", "inherits": "base-test", "configurePreset": "dev", "configuration": "RelWithDebInfo" },
     { "name": "release", "inherits": "base-test", "configurePreset": "release", "configuration": "Release" },
     { "name": "double", "inherits": "base-test", "configurePreset": "double", "configuration": "RelWithDebInfo" },
-    { "name": "asan", "inherits": "base-test", "configurePreset": "asan", "configuration": "Debug" },
+    {
+      "name": "asan",
+      "inherits": "base-test",
+      "configurePreset": "asan",
+      "configuration": "Debug",
+      "description": "T4 runs 300 scenes here: the full 1000 take about 25 minutes under Debug ASan",
+      "environment": { "PM_FUZZ_SCENES": "300" }
+    },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },
     { "name": "macos-universal", "inherits": "base-test", "configurePreset": "macos-universal", "configuration": "Release" },
     {
