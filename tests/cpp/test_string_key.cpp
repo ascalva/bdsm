@@ -1,10 +1,11 @@
 // StringKey (the M2 key): spec validation before anything is built (including the
 // physical magnitude bounds), string mode counts against the sample rate, strike() on keys
-// that cannot take it, restrikes of ringing unison strings (one rigid hammer), and the
-// tuning of the default key table.
+// that cannot take it, restrikes of ringing unison strings (one rigid hammer), the tuning
+// of the default key table (isolated strings) and the pitch the key renders on its board.
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -651,10 +652,12 @@ TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked
   CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
 }
 
-// The default table tunes every string's first partial f1 = f0 sqrt(1 + B), not the
-// flexible f0, to equal temperament with A4 = 440 Hz; unison and polarization detunes are
-// offsets of f1 in cents.
-TEST_CASE("every default key's first partial is equal-tempered, A4 = 440 Hz", "[string_key][tuning]") {
+// The default table tunes each string as an isolated string (rigid, hinged ends): its
+// first partial f1 = f0 sqrt(1 + B), not the flexible f0, is equal-tempered with A4 =
+// 440 Hz, and unison and polarization detunes are offsets of f1 in cents. This checks the
+// formula, not a rendered pitch; on its board the key's pitch moves (next test).
+TEST_CASE("every default key's isolated first partial is equal-tempered, A4 = 440 Hz",
+          "[string_key][tuning]") {
   double worst_et = 0.0, worst_detune = 0.0;
   for (int note = 21; note <= 108; ++note) {
     const pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
@@ -684,4 +687,142 @@ TEST_CASE("every default key's first partial is equal-tempered, A4 = 440 Hz", "[
   INFO("worst first-partial error " << worst_et << " cents, worst detune error " << worst_detune << " cents");
   CHECK(worst_et < 1e-6);
   CHECK(worst_detune < 1e-6);
+}
+
+namespace {
+
+/// Frequency [Hz] of the component of x near f_hz, from sample i0 on, by phase slope:
+/// heterodyne it to 0 Hz, low-pass with two boxcars of 8 periods (their nulls sit on the
+/// image at -2 f and next to the other, slightly inharmonic, partials), fit the unwrapped
+/// phase against time with weights |y|^2, and refine from the new estimate. Unbiased for
+/// one decaying sinusoid (an uncoupled string reads its f1 to 2e-5 cents); for components
+/// that beat it reads the window's mean phase slope.
+double partial_freq_hz(const std::vector<float>& x, double fs, double f_hz, std::size_t i0) {
+  using cd = std::complex<double>;
+  for (int iter = 0; iter < 3; ++iter) {
+    const auto len = static_cast<std::size_t>(std::lround(8.0 * fs / f_hz));
+    REQUIRE(x.size() > i0 + 3 * len);
+    const double w = 2.0 * pmtest::kPi * f_hz / fs;
+    std::vector<cd> y;
+    for (std::size_t k = i0; k < x.size(); ++k)
+      y.push_back(static_cast<double>(x[k]) * std::polar(1.0, -w * static_cast<double>(k)));
+    for (int pass = 0; pass < 2; ++pass) {
+      std::vector<cd> sum;
+      cd acc = 0.0;
+      for (std::size_t k = 0; k < y.size(); ++k) {
+        acc += y[k];
+        if (k >= len) acc -= y[k - len];
+        if (k + 1 >= len) sum.push_back(acc);
+      }
+      y.swap(sum);
+    }
+    double peak = 0.0;
+    for (const cd& v : y) peak = std::fmax(peak, std::norm(v));
+    double sw = 0.0, st = 0.0, sp = 0.0, stt = 0.0, stp = 0.0, phase = std::arg(y[0]);
+    for (std::size_t j = 0; j < y.size(); ++j) {
+      if (j > 0) phase += std::arg(y[j] * std::conj(y[j - 1]));
+      const double wt = std::norm(y[j]) / peak;
+      const double t = static_cast<double>(j) / fs;
+      sw += wt;
+      st += wt * t;
+      sp += wt * phase;
+      stt += wt * t * t;
+      stp += wt * t * phase;
+    }
+    f_hz += (sw * stp - st * sp) / (sw * stt - st * st) / (2.0 * pmtest::kPi);
+  }
+  return f_hz;
+}
+
+/// First-partial shift [cents] of a string whose bridge end sits on a board of admittance
+/// Y_b instead of a rigid end. With Z0 = sqrt(T mu), tan(beta L) = j Z0 Y_b gives
+/// Re(omega_1) = omega_1 (1 - Z0 Im(Y_b) / pi) to first order in Z0 |Y_b|: a board whose
+/// reactance is a spring's (Im Y_b > 0) flattens the string. Y_b is the realized board
+/// mode (its mapped damping and stiffness, ADR-0001 2.3).
+double bridge_shift_cents(const pm::StringPhysics& s, const pm::ModeCoeffs& board) {
+  const double w = 2.0 * pmtest::kPi * pm::string_mode_freq(s, 1);
+  const double z0 = std::sqrt(s.tension_n * pm::string_mu(s));
+  const std::complex<double> yb =
+      1.0 / std::complex<double>(board.damping, w * board.mass - board.stiffness / w);
+  return pmtest::cents(1.0 - z0 * yb.imag() / pmtest::kPi, 1.0);
+}
+
+struct KeySignals {
+  std::vector<float> out, pickup;
+};
+
+/// Strike a float key at a MIDI velocity and render seconds of its output and string pickup.
+KeySignals render_key(const pm::StringKeySpec& spec, double velocity, double seconds) {
+  OwnedKey<float> k(spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::DenormalGuard guard;
+  REQUIRE(k.key->strike_velocity(velocity));
+  const auto n = static_cast<std::size_t>(seconds * spec.fs);
+  KeySignals r{std::vector<float>(n), std::vector<float>(n)};
+  pm::KeyTelemetry tel;
+  tel.pickup = r.pickup.data();
+  k.key->process(r.out.data(), static_cast<int>(n), &tel);
+  return r;
+}
+
+}  // namespace
+
+// The table tunes isolated strings; the key it renders is not equal-tempered. The bridge
+// is not rigid: below 503 Hz the M2 placeholder board's reactance is a spring's, the
+// string's end gives way, and the first partial goes flat, by about 7 cents at A0 and a
+// fraction of a cent at C4 (above 503 Hz the reactance is a mass's and the treble is
+// slightly sharp). This test pins the rendered pitch as a regression guard, not an ET
+// claim, and checks that the flattening is the bridge termination's:
+//   - the uncoupled string (rigid end) reads its analytic f1, so the measurement is right;
+//   - the vertical polarization alone on the board reads the impedance-terminated string;
+//   - the default key (both polarizations; pickup and board output) stays in a band
+//     around the M2 values. A0 at 44.1 and 96 kHz is within 0.15 c of 48 kHz.
+TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression bands",
+          "[string_key][tuning]") {
+  const double fs = 48000.0;
+  const double seconds = 2.0;
+  const auto i0 = static_cast<std::size_t>(0.05 * fs);  // after the hammer has left
+  struct Band {
+    int note;
+    double pickup_cents, out_cents, band_cents;  ///< default key: M2 values and the band half-width
+    double physics_cents;                        ///< vertical alone vs the terminated string
+  };
+  // M2, 48 kHz, unison 1, velocity 64, 0.05-2 s; float and double agree to 1e-4 c.
+  const Band bands[] = {
+      {.note = 21, .pickup_cents = -6.65, .out_cents = -7.42, .band_cents = 0.25, .physics_cents = 0.05},
+      {.note = 60, .pickup_cents = -0.15, .out_cents = -0.51, .band_cents = 0.10, .physics_cents = 0.02},
+  };
+  for (const Band& b : bands) {
+    pm::StringKeySpec spec = pm::default_piano_key(b.note, fs);
+    spec.unison = 1;  // as the M2 renders
+    const double et = pm::midi_note_hz(b.note);
+    const auto pitch = [&](const std::vector<float>& x) {
+      return pmtest::cents(partial_freq_hz(x, fs, et, i0), et);
+    };
+
+    pm::StringKeySpec rigid = spec;
+    rigid.attach_to_board = false;
+    const double c_rigid = pitch(render_key(rigid, 64.0, seconds).pickup);
+
+    pm::StringKeySpec vertical = spec;
+    vertical.horizontal_admittance_factor = 0.0;
+    pm::ModeCoeffs board;
+    REQUIRE(pm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s, spec.board.stiffness_n_m,
+                                     fs, board) == pm::Status::ok);
+    const double c_predicted = bridge_shift_cents(spec.strings[0], board);
+    const double c_vertical = pitch(render_key(vertical, 64.0, seconds).pickup);
+
+    const KeySignals key = render_key(spec, 64.0, seconds);
+    const double c_pickup = pitch(key.pickup);
+    const double c_out = pitch(key.out);
+
+    INFO("note " << b.note << ": rigid end " << c_rigid << " c; vertical only " << c_vertical
+                 << " c, predicted " << c_predicted << " c; default key pickup " << c_pickup << " c, output "
+                 << c_out << " c");
+    CHECK(std::fabs(c_rigid) < 0.005);
+    CHECK(c_predicted < 0.0);
+    CHECK(c_vertical == Catch::Approx(c_predicted).margin(b.physics_cents));
+    CHECK(c_pickup == Catch::Approx(b.pickup_cents).margin(b.band_cents));
+    CHECK(c_out == Catch::Approx(b.out_cents).margin(b.band_cents));
+  }
 }

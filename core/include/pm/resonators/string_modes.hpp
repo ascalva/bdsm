@@ -7,6 +7,10 @@
 //   sigma_n = b1 + b2 omega_n^2
 //   phi_n = sin(n pi x / L), m_n = mu L / 2, M_qb,n = mu L (-1)^(n+1) / (n pi)
 //   M_bb = mu L / 3, K_bb = T / L, psi = x / L
+//
+// f_n, and the tuning helpers below, are the isolated string's: both ends rigid. On a
+// compliant bridge (the Craig-Bampton boundary) the partials move: a spring-like bridge
+// reactance flattens them and a mass-like one sharpens them (piano_tables.hpp).
 
 #include <cmath>
 #include <numbers>

@@ -58,7 +58,8 @@ StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
   sp.core_diameter_m = lerp(a.core_diameter_m, b.core_diameter_m, t);
   sp.b1 = lerp(a.b1, b.b1, t);
   sp.b2 = 1.0e-9;
-  // The sounding first partial f1 = f0 sqrt(1 + B), not the flexible f0, is equal-tempered.
+  // The isolated (rigid-end) string's first partial f1 = f0 sqrt(1 + B), not the flexible
+  // f0, is equal-tempered. On the board, bridge coupling moves it (piano_tables.hpp).
   const double f1 = midi_note_hz(note);
   if (note < kBassBreak) {
     // Wound: copper winding sized so that f1 is in tune at a target tension falling from
