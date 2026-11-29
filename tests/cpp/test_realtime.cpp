@@ -4,8 +4,11 @@
 // [[clang::nonblocking]] function.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <memory>
 #include <new>
 #if defined(_WIN32)
 #include <malloc.h>  // _aligned_malloc, _aligned_free: the Windows CRT has no posix_memalign
@@ -13,6 +16,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/string_key.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -82,8 +87,9 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { aligne
 
 TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]") {
   const double fs = 48000.0;
-  // A representative cluster: board host, two CB strings, a hammer with a contact,
-  // a rigid junction and a spring-damper.
+  // A representative cluster: a two-port board hosting two CB strings, a hammer with a
+  // contact on both, a plate joined rigidly to board port 1 and by a spring-damper to
+  // board port 0 (a linear junction on the strings' host port).
   pmtest::OwnedBank<pm::sample_t> board(8, 2, fs), hammer(1, 1, fs), plate(6, 1, fs);
   for (int n = 0; n < 8; ++n) {
     pm::ModeCoeffs c;
@@ -117,24 +123,90 @@ TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]")
   const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank), ip = cl.add_bank(&plate.bank);
   const int s0 = cl.add_string(&sv.str, ib, 0, 1.0), s1 = cl.add_string(&sh.str, ib, 0, std::sqrt(0.1));
   const int ph = cl.bank_port(ih, 0), pv = cl.string_port(s0, 0), pz = cl.string_port(s1, 0);
+  const int pb0 = cl.bank_port(ib, 0), pb1 = cl.bank_port(ib, 1), pp0 = cl.bank_port(ip, 0);
   const pm::Term contact[3] = {{ph, 1.0}, {pv, -0.9986}, {pz, -0.0526}};
   REQUIRE(cl.add_contact(contact, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
-  const pm::Term rigid[2] = {{cl.bank_port(ib, 1), 1.0}, {cl.bank_port(ip, 0), -1.0}};
+  const pm::Term rigid[2] = {{pb1, 1.0}, {pp0, -1.0}};
   REQUIRE(cl.add_rigid(rigid) >= 0);
+  const pm::Term spring[2] = {{pb0, 1.0}, {pp0, -1.0}};
+  const int js = cl.add_spring_damper(spring, 2.0e4, 5.0);
+  REQUIRE(js >= 0);
   REQUIRE(cl.prepare() == pm::Status::ok);
   hammer.bank.set_state(0, 0.0, 3.0);  // hammer flying at 3 m/s, touching the string
 
   g_allocs = 0;
   g_watch = true;
+  double max_extension = 0.0;
   for (int k = 0; k < 20000; ++k) {
     if (k % 4096 == 0) cl.external_bank_effort(ib, 1, 0.1);
     cl.step<false>();
     if (k % 1000 == 0) cl.step<true>();
+    max_extension = std::fmax(max_extension, std::fabs(cl.junction_extension(js)));
   }
   g_watch = false;
   CHECK(g_allocs.load() == 0);
   CHECK(cl.newton_iterations() > 0);  // the contact was exercised
   CHECK(cl.newton_failures() == 0);
+  CHECK(max_extension > 0.0);  // and so was the spring-damper
+}
+
+// The M2 key on the audio thread's path: note-on strikes (one while the strings still
+// ring), process<false> with every telemetry tap, then an audited process<true>. Building
+// the key allocates (HeapArena) and is not watched.
+TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt][T5]") {
+  const double fs = 48000.0;
+  pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+  spec.unison = 3;  // three contacts: the multi-contact sweep runs
+  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+
+  constexpr int kBlock = 48;
+  constexpr float kUnwritten = std::numeric_limits<float>::quiet_NaN();
+  float out[kBlock], force[kBlock], compression[kBlock], hammer_velocity[kBlock], iterations[kBlock],
+      board_velocity[kBlock], bridge_force[kBlock], pickup[kBlock];
+  double energy[kBlock], balance_error[kBlock];
+  float* const taps[] = {out,        force,          compression,  hammer_velocity,
+                         iterations, board_velocity, bridge_force, pickup};
+  for (float* t : taps) std::fill(t, t + kBlock, kUnwritten);
+  std::fill(energy, energy + kBlock, static_cast<double>(kUnwritten));
+  std::fill(balance_error, balance_error + kBlock, static_cast<double>(kUnwritten));
+  const pm::KeyTelemetry tel{.force = force,
+                             .compression = compression,
+                             .hammer_velocity = hammer_velocity,
+                             .iterations = iterations,
+                             .board_velocity = board_velocity,
+                             .bridge_force = bridge_force,
+                             .pickup = pickup,
+                             .energy = energy,
+                             .balance_error = balance_error};
+  const int blocks = static_cast<int>(fs) / kBlock;  // 1 s
+
+  g_allocs = 0;
+  g_watch = true;
+  float peak_force[2] = {0.0f, 0.0f};  // before and after the restrike
+  key->strike_velocity(100.0);
+  for (int b = 0; b < blocks; ++b) {
+    if (b == blocks / 2) key->strike_velocity(80.0);  // restrike while the strings ring
+    key->process<false>(out, kBlock, &tel);
+    float& peak = peak_force[b < blocks / 2 ? 0 : 1];
+    for (int k = 0; k < kBlock; ++k) peak = std::fmax(peak, force[k]);
+  }
+  key->process<true>(out, kBlock, &tel);
+  g_watch = false;
+
+  CHECK(g_allocs.load() == 0);
+  CHECK(key->newton_iterations() > 0);
+  CHECK(key->newton_failures() == 0);
+  CHECK(peak_force[0] > 0.0f);  // both strikes reached the strings
+  CHECK(peak_force[1] > 0.0f);
+  // Every tap was written on every sample.
+  bool all_written = true;
+  for (const float* t : taps)
+    for (int k = 0; k < kBlock; ++k) all_written = all_written && !std::isnan(t[k]);
+  for (int k = 0; k < kBlock; ++k)
+    all_written = all_written && !std::isnan(energy[k]) && !std::isnan(balance_error[k]);
+  CHECK(all_written);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
