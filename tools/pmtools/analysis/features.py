@@ -119,7 +119,9 @@ def measure_partial(
         f = f + slope / (2.0 * np.pi)
     a_lm = np.vstack([tk, np.ones_like(tk)]).T * sw[:, None]
     dslope, intercept = np.linalg.lstsq(a_lm, np.log(mag[keep]) * sw, rcond=None)[0]
-    amp = 2.0 * np.exp(intercept + dslope * tt[0])  # back to the window start, both sidebands
+    # t is 0 at the window start (t0), so the fitted envelope there is exp(intercept);
+    # x 2 for the two sidebands of a real cosine.
+    amp = 2.0 * np.exp(intercept)
     return Partial(freq_hz=float(f), decay_per_s=float(-dslope), amplitude=float(amp))
 
 
