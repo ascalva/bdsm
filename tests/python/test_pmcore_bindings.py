@@ -1,4 +1,8 @@
-"""pmcore binding contract: spec copies, input validation, strike results, per-key locking."""
+"""pmcore binding contract: spec copies, input validation, strike results, per-key locking.
+
+The threaded tests run their scenario in a child process: run this file as a script with
+a scenario name (python tests/python/test_pmcore_bindings.py two_threads).
+"""
 
 from __future__ import annotations
 
@@ -143,6 +147,31 @@ def test_strike_returns_whether_the_key_took_it(key_cls) -> None:
 
 
 # --------------------------------------------------------------------------- threads
+#
+# Each threaded scenario runs in a child process (this file run as a script) under a
+# watchdog. A lock-order regression deadlocks: one thread holds the key's mutex and waits
+# for the GIL while another holds the GIL and waits for the mutex. In-process, that hung
+# the whole pytest run; in a child it fails the test, with every thread's stack.
+
+WATCHDOG_S = 30.0  # the child dumps its stacks and exits; a scenario takes about 1 s
+CHILD_TIMEOUT_S = WATCHDOG_S + 15.0  # backstop if the child cannot even do that
+
+
+def _run_in_child(scenario: str) -> None:
+    try:
+        proc = subprocess.run(
+            [sys.executable, __file__, scenario],
+            capture_output=True,
+            text=True,
+            timeout=CHILD_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:  # its output is bytes whatever text= says
+        err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
+        pytest.fail(f"{scenario}: no result after {CHILD_TIMEOUT_S:.0f} s (deadlock?)\n{err}")
+    # stderr holds the failed assert, or the watchdog's "Timeout" and every thread's stack.
+    assert proc.returncode == 0, f"{scenario}: rc {proc.returncode}\n{proc.stderr}"
+    assert proc.stdout.strip().endswith("ok"), proc.stdout
 
 
 def _struck_key(unison: int = 3):
@@ -169,23 +198,27 @@ def _render_in_threads(key, n: int, threads: int) -> list[np.ndarray]:
     return [o for o in outs if o is not None]
 
 
-def test_two_threads_rendering_one_key_get_the_serial_result() -> None:
-    """render() releases the GIL. Two threads rendering one key at once raced on the
-    cluster and modal state and turned it to NaN; with the per-key lock the renders run
-    one after the other, so the two outputs are the two serial chunks in some order."""
+def _two_threads() -> None:
     n = int(0.5 * FS)
     ref = _struck_key()
     serial = [ref.render(n)["out"], ref.render(n)["out"]]
     for _ in range(3):
         a, b = _render_in_threads(_struck_key(), n, threads=2)
-        assert np.all(np.isfinite(a)) and np.all(np.isfinite(b))
+        assert np.all(np.isfinite(a)) and np.all(np.isfinite(b)), "a render went non-finite"
         in_order = np.array_equal(a, serial[0]) and np.array_equal(b, serial[1])
         swapped = np.array_equal(a, serial[1]) and np.array_equal(b, serial[0])
-        assert in_order or swapped
+        assert in_order or swapped, "the two renders interleaved"
 
 
-def test_strike_during_a_render_waits_for_it() -> None:
-    """A strike from another thread lands before or after a render, never inside it."""
+def test_two_threads_rendering_one_key_get_the_serial_result() -> None:
+    """render() releases the GIL. Two threads rendering one key at once raced on the
+    cluster and modal state and turned it to NaN; with the per-key lock the renders run
+    one after the other, so the two outputs are the two serial chunks in some order.
+    A render that took the lock before it released the GIL deadlocks here."""
+    _run_in_child("two_threads")
+
+
+def _strike_during() -> None:
     n = int(0.5 * FS)
     ref_after = _struck_key()
     render_then_strike = ref_after.render(n)["out"]
@@ -211,24 +244,102 @@ def test_strike_during_a_render_waits_for_it() -> None:
     assert np.array_equal(out, render_then_strike) or np.array_equal(out, strike_then_render)
 
 
-def test_getters_during_a_render_do_not_deadlock() -> None:
-    """Getters release the GIL before they wait for the key's lock. Waiting for the lock
-    with the GIL held would deadlock against the render thread re-taking the GIL, so a
-    watchdog turns a hang into a failure."""
+def test_strike_during_a_render_waits_for_it() -> None:
+    """A strike from another thread lands before or after a render, never inside it."""
+    _run_in_child("strike_during")
+
+
+def _getters_during() -> None:
     n = int(0.5 * FS)
     expected = _struck_key().render(n)["out"]
     key = _struck_key()
     result: dict[str, np.ndarray] = {}
     t = threading.Thread(target=lambda: result.update(out=key.render(n)["out"]))
-    faulthandler.dump_traceback_later(120, exit=True)
-    try:
-        t.start()
-        values = []
-        while t.is_alive():
-            values += [key.energy, key.max_balance_error, key.newton_failures]
-            _ = (key.newton_iterations, key.string_modes(0), key.spec.unison)
-        t.join()
-    finally:
-        faulthandler.cancel_dump_traceback_later()
+    t.start()
+    values = []
+    while t.is_alive():
+        values += [key.energy, key.max_balance_error, key.newton_failures]
+        _ = (key.newton_iterations, key.string_modes(0), key.spec.unison)
+    t.join()
     assert np.all(np.isfinite(values))
-    np.testing.assert_array_equal(result["out"], expected)  # reads do not disturb the render
+    assert np.array_equal(result["out"], expected), "reads disturbed the render"
+
+
+def test_getters_during_a_render_do_not_deadlock() -> None:
+    """Getters called while another thread renders wait for the render, then read, and the
+    reads do not disturb it. A getter holding the GIL while it waits would not deadlock
+    against today's render, which unlocks before it re-takes the GIL, but it would freeze
+    every other Python thread (the next test checks that); with a render that re-took the
+    GIL while still holding the lock, it would deadlock here."""
+    _run_in_child("getters_during")
+
+
+def _getter_wait(n: int) -> tuple[float, int]:
+    """(seconds a getter waited for an n-sample render on another thread, ticks a third
+    thread made inside that wait, away from its ends)."""
+    key = _struck_key()
+    ticks: list[float] = []
+    stop = threading.Event()
+    rendering = threading.Event()
+
+    def tick() -> None:
+        last = 0.0
+        while not stop.is_set():
+            now = time.perf_counter()
+            if now - last > 1e-3:
+                ticks.append(now)
+                last = now
+
+    def render() -> None:
+        rendering.set()
+        key.render(n)
+
+    pool = [threading.Thread(target=tick), threading.Thread(target=render)]
+    for t in pool:
+        t.start()
+    rendering.wait()
+    time.sleep(0.05)  # the render releases the GIL and takes the key's lock
+    t0 = time.perf_counter()
+    _ = key.energy  # waits for the render
+    t1 = time.perf_counter()
+    stop.set()
+    for t in pool:
+        t.join()
+    # A getter holding the GIL through its wait lets the ticker run only within a switch
+    # interval or two (5 ms each) of either end.
+    margin = 0.25 * (t1 - t0)
+    return t1 - t0, sum(1 for t in ticks if t0 + margin < t < t1 - margin)
+
+
+def _python_runs_while_a_getter_waits() -> None:
+    n = int(10.0 * FS)  # about 0.2 s of rendering here; doubled until the getter waits
+    for _ in range(4):
+        waited, inside = _getter_wait(n)
+        if waited > 0.1:
+            break
+        n *= 2
+    assert waited > 0.1, (
+        f"the getter waited only {waited:.3f} s: the render ended first, or it does not "
+        "hold the key's lock"
+    )
+    assert inside > 0, f"no other Python thread ran in the getter's {waited:.3f} s wait"
+
+
+def test_python_threads_run_while_a_getter_waits_for_a_render() -> None:
+    """A getter waits for the key's lock with the GIL released, so while it waits for a
+    render, other Python threads keep running. A getter that waited with the GIL held
+    passed every other test here: it only froze the rest of the interpreter."""
+    _run_in_child("python_runs_while_a_getter_waits")
+
+
+SCENARIOS = {
+    "two_threads": _two_threads,
+    "strike_during": _strike_during,
+    "getters_during": _getters_during,
+    "python_runs_while_a_getter_waits": _python_runs_while_a_getter_waits,
+}
+
+if __name__ == "__main__":
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True)  # stacks, then exit code 1
+    SCENARIOS[sys.argv[1]]()
+    print("ok")
