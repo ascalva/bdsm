@@ -174,6 +174,25 @@ $H^+ - H = T\sum_p e_p \bar f_p - D$, with $D = T\sum_n 2\Sigma_n m_n \bar v_n^2
 the discrete system's energy and the one every audit uses. It differs from the physical
 energy by $O((\omega T)^2)$, negligible for low modes.
 
+**Amended during the M2 review: heavily damped physical modes.** Read $\omega$ above as
+the fastest pole of the mode, not its resonance. For a mode designed from a physical
+mass, damping and stiffness (`design_physical_mode`) with a fast real pole $s_f$, the
+mapped damping $2\Sigma m$ and stiffness $m\Omega^2$ are the physical $c$ and $k$
+scaled by about $\tanh(x)/x$, with $x = |s_f| T / 2$. The poles, so every decay time
+constant, stay exact. The impedance level, however, shifts at every frequency, DC
+included. Two examples:
+
+- The M2 lumped board (0.02 kg, 500 kg/s, 2e5 N/m) is realized as 489.5 kg/s and
+  1.957e5 N/m, so the bridge mobility is 2.0-2.2% high from 10 Hz to 3 kHz.
+- A felt- or damper-like element of 2 g, 2000 kg/s and 2e6 N/m would come out near a
+  tenth of its physical impedance.
+
+This follows from the fixed choices: pole matching with the modal mass as a physical
+input. It is accepted here. Tables for stiff, heavily damped elements must therefore be
+checked against their mobility, not only their poles. A mass correction that restores
+the level, at the cost of moving the error into the mass-controlled band, would need its
+own ADR.
+
 ### 2.4 Port quantities
 
 With $f_p = \sum_n w_{pn} v_n$ and the free increment $\delta v_n = -(c_{v,n} v_n + c_{q,n} q_n)$:
