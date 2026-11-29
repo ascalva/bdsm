@@ -278,7 +278,7 @@ class StringKey {
   /// Modes per polarization of unison string i; 0 when i is outside [0, spec().unison) or
   /// the key is not ready().
   [[nodiscard]] int string_modes(int i) const noexcept {
-    return (ready_ && i >= 0 && i < spec_.unison) ? strings_[2 * i].bank().modes() : 0;
+    return (ready_ && in_unison(i)) ? strings_[2 * i].bank().modes() : 0;
   }
   /// Precondition: 0 <= unison_index < spec().unison, polarization 0 (vertical) or 1.
   [[nodiscard]] const CBString<T>& string(int unison_index, int polarization) const noexcept {
@@ -289,7 +289,7 @@ class StringKey {
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
   /// Cluster contact of unison string i, or -1 when i is outside [0, spec().unison).
   [[nodiscard]] int contact_id(int unison_index) const noexcept {
-    return (unison_index >= 0 && unison_index < spec_.unison) ? contacts_[unison_index] : -1;
+    return in_unison(unison_index) ? contacts_[unison_index] : -1;
   }
 
   /// The string physics of unison string i after detuning: retensioned so that its stiff
@@ -314,6 +314,9 @@ class StringKey {
  private:
   static bool finite_positive(double x) noexcept { return std::isfinite(x) && x > 0.0; }
   static bool inside_unit(double x) noexcept { return x > 0.0 && x < 1.0; }
+  // spec_.unison <= kMaxUnison always holds; the explicit bound lets compilers prove the
+  // array accesses in range (gcc -Warray-bounds).
+  [[nodiscard]] bool in_unison(int i) const noexcept { return i >= 0 && i < kMaxUnison && i < spec_.unison; }
 
   static Cluster<T>::Capacity capacity(const StringKeySpec& spec) noexcept {
     typename Cluster<T>::Capacity cap;
