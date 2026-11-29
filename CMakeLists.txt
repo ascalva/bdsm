@@ -13,7 +13,6 @@ set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined' or 'r
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -39,5 +38,8 @@ if(PM_BUILD_BENCH)
 endif()
 
 if(PM_BUILD_PYTHON)
+  # pmcore is a shared module, so the static core linked into it must be position-
+  # independent. Nothing else needs PIC, and the Cortex-M7 firmware must not have it.
+  set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(bindings/python)
 endif()

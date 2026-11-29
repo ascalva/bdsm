@@ -2,6 +2,10 @@
 // Bump arena: all audio-path memory is carved from one block sized when a plan
 // is built. Allocation never throws; on overflow it returns an empty span and
 // sets failed(), which plan building turns into Status::out_of_memory.
+//
+// Arena is the interface every component's init() takes; StaticArena and HeapArena own
+// the storage. Nothing is destroyed through an Arena*, so Arena has no virtual destructor
+// (no vtable: the static-arena firmware links no heap release code).
 
 #include <cstddef>
 #include <cstdint>
@@ -17,11 +21,8 @@ class Arena {
  public:
   static constexpr std::size_t kAlign = kCacheLine;
 
-  Arena() noexcept = default;
-  Arena(void* buffer, std::size_t bytes) noexcept { reset_storage(buffer, bytes); }
   Arena(const Arena&) = delete;
   Arena& operator=(const Arena&) = delete;
-  virtual ~Arena() = default;
 
   /// Bytes one allocation of n objects of T consumes (rounded to the alignment).
   template <class T>
@@ -58,6 +59,11 @@ class Arena {
   }
 
  protected:
+  // Only the owning arenas below construct and destroy one.
+  Arena() noexcept = default;
+  Arena(void* buffer, std::size_t bytes) noexcept { reset_storage(buffer, bytes); }
+  ~Arena() = default;
+
   void reset_storage(void* buffer, std::size_t bytes) noexcept {
     // Align the start; the usable capacity shrinks by the padding.
     auto addr = reinterpret_cast<std::uintptr_t>(buffer);
@@ -104,7 +110,7 @@ class HeapArena final : public Arena {
   }
   HeapArena(const HeapArena&) = delete;
   HeapArena& operator=(const HeapArena&) = delete;
-  ~HeapArena() override {
+  ~HeapArena() {
     if (block_ != nullptr) ::operator delete(block_, std::align_val_t{kAlign});
   }
 
