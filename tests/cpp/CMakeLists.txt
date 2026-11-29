@@ -1,6 +1,11 @@
 include(PmDependencies)
 pm_fetch_catch2()
 include(Catch)
+# The tests read the environment (std::getenv), which MSVC deprecates (C4996: an error
+# under /WX). Set after Catch2 is added, so this reaches only the test targets below.
+if(MSVC)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 
 # One executable per area keeps rebuilds small; every test is registered with ctest.
 function(pm_add_test name)
