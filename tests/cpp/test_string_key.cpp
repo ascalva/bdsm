@@ -1,6 +1,7 @@
-// StringKey (the M2 key): spec validation before anything is built, string mode counts
-// against the sample rate, strike() on keys that cannot take it, restrikes of ringing
-// unison strings (one rigid hammer), and the tuning of the default key table.
+// StringKey (the M2 key): spec validation before anything is built (including the
+// physical magnitude bounds), string mode counts against the sample rate, strike() on keys
+// that cannot take it, restrikes of ringing unison strings (one rigid hammer), and the
+// tuning of the default key table.
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -215,8 +217,9 @@ TEST_CASE("a key whose fundamental is not below 0.45 fs is rejected before anyth
   CHECK(OwnedKey<float>(pm::default_piano_key(105, fs)).status == pm::Status::ok);
 }
 
-TEST_CASE("all 88 keys build at 44.1, 48 and 96 kHz with every mode below the limit", "[string_key][modes]") {
-  for (double fs : {44100.0, 48000.0, 96000.0}) {
+TEST_CASE("all 88 keys build at 22.05, 44.1, 48 and 96 kHz with every mode below the limit",
+          "[string_key][modes]") {
+  for (double fs : {22050.0, 44100.0, 48000.0, 96000.0}) {
     for (int note = 21; note <= 108; ++note) {
       const pm::StringKeySpec spec = pm::default_piano_key(note, fs);
       INFO("fs " << fs << " note " << note);
@@ -354,9 +357,122 @@ TEST_CASE("an invalid felt law is invalid_argument; only a small arena is out_of
   CHECK(exact.key->ready());
 }
 
+// ------------------------------------------------------------------ magnitude bounds (D3, D0)
+
+namespace {
+
+struct SpecEdit {
+  const char* what;  ///< the field invalid_field must name, or a description
+  std::function<void(pm::StringKeySpec&)> set;
+};
+
+/// Strike a key of type T and render it; true when the output and the energy stay finite.
+template <class T>
+bool renders_finite(const pm::StringKeySpec& spec, double velocity, double seconds) {
+  OwnedKey<T> k(spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::DenormalGuard guard;
+  REQUIRE(k.key->strike_velocity(velocity));
+  std::vector<float> out(static_cast<std::size_t>(seconds * spec.fs));
+  k.key->process(out.data(), static_cast<int>(out.size()));
+  return std::all_of(out.begin(), out.end(), [](float x) { return std::isfinite(x); }) &&
+         std::isfinite(k.key->energy());
+}
+
+}  // namespace
+
+// Finite but absurd magnitudes used to pass invalid_field. The review's cases (assembly
+// D3 and D0) rendered NaN or inf, or reached undefined behavior; each is now refused
+// before anything is built.
+TEST_CASE("finite but unphysical magnitudes are rejected before anything is built",
+          "[string_key][validation]") {
+  using Spec = pm::StringKeySpec;
+  const SpecEdit cases[] = {
+      // fs = 2e12 overflowed the int hold-tick count of ModalBank::init (UBSan); 1e300 rendered NaN.
+      {"fs", [](Spec& s) { s.fs = 2e12; }},
+      {"fs", [](Spec& s) { s.fs = 1e300; }},
+      {"fs", [](Spec& s) { s.fs = 1.001 * Spec::kMaxFsHz; }},
+      // A 1e-30 kg board and a 1e100 admittance factor rendered NaN (C4, unison 3: 23512 of
+      // 24000 samples, and pmrender still exited 0).
+      {"board", [](Spec& s) { s.board.mass_kg = 1e-30; }},
+      {"board", [](Spec& s) { s.board.mass_kg = std::numeric_limits<double>::denorm_min(); }},
+      {"board", [](Spec& s) { s.board.mass_kg = 0.999 * pm::LumpedBoardSpec::kMinMassKg; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = 1e100; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = 1e20; }},
+      {"horizontal_admittance_factor",
+       [](Spec& s) { s.horizontal_admittance_factor = 1.001 * Spec::kMaxHorizontalAdmittanceFactor; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = kInf; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = kNaN; }},
+      // 1e300 m/s at either end of the touch curve rendered NaN.
+      {"hammer.v_max_mps", [](Spec& s) { s.hammer.v_max_mps = 1e300; }},
+      {"hammer.v_max_mps", [](Spec& s) { s.hammer.v_max_mps = 1.001 * pm::HammerSpec::kMaxSpeedMps; }},
+      {"hammer.v_min_mps", [](Spec& s) { s.hammer.v_min_mps = 1e300; }},
+      {"hammer.v_min_mps", [](Spec& s) { s.hammer.v_min_mps = 1.001 * pm::HammerSpec::kMaxSpeedMps; }},
+      {"hammer.v_min_mps", [](Spec& s) { s.hammer.v_min_mps = kInf; }},
+      // A 1e300 output gain overflowed the float output.
+      {"output_gain", [](Spec& s) { s.output_gain = 1e300; }},
+      {"output_gain", [](Spec& s) { s.output_gain = -1e300; }},
+      {"output_gain", [](Spec& s) { s.output_gain = 1.001 * Spec::kMaxOutputGain; }},
+      {"output_gain", [](Spec& s) { s.output_gain = kNaN; }},
+  };
+  for (const SpecEdit& c : cases) {
+    auto spec = c4_spec(3);
+    c.set(*spec);
+    check_rejected(*spec, c.what);
+  }
+}
+
+// The bounds sit orders of magnitude outside the instrument and inside what renders: every
+// default key validates at every rate from 22.05 to 768 kHz, and a spec at the bounds (each
+// alone and all together) builds and renders finite output and energy in float and double.
+TEST_CASE("specs at the magnitude bounds render finite output and no default key is rejected",
+          "[string_key][validation]") {
+  for (double fs : {22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0, 384000.0, 768000.0})
+    for (int note = 21; note <= 108; ++note)
+      for (int unison = 1; unison <= 3; ++unison) {
+        pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+        spec.unison = unison;
+        INFO("fs " << fs << " note " << note << " unison " << unison);
+        CHECK(invalid_field(spec) == "(valid)");
+      }
+  using Spec = pm::StringKeySpec;
+  using Hammer = pm::HammerSpec;
+  const SpecEdit at_bounds[] = {
+      {"lightest board", [](Spec& s) { s.board.mass_kg = pm::LumpedBoardSpec::kMinMassKg; }},
+      {"largest admittance factor",
+       [](Spec& s) { s.horizontal_admittance_factor = Spec::kMaxHorizontalAdmittanceFactor; }},
+      {"fastest v_max", [](Spec& s) { s.hammer.v_max_mps = Hammer::kMaxSpeedMps; }},
+      {"fastest v_min and v_max",
+       [](Spec& s) { s.hammer.v_min_mps = s.hammer.v_max_mps = Hammer::kMaxSpeedMps; }},
+      {"largest gain", [](Spec& s) { s.output_gain = Spec::kMaxOutputGain; }},
+      {"largest negative gain", [](Spec& s) { s.output_gain = -Spec::kMaxOutputGain; }},
+      {"all together",
+       [](Spec& s) {
+         s.board.mass_kg = pm::LumpedBoardSpec::kMinMassKg;
+         s.horizontal_admittance_factor = Spec::kMaxHorizontalAdmittanceFactor;
+         s.hammer.v_min_mps = s.hammer.v_max_mps = Hammer::kMaxSpeedMps;
+         s.output_gain = Spec::kMaxOutputGain;
+       }},
+  };
+  for (int note : {21, 60, 108}) {
+    for (const SpecEdit& c : at_bounds) {
+      pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+      c.set(spec);
+      INFO("note " << note << ", " << c.what);
+      REQUIRE(invalid_field(spec) == "(valid)");
+      CHECK(renders_finite<float>(spec, 127.0, 0.1));
+      CHECK(renders_finite<double>(spec, 127.0, 0.1));
+    }
+  }
+  // fs at its bound, briefly: the strike is over within a few milliseconds.
+  const pm::StringKeySpec fastest = pm::default_piano_key(60, Spec::kMaxFsHz);
+  REQUIRE(invalid_field(fastest) == "(valid)");
+  CHECK(renders_finite<float>(fastest, 127.0, 0.005));
+}
+
 // ------------------------------------------------------------------ strike guards (conf19)
 
-TEST_CASE("strike is ignored on a key that is not ready and for a speed that is not finite and positive",
+TEST_CASE("strike is ignored on a key that is not ready and for a speed outside 0-100 m/s",
           "[string_key][strike]") {
   auto idle = std::make_unique<pm::StringKey<double>>();  // never initialized
   CHECK_FALSE(idle->strike(2.0));
@@ -370,7 +486,9 @@ TEST_CASE("strike is ignored on a key that is not ready and for a speed that is 
   OwnedKey<double> k(*spec);
   REQUIRE(k.status == pm::Status::ok);
   const double rest = -spec->hammer.catch_distance_m;
-  for (double v : {0.0, -1.0, kNaN, kInf, -kInf}) {
+  constexpr double kMaxSpeed = pm::HammerSpec::kMaxSpeedMps;
+  REQUIRE(kMaxSpeed == 100.0);
+  for (double v : {0.0, -1.0, kNaN, kInf, -kInf, 1.001 * kMaxSpeed, 1e50, 1e300}) {
     INFO("speed " << v);
     CHECK_FALSE(k.key->strike(v));
     CHECK(k.key->hammer().velocity(0) == 0.0);
@@ -378,8 +496,33 @@ TEST_CASE("strike is ignored on a key that is not ready and for a speed that is 
       CHECK(k.key->cluster().contact_state(k.key->contact_id(i)).compression == rest);
   }
   CHECK_FALSE(k.key->strike_velocity(kNaN));
+  CHECK_FALSE(k.key->strike_velocity(1000.0));  // extrapolates the touch curve past kMaxSpeedMps
   CHECK(k.key->strike_velocity(64.0));
   CHECK(k.key->hammer().velocity(0) == spec->hammer.speed_for_velocity(64.0));
+  CHECK(k.key->strike(kMaxSpeed));
+  CHECK(k.key->hammer().velocity(0) == kMaxSpeed);
+}
+
+// A 1e50 m/s throw used to be taken, and its output stayed non-finite even after a normal
+// restrike (assembly D3, double key). It is refused now, so the key keeps playing.
+TEST_CASE("a throw faster than kMaxSpeedMps is refused and cannot poison the key", "[string_key][strike]") {
+  pm::DenormalGuard guard;
+  auto spec = c4_spec(1);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  const int n = static_cast<int>(0.1 * spec->fs);
+  std::vector<float> out(static_cast<std::size_t>(n));
+  const auto finite = [&out] {
+    return std::all_of(out.begin(), out.end(), [](float x) { return std::isfinite(x); });
+  };
+  CHECK_FALSE(k.key->strike(1e50));
+  k.key->process(out.data(), n);
+  CHECK(finite());
+  REQUIRE(k.key->strike(3.0));
+  k.key->process(out.data(), n);
+  CHECK(finite());
+  CHECK(std::isfinite(k.key->energy()));
+  CHECK(*std::max_element(out.begin(), out.end()) > 0.0f);  // the normal strike sounds
 }
 
 // ------------------------------------------------------------------ restrikes (crit00)
