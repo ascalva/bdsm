@@ -207,14 +207,23 @@ class StringKey {
     return Status::ok;
   }
 
-  /// Throw the hammer at the strings with speed v [m/s]: it starts a gap of two samples
-  /// of travel below them, so the first contact step has a zero force at its start.
-  /// Audio thread (note-on). Returns false and changes nothing when the key is not ready()
-  /// or speed_mps is not finite and positive.
+  /// Throw the hammer at the strings with speed v [m/s]. All unison contacts share one
+  /// rigid hammer (d_i = x_H - y_i at string i's strike point), so the throw moves that
+  /// hammer: every d_i shifts by the same amount, and the nearest string ends a gap of two
+  /// samples of travel above it, so the first contact step has a zero force at its start.
+  /// Strings still ringing at other heights keep their offsets (from rest, all d_i are
+  /// equal and each ends at -gap). Audio thread (note-on). Returns false and changes
+  /// nothing when the key is not ready() or speed_mps is not finite and positive.
   bool strike(double speed_mps) noexcept PM_NONBLOCKING {
     if (!ready_ || !(speed_mps > 0.0) || !std::isfinite(speed_mps)) return false;
     const double gap = 2.0 * speed_mps / spec_.fs;
-    for (int i = 0; i < spec_.unison; ++i) cluster_.set_contact_compression(contacts_[i], -gap);
+    double dmax = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < spec_.unison; ++i)
+      dmax = std::fmax(dmax, cluster_.contact_state(contacts_[i]).compression);
+    for (int i = 0; i < spec_.unison; ++i) {
+      const double d = cluster_.contact_state(contacts_[i]).compression;
+      cluster_.set_contact_compression(contacts_[i], d - dmax - gap);
+    }
     hammer_.set_state(0, 0.0, speed_mps);
     caught_ = false;
     return true;

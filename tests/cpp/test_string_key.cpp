@@ -1,5 +1,7 @@
 // StringKey (the M2 key): spec validation before anything is built, string mode counts
-// against the sample rate, and strike() on keys that cannot take it.
+// against the sample rate, strike() on keys that cannot take it, and restrikes of ringing
+// unison strings (one rigid hammer).
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -8,11 +10,17 @@
 #include <memory>
 #include <string>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
+#include "pm/rt/denormal.hpp"
 
 namespace {
 
@@ -56,6 +64,96 @@ void check_rejected(const pm::StringKeySpec& spec, const std::string& field) {
   CHECK_FALSE(key->ready());
   CHECK(key->string_modes(0) == 0);
 }
+
+/// The StringKey topology built from its parts (board, hammer, 2 x unison CB strings, one
+/// felt contact per string, the backcheck), with its own re-throw of the hammer:
+///   rigid: the one hammer moves, every compression shifts by the same amount and the
+///          largest ends at -gap (the strings keep their offsets);
+///   reset: every contact is set to -gap on its own (what strike() used to do).
+struct PartsKey {
+  enum class Throw { rigid, reset };
+  pm::StringKeySpec spec;
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::ModalBank<double> board, hammer;
+  pm::CBString<double> strings[2 * pm::StringKeySpec::kMaxUnison];
+  pm::Cluster<double> cluster;
+  int contacts[pm::StringKeySpec::kMaxUnison] = {-1, -1, -1};
+  bool caught = false;
+
+  explicit PartsKey(const pm::StringKeySpec& s) : spec(s) {
+    const double fs = s.fs;
+    const int u = s.unison;
+    arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(s));
+    pm::ModeCoeffs mc;
+    REQUIRE(board.init(*arena, 1, 1, fs) == pm::Status::ok);
+    REQUIRE(pm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs,
+                                     mc) == pm::Status::ok);
+    board.set_mode(0, mc);
+    board.set_weight(0, 0, 1.0);
+    board.prepare();
+    REQUIRE(hammer.init(*arena, 1, 1, fs) == pm::Status::ok);
+    REQUIRE(pm::design_rigid_body(s.hammer.mass_kg, fs, mc) == pm::Status::ok);
+    hammer.set_mode(0, mc);
+    hammer.set_weight(0, 0, 1.0);
+    hammer.prepare();
+    const double pos[2] = {s.hammer.strike_position, s.pickup_position};
+    for (int i = 0; i < u; ++i) {
+      for (int pol = 0; pol < 2; ++pol) {
+        const pm::StringPhysics sp = pm::StringKey<double>::polarized(s, i, pol);
+        pm::CBString<double>& str = strings[2 * i + pol];
+        REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
+        REQUIRE(pm::configure_cb_string(str, sp, pos) == pm::Status::ok);
+      }
+    }
+    const pm::Cluster<double>::Capacity cap{.banks = 2,
+                                            .strings = 2 * u,
+                                            .ports = 1 + 2 * u,
+                                            .junctions = 0,
+                                            .contacts = u,
+                                            .terms = 3 * u,
+                                            .host_ports = 1};
+    REQUIRE(cluster.init(*arena, cap, fs) == pm::Status::ok);
+    const int ib = cluster.add_bank(&board);
+    const int ih = cluster.add_bank(&hammer);
+    const double wh = std::sqrt(s.horizontal_admittance_factor);
+    const int ph = cluster.bank_port(ih, 0);  // one solver port for the one hammer
+    const double h = s.hammer.horizontal_fraction;
+    const double theta = std::atan2(h, 1.0 - h);
+    for (int i = 0; i < u; ++i) {
+      const int sv = cluster.add_string(&strings[2 * i], ib, 0, 1.0);
+      const int sh = cluster.add_string(&strings[2 * i + 1], ib, 0, wh);
+      const pm::Term row[3] = {{ph, 1.0},
+                               {cluster.string_port(sv, 0), -std::cos(theta)},
+                               {cluster.string_port(sh, 0), -std::sin(theta)}};
+      contacts[i] = cluster.add_contact(row, s.hammer.felt_law());
+      REQUIRE(contacts[i] >= 0);
+    }
+    REQUIRE(cluster.prepare() == pm::Status::ok);
+    for (int i = 0; i < u; ++i) cluster.set_contact_compression(contacts[i], -s.hammer.catch_distance_m);
+  }
+
+  [[nodiscard]] double compression(int i) const { return cluster.contact_state(contacts[i]).compression; }
+  [[nodiscard]] double force(int i) const { return cluster.contact_state(contacts[i]).force; }
+
+  void rethrow(double v, Throw how) {
+    const double gap = 2.0 * v / spec.fs;
+    double dmax = -kInf;
+    for (int i = 0; i < spec.unison; ++i) dmax = std::fmax(dmax, compression(i));
+    for (int i = 0; i < spec.unison; ++i)
+      cluster.set_contact_compression(contacts[i], how == Throw::rigid ? compression(i) - dmax - gap : -gap);
+    hammer.set_state(0, 0.0, v);
+    caught = false;
+  }
+
+  void step() {
+    cluster.step();
+    if (caught || hammer.velocity(0) >= 0.0) return;
+    for (int i = 0; i < spec.unison; ++i)
+      if (compression(i) > -spec.hammer.catch_distance_m) return;
+    hammer.set_state(0, 0.0, 0.0);
+    caught = true;
+  }
+};
 
 }  // namespace
 
@@ -280,4 +378,102 @@ TEST_CASE("strike is ignored on a key that is not ready and for a speed that is 
   CHECK_FALSE(k.key->strike_velocity(kNaN));
   CHECK(k.key->strike_velocity(64.0));
   CHECK(k.key->hammer().velocity(0) == spec->hammer.speed_for_velocity(64.0));
+}
+
+// ------------------------------------------------------------------ restrikes (crit00)
+
+// All unison contacts share one rigid hammer: d_i = x_H - y_i at string i's strike point.
+// A restrike moves that hammer, so the d_i differences (the strings' offsets) must survive.
+TEST_CASE("strike moves the one rigid hammer and keeps the unison strings' offsets", "[string_key][strike]") {
+  pm::DenormalGuard guard;
+  auto spec = c4_spec(3);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::StringKey<double>& key = *k.key;
+  const auto d = [&key](int i) { return key.cluster().contact_state(key.contact_id(i)).compression; };
+  // From rest all contacts sit at -catch_distance, so the first strike puts each string
+  // two samples of travel away (what a per-contact reset gives too).
+  const double v1 = spec->hammer.speed_for_velocity(127.0);
+  REQUIRE(key.strike(v1));
+  for (int i = 0; i < 3; ++i) CHECK(d(i) == Catch::Approx(-2.0 * v1 / spec->fs).epsilon(1e-12));
+  key.process(nullptr, static_cast<int>(0.45 * spec->fs));
+  double before[3];
+  for (int i = 0; i < 3; ++i) before[i] = d(i);
+  const double spread = *std::max_element(before, before + 3) - *std::min_element(before, before + 3);
+  REQUIRE(spread > 1e-4);  // the ringing strings sit at different heights (0.1 mm and more)
+
+  const double v2 = spec->hammer.speed_for_velocity(20.0);
+  REQUIRE(key.strike(v2));
+  double after[3];
+  for (int i = 0; i < 3; ++i) after[i] = d(i);
+  CHECK(*std::max_element(after, after + 3) == Catch::Approx(-2.0 * v2 / spec->fs).epsilon(1e-9));
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      INFO("strings " << i << ", " << j);
+      CHECK(after[i] - after[j] == Catch::Approx(before[i] - before[j]).margin(1e-15));
+    }
+  CHECK(key.hammer().velocity(0) == v2);
+}
+
+// A vel-127 strike of a unison-3 C4, 0.45 s of ringing, then a vel-20 restrike: each
+// string's impulse over the next 10 ms must match the same key re-thrown as one rigid
+// hammer. Resetting each contact on its own (the old strike) gets them badly wrong.
+TEST_CASE("a restrike of a ringing unison matches a rigid-hammer reference", "[string_key][strike]") {
+  pm::DenormalGuard guard;
+  auto spec = c4_spec(3);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::StringKey<double>& key = *k.key;
+  PartsKey rigid(*spec), reset(*spec);
+  const double v1 = spec->hammer.speed_for_velocity(127.0);
+  REQUIRE(key.strike(v1));
+  rigid.rethrow(v1, PartsKey::Throw::rigid);
+  reset.rethrow(v1, PartsKey::Throw::rigid);
+  const int ring = static_cast<int>(0.45 * spec->fs);
+  key.process(nullptr, ring);
+  for (int n = 0; n < ring; ++n) {
+    rigid.step();
+    reset.step();
+  }
+  // The parts are the key: same state before the restrike.
+  for (int i = 0; i < 3; ++i) {
+    INFO("string " << i);
+    CHECK(rigid.compression(i) == key.cluster().contact_state(key.contact_id(i)).compression);
+    CHECK(reset.compression(i) == rigid.compression(i));
+  }
+
+  const double v2 = spec->hammer.speed_for_velocity(20.0);
+  REQUIRE(key.strike(v2));
+  rigid.rethrow(v2, PartsKey::Throw::rigid);
+  reset.rethrow(v2, PartsKey::Throw::reset);
+  double imp_key[3] = {0, 0, 0}, imp_rigid[3] = {0, 0, 0}, imp_reset[3] = {0, 0, 0};
+  int onset_key[3] = {-1, -1, -1}, onset_rigid[3] = {-1, -1, -1};
+  const int window = static_cast<int>(0.01 * spec->fs);
+  for (int n = 0; n < window; ++n) {
+    key.process(nullptr, 1);
+    rigid.step();
+    reset.step();
+    for (int i = 0; i < 3; ++i) {
+      const double fk = key.cluster().contact_state(key.contact_id(i)).force;
+      imp_key[i] += fk / spec->fs;
+      imp_rigid[i] += rigid.force(i) / spec->fs;
+      imp_reset[i] += reset.force(i) / spec->fs;
+      if (onset_key[i] < 0 && fk > 0.0) onset_key[i] = n;
+      if (onset_rigid[i] < 0 && rigid.force(i) > 0.0) onset_rigid[i] = n;
+    }
+  }
+  double worst_reset = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    INFO("string " << i << ": impulse key " << 1e3 * imp_key[i] << " mN s, rigid " << 1e3 * imp_rigid[i]
+                   << ", reset " << 1e3 * imp_reset[i] << "; onset key " << onset_key[i] << ", rigid "
+                   << onset_rigid[i]);
+    REQUIRE(imp_rigid[i] > 0.0);
+    CHECK(imp_key[i] == Catch::Approx(imp_rigid[i]).epsilon(1e-9));
+    CHECK(onset_key[i] == onset_rigid[i]);
+    worst_reset = std::fmax(worst_reset, std::fabs(imp_reset[i] / imp_rigid[i] - 1.0));
+  }
+  // The scenario tells the two apart: resetting each contact moves some string's
+  // excitation by far more than the tolerance above (3.5x for the middle string at M2).
+  CHECK(worst_reset > 0.25);
+  CHECK(key.newton_failures() == 0);
 }
