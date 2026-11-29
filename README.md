@@ -30,6 +30,11 @@ uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry art
 uv run pmrender scenes/string_key_c4.json --midi notes.mid --out artifacts/c4_midi.wav --hq
 ```
 
+With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
+(`--duration` sets an exact length; events past the end are reported on stderr).
+Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz` stores that
+rate as `fs`.
+
 ```bash
 uv run python -m pmtools.render.ladders --out artifacts/m2
 ```

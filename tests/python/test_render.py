@@ -1,0 +1,143 @@
+"""pmrender: render length with MIDI, late events, strike filtering, telemetry rate."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from pmtools.analysis import features as F
+from pmtools.render import midi, wav
+from pmtools.render.cli import render_scene
+from pmtools.render.scene import load_scene, validate_scene
+
+REPO = Path(__file__).resolve().parents[2]
+C4_SCENE = REPO / "scenes" / "string_key_c4.json"  # render.duration_s 4.0, strike at 10 ms
+FS = 48000
+
+
+def first_strikes(force: np.ndarray, fs: int, gap_s: float = 0.005) -> list[float]:
+    """Start of each hammer strike (felt chatter within gap_s is one strike)."""
+    starts = [s for s, _ in F.contact_intervals(force, fs)]
+    return [s for i, s in enumerate(starts) if i == 0 or s - starts[i - 1] > gap_s]
+
+
+def pmrender(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "pmtools.render.cli", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.fixture
+def late_midi(tmp_path: Path) -> Path:
+    """C4 note-ons at 1 s and at 5 s, past the C4 scene's 4 s, and a note-off at 5.5 s."""
+    path = tmp_path / "late.mid"
+    midi.write_midi(
+        path,
+        [
+            midi.MidiEvent(1.0, midi.NOTE_ON, 0, 60, 100),
+            midi.MidiEvent(5.0, midi.NOTE_ON, 0, 60, 100),
+            midi.MidiEvent(5.5, midi.NOTE_OFF, 0, 60, 0),
+        ],
+    )
+    return path
+
+
+def test_midi_past_the_scene_duration_extends_the_render(late_midi: Path, capsys) -> None:
+    """The scene's duration_s cut the MIDI off at 4 s without a word; the render now lasts
+    to the last MIDI event plus tail_s (3 s by default)."""
+    audio, tel = render_scene(load_scene(C4_SCENE), late_midi, FS)
+    assert audio.shape[0] == round((5.5 + 3.0) * FS)
+    np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.01, 1.0, 5.0], atol=1e-3)
+    assert "warning" not in capsys.readouterr().err
+
+
+def test_a_longer_scene_duration_still_wins(tmp_path: Path) -> None:
+    mid = tmp_path / "short.mid"
+    midi.write_midi(mid, [midi.MidiEvent(0.2, midi.NOTE_ON, 0, 60, 80)])
+    audio, _ = render_scene(load_scene(C4_SCENE), mid, FS)
+    assert audio.shape[0] == 4 * FS  # max(4.0, 0.2 + 3.0)
+
+
+def test_duration_override_caps_the_render_and_warns(late_midi: Path, capsys) -> None:
+    audio, tel = render_scene(load_scene(C4_SCENE), late_midi, FS, duration_s=2.0)
+    assert audio.shape[0] == 2 * FS
+    assert len(first_strikes(tel["force"], FS)) == 2
+    err = capsys.readouterr().err
+    assert "pmrender: warning: 2 event(s) at or after the last frame are dropped" in err, err
+
+
+def test_scene_events_past_the_end_warn(capsys) -> None:
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "late",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [
+            {"time_s": 0.01, "type": "strike", "velocity": 100},
+            {"time_s": 0.25, "type": "strike", "velocity": 100},
+        ],
+        "render": {"duration_s": 0.25, "channels": 1},
+    }
+    render_scene(scene, None, FS)
+    assert "1 event(s) at or after the last frame" in capsys.readouterr().err
+
+
+def test_strike_events_for_another_note_are_ignored() -> None:
+    """Both strike forms obey the note filter (a speed_mps strike for note 72 used to
+    strike a C4 key, while a velocity strike for 72 did not)."""
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "filter",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [
+            {"time_s": 0.01, "type": "strike", "note": 72, "speed_mps": 3.0},
+            {"time_s": 0.10, "type": "strike", "note": 72, "velocity": 100},
+            {"time_s": 0.20, "type": "strike", "speed_mps": 3.0},  # note defaults to the key's
+            {"time_s": 0.30, "type": "strike", "note": 60, "velocity": 100},
+        ],
+        "render": {"duration_s": 0.4, "channels": 1},
+    }
+    validate_scene(scene)
+    _, tel = render_scene(scene, None, FS)
+    np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.20, 0.30], atol=1e-3)
+
+
+def test_hq_telemetry_records_its_sample_rate(tmp_path: Path) -> None:
+    """--hq decimates the audio but not the telemetry: the .npz must say it is at 2 fs."""
+    out, npz = tmp_path / "hq.wav", tmp_path / "hq.npz"
+    proc = pmrender(
+        str(C4_SCENE), "--hq", "--duration", "0.2", "--telemetry", str(npz), "--out", str(out)
+    )
+    assert proc.returncode == 0, proc.stderr
+    y, fs = wav.read_wav(out)
+    tel = np.load(npz)
+    assert int(tel["fs"]) == 2 * fs
+    assert len(tel["force"]) == 2 * y.shape[0]
+    _, tel_1x = render_scene(load_scene(C4_SCENE), None, fs, duration_s=0.2)
+    assert int(tel_1x["fs"]) == fs
+    contact_hq = F.contact_duration(tel["force"], int(tel["fs"]))
+    contact_1x = F.contact_duration(tel_1x["force"], int(tel_1x["fs"]))
+    assert contact_hq == pytest.approx(contact_1x, rel=0.05)  # read at fs it was 2x too long
+
+
+def test_pmrender_rejects_a_sample_rate_outside_the_schema_range(tmp_path: Path) -> None:
+    proc = pmrender(str(C4_SCENE), "--fs", "8000", "--out", str(tmp_path / "x.wav"))
+    assert proc.returncode == 2
+    assert "--fs must be 22050..384000 Hz, got 8000" in proc.stderr
+
+
+def test_pmrender_reports_an_invalid_scene(tmp_path: Path) -> None:
+    scene = json.loads(C4_SCENE.read_text())
+    scene["assembly"]["unison"] = 100000
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(scene))
+    proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
+    assert proc.returncode == 2
+    assert "$.assembly.unison" in proc.stderr

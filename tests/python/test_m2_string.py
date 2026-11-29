@@ -134,6 +134,7 @@ def test_pmrender_string_key_with_midi(tmp_path) -> None:
             midi.MidiEvent(0.60, midi.NOTE_ON, 0, 60, 120),
             midi.MidiEvent(0.90, midi.NOTE_ON, 0, 72, 120),  # another key: ignored by a C4 scene
         ],
+        tempo_us=400_000,  # 150 BPM: not the reader's 120 BPM default
     )
     out = tmp_path / "c4.wav"
     npz = tmp_path / "c4.npz"
@@ -157,11 +158,14 @@ def test_pmrender_string_key_with_midi(tmp_path) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+    assert "warning" not in proc.stderr
     y, fs = wav.read_wav(out)
     assert y.shape == (int(1.2 * fs), 2)
     tel = np.load(npz)
-    # Three strikes: the scene's own at 10 ms plus the two C4 note-ons.
-    starts = [s for s, _ in F.contact_intervals(tel["force"], fs)]
+    tel_fs = int(tel["fs"])  # telemetry rate (2 fs with --hq)
+    assert tel_fs == fs
+    # Three strikes, on time: the scene's own at 10 ms plus the two C4 note-ons.
+    starts = [s for s, _ in F.contact_intervals(tel["force"], tel_fs)]
     first_strikes = [s for i, s in enumerate(starts) if i == 0 or s - starts[i - 1] > 0.005]
-    assert len(first_strikes) == 3, starts
+    np.testing.assert_allclose(first_strikes, [0.01, 0.05, 0.60], atol=1e-3, err_msg=str(starts))
     assert int(tel["newton_failures"][0]) == 0
