@@ -1,4 +1,5 @@
-// Cluster: Craig-Bampton strings on hosts, rigid and spring-damper junctions, T2 energy drift.
+// Cluster: Craig-Bampton strings on hosts, rigid and spring-damper junctions, T2 energy drift,
+// topology validation, boundary synchronization, sleep and wake under the T3 audit.
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -107,6 +108,22 @@ void set_physical_mode(pm::ModalBank<double>& bank, double mass, double damping,
   REQUIRE(pm::design_physical_mode(mass, damping, stiffness, fs, c) == pm::Status::ok);
   bank.set_mode(0, c);
   for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, 0, 1.0);
+  bank.prepare();
+}
+
+void set_resonant_modes(pm::ModalBank<double>& bank, std::initializer_list<double> freqs,
+                        std::initializer_list<double> weights, double sigma, double mass, double fs) {
+  int n = 0;
+  auto w = weights.begin();
+  for (double f : freqs) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(f, sigma, mass, fs, c) == pm::Status::ok);
+    bank.set_mode(n, c);
+    for (int p = 0; p < bank.ports(); ++p)
+      bank.set_weight(p, n, *w * (p == 0 ? 1.0 : std::cos(1.3 * (n + p))));
+    ++n;
+    ++w;
+  }
   bank.prepare();
 }
 
@@ -538,4 +555,260 @@ TEST_CASE("redundant rigid constraints are rejected at prepare", "[junction]") {
   REQUIRE(cl.add_rigid(row) >= 0);
   REQUIRE(cl.add_rigid(row) >= 0);
   CHECK(cl.prepare() == pm::Status::invalid_argument);
+}
+
+// conf07: a negative host port used to enter the host-port list (out-of-bounds Y0 read and
+// effort write), and a string added after prepare() was half attached while step() ran on.
+TEST_CASE("add_string validates its arguments and step() does nothing until prepare()", "[cluster]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> host(1, 1, fs);
+  set_physical_mode(host.bank, 0.02, 0.0, 2e5, fs);
+  const pm::StringPhysics s = ideal_string(220.0, 0.6);
+  const int N = pm::string_mode_count(s, fs);
+  pmtest::OwnedString<double> s1(N, 1, fs), s2(N, 1, fs);
+  const double pos[1] = {0.3};
+  REQUIRE(pm::configure_cb_string(s1.str, s, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_cb_string(s2.str, s, pos) == pm::Status::ok);
+  pm::ModalBank<double> raw_bank;  // never initialized
+  pm::CBString<double> raw_string;
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 2, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  CHECK(cl.add_bank(&raw_bank) == -1);
+  const int ib = cl.add_bank(&host.bank);
+  REQUIRE(ib == 0);
+  CHECK(cl.add_string(&raw_string, ib, 0, 1.0) == -1);
+  CHECK(cl.add_string(&s1.str, ib, -1, 1.0) == -1);  // negative host port
+  CHECK(cl.add_string(&s1.str, ib, 1, 1.0) == -1);   // past the host's ports
+  CHECK(cl.add_string(&s1.str, 1, 0, 1.0) == -1);    // no such bank
+  CHECK(cl.add_string(&s1.str, -2, 0, 1.0) == -1);
+  CHECK(cl.add_string(&s1.str, ib, 0, std::numeric_limits<double>::quiet_NaN()) == -1);
+  CHECK(cl.add_string(&s1.str, ib, 0, std::numeric_limits<double>::infinity()) == -1);
+  REQUIRE(cl.add_string(&s1.str, ib, 0, 1.0) == 0);
+  CHECK_FALSE(cl.prepared());
+  cl.step<true>();  // unprepared: nothing runs
+  CHECK(cl.energy() == 0.0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pmtest::AuditRun<double> audit;
+  for (int k = 0; k < 2400; ++k) {
+    if (k == 0) cl.external_string_effort(0, 0, 1.0);
+    audit.step(cl, 1e-30);
+  }
+  // A second string added mid-run leaves the cluster unprepared: step() must not run
+  // (before the fix it ran half attached, with a 4e-3 balance error).
+  REQUIRE(cl.add_string(&s2.str, ib, 0, 1.0) == 1);
+  CHECK_FALSE(cl.prepared());
+  const double e_before = cl.energy();
+  const double host_v = host.bank.velocity(0), s1_v = s1.str.bank().velocity(0);
+  cl.external_string_effort(1, 0, 0.5);  // queued for the next step that runs
+  for (int k = 0; k < 10; ++k) {
+    cl.step<true>();
+    CHECK(cl.energy() == e_before);
+    CHECK(cl.last_audit().ext_work == 0.0);
+    CHECK(cl.last_audit().dissipated == 0.0);
+  }
+  CHECK(host.bank.velocity(0) == host_v);
+  CHECK(s1.str.bank().velocity(0) == s1_v);
+  // Re-prepared, it attaches the new string to the ringing host (boundary synchronized)
+  // and the balance is exact from the first step, queued effort included.
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  CHECK(s2.str.v_b() == host.bank.flow_end(0));
+  pmtest::AuditRun<double> audit2;
+  for (int k = 0; k < 4800; ++k) audit2.step(cl, 1e-30);
+  CHECK(audit2.cumulative_input != 0.0);
+  CHECK(audit.max_rel_error < 1e-12);
+  CHECK(audit2.max_rel_error < 1e-12);
+}
+
+// disp01, disp02: v_b = w f_h holds only step to step. Moving a host directly (set_state,
+// clear) or resetting a boundary breaks it, and the next step snapped the boundary with
+// energy no audit reported; sync_boundaries (also run by prepare) re-establishes it.
+TEST_CASE("sync_boundaries puts string boundaries on a host moved directly", "[cb][cluster]") {
+  const double fs = 48000.0;
+  enum class Change { set_state_after_prepare, host_moving_at_prepare, clear_ringing_host, reset_boundary };
+  const Change change = GENERATE(Change::set_state_after_prepare, Change::host_moving_at_prepare,
+                                 Change::clear_ringing_host, Change::reset_boundary);
+  pmtest::OwnedBank<double> host(1, 1, fs);
+  set_physical_mode(host.bank, 0.05, 0.0, 2e4, fs);  // lossless, 100 Hz
+  const pm::StringPhysics s = ideal_string(220.0, 0.6);
+  const int N = pm::string_mode_count(s, fs);
+  pmtest::OwnedString<double> sv(N, 1, fs), sh(N, 1, fs);
+  const double pos[1] = {0.3};
+  REQUIRE(pm::configure_cb_string(sv.str, s, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_cb_string(sh.str, s, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  REQUIRE(cl.add_bank(&host.bank) == 0);
+  const double wh = std::sqrt(0.1);
+  REQUIRE(cl.add_string(&sv.str, 0, 0, 1.0) == 0);
+  REQUIRE(cl.add_string(&sh.str, 0, 0, wh) == 1);
+  if (change == Change::host_moving_at_prepare) host.bank.set_state(0, 2e-5, 0.05);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  if (change != Change::host_moving_at_prepare) {
+    pmtest::AuditRun<double> warmup;
+    for (int k = 0; k < 1000; ++k) {
+      if (k == 0) cl.external_string_effort(0, 0, 1.0);
+      warmup.step(cl, 1e-30);
+    }
+    REQUIRE(warmup.max_rel_error < 1e-12);
+    if (change == Change::set_state_after_prepare) host.bank.set_state(0, 2e-5, 0.05);
+    if (change == Change::clear_ringing_host) host.bank.clear();
+    if (change == Change::reset_boundary) sv.str.reset_boundary();
+    cl.sync_boundaries();
+  }
+  CHECK(sv.str.v_b() == host.bank.flow_end(0));
+  CHECK(sh.str.v_b() == wh * host.bank.flow_end(0));
+  CHECK(sv.str.u_b() == Catch::Approx(host.bank.port_displacement(0)).margin(1e-18));
+  CHECK(sh.str.u_b() == Catch::Approx(wh * host.bank.port_displacement(0)).margin(1e-18));
+  pmtest::AuditRun<double> audit;
+  audit.step(cl, 1e-30);
+  INFO("change " << static_cast<int>(change));
+  CHECK(audit.max_rel_error < 1e-12);  // the first step after the change
+  for (int k = 0; k < 12000; ++k) audit.step(cl, 1e-30);
+  CHECK(audit.max_rel_error < 1e-12);
+  CHECK(sv.str.v_b() == host.bank.flow_end(0));  // and the steps keep the invariant
+}
+
+// M2 sleep rule (ADR-0001 section 8). Sleeping a Craig-Bampton string's bank, a host of
+// strings or a bank on a rigid junction made the audit inexact (conf00, conf05, conf24):
+// prepare() refuses them, and once prepared they are locked.
+TEST_CASE("sleep is refused on string banks, hosts and banks with a rigid port", "[cluster][sleep]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> board(2, 2, fs), plate(2, 1, fs), bar(2, 1, fs);
+  set_resonant_modes(board.bank, {120.0, 340.0}, {1.0, 0.7}, 30.0, 0.05, fs);
+  set_resonant_modes(plate.bank, {260.0, 610.0}, {1.0, -0.5}, 30.0, 0.02, fs);
+  set_resonant_modes(bar.bank, {410.0, 990.0}, {1.0, 0.6}, 30.0, 0.01, fs);
+  pm::StringPhysics s = ideal_string(196.0, 0.7);
+  s.b1 = 40.0;  // decays within the run
+  pmtest::OwnedString<double> str(pm::string_mode_count(s, fs), 1, fs);
+  const double pos[1] = {0.2};
+  REQUIRE(pm::configure_cb_string(str.str, s, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 3, .strings = 1, .ports = 4, .junctions = 2, .contacts = 0, .terms = 4, .host_ports = 2}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ip = cl.add_bank(&plate.bank), ir = cl.add_bank(&bar.bank);
+  const int is = cl.add_string(&str.str, ib, 0, 1.0);
+  REQUIRE(is == 0);
+  const pm::Term rigid[2] = {{cl.bank_port(ib, 1), 1.0}, {cl.bank_port(ip, 0), -1.0}};
+  const pm::Term spring[2] = {{cl.bank_port(ir, 0), 1.0}, {cl.string_port(is, 0), -1.0}};
+  REQUIRE(cl.add_rigid(rigid) >= 0);
+  REQUIRE(cl.add_spring_damper(spring, 2e3, 0.1) >= 0);
+  pm::ModalBank<double>* refused[3] = {&str.str.bank(), &board.bank, &plate.bank};
+  for (pm::ModalBank<double>* b : refused) {
+    REQUIRE(b->set_sleep(1e-10) == pm::Status::ok);  // not locked yet
+    CHECK(cl.prepare() == pm::Status::invalid_argument);
+    CHECK_FALSE(cl.prepared());
+    REQUIRE(b->set_sleep(0.0) == pm::Status::ok);
+  }
+  REQUIRE(bar.bank.set_sleep(1e-10) == pm::Status::ok);  // spring-damper only: allowed
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (pm::ModalBank<double>* b : refused) {
+    CHECK(b->sleep_locked());
+    CHECK(b->set_sleep(1e-10) == pm::Status::invalid_argument);
+    CHECK_FALSE(b->sleep_enabled());
+  }
+  CHECK_FALSE(bar.bank.sleep_locked());
+  CHECK(bar.bank.sleep_enabled());
+  // Strike the string and let everything ring down: the locked banks stay awake, the bar
+  // sleeps (and is woken again by the spring), and the balance stays exact throughout.
+  pmtest::AuditRun<double> audit;
+  int bar_sleeps = 0;
+  bool locked_slept = false;
+  for (int k = 0; k < static_cast<int>(1.5 * fs); ++k) {
+    if (k == 0) cl.external_string_effort(is, 0, 1.0);
+    const bool was = bar.bank.asleep();
+    audit.step(cl, 1e-30);
+    if (!was && bar.bank.asleep()) ++bar_sleeps;
+    for (pm::ModalBank<double>* b : refused) locked_slept = locked_slept || b->asleep();
+  }
+  CHECK_FALSE(locked_slept);
+  CHECK(bar_sleeps >= 1);
+  CHECK(audit.max_rel_error < 1e-12);
+}
+
+// Decision 4 of the sleep fix: the T3 audit through sleep and wake. Allowed banks: a
+// resonator on a spring-damper (the spring's force wakes it at the next step, so it cycles),
+// a resonator behind an open contact that a thrown hammer later closes, and the hammer,
+// which sleeps at rest and wakes on the known effort that throws it. Every step must
+// balance to T3's 1e-9 (it does to rounding level), the transitions included.
+TEST_CASE("T3 balance holds through sleep and wake in a cluster", "[cluster][sleep][T3]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> source(2, 1, fs), r1(3, 1, fs), r2(3, 1, fs), hammer(1, 1, fs);
+  set_resonant_modes(source.bank, {150.0, 410.0}, {1.0, 0.8}, 25.0, 0.02, fs);
+  set_resonant_modes(r1.bank, {230.0, 520.0, 870.0}, {1.0, -0.7, 0.5}, 30.0, 0.01, fs);
+  set_resonant_modes(r2.bank, {310.0, 640.0, 1130.0}, {1.0, 0.6, -0.4}, 30.0, 0.01, fs);
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  hammer.bank.prepare();
+  const double e_sleep = 1e-10;
+  pm::ModalBank<double>* sleepers[3] = {&r1.bank, &r2.bank, &hammer.bank};
+  for (pm::ModalBank<double>* b : sleepers) REQUIRE(b->set_sleep(e_sleep) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 4, .strings = 0, .ports = 4, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int is = cl.add_bank(&source.bank), i1 = cl.add_bank(&r1.bank), i2 = cl.add_bank(&r2.bank),
+            ih = cl.add_bank(&hammer.bank);
+  const pm::Term spring[2] = {{cl.bank_port(i1, 0), 1.0}, {cl.bank_port(is, 0), -1.0}};
+  const pm::Term felt[2] = {{cl.bank_port(ih, 0), 1.0}, {cl.bank_port(i2, 0), -1.0}};
+  REQUIRE(cl.add_spring_damper(spring, 3e3, 0.2) == 0);
+  REQUIRE(cl.add_contact(felt, pm::ContactLaw::from_reference(50.0, 1e-3, 2.5, 0.1)) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, -1e-3);  // 1 mm gap: open
+  const int throw_at = static_cast<int>(1.0 * fs);
+  pmtest::AuditRun<double> audit;
+  double worst_transition = 0.0;
+  int sleeps[3] = {0, 0, 0}, wakes[3] = {0, 0, 0};
+  int first_contact = -1, r2_woke_at = -1, hammer_woke_at = -1;
+  bool r2_asleep_before_contact = false, hammer_asleep_before_throw = false;
+  for (int k = 0; k < static_cast<int>(1.6 * fs); ++k) {
+    if (k == 0) {
+      cl.external_bank_effort(i1, 0, 0.5);
+      cl.external_bank_effort(i2, 0, 0.5);
+    }
+    if (k >= throw_at && k < throw_at + 48) cl.external_bank_effort(ih, 0, 4.0);  // throw the hammer
+    if (k == throw_at) hammer_asleep_before_throw = hammer.bank.asleep();
+    bool was[3];
+    for (int b = 0; b < 3; ++b) was[b] = sleepers[b]->asleep();
+    const double before = audit.max_rel_error;
+    audit.max_rel_error = 0.0;
+    audit.step(cl, 1e-30);
+    const double rel = audit.max_rel_error;
+    audit.max_rel_error = std::fmax(before, rel);
+    bool transition = false;
+    for (int b = 0; b < 3; ++b) {
+      if (!was[b] && sleepers[b]->asleep()) {
+        ++sleeps[b];
+        transition = true;
+        CHECK(sleepers[b]->last_audit().discarded < e_sleep);
+      }
+      if (was[b] && !sleepers[b]->asleep()) {
+        ++wakes[b];
+        transition = true;
+        if (b == 1 && r2_woke_at < 0) r2_woke_at = k;
+        if (b == 2 && hammer_woke_at < 0) hammer_woke_at = k;
+      }
+    }
+    if (transition) worst_transition = std::fmax(worst_transition, rel);
+    if (first_contact < 0 && cl.contact_state(0).force > 0.0) {
+      first_contact = k;
+      r2_asleep_before_contact = was[1];
+    }
+  }
+  WARN("sleep/wake in a cluster: worst per-step balance "
+       << audit.max_rel_error << ", at transitions " << worst_transition << "; sleeps " << sleeps[0] << "/"
+       << sleeps[1] << "/" << sleeps[2] << ", wakes " << wakes[0] << "/" << wakes[1] << "/" << wakes[2]);
+  CHECK(audit.max_rel_error < 1e-12);  // T3 asks for 1e-9
+  CHECK(worst_transition < 1e-12);
+  CHECK(sleeps[0] >= 2);  // the spring-coupled resonator cycles
+  CHECK(wakes[0] >= 2);
+  CHECK(hammer_asleep_before_throw);  // the hammer slept at rest ...
+  CHECK(hammer_woke_at == throw_at);  // ... and woke on the known effort of its throw
+  REQUIRE(first_contact > throw_at);
+  CHECK(r2_asleep_before_contact);     // the struck resonator slept behind the open contact ...
+  CHECK(r2_woke_at == first_contact);  // ... and woke on the contact's first solved force
+  CHECK(sleeps[1] >= 2);               // and slept again after ringing down
+  CHECK(cl.newton_failures() == 0);
 }

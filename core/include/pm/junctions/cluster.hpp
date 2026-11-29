@@ -170,22 +170,25 @@ class Cluster {
 
   // ---------------------------------------------------------------- topology
 
-  /// Add a plain or host bank. Returns its index, or -1 if full.
+  /// Add a plain or host bank (initialized). Returns its index, or -1 if full or invalid.
   int add_bank(ModalBank<T>* bank) noexcept {
-    if (n_banks_ >= cap_.banks || bank == nullptr) return -1;
+    if (n_banks_ >= cap_.banks || bank == nullptr || bank->ports() < 1) return -1;
     banks_[static_cast<std::size_t>(n_banks_)] = bank;
     prepared_ = false;
     return n_banks_++;
   }
 
-  /// Attach a Craig-Bampton string to (host_bank, host_port) with weight w; host_bank -1
-  /// leaves its boundary fixed. Returns the string index, or -1 if full.
+  /// Attach a Craig-Bampton string (initialized) to (host_bank, host_port) with a finite
+  /// weight w; host_bank -1 leaves its boundary fixed and ignores host_port. Returns the
+  /// string index, or -1 if full or if an argument is out of range.
   int add_string(CBString<T>* s, int host_bank = -1, int host_port = 0, double weight = 1.0) noexcept {
-    if (n_strings_ >= cap_.strings || s == nullptr) return -1;
-    if (host_bank >= n_banks_ ||
-        (host_bank >= 0 && host_port >= banks_[static_cast<std::size_t>(host_bank)]->ports()))
+    if (n_strings_ >= cap_.strings || s == nullptr || s->bank().ports() < 1) return -1;
+    if (host_bank < -1 || host_bank >= n_banks_ || !std::isfinite(weight)) return -1;
+    if (host_bank >= 0 &&
+        (host_port < 0 || host_port >= banks_[static_cast<std::size_t>(host_bank)]->ports()))
       return -1;
-    strings_[static_cast<std::size_t>(n_strings_)] = StringSlot{s, host_bank, host_port, weight, -1};
+    strings_[static_cast<std::size_t>(n_strings_)] =
+        StringSlot{s, host_bank, host_bank >= 0 ? host_port : 0, weight, -1};
     prepared_ = false;
     return n_strings_++;
   }
@@ -232,8 +235,17 @@ class Cluster {
   }
 
   /// Recompute every control-rate matrix: host inverses, effective admittance,
-  /// junction factorization, contact Schur complement. Allocation-free.
+  /// junction factorization, contact Schur complement. Then put every string's boundary
+  /// on its host port (sync_boundaries). Allocation-free. Until it succeeds, step() does
+  /// nothing.
+  ///
+  /// Sleep rule (ADR-0001 section 8): a bank may sleep only if it hosts no string and
+  /// has no rigid-junction port; Craig-Bampton string banks never sleep. prepare()
+  /// returns Status::invalid_argument if a bank outside the rule has sleep enabled, and
+  /// locks sleep on every bank outside it (ModalBank::set_sleep then refuses).
   Status prepare() noexcept {
+    prepared_ = false;
+    if (Status st = build_sleep_locks(); st != Status::ok) return st;
     for (int b = 0; b < n_banks_; ++b) {
       ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];
       if (!bank->prepared()) bank->prepare();
@@ -245,8 +257,29 @@ class Cluster {
     build_effective_admittance();
     if (Status st = factor_junctions(); st != Status::ok) return st;
     build_contact_matrices();
+    sync_boundaries();
     prepared_ = true;
     return Status::ok;
+  }
+
+  /// Put every string's boundary on its host port: v_b = w f_h and u_b = w x_h, the host
+  /// port's velocity and displacement times the attachment weight (ADR-0001 3.4 needs
+  /// v_b = w f_h at all times; each step keeps it, this establishes it). An unattached
+  /// string gets a fixed boundary at rest. prepare() calls it. Call it yourself after
+  /// changing a host bank's state directly (ModalBank::set_state or clear on a host):
+  /// otherwise the next step snaps each boundary onto the host's motion, and the energy
+  /// of that snap appears in no audit. Real-time safe, O(host modes) per string.
+  void sync_boundaries() noexcept PM_NONBLOCKING {
+    for (int s = 0; s < n_strings_; ++s) {
+      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.host >= 0) {
+        const ModalBank<T>& host = *banks_[static_cast<std::size_t>(ss.host)];
+        ss.s->set_boundary_state(ss.w * host.port_displacement(ss.host_port),
+                                 ss.w * host.flow_end(ss.host_port));
+      } else {
+        ss.s->set_boundary_state(0.0, 0.0);
+      }
+    }
   }
 
   // ---------------------------------------------------------------- per sample
@@ -260,14 +293,23 @@ class Cluster {
     str_ext_[static_cast<std::size_t>(string) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
   }
 
+  /// One sample. Does nothing (with Audit, leaves an all-zero audit) unless prepare()
+  /// has succeeded since the last configuration change.
   template <bool Audit = false>
   void step() noexcept PM_NONBLOCKING {
+    if (!prepared_) {
+      if constexpr (Audit) audit_ = ClusterAudit{};
+      return;
+    }
     free_phase();
     host_free_phase();
     solve_phase();
     apply_phase<Audit>();
     if (++tick_ >= kControlPeriod) {
       tick_ = 0;
+      // Sleep decisions. A bank that falls asleep zeroes its state and reports its whole
+      // energy; under prepare()'s sleep rule that is everything sleep removes from the
+      // cluster, so the audit stays exact. String banks are locked and never sleep.
       double discarded = 0.0;
       for (int b = 0; b < n_banks_; ++b) discarded += banks_[static_cast<std::size_t>(b)]->control_tick();
       for (int s = 0; s < n_strings_; ++s)
@@ -301,7 +343,9 @@ class Cluster {
     return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
                  static_cast<std::size_t>(q)];
   }
-  /// Force a string exerted on its host during the last step (the host received -w R).
+  /// Force the host exerted on string s's boundary during the last step (R-bar, step
+  /// mean); the string pushed back with -R-bar, so the host port received -w R-bar. For
+  /// an unattached string it is the force from the fixed support.
   [[nodiscard]] double string_reaction(int s) const noexcept {
     return strings_[static_cast<std::size_t>(s)].reaction;
   }
@@ -436,6 +480,42 @@ class Cluster {
   [[nodiscard]] std::size_t hh(int a, int b) const noexcept {
     return static_cast<std::size_t>(a) * static_cast<std::size_t>(cap_.host_ports) +
            static_cast<std::size_t>(b);
+  }
+
+  // M2 sleep rule (ADR-0001 section 8). A sleeping bank is exactly a bank at rest only if
+  // nothing else in the cluster stores a term that depends on its state: a host's
+  // strings keep v_b = w f_h and the coupling v_b sum M_qb v_n, a rigid junction
+  // assumes C f = 0 at the start of the step, and a string's own bank carries the
+  // Craig-Bampton boundary terms. Spring-dampers and contacts keep their own state.
+  [[nodiscard]] bool sleep_allowed(int b) const noexcept {
+    for (int s = 0; s < n_strings_; ++s)
+      if (strings_[static_cast<std::size_t>(s)].host == b) return false;
+    for (int j = 0; j < n_junctions_; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      if (js.kind != JunctionKind::rigid) continue;
+      for (int t = 0; t < js.count; ++t) {
+        const Term& tm = terms_[static_cast<std::size_t>(js.first + t)];
+        const PortSlot& ps = ports_[static_cast<std::size_t>(tm.port)];
+        if (ps.kind == 0 && ps.owner == b) return false;
+      }
+    }
+    return true;
+  }
+
+  // Refuse a topology in which a bank outside the rule has sleep enabled; otherwise lock
+  // sleep on every bank outside it (string banks last: a string bank also added as a
+  // plain bank stays locked).
+  Status build_sleep_locks() noexcept {
+    for (int b = 0; b < n_banks_; ++b)
+      if (!sleep_allowed(b) && banks_[static_cast<std::size_t>(b)]->sleep_enabled())
+        return Status::invalid_argument;
+    for (int s = 0; s < n_strings_; ++s)
+      if (strings_[static_cast<std::size_t>(s)].s->bank().sleep_enabled()) return Status::invalid_argument;
+    for (int b = 0; b < n_banks_; ++b)
+      banks_[static_cast<std::size_t>(b)]->set_sleep_locked(!sleep_allowed(b));
+    for (int s = 0; s < n_strings_; ++s)
+      strings_[static_cast<std::size_t>(s)].s->bank().set_sleep_locked(true);
+    return Status::ok;
   }
 
   Status build_hosts() noexcept {
@@ -843,7 +923,8 @@ class Cluster {
       else
         str_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] += e;
     }
-    // Strings: delta, reaction, apply; their reactions load the hosts.
+    // Strings: delta, reaction, apply; their reactions load the hosts. Attachment is
+    // decided by hidx (set by prepare), for the reaction and the boundary sync alike.
     double ext_work = 0.0;
     double dissipated = 0.0;
     double gross = 0.0;
@@ -852,7 +933,7 @@ class Cluster {
       const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
       const double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
       ss.reaction = ss.s->reaction(e_int, delta);
-      if (ss.host >= 0)
+      if (ss.hidx >= 0)
         bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
                   static_cast<std::size_t>(ss.host_port)] -= ss.w * ss.reaction;
       ss.vb0 = ss.s->v_b();
@@ -878,7 +959,7 @@ class Cluster {
     for (int s = 0; s < n_strings_; ++s) {
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       const double vb1 =
-          ss.host >= 0 ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port) : 0.0;
+          ss.hidx >= 0 ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port) : 0.0;
       ss.s->advance_boundary(vb1);
       if constexpr (Audit) {
         gross += T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(ss.vb0), std::fabs(vb1));
