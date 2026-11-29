@@ -144,3 +144,35 @@ void BM_ContactSolveWarm(benchmark::State& state) {
 BENCHMARK(BM_ContactSolveWarm);
 
 }  // namespace
+
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/string_key.hpp"
+
+namespace {
+// One M2 key per sample: C4 single string (2 polarizations, 44 modes each), hammer in
+// contact for the first 3 ms of every 0.5 s, lumped board. Arg 1: 40-mode cap (the
+// Cortex-M7 target's size).
+void BM_StringKey(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+  spec.unison = static_cast<int>(state.range(0));
+  if (state.range(1) > 0)
+    for (auto& s : spec.strings) s.max_modes = static_cast<int>(state.range(1));
+  pm::HeapArena arena(pm::StringKey<float>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<float>>();
+  (void)key->init(arena, spec);
+  float block[48];
+  int n = 0;
+  for (auto _ : state) {
+    if (n % 24000 == 0) key->strike_velocity(100);
+    key->process(block, 48);
+    n += 48;
+    benchmark::DoNotOptimize(block[47]);
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
+  state.counters["core_share_48k"] =
+      benchmark::Counter(static_cast<double>(state.iterations()) * 48.0 / 48000.0,
+                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
+BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
+}  // namespace

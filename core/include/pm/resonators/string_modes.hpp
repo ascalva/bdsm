@@ -8,6 +8,7 @@
 //   M_bb = mu L / 3, K_bb = T / L, psi = x / L
 
 #include <cmath>
+#include <numbers>
 #include <span>
 
 #include "pm/config.hpp"
@@ -62,7 +63,7 @@ Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
     if (st != Status::ok) return st;
     bank.set_mode(k, c);
     for (std::size_t i = 0; i < positions.size(); ++i)
-      bank.set_weight(static_cast<int>(i), k, std::sin(n * 3.14159265358979323846 * positions[i]));
+      bank.set_weight(static_cast<int>(i), k, std::sin(n * std::numbers::pi * positions[i]));
   }
   return Status::ok;
 }
@@ -77,7 +78,7 @@ Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
   if (Status st = configure_string_modes(bank, s, positions); st != Status::ok) return st;
   const double mu = string_mu(s);
   const double L = s.length_m;
-  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kPi = std::numbers::pi;
   for (int k = 0; k < bank.modes(); ++k) {
     const int n = k + 1;
     const double sign = (n % 2 == 1) ? 1.0 : -1.0;

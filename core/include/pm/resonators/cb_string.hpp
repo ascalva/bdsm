@@ -89,13 +89,25 @@ class CBString {
   /// delta; advances the modes and the boundary state.
   template <bool Audit = false>
   void apply(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
+    apply_modes<Audit>(interior_efforts, delta);
+    advance_boundary(v_b_ + delta);
+  }
+
+  /// First half of apply(): drive the fixed-interface modes (beta effort -delta / T).
+  template <bool Audit = false>
+  void apply_modes(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
     double e[ModalBank<T>::kMaxPorts];
     for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
     e[pi_] = -delta / T_;
     bank_.template apply<Audit>(e);
-    const double vb1 = v_b_ + delta;
-    u_b_ += 0.5 * T_ * (v_b_ + vb1);
-    v_b_ = vb1;
+  }
+
+  /// Second half: move the boundary to its end-of-step velocity. A cluster passes the
+  /// host port's actual velocity (times the attachment weight) rather than v_b + delta,
+  /// so the string's copy of the boundary state cannot drift from the host by rounding.
+  void advance_boundary(double vb_end) noexcept PM_NONBLOCKING {
+    u_b_ += 0.5 * T_ * (v_b_ + vb_end);
+    v_b_ = vb_end;
   }
 
   /// Force from the host on the boundary over the step, for the solved efforts and delta.

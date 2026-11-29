@@ -20,3 +20,4 @@ target_link_libraries(test_fuzz PRIVATE pm::core pm_warnings Catch2::Catch2WithM
 catch_discover_tests(test_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
 add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10000" LABELS "fuzz-full")
+pm_add_test(test_contact test_contact.cpp)

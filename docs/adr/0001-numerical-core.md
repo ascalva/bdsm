@@ -416,6 +416,14 @@ is an attachment weight $w = \sqrt{0.1}$ on the same segment degree of freedom, 
 horizontal string sees $0.1\,Y_\text{segment}$ and the two polarizations exchange energy
 through the bridge (the physical origin of polarization coupling).
 
+**Consequence found in M2.** With both polarizations at the same frequency, the
+combination $-w\,y_v + y_h$ (weights $(1, w)$) exerts no net force on the segment: it is
+an exact dark mode, holds about a quarter of the hammer's horizontal-leaning excitation,
+and never reaches the board. The two-stage decay then disappears from the output. A small
+polarization frequency offset breaks the degeneracy (Weinreich's mechanism): with 0.3
+cent the C4 output shows a first stage at $T_{60} = 2.3$ s and an aftersound at 13.7 s.
+M2 adds `polarization_detune_cents` (piano-table default 0.3); see PROGRESS.md.
+
 ### 5.3 Contact law in discrete-gradient form
 
 DESIGN.md's law is $F = k d^\alpha + c\,d^\alpha \dot d$ for $d > 0$, else 0. With

@@ -1,11 +1,12 @@
 #include "pm/resonators/mode_design.hpp"
 
 #include <cmath>
+#include <numbers>
 
 namespace pm {
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = std::numbers::pi;
 
 // From s = eps1 + eps2 and p = eps1 * eps2 (eps_i = 1 - z_i). ADR-0001 section 2.2.
 Status from_eps_sums(double s, double p, double mass, double T, ModeCoeffs& out) noexcept {

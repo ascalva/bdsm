@@ -17,6 +17,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#if !defined(PM_EMBEDDED)
+#include <string>
+#endif
 
 #include "pm/config.hpp"
 #include "pm/junctions/contact.hpp"
@@ -42,6 +45,9 @@ struct ClusterAudit {
   double constraint_work = 0.0;  ///< power absorbed by rigid junctions (rounding level)
   double contact_dissipated = 0.0;
   double gross_work = 0.0;  ///< sum over ports of T |e| |f|: normalizes the balance error
+  /// max |f_end - (phi + Yeff e)| / max(|f_end|, |phi|) over solver ports: the solve's
+  /// prediction against the banks' actual end-of-step flows (should be rounding level).
+  double prediction_error = 0.0;
 };
 
 /// Per-contact telemetry for the last step.
@@ -300,6 +306,33 @@ class Cluster {
     return strings_[static_cast<std::size_t>(s)].reaction;
   }
 
+#if !defined(PM_EMBEDDED)
+  /// Human-readable topology (debugging only; allocates).
+  [[nodiscard]] std::string describe() const {
+    std::string out;
+    for (int s = 0; s < n_strings_; ++s) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      out += "string" + std::to_string(s) + "->host" + std::to_string(ss.host) + ":" +
+             std::to_string(ss.host_port) + " w=" + std::to_string(ss.w) + "; ";
+    }
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      out += "port" + std::to_string(p) + "=" + (ps.kind == 0 ? "bank" : "string") +
+             std::to_string(ps.owner) + "." + std::to_string(ps.port) + (ps.hidx >= 0 ? "(host)" : "") + "; ";
+    }
+    for (int j = 0; j < n_junctions_; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      out += std::string(js.kind == JunctionKind::rigid ? "rigid" : "spring") + "[";
+      for (int t = 0; t < js.count; ++t) {
+        const Term& tm = terms_[static_cast<std::size_t>(js.first + t)];
+        out += std::to_string(tm.coeff) + "*p" + std::to_string(tm.port) + " ";
+      }
+      out += "k=" + std::to_string(js.k) + " c=" + std::to_string(js.c) + "]; ";
+    }
+    return out;
+  }
+#endif
+
   /// Total stored energy: banks, strings (with boundary terms), springs, contacts.
   [[nodiscard]] double energy() const noexcept {
     double e = 0.0;
@@ -324,6 +357,7 @@ class Cluster {
     double w = 1.0;
     int hidx = -1;  // index into host_port_list_ (global), -1 if unattached
     double reaction = 0.0;
+    double vb0 = 0.0;  // boundary velocity at the start of the step
   };
   struct PortSlot {
     std::uint8_t kind = 0;  // 0 bank, 1 string
@@ -526,7 +560,7 @@ class Cluster {
                                std::span<const double> v) const noexcept PM_NONBLOCKING {
     double s = 0.0;
     for (int t = 0; t < count; ++t) {
-      const Term& tm = terms_[static_cast<std::size_t>(first + t)];
+      const Term& tm = terms_[static_cast<std::size_t>(first) + static_cast<std::size_t>(t)];
       s += tm.coeff * v[static_cast<std::size_t>(tm.port)];
     }
     return s;
@@ -536,9 +570,9 @@ class Cluster {
   [[nodiscard]] double row_y_row(int fa, int ca, int fb, int cb) const noexcept {
     double s = 0.0;
     for (int i = 0; i < ca; ++i) {
-      const Term& ti = terms_[static_cast<std::size_t>(fa + i)];
+      const Term& ti = terms_[static_cast<std::size_t>(fa) + static_cast<std::size_t>(i)];
       for (int j = 0; j < cb; ++j) {
-        const Term& tj = terms_[static_cast<std::size_t>(fb + j)];
+        const Term& tj = terms_[static_cast<std::size_t>(fb) + static_cast<std::size_t>(j)];
         s += ti.coeff * Yc(ti.port, tj.port) * tj.coeff;
       }
     }
@@ -821,19 +855,13 @@ class Cluster {
       if (ss.host >= 0)
         bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
                   static_cast<std::size_t>(ss.host_port)] -= ss.w * ss.reaction;
-      const double vb0 = ss.s->v_b();
-      ss.s->template apply<Audit>(e_int, delta);
+      ss.vb0 = ss.s->v_b();
+      ss.s->template apply_modes<Audit>(e_int, delta);
       if constexpr (Audit) {
         const BankStepAudit& au = ss.s->bank().last_audit();
         dissipated += au.dissipated;
-        gross +=
-            au.gross_work + T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(vb0), std::fabs(ss.s->v_b()));
-        // External work at interior ports includes the constraint-mode motion psi * vbar_b.
-        const double vbbar = 0.5 * (vb0 + ss.s->v_b());
-        double ext_psi = 0.0;
-        for (int i = 0; i < ss.s->interior_ports(); ++i)
-          ext_psi += ss.s->bank().external_effort(i) * ss.s->psi(i);
-        ext_work += au.ext_work + T_ * ext_psi * vbbar;
+        ext_work += au.ext_work;
+        gross += au.gross_work;
       }
     }
     for (int b = 0; b < n_banks_; ++b) {
@@ -845,12 +873,39 @@ class Cluster {
         gross += bank->last_audit().gross_work;
       }
     }
+    // Boundaries follow the hosts' actual end-of-step port velocities (no drift between
+    // a string's copy of v_b and its host).
+    for (int s = 0; s < n_strings_; ++s) {
+      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      const double vb1 =
+          ss.host >= 0 ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port) : 0.0;
+      ss.s->advance_boundary(vb1);
+      if constexpr (Audit) {
+        gross += T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(ss.vb0), std::fabs(vb1));
+        // External work at interior ports includes the constraint-mode motion psi * vbar_b.
+        double ext_psi = 0.0;
+        for (int i = 0; i < ss.s->interior_ports(); ++i)
+          ext_psi += ss.s->bank().external_effort(i) * ss.s->psi(i);
+        ext_work += T_ * ext_psi * 0.5 * (ss.vb0 + vb1);
+      }
+    }
     // Actual end-of-step solver-port flows; junction and contact states advance with them.
     for (int p = 0; p < n_ports_; ++p) {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
       f_end_[static_cast<std::size_t>(p)] =
           ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port)
                        : strings_[static_cast<std::size_t>(ps.owner)].s->flow_end(ps.port);
+    }
+    if constexpr (Audit) {
+      double worst = 0.0;
+      for (int p = 0; p < n_ports_; ++p) {
+        double pred = phi_[static_cast<std::size_t>(p)];
+        for (int q = 0; q < n_ports_; ++q) pred += Yc(p, q) * e_S_[static_cast<std::size_t>(q)];
+        const double actual = f_end_[static_cast<std::size_t>(p)];
+        const double scale = std::fmax(std::fabs(actual), std::fabs(phi_[static_cast<std::size_t>(p)]));
+        if (scale > 0.0) worst = std::fmax(worst, std::fabs(actual - pred) / scale);
+      }
+      audit_.prediction_error = worst;
     }
     double constraint_work = 0.0;
     for (int j = 0; j < n_junctions_; ++j) {

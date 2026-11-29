@@ -147,7 +147,7 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
       out.converged = true;
       break;
     }
-    double f_new;
+    double f_new = f;
     const double kappa = half_T_b * dp;
     if (kappa > 1.0 && x > 0.0 && phi > 0.0 && f > 0.0) {
       // log-x Newton on L(x) = log Phi(x) - log((c - x) / half_T_b).
@@ -158,13 +158,16 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
     } else {
       f_new = f - r / (1.0 + kappa);
     }
-    if (!(f_new > lo && f_new < hi)) f_new = 0.5 * (lo + hi);
-    const double step = std::fabs(f_new - f);
-    f = f_new;
-    if (step <= rel_tol * std::fmax(std::fabs(f), kTinyForce)) {
+    // Convergence is judged on the Newton step itself, before the bracket guard: at
+    // convergence the step can land within an ulp of the bracket end that was just
+    // moved to f, and a strict bracket test would then bisect away from the root.
+    if (std::fabs(f_new - f) <= rel_tol * std::fmax(std::fabs(f_new), kTinyForce)) {
+      f = std::fmin(std::fmax(f_new, lo), hi);
       out.converged = true;
       break;
     }
+    if (!(f_new >= lo && f_new <= hi)) f_new = 0.5 * (lo + hi);
+    f = f_new;
   }
   if (!out.converged) {
     // Passive choice, judged at the force actually returned (x decreases with F):

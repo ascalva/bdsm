@@ -18,6 +18,9 @@ REPO = Path(__file__).resolve().parents[3]
 # Scene file -> output stem. Extended as assemblies land.
 REFERENCE_SCENES: dict[str, str] = {
     "silence.json": "silence",
+    "string_key_a0.json": "string_key_a0",
+    "string_key_c4.json": "string_key_c4",
+    "string_key_c7.json": "string_key_c7",
 }
 
 

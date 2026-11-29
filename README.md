@@ -23,8 +23,19 @@ Other presets: `release`, `double` (double-precision audio path for energy audit
 ## Render
 
 ```bash
-uv run pmrender scenes/silence.json --out artifacts/silence.wav
+uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry artifacts/c4.npz
 ```
+
+```bash
+uv run pmrender scenes/string_key_c4.json --midi notes.mid --out artifacts/c4_midi.wav --hq
+```
+
+```bash
+uv run python -m pmtools.render.ladders --out artifacts/m2
+```
+
+The last one writes the M2 listening set: velocity ladders on A0, C4 and C7, the
+loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRESS.md).
 
 ## Layout
 

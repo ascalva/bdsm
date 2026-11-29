@@ -310,6 +310,7 @@ static void trace_seed(std::uint64_t seed) {
   REQUIRE(build_scene(sc, seed, fs, 1.0));
   pm::Cluster<T>& cl = sc.oc->cluster;
   WARN("banks " << sc.banks.size() << " strings " << sc.strings.size() << " contacts " << cl.contacts());
+  WARN("scene topology: " << cl.describe());
   for (std::size_t b = 0; b < sc.banks.size(); ++b)
     WARN("bank " << b << ": modes " << sc.banks[b]->bank.modes() << " ports " << sc.banks[b]->bank.ports()
                  << " Y0(0,0) " << sc.banks[b]->bank.Y0(0, 0));
@@ -329,7 +330,7 @@ static void trace_seed(std::uint64_t seed) {
     }
   };
   const double e0 = cl.energy();
-  double w_in = 0.0, gross_cum = 0.0, worst = 0.0;
+  double w_in = 0.0, gross_cum = 0.0, worst = 0.0, prev_g = 0.0;
   int printed = 0;
   for (int k = 0; k < 48000 && printed < 8; ++k) {
     for (const auto& in : sc.inputs) {
@@ -347,6 +348,39 @@ static void trace_seed(std::uint64_t seed) {
     w_in += au.ext_work;
     gross_cum += au.gross_work;
     const double excess = (ea - e0 - w_in) / (e0 + std::fmax(w_in, 0.0) + gross_cum + 1e-30);
+    bool conv = true;
+    for (int c = 0; c < cl.contacts(); ++c) conv = conv && cl.contact_state(c).converged;
+    const double berr = std::fabs((ea - eb) - (au.ext_work - au.dissipated)) /
+                        std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
+                                  std::fmax(std::fmax(au.gross_work, prev_g), 1e-30));
+    prev_g = au.gross_work;
+    if (conv && berr > 1e-9 && printed < 8) {
+      ++printed;
+      if (printed == 1) {
+        for (std::size_t b = 0; b < sc.banks.size(); ++b)
+          WARN("  bank " << b << " E " << sc.banks[b]->bank.energy());
+        for (std::size_t i = 0; i < sc.strings.size(); ++i) {
+          const auto& st = sc.strings[i]->str;
+          const double coupling = st.v_b() * st.bank().flow_end(st.beta_port());
+          WARN("  string " << i << " reaction " << cl.string_reaction(static_cast<int>(i)) << " v_b "
+                           << st.v_b() << " host port flow " << sc.banks[0]->bank.flow_end(0));
+          WARN("  string " << i << " E " << st.energy() << " = modes " << st.bank().energy() << " + vb*P "
+                           << coupling << " + Mbb " << 0.5 * st.boundary_mass() * st.v_b() * st.v_b()
+                           << " + Kbb " << 0.5 * st.boundary_stiffness() * st.u_b() * st.u_b() << "  (u_b "
+                           << st.u_b() << " v_b " << st.v_b() << ")");
+        }
+      }
+      std::string cs2;
+      for (int c = 0; c < cl.contacts(); ++c) {
+        const auto& st = cl.contact_state(c);
+        cs2 += " [F=" + std::to_string(st.force) + " d=" + std::to_string(st.compression) +
+               " act=" + std::to_string(st.active) + " it=" + std::to_string(st.iterations) + "]";
+      }
+      WARN("balance step " << k << ": rel " << berr << " E " << eb << " -> " << ea << " ext " << au.ext_work
+                           << " diss " << au.dissipated << " cdiss " << au.contact_dissipated
+                           << " constraint " << au.constraint_work << " gross " << au.gross_work
+                           << " prediction " << au.prediction_error << cs2);
+    }
     if (excess > 2.0 * worst && excess > 1e-4) {
       worst = excess;
       ++printed;
