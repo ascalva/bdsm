@@ -276,33 +276,86 @@ $$
 
 $$
 Z_s = \frac{M_{bb} - Y_{\beta\beta}/T}{T} + \frac{K_{bb}T}{4}, \quad
-R_0 = \frac{P_\text{free} - P_\text{now}}{T} + K_{bb}\left(u_b + \tfrac{T}{2}v_b\right), \quad
+R_0 = \frac{P_\text{free} - P_\text{now}}{T} + K_{bb}\left(u_b + \tfrac{T}{2}v_b\right)
+- \sum_i \psi_i e_{\text{ext},i}, \quad
 G_i = \frac{Y_{\beta i}}{T} - \psi_i, \quad
 \tilde f_i = f_{\text{free},i} + \psi_i v_b .
 $$
 
-The off-diagonal terms are antisymmetric ($-G_i$ and $+G_i$), so the symmetric part of the
-hybrid matrix is $\operatorname{diag}(Y, Z_s)$: the string is passive at its boundary if
-$Z_s > 0$. With $y_{0,n} = T/(m_n\Delta_n)$,
+Here $e_i$ are the efforts the cluster solves at interior ports. A known external effort
+$e_{\text{ext},i}$ is folded into the free pass (section 1), so it reaches $P_\text{free}$
+through $Y_{\beta i}e_{\text{ext},i}$. Its full share of $\bar R$ is $G_i e_{\text{ext},i}$,
+so $R_0$ carries the remaining $-\psi_i e_{\text{ext},i}$, the constraint mode's lever arm
+(amended after the M2 review: the first draft omitted it; the code always had it).
+
+**Passivity (corrected after the M2 review).** The off-diagonal terms are antisymmetric
+($-G_i$ and $+G_i$), so the symmetric part of the hybrid matrix is
+$\operatorname{diag}(Y, Z_s)$. $Z_s > 0$ makes the one-step relation monotone, so the
+per-sample solve is well posed, but it does not bound the stored energy $H_s$ of 3.2, and
+the first draft was wrong to call it the passivity condition. The string is passive when
+$H_s \ge 0$, that is when the Craig-Bampton mass matrix is positive definite and
+$K_{bb} \ge 0$. The mass matrix is positive definite if and only if its Schur complement is
+positive,
+
+$$
+S = M_{bb} - \sum_n \frac{M_{qb,n}^2}{m_n} > 0 .
+$$
+
+With $y_{0,n} = T/(m_n\Delta_n)$ and $\Delta_n \ge 1$,
 
 $$
 M_{bb} - \frac{Y_{\beta\beta}}{T} = M_{bb} - \sum_n \frac{M_{qb,n}^2}{m_n\Delta_n}
-\;\ge\; M_{bb} - \sum_n \frac{M_{qb,n}^2}{m_n} \;>\; 0,
+= S + \sum_n \frac{M_{qb,n}^2}{m_n}\Big(1 - \frac{1}{\Delta_n}\Big) \;\ge\; S,
 $$
 
-the Schur complement of the positive definite Craig-Bampton mass matrix ($\Delta_n \ge 1$).
-For the string it equals $(2\mu L/\pi^2)\sum_{n > N} n^{-2} \approx 2\mu L/(\pi^2 N)$: the
+so $S > 0$ implies $Z_s > 0$, but not conversely. The warping slack can be as large as $S$
+itself ($9.9\cdot10^{-6}$ kg against $S = 1.03\cdot10^{-5}$ kg for a 220 Hz, 0.6 m string
+with 72 modes), and a component with $S \le 0$ inside the slack passes a $Z_s$ check, then
+diverges on a light host. `CBString::prepare()` therefore requires
+$S > 10^{-6}M_{bb}$ (computed from the weights and masses the bank stores), every
+$m_n > 0$, $K_{bb} \ge 0$ and $Z_s > 0$. The analytic string constants always pass: across
+the piano table, $S/M_{bb} \ge 6\cdot10^{-3}$.
+
+For the string, $S$ equals $(2\mu L/\pi^2)\sum_{n > N} n^{-2} \approx 2\mu L/(\pi^2 N)$: the
 mass the truncated modes leave at the boundary. It tends to zero as $N \to \infty$, which
 is why a string end has no lumped mass. $Z_s$ is of the order of the characteristic
 impedance $\sqrt{T_s\mu}$, as a discrete string end must be. All of $Z_s$, $G_i$, $Y_{ij}$
 are control-rate constants (they move with tension).
+
+$G_i$ is the part of an interior force that reaches the boundary within the same step. For
+the string it is the truncation residual of the sine series of $x/L$,
+
+$$
+G_i = \sum_n \frac{2(-1)^{n+1}\sin(n\pi x_i)}{n\pi\Delta_n} - x_i,
+\qquad |G_i| < \frac{2}{\pi N(1 - x_i)},
+$$
+
+about $10^{-3}$ at the C4 strike point. A wrong sign pattern of $M_{qb}$ or a wrong $\psi_i$
+leaves $Z_s$, the free-mass eigenfrequencies and every energy audit unchanged (they depend on
+$M_{qb}^2$, and the audits are self-consistent) but makes $G_i$ of order one, so a hammer
+force reaches the bridge before its wave can. The tests check $G_i$ against this series and
+check that an interior impulse reaches the bridge no earlier than the wave travel time.
 
 ### 3.4 Strings on bridge segments: the per-sample solve
 
 String $s$ hangs on host port $h(s)$ with weight $w_s$: $v_{b,s} = w_s f_{h(s)}$ at all
 times, so $\delta_s = w_s \Delta_h$ with $\Delta_h = f_h^+ - f_h$, and the host port receives
 effort $-w_s\bar R_s$. (Vertical polarization $w = 1$; horizontal $w = \sqrt{\kappa_h}$,
-section 5.2.) Let $Y_H$ be the host's $Y_0$ block over its segment ports and
+section 5.2.)
+
+**Establishing the invariant (amended after the M2 review).** Each step keeps
+$v_{b,s} = w_s f_{h(s)}$: the boundary moves to the host port's actual end-of-step velocity.
+Nothing in a step establishes it. `Cluster::prepare()` and `Cluster::sync_boundaries()` set
+$v_{b,s} = w_s f_{h(s)}$ and $u_{b,s} = w_s x_{h(s)}$, with $x_h = \sum_n w_{hn} q_n$ the host
+port displacement (an unattached string gets $u_b = v_b = 0$). Call `sync_boundaries()`
+after changing a host's state directly (`set_state`, `clear`) or after
+`CBString::reset_boundary()`. Otherwise the next step snaps $v_b$ onto the host motion, and
+the energy of that snap, $\tfrac12 M_{bb}$ times the change of $v_b^2$ plus the coupling
+term, appears in no audit (2.4e-2 of the step's energy scale in the review's example).
+Attaching a string to a ringing host and re-running `prepare()` is exact for the same
+reason. Hosts of strings never sleep in M2 (section 8), so sleep cannot break the invariant.
+
+Let $Y_H$ be the host's $Y_0$ block over its segment ports and
 $e_{J,h}$ any junction efforts at those ports. The host flow equation
 
 $$
@@ -557,6 +610,13 @@ $$
 T3 requires $\epsilon_k < 10^{-9}$ in double builds; T2 requires
 $|H^k - H^0|/H^0 < 10^{-7}$ over 10 s for a lossless network after the input stops.
 
+**External work at string ports (amended after the M2 review).** An interior port's flow
+includes the constraint mode, $\bar f_i = \bar f_{\text{bank},i} + \psi_i \bar v_b$, so a
+string's external work is
+$T\sum_i e_{\text{ext},i}\bar f_{\text{bank},i} + T\sum_i e_{\text{ext},i}\psi_i\bar v_b$. The
+string's bank reports the first sum; the cluster adds the second
+(`Cluster::apply_phase`). It pairs with the $-\psi_i e_{\text{ext},i}$ term of $R_0$ (3.3).
+
 **Normalization (amended during M1).** The denominator also includes the gross port work
 of this step and the previous one, $G_k = T\sum_p |e_p|\max(|f_p|, |f_{\text{free},p}|, |f^+_p|)$
 over every bank port. Rounding in a junction solve is proportional to the efforts and
@@ -571,20 +631,112 @@ monitor.
 
 ---
 
-## 8. Sleep and wake
+## 8. Sleep and wake (amended after the M2 review)
 
-- Every 32 samples a bank computes the bound
-  $\hat a = g_\text{out}\sum_n |w_{\text{out},n}|\sqrt{v_n^2 + \Omega_n^2 q_n^2}$ on its
-  output contribution (a bank without an output tap uses an energy threshold set by its
-  assembly).
-- If $\hat a$ stays below $10^{-110/20}$ full scale for 50 ms and no port effort exceeds the
-  wake threshold during that time, the bank zeroes its state and sleeps. The discarded
-  energy is reported as dissipation, so audits stay exact.
-- A sleeping bank keeps its place in its cluster with zero `flow_now` and `flow_free`; its
-  $Y_0$ is unchanged. Any applied effort above the wake threshold wakes it in the same step
-  (the step is computed normally from the zero state). Plans never change on sleep.
-- Default wake threshold: the effort that would put the sleep threshold's energy into the
-  driving point in one step, $e_\text{wake} = \sqrt{2E_\text{sleep}/Y_{0,pp}}$ per port.
+The first draft of this section had a dimensionally wrong threshold, let a sleeping bank
+ignore efforts below it, and applied to every bank, Craig-Bampton strings included. The
+review showed that each of these breaks the exact audit (errors of $10^{-7}$ to
+$8\cdot10^{-2}$ against T3's $10^{-9}$, all latent: no M2 assembly enables sleep). The rules
+below replace it. They are implemented in `ModalBank` and `Cluster::prepare()`.
+
+**Going to sleep.**
+
+- A bank with sleep enabled is *quiet* at a control tick (every 32 samples) when its energy
+  is below the sleep energy $E_\text{sleep}$ and, at every step since the previous tick, the
+  net effort $e_{\text{ext},p} + e_p$ on each port stayed at or below that port's quiet
+  threshold $e_{\text{wake},p}$ (code: `quiet_effort`).
+- It zeroes its state and sleeps at the quiet tick that follows
+  $\lceil t_\text{hold} f_s / 32\rceil$ consecutive quiet ticks, so its energy has been
+  observed below the threshold over at least $t_\text{hold}$ (default 50 ms, DESIGN.md),
+  counted at the bank's own sample rate. It sleeps within one control period of the end of
+  the hold when $t_\text{hold} f_s$ is a multiple of 32 (48 and 96 kHz), within two
+  otherwise. The first draft slept one period early (49.3 to 50.0 ms of quiet). `init`
+  resets every sleep setting.
+- The discarded energy, the bank's whole energy at that tick, is reported as dissipation.
+  For the banks the M2 rule below admits, that is everything sleep removes from the
+  cluster, so the audit stays exact: the T3 sleep test balances every step to
+  $6\cdot10^{-16}$, sleep and wake transitions included.
+
+**Default quiet threshold (corrected).** The effort that puts at most $E_\text{sleep}$ into
+port $p$'s driving point in one step from rest:
+
+$$
+e_{\text{wake},p} = \sqrt{\frac{2E_\text{sleep}}{T\,Y_{0,pp}}} .
+$$
+
+One step of effort $e$ at port $p$ from rest stores
+$\tfrac12 T e^2 \sum_n w_{pn}^2 y_{0,n}(1 - T\Sigma_n/\Delta_n) \le \tfrac12 T Y_{0,pp} e^2$.
+The first draft's $\sqrt{2E_\text{sleep}/Y_{0,pp}}$ is not an effort (its unit is
+kg m s$^{-1.5}$) and was $\sqrt{f_s}$ times too small (219 at 48 kHz). Each port has its own
+threshold. A Craig-Bampton $\beta$ port, whose effort is an acceleration, gets one in
+m/s$^2$, about 2400 times the hammer port's for the C4 string; a single scalar cannot serve
+both. A caller can override a port's threshold.
+
+**Waking (changed).** A sleeping bank wakes on any nonzero effort: a known external effort
+in its free pass, or a solved effort in its apply. It integrates that effort from the zero
+state, bit for bit as an awake bank at rest would. No effort is ever dropped, so the audit
+stays exact. Until it wakes it keeps its place in its cluster with zero `flow_now` and
+`flow_free` and an unchanged $Y_0$, which is exactly right for a bank at rest; plans never
+change on sleep. The first draft ignored efforts below the wake threshold while the cluster
+still solved with the bank's $Y_0$, so each ignored effort created or destroyed unaudited
+energy, and a bank woken in apply skipped a pending external effort that the audit still
+counted (2.5e-3 relative error).
+
+A consequence: a bank coupled through a spring or damper to a moving neighbour sleeps one
+step at a time, because the junction force is never exactly zero (the T3 sleep test's
+spring-coupled resonator cycles 30 times in 1.6 s). In M2, sleep pays off for banks behind
+open contacts (a struck resonator, a resting hammer) and banks without couplings.
+
+**Which banks may sleep in M2.** In a cluster, a bank may sleep only if it is not a
+Craig-Bampton string's bank, hosts no string, and has no rigid-junction port. Otherwise
+another part of the cluster stores a term that depends on the bank's state, and zeroing the
+bank changes that term with no audit record:
+
+- A string's bank: the boundary coupling $v_b\sum_n M_{qb,n}v_n$ of $H_s$ is lost with the
+  modes; it is indefinite, so sleep could even create energy. While the modes sleep the
+  cluster still eliminates the string with $Z_s$ built on the residual mass, which assumes
+  the modes respond to the $\beta$ effort (review: 7.7e-2 relative error at the sleep step,
+  6.4e-4 per step while asleep).
+- A host: its strings keep $v_b = w f_h$, $u_b$ and the coupling term, and the next step
+  snaps $v_b$ to zero (1.2e-3 per step).
+- A bank on a rigid junction: the junction assumes $C f = 0$ at the start of each step.
+  Zeroing one side violates it, and the next step's projection dissipates the mismatch (an
+  inelastic join, section 4) as constraint work, which the balance treats as rounding.
+
+Spring-dampers and contacts keep their own state (extension, compression) and see the
+sleeping bank's zero flow consistently. `Cluster::prepare()` enforces the rule: it returns
+`Status::invalid_argument` if a bank outside the rule has sleep enabled, and it locks sleep
+on every bank outside the rule. A locked bank never sleeps, and its `set_sleep` returns
+`invalid_argument`.
+
+**Deferred: the output-contribution bound.** DESIGN.md asks for a bound on the output
+contribution, $\hat a = g_\text{out}\sum_n |w_{\text{out},n}|\sqrt{v_n^2 + \Omega_n^2 q_n^2}$,
+below the equivalent of $-110$ dBFS. Banks have no output tap yet (the M2 output is the
+board velocity, read by the assembly), so only the energy test is implemented, with
+$E_\text{sleep}$ set by the assembly from its output gain (9.13). The bound comes with the
+mic matrix.
+
+**Open question for M3: sleep for Craig-Bampton strings.** The M3 budget relies on string
+sleep (PROGRESS.md, open question 2). Proposal, for your decision:
+
+1. While a string's modes sleep, the cluster eliminates it with sleeping constants:
+   $Z_\text{sleep} = M_{bb}/T + K_{bb}T/4$ (the boundary carries the full $M_{bb}$, since the
+   modes no longer respond) and $G_i = -\psi_i$, and drops the $P$ terms from $R_0$ (they
+   are zero while the modes sleep).
+2. The host blocks $Z_H$, $\mathcal M$ and $\mathcal M Y_H$ are rebuilt at control rate when a
+   string's sleep state changes, so strings sleep and wake only at control ticks. The cost
+   is that of a tension change, one $H\times H$ inverse per tick.
+3. A string's discard is its energy change at sleep, $E_\text{bank} + v_b\sum_n M_{qb,n}v_n$
+   (the boundary keeps $\tfrac12 M_{bb}v_b^2 + \tfrac12 K_{bb}u_b^2$). That can be negative,
+   so a string may fall asleep only while the discard is non-negative.
+4. A host never sleeps while an attached string is awake: a host sleeps with its strings,
+   as a group.
+5. A look-ahead wake for contacts that are about to close: a sleeping string with a contact
+   wakes one control period before the contact can close, so a struck string has its awake
+   constants by the time the hammer arrives.
+
+Please confirm this direction, or say whether string sleep should wait for the
+contiguous-mode layout of PROGRESS.md open question 2.
 
 ---
 
