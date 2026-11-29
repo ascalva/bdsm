@@ -173,6 +173,25 @@ jobs:
           name: renders-${{ matrix.os }}
           path: artifacts/
 
+  # pmcore built with PM_DOUBLE, in its own environment and build tree, and the fast pytest
+  # suite against it. Linux only; the python job covers the float build on both OSes.
+  python-double:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      UV_PROJECT_ENVIRONMENT: build/venv-double
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build pmcore with PM_DOUBLE
+        run: uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine
+      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE.
+      - name: Check that pmcore is the double build
+        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
+      - run: uv run --no-sync pytest -m "not slow"
+
   bench:
     runs-on: ubuntu-24.04
     steps:
