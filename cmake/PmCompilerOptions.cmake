@@ -32,7 +32,11 @@ endif()
 
 add_library(pm_core_rules INTERFACE)
 if(MSVC)
-  target_compile_options(pm_core_rules INTERFACE /GR- /EHs-c-)
+  # /wd4577: with exceptions off, cl warns on every noexcept function ("'noexcept' used with
+  # no exception handling mode specified"), and the core is noexcept throughout. LLVM's
+  # no-exception MSVC build disables it the same way. core/CMakeLists.txt removes CMake's
+  # default /EHsc from the core's flags, so /EHs-c- does not override it (D9025).
+  target_compile_options(pm_core_rules INTERFACE /GR- /EHs-c- /wd4577)
   target_compile_definitions(pm_core_rules INTERFACE _HAS_EXCEPTIONS=0)
 else()
   target_compile_options(pm_core_rules INTERFACE -fno-exceptions -fno-rtti)
