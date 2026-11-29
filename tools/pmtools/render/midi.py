@@ -1,0 +1,185 @@
+"""Standard MIDI File reader and writer (formats 0 and 1), no dependencies.
+
+Only what rendering needs: note on/off with velocity, control change, channel and
+poly aftertouch, pitch bend, tempo. Times are converted to seconds with the full
+tempo map. Note on with velocity 0 is reported as note off.
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+NOTE_OFF = "note_off"
+NOTE_ON = "note_on"
+CONTROL = "control"
+POLY_AFTERTOUCH = "poly_aftertouch"
+CHANNEL_AFTERTOUCH = "channel_aftertouch"
+PITCH_BEND = "pitch_bend"
+
+
+@dataclass(frozen=True, order=True)
+class MidiEvent:
+    time_s: float
+    kind: str
+    channel: int = 0
+    data1: int = 0  # note or controller number
+    data2: int = 0  # velocity, controller value, pressure; pitch bend uses value14
+
+
+@dataclass
+class MidiFile:
+    ticks_per_quarter: int
+    events: list[MidiEvent] = field(default_factory=list)
+
+    @property
+    def duration_s(self) -> float:
+        return max((e.time_s for e in self.events), default=0.0)
+
+
+def _read_varlen(buf: bytes, pos: int) -> tuple[int, int]:
+    value = 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        value = (value << 7) | (b & 0x7F)
+        if not b & 0x80:
+            return value, pos
+
+
+def read_midi(path: str | Path) -> MidiFile:
+    blob = Path(path).read_bytes()
+    if blob[:4] != b"MThd":
+        raise ValueError(f"{path}: not a Standard MIDI File")
+    hlen = struct.unpack(">I", blob[4:8])[0]
+    fmt, ntracks, division = struct.unpack(">HHH", blob[8:14])
+    if fmt not in (0, 1):
+        raise ValueError(f"{path}: SMF format {fmt} is not supported")
+    if division & 0x8000:
+        raise ValueError(f"{path}: SMPTE time division is not supported")
+    tpq = division
+
+    raw: list[tuple[int, int, str, int, int, int]] = []  # (tick, order, kind, ch, d1, d2)
+    tempos: list[tuple[int, int]] = [(0, 500_000)]  # (tick, microseconds per quarter)
+    pos = 8 + hlen
+    order = 0
+    for _ in range(ntracks):
+        if blob[pos : pos + 4] != b"MTrk":
+            raise ValueError(f"{path}: expected MTrk at byte {pos}")
+        tlen = struct.unpack(">I", blob[pos + 4 : pos + 8])[0]
+        p = pos + 8
+        end = p + tlen
+        tick = 0
+        status = 0
+        while p < end:
+            delta, p = _read_varlen(blob, p)
+            tick += delta
+            b = blob[p]
+            if b & 0x80:
+                status = b
+                p += 1
+            elif status == 0:
+                raise ValueError(f"{path}: running status without a status byte")
+            if status == 0xFF:  # meta event
+                mtype = blob[p]
+                mlen, p = _read_varlen(blob, p + 1)
+                if mtype == 0x51 and mlen == 3:
+                    tempos.append((tick, int.from_bytes(blob[p : p + 3], "big")))
+                p += mlen
+                if mtype == 0x2F:
+                    break
+                status = 0
+                continue
+            if status in (0xF0, 0xF7):  # sysex: skip
+                slen, p = _read_varlen(blob, p)
+                p += slen
+                status = 0
+                continue
+            hi = status & 0xF0
+            ch = status & 0x0F
+            if hi in (0xC0, 0xD0):
+                d1 = blob[p]
+                p += 1
+                if hi == 0xD0:
+                    raw.append((tick, order, CHANNEL_AFTERTOUCH, ch, d1, 0))
+            else:
+                d1, d2 = blob[p], blob[p + 1]
+                p += 2
+                if hi == 0x80 or (hi == 0x90 and d2 == 0):
+                    raw.append((tick, order, NOTE_OFF, ch, d1, d2))
+                elif hi == 0x90:
+                    raw.append((tick, order, NOTE_ON, ch, d1, d2))
+                elif hi == 0xA0:
+                    raw.append((tick, order, POLY_AFTERTOUCH, ch, d1, d2))
+                elif hi == 0xB0:
+                    raw.append((tick, order, CONTROL, ch, d1, d2))
+                elif hi == 0xE0:
+                    raw.append((tick, order, PITCH_BEND, ch, d1 | (d2 << 7), 0))
+            order += 1
+        pos = end
+
+    tempos.sort()
+    # Collapse to a piecewise-linear tick -> seconds map.
+    segments: list[tuple[int, float, int]] = []  # (start tick, start seconds, us per quarter)
+    t_s = 0.0
+    last_tick, last_tempo = 0, 500_000
+    for tick, tempo in tempos:
+        t_s += (tick - last_tick) * last_tempo / (1e6 * tpq)
+        segments.append((tick, t_s, tempo))
+        last_tick, last_tempo = tick, tempo
+
+    def to_seconds(tick: int) -> float:
+        start_tick, start_s, tempo = segments[0]
+        for seg in segments:
+            if seg[0] <= tick:
+                start_tick, start_s, tempo = seg
+            else:
+                break
+        return start_s + (tick - start_tick) * tempo / (1e6 * tpq)
+
+    raw.sort(key=lambda r: (r[0], r[1]))
+    events = [MidiEvent(to_seconds(t), kind, ch, d1, d2) for t, _, kind, ch, d1, d2 in raw]
+    return MidiFile(ticks_per_quarter=tpq, events=events)
+
+
+def _varlen(value: int) -> bytes:
+    out = [value & 0x7F]
+    value >>= 7
+    while value:
+        out.append(0x80 | (value & 0x7F))
+        value >>= 7
+    return bytes(reversed(out))
+
+
+def write_midi(
+    path: str | Path, events: list[MidiEvent], ticks_per_quarter: int = 960, tempo_us: int = 500_000
+) -> None:
+    """Write a format-0 file at a fixed tempo (used to make test and ladder inputs)."""
+    sec_per_tick = tempo_us / (1e6 * ticks_per_quarter)
+    track = bytearray()
+    track += _varlen(0) + b"\xff\x51\x03" + tempo_us.to_bytes(3, "big")
+    last_tick = 0
+    for ev in sorted(events):
+        tick = round(ev.time_s / sec_per_tick)
+        track += _varlen(tick - last_tick)
+        last_tick = tick
+        ch = ev.channel & 0x0F
+        if ev.kind == NOTE_ON:
+            track += bytes([0x90 | ch, ev.data1 & 0x7F, ev.data2 & 0x7F])
+        elif ev.kind == NOTE_OFF:
+            track += bytes([0x80 | ch, ev.data1 & 0x7F, ev.data2 & 0x7F])
+        elif ev.kind == CONTROL:
+            track += bytes([0xB0 | ch, ev.data1 & 0x7F, ev.data2 & 0x7F])
+        elif ev.kind == POLY_AFTERTOUCH:
+            track += bytes([0xA0 | ch, ev.data1 & 0x7F, ev.data2 & 0x7F])
+        elif ev.kind == CHANNEL_AFTERTOUCH:
+            track += bytes([0xD0 | ch, ev.data1 & 0x7F])
+        elif ev.kind == PITCH_BEND:
+            track += bytes([0xE0 | ch, ev.data1 & 0x7F, (ev.data1 >> 7) & 0x7F])
+        else:
+            raise ValueError(f"unknown event kind {ev.kind}")
+    track += _varlen(0) + b"\xff\x2f\x00"
+    header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, ticks_per_quarter)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(header + b"MTrk" + struct.pack(">I", len(track)) + bytes(track))

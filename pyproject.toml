@@ -1,0 +1,74 @@
+[build-system]
+requires = ["scikit-build-core>=0.11", "pybind11>=3.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "pm-engine"
+version = "0.1.0"
+description = "Physical-modeling instrument engine: pmcore bindings and offline tools"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.13",
+  "pyloudnorm>=0.1.1",
+  "matplotlib>=3.9",
+]
+
+[project.scripts]
+pmrender = "pmtools.render.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.8",
+  "jsonschema>=4.23",
+  "clang-format==23.1.5",
+]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+build.verbose = false
+build-dir = "build/python/{wheel_tag}"
+wheel.packages = ["tools/pmtools"]
+wheel.exclude = ["**/__pycache__"]
+
+[tool.scikit-build.cmake]
+version = ">=3.25"
+build-type = "Release"
+
+[tool.scikit-build.cmake.define]
+PM_BUILD_PYTHON = "ON"
+PM_BUILD_TESTS = "OFF"
+PM_BUILD_BENCH = "OFF"
+
+[tool.uv]
+# Rebuild the extension when the C++ sources change.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "CMakeLists.txt" },
+  { file = "cmake/**/*.cmake" },
+  { file = "core/**/*.hpp" },
+  { file = "core/**/*.cpp" },
+  { file = "core/CMakeLists.txt" },
+  { file = "bindings/**/*" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-ra"
+markers = [
+  "slow: long renders (deselect with -m 'not slow')",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["build", "artifacts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pmtools", "pmcore"]

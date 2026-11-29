@@ -1,0 +1,39 @@
+# pm-engine
+
+A modal physical-modeling engine for a prepared grand piano, drums and winds. Nothing is
+sample playback: every sound is computed from physical parameters.
+
+- Design and decisions: [docs/DESIGN.md](docs/DESIGN.md), [docs/adr/](docs/adr/)
+- Status, test numbers and renders to listen to: [docs/PROGRESS.md](docs/PROGRESS.md)
+- Working rules for Claude Code: [CLAUDE.md](CLAUDE.md)
+
+## Build and test
+
+```bash
+cmake --preset dev && cmake --build --preset dev
+ctest --preset dev
+uv sync && uv run pytest
+```
+
+Other presets: `release`, `double` (double-precision audio path for energy audits),
+`asan`, `rtsan` (needs upstream clang 20 or newer, for example
+`CXX=/opt/homebrew/opt/llvm/bin/clang++`), `macos-universal`, `embedded-m7`
+(needs `arm-none-eabi-gcc`).
+
+## Render
+
+```bash
+uv run pmrender scenes/silence.json --out artifacts/silence.wav
+```
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `core/` | dependency-free C++20 engine (`namespace pm`) |
+| `bindings/python/` | pybind11 module `pmcore` |
+| `tools/pmtools/` | Python tools: render, analysis, fem, impedance, calibrate |
+| `scenes/` | reference JSON scenes and their schema |
+| `tests/cpp`, `tests/python` | Catch2 and pytest suites |
+| `bench/` | Google Benchmark |
+| `artifacts/` | renders for listening (gitignored) |

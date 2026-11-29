@@ -1,0 +1,7 @@
+{
+  "schema": "pm-scene/1",
+  "name": "silence",
+  "description": "M0 smoke scene: no assembly output, one second of stereo silence.",
+  "assembly": { "type": "silence" },
+  "render": { "duration_s": 1.0, "tail_s": 0.0, "channels": 2 }
+}

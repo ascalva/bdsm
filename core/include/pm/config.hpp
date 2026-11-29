@@ -1,0 +1,64 @@
+#pragma once
+// Build-wide configuration: sample type, status codes, real-time annotations.
+
+#include <cstddef>
+#include <cstdint>
+
+namespace pm {
+
+#if defined(PM_DOUBLE) && PM_DOUBLE
+inline constexpr bool kDoubleBuild = true;
+using sample_t = double;  ///< audio-path type in the PM_DOUBLE (energy-audit) build
+#else
+inline constexpr bool kDoubleBuild = false;
+using sample_t = float;  ///< audio-path type
+#endif
+
+using real_t = double;  ///< coefficient math, junction and contact solves, audits
+
+inline constexpr std::size_t kCacheLine = 64;
+inline constexpr int kControlPeriod = 32;  ///< samples per control-rate tick (Tier B)
+
+/// Result of anything that can fail off the audio thread. The core never throws.
+enum class Status : std::uint8_t {
+  ok = 0,
+  out_of_memory,     ///< the arena is too small
+  invalid_argument,  ///< a parameter is out of its physical range
+  unstable,          ///< a derived quantity violates passivity (should never happen)
+  not_ready,         ///< prepare() has not run since the last configuration change
+};
+
+constexpr const char* to_string(Status s) noexcept {
+  switch (s) {
+    case Status::ok:
+      return "ok";
+    case Status::out_of_memory:
+      return "out_of_memory";
+    case Status::invalid_argument:
+      return "invalid_argument";
+    case Status::unstable:
+      return "unstable";
+    case Status::not_ready:
+      return "not_ready";
+  }
+  return "unknown";
+}
+
+}  // namespace pm
+
+// [[clang::nonblocking]] marks audio-path functions for clang's function-effect
+// analysis and RealtimeSanitizer. It is a no-op on compilers without it.
+#if defined(__clang__) && defined(__has_cpp_attribute)
+#if __has_cpp_attribute(clang::nonblocking)
+#define PM_NONBLOCKING [[clang::nonblocking]]
+#endif
+#endif
+#ifndef PM_NONBLOCKING
+#define PM_NONBLOCKING
+#endif
+
+#if defined(_MSC_VER)
+#define PM_RESTRICT __restrict
+#else
+#define PM_RESTRICT __restrict__
+#endif

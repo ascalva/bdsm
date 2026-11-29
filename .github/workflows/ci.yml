@@ -1,0 +1,174 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "milestone/**"]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *" # nightly: full T4 fuzz and benchmark history
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CMAKE_GENERATOR: Ninja
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  UV_PYTHON: "3.12"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install clang-tidy and ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
+      - name: clang-format (pinned wheel)
+        run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
+      - name: ruff
+        run: |
+          uv run --only-group dev ruff check tools tests/python
+          uv run --only-group dev ruff format --check tools tests/python
+      - name: clang-tidy (core)
+        run: |
+          CXX=clang++-18 cmake --preset dev -DPM_BUILD_BENCH=OFF
+          run-clang-tidy-18 -p build/dev -quiet 'core/src/.*' 'build/dev/core/pm_all_headers.cpp'
+
+  build-test:
+    name: build-test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-universal, os: macos-15, preset: macos-universal }
+          - { name: macos-x86_64, os: macos-15-intel, preset: release }
+          - { name: windows-msvc, os: windows-2025, preset: dev, generator: "Visual Studio 17 2022" }
+          - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
+          - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.name }}
+      - name: Install ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Configure
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.generator }}" ]; then export CMAKE_GENERATOR="${{ matrix.generator }}"; unset CMAKE_CXX_COMPILER_LAUNCHER; fi
+          if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
+          cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: asan
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: CXX=clang++-18 cmake --preset asan
+      - run: cmake --build --preset asan
+      - run: ctest --preset asan
+
+  rtsan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: rtsan
+      - name: Install clang 20 (RealtimeSanitizer)
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build lsb-release wget software-properties-common gnupg
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 20
+      - run: CXX=clang++-20 cmake --preset rtsan
+      - run: cmake --build --preset rtsan
+      - run: ctest --preset rtsan
+
+  double-audits:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: double
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: CXX=clang++-18 cmake --preset double
+      - run: cmake --build --preset double
+      - run: ctest --preset double
+
+  embedded-m7:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - run: cmake --preset embedded-m7
+      - name: Build and size report
+        run: cmake --build --preset embedded-m7 2>&1 | tee embedded-size.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-size
+          path: embedded-size.txt
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: uv sync
+      - run: uv run pytest -m "not slow"
+      - name: Reference renders
+        run: |
+          uv run pmrender scenes/silence.json --out artifacts/silence.wav
+          uv run python -m pmtools.render.reference --out artifacts/reference
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renders-${{ matrix.os }}
+          path: artifacts/
+
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_TESTS=OFF
+      - run: cmake --build --preset release --target pm_bench
+      - name: Run benchmarks
+        run: ./build/release/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=bench.json --benchmark_out_format=json
+      - name: Compare with baseline (fails above +15% on a stable runner)
+        # Hosted runners are noisy, so this job reports; set PM_BENCH_STRICT=1 on a dedicated runner.
+        run: uv run --no-project python bench/compare.py bench/baseline.json bench.json --threshold 0.15
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: bench.json
+
+  fuzz-full:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_BENCH=OFF
+      - run: cmake --build --preset release
+      - run: ctest --preset fuzz-full
