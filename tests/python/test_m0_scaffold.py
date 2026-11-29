@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from pmtools.render import midi, wav
-from pmtools.render.scene import load_scene, validate_scene
+from pmtools.render.scene import SceneError, load_scene, validate_scene
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -127,7 +127,7 @@ def test_silence_scene_validates() -> None:
     assert scene["assembly"]["type"] == "silence"
     bad = json.loads((REPO / "scenes" / "silence.json").read_text())
     bad["schema"] = "nope"
-    with pytest.raises(Exception):  # noqa: B017  (jsonschema.ValidationError or ValueError)
+    with pytest.raises(SceneError):  # with or without jsonschema
         validate_scene(bad)
 
 

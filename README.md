@@ -44,7 +44,7 @@ loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRE
 | `core/` | dependency-free C++20 engine (`namespace pm`) |
 | `bindings/python/` | pybind11 module `pmcore` |
 | `tools/pmtools/` | Python tools: render, analysis, fem, impedance, calibrate |
-| `scenes/` | reference JSON scenes and their schema |
+| `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
 | `tests/cpp`, `tests/python` | Catch2 and pytest suites |
 | `bench/` | Google Benchmark |
 | `artifacts/` | renders for listening (gitignored) |
