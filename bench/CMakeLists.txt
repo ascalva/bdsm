@@ -5,7 +5,8 @@ add_executable(pm_bench bench_main.cpp bench_rt.cpp bench_core.cpp)
 target_link_libraries(pm_bench PRIVATE pm::core pm_warnings benchmark::benchmark)
 
 # bench_counters: the derived counters (core_share_48k, modes_per_sample_48k, items per
-# second) agree with the time each benchmark measured, at two fixed iteration counts.
+# second) agree with the CPU time each benchmark measured (one run of at least 50 ms per
+# benchmark).
 if(PM_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
