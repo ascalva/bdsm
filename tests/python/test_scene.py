@@ -204,6 +204,42 @@ def test_load_scene_rejects_non_finite_numbers(tmp_path: Path) -> None:
             S.load_scene(path)
 
 
+BIG = "1" + "0" * 400  # an integer literal past the double range (1e400 is a float one)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ('"duration_s": 4.0', f'"duration_s": {BIG}'),
+        ('"duration_s": 4.0', f'"duration_s": 1.0, "tail_s": {BIG}'),
+        ('"duration_s": 4.0', f'"duration_s": -{BIG}'),
+        ('"time_s": 0.01', f'"time_s": {BIG}'),
+        ('"velocity": 100', f'"velocity": {BIG}'),
+        ('"note": 60', f'"note": {"9" * 5000}'),  # past int()'s 4300-digit limit too
+    ],
+    ids=["duration_s", "tail_s", "negative", "time_s", "velocity", "5000 digits"],
+)
+def test_load_scene_rejects_integers_past_the_double_range(tmp_path: Path, old, new) -> None:
+    """An integer literal is parsed as a Python int, so 1 followed by 400 zeros passed the
+    float check: jsonschema accepted it as a number, validate_scene_basic raised
+    OverflowError, and pmrender died with a traceback. It is now a SceneError while
+    parsing, so both validators (and pmrender) agree."""
+    text = json.dumps(_c4())
+    assert old in text
+    path = tmp_path / "big.json"
+    path.write_text(text.replace(old, new))
+    with pytest.raises(S.SceneError, match="does not fit a double"):
+        S.load_scene(path)
+
+
+def test_hand_validation_rejects_huge_integers_without_overflow() -> None:
+    """validate_scene_basic called on a dict (no load_scene) raised OverflowError from
+    math.isfinite; a huge int is now just not a finite number."""
+    for path in ("render.duration_s", "render.tail_s", "events.0.time_s", "assembly.note"):
+        with pytest.raises(S.SceneError):
+            S.validate_scene_basic(_with(path, 10**400))
+
+
 def test_scene_validation_works_outside_the_source_tree(tmp_path: Path) -> None:
     """Only the pmtools package is installed (what the wheel ships), far from scenes/:
     loading a scene must find the packaged schema (it looked for scenes/schema by walking

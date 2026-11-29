@@ -75,7 +75,14 @@ def _is_int(v: Any) -> bool:  # JSON Schema "integer": 3 and 3.0, not true/false
 
 
 def _is_number(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    """A finite JSON number that fits a double (an int past the double range is not one:
+    math.isfinite raised OverflowError on it)."""
+    if not isinstance(v, int | float) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _object(
@@ -199,11 +206,28 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _double_int(text: str) -> int:
+    """An integer literal (json.loads hands each literal without a fraction or exponent
+    here), kept as an int when a double can hold it. 1 followed by 400 zeros used to pass
+    as a Python int: jsonschema took it as a number, and validate_scene_basic raised
+    OverflowError on it."""
+    shown = text if len(text) <= 24 else f"{text[:12]}...({len(text)} digits)"
+    try:
+        value = int(text)
+        float(value)
+    except (OverflowError, ValueError):  # ValueError: past int's digit limit for str
+        raise SceneError(f"integer {shown} does not fit a double") from None
+    return value
+
+
 def load_scene(path: str | Path) -> dict[str, Any]:
     """Read and validate a scene file. Strict JSON: NaN, Infinity and numbers that overflow
-    a double are rejected while parsing, so neither validator ever sees them."""
+    a double (float or integer literals) are rejected while parsing, so neither validator
+    ever sees them."""
     text = Path(path).read_text(encoding="utf-8")
-    scene = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+    scene = json.loads(
+        text, parse_constant=_reject_constant, parse_float=_finite_float, parse_int=_double_int
+    )
     validate_scene(scene)
     return scene
 
