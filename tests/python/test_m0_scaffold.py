@@ -22,6 +22,11 @@ def test_pmcore_imports() -> None:
     assert pmcore.version()
     assert pmcore.sample_type() in ("float", "double")
     assert pmcore.CONTROL_PERIOD == 32
+    # A PM_DOUBLE build's audio-path key is the double key: one class under both names.
+    if pmcore.sample_type() == "double":
+        assert pmcore.StringKey is pmcore.StringKeyD
+    else:
+        assert pmcore.StringKey is not pmcore.StringKeyD
 
 
 @pytest.mark.parametrize("bits", [16, 24, 32])

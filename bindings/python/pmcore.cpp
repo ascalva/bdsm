@@ -1,8 +1,13 @@
 // pmcore: Python bindings for the core. The plugin layer and these bindings only
 // translate; all DSP lives in core/.
+#include <cmath>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <pybind11/numpy.h>
@@ -26,26 +31,47 @@ void check(pm::Status s, const char* what) {
   if (s != pm::Status::ok) throw std::runtime_error(std::string(what) + ": " + pm::to_string(s));
 }
 
+/// Reject a spec before StringKey<T>::required_bytes reads it: required_bytes runs before
+/// init() checks the spec, and it reads spec.strings[i] and spec.detune_cents[i] for every
+/// i < unison (fixed arrays of kMaxUnison), so a bad unison is an out-of-bounds read.
+void validate_key_spec(const pm::StringKeySpec& spec) {
+  constexpr int kMax = pm::StringKeySpec::kMaxUnison;
+  if (spec.unison < 1 || spec.unison > kMax)
+    throw std::invalid_argument("StringKeySpec.unison must be 1.." + std::to_string(kMax) + ", got " +
+                                std::to_string(spec.unison));
+  if (!std::isfinite(spec.fs) || !(spec.fs > 0.0))
+    throw std::invalid_argument("StringKeySpec.fs must be a positive, finite sample rate");
+}
+
+/// One StringKey owned by Python. render() releases the GIL, so the GIL no longer
+/// serializes calls on one key: every method takes the key's mutex. The mutex is always
+/// taken after the GIL is released and released before the GIL is re-acquired, so no
+/// thread waits for one while holding the other (no lock-order deadlock), and separate
+/// keys still render in parallel threads.
 template <class T>
 class PyStringKey {
  public:
   explicit PyStringKey(const pm::StringKeySpec& spec) {
+    validate_key_spec(spec);
     arena_ = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
     key_ = std::make_unique<pm::StringKey<T>>();
     check(key_->init(*arena_, spec), "StringKey.init");
+    unison_ = spec.unison;
   }
 
-  void strike(double speed_mps) { key_->strike(speed_mps); }
-  void strike_velocity(double midi_velocity) { key_->strike_velocity(midi_velocity); }
+  void strike(double speed_mps) {
+    locked([speed_mps](pm::StringKey<T>& k) { k.strike(speed_mps); });
+  }
+  void strike_velocity(double midi_velocity) {
+    locked([midi_velocity](pm::StringKey<T>& k) { k.strike_velocity(midi_velocity); });
+  }
 
   /// Render n samples. Returns {"out": float32[n]} plus telemetry arrays when asked.
   py::dict render(int n, bool telemetry, bool audit) {
     if (n < 0) throw std::invalid_argument("n must be >= 0");
     py::array_t<float> out(n);
     pm::KeyTelemetry tel;
-    std::vector<py::array_t<float>> fbufs;
     py::dict result;
-    py::array_t<double> energy, balance;
     if (telemetry) {
       const char* names[] = {"force",          "compression",  "hammer_velocity", "iterations",
                              "board_velocity", "bridge_force", "pickup"};
@@ -56,45 +82,87 @@ class PyStringKey {
         *slots[i] = a.mutable_data();
         result[names[i]] = a;
       }
-      energy = py::array_t<double>(n);
-      tel.energy = energy.mutable_data();
-      result["energy"] = energy;
+      py::array_t<double> energy_buf(n);
+      tel.energy = energy_buf.mutable_data();
+      result["energy"] = energy_buf;
     }
     if (audit) {
-      balance = py::array_t<double>(n);
-      tel.balance_error = balance.mutable_data();
-      result["balance_error"] = balance;
+      py::array_t<double> balance_buf(n);
+      tel.balance_error = balance_buf.mutable_data();
+      result["balance_error"] = balance_buf;
     }
+    float* const out_data = out.mutable_data();
+    const pm::KeyTelemetry* const tp = (telemetry || audit) ? &tel : nullptr;
     {
+      // Release the GIL first, then lock: the guard is destroyed (unlocked) before
+      // `release` re-acquires the GIL at the end of this scope.
       py::gil_scoped_release release;
+      const std::lock_guard<std::mutex> lock(mutex_);
       pm::DenormalGuard guard;
-      const pm::KeyTelemetry* tp = (telemetry || audit) ? &tel : nullptr;
       if (audit)
-        key_->template process<true>(out.mutable_data(), n, tp);
+        key_->template process<true>(out_data, n, tp);
       else
-        key_->template process<false>(out.mutable_data(), n, tp);
+        key_->template process<false>(out_data, n, tp);
     }
     result["out"] = out;
     return result;
   }
 
-  [[nodiscard]] double energy() const { return key_->energy(); }
-  [[nodiscard]] std::uint64_t newton_failures() const { return key_->newton_failures(); }
-  [[nodiscard]] std::uint64_t newton_iterations() const { return key_->newton_iterations(); }
-  [[nodiscard]] double max_balance_error() const { return key_->max_balance_error(); }
-  [[nodiscard]] int string_modes(int i) const { return key_->string_modes(i); }
-  [[nodiscard]] const pm::StringKeySpec& spec() const { return key_->spec(); }
+  [[nodiscard]] double energy() const {
+    return locked([](const pm::StringKey<T>& k) { return k.energy(); });
+  }
+  [[nodiscard]] std::uint64_t newton_failures() const {
+    return locked([](const pm::StringKey<T>& k) { return k.newton_failures(); });
+  }
+  [[nodiscard]] std::uint64_t newton_iterations() const {
+    return locked([](const pm::StringKey<T>& k) { return k.newton_iterations(); });
+  }
+  [[nodiscard]] double max_balance_error() const {
+    return locked([](const pm::StringKey<T>& k) { return k.max_balance_error(); });
+  }
+  [[nodiscard]] int string_modes(int i) const {
+    if (i < 0 || i >= unison_)
+      throw std::out_of_range("unison_index must be 0.." + std::to_string(unison_ - 1) + ", got " +
+                              std::to_string(i));
+    return locked([i](const pm::StringKey<T>& k) { return k.string_modes(i); });
+  }
+  /// A copy of the spec the key was built from. The key never re-reads a changed spec:
+  /// returning the internal one by reference let Python write into it (unison, gains,
+  /// hammer mass) behind the state init() built from it.
+  [[nodiscard]] pm::StringKeySpec spec() const {
+    return locked([](const pm::StringKey<T>& k) { return k.spec(); });
+  }
 
  private:
+  /// f(key) with the GIL released and the mutex held (see the class comment). `auto`
+  /// returns f's result by value, so nothing refers into the key once the mutex is free.
+  template <class F>
+  auto locked(F&& f) {
+    py::gil_scoped_release release;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::forward<F>(f)(*key_);
+  }
+  template <class F>
+  auto locked(F&& f) const {
+    py::gil_scoped_release release;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::forward<F>(f)(std::as_const(*key_));
+  }
+
   std::unique_ptr<pm::HeapArena> arena_;
   std::unique_ptr<pm::StringKey<T>> key_;
+  int unison_ = 0;
+  mutable std::mutex mutex_;
 };
 
 template <class T>
 void bind_key(py::module_& m, const char* name) {
   py::class_<PyStringKey<T>>(m, name,
-                             "One piano key: unison strings, hammer, one bridge segment on a lumped board")
-      .def(py::init<const pm::StringKeySpec&>(), py::arg("spec"))
+                             "One piano key: unison strings, hammer, one bridge segment on a lumped board.\n\n"
+                             "Calls on one key are serialized (render releases the GIL and holds the key's\n"
+                             "lock); render separate keys in separate threads to run in parallel.")
+      .def(py::init<const pm::StringKeySpec&>(), py::arg("spec"),
+           "Build the key. Raises ValueError for unison outside 1..3 or a bad fs, RuntimeError if init fails")
       .def("strike", &PyStringKey<T>::strike, py::arg("speed_mps"), "Throw the hammer at the strings [m/s]")
       .def("strike_velocity", &PyStringKey<T>::strike_velocity, py::arg("midi_velocity"),
            "Strike with v = v_min (v_max/v_min)^(vel/127)")
@@ -104,8 +172,10 @@ void bind_key(py::module_& m, const char* name) {
       .def_property_readonly("newton_failures", &PyStringKey<T>::newton_failures)
       .def_property_readonly("newton_iterations", &PyStringKey<T>::newton_iterations)
       .def_property_readonly("max_balance_error", &PyStringKey<T>::max_balance_error)
-      .def("string_modes", &PyStringKey<T>::string_modes, py::arg("unison_index") = 0)
-      .def_property_readonly("spec", &PyStringKey<T>::spec);
+      .def("string_modes", &PyStringKey<T>::string_modes, py::arg("unison_index") = 0,
+           "Modes per polarization of unison string i (IndexError outside 0..unison-1)")
+      .def_property_readonly("spec", &PyStringKey<T>::spec,
+                             "A copy of the spec the key was built from; changing it does not change the key");
 }
 
 }  // namespace
@@ -197,8 +267,15 @@ PYBIND11_MODULE(pmcore, m) {
         "Placeholder per-key defaults (strings, hammer, lumped board)");
   m.def("midi_note_hz", &pm::midi_note_hz, py::arg("midi_note"), py::arg("a4_hz") = 440.0);
 
-  bind_key<pm::sample_t>(m, "StringKey");
-  bind_key<double>(m, "StringKeyD");
+  if constexpr (std::is_same_v<pm::sample_t, double>) {
+    // PM_DOUBLE build: the audio-path key is the double key. pybind11 refuses to register
+    // one C++ type twice, so register it once and alias the second name.
+    bind_key<double>(m, "StringKeyD");
+    m.attr("StringKey") = m.attr("StringKeyD");
+  } else {
+    bind_key<pm::sample_t>(m, "StringKey");
+    bind_key<double>(m, "StringKeyD");
+  }
 
   m.def(
       "design_resonant_mode",
