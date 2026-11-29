@@ -240,6 +240,23 @@ def test_hand_validation_rejects_huge_integers_without_overflow() -> None:
             S.validate_scene_basic(_with(path, 10**400))
 
 
+@pytest.mark.parametrize(
+    "content",
+    [b"{ this is not json", b"", b"[1, 2", b"\xff\xfe{}"],
+    ids=["not JSON", "empty", "truncated", "not UTF-8"],
+)
+def test_load_scene_reports_unparsable_files_as_scene_errors(tmp_path: Path, content) -> None:
+    path = tmp_path / "bad.json"
+    path.write_bytes(content)
+    with pytest.raises(S.SceneError, match=r"^(not valid JSON|not UTF-8)"):
+        S.load_scene(path)
+
+
+def test_load_scene_raises_os_error_for_a_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        S.load_scene(tmp_path / "missing.json")
+
+
 def test_scene_validation_works_outside_the_source_tree(tmp_path: Path) -> None:
     """Only the pmtools package is installed (what the wheel ships), far from scenes/:
     loading a scene must find the packaged schema (it looked for scenes/schema by walking

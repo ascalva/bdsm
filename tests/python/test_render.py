@@ -1,4 +1,5 @@
-"""pmrender: render length with MIDI, late events, strike filtering, telemetry rate."""
+"""pmrender: render length with MIDI, late events, strike filtering, telemetry rate, usage
+errors."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import numpy as np
 import pytest
 
 from pmtools.analysis import features as F
-from pmtools.render import midi, wav
+from pmtools.render import cli, midi, wav
 from pmtools.render.cli import render_scene
 from pmtools.render.scene import load_scene, validate_scene
 
@@ -142,3 +143,80 @@ def test_pmrender_reports_an_invalid_scene(tmp_path: Path) -> None:
     proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
     assert proc.returncode == 2
     assert "$.assembly.unison" in proc.stderr
+
+
+# --------------------------------------------------------------------------- usage errors
+
+
+def _c4_text(duration_s: float = 0.1, **assembly) -> str:
+    scene = json.loads(C4_SCENE.read_text())
+    scene["assembly"].update(assembly)
+    scene["render"]["duration_s"] = duration_s
+    return json.dumps(scene)
+
+
+BIG = "1" + "0" * 400
+
+# name: (scene file content, None for a missing file; extra arguments; stderr fragment)
+USAGE_ERRORS = {
+    "missing scene": (None, [], "No such file"),
+    "not JSON": (b"{ this is not json", [], "not valid JSON"),
+    "empty file": (b"", [], "not valid JSON"),
+    "not UTF-8": (b"\xff\xfe{}", [], "not UTF-8"),
+    "integer past the double range": (
+        _c4_text().replace('"duration_s": 0.1', f'"duration_s": {BIG}'),
+        [],
+        "does not fit a double",
+    ),
+    "--duration -1": (_c4_text(), ["--duration", "-1"], "argument --duration"),
+    "--duration 0": (_c4_text(), ["--duration", "0"], "argument --duration"),
+    "--duration nan": (_c4_text(), ["--duration", "nan"], "argument --duration"),
+    "--duration inf": (_c4_text(), ["--duration", "inf"], "argument --duration"),
+    "--duration text": (_c4_text(), ["--duration", "long"], "argument --duration"),
+    "--midi missing": (_c4_text(), ["--midi", "MISSING"], "--midi: [Errno"),
+    "--midi not a MIDI file": (_c4_text(), ["--midi", "NOTSMF"], "not a Standard MIDI File"),
+    "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
+}
+
+
+@pytest.mark.parametrize(("scene", "args", "message"), USAGE_ERRORS.values(), ids=USAGE_ERRORS)
+def test_pmrender_usage_errors_exit_2_and_write_nothing(
+    tmp_path: Path, capsys, scene, args, message
+) -> None:
+    """Each of these ended in a Python traceback with exit status 1 (JSONDecodeError,
+    FileNotFoundError, numpy's ValueError for --duration -1, OverflowError for inf). They
+    are usage errors: exit 2, the reason on stderr, no WAV."""
+    path = tmp_path / "scene.json"
+    if scene is None:
+        path = tmp_path / "missing.json"
+    elif isinstance(scene, bytes):
+        path.write_bytes(scene)
+    else:
+        path.write_text(scene)
+    good_midi = tmp_path / "good.mid"
+    midi.write_midi(good_midi, [midi.MidiEvent(0.05, midi.NOTE_ON, 0, 60, 80)])
+    (tmp_path / "notsmf.mid").write_bytes(b"this is not MIDI")
+    (tmp_path / "truncated.mid").write_bytes(good_midi.read_bytes()[:-6])
+    named = {
+        "MISSING": tmp_path / "missing.mid",
+        "NOTSMF": tmp_path / "notsmf.mid",
+        "TRUNCATED": tmp_path / "truncated.mid",
+    }
+    out = tmp_path / "x.wav"
+    argv = [str(path), "--out", str(out), *(str(named.get(a, a)) for a in args)]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert message in err, err
+    assert not out.exists()
+
+
+def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
+    """End to end through the console entry point: a malformed scene is one error line."""
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ this is not json")
+    proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
+    assert proc.returncode == 2
+    assert "Traceback" not in proc.stderr
+    assert proc.stderr.strip().splitlines()[-1].startswith("pmrender: error: ")

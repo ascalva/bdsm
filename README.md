@@ -35,6 +35,9 @@ With `--midi` the render lasts at least to the last MIDI event plus the scene's 
 Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz` stores that
 rate as `fs`.
 
+`pmrender` exits with 2 for a usage error: a bad argument, or a scene or MIDI file that
+cannot be read or is not valid.
+
 ```bash
 uv run python -m pmtools.render.ladders --out artifacts/m2
 ```

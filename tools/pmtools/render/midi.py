@@ -38,6 +38,10 @@ class MidiFile:
         return max((e.time_s for e in self.events), default=0.0)
 
 
+class MidiError(ValueError):
+    """The file is not a Standard MIDI File this reader supports, or is truncated."""
+
+
 def _read_varlen(buf: bytes, pos: int) -> tuple[int, int]:
     value = 0
     while True:
@@ -49,15 +53,26 @@ def _read_varlen(buf: bytes, pos: int) -> tuple[int, int]:
 
 
 def read_midi(path: str | Path) -> MidiFile:
+    """Read a format 0 or 1 file. Raises MidiError for anything else or a truncated file,
+    and OSError when the file cannot be read."""
     blob = Path(path).read_bytes()
+    try:
+        return _parse_midi(blob, path)
+    except (IndexError, struct.error):  # a length or event running past the end
+        raise MidiError(f"{path}: truncated or malformed MIDI file") from None
+
+
+def _parse_midi(blob: bytes, path: str | Path) -> MidiFile:
     if blob[:4] != b"MThd":
-        raise ValueError(f"{path}: not a Standard MIDI File")
+        raise MidiError(f"{path}: not a Standard MIDI File")
     hlen = struct.unpack(">I", blob[4:8])[0]
     fmt, ntracks, division = struct.unpack(">HHH", blob[8:14])
     if fmt not in (0, 1):
-        raise ValueError(f"{path}: SMF format {fmt} is not supported")
+        raise MidiError(f"{path}: SMF format {fmt} is not supported")
     if division & 0x8000:
-        raise ValueError(f"{path}: SMPTE time division is not supported")
+        raise MidiError(f"{path}: SMPTE time division is not supported")
+    if division == 0:
+        raise MidiError(f"{path}: 0 ticks per quarter note")
     tpq = division
 
     raw: list[tuple[int, int, str, int, int, int]] = []  # (tick, order, kind, ch, d1, d2)
@@ -66,7 +81,7 @@ def read_midi(path: str | Path) -> MidiFile:
     order = 0
     for _ in range(ntracks):
         if blob[pos : pos + 4] != b"MTrk":
-            raise ValueError(f"{path}: expected MTrk at byte {pos}")
+            raise MidiError(f"{path}: expected MTrk at byte {pos}")
         tlen = struct.unpack(">I", blob[pos + 4 : pos + 8])[0]
         p = pos + 8
         end = p + tlen
@@ -80,7 +95,7 @@ def read_midi(path: str | Path) -> MidiFile:
                 status = b
                 p += 1
             elif status == 0:
-                raise ValueError(f"{path}: running status without a status byte")
+                raise MidiError(f"{path}: running status without a status byte")
             if status == 0xFF:  # meta event
                 mtype = blob[p]
                 mlen, p = _read_varlen(blob, p + 1)

@@ -4,20 +4,35 @@
 
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
 telemetry stays at the internal rate, which the .npz records as ``fs``.
+
+Exit status: 0 on success; 2 for a usage error (bad arguments, or a scene or MIDI file
+that cannot be read or is not valid).
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 
-from .midi import read_midi
+from .midi import MidiError, read_midi
 from .scene import FS_RANGE_HZ, SceneError, SceneEvent, load_scene, scene_events
 from .wav import write_wav
+
+
+def _seconds(text: str) -> float:
+    """--duration: a finite number of seconds > 0."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value > 0.0):
+        raise argparse.ArgumentTypeError(f"must be a finite number of seconds > 0, got {text!r}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -42,9 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--duration",
-        type=float,
+        type=_seconds,
         default=None,
-        help="render exactly this many seconds (overrides the scene and the MIDI length)",
+        help="render exactly this many seconds, > 0 (overrides the scene and the MIDI length)",
     )
     p.add_argument("--bits", type=int, choices=(16, 24, 32), default=32, help="WAV sample format")
     p.add_argument(
@@ -69,6 +84,8 @@ def render_scene(
 
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
+
+    Raises MidiError for a bad MIDI file and OSError for one that cannot be read.
     """
     from . import engine
 
@@ -112,12 +129,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         scene = load_scene(args.scene)
-    except SceneError as e:
+    except (SceneError, OSError) as e:
         parser.error(f"{args.scene}: {e}")
     fs = args.fs if args.fs is not None else int(scene.get("render", {}).get("fs", 48000))
     if not FS_RANGE_HZ[0] <= fs <= FS_RANGE_HZ[1]:
         parser.error(f"--fs must be {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz, got {fs}")
-    audio, telemetry = render_scene(scene, args.midi, fs, hq=args.hq, duration_s=args.duration)
+    try:
+        audio, telemetry = render_scene(scene, args.midi, fs, hq=args.hq, duration_s=args.duration)
+    except (MidiError, OSError) as e:  # only the MIDI file is read while rendering
+        parser.error(f"--midi: {e}")
     write_wav(args.out, audio, fs, bits=args.bits)
     if args.telemetry is not None:
         args.telemetry.parent.mkdir(parents=True, exist_ok=True)
