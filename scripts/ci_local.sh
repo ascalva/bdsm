@@ -36,7 +36,7 @@ for job in "${JOBS[@]}"; do
       run double "cmake --preset double && cmake --build --preset double && ctest --preset double" ;;
     universal)
       # Build arm64+x86_64, then run the tests natively and under Rosetta.
-      run universal "cmake --preset macos-universal -DPM_BUILD_BENCH=OFF && cmake --build --preset macos-universal && ctest --preset macos-universal && for t in build/macos-universal/tests/cpp/test_*; do [ -x \"\$t\" ] && arch -x86_64 \"\$t\" --reporter compact || exit 1; done" ;;
+      run universal "cmake --preset macos-universal -DPM_BUILD_BENCH=OFF && cmake --build --preset macos-universal && ctest --preset macos-universal && for t in build/macos-universal/tests/cpp/test_*; do if [ -f \"\$t\" ] && [ -x \"\$t\" ]; then arch -x86_64 \"\$t\" --reporter compact || exit 1; fi; done" ;;
     embedded)
       run embedded "cmake --preset embedded-m7 && cmake --build --preset embedded-m7" ;;
     python)

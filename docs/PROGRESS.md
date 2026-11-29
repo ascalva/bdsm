@@ -54,7 +54,7 @@ local equivalents are in "CI status" below.
   `--telemetry out.npz` and `--hq` (2x internal rate, linear-phase decimation).
 - `tools/pmtools/render/ladders.py`: the listening renders below.
 
-**Tests** (ctest 29/29, pytest 24/24)
+**Tests** (ctest 29/29, pytest 25/25)
 
 | Test | Result | Pass condition |
 | --- | --- | --- |

@@ -35,7 +35,8 @@ TEST_CASE("discrete-gradient force conserves the potential exactly", "[contact]"
   for (double rel : {0.99e-4, 1.01e-4, 1e-6}) {
     const double d0 = 4e-4, d1 = 4e-4 * (1.0 + rel);
     law.elastic(d0, d1, f_series, d);
-    CHECK(f_series == Catch::Approx(static_cast<double>(reference(d0, d1))).epsilon(1e-11));
+    const long double ref = reference(static_cast<long double>(d0), static_cast<long double>(d1));
+    CHECK(f_series == Catch::Approx(static_cast<double>(ref)).epsilon(1e-11));
   }
   // Continuous limit: F_el(d, d) -> k d^alpha.
   law.elastic(5e-4, 5e-4 * (1.0 + 1e-9), f_series, d);
