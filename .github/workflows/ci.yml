@@ -106,7 +106,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build lsb-release wget software-properties-common gnupg
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 20
-      - run: CXX=clang++-20 cmake --preset rtsan
+      # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
+      - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
       - run: ctest --preset rtsan
 
