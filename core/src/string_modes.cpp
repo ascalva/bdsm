@@ -23,6 +23,11 @@ double string_inharmonicity(const StringPhysics& s) noexcept {
   return kPi * kPi * kPi * s.youngs_pa * d * d * d * d / (64.0 * s.tension_n * s.length_m * s.length_m);
 }
 
+double string_bending_term_n(const StringPhysics& s) noexcept {
+  const double d = s.core_diameter_m;
+  return kPi * kPi * kPi * s.youngs_pa * d * d * d * d / (64.0 * s.length_m * s.length_m);
+}
+
 double string_mode_freq(const StringPhysics& s, int n) noexcept {
   const double B = string_inharmonicity(s);
   const double nn = static_cast<double>(n);
@@ -46,6 +51,23 @@ int string_mode_count(const StringPhysics& s, double fs) noexcept {
 double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept {
   const double c = 2.0 * s.length_m * f0_hz;
   return string_mu(s) * c * c;
+}
+
+double string_tension_for_f1(const StringPhysics& s, double f1_hz) noexcept {
+  return string_tension_for_f0(s, f1_hz) - string_bending_term_n(s);
+}
+
+double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept {
+  const double c = 2.0 * s.length_m * f1_hz;
+  return (s.tension_n + string_bending_term_n(s)) / (c * c);
+}
+
+StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
+  StringPhysics out = s;
+  if (cents == 0.0) return out;  // exact identity: no (T + K) - K rounding
+  const double k = string_bending_term_n(s);
+  out.tension_n = (s.tension_n + k) * std::exp2(cents / 600.0) - k;
+  return out;
 }
 
 bool string_physics_valid(const StringPhysics& s) noexcept {

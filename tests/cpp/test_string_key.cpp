@@ -1,6 +1,6 @@
 // StringKey (the M2 key): spec validation before anything is built, string mode counts
-// against the sample rate, strike() on keys that cannot take it, and restrikes of ringing
-// unison strings (one rigid hammer).
+// against the sample rate, strike() on keys that cannot take it, restrikes of ringing
+// unison strings (one rigid hammer), and the tuning of the default key table.
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -21,6 +21,8 @@
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/denormal.hpp"
+
+#include "test_util.hpp"
 
 namespace {
 
@@ -476,4 +478,67 @@ TEST_CASE("a restrike of a ringing unison matches a rigid-hammer reference", "[s
   // excitation by far more than the tolerance above (3.5x for the middle string at M2).
   CHECK(worst_reset > 0.25);
   CHECK(key.newton_failures() == 0);
+}
+
+// ------------------------------------------------------------------ tuning (conf30)
+
+TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked", "[string_key][tuning]") {
+  pm::StringPhysics s;  // C4-like plain steel
+  s.tension_n = pm::string_tension_for_f1(s, 261.6255653005986);
+  CHECK(pm::string_mode_freq(s, 1) == Catch::Approx(261.6255653005986).epsilon(1e-13));
+  CHECK(s.tension_n < pm::string_tension_for_f0(s, 261.6255653005986));  // stiffness supplies the rest
+  CHECK(pm::string_bending_term_n(s) ==
+        Catch::Approx(pm::string_inharmonicity(s) * s.tension_n).epsilon(1e-13));
+  // A winding sized for f1 at a given tension.
+  pm::StringPhysics w;
+  w.length_m = 1.9;
+  w.core_diameter_m = 1.5e-3;
+  w.tension_n = 1700.0;
+  w.winding_mass_kg_m = pm::string_mu_for_f1(w, 29.135) - pm::string_mu(w);
+  REQUIRE(w.winding_mass_kg_m > 0.0);
+  CHECK(pm::string_mode_freq(w, 1) == Catch::Approx(29.135).epsilon(1e-13));
+  // Detuning moves f1 by exactly the asked cents (B follows the tension); 0 is the identity.
+  for (double c : {-3.0, -1.0, 0.3, 1.0, 3.0, 100.0}) {
+    INFO("cents " << c);
+    const pm::StringPhysics d = pm::string_detuned(s, c);
+    CHECK(pmtest::cents(pm::string_mode_freq(d, 1), pm::string_mode_freq(s, 1)) ==
+          Catch::Approx(c).margin(1e-9));
+    CHECK(pm::string_bending_term_n(d) == pm::string_bending_term_n(s));
+  }
+  CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
+}
+
+// The default table tunes every string's first partial f1 = f0 sqrt(1 + B), not the
+// flexible f0, to equal temperament with A4 = 440 Hz; unison and polarization detunes are
+// offsets of f1 in cents.
+TEST_CASE("every default key's first partial is equal-tempered, A4 = 440 Hz", "[string_key][tuning]") {
+  double worst_et = 0.0, worst_detune = 0.0;
+  for (int note = 21; note <= 108; ++note) {
+    const pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+    const double et = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    INFO("note " << note);
+    CHECK(pm::midi_note_hz(note) == Catch::Approx(et).epsilon(1e-14));
+    const double f1 = pm::string_mode_freq(spec.strings[0], 1);
+    const double err = pmtest::cents(f1, et);
+    worst_et = std::fmax(worst_et, std::fabs(err));
+    CHECK(std::fabs(err) < 0.01);
+    // Layout: one string up to E1, two up to F#2, three from G2; wound strings are F#2
+    // and down (the bass break sits between F#2 and G2).
+    CHECK(spec.unison == (note < 29 ? 1 : (note < 43 ? 2 : 3)));
+    CHECK((spec.strings[0].winding_mass_kg_m > 0.0) == (note <= 42));
+    const double detune[3] = {0.0, spec.unison >= 2 ? 1.0 : 0.0, spec.unison >= 3 ? -1.0 : 0.0};
+    for (int i = 0; i < spec.unison; ++i) {
+      CHECK(spec.detune_cents[i] == detune[i]);
+      const double fi = pm::string_mode_freq(pm::StringKey<float>::tuned(spec, i), 1);
+      const double fh = pm::string_mode_freq(pm::StringKey<float>::polarized(spec, i, 1), 1);
+      const double e_unison = pmtest::cents(fi, et) - spec.detune_cents[i];
+      const double e_pol = pmtest::cents(fh, fi) - spec.polarization_detune_cents;
+      worst_detune = std::fmax(worst_detune, std::fmax(std::fabs(e_unison), std::fabs(e_pol)));
+      CHECK(std::fabs(e_unison) < 0.01);
+      CHECK(std::fabs(e_pol) < 1e-6);
+    }
+  }
+  INFO("worst first-partial error " << worst_et << " cents, worst detune error " << worst_detune << " cents");
+  CHECK(worst_et < 1e-6);
+  CHECK(worst_detune < 1e-6);
 }

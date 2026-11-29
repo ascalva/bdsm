@@ -3,6 +3,7 @@
 // DESIGN.md "Piano assembly / Strings"; ADR-0001 section 3.1.
 //
 //   f_n = n f0 sqrt(1 + B n^2),  f0 = sqrt(T/mu) / (2L),  B = pi^3 E d^4 / (64 T L^2)
+//   f_1^2 = (T + K) / (mu (2L)^2),  K = B T = pi^3 E d^4 / (64 L^2)   (stiff first partial)
 //   sigma_n = b1 + b2 omega_n^2
 //   phi_n = sin(n pi x / L), m_n = mu L / 2, M_qb,n = mu L (-1)^(n+1) / (n pi)
 //   M_bb = mu L / 3, K_bb = T / L, psi = x / L
@@ -39,6 +40,8 @@ double string_mu(const StringPhysics& s) noexcept;
 double string_f0(const StringPhysics& s) noexcept;
 /// Inharmonicity coefficient B.
 double string_inharmonicity(const StringPhysics& s) noexcept;
+/// Bending term K = B T = pi^3 E d^4 / (64 L^2) [N]: f_1^2 = (T + K) / (mu (2L)^2).
+double string_bending_term_n(const StringPhysics& s) noexcept;
 /// Frequency of mode n (1-based) [Hz].
 double string_mode_freq(const StringPhysics& s, int n) noexcept;
 /// Decay rate of mode n [1/s].
@@ -47,8 +50,18 @@ double string_mode_decay(const StringPhysics& s, int n) noexcept;
 /// at most max_modes. 0 when not even the fundamental fits, when the physics give no
 /// finite frequency or when fs is not finite and positive: no string can be built then.
 int string_mode_count(const StringPhysics& s, double fs) noexcept;
-/// Tension that tunes the flexible string to f0_hz with the given geometry.
+/// Tension that tunes the flexible string to f0_hz with the given geometry (its stiff first
+/// partial then sits at f0_hz sqrt(1 + B)).
 double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept;
+/// Tension that tunes the stiff string's first partial to f1_hz with the given geometry:
+/// T = mu (2 L f1)^2 - K. Not positive when bending alone puts f_1 at or above f1_hz.
+double string_tension_for_f1(const StringPhysics& s, double f1_hz) noexcept;
+/// Linear density that tunes the stiff string's first partial to f1_hz at its tension
+/// (sizes a bass winding): mu = (T + K) / (2 L f1)^2.
+double string_mu_for_f1(const StringPhysics& s, double f1_hz) noexcept;
+/// The same string retensioned so that its first partial moves by cents:
+/// T' + K = (T + K) 2^(cents / 600). B falls as 1/T; K is unchanged. 0 cents is the identity.
+StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept;
 /// True when every field is finite (max_freq_hz may be +inf) and in its physical range:
 /// L, T, mu and max_freq_hz > 0; d, density, E, winding mass, b1 and b2 >= 0; max_modes >= 1.
 bool string_physics_valid(const StringPhysics& s) noexcept;

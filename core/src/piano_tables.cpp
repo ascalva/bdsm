@@ -28,7 +28,9 @@ constexpr Anchor kAnchors[] = {
     {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 1.50},  // C8
 };
 
-constexpr int kBassBreak = 43;  // notes below are wound (G2 and down)
+// The bass break: G2 (43) is the first plain trichord; notes below it (F#2 and down) are
+// wound, single up to E1 and pairs from F1.
+constexpr int kBassBreak = 43;
 
 double lerp(double a, double b, double t) { return a + (b - a) * t; }
 
@@ -56,20 +58,21 @@ StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
   sp.core_diameter_m = lerp(a.core_diameter_m, b.core_diameter_m, t);
   sp.b1 = lerp(a.b1, b.b1, t);
   sp.b2 = 1.0e-9;
-  const double f0 = midi_note_hz(note);
+  // The sounding first partial f1 = f0 sqrt(1 + B), not the flexible f0, is equal-tempered.
+  const double f1 = midi_note_hz(note);
   if (note < kBassBreak) {
-    // Wound: copper winding sized for a target tension falling from 1800 N at A0 to
-    // 1000 N at the break.
+    // Wound: copper winding sized so that f1 is in tune at a target tension falling from
+    // 1800 N at A0 to 1000 N at F#2. Placeholder physics (PROGRESS.md open question 4,
+    // calibrated at M10): G2, the first plain string, tunes to about 500 N with its
+    // geometry, so tension and wave impedance sqrt(T mu) about halve across the break.
     const double target =
         lerp(1800.0, 1000.0, static_cast<double>(note - 21) / static_cast<double>(kBassBreak - 21));
     sp.tension_n = target;
-    const double c = 2.0 * sp.length_m * f0;
-    const double mu_needed = target / (c * c);
     sp.winding_mass_kg_m = 0.0;
     const double mu_core = string_mu(sp);
-    sp.winding_mass_kg_m = std::max(0.0, mu_needed - mu_core);
+    sp.winding_mass_kg_m = std::max(0.0, string_mu_for_f1(sp, f1) - mu_core);
   } else {
-    sp.tension_n = string_tension_for_f0(sp, f0);
+    sp.tension_n = string_tension_for_f1(sp, f1);
   }
   for (int i = 0; i < StringKeySpec::kMaxUnison; ++i) spec.strings[i] = sp;
   // Unisons detuned by +-1 cent around the centre string by default.

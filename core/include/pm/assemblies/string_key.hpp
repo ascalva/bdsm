@@ -57,11 +57,12 @@ struct StringKeySpec {
   int midi_note = 60;
   int unison = 1;
   StringPhysics strings[kMaxUnison];
+  /// Offset of each unison string's first partial [cents], applied through its tension.
   double detune_cents[kMaxUnison] = {0.0, 0.0, 0.0};
   HammerSpec hammer;
   LumpedBoardSpec board;
   double horizontal_admittance_factor = 0.1;  ///< horizontal polarization sees this x Y_segment
-  /// Frequency offset of the horizontal polarization [cents]. With none, the combination of
+  /// First-partial offset of the horizontal polarization [cents]. With none, the combination of
   /// polarizations that does not move the bridge is an exact dark mode and the aftersound
   /// never reaches the board (Weinreich's mechanism needs a small mistuning).
   double polarization_detune_cents = 0.0;
@@ -291,23 +292,23 @@ class StringKey {
     return (unison_index >= 0 && unison_index < spec_.unison) ? contacts_[unison_index] : -1;
   }
 
-  /// The string physics of unison string i after detuning. For i outside [0, kMaxUnison)
-  /// there is no string: the result has a NaN tension, keeps no mode and is rejected.
+  /// The string physics of unison string i after detuning: retensioned so that its stiff
+  /// first partial moves by detune_cents[i] (string_detuned). For i outside
+  /// [0, kMaxUnison) there is no string: the result has a NaN tension, keeps no mode and
+  /// is rejected.
   static StringPhysics tuned(const StringKeySpec& spec, int i) noexcept {
     if (i < 0 || i >= kMaxUnison) {
       StringPhysics none;
       none.tension_n = std::numeric_limits<double>::quiet_NaN();
       return none;
     }
-    StringPhysics sp = spec.strings[i];
-    sp.tension_n *= std::pow(2.0, 2.0 * spec.detune_cents[i] / 1200.0);  // f0 ~ sqrt(T)
-    return sp;
+    return string_detuned(spec.strings[i], spec.detune_cents[i]);
   }
-  /// ... and of its polarization (0 vertical, 1 horizontal, offset by polarization_detune_cents).
+  /// ... and of its polarization (0 vertical, 1 horizontal: first partial a further
+  /// polarization_detune_cents up).
   static StringPhysics polarized(const StringKeySpec& spec, int i, int pol) noexcept {
-    StringPhysics sp = tuned(spec, i);
-    if (pol == 1) sp.tension_n *= std::pow(2.0, 2.0 * spec.polarization_detune_cents / 1200.0);
-    return sp;
+    const StringPhysics sp = tuned(spec, i);
+    return pol == 1 ? string_detuned(sp, spec.polarization_detune_cents) : sp;
   }
 
  private:
