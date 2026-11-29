@@ -1157,9 +1157,10 @@ class Cluster {
         constraint_work += T_ * lambda_[static_cast<std::size_t>(j)] * fbar;
       }
     }
-    double contact_diss = 0.0;
-    double contact_actual = 0.0;
-    double contact_actual_min = 0.0;
+    // Used only by step<true> (maybe_unused: MSVC may flag them in step<false>, C4189).
+    [[maybe_unused]] double contact_diss = 0.0;
+    [[maybe_unused]] double contact_actual = 0.0;
+    [[maybe_unused]] double contact_actual_min = 0.0;
     for (int c = 0; c < n_contacts_; ++c) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       const double rate0 = row_dot(cs.first, cs.count, f_start_);
