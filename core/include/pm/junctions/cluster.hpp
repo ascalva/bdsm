@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 #if !defined(PM_EMBEDDED)
 #include <string>
 #endif
@@ -43,26 +44,39 @@ struct ClusterAudit {
   double dissipated = 0.0;       ///< banks, dampers, contacts, sleep discards
   double ext_work = 0.0;         ///< work done by external efforts
   double constraint_work = 0.0;  ///< power absorbed by rigid junctions (rounding level)
+  /// Contact dissipation the laws book at the actual motion, sum of (Phi - F_el)(d+ - d):
+  /// part of `dissipated`. It equals the actual dissipation only where every law is met, so
+  /// the per-step balance also tests the contact solve's residual.
   double contact_dissipated = 0.0;
+  /// Actual contact dissipation, sum over contacts of F (d+ - d) - (V(d+) - V(d)) with the
+  /// applied force F: the passivity measure, valid whether or not the solve converged.
+  double contact_actual_dissipated = 0.0;
+  /// The smallest per-contact F (d+ - d) - (V(d+) - V(d)) of the step (0 without contacts):
+  /// >= 0 up to the solve's residual for passive contacts.
+  double contact_actual_dissipated_min = 0.0;
   double gross_work = 0.0;  ///< sum over ports of T |e| |f|: normalizes the balance error
   /// max |f_end - (phi + Yeff e)| / max(|f_end|, |phi|) over solver ports: the solve's
   /// prediction against the banks' actual end-of-step flows (should be rounding level).
   double prediction_error = 0.0;
 };
 
-/// Per-contact telemetry for the last step.
+/// Per-contact telemetry for the last step, written from the final forces.
 struct ContactState {
   double force = 0.0;        ///< step force F [N]
   double compression = 0.0;  ///< d at the end of the step [m]
   double rate = 0.0;         ///< compression rate at the end of the step [m/s]
-  int iterations = 0;        ///< Newton iterations used this step
-  bool active = false;       ///< in the active set this step
-  bool converged = true;     ///< Newton met the tolerance this step
-  // Inputs of the last scalar solve (diagnostics):
+  int iterations = 0;        ///< Newton iterations (law evaluations at iterates) this step
+  bool active = false;       ///< in the final active set: F > 0, or it could close this step
+  /// The cluster's contact solve met the tolerance this step (the joint residual with every
+  /// contact's final force); true for a contact outside the active set.
+  bool converged = true;
+  // The contact's scalar problem with the other contacts' final forces (diagnostics):
+  // solve_contact(law, start_compression, free_increment, half_T_b, T, warm_start)
+  // reproduces `force` when the solve converged.
   double start_compression = 0.0;
   double free_increment = 0.0;
   double half_T_b = 0.0;
-  double warm_start = 0.0;
+  double warm_start = 0.0;  ///< the step's warm start (extrapolated from the last forces)
 };
 
 template <class T>
@@ -111,6 +125,9 @@ class Cluster {
     bytes += Arena::bytes_for<double>(J) * 3;                              // lambda, rhs, frel
     bytes += Arena::bytes_for<double>(C) * 4;                              // F, a, dd_free, scratch
     bytes += Arena::bytes_for<double>(mx * mx) + Arena::bytes_for<int>(mx);  // prepare scratch
+
+    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots.
+    bytes += Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<double>(C * C) + Arena::bytes_for<int>(C) * 2;
     return bytes;
   }
 
@@ -162,6 +179,14 @@ class Cluster {
     a_c_ = arena.alloc<double>(C);
     ddf_ = arena.alloc<double>(C);
     cscr_ = arena.alloc<double>(C);
+    cg_ = arena.alloc<double>(C);
+    cg2_ = arena.alloc<double>(C);
+    cdphi_ = arena.alloc<double>(C);
+    cdphi2_ = arena.alloc<double>(C);
+    cstep_ = arena.alloc<double>(C);
+    cjac_ = arena.alloc<double>(C * C);
+    cidx_ = arena.alloc<int>(C);
+    cpiv_ = arena.alloc<int>(C);
     scratch_ = arena.alloc<double>(mx * mx);
     iscratch_ = arena.alloc<int>(mx);
     if (arena.failed()) return Status::out_of_memory;
@@ -198,12 +223,16 @@ class Cluster {
   int add_rigid(std::span<const Term> terms) noexcept {
     return add_junction(JunctionKind::rigid, terms, 0.0, 0.0);
   }
+  /// Spring-damper junction: finite stiffness >= 0 and damping >= 0, not both zero.
+  /// Returns its index, or -1.
   int add_spring_damper(std::span<const Term> terms, double stiffness_n_m, double damping_kg_s) noexcept {
-    if (!(stiffness_n_m >= 0.0) || !(damping_kg_s >= 0.0) || !(stiffness_n_m + damping_kg_s > 0.0)) return -1;
+    if (!spring_damper_ok(stiffness_n_m, damping_kg_s)) return -1;
     return add_junction(JunctionKind::spring_damper, terms, stiffness_n_m, damping_kg_s);
   }
 
-  /// Hunt-Crossley contact on a constraint row (relative flow = compression rate).
+  /// Hunt-Crossley contact on a constraint row (relative flow = compression rate). Returns
+  /// its index, or -1 for any failure: a full table, a bad term, or a law that is not
+  /// valid(). Callers that must tell a bad law from a full table check law.valid() first.
   int add_contact(std::span<const Term> terms, const ContactLaw& law) noexcept {
     if (n_contacts_ >= cap_.contacts || !law.valid()) return -1;
     const int first = push_terms(terms);
@@ -215,18 +244,29 @@ class Cluster {
   }
 
   /// Change a spring-damper's parameters (control rate). Call prepare() afterwards.
-  void set_spring_damper(int j, double k, double c) noexcept {
+  /// invalid_argument, with nothing changed, if j is not a spring-damper or the parameters
+  /// are ones add_spring_damper refuses.
+  Status set_spring_damper(int j, double stiffness_n_m, double damping_kg_s) noexcept {
+    if (j < 0 || j >= n_junctions_) return Status::invalid_argument;
     JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
-    js.k = k;
-    js.c = c;
+    if (js.kind != JunctionKind::spring_damper || !spring_damper_ok(stiffness_n_m, damping_kg_s))
+      return Status::invalid_argument;
+    js.k = stiffness_n_m;
+    js.c = damping_kg_s;
     prepared_ = false;
+    return Status::ok;
   }
-  /// Change a contact's law (control rate, no re-prepare needed).
-  void set_contact_law(int c, const ContactLaw& law) noexcept {
+  /// Change a contact's law (control rate, no re-prepare needed). invalid_argument, with
+  /// nothing changed, for a bad index or a law that is not valid().
+  Status set_contact_law(int c, const ContactLaw& law) noexcept PM_NONBLOCKING {
+    if (c < 0 || c >= n_contacts_ || !law.valid()) return Status::invalid_argument;
     contacts_[static_cast<std::size_t>(c)].law = law;
+    return Status::ok;
   }
-  /// Set a contact's compression state (for example to place a hammer at rest).
-  void set_contact_compression(int c, double d) noexcept {
+  /// Set a contact's compression state (for example to place a hammer at rest). Ignores a
+  /// bad index.
+  void set_contact_compression(int c, double d) noexcept PM_NONBLOCKING {
+    if (c < 0 || c >= n_contacts_) return;
     contacts_[static_cast<std::size_t>(c)].d = d;
     contacts_[static_cast<std::size_t>(c)].state.compression = d;
   }
@@ -732,12 +772,222 @@ class Cluster {
     }
   }
 
-  // Hunt-Crossley contacts: active set, block Gauss-Seidel over contacts, safeguarded
-  // scalar Newton per contact (ADR-0001 section 5.4).
+  // ---- Hunt-Crossley contacts (ADR-0001 section 5.4)
+  //
+  // Every contact satisfies F_c = Phi_c(d_c, x_c(F)) with x(F) = d + dd_free - (T/2) B F:
+  // a contact that is open and cannot close has F_c = 0 = Phi_c exactly. One contact: the
+  // safeguarded scalar Newton with its passive fallback. Several: scalar solves
+  // (Gauss-Seidel updates) for the contacts whose warm start is poor, then a joint
+  // safeguarded Newton on the live contacts, judged on the joint residual
+  // G_c = F_c - Phi_c(x_c(F)) with every contact's final force.
+
+  static constexpr double kContactRelTol = 1e-9;   ///< DESIGN.md: relative tolerance 1e-9
+  static constexpr double kContactWarmTol = 1e-3;  ///< warm-start residual that asks for a scalar solve
+  static constexpr int kJointEvaluations = 8;      ///< joint residual evaluations (trial points)
+
+  static bool spring_damper_ok(double stiffness_n_m, double damping_kg_s) noexcept {
+    return std::isfinite(stiffness_n_m) && std::isfinite(damping_kg_s) && stiffness_n_m >= 0.0 &&
+           damping_kg_s >= 0.0 && stiffness_n_m + damping_kg_s > 0.0;
+  }
+
+  [[nodiscard]] double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
+    return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
+               static_cast<std::size_t>(d)];
+  }
+
+  /// Free compression increment of contact c with every other contact's force in F held.
+  [[nodiscard]] double contact_increment(int c, std::span<const double> F) const noexcept PM_NONBLOCKING {
+    double ddf = ddf_[static_cast<std::size_t>(c)];
+    for (int d = 0; d < n_contacts_; ++d)
+      if (d != c) ddf -= 0.5 * T_ * contact_b(c, d) * F[static_cast<std::size_t>(d)];
+    return ddf;
+  }
+
+  /// One Gauss-Seidel update: the scalar solve of contact c with the other forces held.
+  /// Leaves the scalar solve's flag in state.converged (the step's outcome replaces it).
+  void contact_update(int c) noexcept PM_NONBLOCKING {
+    ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+    const double ddf = contact_increment(c, F_);
+    double& F = F_[static_cast<std::size_t>(c)];
+    if (cs.d <= 0.0 && cs.d + ddf <= 0.0) {  // open and cannot close: F = 0 exactly
+      F = 0.0;
+      cs.state.converged = true;
+      return;
+    }
+    const ContactSolve sol = solve_contact(cs.law, cs.d, ddf, 0.5 * T_ * contact_b(c, c), T_, F);
+    cs.state.converged = sol.converged;
+    cs.state.iterations += sol.iterations;
+    newton_iterations_ += static_cast<std::uint64_t>(sol.iterations);
+    F = sol.force;
+  }
+
+  struct JointResidual {
+    double merit = 0.0;  ///< sum of G_c^2
+    int live = 0;        ///< contacts with F > 0 or Phi > 0
+    int last_live = -1;  ///< one of them
+    bool ok = true;      ///< every |G_c| within tolerance
+  };
+
+  /// G_c = F_c - Phi_c(x_c(F)) and Phi_c' for every contact. The tolerance is rel_tol F_c,
+  /// plus the rounding of x_c times Phi_c' (it matters only for a tiny force sharing ports
+  /// with large ones).
+  JointResidual joint_residual(std::span<const double> F, std::span<double> G,
+                               std::span<double> dphi) const noexcept PM_NONBLOCKING {
+    constexpr double kEps = 2.220446049250313e-16;
+    JointResidual jr;
+    for (int c = 0; c < n_contacts_; ++c) {
+      const auto cu = static_cast<std::size_t>(c);
+      const ContactSlot& cs = contacts_[cu];
+      double x = cs.d + ddf_[cu];
+      double x_scale = std::fabs(cs.d) + std::fabs(ddf_[cu]);
+      for (int d = 0; d < n_contacts_; ++d) {
+        const double dx = 0.5 * T_ * contact_b(c, d) * F[static_cast<std::size_t>(d)];
+        x -= dx;
+        x_scale += std::fabs(dx);
+      }
+      double phi = 0.0;
+      double dp = 0.0;
+      if (cs.d > 0.0 || x > 0.0) cs.law.force(cs.d, x, T_, phi, dp);
+      const double g = F[cu] - phi;
+      G[cu] = g;
+      dphi[cu] = dp;
+      if (F[cu] > 0.0 || phi > 0.0) {
+        ++jr.live;
+        jr.last_live = c;
+      }
+      jr.merit += g * g;
+      const double tol =
+          kContactRelTol * std::fmax(std::fabs(F[cu]), kContactTinyForce) + 8.0 * kEps * dp * x_scale;
+      if (!(std::fabs(g) <= tol)) jr.ok = false;
+    }
+    return jr;
+  }
+
+  /// The joint Newton step on the live contacts (F > 0 or Phi > 0) at F_, from cg_ and
+  /// cdphi_: (I + diag(Phi') (T/2) B_AA) step = -G_A, which is nonsingular because B is
+  /// PSD; LU with partial pivoting. Live indices go to cidx_, the step to cstep_. Returns
+  /// the number of live contacts, or -1 if the step is not finite.
+  int joint_step() noexcept PM_NONBLOCKING {
+    int m = 0;
+    for (int c = 0; c < n_contacts_; ++c)
+      if (F_[static_cast<std::size_t>(c)] > 0.0 || cg_[static_cast<std::size_t>(c)] < 0.0)
+        cidx_[static_cast<std::size_t>(m++)] = c;
+    if (m == 0) return 0;
+    const auto mu = static_cast<std::size_t>(m);
+    for (std::size_t i = 0; i < mu; ++i) {
+      const int ci = cidx_[i];
+      const double s = 0.5 * T_ * cdphi_[static_cast<std::size_t>(ci)];
+      for (std::size_t j = 0; j < mu; ++j)
+        cjac_[i * mu + j] = (i == j ? 1.0 : 0.0) + s * contact_b(ci, cidx_[j]);
+      cstep_[i] = -cg_[static_cast<std::size_t>(ci)];
+    }
+    if (!la::lu_factor(cjac_.data(), m, cpiv_.data())) return -1;
+    la::lu_solve(cjac_.data(), cpiv_.data(), m, cstep_.data());
+    for (std::size_t i = 0; i < mu; ++i)
+      if (!std::isfinite(cstep_[i])) return -1;
+    return m;
+  }
+
+  /// Joint safeguarded Newton from F_, with jr, cg_ and cdphi_ at F_: Armijo backtracking
+  /// on the sum of squared residuals with projection onto F >= 0; a Gauss-Seidel sweep when
+  /// the line search fails; the scalar solve (its safeguards and passive fallback) when one
+  /// contact is live. Once the joint residual meets the tolerance, one more Newton step
+  /// from that evaluated point polishes the forces (as the scalar solve's last step does),
+  /// so the residual left in the energy balance is second order. If the evaluations run
+  /// out, a last Gauss-Seidel sweep leaves every force inside its scalar bracket (each
+  /// passive against the others' forces as they stood), and the step is not converged.
+  bool joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
+    const int C = n_contacts_;
+    int evals = 0;
+    for (;;) {
+      if (jr.ok) {
+        const int m = joint_step();
+        for (int i = 0; i < m; ++i) {  // polish (none if the step failed: m = -1)
+          const auto ci = static_cast<std::size_t>(cidx_[static_cast<std::size_t>(i)]);
+          F_[ci] = std::fmax(0.0, F_[ci] + cstep_[static_cast<std::size_t>(i)]);
+        }
+        return true;
+      }
+      if (evals >= kJointEvaluations) {
+        for (int c = 0; c < C; ++c) contact_update(c);
+        return false;
+      }
+      const int m = joint_step();
+      if (m == 0) return true;
+      if (m == 1) {
+        const int c1 = cidx_[0];
+        contact_update(c1);
+        ++evals;
+        const bool scalar_ok = contacts_[static_cast<std::size_t>(c1)].state.converged;
+        jr = joint_residual(F_, cg_, cdphi_);
+        if (jr.live == 1 && jr.last_live == c1) return scalar_ok;  // the scalar problem is exact
+        continue;
+      }
+      bool accepted = false;
+      if (m > 1) {
+        const auto mu = static_cast<std::size_t>(m);
+        double t = 1.0;
+        while (evals < kJointEvaluations) {
+          ++evals;
+          for (int c = 0; c < C; ++c) cscr_[static_cast<std::size_t>(c)] = F_[static_cast<std::size_t>(c)];
+          for (std::size_t i = 0; i < mu; ++i) {
+            const auto ci = static_cast<std::size_t>(cidx_[i]);
+            cscr_[ci] = std::fmax(0.0, F_[ci] + t * cstep_[i]);
+            ++contacts_[ci].state.iterations;
+          }
+          newton_iterations_ += static_cast<std::uint64_t>(m);
+          const JointResidual trial = joint_residual(cscr_, cg2_, cdphi2_);
+          if (trial.ok || trial.merit <= (1.0 - 2e-4 * t) * jr.merit) {
+            for (int c = 0; c < C; ++c) F_[static_cast<std::size_t>(c)] = cscr_[static_cast<std::size_t>(c)];
+            std::swap(cg_, cg2_);
+            std::swap(cdphi_, cdphi2_);
+            jr = trial;
+            accepted = true;
+            break;
+          }
+          t *= 0.5;
+        }
+      }
+      if (!accepted) {
+        // No descent along the Newton direction (or a singular step): a Gauss-Seidel sweep
+        // still descends on the problem's convex complementary energy.
+        ++evals;
+        for (int c = 0; c < C; ++c) contact_update(c);
+        jr = joint_residual(F_, cg_, cdphi_);
+      }
+    }
+  }
+
+  /// Several contacts. The joint residual at the warm start picks the contacts whose warm
+  /// start is poor (onset, release, a clamp: |G| > kContactWarmTol of the force), and those
+  /// get a Gauss-Seidel update, a scalar solve with the other forces held, whose bracket,
+  /// root-side test and log-x variable put them in the right region; F-space joint Newton
+  /// would crawl there. Then the joint Newton, judged on the joint residual. True if that
+  /// met the tolerance (or the single live contact's scalar solve converged).
+  bool solve_coupled_contacts() noexcept PM_NONBLOCKING {
+    const int C = n_contacts_;
+    JointResidual jr = joint_residual(F_, cg_, cdphi_);
+    if (!jr.ok) {
+      bool updated = false;
+      for (int c = 0; c < C; ++c) {
+        // cg_ is from the warm start: after an earlier update it is a hint, not exact.
+        const auto cu = static_cast<std::size_t>(c);
+        const double scale =
+            std::fmax(std::fmax(std::fabs(F_[cu]), std::fabs(F_[cu] - cg_[cu])), kContactTinyForce);
+        if (!(std::fabs(cg_[cu]) > kContactWarmTol * scale)) continue;
+        contact_update(c);
+        updated = true;
+      }
+      if (updated) jr = joint_residual(F_, cg_, cdphi_);
+    }
+    return joint_newton(jr);
+  }
+
   void solve_contacts() noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
     const int J = n_junctions_;
     if (C == 0) return;
+    bool any_can_close = false;
     for (int c = 0; c < C; ++c) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       double a = row_dot(cs.first, cs.count, phi_);
@@ -748,55 +998,43 @@ class Cluster {
       const double rate0 = row_dot(cs.first, cs.count, f_start_);
       ddf_[static_cast<std::size_t>(c)] = 0.5 * T_ * (rate0 + a);  // free compression increment
       cs.state.iterations = 0;
-      cs.state.active = false;
-      cs.state.converged = true;
       // Warm start: linear extrapolation of the last two forces (solve_contact clips it
       // into the bracket), or the last force when the contact just opened or closed.
       const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : cs.F_prev;
-      F_[static_cast<std::size_t>(c)] =
-          (cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0) ? std::fmax(extrap, 0.0) : 0.0;
+      const bool can_close = cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0;
+      any_can_close = any_can_close || can_close;
+      F_[static_cast<std::size_t>(c)] = can_close ? std::fmax(extrap, 0.0) : 0.0;
+      cs.state.warm_start = F_[static_cast<std::size_t>(c)];
     }
-    constexpr int kMaxSweeps = 8;
-    for (int sweep = 0; sweep < kMaxSweeps; ++sweep) {
-      bool all_converged = true;
-      double max_change = 0.0;
+    if (!any_can_close) {  // every contact open with every force zero: F = 0 is exact
       for (int c = 0; c < C; ++c) {
         ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
-        // Free increment including the other contacts' current forces.
-        double ddf = ddf_[static_cast<std::size_t>(c)];
-        for (int d = 0; d < C; ++d)
-          if (d != c)
-            ddf -=
-                0.5 * T_ *
-                Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(d)] *
-                F_[static_cast<std::size_t>(d)];
-        const double old = F_[static_cast<std::size_t>(c)];
-        if (cs.d <= 0.0 && cs.d + ddf <= 0.0) {  // open and cannot close this step
-          F_[static_cast<std::size_t>(c)] = 0.0;
-          max_change = std::fmax(max_change, old != 0.0 ? 1.0 : 0.0);
-          continue;
-        }
-        cs.state.active = true;
-        const double b =
-            Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(c)];
+        cs.state.active = false;
+        cs.state.converged = true;
         cs.state.start_compression = cs.d;
-        cs.state.free_increment = ddf;
-        cs.state.half_T_b = 0.5 * T_ * b;
-        cs.state.warm_start = old;
-        const ContactSolve sol = solve_contact(cs.law, cs.d, ddf, 0.5 * T_ * b, T_, old);
-        cs.state.converged = sol.converged;
-        cs.state.iterations += sol.iterations;
-        newton_iterations_ += static_cast<std::uint64_t>(sol.iterations);
-        if (!sol.converged) all_converged = false;
-        max_change =
-            std::fmax(max_change, std::fabs(sol.force - old) / std::fmax(std::fabs(sol.force), 1e-12));
-        F_[static_cast<std::size_t>(c)] = sol.force;
+        cs.state.free_increment = ddf_[static_cast<std::size_t>(c)];
+        cs.state.half_T_b = 0.5 * T_ * contact_b(c, c);
       }
-      if (C == 1 || max_change <= 1e-9) {
-        if (!all_converged) ++newton_failures_;
-        break;
-      }
-      if (sweep == kMaxSweeps - 1) ++newton_failures_;
+      return;
+    }
+    bool converged = true;
+    if (C == 1) {
+      contact_update(0);
+      converged = contacts_[0].state.converged;
+    } else {
+      converged = solve_coupled_contacts();
+    }
+    if (!converged) ++newton_failures_;  // once per step
+    // State from the final forces: the active set, the step's outcome, and each contact's
+    // scalar problem given the others' final forces.
+    for (int c = 0; c < C; ++c) {
+      ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      const double ddf = contact_increment(c, F_);
+      cs.state.active = F_[static_cast<std::size_t>(c)] > 0.0 || cs.d > 0.0 || cs.d + ddf > 0.0;
+      cs.state.converged = cs.state.active ? converged : true;
+      cs.state.start_compression = cs.d;
+      cs.state.free_increment = ddf;
+      cs.state.half_T_b = 0.5 * T_ * contact_b(c, c);
     }
   }
 
@@ -920,13 +1158,24 @@ class Cluster {
       }
     }
     double contact_diss = 0.0;
+    double contact_actual = 0.0;
+    double contact_actual_min = 0.0;
     for (int c = 0; c < n_contacts_; ++c) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       const double rate0 = row_dot(cs.first, cs.count, f_start_);
       const double rate1 = row_dot(cs.first, cs.count, f_end_);
       const double dd = 0.5 * T_ * (rate0 + rate1);
       const double F = F_[static_cast<std::size_t>(c)];
-      if constexpr (Audit) contact_diss += cs.law.step_dissipation(cs.d, cs.d + dd, T_);
+      if constexpr (Audit) {
+        // The law's dissipation at the actual motion, and the actual one with the applied
+        // force: F dd - (V(d+) - V(d)) = (F - F_el) dd (discrete gradient).
+        const double d1 = cs.d + dd;
+        const ContactLaw::Eval ev = cs.law.eval(cs.d, d1, T_);
+        contact_diss += (ev.phi - ev.fe) * (d1 - cs.d);
+        const double w = (F - ev.fe) * (d1 - cs.d);
+        contact_actual += w;
+        contact_actual_min = c == 0 ? w : std::fmin(contact_actual_min, w);
+      }
       cs.d += dd;
       cs.F_prev2 = cs.F_prev;
       cs.F_prev = F;
@@ -945,6 +1194,8 @@ class Cluster {
     if constexpr (Audit) {
       audit_.dissipated = dissipated + contact_diss;
       audit_.contact_dissipated = contact_diss;
+      audit_.contact_actual_dissipated = contact_actual;
+      audit_.contact_actual_dissipated_min = contact_actual_min;
       audit_.ext_work = ext_work;
       audit_.constraint_work = constraint_work;
       audit_.gross_work = gross;
@@ -976,6 +1227,9 @@ class Cluster {
   std::span<double> phi_, f_start_, f_end_, e_S_;
   std::span<double> lambda_, rhs_j_, frel_;
   std::span<double> F_, a_c_, ddf_, cscr_;
+  // Joint contact Newton: residuals and slopes (current, trial), step, Jacobian, live set, pivots.
+  std::span<double> cg_, cg2_, cdphi_, cdphi2_, cstep_, cjac_;
+  std::span<int> cidx_, cpiv_;
   std::span<double> scratch_;
   std::span<int> iscratch_;
 };
