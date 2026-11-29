@@ -1,0 +1,607 @@
+# ADR-0001: Numerical core
+
+- Status: proposed (awaiting review; implementation of M1 and M2 follows it)
+- Date: 2026-11-29
+- Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
+  junctions, Hunt-Crossley contact, energy audits, sleep and wake
+- Source of truth: docs/DESIGN.md, sections "Numerical core contract" and "Piano assembly"
+
+This ADR restates the contract, derives every per-sample formula the core uses, and lists
+every question or disagreement with DESIGN.md (section 9). Nothing here changes a settled
+decision; where an interpretation was needed it is marked **Interpretation** and repeated in
+section 9 for sign-off.
+
+Notation: $T = 1/f_s$ is the step. A superscript $^+$ marks the end of the step, no
+superscript the start. A bar marks the step mean, $\bar x = (x + x^+)/2$. "Bank" means a
+modal resonator (`ModalBank`).
+
+---
+
+## 1. Port contract in my own words
+
+A port is the place where a resonator does work on the rest of the instrument. It carries
+an **effort** $e$ (force in N, or pressure in Pa) and a **flow** $f$ (velocity in m/s, or
+volume flow in m^3/s); $e f$ is power in W.
+
+Within one step every port has exactly **one effort value**, $e_p$, meaning the effort
+averaged over the step. A bank's response to its efforts is linear, so its end-of-step
+port flows are an affine function of all efforts applied to it during the step:
+
+$$
+f^+ = f_\text{free} + Y_0\, e
+$$
+
+- `flow_free(p)` is $f^+_p$ with every unknown effort set to zero (known, already decided
+  efforts such as an audio injection are folded into it).
+- `Y0(p, q)` $= \partial f^+_p / \partial e_q$ is the instantaneous admittance. It is
+  symmetric positive semidefinite and constant between control-rate or topology changes.
+- `apply(e)` advances the state with the solved efforts.
+- `energy()` is the stored energy $H$. In exact arithmetic every bank satisfies
+  $H^+ - H = T \sum_p e_p \bar f_p - D$ with dissipation $D \ge 0$.
+
+Two consequences shape the rest of this ADR:
+
+1. **The power-conjugate flow is the step mean $\bar f_p$, not $f^+_p$.** Because the
+   start-of-step flow $f_p$ is known, a statement about $\bar f$ and a statement about $f^+$
+   are interchangeable affine statements. The contract keeps the end-of-step form as
+   DESIGN.md writes it; each junction law below is written so that its energy statement
+   uses $\bar f$. The contract therefore also exposes `flow_now(p)` $= f_p$.
+2. A junction is a relation between port efforts and port flows that, given the affine
+   maps above, fixes the efforts. Because every bank is passive (Y0 is PSD and $D \ge 0$)
+   and every junction law below has non-negative dissipation, any interconnection is
+   passive and cannot go unstable.
+
+---
+
+## 2. Mode update: pole-matched bilinear
+
+### 2.1 Continuous model and trapezoidal rule
+
+Each mode $n$ (index dropped below) obeys
+
+$$
+\ddot q + 2\sigma \dot q + \omega^2 q = u/m, \qquad u = \sum_p w_p e_p .
+$$
+
+The state is physical, $(q, v)$ with $v = \dot q$. Apply the trapezoidal rule with
+continuous parameters $(\Sigma, \Omega)$ that will be chosen by pole matching (2.2), and the
+step-mean input $u$:
+
+$$
+q^+ - q = \tfrac{T}{2}(v + v^+), \qquad
+v^+ - v = T\left[-\Omega^2 \bar q - 2\Sigma \bar v + u/m\right].
+$$
+
+Substituting the first into the second and solving for $v^+$:
+
+$$
+\Delta = 1 + T\Sigma + \left(\tfrac{T\Omega}{2}\right)^2, \qquad
+v^+ = v - c_v v - c_q q + y_0 u, \qquad
+q^+ = q + \tfrac{T}{2}(v + v^+),
+$$
+
+$$
+c_v = \frac{2\left(T\Sigma + (T\Omega/2)^2\right)}{\Delta}, \qquad
+c_q = \frac{T\Omega^2}{\Delta}, \qquad
+y_0 = \frac{T}{m\Delta}.
+$$
+
+This is the **delta form**: $c_v$ and $c_q$ are small numbers stored with full relative
+precision, and the update adds a small increment to $v$. Storing $1 - c_v$ instead (a
+direct-form coefficient near 1) would cost the float32 build its decay accuracy for
+long-ringing low modes: with $T_{60} = 30$ s at 48 kHz, $\sigma T \approx 4.8\cdot10^{-6}$, and a
+coefficient near 1 rounded to float32 carries an absolute error of about $6\cdot10^{-8}$, a
+1% error in $\sigma$. In delta form the coefficient error is $6\cdot10^{-8}$ *relative*.
+
+### 2.2 Pole matching
+
+The homogeneous update has characteristic polynomial $z^2 + a_1 z + a_2$ with
+
+$$
+a_1 = -\frac{2\left(1 - (T\Omega/2)^2\right)}{\Delta}, \qquad
+a_2 = \frac{1 - T\Sigma + (T\Omega/2)^2}{\Delta}.
+$$
+
+Inverting for the target discrete poles $z_1, z_2$ ($a_1 = -(z_1 + z_2)$, $a_2 = z_1 z_2$):
+
+$$
+\Omega^2 = \frac{4}{T^2}\,\frac{1 + a_1 + a_2}{1 - a_1 + a_2}, \qquad
+\Sigma = \frac{2}{T}\,\frac{1 - a_2}{1 - a_1 + a_2}.
+$$
+
+For a resonant mode the targets are $z = r e^{\pm i\theta}$ with $r = e^{-\sigma T}$ and
+$\theta = \omega_d T$; with $\sigma = 0$ this reduces to the familiar prewarp
+$\Omega = \tfrac{2}{T}\tan(\omega T/2)$, $\Sigma = 0$. The same formulas cover two real
+poles (an overdamped mode, such as the M2 lumped board) and the rigid-body mode
+$z_1 = z_2 = 1$ (the hammer: $\Omega = \Sigma = 0$).
+
+**Coefficients without cancellation.** Write $\varepsilon_i = 1 - z_i$ and
+$s = \varepsilon_1 + \varepsilon_2$, $p = \varepsilon_1 \varepsilon_2$. Then
+$1 + a_1 + a_2 = p$, $1 - a_2 = s - p$, $1 - a_1 + a_2 = 4 - 2s + p$, and
+
+$$
+\Delta = \frac{4}{4 - 2s + p}, \quad
+c_v = s - \frac{p}{2}, \quad
+c_q = \frac{p}{T}, \quad
+y_0 = \frac{T(4 - 2s + p)}{4m}, \quad
+\Omega^2 = \frac{p\,\Delta}{T^2}, \quad
+2\Sigma = \frac{(s - p)\,\Delta}{T}.
+$$
+
+For a resonant pair, $s = 2(1 - r) + 4r\sin^2(\theta/2)$ and
+$p = (1 - r)^2 + 4r\sin^2(\theta/2)$, with $1 - r = -\mathrm{expm1}(-\sigma T)$. For real
+poles $s_i$ of the continuous system, $\varepsilon_i = -\mathrm{expm1}(s_i T)$. Every
+quantity is formed from small, accurately computed numbers, in double, then rounded once
+to the audio-path type. Validity: $1 - a_1 + a_2 > 0$ unless a pole sits at $z = -1$
+(Nyquist), so every mode needs $\theta < \pi$; $\Sigma \ge 0$ iff $|z_1 z_2| \le 1$;
+$\Omega^2 \ge 0$ for any conjugate pair and any real pair below 1.
+
+The free-decay frequency and $T_{60}$ are exact by construction (T1 tests the float32
+rounding, not the method). The price of the bilinear map is a warped frequency response
+between the poles; the poles themselves are exact.
+
+### 2.3 Energy and the exact discrete balance
+
+With $H = \tfrac{m}{2}\left(v^2 + \Omega^2 q^2\right)$, multiply the velocity equation by
+$T m \bar v$ and use $q^+ - q = T\bar v$:
+
+$$
+H^+ - H = T\,u\,\bar v - T\,2\Sigma m\,\bar v^2 .
+$$
+
+Since $u \bar v = \sum_p e_p w_p \bar v$, summing over modes gives the bank balance
+$H^+ - H = T\sum_p e_p \bar f_p - D$, with $D = T\sum_n 2\Sigma_n m_n \bar v_n^2 \ge 0$.
+**The conserved quantity uses the mapped stiffness $m\Omega^2$**, not $m\omega^2$; it is
+the discrete system's energy and the one every audit uses. It differs from the physical
+energy by $O((\omega T)^2)$, negligible for low modes.
+
+### 2.4 Port quantities
+
+With $f_p = \sum_n w_{pn} v_n$ and the free increment $\delta v_n = -(c_{v,n} v_n + c_{q,n} q_n)$:
+
+$$
+\texttt{flow\_now}(p) = \sum_n w_{pn} v_n, \qquad
+\texttt{flow\_free}(p) = \sum_n w_{pn}(v_n + \delta v_n), \qquad
+Y_0(p, q) = \sum_n w_{pn} w_{qn}\, y_{0,n}.
+$$
+
+$y_{0,n} > 0$ always, so $Y_0$ is a Gram matrix with positive weights: symmetric PSD,
+the discrete counterpart of a positive-real admittance. Per step a bank costs about
+$4 + 4P$ multiply-adds per mode for $P$ ports (free pass and apply pass).
+
+---
+
+## 3. Craig-Bampton boundary coupling
+
+### 3.1 Reduced model of a string
+
+A string runs from a rigid termination at $x = 0$ (agraffe) to the bridge at $x = L$. A
+point on the bridge has zero displacement in every fixed-boundary mode, so a port there
+would have zero weights. Craig-Bampton splits the displacement into fixed-interface modes
+plus one static constraint mode per boundary degree of freedom:
+
+$$
+y(x, t) = \sum_n q_n(t)\,\phi_n(x) + u_b(t)\,\psi(x), \qquad
+\phi_n = \sin\frac{n\pi x}{L}, \qquad \psi = \frac{x}{L}.
+$$
+
+For the stiff string with hinged ends ($y = y'' = 0$), $\psi$ is exact: it solves
+$EI\,y'''' - T y'' = 0$ with unit end displacement and $y'' = 0$ at both ends. The reduced
+mass and stiffness matrices are
+
+$$
+M = \begin{bmatrix} \operatorname{diag}(m_n) & M_{qb} \\ M_{qb}^\mathsf{T} & M_{bb}\end{bmatrix},
+\qquad
+K = \begin{bmatrix} \operatorname{diag}(k_n) & 0 \\ 0 & K_{bb}\end{bmatrix},
+$$
+
+$$
+m_n = \frac{\mu L}{2}, \qquad
+M_{qb,n} = \int_0^L \mu\,\phi_n\psi\,dx = \mu L\,\frac{(-1)^{n+1}}{n\pi}, \qquad
+M_{bb} = \frac{\mu L}{3}, \qquad
+K_{bb} = \frac{T_s}{L}
+$$
+
+($T_s$ the tension; the stiffness term adds nothing to $K_{bb}$ since $\psi'' = 0$). The
+stiffness coupling is zero, the Craig-Bampton property: the modes keep their analytic
+frequencies, and all coupling is inertial through $M_{qb}$. $K_{bb} = T_s/L$ is the static
+spring each string adds to the bridge.
+
+An interior port $i$ at $x_i$ (hammer, damper, pickup) sees
+$f_i = \sum_n w_{in} v_n + \psi_i v_b$ with $w_{in} = \phi_n(x_i)$ and $\psi_i = x_i/L$.
+
+### 3.2 Discrete equations
+
+Trapezoidal rule, step-mean efforts, and $\bar{\ddot u}_b = (v_b^+ - v_b)/T$:
+
+$$
+m_n\frac{v_n^+ - v_n}{T} + M_{qb,n}\frac{v_b^+ - v_b}{T} + c_n \bar v_n + k_n \bar q_n
+= \sum_i w_{in} e_i,
+$$
+
+$$
+M_{bb}\frac{v_b^+ - v_b}{T} + \sum_n M_{qb,n}\frac{v_n^+ - v_n}{T} + K_{bb}\bar u_b
+= \sum_i \psi_i e_i + \bar R,
+$$
+
+where $\bar R$ is the force the host (bridge) exerts on the string's end; the string pushes
+on the host with $-\bar R$.
+
+The first line is exactly the bank update of section 2 if the inertial coupling is treated
+as one more port, $\beta$, with weights $w_{\beta n} = M_{qb,n}$ (kg) and effort
+$e_\beta = -(v_b^+ - v_b)/T$ (minus the mean boundary acceleration). Its flow
+$\sum_n M_{qb,n} v_n$ is a momentum. So a Craig-Bampton string **is** a `ModalBank` with
+ports {interior ports, $\beta$} plus four boundary constants
+$(M_{bb}, K_{bb}, \psi_i)$ and two boundary states $(u_b, v_b)$. No special mode code.
+
+**Energy.** With $H_s = \tfrac12 \hat v^\mathsf{T} M \hat v + \tfrac12 \hat q^\mathsf{T} K \hat q$
+($\hat v = [v; v_b]$, $\hat q = [q; u_b]$), multiplying the mode equations by $T\bar v_n$ and
+the boundary equation by $T\bar v_b$ and summing gives exactly
+
+$$
+H_s^+ - H_s = T\sum_i e_i \bar f_i + T\,\bar R\,\bar v_b - T\sum_n c_n \bar v_n^2 .
+$$
+
+$H_s$ uses $k_n = m_n\Omega_n^2$ (mapped), consistent with the bank.
+
+### 3.3 The string seen from the bridge: hybrid relation
+
+Let $\delta = v_b^+ - v_b$. Using the bank's affine map for ports $i$ and $\beta$
+($P_\text{free}$, $P_\text{now}$ are $\beta$'s free and current flows, $Y$ its $Y_0$
+blocks) and $u_b^+ = u_b + \tfrac{T}{2}(2v_b + \delta)$:
+
+$$
+\bar R = Z_s\,\delta + R_0 + \sum_i G_i e_i, \qquad
+f_i^+ = \tilde f_i + \sum_j Y_{ij} e_j - G_i\,\delta,
+$$
+
+$$
+Z_s = \frac{M_{bb} - Y_{\beta\beta}/T}{T} + \frac{K_{bb}T}{4}, \quad
+R_0 = \frac{P_\text{free} - P_\text{now}}{T} + K_{bb}\left(u_b + \tfrac{T}{2}v_b\right), \quad
+G_i = \frac{Y_{\beta i}}{T} - \psi_i, \quad
+\tilde f_i = f_{\text{free},i} + \psi_i v_b .
+$$
+
+The off-diagonal terms are antisymmetric ($-G_i$ and $+G_i$), so the symmetric part of the
+hybrid matrix is $\operatorname{diag}(Y, Z_s)$: the string is passive at its boundary if
+$Z_s > 0$. With $y_{0,n} = T/(m_n\Delta_n)$,
+
+$$
+M_{bb} - \frac{Y_{\beta\beta}}{T} = M_{bb} - \sum_n \frac{M_{qb,n}^2}{m_n\Delta_n}
+\;\ge\; M_{bb} - \sum_n \frac{M_{qb,n}^2}{m_n} \;>\; 0,
+$$
+
+the Schur complement of the positive definite Craig-Bampton mass matrix ($\Delta_n \ge 1$).
+For the string it equals $(2\mu L/\pi^2)\sum_{n > N} n^{-2} \approx 2\mu L/(\pi^2 N)$: the
+mass the truncated modes leave at the boundary. It tends to zero as $N \to \infty$, which
+is why a string end has no lumped mass. $Z_s$ is of the order of the characteristic
+impedance $\sqrt{T_s\mu}$, as a discrete string end must be. All of $Z_s$, $G_i$, $Y_{ij}$
+are control-rate constants (they move with tension).
+
+### 3.4 Strings on bridge segments: the per-sample solve
+
+String $s$ hangs on host port $h(s)$ with weight $w_s$: $v_{b,s} = w_s f_{h(s)}$ at all
+times, so $\delta_s = w_s \Delta_h$ with $\Delta_h = f_h^+ - f_h$, and the host port receives
+effort $-w_s\bar R_s$. (Vertical polarization $w = 1$; horizontal $w = \sqrt{\kappa_h}$,
+section 5.2.) Let $Y_H$ be the host's $Y_0$ block over its segment ports and
+$e_{J,h}$ any junction efforts at those ports. The host flow equation
+
+$$
+\Delta_h = (f_{\text{free},h} - f_h) + \sum_{h'} Y_{H,hh'}\Big(e_{J,h'} - \sum_{s \in h'} w_s \bar R_s\Big)
+$$
+
+with $\bar R_s = Z_s w_s \Delta_{h(s)} + R_{0,s} + \sum_i G_{si}e_{si}$ is linear in $\Delta$:
+
+$$
+(I + Y_H Z_H)\,\Delta = (f_\text{free} - f)_H + Y_H\left(e_{J,H} - R_{0,H} - \hat G e_S\right),
+$$
+
+$$
+Z_H = \operatorname{diag}_h\Big(\sum_{s\in h} w_s^2 Z_s\Big), \quad
+R_{0,H} = \Big(\sum_{s\in h} w_s R_{0,s}\Big)_h, \quad
+(\hat G e_S)_h = \sum_{s \in h} w_s \sum_i G_{si} e_{si}.
+$$
+
+Per sample: each string computes $R_{0,s}$ and $\tilde f_{si}$ from its free pass, the
+segments solve $\Delta = \mathcal M[\cdots]$ with $\mathcal M = (I + Y_H Z_H)^{-1}$, and each
+string reads its $\delta_s$ back. The strings are eliminated analytically; only the
+$H\times H$ system remains (H = 1 in M2, 16 for the piano). $\mathcal M$ is recomputed at
+control rate when tensions change ($H^3 = 4096$ multiply-adds for 16 segments), so tension
+automation never recompiles. $\mathcal M Y_H$ is symmetric (push-through identity), so all
+derived admittances stay symmetric.
+
+**Energy across the attachment.** The host gains $-T w_s \bar R_s \bar f_h$ and the
+string gains $T\bar R_s \bar v_b = T \bar R_s w_s \bar f_h$: they cancel exactly, so the
+attachment is lossless by construction.
+
+### 3.5 Effective admittance at solver ports
+
+Junctions and contacts act on *solver ports*: interior ports of strings, host ports, and
+ports of plain banks (hammers). After the segment elimination, the end-of-step flows at
+solver ports are affine in the solver-port efforts, $f_S^+ = \varphi_S + \mathcal Y e_S$, with
+
+$$
+\mathcal Y_{si,s'j} = [s = s']\,Y_{s,ij} + G_{si}\,w_s(\mathcal M Y_H)_{h(s)h(s')}\,w_{s'}G_{s'j},
+\qquad
+\mathcal Y_{si,h} = -G_{si}\,w_s(\mathcal M Y_H)_{h(s)h},
+\qquad
+\mathcal Y_{h,h'} = (\mathcal M Y_H)_{hh'},
+$$
+
+plain-bank ports keep their own $Y_0$. $\varphi_S$ is the same elimination evaluated with
+$e_S = 0$. Each entry is $O(1)$ given $\mathcal M Y_H$, so a solver can build only the block
+for currently active contacts (needed at M3, where 230 hammer ports exist but few are
+active).
+
+---
+
+## 4. Linear junctions
+
+A junction $j$ acts on a weighted combination of solver-port flows, $f_{\text{rel},j} = C_j f$,
+with force $\lambda_j$ and port efforts $e = -C^\mathsf{T}\lambda$. Its absorbed power is
+$\lambda_j \bar f_{\text{rel},j}$.
+
+- **Rigid**: $C_j f^+ = 0$.
+- **Spring-damper** $(k, c)$, relative displacement $x$ tracked by the junction:
+  $\lambda = k\bar x + c\bar f_\text{rel}$ with $x^+ = x + \tfrac{T}{2}(f_\text{rel} + f_\text{rel}^+)$, so
+
+$$
+\lambda = k x + g\,(f_\text{rel} + f^+_\text{rel}), \qquad g = \frac{kT}{4} + \frac{c}{2},
+$$
+
+  and $\lambda\bar f_\text{rel} T = \tfrac{k}{2}(x^{+2} - x^2) + Tc\,\bar f_\text{rel}^2$:
+  lossless spring, non-negative damper.
+
+Both fit $C f^+ - S\lambda = r$ with $S_{jj} = 1/g_j$, $r_j = -(k_j x_j/g_j + f_{\text{rel},j})$
+for spring-dampers and $S_{jj} = r_j = 0$ for rigid ones. With $f^+ = \varphi + \mathcal Y e$:
+
+$$
+\underbrace{(C\mathcal Y C^\mathsf{T} + S)}_{A}\,\lambda = C\varphi - r, \qquad e = -C^\mathsf{T}\lambda .
+$$
+
+$A$ is symmetric positive definite, factored (Cholesky) off the audio thread or at
+control rate. This is DESIGN.md's $e = K\cdot(\text{residual of free flows})$ with
+$K = -C^\mathsf{T}A^{-1}$.
+
+**Rigid junctions constrain the end-of-step flow.** The mean-flow alternative
+$f_\text{rel} + f_\text{rel}^+ = 0$ is exactly energy-neutral (it is the $g \to \infty$
+limit of the trapezoidal damper) but lets any violation ring at Nyquist. The end-of-step
+form projects the violation away each step; its power $\lambda f_\text{rel}/2$ is non-zero
+only by the previous step's rounding residual. The audits report it as constraint work and
+require it to stay at rounding level. A junction added between parts already moving
+apart dissipates the mismatch in one step (an inelastic join), which the 20 ms fade of
+Tier C topology changes already implies.
+
+---
+
+## 5. Exciters and the Hunt-Crossley contact
+
+### 5.1 Hammer
+
+The hammer is a `ModalBank` with one rigid-body mode ($z_1 = z_2 = 1$):
+$v_H^+ = v_H + (T/m_H)u$. One port of weight 1 gives `flow_free` $= v_H$ and
+$Y_0 = T/m_H$. Free flight, contact and rebound need no special code.
+
+### 5.2 Hammer to string geometry
+
+The contact compression is $d = x_H - (\cos\theta\, y_v + \sin\theta\, y_h)$, where $y_v$, $y_h$
+are the vertical and horizontal displacements at the strike point. The constraint row is
+$C = [1, -\cos\theta, -\sin\theta]$ over (hammer port, vertical port, horizontal port), so
+the force splits as $(\cos\theta, \sin\theta)F$ and the contact power stays $F\dot d$.
+**Interpretation:** DESIGN.md's "95% vertical, 5% horizontal" sets the direction,
+$\tan\theta = 0.05/0.95$ ($\theta = 3.0°$). Literal fractions 0.95 and 0.05 would not form a
+unit direction.
+
+**Interpretation:** the horizontal polarization's "reduced bridge admittance (factor 0.1)"
+is an attachment weight $w = \sqrt{0.1}$ on the same segment degree of freedom, so the
+horizontal string sees $0.1\,Y_\text{segment}$ and the two polarizations exchange energy
+through the bridge (the physical origin of polarization coupling).
+
+### 5.3 Contact law in discrete-gradient form
+
+DESIGN.md's law is $F = k d^\alpha + c\,d^\alpha \dot d$ for $d > 0$, else 0. With
+$V(d) = k[d]_+^{\alpha+1}/(\alpha+1)$ and $\Delta d = d^+ - d$:
+
+$$
+F_\text{el}(d, d^+) = \frac{V(d^+) - V(d)}{d^+ - d}, \qquad
+F = \max\!\left(0,\; F_\text{el}\left(1 + \frac{c}{k}\frac{\Delta d}{T}\right)\right).
+$$
+
+As $T \to 0$, $F_\text{el} \to k d^\alpha$ and $(c/k)\Delta d/T \to (c/k)\dot d$, so
+$F \to k d^\alpha + c d^\alpha \dot d$. The damping term uses the same discrete-gradient
+factor $F_\text{el}$ in place of $k d^\alpha$.
+
+**Energy.** The work done on the contact over the step is $F\Delta d = \Delta V + D_c$ with
+$D_c = (F - F_\text{el})\Delta d$:
+
+- unclamped: $D_c = (c/k)F_\text{el}\,\Delta d^2/T \ge 0$, because $V$ is non-decreasing
+  so $F_\text{el} \ge 0$;
+- clamped ($F = 0$): clamping needs $1 + (c/k)\Delta d/T < 0$, hence $\Delta d < 0$, hence
+  $D_c = -F_\text{el}\Delta d \ge 0$.
+
+So the elastic part conserves energy exactly and the dissipated power is never negative,
+as DESIGN.md requires. **Interpretation:** the clamp at $F \ge 0$ (no adhesion) is added;
+DESIGN.md's law can turn slightly attractive at the end of restitution.
+
+**Numerics of $F_\text{el}$.** If both $d, d^+ \le 0$, $F_\text{el} = 0$. If they straddle 0,
+the direct quotient has no cancellation. If both are positive and
+$|\Delta d| < 10^{-4}\,\bar d$, use the midpoint series
+$F_\text{el} = k[\bar d^{\,\alpha} + \alpha(\alpha-1)\bar d^{\,\alpha-2}h^2/6]$ with
+$h = \Delta d/2$ (truncation $O((h/\bar d)^4) < 10^{-16}$); otherwise the quotient (at most
+4 digits lost, $10^{-12}$ relative). The Newton derivative uses the matching expressions.
+
+### 5.4 Reduced contact system and Newton, nested with the linear solve
+
+Solver-port efforts are $e_S = -C_L^\mathsf{T}\lambda - C_C^\mathsf{T}F$ (linear junctions and
+contacts). Eliminating the linear junctions from section 4:
+
+$$
+\lambda = \lambda_0 - A^{-1}C_L\mathcal Y C_C^\mathsf{T} F, \qquad
+\lambda_0 = A^{-1}(C_L\varphi - r),
+$$
+
+$$
+\dot d^+ = C_C f^+ = a - B F, \qquad
+a = C_C(\varphi - \mathcal Y C_L^\mathsf{T}\lambda_0), \qquad
+B = C_C\mathcal Y C_C^\mathsf{T} - C_C\mathcal Y C_L^\mathsf{T} A^{-1} C_L \mathcal Y C_C^\mathsf{T}.
+$$
+
+$B$ is the symmetric positive semidefinite Schur complement. The compression update is
+trapezoidal, so $\Delta d = \Delta d_\text{free} - \tfrac{T}{2}BF$ with
+$\Delta d_\text{free} = \tfrac{T}{2}(\dot d + a)$. The affine map $(a, B)$ **is** the
+linear cluster solve in closed form: evaluating it inside a Newton iteration is DESIGN.md's
+"cheap linear solve re-run inside each iteration".
+
+For one contact the unknown is the scalar $F$:
+
+$$
+R(F) = F - \Phi\!\left(\Delta d_\text{free} - \tfrac{T}{2}bF\right), \qquad
+R'(F) = 1 + \tfrac{T}{2}\,b\,\Phi'(\Delta d).
+$$
+
+$\Phi$ is non-decreasing in $\Delta d$ (the secant slope of the convex $V$ rises with $d^+$,
+and the damping factor keeps it monotone), so $R$ is strictly increasing with a unique
+root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\Delta d_\text{free}))$.
+
+- Warm start from the previous step's force, clipped into the bracket.
+- Safeguarded Newton: a step that leaves the bracket is replaced by bisection, and the
+  bracket shrinks with the sign of $R$.
+- At most 6 iterations; converged when $|F_{k+1} - F_k| \le 10^{-9}\max(F_{k+1}, F_\text{tiny})$.
+  On non-convergence keep the last iterate and count the event (tests require zero).
+- Active set: if $d \le 0$ and $d + \Delta d_\text{free} \le 0$, then $R(0) = 0$ exactly and
+  the contact is skipped.
+- Several active contacts (unisons on one hammer, simultaneous hammers): block
+  Gauss-Seidel over contacts, each solving its scalar equation with the others' forces
+  held, until all meet the tolerance. The coupling is weak (the hammer-mass cross term
+  $T/m_H \approx 2\cdot10^{-3}$ s/kg against a string driving-point admittance of about
+  $0.2$ s/kg), so a sweep or two suffices.
+- After the solve the compression advances with the *actual* flows,
+  $\Delta d = \tfrac{T}{2}(\dot d + \dot d^+)$, which keeps the contact's state consistent
+  with the banks bit for bit.
+
+**Precision.** The contact and junction solve runs in double in every build (a few dozen
+operations per active contact per sample); banks stay float32 in release builds. The
+$10^{-9}$ tolerance cannot be met in float32 (see 9.2).
+
+---
+
+## 6. Per-sample schedule (as implemented)
+
+1. Exciters and injections read smoothed controls; known external efforts are folded into
+   each bank's free pass.
+2. Every awake bank runs its free pass: $\delta v$, `flow_now`, `flow_free` for all ports.
+   Sleeping banks report zeros.
+3. Each cluster: strings compute $R_{0,s}$ and $\tilde f$; segments solve
+   $\Delta^0 = \mathcal M[\ldots]$ with $e_S = 0$; solver-port free flows $\varphi$; linear
+   junctions $\lambda_0$; contacts $a$, active set, Newton; then $\lambda$, $e_S$, final
+   $\Delta$, $\delta_s$, $\bar R_s$, and every bank's port efforts.
+4. Banks apply efforts; strings advance $(u_b, v_b)$; junctions advance $x$ and $d$;
+   taps and telemetry are written.
+
+No unit delay appears anywhere inside a cluster.
+
+---
+
+## 7. Energy audits
+
+Every bank, string boundary, junction and contact reports stored energy; every bank,
+damper and contact reports dissipation for the step; external efforts report input work
+$W = T\sum e_\text{ext}\bar f$. Per step:
+
+$$
+\epsilon_k = \frac{\left|\,(H^{k+1} - H^k) - (W_k - D_k)\,\right|}
+{\max\left(H^k, H^{k+1}, |W_k| + D_k, H_\text{floor}\right)} .
+$$
+
+T3 requires $\epsilon_k < 10^{-9}$ in double builds; T2 requires
+$|H^k - H^0|/H^0 < 10^{-7}$ over 10 s for a lossless network after the input stops. The
+denominator makes "relative" well defined when the network is near rest. Release builds
+keep a cheap per-bank energy estimate, updated at control rate, for sleep and the safety
+monitor.
+
+---
+
+## 8. Sleep and wake
+
+- Every 32 samples a bank computes the bound
+  $\hat a = g_\text{out}\sum_n |w_{\text{out},n}|\sqrt{v_n^2 + \Omega_n^2 q_n^2}$ on its
+  output contribution (a bank without an output tap uses an energy threshold set by its
+  assembly).
+- If $\hat a$ stays below $10^{-110/20}$ full scale for 50 ms and no port effort exceeds the
+  wake threshold during that time, the bank zeroes its state and sleeps. The discarded
+  energy is reported as dissipation, so audits stay exact.
+- A sleeping bank keeps its place in its cluster with zero `flow_now` and `flow_free`; its
+  $Y_0$ is unchanged. Any applied effort above the wake threshold wakes it in the same step
+  (the step is computed normally from the zero state). Plans never change on sleep.
+- Default wake threshold: the effort that would put the sleep threshold's energy into the
+  driving point in one step, $e_\text{wake} = \sqrt{2E_\text{sleep}/Y_{0,pp}}$ per port.
+
+---
+
+## 9. Questions and disagreements with DESIGN.md
+
+Each needs a yes, a no, or an edit to DESIGN.md. None is silently applied beyond what is
+marked as an interpretation.
+
+1. **Mean flow versus end-of-step flow (contract).** The exact discrete power balance pairs
+   efforts with step-mean flows. I keep DESIGN.md's end-of-step contract and write each
+   junction law so its energy uses $\bar f$. Rigid junctions constrain $f^+_\text{rel} = 0$
+   (section 4), exact up to rounding when the constraint held at the start of the step.
+   Please confirm.
+2. **Solver precision.** A Newton tolerance of $10^{-9}$ relative needs double. Proposal:
+   junction and contact math in double in every build, banks in float32. Cost is
+   negligible on desktop. The Cortex-M7 in a Daisy Seed (STM32H750, FPv5-D16) has a
+   hardware double unit, but a Cortex-M4 target would not.
+3. **Hunt-Crossley damping and adhesion.** Proposal: discrete damping
+   $F_\text{el}\cdot(c/k)\Delta d/T$ and a clamp $F \ge 0$ (no attractive force at the end
+   of restitution). Dissipation stays non-negative in both branches.
+4. **Hammer force split.** Implemented as a direction with $\tan\theta = 0.05/0.95$, which
+   puts 99.86% of the force on the vertical polarization and 5.26% on the horizontal one
+   ($\cos\theta$, $\sin\theta$). Confirm, or say if literal 0.95/0.05 fractions are wanted
+   (they break the contact geometry).
+5. **Horizontal bridge admittance.** Implemented as weight $\sqrt{0.1}$ on the vertical
+   segment degree of freedom (section 5.2). The alternative, a separate horizontal bridge
+   degree of freedom, doubles the segment system to 32 x 32 at M3. Which one?
+6. **Board loading above the modal range (affects M3).** DESIGN.md drives the high-band
+   FDN with the segment forces but does not say whether the FDN loads the bridge. If it
+   does not, treble strings (whose partials sit above about 1.5 kHz) lose almost no energy
+   to the board and ring too long. Proposal: a passive per-segment resistance at the
+   infinite-plate impedance $8\sqrt{D\rho h}$ (about 400 kg/s for 9 mm spruce), whose
+   absorbed power drives the FDN.
+7. **The M2 lumped board.** One overdamped mode: 20 g local mass, 500 kg/s resistance,
+   200 kN/m stiffness. This puts the bridge admittance near $2\cdot10^{-3}$ s/kg over
+   100 Hz to 3 kHz, which gives C4 a vertical $T_{60}$ near 3 s. These are placeholders
+   until the M3 board.
+8. **Damped frequency.** Pole matching targets $\omega_d$, and the stiff-string formula is
+   taken as $\omega_d$. The difference from the undamped value, $\sigma^2/(2\omega)$, is
+   below $10^{-6}$ cent for every string mode.
+9. **Felt stiffness units.** $k$ is in N/m$^\alpha$, so interpolating $k$ between keys with
+   different exponents mixes units. Proposal: per-key tables give $\alpha$ and the force at
+   1 mm compression, $F_1$; then $k = F_1/(10^{-3})^\alpha$. M2 values are literature-scale
+   placeholders, refined at M10.
+10. **Mapped energy.** Audits use $m\Omega^2$ (section 2.3). Fine for T2/T3. Physical-energy
+    readouts (such as tension modulation's $E(t)$ at M7) should use the same quantity so
+    the modulation stays consistent with the discrete energy.
+11. **T4 runtime.** 10k scenes of 1 s is several CPU-minutes. Proposal: 1k scenes in the
+    default `ctest`, the full 10k in a labeled job (`ctest -L fuzz`) run by CI and
+    recorded in PROGRESS.md.
+12. **Where each test lives.** T1 to T5 are Catch2 tests on the core. T6 to T8 are pytest
+    tests through `pmcore` and `tools/analysis`, because they need the feature extractors.
+    T3 also has a pytest check on the M2 assembly.
+13. **Sleep threshold for banks without an output tap.** Strings radiate only through the
+    board, so "-110 dBFS equivalent" is defined through an energy threshold the assembly
+    derives from its output gain. Please confirm.
+14. **Scene JSON in C++.** The plan compiler is M4. Until then scenes are parsed in Python
+    (`tools/render`) and mapped onto C++ spec structs through the bindings; the core has
+    no JSON parser yet.
+15. **Tooling choices that DESIGN.md implies but does not name** (asking before
+    keeping them): numpy, scipy (both already pulled in by pyloudnorm and scikit-fem),
+    matplotlib (spectrogram PNGs), jsonschema (scene validation); the PyPI wheels of
+    cmake, ninja and clang-format as pinned dev tools. RealtimeSanitizer needs upstream
+    clang 20 or newer: local runs use Homebrew LLVM, CI uses apt.llvm.org clang.
+16. **Conventions that differ from the rest of the code directory.** DESIGN.md says
+    Python 3.12 and GitHub Actions; the parent `code/CLAUDE.md` says Python 3.14 and GitLab
+    with semantic-release. I followed DESIGN.md. Which should win for this repo?
+17. **Hammer width.** A point contact excites every mode up to the cap. A real hammer is
+    1-2 cm wide, which low-passes the excitation. A width-averaged port weight is an easy
+    addition (one parameter). Not in M2 unless requested.
