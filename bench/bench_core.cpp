@@ -1,6 +1,9 @@
 // Core benchmarks: modal bank throughput, piano-scale bridge cluster, contact solve.
 //   items_per_second on BM_ModalBank = mode-steps per second; divide by 48000 for
 //   "modes per sample per core" at 48 kHz (PROGRESS.md).
+// Derived counters (checked against the measured time by bench/check_counters.py):
+//   modes_per_sample_48k  modes one core can run at 48 kHz = modes / (48000 * time per sample)
+//   core_share_48k        share of one core a 48 kHz stream needs = 48000 * time per sample
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -18,6 +21,13 @@
 namespace {
 constexpr double kFs = 48000.0;
 constexpr double kPi = 3.14159265358979323846;
+
+// 48000 * (time per sample). A rate counter divides its value by the measured time and
+// kInvert flips the result, so the value is the number of samples rendered over 48000.
+benchmark::Counter core_share_48k(const benchmark::State& state, double samples_per_iteration) {
+  return benchmark::Counter(static_cast<double>(state.iterations()) * samples_per_iteration / 48000.0,
+                            benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+}
 
 template <class T>
 void setup_bank(pm::ModalBank<T>& bank, int modes, int ports) {
@@ -124,9 +134,7 @@ void BM_PianoScaleCluster(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * modes);
   state.counters["modes"] = static_cast<double>(modes);
-  state.counters["core_share_48k"] =
-      benchmark::Counter(48000.0 / static_cast<double>(state.iterations()),
-                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+  state.counters["core_share_48k"] = core_share_48k(state, 1.0);  // one iteration = one sample
 }
 BENCHMARK(BM_PianoScaleCluster<float>)->Args({230, 48})->Args({230, 96})->Unit(benchmark::kMicrosecond);
 
@@ -170,9 +178,7 @@ void BM_StringKey(benchmark::State& state) {
     benchmark::DoNotOptimize(block[47]);
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
-  state.counters["core_share_48k"] =
-      benchmark::Counter(static_cast<double>(state.iterations()) * 48.0 / 48000.0,
-                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+  state.counters["core_share_48k"] = core_share_48k(state, 48.0);  // one iteration = one block
 }
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
 }  // namespace
