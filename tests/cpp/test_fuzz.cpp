@@ -1,16 +1,37 @@
-// T4: stability fuzz. Random scenes (banks, rigid bodies, Craig-Bampton strings on hosts,
-// rigid and spring-damper junctions, Hunt-Crossley contacts, random impulses), 1 s each.
-// Pass: no NaN or Inf, and stored energy never exceeds initial energy plus input work.
-// Newton non-convergences are reported, not failed: the random contacts span regimes far
-// stiffer and faster than any instrument, and the solver's passive fallback keeps the
-// energy bound even then. T3 (the hammer) requires zero non-convergences.
+// T4: stability fuzz. Random scenes (banks with 1-16 ports, rigid bodies, Craig-Bampton
+// strings on hosts, rigid and spring-damper junctions, Hunt-Crossley contacts, random
+// impulses), 1 s each. Pass: no NaN or Inf, and stored energy bounded by the initial energy
+// plus the input work at every step,
 //
-// PM_FUZZ_SCENES sets the scene count (default 1000; the fuzz-full ctest entry runs 10000).
+//   E_k - E_0 - W_k - sum_{j<=k, impulse} min(|r_j|, tol S_j)
+//       <= tol (E_0 + max(W_k, 0)) + 100 eps sum_{j<=k} G_j,
+//
+// with tol = 1e-2, eps = FLT_EPSILON on the float audio path and tol = 1e-9, eps =
+// DBL_EPSILON in double. G_j is step j's gross port work: rounding acts on the efforts and
+// flows every solve handles, so it grows with sum G, while a structural energy source grows
+// with the stored energy and fails the bound (ADR-0001 section 7). r_j = dE_j - (W_j - D_j)
+// is the audit's residual on the (about ten) steps that carry an impulse, and S_j that
+// step's energy scale: the input work's own rounding, up to tol S_j, is not counted as
+// excess. An impulse on a port held by nearly redundant rigid rows does rounding-level work,
+// amplified by the rows' conditioning (up to about 1000 eps G seen), which no fixed multiple
+// of eps G bounds; a resting scene then failed at its first step. The double run also
+// checks the per-step balance on steps whose contact solve converged, and every contact's
+// actual work F dd - (V(d+) - V(d)) >= 0 on every step, converged or not.
+// Newton non-convergences are reported, not failed: the random contacts span regimes far
+// stiffer and faster than any instrument. T3 (the hammer) requires zero non-convergences.
+//
+// PM_FUZZ_SCENES sets the float scene count (default 1000; the fuzz-full ctest entry runs
+// 10000). The double run takes a tenth of it, or all of it from 10000 scenes up (so
+// fuzz-full runs the double energy criterion on all of its scenes); PM_FUZZ_DOUBLE_SCENES
+// overrides the double count.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -22,9 +43,59 @@
 
 namespace {
 
-int scene_count() {
-  if (const char* env = std::getenv("PM_FUZZ_SCENES")) return std::max(1, std::atoi(env));
-  return 1000;
+/// The environment variable, or nullptr. (MSVC deprecates getenv, C4996; a test reading its
+/// own configuration is the intended use.)
+const char* env_value(const char* name) {
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+  return std::getenv(name);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+}
+
+int env_count(const char* name, int fallback) {
+  const char* env = env_value(name);
+  return env != nullptr ? std::max(1, std::atoi(env)) : fallback;
+}
+
+int scene_count() { return env_count("PM_FUZZ_SCENES", 1000); }
+
+int double_scene_count() {
+  const int n = scene_count();
+  return env_count("PM_FUZZ_DOUBLE_SCENES", n >= 10000 ? n : std::max(1, n / 10));
+}
+
+/// T4's energy bound for sample type T: tolerance on E0 + W+, and the rounding unit on sum G.
+template <class T>
+struct EnergyBound {
+  static constexpr bool kFloat = sizeof(T) == sizeof(float);
+  static constexpr double kTol = kFloat ? 1e-2 : 1e-9;
+  static constexpr double kEps = kFloat ? static_cast<double>(std::numeric_limits<float>::epsilon())
+                                        : std::numeric_limits<double>::epsilon();
+  /// The part of an impulse step's audit residual r = dE - (W - D) that the bound does not
+  /// count as excess: the input work's own rounding, up to tol times the step's energy
+  /// scale. A larger residual is an error, not rounding, and stays in the excess.
+  static double impulse_rounding(double residual, double step_scale) {
+    return std::fmin(std::fabs(residual), kTol * step_scale);
+  }
+  /// The excess E - E0 - W, less the input work's own rounding (input_rounding: the sum of
+  /// impulse_rounding over the impulse steps), as a fraction of the allowance
+  /// tol (E0 + W+) + 100 eps sum G: the scene passes while this stays <= 1.
+  static double ratio(double energy, double e0, double w_in, double gross_cum, double input_rounding) {
+    return (energy - e0 - w_in - input_rounding) /
+           (kTol * (e0 + std::fmax(w_in, 0.0)) + 100.0 * kEps * gross_cum + 1e-300);
+  }
+};
+
+/// A step's energy scale: stored energy before and after, input plus dissipation, and the
+/// gross port work of this and the previous step (a rigid junction projects away the
+/// previous step's rounding residual; ADR-0001 section 7).
+double step_scale(double eb, double ea, const pm::ClusterAudit& au, double prev_gross) {
+  return std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
+                   std::fmax(std::fmax(au.gross_work, prev_gross), 1e-30));
 }
 
 struct FuzzStats {
@@ -32,12 +103,22 @@ struct FuzzStats {
   int rejected = 0;  // prepare() refused the topology (redundant rigid constraints)
   int nonfinite = 0;
   int energy_violations = 0;
-  double worst_energy_excess = 0.0;  // max (E - E0 - W) / (E0 + W + tiny)
-  double worst_balance_error = 0.0;  // double scenes only
-  std::uint64_t worst_seed = 0;      // scene with the largest energy excess or balance error
+  double worst_energy_ratio = 0.0;  // max over steps of EnergyBound::ratio (pass < 1)
+  std::uint64_t worst_energy_seed = 0;
+  double worst_balance_error = 0.0;  // double scenes only, steps whose contact solve converged
+  std::uint64_t worst_balance_seed = 0;
+  double worst_passivity = 0.0;  // double: most negative per-contact F dd - dV over the step scale
+  std::uint64_t worst_passivity_seed = 0;
+  int passivity_violations = 0;  // double: scenes with a contact below -1e-9 of the step scale
+  // Steps whose booked dissipation is negative (below -1e-12 of the step scale): energy
+  // booked as negative dissipation balances exactly, so the balance alone cannot see it.
+  std::uint64_t negative_dissipation_steps = 0;
+  double worst_dissipation = 0.0;  // most negative step dissipation over the step scale
   std::uint64_t newton_failures = 0;
   std::uint64_t contact_steps = 0;
   std::uint64_t unconverged_steps = 0;
+  std::uint64_t bad_contact_states = 0;  // inactive contacts with F != 0 or converged false
+  int max_bank_ports = 0;
 };
 
 template <class T>
@@ -60,17 +141,22 @@ double log_uniform(std::mt19937_64& rng, double lo, double hi) {
   return std::exp(u(rng));
 }
 
+constexpr int kMaxFuzzBanks = 4;
+constexpr int kMaxFuzzPorts = 16;  // ModalBank::kMaxPorts: the generic kernels (P > 4) run too
+constexpr int kMaxFuzzStrings = 3;
+constexpr int kMaxFuzzContacts = 3;
+
 template <class T>
 bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s) {
   std::mt19937_64 rng(seed);
   std::uniform_real_distribution<double> uni(0.0, 1.0);
   auto irand = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
 
-  const int n_banks = irand(1, 4);
+  const int n_banks = irand(1, kMaxFuzzBanks);
   for (int b = 0; b < n_banks; ++b) {
     const bool rigid = uni(rng) < 0.15;
     const int modes = rigid ? 1 : irand(1, 24);
-    const int ports = irand(1, 4);
+    const int ports = irand(1, kMaxFuzzPorts);
     auto ob = std::make_unique<pmtest::OwnedBank<T>>(modes, ports, fs);
     for (int n = 0; n < modes; ++n) {
       pm::ModeCoeffs c;
@@ -91,7 +177,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s)
     sc.banks.push_back(std::move(ob));
   }
 
-  const int n_strings = irand(0, 3);
+  const int n_strings = irand(0, kMaxFuzzStrings);
   for (int s = 0; s < n_strings; ++s) {
     pm::StringPhysics sp;
     sp.length_m = log_uniform(rng, 0.05, 2.0);
@@ -110,13 +196,15 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s)
     sc.strings.push_back(std::move(os));
   }
 
+  // Room for every bank and string port as a solver port, and for each host's ports.
+  constexpr int kPortRoom = kMaxFuzzBanks * kMaxFuzzPorts + 2 * kMaxFuzzStrings;
   typename pm::Cluster<T>::Capacity cap{.banks = n_banks,
                                         .strings = std::max(1, n_strings),
-                                        .ports = 24,
+                                        .ports = kPortRoom,
                                         .junctions = 6,
-                                        .contacts = 3,
+                                        .contacts = kMaxFuzzContacts,
                                         .terms = 32,
-                                        .host_ports = 16};
+                                        .host_ports = kPortRoom};
   sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
   pm::Cluster<T>& cl = sc.oc->cluster;
   for (auto& b : sc.banks) cl.add_bank(&b->bank);
@@ -131,10 +219,16 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s)
   std::vector<int> sports;
   for (int b = 0; b < n_banks; ++b)
     for (int p = 0; p < sc.banks[static_cast<std::size_t>(b)]->bank.ports(); ++p)
-      if (uni(rng) < 0.6) sports.push_back(cl.bank_port(b, p));
+      if (uni(rng) < 0.6) {
+        const int id = cl.bank_port(b, p);
+        if (id >= 0) sports.push_back(id);
+      }
   for (int s = 0; s < n_strings; ++s)
     for (int p = 0; p < sc.strings[static_cast<std::size_t>(s)]->str.interior_ports(); ++p)
-      if (uni(rng) < 0.7) sports.push_back(cl.string_port(s, p));
+      if (uni(rng) < 0.7) {
+        const int id = cl.string_port(s, p);
+        if (id >= 0) sports.push_back(id);
+      }
   auto pick = [&]() {
     return sports[static_cast<std::size_t>(irand(0, static_cast<int>(sports.size()) - 1))];
   };
@@ -159,7 +253,7 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s)
         cl.add_spring_damper(terms, log_uniform(rng, 10.0, 1e7),
                              uni(rng) < 0.3 ? 0.0 : log_uniform(rng, 1e-3, 1e3));
     }
-    const int n_c = irand(0, 2);
+    const int n_c = irand(0, kMaxFuzzContacts);
     for (int c = 0; c < n_c && sports.size() > 1; ++c) {
       const int a = pick();
       int b2 = pick();
@@ -202,11 +296,16 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
   double w_in = 0.0;
   double gross_cum = 0.0;
   double prev_gross = 0.0;
+  double input_rounding = 0.0;
   bool finite = true;
-  double worst_excess = 0.0;
+  double worst_ratio = 0.0;
+  double worst_passivity = 0.0;
+  for (const auto& b : sc.banks) st.max_bank_ports = std::max(st.max_bank_ports, b->bank.ports());
   for (int k = 0; k < steps && finite; ++k) {
+    bool impulse = false;
     for (const auto& in : sc.inputs) {
       if (in.step != k) continue;
+      impulse = true;
       if (in.to_string)
         cl.external_string_effort(in.owner, in.port, in.effort);
       else
@@ -222,41 +321,50 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
       finite = false;
       break;
     }
-    // Rounding acts on the gross work (forces times flows at every port), not on the
-    // stored energy, which can be tiny when constraints immobilize a forced port.
-    const double scale = e0 + std::fmax(w_in, 0.0) + gross_cum + 1e-30;
-    worst_excess = std::fmax(worst_excess, (ea - e0 - w_in) / scale);
+    const double denom = step_scale(eb, ea, au, prev_gross);
+    if (impulse)
+      input_rounding += EnergyBound<T>::impulse_rounding((ea - eb) - (au.ext_work - au.dissipated), denom);
+    worst_ratio = std::fmax(worst_ratio, EnergyBound<T>::ratio(ea, e0, w_in, gross_cum, input_rounding));
+    // Every booked dissipation (bank damping, dampers, contact laws, sleep) is >= 0 by
+    // construction.
+    if (au.dissipated < -1e-12 * denom) ++st.negative_dissipation_steps;
+    st.worst_dissipation = std::fmin(st.worst_dissipation, au.dissipated / denom);
     bool all_converged = true;
-    for (int c = 0; c < cl.contacts(); ++c) all_converged = all_converged && cl.contact_state(c).converged;
+    for (int c = 0; c < cl.contacts(); ++c) {
+      const pm::ContactState& cst = cl.contact_state(c);
+      all_converged = all_converged && cst.converged;
+      st.contact_steps += cst.active ? 1u : 0u;
+      // The state describes the final forces: outside the active set, F = 0 and converged.
+      if (!cst.active && (cst.force != 0.0 || !cst.converged)) ++st.bad_contact_states;
+    }
     if (!all_converged) ++st.unconverged_steps;
-    // The per-step balance holds where the contact law is met; a step whose Newton solve
-    // hit the iteration cap uses the passive fallback, which dissipates a little more
-    // than the law (checked by the energy bound instead).
     if constexpr (sizeof(T) == sizeof(double)) {
-      if (!all_converged) {
-        prev_gross = au.gross_work;
-        continue;
-      }
-      const double err = (ea - eb) - (au.ext_work - au.dissipated);
-      const double denom = std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
-                                     std::fmax(std::fmax(au.gross_work, prev_gross), 1e-30));
-      if (std::fabs(err) / denom > st.worst_balance_error) {
-        st.worst_balance_error = std::fabs(err) / denom;
-        st.worst_seed = seed;
+      // Every contact's actual work, converged or not.
+      worst_passivity = std::fmin(worst_passivity, au.contact_actual_dissipated_min / denom);
+      // The per-step balance books each contact law's dissipation, so it also tests the
+      // contact solve's residual: it is checked where the solve met its tolerance.
+      if (all_converged) {
+        const double err = std::fabs((ea - eb) - (au.ext_work - au.dissipated)) / denom;
+        if (err > st.worst_balance_error) {
+          st.worst_balance_error = err;
+          st.worst_balance_seed = seed;
+        }
       }
     }
     prev_gross = au.gross_work;
-    for (int c = 0; c < cl.contacts(); ++c) st.contact_steps += cl.contact_state(c).active ? 1u : 0u;
   }
   ++st.scenes;
   st.newton_failures += cl.newton_failures();
   if (!finite) ++st.nonfinite;
-  // Float rounding allows a tiny excess; anything structural would be orders larger.
-  const double tol = sizeof(T) == sizeof(float) ? 1e-3 : 1e-9;
-  if (worst_excess > tol) ++st.energy_violations;
-  if (worst_excess > st.worst_energy_excess) {
-    st.worst_energy_excess = worst_excess;
-    if constexpr (sizeof(T) == sizeof(float)) st.worst_seed = seed;
+  if (worst_ratio > 1.0) ++st.energy_violations;
+  if (worst_ratio > st.worst_energy_ratio) {
+    st.worst_energy_ratio = worst_ratio;
+    st.worst_energy_seed = seed;
+  }
+  if (worst_passivity < -1e-9) ++st.passivity_violations;
+  if (worst_passivity < st.worst_passivity) {
+    st.worst_passivity = worst_passivity;
+    st.worst_passivity_seed = seed;
   }
 }
 
@@ -281,25 +389,36 @@ TEST_CASE("T4 stability fuzz, float audio path", "[fuzz][T4]") {
   const int n = scene_count();
   const FuzzStats st = fuzz<float>(n, 0x5eed0000ULL, 1.0);
   WARN("T4 float: " << st.scenes << " scenes run, " << st.rejected << " rejected topologies, " << st.nonfinite
-                    << " non-finite, " << st.energy_violations << " energy violations, worst excess "
-                    << st.worst_energy_excess << ", " << st.contact_steps << " active contact steps, "
-                    << st.newton_failures << " Newton failures, worst seed " << st.worst_seed);
+                    << " non-finite, " << st.energy_violations << " energy violations, worst energy excess "
+                    << st.worst_energy_ratio << " of the bound (seed " << st.worst_energy_seed << "), "
+                    << st.contact_steps << " active contact steps, " << st.newton_failures
+                    << " Newton failures, up to " << st.max_bank_ports << " ports per bank");
   CHECK(st.nonfinite == 0);
   CHECK(st.energy_violations == 0);
+  CHECK(st.negative_dissipation_steps == 0);
+  CHECK(st.bad_contact_states == 0);
   CHECK(st.rejected < n / 5);
+  if (st.scenes >= 50) CHECK(st.max_bank_ports > 4);  // the generic kernels (P > 4) ran
 }
 
-TEST_CASE("T4 stability fuzz, double with per-step balance", "[fuzz][T4]") {
-  const int n = std::max(1, scene_count() / 10);
+TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity", "[fuzz][T4]") {
+  const int n = double_scene_count();
   const FuzzStats st = fuzz<double>(n, 0xd0b1e000ULL, 1.0);
-  WARN("T4 double: " << st.scenes << " scenes, worst per-step balance error (converged steps) "
-                     << st.worst_balance_error << ", " << st.unconverged_steps
-                     << " steps with an unconverged contact"
-                     << ", worst excess " << st.worst_energy_excess << ", " << st.newton_failures
-                     << " Newton failures, worst seed " << st.worst_seed);
+  WARN("T4 double: " << st.scenes << " scenes, " << st.rejected << " rejected, worst energy excess "
+                     << st.worst_energy_ratio << " of the bound (seed " << st.worst_energy_seed
+                     << "), worst per-step balance error (converged steps) " << st.worst_balance_error
+                     << " (seed " << st.worst_balance_seed << "), worst contact passivity "
+                     << st.worst_passivity << " (seed " << st.worst_passivity_seed << "), "
+                     << st.unconverged_steps << " steps with an unconverged contact, " << st.newton_failures
+                     << " Newton failures, " << st.contact_steps
+                     << " active contact steps, worst dissipation " << st.worst_dissipation);
   CHECK(st.nonfinite == 0);
   CHECK(st.energy_violations == 0);
+  CHECK(st.negative_dissipation_steps == 0);
+  CHECK(st.bad_contact_states == 0);
   CHECK(st.worst_balance_error < 1e-9);
+  CHECK(st.passivity_violations == 0);
+  CHECK(st.rejected < n / 5 + 1);
 }
 
 // Debug helper (hidden): PM_FUZZ_SEED=<n> [PM_FUZZ_DOUBLE=1] test_fuzz "[.debug]"
@@ -325,16 +444,19 @@ static void trace_seed(std::uint64_t seed) {
       const pm::ContactSolve sol =
           pm::solve_contact(cl.contact_law(c), st.start_compression, st.free_increment, st.half_T_b, 1.0 / fs,
                             st.warm_start, 200);
-      WARN("  replay with 200 iterations: converged " << sol.converged << " after " << sol.iterations << " F "
-                                                      << sol.force);
+      WARN("  replay with 200 iterations (others' final forces): converged "
+           << sol.converged << " after " << sol.iterations << " F " << sol.force << " (applied " << st.force
+           << ")");
     }
   };
   const double e0 = cl.energy();
-  double w_in = 0.0, gross_cum = 0.0, worst = 0.0, prev_g = 0.0;
+  double w_in = 0.0, gross_cum = 0.0, worst = 0.0, prev_g = 0.0, input_rounding = 0.0;
   int printed = 0;
   for (int k = 0; k < 48000 && printed < 8; ++k) {
+    bool impulse = false;
     for (const auto& in : sc.inputs) {
       if (in.step != k) continue;
+      impulse = true;
       if (in.to_string)
         cl.external_string_effort(in.owner, in.port, in.effort);
       else
@@ -347,14 +469,15 @@ static void trace_seed(std::uint64_t seed) {
     replay(k);
     w_in += au.ext_work;
     gross_cum += au.gross_work;
-    const double excess = (ea - e0 - w_in) / (e0 + std::fmax(w_in, 0.0) + gross_cum + 1e-30);
+    const double denom = step_scale(eb, ea, au, prev_g);
+    if (impulse)
+      input_rounding += EnergyBound<T>::impulse_rounding((ea - eb) - (au.ext_work - au.dissipated), denom);
+    const double ratio = EnergyBound<T>::ratio(ea, e0, w_in, gross_cum, input_rounding);
     bool conv = true;
     for (int c = 0; c < cl.contacts(); ++c) conv = conv && cl.contact_state(c).converged;
-    const double berr = std::fabs((ea - eb) - (au.ext_work - au.dissipated)) /
-                        std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
-                                  std::fmax(std::fmax(au.gross_work, prev_g), 1e-30));
+    const double berr = std::fabs((ea - eb) - (au.ext_work - au.dissipated)) / denom;
     prev_g = au.gross_work;
-    if (conv && berr > 1e-9 && printed < 8) {
+    if ((conv && berr > 1e-9) || au.contact_actual_dissipated_min < -1e-9 * denom) {
       ++printed;
       if (printed == 1) {
         for (std::size_t b = 0; b < sc.banks.size(); ++b)
@@ -377,12 +500,13 @@ static void trace_seed(std::uint64_t seed) {
                " act=" + std::to_string(st.active) + " it=" + std::to_string(st.iterations) + "]";
       }
       WARN("balance step " << k << ": rel " << berr << " E " << eb << " -> " << ea << " ext " << au.ext_work
-                           << " diss " << au.dissipated << " cdiss " << au.contact_dissipated
-                           << " constraint " << au.constraint_work << " gross " << au.gross_work
+                           << " diss " << au.dissipated << " cdiss " << au.contact_dissipated << " actual "
+                           << au.contact_actual_dissipated << " (min " << au.contact_actual_dissipated_min
+                           << ") constraint " << au.constraint_work << " gross " << au.gross_work
                            << " prediction " << au.prediction_error << cs2);
     }
-    if (excess > 2.0 * worst && excess > 1e-4) {
-      worst = excess;
+    if (ratio > 2.0 * worst && ratio > 0.1) {
+      worst = ratio;
       ++printed;
       std::string cs;
       for (int c = 0; c < cl.contacts(); ++c) {
@@ -398,17 +522,17 @@ static void trace_seed(std::uint64_t seed) {
       }
       WARN("step " << k << ": E " << eb << " -> " << ea << " ext " << au.ext_work << " W_in " << w_in
                    << " gross " << au.gross_work << " diss " << au.dissipated << " cdiss "
-                   << au.contact_dissipated << " constraint " << au.constraint_work << " excess " << excess
-                   << cs);
+                   << au.contact_dissipated << " constraint " << au.constraint_work << " excess " << ratio
+                   << " of the bound" << cs);
     }
   }
 }
 
 TEST_CASE("fuzz single seed trace", "[.debug]") {
-  const char* seed_env = std::getenv("PM_FUZZ_SEED");
+  const char* seed_env = env_value("PM_FUZZ_SEED");
   REQUIRE(seed_env != nullptr);
   const std::uint64_t seed = std::strtoull(seed_env, nullptr, 0);
-  if (std::getenv("PM_FUZZ_DOUBLE") != nullptr)
+  if (env_value("PM_FUZZ_DOUBLE") != nullptr)
     trace_seed<double>(seed);
   else
     trace_seed<float>(seed);

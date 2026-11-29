@@ -64,7 +64,8 @@ struct ContactRun {
   double max_balance = 0.0;  ///< per-step balance (T3)
   /// max (E - E0 - W) / (1e-9 (E0 + W+) + 100 eps sum G): T4's double energy bound, < 1
   double worst_excess = 0.0;
-  double min_passivity = 0.0;  ///< most negative per-contact F dd - dV over the step scale
+  double min_passivity = 0.0;    ///< most negative per-contact F dd - dV over the step scale
+  double min_dissipation = 0.0;  ///< most negative booked step dissipation over the step scale
   /// Active contacts: the scalar problem in ContactState (the other contacts' final
   /// forces) solved again, against the force applied.
   double max_replay_error = 0.0;
@@ -105,6 +106,7 @@ ContactRun run_contacts(pm::Cluster<double>& cl, int n, Push push) {
   r.failures = cl.newton_failures();
   r.max_balance = audit.max_rel_error;
   r.min_passivity = audit.min_rel_contact_dissipation;
+  r.min_dissipation = audit.min_rel_dissipation;
   return r;
 }
 
@@ -113,6 +115,7 @@ void check_contact_run(const ContactRun& r) {
   CHECK(r.max_balance < 1e-9);
   CHECK(r.worst_excess < 1.0);
   CHECK(r.min_passivity > -1e-12);
+  CHECK(r.min_dissipation > -1e-12);  // the balance alone accepts energy booked as negative dissipation
   CHECK(r.bad_inactive == 0);
   CHECK(r.max_replay_error < 1e-8);
   CHECK(r.active_steps > 0);
@@ -362,6 +365,7 @@ TEST_CASE("hammer bouncing off a rigid wall: restitution and energy", "[contact]
     }
     CHECK(audit.max_rel_error < 1e-12);
     CHECK(audit.min_rel_contact_dissipation > -1e-12);
+    CHECK(audit.min_rel_dissipation > -1e-12);
     CHECK(cl.newton_failures() == 0);
   }
 }
