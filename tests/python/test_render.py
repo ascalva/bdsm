@@ -127,10 +127,11 @@ def test_hq_telemetry_records_its_sample_rate(tmp_path: Path) -> None:
     assert contact_hq == pytest.approx(contact_1x, rel=0.05)  # read at fs it was 2x too long
 
 
-def test_pmrender_rejects_a_sample_rate_outside_the_schema_range(tmp_path: Path) -> None:
-    proc = pmrender(str(C4_SCENE), "--fs", "8000", "--out", str(tmp_path / "x.wav"))
+@pytest.mark.parametrize("fs", [8000, 0, 400000])
+def test_pmrender_rejects_a_sample_rate_outside_the_schema_range(tmp_path: Path, fs: int) -> None:
+    proc = pmrender(str(C4_SCENE), "--fs", str(fs), "--out", str(tmp_path / "x.wav"))
     assert proc.returncode == 2
-    assert "--fs must be 22050..384000 Hz, got 8000" in proc.stderr
+    assert f"--fs must be 22050..384000 Hz, got {fs}" in proc.stderr
 
 
 def test_pmrender_reports_an_invalid_scene(tmp_path: Path) -> None:

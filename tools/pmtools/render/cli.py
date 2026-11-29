@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         scene = load_scene(args.scene)
     except SceneError as e:
         parser.error(f"{args.scene}: {e}")
-    fs = args.fs or int(scene.get("render", {}).get("fs", 48000))
+    fs = args.fs if args.fs is not None else int(scene.get("render", {}).get("fs", 48000))
     if not FS_RANGE_HZ[0] <= fs <= FS_RANGE_HZ[1]:
         parser.error(f"--fs must be {FS_RANGE_HZ[0]}..{FS_RANGE_HZ[1]} Hz, got {fs}")
     audio, telemetry = render_scene(scene, args.midi, fs, hq=args.hq, duration_s=args.duration)
