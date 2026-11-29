@@ -10,3 +10,13 @@ function(pm_add_test name)
 endfunction()
 
 pm_add_test(test_rt test_rt.cpp)
+pm_add_test(test_modal_bank test_modal_bank.cpp)
+pm_add_test(test_cluster test_cluster.cpp)
+pm_add_test(test_realtime test_realtime.cpp)
+
+# T4: the discovered tests run 1000 scenes; fuzz-full runs the 10000 DESIGN.md asks for.
+add_executable(test_fuzz test_fuzz.cpp)
+target_link_libraries(test_fuzz PRIVATE pm::core pm_warnings Catch2::Catch2WithMain)
+catch_discover_tests(test_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
+add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
+set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10000" LABELS "fuzz-full")

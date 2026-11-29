@@ -1,6 +1,7 @@
 # ADR-0001: Numerical core
 
-- Status: proposed (awaiting review; implementation of M1 and M2 follows it)
+- Status: proposed (awaiting review; M1 and M2 implemented against it, with the
+  amendments marked "amended during M1")
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -86,12 +87,29 @@ c_q = \frac{T\Omega^2}{\Delta}, \qquad
 y_0 = \frac{T}{m\Delta}.
 $$
 
-This is the **delta form**: $c_v$ and $c_q$ are small numbers stored with full relative
-precision, and the update adds a small increment to $v$. Storing $1 - c_v$ instead (a
-direct-form coefficient near 1) would cost the float32 build its decay accuracy for
-long-ringing low modes: with $T_{60} = 30$ s at 48 kHz, $\sigma T \approx 4.8\cdot10^{-6}$, and a
-coefficient near 1 rounded to float32 carries an absolute error of about $6\cdot10^{-8}$, a
-1% error in $\sigma$. In delta form the coefficient error is $6\cdot10^{-8}$ *relative*.
+This is the **delta form**: the update adds a small increment to $v$. Storing $1 - c_v$
+instead (a direct-form coefficient near 1) would cost the float32 build its decay
+accuracy for long-ringing low modes: with $T_{60} = 30$ s at 48 kHz,
+$\sigma T \approx 4.8\cdot10^{-6}$, and a coefficient near 1 rounded to float32 carries an
+absolute error of about $6\cdot10^{-8}$, a 1% error in $\sigma$.
+
+**Decay-separated form (amended during M1).** The plain delta form still fails near
+Nyquist: there $c_v \to 2$ and the decay is again a small difference of $O(1)$ numbers
+(T1 measured a 2.4% $T_{60}$ error at 20 kHz, $T_{60} = 60$ s, float32). The update
+matrix has $\det = 1 - c_v + \tfrac{T}{2}c_q = r^2$, so the banks store
+$\delta = c_v - \tfrac{T}{2}c_q = 1 - r^2$ instead of $c_v$ and advance
+
+$$
+v^+ = v - c_q\left(q + \tfrac{T}{2}v\right) - \delta\,v + y_0 u, \qquad
+q^+ = q + \tfrac{T}{2}(v + v^+).
+$$
+
+This is the same trapezoidal update, but now $\det = 1 - \delta$ exactly for *any*
+rounding of $T/2$ and $c_q$: the per-step decay depends only on $\delta$, a small number
+with full relative precision ($\delta = -\mathrm{expm1}(-2\sigma T)$ for a resonant pair,
+$1 - z_1 z_2$ in general). Measured after the change: worst $T_{60}$ error 0.06% and worst
+frequency error 0.0005 cent over 20 Hz to 0.45 fs, $T_{60}$ 0.05-60 s, at 44.1, 48 and
+96 kHz in float32.
 
 ### 2.2 Pole matching
 
@@ -122,6 +140,7 @@ $1 + a_1 + a_2 = p$, $1 - a_2 = s - p$, $1 - a_1 + a_2 = 4 - 2s + p$, and
 $$
 \Delta = \frac{4}{4 - 2s + p}, \quad
 c_v = s - \frac{p}{2}, \quad
+\delta = s - p, \quad
 c_q = \frac{p}{T}, \quad
 y_0 = \frac{T(4 - 2s + p)}{4m}, \quad
 \Omega^2 = \frac{p\,\Delta}{T^2}, \quad
@@ -463,11 +482,25 @@ $\Phi$ is non-decreasing in $\Delta d$ (the secant slope of the convex $V$ rises
 and the damping factor keeps it monotone), so $R$ is strictly increasing with a unique
 root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\Delta d_\text{free}))$.
 
-- Warm start from the previous step's force, clipped into the bracket.
+- Warm start from the previous step's force, linearly extrapolated from the last two
+  steps (amended during M1), clipped into the bracket.
 - Safeguarded Newton: a step that leaves the bracket is replaced by bisection, and the
   bracket shrinks with the sign of $R$.
+- **Two step variables (amended during M1).** With $\kappa = \tfrac{T}{2}b\,\Phi'$: if
+  $\kappa \le 1$ (soft, the piano's regime) the step is Newton on $R$ in $F$. If
+  $\kappa > 1$ (stiff) it is Newton on $\log\Phi(x) - \log F(x)$ in $\log x$, where
+  $x = d + \Delta d_\text{free} - \tfrac{T}{2}bF$ is the end compression. In $F$ a stiff power
+  law converges only linearly, by a factor of about $1 - 1/\alpha$ per step, whenever the
+  free prediction overshoots; in $\log x$ the power law is nearly linear. The T4 fuzz
+  found this (about 50 000 non-convergences in 98 double-precision scenes; zero after).
 - At most 6 iterations; converged when $|F_{k+1} - F_k| \le 10^{-9}\max(F_{k+1}, F_\text{tiny})$.
-  On non-convergence keep the last iterate and count the event (tests require zero).
+  On non-convergence the solver returns the **passive** end of the bracket, judged at
+  the returned force: the upper end if the contact is still compressing there
+  ($F \ge \Phi \ge F_\text{el}$), the lower end if it is releasing there
+  ($F \le \Phi \le F_\text{el}$), else the force that leaves $d$ unchanged (no work). The
+  contact therefore never creates energy, converged or not. DESIGN.md says "keep the
+  last iterate"; the last iterate can create energy (the fuzz found a scene that blew
+  up), so this is a proposed change. The event is still counted; T3 requires zero.
 - Active set: if $d \le 0$ and $d + \Delta d_\text{free} \le 0$, then $R(0) = 0$ exactly and
   the contact is skipped.
 - Several active contacts (unisons on one hammer, simultaneous hammers): block
@@ -514,8 +547,17 @@ $$
 $$
 
 T3 requires $\epsilon_k < 10^{-9}$ in double builds; T2 requires
-$|H^k - H^0|/H^0 < 10^{-7}$ over 10 s for a lossless network after the input stops. The
-denominator makes "relative" well defined when the network is near rest. Release builds
+$|H^k - H^0|/H^0 < 10^{-7}$ over 10 s for a lossless network after the input stops.
+
+**Normalization (amended during M1).** The denominator also includes the gross port work
+of this step and the previous one, $G_k = T\sum_p |e_p|\max(|f_p|, |f_{\text{free},p}|, |f^+_p|)$
+over every bank port. Rounding in a junction solve is proportional to the efforts and
+flows it handles, not to the stored energy, and the two can differ by fifteen orders of
+magnitude: the fuzz found a 100 N impulse on a rigidly grounded port, where the stored
+energy was $10^{-39}$ J and the (cancelling) external and constraint work $10^{-24}$ J.
+The previous step enters because a rigid junction projects away that step's rounding
+residual. The T4 energy bound uses the same idea:
+$H^k \le H^0 + W_{0..k}$ is checked relative to $H^0 + W_{0..k} + \sum G$. Release builds
 keep a cheap per-bank energy estimate, updated at control rate, for sleep and the safety
 monitor.
 
@@ -605,3 +647,12 @@ marked as an interpretation.
 17. **Hammer width.** A point contact excites every mode up to the cap. A real hammer is
     1-2 cm wide, which low-passes the excitation. A width-averaged port weight is an easy
     addition (one parameter). Not in M2 unless requested.
+18. **Newton fallback (found by the T4 fuzz).** DESIGN.md says "on non-convergence keep the
+    last iterate". The last iterate can create energy; one fuzz scene blew up that way.
+    Proposal: return the passive end of the bracket (section 5.4), which keeps every
+    contact passive whether or not Newton converged. The event is still counted.
+19. **T4 and Newton counts.** The random contacts span regimes far stiffer and faster than
+    any instrument; at 6 iterations about 0.03% of their contact steps miss $10^{-9}$.
+    T4 therefore reports Newton non-convergences instead of failing on them (its pass
+    conditions in DESIGN.md are finiteness and the energy bound, which the passive
+    fallback guarantees); T3, on the hammer, requires zero.

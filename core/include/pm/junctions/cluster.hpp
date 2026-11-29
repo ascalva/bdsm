@@ -1,0 +1,922 @@
+#pragma once
+// Cluster: banks, Craig-Bampton strings attached to host ports, and junctions between
+// solver ports, solved together every sample with no unit delay. ADR-0001 sections 3-6.
+//
+// Per step:
+//   1. free passes; strings' hybrid terms (R0, ftilde)
+//   2. host elimination with no junction efforts: Delta0 = M (f_free - f) - MY R0
+//   3. solver-port free flows phi; linear junctions lambda0 = A^-1 (C phi - r)
+//   4. contacts: a = C_C phi - W lambda0, Newton on F (M2), lambda = lambda0 - K F
+//   5. efforts e_S = -C_L^T lambda - C_C^T F, host Delta, string deltas and reactions
+//   6. apply everything; junction states advance with the actual flows
+//
+// All solver math is double; banks run in T. Configuration and prepare() run off the
+// audio thread (or at control rate); step() never allocates.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "pm/config.hpp"
+#include "pm/junctions/contact.hpp"
+#include "pm/la/dense.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/rt/arena.hpp"
+
+namespace pm {
+
+/// One entry of a junction's constraint row: coefficient on a solver port's flow.
+struct Term {
+  int port = 0;
+  double coeff = 1.0;
+};
+
+enum class JunctionKind : std::uint8_t { rigid, spring_damper };
+
+/// Energy bookkeeping for one step (filled by step<true>).
+struct ClusterAudit {
+  double dissipated = 0.0;       ///< banks, dampers, contacts, sleep discards
+  double ext_work = 0.0;         ///< work done by external efforts
+  double constraint_work = 0.0;  ///< power absorbed by rigid junctions (rounding level)
+  double contact_dissipated = 0.0;
+  double gross_work = 0.0;  ///< sum over ports of T |e| |f|: normalizes the balance error
+};
+
+/// Per-contact telemetry for the last step.
+struct ContactState {
+  double force = 0.0;        ///< step force F [N]
+  double compression = 0.0;  ///< d at the end of the step [m]
+  double rate = 0.0;         ///< compression rate at the end of the step [m/s]
+  int iterations = 0;        ///< Newton iterations used this step
+  bool active = false;       ///< in the active set this step
+  bool converged = true;     ///< Newton met the tolerance this step
+  // Inputs of the last scalar solve (diagnostics):
+  double start_compression = 0.0;
+  double free_increment = 0.0;
+  double half_T_b = 0.0;
+  double warm_start = 0.0;
+};
+
+template <class T>
+class Cluster {
+ public:
+  struct Capacity {
+    int banks = 4;
+    int strings = 4;
+    int ports = 16;       ///< solver ports
+    int junctions = 16;   ///< linear junctions
+    int contacts = 4;     ///< Hunt-Crossley contacts
+    int terms = 64;       ///< total constraint-row entries
+    int host_ports = 16;  ///< total host ports across hosts
+  };
+
+  static constexpr int kMaxBankPorts = ModalBank<T>::kMaxPorts;
+
+  static constexpr std::size_t max4(std::size_t a, std::size_t b, std::size_t c, std::size_t d) noexcept {
+    const std::size_t ab = a > b ? a : b;
+    const std::size_t cd = c > d ? c : d;
+    return ab > cd ? ab : cd;
+  }
+
+  static std::size_t required_bytes(const Capacity& c) noexcept {
+    const auto P = static_cast<std::size_t>(c.ports);
+    const auto J = static_cast<std::size_t>(c.junctions);
+    const auto C = static_cast<std::size_t>(c.contacts);
+    const auto H = static_cast<std::size_t>(c.host_ports);
+    const auto B = static_cast<std::size_t>(c.banks);
+    const auto S = static_cast<std::size_t>(c.strings);
+    const auto mx = max4(P, J, C, H);
+    std::size_t bytes = Arena::bytes_for<ModalBank<T>*>(B) + Arena::bytes_for<StringSlot>(S) +
+                        Arena::bytes_for<PortSlot>(P) + Arena::bytes_for<JunctionSlot>(J) +
+                        Arena::bytes_for<ContactSlot>(C) +
+                        Arena::bytes_for<Term>(static_cast<std::size_t>(c.terms)) +
+                        Arena::bytes_for<HostSlot>(B) + Arena::bytes_for<int>(H) +
+                        Arena::bytes_for<double>(B * kMaxBankPorts) * 2 +  // bank ext, bank efforts
+                        Arena::bytes_for<double>(S * kMaxBankPorts) * 2;   // string ext, string efforts
+    bytes += Arena::bytes_for<double>(P * P);                              // Yeff
+    bytes += Arena::bytes_for<double>(J * J);                              // A (factored)
+    bytes += Arena::bytes_for<double>(C * J) * 2;                          // W, K
+    bytes += Arena::bytes_for<double>(C * C);                              // B
+    bytes += Arena::bytes_for<double>(H * H) * 3;                          // Y_H, M, MY blocks
+    bytes += Arena::bytes_for<double>(H) * 6;                              // Z_H, rhs, R0H, Delta0, Delta, ge
+    bytes += Arena::bytes_for<double>(P) * 4;                              // phi, f_start, f_end, e_S
+    bytes += Arena::bytes_for<double>(J) * 3;                              // lambda, rhs, frel
+    bytes += Arena::bytes_for<double>(C) * 4;                              // F, a, dd_free, scratch
+    bytes += Arena::bytes_for<double>(mx * mx) + Arena::bytes_for<int>(mx);  // prepare scratch
+    return bytes;
+  }
+
+  Status init(Arena& arena, const Capacity& cap, double fs) noexcept {
+    cap_ = cap;
+    fs_ = fs;
+    T_ = 1.0 / fs;
+    const auto P = static_cast<std::size_t>(cap.ports);
+    const auto J = static_cast<std::size_t>(cap.junctions);
+    const auto C = static_cast<std::size_t>(cap.contacts);
+    const auto H = static_cast<std::size_t>(cap.host_ports);
+    const auto B = static_cast<std::size_t>(cap.banks);
+    const auto S = static_cast<std::size_t>(cap.strings);
+    const auto mx = max4(P, J, C, H);
+    banks_ = arena.alloc<ModalBank<T>*>(B);
+    strings_ = arena.alloc<StringSlot>(S);
+    ports_ = arena.alloc<PortSlot>(P);
+    junctions_ = arena.alloc<JunctionSlot>(J);
+    contacts_ = arena.alloc<ContactSlot>(C);
+    terms_ = arena.alloc<Term>(static_cast<std::size_t>(cap.terms));
+    hosts_ = arena.alloc<HostSlot>(B);
+    host_port_list_ = arena.alloc<int>(H);
+    bank_ext_ = arena.alloc<double>(B * kMaxBankPorts);
+    bank_eff_ = arena.alloc<double>(B * kMaxBankPorts);
+    str_ext_ = arena.alloc<double>(S * kMaxBankPorts);
+    str_eff_ = arena.alloc<double>(S * kMaxBankPorts);
+    Yeff_ = arena.alloc<double>(P * P);
+    A_ = arena.alloc<double>(J * J);
+    W_ = arena.alloc<double>(C * J);
+    K_ = arena.alloc<double>(C * J);
+    Bc_ = arena.alloc<double>(C * C);
+    YH_ = arena.alloc<double>(H * H);
+    M_ = arena.alloc<double>(H * H);
+    MY_ = arena.alloc<double>(H * H);
+    ZH_ = arena.alloc<double>(H);
+    rhs_h_ = arena.alloc<double>(H);
+    R0H_ = arena.alloc<double>(H);
+    delta0_ = arena.alloc<double>(H);
+    delta_ = arena.alloc<double>(H);
+    ge_ = arena.alloc<double>(H);
+    phi_ = arena.alloc<double>(P);
+    f_start_ = arena.alloc<double>(P);
+    f_end_ = arena.alloc<double>(P);
+    e_S_ = arena.alloc<double>(P);
+    lambda_ = arena.alloc<double>(J);
+    rhs_j_ = arena.alloc<double>(J);
+    frel_ = arena.alloc<double>(J);
+    F_ = arena.alloc<double>(C);
+    a_c_ = arena.alloc<double>(C);
+    ddf_ = arena.alloc<double>(C);
+    cscr_ = arena.alloc<double>(C);
+    scratch_ = arena.alloc<double>(mx * mx);
+    iscratch_ = arena.alloc<int>(mx);
+    if (arena.failed()) return Status::out_of_memory;
+    return Status::ok;
+  }
+
+  // ---------------------------------------------------------------- topology
+
+  /// Add a plain or host bank. Returns its index, or -1 if full.
+  int add_bank(ModalBank<T>* bank) noexcept {
+    if (n_banks_ >= cap_.banks || bank == nullptr) return -1;
+    banks_[static_cast<std::size_t>(n_banks_)] = bank;
+    prepared_ = false;
+    return n_banks_++;
+  }
+
+  /// Attach a Craig-Bampton string to (host_bank, host_port) with weight w; host_bank -1
+  /// leaves its boundary fixed. Returns the string index, or -1 if full.
+  int add_string(CBString<T>* s, int host_bank = -1, int host_port = 0, double weight = 1.0) noexcept {
+    if (n_strings_ >= cap_.strings || s == nullptr) return -1;
+    if (host_bank >= n_banks_ ||
+        (host_bank >= 0 && host_port >= banks_[static_cast<std::size_t>(host_bank)]->ports()))
+      return -1;
+    strings_[static_cast<std::size_t>(n_strings_)] = StringSlot{s, host_bank, host_port, weight, -1};
+    prepared_ = false;
+    return n_strings_++;
+  }
+
+  /// Solver port on a bank port. Returns its id, or -1.
+  int bank_port(int bank, int port) noexcept { return add_port(0, bank, port); }
+  /// Solver port on a string's interior port. Returns its id, or -1.
+  int string_port(int string, int interior_port) noexcept { return add_port(1, string, interior_port); }
+
+  int add_rigid(std::span<const Term> terms) noexcept {
+    return add_junction(JunctionKind::rigid, terms, 0.0, 0.0);
+  }
+  int add_spring_damper(std::span<const Term> terms, double stiffness_n_m, double damping_kg_s) noexcept {
+    if (!(stiffness_n_m >= 0.0) || !(damping_kg_s >= 0.0) || !(stiffness_n_m + damping_kg_s > 0.0)) return -1;
+    return add_junction(JunctionKind::spring_damper, terms, stiffness_n_m, damping_kg_s);
+  }
+
+  /// Hunt-Crossley contact on a constraint row (relative flow = compression rate).
+  int add_contact(std::span<const Term> terms, const ContactLaw& law) noexcept {
+    if (n_contacts_ >= cap_.contacts || !law.valid()) return -1;
+    const int first = push_terms(terms);
+    if (first < 0) return -1;
+    contacts_[static_cast<std::size_t>(n_contacts_)] =
+        ContactSlot{law, first, static_cast<int>(terms.size()), 0.0, 0.0, 0.0, ContactState{}};
+    prepared_ = false;
+    return n_contacts_++;
+  }
+
+  /// Change a spring-damper's parameters (control rate). Call prepare() afterwards.
+  void set_spring_damper(int j, double k, double c) noexcept {
+    JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+    js.k = k;
+    js.c = c;
+    prepared_ = false;
+  }
+  /// Change a contact's law (control rate, no re-prepare needed).
+  void set_contact_law(int c, const ContactLaw& law) noexcept {
+    contacts_[static_cast<std::size_t>(c)].law = law;
+  }
+  /// Set a contact's compression state (for example to place a hammer at rest).
+  void set_contact_compression(int c, double d) noexcept {
+    contacts_[static_cast<std::size_t>(c)].d = d;
+    contacts_[static_cast<std::size_t>(c)].state.compression = d;
+  }
+
+  /// Recompute every control-rate matrix: host inverses, effective admittance,
+  /// junction factorization, contact Schur complement. Allocation-free.
+  Status prepare() noexcept {
+    for (int b = 0; b < n_banks_; ++b) {
+      ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];
+      if (!bank->prepared()) bank->prepare();
+    }
+    for (int s = 0; s < n_strings_; ++s) {
+      if (Status st = strings_[static_cast<std::size_t>(s)].s->prepare(); st != Status::ok) return st;
+    }
+    if (Status st = build_hosts(); st != Status::ok) return st;
+    build_effective_admittance();
+    if (Status st = factor_junctions(); st != Status::ok) return st;
+    build_contact_matrices();
+    prepared_ = true;
+    return Status::ok;
+  }
+
+  // ---------------------------------------------------------------- per sample
+
+  /// Known effort for the next step on a bank port (summed if called twice).
+  void external_bank_effort(int bank, int port, double e) noexcept PM_NONBLOCKING {
+    bank_ext_[static_cast<std::size_t>(bank) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
+  }
+  /// Known effort for the next step on a string's interior port.
+  void external_string_effort(int string, int port, double e) noexcept PM_NONBLOCKING {
+    str_ext_[static_cast<std::size_t>(string) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
+  }
+
+  template <bool Audit = false>
+  void step() noexcept PM_NONBLOCKING {
+    free_phase();
+    host_free_phase();
+    solve_phase();
+    apply_phase<Audit>();
+    if (++tick_ >= kControlPeriod) {
+      tick_ = 0;
+      double discarded = 0.0;
+      for (int b = 0; b < n_banks_; ++b) discarded += banks_[static_cast<std::size_t>(b)]->control_tick();
+      for (int s = 0; s < n_strings_; ++s)
+        discarded += strings_[static_cast<std::size_t>(s)].s->bank().control_tick();
+      if constexpr (Audit) audit_.dissipated += discarded;
+    }
+  }
+
+  // ---------------------------------------------------------------- queries
+
+  [[nodiscard]] bool prepared() const noexcept { return prepared_; }
+  [[nodiscard]] double fs() const noexcept { return fs_; }
+  [[nodiscard]] const ClusterAudit& last_audit() const noexcept { return audit_; }
+  [[nodiscard]] int contacts() const noexcept { return n_contacts_; }
+  [[nodiscard]] const ContactState& contact_state(int c) const noexcept {
+    return contacts_[static_cast<std::size_t>(c)].state;
+  }
+  [[nodiscard]] const ContactLaw& contact_law(int c) const noexcept {
+    return contacts_[static_cast<std::size_t>(c)].law;
+  }
+  [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
+  [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return newton_iterations_; }
+  [[nodiscard]] double junction_force(int j) const noexcept { return lambda_[static_cast<std::size_t>(j)]; }
+  [[nodiscard]] double junction_extension(int j) const noexcept {
+    return junctions_[static_cast<std::size_t>(j)].x;
+  }
+  /// Solver-port flow at the end of the last step.
+  [[nodiscard]] double port_flow(int p) const noexcept { return f_end_[static_cast<std::size_t>(p)]; }
+  /// Effective instantaneous admittance between two solver ports (after string elimination).
+  [[nodiscard]] double effective_admittance(int p, int q) const noexcept {
+    return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
+                 static_cast<std::size_t>(q)];
+  }
+  /// Force a string exerted on its host during the last step (the host received -w R).
+  [[nodiscard]] double string_reaction(int s) const noexcept {
+    return strings_[static_cast<std::size_t>(s)].reaction;
+  }
+
+  /// Total stored energy: banks, strings (with boundary terms), springs, contacts.
+  [[nodiscard]] double energy() const noexcept {
+    double e = 0.0;
+    for (int b = 0; b < n_banks_; ++b) e += banks_[static_cast<std::size_t>(b)]->energy();
+    for (int s = 0; s < n_strings_; ++s) e += strings_[static_cast<std::size_t>(s)].s->energy();
+    for (int j = 0; j < n_junctions_; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      if (js.kind == JunctionKind::spring_damper) e += 0.5 * js.k * js.x * js.x;
+    }
+    for (int c = 0; c < n_contacts_; ++c) {
+      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      e += cs.law.potential(cs.d);
+    }
+    return e;
+  }
+
+ private:
+  struct StringSlot {
+    CBString<T>* s = nullptr;
+    int host = -1;
+    int host_port = 0;
+    double w = 1.0;
+    int hidx = -1;  // index into host_port_list_ (global), -1 if unattached
+    double reaction = 0.0;
+  };
+  struct PortSlot {
+    std::uint8_t kind = 0;  // 0 bank, 1 string
+    std::int16_t owner = 0;
+    std::int16_t port = 0;
+    int hidx = -1;  // bank port on a host: global host-port index
+  };
+  struct JunctionSlot {
+    JunctionKind kind = JunctionKind::rigid;
+    int first = 0;
+    int count = 0;
+    double k = 0.0;
+    double c = 0.0;
+    double g = 0.0;  // kT/4 + c/2
+    double x = 0.0;  // relative displacement (spring-damper state)
+  };
+  struct ContactSlot {
+    ContactLaw law;
+    int first = 0;
+    int count = 0;
+    double d = 0.0;        // compression at the start of the step
+    double F_prev = 0.0;   // force of the previous step
+    double F_prev2 = 0.0;  // force two steps ago (linear extrapolation of the warm start)
+    ContactState state;
+  };
+  struct HostSlot {
+    int bank = -1;
+    int first = 0;  // into host_port_list_ (bank port numbers); global host-port index = first + local
+    int count = 0;
+  };
+
+  int add_port(std::uint8_t kind, int owner, int port) noexcept {
+    if (n_ports_ >= cap_.ports) return -1;
+    if (kind == 0) {
+      if (owner < 0 || owner >= n_banks_ || port < 0 ||
+          port >= banks_[static_cast<std::size_t>(owner)]->ports())
+        return -1;
+    } else {
+      if (owner < 0 || owner >= n_strings_ || port < 0 ||
+          port >= strings_[static_cast<std::size_t>(owner)].s->interior_ports())
+        return -1;
+    }
+    ports_[static_cast<std::size_t>(n_ports_)] =
+        PortSlot{kind, static_cast<std::int16_t>(owner), static_cast<std::int16_t>(port), -1};
+    prepared_ = false;
+    return n_ports_++;
+  }
+
+  int push_terms(std::span<const Term> terms) noexcept {
+    if (terms.empty() || n_terms_ + static_cast<int>(terms.size()) > cap_.terms) return -1;
+    for (const Term& t : terms)
+      if (t.port < 0 || t.port >= n_ports_) return -1;
+    const int first = n_terms_;
+    for (const Term& t : terms) terms_[static_cast<std::size_t>(n_terms_++)] = t;
+    return first;
+  }
+
+  int add_junction(JunctionKind kind, std::span<const Term> terms, double k, double c) noexcept {
+    if (n_junctions_ >= cap_.junctions) return -1;
+    const int first = push_terms(terms);
+    if (first < 0) return -1;
+    junctions_[static_cast<std::size_t>(n_junctions_)] =
+        JunctionSlot{kind, first, static_cast<int>(terms.size()), k, c, 0.0, 0.0};
+    prepared_ = false;
+    return n_junctions_++;
+  }
+
+  [[nodiscard]] double& Y(int p, int q) noexcept {
+    return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
+                 static_cast<std::size_t>(q)];
+  }
+  [[nodiscard]] double Yc(int p, int q) const noexcept {
+    return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
+                 static_cast<std::size_t>(q)];
+  }
+  [[nodiscard]] std::size_t hh(int a, int b) const noexcept {
+    return static_cast<std::size_t>(a) * static_cast<std::size_t>(cap_.host_ports) +
+           static_cast<std::size_t>(b);
+  }
+
+  Status build_hosts() noexcept {
+    n_hosts_ = 0;
+    int used = 0;
+    for (int s = 0; s < n_strings_; ++s) strings_[static_cast<std::size_t>(s)].hidx = -1;
+    for (int p = 0; p < n_ports_; ++p) ports_[static_cast<std::size_t>(p)].hidx = -1;
+    for (int b = 0; b < n_banks_; ++b) {
+      bool has_strings = false;
+      for (int s = 0; s < n_strings_; ++s)
+        has_strings = has_strings || strings_[static_cast<std::size_t>(s)].host == b;
+      if (!has_strings) continue;
+      HostSlot hs{b, used, 0};
+      auto add_hport = [&](int bank_port) -> int {
+        for (int i = 0; i < hs.count; ++i)
+          if (host_port_list_[static_cast<std::size_t>(hs.first + i)] == bank_port) return hs.first + i;
+        if (used >= cap_.host_ports) return -1;
+        host_port_list_[static_cast<std::size_t>(used)] = bank_port;
+        ++hs.count;
+        return used++;
+      };
+      for (int s = 0; s < n_strings_; ++s) {
+        StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+        if (ss.host != b) continue;
+        ss.hidx = add_hport(ss.host_port);
+        if (ss.hidx < 0) return Status::out_of_memory;
+      }
+      for (int p = 0; p < n_ports_; ++p) {
+        PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+        if (ps.kind != 0 || ps.owner != b) continue;
+        ps.hidx = add_hport(ps.port);
+        if (ps.hidx < 0) return Status::out_of_memory;
+      }
+      hosts_[static_cast<std::size_t>(n_hosts_++)] = hs;
+    }
+    n_hport_ = used;
+    // Per host: Y_H, Z_H, M = (I + Y_H Z_H)^-1 and MY = M Y_H. Blocks live in the
+    // global host-port index space; cross-host entries stay zero.
+    for (int a = 0; a < n_hport_; ++a) {
+      ZH_[static_cast<std::size_t>(a)] = 0.0;
+      for (int b2 = 0; b2 < n_hport_; ++b2) {
+        YH_[hh(a, b2)] = 0.0;
+        M_[hh(a, b2)] = 0.0;
+        MY_[hh(a, b2)] = 0.0;
+      }
+    }
+    for (int s = 0; s < n_strings_; ++s) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.hidx >= 0) ZH_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.w * ss.s->Z();
+    }
+    for (int h = 0; h < n_hosts_; ++h) {
+      const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(hs.bank)];
+      const int n = hs.count;
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+          YH_[hh(hs.first + i, hs.first + j)] =
+              bank.Y0(host_port_list_[static_cast<std::size_t>(hs.first + i)],
+                      host_port_list_[static_cast<std::size_t>(hs.first + j)]);
+      // LU of (I + Y Z), then solve for M (identity columns) and MY.
+      double* a = scratch_.data();
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+          a[i * n + j] = (i == j ? 1.0 : 0.0) +
+                         YH_[hh(hs.first + i, hs.first + j)] * ZH_[static_cast<std::size_t>(hs.first + j)];
+      if (!la::lu_factor(a, n, iscratch_.data())) return Status::unstable;
+      for (int col = 0; col < n; ++col) {
+        double* x = rhs_h_.data();
+        for (int i = 0; i < n; ++i) x[i] = (i == col) ? 1.0 : 0.0;
+        la::lu_solve(a, iscratch_.data(), n, x);
+        for (int i = 0; i < n; ++i) M_[hh(hs.first + i, hs.first + col)] = x[i];
+        for (int i = 0; i < n; ++i) x[i] = YH_[hh(hs.first + i, hs.first + col)];
+        la::lu_solve(a, iscratch_.data(), n, x);
+        for (int i = 0; i < n; ++i) MY_[hh(hs.first + i, hs.first + col)] = x[i];
+      }
+      // Symmetrize MY against rounding (it is symmetric in exact arithmetic).
+      for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) {
+          const double avg =
+              0.5 * (MY_[hh(hs.first + i, hs.first + j)] + MY_[hh(hs.first + j, hs.first + i)]);
+          MY_[hh(hs.first + i, hs.first + j)] = avg;
+          MY_[hh(hs.first + j, hs.first + i)] = avg;
+        }
+    }
+    return Status::ok;
+  }
+
+  // Effective admittance among solver ports (ADR-0001 section 3.5).
+  void build_effective_admittance() noexcept {
+    for (int p = 0; p < n_ports_; ++p)
+      for (int q = 0; q < n_ports_; ++q) Y(p, q) = 0.0;
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& a = ports_[static_cast<std::size_t>(p)];
+      for (int q = p; q < n_ports_; ++q) {
+        const PortSlot& b = ports_[static_cast<std::size_t>(q)];
+        double y = 0.0;
+        if (a.kind == 0 && b.kind == 0) {
+          if (a.hidx >= 0 && b.hidx >= 0) {
+            y = MY_[hh(a.hidx, b.hidx)];
+          } else if (a.owner == b.owner) {
+            y = banks_[static_cast<std::size_t>(a.owner)]->Y0(a.port, b.port);
+          }
+        } else if (a.kind == 1 && b.kind == 1) {
+          const StringSlot& sa = strings_[static_cast<std::size_t>(a.owner)];
+          const StringSlot& sb = strings_[static_cast<std::size_t>(b.owner)];
+          if (a.owner == b.owner) y = sa.s->bank().Y0(a.port, b.port);
+          if (sa.hidx >= 0 && sb.hidx >= 0)
+            y += sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w * sb.s->G(b.port);
+        } else {
+          const PortSlot& sp = a.kind == 1 ? a : b;  // string port
+          const PortSlot& bp = a.kind == 1 ? b : a;  // bank port
+          const StringSlot& ss = strings_[static_cast<std::size_t>(sp.owner)];
+          if (ss.hidx >= 0 && bp.hidx >= 0) y = -ss.s->G(sp.port) * ss.w * MY_[hh(ss.hidx, bp.hidx)];
+        }
+        Y(p, q) = y;
+        Y(q, p) = y;
+      }
+    }
+  }
+
+  [[nodiscard]] double row_dot(int first, int count,
+                               std::span<const double> v) const noexcept PM_NONBLOCKING {
+    double s = 0.0;
+    for (int t = 0; t < count; ++t) {
+      const Term& tm = terms_[static_cast<std::size_t>(first + t)];
+      s += tm.coeff * v[static_cast<std::size_t>(tm.port)];
+    }
+    return s;
+  }
+
+  // C_a Yeff C_b^T for two constraint rows.
+  [[nodiscard]] double row_y_row(int fa, int ca, int fb, int cb) const noexcept {
+    double s = 0.0;
+    for (int i = 0; i < ca; ++i) {
+      const Term& ti = terms_[static_cast<std::size_t>(fa + i)];
+      for (int j = 0; j < cb; ++j) {
+        const Term& tj = terms_[static_cast<std::size_t>(fb + j)];
+        s += ti.coeff * Yc(ti.port, tj.port) * tj.coeff;
+      }
+    }
+    return s;
+  }
+
+  Status factor_junctions() noexcept {
+    const int J = n_junctions_;
+    for (int j = 0; j < J; ++j) {
+      JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      js.g = js.kind == JunctionKind::spring_damper ? 0.25 * js.k * T_ + 0.5 * js.c : 0.0;
+    }
+    for (int i = 0; i < J; ++i) {
+      const JunctionSlot& ji = junctions_[static_cast<std::size_t>(i)];
+      for (int j = 0; j < J; ++j) {
+        const JunctionSlot& jj = junctions_[static_cast<std::size_t>(j)];
+        double v = row_y_row(ji.first, ji.count, jj.first, jj.count);
+        if (i == j && ji.kind == JunctionKind::spring_damper) v += 1.0 / ji.g;
+        A_[static_cast<std::size_t>(i) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = v;
+      }
+    }
+    if (J > 0 && !la::cholesky_factor(A_.data(), J)) return Status::invalid_argument;  // redundant rigid set
+    return Status::ok;
+  }
+
+  void build_contact_matrices() noexcept {
+    const int J = n_junctions_;
+    const int C = n_contacts_;
+    // W = C_C Y C_L^T (C x J); K = A^-1 C_L Y C_C^T (J x C, stored row-major as C x J transposed).
+    for (int c = 0; c < C; ++c) {
+      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      double* col = rhs_j_.data();
+      for (int j = 0; j < J; ++j) {
+        const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+        const double w = row_y_row(cs.first, cs.count, js.first, js.count);
+        W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = w;
+        col[j] = w;  // C_L Y C_C^T column c (symmetric Yeff)
+      }
+      if (J > 0) la::cholesky_solve(A_.data(), J, col);
+      for (int j = 0; j < J; ++j)
+        K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = col[j];
+    }
+    // B = C_C Y C_C^T - W K
+    for (int c = 0; c < C; ++c) {
+      const ContactSlot& ci = contacts_[static_cast<std::size_t>(c)];
+      for (int d = 0; d < C; ++d) {
+        const ContactSlot& cd = contacts_[static_cast<std::size_t>(d)];
+        double b = row_y_row(ci.first, ci.count, cd.first, cd.count);
+        for (int j = 0; j < J; ++j)
+          b -= W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
+               K_[static_cast<std::size_t>(d) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)];
+        Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(d)] = b;
+      }
+    }
+  }
+
+  // ---- step phases
+
+  void free_phase() noexcept PM_NONBLOCKING {
+    for (int b = 0; b < n_banks_; ++b)
+      banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+    for (int s = 0; s < n_strings_; ++s) {
+      CBString<T>* str = strings_[static_cast<std::size_t>(s)].s;
+      // ext efforts only on interior ports; the beta slot stays zero.
+      double* ext = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
+      ext[str->beta_port()] = 0.0;
+      str->bank().free_pass(ext);
+      str->hybrid_free();
+    }
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      f_start_[static_cast<std::size_t>(p)] =
+          ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_now(ps.port)
+                       : strings_[static_cast<std::size_t>(ps.owner)].s->flow_now(ps.port);
+    }
+  }
+
+  void host_free_phase() noexcept PM_NONBLOCKING {
+    for (int g = 0; g < n_hport_; ++g) {
+      R0H_[static_cast<std::size_t>(g)] = 0.0;
+    }
+    for (int s = 0; s < n_strings_; ++s) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.hidx >= 0) R0H_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.s->R0();
+    }
+    for (int h = 0; h < n_hosts_; ++h) {
+      const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(hs.bank)];
+      for (int i = 0; i < hs.count; ++i) {
+        const int port = host_port_list_[static_cast<std::size_t>(hs.first + i)];
+        rhs_h_[static_cast<std::size_t>(hs.first + i)] = bank.flow_free(port) - bank.flow_now(port);
+      }
+      for (int i = 0; i < hs.count; ++i) {
+        double d = 0.0;
+        for (int j = 0; j < hs.count; ++j) {
+          d += M_[hh(hs.first + i, hs.first + j)] * rhs_h_[static_cast<std::size_t>(hs.first + j)];
+          d -= MY_[hh(hs.first + i, hs.first + j)] * R0H_[static_cast<std::size_t>(hs.first + j)];
+        }
+        delta0_[static_cast<std::size_t>(hs.first + i)] = d;
+      }
+    }
+    // Free solver-port flows.
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      double phi = 0.0;
+      if (ps.kind == 0) {
+        const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(ps.owner)];
+        phi = ps.hidx >= 0 ? bank.flow_now(ps.port) + delta0_[static_cast<std::size_t>(ps.hidx)]
+                           : bank.flow_free(ps.port);
+      } else {
+        const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
+        phi = ss.s->ftilde(ps.port);
+        if (ss.hidx >= 0) phi -= ss.s->G(ps.port) * ss.w * delta0_[static_cast<std::size_t>(ss.hidx)];
+      }
+      phi_[static_cast<std::size_t>(p)] = phi;
+    }
+  }
+
+  void solve_phase() noexcept PM_NONBLOCKING {
+    const int J = n_junctions_;
+    // Linear junctions with contact forces zero: lambda0 = A^-1 (C phi - r).
+    for (int j = 0; j < J; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      const double cphi = row_dot(js.first, js.count, phi_);
+      const double frel = row_dot(js.first, js.count, f_start_);
+      frel_[static_cast<std::size_t>(j)] = frel;
+      const double r = js.kind == JunctionKind::spring_damper ? -(js.k * js.x / js.g + frel) : 0.0;
+      rhs_j_[static_cast<std::size_t>(j)] = cphi - r;
+    }
+    if (J > 0) la::cholesky_solve(A_.data(), J, rhs_j_.data());
+    for (int j = 0; j < J; ++j) lambda_[static_cast<std::size_t>(j)] = rhs_j_[static_cast<std::size_t>(j)];
+
+    solve_contacts();
+
+    // Solver-port efforts.
+    for (int p = 0; p < n_ports_; ++p) e_S_[static_cast<std::size_t>(p)] = 0.0;
+    for (int j = 0; j < J; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      double lam = lambda_[static_cast<std::size_t>(j)];
+      for (int c = 0; c < n_contacts_; ++c)
+        lam -= K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
+               F_[static_cast<std::size_t>(c)];
+      lambda_[static_cast<std::size_t>(j)] = lam;
+      for (int t = 0; t < js.count; ++t) {
+        const Term& tm = terms_[static_cast<std::size_t>(js.first + t)];
+        e_S_[static_cast<std::size_t>(tm.port)] -= tm.coeff * lam;
+      }
+    }
+    for (int c = 0; c < n_contacts_; ++c) {
+      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      const double F = F_[static_cast<std::size_t>(c)];
+      if (F == 0.0) continue;
+      for (int t = 0; t < cs.count; ++t) {
+        const Term& tm = terms_[static_cast<std::size_t>(cs.first + t)];
+        e_S_[static_cast<std::size_t>(tm.port)] -= tm.coeff * F;
+      }
+    }
+  }
+
+  // Hunt-Crossley contacts: active set, block Gauss-Seidel over contacts, safeguarded
+  // scalar Newton per contact (ADR-0001 section 5.4).
+  void solve_contacts() noexcept PM_NONBLOCKING {
+    const int C = n_contacts_;
+    const int J = n_junctions_;
+    if (C == 0) return;
+    for (int c = 0; c < C; ++c) {
+      ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      double a = row_dot(cs.first, cs.count, phi_);
+      for (int j = 0; j < J; ++j)
+        a -= W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
+             lambda_[static_cast<std::size_t>(j)];
+      a_c_[static_cast<std::size_t>(c)] = a;
+      const double rate0 = row_dot(cs.first, cs.count, f_start_);
+      ddf_[static_cast<std::size_t>(c)] = 0.5 * T_ * (rate0 + a);  // free compression increment
+      cs.state.iterations = 0;
+      cs.state.active = false;
+      // Warm start: linear extrapolation of the last two forces (solve_contact clips it
+      // into the bracket), or the last force when the contact just opened or closed.
+      const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : cs.F_prev;
+      F_[static_cast<std::size_t>(c)] =
+          (cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0) ? std::fmax(extrap, 0.0) : 0.0;
+    }
+    constexpr int kMaxSweeps = 8;
+    for (int sweep = 0; sweep < kMaxSweeps; ++sweep) {
+      bool all_converged = true;
+      double max_change = 0.0;
+      for (int c = 0; c < C; ++c) {
+        ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+        // Free increment including the other contacts' current forces.
+        double ddf = ddf_[static_cast<std::size_t>(c)];
+        for (int d = 0; d < C; ++d)
+          if (d != c)
+            ddf -=
+                0.5 * T_ *
+                Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(d)] *
+                F_[static_cast<std::size_t>(d)];
+        const double old = F_[static_cast<std::size_t>(c)];
+        if (cs.d <= 0.0 && cs.d + ddf <= 0.0) {  // open and cannot close this step
+          F_[static_cast<std::size_t>(c)] = 0.0;
+          max_change = std::fmax(max_change, old != 0.0 ? 1.0 : 0.0);
+          continue;
+        }
+        cs.state.active = true;
+        const double b =
+            Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(c)];
+        cs.state.start_compression = cs.d;
+        cs.state.free_increment = ddf;
+        cs.state.half_T_b = 0.5 * T_ * b;
+        cs.state.warm_start = old;
+        const ContactSolve sol = solve_contact(cs.law, cs.d, ddf, 0.5 * T_ * b, T_, old);
+        cs.state.converged = sol.converged;
+        cs.state.iterations += sol.iterations;
+        newton_iterations_ += static_cast<std::uint64_t>(sol.iterations);
+        if (!sol.converged) all_converged = false;
+        max_change =
+            std::fmax(max_change, std::fabs(sol.force - old) / std::fmax(std::fabs(sol.force), 1e-12));
+        F_[static_cast<std::size_t>(c)] = sol.force;
+      }
+      if (C == 1 || max_change <= 1e-9) {
+        if (!all_converged) ++newton_failures_;
+        break;
+      }
+      if (sweep == kMaxSweeps - 1) ++newton_failures_;
+    }
+  }
+
+  template <bool Audit>
+  void apply_phase() noexcept PM_NONBLOCKING {
+    // Host deltas with the solved efforts.
+    for (int g = 0; g < n_hport_; ++g) ge_[static_cast<std::size_t>(g)] = 0.0;
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      const double e = e_S_[static_cast<std::size_t>(p)];
+      if (e == 0.0) continue;
+      if (ps.kind == 0 && ps.hidx >= 0) {
+        ge_[static_cast<std::size_t>(ps.hidx)] += e;  // junction effort at a host port
+      } else if (ps.kind == 1) {
+        const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
+        if (ss.hidx >= 0) ge_[static_cast<std::size_t>(ss.hidx)] -= ss.w * ss.s->G(ps.port) * e;
+      }
+    }
+    for (int h = 0; h < n_hosts_; ++h) {
+      const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      for (int i = 0; i < hs.count; ++i) {
+        double d = delta0_[static_cast<std::size_t>(hs.first + i)];
+        for (int j = 0; j < hs.count; ++j)
+          d += MY_[hh(hs.first + i, hs.first + j)] * ge_[static_cast<std::size_t>(hs.first + j)];
+        delta_[static_cast<std::size_t>(hs.first + i)] = d;
+      }
+    }
+    // Per-bank effort buffers start with solver-port efforts at bank ports.
+    for (int b = 0; b < n_banks_; ++b)
+      for (int k = 0; k < kMaxBankPorts; ++k)
+        bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
+    for (int s = 0; s < n_strings_; ++s)
+      for (int k = 0; k < kMaxBankPorts; ++k)
+        str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      const double e = e_S_[static_cast<std::size_t>(p)];
+      if (ps.kind == 0)
+        bank_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] +=
+            e;
+      else
+        str_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] += e;
+    }
+    // Strings: delta, reaction, apply; their reactions load the hosts.
+    double ext_work = 0.0;
+    double dissipated = 0.0;
+    double gross = 0.0;
+    for (int s = 0; s < n_strings_; ++s) {
+      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
+      const double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
+      ss.reaction = ss.s->reaction(e_int, delta);
+      if (ss.host >= 0)
+        bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
+                  static_cast<std::size_t>(ss.host_port)] -= ss.w * ss.reaction;
+      const double vb0 = ss.s->v_b();
+      ss.s->template apply<Audit>(e_int, delta);
+      if constexpr (Audit) {
+        const BankStepAudit& au = ss.s->bank().last_audit();
+        dissipated += au.dissipated;
+        gross +=
+            au.gross_work + T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(vb0), std::fabs(ss.s->v_b()));
+        // External work at interior ports includes the constraint-mode motion psi * vbar_b.
+        const double vbbar = 0.5 * (vb0 + ss.s->v_b());
+        double ext_psi = 0.0;
+        for (int i = 0; i < ss.s->interior_ports(); ++i)
+          ext_psi += ss.s->bank().external_effort(i) * ss.s->psi(i);
+        ext_work += au.ext_work + T_ * ext_psi * vbbar;
+      }
+    }
+    for (int b = 0; b < n_banks_; ++b) {
+      ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];
+      bank->template apply<Audit>(&bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+      if constexpr (Audit) {
+        dissipated += bank->last_audit().dissipated;
+        ext_work += bank->last_audit().ext_work;
+        gross += bank->last_audit().gross_work;
+      }
+    }
+    // Actual end-of-step solver-port flows; junction and contact states advance with them.
+    for (int p = 0; p < n_ports_; ++p) {
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      f_end_[static_cast<std::size_t>(p)] =
+          ps.kind == 0 ? banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port)
+                       : strings_[static_cast<std::size_t>(ps.owner)].s->flow_end(ps.port);
+    }
+    double constraint_work = 0.0;
+    for (int j = 0; j < n_junctions_; ++j) {
+      JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      const double frel1 = row_dot(js.first, js.count, f_end_);
+      const double fbar = 0.5 * (frel_[static_cast<std::size_t>(j)] + frel1);
+      if (js.kind == JunctionKind::spring_damper) {
+        js.x += T_ * fbar;
+        if constexpr (Audit) dissipated += T_ * js.c * fbar * fbar;
+      } else if constexpr (Audit) {
+        constraint_work += T_ * lambda_[static_cast<std::size_t>(j)] * fbar;
+      }
+    }
+    double contact_diss = 0.0;
+    for (int c = 0; c < n_contacts_; ++c) {
+      ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      const double rate0 = row_dot(cs.first, cs.count, f_start_);
+      const double rate1 = row_dot(cs.first, cs.count, f_end_);
+      const double dd = 0.5 * T_ * (rate0 + rate1);
+      const double F = F_[static_cast<std::size_t>(c)];
+      if constexpr (Audit) contact_diss += cs.law.step_dissipation(cs.d, cs.d + dd, T_);
+      cs.d += dd;
+      cs.F_prev2 = cs.F_prev;
+      cs.F_prev = F;
+      cs.state.force = F;
+      cs.state.compression = cs.d;
+      cs.state.rate = rate1;
+    }
+    for (int b = 0; b < n_banks_; ++b)
+      for (int k = 0; k < kMaxBankPorts; ++k)
+        bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
+    for (int s = 0; s < n_strings_; ++s)
+      for (int k = 0; k < kMaxBankPorts; ++k)
+        str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
+    if constexpr (Audit) {
+      audit_.dissipated = dissipated + contact_diss;
+      audit_.contact_dissipated = contact_diss;
+      audit_.ext_work = ext_work;
+      audit_.constraint_work = constraint_work;
+      audit_.gross_work = gross;
+    }
+  }
+
+  Capacity cap_;
+  double fs_ = 48000.0;
+  double T_ = 1.0 / 48000.0;
+  int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
+  int n_hosts_ = 0, n_hport_ = 0;
+  int tick_ = 0;
+  bool prepared_ = false;
+  std::uint64_t newton_failures_ = 0;
+  std::uint64_t newton_iterations_ = 0;
+  ClusterAudit audit_;
+
+  std::span<ModalBank<T>*> banks_;
+  std::span<StringSlot> strings_;
+  std::span<PortSlot> ports_;
+  std::span<JunctionSlot> junctions_;
+  std::span<ContactSlot> contacts_;
+  std::span<Term> terms_;
+  std::span<HostSlot> hosts_;
+  std::span<int> host_port_list_;
+  std::span<double> bank_ext_, bank_eff_, str_ext_, str_eff_;
+  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, M_, MY_;
+  std::span<double> ZH_, rhs_h_, R0H_, delta0_, delta_, ge_;
+  std::span<double> phi_, f_start_, f_end_, e_S_;
+  std::span<double> lambda_, rhs_j_, frel_;
+  std::span<double> F_, a_c_, ddf_, cscr_;
+  std::span<double> scratch_;
+  std::span<int> iscratch_;
+};
+
+}  // namespace pm

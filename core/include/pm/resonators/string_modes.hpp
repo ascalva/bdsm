@@ -1,0 +1,91 @@
+#pragma once
+// Stiff string with hinged ends: mode table and Craig-Bampton matrices.
+// DESIGN.md "Piano assembly / Strings"; ADR-0001 section 3.1.
+//
+//   f_n = n f0 sqrt(1 + B n^2),  f0 = sqrt(T/mu) / (2L),  B = pi^3 E d^4 / (64 T L^2)
+//   sigma_n = b1 + b2 omega_n^2
+//   phi_n = sin(n pi x / L), m_n = mu L / 2, M_qb,n = mu L (-1)^(n+1) / (n pi)
+//   M_bb = mu L / 3, K_bb = T / L, psi = x / L
+
+#include <cmath>
+#include <span>
+
+#include "pm/config.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
+
+namespace pm {
+
+struct StringPhysics {
+  double length_m = 0.62;            ///< speaking length L
+  double core_diameter_m = 1.05e-3;  ///< d (sets the bending stiffness)
+  double density_kg_m3 = 7850.0;     ///< core material density
+  double youngs_pa = 2.0e11;         ///< core Young's modulus E
+  double tension_n = 700.0;          ///< T
+  double winding_mass_kg_m = 0.0;    ///< extra mass per length of a winding (0 for plain strings)
+  double b1 = 0.5;                   ///< frequency-independent loss [1/s]
+  double b2 = 1.0e-9;                ///< frequency-dependent loss [s]
+  double max_freq_hz = 16000.0;      ///< keep modes below min(max_freq_hz, 0.45 fs)
+  int max_modes = 96;                ///< mode cap per polarization
+};
+
+/// Linear density mu [kg/m]: core plus winding.
+double string_mu(const StringPhysics& s) noexcept;
+/// Fundamental of the flexible string f0 [Hz].
+double string_f0(const StringPhysics& s) noexcept;
+/// Inharmonicity coefficient B.
+double string_inharmonicity(const StringPhysics& s) noexcept;
+/// Frequency of mode n (1-based) [Hz].
+double string_mode_freq(const StringPhysics& s, int n) noexcept;
+/// Decay rate of mode n [1/s].
+double string_mode_decay(const StringPhysics& s, int n) noexcept;
+/// Number of modes kept at sample rate fs.
+int string_mode_count(const StringPhysics& s, double fs) noexcept;
+/// Tension that tunes the flexible string to f0_hz with the given geometry.
+double string_tension_for_f0(const StringPhysics& s, double f0_hz) noexcept;
+
+/// Fill a ModalBank with the string's modes and point weights sin(n pi x_i) at
+/// positions x_i (fractions of L) for ports 0..positions.size()-1.
+template <class T>
+Status configure_string_modes(ModalBank<T>& bank, const StringPhysics& s,
+                              std::span<const double> positions) noexcept {
+  const double mu = string_mu(s);
+  const double m_n = 0.5 * mu * s.length_m;
+  const int n_modes = bank.modes();
+  if (static_cast<int>(positions.size()) > bank.ports()) return Status::invalid_argument;
+  for (int k = 0; k < n_modes; ++k) {
+    const int n = k + 1;
+    ModeCoeffs c;
+    const Status st =
+        design_resonant_mode(string_mode_freq(s, n), string_mode_decay(s, n), m_n, bank.fs(), c);
+    if (st != Status::ok) return st;
+    bank.set_mode(k, c);
+    for (std::size_t i = 0; i < positions.size(); ++i)
+      bank.set_weight(static_cast<int>(i), k, std::sin(n * 3.14159265358979323846 * positions[i]));
+  }
+  return Status::ok;
+}
+
+/// Configure a Craig-Bampton string: modes, interior weights at positions (fractions of
+/// L), the beta coupling weights and the boundary constants. Calls prepare().
+template <class T>
+Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
+                           std::span<const double> positions) noexcept {
+  if (static_cast<int>(positions.size()) != str.interior_ports()) return Status::invalid_argument;
+  ModalBank<T>& bank = str.bank();
+  if (Status st = configure_string_modes(bank, s, positions); st != Status::ok) return st;
+  const double mu = string_mu(s);
+  const double L = s.length_m;
+  constexpr double kPi = 3.14159265358979323846;
+  for (int k = 0; k < bank.modes(); ++k) {
+    const int n = k + 1;
+    const double sign = (n % 2 == 1) ? 1.0 : -1.0;
+    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * kPi));
+  }
+  str.set_boundary(mu * L / 3.0, s.tension_n / L);
+  for (std::size_t i = 0; i < positions.size(); ++i) str.set_psi(static_cast<int>(i), positions[i]);
+  return str.prepare();
+}
+
+}  // namespace pm

@@ -1,5 +1,7 @@
 # pm_core: dependency-free C++20. No JUCE, no exceptions, no RTTI.
 add_library(pm_core STATIC
+  src/mode_design.cpp
+  src/string_modes.cpp
   src/version.cpp
 )
 add_library(pm::core ALIAS pm_core)
