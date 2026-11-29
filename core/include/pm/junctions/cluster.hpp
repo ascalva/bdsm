@@ -715,6 +715,7 @@ class Cluster {
       ddf_[static_cast<std::size_t>(c)] = 0.5 * T_ * (rate0 + a);  // free compression increment
       cs.state.iterations = 0;
       cs.state.active = false;
+      cs.state.converged = true;
       // Warm start: linear extrapolation of the last two forces (solve_contact clips it
       // into the bracket), or the last force when the contact just opened or closed.
       const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : cs.F_prev;
@@ -790,12 +791,15 @@ class Cluster {
       }
     }
     // Per-bank effort buffers start with solver-port efforts at bank ports.
-    for (int b = 0; b < n_banks_; ++b)
-      for (int k = 0; k < kMaxBankPorts; ++k)
-        bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
-    for (int s = 0; s < n_strings_; ++s)
-      for (int k = 0; k < kMaxBankPorts; ++k)
-        str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
+    // Clear only the slots each component uses.
+    for (int b = 0; b < n_banks_; ++b) {
+      double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
+      for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
+    }
+    for (int s = 0; s < n_strings_; ++s) {
+      double* e = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
+      for (int k = 0, n = strings_[static_cast<std::size_t>(s)].s->interior_ports(); k < n; ++k) e[k] = 0.0;
+    }
     for (int p = 0; p < n_ports_; ++p) {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
       const double e = e_S_[static_cast<std::size_t>(p)];
@@ -875,12 +879,14 @@ class Cluster {
       cs.state.compression = cs.d;
       cs.state.rate = rate1;
     }
-    for (int b = 0; b < n_banks_; ++b)
-      for (int k = 0; k < kMaxBankPorts; ++k)
-        bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
-    for (int s = 0; s < n_strings_; ++s)
-      for (int k = 0; k < kMaxBankPorts; ++k)
-        str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts + static_cast<std::size_t>(k)] = 0.0;
+    for (int b = 0; b < n_banks_; ++b) {
+      double* e = &bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts];
+      for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
+    }
+    for (int s = 0; s < n_strings_; ++s) {
+      double* e = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
+      for (int k = 0, n = strings_[static_cast<std::size_t>(s)].s->interior_ports(); k < n; ++k) e[k] = 0.0;
+    }
     if constexpr (Audit) {
       audit_.dissipated = dissipated + contact_diss;
       audit_.contact_dissipated = contact_diss;

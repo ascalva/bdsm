@@ -51,7 +51,16 @@ void BM_ModalBank(benchmark::State& state) {
   state.counters["modes_per_sample_48k"] = benchmark::Counter(
       static_cast<double>(state.iterations()) * modes / 48000.0, benchmark::Counter::kIsRate);
 }
-BENCHMARK(BM_ModalBank<float>)->Args({16, 2})->Args({48, 2})->Args({96, 3})->Args({1024, 2})->Args({4096, 2});
+BENCHMARK(BM_ModalBank<float>)
+    ->Args({16, 2})
+    ->Args({48, 2})
+    ->Args({96, 1})
+    ->Args({96, 2})
+    ->Args({96, 3})
+    ->Args({96, 4})
+    ->Args({1024, 2})
+    ->Args({4096, 2})
+    ->Args({300, 16});
 BENCHMARK(BM_ModalBank<double>)->Args({48, 2})->Args({1024, 2});
 
 // Piano-scale bridge cluster: 230 strings x 2 polarizations on 16 segments of a 300-mode

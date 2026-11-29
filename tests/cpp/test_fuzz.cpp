@@ -37,6 +37,7 @@ struct FuzzStats {
   std::uint64_t worst_seed = 0;      // scene with the largest energy excess or balance error
   std::uint64_t newton_failures = 0;
   std::uint64_t contact_steps = 0;
+  std::uint64_t unconverged_steps = 0;
 };
 
 template <class T>
@@ -225,7 +226,17 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
     // stored energy, which can be tiny when constraints immobilize a forced port.
     const double scale = e0 + std::fmax(w_in, 0.0) + gross_cum + 1e-30;
     worst_excess = std::fmax(worst_excess, (ea - e0 - w_in) / scale);
+    bool all_converged = true;
+    for (int c = 0; c < cl.contacts(); ++c) all_converged = all_converged && cl.contact_state(c).converged;
+    if (!all_converged) ++st.unconverged_steps;
+    // The per-step balance holds where the contact law is met; a step whose Newton solve
+    // hit the iteration cap uses the passive fallback, which dissipates a little more
+    // than the law (checked by the energy bound instead).
     if constexpr (sizeof(T) == sizeof(double)) {
+      if (!all_converged) {
+        prev_gross = au.gross_work;
+        continue;
+      }
       const double err = (ea - eb) - (au.ext_work - au.dissipated);
       const double denom = std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
                                      std::fmax(std::fmax(au.gross_work, prev_gross), 1e-30));
@@ -281,7 +292,9 @@ TEST_CASE("T4 stability fuzz, float audio path", "[fuzz][T4]") {
 TEST_CASE("T4 stability fuzz, double with per-step balance", "[fuzz][T4]") {
   const int n = std::max(1, scene_count() / 10);
   const FuzzStats st = fuzz<double>(n, 0xd0b1e000ULL, 1.0);
-  WARN("T4 double: " << st.scenes << " scenes, worst per-step balance error " << st.worst_balance_error
+  WARN("T4 double: " << st.scenes << " scenes, worst per-step balance error (converged steps) "
+                     << st.worst_balance_error << ", " << st.unconverged_steps
+                     << " steps with an unconverged contact"
                      << ", worst excess " << st.worst_energy_excess << ", " << st.newton_failures
                      << " Newton failures, worst seed " << st.worst_seed);
   CHECK(st.nonfinite == 0);

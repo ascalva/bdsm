@@ -143,16 +143,26 @@ class ModalBank {
       asleep_ = false;  // state, dv and flows are zero: proceed normally
       quiet_ticks_ = 0;
     }
-    T* PM_RESTRICT dv = dv_.data();
-    const T* PM_RESTRICT q = q_.data();
-    const T* PM_RESTRICT v = v_.data();
-    const T* PM_RESTRICT dk = dk_.data();
-    const T* PM_RESTRICT cq = cq_.data();
-    const T h = half_T_;
-    for (std::size_t i = 0; i < N; ++i) dv[i] = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
-    add_efforts(ext_.data());
-    for (std::size_t a = 0; a < P; ++a)
-      flow_free_[a] = flow_now_[a] + static_cast<double>(simd::dot(w_[a].data(), dv, N));
+    bool has_ext = false;
+    for (std::size_t a = 0; a < P; ++a) has_ext = has_ext || ext_[a] != 0.0;
+    switch (p_) {
+      case 1:
+        has_ext ? free_loop<1, true>() : free_loop<1, false>();
+        break;
+      case 2:
+        has_ext ? free_loop<2, true>() : free_loop<2, false>();
+        break;
+      case 3:
+        has_ext ? free_loop<3, true>() : free_loop<3, false>();
+        break;
+      case 4:
+        has_ext ? free_loop<4, true>() : free_loop<4, false>();
+        break;
+      default:
+        free_generic(has_ext);
+        break;
+    }
+    (void)N;
     for (std::size_t a = 0; a < P; ++a) max_effort_ = std::fmax(max_effort_, std::fabs(ext_[a]));
   }
 
@@ -172,31 +182,27 @@ class ModalBank {
       asleep_ = false;
       quiet_ticks_ = 0;
     }
-    add_efforts(eff_.data());
-    T* PM_RESTRICT q = q_.data();
-    T* PM_RESTRICT v = v_.data();
-    const T* PM_RESTRICT dv = dv_.data();
-    const T ht = half_T_;
+    bool has_e = false;
+    for (std::size_t a = 0; a < P; ++a) has_e = has_e || eff_[a] != 0.0;
     double diss = 0.0;
-    if constexpr (Audit) {
-      const T* PM_RESTRICT d = diss_.data();
-      for (std::size_t i = 0; i < N; ++i) {
-        const T v0 = v[i];
-        const T v1 = v0 + dv[i];
-        q[i] += ht * (v0 + v1);
-        v[i] = v1;
-        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-        diss += static_cast<double>(d[i]) * vb * vb;
-      }
-    } else {
-      for (std::size_t i = 0; i < N; ++i) {
-        const T v0 = v[i];
-        const T v1 = v0 + dv[i];
-        q[i] += ht * (v0 + v1);
-        v[i] = v1;
-      }
+    switch (p_) {
+      case 1:
+        diss = has_e ? apply_loop<1, true, Audit>() : apply_loop<1, false, Audit>();
+        break;
+      case 2:
+        diss = has_e ? apply_loop<2, true, Audit>() : apply_loop<2, false, Audit>();
+        break;
+      case 3:
+        diss = has_e ? apply_loop<3, true, Audit>() : apply_loop<3, false, Audit>();
+        break;
+      case 4:
+        diss = has_e ? apply_loop<4, true, Audit>() : apply_loop<4, false, Audit>();
+        break;
+      default:
+        diss = apply_generic<Audit>(has_e);
+        break;
     }
-    for (std::size_t a = 0; a < P; ++a) flow_end_[a] = static_cast<double>(simd::dot(w_[a].data(), v, N));
+    (void)N;
     for (std::size_t a = 0; a < P; ++a) max_effort_ = std::fmax(max_effort_, std::fabs(eff_[a]));
     if constexpr (Audit) {
       BankStepAudit au;
@@ -295,6 +301,295 @@ class ModalBank {
   }
 
  private:
+  // ---- fused kernels: one pass over the modes for up to four ports ----
+  //
+  // Each loop works in chunks of simd::kLanes modes with independent per-lane partial
+  // sums, so compilers vectorize it without -ffast-math and the summation order (and
+  // hence every render) is fixed.
+
+  /// Accumulator lanes per port: eight for one or two ports, four above (register pressure).
+  template <int P>
+  static constexpr int lanes_for() noexcept {
+    return P <= 2 ? 8 : 4;
+  }
+
+  template <int L>
+  static double reduce_lanes(const T (&acc)[L]) noexcept {
+    if constexpr (L == 8) {
+      return static_cast<double>(((acc[0] + acc[1]) + (acc[2] + acc[3])) +
+                                 ((acc[4] + acc[5]) + (acc[6] + acc[7])));
+    } else {
+      return static_cast<double>((acc[0] + acc[1]) + (acc[2] + acc[3]));
+    }
+  }
+
+  // The kernels are static with restrict-qualified parameters: compilers honor restrict
+  // reliably only on function parameters, and without it the stores to dv, q and v
+  // block vectorization ("unsafe dependent memory operations").
+
+  template <int P, bool HasE>
+  static void free_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q, const T* PM_RESTRICT v,
+                          const T* PM_RESTRICT dk, const T* PM_RESTRICT cq, const T* PM_RESTRICT y0,
+                          const T* const* PM_RESTRICT wp, const T* PM_RESTRICT ep, T h,
+                          double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+    constexpr int L = lanes_for<P>();
+    const T* PM_RESTRICT w[P];
+    T e[P];
+    for (int a = 0; a < P; ++a) {
+      w[a] = wp[a];
+      e[a] = ep[a];
+    }
+    T acc[P][L] = {};
+    std::size_t i = 0;
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = -(cq[k] * (q[k] + h * v[k]) + dk[k] * v[k]);
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
+          d += y0[k] * u;
+        }
+        dv[k] = d;
+        for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * d;
+      }
+    }
+    for (int l = 0; i < N; ++i, ++l) {
+      T d = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+      if constexpr (HasE) {
+        T u = T(0);
+        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
+        d += y0[i] * u;
+      }
+      dv[i] = d;
+      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * d;
+    }
+    for (int a = 0; a < P; ++a) out[a] = reduce_lanes<L>(acc[a]);
+  }
+
+  template <int P, bool HasE, bool Audit>
+  static double apply_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
+                             const T* PM_RESTRICT y0, const T* PM_RESTRICT dsp,
+                             const T* const* PM_RESTRICT wp, const T* PM_RESTRICT ep, T h,
+                             double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+    constexpr int L = lanes_for<P>();
+    const T* PM_RESTRICT w[P];
+    T e[P];
+    for (int a = 0; a < P; ++a) {
+      w[a] = wp[a];
+      e[a] = ep[a];
+    }
+    T acc[P][L] = {};
+    double diss = 0.0;
+    std::size_t i = 0;
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = dv[k];
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
+          d += y0[k] * u;
+        }
+        const T v0 = v[k];
+        const T v1 = v0 + d;
+        q[k] += h * (v0 + v1);
+        v[k] = v1;
+        for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * v1;
+        if constexpr (Audit) {
+          const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+          diss += static_cast<double>(dsp[k]) * vb * vb;
+        }
+      }
+    }
+    for (int l = 0; i < N; ++i, ++l) {
+      T d = dv[i];
+      if constexpr (HasE) {
+        T u = T(0);
+        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
+        d += y0[i] * u;
+      }
+      const T v0 = v[i];
+      const T v1 = v0 + d;
+      q[i] += h * (v0 + v1);
+      v[i] = v1;
+      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
+      if constexpr (Audit) {
+        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+        diss += static_cast<double>(dsp[i]) * vb * vb;
+      }
+    }
+    for (int a = 0; a < P; ++a) out[a] = reduce_lanes<L>(acc[a]);
+    return diss;
+  }
+
+  template <int P, bool HasE>
+  void free_loop() noexcept PM_NONBLOCKING {
+    const T* wp[P];
+    T e[P];
+    double out[P];
+    for (int a = 0; a < P; ++a) {
+      wp[a] = w_[static_cast<std::size_t>(a)].data();
+      e[a] = static_cast<T>(ext_[static_cast<std::size_t>(a)]);
+    }
+    free_kernel<P, HasE>(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), dk_.data(),
+                         cq_.data(), y0_.data(), wp, e, half_T_, out);
+    for (int a = 0; a < P; ++a)
+      flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
+  }
+
+  template <int P, bool HasE, bool Audit>
+  double apply_loop() noexcept PM_NONBLOCKING {
+    const T* wp[P];
+    T e[P];
+    double out[P];
+    for (int a = 0; a < P; ++a) {
+      wp[a] = w_[static_cast<std::size_t>(a)].data();
+      e[a] = static_cast<T>(eff_[static_cast<std::size_t>(a)]);
+    }
+    const double diss =
+        apply_kernel<P, HasE, Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
+                                     y0_.data(), diss_.data(), wp, e, half_T_, out);
+    for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
+    return diss;
+  }
+
+  // ---- generic path (more than four ports, e.g. a 16-segment board) ----
+  // Vectorized passes: one for the free increment, one per block of four effort ports,
+  // one for the state update, one per block of four flow ports.
+
+  static void increment_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
+                               const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
+                               T h) noexcept PM_NONBLOCKING {
+    for (std::size_t i = 0; i < N; ++i) dv[i] = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+  }
+
+  template <int B>
+  static void effort_block_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
+                                  const T* const* PM_RESTRICT wp,
+                                  const T* PM_RESTRICT ep) noexcept PM_NONBLOCKING {
+    const T* PM_RESTRICT w[B];
+    T e[B];
+    for (int b = 0; b < B; ++b) {
+      w[b] = wp[b];
+      e[b] = ep[b];
+    }
+    for (std::size_t i = 0; i < N; ++i) {
+      T u = T(0);
+      for (int b = 0; b < B; ++b) u += w[b][i] * e[b];
+      dv[i] += y0[i] * u;
+    }
+  }
+
+  template <bool Audit>
+  static double update_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
+                              const T* PM_RESTRICT dsp, T h) noexcept PM_NONBLOCKING {
+    double diss = 0.0;
+    for (std::size_t i = 0; i < N; ++i) {
+      const T v0 = v[i];
+      const T v1 = v0 + dv[i];
+      q[i] += h * (v0 + v1);
+      v[i] = v1;
+      if constexpr (Audit) {
+        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+        diss += static_cast<double>(dsp[i]) * vb * vb;
+      }
+    }
+    return diss;
+  }
+
+  template <int B>
+  static void dot_block_kernel(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
+                               double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+    constexpr int L = 4;
+    const T* PM_RESTRICT w[B];
+    for (int b = 0; b < B; ++b) w[b] = wp[b];
+    T acc[B][L] = {};
+    std::size_t i = 0;
+    for (; i + L <= N; i += L)
+      for (int l = 0; l < L; ++l)
+        for (int b = 0; b < B; ++b)
+          acc[b][l] += w[b][i + static_cast<std::size_t>(l)] * x[i + static_cast<std::size_t>(l)];
+    for (int l = 0; i < N; ++i, ++l)
+      for (int b = 0; b < B; ++b) acc[b][l] += w[b][i] * x[i];
+    for (int b = 0; b < B; ++b) out[b] = reduce_lanes<L>(acc[b]);
+  }
+
+  void add_efforts_blocked(const double* e) noexcept PM_NONBLOCKING {
+    const auto N = static_cast<std::size_t>(n_);
+    const T* wp[4];
+    T eb[4];
+    int count = 0;
+    auto flush = [&]() noexcept PM_NONBLOCKING {
+      switch (count) {
+        case 1:
+          effort_block_kernel<1>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        case 2:
+          effort_block_kernel<2>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        case 3:
+          effort_block_kernel<3>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        case 4:
+          effort_block_kernel<4>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        default:
+          break;
+      }
+      count = 0;
+    };
+    for (int a = 0; a < p_; ++a) {
+      if (e[a] == 0.0) continue;
+      wp[count] = w_[static_cast<std::size_t>(a)].data();
+      eb[count] = static_cast<T>(e[a]);
+      if (++count == 4) flush();
+    }
+    flush();
+  }
+
+  void multi_dot(const T* PM_RESTRICT x, double* out) const noexcept PM_NONBLOCKING {
+    const auto N = static_cast<std::size_t>(n_);
+    const T* wp[4];
+    int a0 = 0;
+    for (; a0 + 4 <= p_; a0 += 4) {
+      for (int b = 0; b < 4; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
+      dot_block_kernel<4>(N, wp, x, out + a0);
+    }
+    const int rem = p_ - a0;
+    for (int b = 0; b < rem; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
+    switch (rem) {
+      case 1:
+        dot_block_kernel<1>(N, wp, x, out + a0);
+        break;
+      case 2:
+        dot_block_kernel<2>(N, wp, x, out + a0);
+        break;
+      case 3:
+        dot_block_kernel<3>(N, wp, x, out + a0);
+        break;
+      default:
+        break;
+    }
+  }
+
+  void free_generic(bool has_ext) noexcept PM_NONBLOCKING {
+    increment_kernel(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), dk_.data(), cq_.data(),
+                     half_T_);
+    if (has_ext) add_efforts_blocked(ext_.data());
+    multi_dot(dv_.data(), flow_free_.data());
+    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) flow_free_[a] += flow_now_[a];
+  }
+
+  template <bool Audit>
+  double apply_generic(bool has_e) noexcept PM_NONBLOCKING {
+    if (has_e) add_efforts_blocked(eff_.data());
+    const double diss = update_kernel<Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
+                                             diss_.data(), half_T_);
+    multi_dot(v_.data(), flow_end_.data());
+    return diss;
+  }
+
   void add_efforts(const double* e) noexcept PM_NONBLOCKING {
     const auto N = static_cast<std::size_t>(n_);
     T* PM_RESTRICT dv = dv_.data();
