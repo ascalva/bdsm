@@ -1,0 +1,26 @@
+# Build trees
+/build/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+
+# Renders for listening (see docs/PROGRESS.md)
+/artifacts/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Generated large tables (small ones are committed under tables/)
+/tables/generated/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

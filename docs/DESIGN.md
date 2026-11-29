@@ -1,0 +1,742 @@
+# Physical Modeling Engine — Design & Claude Code Brief
+
+Nov 29, 2026 · @Alberto Serrano-Calva
+
+## How to use this brief
+
+This doc is the source of truth for one physical-modeling engine that plays a prepared grand piano, a drum kit and wind instruments, with live MIDI, automation and external audio as an exciter. Hand it to Claude Code in four steps:
+
+1. Create an empty git repo. Export this doc as Markdown and save it as `docs/DESIGN.md`.
+2. Copy the CLAUDE.md block at the end of this doc into `CLAUDE.md` at the repo root.
+3. Start Claude Code in the repo and paste the kickoff prompt below.
+4. Review at each milestone stop: listen to the renders in `artifacts/` and answer the open questions in `PROGRESS.md`.
+
+### Kickoff prompt
+
+```text
+You are implementing a physical-modeling instrument engine and its plugins.
+docs/DESIGN.md is the source of truth; CLAUDE.md holds the working rules.
+Read both completely before writing code.
+
+Scope of this session: milestones M0, M1 and M2 only (DESIGN.md, "Milestones").
+
+Step 1 - before any code, write docs/adr/0001-numerical-core.md:
+- restate the port contract (effort/flow, flow_free, Y0) in your own words;
+- derive the per-mode update for the pole-matched bilinear discretization,
+  including flow_free and the instantaneous admittance y0 of a mode seen at a port;
+- derive the Craig-Bampton string-to-bridge coupling (fixed-interface modes plus
+  the static constraint mode) and the per-sample solve for strings on one bridge segment;
+- derive the discrete-gradient Hunt-Crossley contact and its Newton solve,
+  nested with the linear cluster solve;
+- list every question or disagreement with DESIGN.md. Do not silently deviate.
+
+Step 2 - implement M0, M1 and M2 with the tests their "definition of done" lists.
+Keep CI green. Commit in small steps.
+
+Step 3 - stop after M2. Update PROGRESS.md with what was built, test results,
+benchmark numbers, open questions, and the paths of these renders in artifacts/:
+- velocity ladder (MIDI velocity 10, 30, 50, 70, 90, 110, 127) on A0, C4 and C7:
+  single string with hammer and one bridge segment;
+- the same C4 ladder loudness-normalized, with spectrogram PNGs.
+Then wait for my review.
+```
+
+## Product summary
+
+One modal physics engine (`pm`) drives three instrument assemblies and an effect, all built from the same parts: resonators with ports, exciters, and junctions solved every sample. Nothing is sample playback; every sound is computed from physical parameters.
+
+**Goals**
+
+- Prepared grand piano: string tension and stiffness, soundboard wood type, lid open or closed, objects placed on any string, full pedals.
+- Percussion: kick, snare, toms, hi-hat, crash, ride and china cymbals, mallet percussion, hand drums.
+- Winds: single and double reeds, flutes and flue pipes, brass, pipe organ, and an 8-voice poly mode in the spirit of [Erica Synths Steampipe](https://www.ericasynths.lv/shop/synthesizers/steampipe).
+- Resonator mode: any assembly can take sidechain audio as its exciter.
+- Live play from MIDI and MPE; host automation and internal modulation of any parameter.
+- Dynamics come from physics: velocity sets one physical input, and nonlinearities make loud notes sound different, not just louder.
+- The DSP core also builds for a Cortex-M7 eurorack module (single-voice assemblies).
+
+**Non-goals for v1**
+
+- Sample playback, convolution with recorded instruments, learned timbre models.
+- AAX, iOS/AUv3, and Linux plugin distribution (Linux builds and tests run in CI only).
+- Room reverb beyond an optional simple feedback delay network.
+- A custom UI before M11; generic editors until then.
+
+**Settled decisions (change only through an approved ADR)**
+
+| Area | Decision |
+| --- | --- |
+| Synthesis method | Modal: every resonator is a bank of damped second-order modes. No waveguides or finite-difference grids in the core |
+| Interaction model | Ports exchange effort and flow (force and velocity, or pressure and volume flow). Every coupling is a junction solved each sample, with no unit delay inside a cluster |
+| Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive |
+| Boundary coupling | Craig-Bampton: fixed-interface modes plus static constraint modes |
+| Nonlinear contacts | Hunt-Crossley law in discrete-gradient form, solved by Newton; energy quadratisation (SAV) only as a later optimization |
+| Runtime structure | JSON scene graph, compiled off the audio thread into a flat execution plan, swapped in atomically |
+| Languages | Core: C++20 with no dependencies and no JUCE. Tools: Python 3.12 through pybind11 |
+| Plugin framework | JUCE 8 through CMake: VST3, AU, Standalone. CLAP later |
+| Precision | float32 in the audio path; double for coefficient math and tests |
+| Units | SI everywhere inside the core |
+
+## Engine architecture
+
+Heavy physics runs offline or on a background thread; the audio thread only runs a compiled plan.
+
+```text
+Off the audio thread
+  Python tools (FEM, bore impedance, calibration -> .pmt tables)
+    -> Scene graph (JSON: assembly, objects, params; tables referenced by hash)
+    -> Compiler (background: flat arrays, junction matrices, atomic swap)
+       == plan swap ==>
+Audio thread (compiled plan, solved every sample)
+  Control and sidechain (MIDI, MPE, host params, mod matrix, sidechain audio)
+    -> Exciters (hammer, stick, hand, brush, reed, lips, jet, bow, audio)
+    <-> Junction solver (all port efforts at once; Newton on active contacts)
+    <-> Resonators via ports (modal banks: strings, heads, plates, bars, bores, board)
+    -> Radiation and mics (per-mode weights per mic; lid, delays, air absorption)
+    -> Outputs (stereo and multi-outs; safety limiter)
+```
+
+Each sample, resonators predict their free flows, the junction solver sets every port effort at once, and the efforts are applied. Exciters feed efforts into the solver; resonators radiate to the mics.
+
+## Numerical core contract
+
+Every instrument is a network of linear modal resonators joined at ports and driven by exciters, solved each sample in three phases: free response, simultaneous junction solve, apply. Get this layer right first; every assembly is only data on top of it.
+
+**Vocabulary**
+
+- **Resonator**: a bank of modes. Strings, membranes, plates, bars, bores, air cavities, the soundboard and the case are all resonators.
+- **Port**: a point or weighted region of a resonator where it exchanges effort e and flow f. Mechanical ports use force \[N\] and velocity \[m/s\]; acoustic ports use pressure \[Pa\] and volume flow \[m^3/s\].
+- **Exciter**: a stateful element that turns port flows, its own state and control inputs into efforts (hammer, mallet, hand, brush, bow, reed, lips, jet, audio injection).
+- **Junction**: a constraint between ports: rigid, spring-damper, or gap contact. Linear junctions are precomputed; nonlinear ones are solved per sample.
+- **Cluster**: a set of ports linked by junctions and solved together.
+- **Plan**: the compiled, immutable execution form of a scene.
+
+**Mode model**
+
+Each mode n of a resonator obeys the equation below, and a port's flow is the weighted sum of modal velocities, f\_p = sum over n of w\_pn times dq\_n/dt.
+
+```latex
+\ddot q_n + 2\sigma_n \dot q_n + \omega_n^2 q_n = \frac{1}{m_n}\sum_p w_{pn}\, e_p
+```
+
+- w\_pn is the mode shape at the port: sin(n pi x / L) for a point on a string, J\_m(j\_mn r / a) cos(m theta) for a point on a membrane, the shape's area integral for a volume port.
+- m\_n is the modal mass for the chosen shape normalization; the offline tools write it into every mode table.
+- State is stored as physical (q, dq/dt) per mode, never as direct-form filter memories, so retuning and energy are well defined.
+
+**Discretization (fixed)**
+
+- Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact.
+- Why: the bilinear transform keeps every port admittance positive-real. Passive parts joined by lossless or dissipative junctions cannot go unstable. Impulse-invariant and zero-order-hold modes lose that guarantee once interconnected.
+- Each mode exposes per step its free-response velocity and its instantaneous admittance y0\_n: the change in end-of-step velocity per unit effort applied during the step.
+
+**Port contract (every port, every step)**
+
+- `flow_free(p)`: the flow at the end of the step if no new effort is applied.
+- `Y0(p, q)` = sum over n of w\_pn w\_qn y0\_n: instantaneous admittance between ports p and q of the same resonator (p = q is the driving point). Constant until a control-rate or topology change.
+- `apply(p, e)`: adds effort e to every mode through w\_pn.
+- `energy()`: kinetic plus potential energy, exact in double builds.
+
+**Per-sample schedule**
+
+1. Exciters and injections read their smoothed control inputs.
+2. Every awake resonator computes `flow_free` at its ports.
+3. Each cluster solves all its port efforts at once: linear junctions through precomputed matrices, active nonlinear contacts through Newton on the reduced system, with the cheap linear solve re-run inside each iteration.
+4. Efforts are applied, states advance, outputs are tapped.
+
+No unit delays inside a cluster. A lagged cross-cluster term is allowed only for weak couplings (kit air), and only while the energy audit passes.
+
+**Boundary ports (Craig-Bampton)**
+
+- A port on a component boundary (string end at the bridge, membrane rim, bore input) sits on a node of the fixed-boundary modes, so its mode-shape weights would be zero.
+- Use fixed-interface modes plus one static constraint mode per boundary degree of freedom; for a string that mode is the shape x/L.
+- The constraint mode carries the boundary motion. The fixed-interface modes keep analytic frequencies and converge fast.
+
+**Linear junctions**
+
+- A cluster's solve is e = K times the constraint residual of the free flows, where K comes from the cluster's Y0 blocks and its constraint matrix.
+- Recompute K off the audio thread on topology changes. Recompute it inline at control rate when only a few ports change and the system is small; the 16-segment bridge (Piano) is the design case.
+- Use Schur-complement and Woodbury forms wherever a block is diagonal or low rank.
+
+**Nonlinear contacts**
+
+- Law (Hunt-Crossley): F = k d^a + c d^a (dd/dt) for compression d > 0, else zero.
+- Elastic part in discrete-gradient form (energy-conserving). Damping part evaluated so its dissipated power is never negative.
+- Newton: warm start from the previous force, at most 6 iterations, relative tolerance 1e-9. On non-convergence keep the last iterate and count the event; tests require zero events.
+- Active set: skip contacts that are open and cannot close within the step.
+
+**Global nonlinearities (per resonator, control rate)**
+
+- Tension modulation for strings and membranes: T(t) = T0 (1 + kappa E(t) / E\_ref). Mode frequencies are recomputed from the resonator's own dispersion relation at the new tension; the stiffness term does not scale with T.
+- Update every 32 samples and interpolate coefficients per sample. With state carried over, slow changes conserve E/omega, as a slowly retensioned real string does. A `constant_amplitude` retune flag rescales instead, for pitch-bend-style changes.
+- Plate geometric nonlinearity (cymbals, gongs): see Percussion, spike M8.
+
+**Energy audits**
+
+- Every resonator and contact reports energy; every junction and exciter reports power. In double builds, E(k+1) - E(k) must equal input minus dissipated energy over the step to 1e-9 relative.
+- Release builds keep a cheap per-resonator energy estimate for sleep and wake and for the safety monitor.
+
+**Sleep and wake**
+
+- A resonator sleeps when its output contribution stays below the equivalent of -110 dBFS for 50 ms and its ports receive no effort.
+- Any incoming effort above threshold wakes it. Sleeping resonators stay in their clusters with zero free flow, so plans never change on sleep.
+
+## Piano assembly
+
+A grand piano is 88 keys driving about 230-240 strings, all coupled to one soundboard through 16 bridge segments. Every item below is scene data and parameters, not piano-specific engine code.
+
+**Strings**
+
+- 1-3 unison strings per key from a per-key table: single in the lowest octave, pairs in the low tenor, triples above.
+- Physical inputs per string: speaking length L, diameter d (core plus winding in the bass), density, Young's modulus E, tension T.
+
+```latex
+f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qquad B = \frac{\pi^3 E d^4}{64\, T L^2}
+```
+
+- Loss per mode: sigma\_n = b1 + b2 omega\_n^2, fitted per note in calibration.
+- Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through a reduced bridge admittance (default factor 0.1) and decays slowly. Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
+- Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay.
+- Modes: everything below min(16 kHz, 0.45 fs), capped at 96 per polarization in the bass. Expect about 12k string modes in total.
+- Controls: **Tension** (pitch follows the formula; B falls as 1/T), **Stiffness** (B only, pitch held), length, material (steel, copper-wound, gut, nylon, fantasy), per-register scaling.
+- Later (M10): longitudinal modes for phantom partials in the bass.
+
+**Hammer**
+
+- Mass from a per-key hammer-weight table (about 11 g in the bass to 4-5 g in the treble; refined in calibration) plus Hunt-Crossley felt: exponent 2.2-3.5, stiffness rising toward the treble.
+- Strike position per key, about 1/8 of L by default, with a user offset.
+- Velocity to hammer speed: v = v\_min (v\_max / v\_min)^(vel / 127), default 0.5-6 m/s, user touch curve, CC88 high-resolution velocity.
+- The hammer stays in contact until it rebounds by itself; there is no fixed pulse shape.
+- Una corda (CC67): the hammer misses one string of each pair or triple and strikes a softer felt region (lower k).
+
+**Dampers and pedals**
+
+- A damper is point damping at x\_d: extra per-mode loss delta\_sigma\_n = kappa\_d w\_n(x\_d)^2, ramped in over 30-100 ms on key release (release velocity sets the ramp). Modes with a node at x\_d ring on briefly, as on a real piano.
+- No dampers above about F6 (top 19 keys); per-model table.
+- Sustain (CC64) is continuous: half-pedal scales kappa\_d with an adjustable bite point.
+- Sostenuto (CC66) holds up the dampers of keys down when it is pressed.
+- Later: the short burst of damper-felt contact noise when all dampers lift.
+
+**Bridge and soundboard**
+
+- Each string's bridge end is a Craig-Bampton boundary port on the nearest of 16 segments across the treble and bass bridges. Strings on a segment share its velocity.
+- Per sample, the strings on each segment are eliminated analytically, leaving a 16 x 16 system. Its inverse is recomputed at control rate when tensions change (16^3 operations is trivial), so tension automation never needs a recompile.
+- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep 200-300 modes up to about 1.5 kHz.
+- Above that the modes overlap: a feedback delay network tuned to the board's modal density and decay carries the high band, driven by the segment forces.
+- Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that interpolates neighboring tables.
+
+**Case and action noise**
+
+- A small modal case resonator (rim, keybed, frame; 50-100 modes) couples to the board at the rim.
+- Key bottoming, hammer return and pedal mechanics are Hunt-Crossley impacts into the case, scaled by velocity. They are physics, not samples.
+
+**Lid and mics**
+
+- Each board and case mode has radiation weights per mic position, precomputed offline from the FEM mode shapes (Rayleigh integral), plus a distance delay and air-absorption filter.
+- Mic positions: player, hammers, tail, under, room pair; user-movable on a grid with interpolation.
+- Lid states: open, half-stick, closed. Each has its own weight set and lid-reflection delay; closed adds a lowpass and a cavity resonance.
+- Outputs: stereo plus optional per-mic outs.
+
+**Preparations**
+
+An object sits on one or more strings at position x (0-1 along L):
+
+| Type | Physics | Sound |
+| --- | --- | --- |
+| Fixed (rubber, eraser, weatherstrip) | added mass and local damping at x | mutes partials that move at x, keeps those with a node there; gamelan-like |
+| Rattle (bolt, nut, washer) | free mass with a gap contact to the string | thunk when soft, buzz and clank when loud |
+| Buzz (paper, foil) | fixed obstacle beside the string, one-sided contact | sitar-like buzz above a threshold |
+| Between unison strings (Cage-style) | wedge tying two strings of a unison | mutes one string, changes the beating |
+| Damping patch (felt, towel) | distributed damping over a span | darker, shorter |
+
+- Per-object parameters: strings touched, position, mass \[g\], stiffness, damping, gap \[mm\].
+- Preparations are generic junctions: the same objects work on drum heads and plates.
+- Moving an object or changing its mass is control rate; adding or removing one recompiles the plan.
+
+## Resonator mode
+
+Any assembly can use sidechain audio as its exciter with zero added latency. What makes it playable: in this mode MIDI notes open resonators instead of striking them.
+
+**Piano**
+
+- Notes lift dampers instead of striking (option: strike too). Sustain opens every string.
+- Injection points:
+  - **Soundboard transducer** (default): the input is a force at a chosen (x, y) on the board; undamped strings pick it up through the bridge.
+  - **Direct string**: the input is a force at the strike point of every undamped string.
+  - **Trigger**: an onset detector fires hammers, with velocity from the transient level.
+- Later: auto-damper, which lifts the strings that match the input's detected pitches.
+
+**Kit**
+
+- Inject into a drum head, a cymbal or the kit air.
+- Trigger mode doubles as a physical drum replacer: onsets strike chosen drums.
+
+**Winds**
+
+- Inject into the bore, so the bore resonates the input.
+- Or add the input to mouth pressure: the growl of singing into the instrument.
+
+**Conditioning and safety (all assemblies)**
+
+- Input: 40 Hz high-pass, gain, soft limiter before injection.
+- Energy monitor: when total energy passes a ceiling, raise global damping briefly instead of clipping.
+- Output: safety limiter, transparent below -1 dBFS.
+- No FFT or lookahead anywhere in the audio path.
+- Bus setup per plugin target: see Plugin shell and hosts.
+
+## Percussion assembly
+
+Drums reuse the same parts: membranes and plates are 2D resonators, snare wires and hi-hats are gap contacts, sticks and beaters are the hammer's contact law. The one new hard problem is the cymbal's nonlinear bloom (spike M8).
+
+**Resonators**
+
+| Resonator | Model | Used for |
+| --- | --- | --- |
+| Membrane | circular, radius a, tension T \[N/m\], areal density sigma, bending stiffness, per-mode air loading | kick, snare, toms, timpani, hand drums |
+| Air cavity | lumped compliance V / (rho c^2), optional port tube (Helmholtz neck) | two-head coupling, kick port |
+| Shell | cylindrical shell modes per material: maple, birch, mahogany, steel, brass, aluminum | drum body color (M10) |
+| Plate | Kirchhoff plate modes from FEM: free edge, clamped center, bell profile | cymbals, gongs, tam-tam |
+| Bar | Euler-Bernoulli free-free modes, undercut profiles from FEM | marimba, xylophone, vibraphone, glockenspiel |
+| Tube | the wind bore model | mallet-percussion resonators |
+
+**Membranes**
+
+Ideal mode frequencies follow the Bessel zeros j\_mn:
+
+```latex
+f_{mn} = \frac{j_{mn}}{2\pi a}\sqrt{\frac{T}{\sigma}}
+```
+
+- Ratios to f01 for (0,1), (1,1), (2,1), (0,2), (3,1), (1,2), (4,1), (2,2), (0,3), (5,1): 1.000, 1.593, 2.136, 2.295, 2.653, 2.917, 3.155, 3.500, 3.598, 3.647.
+- Air loading lowers the low modes and bending stiffness raises the high ones; both are per-mode corrections from the Python tools.
+- Every m >= 1 mode is a cos/sin pair. A lug-imbalance control splits each pair slightly: the slow beating of real toms.
+- Strike point (r, theta) sets the weights J\_m(j\_mn r / a) cos(m theta). Center hits excite only m = 0 modes (boomy); edge hits bring in the ringing overtones.
+- 100-250 modes per head.
+- Tension modulation (Core contract) gives the downward pitch glide of hard hits on toms and kicks.
+
+**Two-head drums**
+
+- Batter and resonant heads couple through the enclosed air: each head's volume port (only m = 0 modes move net volume) connects to the cavity compliance.
+- The (0,1) modes split into in-phase and out-of-phase pairs, and the resonant head's tuning shapes the sustain.
+- Kick port hole: a Helmholtz neck on the cavity, plus inside and outside mic positions.
+
+**Snare wires**
+
+- 8-20 wire bundles, each a small modal string, touching the resonant head at 4-8 points through gap contacts.
+- Strainer tension sets wire tension and preload; the throw-off opens the gap.
+- Buzz has a threshold: soft strokes barely buzz, loud strokes buzz hard. Sympathetic buzz from kick and toms arrives through the kit air.
+
+**Hi-hat**
+
+- Two plates, top inverted over bottom, joined by 8 gap contacts around the rim.
+- CC4 (pedal) sets gap and clamp force: closed is preloaded contact (short and tight), half-open is intermittent contact (sizzle), open is free.
+- Pedal speed (rate of CC4) drives the plates together, so the foot chick is a real collision.
+
+**Cymbals**
+
+A linear modal cymbal sounds like a bell. Real crashes bloom: energy cascades from low to high modes through geometric nonlinearity, so ff gets a delayed wash while pp stays a clean ping.
+
+- Linear part: 200-400 modes from FEM (free edge, clamped center, bell profile).
+- Nonlinear core (spike M8): reduced von Karman modal coupling among the lowest N\_w = 32-48 transverse modes and N\_phi = 16-24 in-plane stress modes. Cost is about 2 N\_w^2 N\_phi multiply-adds per sample: 33k at 32/16, about 1.6 G/s at 48 kHz. Coupling coefficients are computed offline.
+- High-frequency wash: a stochastic mode bank (random frequencies matched to the cymbal's modal density) fed by energy leaving the core above a threshold.
+- Fallback, built first and shippable: linear modes plus energy-dependent damping and frequency drift, plus noise injected in proportion to energy above a threshold. The spike must beat it in a blind listening test.
+- Rivets (sizzle), chains and china edges are preparations on the plate.
+- Gongs and tam-tams use the same machinery; dome curvature gives their pitch glides.
+
+**Bars and tubes**
+
+- Free-free bar ratios 1 : 2.756 : 5.404 : 8.933. Undercut tables give marimba 1:4:10 and xylophone 1:3.
+- Tubes under the bars are quarter-wave bores coupled to the bar's first mode. Vibraphone discs modulate that coupling at 1-10 Hz.
+
+**Exciters**
+
+| Exciter | Model | Notes |
+| --- | --- | --- |
+| Stick, mallet, beater | Hunt-Crossley presets: hickory or nylon tip, felt, wood or plastic beater, rubber, yarn or brass mallet | contact patch radius low-passes the excitation |
+| Hand | soft, heavy, damped contact; open, slap and mute set contact time and dwell | mute keeps the contact on as damping |
+| Brush | stochastic micro-impacts across a moving footprint plus a low-force friction swish | sweep speed from a CC or MPE |
+| Bow, superball | friction exciter shared with winds | bowed cymbals and vibes, superball moans |
+| Buried kick beater | beater stays pressed after the stroke | short, dead kick |
+| Audio | resonator mode and trigger | drum replacer |
+
+Later: the stick as a pivoting rigid body with grip, so bounces, buzz rolls and flams come out of the physics.
+
+**Kit coupling and mics**
+
+- Kit air: a shared low-order air resonator. Every drum's volume port drives it and feels it, so the snare buzzes when the kick hits. Coupling amount is a user control.
+- One mic matrix over all drums: close top and bottom, kick in and out, overhead pair, room. Bleed between mics comes from the same per-mode radiation weights; m = 0 modes radiate like monopoles, m >= 1 modes are weaker in the low end.
+- Outputs: stereo plus optional per-drum and per-mic outs.
+
+**Play and MIDI**
+
+- Every drum is a persistent object: no voice stealing, and restrikes on a ringing head behave physically.
+- General MIDI map by default: 36 kick, 38 snare, 42, 44 and 46 hi-hat, 49 and 57 crash, 51 ride, 53 ride bell, toms on 41-50. Every note maps to (drum, exciter preset, strike point).
+- Velocity sets stick speed through the exciter's calibrated range on the exponential curve.
+- MPE: slide (CC74) moves the strike radius, pressure is hand pressure (damping, or tension for hand drums and timpani), pitch bend changes tension.
+- Cymbal choke: poly aftertouch, or optionally note-off, applies a hand-damping contact.
+- Pitched percussion and drum-synth modes use the voice pool (Wind assembly): retuning scales a normalized mode table, so nothing is recomputed.
+
+## Wind assembly
+
+Winds reuse the resonator, port and junction code. What is new is an exciter that sustains the oscillation: it stays coupled to the bore every sample for the whole note.
+
+**Bores as modal impedances**
+
+- Python tool: a transfer-matrix model of the bore (cylinders, cones, open and closed tone holes, bell, radiation) gives the input impedance Z\_in(omega) for each fingering.
+- Vector fitting with passivity enforcement turns Z\_in into 10-30 pole pairs: a modal impedance that the core loads as an acoustic port (pressure from flow).
+- A cylinder closed at the reed end gives mostly odd harmonics (clarinet). A cone gives the full series (sax, oboe, bassoon).
+- Every fingering is a table with the same mode count, so legato interpolates pole and residue pairs while the note keeps sounding.
+
+**Exciters**
+
+| Exciter | Model | Key controls |
+| --- | --- | --- |
+| Single or double reed | one-DOF reed mass-spring beating against the lay (gap contact); Bernoulli flow u = w h sqrt(2 abs(dp) / rho) sign(dp) | reed stiffness, opening h0 (embouchure), reed resonance |
+| Lips | outward-striking mass-spring valve, sharing the hammer's mass-spring code | lip tension selects the register |
+| Jet (flute, recorder, flue pipe) | jet delay proportional to distance over jet speed, tanh deflection, turbulence noise tied to jet speed | blowing pressure, jet length |
+| Bow | friction curve with stick-slip, shared with percussion | bow force, speed, position |
+
+- The reed-bore and lip-bore loops are solved implicitly every sample. Any unit delay in the loop shifts the pitch and the oscillation threshold.
+- With a modal impedance the quasi-static reed has a closed-form solution (Guillemain et al., 2005). Use Newton when the reed is dynamic.
+
+**Breath and control**
+
+- Velocity shapes the attack: peak mouth pressure and rise time (soft versus hard tonguing).
+- Sustain pressure comes from breath CC2, channel or poly aftertouch, or MPE pressure. Vibrato is pressure modulation, not a pitch LFO.
+- Embouchure (reed opening or lip tension) comes from a CC or MPE slide; register jumps come out of the physics.
+- The MIDI note selects the fingering table.
+
+**Brass at ff**
+
+Brassiness comes from wave steepening along the bore, which a linear modal bore cannot produce. Spike in M9, pick by listening and cost:
+
+1. A short nonlinear propagation segment between mouthpiece and bore (Msallam et al., 2000).
+2. Amplitude-dependent spectral enrichment after radiation.
+
+**Organ**
+
+- One pipe resonator per key per rank, fixed like piano strings; stops switch ranks, couplers map keys.
+- Wind chest: a shared acoustic compliance fed by a finite blower, so pressure sags when many pipes speak.
+
+**Voice pool (Steampipe-style poly)**
+
+- 8 voices by default, each an exciter plus resonator; steal the voice with the lowest energy.
+- Retune by scaling a dimensionless mode table (exact for the linear part); reed and jet parameters scale with it.
+- Pitched percussion and drum-synth modes use the same pool.
+
+## Dynamics: velocity as a physical input
+
+Velocity sets one physical input (hammer or stick speed, or blowing pressure); the change in timbre comes out of the model's nonlinearities. Never map velocity to a filter or a brightness control.
+
+**Mapping**
+
+- v = v\_min (v\_max / v\_min)^(vel / 127) per exciter range, with a user touch curve.
+- Piano 0.5-6 m/s. Sticks and mallets from calibration. Winds map to peak pressure and rise time, then continuous pressure.
+
+**Where each family gives**
+
+| Family | Nonlinearity | What you hear |
+| --- | --- | --- |
+| Piano | felt stiffens under compression (Hunt-Crossley, exponent 2.2-3.5) | shorter contact (about 4 ms pp to 2 ms ff near C4), brighter |
+| Piano | hammer and string interact; no scaled pulse | natural rebound and restrikes |
+| Strings, membranes | tension modulation | ff starts sharp and settles; tom and kick glides |
+| Preparations, snare wires, hi-hat | gap contacts | buzz and rattle only above a threshold |
+| Cymbals, gongs | plate geometric nonlinearity | delayed wash at ff, clean ping at pp |
+| Reeds | reed beats against the lay | near-sine, then square-like, then choke |
+| Flutes | jet speed against jet delay | overblowing to upper registers |
+| Brass | wave steepening | brassy blare at ff |
+| Case and action | impact noise | louder key thump at ff |
+
+- Resonator mode drives the same nonlinearities, so a loud sidechain changes character, not just level.
+- Optional second piano touch control: struck versus pressed keys change only the finger-on-key noise, because the hammer is in free flight at impact.
+- Acceptance: T8 (Testing).
+
+## Control: parameters, modulation, MIDI
+
+Parameters fall into three tiers by what a change costs. Most musically useful ones, tension and wood morph included, are control rate, so they automate smoothly without recompiles.
+
+**Parameter tiers**
+
+| Tier | Update rate | Examples | Mechanism |
+| --- | --- | --- | --- |
+| A: audio | every sample, smoothed | gains, injection level, mic mix, damping amounts | one-pole smoothing, 5-20 ms |
+| B: control | every 32 samples, coefficients interpolated per sample | tension, stiffness, strike and injection position, material morph, preparation position and mass, lid | recompute mode coefficients, port weights and small junction inverses inline |
+| C: topology | background recompile, atomic plan swap | adding or removing objects, mode counts, geometry tables, assembly changes, sample rate | compiler thread builds a new plan; unchanged components keep their state by stable ID; removed parts fade out over 20 ms |
+
+- Tier B stays allocation-free and uses vectorized approximations of sin, cos and exp. A big recompute, such as a global tension sweep over all 12k string modes, may be spread across several control periods. A change that still costs more than 10% of a block's budget moves to Tier C.
+- The state store is keyed by stable component IDs and lives outside the plan.
+
+**Modulation matrix**
+
+- Sources: tempo-synced LFOs, envelopes, sidechain envelope follower, MIDI CCs, MPE dimensions, velocity, note number, random and sample-and-hold, macros.
+- Targets: any Tier A or B parameter, with a scope: global, register range, key, drum or object.
+- Evaluated at control rate. Audio-rate sources may drive Tier A only.
+
+**Host automation**
+
+- Each plugin target exposes a stable list of at most 128 host parameters: macros plus key globals. Everything else is reached through the matrix.
+- Host automation applies at control rate with smoothing; sample-accurate automation is not required.
+- CLAP per-note modulation comes later; Live has not supported CLAP so far.
+
+**MIDI and MPE**
+
+- Notes, velocity (with CC88 high resolution), release velocity, CC64/66/67 pedals, CC4 hi-hat pedal, CC2 breath, channel and poly aftertouch, MPE through JUCE's MPE support.
+- Piano has no voices: 88 fixed keys, 97 for an extended model.
+
+**Tuning**
+
+- A4 reference, temperaments, Scala .scl/.kbm files, MTS-ESP client.
+- Stretch tuning comes from inharmonicity. Option: tune each note by a chosen partial, as piano tuners do for octaves.
+
+## Plugin shell and hosts
+
+Four plugin targets share one core and one plugin template, so each keeps a stable parameter list for automation.
+
+| Target | Type | Inputs | Outputs |
+| --- | --- | --- | --- |
+| PM Piano | instrument | MIDI, stereo sidechain | stereo, optional per-mic outs |
+| PM Kit | instrument | MIDI and MPE, sidechain | stereo, optional per-drum and per-mic outs |
+| PM Winds | instrument | MIDI and MPE, sidechain | stereo |
+| PM Resonator FX | audio effect | stereo audio plus MIDI | stereo |
+
+- JUCE 8 through CMake (FetchContent or a pinned submodule). Formats: VST3, AU on macOS, Standalone. CLAP later through clap-juce-extensions, or native JUCE support if it exists by then. No AAX.
+- JUCE is dual-licensed (open-source copyleft or commercial): choose before distributing binaries.
+- The plugin layer only translates: host parameters and MIDI go into the core's control queue; core outputs go to buses. No DSP in plugin code.
+- Plugin state: JSON holding the scene, parameter values and preset metadata, schema-versioned with migrations.
+- Ableton Live: at M3 and M5, verify that Live routes sidechain audio into the instrument targets and MIDI into the FX target. If either fails, the other build covers resonator mode.
+- UI: JUCE generic editors until M11. Then a custom UI in JUCE 8's WebView (TypeScript with Canvas/SVG): a string view with drag-and-drop preparations, a kit view, a fingering view.
+
+## Offline Python toolchain and data formats
+
+Python does the slow physics once, offline, and writes tables the C++ core loads. The same bindings drive tests and renders.
+
+**Tools**
+
+- Environment: uv, Python 3.12, scikit-build-core with pybind11 for the `pmcore` module.
+- `tools/fem`: scikit-fem modal analysis of plates, membranes, bars and shells (Kirchhoff plates with Morley or Argyris elements). Writes frequencies, damping, mode shapes sampled on port grids, and radiation weights.
+- `tools/impedance`: transfer-matrix bores with tone holes and radiation; vector fitting (scikit-rf or in-house) with passivity enforcement.
+- `tools/calibrate`: partial tracking on reference recordings, fitting f0, B, per-partial decay and two-stage decay per note. Use permissively licensed sources (for example the Salamander Grand Piano, CC-BY) or your own recordings.
+- `tools/render`: `pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]`, plus spectrogram and partial plots.
+- `tools/analysis`: the feature extractors tests use: partial frequencies and cents error, T60 per partial, spectral centroid, loudness (EBU R128 via pyloudnorm), contact duration from telemetry, pitch glide.
+
+**Formats**
+
+- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; float32 arrays) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
+- Scenes and presets: JSON validated by JSON Schema, referencing tables by hash.
+- Determinism: seeded RNG per instance; renders are bit-identical on the same platform and compiler.
+
+## Performance budget and real-time rules
+
+The piano sets the budget: about 12k string modes plus 300 board and case modes, all coupled every sample. Targets are for 48 kHz and a 128-sample buffer on an Apple M-series or AVX2 desktop core; revise them after the M3 benchmarks.
+
+| Scenario | Budget (share of one core) |
+| --- | --- |
+| Piano, typical playing | 25% |
+| Piano, pedal down, dense ff | 70% |
+| Kit, full | 40% |
+| Winds, 8 voices | 15% |
+| Per-sample working set | 1 MB or less (fits in L2) |
+
+**Rules**
+
+- No allocation, locks, syscalls, logging or file I/O on the audio thread. All memory comes from an arena sized when the plan compiles.
+- Mark process functions `[[clang::nonblocking]]`; CI runs RealtimeSanitizer.
+- Struct-of-arrays layout, float32, contiguous mode coefficients; skip sleeping resonators.
+- SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends. No third-party SIMD dependency in the core.
+- Flush denormals to zero on every platform (MXCSR, FPCR, FPSCR).
+- Threading: the piano runs single-threaded, because its coupling is per sample. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes.
+- HQ mode: 2x internal rate for offline bounces and contact-heavy scenes.
+
+**Embedded (Cortex-M7, for example Daisy Seed at 480 MHz)**
+
+- The core builds with arm-none-eabi-gcc, `-fno-exceptions -fno-rtti`, a static arena and the scalar backend. CI compiles it and reports size.
+- Target: one 40-mode string with hammer, or one 150-mode membrane with beater, at 50% CPU or less at 48 kHz.
+
+## Testing and acceptance criteria
+
+Claude Code can't listen, so every audio claim needs a numeric test. Renders and spectrograms go to `artifacts/` for human listening at milestone stops. Thresholds are starting points, to be tuned by ear.
+
+| ID | Test | Pass condition |
+| --- | --- | --- |
+| T1 | Modal bank accuracy | free-decay frequency within 0.1 cent and T60 within 1% for modes up to 0.45 fs |
+| T2 | Energy conservation | lossless network, no input: relative energy drift below 1e-7 over 10 s (double build) |
+| T3 | Energy balance with contacts | per-sample balance error below 1e-9 relative (double build); zero Newton non-convergences |
+| T4 | Stability fuzz | 10k random scenes, 1 s each: no NaN or Inf, energy bounded by input |
+| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean |
+| T6 | String partials | uncoupled string: partials within 0.5 cent of n f0 sqrt(1 + B n^2) for n up to 20 |
+| T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
+| T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
+| T9 | Sympathetic resonance | C3 held silently, C4 struck ff: C3 string energy within 40 dB of C4's at 200 ms; with C3 damped, more than 80 dB below |
+| T10 | Tension sweep | plus or minus 1 octave over 2 s: pitch within 1 cent of the stiff-string formula; click detector finds nothing |
+| T11 | Resonator mode | white noise in, C, E and G dampers up: those strings' partials at least 20 dB above the damped strings' |
+| T12 | Preparation | rubber at x = 1/3: partials 3, 6, 9 at least 20 dB below unprepared; bolt: no contact events below the threshold velocity, events above it |
+| T13 | Membrane | ideal configuration: mode ratios within 0.5% of the Bessel ratios; center strike: m >= 1 modes at least 40 dB down |
+| T14 | Snare | wires off: no wire energy; wires on: buzz energy above 2 kHz grows with velocity; a kick hit excites the wires through the kit air |
+| T15 | Hi-hat | closed T60 under 150 ms; open T60 over 2 s; half-open shows intermittent contact events |
+| T16 | Cymbal | ff: energy above 5 kHz peaks 10-100 ms after the strike; pp: no delayed peak |
+| T17 | Reed | clarinet bore, low register: even harmonics at least 10 dB below odd for harmonics 1-5; a clear oscillation threshold; pitch drift under 15 cents across playable pressure |
+| T18 | Plugin validation | pluginval strictness 8 in CI (10 before release); auval on macOS |
+| T19 | Performance | benchmarks within the budgets; CI flags regressions above 15% |
+| T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
+
+## Milestones
+
+Build bottom-up and stop for review after every milestone. The first Claude Code session covers M0-M2 only.
+
+| Milestone | Scope | Definition of done |
+| --- | --- | --- |
+| M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `pmrender` writes a silent WAV; ADR-0001 merged |
+| M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
+| M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
+| M3 Piano v0 | 88 keys with unisons, dampers and pedals, 16-segment bridge, analytic orthotropic board stand-in, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor) | T9, T18 and the piano part of T19 pass; tested in Live |
+| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning | T10 passes; tension automation in Live without clicks |
+| M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
+| M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
+| M7 Percussion v0 | membranes, cavities, tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
+| M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
+| M9 Winds | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target | T17 passes |
+| M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; lid and mic radiation; calibration pipeline; phantom partials | calibrated piano meets the targets its ADR sets |
+| M11 Ship | SIMD backends, threading, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
+
+## Repo layout, conventions and CI
+
+The core never includes JUCE, so the same code builds into plugins, the Python module and eurorack firmware.
+
+```text
+pm-engine/
+  CMakeLists.txt  CMakePresets.json
+  core/                    dependency-free C++20
+    include/pm/
+      simd/  rt/           SIMD wrapper; arena, SPSC queue, denormal guard
+      resonators/          modal_bank, string, membrane, plate, bar, bore, cavity, fdn_tail
+      exciters/            contact, hammer, mallet, hand, brush, friction, reed, lips, jet, audio_inject
+      junctions/           linear, contact, gap, distributed, cluster_solver
+      graph/               scene schema, compiler, plan, state store
+      control/             params, smoothing, mod matrix, midi and mpe, tuning
+      output/              radiation and mic matrix, safety limiter, energy monitor
+      assemblies/          piano, kit, winds, organ scene builders
+    src/
+  bindings/python/         pybind11 module pmcore
+  tools/                   fem, impedance, calibrate, render, analysis (Python)
+  plugin/                  JUCE targets: piano, kit, winds, resonator_fx
+  tables/                  small committed .pmt tables and metadata
+  scenes/                  reference JSON scenes for tests and renders
+  tests/                   Catch2, pytest, golden features
+  bench/                   Google Benchmark
+  docs/                    DESIGN.md, adr/, PROGRESS.md
+  artifacts/               gitignored renders for listening
+```
+
+**Conventions**
+
+- C++20, clang-format with the repo config, clang-tidy, namespace `pm`.
+- SI units with suffixes in names: `freq_hz`, `tension_n`, `mass_kg`, `pos_m`.
+- float in the audio path, double for coefficient math and tests, and a `PM_DOUBLE` build for energy audits.
+- No virtual calls or `std::function` in per-sample loops; dispatch is resolved when the plan compiles.
+- No exceptions or RTTI in the core; plan compilation returns status values.
+- Every resonator, exciter and junction ships with energy or power reporting, unit tests and a benchmark.
+- Python: ruff, type hints, pytest.
+
+**CI (GitHub Actions)**
+
+- Build and test matrix: macOS universal, Windows MSVC, Linux clang and gcc, with ccache.
+- Jobs: ASan and UBSan tests, RealtimeSanitizer tests, double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner), golden-feature regression.
+- Build artifacts: plugin binaries and renders of the reference scenes.
+
+## Risks and research spikes
+
+The biggest risk is a subtle error in the numerical core, so its energy audits gate every later milestone.
+
+| Risk | Why it matters | Mitigation |
+| --- | --- | --- |
+| Numerical core derivations | a wrong y0 or constraint mode silently breaks energy balance | ADR-0001 before code; T2-T4 gate everything |
+| Bridge cluster cost | about 230 strings coupled every sample | 16-segment reduction; benchmark at M1 and M3 |
+| Cymbal realism in real time | nonlinear coupling cost grows as N\_w^2 N\_phi | M8 spike; shippable fallback built first |
+| Distributed contacts (snare wires, hi-hat) | many Newton solves per sample | active-set skipping; energy quadratisation (Ducceschi et al., 2021) if needed |
+| Brass brassiness | a linear bore cannot produce it | M9 spike with two candidates |
+| Contact aliasing | sharp contact forces fold down | HQ 2x mode; compare at M2 |
+| Bass modal truncation | 96-mode cap on the lowest strings | perceptual checks; higher cap in HQ |
+| Calibration data | realism depends on fitting real instruments | permissively licensed recordings now, own recordings later |
+| Host quirks | Live sidechain into instruments, MIDI into effects | two builds; verify at M3 and M5 |
+| Licensing | JUCE terms, reference recordings | decide before any binary leaves the machine |
+
+## References
+
+A reading list compiled from memory, not looked up for this brief: check year and venue before citing.
+
+**Foundations**
+
+- S. Bilbao, *Numerical Sound Synthesis*, Wiley, 2009.
+- J. O. Smith, *Physical Audio Signal Processing*, CCRMA, online book.
+- N. Fletcher and T. Rossing, *The Physics of Musical Instruments*, Springer.
+- R. Craig and M. Bampton, "Coupling of substructures for dynamic analyses," AIAA Journal, 1968.
+- K. Hunt and F. Crossley, "Coefficient of restitution interpreted as damping in vibroimpact," J. Applied Mechanics, 1975.
+- B. Gustavsen and A. Semlyen, "Rational approximation of frequency domain responses by vector fitting," IEEE Trans. Power Delivery, 1999.
+
+**Modular schemes and contacts**
+
+- S. Bilbao, M. Ducceschi, C. Webb, "Large-scale real-time modular physical modeling sound synthesis," DAFx 2019.
+- M. Ducceschi, S. Bilbao, S. Willemsen, S. Serafin, "Linearly-implicit schemes for collisions in musical acoustics based on energy quadratisation," JASA, 2021.
+- M. van Walstijn and J. Bridges, "Simulation of distributed contact in string instruments: a modal expansion approach," EUSIPCO 2016.
+- C. Issanchou et al., "A modal-based approach to the nonlinear vibration of strings against a unilateral obstacle," J. Sound and Vibration, 2017.
+
+**Piano**
+
+- A. Chaigne and A. Askenfelt, "Numerical simulations of piano strings," JASA, 1994.
+- B. Bank et al., "Physically informed signal processing methods for piano sound synthesis: a research overview," EURASIP JASP, 2003.
+- G. Weinreich, "Coupled piano strings," JASA, 1977.
+- F. Avanzini, R. Marogna, B. Bank, "Efficient synthesis of tension modulation in strings and membranes based on energy estimation," JASA, 2012.
+
+**Percussion**
+
+- M. Ducceschi and C. Touze, "Modal approach for nonlinear vibrations of damped impacted plates: application to sound synthesis of gongs and cymbals," J. Sound and Vibration, 2015.
+- S. Bilbao, "Time domain simulation and sound synthesis for the snare drum," JASA, 2012.
+
+**Winds**
+
+- P. Guillemain, J. Kergomard, T. Voinier, "Real-time synthesis of clarinet-like instruments using digital impedance models," JASA, 2005.
+- R. Msallam et al., "Physical model of the trombone including nonlinear effects," Acta Acustica, 2000.
+
+**Code to study and instruments to compare against**
+
+- Mutable Instruments Elements and Rings: modal resonators with external exciters, MIT-licensed ([source](https://github.com/pichenettes/eurorack)).
+- Faust `physmodels.lib`.
+- Pianoteq; Ableton Collision, Tension and Corpus; AAS Chromaphone; [Erica Synths Steampipe](https://www.ericasynths.lv/shop/synthesizers/steampipe).
+
+## CLAUDE.md for the repo root
+
+Claude Code reads this file at the start of every session; keep it short and let DESIGN.md carry the detail.
+
+```markdown
+# PM Engine: working rules for Claude Code
+
+Source of truth: docs/DESIGN.md. Its decisions change only through an ADR in
+docs/adr/NNNN-title.md that I approve.
+
+## Before you code
+- Read docs/DESIGN.md and the latest docs/PROGRESS.md.
+- Work one milestone at a time. At its end, update PROGRESS.md and wait for review.
+- Ask before changing the port or junction contract, the mode discretization,
+  contact laws or plugin targets, and before adding a dependency DESIGN.md does not name.
+
+## Core rules (core/)
+- C++20, no dependencies, no JUCE, no exceptions or RTTI, no allocation after plan compile.
+- Audio path: no locks, syscalls, logging or I/O. Mark process functions [[clang::nonblocking]].
+- SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients.
+- Store mode state as physical (q, q_dot), never as direct-form filter memories.
+- No unit delays inside a cluster.
+- Every resonator, exciter and junction: energy or power reporting, unit tests, a benchmark.
+
+## Evidence
+- Never claim a sound is right without numbers from tools/analysis.
+- Put WAVs and spectrogram PNGs for listening in artifacts/ (gitignored) and list them in PROGRESS.md.
+- Run ctest and pytest before every commit. Keep CI green. Small commits, clear messages.
+- For any DSP change, benchmark before and after and put both numbers in the commit message.
+
+## Commands
+- Build: cmake --preset dev && cmake --build --preset dev
+- Test: ctest --preset dev && uv run pytest
+- Render: uv run pmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
+
+## PROGRESS.md entries
+Milestone, status, tests with their numbers, benchmarks, open questions, renders to listen to.
+```

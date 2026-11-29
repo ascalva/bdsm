@@ -1,0 +1,32 @@
+# PM Engine: working rules for Claude Code
+
+Source of truth: docs/DESIGN.md. Its decisions change only through an ADR in
+docs/adr/NNNN-title.md that I approve.
+
+## Before you code
+- Read docs/DESIGN.md and the latest docs/PROGRESS.md.
+- Work one milestone at a time. At its end, update PROGRESS.md and wait for review.
+- Ask before changing the port or junction contract, the mode discretization,
+  contact laws or plugin targets, and before adding a dependency DESIGN.md does not name.
+
+## Core rules (core/)
+- C++20, no dependencies, no JUCE, no exceptions or RTTI, no allocation after plan compile.
+- Audio path: no locks, syscalls, logging or I/O. Mark process functions [[clang::nonblocking]].
+- SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients.
+- Store mode state as physical (q, q_dot), never as direct-form filter memories.
+- No unit delays inside a cluster.
+- Every resonator, exciter and junction: energy or power reporting, unit tests, a benchmark.
+
+## Evidence
+- Never claim a sound is right without numbers from tools/analysis.
+- Put WAVs and spectrogram PNGs for listening in artifacts/ (gitignored) and list them in PROGRESS.md.
+- Run ctest and pytest before every commit. Keep CI green. Small commits, clear messages.
+- For any DSP change, benchmark before and after and put both numbers in the commit message.
+
+## Commands
+- Build: cmake --preset dev && cmake --build --preset dev
+- Test: ctest --preset dev && uv run pytest
+- Render: uv run pmrender scenes/<scene>.json --midi <file>.mid --out artifacts/<name>.wav
+
+## PROGRESS.md entries
+Milestone, status, tests with their numbers, benchmarks, open questions, renders to listen to.
