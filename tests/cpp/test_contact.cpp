@@ -1336,7 +1336,10 @@ struct PushedWall {
   int ib = -1;
   double push = 0.0;
   double fs = 0.0;
-  PushedWall(double mass, double push_n, double f1, double alpha, double fs_hz)
+  /// A rigid body of `mass` at x = 0 against a wall from_reference(f1 N at 1 mm, alpha,
+  /// lambda), moving into it at v0, pushed into it by push_n N every step.
+  PushedWall(double mass, double push_n, double f1, double alpha, double fs_hz, double lambda = 0.0,
+             double v0 = 0.3)
       : body(1, 1, fs_hz),
         oc({.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 1, .host_ports = 1},
            fs_hz),
@@ -1349,10 +1352,10 @@ struct PushedWall {
     pm::Cluster<double>& cl = oc.cluster;
     ib = cl.add_bank(&body.bank);
     const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
-    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(f1, 1e-3, alpha, 0.0)) == 0);
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(f1, 1e-3, alpha, lambda)) == 0);
     REQUIRE(cl.prepare() == pm::Status::ok);
     cl.set_contact_compression(0, 0.0);
-    body.bank.set_state(0, 0.0, 0.3);
+    body.bank.set_state(0, 0.0, v0);
   }
   FailRun run(int steps) {
     return run_failing(oc.cluster, steps, 1.0 / fs,
@@ -1387,11 +1390,11 @@ TEST_CASE("single-contact retries converge on bodies pushed into stiff walls (in
   }
 }
 
-// contact D3: the scalar fallback. With the retries no physical single-contact scene was found
-// that still misses (above), so this one caps every solve stage at 3 iterations
-// (set_scalar_iteration_limit, a testing aid): about 350 of its 24 000 steps then return the
-// passive end of their bracket. Keeping the last iterate instead (DESIGN.md's literal rule) did
-// work of -7e-5 of the step scale here and failed T4's double bound by 3e7.
+// contact D3: the scalar fallback, on a scene that fails many steps: every solve stage capped at
+// 3 iterations (set_scalar_iteration_limit, a testing aid), so that about 350 of its 24 000 steps
+// return the passive end of their bracket. Keeping the last iterate instead (DESIGN.md's literal
+// rule) did work of -7e-5 of the step scale here and failed T4's double bound by 3e7. Physical
+// scenes reach the fallback too, rarely (below).
 TEST_CASE("single-contact solve failures return the passive end of the bracket", "[contact]") {
   PushedWall w(1e-5, 100.0, 1000.0, 2.5, 48000.0);
   w.oc.cluster.set_scalar_iteration_limit(3);
@@ -1402,6 +1405,107 @@ TEST_CASE("single-contact solve failures return the passive end of the bracket",
   CHECK(r.failures > 100);
   CHECK(r.failures < 1000);
   CHECK(w.oc.cluster.contact_freezes() == 0);  // one contact: the scalar fallback, never the freeze
+}
+
+// The scalar fallback without a testing aid: bodies of 0.3-5 mg bouncing on nearly linear walls of
+// 1.4-7 MN at 1 mm (kappa 1e3-1e6). Random one-wall scenes rarely fail: 4 of 24 000 over
+// 0.1 mg-1 kg and walls of 1 N-10 MN at 1 mm, 28 of 12 000 over 0.1 mg-10 g and 1 kN-10 MN,
+// every one a body below 10 mg on a wall above 0.15 MN. At a re-onset the warm start,
+// extrapolated from the last two forces, lies 15-40 times above the root, and the solve needs
+// 21-24 iterations: more than the solve and both its retries give. Each such step must stay
+// passive, and every counted step must miss the joint tolerance. (Here a converged scalar solve
+// can also leave a joint residual above the tolerance: at kappa near 1e6 that tolerance asks for
+// the force to about 16 ulps, and the solve stops once its Newton step is below 1e-9 of the
+// force, about 1e-13 from the root; ADR-0001 5.4.)
+TEST_CASE("single-contact solve failures on physical scenes: milligram bodies on meganewton walls",
+          "[contact]") {
+  struct Scene {
+    double fs, mass, f1, alpha, lambda, v, push;
+  };
+  std::uint64_t failures = 0;
+  for (const Scene s : {Scene{48000.0, 1.4347427893556025e-06, 7092568.2203755118, 1.0802269348203131,
+                              0.068981314038527544, 2.9256922219828483, 0.027680284492722064},
+                        Scene{48000.0, 1.4e-6, 7e6, 1.08, 0.07, 3.0, 0.03},
+                        Scene{22050.0, 3.2243533223176624e-07, 1363927.7780567061, 1.0002307692846493,
+                              0.81353789232103835, 2.5484645082235744, 0.023027587090101345},
+                        Scene{48000.0, 5.4064367661386908e-06, 2701018.2860167911, 1.005845517016783,
+                              0.053480831243267017, 0.20389337379440547, 0.078616431371004061},
+                        Scene{48000.0, 9.6524362345473455e-07, 1467880.8856782266, 1.1138701768550172, 0.0,
+                              0.25089250304753602, 0.023871303285985686},
+                        Scene{44100.0, 5.0488460479134146e-07, 1487597.6857061766, 1.1456341146406768,
+                              0.16970783591601532, 3.0562978159684917, 0.0022310435083564995}}) {
+    PushedWall w(s.mass, s.push, s.f1, s.alpha, s.fs, s.lambda, s.v);
+    const FailRun r = w.run(static_cast<int>(0.1 * s.fs));
+    INFO("mass " << s.mass << " on " << s.f1 << " N at 1 mm, alpha " << s.alpha << ", " << s.fs
+                 << " Hz: " << r.failures << " failed steps, " << r.missed_steps
+                 << " missing the joint tolerance, excess " << r.worst_excess << ", passivity "
+                 << r.min_passivity);
+    CHECK(r.finite);
+    CHECK(r.worst_excess < 1.0);
+    CHECK(r.min_passivity > -1e-12);
+    CHECK(r.audit_gap < 1e-12);
+    CHECK(r.missed_steps - static_cast<long>(r.failures) == r.miscounted_steps);  // counted => missed
+    CHECK(w.oc.cluster.contact_freezes() == 0);
+    failures += r.failures;
+  }
+  CHECK(failures > 0);  // 33 on arm64 macOS
+}
+
+// A lone contact's step is judged as several contacts' are, by the joint residual, whose tolerance
+// allows the rounding of x times Phi'. A fast release on damped felt decays toward the damping
+// clamp, where Phi is a small difference and that rounding exceeds 1e-9 of the force, which the
+// scalar step test asks for: there 200 iterations converge no better, the passive bracket end is
+// within the joint tolerance, and these steps were counted as failures (a 10 g body thrown at
+// 30 m/s on lambda 1 s/m felt: 14 in 0.1 s, every one with its joint residual met; a 1 g body 9,
+// a 0.56 kg one 6). With a second contact, open, the joint path counts the same steps right.
+TEST_CASE("a lone contact's step is judged by the joint residual: fast releases on damped felt",
+          "[contact]") {
+  struct Scene {
+    double fs, mass, f1, alpha, lambda, v;
+  };
+  for (const Scene s :
+       {Scene{96000.0, 1e-2, 100.0, 2.5, 1.0, 30.0}, Scene{48000.0, 1e-3, 10.0, 2.5, 1.0, 30.0},
+        Scene{96000.0, 0.56417311376818213, 4.8887714042716279, 2.4608652960030346, 0.62489863958296488,
+              69.06375012435997}}) {
+    PushedWall w(s.mass, 0.0, s.f1, s.alpha, s.fs, s.lambda, s.v);
+    const FailRun r = w.run(static_cast<int>(0.1 * s.fs));
+    INFO("one contact: " << s.mass << " kg at " << s.fs << " Hz: " << r.failures << " failed steps, "
+                         << r.missed_steps << " missing the joint tolerance");
+    CHECK(r.finite);
+    CHECK(r.failures == 0);
+    CHECK(r.miscounted_steps == 0);
+    CHECK(r.min_passivity > -1e-12);
+
+    pmtest::OwnedBank<double> body(1, 1, s.fs);
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
+        s.fs);
+    pm::ModeCoeffs mc;
+    REQUIRE(pm::design_rigid_body(s.mass, s.fs, mc) == pm::Status::ok);
+    body.bank.set_mode(0, mc);
+    body.bank.set_weight(0, 0, 1.0);
+    pm::Cluster<double>& cl = oc.cluster;
+    const int ib = cl.add_bank(&body.bank);
+    const pm::Term wall[1] = {{cl.bank_port(ib, 0), 1.0}};
+    const pm::Term far_wall[1] = {{0, -1.0}};
+    const pm::ContactLaw law = pm::ContactLaw::from_reference(s.f1, 1e-3, s.alpha, s.lambda);
+    REQUIRE(cl.add_contact(wall, law) == 0);
+    REQUIRE(cl.add_contact(far_wall, law) == 1);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_contact_compression(0, 0.0);
+    cl.set_contact_compression(1, -100.0);  // never reached
+    body.bank.set_state(0, 0.0, s.v);
+    const FailRun r2 =
+        run_failing(cl, static_cast<int>(0.1 * s.fs), 1.0 / s.fs, [](pm::Cluster<double>&, int) {});
+    INFO("with an open second contact: " << r2.failures << " failed steps, " << r2.missed_steps
+                                         << " missing the joint tolerance");
+    CHECK(r2.finite);
+    CHECK(r2.failures == 0);
+    CHECK(r2.miscounted_steps == 0);
+    CHECK(cl.contact_fallback_sweeps() + cl.contact_freezes() + cl.contact_glues() +
+              cl.contact_unverified() ==
+          0);
+  }
 }
 
 // integration D1: StringKey::strike moves every compression with set_contact_compression,

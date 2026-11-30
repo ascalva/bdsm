@@ -527,7 +527,8 @@ class Cluster {
   /// Testing aid: cap every scalar contact solve, and each stage of its retry, at
   /// `iterations` iterations (a value <= 0 restores kScalarIterations and
   /// kRetryIterations). A small cap makes single-contact steps miss and take the passive
-  /// bracket end, which no physical scene was found to need with the retries.
+  /// bracket end, which with the retries only rare physical scenes reach (milligram bodies
+  /// bouncing on walls of meganewtons at 1 mm).
   void set_scalar_iteration_limit(int iterations) noexcept { scalar_iteration_limit_ = iterations; }
   [[nodiscard]] double junction_force(int j) const noexcept { return lambda_[static_cast<std::size_t>(j)]; }
   [[nodiscard]] double junction_extension(int j) const noexcept {
@@ -1243,8 +1244,9 @@ class Cluster {
 
   /// What the joint Newton leaves in F_.
   enum class JointOutcome : std::uint8_t {
-    converged,  ///< the joint residual met the tolerance (forces polished)
-    passive,    ///< one live contact whose scalar solve missed: its passive bracket end stands
+    converged,  ///< the joint residual met the tolerance (forces polished, unless one was live)
+    passive,    ///< one live contact whose scalar solve missed, and so does the joint residual:
+                ///< its passive bracket end stands
     failed,     ///< evaluations exhausted, a Newton step not finite, or a scalar root the joint
                 ///< residual does not confirm
   };
@@ -1264,9 +1266,10 @@ class Cluster {
   /// on the sum of squared residuals with projection onto F >= 0, at most kJointEvaluations
   /// trial points; the scalar solve (retried, with its passive fallback) when one contact is
   /// live. Once the joint residual meets the tolerance the forces are polished
-  /// (joint_polish). With one live contact the scalar problem is the joint one and both
-  /// tolerances decide: converged if both are met; passive if the scalar solve missed (its
-  /// bracket end is passive, and every other contact has F = Phi = 0, so does no work);
+  /// (joint_polish). With one live contact the scalar problem is the joint one, and the joint
+  /// residual decides: converged if it meets the tolerance (also at a missed scalar solve's
+  /// passive end, as with one contact); otherwise passive if the scalar solve missed (its
+  /// bracket end is passive, and every other contact has F = Phi = 0, so does no work), and
   /// failed if the scalar solve claims a root that the joint residual does not confirm.
   /// Failed also when the evaluations run out or a Newton step is not finite: the forces are
   /// then not passive, and the caller replaces them (contact_fallback).
@@ -1293,8 +1296,8 @@ class Cluster {
         const bool scalar_ok = contacts_[static_cast<std::size_t>(c1)].state.converged;
         jr = joint_residual(F_, cg_, cdphi_);
         if (jr.live == 1 && jr.last_live == c1) {
-          if (!scalar_ok) return JointOutcome::passive;
-          return jr.ok ? JointOutcome::converged : JointOutcome::failed;
+          if (jr.ok) return JointOutcome::converged;  // also a missed solve's passive end within it
+          return scalar_ok ? JointOutcome::failed : JointOutcome::passive;
         }
         continue;
       }
@@ -1713,7 +1716,11 @@ class Cluster {
     bool converged = true;
     if (C == 1) {
       contact_update_retried(0);
-      converged = contacts_[0].state.converged;
+      // Judged as with several contacts, by the joint residual: a missed scalar solve whose
+      // passive end meets that tolerance converged after all. The scalar step test has no
+      // rounding term, and near the damping clamp the residual's rounding, Phi' times an ulp
+      // of x, exceeds 1e-9 F (a fast release whose force decays through the floor).
+      converged = contacts_[0].state.converged || joint_residual(F_, cg_, cdphi_).ok;
     } else {
       converged = solve_coupled_contacts();
     }
