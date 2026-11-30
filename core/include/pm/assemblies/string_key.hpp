@@ -23,6 +23,11 @@
 namespace pm {
 
 struct HammerSpec {
+  /// Fastest hammer [m/s] a key takes: StringKey::invalid_field refuses a v_min_mps or
+  /// v_max_mps above it and strike() a faster throw. Real hammers stay below about 7 m/s;
+  /// a 1e50 m/s throw rendered non-finite output that a normal restrike did not clear.
+  static constexpr double kMaxSpeedMps = 100.0;
+
   double mass_kg = 8.0e-3;
   double felt_force_1mm_n = 130.0;    ///< felt force at 1 mm compression (sets k with alpha)
   double felt_alpha = 2.6;            ///< Hunt-Crossley exponent
@@ -47,6 +52,9 @@ struct HammerSpec {
 /// Lumped board at one bridge segment: one mode from mass, resistance and stiffness
 /// (overdamped with the defaults: a resistive board, ADR-0001 9.7).
 struct LumpedBoardSpec {
+  /// Lightest board [kg] a key takes (StringKey::invalid_field); a 1e-30 kg board renders NaN.
+  static constexpr double kMinMassKg = 1.0e-6;
+
   double mass_kg = 0.02;
   double resistance_kg_s = 500.0;
   double stiffness_n_m = 2.0e5;
@@ -54,6 +62,14 @@ struct LumpedBoardSpec {
 
 struct StringKeySpec {
   static constexpr int kMaxUnison = 3;
+  /// Magnitude limits StringKey::invalid_field enforces beyond finiteness and sign (with
+  /// HammerSpec::kMaxSpeedMps and LumpedBoardSpec::kMinMassKg); the defaults sit far inside.
+  /// Past them a finite spec rendered NaN (a 1e300 output gain, a 1e100 admittance factor)
+  /// or, at fs near 1e12 Hz, overflowed the int hold-tick count of ModalBank::init.
+  static constexpr double kMaxFsHz = 1.0e7;
+  static constexpr double kMaxHorizontalAdmittanceFactor = 10.0;
+  static constexpr double kMaxOutputGain = 1.0e6;  ///< bound on |output_gain|
+
   int midi_note = 60;
   int unison = 1;
   StringPhysics strings[kMaxUnison];
@@ -93,12 +109,16 @@ class StringKey {
 
   /// The first field of spec that init() rejects, as a short name ("unison", "fs",
   /// "hammer.felt", "strings", ...), or nullptr when spec is valid. Off the audio thread.
+  /// Besides finiteness and sign it bounds the magnitudes that rendered NaN when finite but
+  /// absurd: fs <= StringKeySpec::kMaxFsHz, both hammer speeds <= HammerSpec::kMaxSpeedMps,
+  /// board mass >= LumpedBoardSpec::kMinMassKg, horizontal_admittance_factor <=
+  /// StringKeySpec::kMaxHorizontalAdmittanceFactor, |output_gain| <= StringKeySpec::kMaxOutputGain.
   /// strings and detune_cents are read only below a unison already checked to be in
   /// [1, kMaxUnison]. "strings" covers physics out of range (string_physics_valid) and a
   /// polarization whose fundamental is not below min(max_freq_hz, 0.45 fs).
   static const char* invalid_field(const StringKeySpec& spec) noexcept {
     if (spec.unison < 1 || spec.unison > kMaxUnison) return "unison";
-    if (!finite_positive(spec.fs)) return "fs";
+    if (!positive_at_most(spec.fs, StringKeySpec::kMaxFsHz)) return "fs";
     const HammerSpec& hs = spec.hammer;
     if (!finite_positive(hs.mass_kg)) return "hammer.mass_kg";
     // felt_force_1mm_n, felt_alpha and felt_lambda_s_m, through the law they make.
@@ -108,20 +128,21 @@ class StringKey {
     if (!inside_unit(hs.strike_position)) return "hammer.strike_position";
     if (!(hs.horizontal_fraction >= 0.0 && hs.horizontal_fraction <= 1.0))
       return "hammer.horizontal_fraction";
-    if (!finite_positive(hs.v_min_mps)) return "hammer.v_min_mps";
-    if (!finite_positive(hs.v_max_mps)) return "hammer.v_max_mps";
+    if (!positive_at_most(hs.v_min_mps, HammerSpec::kMaxSpeedMps)) return "hammer.v_min_mps";
+    if (!positive_at_most(hs.v_max_mps, HammerSpec::kMaxSpeedMps)) return "hammer.v_max_mps";
     if (!finite_positive(hs.catch_distance_m)) return "hammer.catch_distance_m";
     const LumpedBoardSpec& bs = spec.board;
     ModeCoeffs bc;
-    if (!finite_positive(bs.mass_kg) || !std::isfinite(bs.resistance_kg_s) ||
-        !std::isfinite(bs.stiffness_n_m) ||
+    if (!(bs.mass_kg >= LumpedBoardSpec::kMinMassKg) || !std::isfinite(bs.mass_kg) ||
+        !std::isfinite(bs.resistance_kg_s) || !std::isfinite(bs.stiffness_n_m) ||
         design_physical_mode(bs.mass_kg, bs.resistance_kg_s, bs.stiffness_n_m, spec.fs, bc) != Status::ok)
       return "board";
-    if (!(spec.horizontal_admittance_factor >= 0.0) || !std::isfinite(spec.horizontal_admittance_factor))
+    if (!(spec.horizontal_admittance_factor >= 0.0 &&
+          spec.horizontal_admittance_factor <= StringKeySpec::kMaxHorizontalAdmittanceFactor))
       return "horizontal_admittance_factor";
     if (!std::isfinite(spec.polarization_detune_cents)) return "polarization_detune_cents";
     if (!inside_unit(spec.pickup_position)) return "pickup_position";
-    if (!std::isfinite(spec.output_gain)) return "output_gain";
+    if (!(std::fabs(spec.output_gain) <= StringKeySpec::kMaxOutputGain)) return "output_gain";
     for (int i = 0; i < spec.unison; ++i) {
       if (!std::isfinite(spec.detune_cents[i])) return "detune_cents";
       for (int pol = 0; pol < 2; ++pol) {
@@ -214,9 +235,9 @@ class StringKey {
   /// samples of travel above it, so the first contact step has a zero force at its start.
   /// Strings still ringing at other heights keep their offsets (from rest, all d_i are
   /// equal and each ends at -gap). Audio thread (note-on). Returns false and changes
-  /// nothing when the key is not ready() or speed_mps is not finite and positive.
+  /// nothing when the key is not ready() or speed_mps is not in (0, HammerSpec::kMaxSpeedMps].
   bool strike(double speed_mps) noexcept PM_NONBLOCKING {
-    if (!ready_ || !(speed_mps > 0.0) || !std::isfinite(speed_mps)) return false;
+    if (!ready_ || !positive_at_most(speed_mps, HammerSpec::kMaxSpeedMps)) return false;
     const double gap = 2.0 * speed_mps / spec_.fs;
     double dmax = -std::numeric_limits<double>::infinity();
     for (int i = 0; i < spec_.unison; ++i)
@@ -229,7 +250,9 @@ class StringKey {
     caught_ = false;
     return true;
   }
-  /// strike() at the hammer speed of a MIDI velocity (HammerSpec::speed_for_velocity).
+  /// strike() at the hammer speed of a MIDI velocity (HammerSpec::speed_for_velocity). A
+  /// valid spec maps every velocity in [0, 127] to a speed strike() takes; outside that
+  /// range the curve extrapolates, and a speed past kMaxSpeedMps strikes nothing.
   bool strike_velocity(double midi_velocity) noexcept PM_NONBLOCKING {
     return strike(spec_.hammer.speed_for_velocity(midi_velocity));
   }
@@ -313,6 +336,8 @@ class StringKey {
 
  private:
   static bool finite_positive(double x) noexcept { return std::isfinite(x) && x > 0.0; }
+  /// x in (0, hi]: false for NaN and infinity as well.
+  static bool positive_at_most(double x, double hi) noexcept PM_NONBLOCKING { return x > 0.0 && x <= hi; }
   static bool inside_unit(double x) noexcept { return x > 0.0 && x < 1.0; }
   // spec_.unison <= kMaxUnison always holds; the explicit bound lets compilers prove the
   // array accesses in range (gcc -Warray-bounds).

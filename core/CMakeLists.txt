@@ -1,4 +1,14 @@
 # pm_core: dependency-free C++20. No JUCE, no exceptions, no RTTI.
+
+if(MSVC)
+  # CMake's default CMAKE_CXX_FLAGS for cl holds /EHsc, and pm_core_rules' /EHs-c- would
+  # override it with a D9025 warning on every core file. Drop the default /EH flag here: the
+  # change is scoped to this directory (pm_core, pm_core_header_check), so the tests,
+  # benchmarks and bindings, added from other directories, keep /EHsc. CMake no longer adds
+  # /GR (policy CMP0117), so /GR- overrides nothing.
+  string(REGEX REPLACE "(^| )[/-]EH[-acrs]*" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+endif()
+
 add_library(pm_core STATIC
   src/mode_design.cpp
   src/piano_tables.cpp

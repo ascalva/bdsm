@@ -21,6 +21,7 @@ dist/
 
 # Agent worktrees (Claude Code)
 /.claude/worktrees/
+/.claude/review-notes/
 
 # Editors and OS
 .DS_Store

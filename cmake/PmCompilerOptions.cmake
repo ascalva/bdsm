@@ -32,7 +32,13 @@ endif()
 
 add_library(pm_core_rules INTERFACE)
 if(MSVC)
-  target_compile_options(pm_core_rules INTERFACE /GR- /EHs-c-)
+  # /wd4577: cl warns C4577 ("'noexcept' used with no exception handling mode specified") on
+  # a noexcept function compiled without C++ exception handling, and the core is noexcept
+  # throughout. With /EHs-c- given explicitly, MSVC 19.52 (windows-2025, at de55400) built
+  # pm_core without it; the flag keeps /WX from failing the core on it, as in LLVM's
+  # no-exception MSVC build. core/CMakeLists.txt removes CMake's default /EHsc from the
+  # core's flags, so /EHs-c- no longer overrides it (D9025, twice per core file in that run).
+  target_compile_options(pm_core_rules INTERFACE /GR- /EHs-c- /wd4577)
   target_compile_definitions(pm_core_rules INTERFACE _HAS_EXCEPTIONS=0)
 else()
   target_compile_options(pm_core_rules INTERFACE -fno-exceptions -fno-rtti)

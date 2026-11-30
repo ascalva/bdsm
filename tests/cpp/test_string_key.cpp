@@ -1,14 +1,18 @@
-// StringKey (the M2 key): spec validation before anything is built, string mode counts
-// against the sample rate, strike() on keys that cannot take it, restrikes of ringing
-// unison strings (one rigid hammer), and the tuning of the default key table.
+// StringKey (the M2 key): spec validation before anything is built (including the
+// physical magnitude bounds), string mode counts against the sample rate, strike() on keys
+// that cannot take it, restrikes of ringing unison strings (one rigid hammer), the tuning
+// of the default key table (isolated strings), the pitch the key renders on its board, and
+// the board's realized mobility (ADR-0001 2.3).
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -215,8 +219,9 @@ TEST_CASE("a key whose fundamental is not below 0.45 fs is rejected before anyth
   CHECK(OwnedKey<float>(pm::default_piano_key(105, fs)).status == pm::Status::ok);
 }
 
-TEST_CASE("all 88 keys build at 44.1, 48 and 96 kHz with every mode below the limit", "[string_key][modes]") {
-  for (double fs : {44100.0, 48000.0, 96000.0}) {
+TEST_CASE("all 88 keys build at 22.05, 44.1, 48 and 96 kHz with every mode below the limit",
+          "[string_key][modes]") {
+  for (double fs : {22050.0, 44100.0, 48000.0, 96000.0}) {
     for (int note = 21; note <= 108; ++note) {
       const pm::StringKeySpec spec = pm::default_piano_key(note, fs);
       INFO("fs " << fs << " note " << note);
@@ -354,9 +359,122 @@ TEST_CASE("an invalid felt law is invalid_argument; only a small arena is out_of
   CHECK(exact.key->ready());
 }
 
+// ------------------------------------------------------------------ magnitude bounds (D3, D0)
+
+namespace {
+
+struct SpecEdit {
+  const char* what;  ///< the field invalid_field must name, or a description
+  std::function<void(pm::StringKeySpec&)> set;
+};
+
+/// Strike a key of type T and render it; true when the output and the energy stay finite.
+template <class T>
+bool renders_finite(const pm::StringKeySpec& spec, double velocity, double seconds) {
+  OwnedKey<T> k(spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::DenormalGuard guard;
+  REQUIRE(k.key->strike_velocity(velocity));
+  std::vector<float> out(static_cast<std::size_t>(seconds * spec.fs));
+  k.key->process(out.data(), static_cast<int>(out.size()));
+  return std::all_of(out.begin(), out.end(), [](float x) { return std::isfinite(x); }) &&
+         std::isfinite(k.key->energy());
+}
+
+}  // namespace
+
+// Finite but absurd magnitudes used to pass invalid_field. The review's cases (assembly
+// D3 and D0) rendered NaN or inf, or reached undefined behavior; each is now refused
+// before anything is built.
+TEST_CASE("finite but unphysical magnitudes are rejected before anything is built",
+          "[string_key][validation]") {
+  using Spec = pm::StringKeySpec;
+  const SpecEdit cases[] = {
+      // fs = 2e12 overflowed the int hold-tick count of ModalBank::init (UBSan); 1e300 rendered NaN.
+      {"fs", [](Spec& s) { s.fs = 2e12; }},
+      {"fs", [](Spec& s) { s.fs = 1e300; }},
+      {"fs", [](Spec& s) { s.fs = 1.001 * Spec::kMaxFsHz; }},
+      // A 1e-30 kg board and a 1e100 admittance factor rendered NaN (C4, unison 3: 23512 of
+      // 24000 samples, and pmrender still exited 0).
+      {"board", [](Spec& s) { s.board.mass_kg = 1e-30; }},
+      {"board", [](Spec& s) { s.board.mass_kg = std::numeric_limits<double>::denorm_min(); }},
+      {"board", [](Spec& s) { s.board.mass_kg = 0.999 * pm::LumpedBoardSpec::kMinMassKg; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = 1e100; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = 1e20; }},
+      {"horizontal_admittance_factor",
+       [](Spec& s) { s.horizontal_admittance_factor = 1.001 * Spec::kMaxHorizontalAdmittanceFactor; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = kInf; }},
+      {"horizontal_admittance_factor", [](Spec& s) { s.horizontal_admittance_factor = kNaN; }},
+      // 1e300 m/s at either end of the touch curve rendered NaN.
+      {"hammer.v_max_mps", [](Spec& s) { s.hammer.v_max_mps = 1e300; }},
+      {"hammer.v_max_mps", [](Spec& s) { s.hammer.v_max_mps = 1.001 * pm::HammerSpec::kMaxSpeedMps; }},
+      {"hammer.v_min_mps", [](Spec& s) { s.hammer.v_min_mps = 1e300; }},
+      {"hammer.v_min_mps", [](Spec& s) { s.hammer.v_min_mps = 1.001 * pm::HammerSpec::kMaxSpeedMps; }},
+      {"hammer.v_min_mps", [](Spec& s) { s.hammer.v_min_mps = kInf; }},
+      // A 1e300 output gain overflowed the float output.
+      {"output_gain", [](Spec& s) { s.output_gain = 1e300; }},
+      {"output_gain", [](Spec& s) { s.output_gain = -1e300; }},
+      {"output_gain", [](Spec& s) { s.output_gain = 1.001 * Spec::kMaxOutputGain; }},
+      {"output_gain", [](Spec& s) { s.output_gain = kNaN; }},
+  };
+  for (const SpecEdit& c : cases) {
+    auto spec = c4_spec(3);
+    c.set(*spec);
+    check_rejected(*spec, c.what);
+  }
+}
+
+// The bounds sit orders of magnitude outside the instrument and inside what renders: every
+// default key validates at every rate from 22.05 to 768 kHz, and a spec at the bounds (each
+// alone and all together) builds and renders finite output and energy in float and double.
+TEST_CASE("specs at the magnitude bounds render finite output and no default key is rejected",
+          "[string_key][validation]") {
+  for (double fs : {22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0, 384000.0, 768000.0})
+    for (int note = 21; note <= 108; ++note)
+      for (int unison = 1; unison <= 3; ++unison) {
+        pm::StringKeySpec spec = pm::default_piano_key(note, fs);
+        spec.unison = unison;
+        INFO("fs " << fs << " note " << note << " unison " << unison);
+        CHECK(invalid_field(spec) == "(valid)");
+      }
+  using Spec = pm::StringKeySpec;
+  using Hammer = pm::HammerSpec;
+  const SpecEdit at_bounds[] = {
+      {"lightest board", [](Spec& s) { s.board.mass_kg = pm::LumpedBoardSpec::kMinMassKg; }},
+      {"largest admittance factor",
+       [](Spec& s) { s.horizontal_admittance_factor = Spec::kMaxHorizontalAdmittanceFactor; }},
+      {"fastest v_max", [](Spec& s) { s.hammer.v_max_mps = Hammer::kMaxSpeedMps; }},
+      {"fastest v_min and v_max",
+       [](Spec& s) { s.hammer.v_min_mps = s.hammer.v_max_mps = Hammer::kMaxSpeedMps; }},
+      {"largest gain", [](Spec& s) { s.output_gain = Spec::kMaxOutputGain; }},
+      {"largest negative gain", [](Spec& s) { s.output_gain = -Spec::kMaxOutputGain; }},
+      {"all together",
+       [](Spec& s) {
+         s.board.mass_kg = pm::LumpedBoardSpec::kMinMassKg;
+         s.horizontal_admittance_factor = Spec::kMaxHorizontalAdmittanceFactor;
+         s.hammer.v_min_mps = s.hammer.v_max_mps = Hammer::kMaxSpeedMps;
+         s.output_gain = Spec::kMaxOutputGain;
+       }},
+  };
+  for (int note : {21, 60, 108}) {
+    for (const SpecEdit& c : at_bounds) {
+      pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+      c.set(spec);
+      INFO("note " << note << ", " << c.what);
+      REQUIRE(invalid_field(spec) == "(valid)");
+      CHECK(renders_finite<float>(spec, 127.0, 0.1));
+      CHECK(renders_finite<double>(spec, 127.0, 0.1));
+    }
+  }
+  // fs at its bound, briefly: the strike is over within a few milliseconds.
+  const pm::StringKeySpec fastest = pm::default_piano_key(60, Spec::kMaxFsHz);
+  REQUIRE(invalid_field(fastest) == "(valid)");
+  CHECK(renders_finite<float>(fastest, 127.0, 0.005));
+}
+
 // ------------------------------------------------------------------ strike guards (conf19)
 
-TEST_CASE("strike is ignored on a key that is not ready and for a speed that is not finite and positive",
+TEST_CASE("strike is ignored on a key that is not ready and for a speed outside 0-100 m/s",
           "[string_key][strike]") {
   auto idle = std::make_unique<pm::StringKey<double>>();  // never initialized
   CHECK_FALSE(idle->strike(2.0));
@@ -370,7 +488,9 @@ TEST_CASE("strike is ignored on a key that is not ready and for a speed that is 
   OwnedKey<double> k(*spec);
   REQUIRE(k.status == pm::Status::ok);
   const double rest = -spec->hammer.catch_distance_m;
-  for (double v : {0.0, -1.0, kNaN, kInf, -kInf}) {
+  constexpr double kMaxSpeed = pm::HammerSpec::kMaxSpeedMps;
+  REQUIRE(kMaxSpeed == 100.0);
+  for (double v : {0.0, -1.0, kNaN, kInf, -kInf, 1.001 * kMaxSpeed, 1e50, 1e300}) {
     INFO("speed " << v);
     CHECK_FALSE(k.key->strike(v));
     CHECK(k.key->hammer().velocity(0) == 0.0);
@@ -378,8 +498,33 @@ TEST_CASE("strike is ignored on a key that is not ready and for a speed that is 
       CHECK(k.key->cluster().contact_state(k.key->contact_id(i)).compression == rest);
   }
   CHECK_FALSE(k.key->strike_velocity(kNaN));
+  CHECK_FALSE(k.key->strike_velocity(1000.0));  // extrapolates the touch curve past kMaxSpeedMps
   CHECK(k.key->strike_velocity(64.0));
   CHECK(k.key->hammer().velocity(0) == spec->hammer.speed_for_velocity(64.0));
+  CHECK(k.key->strike(kMaxSpeed));
+  CHECK(k.key->hammer().velocity(0) == kMaxSpeed);
+}
+
+// A 1e50 m/s throw used to be taken, and its output stayed non-finite even after a normal
+// restrike (assembly D3, double key). It is refused now, so the key keeps playing.
+TEST_CASE("a throw faster than kMaxSpeedMps is refused and cannot poison the key", "[string_key][strike]") {
+  pm::DenormalGuard guard;
+  auto spec = c4_spec(1);
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  const int n = static_cast<int>(0.1 * spec->fs);
+  std::vector<float> out(static_cast<std::size_t>(n));
+  const auto finite = [&out] {
+    return std::all_of(out.begin(), out.end(), [](float x) { return std::isfinite(x); });
+  };
+  CHECK_FALSE(k.key->strike(1e50));
+  k.key->process(out.data(), n);
+  CHECK(finite());
+  REQUIRE(k.key->strike(3.0));
+  k.key->process(out.data(), n);
+  CHECK(finite());
+  CHECK(std::isfinite(k.key->energy()));
+  CHECK(*std::max_element(out.begin(), out.end()) > 0.0f);  // the normal strike sounds
 }
 
 // ------------------------------------------------------------------ restrikes (crit00)
@@ -508,10 +653,12 @@ TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked
   CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
 }
 
-// The default table tunes every string's first partial f1 = f0 sqrt(1 + B), not the
-// flexible f0, to equal temperament with A4 = 440 Hz; unison and polarization detunes are
-// offsets of f1 in cents.
-TEST_CASE("every default key's first partial is equal-tempered, A4 = 440 Hz", "[string_key][tuning]") {
+// The default table tunes each string as an isolated string (rigid, hinged ends): its
+// first partial f1 = f0 sqrt(1 + B), not the flexible f0, is equal-tempered with A4 =
+// 440 Hz, and unison and polarization detunes are offsets of f1 in cents. This checks the
+// formula, not a rendered pitch; on its board the key's pitch moves (next test).
+TEST_CASE("every default key's isolated first partial is equal-tempered, A4 = 440 Hz",
+          "[string_key][tuning]") {
   double worst_et = 0.0, worst_detune = 0.0;
   for (int note = 21; note <= 108; ++note) {
     const pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
@@ -541,4 +688,227 @@ TEST_CASE("every default key's first partial is equal-tempered, A4 = 440 Hz", "[
   INFO("worst first-partial error " << worst_et << " cents, worst detune error " << worst_detune << " cents");
   CHECK(worst_et < 1e-6);
   CHECK(worst_detune < 1e-6);
+}
+
+namespace {
+
+/// Frequency [Hz] of the component of x near f_hz, from sample i0 on, by phase slope:
+/// heterodyne it to 0 Hz, low-pass with two boxcars of 8 periods (their nulls sit on the
+/// image at -2 f and next to the other, slightly inharmonic, partials), fit the unwrapped
+/// phase against time with weights |y|^2, and refine from the new estimate. Unbiased for
+/// one decaying sinusoid (an uncoupled string reads its f1 to 2e-5 cents); for components
+/// that beat it reads the window's mean phase slope.
+double partial_freq_hz(const std::vector<float>& x, double fs, double f_hz, std::size_t i0) {
+  using cd = std::complex<double>;
+  for (int iter = 0; iter < 3; ++iter) {
+    const auto len = static_cast<std::size_t>(std::lround(8.0 * fs / f_hz));
+    REQUIRE(x.size() > i0 + 3 * len);
+    const double w = 2.0 * pmtest::kPi * f_hz / fs;
+    std::vector<cd> y;
+    for (std::size_t k = i0; k < x.size(); ++k)
+      y.push_back(static_cast<double>(x[k]) * std::polar(1.0, -w * static_cast<double>(k)));
+    for (int pass = 0; pass < 2; ++pass) {
+      std::vector<cd> sum;
+      cd acc = 0.0;
+      for (std::size_t k = 0; k < y.size(); ++k) {
+        acc += y[k];
+        if (k >= len) acc -= y[k - len];
+        if (k + 1 >= len) sum.push_back(acc);
+      }
+      y.swap(sum);
+    }
+    double peak = 0.0;
+    for (const cd& v : y) peak = std::fmax(peak, std::norm(v));
+    double sw = 0.0, st = 0.0, sp = 0.0, stt = 0.0, stp = 0.0, phase = std::arg(y[0]);
+    for (std::size_t j = 0; j < y.size(); ++j) {
+      if (j > 0) phase += std::arg(y[j] * std::conj(y[j - 1]));
+      const double wt = std::norm(y[j]) / peak;
+      const double t = static_cast<double>(j) / fs;
+      sw += wt;
+      st += wt * t;
+      sp += wt * phase;
+      stt += wt * t * t;
+      stp += wt * t * phase;
+    }
+    f_hz += (sw * stp - st * sp) / (sw * stt - st * st) / (2.0 * pmtest::kPi);
+  }
+  return f_hz;
+}
+
+/// First-partial shift [cents] of a string whose bridge end sits on a board of admittance
+/// Y_b instead of a rigid end. With Z0 = sqrt(T mu), tan(beta L) = j Z0 Y_b gives
+/// Re(omega_1) = omega_1 (1 - Z0 Im(Y_b) / pi) to first order in Z0 |Y_b|: a board whose
+/// reactance is a spring's (Im Y_b > 0) flattens the string. Y_b is the realized board
+/// mode (its mapped damping and stiffness, ADR-0001 2.3).
+double bridge_shift_cents(const pm::StringPhysics& s, const pm::ModeCoeffs& board) {
+  const double w = 2.0 * pmtest::kPi * pm::string_mode_freq(s, 1);
+  const double z0 = std::sqrt(s.tension_n * pm::string_mu(s));
+  const std::complex<double> yb =
+      1.0 / std::complex<double>(board.damping, w * board.mass - board.stiffness / w);
+  return pmtest::cents(1.0 - z0 * yb.imag() / pmtest::kPi, 1.0);
+}
+
+struct KeySignals {
+  std::vector<float> out, pickup;
+};
+
+/// Strike a float key at a MIDI velocity and render seconds of its output and string pickup.
+KeySignals render_key(const pm::StringKeySpec& spec, double velocity, double seconds) {
+  OwnedKey<float> k(spec);
+  REQUIRE(k.status == pm::Status::ok);
+  pm::DenormalGuard guard;
+  REQUIRE(k.key->strike_velocity(velocity));
+  const auto n = static_cast<std::size_t>(seconds * spec.fs);
+  KeySignals r{std::vector<float>(n), std::vector<float>(n)};
+  pm::KeyTelemetry tel;
+  tel.pickup = r.pickup.data();
+  k.key->process(r.out.data(), static_cast<int>(n), &tel);
+  return r;
+}
+
+}  // namespace
+
+// The table tunes isolated strings; the key it renders is not equal-tempered. The bridge
+// is not rigid: below 503 Hz the M2 placeholder board's reactance is a spring's, the
+// string's end gives way, and the first partial goes flat, by about 7 cents at A0 and a
+// fraction of a cent at C4 (above 503 Hz the reactance is a mass's and the treble is
+// slightly sharp). This test pins the rendered pitch as a regression guard, not an ET
+// claim, and checks that the flattening is the bridge termination's:
+//   - the uncoupled string (rigid end) reads its analytic f1, so the measurement is right;
+//   - the vertical polarization alone on the board reads the impedance-terminated string;
+//   - the default key (both polarizations; pickup and board output) stays in a band
+//     around the M2 values. A0 at 44.1 and 96 kHz is within 0.15 c of 48 kHz.
+TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression bands",
+          "[string_key][tuning]") {
+  const double fs = 48000.0;
+  const double seconds = 2.0;
+  const auto i0 = static_cast<std::size_t>(0.05 * fs);  // after the hammer has left
+  struct Band {
+    int note;
+    double pickup_cents, out_cents, band_cents;  ///< default key: M2 values and the band half-width
+    double physics_cents;                        ///< vertical alone vs the terminated string
+  };
+  // M2, 48 kHz, unison 1, velocity 64, 0.05-2 s; float and double agree to 1e-4 c.
+  const Band bands[] = {
+      {.note = 21, .pickup_cents = -6.65, .out_cents = -7.42, .band_cents = 0.25, .physics_cents = 0.05},
+      {.note = 60, .pickup_cents = -0.15, .out_cents = -0.51, .band_cents = 0.10, .physics_cents = 0.02},
+  };
+  for (const Band& b : bands) {
+    pm::StringKeySpec spec = pm::default_piano_key(b.note, fs);
+    spec.unison = 1;  // as the M2 renders
+    const double et = pm::midi_note_hz(b.note);
+    const auto pitch = [&](const std::vector<float>& x) {
+      return pmtest::cents(partial_freq_hz(x, fs, et, i0), et);
+    };
+
+    pm::StringKeySpec rigid = spec;
+    rigid.attach_to_board = false;
+    const double c_rigid = pitch(render_key(rigid, 64.0, seconds).pickup);
+
+    pm::StringKeySpec vertical = spec;
+    vertical.horizontal_admittance_factor = 0.0;
+    pm::ModeCoeffs board;
+    REQUIRE(pm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s, spec.board.stiffness_n_m,
+                                     fs, board) == pm::Status::ok);
+    const double c_predicted = bridge_shift_cents(spec.strings[0], board);
+    const double c_vertical = pitch(render_key(vertical, 64.0, seconds).pickup);
+
+    const KeySignals key = render_key(spec, 64.0, seconds);
+    const double c_pickup = pitch(key.pickup);
+    const double c_out = pitch(key.out);
+
+    INFO("note " << b.note << ": rigid end " << c_rigid << " c; vertical only " << c_vertical
+                 << " c, predicted " << c_predicted << " c; default key pickup " << c_pickup << " c, output "
+                 << c_out << " c");
+    CHECK(std::fabs(c_rigid) < 0.005);
+    CHECK(c_predicted < 0.0);
+    CHECK(c_vertical == Catch::Approx(c_predicted).margin(b.physics_cents));
+    CHECK(c_pickup == Catch::Approx(b.pickup_cents).margin(b.band_cents));
+    CHECK(c_out == Catch::Approx(b.out_cents).margin(b.band_cents));
+  }
+}
+
+// ------------------------------------------------------------------ board mobility (ADR-0001 2.3)
+
+namespace {
+
+/// Driving-point mobility [m/(N s)] of a one-mode bank at f_hz (fs / f_hz an integer): a
+/// cosine effort, held over each step, drives the port, and once the transient has died
+/// the step-mean flow (flow_now + flow_end) / 2 is projected on the effort over whole
+/// periods.
+std::complex<double> bank_mobility(const pm::ModeCoeffs& c, double fs, double f_hz) {
+  pmtest::OwnedBank<double> b(1, 1, fs);
+  b.bank.set_mode(0, c);
+  b.bank.set_weight(0, 0, 1.0);
+  b.bank.prepare();
+  const double w = 2.0 * pmtest::kPi * f_hz / fs;
+  const long settle = std::lround(0.25 * fs);  // the slow poles below decay in 1-2.5 ms
+  const long span = 4 * std::lround(fs / f_hz);
+  std::complex<double> fu = 0.0, uu = 0.0;
+  for (long n = 0; n < settle + span; ++n) {
+    const double u = std::cos(w * static_cast<double>(n));
+    b.bank.free_pass(nullptr);
+    b.bank.apply(&u);
+    if (n < settle) continue;
+    const std::complex<double> ph = std::polar(1.0, -w * static_cast<double>(n));
+    fu += 0.5 * (b.bank.flow_now(0) + b.bank.flow_end(0)) * ph;
+    uu += u * ph;
+  }
+  return fu / uu;
+}
+
+}  // namespace
+
+// Pole matching keeps a heavily damped physical mode's poles but not its impedance level
+// (ADR-0001 2.3): for a fast real pole s_f the mapped damping and stiffness are c and k
+// scaled by about tanh(x)/x, x = |s_f| / (2 fs), while the mass is not. This pins the
+// figures the ADR and design_physical_mode quote: the key's lumped board is realized as
+// 489.5 kg/s and 1.957e5 N/m and is 2.0-2.2% too mobile from 10 Hz to 1 kHz, 0.9% at
+// 3 kHz (where the unscaled mass starts to count); a damper-like element of 2 g,
+// 2000 kg/s and 2e6 N/m is about 10 times too mobile.
+TEST_CASE("the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (ADR-0001 2.3)",
+          "[string_key][board]") {
+  const double fs = 48000.0;
+  const pm::LumpedBoardSpec board = pm::default_piano_key(60, fs).board;
+  REQUIRE(board.mass_kg == 0.02);
+  REQUIRE(board.resistance_kg_s == 500.0);
+  REQUIRE(board.stiffness_n_m == 2.0e5);
+  pm::ModeCoeffs realized;
+  REQUIRE(pm::design_physical_mode(board.mass_kg, board.resistance_kg_s, board.stiffness_n_m, fs, realized) ==
+          pm::Status::ok);
+  CHECK(realized.damping == Catch::Approx(489.5).margin(0.05));
+  CHECK(realized.stiffness == Catch::Approx(1.957e5).margin(50.0));
+  struct Element {
+    const char* name;
+    double mass_kg, damping_kg_s, stiffness_n_m;
+    double lo, hi;  ///< |Y| over the physical |Y| from 10 Hz to 1 kHz
+    double at_3k;   ///< ... at 3 kHz, within 0.0005 (0: not checked)
+  };
+  const Element elements[] = {
+      {"M2 board", board.mass_kg, board.resistance_kg_s, board.stiffness_n_m, 1.020, 1.022, 1.0085},
+      {"damper-like", 2.0e-3, 2000.0, 2.0e6, 10.0, 10.5, 0.0},
+  };
+  for (const Element& e : elements) {
+    INFO(e.name);
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_physical_mode(e.mass_kg, e.damping_kg_s, e.stiffness_n_m, fs, c) == pm::Status::ok);
+    const double disc = e.damping_kg_s * e.damping_kg_s - 4.0 * e.mass_kg * e.stiffness_n_m;
+    REQUIRE(disc > 0.0);  // overdamped: two real poles
+    const double x = (e.damping_kg_s + std::sqrt(disc)) / (2.0 * e.mass_kg) / (2.0 * fs);
+    const double scale = std::tanh(x) / x;
+    CHECK(c.damping == Catch::Approx(e.damping_kg_s * scale).epsilon(0.02));
+    CHECK(c.stiffness == Catch::Approx(e.stiffness_n_m * scale).epsilon(0.02));
+    const auto ratio = [&](double f_hz) {
+      const double w = 2.0 * pmtest::kPi * f_hz;
+      const std::complex<double> z_phys(e.damping_kg_s, w * e.mass_kg - e.stiffness_n_m / w);
+      return std::abs(bank_mobility(c, fs, f_hz)) * std::abs(z_phys);
+    };
+    for (double f : {10.0, 30.0, 100.0, 300.0, 1000.0}) {
+      INFO(f << " Hz");
+      const double r = ratio(f);
+      CHECK(r >= e.lo);
+      CHECK(r <= e.hi);
+    }
+    if (e.at_3k > 0.0) CHECK(ratio(3000.0) == Catch::Approx(e.at_3k).margin(0.0005));
+  }
 }

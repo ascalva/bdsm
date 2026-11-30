@@ -7,6 +7,10 @@
 //   sigma_n = b1 + b2 omega_n^2
 //   phi_n = sin(n pi x / L), m_n = mu L / 2, M_qb,n = mu L (-1)^(n+1) / (n pi)
 //   M_bb = mu L / 3, K_bb = T / L, psi = x / L
+//
+// f_n, and the tuning helpers below, are the isolated string's: both ends rigid. On a
+// compliant bridge (the Craig-Bampton boundary) the partials move: a spring-like bridge
+// reactance flattens them and a mass-like one sharpens them (piano_tables.hpp).
 
 #include <cmath>
 #include <numbers>
@@ -110,11 +114,10 @@ Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
   if (Status st = configure_string_modes(bank, s, positions); st != Status::ok) return st;
   const double mu = string_mu(s);
   const double L = s.length_m;
-  constexpr double kPi = std::numbers::pi;
   for (int k = 0; k < bank.modes(); ++k) {
     const int n = k + 1;
     const double sign = (n % 2 == 1) ? 1.0 : -1.0;
-    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * kPi));
+    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * std::numbers::pi));
   }
   str.set_boundary(mu * L / 3.0, s.tension_n / L);
   for (std::size_t i = 0; i < positions.size(); ++i) str.set_psi(static_cast<int>(i), positions[i]);

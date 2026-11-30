@@ -5,7 +5,7 @@ on:
     branches: [main, "milestone/**"]
   pull_request:
   schedule:
-    - cron: "17 3 * * *" # nightly: full T4 fuzz and benchmark history
+    - cron: "17 3 * * *" # nightly: every job, plus fuzz-full (T4, 10 000 scenes per precision)
   workflow_dispatch:
 
 concurrency:
@@ -93,6 +93,8 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
+    # Debug ASan: ctest takes about 10 minutes locally (Apple silicon), 8 of them in T4.
+    timeout-minutes: 60
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
@@ -156,6 +158,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
+    # A few minutes normally; the limit ends a deadlocked thread test instead of the
+    # 6-hour default.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -173,6 +178,25 @@ jobs:
           name: renders-${{ matrix.os }}
           path: artifacts/
 
+  # pmcore built with PM_DOUBLE, in its own environment and build tree, and the fast pytest
+  # suite against it. Linux only; the python job covers the float build on both OSes.
+  python-double:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      UV_PROJECT_ENVIRONMENT: build/venv-double
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build pmcore with PM_DOUBLE
+        run: uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine
+      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE.
+      - name: Check that pmcore is the double build
+        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
+      - run: uv run --no-sync pytest -m "not slow"
+
   bench:
     runs-on: ubuntu-24.04
     steps:
@@ -183,8 +207,10 @@ jobs:
       - run: cmake --build --preset release --target pm_bench
       - name: Run benchmarks
         run: ./build/release/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=bench.json --benchmark_out_format=json
-      - name: Compare with baseline (fails above +15% on a stable runner)
-        # Hosted runners are noisy, so this job reports; set PM_BENCH_STRICT=1 on a dedicated runner.
+      - name: Compare with baseline (report-only on hosted runners; strict with PM_BENCH_STRICT=1)
+        # Hosted runners are noisy, so this step only reports. It warns when it compares
+        # nothing, as now: no bench/baseline.json is committed yet. On a dedicated runner,
+        # PM_BENCH_STRICT=1 fails it on a regression above 15% or on an empty comparison.
         run: uv run --no-project python bench/compare.py bench/baseline.json bench.json --threshold 0.15
       - uses: actions/upload-artifact@v4
         with:
@@ -194,6 +220,8 @@ jobs:
   fuzz-full:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y ninja-build

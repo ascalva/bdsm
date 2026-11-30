@@ -168,9 +168,22 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   double energy[kBlock], balance_error[kBlock];
   float* const taps[] = {out,        force,          compression,  hammer_velocity,
                          iterations, board_velocity, bridge_force, pickup};
-  for (float* t : taps) std::fill(t, t + kBlock, kUnwritten);
-  std::fill(energy, energy + kBlock, static_cast<double>(kUnwritten));
-  std::fill(balance_error, balance_error + kBlock, static_cast<double>(kUnwritten));
+  // Every block starts from NaN-filled buffers and is checked right after it renders, so a
+  // tap that skips a sample, or a whole block, leaves a NaN behind.
+  const auto unwrite = [&] {
+    for (float* t : taps) std::fill(t, t + kBlock, kUnwritten);
+    std::fill(energy, energy + kBlock, static_cast<double>(kUnwritten));
+    std::fill(balance_error, balance_error + kBlock, static_cast<double>(kUnwritten));
+  };
+  // balance_error is written by audited blocks only.
+  const auto all_written = [&](bool audited) {
+    for (const float* t : taps)
+      for (int k = 0; k < kBlock; ++k)
+        if (std::isnan(t[k])) return false;
+    for (int k = 0; k < kBlock; ++k)
+      if (std::isnan(energy[k]) || (audited && std::isnan(balance_error[k]))) return false;
+    return true;
+  };
   const pm::KeyTelemetry tel{.force = force,
                              .compression = compression,
                              .hammer_velocity = hammer_velocity,
@@ -185,14 +198,19 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   g_allocs = 0;
   g_watch = true;
   float peak_force[2] = {0.0f, 0.0f};  // before and after the restrike
+  int unwritten_blocks = 0;            // blocks in which some tap missed a sample
   key->strike_velocity(100.0);
   for (int b = 0; b < blocks; ++b) {
     if (b == blocks / 2) key->strike_velocity(80.0);  // restrike while the strings ring
+    unwrite();
     key->process<false>(out, kBlock, &tel);
+    unwritten_blocks += all_written(false) ? 0 : 1;
     float& peak = peak_force[b < blocks / 2 ? 0 : 1];
     for (int k = 0; k < kBlock; ++k) peak = std::fmax(peak, force[k]);
   }
+  unwrite();
   key->process<true>(out, kBlock, &tel);
+  unwritten_blocks += all_written(true) ? 0 : 1;
   g_watch = false;
 
   CHECK(g_allocs.load() == 0);
@@ -200,13 +218,7 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   CHECK(key->newton_failures() == 0);
   CHECK(peak_force[0] > 0.0f);  // both strikes reached the strings
   CHECK(peak_force[1] > 0.0f);
-  // Every tap was written on every sample.
-  bool all_written = true;
-  for (const float* t : taps)
-    for (int k = 0; k < kBlock; ++k) all_written = all_written && !std::isnan(t[k]);
-  for (int k = 0; k < kBlock; ++k)
-    all_written = all_written && !std::isnan(energy[k]) && !std::isnan(balance_error[k]);
-  CHECK(all_written);
+  CHECK(unwritten_blocks == 0);  // every tap was written on every sample of every block
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {

@@ -2,8 +2,9 @@
 # Run the CI jobs (.github/workflows/ci.yml) that a macOS dev machine can run, each in its
 # own build tree, with the same presets and flags as the workflow:
 #   scripts/ci_local.sh [job...]
-#   jobs: lint apple gcc asan rtsan double universal embedded python bench fuzz-full
-#   default: lint apple gcc asan rtsan double universal python
+#   jobs: lint apple gcc asan rtsan double universal embedded python python-double bench
+#         fuzz-full
+#   default: lint apple gcc asan rtsan double universal python python-double
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
 #   apple      build-test dev entries (linux-clang, linux-gcc, windows-msvc): dev preset, -Werror
@@ -14,6 +15,9 @@
 #              (the local stand-in for macos-x86_64)
 #   embedded   embedded-m7 (needs arm-none-eabi-gcc)
 #   python     python: uv sync, pytest, reference renders
+#   python-double
+#              python-double: pmcore with PM_DOUBLE in build/venv-double (built in
+#              build/python-double), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: T4 with 10 000 scenes
 #
@@ -27,7 +31,7 @@ cd "$(dirname "$0")/.." || exit 1
 LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 GCC="${GCC_CXX:-g++-16}"
 JOBS=("$@")
-[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan double universal python)
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan double universal python python-double)
 
 CFG=""
 for var in FETCHCONTENT_SOURCE_DIR_CATCH2 FETCHCONTENT_SOURCE_DIR_BENCHMARK; do
@@ -67,6 +71,8 @@ for job in "${JOBS[@]}"; do
       run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 2>&1 | tee build/embedded-size.txt" ;;
     python)
       run python "uv sync && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
+    python-double) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE
+      run python-double "export UV_PROJECT_ENVIRONMENT=build/venv-double && uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine && uv run --no-sync python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
     bench)
       run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j 8 && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)

@@ -38,8 +38,11 @@ Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, 
 /// free mass with a dashpot).
 Status design_real_pole_mode(double s1, double s2, double mass_kg, double fs, ModeCoeffs& out) noexcept;
 
-/// Mode from physical mass, damping and stiffness (any damping ratio). Matches the
-/// continuous poles of m s^2 + c s + k.
+/// Mode from physical mass, damping and stiffness: matches the continuous poles of
+/// m s^2 + c s + k at any damping ratio, with mass_kg as the modal mass. For a fast real
+/// pole s_f the mapped damping and stiffness are then c and k scaled by about tanh(x)/x,
+/// x = |s_f| / (2 fs), so the poles stay exact but the mobility level does not (ADR-0001
+/// 2.3): at 48 kHz the M2 board is 2% too mobile, a 2 g, 2000 kg/s, 2e6 N/m element 10x.
 Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stiffness_n_per_m, double fs,
                             ModeCoeffs& out) noexcept;
 
