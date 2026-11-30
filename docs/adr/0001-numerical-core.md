@@ -786,6 +786,14 @@ below replace it. They are implemented in `ModalBank` and `Cluster::prepare()`.
   otherwise. The first draft slept one period early (49.3 to 50.0 ms of quiet). `init`
   resets every sleep setting. A failed `init` leaves the bank uninitialized (no ports):
   `set_sleep` then returns `not_ready`, and `Cluster::add_bank` refuses the bank.
+- `set_sleep` accepts holds from 0 to one hour (`kMaxHoldS`) and refuses a longer one,
+  changing nothing. The tick count is computed in double and capped at $2^{31}-2$
+  (`kMaxHoldTicks`) before it becomes an `int`, so the quiet-tick counter cannot overflow
+  either. Below 19 MHz an hour stays under the cap, so every accepted hold is counted
+  exactly at audio rates; the default 50 ms reaches the cap only above
+  $1.37\cdot10^{12}$ Hz. The conversion used to be unchecked, which is undefined behaviour
+  past `INT_MAX`: on x86-64 a hold of $10^9$ s became `INT_MIN`, and the bank slept at its
+  first quiet tick.
 - The discarded energy, the bank's whole energy at that tick, is reported as dissipation.
   For the banks the M2 rule below admits, that is everything sleep removes from the
   cluster, so the audit stays exact: the T3 sleep test balances every step to

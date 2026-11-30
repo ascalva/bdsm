@@ -537,6 +537,71 @@ TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refuse
   CHECK_FALSE(bank.asleep());
 }
 
+// sleep-cb D2, numerics D4, integration D3, assembly D0: the hold in control ticks,
+// ceil(hold_s fs / 32), was converted to int unchecked, which is undefined behaviour past
+// INT_MAX (hold_s above 1.43e6 s at 48 kHz, or the default 50 ms at fs above 1.37e12 Hz).
+// arm64 saturated; x86-64 gave INT_MIN, so a bank asked for a 1e9 s hold slept at its
+// first quiet tick. set_sleep now refuses holds above kMaxHoldS, and the conversion caps
+// at kMaxHoldTicks. Run under the asan preset, UBSan flags any remaining overflow.
+TEST_CASE("sleep hold: long holds are refused and the tick count never overflows", "[mode][sleep]") {
+  using Bank = pm::ModalBank<double>;
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> ob(4, 1, fs);
+  REQUIRE(ob.bank.initialized());
+  configure_sleep_bank(ob.bank, fs, 40.0);
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const double hold : {1e9, 1.5e6, 1e300, std::nextafter(Bank::kMaxHoldS, inf), inf, std::nan("")}) {
+    INFO("hold_s " << hold);
+    CHECK(ob.bank.set_sleep(1e-12, hold) == pm::Status::invalid_argument);
+    CHECK_FALSE(ob.bank.sleep_enabled());  // a refused call changes nothing
+    CHECK(ob.bank.sleep_hold() == Bank::kDefaultHoldS);
+    CHECK(ob.bank.sleep_hold_ticks() == 75);
+  }
+  // The longest accepted hold is counted exactly: one hour is 5.4e6 control periods here.
+  REQUIRE(ob.bank.set_sleep(1e-12, Bank::kMaxHoldS) == pm::Status::ok);
+  CHECK(ob.bank.sleep_hold_ticks() == 5400000);
+  // Every accepted hold is exact below 19 MHz.
+  CHECK(std::ceil(Bank::kMaxHoldS * 19.0e6 / pm::kControlPeriod) < Bank::kMaxHoldTicks);
+  // A refused hold on a bank with sleep enabled leaves its hold in place: it still sleeps
+  // after 50 ms of quiet, not at its first quiet tick and not never.
+  REQUIRE(ob.bank.set_sleep(1e-12) == pm::Status::ok);
+  CHECK(ob.bank.set_sleep(1e-12, 1e9) == pm::Status::invalid_argument);
+  CHECK(ob.bank.sleep_enabled());
+  ob.bank.set_state(0, 0.0, 0.1);
+  int below_at = -1;
+  const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, 1e-12);
+  REQUIRE(below_at > 0);
+  CHECK(asleep_at - below_at >= 0.050 * fs);
+  CHECK(asleep_at - below_at < 0.050 * fs + 2 * pm::kControlPeriod);
+
+  // A sample rate at which even the default hold exceeds the int range: init and
+  // set_sleep cap the tick count. At rest every tick is quiet, and the capped hold keeps
+  // the bank awake (with INT_MIN it slept at the first tick); a zero hold still sleeps at
+  // the first quiet tick.
+  const double huge_fs = 2e12;
+  pmtest::OwnedBank<double> huge(1, 1, huge_fs);
+  REQUIRE(huge.bank.initialized());
+  CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
+  REQUIRE(huge.bank.set_sleep(1e-12) == pm::Status::ok);
+  CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
+  REQUIRE(huge.bank.set_sleep(1e-12, Bank::kMaxHoldS) == pm::Status::ok);
+  CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
+  for (int k = 0; k < 64 * pm::kControlPeriod; ++k) {
+    huge.bank.free_pass(nullptr);
+    huge.bank.apply(nullptr);
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(huge.bank.control_tick() == 0.0);
+  }
+  CHECK_FALSE(huge.bank.asleep());
+  REQUIRE(huge.bank.set_sleep(1e-12, 0.0) == pm::Status::ok);
+  CHECK(huge.bank.sleep_hold_ticks() == 0);
+  for (int k = 0; k < pm::kControlPeriod; ++k) {
+    huge.bank.free_pass(nullptr);
+    huge.bank.apply(nullptr);
+  }
+  huge.bank.control_tick();
+  CHECK(huge.bank.asleep());
+}
+
 // sleep-cb D3, integration D2: init set the port count before allocating, so a bank whose
 // arena was too small reported ports() >= 1: set_sleep and set_quiet_effort then wrote
 // through its empty spans (UBSan: reference binding to null pointer), and Cluster::add_bank

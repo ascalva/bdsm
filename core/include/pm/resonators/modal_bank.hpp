@@ -150,20 +150,29 @@ class ModalBank {
   // ---------------------------------------------------------------- sleep and wake
 
   static constexpr double kDefaultHoldS = 0.05;  ///< DESIGN.md: quiet for 50 ms
+  /// Longest hold set_sleep accepts: one hour. Below 19 MHz its tick count stays under
+  /// kMaxHoldTicks, so every accepted hold is counted exactly at any audio rate.
+  static constexpr double kMaxHoldS = 3600.0;
+  /// Largest hold in control ticks, INT_MAX - 1, so the quiet-tick count (at most one
+  /// more) never overflows. The tick count is capped here before it is converted to int;
+  /// the default 50 ms hold reaches the cap only at a sample rate above 1.37e12 Hz.
+  static constexpr int kMaxHoldTicks = std::numeric_limits<int>::max() - 1;
 
   /// Enable sleep (ADR-0001 section 8). The bank zeroes its state and sleeps once it has
   /// been observed quiet for at least hold_s: its energy below energy_j at every control
   /// tick of that span, and every port effort at or below the port's quiet threshold at
-  /// every step of it. The hold is counted in control ticks at the bank's own fs.
-  /// energy_j <= 0 disables sleep (the default after init) and wakes a sleeping bank.
-  /// Returns not_ready unless initialized(), invalid_argument for a non-finite energy_j
-  /// or a negative or non-finite hold_s, and invalid_argument (sleep stays disabled)
-  /// when sleep is locked: Cluster::prepare() locks it on banks whose sleep the cluster's
-  /// energy audit cannot follow exactly (Craig-Bampton string banks, hosts of strings,
-  /// banks with a rigid-junction port).
+  /// every step of it. The hold is counted in control ticks at the bank's own fs,
+  /// ceil(hold_s fs / kControlPeriod), capped at kMaxHoldTicks. energy_j <= 0 disables
+  /// sleep (the default after init) and wakes a sleeping bank.
+  /// Returns not_ready unless initialized(), invalid_argument for a non-finite energy_j or
+  /// a hold_s outside [0, kMaxHoldS] (NaN included), and invalid_argument when sleep is
+  /// locked and energy_j > 0: Cluster::prepare() locks it on banks whose sleep the
+  /// cluster's energy audit cannot follow exactly (Craig-Bampton string banks, hosts of
+  /// strings, banks with a rigid-junction port). A refused call changes nothing.
   Status set_sleep(double energy_j, double hold_s = kDefaultHoldS) noexcept {
     if (!initialized()) return Status::not_ready;
-    if (!std::isfinite(energy_j) || !std::isfinite(hold_s) || hold_s < 0.0) return Status::invalid_argument;
+    if (!std::isfinite(energy_j) || !(hold_s >= 0.0) || !(hold_s <= kMaxHoldS))
+      return Status::invalid_argument;
     const bool enable = energy_j > 0.0;
     if (enable && sleep_locked_) return Status::invalid_argument;
     sleep_energy_ = enable ? energy_j : 0.0;
@@ -210,8 +219,8 @@ class ModalBank {
   [[nodiscard]] bool sleep_locked() const noexcept { return sleep_locked_; }
   [[nodiscard]] double sleep_energy() const noexcept { return sleep_energy_; }
   [[nodiscard]] double sleep_hold() const noexcept { return hold_s_; }
-  /// The hold in control periods, ceil(hold_s fs / kControlPeriod): the bank sleeps on the
-  /// quiet tick that follows this many consecutive quiet ticks.
+  /// The hold in control periods, ceil(hold_s fs / kControlPeriod) capped at kMaxHoldTicks:
+  /// the bank sleeps on the quiet tick that follows this many consecutive quiet ticks.
   [[nodiscard]] int sleep_hold_ticks() const noexcept { return hold_ticks_; }
   /// Effective quiet threshold of port p. A port on the default is infinite while sleep
   /// is disabled or its Y0_pp is zero (it cannot move the bank).
@@ -723,8 +732,14 @@ class ModalBank {
 
   // ---- sleep helpers
 
+  /// ceil(hold_s fs / kControlPeriod), computed in double and capped at kMaxHoldTicks
+  /// before the conversion: a larger count (a long hold at a high fs, or any hold at an
+  /// absurd one) is not representable as int, and converting it is undefined behaviour
+  /// (x86-64 yields INT_MIN, which made the bank sleep at its first quiet tick).
   [[nodiscard]] int hold_ticks_for(double hold_s) const noexcept {
-    return static_cast<int>(std::ceil(hold_s * fs_ / static_cast<double>(kControlPeriod)));
+    const double ticks = std::ceil(hold_s * fs_ / static_cast<double>(kControlPeriod));
+    if (!(ticks < static_cast<double>(kMaxHoldTicks))) return kMaxHoldTicks;  // also inf and NaN
+    return ticks > 0.0 ? static_cast<int>(ticks) : 0;
   }
 
   /// The uninitialized state (init's starting point and its failure result): no modes,
