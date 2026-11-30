@@ -1906,3 +1906,31 @@ TEST_CASE("T3 on the treble with damped felt", "[contact][T3]") {
     }
   }
 }
+
+// A unison-3 throw at the speed cap on damped felt (lambda 1 s/m): at the onset step the gate's
+// scalar solves, made one after another, leave two contacts where the damping clamps Phi to zero
+// once all three forces act. There Phi' = 0, so the joint Newton sent their forces to zero and
+// the line search crawled (steps of 1/16 to 1/32) until the evaluations ran out: of 76 032 throws
+// (88 notes, lambda 0.1-1, 6-100 m/s, 11.025-96 kHz, unison 1-3), 8 failed one step each, all at
+// lambda 1 and 100 m/s, with balance errors up to 1.4e-4. The joint step now treats such a
+// contact as the scalar solve does, from the clamp boundary, and none fails.
+TEST_CASE("T3 at the speed cap on damped felt: the joint step from the damping clamp", "[contact][T3]") {
+  struct Throw {
+    double fs;
+    int note;
+  };
+  for (const Throw t : {Throw{11025.0, 90}, Throw{16000.0, 100}, Throw{22050.0, 105}}) {
+    pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
+    spec.unison = 3;
+    spec.hammer.felt_lambda_s_m = 1.0;
+    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    REQUIRE(key->strike(pm::HammerSpec::kMaxSpeedMps));
+    key->process<true>(nullptr, static_cast<int>(0.03 * t.fs));
+    INFO("note " << t.note << " at " << t.fs << " Hz");
+    CHECK(key->newton_failures() == 0);
+    CHECK(key->max_balance_error() < 1e-9);
+    CHECK(key->cluster().contact_fallback_sweeps() == 0);
+  }
+}

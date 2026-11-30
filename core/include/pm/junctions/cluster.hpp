@@ -72,8 +72,9 @@ struct ContactState {
   bool active = false;
   /// The cluster's contact solve met the tolerance this step (the joint residual with every
   /// contact's final force); true for a contact outside the active set. False on a step
-  /// whose solve failed, where the forces are a passive fallback's: the scalar bracket end
-  /// when one contact is live, the freeze force otherwise (ADR-0001 5.4).
+  /// whose solve failed, where the forces are a fallback's: the passive scalar bracket end
+  /// when one contact is live, otherwise a candidate whose passivity was checked (the
+  /// Gauss-Seidel sweeps', the freeze's or the glue's; ADR-0001 5.4).
   bool converged = true;
   // The contact's scalar problem with the other contacts' final forces (diagnostics):
   // solve_contact(law, start_compression, free_increment, half_T_b, T, warm_start)
@@ -1161,9 +1162,14 @@ class Cluster {
     bool ok = true;      ///< every |G_c| within tolerance
   };
 
-  /// G_c = F_c - Phi_c(x_c(F)) and Phi_c' for every contact. The tolerance is rel_tol F_c,
-  /// plus the rounding of x_c times Phi_c' (it matters only for a tiny force sharing ports
-  /// with large ones).
+  /// G_c = F_c - Phi_c(x_c(F)) and Phi_c' for every contact: what the Newton step solves with
+  /// (joint_step). The tolerance is rel_tol F_c, plus the rounding of x_c times Phi_c' (it
+  /// matters only for a tiny force sharing ports with large ones); the merit and the
+  /// tolerance use G and Phi' as defined. One exception for the step: a contact clamped by its
+  /// damping (Phi = 0 where F_el > 0) whose force misses its tolerance gets the law's linear
+  /// extension past the clamp boundary x_cl = d - T k / c, the residual F_c - F_el (c/k) / T
+  /// (x_c - x_cl) and the slope F_el (c/k) / T: with Phi' = 0 the step sent its force to zero
+  /// (ADR-0001 5.4).
   JointResidual joint_residual(std::span<const double> F, std::span<double> G,
                                std::span<double> dphi) const noexcept PM_NONBLOCKING {
     JointResidual jr;
@@ -1177,31 +1183,41 @@ class Cluster {
         x -= dx;
         x_scale += std::fabs(dx);
       }
-      double phi = 0.0;
-      double dp = 0.0;
-      if (cs.d > 0.0 || x > 0.0) cs.law.force(cs.d, x, T_, phi, dp);
-      const double g = F[cu] - phi;
+      ContactLaw::Eval ev;
+      if (cs.d > 0.0 || x > 0.0) ev = cs.law.eval(cs.d, x, T_);
+      const double g = F[cu] - ev.phi;
       G[cu] = g;
-      dphi[cu] = dp;
-      if (F[cu] > 0.0 || phi > 0.0) {
+      dphi[cu] = ev.dphi;
+      if (F[cu] > 0.0 || ev.phi > 0.0) {
         ++jr.live;
         jr.last_live = c;
       }
       jr.merit += g * g;
-      const double tol =
-          kContactRelTol * std::fmax(std::fabs(F[cu]), kContactTinyForce) + 8.0 * kContactEps * dp * x_scale;
-      if (!(std::fabs(g) <= tol)) jr.ok = false;
+      const double tol = kContactRelTol * std::fmax(std::fabs(F[cu]), kContactTinyForce) +
+                         8.0 * kContactEps * ev.dphi * x_scale;
+      if (!(std::fabs(g) <= tol)) {
+        jr.ok = false;
+        if (ev.phi == 0.0 && ev.fe > 0.0 && cs.law.c > 0.0) {
+          // Clamped by its damping (the factor 1 + (c/k)(x - d)/T <= 0) with a force left: the
+          // step uses the linear extension F_el (c/k) / T (x - x_cl) = F_el times the factor, as
+          // the scalar solve's step from the clamp boundary does.
+          const double lam = cs.law.c / cs.law.k;
+          G[cu] = F[cu] - ev.fe * (1.0 + lam * (x - cs.d) / T_);
+          dphi[cu] = ev.fe * lam / T_;
+        }
+      }
     }
     return jr;
   }
 
-  /// The joint Newton step on the live contacts at F_, from cg_ and cdphi_:
-  /// (I + diag(Phi') (T/2) B_AA) step = -G_A, which is nonsingular because B is PSD; LU
-  /// with partial pivoting. A contact is live if F > 0 or Phi > 0 here, or if it was live at
-  /// an earlier evaluation of this step (clive_): a contact at its activation boundary would
-  /// otherwise leave and rejoin the set from one evaluation to the next. Live indices go to
-  /// cidx_, the step to cstep_. Returns the number of live contacts, or -1 if the step is
-  /// not finite.
+  /// The joint Newton step on the live contacts at F_, from cg_ and cdphi_ (joint_residual's,
+  /// with the clamp boundary's for a contact clamped by its damping):
+  /// (I + diag(Phi') (T/2) B_AA) step = -G_A, which is nonsingular because B is PSD and
+  /// Phi' >= 0; LU with partial pivoting. A contact is live if F > 0 or Phi > 0 here, or if
+  /// it was live at an earlier evaluation of this step (clive_): a contact at its activation
+  /// boundary would otherwise leave and rejoin the set from one evaluation to the next. Live
+  /// indices go to cidx_, the step to cstep_. Returns the number of live contacts, or -1 if
+  /// the step is not finite.
   int joint_step() noexcept PM_NONBLOCKING {
     int m = 0;
     for (int c = 0; c < n_contacts_; ++c) {
