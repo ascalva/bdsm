@@ -40,10 +40,11 @@ class CBString {
 
   /// Carve the string from the arena: its bank (interior_ports + 1 ports, the last one
   /// beta) and the boundary arrays. The string is initialized() only once init has
-  /// returned ok; every failure leaves it uninitialized, also after an earlier successful
-  /// init, so Cluster::add_string refuses it and prepare() returns not_ready. An invalid
-  /// argument (interior_ports outside [0, kMaxInterior], modes < 1, fs not finite and
-  /// positive) also leaves its bank uninitialized, and touches no arena memory.
+  /// returned ok. Every failure leaves the string and its bank uninitialized (no interior
+  /// ports, no bank ports), also after an earlier successful init, so Cluster::add_string
+  /// refuses it and prepare() returns not_ready. An invalid argument (interior_ports
+  /// outside [0, kMaxInterior], modes < 1, fs not finite and positive) touches no arena
+  /// memory.
   Status init(Arena& arena, int modes, int interior_ports, double fs) noexcept {
     initialized_ = false;
     pi_ = 0;
@@ -55,7 +56,6 @@ class CBString {
     const bool interior_ok = interior_ports >= 0 && interior_ports <= kMaxInterior;
     if (Status s = bank_.init(arena, modes, interior_ok ? interior_ports + 1 : 0, fs); s != Status::ok)
       return s;
-    pi_ = interior_ports;
     T_ = 1.0 / fs;
     m_bb_ = k_bb_ = schur_mass_ = residual_mass_ = Z_ = R0_ = 0.0;
     reset_boundary();
@@ -63,7 +63,16 @@ class CBString {
     psi_ = arena.alloc<double>(pi);
     G_ = arena.alloc<double>(pi);
     ftilde_ = arena.alloc<double>(pi);
-    if (arena.failed()) return Status::out_of_memory;
+    if (arena.failed()) {
+      // The bank fitted but the boundary arrays did not. Forget the bank as well: an init
+      // with no ports leaves it uninitialized without touching the arena.
+      (void)bank_.init(arena, 0, 0, fs);
+      psi_ = {};
+      G_ = {};
+      ftilde_ = {};
+      return Status::out_of_memory;
+    }
+    pi_ = interior_ports;  // initialized from here on
     initialized_ = true;
     return Status::ok;
   }

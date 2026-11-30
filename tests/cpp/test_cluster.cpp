@@ -714,9 +714,9 @@ TEST_CASE("a bank or string whose init failed is refused, also after it was adde
   pm::ModalBank<double> failed_bank;
   REQUIRE(failed_bank.init(bank_arena, 8, 2, fs) == pm::Status::out_of_memory);
   CHECK(cl.add_bank(&failed_bank) == -1);
-  // A string one cache line short fails in its boundary arrays (its bank is whole and
-  // valid); one short of the boundary arrays plus a line fails in its bank. Either way it
-  // is uninitialized, also when the failed init follows a successful one.
+  // A string one cache line short fails in its boundary arrays (after its bank fitted); one
+  // short of the boundary arrays plus a line fails in its bank. Either way the string and
+  // its bank are left uninitialized, also when the failed init follows a successful one.
   const std::size_t need = pm::CBString<double>::required_bytes(N, 1);
   const std::size_t boundary = need - pm::ModalBank<double>::required_bytes(N, 2);
   for (const bool reinit : {false, true}) {
@@ -727,7 +727,8 @@ TEST_CASE("a bank or string whose init failed is refused, also after it was adde
       if (reinit) REQUIRE(failed.init(full, N, 1, fs) == pm::Status::ok);
       REQUIRE(failed.init(arena, N, 1, fs) == pm::Status::out_of_memory);
       CHECK_FALSE(failed.initialized());
-      CHECK(failed.bank().initialized() == (shortfall == pm::Arena::kAlign));
+      CHECK_FALSE(failed.bank().initialized());
+      CHECK(failed.interior_ports() == 0);
       CHECK(failed.prepare() == pm::Status::not_ready);
       CHECK(cl.add_string(&failed) == -1);
     }
@@ -752,8 +753,26 @@ TEST_CASE("a bank or string whose init failed is refused, also after it was adde
     CHECK(str.init(arena, b.modes, b.interior, b.fs) == pm::Status::invalid_argument);
     CHECK_FALSE(str.initialized());
     CHECK_FALSE(str.bank().initialized());
+    CHECK(str.interior_ports() == 0);
     CHECK(arena.used() == used);
     CHECK(cl.add_string(&str) == -1);
+  }
+  // Initializing a string's bank on its own does not initialize the string, fresh or after
+  // a failed string init (whose flag is set only when the string's own init succeeds).
+  pm::HeapArena bank_only(pm::ModalBank<double>::required_bytes(N, 2));
+  for (const bool after_failed_init : {false, true}) {
+    INFO((after_failed_init ? "after a failed string init" : "fresh string"));
+    pm::HeapArena full(need), short_arena(need - pm::Arena::kAlign);
+    pm::CBString<double> half;
+    if (after_failed_init) {
+      REQUIRE(half.init(full, N, 1, fs) == pm::Status::ok);
+      REQUIRE(half.init(short_arena, N, 1, fs) == pm::Status::out_of_memory);
+    }
+    bank_only.reset();
+    REQUIRE(half.bank().init(bank_only, N, 2, fs) == pm::Status::ok);
+    CHECK_FALSE(half.initialized());
+    CHECK(half.prepare() == pm::Status::not_ready);
+    CHECK(cl.add_string(&half) == -1);
   }
   CHECK_FALSE(cl.prepared());
   // Valid components, added and prepared, then re-initialized from an arena that is too
@@ -779,6 +798,17 @@ TEST_CASE("a bank or string whose init failed is refused, also after it was adde
   REQUIRE(cl.prepare() == pm::Status::ok);
   REQUIRE(os.str.init(tiny, N, 1, fs) == pm::Status::out_of_memory);
   CHECK_FALSE(os.str.initialized());
+  CHECK(cl.prepare() == pm::Status::not_ready);
+  CHECK_FALSE(cl.prepared());
+  // Re-initialized properly, the string prepares again; then a re-init of its bank alone
+  // fails, and the string reports that too (its prepare would read the bank's empty Y0).
+  os.arena->reset();
+  REQUIRE(os.str.init(*os.arena, N, 1, fs) == pm::Status::ok);
+  REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(os.str.bank().init(tiny, N, 2, fs) == pm::Status::out_of_memory);
+  CHECK_FALSE(os.str.initialized());
+  CHECK(os.str.prepare() == pm::Status::not_ready);
   CHECK(cl.prepare() == pm::Status::not_ready);
   CHECK_FALSE(cl.prepared());
 }
