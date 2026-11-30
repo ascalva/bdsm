@@ -32,6 +32,9 @@ CHANNELS_RANGE = (1, 2)
 # Strings keep modes below 0.45 fs: 0.45 fs must stay above the highest table
 # fundamental (C8, about 4.2 kHz) or the key has no mode to keep and cannot build.
 FS_RANGE_HZ = (22050, 384000)
+# The fastest strike speed_mps the key takes (HammerSpec::kMaxSpeedMps). The validators name
+# the event field of a faster one, which the key would only refuse at render time.
+SPEED_MAX_MPS = 100.0
 ASSEMBLY_TYPES = ("silence", "string_key")
 EVENT_TYPES = ("note_on", "note_off", "strike")
 PRECISIONS = ("float", "double")
@@ -119,13 +122,25 @@ def _int(obj: dict[str, Any], name: str, path: str, lo: int, hi: int) -> None:
 
 
 def _number(
-    obj: dict[str, Any], name: str, path: str, minimum: float, exclusive: bool = False
+    obj: dict[str, Any],
+    name: str,
+    path: str,
+    minimum: float,
+    exclusive: bool = False,
+    maximum: float | None = None,
 ) -> None:
     if name not in obj:
         return
     v = obj[name]
-    if not _is_number(v) or v < minimum or (exclusive and v == minimum):
+    if (
+        not _is_number(v)
+        or v < minimum
+        or (exclusive and v == minimum)
+        or (maximum is not None and v > maximum)
+    ):
         bound = f"> {minimum}" if exclusive else f">= {minimum}"
+        if maximum is not None:
+            bound += f" and <= {maximum}"
         _fail(f"{path}.{name}", f"must be a finite number {bound}, got {v!r}")
 
 
@@ -196,7 +211,7 @@ def validate_scene_basic(scene: Any) -> None:
         _enum(ev, "type", path, EVENT_TYPES)
         _int(ev, "note", path, *MIDI_RANGE)
         _int(ev, "velocity", path, *MIDI_RANGE)
-        _number(ev, "speed_mps", path, 0.0, exclusive=True)
+        _number(ev, "speed_mps", path, 0.0, exclusive=True, maximum=SPEED_MAX_MPS)
         if ev["type"] == "strike" and "speed_mps" not in ev and ev.get("velocity", 0) < 1:
             _fail(path, "a strike needs speed_mps or a velocity of at least 1")
 

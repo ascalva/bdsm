@@ -175,6 +175,7 @@ def _c4_text(duration_s: float = 0.1, **assembly) -> str:
 
 
 BIG = "1" + "0" * 400
+FAST_STRIKE = [{"time_s": 0.01, "type": "strike", "speed_mps": 150.0}]
 
 
 def _smf(track: bytes) -> bytes:
@@ -225,6 +226,12 @@ USAGE_ERRORS = {
     # RecursionError from json, exit 1 (about 10000 levels and up).
     "arrays nested 1e5 deep": (b"[" * 100_000 + b"]" * 100_000, [], "nested too deeply"),
     "objects nested 5e4 deep": (b'{"a":' * 50_000 + b"1" + b"}" * 50_000, [], "nested too deeply"),
+    # The key refused it at render time; the validators name the field now.
+    "strike faster than the key takes": (
+        json.dumps({**json.loads(_c4_text()), "events": FAST_STRIKE}),
+        [],
+        "$.events[0].speed_mps",
+    ),
     "events past the render limit": (
         json.dumps(
             {
