@@ -310,6 +310,20 @@ def test_load_scene_reports_unparsable_files_as_scene_errors(tmp_path: Path, con
         S.load_scene(path)
 
 
+@pytest.mark.parametrize(
+    "content",
+    [b"[" * 100_000 + b"]" * 100_000, b'{"a":' * 50_000 + b"1" + b"}" * 50_000],
+    ids=["arrays 1e5 deep", "objects 5e4 deep"],
+)
+def test_load_scene_reports_deep_nesting_as_a_scene_error(tmp_path: Path, content) -> None:
+    """json.loads raised RecursionError on a scene nested about 10^4 levels deep or more,
+    and pmrender exited 1 with a traceback."""
+    path = tmp_path / "deep.json"
+    path.write_bytes(content)
+    with pytest.raises(S.SceneError, match=r"^arrays or objects nested too deeply to read$"):
+        S.load_scene(path)
+
+
 def test_load_scene_raises_os_error_for_a_missing_file(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         S.load_scene(tmp_path / "missing.json")

@@ -263,19 +263,21 @@ def _double_int(text: str) -> int:
 def load_scene(path: str | Path) -> dict[str, Any]:
     """Read and validate a scene file. Strict JSON: NaN, Infinity and numbers that overflow
     a double (float or integer literals) are rejected while parsing, so neither validator
-    ever sees them. Raises SceneError for text that is not such JSON or does not match the
-    schema, and OSError when the file cannot be read."""
+    ever sees them. Raises SceneError for text that is not such JSON, is nested too deeply
+    to read, or does not match the schema, and OSError when the file cannot be read."""
     raw = Path(path).read_bytes()
     try:
         text = raw.decode("utf-8")
         scene = json.loads(
             text, parse_constant=_reject_constant, parse_float=_finite_float, parse_int=_double_int
         )
+        validate_scene(scene)
     except UnicodeDecodeError as e:
         raise SceneError(f"not UTF-8 text (byte {e.start}: {e.reason})") from None
     except json.JSONDecodeError as e:
         raise SceneError(f"not valid JSON: {e.msg} at line {e.lineno} column {e.colno}") from None
-    validate_scene(scene)
+    except RecursionError:  # json and the validators recurse once per level of nesting
+        raise SceneError("arrays or objects nested too deeply to read") from None
     return scene
 
 
