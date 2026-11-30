@@ -146,6 +146,50 @@ def test_strike_returns_whether_the_key_took_it(key_cls) -> None:
     assert key_cls(c4_spec()).strike_velocity(100) is True
 
 
+# --------------------------------------------------------------------------- velocity map
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_velocity_127_strikes_a_spec_at_the_speed_bound(key_cls) -> None:
+    """With v_min 0.3 m/s and v_max 100 m/s (HammerSpec::kMaxSpeedMps), v_min (v_max / v_min)
+    rounded to 100.00000000000001 m/s at velocity 127, which strike() refused: a spec every
+    validator accepts dropped its loudest note."""
+    spec = c4_spec()
+    hammer = spec.hammer
+    hammer.v_min_mps, hammer.v_max_mps = 0.3, 100.0
+    spec.hammer = hammer
+    assert hammer.speed_for_velocity(127) == 100.0
+    assert hammer.speed_for_velocity(0) == 0.3
+    key = key_cls(spec)
+    assert key.strike_velocity(127) is True
+    assert np.max(np.abs(key.render(int(0.01 * FS))["out"])) > 0.0
+
+
+# Velocities just inside the ends of the curve, where rounding still crossed them.
+JUST_BELOW_127 = math.nextafter(127.0, 0.0)
+JUST_ABOVE_0 = math.nextafter(0.0, 1.0)
+
+
+def test_every_velocity_maps_between_v_min_and_v_max() -> None:
+    """speed_for_velocity is v_min exactly at velocity 0 and v_max exactly at 127, and never
+    outside the two in between: just below 127, rounding put the speed one ulp past v_max
+    (or below it, on a falling curve) for hundreds of v_min values."""
+    hammer = pmcore.HammerSpec()
+    velocities = [0.0, JUST_ABOVE_0, *map(float, range(1, 127)), JUST_BELOW_127, 127.0]
+    for v_max in (100.0, 6.0, 0.5):
+        for i in range(1, 1000):  # v_min from 0.1 to 99.9 m/s, rising and falling curves
+            hammer.v_min_mps, hammer.v_max_mps = i / 10.0, v_max
+            lo, hi = min(i / 10.0, v_max), max(i / 10.0, v_max)
+            speeds = [hammer.speed_for_velocity(v) for v in velocities]
+            assert speeds[0] == i / 10.0 and speeds[-1] == v_max, (i / 10.0, v_max)
+            outside = [(v, s) for v, s in zip(velocities, speeds, strict=True) if not lo <= s <= hi]
+            assert not outside, (i / 10.0, v_max, outside)
+    # Outside [0, 127] the curve still extrapolates (strike() refuses what it cannot take).
+    hammer.v_min_mps, hammer.v_max_mps = 0.5, 6.0
+    assert hammer.speed_for_velocity(254.0) == pytest.approx(6.0 * 6.0 / 0.5)
+    assert hammer.speed_for_velocity(-127.0) == pytest.approx(0.5 * 0.5 / 6.0)
+
+
 # --------------------------------------------------------------------------- threads
 #
 # Each threaded scenario runs in a child process (this file run as a script) under a

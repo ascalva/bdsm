@@ -41,11 +41,21 @@ struct HammerSpec {
   [[nodiscard]] ContactLaw felt_law() const noexcept {
     return ContactLaw::from_reference(felt_force_1mm_n, 1e-3, felt_alpha, felt_lambda_s_m);
   }
-  /// v = v_min (v_max / v_min)^(vel / 127), DESIGN.md "Dynamics". Real-time safe and called
-  /// from strike_velocity on the audio thread, but not marked PM_NONBLOCKING: the attribute
-  /// is part of a clang function type, and pybind11 cannot bind such a member pointer.
+  /// v = v_min (v_max / v_min)^(vel / 127), DESIGN.md "Dynamics": exactly v_min at velocity
+  /// 0, exactly v_max at 127, and between them clamped into [min, max] of the two. Rounding
+  /// put the formula's v(127) above v_max (100.00000000000001 for v_min 0.3, v_max 100), and
+  /// strike() refused the loudest note of a valid spec. Outside [0, 127] the curve
+  /// extrapolates. Real-time safe and called from strike_velocity on the audio thread, but
+  /// not marked PM_NONBLOCKING: the attribute is part of a clang function type, and pybind11
+  /// cannot bind such a member pointer.
   [[nodiscard]] double speed_for_velocity(double midi_velocity) const noexcept {
-    return v_min_mps * std::pow(v_max_mps / v_min_mps, midi_velocity / 127.0);
+    if (midi_velocity == 0.0) return v_min_mps;
+    if (midi_velocity == 127.0) return v_max_mps;
+    const double v = v_min_mps * std::pow(v_max_mps / v_min_mps, midi_velocity / 127.0);
+    if (!(midi_velocity > 0.0 && midi_velocity < 127.0)) return v;  // extrapolated, or NaN
+    const double lo = std::fmin(v_min_mps, v_max_mps);
+    const double hi = std::fmax(v_min_mps, v_max_mps);
+    return v < lo ? lo : (v > hi ? hi : v);  // a NaN v (from a NaN spec) stays NaN
   }
 };
 
@@ -251,8 +261,9 @@ class StringKey {
     return true;
   }
   /// strike() at the hammer speed of a MIDI velocity (HammerSpec::speed_for_velocity). A
-  /// valid spec maps every velocity in [0, 127] to a speed strike() takes; outside that
-  /// range the curve extrapolates, and a speed past kMaxSpeedMps strikes nothing.
+  /// valid spec maps every velocity in [0, 127] to a speed between v_min and v_max, which
+  /// strike() takes; outside that range the curve extrapolates, and a speed past
+  /// kMaxSpeedMps strikes nothing.
   bool strike_velocity(double midi_velocity) noexcept PM_NONBLOCKING {
     return strike(spec_.hammer.speed_for_velocity(midi_velocity));
   }
