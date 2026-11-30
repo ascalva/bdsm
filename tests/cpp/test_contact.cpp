@@ -49,14 +49,19 @@ double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h
   return 0.5 * (lo + hi);
 }
 
-/// A converged result must be a root: residual within 1e-9 of the force, or within 4x the
-/// residual of the bisection root (the precision floor: evaluation noise times 1 + kappa).
+/// A converged result must be a root: its residual within 1e-9 of the force, or within the
+/// solver's own rounding floor 8 eps Phi'(x) x_scale with x_scale = |d0| + |ddf| + h F (the
+/// rounding of the end compression x times the slope, as in solve_contact_confirmed and the
+/// cluster's joint residual), or within 4x the residual of the bisection root (evaluation noise
+/// times 1 + kappa); and the force within 1e-8 of the bisection root.
 bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
   const double ref = bisection_root(law, d0, ddf, h, T);
-  const double allowed =
-      std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), 4.0 * contact_residual(law, d0, ddf, h, ref, T));
-  return contact_residual(law, d0, ddf, h, F, T) <= allowed &&
-         std::fabs(F - ref) <= 1e-8 * std::fmax(ref, pm::kContactTinyForce);
+  double phi = 0.0, dphi = 0.0;
+  law.force(d0, d0 + ddf - h * F, T, phi, dphi);
+  const double rounding = 8.0 * kEpsD * dphi * (std::fabs(d0) + std::fabs(ddf) + h * std::fabs(F));
+  const double allowed = std::fmax(std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), rounding),
+                                   4.0 * contact_residual(law, d0, ddf, h, ref, T));
+  return std::fabs(F - phi) <= allowed && std::fabs(F - ref) <= 1e-8 * std::fmax(ref, pm::kContactTinyForce);
 }
 
 /// The work F dd - (V(d0 + dd) - V(d0)) of a scalar solve's force at the motion it causes.
@@ -428,6 +433,27 @@ TEST_CASE("solve_contact: the no-work fallback stays in [0, Phi(c)] when c round
     CHECK(s.force >= 0.0);
     CHECK(s.force <= phi_hi);
   }
+}
+
+// critic D0: problem 18177 of the sampler's family 0 below with k one ulp above what
+// from_reference gives here (std::pow(1e-3, alpha) rounded the other way, as another libm may).
+// The solve converges 4.3e-15 from the bisection root with R(F) = 9.97e-13 N: 1.39 times the old
+// limit max(1e-9 F, 4 R(ref)), which compared two rounding-noise samples (kappa is about 1e5), but
+// 0.09 of the solver's own rounding floor 8 eps Phi' x_scale. is_root must accept it.
+TEST_CASE("is_root accepts a correct root at the solver's rounding floor (critic D0)", "[contact]") {
+  pm::ContactLaw law;
+  law.k = 259812274.2783533;
+  law.alpha = 1.8462261288217798;
+  law.c = 224334176.6984317;
+  const double d0 = 0.00057301348277604466, ddf = -2.1369301635271649e-05, h = 0.0083098062562768065;
+  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, kT, 0.0);
+  const double ref = bisection_root(law, d0, ddf, h);
+  INFO("F " << s.force << " converged " << s.converged << ", root " << ref << ", R(F) "
+            << contact_residual(law, d0, ddf, h, s.force) << ", R(ref) "
+            << contact_residual(law, d0, ddf, h, ref));
+  REQUIRE(s.converged);
+  CHECK(std::fabs(s.force - ref) <= 1e-13 * ref);
+  CHECK(is_root(law, d0, ddf, h, s.force));
 }
 
 TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bisection", "[contact]") {
