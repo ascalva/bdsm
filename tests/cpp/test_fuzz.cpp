@@ -3,20 +3,21 @@
 // impulses), 1 s each. Pass: no NaN or Inf, and stored energy bounded by the initial energy
 // plus the input work at every step,
 //
-//   E_k - E_0 - W_k - sum_{j<=k, impulse} min(|r_j|, tol S_j)
+//   E_k - E_0 - W_k - sum_{j<=k, impulse} min(|r_j|, cap S_j)
 //       <= tol (E_0 + max(W_k, 0)) + 100 eps sum_{j<=k} G_j,
 //
-// with tol = 1e-2, eps = FLT_EPSILON on the float audio path and tol = 1e-9, eps =
-// DBL_EPSILON in double. G_j is step j's gross port work: rounding acts on the efforts and
-// flows every solve handles, so it grows with sum G, while a structural energy source grows
-// with the stored energy and fails the bound (ADR-0001 section 7). r_j = dE_j - (W_j - D_j)
-// is the audit's residual on the (about ten) steps that carry an impulse, and S_j that
-// step's energy scale: the input work's own rounding, up to tol S_j, is not counted as
-// excess. An impulse on a port held by nearly redundant rigid rows does rounding-level work,
-// amplified by the rows' conditioning (up to about 1000 eps G seen), which no fixed multiple
-// of eps G bounds; a resting scene then failed at its first step. The double run also
-// checks the per-step balance on steps whose contact solve converged, and every contact's
-// actual work F dd - (V(d+) - V(d)) >= 0 on every step, converged or not.
+// with tol = 1e-2, eps = FLT_EPSILON, cap = 100 eps on the float audio path and tol = 1e-9,
+// eps = DBL_EPSILON, cap = tol in double. G_j is step j's gross port work: rounding acts on
+// the efforts and flows every solve handles, so it grows with sum G, while a structural
+// energy source grows with the stored energy and fails the bound (ADR-0001 section 7).
+// r_j = dE_j - (W_j - D_j) is the audit's residual on the (about ten) steps that carry an
+// impulse, and S_j that step's energy scale: the input work's own rounding, up to cap S_j, is
+// not counted as excess. (The float cap was tol, 1% of S_j, until external work booked at 98%
+// of the truth passed.) An impulse on a port held by nearly redundant rigid rows does
+// rounding-level work, amplified by the rows' conditioning (up to about 1000 eps G seen),
+// which no fixed multiple of eps G bounds; a resting scene then failed at its first step.
+// The double run also checks the per-step balance on steps whose contact solve converged,
+// and every contact's actual work F dd - (V(d+) - V(d)) >= 0 on every step, converged or not.
 // Newton non-convergences are reported, not failed: the random contacts span regimes far
 // stiffer and faster than any instrument. T3 (the hammer) requires zero non-convergences.
 //
@@ -75,11 +76,16 @@ struct EnergyBound {
   static constexpr double kTol = kFloat ? 1e-2 : 1e-9;
   static constexpr double kEps = kFloat ? static_cast<double>(std::numeric_limits<float>::epsilon())
                                         : std::numeric_limits<double>::epsilon();
+  /// Cap on an impulse step's forgiven residual, per unit of the step's energy scale. Double:
+  /// tol, which the per-step balance check enforces on its own. Float has no per-step check,
+  /// and tol = 1e-2 forgave real errors of about 1% of S_j on every impulse step (external
+  /// work booked at 98% of the truth passed); its cap is 100 FLT_EPSILON, a rounding level.
+  static constexpr double kImpulseCap = kFloat ? 100.0 * kEps : kTol;
   /// The part of an impulse step's audit residual r = dE - (W - D) that the bound does not
-  /// count as excess: the input work's own rounding, up to tol times the step's energy
+  /// count as excess: the input work's own rounding, up to kImpulseCap times the step's energy
   /// scale. A larger residual is an error, not rounding, and stays in the excess.
   static double impulse_rounding(double residual, double step_scale) {
-    return std::fmin(std::fabs(residual), kTol * step_scale);
+    return std::fmin(std::fabs(residual), kImpulseCap * step_scale);
   }
   /// The excess E - E0 - W, less the input work's own rounding (input_rounding: the sum of
   /// impulse_rounding over the impulse steps), as a fraction of the allowance
