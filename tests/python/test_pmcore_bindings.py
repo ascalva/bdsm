@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import faulthandler
 import math
+import re
 import subprocess
 import sys
 import threading
@@ -131,12 +132,17 @@ def test_string_modes_index_is_bounds_checked(key_cls) -> None:
 # --------------------------------------------------------------------------- strike
 
 
+MAX_SPEED_MPS = 100.0  # HammerSpec::kMaxSpeedMps
+
+
 @pytest.mark.parametrize("key_cls", KEYS)
 def test_strike_returns_whether_the_key_took_it(key_cls) -> None:
-    """The core ignores a strike whose hammer speed is not finite and positive and says so;
-    the binding returned None either way, so a dropped strike was silent."""
+    """The core ignores a strike whose hammer speed is not finite and in (0, 100] m/s
+    (HammerSpec::kMaxSpeedMps) and says so; the binding returned None either way, so a
+    dropped strike was silent."""
     key = key_cls(c4_spec())
-    for speed in (0.0, -2.0, math.nan, math.inf, -math.inf):
+    too_fast = (150.0, math.nextafter(MAX_SPEED_MPS, math.inf), 1e50)
+    for speed in (0.0, -2.0, math.nan, math.inf, -math.inf, *too_fast):
         assert key.strike(speed) is False, speed
     assert key.strike_velocity(math.nan) is False
     assert key.strike_velocity(1e6) is False  # v_min (v_max / v_min)^(1e6 / 127) is inf
@@ -144,6 +150,19 @@ def test_strike_returns_whether_the_key_took_it(key_cls) -> None:
     assert key.strike(3.0) is True
     assert np.max(np.abs(key.render(int(0.05 * FS))["out"])) > 0.0
     assert key_cls(c4_spec()).strike_velocity(100) is True
+    assert key_cls(c4_spec()).strike(MAX_SPEED_MPS) is True
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_strike_docstrings_state_the_speed_bound_the_key_enforces(key_cls) -> None:
+    """help(StringKey.strike) said a strike is refused only for a speed that is not finite
+    and positive, but the core also refuses one above HammerSpec::kMaxSpeedMps: a speed
+    sweep past 100 m/s got False with no documented reason."""
+    bound = re.compile(r"finite and in \(0, (\d+)\] m/s\s+\(HammerSpec::kMaxSpeedMps\)")
+    for method in (key_cls.strike, key_cls.strike_velocity):
+        found = bound.search(method.__doc__)
+        assert found is not None, method.__doc__
+        assert float(found.group(1)) == MAX_SPEED_MPS, method.__doc__
 
 
 # --------------------------------------------------------------------------- velocity map
