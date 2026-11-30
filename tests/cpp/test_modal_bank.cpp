@@ -414,6 +414,61 @@ TEST_CASE("a sleeping bank wakes on any nonzero effort and integrates it exactly
   }
 }
 
+// sleep-cb D5: set_state also wakes a sleeping bank. StringKey::strike throws its hammer
+// with set_state, and a hammer at rest behind an open contact is a bank that may sleep
+// (ADR-0001 section 8). A set_state that left the bank asleep froze it with the new state:
+// zero flow_free, no state update, so the thrown hammer never moved.
+TEST_CASE("set_state wakes a sleeping bank, which then moves like an awake one", "[mode][sleep]") {
+  const double fs = 48000.0;
+  // A rigid-body hammer that fell asleep at rest, thrown at 3 m/s.
+  pmtest::OwnedBank<double> hammer(1, 1, fs);
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(8e-3, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  hammer.bank.prepare();
+  REQUIRE(hammer.bank.set_sleep(1e-10) == pm::Status::ok);
+  int below_at = -1;
+  REQUIRE(run_until_asleep(hammer.bank, static_cast<int>(0.2 * fs), below_at, 1e-10) > 0);
+  hammer.bank.set_state(0, 0.0, 3.0);
+  CHECK_FALSE(hammer.bank.asleep());
+  CHECK(hammer.bank.flow_end(0) == 3.0);
+  const int flight = 480;
+  for (int k = 0; k < flight; ++k) {
+    hammer.bank.free_pass(nullptr);
+    hammer.bank.apply(nullptr);
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(hammer.bank.control_tick() == 0.0);  // 36 mJ: awake
+  }
+  CHECK_FALSE(hammer.bank.asleep());
+  CHECK(hammer.bank.flow_end(0) == Catch::Approx(3.0).epsilon(1e-12));
+  CHECK(hammer.bank.position(0) == Catch::Approx(3.0 * flight / fs).epsilon(1e-12));
+  // A resonant bank asleep, given a state: it evolves bit for bit like an awake twin given
+  // the same state.
+  pmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
+  configure_sleep_bank(ob.bank, fs, 40.0);
+  configure_sleep_bank(twin.bank, fs, 40.0);
+  REQUIRE(ob.bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(run_until_asleep(ob.bank, static_cast<int>(0.2 * fs), below_at, 1e-12) > 0);
+  ob.bank.set_state(1, 2e-6, 0.03);
+  twin.bank.set_state(1, 2e-6, 0.03);
+  CHECK_FALSE(ob.bank.asleep());
+  const double e_start = ob.bank.energy();
+  CHECK(e_start == twin.bank.energy());
+  for (int k = 0; k < 96; ++k) {
+    ob.bank.free_pass(nullptr);
+    twin.bank.free_pass(nullptr);
+    for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_free(p) == twin.bank.flow_free(p));
+    ob.bank.apply(nullptr);
+    twin.bank.apply(nullptr);
+    for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_end(p) == twin.bank.flow_end(p));
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(ob.bank.control_tick() == 0.0);
+  }
+  CHECK_FALSE(ob.bank.asleep());
+  CHECK(ob.bank.energy() == twin.bank.energy());
+  CHECK(ob.bank.energy() < e_start);  // it rings down instead of staying frozen
+  CHECK(ob.bank.position(1) != 2e-6);
+}
+
 // ADR-0001 section 8 (corrected): the default quiet threshold of port p is the effort
 // that puts the sleep energy into its driving point in one step from rest,
 // sqrt(2 E_sleep / (T Y0_pp)); each port has its own.
@@ -454,19 +509,23 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   }
   // Effect on the hold, on heavily damped banks at rest: a kick of 1.5 x port 0's
   // threshold marks its control period active (the hold restarts) even though the
-  // energy has decayed below E_sleep by the next tick; 0.9 x does not; and 1.5 x port 0's
-  // threshold is quiet on port 1, whose own threshold is far higher.
-  int slept[3] = {-1, -1, -1};
-  for (int which = 0; which < 3; ++which) {
+  // energy has decayed below E_sleep by the next tick; 0.9 x does not; 1.5 x port 0's
+  // threshold is quiet on port 1, whose own threshold is far higher; and 1.5 x port 1's
+  // own threshold restarts the hold too: every port is tested against its own threshold,
+  // not only port 0 (sleep-cb D5).
+  int slept[4] = {-1, -1, -1, -1};
+  for (int which = 0; which < 4; ++which) {
     pmtest::OwnedBank<double> ob(6, 2, fs);
     make(ob, 2000.0);
     const double thr0 = ob.bank.quiet_effort(0);
+    const double thr1 = ob.bank.quiet_effort(1);
     for (int k = 0; k < 4000 && slept[which] < 0; ++k) {
       double e[2] = {0.0, 0.0};
       if (k == 69) {
         if (which == 0) e[0] = 1.5 * thr0;
         if (which == 1) e[0] = 0.9 * thr0;
         if (which == 2) e[1] = 1.5 * thr0;
+        if (which == 3) e[1] = 1.5 * thr1;
       }
       ob.bank.free_pass(e);
       ob.bank.apply(nullptr);
@@ -480,6 +539,7 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   REQUIRE(slept[1] > 0);
   CHECK(slept[0] == slept[1] + 3 * pm::kControlPeriod);  // hold restarted at the tick after the kick
   CHECK(slept[2] == slept[1]);
+  CHECK(slept[3] == slept[1] + 3 * pm::kControlPeriod);
   // An explicit threshold overrides the default; a negative one restores it.
   const double def0 = a.bank.quiet_effort(0);
   REQUIRE(a.bank.set_quiet_effort(0, 0.25 * def0) == pm::Status::ok);
@@ -531,9 +591,14 @@ TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refuse
   CHECK_FALSE(bank.sleep_enabled());
   bank.set_sleep_locked(false);
   CHECK(bank.set_sleep(1e-12) == pm::Status::ok);
-  // Disabling sleep wakes a sleeping bank (its state is zero, so nothing changes).
+  // Disabling sleep wakes a sleeping bank (its state is zero, so nothing changes), and so
+  // does locking it.
   REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
   REQUIRE(bank.set_sleep(0.0) == pm::Status::ok);
+  CHECK_FALSE(bank.asleep());
+  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
+  bank.set_sleep_locked(true);
   CHECK_FALSE(bank.asleep());
 }
 

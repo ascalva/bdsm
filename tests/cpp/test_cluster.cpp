@@ -250,6 +250,28 @@ TEST_CASE("CBString::prepare refuses an indefinite Craig-Bampton mass matrix", "
   os.str.set_boundary(m_bb, k_bb);
   CHECK(os.str.prepare() == pm::Status::ok);
   CHECK(oc.cluster.prepare() == pm::Status::ok);
+  // sleep-cb D5: every modal mass must be positive. Mode 0 with its mass negated (y0, and so
+  // Y0, the residual mass and Z, unchanged) lowers sum M_qb,n^2 / m_n, so the Schur test
+  // passes it: only the mass check refuses it. A zero mass is refused as well.
+  pm::ModeCoeffs c0;
+  REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(s, 1), pm::string_mode_decay(s, 1),
+                                   0.5 * pm::string_mu(s) * s.length_m, fs, c0) == pm::Status::ok);
+  REQUIRE(c0.mass == bank.mass(0));  // the mode configure_cb_string set
+  pm::ModeCoeffs bad = c0;
+  bad.mass = -c0.mass;
+  os.str.bank().set_mode(0, bad);
+  CHECK(os.str.prepare() == pm::Status::unstable);
+  CHECK(os.str.schur_mass() > pm::CBString<double>::kSchurTolerance * m_bb);  // the Schur test passes it
+  CHECK(os.str.residual_mass() > 0.0);
+  CHECK(os.str.Z() > 0.0);
+  CHECK(oc.cluster.prepare() == pm::Status::unstable);
+  CHECK_FALSE(oc.cluster.prepared());
+  bad.mass = 0.0;
+  os.str.bank().set_mode(0, bad);
+  CHECK(os.str.prepare() == pm::Status::unstable);
+  os.str.bank().set_mode(0, c0);
+  CHECK(os.str.prepare() == pm::Status::ok);
+  CHECK(oc.cluster.prepare() == pm::Status::ok);
 }
 
 // conf04, conf09, conf20: an exactly sized arena must be enough, including for a string
