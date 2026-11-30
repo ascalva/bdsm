@@ -157,8 +157,10 @@ def test_t7_c4_contact_time() -> None:
 
 @pytest.mark.parametrize("note", [21, 60, 96])
 def test_t8_velocity_timbre_single_string(note: int) -> None:
-    """Ratios at the M2 placeholder table: A0 2.06, C4 1.90 (550.5 -> 1048 Hz), C7 1.32
-    (1.7% above the threshold, the thinnest margin of the three)."""
+    """Ratios at the M2 placeholder table: A0 2.06, C4 1.90 (551 -> 1048 Hz), C7 1.326
+    (2.0% above the threshold, the thinnest margin of the three; 1.96 when the strike
+    follows a 10 ms lead-in). Keys 74-76 and 88-93, not tested here, fall below 1.3
+    (key 91 lowest at 1.04): PROGRESS.md open question 6."""
     centroid = {}
     for vel in (20, 120):
         key, _ = make_key(note)
