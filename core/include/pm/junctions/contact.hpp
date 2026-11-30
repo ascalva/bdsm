@@ -122,9 +122,9 @@ struct ContactSolve {
 };
 
 /// Where a solve_contact that missed its tolerance stopped, for solve_contact_resume: the
-/// bracket [lo, hi] around the root, the iterate the next iteration would evaluate, the
-/// iterations done, and the loop's flags (log x allowed; next awaits its confirming
-/// evaluation).
+/// bracket [lo, hi] around the root, the iterate the next iteration would evaluate (in the
+/// bracket), the iterations done, and the loop's flags (log x allowed; next awaits its
+/// confirming evaluation).
 struct ContactResume {
   double lo = 0.0;
   double hi = 0.0;
@@ -196,17 +196,17 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
       // Clamped, r = f > 0: the root is below f. When the damping factor clamps (F_el > 0),
       // Phi is zero for x <= x_c = d0 - T k / c, i.e. for F >= f_c, and rises from the
       // boundary with slope F_el (c/k) / T: shrink the bracket to f_c and take the Newton
-      // step from there. Otherwise bisect.
-      double f_next = 0.5 * (lo + hi);
+      // step from there. Otherwise bisect the bracket as shrunk (the midpoint of the old one
+      // could lie past f_c, back in the clamped region, which then widened the bracket again).
+      double f_step = -1.0;  // none
       if (ev.fe > 0.0 && law.c > 0.0) {
         const double lam = law.c / law.k;
         const double f_c = (ddf + T / lam) / half_T_b;  // x(f_c) = x_c
         if (f_c > lo && f_c < hi) hi = f_c;
         const double kd = half_T_b * ev.fe * lam / T;
-        const double f_step = hi * kd / (1.0 + kd);  // R(f_c) = f_c, R'(f_c-) = 1 + kd
-        if (f_step > lo && f_step < hi) f_next = f_step;
+        f_step = hi * kd / (1.0 + kd);  // R(f_c) = f_c, R'(f_c-) = 1 + kd
       }
-      f = f_next;
+      f = (f_step > lo && f_step < hi) ? f_step : 0.5 * (lo + hi);
       continue;
     }
     double f_new = f;

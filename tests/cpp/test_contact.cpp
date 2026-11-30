@@ -436,6 +436,10 @@ TEST_CASE("solve_contact_resume continues a missed solve exactly", "[contact]") 
     }
     ++missed;
     CHECK(where.iterations == first_iter);
+    // The next iterate lies in the bracket. From the clamped region the bisection took the
+    // midpoint of the bracket before it shrank to the clamp boundary: 5 of these did not.
+    CHECK(where.lo <= where.next);
+    CHECK(where.next <= where.hi);
     const pm::ContactSolve resumed = pm::solve_contact_resume(law, d0, ddf, h, kT, where, 12);
     REQUIRE(resumed.force == whole.force);
     REQUIRE(resumed.iterations == whole.iterations);
@@ -500,7 +504,8 @@ TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bis
   // and damped felt (lambda 0.3-1.5 s/m) releasing. Warm starts: cold, near the root,
   // anywhere in the bracket, or far. Every converged result must be a root (is_root); every
   // capped one must be passive up to the rounding of its compression increment. The
-  // non-convergence ceilings are about twice the measured counts (1294, 475, 3606, 200), so a
+  // non-convergence ceilings are about twice the measured counts (1248, 428, 3606, 200; 1294
+  // and 475 in families 0 and 1 before the clamped branch bisected the shrunk bracket), so a
   // lost safeguard fails here: bisecting from the clamped region instead of the boundary
   // Newton step raised families 0 and 3 to 4283 and 2368.
   constexpr long kCeiling[4] = {2600, 950, 7200, 400};
