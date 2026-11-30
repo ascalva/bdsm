@@ -83,20 +83,39 @@ struct ContactState {
   double warm_start = 0.0;  ///< the step's warm start (extrapolated from the last forces)
 };
 
+/// A 64-bit key of index i for hashing a basis (the XOR of its members' keys): splitmix64.
+[[nodiscard]] inline std::uint64_t lcp_basis_key(int i) noexcept PM_NONBLOCKING {
+  std::uint64_t x = static_cast<std::uint64_t>(i) + 0x9E3779B97F4A7C15ULL;
+  x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
+  return x ^ (x >> 31U);
+}
+
 /// Murty's least-index principal pivoting for the linear complementarity problem
 ///   z >= 0,   w = q + M z >= 0,   z_i w_i = 0   (every i),
-/// with M (n x n, row-major) symmetric positive definite. From the empty basis: solve the
+/// with M (n x n, row-major) symmetric positive definite: M0 + diag(reg), reg (n entries) a
+/// regularization already on M's diagonal (nullptr: none). From the empty basis: solve the
 /// basic block's equations w_B = 0 (Cholesky), then flip the least index i whose z_i (basic)
-/// or w_i (not basic) is below -tol times the magnitude of row i's terms, until none is. For
-/// a P-matrix the solution is unique and the method ends after at most 2^n - 1 pivots
-/// (Murty 1974). On return z holds the solution (zero off the basic set), basic[i] is 1 on
-/// the basic set, idx[0..m) lists its indices in order, and L (scratch of n x n, leading
+/// or w_i (not basic) is below -(tol size_i + zreg), with size_i the magnitude of row i's
+/// terms and zreg = max over basic a of reg_a |z_a|: the regularization changes basic
+/// equation a by reg_a z_a, so complementarity is not judged finer than that. In exact
+/// arithmetic the method ends on a P-matrix after at most 2^n - 1 pivots and never revisits a
+/// basis (Murty 1974). In floating point it can cycle: on a nearly singular basic block a
+/// w_i of rounding size flips i in and the re-solve gives z_i < 0, which flips it out. So it
+/// also stops when a basis repeats one of the last 16 (a 64-bit hash of each), and after
+/// max_pivots. On return z holds the solution (zero off the basic set), basic[i] is 1 on the
+/// basic set, idx[0..m) lists its indices in order, and L (scratch of n x n, leading
 /// dimension m) holds the basic block's Cholesky factor; r is scratch of n. Returns the
-/// number of pivots, or -1 past max_pivots or if a basic block does not factor.
-/// Allocation-free: O(n^3) per pivot.
-inline int lcp_least_index(int n, const double* M, const double* q, double tol, int max_pivots, double* z,
-                           int* basic, int* idx, int& m, double* L, double* r) noexcept PM_NONBLOCKING {
+/// number of pivots, or a negative value: -1 past max_pivots, -2 on a repeated basis, -3 if
+/// a basic block does not factor. Allocation-free: O(n^3) per pivot.
+inline int lcp_least_index(int n, const double* M, const double* reg, const double* q, double tol,
+                           int max_pivots, double* z, int* basic, int* idx, int& m, double* L,
+                           double* r) noexcept PM_NONBLOCKING {
   for (int i = 0; i < n; ++i) basic[i] = 0;
+  constexpr int kSeen = 16;
+  std::uint64_t seen[kSeen] = {};  // hashes of the last bases; seen[0] = 0, the empty basis
+  int n_seen = 1;
+  std::uint64_t hash = 0;
   int pivots = 0;
   for (;;) {
     m = 0;
@@ -104,14 +123,18 @@ inline int lcp_least_index(int n, const double* M, const double* q, double tol, 
       z[i] = 0.0;
       if (basic[i] != 0) idx[m++] = i;
     }
+    double zreg = 0.0;
     if (m > 0) {
       for (int a = 0; a < m; ++a) {
         for (int b = 0; b < m; ++b) L[a * m + b] = M[idx[a] * n + idx[b]];
         r[a] = -q[idx[a]];
       }
-      if (!la::cholesky_factor(L, m)) return -1;
+      if (!la::cholesky_factor(L, m)) return -3;
       la::cholesky_solve(L, m, r);
-      for (int a = 0; a < m; ++a) z[idx[a]] = r[a];
+      for (int a = 0; a < m; ++a) {
+        z[idx[a]] = r[a];
+        if (reg != nullptr) zreg = std::fmax(zreg, reg[idx[a]] * std::fabs(r[a]));
+      }
     }
     int violated = -1;
     for (int i = 0; i < n && violated < 0; ++i) {
@@ -122,11 +145,17 @@ inline int lcp_least_index(int n, const double* M, const double* q, double tol, 
         w += t;
         size += std::fabs(t);
       }
-      if ((basic[i] != 0 ? z[i] : w) < -tol * size) violated = i;
+      if ((basic[i] != 0 ? z[i] : w) < -(tol * size + zreg)) violated = i;
     }
     if (violated < 0) return pivots;
     if (++pivots > max_pivots) return -1;
     basic[violated] ^= 1;
+    hash ^= lcp_basis_key(violated);
+    const int last = n_seen < kSeen ? n_seen : kSeen;
+    for (int k = 0; k < last; ++k)
+      if (seen[k] == hash) return -2;
+    seen[n_seen % kSeen] = hash;
+    ++n_seen;
   }
 }
 
@@ -180,9 +209,9 @@ class Cluster {
     // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
     // and the flags of contacts live once this step.
     bytes += Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<double>(C * C) + Arena::bytes_for<int>(C) * 3;
-    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces; basic and
-    // rigid-row flags.
-    bytes += Arena::bytes_for<double>(C * C) + Arena::bytes_for<double>(C) * 3 + Arena::bytes_for<int>(C) * 2;
+    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces, row
+    // regularizations; basic and rigid-row flags.
+    bytes += Arena::bytes_for<double>(C * C) + Arena::bytes_for<double>(C) * 4 + Arena::bytes_for<int>(C) * 2;
     return bytes;
   }
 
@@ -259,6 +288,7 @@ class Cluster {
     fz_s_ = arena.alloc<double>(C);
     fz_q_ = arena.alloc<double>(C);
     fz_z_ = arena.alloc<double>(C);
+    fz_reg_ = arena.alloc<double>(C);
     fz_basic_ = arena.alloc<int>(C);
     fz_rigid_ = arena.alloc<int>(C);
     scratch_ = arena.alloc<double>(mx * mx);
@@ -471,12 +501,14 @@ class Cluster {
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
   [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return newton_iterations_; }
   /// Steps whose multi-contact solve failed and took the freeze force (each also counts in
-  /// newton_failures), and those of them that glued every contact past the pivot cap
-  /// (ADR-0001 5.4).
+  /// newton_failures), and those of them that glued every contact
+  /// (ADR-0001 5.4): the LCP failed, past its pivot budget, on a repeated basis, or on a basic
+  /// block that did not factor.
   [[nodiscard]] std::uint64_t contact_freezes() const noexcept { return contact_freezes_; }
   [[nodiscard]] std::uint64_t contact_glues() const noexcept { return contact_glues_; }
-  /// Testing aid: cap the freeze's principal pivots at `pivots` instead of 2^C (a negative
-  /// value restores 2^C). With 0, every freeze that needs a pivot glues every contact.
+  /// Testing aid: cap the freeze's principal pivots at `pivots` instead of 2 n^2 + 8 over its
+  /// n free contacts (a negative value restores that). With 0, every freeze that needs a
+  /// pivot glues every contact.
   void set_freeze_pivot_limit(int pivots) noexcept { freeze_pivot_limit_ = pivots; }
   /// Testing aid: cap every scalar contact solve, and each stage of its retry, at
   /// `iterations` iterations (a value <= 0 restores kScalarIterations and
@@ -996,7 +1028,8 @@ class Cluster {
   /// stored parts), so under the audit's 1e-9 for kappa up to about 2e5; one step of
   /// refinement leaves O(reg^2).
   static constexpr double kFreezeReg = 1e-12;
-  /// Freeze fallback: complementarity tolerance, relative to each row's magnitudes.
+  /// Freeze fallback: complementarity tolerance, relative to each row's magnitudes (plus the
+  /// regularization's own scale, lcp_least_index).
   static constexpr double kFreezeTol = 1e-12;
   /// A contact whose B_cc is below this fraction of its row's own admittance C_c Y C_c^T is
   /// held by rigid junctions: its force cannot move it, and the freeze leaves it its law.
@@ -1243,15 +1276,15 @@ class Cluster {
   // F = 0 has dd <= g: it releases, or stays open. So every contact's actual work
   // F dd - (V(d+) - V(d)) is >= 0, up to (T/2) E F (F - F_el) on a closed one. B can be
   // singular (unison strings on one hammer, walls on one port): E makes the matrix positive
-  // definite, so Murty's least-index principal pivoting (lcp_least_index) terminates, after
-  // at most 2^C - 1 pivots. It runs on the unit-diagonal scaling M = S (T/2)(B + E) S with
+  // definite, and Murty's least-index principal pivoting (lcp_least_index) solves it, within
+  // 2 n^2 + 8 pivots over the n free contacts. It runs on the unit-diagonal scaling M = S (T/2)(B + E) S with
   // S = diag((T/2) B_cc)^-1/2 and E_cc = reg B_cc. reg = kFreezeReg = 1e-12, raised where
   // junctions cancel most of a row's admittance C_c Y C_c^T and so amplify B's rounding.
   // One step of iterative refinement toward the unregularized equations then takes the
-  // regularization's compression (T/2) E F out to second order. Past the pivot cap every
-  // contact is glued instead, (T/2)(B + E) F = dd_free refined the same way: every dd is
-  // then ~0, and every contact's work ~0 whatever the sign of F. A contact held by rigid
-  // junctions (B_cc below 1e-9 of its row's own admittance: no force moves it, and a freeze
+  // regularization's compression (T/2) E F out to second order. If the LCP fails (the budget,
+  // a repeated basis, a block that does not factor) every contact is glued instead, (T/2)(B + E) F = dd_free
+  // refined the same way: every dd is then ~0, and every contact's work ~0 whatever the sign of F. A contact
+  // held by rigid junctions (B_cc below 1e-9 of its row's own admittance: no force moves it, and a freeze
   // force for it would be unbounded) is left out and keeps its law: a scalar solve with the
   // others' frozen forces, passive on its own, which moves another contact d by at most
   // (B_cc B_dd)^1/2 (T/2) F_c (B is PSD).
@@ -1302,7 +1335,7 @@ class Cluster {
   }
 
   /// Replace every force in F_ with the freeze force. Returns the number of principal
-  /// pivots, or -1 if every contact was glued instead.
+  /// pivots, or lcp_least_index's negative result if every contact was glued instead.
   int freeze_contacts() noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
     const double h = 0.5 * T_;
@@ -1340,12 +1373,13 @@ class Cluster {
       for (int c = 0; c < C; ++c) contact_update(c);
       return 0;
     }
-    const int cap = freeze_pivot_limit_ >= 0 ? freeze_pivot_limit_ : 1 << (n < 20 ? n : 20);
+    const int cap = freeze_pivot_limit_ >= 0 ? freeze_pivot_limit_ : 2 * n * n + 8;
+    for (std::size_t i = 0; i < nu; ++i) fz_reg_[i] = reg;
     int m = 0;
-    const int pivots = n == 0
-                           ? 0
-                           : lcp_least_index(n, fz_M_.data(), fz_q_.data(), kFreezeTol, cap, fz_z_.data(),
-                                             fz_basic_.data(), cpiv_.data(), m, cjac_.data(), cstep_.data());
+    const int pivots =
+        n == 0 ? 0
+               : lcp_least_index(n, fz_M_.data(), fz_reg_.data(), fz_q_.data(), kFreezeTol, cap, fz_z_.data(),
+                                 fz_basic_.data(), cpiv_.data(), m, cjac_.data(), cstep_.data());
     if (pivots >= 0) {
       for (std::size_t i = 0; i < nu; ++i) cg2_[i] = -fz_q_[i];  // the basic equations' right-hand side
       if (m > 0) freeze_refine(n, m, cpiv_.data(), cg2_, reg, true);
@@ -1404,7 +1438,7 @@ class Cluster {
     if (outcome == JointOutcome::converged) return true;
     if (outcome == JointOutcome::failed) {
       ++contact_freezes_;
-      if (freeze_contacts() < 0) ++contact_glues_;
+      if (freeze_contacts() < 0) ++contact_glues_;  // the LCP failed: glued
     }
     return false;
   }
@@ -1657,10 +1691,11 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_, &A_,      &W_,     &K_,    &Bc_,   &YH_,
-        &M_,        &MY_,       &ZH_,      &rhs_h_,   &R0H_,  &delta0_, &delta_, &ge_,   &phi_,  &f_start_,
-        &f_end_,    &e_S_,      &lambda_,  &rhs_j_,   &frel_, &F_,      &a_c_,   &ddf_,  &cscr_, &cg_,
-        &cg2_,      &cdphi_,    &cdphi2_,  &cstep_,   &cjac_, &fz_M_,   &fz_s_,  &fz_q_, &fz_z_, &scratch_};
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,   &A_,      &W_,      &K_,     &Bc_,
+        &YH_,       &M_,        &MY_,      &ZH_,      &rhs_h_,  &R0H_,    &delta0_, &delta_, &ge_,
+        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_, &rhs_j_,  &frel_,   &F_,     &a_c_,
+        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,  &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
+        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &scratch_};
     for (std::span<double>* s : doubles) *s = {};
     std::span<int>* const ints[] = {&cidx_, &cpiv_, &clive_, &fz_basic_, &fz_rigid_, &iscratch_};
     for (std::span<int>* s : ints) *s = {};
@@ -1678,7 +1713,7 @@ class Cluster {
   std::uint64_t newton_iterations_ = 0;
   std::uint64_t contact_freezes_ = 0;
   std::uint64_t contact_glues_ = 0;
-  int freeze_pivot_limit_ = -1;     // < 0: 2^C (set_freeze_pivot_limit)
+  int freeze_pivot_limit_ = -1;     // < 0: 2 n^2 + 8 (set_freeze_pivot_limit)
   int scalar_iteration_limit_ = 0;  // <= 0: none (set_scalar_iteration_limit)
   ClusterAudit audit_;
 
@@ -1701,8 +1736,9 @@ class Cluster {
   std::span<double> cg_, cg2_, cdphi_, cdphi2_, cstep_, cjac_;
   std::span<int> cidx_, cpiv_, clive_;
   // Freeze fallback: the scaled LCP matrix M; per contact the scale s; per free contact (in
-  // cidx_ order) the scaled gap q and force z, and the basic flag; per contact the rigid flag.
-  std::span<double> fz_M_, fz_s_, fz_q_, fz_z_;
+  // cidx_ order) the scaled gap q, force z and regularization, and the basic flag; per contact
+  // the rigid flag.
+  std::span<double> fz_M_, fz_s_, fz_q_, fz_z_, fz_reg_;
   std::span<int> fz_basic_, fz_rigid_;
   std::span<double> scratch_;
   std::span<int> iscratch_;

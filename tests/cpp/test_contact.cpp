@@ -1,5 +1,6 @@
 // Hunt-Crossley contact: discrete-gradient identities, Newton solver, and T3 (energy
 // balance with contacts, double build, zero Newton non-convergences).
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -7,6 +8,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -1023,6 +1025,211 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
     prev = cl.energy();
   }
   CHECK_FALSE(rose);
+}
+
+// contact-freeze D0: the freeze LCP of review fuzz scene 481 (8 contacts: opposed, duplicate and
+// scaled rows, so M is singular up to the regularization 1e-12). Murty's least-index method
+// 2-cycled in floating point: on the basis {0 1 3 5 7}, where z_3 = -z_7 = 1.06e10, the
+// rounding left w_2 = -9.1e-9, which flipped 2 in; the re-solve gave z_2 = -0.65, which flipped
+// it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12 open contacts added).
+// Complementarity is now judged no finer than the regularization changes the basic equations
+// (max reg_a |z_a|, 0.01 on that basis), a repeated basis stops the method at once, and the
+// budget is 2 n^2 + 8 pivots.
+TEST_CASE(
+    "freeze LCP: the cycling problem of review fuzz scene 481 ends within its budget (contact-freeze D0)",
+    "[contact]") {
+  constexpr int k8 = 8;
+  constexpr double q8[k8] = {-14.527577807797368,    -1565.6248637807266, 0.0048430905621230256,
+                             0.39217437324102705,    1565.8058822617095,  -0.0048430905621230256,
+                             -0.0048430905621230256, 0.37093523981636678};
+  constexpr double M8[k8 * k8] = {1.0000000000010001,
+                                  0,
+                                  0.035446480777837283,
+                                  -0.78167936502238544,
+                                  0,
+                                  -0.035446480777837283,
+                                  -0.035446480777837283,
+                                  -0.78167936502238544,
+                                  0,
+                                  1.0000000000010001,
+                                  0,
+                                  0,
+                                  -1,
+                                  0,
+                                  0,
+                                  0,
+                                  0.035446480777837283,
+                                  0,
+                                  1.0000000000010001,
+                                  0,
+                                  0,
+                                  -0.99999999999999989,
+                                  -0.99999999999999989,
+                                  0,
+                                  -0.78167936502238533,
+                                  0,
+                                  0,
+                                  1.0000000000010001,
+                                  0,
+                                  0,
+                                  0,
+                                  1,
+                                  0,
+                                  -1,
+                                  0,
+                                  0,
+                                  1.0000000000010001,
+                                  0,
+                                  0,
+                                  0,
+                                  -0.035446480777837283,
+                                  0,
+                                  -0.99999999999999989,
+                                  0,
+                                  0,
+                                  1.0000000000010001,
+                                  0.99999999999999989,
+                                  0,
+                                  -0.035446480777837283,
+                                  0,
+                                  -0.99999999999999989,
+                                  0,
+                                  0,
+                                  0.99999999999999989,
+                                  1.0000000000010001,
+                                  0,
+                                  -0.78167936502238533,
+                                  0,
+                                  0,
+                                  1,
+                                  0,
+                                  0,
+                                  0,
+                                  1.0000000000010001};
+  constexpr double kReg = 1e-12;
+  constexpr double kTol = 1e-12;
+  for (const int n : {8, 20}) {
+    // Embedded among n - 8 independent contacts (unit rows, positive gaps), as the freeze sees
+    // open contacts on other bodies.
+    const auto nu = static_cast<std::size_t>(n);
+    std::vector<double> M(nu * nu, 0.0), q(nu, 1.0), reg(nu, kReg), z(nu), L(nu * nu), r(nu);
+    std::vector<int> basic(nu), idx(nu);
+    for (std::size_t i = 0; i < nu; ++i) {
+      if (i >= k8) {
+        M[i * nu + i] = 1.0 + kReg;
+        continue;
+      }
+      q[i] = q8[i];
+      for (std::size_t j = 0; j < k8; ++j) M[i * nu + j] = M8[i * k8 + j];
+    }
+    int m = 0;
+    const int budget = 2 * n * n + 8;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int pivots = pm::lcp_least_index(n, M.data(), reg.data(), q.data(), kTol, budget, z.data(),
+                                           basic.data(), idx.data(), m, L.data(), r.data());
+    const double us =
+        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    INFO("n " << n << ": " << pivots << " pivots");
+    REQUIRE(pivots >= 0);
+    CHECK(pivots <= 8);  // 6
+    // The solution is complementary to the regularization's scale.
+    double zreg = 0.0;
+    for (std::size_t i = 0; i < nu; ++i)
+      if (basic[i] != 0) zreg = std::fmax(zreg, kReg * std::fabs(z[i]));
+    CHECK(zreg < 1e-8);
+    for (std::size_t i = 0; i < nu; ++i) {
+      double w = q[i], size = std::fabs(q[i]);
+      for (std::size_t j = 0; j < nu; ++j) {
+        w += M[i * nu + j] * z[j];
+        size += std::fabs(M[i * nu + j] * z[j]);
+      }
+      CHECK(z[i] >= -(kTol * size + zreg));
+      CHECK(w >= -(kTol * size + zreg));
+      if (basic[i] == 0) CHECK(z[i] == 0.0);
+      if (basic[i] != 0) CHECK(std::fabs(w) <= 1e-12 * size + 2.0 * zreg);
+    }
+    WARN("review fuzz scene 481's freeze LCP among " << n << " contacts: " << pivots << " pivots in " << us
+                                                     << " us");
+  }
+  // Without the regularization's scale the method cycles on index 2: the repeated basis stops
+  // it at its 7th pivot (-2) instead of the budget (-1, after 2^20 pivots here).
+  std::vector<double> z(k8), L(k8 * k8), r(k8);
+  std::vector<int> basic(k8), idx(k8);
+  int m = 0;
+  CHECK(pm::lcp_least_index(k8, M8, nullptr, q8, kTol, 1 << 20, z.data(), basic.data(), idx.data(), m,
+                            L.data(), r.data()) == -2);
+  // A budget below the pivots it needs ends it with -1.
+  const std::vector<double> reg8(k8, kReg);
+  CHECK(pm::lcp_least_index(k8, M8, reg8.data(), q8, kTol, 2, z.data(), basic.data(), idx.data(), m, L.data(),
+                            r.data()) == -1);
+}
+
+// lcp_least_index on random LCPs with a symmetric positive definite M (n of 1 to 6, condition
+// numbers up to about 1e4) finds the unique solution: the one basis among all 2^n whose basic z
+// and non-basic w are >= 0.
+TEST_CASE("freeze LCP: random small problems match the enumeration of every basis", "[contact]") {
+  std::mt19937_64 rng(0x1cbe55ULL);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  int mismatches = 0, failures = 0;
+  for (int trial = 0; trial < 3000; ++trial) {
+    const int n = 1 + trial % 6;
+    const auto nu = static_cast<std::size_t>(n);
+    std::vector<double> A(nu * nu), M(nu * nu), q(nu), reg(nu, 0.0);
+    for (double& a : A) a = u(rng);
+    const double shift = std::pow(10.0, -4.0 * (u(rng) + 1.0) / 2.0);  // 1e-4 .. 1
+    for (std::size_t i = 0; i < nu; ++i)
+      for (std::size_t j = 0; j < nu; ++j) {
+        double s = i == j ? shift : 0.0;
+        for (std::size_t k = 0; k < nu; ++k) s += A[i * nu + k] * A[j * nu + k];
+        M[i * nu + j] = s;
+      }
+    for (double& x : q) x = u(rng);
+    // Enumeration: every basis, solved by Cholesky; keep the complementary one.
+    std::vector<double> best(nu, 0.0), L(nu * nu), rr(nu);
+    int found = 0;
+    for (int mask = 0; mask < (1 << n); ++mask) {
+      std::vector<int> ix;
+      for (int i = 0; i < n; ++i)
+        if ((mask >> i) & 1) ix.push_back(i);
+      const auto mb = ix.size();
+      std::vector<double> zb(nu, 0.0);
+      if (mb > 0) {
+        for (std::size_t a = 0; a < mb; ++a) {
+          for (std::size_t b = 0; b < mb; ++b)
+            L[a * mb + b] = M[static_cast<std::size_t>(ix[a]) * nu + static_cast<std::size_t>(ix[b])];
+          rr[a] = -q[static_cast<std::size_t>(ix[a])];
+        }
+        if (!pm::la::cholesky_factor(L.data(), static_cast<int>(mb))) continue;
+        pm::la::cholesky_solve(L.data(), static_cast<int>(mb), rr.data());
+        for (std::size_t a = 0; a < mb; ++a) zb[static_cast<std::size_t>(ix[a])] = rr[a];
+      }
+      bool ok = true;
+      for (std::size_t i = 0; i < nu && ok; ++i) {
+        double w = q[i];
+        for (std::size_t j = 0; j < nu; ++j) w += M[i * nu + j] * zb[j];
+        ok = ((mask >> i) & 1) != 0 ? zb[i] >= -1e-9 : w >= -1e-9;
+      }
+      if (ok && ++found == 1) best = zb;
+    }
+    REQUIRE(found >= 1);
+    std::vector<double> z(nu), Ls(nu * nu), r(nu);
+    std::vector<int> basic(nu), idx(nu);
+    int m = 0;
+    const int pivots = pm::lcp_least_index(n, M.data(), reg.data(), q.data(), 1e-12, 2 * n * n + 8, z.data(),
+                                           basic.data(), idx.data(), m, Ls.data(), r.data());
+    if (pivots < 0) {
+      ++failures;
+      continue;
+    }
+    double scale = 0.0, err = 0.0;
+    for (std::size_t i = 0; i < nu; ++i) {
+      scale = std::fmax(scale, std::fabs(best[i]));
+      err = std::fmax(err, std::fabs(z[i] - best[i]));
+    }
+    if (err > 1e-8 * std::fmax(scale, 1.0)) ++mismatches;
+  }
+  CHECK(failures == 0);
+  CHECK(mismatches == 0);
 }
 
 // rest-round2 D1: a Cluster::init that ran out of arena kept its capacity and topology counts,
