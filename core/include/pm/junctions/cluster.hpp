@@ -856,9 +856,9 @@ class Cluster {
   //
   // Every contact satisfies F_c = Phi_c(d_c, x_c(F)) with x(F) = d + dd_free - (T/2) B F:
   // a contact that is open and cannot close has F_c = 0 = Phi_c exactly. One contact: the
-  // safeguarded scalar Newton with its passive fallback. Several: scalar solves
-  // (Gauss-Seidel updates) for the contacts whose warm start is poor, then a joint
-  // safeguarded Newton on the live contacts, judged on the joint residual
+  // safeguarded scalar Newton with its passive fallback, retried once from its own result.
+  // Several: scalar solves (Gauss-Seidel updates) for the contacts whose warm start is poor,
+  // then a joint safeguarded Newton on the live contacts, judged on the joint residual
   // G_c = F_c - Phi_c(x_c(F)) with every contact's final force.
 
   static constexpr double kContactRelTol = 1e-9;   ///< DESIGN.md: relative tolerance 1e-9
@@ -1079,8 +1079,11 @@ class Cluster {
       ddf_[static_cast<std::size_t>(c)] = 0.5 * T_ * (rate0 + a);  // free compression increment
       cs.state.iterations = 0;
       // Warm start: linear extrapolation of the last two forces (solve_contact clips it
-      // into the bracket), or the last force when the contact just opened or closed.
-      const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : cs.F_prev;
+      // into the bracket). Cold (zero) at onset, when the last force is the first of this
+      // contact (F_prev2 = 0): after a restrike or a fast re-contact the root is 10-25 times
+      // that small onset force, and from a cold start solve_contact takes its secant start
+      // from the classified bracket instead.
+      const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : 0.0;
       const bool can_close = cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0;
       any_can_close = any_can_close || can_close;
       F_[static_cast<std::size_t>(c)] = can_close ? std::fmax(extrap, 0.0) : 0.0;
@@ -1099,7 +1102,10 @@ class Cluster {
     }
     bool converged = true;
     if (C == 1) {
+      // One retry from the first solve's result (its passive bracket end) when it missed:
+      // that converges where a poor warm start used up the iterations.
       contact_update(0);
+      if (!contacts_[0].state.converged) contact_update(0);
       converged = contacts_[0].state.converged;
     } else {
       converged = solve_coupled_contacts();

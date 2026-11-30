@@ -20,6 +20,7 @@
 namespace {
 
 constexpr double kT = 1.0 / 48000.0;
+constexpr double kEpsD = std::numeric_limits<double>::epsilon();
 
 /// |F - Phi(x(F))| of the scalar problem F = Phi(d0, d0 + ddf - h F).
 double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
@@ -125,6 +126,95 @@ void check_contact_run(const ContactRun& r) {
   CHECK(r.bad_inactive == 0);
   CHECK(r.max_replay_error < 1e-8);
   CHECK(r.active_steps > 0);
+}
+
+/// Contact c's joint residual |G_c| = |F_c - Phi_c(x_c)| rebuilt from its ContactState (the
+/// scalar problem given the other contacts' final forces), over the cluster's tolerance
+/// 1e-9 F_c + 8 eps Phi_c' x_scale: above 1 misses it.
+double rebuilt_residual(const pm::Cluster<double>& cl, int c, double T) {
+  const pm::ContactState& st = cl.contact_state(c);
+  const double d0 = st.start_compression;
+  const double x = d0 + st.free_increment - st.half_T_b * st.force;
+  double phi = 0.0, dphi = 0.0;
+  if (d0 > 0.0 || x > 0.0) cl.contact_law(c).force(d0, x, T, phi, dphi);
+  const double x_scale = std::fabs(d0) + std::fabs(st.free_increment) + st.half_T_b * std::fabs(st.force);
+  const double tol =
+      1e-9 * std::fmax(std::fabs(st.force), pm::kContactTinyForce) + 8.0 * kEpsD * dphi * x_scale;
+  return std::fabs(st.force - phi) / tol;
+}
+
+/// Checks after every step of a double run whose contact solve may fail.
+struct FailRun {
+  std::uint64_t failures = 0;  ///< newton_failures over the run
+  long missed_steps = 0;       ///< steps whose rebuilt joint residual misses the tolerance
+  /// Steps counted as failed whose residual meets the tolerance, or the other way round.
+  long miscounted_steps = 0;
+  bool finite = true;
+  /// max (E - E0 - W) / (1e-9 (E0 + W+) + 100 eps sum G): T4's double energy bound, < 1
+  double worst_excess = 0.0;
+  /// Most negative per-contact F dd - (V(d+) - V(d)), computed here from the law's potential
+  /// and the contact's states, over the step scale: the contacts' passivity, failed or not.
+  double min_passivity = 0.0;
+  /// max |audit's per-contact minimum - the one computed here| over the step scale.
+  double audit_gap = 0.0;
+};
+
+/// Run n steps at time step T; push(cl, k) adds step k's external efforts.
+template <class Push>
+FailRun run_failing(pm::Cluster<double>& cl, int n, double T, Push push) {
+  FailRun r;
+  const double e0 = cl.energy();
+  double work = 0.0, gross = 0.0, prev_gross = 0.0;
+  std::uint64_t counted = cl.newton_failures();
+  for (int k = 0; k < n; ++k) {
+    push(cl, k);
+    const double eb = cl.energy();
+    cl.step<true>();
+    const double ea = cl.energy();
+    const pm::ClusterAudit& au = cl.last_audit();
+    if (!std::isfinite(ea) || !std::isfinite(au.ext_work)) {
+      r.finite = false;
+      break;
+    }
+    work += au.ext_work;
+    gross += au.gross_work;
+    const double scale = std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
+                                   std::fmax(std::fmax(au.gross_work, prev_gross), 1e-30));
+    prev_gross = au.gross_work;
+    const double allowed = 1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * kEpsD * gross + 1e-300;
+    r.worst_excess = std::fmax(r.worst_excess, (ea - e0 - work) / allowed);
+    bool missed = false;
+    double w_min = 0.0;
+    for (int c = 0; c < cl.contacts(); ++c) {
+      const pm::ContactState& st = cl.contact_state(c);
+      const pm::ContactLaw& law = cl.contact_law(c);
+      const double d0 = st.start_compression, d1 = st.compression;
+      const double w = st.force * (d1 - d0) - (law.potential(d1) - law.potential(d0));
+      w_min = c == 0 ? w : std::fmin(w_min, w);
+      missed = missed || rebuilt_residual(cl, c, T) > 1.0;
+    }
+    r.min_passivity = std::fmin(r.min_passivity, w_min / scale);
+    r.audit_gap = std::fmax(r.audit_gap, std::fabs(au.contact_actual_dissipated_min - w_min) / scale);
+    const bool failed = cl.newton_failures() != counted;
+    counted = cl.newton_failures();
+    r.missed_steps += missed ? 1 : 0;
+    r.miscounted_steps += failed != missed ? 1 : 0;
+  }
+  r.failures = cl.newton_failures();
+  return r;
+}
+
+/// A scene that fails some steps: finite, under T4's double bound, every contact passive on
+/// every step (computed independently, and the audit agreeing), and newton_failures counting
+/// exactly the steps whose joint residual misses the tolerance.
+void check_failing_run(const FailRun& r) {
+  CHECK(r.finite);
+  CHECK(r.failures > 0);
+  CHECK(r.worst_excess < 1.0);
+  CHECK(r.min_passivity > -1e-12);
+  CHECK(r.audit_gap < 1e-12);
+  CHECK(r.miscounted_steps == 0);
+  CHECK(static_cast<long>(r.failures) == r.missed_steps);
 }
 
 }  // namespace
@@ -568,6 +658,36 @@ TEST_CASE("a light hammer on two heavy bodies: the joint impact conserves energy
   CHECK(std::fabs(cl.energy() / e0 - 1.0) < 1e-9);  // lossless and no input
 }
 
+// contact D3: the scalar fallback on a scene known to fail. A 10 mg body pushed by 100 N into
+// a stiff lossless wall (1000 N at 1 mm, alpha 2.5): the single-contact solve misses its
+// tolerance on some steps even after its retry and returns the passive end of its bracket.
+// Keeping the last iterate instead (DESIGN.md's literal rule) does work of -7e-5 of the step
+// scale here and fails T4's double bound by 3e7. 173 steps fail in 0.5 s; without the retry
+// of a missed solve (integration D1) 1588 did.
+TEST_CASE("single-contact solve failures return the passive end of the bracket", "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> body(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+  body.bank.set_mode(0, c);
+  body.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&body.bank);
+  const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+  REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(1000.0, 1e-3, 2.5, 0.0)) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, 0.0);
+  body.bank.set_state(0, 0.0, 0.3);
+  const FailRun r = run_failing(cl, 24000, 1.0 / fs,
+                                [&](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 100.0); });
+  INFO(r.failures << " failed steps, excess " << r.worst_excess << " of the bound, passivity "
+                  << r.min_passivity << ", audit gap " << r.audit_gap);
+  check_failing_run(r);
+  CHECK(r.failures < 400);
+}
+
 // conf14: the control-rate setters skipped the checks of add_spring_damper / add_contact,
 // so a negative damper (energy x3.2 in 1 s) or an invalid law got in.
 TEST_CASE("control-rate setters validate like add_spring_damper and add_contact", "[contact][cluster]") {
@@ -665,6 +785,42 @@ TEST_CASE("T3 energy balance with contacts on the M2 key", "[contact][T3]") {
         CHECK(key->newton_iterations() > 0);
       }
     }
+  }
+}
+
+// T3 on a restrike (integration D1). With one contact, the step after onset was warm-started
+// at the small onset force while the root, after a restrike, is 10-25 times larger: the one
+// 6-iteration solve missed and returned its passive bracket end, about twice the root (C4: a
+// one-sample click, per-step balance 4.9e-2). Onset now starts cold (the secant start from the
+// classified bracket), and a missed single-contact solve is retried once from its result. The
+// verifier's restrike stress (88 notes, 3696 runs per rate) failed 101 runs at 22.05 kHz; it
+// fails none at 22.05, 44.1, 48 or 96 kHz now, but 18 runs with the cold onset alone (note 89
+// below) and 10 with the retry alone (note 87 below).
+TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just after the first",
+          "[contact][T3]") {
+  const double fs = 22050.0;
+  struct Restrike {
+    int note;
+    double first, second;  ///< hammer speeds [m/s]; negative: minus a MIDI velocity
+    int gap_samples;       ///< second strike after this many samples
+  };
+  for (const Restrike rs :
+       {Restrike{60, -127.0, -127.0, 22}, Restrike{89, -127.0, -64.0, 22}, Restrike{87, 10.0, 10.0, 66}}) {
+    pm::StringKeySpec spec = pm::default_piano_key(rs.note, fs);
+    spec.unison = 1;
+    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    auto speed = [&](double v) { return v > 0.0 ? v : spec.hammer.speed_for_velocity(-v); };
+    REQUIRE(key->strike(speed(rs.first)));
+    key->process<true>(nullptr, rs.gap_samples);
+    REQUIRE(key->strike(speed(rs.second)));
+    key->process<true>(nullptr, static_cast<int>(0.05 * fs));
+    INFO("note " << rs.note << ": " << speed(rs.first) << " m/s, then " << speed(rs.second) << " m/s after "
+                 << rs.gap_samples << " samples");
+    CHECK(key->newton_failures() == 0);
+    CHECK(key->max_balance_error() < 1e-9);
+    CHECK(key->newton_iterations() > 0);
   }
 }
 
