@@ -350,12 +350,17 @@ class Cluster {
     contacts_[static_cast<std::size_t>(c)].law = law;
     return Status::ok;
   }
-  /// Set a contact's compression state (for example to place a hammer at rest). Ignores a
-  /// bad index.
+  /// Set a contact's compression state (for example to place a hammer at rest, or to
+  /// throw it again). A moved contact starts a new contact: its force history (the warm
+  /// start's extrapolation) is cleared, so its next closing step starts cold, as at onset.
+  /// Ignores a bad index.
   void set_contact_compression(int c, double d) noexcept PM_NONBLOCKING {
     if (c < 0 || c >= n_contacts_) return;
-    contacts_[static_cast<std::size_t>(c)].d = d;
-    contacts_[static_cast<std::size_t>(c)].state.compression = d;
+    ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+    cs.d = d;
+    cs.F_prev = 0.0;
+    cs.F_prev2 = 0.0;
+    cs.state.compression = d;
   }
 
   /// Recompute every control-rate matrix: host inverses, effective admittance,
@@ -473,6 +478,11 @@ class Cluster {
   /// Testing aid: cap the freeze's principal pivots at `pivots` instead of 2^C (a negative
   /// value restores 2^C). With 0, every freeze that needs a pivot glues every contact.
   void set_freeze_pivot_limit(int pivots) noexcept { freeze_pivot_limit_ = pivots; }
+  /// Testing aid: cap every scalar contact solve, and each stage of its retry, at
+  /// `iterations` iterations (a value <= 0 restores kScalarIterations and
+  /// kRetryIterations). A small cap makes single-contact steps miss and take the passive
+  /// bracket end, which no physical scene was found to need with the retries.
+  void set_scalar_iteration_limit(int iterations) noexcept { scalar_iteration_limit_ = iterations; }
   [[nodiscard]] double junction_force(int j) const noexcept { return lambda_[static_cast<std::size_t>(j)]; }
   [[nodiscard]] double junction_extension(int j) const noexcept {
     return junctions_[static_cast<std::size_t>(j)].x;
@@ -966,6 +976,12 @@ class Cluster {
 
   static constexpr double kContactRelTol = 1e-9;   ///< DESIGN.md: relative tolerance 1e-9
   static constexpr double kContactWarmTol = 1e-3;  ///< warm-start residual that asks for a scalar solve
+  /// Iterations of a scalar solve (DESIGN.md: at most 6).
+  static constexpr int kScalarIterations = 6;
+  /// Further iterations for a missed scalar solve of a lone contact, which continues from
+  /// its bracket and next iterate (contact_update_retried). Restrikes and fast throws on the
+  /// M2 key need 7-12 in all, so at most 6 of these; only a missed step pays for them.
+  static constexpr int kRetryIterations = 12;
   /// Joint residual evaluations (trial points) before the step counts as failed and takes
   /// the freeze. 8 cut off joint Newtons one step short of quadratic convergence (three
   /// walls on a 10 mg port: 4 799 failed steps in 1 s, 0 with 16), and the freeze then
@@ -1004,22 +1020,62 @@ class Cluster {
     return ddf;
   }
 
-  /// One Gauss-Seidel update: the scalar solve of contact c with the other forces held.
-  /// Leaves the scalar solve's flag in state.converged (the step's outcome replaces it).
-  void contact_update(int c) noexcept PM_NONBLOCKING {
+  [[nodiscard]] int iteration_cap(int max_iter) const noexcept PM_NONBLOCKING {
+    return scalar_iteration_limit_ > 0 && scalar_iteration_limit_ < max_iter ? scalar_iteration_limit_
+                                                                             : max_iter;
+  }
+
+  /// One Gauss-Seidel update: the scalar solve of contact c with the other forces held, in
+  /// at most max_iter iterations. Leaves the scalar solve's flag in state.converged (the
+  /// step's outcome replaces it). A missed solve writes where it stopped into *resume, when
+  /// given. Returns whether the solve converged.
+  bool contact_update(int c, int max_iter = kScalarIterations,
+                      ContactResume* resume = nullptr) noexcept PM_NONBLOCKING {
     ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
     const double ddf = contact_increment(c, F_);
     double& F = F_[static_cast<std::size_t>(c)];
     if (cs.d <= 0.0 && cs.d + ddf <= 0.0) {  // open and cannot close: F = 0 exactly
       F = 0.0;
       cs.state.converged = true;
-      return;
+      return true;
     }
-    const ContactSolve sol = solve_contact(cs.law, cs.d, ddf, 0.5 * T_ * contact_b(c, c), T_, F);
+    const ContactSolve sol = solve_contact(cs.law, cs.d, ddf, 0.5 * T_ * contact_b(c, c), T_, F,
+                                           iteration_cap(max_iter), kContactRelTol, resume);
     cs.state.converged = sol.converged;
     cs.state.iterations += sol.iterations;
     newton_iterations_ += static_cast<std::uint64_t>(sol.iterations);
     F = sol.force;
+    return sol.converged;
+  }
+
+  /// Continue contact c's missed scalar solve from where it stopped (`from`; the other
+  /// forces unchanged since) for at most max_iter more iterations.
+  void contact_resume(int c, const ContactResume& from, int max_iter) noexcept PM_NONBLOCKING {
+    ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+    const ContactSolve sol =
+        solve_contact_resume(cs.law, cs.d, contact_increment(c, F_), 0.5 * T_ * contact_b(c, c), T_, from,
+                             iteration_cap(max_iter), kContactRelTol);
+    const int added = sol.iterations - from.iterations;
+    cs.state.converged = sol.converged;
+    cs.state.iterations += added;
+    newton_iterations_ += static_cast<std::uint64_t>(added);
+    F_[static_cast<std::size_t>(c)] = sol.force;
+  }
+
+  /// The scalar solve of contact c with the other forces held, retried when it misses: it
+  /// continues from its bracket and next iterate for kRetryIterations more, and if that
+  /// misses too, a fresh solve starts from the passive bracket end (kScalarIterations).
+  /// The continuation is for a fast closure, which converges only linearly from the secant
+  /// start (7-12 iterations in all for 50-100 m/s throws on the M2 key at 11-22 kHz); the
+  /// fresh start is for a contact that releases within about 1e-11 m of x = 0 at the end of
+  /// the step, where Newton steps leave the bracket and the iterates bisect toward a root
+  /// that lies within rounding of the passive bracket end. Leaves the outcome in
+  /// state.converged. A converged first solve costs nothing more.
+  void contact_update_retried(int c) noexcept PM_NONBLOCKING {
+    ContactResume where;
+    if (contact_update(c, kScalarIterations, &where)) return;
+    contact_resume(c, where, kRetryIterations);
+    if (!contacts_[static_cast<std::size_t>(c)].state.converged) contact_update(c);
   }
 
   struct JointResidual {
@@ -1128,8 +1184,9 @@ class Cluster {
       // No live contact means every G is 0 and jr.ok; it is not only if G is not finite.
       if (m == 0) return JointOutcome::failed;
       if (m == 1) {
+        // One live contact: the scalar problem, solved and retried as with one contact.
         const int c1 = cidx_[0];
-        contact_update(c1);
+        contact_update_retried(c1);
         ++evals;
         const bool scalar_ok = contacts_[static_cast<std::size_t>(c1)].state.converged;
         jr = joint_residual(F_, cg_, cdphi_);
@@ -1338,7 +1395,7 @@ class Cluster {
         const double scale =
             std::fmax(std::fmax(std::fabs(F_[cu]), std::fabs(F_[cu] - cg_[cu])), kContactTinyForce);
         if (!(std::fabs(cg_[cu]) > kContactWarmTol * scale)) continue;
-        contact_update(c);
+        contact_update_retried(c);
         updated = true;
       }
       if (updated) jr = joint_residual(F_, cg_, cdphi_);
@@ -1371,7 +1428,8 @@ class Cluster {
       // into the bracket). Cold (zero) at onset, when the last force is the first of this
       // contact (F_prev2 = 0): after a restrike or a fast re-contact the root is 10-25 times
       // that small onset force, and from a cold start solve_contact takes its secant start
-      // from the classified bracket instead.
+      // from the classified bracket instead. set_contact_compression clears the history, so
+      // a restrike during contact also starts cold.
       const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : 0.0;
       const bool can_close = cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0;
       any_can_close = any_can_close || can_close;
@@ -1391,10 +1449,7 @@ class Cluster {
     }
     bool converged = true;
     if (C == 1) {
-      // One retry from the first solve's result (its passive bracket end) when it missed:
-      // that converges where a poor warm start used up the iterations.
-      contact_update(0);
-      if (!contacts_[0].state.converged) contact_update(0);
+      contact_update_retried(0);
       converged = contacts_[0].state.converged;
     } else {
       converged = solve_coupled_contacts();
@@ -1623,7 +1678,8 @@ class Cluster {
   std::uint64_t newton_iterations_ = 0;
   std::uint64_t contact_freezes_ = 0;
   std::uint64_t contact_glues_ = 0;
-  int freeze_pivot_limit_ = -1;  // < 0: 2^C (set_freeze_pivot_limit)
+  int freeze_pivot_limit_ = -1;     // < 0: 2^C (set_freeze_pivot_limit)
+  int scalar_iteration_limit_ = 0;  // <= 0: none (set_scalar_iteration_limit)
   ClusterAudit audit_;
 
   std::span<ModalBank<T>*> banks_;

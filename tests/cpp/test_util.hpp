@@ -4,9 +4,9 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
-#include <stdexcept>
-#include <string>
 #include <vector>
 
 #include "pm/junctions/cluster.hpp"
@@ -42,8 +42,9 @@ struct OwnedString {
   }
 };
 
-/// Heap arena plus a cluster, for tests. A failed init throws (the test fails at its
-/// construction, not at a later call on an uninitialized cluster).
+/// Heap arena plus a cluster, for tests. A failed init aborts with a message (the test
+/// fails at its construction, not at a later call on an uninitialized cluster); abort, not
+/// throw, so the header also builds without exceptions.
 template <class T>
 struct OwnedCluster {
   std::unique_ptr<pm::HeapArena> arena;
@@ -51,9 +52,10 @@ struct OwnedCluster {
   explicit OwnedCluster(const typename pm::Cluster<T>::Capacity& cap, double fs) {
     arena = std::make_unique<pm::HeapArena>(pm::Cluster<T>::required_bytes(cap));
     const pm::Status st = cluster.init(*arena, cap, fs);
-    if (st != pm::Status::ok)
-      throw std::runtime_error("pmtest::OwnedCluster: Cluster::init returned status " +
-                               std::to_string(static_cast<int>(st)));
+    if (st != pm::Status::ok) {
+      std::fprintf(stderr, "pmtest::OwnedCluster: Cluster::init returned status %d\n", static_cast<int>(st));
+      std::abort();
+    }
   }
 };
 

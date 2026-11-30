@@ -408,6 +408,44 @@ TEST_CASE("solve_contact: an F step with kappa > 1 / rel_tol converges only when
   CHECK(scalar_work(law, d0, ddf, h, s.force) >= -1e-12 * law.potential(d0));
 }
 
+// solve_contact_resume continues a missed solve exactly where it stopped: max_iter iterations
+// and then n more are the same iterations as max_iter + n at once (the single-contact retry).
+TEST_CASE("solve_contact_resume continues a missed solve exactly", "[contact]") {
+  std::mt19937_64 rng(0x7e5ULL);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  auto log_u = [&](double lo, double hi) {
+    return std::exp(std::log(lo) + u(rng) * (std::log(hi) - std::log(lo)));
+  };
+  int missed = 0, resumed_converged = 0;
+  for (int i = 0; i < 20000; ++i) {
+    const pm::ContactLaw law = pm::ContactLaw::from_reference(log_u(1.0, 2000.0), 1e-3, 1.5 + 2.0 * u(rng),
+                                                              u(rng) < 0.3 ? 0.0 : u(rng));
+    const double d0 = (u(rng) - 0.5) * 2e-3;
+    const double ddf = (u(rng) < 0.5 ? -1.0 : 1.0) * log_u(1e-8, 1e-3);
+    const double h = 0.5 * kT * log_u(1e-4, 1e3);
+    const double warm = u(rng) < 0.5 ? 0.0 : log_u(1e-3, 1e4);
+    const int first_iter = 1 + static_cast<int>(u(rng) * 6.0);
+    pm::ContactResume where;
+    const pm::ContactSolve first = pm::solve_contact(law, d0, ddf, h, kT, warm, first_iter, 1e-9, &where);
+    const pm::ContactSolve whole = pm::solve_contact(law, d0, ddf, h, kT, warm, first_iter + 12);
+    INFO("problem " << i);
+    if (first.converged) {
+      REQUIRE(first.force == whole.force);
+      REQUIRE(first.iterations == whole.iterations);
+      continue;
+    }
+    ++missed;
+    CHECK(where.iterations == first_iter);
+    const pm::ContactSolve resumed = pm::solve_contact_resume(law, d0, ddf, h, kT, where, 12);
+    REQUIRE(resumed.force == whole.force);
+    REQUIRE(resumed.iterations == whole.iterations);
+    REQUIRE(resumed.converged == whole.converged);
+    if (resumed.converged) ++resumed_converged;
+  }
+  CHECK(missed > 1000);  // the comparison covers resumes, not only converged first solves
+  CHECK(resumed_converged > 500);
+}
+
 // numerics D5: when |ddf| is below half an ulp of d0, c = d0 + ddf rounds to d0 and the
 // no-work fallback F = ddf / h fell outside the bracket: negative (adhesive) for ddf < 0, or
 // above Phi(c). Both inputs are from the MPFR fuzz (compressions below 1e-150 m).
@@ -805,35 +843,104 @@ TEST_CASE("multi-contact solve failures take a passive force: a stiff three-cont
   CHECK(cl.contact_freezes() > 0);
 }
 
-// contact D3: the scalar fallback on a scene known to fail. A 10 mg body pushed by 100 N into
-// a stiff lossless wall (1000 N at 1 mm, alpha 2.5): the single-contact solve misses its
-// tolerance on some steps even after its retry and returns the passive end of its bracket.
-// Keeping the last iterate instead (DESIGN.md's literal rule) does work of -7e-5 of the step
-// scale here and fails T4's double bound by 3e7. 173 steps fail in 0.5 s; without the retry
-// of a missed solve (integration D1) 1588 did.
+/// A rigid body of `mass` pushed by `push_n` into a lossless wall from_reference(f1, 1 mm,
+/// alpha) at fs, starting at the wall's surface at 0.3 m/s: one contact.
+struct PushedWall {
+  pmtest::OwnedBank<double> body;
+  pmtest::OwnedCluster<double> oc;
+  int ib = -1;
+  double push = 0.0;
+  double fs = 0.0;
+  PushedWall(double mass, double push_n, double f1, double alpha, double fs_hz)
+      : body(1, 1, fs_hz),
+        oc({.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 1, .host_ports = 1},
+           fs_hz),
+        push(push_n),
+        fs(fs_hz) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_rigid_body(mass, fs, c) == pm::Status::ok);
+    body.bank.set_mode(0, c);
+    body.bank.set_weight(0, 0, 1.0);
+    pm::Cluster<double>& cl = oc.cluster;
+    ib = cl.add_bank(&body.bank);
+    const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(f1, 1e-3, alpha, 0.0)) == 0);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_contact_compression(0, 0.0);
+    body.bank.set_state(0, 0.0, 0.3);
+  }
+  FailRun run(int steps) {
+    return run_failing(oc.cluster, steps, 1.0 / fs,
+                       [this](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, push); });
+  }
+};
+
+// integration D0: a missed single-contact solve was retried once, with a fresh 6-iteration
+// solve from its passive bracket end. Two kinds of step need more. A fast closure climbs
+// linearly from the secant start (7-12 iterations in all; the T3 restrikes): the solve now
+// continues from its bracket and next iterate for up to 12 more. A contact that releases within
+// about 1e-11 m of x = 0 at the end of the step bisects toward a root that lies within
+// rounding of the passive bracket end: if the continuation misses, a fresh solve from that end
+// converges in one or two iterations. These bodies graze their walls once per bounce. Before,
+// 173 steps of the first scene failed in 0.5 s (and some step in 873 of 3456 such scenes; none
+// now); with the continuation alone, 1 and 29 steps of these two did.
+TEST_CASE("single-contact retries converge on bodies pushed into stiff walls (integration D0)", "[contact]") {
+  struct Scene {
+    double mass, push, f1, alpha;
+  };
+  for (const Scene sc : {Scene{1e-5, 100.0, 1000.0, 2.5}, Scene{1e-5, 1000.0, 2000.0, 1.0}}) {
+    PushedWall w(sc.mass, sc.push, sc.f1, sc.alpha, 48000.0);
+    const FailRun r = w.run(24000);
+    INFO("mass " << sc.mass << " push " << sc.push << " wall " << sc.f1 << " N^" << sc.alpha << ": "
+                 << r.failures << " failed steps, excess " << r.worst_excess << ", passivity "
+                 << r.min_passivity);
+    CHECK(r.finite);
+    CHECK(r.failures == 0);
+    CHECK(r.worst_excess < 1.0);
+    CHECK(r.min_passivity > -1e-12);
+    CHECK(r.miscounted_steps == 0);
+  }
+}
+
+// contact D3: the scalar fallback. With the retries no physical single-contact scene was found
+// that still misses (above), so this one caps every solve stage at 3 iterations
+// (set_scalar_iteration_limit, a testing aid): about 350 of its 24 000 steps then return the
+// passive end of their bracket. Keeping the last iterate instead (DESIGN.md's literal rule) did
+// work of -7e-5 of the step scale here and failed T4's double bound by 3e7.
 TEST_CASE("single-contact solve failures return the passive end of the bracket", "[contact]") {
-  const double fs = 48000.0;
-  pmtest::OwnedBank<double> body(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
-  body.bank.set_mode(0, c);
-  body.bank.set_weight(0, 0, 1.0);
-  pmtest::OwnedCluster<double> oc(
-      {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 1, .host_ports = 1}, fs);
-  auto& cl = oc.cluster;
-  const int ib = cl.add_bank(&body.bank);
-  const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
-  REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(1000.0, 1e-3, 2.5, 0.0)) == 0);
-  REQUIRE(cl.prepare() == pm::Status::ok);
-  cl.set_contact_compression(0, 0.0);
-  body.bank.set_state(0, 0.0, 0.3);
-  const FailRun r = run_failing(cl, 24000, 1.0 / fs,
-                                [&](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 100.0); });
+  PushedWall w(1e-5, 100.0, 1000.0, 2.5, 48000.0);
+  w.oc.cluster.set_scalar_iteration_limit(3);
+  const FailRun r = w.run(24000);
   INFO(r.failures << " failed steps, excess " << r.worst_excess << " of the bound, passivity "
                   << r.min_passivity << ", audit gap " << r.audit_gap);
   check_failing_run(r);
-  CHECK(r.failures < 400);
-  CHECK(cl.contact_freezes() == 0);  // one contact: the scalar fallback, never the freeze
+  CHECK(r.failures > 100);
+  CHECK(r.failures < 1000);
+  CHECK(w.oc.cluster.contact_freezes() == 0);  // one contact: the scalar fallback, never the freeze
+}
+
+// integration D1: StringKey::strike moves every compression with set_contact_compression,
+// which kept the old contact's force history, so a restrike during contact warm-started at
+// 2 F_prev - F_prev2 of the previous contact (note 82: 164.3 N against a root of 32.6 N), and the
+// cold onset never applied to it. A moved contact starts a new contact.
+TEST_CASE("set_contact_compression starts a new contact: the next warm start is cold", "[contact]") {
+  PushedWall w(1e-5, 100.0, 1000.0, 2.5, 48000.0);  // pressed into its wall: in contact
+  pm::Cluster<double>& cl = w.oc.cluster;
+  for (int k = 0; k < 200; ++k) {
+    cl.external_bank_effort(w.ib, 0, w.push);
+    cl.step<false>();
+  }
+  REQUIRE(cl.contact_state(0).force > 0.0);
+  CHECK(cl.contact_state(0).warm_start > 0.0);  // extrapolated from the last two forces
+  cl.set_contact_compression(0, cl.contact_state(0).compression);
+  cl.external_bank_effort(w.ib, 0, w.push);
+  cl.step<false>();
+  CHECK(cl.contact_state(0).warm_start == 0.0);
+  CHECK(cl.contact_state(0).force > 0.0);
+  cl.external_bank_effort(w.ib, 0, w.push);
+  cl.step<false>();
+  CHECK(cl.contact_state(0).warm_start == 0.0);  // cold at onset: the force before the last is 0
+  CHECK(cl.newton_failures() == 0);
 }
 
 // conf14: the control-rate setters skipped the checks of add_spring_damper / add_contact,
@@ -1011,10 +1118,10 @@ TEST_CASE("T3 energy balance with contacts on the M2 key", "[contact][T3]") {
 // at the small onset force while the root, after a restrike, is 10-25 times larger: the one
 // 6-iteration solve missed and returned its passive bracket end, about twice the root (C4: a
 // one-sample click, per-step balance 4.9e-2). Onset now starts cold (the secant start from the
-// classified bracket), and a missed single-contact solve is retried once from its result. The
-// verifier's restrike stress (88 notes, 3696 runs per rate) failed 101 runs at 22.05 kHz; it
-// fails none at 22.05, 44.1, 48 or 96 kHz now, but 18 runs with the cold onset alone (note 89
-// below) and 10 with the retry alone (note 87 below).
+// classified bracket), and a missed single-contact solve is retried. The verifier's restrike
+// stress (88 notes, 3696 runs per rate) failed 101 runs at 22.05 kHz; it fails none at 22.05,
+// 44.1, 48 or 96 kHz now, but 18 runs with the cold onset alone (note 89 below) and 10 with the
+// retry alone (note 87 below).
 TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just after the first",
           "[contact][T3]") {
   const double fs = 22050.0;
@@ -1037,6 +1144,47 @@ TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just af
     key->process<true>(nullptr, static_cast<int>(0.05 * fs));
     INFO("note " << rs.note << ": " << speed(rs.first) << " m/s, then " << speed(rs.second) << " m/s after "
                  << rs.gap_samples << " samples");
+    CHECK(key->newton_failures() == 0);
+    CHECK(key->max_balance_error() < 1e-9);
+    CHECK(key->newton_iterations() > 0);
+  }
+}
+
+// integration D0 and D1: dense restrikes and fast throws still failed T3 on unison-1 keys. A
+// strike moved the contacts without clearing their force history, so a restrike during contact
+// warm-started from the old contact's extrapolated force (note 82: 164.3 N against a root of
+// 32.6 N), and the missed solve's one retry, 6 iterations from its passive bracket end, ran out
+// on fast closures, which need 7-12 in all: note 82 with 20 strikes 1 ms apart failed 2 steps
+// (93.1 N applied where the root was 32.6 N, balance 0.16), note 89 with strikes 15 samples
+// apart 7, and single 50 and 100 m/s throws one each. Now a moved contact starts cold and a
+// missed solve continues from its bracket. Unison 3 retries the same way when a scalar solve of
+// the warm-start gate misses (note 73; note 96 at 11.025 kHz, a rate pmcore takes: 7 failed steps
+// without) or one of its contacts is live alone in the joint solve (note 60 at 11.025 kHz: 1).
+TEST_CASE("T3 restrike: three or more strikes within 1 ms, and fast throws", "[contact][T3]") {
+  struct Throws {
+    double fs;
+    int note, unison;
+    int strikes;
+    int every;     ///< samples between strikes
+    double speed;  ///< m/s; 0: the MIDI velocities 127, 64, 127, 10, 110 repeating
+  };
+  constexpr double kVelocities[5] = {127.0, 64.0, 127.0, 10.0, 110.0};
+  for (const Throws t : {Throws{22050.0, 82, 1, 20, 22, 0.0}, Throws{22050.0, 89, 1, 20, 15, 0.0},
+                         Throws{22050.0, 80, 1, 1, 1, 50.0}, Throws{22050.0, 60, 1, 1, 1, 100.0},
+                         Throws{22050.0, 73, 3, 10, 110, 50.0}, Throws{11025.0, 96, 3, 10, 55, 100.0},
+                         Throws{11025.0, 60, 3, 10, 77, 90.0}}) {
+    pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
+    spec.unison = t.unison;
+    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    for (int i = 0; i < t.strikes; ++i) {
+      REQUIRE(key->strike(t.speed > 0.0 ? t.speed : spec.hammer.speed_for_velocity(kVelocities[i % 5])));
+      key->process<true>(nullptr, t.every);
+    }
+    key->process<true>(nullptr, static_cast<int>(0.03 * t.fs));
+    INFO("note " << t.note << " unison " << t.unison << " at " << t.fs << " Hz: " << t.strikes << " strikes "
+                 << t.every << " samples apart at " << t.speed << " m/s (0: the MIDI pattern)");
     CHECK(key->newton_failures() == 0);
     CHECK(key->max_balance_error() < 1e-9);
     CHECK(key->newton_iterations() > 0);
