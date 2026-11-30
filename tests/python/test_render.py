@@ -273,22 +273,27 @@ def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
 
 # --------------------------------------------------------------------------- non-finite renders
 
-# Finite, positive values the core accepts but cannot simulate: on a 3-string C4 at 48 kHz
-# either one turns the output to NaN right after the strike at 10 ms.
-UNSTABLE = {
-    "board mass 1e-30 kg": {"unison": 3, "board": {"mass_kg": 1e-30}},
-    "admittance 1e100": {"unison": 3, "coupling": {"horizontal_admittance_factor": 1e100}},
-}
+
+def _render_nan_from(t_s: float):
+    """engine.render, with the audio turned to NaN from t_s on, as an unstable key does."""
+    real = engine.render
+
+    def render(scene, events, fs, duration_s, channels):
+        audio, telemetry = real(scene, events, fs, duration_s, channels)
+        audio[round(t_s * fs) :] = np.nan
+        return audio, telemetry
+
+    return render
 
 
 @pytest.mark.parametrize("hq", [False, True], ids=["1x", "hq"])
-@pytest.mark.parametrize("assembly", UNSTABLE.values(), ids=UNSTABLE)
-def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, assembly, hq) -> None:
+def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, monkeypatch, hq) -> None:
     """pmrender wrote a WAV that was 98% NaN, printed 'peak -inf dBFS' and exited 0. Now it
-    exits 1 and writes nothing. The first bad sample is reported at the strike, also with
-    --hq, whose zero-phase filter would have smeared the NaN back to 0 s."""
-    scene = tmp_path / "unstable.json"
-    scene.write_text(_c4_text(duration_s=0.05, **assembly))
+    exits 1 and writes nothing. The first bad sample is reported where the key went
+    unstable, also with --hq, whose zero-phase filter would have smeared the NaN to 0 s."""
+    monkeypatch.setattr(engine, "render", _render_nan_from(0.0101))
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
     out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
     argv = [str(scene), "--out", str(out), "--telemetry", str(npz), *(["--hq"] if hq else [])]
     with pytest.raises(SystemExit) as exit_info:
@@ -297,16 +302,61 @@ def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, assembly, 
     err = capsys.readouterr().err
     assert "pmrender: error: the render is not finite" in err, err
     found = re.search(r"the first at (\S+) s", err)
-    assert found is not None and 0.01 <= float(found.group(1)) < 0.0105, err
+    assert found is not None and float(found.group(1)) == pytest.approx(0.0101, abs=2e-5), err
     assert not out.exists() and not npz.exists()
 
 
-def test_pmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
-    """End to end through the console entry point: exit status 1, one error line, no WAV."""
+# The verifier's scenes (assembly D3): finite, positive values far outside physics. On a
+# 3-string C4 at 48 kHz each turned the output to NaN 0.1 ms after the strike at 10 ms.
+UNSTABLE = {
+    "board mass 1e-30 kg": {"unison": 3, "board": {"mass_kg": 1e-30}},
+    "admittance 1e100": {"unison": 3, "coupling": {"horizontal_admittance_factor": 1e100}},
+}
+
+
+@pytest.mark.parametrize("assembly", UNSTABLE.values(), ids=UNSTABLE)
+def test_pmrender_never_writes_an_unstable_scene(tmp_path: Path, capsys, assembly) -> None:
+    """Whichever layer catches it: a core that takes the value renders NaN, which pmrender
+    refuses (exit 1); a core that bounds the magnitude cannot build the key (exit 2)."""
     scene = tmp_path / "unstable.json"
-    scene.write_text(_c4_text(duration_s=0.05, **UNSTABLE["board mass 1e-30 kg"]))
+    scene.write_text(_c4_text(duration_s=0.05, **assembly))
+    out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([str(scene), "--out", str(out), "--telemetry", str(npz)])
+    err = capsys.readouterr().err
+    if exit_info.value.code == 2:
+        assert "the key cannot be built" in err and "out of range" in err, err
+    else:
+        assert exit_info.value.code == 1 and "the render is not finite" in err, err
+    assert not out.exists() and not npz.exists()
+
+
+NAN_DRIVER = """
+import sys
+import numpy as np
+from pmtools.render import cli, engine
+real = engine.render
+def render(*args):
+    audio, telemetry = real(*args)
+    audio[len(audio) // 2 :] = np.nan
+    return audio, telemetry
+engine.render = render
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+def test_pmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
+    """In a process of its own (cli.main as __main__ runs it): exit status 1, one error
+    line, no WAV."""
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
     out = tmp_path / "x.wav"
-    proc = pmrender(str(scene), "--out", str(out))
+    proc = subprocess.run(
+        [sys.executable, "-c", NAN_DRIVER, str(scene), "--out", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert proc.returncode == 1, proc.stderr
     assert "Traceback" not in proc.stderr
     last = proc.stderr.strip().splitlines()[-1]
@@ -384,13 +434,19 @@ def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
     import pmcore
 
     class RefusingKey(pmcore.StringKey):
+        def strike(self, speed_mps):
+            return False
+
         def strike_velocity(self, midi_velocity):
             return False
 
     scene = json.loads(_c4_text())
     monkeypatch.setattr(pmcore, "StringKey", RefusingKey)
-    with pytest.raises(SceneError, match=r"the key rejected the strike at 0\.01 s"):
+    with pytest.raises(SceneError, match=r"strike at 0\.01 s: .* \(check the velocity map in"):
         render_scene(scene, None, FS)
+    speed_scene = {**scene, "events": [{"time_s": 0.02, "type": "strike", "speed_mps": 3.0}]}
+    with pytest.raises(SceneError, match=r"0\.02 s: .* of 3\.0 m/s \(check the event's speed_mps"):
+        render_scene(speed_scene, None, FS)
     monkeypatch.undo()
     # A hammer whose velocity map overflows: v_max / v_min is inf, so is every speed. The
     # core rejects the spec or the strike; either is a SceneError, never a silent render.

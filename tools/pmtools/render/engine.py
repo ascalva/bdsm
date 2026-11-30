@@ -167,15 +167,17 @@ def _render_string_key(
         if ev.kind == "strike" and ev.speed_mps is not None:
             speed_mps = float(ev.speed_mps)
             struck = key.strike(speed_mps)
+            source = "the event's speed_mps"
         elif ev.kind in ("strike", "note_on") and ev.velocity > 0:
             speed_mps = spec.hammer.speed_for_velocity(float(ev.velocity))
             struck = key.strike_velocity(float(ev.velocity))
+            source = "the velocity map in $.assembly.hammer"
         else:
             continue  # note_off: no dampers before M3.
-        if not struck:  # the core ignores a speed that is not finite and positive
+        if not struck:  # the core refuses this hammer speed (StringKey::strike says which)
             raise SceneError(
-                f"the key rejected the {ev.kind} at {ev.time_s:.6g} s (hammer speed "
-                f"{speed_mps!r} m/s; it takes finite, positive speeds: check $.assembly.hammer)"
+                f"the key rejected the {ev.kind} at {ev.time_s:.6g} s: it does not take a "
+                f"hammer speed of {speed_mps!r} m/s (check {source})"
             )
     advance(frames)
     tel["newton_failures"] = np.array([key.newton_failures])

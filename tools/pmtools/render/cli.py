@@ -45,8 +45,7 @@ def check_finite(audio: np.ndarray, fs: int) -> None:
         raise NonFiniteRenderError(
             f"the render is not finite: {int(bad.sum())} of {audio.shape[0]} frames at "
             f"{fs} Hz hold a NaN or inf sample, the first at {first / fs:.6g} s. A scene "
-            "value far outside its physical range (a board mass, a coupling factor, a hammer "
-            "parameter) can make the key unstable"
+            "value far outside its physical range can make the key unstable"
         )
 
 
