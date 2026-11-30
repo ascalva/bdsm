@@ -123,6 +123,32 @@ struct ContactSolve {
 
 /// Force below which a contact force counts as zero in relative tolerances [N].
 inline constexpr double kContactTinyForce = 1e-15;
+/// DBL_EPSILON, for the rounding terms of the contact tolerances.
+inline constexpr double kContactEps = 2.220446049250313e-16;
+
+/// The scalar Newton's convergence test on one step from f (evaluated, residual r = R(f),
+/// slope factor 1 + kappa = R'(f)) to f_new: the step is finite and below rel_tol of the
+/// force, and the residual agrees with it, |r| <= 2 (1 + kappa) rel_tol f (near the root
+/// |r| = (1 + kappa) |f_new - f| in both step variables). Without the residual test a tiny
+/// log-x step far from the root counted as converged; without the finiteness test a step
+/// that overflowed to -inf did (inf <= rel_tol inf). Once (1 + kappa) rel_tol > 1 the
+/// residual test allows |r| > f and says nothing: solve_contact then confirms with one
+/// more evaluation (solve_contact_confirmed).
+[[nodiscard]] inline bool solve_contact_step_converged(double f, double f_new, double r, double kappa,
+                                                       double rel_tol) noexcept PM_NONBLOCKING {
+  const double step_scale = std::fmax(std::fabs(f_new), kContactTinyForce);
+  return std::isfinite(f_new) && std::fabs(f_new - f) <= rel_tol * step_scale &&
+         std::fabs(r) <= 2.0 * (1.0 + kappa) * rel_tol * std::fmax(f, kContactTinyForce);
+}
+
+/// The confirming evaluation's test, for a step that met solve_contact_step_converged where
+/// (1 + kappa) rel_tol > 1: the residual at the new force is within rel_tol of the force,
+/// plus the rounding of its end compression x times Phi' (dphi, x_scale = |d0| + |ddf| +
+/// half_T_b f, as in the cluster's joint residual). Since R' >= 1, |f - F*| <= |r|.
+[[nodiscard]] inline bool solve_contact_confirmed(double f, double r, double dphi, double x_scale,
+                                                  double rel_tol) noexcept PM_NONBLOCKING {
+  return std::fabs(r) <= rel_tol * std::fmax(f, kContactTinyForce) + 8.0 * kContactEps * dphi * x_scale;
+}
 
 /// Solve F = Phi(d0, d0 + ddf - half_T_b F) for the step force F >= 0.
 ///   d0        compression at the start of the step
@@ -153,10 +179,14 @@ inline constexpr double kContactTinyForce = 1e-15;
 /// region (Phi = 0, where Newton would jump to F = 0) the bracket shrinks to the clamp
 /// boundary and the step uses the boundary's one-sided slope.
 ///
-/// Convergence needs a finite step below rel_tol and a residual that agrees with it. If the
+/// Convergence needs a finite step below rel_tol and a residual that agrees with it
+/// (solve_contact_step_converged). Where kappa > 1 / rel_tol that agreement allows a residual
+/// above the force itself (an F step from x = 0 with Phi falling hyperbolically past it met
+/// the step test 6e-5 from the root), so the step is confirmed by one more evaluation at the
+/// new force (solve_contact_confirmed), whose residual then bounds the error. If the
 /// tolerance is not met in max_iter iterations, the bracket end on the passive side is
 /// returned: F >= Phi while compressing and F <= Phi while releasing, so a single contact
-/// never creates energy.
+/// never creates energy. Every result lies in [0, Phi(x(0))].
 inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, double half_T_b, double T,
                                   double f_warm, int max_iter = 6,
                                   double rel_tol = 1e-9) noexcept PM_NONBLOCKING {
@@ -207,6 +237,7 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
     f = hi;
   }
   out.converged = false;
+  bool confirm = false;  // f came from a step that met the step test with kappa > 1 / rel_tol
   for (int it = 0; it < max_iter; ++it) {
     const double x = c - half_T_b * f;
     const ContactLaw::Eval ev = law.eval(d0, x, T);
@@ -221,6 +252,7 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
       break;
     }
     if (ev.phi == 0.0) {
+      confirm = false;  // a clamped confirmation point has r = f: not converged
       // Clamped, r = f > 0: the root is below f. When the damping factor clamps (F_el > 0),
       // Phi is zero for x <= x_c = d0 - T k / c, i.e. for F >= f_c, and rises from the
       // boundary with slope F_el (c/k) / T: shrink the bracket to f_c and take the Newton
@@ -249,17 +281,36 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
     } else {
       f_new = f - r / (1.0 + kappa);
     }
+    if (confirm) {
+      // This evaluation confirms the last step or refutes it. Confirmed: one more Newton
+      // step from here (the polish every converged result gets), kept in the bracket.
+      confirm = false;
+      if (solve_contact_confirmed(f, r, ev.dphi, std::fabs(d0) + std::fabs(ddf) + half_T_b * f, rel_tol)) {
+        if (std::isfinite(f_new)) f = std::fmin(std::fmax(f_new, lo), hi);
+        out.converged = true;
+        break;
+      }
+    }
     // Convergence is judged on the Newton step itself, before the bracket guard: at
     // convergence the step can land within an ulp of the bracket end that was just moved
-    // to f, and a strict bracket test would then bisect away from the root. The residual
-    // must agree with the step (|r| = (1 + kappa) |step| near the root in both variables):
-    // a log-x step can be tiny far from the root, where x -> 0+, or overflow to -inf.
-    const double step_scale = std::fmax(std::fabs(f_new), kContactTinyForce);
-    if (std::isfinite(f_new) && std::fabs(f_new - f) <= rel_tol * step_scale &&
-        std::fabs(r) <= 2.0 * (1.0 + kappa) * rel_tol * std::fmax(f, kContactTinyForce)) {
-      f = std::fmin(std::fmax(f_new, lo), hi);
-      out.converged = true;
-      break;
+    // to f, and a strict bracket test would then bisect away from the root.
+    if (solve_contact_step_converged(f, f_new, r, kappa, rel_tol)) {
+      const double f_kept = std::fmin(std::fmax(f_new, lo), hi);
+      if ((1.0 + kappa) * rel_tol <= 1.0) {
+        f = f_kept;
+        out.converged = true;
+        break;
+      }
+      if (f_kept != f) {  // kappa > 1 / rel_tol: evaluate at f_kept before accepting it
+        f = f_kept;
+        confirm = true;
+        continue;
+      }
+      if (solve_contact_confirmed(f, r, ev.dphi, std::fabs(d0) + std::fabs(ddf) + half_T_b * f, rel_tol)) {
+        out.converged = true;  // the step does not move f: this evaluation is the confirmation
+        break;
+      }
+      f_new = 0.5 * (lo + hi);  // no progress below an ulp of f: bisect
     }
     if (!(f_new >= lo && f_new <= hi)) f_new = 0.5 * (lo + hi);
     f = f_new;
@@ -268,13 +319,17 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
     // Passive choice, judged at the force actually returned (x decreases with F):
     // compressing at hi -> hi (F >= Phi >= F_el); releasing at lo -> lo (F <= Phi <= F_el);
     // otherwise the bracket contains the force that leaves the compression unchanged,
-    // which does no work at all.
+    // which does no work at all. That force is clamped into the bracket: when |ddf| is
+    // below half an ulp of d0, c rounds to d0 and the tests above pass with lo = 0 for
+    // either sign of ddf, so ddf / half_T_b could be negative (adhesive) or above Phi(c).
+    // That happens only where the compressions underflow (below about 1e-150 m), so the
+    // clamp changes the work by less than 1e-280 J and keeps 0 <= F <= Phi(c) always.
     if (c - half_T_b * hi > d0)
       f = hi;
     else if (c - half_T_b * lo < d0)
       f = lo;
     else
-      f = ddf / half_T_b;
+      f = std::fmin(std::fmax(ddf / half_T_b, lo), hi);
   }
   out.force = f;
   return out;

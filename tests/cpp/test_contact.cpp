@@ -22,24 +22,24 @@ namespace {
 constexpr double kT = 1.0 / 48000.0;
 
 /// |F - Phi(x(F))| of the scalar problem F = Phi(d0, d0 + ddf - h F).
-double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
   double phi = 0.0;
   double dphi = 0.0;
-  law.force(d0, d0 + ddf - h * F, kT, phi, dphi);
+  law.force(d0, d0 + ddf - h * F, T, phi, dphi);
   return std::fabs(F - phi);
 }
 
 /// The scalar root by bisection of the increasing R(F) on [0, Phi(d0 + ddf)], to the last bit.
-double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h) {
+double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h, double T = kT) {
   double hi = 0.0;
   double dphi = 0.0;
-  law.force(d0, d0 + ddf, kT, hi, dphi);
+  law.force(d0, d0 + ddf, T, hi, dphi);
   double lo = 0.0;
   for (int i = 0; i < 2000; ++i) {
     const double mid = 0.5 * (lo + hi);
     if (mid <= lo || mid >= hi) break;
     double phi = 0.0;
-    law.force(d0, d0 + ddf - h * mid, kT, phi, dphi);
+    law.force(d0, d0 + ddf - h * mid, T, phi, dphi);
     if (mid - phi > 0.0)
       hi = mid;
     else
@@ -50,12 +50,18 @@ double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h
 
 /// A converged result must be a root: residual within 1e-9 of the force, or within 4x the
 /// residual of the bisection root (the precision floor: evaluation noise times 1 + kappa).
-bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
-  const double ref = bisection_root(law, d0, ddf, h);
+bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
+  const double ref = bisection_root(law, d0, ddf, h, T);
   const double allowed =
-      std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), 4.0 * contact_residual(law, d0, ddf, h, ref));
-  return contact_residual(law, d0, ddf, h, F) <= allowed &&
+      std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), 4.0 * contact_residual(law, d0, ddf, h, ref, T));
+  return contact_residual(law, d0, ddf, h, F, T) <= allowed &&
          std::fabs(F - ref) <= 1e-8 * std::fmax(ref, pm::kContactTinyForce);
+}
+
+/// The work F dd - (V(d0 + dd) - V(d0)) of a scalar solve's force at the motion it causes.
+double scalar_work(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+  const double x = d0 + ddf - h * F;
+  return F * (x - d0) - (law.potential(x) - law.potential(d0));
 }
 
 /// Checks after every step of a double run with contacts.
@@ -256,12 +262,94 @@ TEST_CASE("solve_contact: an overflowing log-x step bisects instead of convergin
   CHECK(contact_residual(law, d0, ddf, h, s.force) <= 1e-9 * s.force);
 }
 
+// The step test alone accepted two kinds of false convergence, which the slope gate and the
+// root-side test now keep the solver from reaching (so no solve_contact input reaches them):
+// a log-x step that overflowed to -inf (inf <= 1e-9 inf held), and a tiny log-x step far from
+// the root, crawling toward x = 0+. The predicate is tested directly.
+TEST_CASE("solve_contact: the step-convergence predicate and its confirmation (conf11, conf13)",
+          "[contact]") {
+  constexpr double tol = 1e-9;
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  // Near a root, |r| = (1 + kappa) |step|: a step of 1e-11 at f = 10 with kappa = 3.
+  CHECK(pm::solve_contact_step_converged(10.0, 10.0 - 1e-11, 4e-11, 3.0, tol));
+  CHECK(pm::solve_contact_step_converged(10.0, 10.0, 0.0, 3.0, tol));
+  // conf13: the step overflowed to -inf (or NaN) with a residual small enough to pass alone.
+  CHECK_FALSE(pm::solve_contact_step_converged(83.3, -inf, 1e-9, 3.0, tol));
+  CHECK_FALSE(pm::solve_contact_step_converged(83.3, inf, 1e-9, 3.0, tol));
+  CHECK_FALSE(pm::solve_contact_step_converged(83.3, nan, 1e-9, 3.0, tol));
+  // conf11: a log-x step of 1e-12 of the force while the residual is 35% of it.
+  CHECK_FALSE(pm::solve_contact_step_converged(0.069, 0.069 * (1.0 + 1e-12), -0.037, 0.5, tol));
+  // A step above rel_tol of the force is not converged, whatever the residual.
+  CHECK_FALSE(pm::solve_contact_step_converged(10.0, 10.0 + 1e-6, 0.0, 3.0, tol));
+  // The confirmation test bounds the error itself (R' >= 1, so |f - F*| <= |r|): rel_tol of
+  // the force plus the rounding of x times Phi'.
+  CHECK(pm::solve_contact_confirmed(1.5e-7, 1.4e-16, 1.0, 1e-3, tol));
+  CHECK(pm::solve_contact_confirmed(1.5e-7, 1e-17, 1e9, 1e-2, tol));  // 8 eps Phi' x = 1.8e-8 N
+  CHECK_FALSE(pm::solve_contact_confirmed(1.5e-7, -5.15e-4, 2.6e9, 2e-2, tol));
+  CHECK_FALSE(pm::solve_contact_confirmed(1.5e-7, 1e-15, 0.0, 1e-3, tol));
+}
+
+// numerics D3: a barely touching contact (d0 = 6e-12 m) whose root releases 0.7 um past x = 0.
+// From the bracket end f0 (x = 0) kappa = (T/2) b Phi' is 2e14, so the F step's residual test,
+// |r| <= 2 (1 + kappa) 1e-9 f, allowed |r| = 55 000 f: the solve stopped after one evaluation,
+// flagged converged, 6.3e-5 below the root (R(F) = -8.2e-3 N). Where (1 + kappa) rel_tol > 1 a
+// step must now be confirmed by an evaluation at the new force.
+TEST_CASE("solve_contact: an F step with kappa > 1 / rel_tol converges only when confirmed (numerics D3)",
+          "[contact]") {
+  pm::ContactLaw law;
+  law.k = 5627822073.0461206;
+  law.alpha = 1.0024858993266728;
+  law.c = 3251123.4537273301;
+  const double T = 8.594465856206642e-4;
+  const double d0 = 6.2510405758834684e-12, ddf = 0.010836424202834509, h = 71637.100072120855;
+  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, T, 4.5171449526401445e-8);
+  const double ref = bisection_root(law, d0, ddf, h, T);
+  INFO("F " << s.force << " converged " << s.converged << " after " << s.iterations << ", root " << ref);
+  CHECK(ref == Catch::Approx(1.5127783e-7).epsilon(1e-7));
+  if (s.converged) CHECK(is_root(law, d0, ddf, h, s.force, T));
+  // Converged or not, the force lies in the bracket and does no negative work.
+  CHECK(s.force >= 0.0);
+  CHECK(scalar_work(law, d0, ddf, h, s.force) >= -1e-12 * law.potential(d0));
+}
+
+// numerics D5: when |ddf| is below half an ulp of d0, c = d0 + ddf rounds to d0 and the
+// no-work fallback F = ddf / h fell outside the bracket: negative (adhesive) for ddf < 0, or
+// above Phi(c). Both inputs are from the MPFR fuzz (compressions below 1e-150 m).
+TEST_CASE("solve_contact: the no-work fallback stays in [0, Phi(c)] when c rounds to d0 (numerics D5)",
+          "[contact]") {
+  struct Problem {
+    double k, alpha, c, T, d0, ddf, h, warm;
+  };
+  for (const Problem p :
+       {Problem{13782197300.798767, 1.0, 31936389.568093829, 3.7144715695978944e-05, 1.2174159608237028e-215,
+                -1.6674088575301715e-245, 2.1253369573322252e-07, 0.0},
+        Problem{122.33974163264925, 1.1883330592028027, 0.014537365938565097, 1.2574659035949259e-05,
+                1.4808407307241316e-173, 1.0971353811839855e-202, 1.2800610492729973e-14,
+                3.2649280896752752e-204}}) {
+    pm::ContactLaw law;
+    law.k = p.k;
+    law.alpha = p.alpha;
+    law.c = p.c;
+    double phi_hi = 0.0, dphi = 0.0;
+    law.force(p.d0, p.d0 + p.ddf, p.T, phi_hi, dphi);
+    const pm::ContactSolve s = pm::solve_contact(law, p.d0, p.ddf, p.h, p.T, p.warm);
+    INFO("d0 " << p.d0 << " ddf " << p.ddf << ": F " << s.force << ", Phi(c) " << phi_hi);
+    CHECK(s.force >= 0.0);
+    CHECK(s.force <= phi_hi);
+  }
+}
+
 TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bisection", "[contact]") {
   // Four families of 30 000 problems: general, releasing from d0 > 0 (roots on both sides
   // of x = 0), stiff near release (constructed with 0 < x* < d0/20 and kappa* in [1, 1e4]),
   // and damped felt (lambda 0.3-1.5 s/m) releasing. Warm starts: cold, near the root,
   // anywhere in the bracket, or far. Every converged result must be a root (is_root); every
-  // capped one must be passive up to the rounding of its compression increment.
+  // capped one must be passive up to the rounding of its compression increment. The
+  // non-convergence ceilings are about twice the measured counts (1294, 475, 3606, 200), so a
+  // lost safeguard fails here: bisecting from the clamped region instead of the boundary
+  // Newton step raised families 0 and 3 to 4283 and 2368.
+  constexpr long kCeiling[4] = {2600, 950, 7200, 400};
   std::mt19937_64 rng(0x5a3b1eULL);
   std::uniform_real_distribution<double> u(0.0, 1.0);
   auto log_u = [&](double lo, double hi) {
@@ -326,7 +414,7 @@ TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bis
     INFO("family " << fam);
     CHECK(false_converged == 0);
     CHECK(active_fallbacks == 0);
-    CHECK(unconverged < problems / 5);  // a coarse guard: the counts are reported below
+    CHECK(unconverged < kCeiling[fam]);
     WARN("solve_contact family " << fam << ": " << problems << " problems, " << unconverged
                                  << " not converged in 6 iterations, " << false_converged
                                  << " false convergences");
