@@ -66,9 +66,13 @@ struct ContactState {
   double compression = 0.0;  ///< d at the end of the step [m]
   double rate = 0.0;         ///< compression rate at the end of the step [m/s]
   int iterations = 0;        ///< Newton iterations (law evaluations at iterates) this step
-  bool active = false;       ///< in the final active set: F > 0, or it could close this step
+  /// In the final active set: F != 0 (only a contact glued by the freeze fallback can carry
+  /// F < 0), or it could close this step.
+  bool active = false;
   /// The cluster's contact solve met the tolerance this step (the joint residual with every
-  /// contact's final force); true for a contact outside the active set.
+  /// contact's final force); true for a contact outside the active set. False on a step
+  /// whose solve failed, where the forces are a passive fallback's: the scalar bracket end
+  /// when one contact is live, the freeze force otherwise (ADR-0001 5.4).
   bool converged = true;
   // The contact's scalar problem with the other contacts' final forces (diagnostics):
   // solve_contact(law, start_compression, free_increment, half_T_b, T, warm_start)
@@ -78,6 +82,53 @@ struct ContactState {
   double half_T_b = 0.0;
   double warm_start = 0.0;  ///< the step's warm start (extrapolated from the last forces)
 };
+
+/// Murty's least-index principal pivoting for the linear complementarity problem
+///   z >= 0,   w = q + M z >= 0,   z_i w_i = 0   (every i),
+/// with M (n x n, row-major) symmetric positive definite. From the empty basis: solve the
+/// basic block's equations w_B = 0 (Cholesky), then flip the least index i whose z_i (basic)
+/// or w_i (not basic) is below -tol times the magnitude of row i's terms, until none is. For
+/// a P-matrix the solution is unique and the method ends after at most 2^n - 1 pivots
+/// (Murty 1974). On return z holds the solution (zero off the basic set), basic[i] is 1 on
+/// the basic set, idx[0..m) lists its indices in order, and L (scratch of n x n, leading
+/// dimension m) holds the basic block's Cholesky factor; r is scratch of n. Returns the
+/// number of pivots, or -1 past max_pivots or if a basic block does not factor.
+/// Allocation-free: O(n^3) per pivot.
+inline int lcp_least_index(int n, const double* M, const double* q, double tol, int max_pivots, double* z,
+                           int* basic, int* idx, int& m, double* L, double* r) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < n; ++i) basic[i] = 0;
+  int pivots = 0;
+  for (;;) {
+    m = 0;
+    for (int i = 0; i < n; ++i) {
+      z[i] = 0.0;
+      if (basic[i] != 0) idx[m++] = i;
+    }
+    if (m > 0) {
+      for (int a = 0; a < m; ++a) {
+        for (int b = 0; b < m; ++b) L[a * m + b] = M[idx[a] * n + idx[b]];
+        r[a] = -q[idx[a]];
+      }
+      if (!la::cholesky_factor(L, m)) return -1;
+      la::cholesky_solve(L, m, r);
+      for (int a = 0; a < m; ++a) z[idx[a]] = r[a];
+    }
+    int violated = -1;
+    for (int i = 0; i < n && violated < 0; ++i) {
+      double w = q[i];
+      double size = std::fabs(q[i]);
+      for (int a = 0; a < m; ++a) {
+        const double t = M[i * n + idx[a]] * z[idx[a]];
+        w += t;
+        size += std::fabs(t);
+      }
+      if ((basic[i] != 0 ? z[i] : w) < -tol * size) violated = i;
+    }
+    if (violated < 0) return pivots;
+    if (++pivots > max_pivots) return -1;
+    basic[violated] ^= 1;
+  }
+}
 
 template <class T>
 class Cluster {
@@ -126,8 +177,12 @@ class Cluster {
     bytes += Arena::bytes_for<double>(C) * 4;                              // F, a, dd_free, scratch
     bytes += Arena::bytes_for<double>(mx * mx) + Arena::bytes_for<int>(mx);  // prepare scratch
 
-    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots.
-    bytes += Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<double>(C * C) + Arena::bytes_for<int>(C) * 2;
+    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
+    // and the flags of contacts live once this step.
+    bytes += Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<double>(C * C) + Arena::bytes_for<int>(C) * 3;
+    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces; basic and
+    // rigid-row flags.
+    bytes += Arena::bytes_for<double>(C * C) + Arena::bytes_for<double>(C) * 3 + Arena::bytes_for<int>(C) * 2;
     return bytes;
   }
 
@@ -187,6 +242,13 @@ class Cluster {
     cjac_ = arena.alloc<double>(C * C);
     cidx_ = arena.alloc<int>(C);
     cpiv_ = arena.alloc<int>(C);
+    clive_ = arena.alloc<int>(C);
+    fz_M_ = arena.alloc<double>(C * C);
+    fz_s_ = arena.alloc<double>(C);
+    fz_q_ = arena.alloc<double>(C);
+    fz_z_ = arena.alloc<double>(C);
+    fz_basic_ = arena.alloc<int>(C);
+    fz_rigid_ = arena.alloc<int>(C);
     scratch_ = arena.alloc<double>(mx * mx);
     iscratch_ = arena.alloc<int>(mx);
     if (arena.failed()) return Status::out_of_memory;
@@ -372,6 +434,14 @@ class Cluster {
   }
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
   [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return newton_iterations_; }
+  /// Steps whose multi-contact solve failed and took the freeze force (each also counts in
+  /// newton_failures), and those of them that glued every contact past the pivot cap
+  /// (ADR-0001 5.4).
+  [[nodiscard]] std::uint64_t contact_freezes() const noexcept { return contact_freezes_; }
+  [[nodiscard]] std::uint64_t contact_glues() const noexcept { return contact_glues_; }
+  /// Testing aid: cap the freeze's principal pivots at `pivots` instead of 2^C (a negative
+  /// value restores 2^C). With 0, every freeze that needs a pivot glues every contact.
+  void set_freeze_pivot_limit(int pivots) noexcept { freeze_pivot_limit_ = pivots; }
   [[nodiscard]] double junction_force(int j) const noexcept { return lambda_[static_cast<std::size_t>(j)]; }
   [[nodiscard]] double junction_extension(int j) const noexcept {
     return junctions_[static_cast<std::size_t>(j)].x;
@@ -859,11 +929,31 @@ class Cluster {
   // safeguarded scalar Newton with its passive fallback, retried once from its own result.
   // Several: scalar solves (Gauss-Seidel updates) for the contacts whose warm start is poor,
   // then a joint safeguarded Newton on the live contacts, judged on the joint residual
-  // G_c = F_c - Phi_c(x_c(F)) with every contact's final force.
+  // G_c = F_c - Phi_c(x_c(F)) with every contact's final force. If that fails, the forces
+  // are still passive, converged or not, for any number of contacts: with one live contact
+  // its scalar bracket end, otherwise the freeze force (freeze_contacts).
 
   static constexpr double kContactRelTol = 1e-9;   ///< DESIGN.md: relative tolerance 1e-9
   static constexpr double kContactWarmTol = 1e-3;  ///< warm-start residual that asks for a scalar solve
-  static constexpr int kJointEvaluations = 8;      ///< joint residual evaluations (trial points)
+  /// Joint residual evaluations (trial points) before the step counts as failed and takes
+  /// the freeze. 8 cut off joint Newtons one step short of quadratic convergence (three
+  /// walls on a 10 mg port: 4 799 failed steps in 1 s, 0 with 16), and the freeze then
+  /// replaced a nearly exact force split with a very different one. Only failing steps pay
+  /// for the larger budget: a converged step stops at its first acceptable evaluation.
+  static constexpr int kJointEvaluations = 16;
+  /// Freeze fallback: regularization of the unit-diagonal (scaled) LCP matrix, E_cc = reg B_cc
+  /// with reg = 1e-12. Floor: la::cholesky_factor refuses pivots below 1e-13 of the diagonal,
+  /// and with B singular the smallest pivot is about reg. Ceiling: before refinement a closed
+  /// contact compresses by (T/2) E_cc F, and its work is off by at most reg (T/2) B_cc F F_el,
+  /// which is below 2 reg ((a + 1) kappa / a)^1/2 of the step's energy scale (its kinetic and
+  /// stored parts), so under the audit's 1e-9 for kappa up to about 2e5; one step of
+  /// refinement leaves O(reg^2).
+  static constexpr double kFreezeReg = 1e-12;
+  /// Freeze fallback: complementarity tolerance, relative to each row's magnitudes.
+  static constexpr double kFreezeTol = 1e-12;
+  /// A contact whose B_cc is below this fraction of its row's own admittance C_c Y C_c^T is
+  /// held by rigid junctions: its force cannot move it, and the freeze leaves it its law.
+  static constexpr double kFreezeRigid = 1e-9;
 
   static bool spring_damper_ok(double stiffness_n_m, double damping_kg_s) noexcept {
     return std::isfinite(stiffness_n_m) && std::isfinite(damping_kg_s) && stiffness_n_m >= 0.0 &&
@@ -913,7 +1003,6 @@ class Cluster {
   /// with large ones).
   JointResidual joint_residual(std::span<const double> F, std::span<double> G,
                                std::span<double> dphi) const noexcept PM_NONBLOCKING {
-    constexpr double kEps = 2.220446049250313e-16;
     JointResidual jr;
     for (int c = 0; c < n_contacts_; ++c) {
       const auto cu = static_cast<std::size_t>(c);
@@ -937,21 +1026,26 @@ class Cluster {
       }
       jr.merit += g * g;
       const double tol =
-          kContactRelTol * std::fmax(std::fabs(F[cu]), kContactTinyForce) + 8.0 * kEps * dp * x_scale;
+          kContactRelTol * std::fmax(std::fabs(F[cu]), kContactTinyForce) + 8.0 * kContactEps * dp * x_scale;
       if (!(std::fabs(g) <= tol)) jr.ok = false;
     }
     return jr;
   }
 
-  /// The joint Newton step on the live contacts (F > 0 or Phi > 0) at F_, from cg_ and
-  /// cdphi_: (I + diag(Phi') (T/2) B_AA) step = -G_A, which is nonsingular because B is
-  /// PSD; LU with partial pivoting. Live indices go to cidx_, the step to cstep_. Returns
-  /// the number of live contacts, or -1 if the step is not finite.
+  /// The joint Newton step on the live contacts at F_, from cg_ and cdphi_:
+  /// (I + diag(Phi') (T/2) B_AA) step = -G_A, which is nonsingular because B is PSD; LU
+  /// with partial pivoting. A contact is live if F > 0 or Phi > 0 here, or if it was live at
+  /// an earlier evaluation of this step (clive_): a contact at its activation boundary would
+  /// otherwise leave and rejoin the set from one evaluation to the next. Live indices go to
+  /// cidx_, the step to cstep_. Returns the number of live contacts, or -1 if the step is
+  /// not finite.
   int joint_step() noexcept PM_NONBLOCKING {
     int m = 0;
-    for (int c = 0; c < n_contacts_; ++c)
-      if (F_[static_cast<std::size_t>(c)] > 0.0 || cg_[static_cast<std::size_t>(c)] < 0.0)
-        cidx_[static_cast<std::size_t>(m++)] = c;
+    for (int c = 0; c < n_contacts_; ++c) {
+      const auto cu = static_cast<std::size_t>(c);
+      if (F_[cu] > 0.0 || cg_[cu] < 0.0) clive_[cu] = 1;
+      if (clive_[cu] != 0) cidx_[static_cast<std::size_t>(m++)] = c;
+    }
     if (m == 0) return 0;
     const auto mu = static_cast<std::size_t>(m);
     for (std::size_t i = 0; i < mu; ++i) {
@@ -968,15 +1062,25 @@ class Cluster {
     return m;
   }
 
+  /// What the joint Newton leaves in F_.
+  enum class JointOutcome : std::uint8_t {
+    converged,  ///< the joint residual met the tolerance (forces polished)
+    passive,    ///< one live contact whose scalar solve missed: its passive bracket end stands
+    failed,     ///< evaluations exhausted, or a scalar root the joint residual does not confirm
+  };
+
   /// Joint safeguarded Newton from F_, with jr, cg_ and cdphi_ at F_: Armijo backtracking
   /// on the sum of squared residuals with projection onto F >= 0; a Gauss-Seidel sweep when
-  /// the line search fails; the scalar solve (its safeguards and passive fallback) when one
-  /// contact is live. Once the joint residual meets the tolerance, one more Newton step
-  /// from that evaluated point polishes the forces (as the scalar solve's last step does),
-  /// so the residual left in the energy balance is second order. If the evaluations run
-  /// out, a last Gauss-Seidel sweep leaves every force inside its scalar bracket (each
-  /// passive against the others' forces as they stood), and the step is not converged.
-  bool joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
+  /// the Newton step is not finite; the scalar solve (its safeguards and passive fallback)
+  /// when one contact is live. Once the joint residual meets the tolerance, one more Newton
+  /// step from that evaluated point polishes the forces (as the scalar solve's last step
+  /// does), so the residual left in the energy balance is second order. With one live
+  /// contact the scalar problem is the joint one and both tolerances decide: converged if
+  /// both are met; passive if the scalar solve missed (its bracket end is passive, and every
+  /// other contact has F = Phi = 0, so does no work); failed if the scalar solve claims a
+  /// root that the joint residual does not confirm. Failed also when the evaluations run
+  /// out: the forces are then not passive, and the caller freezes them.
+  JointOutcome joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
     int evals = 0;
     for (;;) {
@@ -986,21 +1090,22 @@ class Cluster {
           const auto ci = static_cast<std::size_t>(cidx_[static_cast<std::size_t>(i)]);
           F_[ci] = std::fmax(0.0, F_[ci] + cstep_[static_cast<std::size_t>(i)]);
         }
-        return true;
+        return JointOutcome::converged;
       }
-      if (evals >= kJointEvaluations) {
-        for (int c = 0; c < C; ++c) contact_update(c);
-        return false;
-      }
+      if (evals >= kJointEvaluations) return JointOutcome::failed;
       const int m = joint_step();
-      if (m == 0) return true;
+      // No live contact means every G is 0 and jr.ok; it is not only if G is not finite.
+      if (m == 0) return JointOutcome::failed;
       if (m == 1) {
         const int c1 = cidx_[0];
         contact_update(c1);
         ++evals;
         const bool scalar_ok = contacts_[static_cast<std::size_t>(c1)].state.converged;
         jr = joint_residual(F_, cg_, cdphi_);
-        if (jr.live == 1 && jr.last_live == c1) return scalar_ok;  // the scalar problem is exact
+        if (jr.live == 1 && jr.last_live == c1) {
+          if (!scalar_ok) return JointOutcome::passive;
+          return jr.ok ? JointOutcome::converged : JointOutcome::failed;
+        }
         continue;
       }
       bool accepted = false;
@@ -1029,8 +1134,10 @@ class Cluster {
         }
       }
       if (!accepted) {
-        // No descent along the Newton direction (or a singular step): a Gauss-Seidel sweep
-        // still descends on the problem's convex complementary energy.
+        // The line search used up the evaluations: give up. A Newton step that is not
+        // finite (m = -1): a Gauss-Seidel sweep still descends on the problem's convex
+        // complementary energy.
+        if (evals >= kJointEvaluations) return JointOutcome::failed;
         ++evals;
         for (int c = 0; c < C; ++c) contact_update(c);
         jr = joint_residual(F_, cg_, cdphi_);
@@ -1038,14 +1145,159 @@ class Cluster {
     }
   }
 
+  // ---- The freeze: passive fallback for a failed multi-contact solve (ADR-0001 5.4)
+  //
+  // The linear complementarity problem over all contacts
+  //   F >= 0,   w = (g - dd_free) + (T/2)(B + E) F >= 0,   F . w = 0,
+  // with g_c = max(0, -d_c) (an open contact's gap; 0 for a closed one) and E a diagonal
+  // regularization. With dd = dd_free - (T/2) B F, a contact with F > 0 ends the step at
+  // dd = g + (T/2) E F: a closed one stops compressing, an open one stops at x = 0; one with
+  // F = 0 has dd <= g: it releases, or stays open. So every contact's actual work
+  // F dd - (V(d+) - V(d)) is >= 0, up to (T/2) E F (F - F_el) on a closed one. B can be
+  // singular (unison strings on one hammer, walls on one port): E makes the matrix positive
+  // definite, so Murty's least-index principal pivoting (lcp_least_index) terminates, after
+  // at most 2^C - 1 pivots. It runs on the unit-diagonal scaling M = S (T/2)(B + E) S with
+  // S = diag((T/2) B_cc)^-1/2 and E_cc = reg B_cc. reg = kFreezeReg = 1e-12, raised where
+  // junctions cancel most of a row's admittance C_c Y C_c^T and so amplify B's rounding.
+  // One step of iterative refinement toward the unregularized equations then takes the
+  // regularization's compression (T/2) E F out to second order. Past the pivot cap every
+  // contact is glued instead, (T/2)(B + E) F = dd_free refined the same way: every dd is
+  // then ~0, and every contact's work ~0 whatever the sign of F. A contact held by rigid
+  // junctions (B_cc below 1e-9 of its row's own admittance: no force moves it, and a freeze
+  // force for it would be unbounded) is left out and keeps its law: a scalar solve with the
+  // others' frozen forces, passive on its own, which moves another contact d by at most
+  // (B_cc B_dd)^1/2 (T/2) F_c (B is PSD).
+
+  /// The scaled freeze matrix M = S (T/2)(B + E) S over the n free contacts in cidx_, into
+  /// fz_M_ (leading dimension n), with a unit diagonal plus reg.
+  void freeze_matrix(int n, double reg) noexcept PM_NONBLOCKING {
+    const double h = 0.5 * T_;
+    const auto nu = static_cast<std::size_t>(n);
+    for (std::size_t i = 0; i < nu; ++i) {
+      const int ci = cidx_[i];
+      const double si = fz_s_[static_cast<std::size_t>(ci)];
+      for (std::size_t j = 0; j < nu; ++j) {
+        const int cj = cidx_[j];
+        fz_M_[i * nu + j] =
+            i == j ? 1.0 + reg : si * h * contact_b(ci, cj) * fz_s_[static_cast<std::size_t>(cj)];
+      }
+    }
+  }
+
+  /// One step of iterative refinement of the scaled forces fz_z_ on the free positions
+  /// idx[0..m) toward the unregularized equations (M - reg I) z = rhs on them, with the
+  /// regularized block's Cholesky factor in cjac_ (leading dimension m). The regularized
+  /// solve leaves each equation off by reg z: a contact compressing by (T/2) E F, possibly
+  /// with F below F_el. The step leaves O(reg^2). Kept only if every force stays >= 0
+  /// (keep_sign), or always (glue). A singular block with a right-hand side inconsistent to
+  /// rounding doubles its null-space part, which B annihilates (it moves nothing).
+  void freeze_refine(int n, int m, const int* idx, std::span<const double> rhs, double reg,
+                     bool keep_sign) noexcept PM_NONBLOCKING {
+    const auto nu = static_cast<std::size_t>(n);
+    const auto mu = static_cast<std::size_t>(m);
+    for (std::size_t a = 0; a < mu; ++a) {
+      const auto ia = static_cast<std::size_t>(idx[a]);
+      double rho = rhs[ia] + reg * fz_z_[ia];
+      for (std::size_t b = 0; b < mu; ++b) {
+        const auto ib = static_cast<std::size_t>(idx[b]);
+        rho -= fz_M_[ia * nu + ib] * fz_z_[ib];
+      }
+      cstep_[a] = rho;
+    }
+    la::cholesky_solve(cjac_.data(), m, cstep_.data());
+    bool keep = true;
+    for (std::size_t a = 0; a < mu; ++a)
+      keep = keep && std::isfinite(cstep_[a]) &&
+             (!keep_sign || fz_z_[static_cast<std::size_t>(idx[a])] + cstep_[a] >= 0.0);
+    if (!keep) return;
+    for (std::size_t a = 0; a < mu; ++a) fz_z_[static_cast<std::size_t>(idx[a])] += cstep_[a];
+  }
+
+  /// Replace every force in F_ with the freeze force. Returns the number of principal
+  /// pivots, or -1 if every contact was glued instead.
+  int freeze_contacts() noexcept PM_NONBLOCKING {
+    const int C = n_contacts_;
+    const double h = 0.5 * T_;
+    // Scales, scaled gaps and rigid rows; the free contacts' indices go to cidx_.
+    int n = 0;
+    double amplification = 1.0;  // largest C_c Y C_c^T / B_cc: how much B's rounding scales up
+    for (int c = 0; c < C; ++c) {
+      const auto cu = static_cast<std::size_t>(c);
+      const ContactSlot& cs = contacts_[cu];
+      const double b = contact_b(c, c);
+      const double y = row_y_row(cs.first, cs.count, cs.first, cs.count);
+      F_[cu] = 0.0;
+      fz_rigid_[cu] = b > kFreezeRigid * y ? 0 : 1;
+      if (fz_rigid_[cu] != 0) continue;
+      fz_s_[cu] = 1.0 / std::sqrt(h * b);
+      fz_q_[static_cast<std::size_t>(n)] = fz_s_[cu] * (std::fmax(0.0, -cs.d) - ddf_[cu]);
+      amplification = std::fmax(amplification, y / b);
+      cidx_[static_cast<std::size_t>(n++)] = c;
+    }
+    const auto nu = static_cast<std::size_t>(n);
+    // The regularization: kFreezeReg, or more where B's rounding (a few eps of the rows' own
+    // admittances, scaled up by y / b) could reach it. The scaled matrix must factor
+    // (positive definite); if it does not, reg goes up by 1e3, at most 3 times. A B that is
+    // not positive semidefinite even to 1e-3 of its scaled diagonal cannot come from a
+    // cluster (only from non-finite state): then every contact gets a Gauss-Seidel update.
+    double reg = std::fmax(kFreezeReg, 16.0 * static_cast<double>(n) * kContactEps * amplification);
+    bool pd = n == 0;
+    for (int attempt = 0; attempt < 4 && !pd; ++attempt) {
+      freeze_matrix(n, reg);
+      for (std::size_t i = 0; i < nu * nu; ++i) cjac_[i] = fz_M_[i];
+      pd = la::cholesky_factor(cjac_.data(), n);
+      if (!pd) reg *= 1e3;
+    }
+    if (!pd) {
+      for (int c = 0; c < C; ++c) contact_update(c);
+      return 0;
+    }
+    const int cap = freeze_pivot_limit_ >= 0 ? freeze_pivot_limit_ : 1 << (n < 20 ? n : 20);
+    int m = 0;
+    const int pivots = n == 0
+                           ? 0
+                           : lcp_least_index(n, fz_M_.data(), fz_q_.data(), kFreezeTol, cap, fz_z_.data(),
+                                             fz_basic_.data(), cpiv_.data(), m, cjac_.data(), cstep_.data());
+    if (pivots >= 0) {
+      for (std::size_t i = 0; i < nu; ++i) cg2_[i] = -fz_q_[i];  // the basic equations' right-hand side
+      if (m > 0) freeze_refine(n, m, cpiv_.data(), cg2_, reg, true);
+      for (std::size_t i = 0; i < nu; ++i) {
+        const auto cu = static_cast<std::size_t>(cidx_[i]);
+        F_[cu] = std::fmax(0.0, fz_s_[cu] * fz_z_[i]);
+      }
+    } else {
+      // Glue every free contact: M z = S dd_free (M factored above), then refine.
+      for (std::size_t i = 0; i < nu * nu; ++i) cjac_[i] = fz_M_[i];
+      (void)la::cholesky_factor(cjac_.data(), n);
+      for (std::size_t i = 0; i < nu; ++i) {
+        const auto cu = static_cast<std::size_t>(cidx_[i]);
+        cpiv_[i] = static_cast<int>(i);
+        cg2_[i] = fz_s_[cu] * ddf_[cu];
+        fz_z_[i] = cg2_[i];
+      }
+      la::cholesky_solve(cjac_.data(), n, fz_z_.data());
+      freeze_refine(n, n, cpiv_.data(), cg2_, reg, false);
+      for (std::size_t i = 0; i < nu; ++i) {
+        const auto cu = static_cast<std::size_t>(cidx_[i]);
+        F_[cu] = fz_s_[cu] * fz_z_[i];
+      }
+    }
+    // Rigid rows keep their law: a scalar solve with the others' frozen forces.
+    for (int c = 0; c < C; ++c)
+      if (fz_rigid_[static_cast<std::size_t>(c)] != 0) contact_update(c);
+    return pivots;
+  }
+
   /// Several contacts. The joint residual at the warm start picks the contacts whose warm
   /// start is poor (onset, release, a clamp: |G| > kContactWarmTol of the force), and those
   /// get a Gauss-Seidel update, a scalar solve with the other forces held, whose bracket,
   /// root-side test and log-x variable put them in the right region; F-space joint Newton
   /// would crawl there. Then the joint Newton, judged on the joint residual. True if that
-  /// met the tolerance (or the single live contact's scalar solve converged).
+  /// met the tolerance. Otherwise the forces are passive: the single live contact's bracket
+  /// end, or (every other failure) the freeze force.
   bool solve_coupled_contacts() noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
+    for (int c = 0; c < C; ++c) clive_[static_cast<std::size_t>(c)] = 0;
     JointResidual jr = joint_residual(F_, cg_, cdphi_);
     if (!jr.ok) {
       bool updated = false;
@@ -1060,7 +1312,13 @@ class Cluster {
       }
       if (updated) jr = joint_residual(F_, cg_, cdphi_);
     }
-    return joint_newton(jr);
+    const JointOutcome outcome = joint_newton(jr);
+    if (outcome == JointOutcome::converged) return true;
+    if (outcome == JointOutcome::failed) {
+      ++contact_freezes_;
+      if (freeze_contacts() < 0) ++contact_glues_;
+    }
+    return false;
   }
 
   void solve_contacts() noexcept PM_NONBLOCKING {
@@ -1112,11 +1370,12 @@ class Cluster {
     }
     if (!converged) ++newton_failures_;  // once per step
     // State from the final forces: the active set, the step's outcome, and each contact's
-    // scalar problem given the others' final forces.
+    // scalar problem given the others' final forces. (Only a glued contact can carry a
+    // negative force; it counts as active, open or not.)
     for (int c = 0; c < C; ++c) {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       const double ddf = contact_increment(c, F_);
-      cs.state.active = F_[static_cast<std::size_t>(c)] > 0.0 || cs.d > 0.0 || cs.d + ddf > 0.0;
+      cs.state.active = F_[static_cast<std::size_t>(c)] != 0.0 || cs.d > 0.0 || cs.d + ddf > 0.0;
       cs.state.converged = cs.state.active ? converged : true;
       cs.state.start_compression = cs.d;
       cs.state.free_increment = ddf;
@@ -1300,6 +1559,9 @@ class Cluster {
   bool prepared_ = false;
   std::uint64_t newton_failures_ = 0;
   std::uint64_t newton_iterations_ = 0;
+  std::uint64_t contact_freezes_ = 0;
+  std::uint64_t contact_glues_ = 0;
+  int freeze_pivot_limit_ = -1;  // < 0: 2^C (set_freeze_pivot_limit)
   ClusterAudit audit_;
 
   std::span<ModalBank<T>*> banks_;
@@ -1316,9 +1578,14 @@ class Cluster {
   std::span<double> phi_, f_start_, f_end_, e_S_;
   std::span<double> lambda_, rhs_j_, frel_;
   std::span<double> F_, a_c_, ddf_, cscr_;
-  // Joint contact Newton: residuals and slopes (current, trial), step, Jacobian, live set, pivots.
+  // Joint contact Newton: residuals and slopes (current, trial), step, Jacobian, live set,
+  // pivots, and the contacts live once this step.
   std::span<double> cg_, cg2_, cdphi_, cdphi2_, cstep_, cjac_;
-  std::span<int> cidx_, cpiv_;
+  std::span<int> cidx_, cpiv_, clive_;
+  // Freeze fallback: the scaled LCP matrix M; per contact the scale s; per free contact (in
+  // cidx_ order) the scaled gap q and force z, and the basic flag; per contact the rigid flag.
+  std::span<double> fz_M_, fz_s_, fz_q_, fz_z_;
+  std::span<int> fz_basic_, fz_rigid_;
   std::span<double> scratch_;
   std::span<int> iscratch_;
 };

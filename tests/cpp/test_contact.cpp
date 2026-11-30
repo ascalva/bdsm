@@ -658,6 +658,127 @@ TEST_CASE("a light hammer on two heavy bodies: the joint impact conserves energy
   CHECK(std::fabs(cl.energy() / e0 - 1.0) < 1e-9);  // lossless and no input
 }
 
+// integration D0: regression scene i with a third identical wall on the same row (start
+// compressions 0, -2 um, -5 um). The third contact sits at its activation boundary near the
+// root, and the joint Newton's live set changed from one evaluation to the next; 1980 steps a
+// second failed, and their last Gauss-Seidel sweep created up to 19 (E0 + |W|). A contact live
+// once in a step now stays live for the rest of it, and the Newton gets 16 evaluations: with 8
+// it stopped one step short of convergence on 4799 steps.
+TEST_CASE("three parallel walls on one light port: the joint solve converges and stays passive",
+          "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> mass(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+  mass.bank.set_mode(0, c);
+  mass.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 3, .terms = 3, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&mass.bank);
+  const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+  const pm::ContactLaw wall = pm::ContactLaw::from_reference(2000.0, 1e-3, 1.0, 0.0);
+  for (int k = 0; k < 3; ++k) REQUIRE(cl.add_contact(row, wall) == k);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, 0.0);
+  cl.set_contact_compression(1, -2e-6);
+  cl.set_contact_compression(2, -5e-6);
+  mass.bank.set_state(0, 0.0, 0.3);
+  const ContactRun r =
+      run_contacts(cl, 48000, [&](pm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, 10.0); });
+  INFO("excess " << r.worst_excess << " of the bound, passivity " << r.min_passivity);
+  check_contact_run(r);
+}
+
+// numerics D0: two lossless walls on one 16.3 mg body (opposing rows, B of rank 1) at
+// 22.05 kHz, pushed by 49.6 N that alternates every 200 steps; the contact resonance at the
+// operating compression is about omega_c T = 7. The joint solve fails on some steps. Its last
+// Gauss-Seidel sweep left forces passive only against each other's values mid-sweep: a
+// contact did -0.39 J, -31.7 J, ... -1.29e9 J of work on failed steps, and the energy went
+// from E0 + W = 0.12 J to 1.4e9 J by step 1322. A failed step now takes the freeze force. With
+// the pivot cap at 0 every freeze that needs a pivot glues every contact instead (the last
+// resort), which must be passive too.
+TEST_CASE("multi-contact solve failures take a passive force: two walls on a light body", "[contact]") {
+  const double fs = 22050.0;
+  pm::ContactLaw w0, w1;
+  w0.k = 7590481080149.3535;
+  w0.alpha = 3.3177640997648146;
+  w1.k = 19322273365832.688;
+  w1.alpha = 3.5555048895504844;
+  for (const int pivot_limit : {-1, 0}) {
+    pmtest::OwnedBank<double> body(1, 1, fs);
+    pm::ModeCoeffs mc;
+    REQUIRE(pm::design_rigid_body(1.0 / (fs * 2.7749342065143967), fs, mc) == pm::Status::ok);
+    body.bank.set_mode(0, mc);
+    body.bank.set_weight(0, 0, 1.0);
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
+        fs);
+    auto& cl = oc.cluster;
+    const int ib = cl.add_bank(&body.bank);
+    const int p = cl.bank_port(ib, 0);
+    const pm::Term r0[1] = {{p, 1.0}}, r1[1] = {{p, -1.0}};
+    REQUIRE(cl.add_contact(r0, w0) == 0);
+    REQUIRE(cl.add_contact(r1, w1) == 1);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_freeze_pivot_limit(pivot_limit);
+    cl.set_contact_compression(0, -4.9498662324535812e-05);
+    cl.set_contact_compression(1, -8.6589956549353989e-07);
+    body.bank.set_state(0, 0.0, 0.006295789852513169);
+    const double push = 49.599657859407102;
+    const FailRun r = run_failing(cl, 2000, 1.0 / fs, [&](pm::Cluster<double>& cc, int k) {
+      cc.external_bank_effort(ib, 0, (k / 200) % 2 == 0 ? push : -push);
+    });
+    INFO("pivot limit " << pivot_limit << ": " << r.failures << " failed steps, " << cl.contact_freezes()
+                        << " freezes, " << cl.contact_glues() << " glued, excess " << r.worst_excess
+                        << " of the bound, passivity " << r.min_passivity << ", audit gap " << r.audit_gap);
+    check_failing_run(r);
+    // 218 (207 glued) failed steps; 620 when the live set is rebuilt at every evaluation.
+    CHECK(r.failures < 400);
+    CHECK(cl.contact_freezes() > 0);
+    CHECK(cl.contact_freezes() <= r.failures);
+    if (pivot_limit == 0)
+      CHECK(cl.contact_glues() > 0);
+    else
+      CHECK(cl.contact_glues() == 0);
+  }
+}
+
+// contact D0: a stiff chain wall - m - m - wall of 1 mg bodies (three lossless contacts), the
+// end bodies thrown together at 0.5 m/s and pushed with 2 N. The old fallback created energy
+// on failed steps until the run went non-finite at step 1308.
+TEST_CASE("multi-contact solve failures take a passive force: a stiff three-contact chain", "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-6, fs, c) == pm::Status::ok);
+  for (auto* bk : {&a.bank, &b.bank}) {
+    bk->set_mode(0, c);
+    bk->set_weight(0, 0, 1.0);
+  }
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 2, .strings = 0, .ports = 2, .junctions = 0, .contacts = 3, .terms = 4, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ia = cl.add_bank(&a.bank), ibb = cl.add_bank(&b.bank);
+  const int pa = cl.bank_port(ia, 0), pb = cl.bank_port(ibb, 0);
+  const pm::Term left[1] = {{pa, -1.0}}, middle[2] = {{pa, 1.0}, {pb, -1.0}}, right[1] = {{pb, 1.0}};
+  REQUIRE(cl.add_contact(left, pm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0)) == 0);
+  REQUIRE(cl.add_contact(middle, pm::ContactLaw::from_reference(2000.0, 1e-3, 2.5, 0.0)) == 1);
+  REQUIRE(cl.add_contact(right, pm::ContactLaw::from_reference(1000.0, 1e-3, 3.5, 0.0)) == 2);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (int k = 0; k < 3; ++k) cl.set_contact_compression(k, 1e-5);
+  a.bank.set_state(0, 0.0, 0.5);
+  b.bank.set_state(0, 0.0, -0.5);
+  const FailRun r = run_failing(cl, 4000, 1.0 / fs, [&](pm::Cluster<double>& cc, int) {
+    cc.external_bank_effort(ia, 0, 2.0);
+    cc.external_bank_effort(ibb, 0, -2.0);
+  });
+  INFO(r.failures << " failed steps, " << cl.contact_freezes() << " freezes, excess " << r.worst_excess
+                  << " of the bound, passivity " << r.min_passivity << ", audit gap " << r.audit_gap);
+  check_failing_run(r);
+  CHECK(cl.contact_freezes() > 0);
+}
+
 // contact D3: the scalar fallback on a scene known to fail. A 10 mg body pushed by 100 N into
 // a stiff lossless wall (1000 N at 1 mm, alpha 2.5): the single-contact solve misses its
 // tolerance on some steps even after its retry and returns the passive end of its bracket.
@@ -686,6 +807,7 @@ TEST_CASE("single-contact solve failures return the passive end of the bracket",
                   << r.min_passivity << ", audit gap " << r.audit_gap);
   check_failing_run(r);
   CHECK(r.failures < 400);
+  CHECK(cl.contact_freezes() == 0);  // one contact: the scalar fallback, never the freeze
 }
 
 // conf14: the control-rate setters skipped the checks of add_spring_damper / add_contact,
