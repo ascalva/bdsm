@@ -15,6 +15,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import statistics
 import sys
 import tempfile
@@ -172,11 +173,33 @@ def test_times_are_compared_in_nanoseconds_whatever_the_unit() -> None:
     assert rc == 1 and "+25.0%  REGRESSION" in out, out
 
 
-def test_errored_rows_are_not_compared() -> None:
-    broken = {**_iteration("BM_B", 0.0), "error_occurred": True, "error_message": "failed"}
-    base = [_iteration("BM_A", 100.0), broken]
-    rc, out = _run(base, [_iteration("BM_A", 101.0), _iteration("BM_B", 100.0)], strict=True)
-    assert rc == 0 and "1 benchmark(s) compared" in out, out
+def _errored(name: str, real_time: float) -> dict:
+    """A row of a benchmark that called SkipWithError after it ran for a while: Google
+    Benchmark v1.10 still writes its (positive) real_time."""
+    return {**_iteration(name, real_time), "error_occurred": True, "error_message": "failed"}
+
+
+def _skipped(name: str, real_time: float) -> dict:
+    """A row of a benchmark that called SkipWithMessage, with its real_time."""
+    return {**_iteration(name, real_time), "skipped": True, "skip_message": "not measured"}
+
+
+def test_errored_and_skipped_rows_are_not_compared() -> None:
+    # The errored row used to have a 0 time, which the positive-time filter dropped anyway,
+    # so the test passed without the error and skip filter. Each row below would be a
+    # +100% regression if it were compared.
+    base = [_iteration("BM_A", 100.0), _errored("BM_B", 50.0), _skipped("BM_C", 50.0)]
+    current = [_iteration("BM_A", 101.0), _iteration("BM_B", 100.0), _iteration("BM_C", 100.0)]
+    rc, out = _run(base, current, strict=True)
+    assert rc == 0 and "1 benchmark(s) compared" in out and "REGRESSION" not in out, out
+    assert re.search(r"BM_B +- +100\.0 +new", out) and re.search(r"BM_C +- +100\.0 +new", out), out
+    # The same rows in the current file: they are missing, not compared.
+    base = [_iteration("BM_A", 100.0), _iteration("BM_B", 50.0), _iteration("BM_C", 50.0)]
+    current = [_iteration("BM_A", 101.0), _errored("BM_B", 100.0), _skipped("BM_C", 100.0)]
+    rc, out = _run(base, current, strict=True)
+    assert rc == 0 and "1 benchmark(s) compared" in out and "REGRESSION" not in out, out
+    assert re.search(r"BM_B +50\.0 +- +missing", out), out
+    assert re.search(r"BM_C +50\.0 +- +missing", out), out
 
 
 def _main() -> int:
