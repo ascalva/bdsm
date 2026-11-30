@@ -444,6 +444,13 @@ TEST_CASE("specs at the magnitude bounds render finite output and no default key
       {"largest admittance factor",
        [](Spec& s) { s.horizontal_admittance_factor = Spec::kMaxHorizontalAdmittanceFactor; }},
       {"fastest v_max", [](Spec& s) { s.hammer.v_max_mps = Hammer::kMaxSpeedMps; }},
+      // v_min (v_max / v_min) rounded to 100.00000000000001 m/s at velocity 127 (v_min 0.5
+      // is exact, 0.3 is not), and strike() refused the loudest note.
+      {"fastest v_max from v_min 0.3",
+       [](Spec& s) {
+         s.hammer.v_min_mps = 0.3;
+         s.hammer.v_max_mps = Hammer::kMaxSpeedMps;
+       }},
       {"fastest v_min and v_max",
        [](Spec& s) { s.hammer.v_min_mps = s.hammer.v_max_mps = Hammer::kMaxSpeedMps; }},
       {"largest gain", [](Spec& s) { s.output_gain = Spec::kMaxOutputGain; }},
@@ -503,6 +510,37 @@ TEST_CASE("strike is ignored on a key that is not ready and for a speed outside 
   CHECK(k.key->hammer().velocity(0) == spec->hammer.speed_for_velocity(64.0));
   CHECK(k.key->strike(kMaxSpeed));
   CHECK(k.key->hammer().velocity(0) == kMaxSpeed);
+}
+
+// The touch curve's ends are exact and the curve stays between them: v_min (v_max / v_min)
+// rounded past v_max at velocity 127 (100.00000000000001 m/s for v_min 0.3, v_max 100), and
+// just below 127 past v_max, or below it on a falling curve, for hundreds of v_min values.
+TEST_CASE("every velocity in 0-127 maps to a speed between v_min and v_max", "[string_key][strike]") {
+  const double just_above_0 = std::nextafter(0.0, 1.0);
+  const double just_below_127 = std::nextafter(127.0, 0.0);
+  for (double v_max : {pm::HammerSpec::kMaxSpeedMps, 6.0, 0.5}) {
+    for (int i = 1; i < 1000; ++i) {
+      pm::HammerSpec h;
+      h.v_min_mps = i / 10.0;  // 0.1 to 99.9 m/s: rising and falling curves
+      h.v_max_mps = v_max;
+      const double lo = std::fmin(h.v_min_mps, v_max);
+      const double hi = std::fmax(h.v_min_mps, v_max);
+      INFO("v_min " << h.v_min_mps << ", v_max " << v_max);
+      CHECK(h.speed_for_velocity(0.0) == h.v_min_mps);
+      CHECK(h.speed_for_velocity(127.0) == v_max);
+      for (double vel : {just_above_0, 1.0, 64.0, 126.0, just_below_127}) {
+        const double s = h.speed_for_velocity(vel);
+        CHECK((s >= lo && s <= hi));
+      }
+    }
+  }
+  auto spec = c4_spec(1);
+  spec->hammer.v_min_mps = 0.3;
+  spec->hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
+  OwnedKey<double> k(*spec);
+  REQUIRE(k.status == pm::Status::ok);
+  CHECK(k.key->strike_velocity(127.0));
+  CHECK(k.key->hammer().velocity(0) == pm::HammerSpec::kMaxSpeedMps);
 }
 
 // A 1e50 m/s throw used to be taken, and its output stayed non-finite even after a normal

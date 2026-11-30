@@ -7,8 +7,8 @@ target_link_libraries(pm_bench PRIVATE pm::core pm_warnings benchmark::benchmark
 # bench_counters: the derived counters (core_share_48k, modes_per_sample_48k, items per
 # second) agree with the CPU time each benchmark measured (one run of at least 50 ms per
 # benchmark). bench_compare: compare.py on small JSON files (iteration rows, aggregates, both
-# in one file, mixed time units, errored rows, no common benchmark, no baseline), with and
-# without PM_BENCH_STRICT.
+# in one file, mixed time units, errored and skipped rows, no common benchmark, no
+# baseline), with and without PM_BENCH_STRICT.
 if(PM_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
