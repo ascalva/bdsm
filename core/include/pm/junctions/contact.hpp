@@ -43,7 +43,7 @@ struct ContactLaw {
     return law;
   }
 
-  [[nodiscard]] double potential(double d) const noexcept {
+  [[nodiscard]] double potential(double d) const noexcept PM_NONBLOCKING {
     return d > 0.0 ? k * std::pow(d, alpha + 1.0) / (alpha + 1.0) : 0.0;
   }
 

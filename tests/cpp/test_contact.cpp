@@ -224,6 +224,219 @@ void check_failing_run(const FailRun& r) {
   CHECK(static_cast<long>(r.failures) == r.missed_steps);
 }
 
+/// A chain wall - m - ... - m - wall of `bodies` rigid bodies of `mass` (bodies + 1 contacts,
+/// laws from_reference(2000/2000/1000/2000 N at 1 mm, alpha 1.5/2.5/3.5/1.0, lambda), each
+/// compressed by 10 um), the end bodies thrown together at 0.5 m/s and pushed together by
+/// `push` N: the review's stiff chains.
+struct Chain {
+  std::vector<std::unique_ptr<pmtest::OwnedBank<double>>> banks;
+  pmtest::OwnedCluster<double> oc;
+  double mass, push, fs;
+  Chain(int bodies, double mass_kg, double push_n, double lambda, double fs_hz)
+      : oc({.banks = bodies,
+            .strings = 0,
+            .ports = bodies,
+            .junctions = 0,
+            .contacts = bodies + 1,
+            .terms = 2 * bodies + 2,
+            .host_ports = 1},
+           fs_hz),
+        mass(mass_kg),
+        push(push_n),
+        fs(fs_hz) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_rigid_body(mass, fs, c) == pm::Status::ok);
+    pm::Cluster<double>& cl = oc.cluster;
+    for (int i = 0; i < bodies; ++i) {
+      banks.push_back(std::make_unique<pmtest::OwnedBank<double>>(1, 1, fs));
+      banks.back()->bank.set_mode(0, c);
+      banks.back()->bank.set_weight(0, 0, 1.0);
+      REQUIRE(cl.add_bank(&banks.back()->bank) == i);
+      REQUIRE(cl.bank_port(i, 0) == i);
+    }
+    constexpr double kF1[4] = {2000.0, 2000.0, 1000.0, 2000.0}, kAlpha[4] = {1.5, 2.5, 3.5, 1.0};
+    for (int k = 0; k <= bodies; ++k) {
+      const pm::ContactLaw law = pm::ContactLaw::from_reference(kF1[k % 4], 1e-3, kAlpha[k % 4], lambda);
+      if (k == 0) {
+        const pm::Term row[1] = {{0, -1.0}};
+        REQUIRE(cl.add_contact(row, law) == k);
+      } else if (k == bodies) {
+        const pm::Term row[1] = {{bodies - 1, 1.0}};
+        REQUIRE(cl.add_contact(row, law) == k);
+      } else {
+        const pm::Term row[2] = {{k - 1, 1.0}, {k, -1.0}};
+        REQUIRE(cl.add_contact(row, law) == k);
+      }
+    }
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    for (int k = 0; k <= bodies; ++k) cl.set_contact_compression(k, 1e-5);
+    banks.front()->bank.set_state(0, 0.0, 0.5);
+    banks.back()->bank.set_state(0, 0.0, -0.5);
+  }
+  FailRun run(int steps) {
+    const int last = static_cast<int>(banks.size()) - 1;
+    return run_failing(oc.cluster, steps, 1.0 / fs, [this, last](pm::Cluster<double>& cc, int) {
+      cc.external_bank_effort(0, 0, push);
+      cc.external_bank_effort(last, 0, -push);
+    });
+  }
+  [[nodiscard]] double kinetic() const {
+    double ke = 0.0;
+    for (const auto& b : banks) ke += 0.5 * mass * b->bank.velocity(0) * b->bank.velocity(0);
+    return ke;
+  }
+};
+
+// Scenes of the review's passivity fuzz (pfuzz2: 1-5 bodies of 1 ug-1 kg, rigid or one
+// physical mode; 2-8 contacts on walls, pairs, duplicate, opposed, scaled and random rows;
+// one rigid or spring-damper junction; omega_c T of 1 to 1e4), dumped at full precision so
+// that every platform runs the same scene (the generator's distributions differ between
+// standard libraries).
+struct FzBody {
+  int rigid;                   ///< 1: rigid body of `mass`; 0: one mode (mass, r, k)
+  double mass, r, k, v, push;  ///< mode, initial velocity, constant push (N)
+};
+struct FzJunction {
+  int kind, a, b;  ///< -1 none, 0 rigid, 1 spring-damper on the row (port a, 1), (port b, -1)
+  double k, c;
+};
+struct FzTerm {
+  int port;  ///< -1: unused
+  double coeff;
+};
+struct FzContact {
+  FzTerm terms[3];
+  double k, alpha, c, d0;
+};
+struct FzScene {
+  int seed;
+  double fs;
+  std::vector<FzBody> bodies;
+  FzJunction junction;
+  std::vector<FzContact> contacts;
+  int alternate, period;  ///< the push reverses every period steps when alternate
+};
+
+/// What a fuzz scene's run reports.
+struct FzRun {
+  bool finite = true;
+  std::uint64_t failures = 0, sweeps = 0, freezes = 0, glues = 0, unverified = 0;
+  /// The smallest per-contact F dd - (V(d+) - V(d)) on a failed step over the step scale (the
+  /// audit's measure, from the discrete-gradient force: potentials lose these digits here).
+  double min_work_failed = 0.0;
+  double worst_excess = 0.0;  ///< T4's double bound
+  /// Failed steps on which a contact held by the rigid junction (its row a multiple of the
+  /// junction's: no force moves it) missed its own law, F = Phi(d, d + dd_free), by more than
+  /// 1e-6 of the force. (Its B entries are rounding, so its free increment is known only to
+  /// about 1e-8 here; a rigid row given no force misses by all of it.)
+  long rigid_misses = 0;
+  long rigid_rows = 0;
+};
+
+/// Contact c's row is a multiple of a rigid junction's row (a, 1), (b, -1).
+bool on_rigid_row(const FzScene& sc, int c) {
+  if (sc.junction.kind != 0) return false;
+  const FzTerm* t = sc.contacts[static_cast<std::size_t>(c)].terms;
+  if (t[0].port < 0 || t[1].port < 0 || t[2].port >= 0) return false;
+  const bool ab = t[0].port == sc.junction.a && t[1].port == sc.junction.b;
+  const bool ba = t[0].port == sc.junction.b && t[1].port == sc.junction.a;
+  return (ab || ba) && t[0].coeff == -t[1].coeff;
+}
+
+FzRun run_fuzz_scene(const FzScene& sc, int steps) {
+  const double fs = sc.fs;
+  const int nb = static_cast<int>(sc.bodies.size());
+  const int nc = static_cast<int>(sc.contacts.size());
+  std::vector<std::unique_ptr<pmtest::OwnedBank<double>>> banks;
+  for (const FzBody& b : sc.bodies) {
+    banks.push_back(std::make_unique<pmtest::OwnedBank<double>>(1, 1, fs));
+    pm::ModeCoeffs mc;
+    REQUIRE((b.rigid != 0 ? pm::design_rigid_body(b.mass, fs, mc)
+                          : pm::design_physical_mode(b.mass, b.r, b.k, fs, mc)) == pm::Status::ok);
+    banks.back()->bank.set_mode(0, mc);
+    banks.back()->bank.set_weight(0, 0, 1.0);
+  }
+  pmtest::OwnedCluster<double> oc({.banks = nb,
+                                   .strings = 0,
+                                   .ports = nb,
+                                   .junctions = 1,
+                                   .contacts = nc,
+                                   .terms = 4 * nc + 4,
+                                   .host_ports = 1},
+                                  fs);
+  pm::Cluster<double>& cl = oc.cluster;
+  for (int b = 0; b < nb; ++b) {
+    REQUIRE(cl.add_bank(&banks[static_cast<std::size_t>(b)]->bank) == b);
+    REQUIRE(cl.bank_port(b, 0) == b);
+  }
+  if (sc.junction.kind >= 0) {
+    const pm::Term row[2] = {{sc.junction.a, 1.0}, {sc.junction.b, -1.0}};
+    REQUIRE((sc.junction.kind == 0 ? cl.add_rigid(row)
+                                   : cl.add_spring_damper(row, sc.junction.k, sc.junction.c)) == 0);
+  }
+  for (int c = 0; c < nc; ++c) {
+    const FzContact& fc = sc.contacts[static_cast<std::size_t>(c)];
+    pm::Term row[3];
+    std::size_t n = 0;
+    for (const FzTerm& t : fc.terms)
+      if (t.port >= 0) row[n++] = {t.port, t.coeff};
+    pm::ContactLaw law;
+    law.k = fc.k;
+    law.alpha = fc.alpha;
+    law.c = fc.c;
+    REQUIRE(cl.add_contact(std::span<const pm::Term>(row, n), law) == c);
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (int c = 0; c < nc; ++c) cl.set_contact_compression(c, sc.contacts[static_cast<std::size_t>(c)].d0);
+  for (int b = 0; b < nb; ++b)
+    banks[static_cast<std::size_t>(b)]->bank.set_state(0, 0.0, sc.bodies[static_cast<std::size_t>(b)].v);
+  FzRun r;
+  const double e0 = cl.energy();
+  double work = 0.0, gross = 0.0, prev_gross = 0.0;
+  std::uint64_t counted = 0;
+  for (int k = 0; k < steps; ++k) {
+    const double sign = sc.alternate != 0 && (k / sc.period) % 2 == 1 ? -1.0 : 1.0;
+    for (int b = 0; b < nb; ++b)
+      if (sc.bodies[static_cast<std::size_t>(b)].push != 0.0)
+        cl.external_bank_effort(b, 0, sign * sc.bodies[static_cast<std::size_t>(b)].push);
+    const double eb = cl.energy();
+    cl.step<true>();
+    const double ea = cl.energy();
+    const pm::ClusterAudit& au = cl.last_audit();
+    if (!std::isfinite(ea) || !std::isfinite(au.ext_work)) {
+      r.finite = false;
+      break;
+    }
+    work += au.ext_work;
+    gross += au.gross_work;
+    const double scale = std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
+                                   std::fmax(std::fmax(au.gross_work, prev_gross), 1e-300));
+    prev_gross = au.gross_work;
+    const double allowed = 1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * kEpsD * gross + 1e-300;
+    r.worst_excess = std::fmax(r.worst_excess, (ea - e0 - work) / allowed);
+    if (cl.newton_failures() != counted) {
+      r.min_work_failed = std::fmin(r.min_work_failed, au.contact_actual_dissipated_min / scale);
+      for (int c = 0; c < nc; ++c)
+        if (on_rigid_row(sc, c)) {
+          const pm::ContactState& st = cl.contact_state(c);
+          const double d0 = st.start_compression;
+          const double x = d0 + st.free_increment - st.half_T_b * st.force;
+          double phi = 0.0, dphi = 0.0;
+          if (d0 > 0.0 || x > 0.0) cl.contact_law(c).force(d0, x, 1.0 / fs, phi, dphi);
+          if (std::fabs(st.force - phi) > 1e-6 * std::fmax(std::fmax(st.force, phi), 1e-12)) ++r.rigid_misses;
+        }
+    }
+    counted = cl.newton_failures();
+  }
+  for (int c = 0; c < nc; ++c) r.rigid_rows += on_rigid_row(sc, c) ? 1 : 0;
+  r.failures = cl.newton_failures();
+  r.sweeps = cl.contact_fallback_sweeps();
+  r.freezes = cl.contact_freezes();
+  r.glues = cl.contact_glues();
+  r.unverified = cl.contact_unverified();
+  return r;
+}
+
 }  // namespace
 
 TEST_CASE("discrete-gradient force conserves the potential exactly", "[contact]") {
@@ -763,91 +976,356 @@ TEST_CASE("three parallel walls on one light port: the joint solve converges and
 
 // numerics D0: two lossless walls on one 16.3 mg body (opposing rows, B of rank 1) at
 // 22.05 kHz, pushed by 49.6 N that alternates every 200 steps; the contact resonance at the
-// operating compression is about omega_c T = 7. The joint solve fails on some steps. Its last
-// Gauss-Seidel sweep left forces passive only against each other's values mid-sweep: a
+// operating compression is about omega_c T = 7. The joint Newton fails on some steps. Its
+// last Gauss-Seidel sweep left forces passive only against each other's values mid-sweep: a
 // contact did -0.39 J, -31.7 J, ... -1.29e9 J of work on failed steps, and the energy went
-// from E0 + W = 0.12 J to 1.4e9 J by step 1322. A failed step now takes the freeze force. With
-// the pivot cap at 0 every freeze that needs a pivot glues every contact instead (the last
-// resort), which must be passive too.
-TEST_CASE("multi-contact solve failures take a passive force: two walls on a light body", "[contact]") {
+// from E0 + W = 0.12 J to 1.4e9 J by step 1322. The second review's freeze made it passive
+// (218 failed steps). Now the fallback's Gauss-Seidel sweeps meet the joint tolerance on every
+// such step: the scene converges throughout.
+TEST_CASE("two walls on a light body: the fallback's sweeps converge where the joint Newton fails",
+          "[contact]") {
   const double fs = 22050.0;
   pm::ContactLaw w0, w1;
   w0.k = 7590481080149.3535;
   w0.alpha = 3.3177640997648146;
   w1.k = 19322273365832.688;
   w1.alpha = 3.5555048895504844;
-  for (const int pivot_limit : {-1, 0}) {
-    pmtest::OwnedBank<double> body(1, 1, fs);
-    pm::ModeCoeffs mc;
-    REQUIRE(pm::design_rigid_body(1.0 / (fs * 2.7749342065143967), fs, mc) == pm::Status::ok);
-    body.bank.set_mode(0, mc);
-    body.bank.set_weight(0, 0, 1.0);
-    pmtest::OwnedCluster<double> oc(
-        {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
-        fs);
-    auto& cl = oc.cluster;
-    const int ib = cl.add_bank(&body.bank);
-    const int p = cl.bank_port(ib, 0);
-    const pm::Term r0[1] = {{p, 1.0}}, r1[1] = {{p, -1.0}};
-    REQUIRE(cl.add_contact(r0, w0) == 0);
-    REQUIRE(cl.add_contact(r1, w1) == 1);
-    REQUIRE(cl.prepare() == pm::Status::ok);
-    cl.set_freeze_pivot_limit(pivot_limit);
-    cl.set_contact_compression(0, -4.9498662324535812e-05);
-    cl.set_contact_compression(1, -8.6589956549353989e-07);
-    body.bank.set_state(0, 0.0, 0.006295789852513169);
-    const double push = 49.599657859407102;
-    const FailRun r = run_failing(cl, 2000, 1.0 / fs, [&](pm::Cluster<double>& cc, int k) {
-      cc.external_bank_effort(ib, 0, (k / 200) % 2 == 0 ? push : -push);
-    });
-    INFO("pivot limit " << pivot_limit << ": " << r.failures << " failed steps, " << cl.contact_freezes()
-                        << " freezes, " << cl.contact_glues() << " glued, excess " << r.worst_excess
-                        << " of the bound, passivity " << r.min_passivity << ", audit gap " << r.audit_gap);
-    check_failing_run(r);
-    // 218 (207 glued) failed steps; 620 when the live set is rebuilt at every evaluation.
-    CHECK(r.failures < 400);
-    CHECK(cl.contact_freezes() > 0);
-    CHECK(cl.contact_freezes() <= r.failures);
-    if (pivot_limit == 0)
-      CHECK(cl.contact_glues() > 0);
-    else
-      CHECK(cl.contact_glues() == 0);
-  }
+  pmtest::OwnedBank<double> body(1, 1, fs);
+  pm::ModeCoeffs mc;
+  REQUIRE(pm::design_rigid_body(1.0 / (fs * 2.7749342065143967), fs, mc) == pm::Status::ok);
+  body.bank.set_mode(0, mc);
+  body.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&body.bank);
+  const int p = cl.bank_port(ib, 0);
+  const pm::Term r0[1] = {{p, 1.0}}, r1[1] = {{p, -1.0}};
+  REQUIRE(cl.add_contact(r0, w0) == 0);
+  REQUIRE(cl.add_contact(r1, w1) == 1);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, -4.9498662324535812e-05);
+  cl.set_contact_compression(1, -8.6589956549353989e-07);
+  body.bank.set_state(0, 0.0, 0.006295789852513169);
+  const double push = 49.599657859407102;
+  const FailRun r = run_failing(cl, 2000, 1.0 / fs, [&](pm::Cluster<double>& cc, int k) {
+    cc.external_bank_effort(ib, 0, (k / 200) % 2 == 0 ? push : -push);
+  });
+  INFO(r.failures << " failed steps, excess " << r.worst_excess << " of the bound, passivity "
+                  << r.min_passivity << ", audit gap " << r.audit_gap);
+  CHECK(r.finite);
+  CHECK(r.failures == 0);
+  CHECK(r.missed_steps == 0);
+  CHECK(r.worst_excess < 1.0);
+  CHECK(r.min_passivity > -1e-12);
 }
 
 // contact D0: a stiff chain wall - m - m - wall of 1 mg bodies (three lossless contacts), the
-// end bodies thrown together at 0.5 m/s and pushed with 2 N. The old fallback created energy
-// on failed steps until the run went non-finite at step 1308.
+// end bodies thrown together at 0.5 m/s and pushed together with 200 N. The old fallback
+// created energy on failed steps until the run went non-finite (at 2 N, step 1308). With no
+// damping the fallback's sweeps rarely pass the passivity check, so most failed steps take
+// the freeze; with the pivot limit at 0 every freeze that needs a pivot fails and the glue
+// takes its place. Every failed step must pass the check.
 TEST_CASE("multi-contact solve failures take a passive force: a stiff three-contact chain", "[contact]") {
-  const double fs = 48000.0;
-  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs);
-  pm::ModeCoeffs c;
-  REQUIRE(pm::design_rigid_body(1e-6, fs, c) == pm::Status::ok);
-  for (auto* bk : {&a.bank, &b.bank}) {
-    bk->set_mode(0, c);
-    bk->set_weight(0, 0, 1.0);
+  for (const int pivot_limit : {-1, 0}) {
+    Chain chain(2, 1e-6, 200.0, 0.0, 48000.0);
+    pm::Cluster<double>& cl = chain.oc.cluster;
+    cl.set_freeze_pivot_limit(pivot_limit);
+    const FailRun r = chain.run(4000);
+    INFO("pivot limit " << pivot_limit << ": " << r.failures << " failed steps ("
+                        << cl.contact_fallback_sweeps() << " sweeps, " << cl.contact_freezes() << " freezes, "
+                        << cl.contact_glues() << " glues, " << cl.contact_unverified()
+                        << " unverified), excess " << r.worst_excess << " of the bound, passivity "
+                        << r.min_passivity << ", audit gap " << r.audit_gap);
+    check_failing_run(r);
+    CHECK(r.failures > 100);  // 367
+    CHECK(cl.contact_unverified() == 0);
+    CHECK(cl.contact_fallback_sweeps() + cl.contact_freezes() + cl.contact_glues() <= r.failures);
+    if (pivot_limit == 0) {
+      CHECK(cl.contact_freezes() == 0);
+      CHECK(cl.contact_glues() > 100);
+    } else {
+      CHECK(cl.contact_freezes() > 100);
+      CHECK(cl.contact_glues() == 0);
+    }
   }
-  pmtest::OwnedCluster<double> oc(
-      {.banks = 2, .strings = 0, .ports = 2, .junctions = 0, .contacts = 3, .terms = 4, .host_ports = 1}, fs);
-  auto& cl = oc.cluster;
-  const int ia = cl.add_bank(&a.bank), ibb = cl.add_bank(&b.bank);
-  const int pa = cl.bank_port(ia, 0), pb = cl.bank_port(ibb, 0);
-  const pm::Term left[1] = {{pa, -1.0}}, middle[2] = {{pa, 1.0}, {pb, -1.0}}, right[1] = {{pb, 1.0}};
-  REQUIRE(cl.add_contact(left, pm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0)) == 0);
-  REQUIRE(cl.add_contact(middle, pm::ContactLaw::from_reference(2000.0, 1e-3, 2.5, 0.0)) == 1);
-  REQUIRE(cl.add_contact(right, pm::ContactLaw::from_reference(1000.0, 1e-3, 3.5, 0.0)) == 2);
-  REQUIRE(cl.prepare() == pm::Status::ok);
-  for (int k = 0; k < 3; ++k) cl.set_contact_compression(k, 1e-5);
-  a.bank.set_state(0, 0.0, 0.5);
-  b.bank.set_state(0, 0.0, -0.5);
-  const FailRun r = run_failing(cl, 4000, 1.0 / fs, [&](pm::Cluster<double>& cc, int) {
-    cc.external_bank_effort(ia, 0, 2.0);
-    cc.external_bank_effort(ibb, 0, -2.0);
-  });
-  INFO(r.failures << " failed steps, " << cl.contact_freezes() << " freezes, excess " << r.worst_excess
-                  << " of the bound, passivity " << r.min_passivity << ", audit gap " << r.audit_gap);
-  check_failing_run(r);
-  CHECK(cl.contact_freezes() > 0);
+}
+
+// contact-freeze D2: the freeze dissipates nothing, so damped stiff chains locked into a
+// period-2 orbit of the trapezoidal rule: every other step failed, the contacts' damping never
+// acted, and a fifth of the energy stayed kinetic (wall - m - m - m - wall of 10 mg bodies,
+// lambda 0.3 s/m, 20 N: 23 999 failed steps of 48 000, kinetic energy 1.19e-3 J of 5.33e-3 J).
+// The fallback now tries Gauss-Seidel sweeps first and takes their forces when every contact
+// is passive: they keep the laws' damping. The same chain of 1 mg bodies needs all 8 sweeps
+// (with 4 it locked in).
+TEST_CASE("damped stiff chains settle: the fallback keeps the laws' damping (contact-freeze D2)",
+          "[contact]") {
+  struct Case {
+    double mass;
+    long max_failures;  ///< measured 1 and 20
+  };
+  for (const Case cs : {Case{1e-5, 10}, Case{1e-6, 200}}) {
+    Chain chain(3, cs.mass, 20.0, 0.3, 48000.0);
+    const FailRun early = chain.run(4800);
+    const double ke_early = chain.kinetic() / chain.oc.cluster.energy();
+    const FailRun r = chain.run(19200);
+    const double ke_end = chain.kinetic() / chain.oc.cluster.energy();
+    pm::Cluster<double>& cl = chain.oc.cluster;
+    INFO("mass " << cs.mass << ": " << r.failures << " failed steps (" << cl.contact_fallback_sweeps()
+                 << " sweeps, " << cl.contact_freezes() << " freezes), kinetic / energy " << ke_early
+                 << " at 0.1 s, " << ke_end << " at 0.5 s");
+    CHECK(early.finite);
+    CHECK(r.finite);
+    CHECK(static_cast<long>(r.failures) <= cs.max_failures);
+    CHECK(ke_early < 1e-6);  // settled within 0.1 s: the period-2 orbit kept about 0.2
+    CHECK(ke_end < 1e-20);
+    CHECK(early.min_passivity > -1e-12);
+    CHECK(r.min_passivity > -1e-12);
+    CHECK(early.miscounted_steps + r.miscounted_steps == 0);
+  }
+}
+
+// contact-freeze D1 and D3: scenes of the review's passivity fuzz. With a junction that cancels
+// most of a row's admittance (amplification 3e8, 5e6 and 6e6 in the first three), the freeze
+// raised its regularization for every contact and kept the regularized compression of stiff
+// held ones: contact work of -1.1e-3, -0.17 and -5e-3 of the step scale on failed steps, the
+// energy 1e22 times its start in 104425, T4's double bound exceeded by 1.5e9, 8e30 and 1e13. The
+// regularization is now per row, refined up to 3 times with each force kept >= 0, and every
+// fallback force is checked before it is taken. The last three scenes catch freezes that are
+// wrong but still checked (regularization 1e-9 in 298; rigid rows put into the LCP in 276 and
+// 300367, where they created energy): those fail the check and fall to the glue or to no
+// verified candidate. The work floor -1e-7 is the banks' rounding of a 2.5 ug body tied to a
+// 0.8 kg one and pushed with 1.6e10 N (497: -1.5e-8).
+TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (contact-freeze D1, D3)",
+          "[contact]") {
+  const FzScene scenes[] = {
+      {497,
+       44100,
+       {{1, 0.26662803017306042, 0, 0, 1.3938143097166404, -15502280431.59157},
+        {1, 0.00010722350003020669, 0, 0, -0.39001665775781297, 0},
+        {0, 2.4656189886093521e-09, 5.1671262053025931e-09, 0.044830553321631494, -0.27759443866700934,
+         53.643319171807043},
+        {0, 0.75987977498197978, 57.882337204394766, 92224072.722698241, -0.27759443866700934, 0},
+        {0, 7.2539279784784141e-06, 2.3692557472195911e-07, 0.0656624652288091, 0, 0}},
+       {0, 2, 3, 0, 0},
+       {{{{2, 0.5}, {3, -0.5}, {-1, 0.0}}, 26050114008667.203, 2.401230380830194, 0, 0},
+        {{{2, -1}, {3, 1}, {-1, 0.0}}, 14000914.064784976, 1, 0, -4.1245296889518953e-05},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}},
+         2.7919054644075105e+20,
+         3.2415966514092944,
+         3.684892119801757e+20,
+         -0.00055521673852583411},
+        {{{2, -1}, {-1, 0.0}, {-1, 0.0}},
+         3.4259559429797135e+26,
+         3.8817463124331408,
+         5.2282724798681468e+26,
+         0},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}},
+         5.8204119244068471e+21,
+         2.7440420069787845,
+         0,
+         0.00056481051428871676},
+        {{{2, -1}, {3, 1}, {-1, 0.0}}, 3886987443044.9424, 1.8593919125615705, 0, 2.0797344177217627e-06},
+        {{{3, 3.0065229567026028}, {0, 2.2022280666088974}, {-1, 0.0}},
+         5.7052543040367016e+21,
+         2.5758237087355909,
+         0,
+         0},
+        {{{1, 1}, {0, -1}, {-1, 0.0}}, 850758679082.19849, 1, 1974890236817.3149, 0.00041756622171510842}},
+       1,
+       300},
+      {104425,
+       44100,
+       {{1, 4.5892328474020362e-09, 0, 0, -0.20460608549761394, 0},
+        {1, 4.0512172802102881e-06, 0, 0, -0.15952755605580957, -6313224912.3228922},
+        {0, 1.4033761406561609e-07, 9.1479503314473887e-07, 0.0011666554304423133, 0.46575100783263956,
+         0.020379660658726709}},
+       {1, 1, 0, 189208517.46551174, 0.035981271314427826},
+       {{{{1, -1}, {0, 1}, {-1, 0.0}}, 3.657539791422064e+17, 2.4611024322452089, 0, 0.00060293502123228673},
+        {{{2, -0.53669558216834112}, {1, 0.18202224567981887}, {-1, 0.0}},
+         3.8123327158171776e+17,
+         2.6409613448259766,
+         0,
+         -4.8669701552140238e-05},
+        {{{2, 0.55004414099184651}, {-1, 0.0}, {-1, 0.0}},
+         3368331444329624.5,
+         2.3366985028820575,
+         0,
+         -1.9561977062536454e-07},
+        {{{1, -1}, {0, 1}, {-1, 0.0}},
+         1.1127276578984562e+24,
+         2.9947182112424473,
+         1.484595638958396e+22,
+         2.2910075735645538e-06},
+        {{{0, -1.1402325529431592}, {2, 3.5032650340755906}, {1, -0.11475827298797141}},
+         2.0802987025805554e+23,
+         3.3011533800219581,
+         5.6733587475217868e+20,
+         -2.7175147212032164e-07},
+        {{{2, -2.246981141318813}, {0, 1.7701009356012436}, {-1, 0.0}},
+         4227294116414.2075,
+         2.5,
+         0,
+         2.3024357213518309e-06},
+        {{{2, -2.246981141318813}, {0, 1.7701009356012436}, {-1, 0.0}},
+         112.00443625496507,
+         1,
+         0,
+         -0.00015061216995402546}},
+       1,
+       285},
+      {302251,
+       22050,
+       {{0, 0.0052759680052958703, 0.0043964648579623558, 32.263619564162205, -0.30809259825175833,
+         -9.5584726286587003},
+        {1, 1.5316346291006615e-09, 0, 0, -0.58556871582804204, 0},
+        {1, 1.8932521657441007e-07, 0, 0, 0.02093912087088113, 4527074.4422386624}},
+       {1, 2, 1, 658618.61421813385, 382.8886600328176},
+       {{{{1, 0.91597368152684344}, {0, -1.4857593497576345}, {-1, 0.0}},
+         2.6423354242605619e+17,
+         3.8006682999399573,
+         1.0248532086854222e+17,
+         0},
+        {{{1, 0.84004811237437993}, {-1, 0.0}, {-1, 0.0}},
+         1495612024.8175015,
+         2.2938182840667798,
+         201909127.42069131,
+         6.6158448894116615e-07},
+        {{{2, -1}, {-1, 0.0}, {-1, 0.0}},
+         5.1591796803667418e+17,
+         3.2173174383097467,
+         1.1666597168464655e+18,
+         0},
+        {{{1, -1}, {0, 1}, {-1, 0.0}},
+         7172516800.5511684,
+         2.7124889721286252,
+         401949012.88756692,
+         4.6577022310047295e-06},
+        {{{2, 1}, {1, -1}, {-1, 0.0}},
+         1.2230328978013442e+17,
+         3.066190193907901,
+         3.1474957112339494e+17,
+         8.4508678236518988e-05},
+        {{{1, -1}, {0, 1}, {-1, 0.0}}, 7652.6199824271816, 1, 10800.686767104937, 2.4341093062091412e-08},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}}, 1.5354212829574249e+18, 2.5, 0, 0},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}}, 598266084361525, 3.2423119164459635, 0, 4.5516554804338615e-05}},
+       1,
+       234},
+      {298,
+       22050,
+       {{0, 3.493726054430523e-09, 1.0954030499894706e-08, 0.001791966017060593, 3.2198655824762752, 0},
+        {1, 2.0843330805989651e-07, 0, 0, -0.80318588836588278, 0},
+        {0, 0.0013377165740339194, 0.0004663376309150067, 1182.2494198685108, -0.13453960086956571, 0},
+        {1, 4.9952288561109224e-05, 0, 0, -0.11233139846909769, -3.519029386533592}},
+       {1, 1, 3, 105953212.3048521, 0.025610076728769273},
+       {{{{0, -0.47809983282675589}, {-1, 0.0}, {-1, 0.0}},
+         259.25485555739812,
+         1.2247005254282379,
+         1.9883772713685777,
+         1.4881820542292115e-07},
+        {{{2, 1}, {-1, 0.0}, {-1, 0.0}},
+         1.7588841671904069e+18,
+         2.4799584813815589,
+         1.1675715997475899e+18,
+         0},
+        {{{0, -0.23904991641337794}, {-1, 0.0}, {-1, 0.0}},
+         513208853835885.94,
+         3.0745884879682115,
+         1196717410154781,
+         -3.8651579538819393e-06},
+        {{{2, -1}, {-1, 0.0}, {-1, 0.0}},
+         8722930527.5908623,
+         1.5,
+         2217829173.0935297,
+         1.8557964756251621e-07},
+        {{{0, -0.47809983282675589}, {-1, 0.0}, {-1, 0.0}},
+         1653897.0472516725,
+         1,
+         27594.922501453279,
+         -1.9288638227090158e-06},
+        {{{2, -1}, {1, 1}, {-1, 0.0}},
+         5622903036439263,
+         1.8215607649413399,
+         28103768556932.977,
+         8.8335111712618293e-07},
+        {{{3, -1}, {0, 1}, {-1, 0.0}}, 10590167544.273512, 2.4714502232488611, 19266087288.290051, 0},
+        {{{3, -1}, {2, 1}, {-1, 0.0}},
+         797564415324897.88,
+         1.6212691734140385,
+         2202066430452639.2,
+         -1.0662530595380215e-06}},
+       0,
+       20},
+      {276,
+       22050,
+       {{1, 0.00024772206840182779, 0, 0, 0.006970172650206879, 0},
+        {0, 2.2532491261514101e-08, 2.7110829481394588e-08, 0.1528194597314278, 0.35156866210770149,
+         -133.45396248209082},
+        {1, 4.1895779658466122e-05, 0, 0, 0.35156866210770149, 0},
+        {1, 9.0191921294417335e-07, 0, 0, 0, 0}},
+       {0, 2, 1, 0, 0},
+       {{{{0, 1}, {-1, 0.0}, {-1, 0.0}}, 150049976412.30753, 1.2541384700337987, 0, -1.5677631789743637e-07},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}},
+         7.8881124561425293e+17,
+         2.3609071946670879,
+         1318645209986036.8,
+         -9.4159945083378934e-06},
+        {{{2, 1}, {1, -1}, {-1, 0.0}}, 90376653681.572235, 2.2046909850069172, 0, 0},
+        {{{2, 1}, {1, -1}, {-1, 0.0}},
+         149789336499610.88,
+         2.1891340204059522,
+         486846486192.09302,
+         4.7780317446525866e-07},
+        {{{0, 0.5}, {-1, 0.0}, {-1, 0.0}},
+         3.0042319883245584e+20,
+         2.6330766675330839,
+         0,
+         2.7639814486559585e-05}},
+       1,
+       257},
+      {300367,
+       48000,
+       {{1, 2.1083218376790375e-08, 0, 0, 0.030307325304676162, -0.0019105922444172235},
+        {0, 1.899262715215139e-09, 1.8482207654873044e-07, 0.0012258911863024375, -0.00036522806577694356, 0},
+        {0, 2.9249964744664812e-05, 0.089451478425327524, 990.60064357060423, -0.00036522806577694356,
+         6.9959103127565164e-07}},
+       {0, 2, 1, 0, 0},
+       {{{{1, 0.13762284979264514}, {-1, 0.0}, {-1, 0.0}}, 24728590986.29047, 1, 0, 1.515714176146658e-06},
+        {{{2, 1}, {-1, 0.0}, {-1, 0.0}},
+         1.1341824085206273e+21,
+         3.7417917497895772,
+         0,
+         -6.3640650419862169e-06},
+        {{{1, -1}, {2, 1}, {-1, 0.0}}, 23293638351.760101, 2.0852857529027706, 64413478.058799751, 0},
+        {{{2, -1}, {0, 1}, {-1, 0.0}}, 4107.2799637694015, 1.3648889768297012, 2578.9330065985864, 0},
+        {{{2, -1}, {1, 1}, {-1, 0.0}}, 15375342795.1768, 2.5973269015533438, 0, -8.982311509683601e-06},
+        {{{2, -0.5}, {1, 0.5}, {-1, 0.0}}, 15000649.824827351, 1.4044998905442552, 2322319.9477975871, 0},
+        {{{2, 1}, {0, -1}, {-1, 0.0}},
+         3075729320519.2715,
+         2.5753397395146251,
+         24990337161.304737,
+         -2.2900570531549189e-07},
+        {{{2, -1}, {-1, 0.0}, {-1, 0.0}}, 1187412953.8759456, 1.5, 0, 0}},
+       1,
+       303},
+  };
+  for (const FzScene& sc : scenes) {
+    const FzRun r = run_fuzz_scene(sc, 2000);
+    INFO("scene " << sc.seed << ": " << r.failures << " failed steps (" << r.sweeps << " sweeps, "
+                  << r.freezes << " freezes, " << r.glues << " glues, " << r.unverified
+                  << " unverified), worst work " << r.min_work_failed << " of the step scale, excess "
+                  << r.worst_excess << " of T4's bound");
+    CHECK(r.finite);
+    CHECK(r.failures > 100);
+    CHECK(r.worst_excess < 1.0);
+    CHECK(r.min_work_failed > -1e-7);
+    // A contact held by the rigid junction keeps its law in the fallback (497: 3 such rows).
+    CHECK(r.rigid_misses == 0);
+    if (sc.seed == 497) CHECK(r.rigid_rows == 3);
+    // Every failed step took a checked force (104425's unverified steps sit at -1e-12 to -1e-9
+    // of the scale, the precision of its predicted motion).
+    if (sc.seed != 104425) CHECK(r.glues + r.unverified <= r.failures / 20);
+  }
 }
 
 /// A rigid body of `mass` pushed by `push_n` into a lossless wall from_reference(f1, 1 mm,
