@@ -250,6 +250,28 @@ TEST_CASE("CBString::prepare refuses an indefinite Craig-Bampton mass matrix", "
   os.str.set_boundary(m_bb, k_bb);
   CHECK(os.str.prepare() == pm::Status::ok);
   CHECK(oc.cluster.prepare() == pm::Status::ok);
+  // sleep-cb D5: every modal mass must be positive. Mode 0 with its mass negated (y0, and so
+  // Y0, the residual mass and Z, unchanged) lowers sum M_qb,n^2 / m_n, so the Schur test
+  // passes it: only the mass check refuses it. A zero mass is refused as well.
+  pm::ModeCoeffs c0;
+  REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(s, 1), pm::string_mode_decay(s, 1),
+                                   0.5 * pm::string_mu(s) * s.length_m, fs, c0) == pm::Status::ok);
+  REQUIRE(c0.mass == bank.mass(0));  // the mode configure_cb_string set
+  pm::ModeCoeffs bad = c0;
+  bad.mass = -c0.mass;
+  os.str.bank().set_mode(0, bad);
+  CHECK(os.str.prepare() == pm::Status::unstable);
+  CHECK(os.str.schur_mass() > pm::CBString<double>::kSchurTolerance * m_bb);  // the Schur test passes it
+  CHECK(os.str.residual_mass() > 0.0);
+  CHECK(os.str.Z() > 0.0);
+  CHECK(oc.cluster.prepare() == pm::Status::unstable);
+  CHECK_FALSE(oc.cluster.prepared());
+  bad.mass = 0.0;
+  os.str.bank().set_mode(0, bad);
+  CHECK(os.str.prepare() == pm::Status::unstable);
+  os.str.bank().set_mode(0, c0);
+  CHECK(os.str.prepare() == pm::Status::ok);
+  CHECK(oc.cluster.prepare() == pm::Status::ok);
 }
 
 // conf04, conf09, conf20: an exactly sized arena must be enough, including for a string
@@ -620,6 +642,177 @@ TEST_CASE("add_string validates its arguments and step() does nothing until prep
   CHECK(audit2.max_rel_error < 1e-12);
 }
 
+// sleep-cb D1: prepare() clears prepared() before anything else, so a re-prepare that fails
+// leaves step() a no-op even after an earlier prepare succeeded. Component changes
+// (CBString::set_boundary, ModalBank::set_mode) do not reach the cluster, so that is the
+// only guard: without it a string made indefinite kept stepping on the half-rebuilt plan,
+// with a per-step error of 0.9996 and its energy rising from 3e-12 to 1.9e-8 J in 0.1 s.
+TEST_CASE("a failed re-prepare leaves the cluster unprepared, and step() does nothing", "[cluster][cb]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> host(1, 1, fs);
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(1e-6, fs, hc) == pm::Status::ok);  // a light free mass
+  host.bank.set_mode(0, hc);
+  host.bank.set_weight(0, 0, 1.0);
+  host.bank.prepare();
+  const pm::StringPhysics s = ideal_string(220.0, 0.6);
+  pmtest::OwnedString<double> os(pm::string_mode_count(s, fs), 1, fs);
+  const double pos[1] = {0.3};
+  REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  REQUIRE(cl.add_bank(&host.bank) == 0);
+  REQUIRE(cl.add_string(&os.str, 0, 0, 1.0) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pmtest::AuditRun<double> audit;
+  for (int k = 0; k < 480; ++k) {
+    if (k == 0) cl.external_string_effort(0, 0, 1e-3);
+    audit.step(cl, 1e-30);
+  }
+  REQUIRE(audit.max_rel_error < 1e-12);
+  // Make the string indefinite (S = -D/2 < 0, as in the CBString::prepare test): the
+  // re-prepare fails in CBString::prepare, after the cluster's plan was built once.
+  const double m_bb = os.str.boundary_mass(), k_bb = os.str.boundary_stiffness();
+  const double slack = os.str.residual_mass() - os.str.schur_mass();
+  os.str.set_boundary(m_bb - os.str.schur_mass() - 0.5 * slack, k_bb);
+  CHECK(cl.prepare() == pm::Status::unstable);
+  CHECK_FALSE(cl.prepared());
+  const double e_frozen = cl.energy();
+  const double host_v = host.bank.velocity(0), mode_v = os.str.bank().velocity(0), v_b = os.str.v_b();
+  for (int k = 0; k < 480; ++k) {
+    cl.step<true>();
+    CHECK(cl.last_audit().gross_work == 0.0);
+    CHECK(cl.last_audit().dissipated == 0.0);
+  }
+  CHECK(cl.energy() == e_frozen);
+  CHECK(host.bank.velocity(0) == host_v);
+  CHECK(os.str.bank().velocity(0) == mode_v);
+  CHECK(os.str.v_b() == v_b);
+  // Restored, it prepares again and runs on exactly.
+  os.str.set_boundary(m_bb, k_bb);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pmtest::AuditRun<double> audit2;
+  for (int k = 0; k < 480; ++k) audit2.step(cl, 1e-30);
+  CHECK(host.bank.velocity(0) != host_v);
+  CHECK(audit2.max_rel_error < 1e-12);
+}
+
+// sleep-cb D3, integration D2: components whose init failed (an arena too small) reported
+// ports() >= 1, so add_bank and add_string accepted them and prepare() dereferenced their
+// empty storage (SEGV in ModalBank::prepare). They are uninitialized now; and a component
+// whose re-init fails after it was added makes prepare() return not_ready.
+TEST_CASE("a bank or string whose init failed is refused, also after it was added", "[cluster][arena]") {
+  const double fs = 48000.0;
+  const pm::StringPhysics s = ideal_string(220.0, 0.6);
+  const int N = pm::string_mode_count(s, fs);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  // One cache line short: the bank's last array fails.
+  pm::HeapArena bank_arena(pm::ModalBank<double>::required_bytes(8, 2) - pm::Arena::kAlign);
+  pm::ModalBank<double> failed_bank;
+  REQUIRE(failed_bank.init(bank_arena, 8, 2, fs) == pm::Status::out_of_memory);
+  CHECK(cl.add_bank(&failed_bank) == -1);
+  // A string one cache line short fails in its boundary arrays (after its bank fitted); one
+  // short of the boundary arrays plus a line fails in its bank. Either way the string and
+  // its bank are left uninitialized, also when the failed init follows a successful one.
+  const std::size_t need = pm::CBString<double>::required_bytes(N, 1);
+  const std::size_t boundary = need - pm::ModalBank<double>::required_bytes(N, 2);
+  for (const bool reinit : {false, true}) {
+    for (const std::size_t shortfall : {pm::Arena::kAlign, boundary + pm::Arena::kAlign}) {
+      INFO("arena " << shortfall << " bytes short" << (reinit ? ", after a successful init" : ""));
+      pm::HeapArena full(need), arena(need - shortfall);
+      pm::CBString<double> failed;
+      if (reinit) REQUIRE(failed.init(full, N, 1, fs) == pm::Status::ok);
+      REQUIRE(failed.init(arena, N, 1, fs) == pm::Status::out_of_memory);
+      CHECK_FALSE(failed.initialized());
+      CHECK_FALSE(failed.bank().initialized());
+      CHECK(failed.interior_ports() == 0);
+      CHECK(failed.prepare() == pm::Status::not_ready);
+      CHECK(cl.add_string(&failed) == -1);
+    }
+  }
+  // An invalid argument leaves the string and its bank uninitialized, also after an
+  // earlier successful init, and touches no arena memory (INT_MAX interior ports must
+  // not overflow on the way to the bank's port count).
+  struct Bad {
+    int modes, interior;
+    double fs;
+  };
+  pm::HeapArena arena(need);
+  pm::CBString<double> str;
+  for (const Bad b : {Bad{N, -1, fs}, Bad{N, pm::CBString<double>::kMaxInterior + 1, fs},
+                      Bad{N, std::numeric_limits<int>::max(), fs}, Bad{0, 1, fs}, Bad{N, 1, 0.0},
+                      Bad{N, 1, std::numeric_limits<double>::infinity()}}) {
+    INFO("modes " << b.modes << ", interior ports " << b.interior << ", fs " << b.fs);
+    arena.reset();
+    REQUIRE(str.init(arena, N, 1, fs) == pm::Status::ok);
+    REQUIRE(str.initialized());
+    const std::size_t used = arena.used();
+    CHECK(str.init(arena, b.modes, b.interior, b.fs) == pm::Status::invalid_argument);
+    CHECK_FALSE(str.initialized());
+    CHECK_FALSE(str.bank().initialized());
+    CHECK(str.interior_ports() == 0);
+    CHECK(arena.used() == used);
+    CHECK(cl.add_string(&str) == -1);
+  }
+  // Initializing a string's bank on its own does not initialize the string, fresh or after
+  // a failed string init (whose flag is set only when the string's own init succeeds).
+  pm::HeapArena bank_only(pm::ModalBank<double>::required_bytes(N, 2));
+  for (const bool after_failed_init : {false, true}) {
+    INFO((after_failed_init ? "after a failed string init" : "fresh string"));
+    pm::HeapArena full(need), short_arena(need - pm::Arena::kAlign);
+    pm::CBString<double> half;
+    if (after_failed_init) {
+      REQUIRE(half.init(full, N, 1, fs) == pm::Status::ok);
+      REQUIRE(half.init(short_arena, N, 1, fs) == pm::Status::out_of_memory);
+    }
+    bank_only.reset();
+    REQUIRE(half.bank().init(bank_only, N, 2, fs) == pm::Status::ok);
+    CHECK_FALSE(half.initialized());
+    CHECK(half.prepare() == pm::Status::not_ready);
+    CHECK(cl.add_string(&half) == -1);
+  }
+  CHECK_FALSE(cl.prepared());
+  // Valid components, added and prepared, then re-initialized from an arena that is too
+  // small: the next prepare() refuses the cluster, and step() stays a no-op.
+  pmtest::OwnedBank<double> host(1, 1, fs);
+  set_physical_mode(host.bank, 0.02, 0.0, 2e5, fs);
+  pmtest::OwnedString<double> os(N, 1, fs);
+  const double pos[1] = {0.3};
+  REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
+  REQUIRE(cl.add_bank(&host.bank) == 0);
+  REQUIRE(cl.add_string(&os.str, 0, 0, 1.0) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pm::HeapArena tiny(pm::Arena::kAlign);
+  REQUIRE(host.bank.init(tiny, 1, 1, fs) == pm::Status::out_of_memory);
+  CHECK(cl.prepare() == pm::Status::not_ready);
+  CHECK_FALSE(cl.prepared());
+  cl.step<true>();
+  CHECK(cl.last_audit().gross_work == 0.0);
+  // Re-initialized properly, the host prepares again; then the string's re-init fails.
+  host.arena->reset();
+  REQUIRE(host.bank.init(*host.arena, 1, 1, fs) == pm::Status::ok);
+  set_physical_mode(host.bank, 0.02, 0.0, 2e5, fs);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(os.str.init(tiny, N, 1, fs) == pm::Status::out_of_memory);
+  CHECK_FALSE(os.str.initialized());
+  CHECK(cl.prepare() == pm::Status::not_ready);
+  CHECK_FALSE(cl.prepared());
+  // Re-initialized properly, the string prepares again; then a re-init of its bank alone
+  // fails, and the string reports that too (its prepare would read the bank's empty Y0).
+  os.arena->reset();
+  REQUIRE(os.str.init(*os.arena, N, 1, fs) == pm::Status::ok);
+  REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(os.str.bank().init(tiny, N, 2, fs) == pm::Status::out_of_memory);
+  CHECK_FALSE(os.str.initialized());
+  CHECK(os.str.prepare() == pm::Status::not_ready);
+  CHECK(cl.prepare() == pm::Status::not_ready);
+  CHECK_FALSE(cl.prepared());
+}
+
 // disp01, disp02: v_b = w f_h holds only step to step. Moving a host directly (set_state,
 // clear) or resetting a boundary breaks it, and the next step snapped the boundary with
 // energy no audit reported; sync_boundaries (also run by prepare) re-establishes it.
@@ -725,6 +918,102 @@ TEST_CASE("sleep is refused on string banks, hosts and banks with a rigid port",
   CHECK_FALSE(locked_slept);
   CHECK(bar_sleeps >= 1);
   CHECK(audit.max_rel_error < 1e-12);
+}
+
+// sleep-cb D0: the host rule on its own. The board above is also on the rigid junction, so
+// the rigid-port rule refused it whatever the host rule did. The M2 key (StringKey) has no
+// rigid junction: a lumped board hosts both polarizations of a string, and a hammer reaches
+// them through a felt contact. With the host rule removed, its board slept under ringing
+// strings and the balance broke by 2.5e-3 per step. Here: the key's board refuses sleep
+// before the first prepare (prepare() returns invalid_argument) and after it (set_sleep
+// does), also while a later topology change leaves the cluster unprepared; a plain bank
+// that becomes a host is refused at the next prepare; the hammer, on a contact only, may
+// sleep and is woken by the set_state that throws it, as StringKey::strike does.
+TEST_CASE("sleep is refused on a host with no rigid port, as in the M2 key", "[cluster][sleep]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> board(1, 1, fs), hammer(1, 1, fs), spare(1, 1, fs);
+  set_physical_mode(board.bank, 0.02, 500.0, 2.0e5, fs);  // StringKey's default lumped board
+  set_physical_mode(spare.bank, 0.05, 2.0, 2.0e4, fs);    // a plain bank until it hosts a string
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(8e-3, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  hammer.bank.prepare();
+  pm::StringPhysics sp = ideal_string(262.0, 0.62);
+  sp.b1 = 3.0;
+  const int modes = pm::string_mode_count(sp, fs);
+  pmtest::OwnedString<double> vert(modes, 1, fs), horiz(modes, 1, fs), extra(modes, 1, fs);
+  const double pos[1] = {0.125};
+  for (pm::CBString<double>* str : {&vert.str, &horiz.str, &extra.str})
+    REQUIRE(pm::configure_cb_string(*str, sp, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 3, .strings = 3, .ports = 3, .junctions = 0, .contacts = 1, .terms = 3, .host_ports = 2}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank), ix = cl.add_bank(&spare.bank);
+  const int iv = cl.add_string(&vert.str, ib, 0, 1.0);
+  const int iz = cl.add_string(&horiz.str, ib, 0, std::sqrt(0.1));
+  REQUIRE(iv == 0);
+  REQUIRE(iz == 1);
+  const double theta = std::atan2(0.05, 0.95);  // StringKey's 95/5 force split
+  const pm::Term felt[3] = {{cl.bank_port(ih, 0), 1.0},
+                            {cl.string_port(iv, 0), -std::cos(theta)},
+                            {cl.string_port(iz, 0), -std::sin(theta)}};
+  REQUIRE(cl.add_contact(felt, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
+  const double e_sleep = 1e-10;
+  // Before the first prepare nothing is locked: set_sleep accepts, and prepare() refuses.
+  REQUIRE(board.bank.set_sleep(e_sleep) == pm::Status::ok);
+  CHECK(cl.prepare() == pm::Status::invalid_argument);
+  CHECK_FALSE(cl.prepared());
+  REQUIRE(board.bank.set_sleep(0.0) == pm::Status::ok);
+  REQUIRE(hammer.bank.set_sleep(e_sleep) == pm::Status::ok);  // a contact port only: allowed
+  REQUIRE(spare.bank.set_sleep(e_sleep) == pm::Status::ok);   // no string, no junction: allowed
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  CHECK(board.bank.sleep_locked());
+  CHECK(board.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  CHECK(board.bank.set_sleep(e_sleep, 0.0) == pm::Status::invalid_argument);
+  CHECK_FALSE(board.bank.sleep_enabled());
+  CHECK(vert.str.bank().sleep_locked());
+  CHECK(horiz.str.bank().sleep_locked());
+  CHECK_FALSE(hammer.bank.sleep_locked());
+  CHECK_FALSE(spare.bank.sleep_locked());
+  // A string attached to the plain bank makes it a host. The cluster is unprepared until the
+  // next prepare(); the board stays locked meanwhile, and the new host, with sleep enabled,
+  // makes that prepare() fail.
+  REQUIRE(cl.add_string(&extra.str, ix, 0, 1.0) == 2);
+  CHECK_FALSE(cl.prepared());
+  CHECK(board.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  CHECK(cl.prepare() == pm::Status::invalid_argument);
+  CHECK_FALSE(cl.prepared());
+  REQUIRE(spare.bank.set_sleep(0.0) == pm::Status::ok);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  CHECK(spare.bank.sleep_locked());
+  CHECK(spare.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  CHECK(board.bank.sleep_locked());
+  CHECK(board.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  // Play the key: the hammer falls asleep at rest, set_state throws it (and wakes it), it
+  // strikes both polarizations and rebounds. The hosts never sleep, and every step balances.
+  cl.set_contact_compression(0, -1e-3);
+  const int throw_at = static_cast<int>(0.1 * fs);
+  pmtest::AuditRun<double> audit;
+  bool hammer_slept = false, host_slept = false;
+  int first_contact = -1;
+  for (int k = 0; k < static_cast<int>(0.4 * fs); ++k) {
+    if (k == throw_at) {
+      hammer_slept = hammer.bank.asleep();
+      hammer.bank.set_state(0, 0.0, 2.0);
+      CHECK_FALSE(hammer.bank.asleep());
+    }
+    audit.step(cl, 1e-30);
+    if (first_contact < 0 && cl.contact_state(0).force > 0.0) first_contact = k;
+    host_slept = host_slept || board.bank.asleep() || spare.bank.asleep();
+  }
+  CHECK(hammer_slept);
+  CHECK(first_contact > throw_at);
+  CHECK(first_contact < throw_at + 48);  // a 1 mm gap at 2 m/s: 0.5 ms
+  CHECK(board.bank.energy() > 0.0);
+  CHECK_FALSE(host_slept);
+  CHECK(audit.max_rel_error < 1e-12);
+  CHECK(cl.newton_failures() == 0);
 }
 
 // Decision 4 of the sleep fix: the T3 audit through sleep and wake. Allowed banks: a

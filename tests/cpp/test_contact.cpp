@@ -20,26 +20,27 @@
 namespace {
 
 constexpr double kT = 1.0 / 48000.0;
+constexpr double kEpsD = std::numeric_limits<double>::epsilon();
 
 /// |F - Phi(x(F))| of the scalar problem F = Phi(d0, d0 + ddf - h F).
-double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+double contact_residual(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
   double phi = 0.0;
   double dphi = 0.0;
-  law.force(d0, d0 + ddf - h * F, kT, phi, dphi);
+  law.force(d0, d0 + ddf - h * F, T, phi, dphi);
   return std::fabs(F - phi);
 }
 
 /// The scalar root by bisection of the increasing R(F) on [0, Phi(d0 + ddf)], to the last bit.
-double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h) {
+double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h, double T = kT) {
   double hi = 0.0;
   double dphi = 0.0;
-  law.force(d0, d0 + ddf, kT, hi, dphi);
+  law.force(d0, d0 + ddf, T, hi, dphi);
   double lo = 0.0;
   for (int i = 0; i < 2000; ++i) {
     const double mid = 0.5 * (lo + hi);
     if (mid <= lo || mid >= hi) break;
     double phi = 0.0;
-    law.force(d0, d0 + ddf - h * mid, kT, phi, dphi);
+    law.force(d0, d0 + ddf - h * mid, T, phi, dphi);
     if (mid - phi > 0.0)
       hi = mid;
     else
@@ -50,12 +51,18 @@ double bisection_root(const pm::ContactLaw& law, double d0, double ddf, double h
 
 /// A converged result must be a root: residual within 1e-9 of the force, or within 4x the
 /// residual of the bisection root (the precision floor: evaluation noise times 1 + kappa).
-bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
-  const double ref = bisection_root(law, d0, ddf, h);
+bool is_root(const pm::ContactLaw& law, double d0, double ddf, double h, double F, double T = kT) {
+  const double ref = bisection_root(law, d0, ddf, h, T);
   const double allowed =
-      std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), 4.0 * contact_residual(law, d0, ddf, h, ref));
-  return contact_residual(law, d0, ddf, h, F) <= allowed &&
+      std::fmax(1e-9 * std::fmax(F, pm::kContactTinyForce), 4.0 * contact_residual(law, d0, ddf, h, ref, T));
+  return contact_residual(law, d0, ddf, h, F, T) <= allowed &&
          std::fabs(F - ref) <= 1e-8 * std::fmax(ref, pm::kContactTinyForce);
+}
+
+/// The work F dd - (V(d0 + dd) - V(d0)) of a scalar solve's force at the motion it causes.
+double scalar_work(const pm::ContactLaw& law, double d0, double ddf, double h, double F) {
+  const double x = d0 + ddf - h * F;
+  return F * (x - d0) - (law.potential(x) - law.potential(d0));
 }
 
 /// Checks after every step of a double run with contacts.
@@ -119,6 +126,95 @@ void check_contact_run(const ContactRun& r) {
   CHECK(r.bad_inactive == 0);
   CHECK(r.max_replay_error < 1e-8);
   CHECK(r.active_steps > 0);
+}
+
+/// Contact c's joint residual |G_c| = |F_c - Phi_c(x_c)| rebuilt from its ContactState (the
+/// scalar problem given the other contacts' final forces), over the cluster's tolerance
+/// 1e-9 F_c + 8 eps Phi_c' x_scale: above 1 misses it.
+double rebuilt_residual(const pm::Cluster<double>& cl, int c, double T) {
+  const pm::ContactState& st = cl.contact_state(c);
+  const double d0 = st.start_compression;
+  const double x = d0 + st.free_increment - st.half_T_b * st.force;
+  double phi = 0.0, dphi = 0.0;
+  if (d0 > 0.0 || x > 0.0) cl.contact_law(c).force(d0, x, T, phi, dphi);
+  const double x_scale = std::fabs(d0) + std::fabs(st.free_increment) + st.half_T_b * std::fabs(st.force);
+  const double tol =
+      1e-9 * std::fmax(std::fabs(st.force), pm::kContactTinyForce) + 8.0 * kEpsD * dphi * x_scale;
+  return std::fabs(st.force - phi) / tol;
+}
+
+/// Checks after every step of a double run whose contact solve may fail.
+struct FailRun {
+  std::uint64_t failures = 0;  ///< newton_failures over the run
+  long missed_steps = 0;       ///< steps whose rebuilt joint residual misses the tolerance
+  /// Steps counted as failed whose residual meets the tolerance, or the other way round.
+  long miscounted_steps = 0;
+  bool finite = true;
+  /// max (E - E0 - W) / (1e-9 (E0 + W+) + 100 eps sum G): T4's double energy bound, < 1
+  double worst_excess = 0.0;
+  /// Most negative per-contact F dd - (V(d+) - V(d)), computed here from the law's potential
+  /// and the contact's states, over the step scale: the contacts' passivity, failed or not.
+  double min_passivity = 0.0;
+  /// max |audit's per-contact minimum - the one computed here| over the step scale.
+  double audit_gap = 0.0;
+};
+
+/// Run n steps at time step T; push(cl, k) adds step k's external efforts.
+template <class Push>
+FailRun run_failing(pm::Cluster<double>& cl, int n, double T, Push push) {
+  FailRun r;
+  const double e0 = cl.energy();
+  double work = 0.0, gross = 0.0, prev_gross = 0.0;
+  std::uint64_t counted = cl.newton_failures();
+  for (int k = 0; k < n; ++k) {
+    push(cl, k);
+    const double eb = cl.energy();
+    cl.step<true>();
+    const double ea = cl.energy();
+    const pm::ClusterAudit& au = cl.last_audit();
+    if (!std::isfinite(ea) || !std::isfinite(au.ext_work)) {
+      r.finite = false;
+      break;
+    }
+    work += au.ext_work;
+    gross += au.gross_work;
+    const double scale = std::fmax(std::fmax(std::fmax(eb, ea), std::fabs(au.ext_work) + au.dissipated),
+                                   std::fmax(std::fmax(au.gross_work, prev_gross), 1e-30));
+    prev_gross = au.gross_work;
+    const double allowed = 1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * kEpsD * gross + 1e-300;
+    r.worst_excess = std::fmax(r.worst_excess, (ea - e0 - work) / allowed);
+    bool missed = false;
+    double w_min = 0.0;
+    for (int c = 0; c < cl.contacts(); ++c) {
+      const pm::ContactState& st = cl.contact_state(c);
+      const pm::ContactLaw& law = cl.contact_law(c);
+      const double d0 = st.start_compression, d1 = st.compression;
+      const double w = st.force * (d1 - d0) - (law.potential(d1) - law.potential(d0));
+      w_min = c == 0 ? w : std::fmin(w_min, w);
+      missed = missed || rebuilt_residual(cl, c, T) > 1.0;
+    }
+    r.min_passivity = std::fmin(r.min_passivity, w_min / scale);
+    r.audit_gap = std::fmax(r.audit_gap, std::fabs(au.contact_actual_dissipated_min - w_min) / scale);
+    const bool failed = cl.newton_failures() != counted;
+    counted = cl.newton_failures();
+    r.missed_steps += missed ? 1 : 0;
+    r.miscounted_steps += failed != missed ? 1 : 0;
+  }
+  r.failures = cl.newton_failures();
+  return r;
+}
+
+/// A scene that fails some steps: finite, under T4's double bound, every contact passive on
+/// every step (computed independently, and the audit agreeing), and newton_failures counting
+/// exactly the steps whose joint residual misses the tolerance.
+void check_failing_run(const FailRun& r) {
+  CHECK(r.finite);
+  CHECK(r.failures > 0);
+  CHECK(r.worst_excess < 1.0);
+  CHECK(r.min_passivity > -1e-12);
+  CHECK(r.audit_gap < 1e-12);
+  CHECK(r.miscounted_steps == 0);
+  CHECK(static_cast<long>(r.failures) == r.missed_steps);
 }
 
 }  // namespace
@@ -256,12 +352,94 @@ TEST_CASE("solve_contact: an overflowing log-x step bisects instead of convergin
   CHECK(contact_residual(law, d0, ddf, h, s.force) <= 1e-9 * s.force);
 }
 
+// The step test alone accepted two kinds of false convergence, which the slope gate and the
+// root-side test now keep the solver from reaching (so no solve_contact input reaches them):
+// a log-x step that overflowed to -inf (inf <= 1e-9 inf held), and a tiny log-x step far from
+// the root, crawling toward x = 0+. The predicate is tested directly.
+TEST_CASE("solve_contact: the step-convergence predicate and its confirmation (conf11, conf13)",
+          "[contact]") {
+  constexpr double tol = 1e-9;
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+  // Near a root, |r| = (1 + kappa) |step|: a step of 1e-11 at f = 10 with kappa = 3.
+  CHECK(pm::solve_contact_step_converged(10.0, 10.0 - 1e-11, 4e-11, 3.0, tol));
+  CHECK(pm::solve_contact_step_converged(10.0, 10.0, 0.0, 3.0, tol));
+  // conf13: the step overflowed to -inf (or NaN) with a residual small enough to pass alone.
+  CHECK_FALSE(pm::solve_contact_step_converged(83.3, -inf, 1e-9, 3.0, tol));
+  CHECK_FALSE(pm::solve_contact_step_converged(83.3, inf, 1e-9, 3.0, tol));
+  CHECK_FALSE(pm::solve_contact_step_converged(83.3, nan, 1e-9, 3.0, tol));
+  // conf11: a log-x step of 1e-12 of the force while the residual is 35% of it.
+  CHECK_FALSE(pm::solve_contact_step_converged(0.069, 0.069 * (1.0 + 1e-12), -0.037, 0.5, tol));
+  // A step above rel_tol of the force is not converged, whatever the residual.
+  CHECK_FALSE(pm::solve_contact_step_converged(10.0, 10.0 + 1e-6, 0.0, 3.0, tol));
+  // The confirmation test bounds the error itself (R' >= 1, so |f - F*| <= |r|): rel_tol of
+  // the force plus the rounding of x times Phi'.
+  CHECK(pm::solve_contact_confirmed(1.5e-7, 1.4e-16, 1.0, 1e-3, tol));
+  CHECK(pm::solve_contact_confirmed(1.5e-7, 1e-17, 1e9, 1e-2, tol));  // 8 eps Phi' x = 1.8e-8 N
+  CHECK_FALSE(pm::solve_contact_confirmed(1.5e-7, -5.15e-4, 2.6e9, 2e-2, tol));
+  CHECK_FALSE(pm::solve_contact_confirmed(1.5e-7, 1e-15, 0.0, 1e-3, tol));
+}
+
+// numerics D3: a barely touching contact (d0 = 6e-12 m) whose root releases 0.7 um past x = 0.
+// From the bracket end f0 (x = 0) kappa = (T/2) b Phi' is 2e14, so the F step's residual test,
+// |r| <= 2 (1 + kappa) 1e-9 f, allowed |r| = 55 000 f: the solve stopped after one evaluation,
+// flagged converged, 6.3e-5 below the root (R(F) = -8.2e-3 N). Where (1 + kappa) rel_tol > 1 a
+// step must now be confirmed by an evaluation at the new force.
+TEST_CASE("solve_contact: an F step with kappa > 1 / rel_tol converges only when confirmed (numerics D3)",
+          "[contact]") {
+  pm::ContactLaw law;
+  law.k = 5627822073.0461206;
+  law.alpha = 1.0024858993266728;
+  law.c = 3251123.4537273301;
+  const double T = 8.594465856206642e-4;
+  const double d0 = 6.2510405758834684e-12, ddf = 0.010836424202834509, h = 71637.100072120855;
+  const pm::ContactSolve s = pm::solve_contact(law, d0, ddf, h, T, 4.5171449526401445e-8);
+  const double ref = bisection_root(law, d0, ddf, h, T);
+  INFO("F " << s.force << " converged " << s.converged << " after " << s.iterations << ", root " << ref);
+  CHECK(ref == Catch::Approx(1.5127783e-7).epsilon(1e-7));
+  if (s.converged) CHECK(is_root(law, d0, ddf, h, s.force, T));
+  // Converged or not, the force lies in the bracket and does no negative work.
+  CHECK(s.force >= 0.0);
+  CHECK(scalar_work(law, d0, ddf, h, s.force) >= -1e-12 * law.potential(d0));
+}
+
+// numerics D5: when |ddf| is below half an ulp of d0, c = d0 + ddf rounds to d0 and the
+// no-work fallback F = ddf / h fell outside the bracket: negative (adhesive) for ddf < 0, or
+// above Phi(c). Both inputs are from the MPFR fuzz (compressions below 1e-150 m).
+TEST_CASE("solve_contact: the no-work fallback stays in [0, Phi(c)] when c rounds to d0 (numerics D5)",
+          "[contact]") {
+  struct Problem {
+    double k, alpha, c, T, d0, ddf, h, warm;
+  };
+  for (const Problem p :
+       {Problem{13782197300.798767, 1.0, 31936389.568093829, 3.7144715695978944e-05, 1.2174159608237028e-215,
+                -1.6674088575301715e-245, 2.1253369573322252e-07, 0.0},
+        Problem{122.33974163264925, 1.1883330592028027, 0.014537365938565097, 1.2574659035949259e-05,
+                1.4808407307241316e-173, 1.0971353811839855e-202, 1.2800610492729973e-14,
+                3.2649280896752752e-204}}) {
+    pm::ContactLaw law;
+    law.k = p.k;
+    law.alpha = p.alpha;
+    law.c = p.c;
+    double phi_hi = 0.0, dphi = 0.0;
+    law.force(p.d0, p.d0 + p.ddf, p.T, phi_hi, dphi);
+    const pm::ContactSolve s = pm::solve_contact(law, p.d0, p.ddf, p.h, p.T, p.warm);
+    INFO("d0 " << p.d0 << " ddf " << p.ddf << ": F " << s.force << ", Phi(c) " << phi_hi);
+    CHECK(s.force >= 0.0);
+    CHECK(s.force <= phi_hi);
+  }
+}
+
 TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bisection", "[contact]") {
   // Four families of 30 000 problems: general, releasing from d0 > 0 (roots on both sides
   // of x = 0), stiff near release (constructed with 0 < x* < d0/20 and kappa* in [1, 1e4]),
   // and damped felt (lambda 0.3-1.5 s/m) releasing. Warm starts: cold, near the root,
   // anywhere in the bracket, or far. Every converged result must be a root (is_root); every
-  // capped one must be passive up to the rounding of its compression increment.
+  // capped one must be passive up to the rounding of its compression increment. The
+  // non-convergence ceilings are about twice the measured counts (1294, 475, 3606, 200), so a
+  // lost safeguard fails here: bisecting from the clamped region instead of the boundary
+  // Newton step raised families 0 and 3 to 4283 and 2368.
+  constexpr long kCeiling[4] = {2600, 950, 7200, 400};
   std::mt19937_64 rng(0x5a3b1eULL);
   std::uniform_real_distribution<double> u(0.0, 1.0);
   auto log_u = [&](double lo, double hi) {
@@ -326,7 +504,7 @@ TEST_CASE("solve_contact on random problems over the fuzz law ranges matches bis
     INFO("family " << fam);
     CHECK(false_converged == 0);
     CHECK(active_fallbacks == 0);
-    CHECK(unconverged < problems / 5);  // a coarse guard: the counts are reported below
+    CHECK(unconverged < kCeiling[fam]);
     WARN("solve_contact family " << fam << ": " << problems << " problems, " << unconverged
                                  << " not converged in 6 iterations, " << false_converged
                                  << " false convergences");
@@ -480,6 +658,158 @@ TEST_CASE("a light hammer on two heavy bodies: the joint impact conserves energy
   CHECK(std::fabs(cl.energy() / e0 - 1.0) < 1e-9);  // lossless and no input
 }
 
+// integration D0: regression scene i with a third identical wall on the same row (start
+// compressions 0, -2 um, -5 um). The third contact sits at its activation boundary near the
+// root, and the joint Newton's live set changed from one evaluation to the next; 1980 steps a
+// second failed, and their last Gauss-Seidel sweep created up to 19 (E0 + |W|). A contact live
+// once in a step now stays live for the rest of it, and the Newton gets 16 evaluations: with 8
+// it stopped one step short of convergence on 4799 steps.
+TEST_CASE("three parallel walls on one light port: the joint solve converges and stays passive",
+          "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> mass(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+  mass.bank.set_mode(0, c);
+  mass.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 3, .terms = 3, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&mass.bank);
+  const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+  const pm::ContactLaw wall = pm::ContactLaw::from_reference(2000.0, 1e-3, 1.0, 0.0);
+  for (int k = 0; k < 3; ++k) REQUIRE(cl.add_contact(row, wall) == k);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, 0.0);
+  cl.set_contact_compression(1, -2e-6);
+  cl.set_contact_compression(2, -5e-6);
+  mass.bank.set_state(0, 0.0, 0.3);
+  const ContactRun r =
+      run_contacts(cl, 48000, [&](pm::Cluster<double>& cc) { cc.external_bank_effort(ib, 0, 10.0); });
+  INFO("excess " << r.worst_excess << " of the bound, passivity " << r.min_passivity);
+  check_contact_run(r);
+}
+
+// numerics D0: two lossless walls on one 16.3 mg body (opposing rows, B of rank 1) at
+// 22.05 kHz, pushed by 49.6 N that alternates every 200 steps; the contact resonance at the
+// operating compression is about omega_c T = 7. The joint solve fails on some steps. Its last
+// Gauss-Seidel sweep left forces passive only against each other's values mid-sweep: a
+// contact did -0.39 J, -31.7 J, ... -1.29e9 J of work on failed steps, and the energy went
+// from E0 + W = 0.12 J to 1.4e9 J by step 1322. A failed step now takes the freeze force. With
+// the pivot cap at 0 every freeze that needs a pivot glues every contact instead (the last
+// resort), which must be passive too.
+TEST_CASE("multi-contact solve failures take a passive force: two walls on a light body", "[contact]") {
+  const double fs = 22050.0;
+  pm::ContactLaw w0, w1;
+  w0.k = 7590481080149.3535;
+  w0.alpha = 3.3177640997648146;
+  w1.k = 19322273365832.688;
+  w1.alpha = 3.5555048895504844;
+  for (const int pivot_limit : {-1, 0}) {
+    pmtest::OwnedBank<double> body(1, 1, fs);
+    pm::ModeCoeffs mc;
+    REQUIRE(pm::design_rigid_body(1.0 / (fs * 2.7749342065143967), fs, mc) == pm::Status::ok);
+    body.bank.set_mode(0, mc);
+    body.bank.set_weight(0, 0, 1.0);
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 2, .terms = 2, .host_ports = 1},
+        fs);
+    auto& cl = oc.cluster;
+    const int ib = cl.add_bank(&body.bank);
+    const int p = cl.bank_port(ib, 0);
+    const pm::Term r0[1] = {{p, 1.0}}, r1[1] = {{p, -1.0}};
+    REQUIRE(cl.add_contact(r0, w0) == 0);
+    REQUIRE(cl.add_contact(r1, w1) == 1);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_freeze_pivot_limit(pivot_limit);
+    cl.set_contact_compression(0, -4.9498662324535812e-05);
+    cl.set_contact_compression(1, -8.6589956549353989e-07);
+    body.bank.set_state(0, 0.0, 0.006295789852513169);
+    const double push = 49.599657859407102;
+    const FailRun r = run_failing(cl, 2000, 1.0 / fs, [&](pm::Cluster<double>& cc, int k) {
+      cc.external_bank_effort(ib, 0, (k / 200) % 2 == 0 ? push : -push);
+    });
+    INFO("pivot limit " << pivot_limit << ": " << r.failures << " failed steps, " << cl.contact_freezes()
+                        << " freezes, " << cl.contact_glues() << " glued, excess " << r.worst_excess
+                        << " of the bound, passivity " << r.min_passivity << ", audit gap " << r.audit_gap);
+    check_failing_run(r);
+    // 218 (207 glued) failed steps; 620 when the live set is rebuilt at every evaluation.
+    CHECK(r.failures < 400);
+    CHECK(cl.contact_freezes() > 0);
+    CHECK(cl.contact_freezes() <= r.failures);
+    if (pivot_limit == 0)
+      CHECK(cl.contact_glues() > 0);
+    else
+      CHECK(cl.contact_glues() == 0);
+  }
+}
+
+// contact D0: a stiff chain wall - m - m - wall of 1 mg bodies (three lossless contacts), the
+// end bodies thrown together at 0.5 m/s and pushed with 2 N. The old fallback created energy
+// on failed steps until the run went non-finite at step 1308.
+TEST_CASE("multi-contact solve failures take a passive force: a stiff three-contact chain", "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-6, fs, c) == pm::Status::ok);
+  for (auto* bk : {&a.bank, &b.bank}) {
+    bk->set_mode(0, c);
+    bk->set_weight(0, 0, 1.0);
+  }
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 2, .strings = 0, .ports = 2, .junctions = 0, .contacts = 3, .terms = 4, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ia = cl.add_bank(&a.bank), ibb = cl.add_bank(&b.bank);
+  const int pa = cl.bank_port(ia, 0), pb = cl.bank_port(ibb, 0);
+  const pm::Term left[1] = {{pa, -1.0}}, middle[2] = {{pa, 1.0}, {pb, -1.0}}, right[1] = {{pb, 1.0}};
+  REQUIRE(cl.add_contact(left, pm::ContactLaw::from_reference(2000.0, 1e-3, 1.5, 0.0)) == 0);
+  REQUIRE(cl.add_contact(middle, pm::ContactLaw::from_reference(2000.0, 1e-3, 2.5, 0.0)) == 1);
+  REQUIRE(cl.add_contact(right, pm::ContactLaw::from_reference(1000.0, 1e-3, 3.5, 0.0)) == 2);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (int k = 0; k < 3; ++k) cl.set_contact_compression(k, 1e-5);
+  a.bank.set_state(0, 0.0, 0.5);
+  b.bank.set_state(0, 0.0, -0.5);
+  const FailRun r = run_failing(cl, 4000, 1.0 / fs, [&](pm::Cluster<double>& cc, int) {
+    cc.external_bank_effort(ia, 0, 2.0);
+    cc.external_bank_effort(ibb, 0, -2.0);
+  });
+  INFO(r.failures << " failed steps, " << cl.contact_freezes() << " freezes, excess " << r.worst_excess
+                  << " of the bound, passivity " << r.min_passivity << ", audit gap " << r.audit_gap);
+  check_failing_run(r);
+  CHECK(cl.contact_freezes() > 0);
+}
+
+// contact D3: the scalar fallback on a scene known to fail. A 10 mg body pushed by 100 N into
+// a stiff lossless wall (1000 N at 1 mm, alpha 2.5): the single-contact solve misses its
+// tolerance on some steps even after its retry and returns the passive end of its bracket.
+// Keeping the last iterate instead (DESIGN.md's literal rule) does work of -7e-5 of the step
+// scale here and fails T4's double bound by 3e7. 173 steps fail in 0.5 s; without the retry
+// of a missed solve (integration D1) 1588 did.
+TEST_CASE("single-contact solve failures return the passive end of the bracket", "[contact]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> body(1, 1, fs);
+  pm::ModeCoeffs c;
+  REQUIRE(pm::design_rigid_body(1e-5, fs, c) == pm::Status::ok);
+  body.bank.set_mode(0, c);
+  body.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 0, .ports = 1, .junctions = 0, .contacts = 1, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&body.bank);
+  const pm::Term row[1] = {{cl.bank_port(ib, 0), 1.0}};
+  REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(1000.0, 1e-3, 2.5, 0.0)) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_contact_compression(0, 0.0);
+  body.bank.set_state(0, 0.0, 0.3);
+  const FailRun r = run_failing(cl, 24000, 1.0 / fs,
+                                [&](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 100.0); });
+  INFO(r.failures << " failed steps, excess " << r.worst_excess << " of the bound, passivity "
+                  << r.min_passivity << ", audit gap " << r.audit_gap);
+  check_failing_run(r);
+  CHECK(r.failures < 400);
+  CHECK(cl.contact_freezes() == 0);  // one contact: the scalar fallback, never the freeze
+}
+
 // conf14: the control-rate setters skipped the checks of add_spring_damper / add_contact,
 // so a negative damper (energy x3.2 in 1 s) or an invalid law got in.
 TEST_CASE("control-rate setters validate like add_spring_damper and add_contact", "[contact][cluster]") {
@@ -577,6 +907,42 @@ TEST_CASE("T3 energy balance with contacts on the M2 key", "[contact][T3]") {
         CHECK(key->newton_iterations() > 0);
       }
     }
+  }
+}
+
+// T3 on a restrike (integration D1). With one contact, the step after onset was warm-started
+// at the small onset force while the root, after a restrike, is 10-25 times larger: the one
+// 6-iteration solve missed and returned its passive bracket end, about twice the root (C4: a
+// one-sample click, per-step balance 4.9e-2). Onset now starts cold (the secant start from the
+// classified bracket), and a missed single-contact solve is retried once from its result. The
+// verifier's restrike stress (88 notes, 3696 runs per rate) failed 101 runs at 22.05 kHz; it
+// fails none at 22.05, 44.1, 48 or 96 kHz now, but 18 runs with the cold onset alone (note 89
+// below) and 10 with the retry alone (note 87 below).
+TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just after the first",
+          "[contact][T3]") {
+  const double fs = 22050.0;
+  struct Restrike {
+    int note;
+    double first, second;  ///< hammer speeds [m/s]; negative: minus a MIDI velocity
+    int gap_samples;       ///< second strike after this many samples
+  };
+  for (const Restrike rs :
+       {Restrike{60, -127.0, -127.0, 22}, Restrike{89, -127.0, -64.0, 22}, Restrike{87, 10.0, 10.0, 66}}) {
+    pm::StringKeySpec spec = pm::default_piano_key(rs.note, fs);
+    spec.unison = 1;
+    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    auto speed = [&](double v) { return v > 0.0 ? v : spec.hammer.speed_for_velocity(-v); };
+    REQUIRE(key->strike(speed(rs.first)));
+    key->process<true>(nullptr, rs.gap_samples);
+    REQUIRE(key->strike(speed(rs.second)));
+    key->process<true>(nullptr, static_cast<int>(0.05 * fs));
+    INFO("note " << rs.note << ": " << speed(rs.first) << " m/s, then " << speed(rs.second) << " m/s after "
+                 << rs.gap_samples << " samples");
+    CHECK(key->newton_failures() == 0);
+    CHECK(key->max_balance_error() < 1e-9);
+    CHECK(key->newton_iterations() > 0);
   }
 }
 

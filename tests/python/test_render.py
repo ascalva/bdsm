@@ -1,8 +1,10 @@
-"""pmrender: render length with MIDI, late events, strike filtering, telemetry rate."""
+"""pmrender: render length with MIDI, late events, strike filtering, telemetry rate, usage
+errors, non-finite renders, and the engine's handling of scene overrides."""
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -11,9 +13,9 @@ import numpy as np
 import pytest
 
 from pmtools.analysis import features as F
-from pmtools.render import midi, wav
+from pmtools.render import cli, engine, midi, wav
 from pmtools.render.cli import render_scene
-from pmtools.render.scene import load_scene, validate_scene
+from pmtools.render.scene import SceneError, load_scene, validate_scene
 
 REPO = Path(__file__).resolve().parents[2]
 C4_SCENE = REPO / "scenes" / "string_key_c4.json"  # render.duration_s 4.0, strike at 10 ms
@@ -71,7 +73,7 @@ def test_duration_override_caps_the_render_and_warns(late_midi: Path, capsys) ->
     assert audio.shape[0] == 2 * FS
     assert len(first_strikes(tel["force"], FS)) == 2
     err = capsys.readouterr().err
-    assert "pmrender: warning: 2 event(s) at or after the last frame are dropped" in err, err
+    assert "pmrender: warning: 2 event(s) in the last 2 samples or later are dropped" in err, err
 
 
 def test_scene_events_past_the_end_warn(capsys) -> None:
@@ -86,7 +88,25 @@ def test_scene_events_past_the_end_warn(capsys) -> None:
         "render": {"duration_s": 0.25, "channels": 1},
     }
     render_scene(scene, None, FS)
-    assert "1 event(s) at or after the last frame" in capsys.readouterr().err
+    assert "1 event(s) in the last 2 samples or later" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("before_end,dropped", [(1, True), (2, True), (3, False), (4, False)])
+def test_late_event_warning_matches_what_can_sound(before_end: int, dropped: bool, capsys) -> None:
+    """A strike needs three samples to reach the strings (the hammer starts two samples of
+    travel away): one at frames - 2 made no contact either, but went unwarned."""
+    frames = round(0.25 * FS)
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "late",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [{"time_s": (frames - before_end) / FS, "type": "strike", "velocity": 100}],
+        "render": {"duration_s": 0.25, "channels": 1},
+    }
+    _, tel = render_scene(scene, None, FS)
+    warned = "warning: 1 event(s)" in capsys.readouterr().err
+    assert warned == dropped
+    assert (np.max(tel["force"]) > 0.0) == (not dropped), np.flatnonzero(tel["force"])
 
 
 def test_strike_events_for_another_note_are_ignored() -> None:
@@ -142,3 +162,332 @@ def test_pmrender_reports_an_invalid_scene(tmp_path: Path) -> None:
     proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
     assert proc.returncode == 2
     assert "$.assembly.unison" in proc.stderr
+
+
+# --------------------------------------------------------------------------- usage errors
+
+
+def _c4_text(duration_s: float = 0.1, **assembly) -> str:
+    scene = json.loads(C4_SCENE.read_text())
+    scene["assembly"].update(assembly)
+    scene["render"]["duration_s"] = duration_s
+    return json.dumps(scene)
+
+
+BIG = "1" + "0" * 400
+
+# name: (scene file content, None for a missing file; extra arguments; stderr fragment)
+USAGE_ERRORS = {
+    "missing scene": (None, [], "No such file"),
+    "not JSON": (b"{ this is not json", [], "not valid JSON"),
+    "empty file": (b"", [], "not valid JSON"),
+    "not UTF-8": (b"\xff\xfe{}", [], "not UTF-8"),
+    "integer past the double range": (
+        _c4_text().replace('"duration_s": 0.1', f'"duration_s": {BIG}'),
+        [],
+        "does not fit a double",
+    ),
+    "coupling.fs": (_c4_text(coupling={"fs": 24000.0}), [], "$.assembly.coupling"),
+    "unknown hammer field": (
+        _c4_text(hammer={"bogus": 1}),
+        [],
+        "$.assembly.hammer.bogus: unknown field",
+    ),
+    "hammer method": (_c4_text(hammer={"speed_for_velocity": 1}), [], "unknown field"),
+    "hammer field of the wrong type": (
+        _c4_text(hammer={"mass_kg": "heavy"}),
+        [],
+        "$.assembly.hammer.mass_kg: must be of type number",
+    ),
+    "string the core rejects": (
+        _c4_text(string={"tension_n": -1.0}),
+        [],
+        "$.assembly: the key cannot be built: StringKeySpec.strings is out of range",
+    ),
+    "--duration -1": (_c4_text(), ["--duration", "-1"], "argument --duration"),
+    "--duration 0": (_c4_text(), ["--duration", "0"], "argument --duration"),
+    "--duration nan": (_c4_text(), ["--duration", "nan"], "argument --duration"),
+    "--duration inf": (_c4_text(), ["--duration", "inf"], "argument --duration"),
+    "--duration text": (_c4_text(), ["--duration", "long"], "argument --duration"),
+    "--midi missing": (_c4_text(), ["--midi", "MISSING"], "--midi: [Errno"),
+    "--midi not a MIDI file": (_c4_text(), ["--midi", "NOTSMF"], "not a Standard MIDI File"),
+    "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
+    "events past the render limit": (
+        json.dumps(
+            {
+                "schema": "pm-scene/1",
+                "name": "far",
+                "assembly": {"type": "string_key", "note": 60},
+                "events": [{"time_s": 1e300, "type": "strike", "velocity": 9}],
+            }
+        ),
+        [],
+        "frames long",
+    ),
+}
+
+
+@pytest.mark.parametrize(("scene", "args", "message"), USAGE_ERRORS.values(), ids=USAGE_ERRORS)
+def test_pmrender_usage_errors_exit_2_and_write_nothing(
+    tmp_path: Path, capsys, scene, args, message
+) -> None:
+    """Each of these ended in a Python traceback with exit status 1 (JSONDecodeError,
+    FileNotFoundError, the engine's ValueError or TypeError for an override, numpy's
+    ValueError for --duration -1, OverflowError for inf). They are usage errors: exit 2,
+    the reason on stderr, no WAV."""
+    path = tmp_path / "scene.json"
+    if scene is None:
+        path = tmp_path / "missing.json"
+    elif isinstance(scene, bytes):
+        path.write_bytes(scene)
+    else:
+        path.write_text(scene)
+    good_midi = tmp_path / "good.mid"
+    midi.write_midi(good_midi, [midi.MidiEvent(0.05, midi.NOTE_ON, 0, 60, 80)])
+    (tmp_path / "notsmf.mid").write_bytes(b"this is not MIDI")
+    (tmp_path / "truncated.mid").write_bytes(good_midi.read_bytes()[:-6])
+    named = {
+        "MISSING": tmp_path / "missing.mid",
+        "NOTSMF": tmp_path / "notsmf.mid",
+        "TRUNCATED": tmp_path / "truncated.mid",
+    }
+    out = tmp_path / "x.wav"
+    argv = [str(path), "--out", str(out), *(str(named.get(a, a)) for a in args)]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert message in err, err
+    assert not out.exists()
+
+
+def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
+    """End to end through the console entry point: a malformed scene is one error line."""
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ this is not json")
+    proc = pmrender(str(bad), "--out", str(tmp_path / "x.wav"))
+    assert proc.returncode == 2
+    assert "Traceback" not in proc.stderr
+    assert proc.stderr.strip().splitlines()[-1].startswith("pmrender: error: ")
+
+
+# --------------------------------------------------------------------------- non-finite renders
+
+
+def _render_nan_from(t_s: float):
+    """engine.render, with the audio turned to NaN from t_s on, as an unstable key does."""
+    real = engine.render
+
+    def render(scene, events, fs, duration_s, channels):
+        audio, telemetry = real(scene, events, fs, duration_s, channels)
+        audio[round(t_s * fs) :] = np.nan
+        return audio, telemetry
+
+    return render
+
+
+@pytest.mark.parametrize("hq", [False, True], ids=["1x", "hq"])
+def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, monkeypatch, hq) -> None:
+    """pmrender wrote a WAV that was 98% NaN, printed 'peak -inf dBFS' and exited 0. Now it
+    exits 1 and writes nothing. The first bad sample is reported where the key went
+    unstable, also with --hq, whose zero-phase filter would have smeared the NaN to 0 s."""
+    monkeypatch.setattr(engine, "render", _render_nan_from(0.0101))
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
+    argv = [str(scene), "--out", str(out), "--telemetry", str(npz), *(["--hq"] if hq else [])]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "pmrender: error: the render is not finite" in err, err
+    found = re.search(r"the first at (\S+) s", err)
+    assert found is not None and float(found.group(1)) == pytest.approx(0.0101, abs=2e-5), err
+    assert not out.exists() and not npz.exists()
+
+
+# The verifier's scenes (assembly D3): finite, positive values far outside physics. On a
+# 3-string C4 at 48 kHz each turned the output to NaN 0.1 ms after the strike at 10 ms.
+UNSTABLE = {
+    "board mass 1e-30 kg": {"unison": 3, "board": {"mass_kg": 1e-30}},
+    "admittance 1e100": {"unison": 3, "coupling": {"horizontal_admittance_factor": 1e100}},
+}
+
+
+@pytest.mark.parametrize("assembly", UNSTABLE.values(), ids=UNSTABLE)
+def test_pmrender_never_writes_an_unstable_scene(tmp_path: Path, capsys, assembly) -> None:
+    """Whichever layer catches it: a core that takes the value renders NaN, which pmrender
+    refuses (exit 1); a core that bounds the magnitude cannot build the key (exit 2)."""
+    scene = tmp_path / "unstable.json"
+    scene.write_text(_c4_text(duration_s=0.05, **assembly))
+    out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([str(scene), "--out", str(out), "--telemetry", str(npz)])
+    err = capsys.readouterr().err
+    if exit_info.value.code == 2:
+        assert "the key cannot be built" in err and "out of range" in err, err
+    else:
+        assert exit_info.value.code == 1 and "the render is not finite" in err, err
+    assert not out.exists() and not npz.exists()
+
+
+NAN_DRIVER = """
+import sys
+import numpy as np
+from pmtools.render import cli, engine
+real = engine.render
+def render(*args):
+    audio, telemetry = real(*args)
+    audio[len(audio) // 2 :] = np.nan
+    return audio, telemetry
+engine.render = render
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
+def test_pmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
+    """In a process of its own (cli.main as __main__ runs it): exit status 1, one error
+    line, no WAV."""
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    out = tmp_path / "x.wav"
+    proc = subprocess.run(
+        [sys.executable, "-c", NAN_DRIVER, str(scene), "--out", str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" not in proc.stderr
+    last = proc.stderr.strip().splitlines()[-1]
+    assert last.startswith("pmrender: error: the render is not finite"), proc.stderr
+    assert last.endswith("Nothing was written."), proc.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, 1e39])
+def test_check_finite_names_the_first_bad_frame(value: float) -> None:
+    """NaN, +-inf, and a sample past the float32 range, which a float WAV would store as
+    inf, in any channel."""
+    audio = np.zeros((10, 2))
+    cli.check_finite(audio, 1000)
+    audio[7, 1] = value
+    audio[9, 0] = value
+    with pytest.raises(cli.NonFiniteRenderError, match=r"2 of 10 frames .* first at 0\.007 s"):
+        cli.check_finite(audio, 1000)
+
+
+def test_hq_audio_is_checked_after_decimation(monkeypatch) -> None:
+    """The first check sees the internal render; the decimated audio, which is what gets
+    written, is checked too."""
+    monkeypatch.setattr(engine, "decimate_by_two", lambda audio: np.full_like(audio[::2], 1e39))
+    with pytest.raises(cli.NonFiniteRenderError, match="first at 0 s"):
+        render_scene(json.loads(_c4_text(duration_s=0.05)), None, FS, hq=True)
+
+
+# --------------------------------------------------------------------------- engine
+
+
+def test_coupling_overrides_set_only_coupling_fields() -> None:
+    """The engine applies only COUPLING_FIELDS from assembly.coupling, even for a scene no
+    validator has seen (coupling.fs used to reach StringKeySpec.fs)."""
+    base = {"type": "string_key", "note": 60, "unison": 3}
+    coupling = {
+        "horizontal_admittance_factor": 0.2,
+        "polarization_detune_cents": 0.3,
+        "pickup_position": 0.3,
+        "attach_to_board": False,
+        "detune_cents": [0.0, 1.0, -1.0],
+    }
+    spec = engine.build_string_key_spec({**base, "coupling": coupling}, FS)
+    for name, value in coupling.items():
+        assert getattr(spec, name) == value, name
+    for bad in ({"fs": 24000.0}, {"unison": 1}, {"midi_note": 72}, {"output_gain": 2.0}):
+        with pytest.raises(SceneError, match=r"\$\.assembly\.coupling\..*unknown field"):
+            engine.build_string_key_spec({**base, "coupling": bad}, FS)
+
+
+def test_override_values_must_match_the_field_type() -> None:
+    base = {"type": "string_key", "note": 60}
+
+    def build(**groups):
+        return engine.build_string_key_spec({**base, **groups}, FS)
+
+    with pytest.raises(SceneError, match="mass_kg: must be of type number, got True"):
+        build(hammer={"mass_kg": True})  # the binding took it as 1 kg
+    with pytest.raises(SceneError, match="attach_to_board: must be of type boolean"):
+        build(coupling={"attach_to_board": 1})
+    with pytest.raises(SceneError, match="max_modes: must be an integer"):
+        build(string={"max_modes": 3.5})
+    assert build(string={"max_modes": 3.0}).strings[0].max_modes == 3
+    with pytest.raises(SceneError, match=r"detune_cents: \[1.0\] is not accepted"):
+        build(coupling={"detune_cents": [1.0]})
+    with pytest.raises(SceneError, match="detune_cents: must be of type array of numbers"):
+        build(coupling={"detune_cents": [True, False, True]})  # the binding took 1, 0, 1
+    with pytest.raises(SceneError, match=r"\$\.assembly\.board: must be an object"):
+        build(board=[1.0])
+
+
+def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
+    """strike and strike_velocity return False when the core ignores the strike; the engine
+    used to drop it and render silence."""
+    import pmcore
+
+    class RefusingKey(pmcore.StringKey):
+        def strike(self, speed_mps):
+            return False
+
+        def strike_velocity(self, midi_velocity):
+            return False
+
+    scene = json.loads(_c4_text())
+    monkeypatch.setattr(pmcore, "StringKey", RefusingKey)
+    with pytest.raises(SceneError, match=r"strike at 0\.01 s: .* \(check the velocity map in"):
+        render_scene(scene, None, FS)
+    speed_scene = {**scene, "events": [{"time_s": 0.02, "type": "strike", "speed_mps": 3.0}]}
+    with pytest.raises(SceneError, match=r"0\.02 s: .* of 3\.0 m/s \(check the event's speed_mps"):
+        render_scene(speed_scene, None, FS)
+    monkeypatch.undo()
+    # A hammer whose velocity map overflows: v_max / v_min is inf, so is every speed. The
+    # core rejects the spec or the strike; either is a SceneError, never a silent render.
+    scene["assembly"]["hammer"] = {"v_min_mps": 1e-300, "v_max_mps": 1e300}
+    with pytest.raises(SceneError):
+        render_scene(scene, None, FS)
+
+
+@pytest.mark.parametrize("time_s", [1e300, 1e306])
+def test_a_render_past_the_engine_limit_is_a_scene_error(time_s: float, capsys) -> None:
+    """A valid event time of 1e300 s asked numpy for an impossible array, and 1e306 s times
+    fs overflowed to inf (OverflowError in the late-event check). The length is checked
+    first: no late-event warning before the error."""
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "far",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [{"time_s": time_s, "type": "strike", "velocity": 9}],
+        "render": {"channels": 1},
+    }
+    validate_scene(scene)
+    with pytest.raises(SceneError, match="frames long"):
+        render_scene(scene, None, FS)
+    assert "warning" not in capsys.readouterr().err
+
+
+def test_an_event_far_past_a_short_render_is_only_warned(capsys) -> None:
+    """1e306 s times fs is inf: round() of it raised OverflowError, in the renderer and in
+    the late-event check. It is a late event like any other."""
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "far",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [
+            {"time_s": 0.01, "type": "strike", "velocity": 100},
+            {"time_s": 1e306, "type": "strike", "velocity": 9},
+        ],
+        "render": {"duration_s": 0.25, "channels": 1},
+    }
+    validate_scene(scene)
+    audio, tel = render_scene(scene, None, FS)
+    assert audio.shape[0] == round(0.25 * FS)
+    np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.01], atol=1e-3)
+    assert "pmrender: warning: 1 event(s)" in capsys.readouterr().err

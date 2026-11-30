@@ -54,6 +54,29 @@ def test_schema_limits_match_the_hand_validation() -> None:
     assert span(render["fs"]) == S.FS_RANGE_HZ
 
 
+def test_coupling_fields_match_the_schema_and_the_spec() -> None:
+    """The schema, the hand validator and the engine take the same coupling fields, each a
+    settable StringKeySpec field of the type the schema names."""
+    import pmcore
+    from pmtools.render import engine
+
+    schema = S.load_schema()
+    coupling = schema["properties"]["assembly"]["allOf"][0]["then"]["properties"]["coupling"]
+    assert coupling["additionalProperties"] is False
+    props = coupling["properties"]
+    assert set(props) == set(S.COUPLING_FIELDS)
+    spec = pmcore.default_piano_key(60, 48000.0)
+    assert set(S.COUPLING_FIELDS) <= set(engine.spec_fields(spec))
+    for name, kind in S.COUPLING_FIELDS.items():
+        if kind == "array of 3 numbers":
+            assert props[name]["type"] == "array" and props[name]["items"] == {"type": "number"}
+            assert props[name]["minItems"] == props[name]["maxItems"] == 3
+            assert len(getattr(spec, name)) == 3
+        else:
+            assert props[name] == {"type": kind}
+            assert isinstance(getattr(spec, name), bool if kind == "boolean" else float)
+
+
 def test_fs_floor_keeps_every_fundamental_below_the_mode_limit() -> None:
     """crit02: at the lowest schema rate every key still has its first mode below
     0.45 fs, where T1 holds (and below Nyquist, so the key builds)."""
@@ -94,6 +117,13 @@ def _with(path: str, value, base: dict | None = None) -> dict:
 
 DELETE = object()
 STRIKE = {"time_s": 0.0, "type": "strike"}
+COUPLING = {
+    "horizontal_admittance_factor": 0.2,
+    "polarization_detune_cents": 0.3,
+    "pickup_position": 0.3,
+    "attach_to_board": False,
+    "detune_cents": [0.0, 1.0, -1.0],
+}
 
 GOOD = {
     "c4": _c4(),
@@ -126,6 +156,15 @@ GOOD = {
         "name": "s",
         "assembly": {"type": "silence", "anything": 1},
     },
+    "every coupling field": _with("assembly.coupling", COUPLING),
+    "integral coupling numbers": _with(
+        "assembly.coupling",
+        {
+            "horizontal_admittance_factor": 0,
+            "polarization_detune_cents": 1,
+            "detune_cents": [0, 1, -1],
+        },
+    ),
 }
 
 BAD = {
@@ -165,6 +204,23 @@ BAD = {
     "fs 384001": _with("render.fs", 384001),
     "fractional fs": _with("render.fs", 44100.5),
     "unknown render field": _with("render.gain", 1),
+    # coupling took any StringKeySpec field: fs ran the key at another rate than the WAV
+    # (an octave sharp at 24000 Hz), unison and midi_note bypassed their own limits.
+    "coupling.fs": _with("assembly.coupling", {"fs": 24000.0}),
+    "coupling.unison": _with("assembly.coupling", {"unison": 3}),
+    "coupling.midi_note": _with("assembly.coupling", {"midi_note": 72}),
+    "coupling.output_gain": _with("assembly.coupling", {"output_gain": 2.0}),
+    "coupling.strings": _with("assembly.coupling", {"strings": []}),
+    "coupling.hammer": _with("assembly.coupling", {"hammer": {}}),
+    "coupling.board": _with("assembly.coupling", {"board": {}}),
+    "coupling not an object": _with("assembly.coupling", [0.3]),
+    "coupling number as text": _with("assembly.coupling", {"pickup_position": "0.3"}),
+    "coupling number as bool": _with("assembly.coupling", {"pickup_position": True}),
+    "coupling bool as number": _with("assembly.coupling", {"attach_to_board": 0}),
+    "coupling detune of 2": _with("assembly.coupling", {"detune_cents": [0.0, 1.0]}),
+    "coupling detune of 4": _with("assembly.coupling", {"detune_cents": [0, 1, 2, 3]}),
+    "coupling detune text": _with("assembly.coupling", {"detune_cents": [0, "1", 2]}),
+    "coupling detune bools": _with("assembly.coupling", {"detune_cents": [True, False, True]}),
 }
 
 
@@ -202,6 +258,61 @@ def test_load_scene_rejects_non_finite_numbers(tmp_path: Path) -> None:
         path.write_text(json.dumps(_c4()).replace('"duration_s": 4.0', f'"duration_s": {literal}'))
         with pytest.raises(S.SceneError):
             S.load_scene(path)
+
+
+BIG = "1" + "0" * 400  # an integer literal past the double range (1e400 is a float one)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ('"duration_s": 4.0', f'"duration_s": {BIG}'),
+        ('"duration_s": 4.0', f'"duration_s": 1.0, "tail_s": {BIG}'),
+        ('"duration_s": 4.0', f'"duration_s": -{BIG}'),
+        ('"time_s": 0.01', f'"time_s": {BIG}'),
+        ('"velocity": 100', f'"velocity": {BIG}'),
+        ('"note": 60', f'"note": {"9" * 5000}'),  # past int()'s 4300-digit limit too
+    ],
+    ids=["duration_s", "tail_s", "negative", "time_s", "velocity", "5000 digits"],
+)
+def test_load_scene_rejects_integers_past_the_double_range(tmp_path: Path, old, new) -> None:
+    """An integer literal is parsed as a Python int, so 1 followed by 400 zeros passed the
+    float check: jsonschema accepted it as a number, validate_scene_basic raised
+    OverflowError, and pmrender died with a traceback. It is now a SceneError while
+    parsing, so both validators (and pmrender) agree."""
+    text = json.dumps(_c4())
+    assert old in text
+    path = tmp_path / "big.json"
+    path.write_text(text.replace(old, new))
+    with pytest.raises(S.SceneError, match="does not fit a double"):
+        S.load_scene(path)
+
+
+def test_hand_validation_rejects_huge_integers_without_overflow() -> None:
+    """validate_scene_basic called on a dict (no load_scene) raised OverflowError from
+    math.isfinite; a huge int is now just not a finite number."""
+    for path in ("render.duration_s", "render.tail_s", "events.0.time_s", "assembly.note"):
+        with pytest.raises(S.SceneError):
+            S.validate_scene_basic(_with(path, 10**400))
+    with pytest.raises(S.SceneError):
+        S.validate_scene_basic(_with("assembly.coupling", {"pickup_position": 10**400}))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{ this is not json", b"", b"[1, 2", b"\xff\xfe{}"],
+    ids=["not JSON", "empty", "truncated", "not UTF-8"],
+)
+def test_load_scene_reports_unparsable_files_as_scene_errors(tmp_path: Path, content) -> None:
+    path = tmp_path / "bad.json"
+    path.write_bytes(content)
+    with pytest.raises(S.SceneError, match=r"^(not valid JSON|not UTF-8)"):
+        S.load_scene(path)
+
+
+def test_load_scene_raises_os_error_for_a_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        S.load_scene(tmp_path / "missing.json")
 
 
 def test_scene_validation_works_outside_the_source_tree(tmp_path: Path) -> None:

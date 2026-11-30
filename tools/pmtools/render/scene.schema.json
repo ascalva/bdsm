@@ -31,7 +31,24 @@
               "string": { "type": "object" },
               "hammer": { "type": "object" },
               "board": { "type": "object" },
-              "coupling": { "type": "object" }
+              "coupling": {
+                "type": "object",
+                "description": "The StringKeySpec fields without a scene field of their own (board coupling, pickup, unison detuning), and only those: fs, unison, midi_note, output_gain, strings, hammer and board are set by render.fs, unison, note, output_gain, string, hammer and board. The core checks the ranges and names a rejected field.",
+                "additionalProperties": false,
+                "properties": {
+                  "horizontal_admittance_factor": { "type": "number" },
+                  "polarization_detune_cents": { "type": "number" },
+                  "pickup_position": { "type": "number" },
+                  "attach_to_board": { "type": "boolean" },
+                  "detune_cents": {
+                    "type": "array",
+                    "description": "First-partial offset of each unison string [cents], one per StringKeySpec string (3).",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
             },
             "additionalProperties": false
           }

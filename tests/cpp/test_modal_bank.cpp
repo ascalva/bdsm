@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -413,6 +414,61 @@ TEST_CASE("a sleeping bank wakes on any nonzero effort and integrates it exactly
   }
 }
 
+// sleep-cb D5: set_state also wakes a sleeping bank. StringKey::strike throws its hammer
+// with set_state, and a hammer at rest behind an open contact is a bank that may sleep
+// (ADR-0001 section 8). A set_state that left the bank asleep froze it with the new state:
+// zero flow_free, no state update, so the thrown hammer never moved.
+TEST_CASE("set_state wakes a sleeping bank, which then moves like an awake one", "[mode][sleep]") {
+  const double fs = 48000.0;
+  // A rigid-body hammer that fell asleep at rest, thrown at 3 m/s.
+  pmtest::OwnedBank<double> hammer(1, 1, fs);
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(8e-3, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  hammer.bank.prepare();
+  REQUIRE(hammer.bank.set_sleep(1e-10) == pm::Status::ok);
+  int below_at = -1;
+  REQUIRE(run_until_asleep(hammer.bank, static_cast<int>(0.2 * fs), below_at, 1e-10) > 0);
+  hammer.bank.set_state(0, 0.0, 3.0);
+  CHECK_FALSE(hammer.bank.asleep());
+  CHECK(hammer.bank.flow_end(0) == 3.0);
+  const int flight = 480;
+  for (int k = 0; k < flight; ++k) {
+    hammer.bank.free_pass(nullptr);
+    hammer.bank.apply(nullptr);
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(hammer.bank.control_tick() == 0.0);  // 36 mJ: awake
+  }
+  CHECK_FALSE(hammer.bank.asleep());
+  CHECK(hammer.bank.flow_end(0) == Catch::Approx(3.0).epsilon(1e-12));
+  CHECK(hammer.bank.position(0) == Catch::Approx(3.0 * flight / fs).epsilon(1e-12));
+  // A resonant bank asleep, given a state: it evolves bit for bit like an awake twin given
+  // the same state.
+  pmtest::OwnedBank<double> ob(4, 2, fs), twin(4, 2, fs);
+  configure_sleep_bank(ob.bank, fs, 40.0);
+  configure_sleep_bank(twin.bank, fs, 40.0);
+  REQUIRE(ob.bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(run_until_asleep(ob.bank, static_cast<int>(0.2 * fs), below_at, 1e-12) > 0);
+  ob.bank.set_state(1, 2e-6, 0.03);
+  twin.bank.set_state(1, 2e-6, 0.03);
+  CHECK_FALSE(ob.bank.asleep());
+  const double e_start = ob.bank.energy();
+  CHECK(e_start == twin.bank.energy());
+  for (int k = 0; k < 96; ++k) {
+    ob.bank.free_pass(nullptr);
+    twin.bank.free_pass(nullptr);
+    for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_free(p) == twin.bank.flow_free(p));
+    ob.bank.apply(nullptr);
+    twin.bank.apply(nullptr);
+    for (int p = 0; p < 2; ++p) CHECK(ob.bank.flow_end(p) == twin.bank.flow_end(p));
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(ob.bank.control_tick() == 0.0);
+  }
+  CHECK_FALSE(ob.bank.asleep());
+  CHECK(ob.bank.energy() == twin.bank.energy());
+  CHECK(ob.bank.energy() < e_start);  // it rings down instead of staying frozen
+  CHECK(ob.bank.position(1) != 2e-6);
+}
+
 // ADR-0001 section 8 (corrected): the default quiet threshold of port p is the effort
 // that puts the sleep energy into its driving point in one step from rest,
 // sqrt(2 E_sleep / (T Y0_pp)); each port has its own.
@@ -453,19 +509,23 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   }
   // Effect on the hold, on heavily damped banks at rest: a kick of 1.5 x port 0's
   // threshold marks its control period active (the hold restarts) even though the
-  // energy has decayed below E_sleep by the next tick; 0.9 x does not; and 1.5 x port 0's
-  // threshold is quiet on port 1, whose own threshold is far higher.
-  int slept[3] = {-1, -1, -1};
-  for (int which = 0; which < 3; ++which) {
+  // energy has decayed below E_sleep by the next tick; 0.9 x does not; 1.5 x port 0's
+  // threshold is quiet on port 1, whose own threshold is far higher; and 1.5 x port 1's
+  // own threshold restarts the hold too: every port is tested against its own threshold,
+  // not only port 0 (sleep-cb D5).
+  int slept[4] = {-1, -1, -1, -1};
+  for (int which = 0; which < 4; ++which) {
     pmtest::OwnedBank<double> ob(6, 2, fs);
     make(ob, 2000.0);
     const double thr0 = ob.bank.quiet_effort(0);
+    const double thr1 = ob.bank.quiet_effort(1);
     for (int k = 0; k < 4000 && slept[which] < 0; ++k) {
       double e[2] = {0.0, 0.0};
       if (k == 69) {
         if (which == 0) e[0] = 1.5 * thr0;
         if (which == 1) e[0] = 0.9 * thr0;
         if (which == 2) e[1] = 1.5 * thr0;
+        if (which == 3) e[1] = 1.5 * thr1;
       }
       ob.bank.free_pass(e);
       ob.bank.apply(nullptr);
@@ -479,6 +539,7 @@ TEST_CASE("per-port quiet thresholds: default value, one-step energy, effect on 
   REQUIRE(slept[1] > 0);
   CHECK(slept[0] == slept[1] + 3 * pm::kControlPeriod);  // hold restarted at the tick after the kick
   CHECK(slept[2] == slept[1]);
+  CHECK(slept[3] == slept[1] + 3 * pm::kControlPeriod);
   // An explicit threshold overrides the default; a negative one restores it.
   const double def0 = a.bank.quiet_effort(0);
   REQUIRE(a.bank.set_quiet_effort(0, 0.25 * def0) == pm::Status::ok);
@@ -530,8 +591,131 @@ TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refuse
   CHECK_FALSE(bank.sleep_enabled());
   bank.set_sleep_locked(false);
   CHECK(bank.set_sleep(1e-12) == pm::Status::ok);
-  // Disabling sleep wakes a sleeping bank (its state is zero, so nothing changes).
+  // Disabling sleep wakes a sleeping bank (its state is zero, so nothing changes), and so
+  // does locking it.
   REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
   REQUIRE(bank.set_sleep(0.0) == pm::Status::ok);
   CHECK_FALSE(bank.asleep());
+  REQUIRE(bank.set_sleep(1e-12) == pm::Status::ok);
+  REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
+  bank.set_sleep_locked(true);
+  CHECK_FALSE(bank.asleep());
+}
+
+// sleep-cb D2, numerics D4, integration D3, assembly D0: the hold in control ticks,
+// ceil(hold_s fs / 32), was converted to int unchecked, which is undefined behaviour past
+// INT_MAX (hold_s above 1.43e6 s at 48 kHz, or the default 50 ms at fs above 1.37e12 Hz).
+// arm64 saturated; x86-64 gave INT_MIN, so a bank asked for a 1e9 s hold slept at its
+// first quiet tick. set_sleep now refuses holds above kMaxHoldS, and the conversion caps
+// at kMaxHoldTicks. Run under the asan preset, UBSan flags any remaining overflow.
+TEST_CASE("sleep hold: long holds are refused and the tick count never overflows", "[mode][sleep]") {
+  using Bank = pm::ModalBank<double>;
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> ob(4, 1, fs);
+  REQUIRE(ob.bank.initialized());
+  configure_sleep_bank(ob.bank, fs, 40.0);
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const double hold : {1e9, 1.5e6, 1e300, std::nextafter(Bank::kMaxHoldS, inf), inf, std::nan("")}) {
+    INFO("hold_s " << hold);
+    CHECK(ob.bank.set_sleep(1e-12, hold) == pm::Status::invalid_argument);
+    CHECK_FALSE(ob.bank.sleep_enabled());  // a refused call changes nothing
+    CHECK(ob.bank.sleep_hold() == Bank::kDefaultHoldS);
+    CHECK(ob.bank.sleep_hold_ticks() == 75);
+  }
+  // The longest accepted hold is counted exactly: one hour is 5.4e6 control periods here.
+  REQUIRE(ob.bank.set_sleep(1e-12, Bank::kMaxHoldS) == pm::Status::ok);
+  CHECK(ob.bank.sleep_hold_ticks() == 5400000);
+  // Every accepted hold is exact below 19 MHz.
+  CHECK(std::ceil(Bank::kMaxHoldS * 19.0e6 / pm::kControlPeriod) < Bank::kMaxHoldTicks);
+  // A refused hold on a bank with sleep enabled leaves its hold in place: it still sleeps
+  // after 50 ms of quiet, not at its first quiet tick and not never.
+  REQUIRE(ob.bank.set_sleep(1e-12) == pm::Status::ok);
+  CHECK(ob.bank.set_sleep(1e-12, 1e9) == pm::Status::invalid_argument);
+  CHECK(ob.bank.sleep_enabled());
+  ob.bank.set_state(0, 0.0, 0.1);
+  int below_at = -1;
+  const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, 1e-12);
+  REQUIRE(below_at > 0);
+  CHECK(asleep_at - below_at >= 0.050 * fs);
+  CHECK(asleep_at - below_at < 0.050 * fs + 2 * pm::kControlPeriod);
+
+  // A sample rate at which even the default hold exceeds the int range: init and
+  // set_sleep cap the tick count. At rest every tick is quiet, and the capped hold keeps
+  // the bank awake (with INT_MIN it slept at the first tick); a zero hold still sleeps at
+  // the first quiet tick.
+  const double huge_fs = 2e12;
+  pmtest::OwnedBank<double> huge(1, 1, huge_fs);
+  REQUIRE(huge.bank.initialized());
+  CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
+  REQUIRE(huge.bank.set_sleep(1e-12) == pm::Status::ok);
+  CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
+  REQUIRE(huge.bank.set_sleep(1e-12, Bank::kMaxHoldS) == pm::Status::ok);
+  CHECK(huge.bank.sleep_hold_ticks() == Bank::kMaxHoldTicks);
+  for (int k = 0; k < 64 * pm::kControlPeriod; ++k) {
+    huge.bank.free_pass(nullptr);
+    huge.bank.apply(nullptr);
+    if ((k + 1) % pm::kControlPeriod == 0) CHECK(huge.bank.control_tick() == 0.0);
+  }
+  CHECK_FALSE(huge.bank.asleep());
+  REQUIRE(huge.bank.set_sleep(1e-12, 0.0) == pm::Status::ok);
+  CHECK(huge.bank.sleep_hold_ticks() == 0);
+  for (int k = 0; k < pm::kControlPeriod; ++k) {
+    huge.bank.free_pass(nullptr);
+    huge.bank.apply(nullptr);
+  }
+  huge.bank.control_tick();
+  CHECK(huge.bank.asleep());
+}
+
+// sleep-cb D3, integration D2: init set the port count before allocating, so a bank whose
+// arena was too small reported ports() >= 1: set_sleep and set_quiet_effort then wrote
+// through its empty spans (UBSan: reference binding to null pointer), and Cluster::add_bank
+// accepted it (test_cluster). A failed init now leaves the bank uninitialized.
+TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
+  for (int p : {1, 2, 5, 16}) {
+    INFO(p << " ports");
+    // One cache line short of what init needs: its last allocation fails.
+    pm::HeapArena small(pm::ModalBank<double>::required_bytes(8, p) - pm::Arena::kAlign);
+    pm::ModalBank<double> bank;
+    CHECK(bank.init(small, 8, p, 48000.0) == pm::Status::out_of_memory);
+    CHECK_FALSE(bank.initialized());
+    CHECK(bank.ports() == 0);
+    CHECK(bank.modes() == 0);
+    CHECK(bank.set_sleep(1e-9) == pm::Status::not_ready);
+    CHECK(bank.set_quiet_effort(0, 1.0) == pm::Status::not_ready);
+    CHECK_FALSE(bank.sleep_enabled());
+    bank.prepare();  // nothing to prepare
+    CHECK_FALSE(bank.prepared());
+    bank.free_pass(nullptr);  // no ports, no modes: these touch no memory
+    bank.apply<true>(nullptr);
+    CHECK(bank.control_tick() == 0.0);
+    CHECK(bank.energy() == 0.0);
+  }
+  // A failed re-init forgets the earlier successful one, its sleep settings included ...
+  auto arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 2));
+  pm::ModalBank<float> bank;
+  REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);
+  CHECK(bank.initialized());
+  REQUIRE(bank.set_sleep(1e-9) == pm::Status::ok);
+  pm::HeapArena tiny(pm::Arena::kAlign);
+  CHECK(bank.init(tiny, 4, 2, 48000.0) == pm::Status::out_of_memory);
+  CHECK_FALSE(bank.initialized());
+  CHECK_FALSE(bank.sleep_enabled());
+  CHECK(bank.set_sleep(1e-9) == pm::Status::not_ready);
+  // ... and so does an init with an invalid argument, which leaves the arena untouched.
+  struct Bad {
+    int modes, ports;
+    double fs;
+  };
+  for (const Bad b : {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, 17, 48000.0}, Bad{4, 2, -1.0},
+                      Bad{4, 2, std::nan("")}, Bad{4, 2, std::numeric_limits<double>::infinity()}}) {
+    INFO("modes " << b.modes << ", ports " << b.ports << ", fs " << b.fs);
+    arena->reset();
+    REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);
+    const std::size_t used = arena->used();
+    CHECK(bank.init(*arena, b.modes, b.ports, b.fs) == pm::Status::invalid_argument);
+    CHECK_FALSE(bank.initialized());
+    CHECK(bank.ports() == 0);
+    CHECK(arena->used() == used);
+  }
 }

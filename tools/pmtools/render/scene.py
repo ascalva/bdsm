@@ -35,10 +35,23 @@ FS_RANGE_HZ = (22050, 384000)
 ASSEMBLY_TYPES = ("silence", "string_key")
 EVENT_TYPES = ("note_on", "note_off", "strike")
 PRECISIONS = ("float", "double")
+# assembly.coupling: the StringKeySpec fields without a scene field of their own (board
+# coupling, pickup, unison detuning), and nothing else. fs, unison, midi_note, output_gain,
+# strings, hammer and board have their own scene fields; set through coupling they bypassed
+# the schema (a coupling.fs made the key run at another rate than the WAV). JSON type of
+# each; the core checks the ranges.
+COUPLING_FIELDS: dict[str, str] = {
+    "horizontal_admittance_factor": "number",
+    "polarization_detune_cents": "number",
+    "pickup_position": "number",
+    "attach_to_board": "boolean",
+    "detune_cents": "array of 3 numbers",  # one per unison string, as StringKeySpec has
+}
 
 
 class SceneError(ValueError):
-    """The scene does not match the schema."""
+    """The scene is invalid: it does not match the schema, or the engine rejects one of
+    its values (a parameter override, or a key the core cannot build)."""
 
 
 def load_schema() -> dict[str, Any]:
@@ -75,7 +88,14 @@ def _is_int(v: Any) -> bool:  # JSON Schema "integer": 3 and 3.0, not true/false
 
 
 def _is_number(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    """A finite JSON number that fits a double (an int past the double range is not one:
+    math.isfinite raised OverflowError on it)."""
+    if not isinstance(v, int | float) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def _object(
@@ -114,6 +134,21 @@ def _enum(obj: dict[str, Any], name: str, path: str, values: tuple[str, ...]) ->
         _fail(f"{path}.{name}", f"must be one of {list(values)}, got {obj[name]!r}")
 
 
+def _coupling(value: Any, path: str) -> None:
+    """assembly.coupling: only COUPLING_FIELDS, each of its JSON type."""
+    coupling = _object(value, path, required=(), allowed=tuple(COUPLING_FIELDS))
+    for name, v in coupling.items():
+        kind = COUPLING_FIELDS[name]
+        if kind == "boolean":
+            ok = isinstance(v, bool)
+        elif kind == "number":
+            ok = _is_number(v)
+        else:  # array of 3 numbers
+            ok = isinstance(v, list) and len(v) == 3 and all(_is_number(x) for x in v)
+        if not ok:
+            _fail(f"{path}.{name}", f"expected {kind}, got {v!r}")
+
+
 def validate_scene_basic(scene: Any) -> None:
     """Check by hand, without jsonschema, the structure and every field the engine relies
     on: note range, unison, sample rate, event fields. Same limits as the schema."""
@@ -143,6 +178,8 @@ def validate_scene_basic(scene: Any) -> None:
         for group in groups:
             if group in asm and not isinstance(asm[group], dict):
                 _fail(f"$.assembly.{group}", "must be an object")
+        if "coupling" in asm:
+            _coupling(asm["coupling"], "$.assembly.coupling")
 
     events = top.get("events", [])
     if not isinstance(events, list):
@@ -188,6 +225,16 @@ class SceneEvent:
     speed_mps: float | None = None
 
 
+_FAR_FRAME = 2**62  # past any render: engine.MAX_FRAMES is 2**31 - 1
+
+
+def frame_index(time_s: float, fs: float) -> int:
+    """The frame an event at time_s lands on, round(time_s fs), saturated far past any
+    render so that a huge time (1e305 s times fs overflows to inf) cannot raise."""
+    x = time_s * fs
+    return round(x) if x < _FAR_FRAME else _FAR_FRAME
+
+
 def _reject_constant(name: str) -> Any:
     raise SceneError(f"{name} is not a JSON number")
 
@@ -199,11 +246,35 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _double_int(text: str) -> int:
+    """An integer literal (json.loads hands each literal without a fraction or exponent
+    here), kept as an int when a double can hold it. 1 followed by 400 zeros used to pass
+    as a Python int: jsonschema took it as a number, and validate_scene_basic raised
+    OverflowError on it."""
+    shown = text if len(text) <= 24 else f"{text[:12]}...({len(text)} digits)"
+    try:
+        value = int(text)
+        float(value)
+    except (OverflowError, ValueError):  # ValueError: past int's digit limit for str
+        raise SceneError(f"integer {shown} does not fit a double") from None
+    return value
+
+
 def load_scene(path: str | Path) -> dict[str, Any]:
     """Read and validate a scene file. Strict JSON: NaN, Infinity and numbers that overflow
-    a double are rejected while parsing, so neither validator ever sees them."""
-    text = Path(path).read_text(encoding="utf-8")
-    scene = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+    a double (float or integer literals) are rejected while parsing, so neither validator
+    ever sees them. Raises SceneError for text that is not such JSON or does not match the
+    schema, and OSError when the file cannot be read."""
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-8")
+        scene = json.loads(
+            text, parse_constant=_reject_constant, parse_float=_finite_float, parse_int=_double_int
+        )
+    except UnicodeDecodeError as e:
+        raise SceneError(f"not UTF-8 text (byte {e.start}: {e.reason})") from None
+    except json.JSONDecodeError as e:
+        raise SceneError(f"not valid JSON: {e.msg} at line {e.lineno} column {e.colno}") from None
     validate_scene(scene)
     return scene
 

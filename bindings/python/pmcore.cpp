@@ -62,11 +62,12 @@ class PyStringKey {
     unison_ = spec.unison;
   }
 
-  void strike(double speed_mps) {
-    locked([speed_mps](pm::StringKey<T>& k) { k.strike(speed_mps); });
+  /// The core's result: false when it ignored the strike (speed not finite and positive).
+  bool strike(double speed_mps) {
+    return locked([speed_mps](pm::StringKey<T>& k) { return k.strike(speed_mps); });
   }
-  void strike_velocity(double midi_velocity) {
-    locked([midi_velocity](pm::StringKey<T>& k) { k.strike_velocity(midi_velocity); });
+  bool strike_velocity(double midi_velocity) {
+    return locked([midi_velocity](pm::StringKey<T>& k) { return k.strike_velocity(midi_velocity); });
   }
 
   /// Render n samples. Returns {"out": float32[n]} plus telemetry arrays when asked.
@@ -168,9 +169,12 @@ void bind_key(py::module_& m, const char* name) {
       .def(py::init<const pm::StringKeySpec&>(), py::arg("spec"),
            "Build the key. Raises ValueError naming the first out-of-range spec field, RuntimeError if\n"
            "init fails")
-      .def("strike", &PyStringKey<T>::strike, py::arg("speed_mps"), "Throw the hammer at the strings [m/s]")
+      .def("strike", &PyStringKey<T>::strike, py::arg("speed_mps"),
+           "Throw the hammer at the strings [m/s]. Returns False, and changes nothing, when\n"
+           "speed_mps is not finite and positive")
       .def("strike_velocity", &PyStringKey<T>::strike_velocity, py::arg("midi_velocity"),
-           "Strike with v = v_min (v_max/v_min)^(vel/127)")
+           "Strike with v = v_min (v_max/v_min)^(vel/127). Returns False, and changes nothing,\n"
+           "when that speed is not finite and positive")
       .def("render", &PyStringKey<T>::render, py::arg("n"), py::arg("telemetry") = false,
            py::arg("audit") = false)
       .def_property_readonly("energy", &PyStringKey<T>::energy)
