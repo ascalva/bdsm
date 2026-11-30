@@ -620,6 +620,62 @@ TEST_CASE("add_string validates its arguments and step() does nothing until prep
   CHECK(audit2.max_rel_error < 1e-12);
 }
 
+// sleep-cb D1: prepare() clears prepared() before anything else, so a re-prepare that fails
+// leaves step() a no-op even after an earlier prepare succeeded. Component changes
+// (CBString::set_boundary, ModalBank::set_mode) do not reach the cluster, so that is the
+// only guard: without it a string made indefinite kept stepping on the half-rebuilt plan,
+// with a per-step error of 0.9996 and its energy rising from 3e-12 to 1.9e-8 J in 0.1 s.
+TEST_CASE("a failed re-prepare leaves the cluster unprepared, and step() does nothing", "[cluster][cb]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> host(1, 1, fs);
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(1e-6, fs, hc) == pm::Status::ok);  // a light free mass
+  host.bank.set_mode(0, hc);
+  host.bank.set_weight(0, 0, 1.0);
+  host.bank.prepare();
+  const pm::StringPhysics s = ideal_string(220.0, 0.6);
+  pmtest::OwnedString<double> os(pm::string_mode_count(s, fs), 1, fs);
+  const double pos[1] = {0.3};
+  REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  REQUIRE(cl.add_bank(&host.bank) == 0);
+  REQUIRE(cl.add_string(&os.str, 0, 0, 1.0) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pmtest::AuditRun<double> audit;
+  for (int k = 0; k < 480; ++k) {
+    if (k == 0) cl.external_string_effort(0, 0, 1e-3);
+    audit.step(cl, 1e-30);
+  }
+  REQUIRE(audit.max_rel_error < 1e-12);
+  // Make the string indefinite (S = -D/2 < 0, as in the CBString::prepare test): the
+  // re-prepare fails in CBString::prepare, after the cluster's plan was built once.
+  const double m_bb = os.str.boundary_mass(), k_bb = os.str.boundary_stiffness();
+  const double slack = os.str.residual_mass() - os.str.schur_mass();
+  os.str.set_boundary(m_bb - os.str.schur_mass() - 0.5 * slack, k_bb);
+  CHECK(cl.prepare() == pm::Status::unstable);
+  CHECK_FALSE(cl.prepared());
+  const double e_frozen = cl.energy();
+  const double host_v = host.bank.velocity(0), mode_v = os.str.bank().velocity(0), v_b = os.str.v_b();
+  for (int k = 0; k < 480; ++k) {
+    cl.step<true>();
+    CHECK(cl.last_audit().gross_work == 0.0);
+    CHECK(cl.last_audit().dissipated == 0.0);
+  }
+  CHECK(cl.energy() == e_frozen);
+  CHECK(host.bank.velocity(0) == host_v);
+  CHECK(os.str.bank().velocity(0) == mode_v);
+  CHECK(os.str.v_b() == v_b);
+  // Restored, it prepares again and runs on exactly.
+  os.str.set_boundary(m_bb, k_bb);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pmtest::AuditRun<double> audit2;
+  for (int k = 0; k < 480; ++k) audit2.step(cl, 1e-30);
+  CHECK(host.bank.velocity(0) != host_v);
+  CHECK(audit2.max_rel_error < 1e-12);
+}
+
 // sleep-cb D3, integration D2: components whose init failed (an arena too small) reported
 // ports() >= 1, so add_bank and add_string accepted them and prepare() dereferenced their
 // empty storage (SEGV in ModalBank::prepare). They are uninitialized now; and a component
@@ -810,6 +866,102 @@ TEST_CASE("sleep is refused on string banks, hosts and banks with a rigid port",
   CHECK_FALSE(locked_slept);
   CHECK(bar_sleeps >= 1);
   CHECK(audit.max_rel_error < 1e-12);
+}
+
+// sleep-cb D0: the host rule on its own. The board above is also on the rigid junction, so
+// the rigid-port rule refused it whatever the host rule did. The M2 key (StringKey) has no
+// rigid junction: a lumped board hosts both polarizations of a string, and a hammer reaches
+// them through a felt contact. With the host rule removed, its board slept under ringing
+// strings and the balance broke by 2.5e-3 per step. Here: the key's board refuses sleep
+// before the first prepare (prepare() returns invalid_argument) and after it (set_sleep
+// does), also while a later topology change leaves the cluster unprepared; a plain bank
+// that becomes a host is refused at the next prepare; the hammer, on a contact only, may
+// sleep and is woken by the set_state that throws it, as StringKey::strike does.
+TEST_CASE("sleep is refused on a host with no rigid port, as in the M2 key", "[cluster][sleep]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> board(1, 1, fs), hammer(1, 1, fs), spare(1, 1, fs);
+  set_physical_mode(board.bank, 0.02, 500.0, 2.0e5, fs);  // StringKey's default lumped board
+  set_physical_mode(spare.bank, 0.05, 2.0, 2.0e4, fs);    // a plain bank until it hosts a string
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(8e-3, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  hammer.bank.prepare();
+  pm::StringPhysics sp = ideal_string(262.0, 0.62);
+  sp.b1 = 3.0;
+  const int modes = pm::string_mode_count(sp, fs);
+  pmtest::OwnedString<double> vert(modes, 1, fs), horiz(modes, 1, fs), extra(modes, 1, fs);
+  const double pos[1] = {0.125};
+  for (pm::CBString<double>* str : {&vert.str, &horiz.str, &extra.str})
+    REQUIRE(pm::configure_cb_string(*str, sp, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 3, .strings = 3, .ports = 3, .junctions = 0, .contacts = 1, .terms = 3, .host_ports = 2}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank), ix = cl.add_bank(&spare.bank);
+  const int iv = cl.add_string(&vert.str, ib, 0, 1.0);
+  const int iz = cl.add_string(&horiz.str, ib, 0, std::sqrt(0.1));
+  REQUIRE(iv == 0);
+  REQUIRE(iz == 1);
+  const double theta = std::atan2(0.05, 0.95);  // StringKey's 95/5 force split
+  const pm::Term felt[3] = {{cl.bank_port(ih, 0), 1.0},
+                            {cl.string_port(iv, 0), -std::cos(theta)},
+                            {cl.string_port(iz, 0), -std::sin(theta)}};
+  REQUIRE(cl.add_contact(felt, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
+  const double e_sleep = 1e-10;
+  // Before the first prepare nothing is locked: set_sleep accepts, and prepare() refuses.
+  REQUIRE(board.bank.set_sleep(e_sleep) == pm::Status::ok);
+  CHECK(cl.prepare() == pm::Status::invalid_argument);
+  CHECK_FALSE(cl.prepared());
+  REQUIRE(board.bank.set_sleep(0.0) == pm::Status::ok);
+  REQUIRE(hammer.bank.set_sleep(e_sleep) == pm::Status::ok);  // a contact port only: allowed
+  REQUIRE(spare.bank.set_sleep(e_sleep) == pm::Status::ok);   // no string, no junction: allowed
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  CHECK(board.bank.sleep_locked());
+  CHECK(board.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  CHECK(board.bank.set_sleep(e_sleep, 0.0) == pm::Status::invalid_argument);
+  CHECK_FALSE(board.bank.sleep_enabled());
+  CHECK(vert.str.bank().sleep_locked());
+  CHECK(horiz.str.bank().sleep_locked());
+  CHECK_FALSE(hammer.bank.sleep_locked());
+  CHECK_FALSE(spare.bank.sleep_locked());
+  // A string attached to the plain bank makes it a host. The cluster is unprepared until the
+  // next prepare(); the board stays locked meanwhile, and the new host, with sleep enabled,
+  // makes that prepare() fail.
+  REQUIRE(cl.add_string(&extra.str, ix, 0, 1.0) == 2);
+  CHECK_FALSE(cl.prepared());
+  CHECK(board.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  CHECK(cl.prepare() == pm::Status::invalid_argument);
+  CHECK_FALSE(cl.prepared());
+  REQUIRE(spare.bank.set_sleep(0.0) == pm::Status::ok);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  CHECK(spare.bank.sleep_locked());
+  CHECK(spare.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  CHECK(board.bank.sleep_locked());
+  CHECK(board.bank.set_sleep(e_sleep) == pm::Status::invalid_argument);
+  // Play the key: the hammer falls asleep at rest, set_state throws it (and wakes it), it
+  // strikes both polarizations and rebounds. The hosts never sleep, and every step balances.
+  cl.set_contact_compression(0, -1e-3);
+  const int throw_at = static_cast<int>(0.1 * fs);
+  pmtest::AuditRun<double> audit;
+  bool hammer_slept = false, host_slept = false;
+  int first_contact = -1;
+  for (int k = 0; k < static_cast<int>(0.4 * fs); ++k) {
+    if (k == throw_at) {
+      hammer_slept = hammer.bank.asleep();
+      hammer.bank.set_state(0, 0.0, 2.0);
+      CHECK_FALSE(hammer.bank.asleep());
+    }
+    audit.step(cl, 1e-30);
+    if (first_contact < 0 && cl.contact_state(0).force > 0.0) first_contact = k;
+    host_slept = host_slept || board.bank.asleep() || spare.bank.asleep();
+  }
+  CHECK(hammer_slept);
+  CHECK(first_contact > throw_at);
+  CHECK(first_contact < throw_at + 48);  // a 1 mm gap at 2 m/s: 0.5 ms
+  CHECK(board.bank.energy() > 0.0);
+  CHECK_FALSE(host_slept);
+  CHECK(audit.max_rel_error < 1e-12);
+  CHECK(cl.newton_failures() == 0);
 }
 
 // Decision 4 of the sleep fix: the T3 audit through sleep and wake. Allowed banks: a
