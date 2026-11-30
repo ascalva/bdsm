@@ -67,7 +67,12 @@
           "type": { "enum": ["note_on", "note_off", "strike"] },
           "note": { "type": "integer", "minimum": 0, "maximum": 127 },
           "velocity": { "type": "integer", "minimum": 0, "maximum": 127 },
-          "speed_mps": { "type": "number", "exclusiveMinimum": 0 }
+          "speed_mps": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100,
+            "description": "Hammer speed [m/s]. The key takes at most HammerSpec::kMaxSpeedMps = 100 m/s; real hammers stay below about 7 m/s."
+          }
         },
         "allOf": [
           {

@@ -62,7 +62,8 @@ class PyStringKey {
     unison_ = spec.unison;
   }
 
-  /// The core's result: false when it ignored the strike (speed not finite and positive).
+  /// The core's result: false when it ignored the strike (a speed that is not finite and in
+  /// (0, HammerSpec::kMaxSpeedMps] = (0, 100] m/s).
   bool strike(double speed_mps) {
     return locked([speed_mps](pm::StringKey<T>& k) { return k.strike(speed_mps); });
   }
@@ -159,6 +160,9 @@ class PyStringKey {
   mutable std::mutex mutex_;
 };
 
+// The strike docstrings below state this bound as a number.
+static_assert(pm::HammerSpec::kMaxSpeedMps == 100.0, "update the strike and strike_velocity docstrings");
+
 template <class T>
 void bind_key(py::module_& m, const char* name) {
   py::class_<PyStringKey<T>>(
@@ -170,11 +174,14 @@ void bind_key(py::module_& m, const char* name) {
            "Build the key. Raises ValueError naming the first out-of-range spec field, RuntimeError if\n"
            "init fails")
       .def("strike", &PyStringKey<T>::strike, py::arg("speed_mps"),
-           "Throw the hammer at the strings [m/s]. Returns False, and changes nothing, when\n"
-           "speed_mps is not finite and positive")
+           "Throw the hammer at the strings [m/s]. Returns True when the key took the strike, and\n"
+           "False, changing nothing, unless speed_mps is finite and in (0, 100] m/s\n"
+           "(HammerSpec::kMaxSpeedMps)")
       .def("strike_velocity", &PyStringKey<T>::strike_velocity, py::arg("midi_velocity"),
-           "Strike with v = v_min (v_max/v_min)^(vel/127). Returns False, and changes nothing,\n"
-           "when that speed is not finite and positive")
+           "Strike with v = v_min (v_max/v_min)^(vel/127): v_min at velocity 0, v_max at 127.\n"
+           "Returns True when the key took the strike, and False, changing nothing, unless that\n"
+           "speed is finite and in (0, 100] m/s (HammerSpec::kMaxSpeedMps). A valid spec maps\n"
+           "every velocity in 0..127 to such a speed; past that range the curve extrapolates")
       .def("render", &PyStringKey<T>::render, py::arg("n"), py::arg("telemetry") = false,
            py::arg("audit") = false)
       .def_property_readonly("energy", &PyStringKey<T>::energy)

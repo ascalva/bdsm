@@ -3,7 +3,9 @@ errors, non-finite renders, and the engine's handling of scene overrides."""
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 import subprocess
 import sys
@@ -175,6 +177,15 @@ def _c4_text(duration_s: float = 0.1, **assembly) -> str:
 
 
 BIG = "1" + "0" * 400
+FAST_STRIKE = [{"time_s": 0.01, "type": "strike", "speed_mps": 150.0}]
+
+
+def _smf(track: bytes) -> bytes:
+    """A format-0 Standard MIDI File, 480 ticks per quarter, with this track (plus its end)."""
+    track += b"\x00\xff\x2f\x00"
+    header = b"MThd" + (6).to_bytes(4, "big") + bytes((0, 0, 0, 1, 1, 224))
+    return header + b"MTrk" + len(track).to_bytes(4, "big") + track
+
 
 # name: (scene file content, None for a missing file; extra arguments; stderr fragment)
 USAGE_ERRORS = {
@@ -212,6 +223,17 @@ USAGE_ERRORS = {
     "--midi missing": (_c4_text(), ["--midi", "MISSING"], "--midi: [Errno"),
     "--midi not a MIDI file": (_c4_text(), ["--midi", "NOTSMF"], "not a Standard MIDI File"),
     "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
+    # A 161-byte delta time: OverflowError (int too large to convert to float), exit 1.
+    "--midi delta time past 4 bytes": (_c4_text(), ["--midi", "LONGDELTA"], "longer than 4 bytes"),
+    # RecursionError from json, exit 1 (about 10000 levels and up).
+    "arrays nested 1e5 deep": (b"[" * 100_000 + b"]" * 100_000, [], "nested too deeply"),
+    "objects nested 5e4 deep": (b'{"a":' * 50_000 + b"1" + b"}" * 50_000, [], "nested too deeply"),
+    # The key refused it at render time; the validators name the field now.
+    "strike faster than the key takes": (
+        json.dumps({**json.loads(_c4_text()), "events": FAST_STRIKE}),
+        [],
+        "$.events[0].speed_mps",
+    ),
     "events past the render limit": (
         json.dumps(
             {
@@ -246,10 +268,12 @@ def test_pmrender_usage_errors_exit_2_and_write_nothing(
     midi.write_midi(good_midi, [midi.MidiEvent(0.05, midi.NOTE_ON, 0, 60, 80)])
     (tmp_path / "notsmf.mid").write_bytes(b"this is not MIDI")
     (tmp_path / "truncated.mid").write_bytes(good_midi.read_bytes()[:-6])
+    (tmp_path / "longdelta.mid").write_bytes(_smf(b"\xff" * 160 + b"\x7f" + b"\x90\x3c\x40"))
     named = {
         "MISSING": tmp_path / "missing.mid",
         "NOTSMF": tmp_path / "notsmf.mid",
         "TRUNCATED": tmp_path / "truncated.mid",
+        "LONGDELTA": tmp_path / "longdelta.mid",
     }
     out = tmp_path / "x.wav"
     argv = [str(path), "--out", str(out), *(str(named.get(a, a)) for a in args)]
@@ -269,6 +293,104 @@ def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
     assert proc.returncode == 2
     assert "Traceback" not in proc.stderr
     assert proc.stderr.strip().splitlines()[-1].startswith("pmrender: error: ")
+
+
+# --------------------------------------------------------------------------- output files
+
+
+def _read_only(path: Path) -> bool:
+    """Make path read-only; False (and path left writable) where the mode does not stop
+    this process from writing (running as root)."""
+    path.chmod(0o500 if path.is_dir() else 0o400)
+    if os.access(path, os.W_OK):
+        path.chmod(0o700)
+        return False
+    return True
+
+
+# name: (option, path under tmp_path, why pmrender cannot write it). "adir", "t.npz" and
+# "s.png" are directories, "afile" is a file, "ro" a read-only directory and "ro.wav" a
+# read-only file.
+OUTPUT_ERRORS = {
+    "--out is a directory": ("--out", "adir", "it is a directory"),
+    "--out under a file": ("--out", "afile/x.wav", "afile is not a directory"),
+    "--out is a read-only file": ("--out", "ro.wav", "ro.wav: permission denied"),
+    "--telemetry in a read-only directory": ("--telemetry", "ro/t.npz", "permission denied in"),
+    "--telemetry in a new directory there": ("--telemetry", "ro/new/t", "permission denied in"),
+    "--telemetry is a directory": ("--telemetry", "t.npz", "it is a directory"),
+    "--telemetry gets .npz, a directory": ("--telemetry", "t", "t.npz: it is a directory"),
+    "--spectrogram in a read-only directory": ("--spectrogram", "ro/s.png", "permission denied in"),
+    "--spectrogram gets .png, a directory": ("--spectrogram", "s", "s.png: it is a directory"),
+    "--spectrogram format": ("--spectrogram", "s.wav", "no image format '.wav'"),
+}
+
+
+@pytest.mark.parametrize(("option", "name", "reason"), OUTPUT_ERRORS.values(), ids=OUTPUT_ERRORS)
+def test_unwritable_outputs_are_usage_errors_before_the_render(
+    tmp_path: Path, capsys, monkeypatch, option: str, name: str, reason: str
+) -> None:
+    """--out naming a directory and --telemetry in a read-only directory ended in a
+    traceback (IsADirectoryError, PermissionError) after the whole render, the second with
+    the WAV already written; an unknown --spectrogram extension in matplotlib's ValueError.
+    Every output is now checked first: exit 2, nothing rendered, nothing written."""
+    for directory in ("adir", "t.npz", "s.png"):
+        (tmp_path / directory).mkdir()
+    (tmp_path / "afile").write_text("a file, not a directory")
+    if name.startswith("ro"):
+        (tmp_path / "ro").mkdir()
+        (tmp_path / "ro.wav").write_bytes(b"")
+        if not _read_only(tmp_path / name.split("/")[0]):
+            pytest.skip("this process writes read-only files (root)")
+
+    def render(*args):
+        raise AssertionError("pmrender rendered before it checked its outputs")
+
+    monkeypatch.setattr(engine, "render", render)
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([str(scene), "--out", str(tmp_path / "x.wav"), option, str(tmp_path / name)])
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument {option}: cannot write {tmp_path}" in err and reason in err, err
+    assert sorted(tmp_path.rglob("*")) == before  # nothing written, no directory made
+
+
+def test_outputs_have_the_names_their_writers_give_them(tmp_path: Path) -> None:
+    """numpy appends .npz to a --telemetry name without it, and matplotlib .png to a
+    --spectrogram name without an extension; those are the files pmrender checks. Missing
+    parent directories are created, so they pass the check."""
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    out, tel, spec = tmp_path / "a" / "x.wav", tmp_path / "b" / "c" / "tel", tmp_path / "spec"
+    argv = [str(scene), "--out", str(out), "--telemetry", str(tel), "--spectrogram", str(spec)]
+    assert cli.main(argv) == 0
+    assert out.is_file() and (tmp_path / "b" / "c" / "tel.npz").is_file()
+    assert (tmp_path / "spec.png").is_file()
+    assert not tel.exists() and not spec.exists()
+
+
+def test_an_output_that_fails_after_the_check_is_a_usage_error(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """A write can still fail after the check (a full disk, or a path changed meanwhile):
+    exit 2 with one line, and the outputs already written are removed."""
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(np, "savez_compressed", full_disk)
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([str(scene), "--out", str(out), "--telemetry", str(npz)])
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument --telemetry: cannot write {npz}: [Errno {errno.ENOSPC}]" in err, err
+    assert f"removed {out}" in err, err
+    assert not out.exists() and not npz.exists()
 
 
 # --------------------------------------------------------------------------- non-finite renders

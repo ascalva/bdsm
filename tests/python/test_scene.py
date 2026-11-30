@@ -52,6 +52,22 @@ def test_schema_limits_match_the_hand_validation() -> None:
     assert tuple(event["type"]["enum"]) == S.EVENT_TYPES
     assert span(render["channels"]) == S.CHANNELS_RANGE
     assert span(render["fs"]) == S.FS_RANGE_HZ
+    assert event["speed_mps"]["exclusiveMinimum"] == 0
+    assert event["speed_mps"]["maximum"] == S.SPEED_MAX_MPS
+
+
+@pytest.mark.parametrize("key_cls", ["StringKey", "StringKeyD"])
+def test_strike_speed_limit_is_the_one_the_key_takes(key_cls: str) -> None:
+    """SPEED_MAX_MPS (and the schema's maximum) is HammerSpec::kMaxSpeedMps: a scene strike
+    the validators pass is one the key takes."""
+    import math
+
+    import pmcore
+
+    cls = getattr(pmcore, key_cls)
+    assert cls(pmcore.default_piano_key(60, 48000.0)).strike(S.SPEED_MAX_MPS) is True
+    faster = math.nextafter(S.SPEED_MAX_MPS, math.inf)
+    assert cls(pmcore.default_piano_key(60, 48000.0)).strike(faster) is False
 
 
 def test_coupling_fields_match_the_schema_and_the_spec() -> None:
@@ -144,6 +160,7 @@ GOOD = {
         },
     ),
     "strike by speed": _with("events", [{**STRIKE, "speed_mps": 2.0}]),
+    "strike at the fastest speed": _with("events", [{**STRIKE, "speed_mps": 100}]),
     "strike at velocity 1": _with("events", [{**STRIKE, "velocity": 1}]),
     "note_on velocity 0": _with("events", [{"time_s": 1.0, "type": "note_on", "velocity": 0}]),
     "note_off, other note": _with("events", [{"time_s": 1, "type": "note_off", "note": 127}]),
@@ -193,6 +210,8 @@ BAD = {
     "event note 128": _with("events", [{**STRIKE, "velocity": 9, "note": 128}]),
     "velocity 128": _with("events", [{"time_s": 0, "type": "note_on", "velocity": 128}]),
     "speed 0": _with("events", [{**STRIKE, "speed_mps": 0}]),
+    "speed past the key's 100 m/s": _with("events", [{**STRIKE, "speed_mps": 100.5}]),
+    "speed 150 m/s": _with("events", [{**STRIKE, "speed_mps": 150.0}]),
     "unknown event field": _with("events", [{**STRIKE, "velocity": 9, "gain": 1}]),
     "strike with neither": _with("events", [STRIKE]),
     "strike at velocity 0": _with("events", [{**STRIKE, "velocity": 0}]),
@@ -240,6 +259,17 @@ def test_bad_scenes_fail_both_validators(scene: dict) -> None:
         S.validate_scene_basic(scene)
     with pytest.raises(S.SceneError):
         S.validate_scene(scene)
+
+
+def test_a_strike_too_fast_for_the_key_names_its_field() -> None:
+    """A 150 m/s scene strike passed both validators, and the key refused it at render time
+    with no field path. Both validators name the event's speed_mps now."""
+    pytest.importorskip("jsonschema")
+    scene = BAD["speed 150 m/s"]
+    with pytest.raises(S.SceneError, match=r"^\$\.events\[0\]\.speed_mps: .*maximum of 100"):
+        S.validate_scene(scene)
+    with pytest.raises(S.SceneError, match=r"^\$\.events\[0\]\.speed_mps: .*<= 100\.0, got 150"):
+        S.validate_scene_basic(scene)
 
 
 def test_validate_scene_falls_back_without_jsonschema(monkeypatch) -> None:
@@ -307,6 +337,20 @@ def test_load_scene_reports_unparsable_files_as_scene_errors(tmp_path: Path, con
     path = tmp_path / "bad.json"
     path.write_bytes(content)
     with pytest.raises(S.SceneError, match=r"^(not valid JSON|not UTF-8)"):
+        S.load_scene(path)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"[" * 100_000 + b"]" * 100_000, b'{"a":' * 50_000 + b"1" + b"}" * 50_000],
+    ids=["arrays 1e5 deep", "objects 5e4 deep"],
+)
+def test_load_scene_reports_deep_nesting_as_a_scene_error(tmp_path: Path, content) -> None:
+    """json.loads raised RecursionError on a scene nested about 10^4 levels deep or more,
+    and pmrender exited 1 with a traceback."""
+    path = tmp_path / "deep.json"
+    path.write_bytes(content)
+    with pytest.raises(S.SceneError, match=r"^arrays or objects nested too deeply to read$"):
         S.load_scene(path)
 
 
