@@ -23,6 +23,10 @@ from .midi import MidiError, read_midi
 from .scene import FS_RANGE_HZ, SceneError, SceneEvent, frame_index, load_scene, scene_events
 from .wav import write_wav
 
+# A strike at one of the last LATE_FRAMES frames cannot reach the strings before the end:
+# the hammer starts two samples of travel away (StringKey::strike).
+LATE_FRAMES = 2
+
 
 def _seconds(text: str) -> float:
     """--duration: a finite number of seconds > 0."""
@@ -80,7 +84,8 @@ def render_scene(
 
     Length: ``duration_s`` when given (``--duration``); else the scene's render.duration_s,
     extended to the last MIDI event + tail_s when there is MIDI; else the last event +
-    tail_s. Events at or after the last frame cannot sound, and are reported on stderr.
+    tail_s. Events in the last two frames or later cannot sound (a strike needs three
+    samples to reach the strings), and are reported on stderr.
 
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
@@ -113,13 +118,14 @@ def render_scene(
 
 
 def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) -> None:
-    """Report events the renderer would apply at or after the last frame (no effect)."""
+    """Report events the renderer would apply in the last LATE_FRAMES frames or later,
+    where a strike cannot reach the strings before the render ends."""
     frames = frame_index(duration_s, fs)
-    late = [e for e in events if frame_index(e.time_s, fs) >= frames - 1]
+    late = [e for e in events if frame_index(e.time_s, fs) >= frames - LATE_FRAMES]
     if late:
         print(
-            f"pmrender: warning: {len(late)} event(s) at or after the last frame are dropped "
-            f"(the render ends at {duration_s:.3f} s, the last event is at "
+            f"pmrender: warning: {len(late)} event(s) in the last {LATE_FRAMES} samples or "
+            f"later are dropped (the render ends at {duration_s:.3f} s, the last event is at "
             f"{late[-1].time_s:.3f} s); raise render.duration_s or --duration",
             file=sys.stderr,
         )

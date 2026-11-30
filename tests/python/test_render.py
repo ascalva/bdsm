@@ -72,7 +72,7 @@ def test_duration_override_caps_the_render_and_warns(late_midi: Path, capsys) ->
     assert audio.shape[0] == 2 * FS
     assert len(first_strikes(tel["force"], FS)) == 2
     err = capsys.readouterr().err
-    assert "pmrender: warning: 2 event(s) at or after the last frame are dropped" in err, err
+    assert "pmrender: warning: 2 event(s) in the last 2 samples or later are dropped" in err, err
 
 
 def test_scene_events_past_the_end_warn(capsys) -> None:
@@ -87,7 +87,25 @@ def test_scene_events_past_the_end_warn(capsys) -> None:
         "render": {"duration_s": 0.25, "channels": 1},
     }
     render_scene(scene, None, FS)
-    assert "1 event(s) at or after the last frame" in capsys.readouterr().err
+    assert "1 event(s) in the last 2 samples or later" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("before_end,dropped", [(1, True), (2, True), (3, False), (4, False)])
+def test_late_event_warning_matches_what_can_sound(before_end: int, dropped: bool, capsys) -> None:
+    """A strike needs three samples to reach the strings (the hammer starts two samples of
+    travel away): one at frames - 2 made no contact either, but went unwarned."""
+    frames = round(0.25 * FS)
+    scene = {
+        "schema": "pm-scene/1",
+        "name": "late",
+        "assembly": {"type": "string_key", "note": 60},
+        "events": [{"time_s": (frames - before_end) / FS, "type": "strike", "velocity": 100}],
+        "render": {"duration_s": 0.25, "channels": 1},
+    }
+    _, tel = render_scene(scene, None, FS)
+    warned = "warning: 1 event(s)" in capsys.readouterr().err
+    assert warned == dropped
+    assert (np.max(tel["force"]) > 0.0) == (not dropped), np.flatnonzero(tel["force"])
 
 
 def test_strike_events_for_another_note_are_ignored() -> None:

@@ -31,9 +31,9 @@ uv run pmrender scenes/string_key_c4.json --midi notes.mid --out artifacts/c4_mi
 ```
 
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
-(`--duration` sets an exact length; events past the end are reported on stderr).
-Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz` stores that
-rate as `fs`.
+(`--duration` sets an exact length; events too close to the end to sound are reported on
+stderr). Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz`
+stores that rate as `fs`.
 
 `pmrender` exits with 2 for a usage error: a bad argument, a scene or MIDI file that cannot
 be read or is not valid, or a scene value the engine rejects (the message names the field).
