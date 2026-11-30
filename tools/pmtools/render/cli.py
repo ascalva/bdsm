@@ -5,15 +5,17 @@
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
 telemetry stays at the internal rate, which the .npz records as ``fs``.
 
-Exit status: 0 on success; 2 for a usage error (bad arguments, a scene or MIDI file that
-cannot be read, is not valid, or has a value the engine rejects); 1 when the render is not
-finite (a NaN or inf sample), and then no file is written.
+Exit status: 0 on success; 2 for a usage error (bad arguments, an output path that cannot
+be written, a scene or MIDI file that cannot be read, is not valid, or has a value the
+engine rejects); 1 when the render is not finite (a NaN or inf sample). With a usage error
+or a non-finite render, no file is written.
 """
 
 from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -91,10 +93,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--telemetry",
         type=Path,
         default=None,
-        help="write telemetry to this .npz, sampled at the internal rate (2x fs with --hq) "
-        "and stored with it as 'fs'",
+        help="write telemetry to this .npz (.npz is appended when missing), sampled at the "
+        "internal rate (2x fs with --hq) and stored with it as 'fs'",
     )
-    p.add_argument("--spectrogram", type=Path, default=None, help="write a spectrogram PNG")
+    p.add_argument(
+        "--spectrogram",
+        type=Path,
+        default=None,
+        help="write a spectrogram PNG (.png is appended when there is no extension; another "
+        "extension matplotlib writes, such as .pdf, picks that format)",
+    )
     return p
 
 
@@ -155,9 +163,106 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
         )
 
 
+# --------------------------------------------------------------------------- output files
+
+
+def _telemetry_file(path: Path) -> Path:
+    """The file np.savez_compressed writes for path: it appends .npz when path lacks it."""
+    return path if str(path).endswith(".npz") else Path(f"{path}.npz")
+
+
+def _spectrogram_file(path: Path) -> Path:
+    """The file the spectrogram goes to: path, or path.png when path has no extension (the
+    name matplotlib's savefig gives a PNG)."""
+    return path if os.path.splitext(path)[1][1:] else Path(str(path).rstrip(".") + ".png")
+
+
+def _unwritable(path: Path) -> str | None:
+    """Why pmrender cannot write the file path, or None when it can. The writers create
+    missing parent directories, so a new file needs its nearest existing ancestor to be a
+    directory this process may create files in."""
+    try:
+        if path.is_dir():
+            return "it is a directory"
+        if path.exists():
+            return None if os.access(path, os.W_OK) else "permission denied"
+        parent = path.parent
+        while not parent.exists() and parent != parent.parent:
+            parent = parent.parent
+        if not parent.is_dir():
+            return f"{parent} is not a directory"
+        if not os.access(parent, os.W_OK | os.X_OK):
+            return f"permission denied in {parent}"
+    except (OSError, ValueError) as e:  # stat failed: a directory it may not search, a NUL
+        return str(e)
+    return None
+
+
+def _spectrogram_format_error(path: Path) -> str | None:
+    """Why matplotlib cannot save a figure as path (an extension it has no writer for)."""
+    from matplotlib.backend_bases import FigureCanvasBase
+
+    formats = FigureCanvasBase.get_supported_filetypes()
+    ext = os.path.splitext(path)[1][1:].lower()
+    if ext in formats:
+        return None
+    return f"no image format '.{ext}' (matplotlib writes {', '.join(sorted(formats))})"
+
+
+def _check_outputs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> dict[str, Path]:
+    """The file each output option writes. One that cannot be written is a usage error
+    (exit 2) here, before the render: an --out that named a directory, or a --telemetry in
+    a read-only directory, used to end in a traceback after the render, with the WAV
+    already written."""
+    outputs = {"--out": args.out}
+    if args.telemetry is not None:
+        outputs["--telemetry"] = _telemetry_file(args.telemetry)
+    if args.spectrogram is not None:
+        outputs["--spectrogram"] = _spectrogram_file(args.spectrogram)
+    for option, path in outputs.items():
+        reason = _unwritable(path)
+        if reason is None and option == "--spectrogram":
+            reason = _spectrogram_format_error(path)
+        if reason is not None:
+            parser.error(f"argument {option}: cannot write {path}: {reason}")
+    return outputs
+
+
+def _write_outputs(
+    parser: argparse.ArgumentParser,
+    outputs: dict[str, Path],
+    scene: dict,
+    audio: np.ndarray,
+    telemetry: dict[str, np.ndarray],
+    fs: int,
+    bits: int,
+) -> None:
+    """Write the outputs _check_outputs named. If one still fails (a full disk, or a path
+    changed since the check), the ones already written are removed: exit 2."""
+    written: list[Path] = []
+    for option, path in outputs.items():
+        try:
+            if option == "--out":
+                write_wav(path, audio, fs, bits=bits)
+            elif option == "--telemetry":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                np.savez_compressed(path, **telemetry)
+            else:
+                from pmtools.analysis.plots import save_spectrogram
+
+                save_spectrogram(path, audio.mean(axis=1), fs, title=scene["name"])
+        except OSError as e:
+            for done in written:
+                done.unlink(missing_ok=True)
+            removed = "".join(f"; removed {done}" for done in written)
+            parser.error(f"argument {option}: cannot write {path}: {e}{removed}")
+        written.append(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    outputs = _check_outputs(parser, args)
     try:
         scene = load_scene(args.scene)
     except (SceneError, OSError) as e:
@@ -173,14 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--midi: {e}")
     except NonFiniteRenderError as e:  # not a usage error: exit 1, and write nothing
         parser.exit(1, f"{parser.prog}: error: {e}. Nothing was written.\n")
-    write_wav(args.out, audio, fs, bits=args.bits)
-    if args.telemetry is not None:
-        args.telemetry.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(args.telemetry, **telemetry)
-    if args.spectrogram is not None:
-        from pmtools.analysis.plots import save_spectrogram
-
-        save_spectrogram(args.spectrogram, audio.mean(axis=1), fs, title=scene["name"])
+    _write_outputs(parser, outputs, scene, audio, telemetry, fs, args.bits)
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0
     peak_db = 20 * np.log10(peak) if peak > 0 else float("-inf")
     print(
