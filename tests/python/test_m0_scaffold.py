@@ -122,6 +122,44 @@ def test_midi_same_tick_tempos_follow_file_order(tmp_path: Path) -> None:
         assert back.events[0].time_s == pytest.approx(second / 1e6, abs=1e-12)
 
 
+NOTE_ON_C4 = bytes((0x90, 60, 100))
+
+
+def test_midi_variable_length_quantities_have_at_most_4_bytes(tmp_path: Path) -> None:
+    """SMF caps a variable-length quantity at 4 bytes (0x0FFFFFFF). A delta time of 160
+    bytes >= 0x80 read as a tick past the double range: converting it to seconds raised
+    OverflowError, and pmrender exited 1 with a traceback. Past 4 bytes is a MidiError."""
+    longest = tmp_path / "longest.mid"
+    longest.write_bytes(_smf(0, 480, [b"\xff\xff\xff\x7f" + NOTE_ON_C4]))
+    assert midi.read_midi(longest).events[0].time_s == pytest.approx(midi.VARLEN_MAX / 960)
+    too_long = {
+        "zero in 5 bytes": b"\x80\x80\x80\x80\x00",
+        "161 bytes": b"\xff" * 160 + b"\x7f",
+    }
+    for name, delta in too_long.items():
+        path = tmp_path / f"{name}.mid"
+        path.write_bytes(_smf(0, 480, [delta + NOTE_ON_C4]))
+        with pytest.raises(midi.MidiError, match=r"\.mid: variable-length quantity at byte 22 is"):
+            midi.read_midi(path)
+    # A meta event's length is one too.
+    path = tmp_path / "meta.mid"
+    path.write_bytes(_smf(0, 480, [b"\x00\xff\x01\x80\x80\x80\x80\x00" + b"\x00" + NOTE_ON_C4]))
+    with pytest.raises(midi.MidiError, match="longer than 4 bytes"):
+        midi.read_midi(path)
+
+
+def test_midi_writer_refuses_what_the_reader_cannot_read(tmp_path: Path) -> None:
+    """write_midi wrote any delta as a variable-length quantity, also one of more than 4
+    bytes the reader refuses, and a negative one (an event before 0 s) looped forever."""
+    assert midi._varlen(midi.VARLEN_MAX) == b"\xff\xff\xff\x7f"
+    for value in (midi.VARLEN_MAX + 1, -1):
+        with pytest.raises(ValueError, match="variable-length range"):
+            midi._varlen(value)
+    with pytest.raises(ValueError, match="variable-length range"):
+        midi.write_midi(tmp_path / "early.mid", [midi.MidiEvent(-0.5, midi.NOTE_ON, 0, 60, 100)])
+    assert not (tmp_path / "early.mid").exists()
+
+
 def test_silence_scene_validates() -> None:
     scene = load_scene(REPO / "scenes" / "silence.json")
     assert scene["assembly"]["type"] == "silence"

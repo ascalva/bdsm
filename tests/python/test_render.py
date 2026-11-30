@@ -176,6 +176,14 @@ def _c4_text(duration_s: float = 0.1, **assembly) -> str:
 
 BIG = "1" + "0" * 400
 
+
+def _smf(track: bytes) -> bytes:
+    """A format-0 Standard MIDI File, 480 ticks per quarter, with this track (plus its end)."""
+    track += b"\x00\xff\x2f\x00"
+    header = b"MThd" + (6).to_bytes(4, "big") + bytes((0, 0, 0, 1, 1, 224))
+    return header + b"MTrk" + len(track).to_bytes(4, "big") + track
+
+
 # name: (scene file content, None for a missing file; extra arguments; stderr fragment)
 USAGE_ERRORS = {
     "missing scene": (None, [], "No such file"),
@@ -212,6 +220,8 @@ USAGE_ERRORS = {
     "--midi missing": (_c4_text(), ["--midi", "MISSING"], "--midi: [Errno"),
     "--midi not a MIDI file": (_c4_text(), ["--midi", "NOTSMF"], "not a Standard MIDI File"),
     "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
+    # A 161-byte delta time: OverflowError (int too large to convert to float), exit 1.
+    "--midi delta time past 4 bytes": (_c4_text(), ["--midi", "LONGDELTA"], "longer than 4 bytes"),
     "events past the render limit": (
         json.dumps(
             {
@@ -246,10 +256,12 @@ def test_pmrender_usage_errors_exit_2_and_write_nothing(
     midi.write_midi(good_midi, [midi.MidiEvent(0.05, midi.NOTE_ON, 0, 60, 80)])
     (tmp_path / "notsmf.mid").write_bytes(b"this is not MIDI")
     (tmp_path / "truncated.mid").write_bytes(good_midi.read_bytes()[:-6])
+    (tmp_path / "longdelta.mid").write_bytes(_smf(b"\xff" * 160 + b"\x7f" + b"\x90\x3c\x40"))
     named = {
         "MISSING": tmp_path / "missing.mid",
         "NOTSMF": tmp_path / "notsmf.mid",
         "TRUNCATED": tmp_path / "truncated.mid",
+        "LONGDELTA": tmp_path / "longdelta.mid",
     }
     out = tmp_path / "x.wav"
     argv = [str(path), "--out", str(out), *(str(named.get(a, a)) for a in args)]
