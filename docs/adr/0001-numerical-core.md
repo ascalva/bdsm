@@ -564,7 +564,10 @@ and the damping factor keeps it monotone), so $R$ is strictly increasing with a 
 root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\Delta d_\text{free}))$.
 
 - Warm start from the previous step's force, linearly extrapolated from the last two
-  steps (amended during M1), clipped into the bracket.
+  steps (amended during M1), clipped into the bracket. At onset, when the force before the
+  last one is zero, the start is cold (amended after the second M2 review): after a restrike
+  or a fast re-contact the root is 10-25 times the small onset force, and from a cold start
+  the solve takes the secant start from the classified bracket (below).
 - Safeguarded Newton: a step that leaves the bracket, or is not finite, is replaced by
   bisection, and the bracket shrinks with the sign of $R$.
 - **Root side of $x = 0$ (amended after the M2 review).** $x = d + \Delta d_\text{free} -
@@ -600,20 +603,36 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   $|R| = (1 + \kappa)|F_{k+1} - F_k|$ in both variables). Without the residual test a tiny
   $\log x$ step far from the root, or one that overflowed to $-\infty$ (where
   $\infty \le 10^{-9}\infty$ passed), counted as convergence. The result is $F_{k+1}$, one Newton
-  step past the last evaluation.
+  step past the last evaluation. Where $(1 + \kappa)\,10^{-9} > 1$ the residual test allows
+  $|R| > F$ and decides nothing (amended after the second M2 review: a barely touching
+  contact, $d = 6\cdot10^{-12}$ m, whose root releases $0.7\,\mu$m past $x = 0$, met it from
+  $x = 0$, where $\kappa = 2\cdot10^{14}$, and stopped $6\cdot10^{-5}$ below the root). Such a step
+  is confirmed by one more evaluation at $F_{k+1}$ and converges only if
+  $|R(F_{k+1})| \le 10^{-9}F_{k+1}$ plus the rounding of $x$ times $\Phi'$; since $R' \ge 1$,
+  $|F_{k+1} - F^*| \le |R(F_{k+1})|$. That input now ends unconverged, with the passive
+  fallback. The predicate is a function (`solve_contact_step_converged`) with a direct test:
+  the slope gate and the root-side test keep every solve input away from the overflow and
+  the crawl it guards against.
   On non-convergence the solver returns the **passive** end of the bracket, judged at
   the returned force: the upper end if the contact is still compressing there
   ($F \ge \Phi \ge F_\text{el}$), the lower end if it is releasing there
-  ($F \le \Phi \le F_\text{el}$), else the force that leaves $d$ unchanged (no work). A single
-  contact therefore never creates energy, converged or not. DESIGN.md says "keep the last
-  iterate"; the last iterate can create energy (the fuzz found a scene that blew up), so
-  this is a proposed change. The event is still counted; T3 requires zero. With two or more
-  contacts passivity holds when the joint solve below converges; its non-convergence is
-  counted too, and T3 and the multi-contact regression scenes require zero (question 20).
+  ($F \le \Phi \le F_\text{el}$), else the force that leaves $d$ unchanged (no work), clamped
+  into the bracket (when $|\Delta d_\text{free}|$ is below half an ulp of $d$, $d + \Delta d_\text{free}$
+  rounds to $d$, and that force could be negative or above $\Phi$; seen only below
+  $10^{-150}$ m). A single contact therefore never creates energy, converged or not, and
+  every result lies in $[0, \Phi(\Delta d_\text{free})]$. DESIGN.md says "keep the last iterate";
+  the last iterate can create energy (the fuzz found a scene that blew up), so this is a
+  proposed change. The event is still counted; T3 requires zero. A cluster with one contact
+  retries a missed solve once from its result (amended after the second M2 review: a
+  restrike used up the 6 iterations from a poor warm start). With two or more contacts a
+  failed joint solve takes the freeze force below, so passivity holds for any number of
+  contacts, converged or not (question 20).
   On 120 000 random problems over the fuzz law ranges (`tests/cpp/test_contact.cpp`,
   checked against bisection) there are no false convergences, and 4.6% miss the tolerance
   in 6 iterations, mostly from cold or far warm starts (before: 745 false convergences,
-  34% unconverged).
+  34% unconverged). The test bounds each of its four families at about twice the measured
+  count (1294, 475, 3606 and 200 of 30 000), so losing a safeguard fails it: bisecting from
+  the clamped region instead of the boundary Newton step gives 4283 in the first family.
 - Active set: if $d \le 0$ and $d + \Delta d_\text{free} \le 0$, then $R(0) = 0$ exactly and
   the contact is skipped. If that holds for every contact, the solve ends there.
 - **Several active contacts (amended after the M2 review).** Unisons on one hammer,
@@ -632,20 +651,88 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
      root-side test and $\log x$ variable put them in the right region, where an F-space
      joint step would crawl. (Without these scalar solves the joint Newton failed on 550 and
      91 steps of the two wall scenes below; the gate value between 0 and 0.1 changed nothing.)
-  2. Joint safeguarded Newton on the live contacts $A$ ($F_c > 0$ or $\Phi_c > 0$):
+  2. Joint safeguarded Newton on the live contacts $A$ ($F_c > 0$ or $\Phi_c > 0$, or live at
+     an earlier evaluation of the step: amended after the second M2 review, when a contact
+     at its activation boundary left and rejoined the set from one evaluation to the next):
      $(I + \mathrm{diag}(\Phi')\tfrac{T}{2}B_{AA})\,\delta F = -G_A$, nonsingular because $B$ is PSD
      (the matrix's eigenvalues are real and at least 1), solved by LU with partial pivoting
      (`la::lu_factor`). Armijo backtracking on $\sum_c G_c^2$ with projection onto $F \ge 0$;
-     a Gauss-Seidel sweep when no step length descends (it still descends on the problem's
-     convex complementary energy); the scalar solve, with its safeguards and passive
-     fallback, when one contact is live.
+     a Gauss-Seidel sweep when the Newton step is not finite (it still descends on the
+     problem's convex complementary energy); the scalar solve, with its safeguards and
+     passive fallback, when one contact is live. That step converges only if the joint
+     residual meets the tolerance too; a missed scalar solve keeps its passive bracket end
+     (every other contact then has $F = \Phi = 0$).
   3. Once $G$ meets the tolerance, one more Newton step from that evaluated point polishes
      $F$, as the scalar solve's last step does, so the residual left in the energy balance
      is second order (without it the wall scenes' energy drifted to 10 times T4's double
      bound).
-  4. At most 8 joint evaluations. If they run out, a last Gauss-Seidel sweep keeps every
-     force inside its scalar bracket, and the step counts as not converged (once per step,
-     for every active contact).
+  4. At most 16 joint evaluations (8 until the second M2 review: with the freeze below, a
+     Newton cut off one evaluation short of quadratic convergence lost a nearly exact force
+     split, and three walls on a 10 mg port failed 4 799 steps a second with 8 and none
+     with 16). A converged step stops at its first acceptable evaluation, so only failing
+     steps pay for the budget. If the evaluations run out, the step counts as not converged
+     (once per step, for every active contact), and every force becomes the freeze force.
+
+  **The freeze (amended after the second M2 review).** A failed joint solve used to end
+  with one Gauss-Seidel sweep, which left each force passive only against the other forces
+  as they stood mid-sweep. On stiff contacts sharing light bodies those forces did negative
+  work, and failed steps compounded: two walls on a 16 mg body at 22.05 kHz went from
+  $E_0 + W = 0.12$ J to $1.4\cdot10^{9}$ J in 1 322 steps, and 11 of 72 stiff chains of
+  1 mg-0.1 g bodies went non-finite. The freeze force solves the linear complementarity
+  problem over all contacts
+  $$
+  F \ge 0, \qquad w = (g - \Delta d_\text{free}) + \tfrac{T}{2}(B + E)\,F \ge 0, \qquad F\cdot w = 0,
+  $$
+  with $g_c = \max(0, -d_c)$, an open contact's gap (0 for a closed one), and $E$ a small
+  diagonal regularization. With $\Delta d = \Delta d_\text{free} - \tfrac{T}{2}BF$, a contact with
+  $F_c > 0$ ends at $\Delta d_c = g_c$ (up to $\tfrac{T}{2}E_{cc}F_c$): a closed contact stops
+  compressing, and an open one stops at $x = 0$. A contact with $F_c = 0$ has
+  $\Delta d_c \le g_c$: it releases or stays open. Every contact's actual work
+  $F\Delta d - (V(d^+) - V(d))$ is then $\ge 0$: zero for a closed contact that holds,
+  $-\Delta V \ge 0$ for one that releases, $F_c g_c \ge 0$ for an open one that comes to touch,
+  and 0 for one that stays open. Passivity therefore holds for any number of contacts,
+  converged or not. The freeze conserves rather than dissipates: a held contact's compression
+  rate reverses (trapezoidal $\Delta d = 0$).
+  - $B$ can be singular (unison strings on one hammer, walls on one port).
+    $E_{cc} = \epsilon B_{cc}$ makes the matrix positive definite, and the problem is solved on
+    the unit-diagonal scaling $S\tfrac{T}{2}(B + E)S$, $S = \mathrm{diag}(\tfrac{T}{2}B_{cc})^{-1/2}$,
+    by Murty's least-index principal pivoting (`lcp_least_index`: Cholesky of the basic
+    block, then flip the least index whose basic variable is negative). On a P-matrix it
+    ends after at most $2^C - 1$ pivots; the cap is $2^C$.
+  - $\epsilon = 10^{-12}$. Floor: `la::cholesky_factor` refuses pivots below $10^{-13}$ of the
+    diagonal, and with $B$ singular the smallest pivot is about $\epsilon$. It is raised to
+    $16\,C\,\varepsilon \max_c C_c\mathcal Y C_c^\mathsf{T}/B_{cc}$ where junctions cancel most of a
+    row's own admittance and so amplify the rounding of $B$. Ceiling: before refinement a
+    closed contact compresses by $\tfrac{T}{2}E_{cc}F_c$, and its work is off by at most
+    $2\epsilon\sqrt{(\alpha + 1)\kappa/\alpha}$ of the step's energy scale (its kinetic and stored
+    parts), under the audit's $10^{-9}$ for $\kappa$ up to about $2\cdot10^5$. One step of
+    iterative refinement toward the unregularized equations, kept only if every force stays
+    $\ge 0$, leaves $O(\epsilon^2)$.
+  - Past the pivot cap (never seen) every contact is glued instead,
+    $\tfrac{T}{2}(B + E)F = \Delta d_\text{free}$, refined the same way: every $\Delta d$ is about 0
+    and every contact's work about 0, whatever the sign of $F$ (a glued contact may pull). A
+    contact held by rigid junctions ($B_{cc}$ below $10^{-9}$ of $C_c\mathcal Y C_c^\mathsf{T}$: no force
+    moves it, and its freeze force would be unbounded) is left out and keeps its law, a
+    scalar solve with the others' freeze forces, passive on its own.
+  - The step still counts as a Newton failure; `Cluster::contact_freezes()` and
+    `contact_glues()` count the freezes, and `set_freeze_pivot_limit()` (a testing aid) forces
+    the glue. Cost on stiff 1 mg chains (release build): the freeze itself takes 125 ns for 3
+    contacts (2 pivots) and 250 ns for 4 (3 pivots); a failed step, 16 evaluations and the
+    freeze, has a median of 3.9-4.5 µs and a 99th percentile of 4.2-6.4 µs, against
+    1.7-3.2 µs for a converged step of the same scenes (one sample at 48 kHz is 20.8 µs).
+  - Against the previous fallback, on the second review's programs (double): the two walls
+    stay below $E_0 + W$, with the worst contact work $-2\cdot10^{-15}$ J instead of
+    $-1.3\cdot10^{9}$ J; the 72 chains stay finite, with energy growth below $10^{-11}$ of
+    $E_0 + W$; 3 000 random scenes with 2-4 contacts on 1 mg-1 g bodies have no failure of
+    T4's double bound (3 before), no scene creating more than $10^{-6}$ of its scale (14),
+    worst growth $1.5\cdot10^{-5}$ ($1.1\cdot10^{11}$), and 7 384 failed steps (9 708). Where the
+    joint Newton cannot converge (chains of 1 mg bodies pushed by 20 N, $\omega_c T$ of 10-17 at
+    the operating compression; a 1 µg body on 20 kN walls, $\omega_c T$ near 1000), the lossless
+    freeze lets the failing step recur, often every other step on a period-2 orbit of the
+    trapezoidal rule, where the old sweep dissipated and drifted out (question 23). No freeze
+    has reached the pivot cap: 159 088 freezes in the 72 chains and 5 972 in the 3 000 random
+    scenes, none glued.
+
   Storage is allocated from the arena in `init`, bounded by the contact capacity. Each
   contact's state is written from the final forces, including its scalar problem given the
   others' final forces, which the scalar solve reproduces. Regression scenes (double, 1 s,
@@ -653,7 +740,14 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   3 m/s on two bodies, with zero failures, per-step balance below $6\cdot10^{-16}$, and an
   energy excess of at most $7\cdot10^{-4}$ of T4's double bound (before: 2 237 and 47 997
   failed steps, $1.7\cdot10^{2}$ and $2.8\cdot10^{2}\,E_0$ created by one contact, and the impact
-  ending at $E_0(1 + 1.8\cdot10^{-8})$). On the M2 key the coupling is weak (the
+  ending at $E_0(1 + 1.8\cdot10^{-8})$). Three walls on one 10 mg port (the second review's
+  cycling scene) must converge as well. Scenes that must fail some steps (two walls on a
+  16 mg body at 22.05 kHz, also with every freeze glued; a stiff three-contact chain of 1 mg
+  bodies; a 10 mg body pushed into a stiff wall, for the scalar fallback) are checked on
+  every step: finite, within T4's double bound, every contact's $F\Delta d - \Delta V$, computed
+  from the law's potential, above $-10^{-12}$ of the step scale with the audit's own measure
+  agreeing, and `newton_failures` counting exactly the steps whose joint residual, rebuilt
+  from `ContactState`, misses the tolerance. On the M2 key the coupling is weak (the
   hammer-mass cross term $T/m_H \approx 2\cdot10^{-3}$ s/kg against a string driving-point
   admittance of about $0.2$ s/kg): a unison-3 strike costs 29% less than the 8-sweep
   Gauss-Seidel did.
@@ -721,35 +815,42 @@ residual.
 **T4 energy bound (amended after the M2 review).** At every step $k$,
 
 $$
-H^k - H^0 - W_{0..k} - \sum_{j \le k,\ \text{impulse}} \min\bigl(|r_j|,\ \tau S_j\bigr)
+H^k - H^0 - W_{0..k} - \sum_{j \le k,\ \text{impulse}} \min\bigl(|r_j|,\ c\,S_j\bigr)
 \le \tau\,\bigl(H^0 + \max(W_{0..k}, 0)\bigr) + 100\,\varepsilon\sum_{j \le k} G_j ,
 $$
 
-with $\tau = 10^{-2}$ and $\varepsilon$ = FLT_EPSILON on the float audio path, $\tau = 10^{-9}$ and
-$\varepsilon$ = DBL_EPSILON in double. Rounding grows with the gross work, so it is bounded in
-units of $\varepsilon\sum G$; an energy source grows with the stored energy and meets the
-first term. The M1 form divided the excess by $H^0 + W + \sum G$ (float tolerance $10^{-3}$).
-$\sum G$ grows with the stored energy too, so that ratio levels off at the growth rate over
-the gross power per stored joule: a growing pole pair reached $102\,(H^0 + W)$ in 1 s while
-it stayed at $8\cdot10^{-4}$.
+with $\tau = 10^{-2}$, $\varepsilon$ = FLT_EPSILON and $c = 100\,\varepsilon$ on the float audio path,
+and $\tau = 10^{-9}$, $\varepsilon$ = DBL_EPSILON and $c = \tau$ in double. Rounding grows with the
+gross work, so it is bounded in units of $\varepsilon\sum G$; an energy source grows with the
+stored energy and meets the first term. The M1 form divided the excess by
+$H^0 + W + \sum G$ (float tolerance $10^{-3}$). $\sum G$ grows with the stored energy too, so
+that ratio levels off at the growth rate over the gross power per stored joule: a growing
+pole pair reached $102\,(H^0 + W)$ in 1 s while it stayed at $8\cdot10^{-4}$.
 
 $r_j = (H^{j+1} - H^j) - (W_j - D_j)$ is the audit's residual on the steps that carry an
 impulse (about ten per scene), and $S_j$ that step's scale (the denominator of
-$\epsilon_j$ above, with the gross work). Up to $\tau S_j$ it is the input work's own rounding,
-which is not counted as excess; a larger residual is an error and stays in the excess. An
-impulse on a port held by nearly redundant rigid rows does rounding-level work, amplified
-by the rows' conditioning (up to about $1000\,\varepsilon G$ in about 11 000 double scenes),
-which no fixed multiple of $\varepsilon\sum G$ bounds. Without that term one resting scene in
-about 10 000 failed the double bound at its first step (11.6 times the bound), as did seed
-0xd0b1e2ff of the M1 generator (2.35 times).
+$\epsilon_j$ above, with the gross work). Up to $c\,S_j$ it is the input work's own rounding,
+which is not counted as excess; a larger residual is an error and stays in the excess. In
+double $c = \tau$, which the per-step balance check enforces on its own. Float has no
+per-step check, and with $c = \tau = 10^{-2}$ it forgave real errors of about 1% of $S_j$ on
+every impulse step: external work booked at 98% of the truth passed the default float run
+with no violation (worst 0.23 of the bound). With $c = 100$ FLT_EPSILON (amended after the
+second M2 review) that mutant fails 735 of 995 scenes, worst 2.6 times the bound, and the
+clean run's worst stays $2.25\cdot10^{-3}$. An impulse on a port held by nearly redundant
+rigid rows does rounding-level work, amplified by the rows' conditioning (up to about
+$1000\,\varepsilon G$ in about 11 000 double scenes), which no fixed multiple of
+$\varepsilon\sum G$ bounds. Without that term one resting scene in about 10 000 failed the
+double bound at its first step (11.6 times the bound), as did seed 0xd0b1e2ff of the M1
+generator (2.35 times).
 
 The review's growth cases (`t4_hole*.cpp`: negative dampers and growing poles, run with
 this bound) score 24 to 570 times the bound in float for the negative dampers and 1.04 to
 600 for the growing poles: every growth of 2% of the input or more fails, and a 1% growth
-passes, as $\tau = 10^{-2}$ allows. In double they score $10^4$ to $10^8$. The same scenes
-without the defect score at most $6.3\cdot10^{-4}$ (float) and $2.8\cdot10^{-5}$ (double), and the
-fuzz scenes at most $2.3\cdot10^{-2}$ (float) and $1.2\cdot10^{-2}$ (double) of the bound in
-10 000 scenes each. On the fuzz generator itself, every spring-damper given
+passes, as $\tau = 10^{-2}$ allows (scored before the float cap above, which can only raise
+the scores). In double they score $10^4$ to $10^8$. The same scenes without the defect score
+at most $6.3\cdot10^{-4}$ (float) and $2.8\cdot10^{-5}$ (double), and the fuzz scenes at most
+$2.3\cdot10^{-2}$ (float) and $1.2\cdot10^{-2}$ (double) of the bound in 10 000 scenes each
+(unchanged with the float cap). On the fuzz generator itself, every spring-damper given
 $c \to c - 10^{-4}kT$ (an energy source booked consistently, so the per-step balance stays
 exact) fails the float bound in 18 of the default 995 scenes; the M1 form flagged none.
 Every run also requires each step's booked dissipation $D_k \ge -10^{-12}$ of the step
@@ -943,27 +1044,32 @@ marked as an interpretation.
 18. **Newton fallback (found by the T4 fuzz).** DESIGN.md says "on non-convergence keep the
     last iterate". The last iterate can create energy; one fuzz scene blew up that way.
     Proposal: return the passive end of the bracket (section 5.4), which keeps a single
-    contact passive whether or not Newton converged. With two or more contacts passivity
-    holds when the joint solve converges (5.4, question 20): a non-convergence is counted,
-    and the tests that need zero (T3, the multi-contact regression scenes) require zero.
+    contact passive whether or not Newton converged. With two or more contacts a failed joint
+    solve takes the freeze force (5.4, question 20), so passivity holds for any number of
+    contacts, converged or not. Non-convergences are counted; T3 requires zero.
 19. **T4 and Newton counts.** The random contacts span regimes far stiffer and faster than
-    any instrument; at 6 iterations a few of their contact steps still miss $10^{-9}$ (48 of
-    19.1 M active contact steps in the default 1000 float scenes, 1 of 1.2 M in the 100
-    double scenes). T4 therefore reports Newton non-convergences instead of failing on them
-    (its pass conditions in DESIGN.md are finiteness and the energy bound). The double run
-    checks every contact's actual work $F\Delta d - \Delta V$ on every step, unconverged ones
-    included, so a fallback that created energy would fail T4. T3, on the hammer, requires
-    zero.
-20. **Joint solve of several contacts (found in the M2 review).** DESIGN.md asks for "Newton
-    on the reduced system"; M1 implemented block Gauss-Seidel, which the review showed can
-    stop with forces that create energy. Section 5.4 now solves the live contacts jointly.
-    With two or more contacts a non-convergence has no passive fallback: the last
-    Gauss-Seidel sweep keeps each force in its scalar bracket against the other forces as
-    they stood, which bounds it but is not passive against the final motion. A passive
-    multi-contact fallback exists (the active set's no-work force, a non-negative
-    least-squares solve of $\tfrac{T}{2}B_{AA}F = \Delta d_{\text{free},A}$, since $B_{AA}$ can be
-    singular), at the cost of a small QP on a path the tests require to be unused. Is the
-    count, with zero required where it matters, enough?
+    any instrument; a few of their contact steps still miss $10^{-9}$ (3 of 19.1 M active
+    contact steps in the default 1000 float scenes on arm64, 48 before the second M2
+    review's changes; 1 of 1.2 M in the 100 double scenes; in fuzz-full 71 of 183 M float
+    and 92 of 185 M double, against 1 660 double before). T4 therefore reports Newton
+    non-convergences instead of failing on them (its pass conditions in DESIGN.md are
+    finiteness and the energy bound). The double run checks every contact's actual work
+    $F\Delta d - \Delta V$ on every step, unconverged ones included. With about one unconverged
+    step per 100 double scenes that check alone would not catch a fallback that creates
+    energy (the second review kept the last iterate and T4 still passed), so the fallbacks
+    are tested on scenes that fail on purpose (5.4: scalar fallbacks on a stiff wall,
+    freezes on two walls and a stiff chain). T3, on the hammer, requires zero.
+20. **Joint solve of several contacts (found in the M2 review, amended after the second).**
+    DESIGN.md asks for "Newton on the reduced system"; M1 implemented block Gauss-Seidel,
+    which the review showed can stop with forces that create energy. Section 5.4 solves the
+    live contacts jointly. The second review showed that the joint solve's last fallback, one
+    Gauss-Seidel sweep, was not passive either and grew without bound on stiff light bodies
+    (two walls on 16 mg: $1.4\cdot10^{9}$ J from 0.12 J in 1 322 steps). A failed joint solve
+    now takes the freeze force (5.4): the solution of a small linear complementarity problem,
+    by principal pivoting (125-250 ns for 3-4 contacts), which holds every closed contact and
+    stops every open one at $x = 0$, so every contact is passive, converged or not. The step
+    is still counted. Proposal: keep the freeze as the multi-contact fallback, counted, with
+    zero required in T3. Confirm, or name another fallback.
 21. **Scalar-solve changes beyond the review's fixes.** The review asked for the root-side
     test at $x = 0$, the elastic-dominance condition for $\log x$, residual-checked
     convergence, and a bisection from the clamped region. Three further changes, measured
@@ -972,7 +1078,13 @@ marked as an interpretation.
     the Newton step from the clamp boundary instead of a plain bisection (damped felt near
     release 7.5% -> 1.2%, every near-root warm start converging); the secant start from the
     classified bracket (cold starts on stiff near-release problems 2353 -> 0 failures of
-    about 6000). None of them produced a false convergence. Please confirm.
+    about 6000). None of them produced a false convergence. After the second review four
+    more: an F step where $(1 + \kappa)\,10^{-9} > 1$ converges only when one more evaluation
+    confirms it (a false convergence $6\cdot10^{-5}$ from the root, at $\kappa = 2\cdot10^{14}$); the
+    no-work force is clamped into the bracket (it fell outside below $10^{-150}$ m); at onset
+    the warm start is cold; a cluster with one contact retries a missed solve once (unison-1
+    restrikes: 101 failing runs of 3 696 at 22.05 kHz before, none now at 22.05, 44.1, 48 or
+    96 kHz). None changes a converged result of the 120 000 random problems. Please confirm.
 22. **T4 generator and bound.** Banks draw 1-16 ports (the generic kernels for more than 4
     ports, the 16-segment board's path, had no check) and scenes up to 3 contacts (the joint
     solve with three). The default `ctest` T4 takes 42 s instead of 26 s in release on the
@@ -982,4 +1094,25 @@ marked as an interpretation.
     $100\,$DBL_EPSILON alone failed one double scene in about 10 000 on rounding (section 7).
     Instead of raising that constant (to about $10^4$, which would still not bound a worse
     conditioned scene), each impulse step's audit residual, up to $\tau$ times the step's
-    scale, is subtracted from the excess. Please confirm.
+    scale in double and $100$ FLT_EPSILON times it in float, is subtracted from the excess
+    (float used $\tau$ too until the second review: that forgave errors of 1% of the step's
+    scale, and external work booked at 98% of the truth passed). Please confirm.
+23. **Joint evaluation budget, and recurring failures under the freeze (second M2
+    review).** The joint Newton gets 16 evaluations (8 before; DESIGN.md says "at most 6
+    iterations", for one contact). With the freeze as the fallback a Newton cut off one
+    evaluation short of convergence costs more than a counted failure: the freeze replaced a
+    nearly exact force split with a very different one, 4 799 times a second on three walls
+    on a 10 mg port, and in 3 000 random multi-contact scenes 8 evaluations failed 122 075
+    steps against 7 384 with 16. Only failing steps pay for the budget (about 4-6 µs on
+    stiff 4-contact chains). The freeze is lossless, so where the F-space joint Newton
+    cannot converge at all (chains of 1 mg bodies pushed by 20 N, $\omega_c T$ of 10-17; a
+    1 µg body on 20 kN walls, $\omega_c T$ near 1000) the failing step recurs, often every other
+    step on a period-2 orbit of the trapezoidal rule, as long as the push lasts; the old,
+    non-passive sweep dissipated and drifted out (72 stiff chains: 3 316 failed steps before,
+    159 088 now; the 1 µg scene: 3 before, 47 999 of 48 000 now; every one passive). No
+    instrument in DESIGN.md is near this regime: the M2 hammer is 8 g, T4's bodies are 0.1 g
+    or heavier (3 failures in 19.1 M contact steps), and the 14 784 unison-2 and -3 restrike
+    runs of the second review's stress (22.05 and 48 kHz) fail none. A $\log x$ joint Newton,
+    or a semismooth one on the complementarity form, would converge there; neither is in
+    this change. Are 16 evaluations acceptable, and recurring, passive failures in that
+    regime until an instrument needs it?
