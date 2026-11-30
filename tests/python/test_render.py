@@ -168,6 +168,7 @@ USAGE_ERRORS = {
         [],
         "does not fit a double",
     ),
+    "coupling.fs": (_c4_text(coupling={"fs": 24000.0}), [], "$.assembly.coupling"),
     "unknown hammer field": (
         _c4_text(hammer={"bogus": 1}),
         [],
@@ -252,6 +253,25 @@ def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- engine
+
+
+def test_coupling_overrides_set_only_coupling_fields() -> None:
+    """The engine applies only COUPLING_FIELDS from assembly.coupling, even for a scene no
+    validator has seen (coupling.fs used to reach StringKeySpec.fs)."""
+    base = {"type": "string_key", "note": 60, "unison": 3}
+    coupling = {
+        "horizontal_admittance_factor": 0.2,
+        "polarization_detune_cents": 0.3,
+        "pickup_position": 0.3,
+        "attach_to_board": False,
+        "detune_cents": [0.0, 1.0, -1.0],
+    }
+    spec = engine.build_string_key_spec({**base, "coupling": coupling}, FS)
+    for name, value in coupling.items():
+        assert getattr(spec, name) == value, name
+    for bad in ({"fs": 24000.0}, {"unison": 1}, {"midi_note": 72}, {"output_gain": 2.0}):
+        with pytest.raises(SceneError, match=r"\$\.assembly\.coupling\..*unknown field"):
+            engine.build_string_key_spec({**base, "coupling": bad}, FS)
 
 
 def test_override_values_must_match_the_field_type() -> None:

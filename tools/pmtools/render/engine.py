@@ -7,13 +7,13 @@ naming the scene field where it can.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 import numpy as np
 from scipy import signal
 
-from .scene import SceneError, SceneEvent, frame_index
+from .scene import COUPLING_FIELDS, SceneError, SceneEvent, frame_index
 
 Renderer = Callable[
     [dict, Sequence[SceneEvent], int, float, int], tuple[np.ndarray, dict[str, np.ndarray]]
@@ -65,12 +65,14 @@ def _json_kind(value: Any) -> str:
     return {int: "integer", float: "number"}.get(type(value), type(value).__name__)
 
 
-def _apply_overrides(obj: Any, overrides: Any, path: str) -> None:
+def _apply_overrides(
+    obj: Any, overrides: Any, path: str, allowed: Iterable[str] | None = None
+) -> None:
     """Set each scene override on obj, a pmcore spec object, or raise SceneError naming it.
-    Only the data fields of obj (spec_fields) are accepted."""
+    allowed: the field names to accept (default: every data field of obj)."""
     if not isinstance(overrides, dict):
         raise SceneError(f"{path}: must be an object")
-    names = spec_fields(obj)
+    names = tuple(allowed) if allowed is not None else spec_fields(obj)
     for name, value in overrides.items():
         where = f"{path}.{name}"
         if name not in names:
@@ -91,8 +93,8 @@ def _apply_overrides(obj: Any, overrides: Any, path: str) -> None:
 
 def build_string_key_spec(assembly: dict, fs: int):
     """StringKeySpec from the per-key defaults plus the scene's overrides. Raises
-    SceneError for an override that is not a field of its group or that the binding
-    refuses."""
+    SceneError for an override that is not a field of its group (coupling takes only
+    COUPLING_FIELDS) or that the binding refuses."""
     import pmcore
 
     spec = pmcore.default_piano_key(int(assembly["note"]), float(fs))
@@ -113,7 +115,7 @@ def build_string_key_spec(assembly: dict, fs: int):
         _apply_overrides(board, assembly["board"], "$.assembly.board")
         spec.board = board
     if "coupling" in assembly:
-        _apply_overrides(spec, assembly["coupling"], "$.assembly.coupling")
+        _apply_overrides(spec, assembly["coupling"], "$.assembly.coupling", COUPLING_FIELDS)
     return spec
 
 

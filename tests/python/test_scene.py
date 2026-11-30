@@ -54,6 +54,29 @@ def test_schema_limits_match_the_hand_validation() -> None:
     assert span(render["fs"]) == S.FS_RANGE_HZ
 
 
+def test_coupling_fields_match_the_schema_and_the_spec() -> None:
+    """The schema, the hand validator and the engine take the same coupling fields, each a
+    settable StringKeySpec field of the type the schema names."""
+    import pmcore
+    from pmtools.render import engine
+
+    schema = S.load_schema()
+    coupling = schema["properties"]["assembly"]["allOf"][0]["then"]["properties"]["coupling"]
+    assert coupling["additionalProperties"] is False
+    props = coupling["properties"]
+    assert set(props) == set(S.COUPLING_FIELDS)
+    spec = pmcore.default_piano_key(60, 48000.0)
+    assert set(S.COUPLING_FIELDS) <= set(engine.spec_fields(spec))
+    for name, kind in S.COUPLING_FIELDS.items():
+        if kind == "array of 3 numbers":
+            assert props[name]["type"] == "array" and props[name]["items"] == {"type": "number"}
+            assert props[name]["minItems"] == props[name]["maxItems"] == 3
+            assert len(getattr(spec, name)) == 3
+        else:
+            assert props[name] == {"type": kind}
+            assert isinstance(getattr(spec, name), bool if kind == "boolean" else float)
+
+
 def test_fs_floor_keeps_every_fundamental_below_the_mode_limit() -> None:
     """crit02: at the lowest schema rate every key still has its first mode below
     0.45 fs, where T1 holds (and below Nyquist, so the key builds)."""
@@ -94,6 +117,13 @@ def _with(path: str, value, base: dict | None = None) -> dict:
 
 DELETE = object()
 STRIKE = {"time_s": 0.0, "type": "strike"}
+COUPLING = {
+    "horizontal_admittance_factor": 0.2,
+    "polarization_detune_cents": 0.3,
+    "pickup_position": 0.3,
+    "attach_to_board": False,
+    "detune_cents": [0.0, 1.0, -1.0],
+}
 
 GOOD = {
     "c4": _c4(),
@@ -126,6 +156,15 @@ GOOD = {
         "name": "s",
         "assembly": {"type": "silence", "anything": 1},
     },
+    "every coupling field": _with("assembly.coupling", COUPLING),
+    "integral coupling numbers": _with(
+        "assembly.coupling",
+        {
+            "horizontal_admittance_factor": 0,
+            "polarization_detune_cents": 1,
+            "detune_cents": [0, 1, -1],
+        },
+    ),
 }
 
 BAD = {
@@ -165,6 +204,23 @@ BAD = {
     "fs 384001": _with("render.fs", 384001),
     "fractional fs": _with("render.fs", 44100.5),
     "unknown render field": _with("render.gain", 1),
+    # coupling took any StringKeySpec field: fs ran the key at another rate than the WAV
+    # (an octave sharp at 24000 Hz), unison and midi_note bypassed their own limits.
+    "coupling.fs": _with("assembly.coupling", {"fs": 24000.0}),
+    "coupling.unison": _with("assembly.coupling", {"unison": 3}),
+    "coupling.midi_note": _with("assembly.coupling", {"midi_note": 72}),
+    "coupling.output_gain": _with("assembly.coupling", {"output_gain": 2.0}),
+    "coupling.strings": _with("assembly.coupling", {"strings": []}),
+    "coupling.hammer": _with("assembly.coupling", {"hammer": {}}),
+    "coupling.board": _with("assembly.coupling", {"board": {}}),
+    "coupling not an object": _with("assembly.coupling", [0.3]),
+    "coupling number as text": _with("assembly.coupling", {"pickup_position": "0.3"}),
+    "coupling number as bool": _with("assembly.coupling", {"pickup_position": True}),
+    "coupling bool as number": _with("assembly.coupling", {"attach_to_board": 0}),
+    "coupling detune of 2": _with("assembly.coupling", {"detune_cents": [0.0, 1.0]}),
+    "coupling detune of 4": _with("assembly.coupling", {"detune_cents": [0, 1, 2, 3]}),
+    "coupling detune text": _with("assembly.coupling", {"detune_cents": [0, "1", 2]}),
+    "coupling detune bools": _with("assembly.coupling", {"detune_cents": [True, False, True]}),
 }
 
 
@@ -238,6 +294,8 @@ def test_hand_validation_rejects_huge_integers_without_overflow() -> None:
     for path in ("render.duration_s", "render.tail_s", "events.0.time_s", "assembly.note"):
         with pytest.raises(S.SceneError):
             S.validate_scene_basic(_with(path, 10**400))
+    with pytest.raises(S.SceneError):
+        S.validate_scene_basic(_with("assembly.coupling", {"pickup_position": 10**400}))
 
 
 @pytest.mark.parametrize(

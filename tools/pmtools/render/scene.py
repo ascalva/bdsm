@@ -35,6 +35,18 @@ FS_RANGE_HZ = (22050, 384000)
 ASSEMBLY_TYPES = ("silence", "string_key")
 EVENT_TYPES = ("note_on", "note_off", "strike")
 PRECISIONS = ("float", "double")
+# assembly.coupling: the StringKeySpec fields without a scene field of their own (board
+# coupling, pickup, unison detuning), and nothing else. fs, unison, midi_note, output_gain,
+# strings, hammer and board have their own scene fields; set through coupling they bypassed
+# the schema (a coupling.fs made the key run at another rate than the WAV). JSON type of
+# each; the core checks the ranges.
+COUPLING_FIELDS: dict[str, str] = {
+    "horizontal_admittance_factor": "number",
+    "polarization_detune_cents": "number",
+    "pickup_position": "number",
+    "attach_to_board": "boolean",
+    "detune_cents": "array of 3 numbers",  # one per unison string, as StringKeySpec has
+}
 
 
 class SceneError(ValueError):
@@ -122,6 +134,21 @@ def _enum(obj: dict[str, Any], name: str, path: str, values: tuple[str, ...]) ->
         _fail(f"{path}.{name}", f"must be one of {list(values)}, got {obj[name]!r}")
 
 
+def _coupling(value: Any, path: str) -> None:
+    """assembly.coupling: only COUPLING_FIELDS, each of its JSON type."""
+    coupling = _object(value, path, required=(), allowed=tuple(COUPLING_FIELDS))
+    for name, v in coupling.items():
+        kind = COUPLING_FIELDS[name]
+        if kind == "boolean":
+            ok = isinstance(v, bool)
+        elif kind == "number":
+            ok = _is_number(v)
+        else:  # array of 3 numbers
+            ok = isinstance(v, list) and len(v) == 3 and all(_is_number(x) for x in v)
+        if not ok:
+            _fail(f"{path}.{name}", f"expected {kind}, got {v!r}")
+
+
 def validate_scene_basic(scene: Any) -> None:
     """Check by hand, without jsonschema, the structure and every field the engine relies
     on: note range, unison, sample rate, event fields. Same limits as the schema."""
@@ -151,6 +178,8 @@ def validate_scene_basic(scene: Any) -> None:
         for group in groups:
             if group in asm and not isinstance(asm[group], dict):
                 _fail(f"$.assembly.{group}", "must be an object")
+        if "coupling" in asm:
+            _coupling(asm["coupling"], "$.assembly.coupling")
 
     events = top.get("events", [])
     if not isinstance(events, list):
