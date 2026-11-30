@@ -195,19 +195,21 @@ class Cluster {
 
   // ---------------------------------------------------------------- topology
 
-  /// Add a plain or host bank (initialized). Returns its index, or -1 if full or invalid.
+  /// Add a plain or host bank. Returns its index, or -1 if full, null, or not
+  /// initialized() (never initialized, or its init failed).
   int add_bank(ModalBank<T>* bank) noexcept {
-    if (n_banks_ >= cap_.banks || bank == nullptr || bank->ports() < 1) return -1;
+    if (n_banks_ >= cap_.banks || bank == nullptr || !bank->initialized()) return -1;
     banks_[static_cast<std::size_t>(n_banks_)] = bank;
     prepared_ = false;
     return n_banks_++;
   }
 
-  /// Attach a Craig-Bampton string (initialized) to (host_bank, host_port) with a finite
-  /// weight w; host_bank -1 leaves its boundary fixed and ignores host_port. Returns the
-  /// string index, or -1 if full or if an argument is out of range.
+  /// Attach a Craig-Bampton string to (host_bank, host_port) with a finite weight w;
+  /// host_bank -1 leaves its boundary fixed and ignores host_port. Returns the string
+  /// index, or -1 if full, if the string is null or not initialized() (never initialized,
+  /// or its init failed), or if an argument is out of range.
   int add_string(CBString<T>* s, int host_bank = -1, int host_port = 0, double weight = 1.0) noexcept {
-    if (n_strings_ >= cap_.strings || s == nullptr || s->bank().ports() < 1) return -1;
+    if (n_strings_ >= cap_.strings || s == nullptr || !s->initialized()) return -1;
     if (host_bank < -1 || host_bank >= n_banks_ || !std::isfinite(weight)) return -1;
     if (host_bank >= 0 &&
         (host_port < 0 || host_port >= banks_[static_cast<std::size_t>(host_bank)]->ports()))
@@ -277,7 +279,10 @@ class Cluster {
   /// Recompute every control-rate matrix: host inverses, effective admittance,
   /// junction factorization, contact Schur complement. Then put every string's boundary
   /// on its host port (sync_boundaries). Allocation-free. Until it succeeds, step() does
-  /// nothing.
+  /// nothing: a prepare() that fails leaves the cluster unprepared even if an earlier one
+  /// succeeded. Returns Status::not_ready if a bank or string is no longer initialized()
+  /// (re-initialized after it was added, and that init failed). Re-initializing a
+  /// component is a change the cluster does not see: call prepare() before the next step.
   ///
   /// Sleep rule (ADR-0001 section 8): a bank may sleep only if it hosts no string and
   /// has no rigid-junction port; Craig-Bampton string banks never sleep. prepare()
@@ -285,6 +290,10 @@ class Cluster {
   /// locks sleep on every bank outside it (ModalBank::set_sleep then refuses).
   Status prepare() noexcept {
     prepared_ = false;
+    for (int b = 0; b < n_banks_; ++b)
+      if (!banks_[static_cast<std::size_t>(b)]->initialized()) return Status::not_ready;
+    for (int s = 0; s < n_strings_; ++s)
+      if (!strings_[static_cast<std::size_t>(s)].s->initialized()) return Status::not_ready;
     if (Status st = build_sleep_locks(); st != Status::ok) return st;
     for (int b = 0; b < n_banks_; ++b) {
       ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];

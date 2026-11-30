@@ -38,20 +38,38 @@ class CBString {
     return ModalBank<T>::required_bytes(modes, interior_ports + 1) + 3 * Arena::bytes_for<double>(pi);
   }
 
+  /// Carve the string from the arena: its bank (interior_ports + 1 ports, the last one
+  /// beta) and the boundary arrays. The string is initialized() only once init has
+  /// returned ok; every failure leaves it uninitialized, also after an earlier successful
+  /// init, so Cluster::add_string refuses it and prepare() returns not_ready. An invalid
+  /// argument (interior_ports outside [0, kMaxInterior], modes < 1, fs not finite and
+  /// positive) also leaves its bank uninitialized, and touches no arena memory.
   Status init(Arena& arena, int modes, int interior_ports, double fs) noexcept {
-    if (interior_ports < 0 || interior_ports > kMaxInterior || !(fs > 0.0)) return Status::invalid_argument;
+    initialized_ = false;
+    pi_ = 0;
+    psi_ = {};
+    G_ = {};
+    ftilde_ = {};
+    // The bank validates modes and fs, and is handed no ports for an interior count out of
+    // range, so it refuses that as well: each invalid argument resets the bank too.
+    const bool interior_ok = interior_ports >= 0 && interior_ports <= kMaxInterior;
+    if (Status s = bank_.init(arena, modes, interior_ok ? interior_ports + 1 : 0, fs); s != Status::ok)
+      return s;
     pi_ = interior_ports;
     T_ = 1.0 / fs;
     m_bb_ = k_bb_ = schur_mass_ = residual_mass_ = Z_ = R0_ = 0.0;
     reset_boundary();
-    if (Status s = bank_.init(arena, modes, interior_ports + 1, fs); s != Status::ok) return s;
     const auto pi = static_cast<std::size_t>(interior_ports > 0 ? interior_ports : 1);
     psi_ = arena.alloc<double>(pi);
     G_ = arena.alloc<double>(pi);
     ftilde_ = arena.alloc<double>(pi);
     if (arena.failed()) return Status::out_of_memory;
+    initialized_ = true;
     return Status::ok;
   }
+
+  /// init() has succeeded (and the bank has not been re-initialized since and failed).
+  [[nodiscard]] bool initialized() const noexcept { return initialized_ && bank_.initialized(); }
 
   ModalBank<T>& bank() noexcept { return bank_; }
   const ModalBank<T>& bank() const noexcept { return bank_; }
@@ -67,13 +85,14 @@ class CBString {
   void set_psi(int i, double psi) noexcept { psi_[static_cast<std::size_t>(i)] = psi; }
   [[nodiscard]] double psi(int i) const noexcept { return psi_[static_cast<std::size_t>(i)]; }
 
-  /// Recompute Y0 and the boundary constants. Returns Status::unstable unless the
-  /// Craig-Bampton matrices are passive (ADR-0001 3.3): every modal mass m_n > 0, the
-  /// mass matrix positive definite, i.e. its Schur complement
-  /// S = M_bb - sum_n M_qb,n^2 / m_n > kSchurTolerance * M_bb (from the values the bank
-  /// stores), and K_bb >= 0. The discrete residual mass M_bb - Y_bb / T and the boundary
-  /// impedance Z then exceed S / T > 0; they are checked as well.
+  /// Recompute Y0 and the boundary constants. Returns Status::not_ready unless
+  /// initialized(), and Status::unstable unless the Craig-Bampton matrices are passive
+  /// (ADR-0001 3.3): every modal mass m_n > 0, the mass matrix positive definite, i.e. its
+  /// Schur complement S = M_bb - sum_n M_qb,n^2 / m_n > kSchurTolerance * M_bb (from the
+  /// values the bank stores), and K_bb >= 0. The discrete residual mass M_bb - Y_bb / T
+  /// and the boundary impedance Z then exceed S / T > 0; they are checked as well.
   Status prepare() noexcept {
+    if (!initialized()) return Status::not_ready;
     bank_.prepare();
     const int b = beta_port();
     bool masses_ok = true;
@@ -183,6 +202,7 @@ class CBString {
 
  private:
   ModalBank<T> bank_;
+  bool initialized_ = false;
   int pi_ = 0;
   double T_ = 1.0 / 48000.0;
   double m_bb_ = 0.0;

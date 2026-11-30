@@ -620,6 +620,91 @@ TEST_CASE("add_string validates its arguments and step() does nothing until prep
   CHECK(audit2.max_rel_error < 1e-12);
 }
 
+// sleep-cb D3, integration D2: components whose init failed (an arena too small) reported
+// ports() >= 1, so add_bank and add_string accepted them and prepare() dereferenced their
+// empty storage (SEGV in ModalBank::prepare). They are uninitialized now; and a component
+// whose re-init fails after it was added makes prepare() return not_ready.
+TEST_CASE("a bank or string whose init failed is refused, also after it was added", "[cluster][arena]") {
+  const double fs = 48000.0;
+  const pm::StringPhysics s = ideal_string(220.0, 0.6);
+  const int N = pm::string_mode_count(s, fs);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  auto& cl = oc.cluster;
+  // One cache line short: the bank's last array fails.
+  pm::HeapArena bank_arena(pm::ModalBank<double>::required_bytes(8, 2) - pm::Arena::kAlign);
+  pm::ModalBank<double> failed_bank;
+  REQUIRE(failed_bank.init(bank_arena, 8, 2, fs) == pm::Status::out_of_memory);
+  CHECK(cl.add_bank(&failed_bank) == -1);
+  // A string one cache line short fails in its boundary arrays (its bank is whole and
+  // valid); one short of the boundary arrays plus a line fails in its bank. Either way it
+  // is uninitialized, also when the failed init follows a successful one.
+  const std::size_t need = pm::CBString<double>::required_bytes(N, 1);
+  const std::size_t boundary = need - pm::ModalBank<double>::required_bytes(N, 2);
+  for (const bool reinit : {false, true}) {
+    for (const std::size_t shortfall : {pm::Arena::kAlign, boundary + pm::Arena::kAlign}) {
+      INFO("arena " << shortfall << " bytes short" << (reinit ? ", after a successful init" : ""));
+      pm::HeapArena full(need), arena(need - shortfall);
+      pm::CBString<double> failed;
+      if (reinit) REQUIRE(failed.init(full, N, 1, fs) == pm::Status::ok);
+      REQUIRE(failed.init(arena, N, 1, fs) == pm::Status::out_of_memory);
+      CHECK_FALSE(failed.initialized());
+      CHECK(failed.bank().initialized() == (shortfall == pm::Arena::kAlign));
+      CHECK(failed.prepare() == pm::Status::not_ready);
+      CHECK(cl.add_string(&failed) == -1);
+    }
+  }
+  // An invalid argument leaves the string and its bank uninitialized, also after an
+  // earlier successful init, and touches no arena memory (INT_MAX interior ports must
+  // not overflow on the way to the bank's port count).
+  struct Bad {
+    int modes, interior;
+    double fs;
+  };
+  pm::HeapArena arena(need);
+  pm::CBString<double> str;
+  for (const Bad b : {Bad{N, -1, fs}, Bad{N, pm::CBString<double>::kMaxInterior + 1, fs},
+                      Bad{N, std::numeric_limits<int>::max(), fs}, Bad{0, 1, fs}, Bad{N, 1, 0.0},
+                      Bad{N, 1, std::numeric_limits<double>::infinity()}}) {
+    INFO("modes " << b.modes << ", interior ports " << b.interior << ", fs " << b.fs);
+    arena.reset();
+    REQUIRE(str.init(arena, N, 1, fs) == pm::Status::ok);
+    REQUIRE(str.initialized());
+    const std::size_t used = arena.used();
+    CHECK(str.init(arena, b.modes, b.interior, b.fs) == pm::Status::invalid_argument);
+    CHECK_FALSE(str.initialized());
+    CHECK_FALSE(str.bank().initialized());
+    CHECK(arena.used() == used);
+    CHECK(cl.add_string(&str) == -1);
+  }
+  CHECK_FALSE(cl.prepared());
+  // Valid components, added and prepared, then re-initialized from an arena that is too
+  // small: the next prepare() refuses the cluster, and step() stays a no-op.
+  pmtest::OwnedBank<double> host(1, 1, fs);
+  set_physical_mode(host.bank, 0.02, 0.0, 2e5, fs);
+  pmtest::OwnedString<double> os(N, 1, fs);
+  const double pos[1] = {0.3};
+  REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
+  REQUIRE(cl.add_bank(&host.bank) == 0);
+  REQUIRE(cl.add_string(&os.str, 0, 0, 1.0) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pm::HeapArena tiny(pm::Arena::kAlign);
+  REQUIRE(host.bank.init(tiny, 1, 1, fs) == pm::Status::out_of_memory);
+  CHECK(cl.prepare() == pm::Status::not_ready);
+  CHECK_FALSE(cl.prepared());
+  cl.step<true>();
+  CHECK(cl.last_audit().gross_work == 0.0);
+  // Re-initialized properly, the host prepares again; then the string's re-init fails.
+  host.arena->reset();
+  REQUIRE(host.bank.init(*host.arena, 1, 1, fs) == pm::Status::ok);
+  set_physical_mode(host.bank, 0.02, 0.0, 2e5, fs);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(os.str.init(tiny, N, 1, fs) == pm::Status::out_of_memory);
+  CHECK_FALSE(os.str.initialized());
+  CHECK(cl.prepare() == pm::Status::not_ready);
+  CHECK_FALSE(cl.prepared());
+}
+
 // disp01, disp02: v_b = w f_h holds only step to step. Moving a host directly (set_state,
 // clear) or resetting a boundary breaks it, and the next step snapped the boundary with
 // energy no audit reported; sync_boundaries (also run by prepare) re-establishes it.

@@ -784,7 +784,8 @@ below replace it. They are implemented in `ModalBank` and `Cluster::prepare()`.
   counted at the bank's own sample rate. It sleeps within one control period of the end of
   the hold when $t_\text{hold} f_s$ is a multiple of 32 (48 and 96 kHz), within two
   otherwise. The first draft slept one period early (49.3 to 50.0 ms of quiet). `init`
-  resets every sleep setting.
+  resets every sleep setting. A failed `init` leaves the bank uninitialized (no ports):
+  `set_sleep` then returns `not_ready`, and `Cluster::add_bank` refuses the bank.
 - The discarded energy, the bank's whole energy at that tick, is reported as dissipation.
   For the banks the M2 rule below admits, that is everything sleep removes from the
   cluster, so the audit stays exact: the T3 sleep test balances every step to

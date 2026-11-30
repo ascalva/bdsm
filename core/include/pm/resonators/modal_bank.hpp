@@ -56,24 +56,24 @@ class ModalBank {
   }
 
   /// Carve the bank from the arena. Also resets every sleep setting and state (sleep
-  /// disabled, unlocked, awake), so a re-initialized bank starts fresh.
+  /// disabled, unlocked, awake), so a re-initialized bank starts fresh. fs must be finite
+  /// and positive.
+  ///
+  /// The bank is initialized() only once init has returned ok. Every failure
+  /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
+  /// uninitialized, also when an earlier init had succeeded: no modes, no ports, no
+  /// storage. set_sleep and set_quiet_effort then return not_ready, Cluster::add_bank
+  /// refuses the bank, a Cluster that already holds it returns not_ready from its next
+  /// prepare(), prepare() does nothing, and free_pass, apply and control_tick touch no
+  /// memory.
   Status init(Arena& arena, int modes, int ports, double fs) noexcept {
-    if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs > 0.0)) return Status::invalid_argument;
-    n_ = modes;
-    p_ = ports;
+    reset_uninitialized();
+    if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs > 0.0) || !std::isfinite(fs))
+      return Status::invalid_argument;
     fs_ = fs;
     T_ = 1.0 / fs;
     half_T_ = static_cast<T>(0.5 * T_);
-    prepared_ = false;
-    audit_ = BankStepAudit{};
-    asleep_ = false;
-    sleep_locked_ = false;
-    sleep_energy_ = 0.0;
-    hold_s_ = kDefaultHoldS;
     hold_ticks_ = hold_ticks_for(kDefaultHoldS);
-    quiet_ticks_ = 0;
-    active_ = false;
-    quiet_override_ = 0;
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     q_ = arena.alloc<T>(n);
@@ -93,11 +93,19 @@ class ModalBank {
     ext_ = arena.alloc<double>(p);
     eff_ = arena.alloc<double>(p);
     quiet_ = arena.alloc<double>(p);
-    if (arena.failed()) return Status::out_of_memory;
+    if (arena.failed()) {
+      reset_uninitialized();
+      return Status::out_of_memory;
+    }
+    n_ = modes;  // initialized from here on
+    p_ = ports;
     for (std::size_t i = 0; i < n; ++i) mass_[i] = T(1);
     update_quiet_thresholds();
     return Status::ok;
   }
+
+  /// init() has succeeded: the bank has its modes, ports and storage.
+  [[nodiscard]] bool initialized() const noexcept { return p_ > 0; }
 
   // ---------------------------------------------------------------- configuration
 
@@ -119,8 +127,10 @@ class ModalBank {
     prepared_ = false;
   }
 
-  /// Recompute Y0 and the cached start-of-step flows after configuration changes.
+  /// Recompute Y0 and the cached start-of-step flows after configuration changes. Does
+  /// nothing on a bank that is not initialized() (prepared() stays false).
   void prepare() noexcept {
+    if (!initialized()) return;
     const auto P = static_cast<std::size_t>(p_);
     const auto N = static_cast<std::size_t>(n_);
     for (std::size_t a = 0; a < P; ++a) {
@@ -146,13 +156,13 @@ class ModalBank {
   /// tick of that span, and every port effort at or below the port's quiet threshold at
   /// every step of it. The hold is counted in control ticks at the bank's own fs.
   /// energy_j <= 0 disables sleep (the default after init) and wakes a sleeping bank.
-  /// Returns not_ready before init, invalid_argument for a non-finite energy_j or a
-  /// negative or non-finite hold_s, and invalid_argument (sleep stays disabled) when
-  /// sleep is locked: Cluster::prepare() locks it on banks whose sleep the cluster's
+  /// Returns not_ready unless initialized(), invalid_argument for a non-finite energy_j
+  /// or a negative or non-finite hold_s, and invalid_argument (sleep stays disabled)
+  /// when sleep is locked: Cluster::prepare() locks it on banks whose sleep the cluster's
   /// energy audit cannot follow exactly (Craig-Bampton string banks, hosts of strings,
   /// banks with a rigid-junction port).
   Status set_sleep(double energy_j, double hold_s = kDefaultHoldS) noexcept {
-    if (p_ < 1) return Status::not_ready;
+    if (!initialized()) return Status::not_ready;
     if (!std::isfinite(energy_j) || !std::isfinite(hold_s) || hold_s < 0.0) return Status::invalid_argument;
     const bool enable = energy_j > 0.0;
     if (enable && sleep_locked_) return Status::invalid_argument;
@@ -169,10 +179,10 @@ class ModalBank {
   /// Override port p's quiet threshold (in the port's effort unit; ADR-0001 section 8's
   /// e_wake,p). The default, sqrt(2 E_sleep / (T Y0_pp)), is the effort that puts at most
   /// E_sleep into the port's driving point in one step from rest. A negative threshold
-  /// restores the default. Returns not_ready before init, invalid_argument for a bad
-  /// port or a NaN threshold.
+  /// restores the default. Returns not_ready unless initialized(), invalid_argument for a
+  /// bad port or a NaN threshold.
   Status set_quiet_effort(int port, double threshold) noexcept {
-    if (p_ < 1) return Status::not_ready;
+    if (!initialized()) return Status::not_ready;
     if (port < 0 || port >= p_ || std::isnan(threshold)) return Status::invalid_argument;
     const auto bit = static_cast<std::uint32_t>(1u << static_cast<unsigned>(port));
     if (threshold < 0.0) {
@@ -715,6 +725,29 @@ class ModalBank {
 
   [[nodiscard]] int hold_ticks_for(double hold_s) const noexcept {
     return static_cast<int>(std::ceil(hold_s * fs_ / static_cast<double>(kControlPeriod)));
+  }
+
+  /// The uninitialized state (init's starting point and its failure result): no modes,
+  /// no ports, no storage, not prepared, sleep disabled, unlocked and awake.
+  void reset_uninitialized() noexcept {
+    n_ = 0;
+    p_ = 0;
+    prepared_ = false;
+    std::span<T>* const mode_arrays[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    for (std::span<T>* s : mode_arrays) *s = {};
+    for (std::span<T>& w : w_) w = {};
+    std::span<double>* const port_arrays[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
+                                              &ext_, &eff_,      &quiet_};
+    for (std::span<double>* s : port_arrays) *s = {};
+    audit_ = BankStepAudit{};
+    quiet_override_ = 0;
+    asleep_ = false;
+    sleep_locked_ = false;
+    active_ = false;
+    sleep_energy_ = 0.0;
+    hold_s_ = kDefaultHoldS;
+    hold_ticks_ = hold_ticks_for(kDefaultHoldS);
+    quiet_ticks_ = 0;
   }
 
   /// Default quiet thresholds sqrt(2 E_sleep / (T Y0_pp)) on every port not overridden.

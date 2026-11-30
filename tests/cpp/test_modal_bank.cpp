@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -534,4 +535,57 @@ TEST_CASE("sleep settings: init resets them, bad arguments and a lock are refuse
   REQUIRE(run_until_asleep(bank, 20000, below_at, 1e-12) > 0);
   REQUIRE(bank.set_sleep(0.0) == pm::Status::ok);
   CHECK_FALSE(bank.asleep());
+}
+
+// sleep-cb D3, integration D2: init set the port count before allocating, so a bank whose
+// arena was too small reported ports() >= 1: set_sleep and set_quiet_effort then wrote
+// through its empty spans (UBSan: reference binding to null pointer), and Cluster::add_bank
+// accepted it (test_cluster). A failed init now leaves the bank uninitialized.
+TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
+  for (int p : {1, 2, 5, 16}) {
+    INFO(p << " ports");
+    // One cache line short of what init needs: its last allocation fails.
+    pm::HeapArena small(pm::ModalBank<double>::required_bytes(8, p) - pm::Arena::kAlign);
+    pm::ModalBank<double> bank;
+    CHECK(bank.init(small, 8, p, 48000.0) == pm::Status::out_of_memory);
+    CHECK_FALSE(bank.initialized());
+    CHECK(bank.ports() == 0);
+    CHECK(bank.modes() == 0);
+    CHECK(bank.set_sleep(1e-9) == pm::Status::not_ready);
+    CHECK(bank.set_quiet_effort(0, 1.0) == pm::Status::not_ready);
+    CHECK_FALSE(bank.sleep_enabled());
+    bank.prepare();  // nothing to prepare
+    CHECK_FALSE(bank.prepared());
+    bank.free_pass(nullptr);  // no ports, no modes: these touch no memory
+    bank.apply<true>(nullptr);
+    CHECK(bank.control_tick() == 0.0);
+    CHECK(bank.energy() == 0.0);
+  }
+  // A failed re-init forgets the earlier successful one, its sleep settings included ...
+  auto arena = std::make_unique<pm::HeapArena>(pm::ModalBank<float>::required_bytes(4, 2));
+  pm::ModalBank<float> bank;
+  REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);
+  CHECK(bank.initialized());
+  REQUIRE(bank.set_sleep(1e-9) == pm::Status::ok);
+  pm::HeapArena tiny(pm::Arena::kAlign);
+  CHECK(bank.init(tiny, 4, 2, 48000.0) == pm::Status::out_of_memory);
+  CHECK_FALSE(bank.initialized());
+  CHECK_FALSE(bank.sleep_enabled());
+  CHECK(bank.set_sleep(1e-9) == pm::Status::not_ready);
+  // ... and so does an init with an invalid argument, which leaves the arena untouched.
+  struct Bad {
+    int modes, ports;
+    double fs;
+  };
+  for (const Bad b : {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, 17, 48000.0}, Bad{4, 2, -1.0},
+                      Bad{4, 2, std::nan("")}, Bad{4, 2, std::numeric_limits<double>::infinity()}}) {
+    INFO("modes " << b.modes << ", ports " << b.ports << ", fs " << b.fs);
+    arena->reset();
+    REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);
+    const std::size_t used = arena->used();
+    CHECK(bank.init(*arena, b.modes, b.ports, b.fs) == pm::Status::invalid_argument);
+    CHECK_FALSE(bank.initialized());
+    CHECK(bank.ports() == 0);
+    CHECK(arena->used() == used);
+  }
 }
