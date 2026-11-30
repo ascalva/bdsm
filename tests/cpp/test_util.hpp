@@ -5,6 +5,8 @@
 #include <complex>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "pm/junctions/cluster.hpp"
@@ -40,13 +42,18 @@ struct OwnedString {
   }
 };
 
+/// Heap arena plus a cluster, for tests. A failed init throws (the test fails at its
+/// construction, not at a later call on an uninitialized cluster).
 template <class T>
 struct OwnedCluster {
   std::unique_ptr<pm::HeapArena> arena;
   pm::Cluster<T> cluster;
   explicit OwnedCluster(const typename pm::Cluster<T>::Capacity& cap, double fs) {
     arena = std::make_unique<pm::HeapArena>(pm::Cluster<T>::required_bytes(cap));
-    (void)cluster.init(*arena, cap, fs);
+    const pm::Status st = cluster.init(*arena, cap, fs);
+    if (st != pm::Status::ok)
+      throw std::runtime_error("pmtest::OwnedCluster: Cluster::init returned status " +
+                               std::to_string(static_cast<int>(st)));
   }
 };
 

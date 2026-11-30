@@ -186,8 +186,20 @@ class Cluster {
     return bytes;
   }
 
+  /// Carve the cluster from the arena: a new, empty cluster (no components, nothing
+  /// prepared, every counter at zero). fs must be finite and positive and every capacity
+  /// non-negative.
+  ///
+  /// The cluster is initialized() only once init has returned ok. Every failure
+  /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
+  /// uninitialized, also when an earlier init had succeeded: zero capacity and no
+  /// components. add_bank, add_string, the port, junction and contact calls then return
+  /// -1, prepare() returns not_ready, and step() does nothing.
   Status init(Arena& arena, const Capacity& cap, double fs) noexcept {
-    cap_ = cap;
+    reset_uninitialized();
+    if (!(fs > 0.0) || !std::isfinite(fs) || cap.banks < 0 || cap.strings < 0 || cap.ports < 0 ||
+        cap.junctions < 0 || cap.contacts < 0 || cap.terms < 0 || cap.host_ports < 0)
+      return Status::invalid_argument;
     fs_ = fs;
     T_ = 1.0 / fs;
     const auto P = static_cast<std::size_t>(cap.ports);
@@ -251,9 +263,17 @@ class Cluster {
     fz_rigid_ = arena.alloc<int>(C);
     scratch_ = arena.alloc<double>(mx * mx);
     iscratch_ = arena.alloc<int>(mx);
-    if (arena.failed()) return Status::out_of_memory;
+    if (arena.failed()) {
+      reset_uninitialized();
+      return Status::out_of_memory;
+    }
+    cap_ = cap;  // initialized from here on
+    initialized_ = true;
     return Status::ok;
   }
+
+  /// init has succeeded (and no later init has failed).
+  [[nodiscard]] bool initialized() const noexcept { return initialized_; }
 
   // ---------------------------------------------------------------- topology
 
@@ -342,9 +362,10 @@ class Cluster {
   /// junction factorization, contact Schur complement. Then put every string's boundary
   /// on its host port (sync_boundaries). Allocation-free. Until it succeeds, step() does
   /// nothing: a prepare() that fails leaves the cluster unprepared even if an earlier one
-  /// succeeded. Returns Status::not_ready if a bank or string is no longer initialized()
-  /// (re-initialized after it was added, and that init failed). Re-initializing a
-  /// component is a change the cluster does not see: call prepare() before the next step.
+  /// succeeded. Returns Status::not_ready if the cluster is not initialized(), or if a
+  /// bank or string is no longer initialized() (re-initialized after it was added, and
+  /// that init failed). Re-initializing a component is a change the cluster does not see:
+  /// call prepare() before the next step.
   ///
   /// Sleep rule (ADR-0001 section 8): a bank may sleep only if it hosts no string and
   /// has no rigid-junction port; Craig-Bampton string banks never sleep. prepare()
@@ -352,6 +373,7 @@ class Cluster {
   /// locks sleep on every bank outside it (ModalBank::set_sleep then refuses).
   Status prepare() noexcept {
     prepared_ = false;
+    if (!initialized_) return Status::not_ready;
     for (int b = 0; b < n_banks_; ++b)
       if (!banks_[static_cast<std::size_t>(b)]->initialized()) return Status::not_ready;
     for (int s = 0; s < n_strings_; ++s)
@@ -1559,12 +1581,43 @@ class Cluster {
     }
   }
 
-  Capacity cap_;
+  /// The uninitialized state (init's starting point and its failure result): zero
+  /// capacity, no components, no storage, nothing prepared, every counter at zero.
+  void reset_uninitialized() noexcept {
+    initialized_ = false;
+    prepared_ = false;
+    cap_ = Capacity{0, 0, 0, 0, 0, 0, 0};
+    n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
+    n_hosts_ = n_hport_ = 0;
+    tick_ = 0;
+    newton_failures_ = newton_iterations_ = 0;
+    contact_freezes_ = contact_glues_ = 0;
+    audit_ = ClusterAudit{};
+    banks_ = {};
+    strings_ = {};
+    ports_ = {};
+    junctions_ = {};
+    contacts_ = {};
+    terms_ = {};
+    hosts_ = {};
+    host_port_list_ = {};
+    std::span<double>* const doubles[] = {
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_, &A_,      &W_,     &K_,    &Bc_,   &YH_,
+        &M_,        &MY_,       &ZH_,      &rhs_h_,   &R0H_,  &delta0_, &delta_, &ge_,   &phi_,  &f_start_,
+        &f_end_,    &e_S_,      &lambda_,  &rhs_j_,   &frel_, &F_,      &a_c_,   &ddf_,  &cscr_, &cg_,
+        &cg2_,      &cdphi_,    &cdphi2_,  &cstep_,   &cjac_, &fz_M_,   &fz_s_,  &fz_q_, &fz_z_, &scratch_};
+    for (std::span<double>* s : doubles) *s = {};
+    std::span<int>* const ints[] = {&cidx_, &cpiv_, &clive_, &fz_basic_, &fz_rigid_, &iscratch_};
+    for (std::span<int>* s : ints) *s = {};
+  }
+
+  Capacity cap_{0, 0, 0, 0, 0, 0, 0};  // zero until init succeeds: every add_* refuses
   double fs_ = 48000.0;
   double T_ = 1.0 / 48000.0;
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
   int n_hosts_ = 0, n_hport_ = 0;
   int tick_ = 0;
+  bool initialized_ = false;
   bool prepared_ = false;
   std::uint64_t newton_failures_ = 0;
   std::uint64_t newton_iterations_ = 0;

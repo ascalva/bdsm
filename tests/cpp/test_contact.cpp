@@ -887,6 +887,77 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
   CHECK_FALSE(rose);
 }
 
+// rest-round2 D1: a Cluster::init that ran out of arena kept its capacity and topology counts,
+// so add_bank, add_rigid and prepare() succeeded on a cluster whose spans were empty, and step()
+// (or, 30 cache lines short, prepare() itself) dereferenced them: UBSan reported a reference
+// bound to a null pointer in solve_phase and build_effective_admittance, and a release build died
+// with SIGSEGV. A never-initialized cluster had the default capacity and no storage at all.
+TEST_CASE("a failed Cluster::init leaves the cluster uninitialized", "[cluster]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> a(1, 1, fs), b(1, 1, fs);
+  pm::ModeCoeffs mc;
+  REQUIRE(pm::design_rigid_body(0.01, fs, mc) == pm::Status::ok);
+  for (auto* bk : {&a.bank, &b.bank}) {
+    bk->set_mode(0, mc);
+    bk->set_weight(0, 0, 1.0);
+  }
+  using Cl = pm::Cluster<double>;
+  const Cl::Capacity cap{
+      .banks = 2, .strings = 1, .ports = 2, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 1};
+  // Every topology call refuses, prepare() is not_ready, step() does nothing.
+  auto refuses = [&](Cl& cl) {
+    CHECK_FALSE(cl.initialized());
+    CHECK(cl.add_bank(&a.bank) == -1);
+    CHECK(cl.bank_port(0, 0) == -1);
+    const pm::Term row[2] = {{0, 1.0}, {1, -1.0}};
+    CHECK(cl.add_rigid(row) == -1);
+    CHECK(cl.add_spring_damper(row, 1e3, 1.0) == -1);
+    CHECK(cl.add_contact(row, pm::ContactLaw::from_reference(100.0, 1e-3, 2.0, 0.0)) == -1);
+    CHECK(cl.prepare() == pm::Status::not_ready);
+    CHECK_FALSE(cl.prepared());
+    cl.step<true>();
+    CHECK(cl.contacts() == 0);
+    CHECK(cl.energy() == 0.0);
+    CHECK(cl.newton_failures() == 0);
+  };
+  for (const int short_lines : {1, 4, 30}) {
+    INFO(short_lines << " cache lines short");
+    pm::HeapArena arena(Cl::required_bytes(cap) - static_cast<std::size_t>(short_lines) * pm::kCacheLine);
+    Cl cl;
+    REQUIRE(cl.init(arena, cap, fs) == pm::Status::out_of_memory);
+    refuses(cl);
+  }
+  // A failed re-init of a working, prepared cluster drops its components and preparation.
+  pm::HeapArena full(Cl::required_bytes(cap));
+  Cl cl;
+  REQUIRE(cl.init(full, cap, fs) == pm::Status::ok);
+  CHECK(cl.initialized());
+  REQUIRE(cl.add_bank(&a.bank) == 0);
+  REQUIRE(cl.add_bank(&b.bank) == 1);
+  const pm::Term tie[2] = {{cl.bank_port(0, 0), 1.0}, {cl.bank_port(1, 0), -1.0}};
+  REQUIRE(cl.add_rigid(tie) == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  pm::HeapArena tiny(pm::kCacheLine);
+  REQUIRE(cl.init(tiny, cap, fs) == pm::Status::out_of_memory);
+  refuses(cl);
+  // Bad arguments are refused before the arena is touched.
+  pm::HeapArena spare(Cl::required_bytes(cap));
+  CHECK(cl.init(spare, cap, 0.0) == pm::Status::invalid_argument);
+  CHECK(cl.init(spare, cap, std::numeric_limits<double>::infinity()) == pm::Status::invalid_argument);
+  Cl::Capacity negative = cap;
+  negative.contacts = -1;
+  CHECK(cl.init(spare, negative, fs) == pm::Status::invalid_argument);
+  CHECK(spare.used() == 0);
+  refuses(cl);
+  // A cluster that was never initialized has zero capacity.
+  Cl fresh;
+  refuses(fresh);
+  // The same arena then initializes it.
+  CHECK(fresh.init(spare, cap, fs) == pm::Status::ok);
+  CHECK(fresh.initialized());
+  CHECK(fresh.add_bank(&a.bank) == 0);
+}
+
 // T3: per-sample balance error < 1e-9 (double), zero Newton non-convergences, on the M2
 // key (hammer, two polarizations, one bridge segment on a lumped board).
 TEST_CASE("T3 energy balance with contacts on the M2 key", "[contact][T3]") {
