@@ -37,6 +37,8 @@ stores that rate as `fs`.
 
 `pmrender` exits with 2 for a usage error: a bad argument, a scene or MIDI file that cannot
 be read or is not valid, or a scene value the engine rejects (the message names the field).
+It exits with 1, and writes nothing, when the render holds a NaN or inf sample (the message
+gives the time of the first one).
 
 ```bash
 uv run python -m pmtools.render.ladders --out artifacts/m2

@@ -6,7 +6,8 @@
 telemetry stays at the internal rate, which the .npz records as ``fs``.
 
 Exit status: 0 on success; 2 for a usage error (bad arguments, a scene or MIDI file that
-cannot be read, is not valid, or has a value the engine rejects).
+cannot be read, is not valid, or has a value the engine rejects); 1 when the render is not
+finite (a NaN or inf sample), and then no file is written.
 """
 
 from __future__ import annotations
@@ -26,6 +27,27 @@ from .wav import write_wav
 # A strike at one of the last LATE_FRAMES frames cannot reach the strings before the end:
 # the hammer starts two samples of travel away (StringKey::strike).
 LATE_FRAMES = 2
+
+_F32_MAX = float(np.finfo(np.float32).max)  # the largest sample a float32 WAV can hold
+
+
+class NonFiniteRenderError(RuntimeError):
+    """The render holds a NaN or inf sample: the key went unstable, and no WAV of it is
+    worth writing."""
+
+
+def check_finite(audio: np.ndarray, fs: int) -> None:
+    """Raise NonFiniteRenderError when audio (frames x channels at fs) holds a NaN, an inf
+    or a value past the float32 range (inf once written), naming the first such frame."""
+    bad = ~(np.abs(audio) <= _F32_MAX).all(axis=1)  # NaN fails the comparison too
+    if bad.any():
+        first = int(np.argmax(bad))
+        raise NonFiniteRenderError(
+            f"the render is not finite: {int(bad.sum())} of {audio.shape[0]} frames at "
+            f"{fs} Hz hold a NaN or inf sample, the first at {first / fs:.6g} s. A scene "
+            "value far outside its physical range (a board mass, a coupling factor, a hammer "
+            "parameter) can make the key unstable"
+        )
 
 
 def _seconds(text: str) -> float:
@@ -90,8 +112,9 @@ def render_scene(
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
 
-    Raises SceneError for a scene value the engine rejects, MidiError for a bad MIDI file
-    and OSError for one that cannot be read.
+    Raises SceneError for a scene value the engine rejects, MidiError for a bad MIDI file,
+    OSError for one that cannot be read, and NonFiniteRenderError when the render holds a
+    NaN or inf sample.
     """
     from . import engine
 
@@ -110,9 +133,11 @@ def render_scene(
     channels = int(render_cfg.get("channels", 2))
     internal_fs = 2 * fs if hq else fs
     audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels)
+    check_finite(audio, internal_fs)  # before filtfilt, which smears a NaN over the take
     _warn_late_events(events, internal_fs, duration_s)  # after render() checked the length
     if hq:
         audio = engine.decimate_by_two(audio)
+        check_finite(audio, fs)  # the filter's gain may still push a huge sample past float32
     telemetry["fs"] = np.array(internal_fs)
     return audio, telemetry
 
@@ -147,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{args.scene}: {e}")
     except (MidiError, OSError) as e:  # only the MIDI file is read while rendering
         parser.error(f"--midi: {e}")
+    except NonFiniteRenderError as e:  # not a usage error: exit 1, and write nothing
+        parser.exit(1, f"{parser.prog}: error: {e}. Nothing was written.\n")
     write_wav(args.out, audio, fs, bits=args.bits)
     if args.telemetry is not None:
         args.telemetry.parent.mkdir(parents=True, exist_ok=True)

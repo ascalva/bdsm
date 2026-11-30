@@ -1,9 +1,10 @@
 """pmrender: render length with MIDI, late events, strike filtering, telemetry rate, usage
-errors, and the engine's handling of scene overrides."""
+errors, non-finite renders, and the engine's handling of scene overrides."""
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -268,6 +269,70 @@ def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
     assert proc.returncode == 2
     assert "Traceback" not in proc.stderr
     assert proc.stderr.strip().splitlines()[-1].startswith("pmrender: error: ")
+
+
+# --------------------------------------------------------------------------- non-finite renders
+
+# Finite, positive values the core accepts but cannot simulate: on a 3-string C4 at 48 kHz
+# either one turns the output to NaN right after the strike at 10 ms.
+UNSTABLE = {
+    "board mass 1e-30 kg": {"unison": 3, "board": {"mass_kg": 1e-30}},
+    "admittance 1e100": {"unison": 3, "coupling": {"horizontal_admittance_factor": 1e100}},
+}
+
+
+@pytest.mark.parametrize("hq", [False, True], ids=["1x", "hq"])
+@pytest.mark.parametrize("assembly", UNSTABLE.values(), ids=UNSTABLE)
+def test_pmrender_refuses_a_non_finite_render(tmp_path: Path, capsys, assembly, hq) -> None:
+    """pmrender wrote a WAV that was 98% NaN, printed 'peak -inf dBFS' and exited 0. Now it
+    exits 1 and writes nothing. The first bad sample is reported at the strike, also with
+    --hq, whose zero-phase filter would have smeared the NaN back to 0 s."""
+    scene = tmp_path / "unstable.json"
+    scene.write_text(_c4_text(duration_s=0.05, **assembly))
+    out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
+    argv = [str(scene), "--out", str(out), "--telemetry", str(npz), *(["--hq"] if hq else [])]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "pmrender: error: the render is not finite" in err, err
+    found = re.search(r"the first at (\S+) s", err)
+    assert found is not None and 0.01 <= float(found.group(1)) < 0.0105, err
+    assert not out.exists() and not npz.exists()
+
+
+def test_pmrender_non_finite_render_has_no_traceback(tmp_path: Path) -> None:
+    """End to end through the console entry point: exit status 1, one error line, no WAV."""
+    scene = tmp_path / "unstable.json"
+    scene.write_text(_c4_text(duration_s=0.05, **UNSTABLE["board mass 1e-30 kg"]))
+    out = tmp_path / "x.wav"
+    proc = pmrender(str(scene), "--out", str(out))
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" not in proc.stderr
+    last = proc.stderr.strip().splitlines()[-1]
+    assert last.startswith("pmrender: error: the render is not finite"), proc.stderr
+    assert last.endswith("Nothing was written."), proc.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf, 1e39])
+def test_check_finite_names_the_first_bad_frame(value: float) -> None:
+    """NaN, +-inf, and a sample past the float32 range, which a float WAV would store as
+    inf, in any channel."""
+    audio = np.zeros((10, 2))
+    cli.check_finite(audio, 1000)
+    audio[7, 1] = value
+    audio[9, 0] = value
+    with pytest.raises(cli.NonFiniteRenderError, match=r"2 of 10 frames .* first at 0\.007 s"):
+        cli.check_finite(audio, 1000)
+
+
+def test_hq_audio_is_checked_after_decimation(monkeypatch) -> None:
+    """The first check sees the internal render; the decimated audio, which is what gets
+    written, is checked too."""
+    monkeypatch.setattr(engine, "decimate_by_two", lambda audio: np.full_like(audio[::2], 1e39))
+    with pytest.raises(cli.NonFiniteRenderError, match="first at 0 s"):
+        render_scene(json.loads(_c4_text(duration_s=0.05)), None, FS, hq=True)
 
 
 # --------------------------------------------------------------------------- engine
