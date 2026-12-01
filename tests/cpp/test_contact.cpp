@@ -1646,8 +1646,9 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
 // contact-freeze D0: the freeze LCP of review fuzz scene 481 (8 contacts: opposed, duplicate and
 // scaled rows, so M is singular up to the regularization 1e-12). Murty's least-index method
 // 2-cycled in floating point: on the basis {0 1 3 5 7}, where z_3 = -z_7 = 1.06e10, the
-// rounding left w_2 = -9.1e-9, which flipped 2 in; the re-solve gave z_2 = -0.65, which flipped
-// it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12 open contacts added).
+// rounding left w_2 = -9.1e-9 (arm64 with FMA contraction), which flipped 2 in; the re-solve gave
+// z_2 = -0.65, which flipped it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12
+// open contacts added).
 // Complementarity is now judged no finer than the regularization changes the basic equations
 // (max reg_a |z_a|, 0.01 on that basis), a repeated basis stops the method at once, and the
 // budget is 2 n^2 + 8 pivots.
@@ -1768,9 +1769,10 @@ TEST_CASE(
                                                      << " us");
   }
   // Without the regularization's scale the method cycles on index 2 where rounding makes it
-  // (arm64 with FMA contraction): the repeated basis stops it at its 7th pivot (-2) instead of
-  // the budget (-1, after 2^20 pivots here). Rounded without FMA (x86_64), the same problem
-  // does not cycle and solves in 6 pivots.
+  // (arm64 with FMA contraction, where w_2 = -9.1e-9): the repeated basis stops it at its 7th
+  // pivot (-2) instead of the budget (-1, after 2^20 pivots here). Rounded without FMA (x86_64,
+  // or -ffp-contract=off), w_2 = +1.67e-8, and the same problem does not cycle and solves in 6
+  // pivots. Either way it never runs to the budget.
   std::vector<double> z(k8), L(k8 * k8), r(k8);
   std::vector<int> basic(k8), idx(k8);
   int m = 0;
@@ -1782,6 +1784,14 @@ TEST_CASE(
   const std::vector<double> reg8(k8, kReg);
   CHECK(pm::lcp_least_index(k8, M8, reg8.data(), q8, kTol, 2, z.data(), basic.data(), idx.data(), m, L.data(),
                             r.data()) == -1);
+  // The repeated-basis stop on a cycle that no rounding decides (skeptic-pr-1): n = 1, M = [1],
+  // q = [0.25] and a tolerance of -2 flip index 0 in (w = 0.25 < 0.5) and out again (z = -0.25 <
+  // 1), all in exact arithmetic. The stop returns -2 at once on every build; without it the
+  // method cycles to the budget (-1).
+  const double m1[1] = {1.0};
+  const double q1[1] = {0.25};
+  CHECK(pm::lcp_least_index(1, m1, nullptr, q1, -2.0, 1 << 20, z.data(), basic.data(), idx.data(), m,
+                            L.data(), r.data()) == -2);
 }
 
 // lcp_least_index on random LCPs with a symmetric positive definite M (n of 1 to 6, condition
