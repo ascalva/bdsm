@@ -496,6 +496,10 @@ class Cluster {
   }
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
   [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return newton_iterations_; }
+  /// Contact-law evaluations (force, elastic or potential) the contact solve has made since
+  /// init, a diagnostic of its worst case per sample (ADR-0001 5.4): at most 29 in a step with
+  /// one contact, and 139 C + 16 R + 448 with C >= 2 contacts, R of them held by rigid junctions.
+  [[nodiscard]] std::uint64_t contact_law_evaluations() const noexcept { return law_evaluations_; }
   /// Steps whose multi-contact solve failed (each also counts in newton_failures), by the
   /// fallback force they took (ADR-0001 5.4): the Gauss-Seidel sweeps' forces, the freeze
   /// force, the glue force, all passive within the fallback's check; and, if no candidate
@@ -1189,6 +1193,7 @@ class Cluster {
     cs.state.converged = sol.converged;
     cs.state.iterations += sol.iterations;
     newton_iterations_ += static_cast<std::uint64_t>(sol.iterations);
+    law_evaluations_ += static_cast<std::uint64_t>(sol.evaluations);
     F = sol.force;
     return sol.converged;
   }
@@ -1204,6 +1209,7 @@ class Cluster {
     cs.state.converged = sol.converged;
     cs.state.iterations += added;
     newton_iterations_ += static_cast<std::uint64_t>(added);
+    law_evaluations_ += static_cast<std::uint64_t>(sol.evaluations);
     F_[static_cast<std::size_t>(c)] = sol.force;
   }
 
@@ -1258,7 +1264,10 @@ class Cluster {
         x_scale += std::fabs(dx);
       }
       ContactLaw::Eval ev;
-      if (cs.d > 0.0 || x > 0.0) ev = cs.law.eval(cs.d, x, T_);
+      if (cs.d > 0.0 || x > 0.0) {
+        ev = cs.law.eval(cs.d, x, T_);
+        ++law_evaluations_;
+      }
       const double g = F[cu] - ev.phi;
       G[cu] = g;
       dphi[cu] = ev.dphi;
@@ -1471,6 +1480,7 @@ class Cluster {
       w_min = c == 0 ? w : std::fmin(w_min, w);
       v_end += cs.law.potential(d1);
     }
+    law_evaluations_ += 2U * static_cast<std::uint64_t>(C);  // elastic and potential per contact
     const double scale = std::fmax(std::fmax(v_start, v_end), gross_lower_bound());
     if (!finite || !std::isfinite(scale)) return -kNoMargin;
     if (!(scale > 0.0)) return w_min >= 0.0 ? 0.0 : -kNoMargin;
@@ -1690,6 +1700,7 @@ class Cluster {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       v_start += cs.law.potential(cs.d);
     }
+    law_evaluations_ += static_cast<std::uint64_t>(C);
     double best = -kNoMargin;
     for (int s = 0; s < kFallbackSweeps; ++s) {
       for (int c = 0; c < C; ++c) contact_update(c);
@@ -2003,6 +2014,7 @@ class Cluster {
     tick_ = 0;
     newton_failures_ = newton_iterations_ = 0;
     contact_sweeps_ = contact_freezes_ = contact_glues_ = contact_unverified_ = 0;
+    law_evaluations_ = 0;
     audit_ = ClusterAudit{};
     banks_ = {};
     strings_ = {};
@@ -2037,6 +2049,8 @@ class Cluster {
   std::uint64_t contact_freezes_ = 0;
   std::uint64_t contact_glues_ = 0;
   std::uint64_t contact_unverified_ = 0;
+  // contact_law_evaluations(); mutable for joint_residual, which is const otherwise
+  mutable std::uint64_t law_evaluations_ = 0;
   int freeze_pivot_limit_ = -1;     // < 0: 2 n^2 + 8 (set_freeze_pivot_limit)
   int scalar_iteration_limit_ = 0;  // <= 0: none (set_scalar_iteration_limit)
   ClusterAudit audit_;

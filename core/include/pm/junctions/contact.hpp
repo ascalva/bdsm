@@ -119,6 +119,9 @@ struct ContactSolve {
   double force = 0.0;
   int iterations = 0;
   bool converged = true;
+  /// Law evaluations this call made: one per iteration, plus solve_contact's setup (the
+  /// bracket's upper end and the root-side test at x = 0).
+  int evaluations = 0;
 };
 
 /// Where a solve_contact that missed its tolerance stopped, for solve_contact_resume: the
@@ -273,6 +276,7 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
       f = std::fmin(std::fmax(ddf / half_T_b, lo), hi);
   }
   out.force = f;
+  out.evaluations = out.iterations - first;
   return out;
 }
 
@@ -325,6 +329,7 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
   double phi_hi = 0.0;
   double dphi = 0.0;
   law.force(d0, c, T, phi_hi, dphi);
+  out.evaluations = 1;
   if (!(phi_hi > 0.0)) return out;  // the free motion produces no force (separating)
   if (!(half_T_b > 0.0)) {          // the contact cannot move the system: F = Phi(c)
     out.force = phi_hi;
@@ -341,7 +346,10 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
     if (f0 < hi) {
       double p0 = 0.0;
       double dp0 = 0.0;
-      if (d0 > 0.0) law.force(d0, 0.0, T, p0, dp0);
+      if (d0 > 0.0) {
+        law.force(d0, 0.0, T, p0, dp0);
+        ++out.evaluations;
+      }
       const double r0 = f0 - p0;
       if (r0 < 0.0) {
         lo = f0;  // the contact releases fully within the step: x* < 0
@@ -365,14 +373,17 @@ inline ContactSolve solve_contact(const ContactLaw& law, double d0, double ddf, 
   } else if (f_warm >= hi) {
     f = hi;
   }
-  return detail::contact_iterate(law, d0, ddf, half_T_b, T, lo, hi, f, log_ok, false, 0, max_iter, rel_tol,
-                                 resume);
+  const int setup = out.evaluations;
+  out = detail::contact_iterate(law, d0, ddf, half_T_b, T, lo, hi, f, log_ok, false, 0, max_iter, rel_tol,
+                                resume);
+  out.evaluations += setup;
+  return out;
 }
 
 /// Continue a solve_contact that missed its tolerance on the same problem from where it
 /// stopped (`from`, which it wrote), for at most max_iter more iterations: the same
-/// iterations as a solve_contact given max_iter more. iterations counts both parts; a result
-/// that misses again writes where it stopped into *resume, when given.
+/// iterations as a solve_contact given max_iter more. iterations counts both parts, evaluations
+/// this call's; a result that misses again writes where it stopped into *resume, when given.
 inline ContactSolve solve_contact_resume(const ContactLaw& law, double d0, double ddf, double half_T_b,
                                          double T, const ContactResume& from, int max_iter,
                                          double rel_tol = 1e-9,

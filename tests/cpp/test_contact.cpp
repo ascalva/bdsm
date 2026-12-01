@@ -1485,6 +1485,97 @@ TEST_CASE("single-contact solve failures on physical scenes: milligram bodies on
   CHECK(failures > 0);  // 33 on arm64 macOS
 }
 
+// ADR-0001 5.4 bounds the contact solve's law evaluations per sample: 29 for one contact (a
+// 6-iteration solve, its 12-iteration continuation and its restart, with their setup, and the
+// joint residual), 139 C + 16 R + 448 for C >= 2 contacts, R of them on rigid rows. The bound is
+// checked on scenes that fail steps: the milligram bodies on meganewton walls above (their worst
+// step takes 29), the stiff three-contact chain (285 at most), and 16 walls on one body whose
+// laws overflow (k = 1e300 N/m, c = 1e304 N s/m^2, compressed 1 mm), so that every joint Newton
+// step is not finite: it ends the Newton at once and the fallback follows (1497 evaluations in a
+// step, against a bound of 2672). Until the third review a non-finite step ran a Gauss-Seidel
+// sweep instead, counted as one evaluation, up to 16 times a step: 3396 here (contact D3). The
+// counts are the same on Apple clang arm64, g++-16, clang 23 (Debug, ASan) and x86_64 without FMA.
+TEST_CASE("the contact solve's law evaluations per sample stay within their bound", "[contact]") {
+  // Most evaluations in one step over n steps; push(cl, k) adds step k's external efforts.
+  const auto most = [](pm::Cluster<double>& cl, int n, const auto& push) {
+    std::uint64_t worst = 0;
+    for (int k = 0; k < n; ++k) {
+      push(cl, k);
+      const std::uint64_t before = cl.contact_law_evaluations();
+      cl.step<false>();
+      worst = std::max(worst, cl.contact_law_evaluations() - before);
+    }
+    return worst;
+  };
+  struct Wall {
+    double fs, mass, f1, alpha, lambda, v, push;
+  };
+  std::uint64_t lone = 0;
+  for (const Wall s : {Wall{48000.0, 1.4347427893556025e-06, 7092568.2203755118, 1.0802269348203131,
+                            0.068981314038527544, 2.9256922219828483, 0.027680284492722064},
+                       Wall{22050.0, 3.2243533223176624e-07, 1363927.7780567061, 1.0002307692846493,
+                            0.81353789232103835, 2.5484645082235744, 0.023027587090101345},
+                       Wall{48000.0, 5.4064367661386908e-06, 2701018.2860167911, 1.005845517016783,
+                            0.053480831243267017, 0.20389337379440547, 0.078616431371004061},
+                       Wall{48000.0, 9.6524362345473455e-07, 1467880.8856782266, 1.1138701768550172, 0.0,
+                            0.25089250304753602, 0.023871303285985686},
+                       Wall{44100.0, 5.0488460479134146e-07, 1487597.6857061766, 1.1456341146406768,
+                            0.16970783591601532, 3.0562978159684917, 0.0022310435083564995}}) {
+    PushedWall w(s.mass, s.push, s.f1, s.alpha, s.fs, s.lambda, s.v);
+    lone = std::max(lone, most(w.oc.cluster, static_cast<int>(0.1 * s.fs), [&w](pm::Cluster<double>& cl, int) {
+                      cl.external_bank_effort(w.ib, 0, w.push);
+                    }));
+  }
+  INFO("one contact: at most " << lone << " law evaluations in a step");
+  CHECK(lone <= 29);
+  CHECK(lone >= 20);  // the scenes reach the retries
+
+  Chain chain(2, 1e-6, 200.0, 0.0, 48000.0);
+  const std::uint64_t chained = most(chain.oc.cluster, 4000, [](pm::Cluster<double>& cl, int) {
+    cl.external_bank_effort(0, 0, 200.0);
+    cl.external_bank_effort(1, 0, -200.0);
+  });
+  INFO("stiff chain, 3 contacts: at most " << chained << " in a step, " << chain.oc.cluster.newton_failures()
+                                           << " failed steps");
+  CHECK(chain.oc.cluster.newton_failures() > 100);
+  CHECK(chained <= 139 * 3 + 448);
+
+  constexpr int kWalls = 16;
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> body(1, 1, fs);
+  pm::ModeCoeffs mc;
+  REQUIRE(pm::design_rigid_body(1e-3, fs, mc) == pm::Status::ok);
+  body.bank.set_mode(0, mc);
+  body.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc({.banks = 1,
+                                   .strings = 0,
+                                   .ports = 1,
+                                   .junctions = 0,
+                                   .contacts = kWalls,
+                                   .terms = kWalls,
+                                   .host_ports = 1},
+                                  fs);
+  pm::Cluster<double>& cl = oc.cluster;
+  const int ib = cl.add_bank(&body.bank);
+  const int port = cl.bank_port(ib, 0);
+  pm::ContactLaw overflowing;
+  overflowing.k = 1e300;
+  overflowing.alpha = 1.0;
+  overflowing.c = 1e304;
+  for (int c = 0; c < kWalls; ++c) {
+    const pm::Term row[1] = {{port, c % 2 == 0 ? 1.0 : -1.0}};
+    REQUIRE(cl.add_contact(row, overflowing) == c);
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (int c = 0; c < kWalls; ++c) cl.set_contact_compression(c, 1e-3);
+  body.bank.set_state(0, 0.0, 0.1);
+  const std::uint64_t walls = most(cl, 4, [ib](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 10.0); });
+  INFO(kWalls << " overflowing walls: at most " << walls << " in a step, " << cl.newton_failures()
+              << " failed steps");
+  CHECK(cl.newton_failures() == 4);
+  CHECK(walls <= 139 * kWalls + 448);
+}
+
 // A lone contact's step is judged as several contacts' are, by the joint residual, whose tolerance
 // allows the rounding of x times Phi'. A fast release on damped felt decays toward the damping
 // clamp, where Phi is a small difference and that rounding exceeds 1e-9 of the force, which the
