@@ -224,21 +224,21 @@ class Cluster {
   }
 
   /// Carve the cluster from the arena: a new, empty cluster (no components, nothing
-  /// prepared, every counter at zero). fs must be finite and positive and every capacity
-  /// non-negative.
+  /// prepared, every counter at zero). The sample rate fs_hz must be finite and positive and
+  /// every capacity non-negative.
   ///
   /// The cluster is initialized() only once init has returned ok. Every failure
   /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
   /// uninitialized, also when an earlier init had succeeded: zero capacity and no
   /// components. add_bank, add_string, the port, junction and contact calls then return
   /// -1, prepare() returns not_ready, and step() does nothing.
-  Status init(Arena& arena, const Capacity& cap, double fs) noexcept {
+  Status init(Arena& arena, const Capacity& cap, double fs_hz) noexcept {
     reset_uninitialized();
-    if (!(fs > 0.0) || !std::isfinite(fs) || cap.banks < 0 || cap.strings < 0 || cap.ports < 0 ||
+    if (!(fs_hz > 0.0) || !std::isfinite(fs_hz) || cap.banks < 0 || cap.strings < 0 || cap.ports < 0 ||
         cap.junctions < 0 || cap.contacts < 0 || cap.terms < 0 || cap.host_ports < 0)
       return Status::invalid_argument;
-    fs_ = fs;
-    T_ = 1.0 / fs;
+    fs_ = fs_hz;
+    T_ = 1.0 / fs_hz;
     const auto P = static_cast<std::size_t>(cap.ports);
     const auto J = static_cast<std::size_t>(cap.junctions);
     const auto C = static_cast<std::size_t>(cap.contacts);
@@ -391,17 +391,17 @@ class Cluster {
     contacts_[static_cast<std::size_t>(c)].law = law;
     return Status::ok;
   }
-  /// Set a contact's compression state (for example to place a hammer at rest, or to
+  /// Set a contact's compression state d_m [m] (for example to place a hammer at rest, or to
   /// throw it again). A moved contact starts a new contact: its force history (the warm
   /// start's extrapolation) is cleared, so its next closing step starts cold, as at onset.
   /// Ignores a bad index.
-  void set_contact_compression(int c, double d) noexcept PM_NONBLOCKING {
+  void set_contact_compression(int c, double d_m) noexcept PM_NONBLOCKING {
     if (c < 0 || c >= n_contacts_) return;
     ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
-    cs.d = d;
+    cs.d = d_m;
     cs.F_prev = 0.0;
     cs.F_prev2 = 0.0;
-    cs.state.compression = d;
+    cs.state.compression = d_m;
   }
 
   /// Recompute every control-rate matrix: host inverses, effective admittance,
