@@ -42,7 +42,11 @@ inline constexpr std::uint8_t kResetAllControllers = 121;
 inline constexpr std::uint8_t kLocalControl = 122;
 inline constexpr std::uint8_t kAllNotesOff = 123;
 /// The decoder handles these itself, so a pedal map cannot claim them.
-constexpr bool reserved(int cc) noexcept { return cc == kHighResVelocity || cc >= kAllSoundOff; }
+constexpr bool reserved(int cc) noexcept {
+  constexpr int kPrefix = kHighResVelocity;
+  constexpr int kFirstChannelMode = kAllSoundOff;
+  return cc == kPrefix || cc >= kFirstChannelMode;
+}
 }  // namespace midi_cc
 
 enum class MidiEventKind : std::uint8_t {
@@ -94,10 +98,10 @@ class MidiDecoder {
     if (bytes == nullptr || size < 1) return ev;
     const std::uint8_t status = bytes[0];
     if (status < 0x80 || status >= 0xF0) return ev;  // a data byte first, or a system message
-    const int type = status & 0xF0;
-    const int ch = status & 0x0F;
-    if (((channels_ >> ch) & 1U) == 0U) return ev;
-    const int need = (type == 0xC0 || type == 0xD0) ? 2 : 3;
+    const unsigned type = status & 0xF0U;
+    const unsigned ch = status & 0x0FU;
+    if (((static_cast<unsigned>(channels_) >> ch) & 1U) == 0U) return ev;
+    const int need = (type == 0xC0U || type == 0xD0U) ? 2 : 3;
     if (size < need) return ev;
     for (int i = 1; i < need; ++i)
       if (bytes[i] >= 0x80) return ev;  // a status byte where data belongs
@@ -105,22 +109,22 @@ class MidiDecoder {
     const std::uint8_t d2 = need > 2 ? bytes[2] : 0;
     ev.channel = static_cast<std::uint8_t>(ch);
     switch (type) {
-      case 0x90:
-      case 0x80: {
+      case 0x90U:
+      case 0x80U: {
         const std::uint8_t prefix = prefix_[ch];
         prefix_[ch] = 0;  // the next note message consumes the prefix, whatever happens to it
-        if (type == 0x90 && d2 > 0) {
+        if (type == 0x90U && d2 > 0) {
           ev.kind = MidiEventKind::key_down;
           ev.velocity14 = velocity14(d2, prefix);
         } else {
           ev.kind = MidiEventKind::key_up;
-          ev.velocity14 = type == 0x80 ? velocity14(d2, prefix) : kDefaultReleaseVelocity14;
+          ev.velocity14 = type == 0x80U ? velocity14(d2, prefix) : kDefaultReleaseVelocity14;
         }
         ev.number = d1;
         if (d1 < lowest_ || d1 > highest_) ev.kind = MidiEventKind::none;
         return ev;
       }
-      case 0xB0:
+      case 0xB0U:
         ev.number = d1;
         ev.value = d2;
         if (d1 == midi_cc::kHighResVelocity) {

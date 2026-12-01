@@ -418,7 +418,10 @@ class ControlLayer {
   template <class Sink>
   void press_key(int note, std::uint16_t v14, std::int64_t arrival, Sink& sink) noexcept PM_NONBLOCKING {
     KeyState& k = keys_[note];
-    if (k.pending > 0 && --k.pending == 0) pending_keys_.set(note, false);
+    if (k.pending > 0) {
+      --k.pending;
+      if (k.pending == 0) pending_keys_.set(note, false);
+    }
     HammerThrow t;
     t.time = now_;
     t.arrival = arrival;

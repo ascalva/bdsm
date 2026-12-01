@@ -26,15 +26,18 @@ struct Bits128 {
   std::uint64_t w[2] = {0, 0};
 
   [[nodiscard]] constexpr bool test(int i) const noexcept {
-    return i >= 0 && i < 128 && ((w[i >> 6] >> (i & 63)) & 1U) != 0U;
+    if (i < 0 || i >= 128) return false;
+    const auto u = static_cast<unsigned>(i);
+    return ((w[u >> 6U] >> (u & 63U)) & 1U) != 0U;
   }
   constexpr void set(int i, bool on = true) noexcept {
     if (i < 0 || i >= 128) return;
-    const std::uint64_t bit = std::uint64_t{1} << (i & 63);
+    const auto u = static_cast<unsigned>(i);
+    const std::uint64_t bit = std::uint64_t{1} << (u & 63U);
     if (on) {
-      w[i >> 6] |= bit;
+      w[u >> 6U] |= bit;
     } else {
-      w[i >> 6] &= ~bit;
+      w[u >> 6U] &= ~bit;
     }
   }
   [[nodiscard]] constexpr bool any() const noexcept { return (w[0] | w[1]) != 0U; }
@@ -81,7 +84,9 @@ struct ControlParams {
   TouchCurve touch;     ///< B4
   ReleaseRamp release;  ///< B11
   SostenutoMode sostenuto_mode = SostenutoMode::mechanical;
-  double sostenuto_catch_lift = 0.5;  ///< mechanical: the least total lift the rod catches (B13)
+  /// mechanical: the least total lift the rod catches, in (0, 1] (B13). Not 0: a damper
+  /// resting on its string cannot be caught.
+  double sostenuto_catch_lift = 0.5;
   /// Release velocity with which dampers fall when the sostenuto lets them go (B13: 64).
   std::uint16_t sostenuto_release_velocity14 = velocity14(64);
   /// Release velocity of the keys CC123 (All Notes Off) releases (MIDI 1.0 default 64).
@@ -121,7 +126,7 @@ inline const char* invalid_field(const ControlParams& cp) noexcept {
   if (!cp.release.valid()) return "params.release";
   if (cp.sostenuto_mode != SostenutoMode::mechanical && cp.sostenuto_mode != SostenutoMode::keys_down)
     return "params.sostenuto_mode";
-  if (!(cp.sostenuto_catch_lift >= 0.0 && cp.sostenuto_catch_lift <= 1.0))
+  if (!(cp.sostenuto_catch_lift > 0.0 && cp.sostenuto_catch_lift <= 1.0))
     return "params.sostenuto_catch_lift";
   if (cp.sostenuto_release_velocity14 > kVelocity14Max) return "params.sostenuto_release_velocity14";
   if (cp.notes_off_release_velocity14 > kVelocity14Max) return "params.notes_off_release_velocity14";

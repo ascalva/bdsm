@@ -21,7 +21,8 @@ inline constexpr int kVelocity14Full = 127 * 128;
 
 /// 14-bit velocity from the velocity byte (upper seven bits) and the CC88 prefix (lower).
 constexpr std::uint16_t velocity14(int velocity7, int prefix7 = 0) noexcept {
-  return static_cast<std::uint16_t>(((velocity7 & 0x7F) << 7) | (prefix7 & 0x7F));
+  return static_cast<std::uint16_t>(((static_cast<unsigned>(velocity7) & 0x7FU) << 7U) |
+                                    (static_cast<unsigned>(prefix7) & 0x7FU));
 }
 
 /// u = min(1, v14 / (127 * 128)). For a velocity byte vel with no prefix this is exactly

@@ -66,6 +66,13 @@ TEST_CASE("a note-on throws the hammer at its sample; the damper lifts at the ti
   Rig r;
   r.on(100, kC4, 100);
   CHECK(r.engagement(96, kC4) == 1.0);
+  // Between ticks the frame still says engaged; engagement_now (the B5 event-time hook) has the lift.
+  r.run_to(101);
+  CHECK(r.layer->frame().engagement[39] == 1.0);
+  CHECK(r.layer->engagement_now(39) == 0.0);
+  CHECK(r.layer->engagement_now(38) == 1.0);
+  CHECK(r.layer->engagement_now(-1) == 1.0);
+  CHECK(r.layer->engagement_now(69) == 1.0);
   const pm::ControlFrame& f = r.frame_at(128);
   REQUIRE(r.rec->n_throws == 1);
   const pm::HammerThrow& t = r.rec->throws[0];
@@ -691,6 +698,7 @@ TEST_CASE("configure validates the map and keeps the previous one on failure", "
       {"params.sostenuto_mode",
        [](pm::ControlSpec& s) { s.params.sostenuto_mode = static_cast<pm::SostenutoMode>(5); }},
       {"params.sostenuto_catch_lift", [](pm::ControlSpec& s) { s.params.sostenuto_catch_lift = 1.5; }},
+      {"params.sostenuto_catch_lift", [](pm::ControlSpec& s) { s.params.sostenuto_catch_lift = 0.0; }},
       {"params.sostenuto_release_velocity14",
        [](pm::ControlSpec& s) { s.params.sostenuto_release_velocity14 = 16384; }},
       {"params.notes_off_release_velocity14",
