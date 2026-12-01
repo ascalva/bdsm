@@ -1,0 +1,408 @@
+"""pmcore binding contract: spec copies, input validation, strike results, per-key locking.
+
+The threaded tests run their scenario in a child process: run this file as a script with
+a scenario name (python tests/python/test_pmcore_bindings.py two_threads).
+"""
+
+from __future__ import annotations
+
+import faulthandler
+import math
+import re
+import subprocess
+import sys
+import threading
+import time
+
+import numpy as np
+import pytest
+
+import pmcore
+
+FS = 48000.0
+KEYS = (pmcore.StringKey, pmcore.StringKeyD)
+
+
+def c4_spec(unison: int = 1):
+    spec = pmcore.default_piano_key(60, FS)
+    spec.unison = unison
+    return spec
+
+
+# --------------------------------------------------------------------------- spec
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_key_spec_is_a_copy(key_cls) -> None:
+    """key.spec is a copy: writing to it must not reach the key's internal spec, which
+    strike, the backcheck, the bridge-force tap and the output gain re-read."""
+    spec = c4_spec(unison=1)
+    key = key_cls(spec)
+    assert key.spec is not key.spec
+    key.spec.unison = 3  # an alias let this write past the key's one contact
+    key.spec.output_gain = 123.0
+    key.spec.hammer.mass_kg = 0.1
+    key.spec.fs = 4800.0
+    template = key.spec  # "use the key's spec as a template" must not touch the key
+    template.horizontal_admittance_factor = 0.4
+    assert key.spec.unison == 1
+    assert key.spec.output_gain == spec.output_gain
+    assert key.spec.hammer.mass_kg == spec.hammer.mass_kg
+    assert key.spec.fs == FS
+    assert key.spec.horizontal_admittance_factor == spec.horizontal_admittance_factor
+    # ... and the key still renders exactly like an untouched one, with a balanced audit.
+    ref = key_cls(spec)
+    for k in (key, ref):
+        k.strike_velocity(100)
+    a = key.render(int(0.1 * FS), telemetry=True, audit=True)
+    b = ref.render(int(0.1 * FS), telemetry=True, audit=True)
+    for name in ("out", "force", "bridge_force"):
+        np.testing.assert_array_equal(a[name], b[name])
+    assert key.max_balance_error == ref.max_balance_error
+
+
+# --------------------------------------------------------------------------- validation
+
+
+@pytest.mark.parametrize("unison", [0, -1, 4])
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_bad_unison_raises_value_error(key_cls, unison: int) -> None:
+    spec = c4_spec()
+    spec.unison = unison
+    with pytest.raises(ValueError, match="unison"):
+        key_cls(spec)
+
+
+@pytest.mark.parametrize("unison", [100_000, 2**31 - 1])
+def test_huge_unison_is_rejected_before_any_read(unison: int) -> None:
+    """Huge unisons crashed (SIGBUS) or hung inside required_bytes, which read
+    spec.strings[i] far past the 3-element array. Run in a subprocess with a timeout so a
+    regression fails instead of taking the test run down."""
+    code = (
+        "import pmcore\n"
+        "s = pmcore.default_piano_key(60, 48000.0)\n"
+        f"s.unison = {unison}\n"
+        "for cls in (pmcore.StringKey, pmcore.StringKeyD):\n"
+        "    try:\n"
+        "        cls(s)\n"
+        "    except ValueError as e:\n"
+        "        print('ValueError:', e)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stderr)
+    assert proc.stdout.count("ValueError: StringKeySpec.unison must be 1..3") == 2, proc.stdout
+
+
+@pytest.mark.parametrize("fs", [0.0, -48000.0, float("nan"), float("inf")])
+def test_bad_fs_raises_value_error(fs: float) -> None:
+    spec = c4_spec()
+    spec.fs = fs
+    with pytest.raises(ValueError, match="fs"):
+        pmcore.StringKey(spec)
+
+
+def test_out_of_range_field_is_named_in_the_value_error() -> None:
+    spec = c4_spec()
+    spec.pickup_position = 1.5
+    with pytest.raises(ValueError, match="pickup_position"):
+        pmcore.StringKey(spec)
+    spec = c4_spec()
+    hammer = spec.hammer
+    hammer.felt_alpha = 0.8  # below 1: not a valid Hunt-Crossley exponent
+    spec.hammer = hammer
+    with pytest.raises(ValueError, match=r"hammer\.felt"):
+        pmcore.StringKey(spec)
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_string_modes_index_is_bounds_checked(key_cls) -> None:
+    key = key_cls(c4_spec(unison=1))
+    assert key.string_modes() == key.string_modes(0) > 0
+    for i in (1, 2, 3, -1, 20):  # 1 and 2 returned 0, 3 and up read past the strings array
+        with pytest.raises(IndexError):
+            key.string_modes(i)
+    key3 = key_cls(c4_spec(unison=3))
+    assert all(key3.string_modes(i) > 0 for i in range(3))
+    with pytest.raises(IndexError):
+        key3.string_modes(3)
+
+
+# --------------------------------------------------------------------------- strike
+
+
+MAX_SPEED_MPS = 100.0  # HammerSpec::kMaxSpeedMps
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_strike_returns_whether_the_key_took_it(key_cls) -> None:
+    """The core ignores a strike whose hammer speed is not finite and in (0, 100] m/s
+    (HammerSpec::kMaxSpeedMps) and says so; the binding returned None either way, so a
+    dropped strike was silent."""
+    key = key_cls(c4_spec())
+    too_fast = (150.0, math.nextafter(MAX_SPEED_MPS, math.inf), 1e50)
+    for speed in (0.0, -2.0, math.nan, math.inf, -math.inf, *too_fast):
+        assert key.strike(speed) is False, speed
+    assert key.strike_velocity(math.nan) is False
+    assert key.strike_velocity(1e6) is False  # v_min (v_max / v_min)^(1e6 / 127) is inf
+    assert np.max(np.abs(key.render(int(0.05 * FS))["out"])) == 0.0  # nothing struck
+    assert key.strike(3.0) is True
+    assert np.max(np.abs(key.render(int(0.05 * FS))["out"])) > 0.0
+    assert key_cls(c4_spec()).strike_velocity(100) is True
+    assert key_cls(c4_spec()).strike(MAX_SPEED_MPS) is True
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_strike_docstrings_state_the_speed_bound_the_key_enforces(key_cls) -> None:
+    """help(StringKey.strike) said a strike is refused only for a speed that is not finite
+    and positive, but the core also refuses one above HammerSpec::kMaxSpeedMps: a speed
+    sweep past 100 m/s got False with no documented reason."""
+    bound = re.compile(r"finite and in \(0, (\d+)\] m/s\s+\(HammerSpec::kMaxSpeedMps\)")
+    for method in (key_cls.strike, key_cls.strike_velocity):
+        found = bound.search(method.__doc__)
+        assert found is not None, method.__doc__
+        assert float(found.group(1)) == MAX_SPEED_MPS, method.__doc__
+
+
+# --------------------------------------------------------------------------- velocity map
+
+
+@pytest.mark.parametrize("key_cls", KEYS)
+def test_velocity_127_strikes_a_spec_at_the_speed_bound(key_cls) -> None:
+    """With v_min 0.3 m/s and v_max 100 m/s (HammerSpec::kMaxSpeedMps), v_min (v_max / v_min)
+    rounded to 100.00000000000001 m/s at velocity 127, which strike() refused: a spec every
+    validator accepts dropped its loudest note."""
+    spec = c4_spec()
+    hammer = spec.hammer
+    hammer.v_min_mps, hammer.v_max_mps = 0.3, 100.0
+    spec.hammer = hammer
+    assert hammer.speed_for_velocity(127) == 100.0
+    assert hammer.speed_for_velocity(0) == 0.3
+    key = key_cls(spec)
+    assert key.strike_velocity(127) is True
+    assert np.max(np.abs(key.render(int(0.01 * FS))["out"])) > 0.0
+
+
+# Velocities just inside the ends of the curve, where rounding still crossed them.
+JUST_BELOW_127 = math.nextafter(127.0, 0.0)
+JUST_ABOVE_0 = math.nextafter(0.0, 1.0)
+
+
+def test_every_velocity_maps_between_v_min_and_v_max() -> None:
+    """speed_for_velocity is v_min exactly at velocity 0 and v_max exactly at 127, and never
+    outside the two in between: just below 127, rounding put the speed one ulp past v_max
+    (or below it, on a falling curve) for hundreds of v_min values."""
+    hammer = pmcore.HammerSpec()
+    velocities = [0.0, JUST_ABOVE_0, *map(float, range(1, 127)), JUST_BELOW_127, 127.0]
+    for v_max in (100.0, 6.0, 0.5):
+        for i in range(1, 1000):  # v_min from 0.1 to 99.9 m/s, rising and falling curves
+            hammer.v_min_mps, hammer.v_max_mps = i / 10.0, v_max
+            lo, hi = min(i / 10.0, v_max), max(i / 10.0, v_max)
+            speeds = [hammer.speed_for_velocity(v) for v in velocities]
+            assert speeds[0] == i / 10.0 and speeds[-1] == v_max, (i / 10.0, v_max)
+            outside = [(v, s) for v, s in zip(velocities, speeds, strict=True) if not lo <= s <= hi]
+            assert not outside, (i / 10.0, v_max, outside)
+    # Outside [0, 127] the curve still extrapolates (strike() refuses what it cannot take).
+    hammer.v_min_mps, hammer.v_max_mps = 0.5, 6.0
+    assert hammer.speed_for_velocity(254.0) == pytest.approx(6.0 * 6.0 / 0.5)
+    assert hammer.speed_for_velocity(-127.0) == pytest.approx(0.5 * 0.5 / 6.0)
+
+
+# --------------------------------------------------------------------------- threads
+#
+# Each threaded scenario runs in a child process (this file run as a script) under a
+# watchdog. A lock-order regression deadlocks: one thread holds the key's mutex and waits
+# for the GIL while another holds the GIL and waits for the mutex. In-process, that hung
+# the whole pytest run; in a child it fails the test, with every thread's stack.
+
+WATCHDOG_S = 30.0  # the child dumps its stacks and exits; a scenario takes about 1 s
+CHILD_TIMEOUT_S = WATCHDOG_S + 15.0  # backstop if the child cannot even do that
+
+
+def _run_in_child(scenario: str) -> None:
+    try:
+        proc = subprocess.run(
+            [sys.executable, __file__, scenario],
+            capture_output=True,
+            text=True,
+            timeout=CHILD_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:  # its output is bytes whatever text= says
+        err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else e.stderr
+        pytest.fail(f"{scenario}: no result after {CHILD_TIMEOUT_S:.0f} s (deadlock?)\n{err}")
+    # stderr holds the failed assert, or the watchdog's "Timeout" and every thread's stack.
+    assert proc.returncode == 0, f"{scenario}: rc {proc.returncode}\n{proc.stderr}"
+    assert proc.stdout.strip().endswith("ok"), proc.stdout
+
+
+def _struck_key(unison: int = 3):
+    key = pmcore.StringKey(c4_spec(unison=unison))
+    key.strike_velocity(100)
+    return key
+
+
+def _render_in_threads(key, n: int, threads: int) -> list[np.ndarray]:
+    """Start `threads` renders of n samples on one key at the same moment."""
+    outs: list[np.ndarray | None] = [None] * threads
+    barrier = threading.Barrier(threads)
+
+    def work(i: int) -> None:
+        barrier.wait()
+        outs[i] = key.render(n)["out"]
+
+    pool = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
+    for t in pool:
+        t.start()
+    for t in pool:
+        t.join()
+    assert all(o is not None for o in outs), "a render thread raised"
+    return [o for o in outs if o is not None]
+
+
+def _two_threads() -> None:
+    n = int(0.5 * FS)
+    ref = _struck_key()
+    serial = [ref.render(n)["out"], ref.render(n)["out"]]
+    for _ in range(3):
+        a, b = _render_in_threads(_struck_key(), n, threads=2)
+        assert np.all(np.isfinite(a)) and np.all(np.isfinite(b)), "a render went non-finite"
+        in_order = np.array_equal(a, serial[0]) and np.array_equal(b, serial[1])
+        swapped = np.array_equal(a, serial[1]) and np.array_equal(b, serial[0])
+        assert in_order or swapped, "the two renders interleaved"
+
+
+def test_two_threads_rendering_one_key_get_the_serial_result() -> None:
+    """render() releases the GIL. Two threads rendering one key at once raced on the
+    cluster and modal state and turned it to NaN; with the per-key lock the renders run
+    one after the other, so the two outputs are the two serial chunks in some order.
+    A render that took the lock before it released the GIL deadlocks here."""
+    _run_in_child("two_threads")
+
+
+def _strike_during() -> None:
+    n = int(0.5 * FS)
+    ref_after = _struck_key()
+    render_then_strike = ref_after.render(n)["out"]
+    ref_before = _struck_key()
+    ref_before.strike_velocity(40)
+    strike_then_render = ref_before.render(n)["out"]
+
+    key = _struck_key()
+    started = threading.Barrier(2)
+    result: dict[str, np.ndarray] = {}
+
+    def work() -> None:
+        started.wait()
+        result["out"] = key.render(n)["out"]
+
+    t = threading.Thread(target=work)
+    t.start()
+    started.wait()
+    time.sleep(0.002)  # land the strike inside the render (it takes tens of ms)
+    key.strike_velocity(40)
+    t.join()
+    out = result["out"]
+    assert np.array_equal(out, render_then_strike) or np.array_equal(out, strike_then_render)
+
+
+def test_strike_during_a_render_waits_for_it() -> None:
+    """A strike from another thread lands before or after a render, never inside it."""
+    _run_in_child("strike_during")
+
+
+def _getters_during() -> None:
+    n = int(0.5 * FS)
+    expected = _struck_key().render(n)["out"]
+    key = _struck_key()
+    result: dict[str, np.ndarray] = {}
+    t = threading.Thread(target=lambda: result.update(out=key.render(n)["out"]))
+    t.start()
+    values = []
+    while t.is_alive():
+        values += [key.energy, key.max_balance_error, key.newton_failures]
+        _ = (key.newton_iterations, key.string_modes(0), key.spec.unison)
+    t.join()
+    assert np.all(np.isfinite(values))
+    assert np.array_equal(result["out"], expected), "reads disturbed the render"
+
+
+def test_getters_during_a_render_do_not_deadlock() -> None:
+    """Getters called while another thread renders wait for the render, then read, and the
+    reads do not disturb it. A getter holding the GIL while it waits would not deadlock
+    against today's render, which unlocks before it re-takes the GIL, but it would freeze
+    every other Python thread (the next test checks that); with a render that re-took the
+    GIL while still holding the lock, it would deadlock here."""
+    _run_in_child("getters_during")
+
+
+def _getter_wait(n: int) -> tuple[float, int]:
+    """(seconds a getter waited for an n-sample render on another thread, ticks a third
+    thread made inside that wait, away from its ends)."""
+    key = _struck_key()
+    ticks: list[float] = []
+    stop = threading.Event()
+    rendering = threading.Event()
+
+    def tick() -> None:
+        last = 0.0
+        while not stop.is_set():
+            now = time.perf_counter()
+            if now - last > 1e-3:
+                ticks.append(now)
+                last = now
+
+    def render() -> None:
+        rendering.set()
+        key.render(n)
+
+    pool = [threading.Thread(target=tick), threading.Thread(target=render)]
+    for t in pool:
+        t.start()
+    rendering.wait()
+    time.sleep(0.05)  # the render releases the GIL and takes the key's lock
+    t0 = time.perf_counter()
+    _ = key.energy  # waits for the render
+    t1 = time.perf_counter()
+    stop.set()
+    for t in pool:
+        t.join()
+    # A getter holding the GIL through its wait lets the ticker run only within a switch
+    # interval or two (5 ms each) of either end.
+    margin = 0.25 * (t1 - t0)
+    return t1 - t0, sum(1 for t in ticks if t0 + margin < t < t1 - margin)
+
+
+def _python_runs_while_a_getter_waits() -> None:
+    n = int(10.0 * FS)  # about 0.2 s of rendering here; doubled until the getter waits
+    for _ in range(4):
+        waited, inside = _getter_wait(n)
+        if waited > 0.1:
+            break
+        n *= 2
+    assert waited > 0.1, (
+        f"the getter waited only {waited:.3f} s: the render ended first, or it does not "
+        "hold the key's lock"
+    )
+    assert inside > 0, f"no other Python thread ran in the getter's {waited:.3f} s wait"
+
+
+def test_python_threads_run_while_a_getter_waits_for_a_render() -> None:
+    """A getter waits for the key's lock with the GIL released, so while it waits for a
+    render, other Python threads keep running. A getter that waited with the GIL held
+    passed every other test here: it only froze the rest of the interpreter."""
+    _run_in_child("python_runs_while_a_getter_waits")
+
+
+SCENARIOS = {
+    "two_threads": _two_threads,
+    "strike_during": _strike_during,
+    "getters_during": _getters_during,
+    "python_runs_while_a_getter_waits": _python_runs_while_a_getter_waits,
+}
+
+if __name__ == "__main__":
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True)  # stacks, then exit code 1
+    SCENARIOS[sys.argv[1]]()
+    print("ok")

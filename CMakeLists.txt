@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(pm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engine" LANGUAGES CXX)
+
+option(PM_BUILD_TESTS "Build the Catch2 test suite" ON)
+option(PM_BUILD_BENCH "Build the Google Benchmark suite" ON)
+option(PM_BUILD_PYTHON "Build the pmcore Python module" OFF)
+option(PM_DOUBLE "Use double precision in the audio path (energy-audit build)" OFF)
+option(PM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
+option(PM_WERROR "Treat warnings as errors" OFF)
+set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined' or 'realtime'")
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(PmCompilerOptions)
+
+add_subdirectory(core)
+
+if(PM_EMBEDDED)
+  add_subdirectory(tests/embedded)
+  return()
+endif()
+
+if(PM_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests/cpp)
+endif()
+
+if(PM_BUILD_BENCH)
+  add_subdirectory(bench)
+endif()
+
+if(PM_BUILD_PYTHON)
+  # pmcore is a shared module, so the static core linked into it must be position-
+  # independent. Nothing else needs PIC, and the Cortex-M7 firmware must not have it.
+  set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+  add_subdirectory(bindings/python)
+endif()

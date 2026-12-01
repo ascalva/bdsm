@@ -1,0 +1,813 @@
+#pragma once
+// ModalBank: a resonator made of independent damped modes with weighted ports.
+// ADR-0001 sections 1, 2 and 8.
+//
+// Per step:  free_pass(ext)  -> flow_now(p), flow_free(p)
+//            apply(e)         -> state advances, flow_end(p)
+// with f+ = flow_free + Y0 e exactly. State is physical (q, v) per mode, advanced in
+// the decay-separated delta form of mode_design.hpp.
+//
+// Sleep and wake (ADR-0001 section 8): a bank with sleep enabled zeroes its state and
+// sleeps once, for at least the hold time, its energy has stayed below the sleep energy
+// and every port effort at or below that port's quiet threshold. The discarded energy
+// is reported. A sleeping bank reports zero flows, keeps its Y0, and wakes on any
+// nonzero effort (a known external effort in free_pass or a solved one in apply); that
+// step is computed exactly like a step of an awake bank at rest, so no effort is ever
+// dropped. A Cluster locks sleep on banks whose sleep its audit cannot follow exactly.
+//
+// Memory is struct-of-arrays from an Arena; the per-sample functions never allocate.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+
+#include "pm/config.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/simd/simd.hpp"
+
+namespace pm {
+
+/// Per-step energy bookkeeping of one bank (filled by apply<true>).
+struct BankStepAudit {
+  double dissipated = 0.0;  ///< T * sum damping * vbar^2 over modes
+  double port_work = 0.0;   ///< T * sum_p e_p * fbar_p, all efforts (external + solved)
+  double ext_work = 0.0;    ///< the external-effort part of port_work
+  double gross_work = 0.0;  ///< T * sum_p |e_p| * max|f_p|: the scale rounding acts on
+  double discarded = 0.0;   ///< energy zeroed by going to sleep this step
+};
+
+template <class T>
+class ModalBank {
+ public:
+  static constexpr int kMaxPorts = 16;
+
+  ModalBank() noexcept = default;
+  ModalBank(const ModalBank&) = delete;
+  ModalBank& operator=(const ModalBank&) = delete;
+
+  static std::size_t required_bytes(int modes, int ports) noexcept {
+    const auto n = static_cast<std::size_t>(modes);
+    const auto p = static_cast<std::size_t>(ports);
+    return 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) + Arena::bytes_for<double>(p * p) +
+           6 * Arena::bytes_for<double>(p);
+  }
+
+  /// Carve the bank from the arena. Also resets every sleep setting and state (sleep
+  /// disabled, unlocked, awake), so a re-initialized bank starts fresh. The sample rate
+  /// fs_hz must be finite and positive.
+  ///
+  /// The bank is initialized() only once init has returned ok. Every failure
+  /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
+  /// uninitialized, also when an earlier init had succeeded: no modes, no ports, no
+  /// storage. set_sleep and set_quiet_effort then return not_ready, Cluster::add_bank
+  /// refuses the bank, a Cluster that already holds it returns not_ready from its next
+  /// prepare(), prepare() does nothing, and free_pass, apply and control_tick touch no
+  /// memory.
+  Status init(Arena& arena, int modes, int ports, double fs_hz) noexcept {
+    reset_uninitialized();
+    if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs_hz > 0.0) || !std::isfinite(fs_hz))
+      return Status::invalid_argument;
+    fs_ = fs_hz;
+    T_ = 1.0 / fs_hz;
+    half_T_ = static_cast<T>(0.5 * T_);
+    hold_ticks_ = hold_ticks_for(kDefaultHoldS);
+    const auto n = static_cast<std::size_t>(modes);
+    const auto p = static_cast<std::size_t>(ports);
+    q_ = arena.alloc<T>(n);
+    v_ = arena.alloc<T>(n);
+    dv_ = arena.alloc<T>(n);
+    dk_ = arena.alloc<T>(n);
+    cq_ = arena.alloc<T>(n);
+    y0_ = arena.alloc<T>(n);
+    mass_ = arena.alloc<T>(n);
+    stiff_ = arena.alloc<T>(n);
+    diss_ = arena.alloc<T>(n);
+    for (std::size_t i = 0; i < p; ++i) w_[i] = arena.alloc<T>(n);
+    Y0_ = arena.alloc<double>(p * p);
+    flow_now_ = arena.alloc<double>(p);
+    flow_free_ = arena.alloc<double>(p);
+    flow_end_ = arena.alloc<double>(p);
+    ext_ = arena.alloc<double>(p);
+    eff_ = arena.alloc<double>(p);
+    quiet_ = arena.alloc<double>(p);
+    if (arena.failed()) {
+      reset_uninitialized();
+      return Status::out_of_memory;
+    }
+    n_ = modes;  // initialized from here on
+    p_ = ports;
+    for (std::size_t i = 0; i < n; ++i) mass_[i] = T(1);
+    update_quiet_thresholds();
+    return Status::ok;
+  }
+
+  /// init() has succeeded: the bank has its modes, ports and storage.
+  [[nodiscard]] bool initialized() const noexcept { return p_ > 0; }
+
+  // ---------------------------------------------------------------- configuration
+
+  /// Set mode n's coefficients (from mode_design). Call prepare() afterwards.
+  void set_mode(int n, const ModeCoeffs& c) noexcept {
+    const auto i = static_cast<std::size_t>(n);
+    dk_[i] = static_cast<T>(c.delta);
+    cq_[i] = static_cast<T>(c.c_q);
+    y0_[i] = static_cast<T>(c.y0);
+    mass_[i] = static_cast<T>(c.mass);
+    stiff_[i] = static_cast<T>(c.stiffness);
+    diss_[i] = static_cast<T>(c.damping * T_);
+    prepared_ = false;
+  }
+
+  /// Mode shape of mode n at port p (dimensionless for points; kg for Craig-Bampton beta ports).
+  void set_weight(int port, int n, double w) noexcept {
+    w_[static_cast<std::size_t>(port)][static_cast<std::size_t>(n)] = static_cast<T>(w);
+    prepared_ = false;
+  }
+
+  /// Recompute Y0 and the cached start-of-step flows after configuration changes. Does
+  /// nothing on a bank that is not initialized() (prepared() stays false).
+  void prepare() noexcept {
+    if (!initialized()) return;
+    const auto P = static_cast<std::size_t>(p_);
+    const auto N = static_cast<std::size_t>(n_);
+    for (std::size_t a = 0; a < P; ++a) {
+      for (std::size_t b = a; b < P; ++b) {
+        double s = 0.0;
+        for (std::size_t i = 0; i < N; ++i)
+          s += static_cast<double>(w_[a][i]) * static_cast<double>(w_[b][i]) * static_cast<double>(y0_[i]);
+        Y0_[a * P + b] = s;
+        Y0_[b * P + a] = s;
+      }
+    }
+    recompute_flows();
+    update_quiet_thresholds();
+    prepared_ = true;
+  }
+
+  // ---------------------------------------------------------------- sleep and wake
+
+  static constexpr double kDefaultHoldS = 0.05;  ///< DESIGN.md: quiet for 50 ms
+  /// Longest hold set_sleep accepts: one hour. Below 19 MHz its tick count stays under
+  /// kMaxHoldTicks, so every accepted hold is counted exactly at any audio rate.
+  static constexpr double kMaxHoldS = 3600.0;
+  /// Largest hold in control ticks, INT_MAX - 1, so the quiet-tick count (at most one
+  /// more) never overflows. The tick count is capped here before it is converted to int;
+  /// the default 50 ms hold reaches the cap only at a sample rate above 1.37e12 Hz.
+  static constexpr int kMaxHoldTicks = std::numeric_limits<int>::max() - 1;
+
+  /// Enable sleep (ADR-0001 section 8). The bank zeroes its state and sleeps once it has
+  /// been observed quiet for at least hold_s: its energy below energy_j at every control
+  /// tick of that span, and every port effort at or below the port's quiet threshold at
+  /// every step of it. The hold is counted in control ticks at the bank's own fs,
+  /// ceil(hold_s fs / kControlPeriod), capped at kMaxHoldTicks. energy_j <= 0 disables
+  /// sleep (the default after init) and wakes a sleeping bank.
+  /// Returns not_ready unless initialized(), invalid_argument for a non-finite energy_j or
+  /// a hold_s outside [0, kMaxHoldS] (NaN included), and invalid_argument when sleep is
+  /// locked and energy_j > 0: Cluster::prepare() locks it on banks whose sleep the
+  /// cluster's energy audit cannot follow exactly (Craig-Bampton string banks, hosts of
+  /// strings, banks with a rigid-junction port). A refused call changes nothing.
+  Status set_sleep(double energy_j, double hold_s = kDefaultHoldS) noexcept {
+    if (!initialized()) return Status::not_ready;
+    if (!std::isfinite(energy_j) || !(hold_s >= 0.0) || !(hold_s <= kMaxHoldS))
+      return Status::invalid_argument;
+    const bool enable = energy_j > 0.0;
+    if (enable && sleep_locked_) return Status::invalid_argument;
+    sleep_energy_ = enable ? energy_j : 0.0;
+    hold_s_ = hold_s;
+    hold_ticks_ = hold_ticks_for(hold_s);
+    quiet_ticks_ = 0;
+    active_ = false;
+    if (!enable) asleep_ = false;  // a sleeping bank is at rest: waking it changes nothing
+    update_quiet_thresholds();
+    return Status::ok;
+  }
+
+  /// Override port p's quiet threshold (in the port's effort unit; ADR-0001 section 8's
+  /// e_wake,p). The default, sqrt(2 E_sleep / (T Y0_pp)), is the effort that puts at most
+  /// E_sleep into the port's driving point in one step from rest. A negative threshold
+  /// restores the default. Returns not_ready unless initialized(), invalid_argument for a
+  /// bad port or a NaN threshold.
+  Status set_quiet_effort(int port, double threshold) noexcept {
+    if (!initialized()) return Status::not_ready;
+    if (port < 0 || port >= p_ || std::isnan(threshold)) return Status::invalid_argument;
+    const auto bit = static_cast<std::uint32_t>(1u << static_cast<unsigned>(port));
+    if (threshold < 0.0) {
+      quiet_override_ &= ~bit;
+    } else {
+      quiet_override_ |= bit;
+      quiet_[static_cast<std::size_t>(port)] = threshold;
+    }
+    update_quiet_thresholds();
+    return Status::ok;
+  }
+
+  /// Lock (or unlock) sleep. A locked bank never sleeps, and set_sleep() refuses to
+  /// enable it. Cluster::prepare() sets the lock from the cluster's topology; other
+  /// callers should not need it. Locking a sleeping bank wakes it (its state is zero).
+  void set_sleep_locked(bool locked) noexcept {
+    sleep_locked_ = locked;
+    if (locked) {
+      asleep_ = false;
+      quiet_ticks_ = 0;
+    }
+  }
+
+  [[nodiscard]] bool sleep_enabled() const noexcept { return sleep_energy_ > 0.0; }
+  [[nodiscard]] bool sleep_locked() const noexcept { return sleep_locked_; }
+  [[nodiscard]] double sleep_energy() const noexcept { return sleep_energy_; }
+  [[nodiscard]] double sleep_hold() const noexcept { return hold_s_; }
+  /// The hold in control periods, ceil(hold_s fs / kControlPeriod) capped at kMaxHoldTicks:
+  /// the bank sleeps on the quiet tick that follows this many consecutive quiet ticks.
+  [[nodiscard]] int sleep_hold_ticks() const noexcept { return hold_ticks_; }
+  /// Effective quiet threshold of port p. A port on the default is infinite while sleep
+  /// is disabled or its Y0_pp is zero (it cannot move the bank).
+  [[nodiscard]] double quiet_effort(int port) const noexcept {
+    return quiet_[static_cast<std::size_t>(port)];
+  }
+
+  // ---------------------------------------------------------------- per sample
+
+  /// Phase 2: free response. ext (nullable, one per port) are known efforts for this
+  /// step (injections, test impulses); they are folded into flow_free. A sleeping bank
+  /// wakes on any nonzero ext and runs the step from rest.
+  void free_pass(const double* ext) noexcept PM_NONBLOCKING {
+    const auto P = static_cast<std::size_t>(p_);
+    bool has_ext = false;
+    for (std::size_t a = 0; a < P; ++a) {
+      flow_now_[a] = flow_end_[a];
+      const double x = ext != nullptr ? ext[a] : 0.0;
+      ext_[a] = x;
+      has_ext = has_ext || x != 0.0;
+    }
+    if (asleep_) {
+      if (!has_ext) {
+        for (std::size_t a = 0; a < P; ++a) flow_free_[a] = 0.0;
+        return;
+      }
+      wake();  // state, dv and flows are zero: the step runs from rest
+    }
+    switch (p_) {
+      case 1:
+        has_ext ? free_loop<1, true>() : free_loop<1, false>();
+        break;
+      case 2:
+        has_ext ? free_loop<2, true>() : free_loop<2, false>();
+        break;
+      case 3:
+        has_ext ? free_loop<3, true>() : free_loop<3, false>();
+        break;
+      case 4:
+        has_ext ? free_loop<4, true>() : free_loop<4, false>();
+        break;
+      default:
+        free_generic(has_ext);
+        break;
+    }
+  }
+
+  /// Phase 4: apply the solved efforts (nullable, one per port) and advance the state.
+  /// A sleeping bank wakes on any nonzero effort and integrates it from rest (its free
+  /// pass then had no external effort, so its flow_free of zero was exact).
+  template <bool Audit = false>
+  void apply(const double* e) noexcept PM_NONBLOCKING {
+    const auto P = static_cast<std::size_t>(p_);
+    bool has_e = false;
+    for (std::size_t a = 0; a < P; ++a) {
+      const double x = e != nullptr ? e[a] : 0.0;
+      eff_[a] = x;
+      has_e = has_e || x != 0.0;
+    }
+    if (asleep_) {
+      if (!has_e) {
+        if constexpr (Audit) audit_ = BankStepAudit{};
+        return;
+      }
+      wake();
+    }
+    [[maybe_unused]] double diss = 0.0;  // read only by the audit
+    switch (p_) {
+      case 1:
+        diss = has_e ? apply_loop<1, true, Audit>() : apply_loop<1, false, Audit>();
+        break;
+      case 2:
+        diss = has_e ? apply_loop<2, true, Audit>() : apply_loop<2, false, Audit>();
+        break;
+      case 3:
+        diss = has_e ? apply_loop<3, true, Audit>() : apply_loop<3, false, Audit>();
+        break;
+      case 4:
+        diss = has_e ? apply_loop<4, true, Audit>() : apply_loop<4, false, Audit>();
+        break;
+      default:
+        diss = apply_generic<Audit>(has_e);
+        break;
+    }
+    // Quiet test, once per step and outside the mode loops: the net effort on each port
+    // against that port's threshold.
+    if (sleep_energy_ > 0.0)
+      for (std::size_t a = 0; a < P; ++a) active_ = active_ || std::fabs(ext_[a] + eff_[a]) > quiet_[a];
+    if constexpr (Audit) {
+      BankStepAudit au;
+      au.dissipated = diss;
+      for (std::size_t a = 0; a < P; ++a) {
+        const double fbar = 0.5 * (flow_now_[a] + flow_end_[a]);
+        au.port_work += T_ * (ext_[a] + eff_[a]) * fbar;
+        au.ext_work += T_ * ext_[a] * fbar;
+        const double fmax =
+            std::fmax(std::fabs(flow_now_[a]), std::fmax(std::fabs(flow_free_[a]), std::fabs(flow_end_[a])));
+        au.gross_work += T_ * (std::fabs(ext_[a]) + std::fabs(eff_[a])) * fmax;
+      }
+      audit_ = au;
+    }
+  }
+
+  /// Control-rate housekeeping, after the apply of every kControlPeriod-th step: the sleep
+  /// decision. A tick is quiet if the energy is below the sleep energy now and no port
+  /// effort exceeded its quiet threshold since the previous tick. The bank sleeps on the
+  /// quiet tick that follows hold_ticks consecutive quiet ticks, so the energy has been
+  /// observed below the threshold over at least hold_ticks control periods (>= hold_s)
+  /// and the efforts over one period more. Returns the energy discarded (the bank's whole
+  /// energy, also left in last_audit().discarded) if the bank went to sleep, else 0.
+  double control_tick() noexcept PM_NONBLOCKING {
+    const bool was_active = active_;
+    active_ = false;
+    if (asleep_ || sleep_locked_ || !(sleep_energy_ > 0.0)) return 0.0;
+    const double e = energy();
+    if (was_active || !(e < sleep_energy_)) {
+      quiet_ticks_ = 0;
+      return 0.0;
+    }
+    if (++quiet_ticks_ <= hold_ticks_) return 0.0;
+    go_to_sleep();
+    audit_.discarded = e;
+    return e;
+  }
+
+  // ---------------------------------------------------------------- queries
+
+  [[nodiscard]] int modes() const noexcept { return n_; }
+  [[nodiscard]] int ports() const noexcept { return p_; }
+  [[nodiscard]] double fs() const noexcept { return fs_; }
+  [[nodiscard]] double step() const noexcept { return T_; }
+  [[nodiscard]] bool prepared() const noexcept { return prepared_; }
+  [[nodiscard]] bool asleep() const noexcept { return asleep_; }
+
+  [[nodiscard]] double flow_now(int p) const noexcept { return flow_now_[static_cast<std::size_t>(p)]; }
+  [[nodiscard]] double flow_free(int p) const noexcept { return flow_free_[static_cast<std::size_t>(p)]; }
+  [[nodiscard]] double flow_end(int p) const noexcept { return flow_end_[static_cast<std::size_t>(p)]; }
+  [[nodiscard]] double external_effort(int p) const noexcept { return ext_[static_cast<std::size_t>(p)]; }
+  [[nodiscard]] double Y0(int p, int q) const noexcept {
+    return Y0_[static_cast<std::size_t>(p) * static_cast<std::size_t>(p_) + static_cast<std::size_t>(q)];
+  }
+  [[nodiscard]] double weight(int p, int n) const noexcept {
+    return static_cast<double>(w_[static_cast<std::size_t>(p)][static_cast<std::size_t>(n)]);
+  }
+  [[nodiscard]] double y0(int n) const noexcept {
+    return static_cast<double>(y0_[static_cast<std::size_t>(n)]);
+  }
+  [[nodiscard]] double mass(int n) const noexcept {
+    return static_cast<double>(mass_[static_cast<std::size_t>(n)]);
+  }
+  [[nodiscard]] const BankStepAudit& last_audit() const noexcept { return audit_; }
+
+  /// Stored energy sum m/2 (v^2 + Omega^2 q^2), accumulated in double.
+  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+    double e = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
+      const auto vi = static_cast<double>(v_[i]);
+      const auto qi = static_cast<double>(q_[i]);
+      e += static_cast<double>(mass_[i]) * vi * vi + static_cast<double>(stiff_[i]) * qi * qi;
+    }
+    return 0.5 * e;
+  }
+
+  [[nodiscard]] double position(int n) const noexcept {
+    return static_cast<double>(q_[static_cast<std::size_t>(n)]);
+  }
+  [[nodiscard]] double velocity(int n) const noexcept {
+    return static_cast<double>(v_[static_cast<std::size_t>(n)]);
+  }
+
+  /// Displacement at port p, sum_n w_pn q_n, accumulated in double (the flow's integral:
+  /// [m] for a point port). Cluster::sync_boundaries() reads it from host ports.
+  [[nodiscard]] double port_displacement(int p) const noexcept PM_NONBLOCKING {
+    const T* w = w_[static_cast<std::size_t>(p)].data();
+    double x = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
+      x += static_cast<double>(w[i]) * static_cast<double>(q_[i]);
+    return x;
+  }
+
+  /// Set one mode's state and the cached port flows; wakes a sleeping bank. Real-time
+  /// safe (no allocation, O(N P)): StringKey calls it on the audio thread to throw and to
+  /// catch the hammer. On a bank that hosts Craig-Bampton strings, call
+  /// Cluster::sync_boundaries() afterwards, or the next step snaps the strings'
+  /// boundaries to the new host motion with energy no audit reports.
+  void set_state(int n, double q, double v) noexcept PM_NONBLOCKING {
+    q_[static_cast<std::size_t>(n)] = static_cast<T>(q);
+    v_[static_cast<std::size_t>(n)] = static_cast<T>(v);
+    asleep_ = false;
+    recompute_flows();
+  }
+
+  /// Zero every mode (and the cached flows). On a host, follow it with
+  /// Cluster::sync_boundaries() (see set_state).
+  void clear() noexcept PM_NONBLOCKING {
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) q_[i] = v_[i] = dv_[i] = T(0);
+    recompute_flows();
+  }
+
+ private:
+  // ---- fused kernels: one pass over the modes for up to four ports ----
+  //
+  // Each loop works in chunks of simd::kLanes modes with independent per-lane partial
+  // sums, so compilers vectorize it without -ffast-math and the summation order (and
+  // hence every render) is fixed.
+
+  /// Accumulator lanes per port: eight for one or two ports, four above (register pressure).
+  template <int P>
+  static constexpr int lanes_for() noexcept {
+    return P <= 2 ? 8 : 4;
+  }
+
+  template <int L>
+  static double reduce_lanes(const T (&acc)[L]) noexcept {
+    if constexpr (L == 8) {
+      return static_cast<double>(((acc[0] + acc[1]) + (acc[2] + acc[3])) +
+                                 ((acc[4] + acc[5]) + (acc[6] + acc[7])));
+    } else {
+      return static_cast<double>((acc[0] + acc[1]) + (acc[2] + acc[3]));
+    }
+  }
+
+  // The kernels are static with restrict-qualified parameters: compilers honor restrict
+  // reliably only on function parameters, and without it the stores to dv, q and v
+  // block vectorization ("unsafe dependent memory operations").
+
+  template <int P, bool HasE>
+  static void free_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q, const T* PM_RESTRICT v,
+                          const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
+                          [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
+                          const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+    constexpr int L = lanes_for<P>();
+    const T* PM_RESTRICT w[P];
+    T e[P];
+    for (int a = 0; a < P; ++a) {
+      w[a] = wp[a];
+      e[a] = ep[a];
+    }
+    T acc[P][L] = {};
+    std::size_t i = 0;
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = -(cq[k] * (q[k] + h * v[k]) + dk[k] * v[k]);
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
+          d += y0[k] * u;
+        }
+        dv[k] = d;
+        for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * d;
+      }
+    }
+    for (int l = 0; i < N; ++i, ++l) {
+      T d = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+      if constexpr (HasE) {
+        T u = T(0);
+        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
+        d += y0[i] * u;
+      }
+      dv[i] = d;
+      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * d;
+    }
+    for (int a = 0; a < P; ++a) out[a] = reduce_lanes<L>(acc[a]);
+  }
+
+  template <int P, bool HasE, bool Audit>
+  static double apply_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
+                             [[maybe_unused]] const T* PM_RESTRICT y0,
+                             [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
+                             const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+    constexpr int L = lanes_for<P>();
+    const T* PM_RESTRICT w[P];
+    T e[P];
+    for (int a = 0; a < P; ++a) {
+      w[a] = wp[a];
+      e[a] = ep[a];
+    }
+    T acc[P][L] = {};
+    double diss = 0.0;
+    std::size_t i = 0;
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = dv[k];
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
+          d += y0[k] * u;
+        }
+        const T v0 = v[k];
+        const T v1 = v0 + d;
+        q[k] += h * (v0 + v1);
+        v[k] = v1;
+        for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * v1;
+        if constexpr (Audit) {
+          const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+          diss += static_cast<double>(dsp[k]) * vb * vb;
+        }
+      }
+    }
+    for (int l = 0; i < N; ++i, ++l) {
+      T d = dv[i];
+      if constexpr (HasE) {
+        T u = T(0);
+        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
+        d += y0[i] * u;
+      }
+      const T v0 = v[i];
+      const T v1 = v0 + d;
+      q[i] += h * (v0 + v1);
+      v[i] = v1;
+      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
+      if constexpr (Audit) {
+        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+        diss += static_cast<double>(dsp[i]) * vb * vb;
+      }
+    }
+    for (int a = 0; a < P; ++a) out[a] = reduce_lanes<L>(acc[a]);
+    return diss;
+  }
+
+  template <int P, bool HasE>
+  void free_loop() noexcept PM_NONBLOCKING {
+    const T* wp[P];
+    T e[P];
+    double out[P];
+    for (int a = 0; a < P; ++a) {
+      wp[a] = w_[static_cast<std::size_t>(a)].data();
+      e[a] = static_cast<T>(ext_[static_cast<std::size_t>(a)]);
+    }
+    free_kernel<P, HasE>(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), dk_.data(),
+                         cq_.data(), y0_.data(), wp, e, half_T_, out);
+    for (int a = 0; a < P; ++a)
+      flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
+  }
+
+  template <int P, bool HasE, bool Audit>
+  double apply_loop() noexcept PM_NONBLOCKING {
+    const T* wp[P];
+    T e[P];
+    double out[P];
+    for (int a = 0; a < P; ++a) {
+      wp[a] = w_[static_cast<std::size_t>(a)].data();
+      e[a] = static_cast<T>(eff_[static_cast<std::size_t>(a)]);
+    }
+    const double diss =
+        apply_kernel<P, HasE, Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
+                                     y0_.data(), diss_.data(), wp, e, half_T_, out);
+    for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
+    return diss;
+  }
+
+  // ---- generic path (more than four ports, e.g. a 16-segment board) ----
+  // Vectorized passes: one for the free increment, one per block of four effort ports,
+  // one for the state update, one per block of four flow ports.
+
+  static void increment_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
+                               const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
+                               T h) noexcept PM_NONBLOCKING {
+    for (std::size_t i = 0; i < N; ++i) dv[i] = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+  }
+
+  template <int B>
+  static void effort_block_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
+                                  const T* const* PM_RESTRICT wp,
+                                  const T* PM_RESTRICT ep) noexcept PM_NONBLOCKING {
+    const T* PM_RESTRICT w[B];
+    T e[B];
+    for (int b = 0; b < B; ++b) {
+      w[b] = wp[b];
+      e[b] = ep[b];
+    }
+    for (std::size_t i = 0; i < N; ++i) {
+      T u = T(0);
+      for (int b = 0; b < B; ++b) u += w[b][i] * e[b];
+      dv[i] += y0[i] * u;
+    }
+  }
+
+  template <bool Audit>
+  static double update_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
+                              [[maybe_unused]] const T* PM_RESTRICT dsp, T h) noexcept PM_NONBLOCKING {
+    double diss = 0.0;
+    for (std::size_t i = 0; i < N; ++i) {
+      const T v0 = v[i];
+      const T v1 = v0 + dv[i];
+      q[i] += h * (v0 + v1);
+      v[i] = v1;
+      if constexpr (Audit) {
+        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+        diss += static_cast<double>(dsp[i]) * vb * vb;
+      }
+    }
+    return diss;
+  }
+
+  template <int B>
+  static void dot_block_kernel(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
+                               double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+    constexpr int L = 4;
+    const T* PM_RESTRICT w[B];
+    for (int b = 0; b < B; ++b) w[b] = wp[b];
+    T acc[B][L] = {};
+    std::size_t i = 0;
+    for (; i + L <= N; i += L)
+      for (int l = 0; l < L; ++l)
+        for (int b = 0; b < B; ++b)
+          acc[b][l] += w[b][i + static_cast<std::size_t>(l)] * x[i + static_cast<std::size_t>(l)];
+    for (int l = 0; i < N; ++i, ++l)
+      for (int b = 0; b < B; ++b) acc[b][l] += w[b][i] * x[i];
+    for (int b = 0; b < B; ++b) out[b] = reduce_lanes<L>(acc[b]);
+  }
+
+  void add_efforts_blocked(const double* e) noexcept PM_NONBLOCKING {
+    const auto N = static_cast<std::size_t>(n_);
+    const T* wp[4];
+    T eb[4];
+    int count = 0;
+    auto flush = [&]() noexcept PM_NONBLOCKING {
+      switch (count) {
+        case 1:
+          effort_block_kernel<1>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        case 2:
+          effort_block_kernel<2>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        case 3:
+          effort_block_kernel<3>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        case 4:
+          effort_block_kernel<4>(N, dv_.data(), y0_.data(), wp, eb);
+          break;
+        default:
+          break;
+      }
+      count = 0;
+    };
+    for (int a = 0; a < p_; ++a) {
+      if (e[a] == 0.0) continue;
+      wp[count] = w_[static_cast<std::size_t>(a)].data();
+      eb[count] = static_cast<T>(e[a]);
+      if (++count == 4) flush();
+    }
+    flush();
+  }
+
+  void multi_dot(const T* PM_RESTRICT x, double* out) const noexcept PM_NONBLOCKING {
+    const auto N = static_cast<std::size_t>(n_);
+    const T* wp[4];
+    int a0 = 0;
+    for (; a0 + 4 <= p_; a0 += 4) {
+      for (int b = 0; b < 4; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
+      dot_block_kernel<4>(N, wp, x, out + a0);
+    }
+    const int rem = p_ - a0;
+    for (int b = 0; b < rem; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
+    switch (rem) {
+      case 1:
+        dot_block_kernel<1>(N, wp, x, out + a0);
+        break;
+      case 2:
+        dot_block_kernel<2>(N, wp, x, out + a0);
+        break;
+      case 3:
+        dot_block_kernel<3>(N, wp, x, out + a0);
+        break;
+      default:
+        break;
+    }
+  }
+
+  void free_generic(bool has_ext) noexcept PM_NONBLOCKING {
+    increment_kernel(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), dk_.data(), cq_.data(),
+                     half_T_);
+    if (has_ext) add_efforts_blocked(ext_.data());
+    multi_dot(dv_.data(), flow_free_.data());
+    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) flow_free_[a] += flow_now_[a];
+  }
+
+  template <bool Audit>
+  double apply_generic(bool has_e) noexcept PM_NONBLOCKING {
+    if (has_e) add_efforts_blocked(eff_.data());
+    const double diss = update_kernel<Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
+                                             diss_.data(), half_T_);
+    multi_dot(v_.data(), flow_end_.data());
+    return diss;
+  }
+
+  void add_efforts(const double* e) noexcept PM_NONBLOCKING {
+    const auto N = static_cast<std::size_t>(n_);
+    T* PM_RESTRICT dv = dv_.data();
+    const T* PM_RESTRICT y0 = y0_.data();
+    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
+      if (e[a] == 0.0) continue;
+      const T ea = static_cast<T>(e[a]);
+      const T* PM_RESTRICT w = w_[a].data();
+      for (std::size_t i = 0; i < N; ++i) dv[i] += y0[i] * (w[i] * ea);
+    }
+  }
+
+  void recompute_flows() noexcept PM_NONBLOCKING {
+    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
+      const double f = static_cast<double>(simd::dot(w_[a].data(), v_.data(), static_cast<std::size_t>(n_)));
+      flow_end_[a] = f;
+      flow_now_[a] = f;
+    }
+  }
+
+  // ---- sleep helpers
+
+  /// ceil(hold_s fs / kControlPeriod), computed in double and capped at kMaxHoldTicks
+  /// before the conversion: a larger count (a long hold at a high fs, or any hold at an
+  /// absurd one) is not representable as int, and converting it is undefined behaviour
+  /// (x86-64 yields INT_MIN, which made the bank sleep at its first quiet tick).
+  [[nodiscard]] int hold_ticks_for(double hold_s) const noexcept {
+    const double ticks = std::ceil(hold_s * fs_ / static_cast<double>(kControlPeriod));
+    if (!(ticks < static_cast<double>(kMaxHoldTicks))) return kMaxHoldTicks;  // also inf and NaN
+    return ticks > 0.0 ? static_cast<int>(ticks) : 0;
+  }
+
+  /// The uninitialized state (init's starting point and its failure result): no modes,
+  /// no ports, no storage, not prepared, sleep disabled, unlocked and awake.
+  void reset_uninitialized() noexcept {
+    n_ = 0;
+    p_ = 0;
+    prepared_ = false;
+    std::span<T>* const mode_arrays[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    for (std::span<T>* s : mode_arrays) *s = {};
+    for (std::span<T>& w : w_) w = {};
+    std::span<double>* const port_arrays[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
+                                              &ext_, &eff_,      &quiet_};
+    for (std::span<double>* s : port_arrays) *s = {};
+    audit_ = BankStepAudit{};
+    quiet_override_ = 0;
+    asleep_ = false;
+    sleep_locked_ = false;
+    active_ = false;
+    sleep_energy_ = 0.0;
+    hold_s_ = kDefaultHoldS;
+    hold_ticks_ = hold_ticks_for(kDefaultHoldS);
+    quiet_ticks_ = 0;
+  }
+
+  /// Default quiet thresholds sqrt(2 E_sleep / (T Y0_pp)) on every port not overridden.
+  void update_quiet_thresholds() noexcept {
+    const auto P = static_cast<std::size_t>(p_);
+    for (std::size_t a = 0; a < P; ++a) {
+      if ((quiet_override_ >> a) & 1u) continue;
+      const double ypp = Y0_[a * P + a];
+      quiet_[a] = sleep_energy_ > 0.0 && ypp > 0.0 ? std::sqrt(2.0 * sleep_energy_ / (T_ * ypp))
+                                                   : std::numeric_limits<double>::infinity();
+    }
+  }
+
+  void wake() noexcept PM_NONBLOCKING {
+    asleep_ = false;
+    quiet_ticks_ = 0;
+  }
+
+  void go_to_sleep() noexcept PM_NONBLOCKING {
+    clear();
+    asleep_ = true;
+    quiet_ticks_ = 0;
+    active_ = false;
+  }
+
+  int n_ = 0;
+  int p_ = 0;
+  double fs_ = 48000.0;
+  double T_ = 1.0 / 48000.0;
+  T half_T_ = T(0.5 / 48000.0);
+  std::span<T> q_, v_, dv_, dk_, cq_, y0_, mass_, stiff_, diss_;
+  std::span<T> w_[kMaxPorts];
+  std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
+  BankStepAudit audit_;
+  bool prepared_ = false;
+  // sleep and wake (ADR-0001 section 8)
+  std::span<double> quiet_;           ///< per-port quiet thresholds
+  std::uint32_t quiet_override_ = 0;  ///< bit p: port p's threshold was set explicitly
+  bool asleep_ = false;
+  bool sleep_locked_ = false;
+  bool active_ = false;  ///< a port effort exceeded its quiet threshold since the last tick
+  double sleep_energy_ = 0.0;
+  double hold_s_ = kDefaultHoldS;
+  int hold_ticks_ = 75;  ///< set by init from the bank's fs (75 is 50 ms at 48 kHz)
+  int quiet_ticks_ = 0;
+};
+
+}  // namespace pm

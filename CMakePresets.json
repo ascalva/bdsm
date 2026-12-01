@@ -1,0 +1,121 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "base",
+      "displayName": "Dev: RelWithDebInfo, tests and benchmarks",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "PM_BUILD_TESTS": "ON",
+        "PM_BUILD_BENCH": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "displayName": "Release: tests and benchmarks, -O3",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PM_BUILD_TESTS": "ON",
+        "PM_BUILD_BENCH": "ON"
+      }
+    },
+    {
+      "name": "double",
+      "inherits": "dev",
+      "displayName": "Double-precision audio path (energy audits)",
+      "cacheVariables": {
+        "PM_DOUBLE": "ON",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
+      "name": "asan",
+      "inherits": "dev",
+      "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PM_SANITIZE": "address;undefined",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
+      "name": "rtsan",
+      "inherits": "dev",
+      "displayName": "RealtimeSanitizer (needs upstream clang >= 20: set CXX)",
+      "cacheVariables": {
+        "PM_SANITIZE": "realtime",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
+      "name": "macos-universal",
+      "inherits": "release",
+      "displayName": "macOS universal binary (arm64 and x86_64)",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    },
+    {
+      "name": "embedded-m7",
+      "inherits": "base",
+      "displayName": "Cortex-M7 cross build (arm-none-eabi-gcc)",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-none-eabi-cortex-m7.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PM_EMBEDDED": "ON",
+        "PM_BUILD_TESTS": "OFF",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "release", "configurePreset": "release", "configuration": "Release", "jobs": 8 },
+    { "name": "double", "configurePreset": "double", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
+    { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
+    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 }
+  ],
+  "testPresets": [
+    {
+      "name": "base-test",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 8, "noTestsAction": "error" },
+      "filter": { "exclude": { "label": "fuzz-full" } }
+    },
+    { "name": "dev", "inherits": "base-test", "configurePreset": "dev", "configuration": "RelWithDebInfo" },
+    { "name": "release", "inherits": "base-test", "configurePreset": "release", "configuration": "Release" },
+    { "name": "double", "inherits": "base-test", "configurePreset": "double", "configuration": "RelWithDebInfo" },
+    {
+      "name": "asan",
+      "inherits": "base-test",
+      "configurePreset": "asan",
+      "configuration": "Debug",
+      "description": "T4 runs 300 scenes here: the full 1000 take about 25 minutes under Debug ASan",
+      "environment": { "PM_FUZZ_SCENES": "300" }
+    },
+    { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },
+    { "name": "macos-universal", "inherits": "base-test", "configurePreset": "macos-universal", "configuration": "Release" },
+    {
+      "name": "fuzz-full",
+      "configurePreset": "release",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "label": "fuzz-full" } }
+    }
+  ]
+}

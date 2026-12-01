@@ -1,0 +1,8 @@
+{
+  "schema": "pm-scene/1",
+  "name": "string_key_c7",
+  "description": "M2: C7, single string (two polarizations) with hammer on one bridge segment of the lumped board, struck at MIDI velocity 100.",
+  "assembly": { "type": "string_key", "note": 96, "unison": 1 },
+  "events": [{ "time_s": 0.01, "type": "strike", "velocity": 100 }],
+  "render": { "duration_s": 2.5, "channels": 2 }
+}

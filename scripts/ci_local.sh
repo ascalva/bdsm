@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Run the CI jobs (.github/workflows/ci.yml) that a macOS dev machine can run, each in its
+# own build tree, with the same presets and flags as the workflow:
+#   scripts/ci_local.sh [job...]
+#   scripts/ci_local.sh -h | --help      (this text)
+#   jobs: lint apple gcc asan rtsan double universal embedded python python-double bench
+#         fuzz-full
+#   default: lint apple gcc asan rtsan double universal python python-double
+#   Every job name is checked before anything runs: an unknown one exits 2.
+#
+#   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
+#   apple      build-test dev entries (linux-clang, linux-gcc, windows-msvc): dev preset, -Werror
+#   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
+#   asan       sanitizers;  double: double-audits
+#   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects)
+#   universal  build-test macos-universal, then every test binary again under Rosetta
+#              (the local stand-in for macos-x86_64)
+#   embedded   embedded-m7 (needs arm-none-eabi-gcc)
+#   python     python: uv sync, pytest, reference renders
+#   python-double
+#              python-double: pmcore with PM_DOUBLE in build/venv-double (built in
+#              build/python-double), then pytest -m 'not slow'
+#   bench      bench: release benchmarks and the baseline comparison (report only)
+#   fuzz-full  fuzz-full: T4 with 10 000 scenes
+#
+# Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
+# PM_CMAKE_ARGS (extra configure arguments for every CMake job), and
+# FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_BENCHMARK (pre-fetched sources,
+# passed to every configure when set, for offline builds).
+set -uo pipefail
+
+usage() { # the header comment above, without its '#' marks
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+known_job() {
+  case "$1" in
+    lint | apple | gcc | asan | rtsan | double | universal | embedded | python | python-double | bench | fuzz-full) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Arguments first, before the script changes directory or creates anything.
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) usage; exit 0 ;;
+  esac
+done
+JOBS=("$@")
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan double universal python python-double)
+for job in "${JOBS[@]}"; do
+  if ! known_job "$job"; then
+    echo "unknown job '$job' (scripts/ci_local.sh --help lists the jobs); nothing was run" >&2
+    exit 2
+  fi
+done
+
+cd "$(dirname "$0")/.." || exit 1
+
+LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
+GCC="${GCC_CXX:-g++-16}"
+
+CFG=""
+for var in FETCHCONTENT_SOURCE_DIR_CATCH2 FETCHCONTENT_SOURCE_DIR_BENCHMARK; do
+  if [ -n "${!var:-}" ]; then CFG+=" $(printf '%q' "-D$var=${!var}")"; fi
+done
+CFG+=" ${PM_CMAKE_ARGS:-}"
+
+declare -a SUMMARY=()
+run() { # name, then a command string; pipefail as in the workflow (shell: bash)
+  local name="$1"; shift
+  echo "=== $name"
+  if bash -o pipefail -c "$*" > "build/ci-$name.log" 2>&1; then
+    SUMMARY+=("PASS $name")
+  else
+    SUMMARY+=("FAIL $name (see build/ci-$name.log)")
+  fi
+}
+mkdir -p build
+
+for job in "${JOBS[@]}"; do
+  case "$job" in
+    lint)
+      run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet 'core/src/.*' 'build/lint/core/pm_all_headers.cpp'" ;;
+    apple)
+      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev && ctest --preset dev" ;;
+    gcc)
+      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j 8 && ctest --test-dir build/gcc -j 8 --output-on-failure --no-tests=error -LE fuzz-full" ;;
+    asan)
+      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan && ctest --preset asan" ;;
+    rtsan)
+      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan && ctest --preset rtsan" ;;
+    double)
+      run double "cmake --preset double$CFG && cmake --build --preset double && ctest --preset double" ;;
+    universal)
+      run universal "cmake --preset macos-universal -DPM_WERROR=ON$CFG && cmake --build --preset macos-universal && ctest --preset macos-universal && for t in build/macos-universal/tests/cpp/test_*; do if [ -f \"\$t\" ] && [ -x \"\$t\" ]; then arch -x86_64 \"\$t\" --reporter compact || exit 1; fi; done" ;;
+    embedded)
+      run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 2>&1 | tee build/embedded-size.txt" ;;
+    python)
+      run python "uv sync && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
+    python-double) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE
+      run python-double "export UV_PROJECT_ENVIRONMENT=build/venv-double && uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine && uv run --no-sync python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
+    bench)
+      run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j 8 && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
+    fuzz-full)
+      run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j 8 && ctest --test-dir build/fuzz-full --output-on-failure --no-tests=error -L fuzz-full" ;;
+    *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above
+  esac
+done
+
+printf '%s\n' "${SUMMARY[@]}"
+! printf '%s\n' "${SUMMARY[@]}" | grep -q '^FAIL'

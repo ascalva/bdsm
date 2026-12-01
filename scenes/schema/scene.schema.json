@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pm-engine.local/schema/scene-1.json",
+  "$comment": "Source of truth: tools/pmtools/render/scene.schema.json, shipped in the pmtools package and loaded with importlib.resources. scenes/schema/scene.schema.json is a byte-identical copy for people and editors (tests/python/test_scene.py checks this). Edit the package copy, then copy it over. pmtools.render.scene.validate_scene_basic checks the same limits by hand when jsonschema is not installed.",
+  "title": "pm scene",
+  "description": "A renderable scene: one assembly, its parameters, optional scripted events. Tables are referenced by content hash (none yet in M0-M2).",
+  "type": "object",
+  "required": ["schema", "name", "assembly"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "pm-scene/1" },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "assembly": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["silence", "string_key"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "string_key" } } },
+          "then": {
+            "required": ["note"],
+            "properties": {
+              "type": true,
+              "note": {
+                "type": "integer",
+                "minimum": 21,
+                "maximum": 108,
+                "description": "MIDI note of the key (A0 = 21 ... C8 = 108). Before M3 a scene plays one key: events for other notes, scripted or from --midi, are dropped (pmrender reports them)."
+              },
+              "unison": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3,
+                "default": 1,
+                "description": "Strings per key. A scene without it renders 1 string, not the 1-3 of the piano table (pmcore.default_piano_key)."
+              },
+              "precision": { "enum": ["float", "double"] },
+              "output_gain": { "type": "number", "exclusiveMinimum": 0 },
+              "string": { "type": "object" },
+              "hammer": { "type": "object" },
+              "board": { "type": "object" },
+              "coupling": {
+                "type": "object",
+                "description": "The StringKeySpec fields without a scene field of their own (board coupling, pickup, unison detuning), and only those: fs, unison, midi_note, output_gain, strings, hammer and board are set by render.fs, unison, note, output_gain, string, hammer and board. The core checks the ranges and names a rejected field.",
+                "additionalProperties": false,
+                "properties": {
+                  "horizontal_admittance_factor": { "type": "number" },
+                  "polarization_detune_cents": { "type": "number" },
+                  "pickup_position": { "type": "number" },
+                  "attach_to_board": { "type": "boolean" },
+                  "detune_cents": {
+                    "type": "array",
+                    "description": "First-partial offset of each unison string [cents], one per StringKeySpec string (3).",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "events": {
+      "type": "array",
+      "description": "Scripted events, merged with --midi input. A string_key scene plays only assembly.note: events for other notes are dropped (pmrender reports them). For MIDI renders, use a scene without scripted strikes, such as scenes/string_key_c4_midi.json.",
+      "items": {
+        "type": "object",
+        "required": ["time_s", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "time_s": { "type": "number", "minimum": 0 },
+          "type": { "enum": ["note_on", "note_off", "strike"] },
+          "note": { "type": "integer", "minimum": 0, "maximum": 127 },
+          "velocity": { "type": "integer", "minimum": 0, "maximum": 127 },
+          "speed_mps": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100,
+            "description": "Hammer speed [m/s]. The key takes at most HammerSpec::kMaxSpeedMps = 100 m/s; real hammers stay below about 7 m/s."
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "type": { "const": "strike" } }, "required": ["type"] },
+            "then": {
+              "description": "A strike needs a hammer speed or a velocity of at least 1 (velocity 0 strikes nothing). speed_mps wins when both are given.",
+              "anyOf": [
+                { "required": ["speed_mps"] },
+                { "required": ["velocity"], "properties": { "velocity": { "minimum": 1 } } }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "render": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+        "tail_s": { "type": "number", "minimum": 0 },
+        "channels": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "fs": {
+          "type": "integer",
+          "minimum": 22050,
+          "maximum": 384000,
+          "description": "Sample rate [Hz]. Strings keep modes below 0.45 fs, so 0.45 fs must stay above the highest string fundamental (C8, about 4.2 kHz); 22050 Hz is the floor."
+        }
+      }
+    }
+  }
+}

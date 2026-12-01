@@ -1,0 +1,98 @@
+#include "pm/assemblies/piano_tables.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pm {
+namespace {
+
+struct Anchor {
+  int note;
+  double length_m;
+  double core_diameter_m;
+  double hammer_mass_kg;
+  double felt_alpha;
+  double felt_force_1mm_n;
+  double b1;
+};
+
+// Literature-scale placeholders for a concert grand (calibrated at M10).
+constexpr Anchor kAnchors[] = {
+    {21, 2.000, 1.55e-3, 11.0e-3, 2.2, 40.0, 0.30},   // A0
+    {36, 1.450, 1.35e-3, 10.0e-3, 2.3, 60.0, 0.35},   // C2
+    {48, 1.020, 1.15e-3, 9.0e-3, 2.45, 90.0, 0.40},   // C3
+    {60, 0.620, 1.05e-3, 8.0e-3, 2.6, 130.0, 0.50},   // C4
+    {72, 0.320, 0.95e-3, 7.0e-3, 2.8, 180.0, 0.70},   // C5
+    {84, 0.165, 0.90e-3, 6.0e-3, 3.0, 240.0, 0.90},   // C6
+    {96, 0.085, 0.84e-3, 5.2e-3, 3.2, 300.0, 1.20},   // C7
+    {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 1.50},  // C8
+};
+
+// The bass break: G2 (43) is the first plain trichord; notes below it (F#2 and down) are
+// wound, single up to E1 and pairs from F1.
+constexpr int kBassBreak = 43;
+
+double lerp(double a, double b, double t) { return a + (b - a) * t; }
+
+}  // namespace
+
+double midi_note_hz(int midi_note, double a4_hz) noexcept {
+  return a4_hz * std::pow(2.0, (midi_note - 69) / 12.0);
+}
+
+StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
+  const int note = std::clamp(midi_note, 21, 108);
+  int k = 0;
+  while (k + 2 < static_cast<int>(sizeof(kAnchors) / sizeof(kAnchors[0])) && kAnchors[k + 1].note < note) ++k;
+  const Anchor& a = kAnchors[k];
+  const Anchor& b = kAnchors[k + 1];
+  const double t = static_cast<double>(note - a.note) / static_cast<double>(b.note - a.note);
+
+  StringKeySpec spec;
+  spec.midi_note = note;
+  spec.fs = fs;
+  spec.unison = note < 29 ? 1 : (note < kBassBreak ? 2 : 3);
+
+  StringPhysics sp;
+  sp.length_m = std::exp(lerp(std::log(a.length_m), std::log(b.length_m), t));
+  sp.core_diameter_m = lerp(a.core_diameter_m, b.core_diameter_m, t);
+  sp.b1 = lerp(a.b1, b.b1, t);
+  sp.b2 = 1.0e-9;
+  // The isolated (rigid-end) string's first partial f1 = f0 sqrt(1 + B), not the flexible
+  // f0, is equal-tempered. On the board, bridge coupling moves it (piano_tables.hpp).
+  const double f1 = midi_note_hz(note);
+  if (note < kBassBreak) {
+    // Wound: copper winding sized so that f1 is in tune at a target tension falling from
+    // 1800 N at A0 to 1000 N at F#2. Placeholder physics (PROGRESS.md open question 4,
+    // calibrated at M10): G2, the first plain string, tunes to about 500 N with its
+    // geometry, so tension and wave impedance sqrt(T mu) about halve across the break.
+    const double target =
+        lerp(1800.0, 1000.0, static_cast<double>(note - 21) / static_cast<double>(kBassBreak - 21));
+    sp.tension_n = target;
+    sp.winding_mass_kg_m = 0.0;
+    const double mu_core = string_mu(sp);
+    sp.winding_mass_kg_m = std::max(0.0, string_mu_for_f1(sp, f1) - mu_core);
+  } else {
+    sp.tension_n = string_tension_for_f1(sp, f1);
+  }
+  for (int i = 0; i < StringKeySpec::kMaxUnison; ++i) spec.strings[i] = sp;
+  // Unisons detuned by +-1 cent around the centre string by default.
+  spec.detune_cents[0] = 0.0;
+  spec.detune_cents[1] = spec.unison >= 2 ? 1.0 : 0.0;
+  spec.detune_cents[2] = spec.unison >= 3 ? -1.0 : 0.0;
+
+  spec.hammer.mass_kg = lerp(a.hammer_mass_kg, b.hammer_mass_kg, t);
+  spec.hammer.felt_alpha = lerp(a.felt_alpha, b.felt_alpha, t);
+  spec.hammer.felt_force_1mm_n = lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);
+  spec.hammer.strike_position = 0.125;
+  // Board velocity [m/s] to digital full scale: A0 at velocity 127 peaks near -4 dBFS,
+  // the loudest key of the M2 single-string renders. One gain for every key, so relative
+  // levels stay physical.
+  spec.output_gain = 4.0;
+  // A small polarization offset lets the weakly coupled horizontal polarization reach the
+  // board, giving the two-stage decay (ADR-0001 9.5; PROGRESS.md open question).
+  spec.polarization_detune_cents = 0.3;
+  return spec;
+}
+
+}  // namespace pm
