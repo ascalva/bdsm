@@ -49,6 +49,13 @@ are written. An output that is a symbolic link is followed (the link stays), and
 `--out /dev/null` keeps only the telemetry or spectrogram.
 
 ```bash
+uv run python -m pmtools.render.reference --out artifacts/reference
+```
+
+renders the reference scenes, as CI does. An installed wheel has no `scenes/` beside it:
+add `--scenes` with the repository's `scenes/` directory.
+
+```bash
 uv run python -m pmtools.render.ladders --out artifacts/m2
 ```
 
