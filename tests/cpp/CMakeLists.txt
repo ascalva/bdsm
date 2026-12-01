@@ -28,3 +28,4 @@ set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=100
 pm_add_test(test_contact test_contact.cpp)
 pm_add_test(test_string_key test_string_key.cpp)
 pm_add_test(test_control test_control.cpp)
+pm_add_test(test_control_layer test_control_layer.cpp)
