@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -148,9 +150,89 @@ def test_midi_variable_length_quantities_have_at_most_4_bytes(tmp_path: Path) ->
         midi.read_midi(path)
 
 
+LATER_C4 = midi._varlen(960) + NOTE_ON_C4  # a note-on 1 s (960 ticks at 480) later
+
+
+def _chunk(kind: bytes, body: bytes, extra: int = 0) -> bytes:
+    """A chunk whose length field says len(body) + extra bytes."""
+    return kind + (len(body) + extra).to_bytes(4, "big") + body
+
+
+# name: (file content, what the error says). Before, each read without an error and
+# dropped the events after the bad length (or read a byte of the next chunk as data).
+LENGTHS_PAST_THE_END = {
+    "meta length past its track": (
+        _smf(0, 480, [b"\x00" + NOTE_ON_C4 + b"\x00\xff\x01\xff\xff\xff\x7f" + LATER_C4]),
+        "a meta event of 268435455 bytes at byte 26 runs past the end of its track",
+    ),
+    "sysex length past its track": (
+        _smf(0, 480, [b"\x00" + NOTE_ON_C4 + b"\x00\xf0\x83\x60\x7e" + LATER_C4]),
+        "a sysex event of 480 bytes at byte 26 runs past the end of its track",
+    ),
+    # Track 0's text event ends inside track 1: track 1 was read on as if it were whole.
+    "meta length into the next track": (
+        _smf(1, 480, [b"\x00\xff\x01\x10abc", b"\x00" + NOTE_ON_C4]),
+        "a meta event of 16 bytes at byte 22 runs past the end of its track",
+    ),
+    # The last note-on of track 0 lacks its velocity, which was read from track 1's 'M'.
+    "note-on past its track": (
+        _chunk(b"MThd", (1).to_bytes(2, "big") + (2).to_bytes(2, "big") + (480).to_bytes(2, "big"))
+        + _chunk(b"MTrk", b"\x00\x90\x3c")
+        + _chunk(b"MTrk", b"\x00" + NOTE_ON_C4 + b"\x00\xff\x2f\x00"),
+        "the event at byte 22 runs past the end of its track",
+    ),
+    "track length past the file": (
+        _chunk(b"MThd", (0).to_bytes(2, "big") + (1).to_bytes(2, "big") + (480).to_bytes(2, "big"))
+        + _chunk(b"MTrk", b"\x00" + NOTE_ON_C4 + b"\x00\xff\x2f\x00", extra=100),
+        "track 0 (108 bytes) at byte 14 runs past the end of the file",
+    ),
+    "header shorter than its fields": (
+        _chunk(b"MThd", (0).to_bytes(2, "big") + (1).to_bytes(2, "big"))
+        + _chunk(b"MTrk", b"\x00" + NOTE_ON_C4 + b"\x00\xff\x2f\x00"),
+        "header length 4 is shorter than its 6 bytes of fields",
+    ),
+    # Track 0 ends with a delta time and no event: its status byte would be track 1's 'M'.
+    "delta time at the end of its track": (
+        _chunk(b"MThd", (1).to_bytes(2, "big") + (2).to_bytes(2, "big") + (480).to_bytes(2, "big"))
+        + _chunk(b"MTrk", b"\x00\xff\x01\x00" + b"\x00")
+        + _chunk(b"MTrk", b"\x00" + NOTE_ON_C4 + b"\x00\xff\x2f\x00"),
+        "the event at byte 26 runs past the end of its track",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("content", "message"), LENGTHS_PAST_THE_END.values(), ids=LENGTHS_PAST_THE_END
+)
+def test_midi_lengths_past_their_track_or_file_are_errors(
+    tmp_path: Path, content: bytes, message: str
+) -> None:
+    """A meta event whose 4-byte length ran past its track swallowed the rest of the track:
+    read_midi returned the notes before it, and pmrender rendered the file without the
+    later ones, exit 0. A meta, sysex, event or track length that runs past its track or
+    the file is a MidiError now."""
+    path = tmp_path / "bad.mid"
+    path.write_bytes(content)
+    with pytest.raises(
+        midi.MidiError, match=re.escape(f"bad.mid: truncated or malformed MIDI file: {message}")
+    ):
+        midi.read_midi(path)
+
+
+def test_midi_meta_and_sysex_events_that_fit_are_read_past(tmp_path: Path) -> None:
+    """The events after a meta or sysex event that ends inside its track are read."""
+    path = tmp_path / "fits.mid"
+    track = b"\x00\xff\x01\x03abc" + b"\x00\xf0\x02\x7e\xf7" + b"\x00" + NOTE_ON_C4 + LATER_C4
+    path.write_bytes(_smf(0, 480, [track]))
+    back = midi.read_midi(path)
+    assert [(e.kind, e.data1) for e in back.events] == [(midi.NOTE_ON, 60)] * 2
+    np.testing.assert_allclose([e.time_s for e in back.events], [0.0, 1.0])
+
+
 def test_midi_writer_refuses_what_the_reader_cannot_read(tmp_path: Path) -> None:
     """write_midi wrote any delta as a variable-length quantity, also one of more than 4
-    bytes the reader refuses, and a negative one (an event before 0 s) looped forever."""
+    bytes the reader refuses, and a negative one (an event before 0 s) looped forever. A
+    time that is not finite raised OverflowError (inf), not the ValueError documented."""
     assert midi._varlen(midi.VARLEN_MAX) == b"\xff\xff\xff\x7f"
     for value in (midi.VARLEN_MAX + 1, -1):
         with pytest.raises(ValueError, match="variable-length range"):
@@ -158,6 +240,12 @@ def test_midi_writer_refuses_what_the_reader_cannot_read(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="variable-length range"):
         midi.write_midi(tmp_path / "early.mid", [midi.MidiEvent(-0.5, midi.NOTE_ON, 0, 60, 100)])
     assert not (tmp_path / "early.mid").exists()
+    for time_s in (math.inf, -math.inf, math.nan):
+        events = [midi.MidiEvent(0.0, midi.NOTE_ON, 0, 60, 100)]
+        events.append(midi.MidiEvent(time_s, midi.NOTE_OFF, 0, 60, 0))
+        with pytest.raises(ValueError, match="is not finite"):
+            midi.write_midi(tmp_path / "never.mid", events)
+        assert not (tmp_path / "never.mid").exists()
 
 
 def test_silence_scene_validates() -> None:

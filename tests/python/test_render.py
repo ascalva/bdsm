@@ -227,6 +227,12 @@ USAGE_ERRORS = {
     "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
     # A 161-byte delta time: OverflowError (int too large to convert to float), exit 1.
     "--midi delta time past 4 bytes": (_c4_text(), ["--midi", "LONGDELTA"], "longer than 4 bytes"),
+    # Exit 0: the meta event swallowed the rest of the track, and its notes were dropped.
+    "--midi meta length past its track": (
+        _c4_text(),
+        ["--midi", "METAPAST"],
+        "a meta event of 268435455 bytes at byte 26 runs past the end of its track",
+    ),
     # RecursionError from json, exit 1 (about 10000 levels and up with Python 3.12). Python
     # 3.14 parses 5e4 levels and 3.15 1e5; 1e6 is past every supported Python's json.
     "arrays nested 1e6 deep": (b"[" * 10**6 + b"]" * 10**6, [], "nested too deeply"),
@@ -272,11 +278,16 @@ def test_pmrender_usage_errors_exit_2_and_write_nothing(
     (tmp_path / "notsmf.mid").write_bytes(b"this is not MIDI")
     (tmp_path / "truncated.mid").write_bytes(good_midi.read_bytes()[:-6])
     (tmp_path / "longdelta.mid").write_bytes(_smf(b"\xff" * 160 + b"\x7f" + b"\x90\x3c\x40"))
+    # A C4 note-on, a text meta event whose length (0x0FFFFFFF) runs past the track, and a
+    # second note-on 0.5 s later.
+    meta_past = b"\x00\x90\x3c\x40" + b"\x00\xff\x01\xff\xff\xff\x7f" + b"\x83\x60\x90\x40\x40"
+    (tmp_path / "metapast.mid").write_bytes(_smf(meta_past))
     named = {
         "MISSING": tmp_path / "missing.mid",
         "NOTSMF": tmp_path / "notsmf.mid",
         "TRUNCATED": tmp_path / "truncated.mid",
         "LONGDELTA": tmp_path / "longdelta.mid",
+        "METAPAST": tmp_path / "metapast.mid",
     }
     out = tmp_path / "x.wav"
     argv = [str(path), "--out", str(out), *(str(named.get(a, a)) for a in args)]
