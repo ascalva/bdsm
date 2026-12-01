@@ -172,6 +172,17 @@ class StringLayout {
   /// Segment g's first state slot, for tests of the alignment: q of its first mode.
   [[nodiscard]] const T* segment_q(int g) const noexcept { return q_.data() + segment_offset(g); }
 
+  /// Whether string s's storage is still this layout's segment: carved here, and its bank not
+  /// re-initialized elsewhere since (str.bank().init(...) rebinds the bank alone). A Cluster
+  /// runs only such strings through the run kernels.
+  [[nodiscard]] bool holds(const CBString<T>& s) const noexcept {
+    const int g = s.layout_segment();
+    if (s.layout() != this || g < 0 || g >= n_seg_) return false;
+    const auto gu = static_cast<std::size_t>(g);
+    return bank_[gu] == &s.bank() && s.bank().fresh_ == &fresh_[gu] && s.bank().modes() == modes_[gu] &&
+           s.bank().ports() == ports_[gu];
+  }
+
   // ---------------------------------------------------------------- run kernels
 
   /// The default per-segment callback of free_run: nothing.
@@ -202,7 +213,7 @@ class StringLayout {
     const auto pw = static_cast<std::size_t>(pw_);
     const auto iw = static_cast<std::size_t>(iw_);
     for (int i = 0; i < count; ++i) {
-      const auto g = static_cast<std::size_t>(first + i);
+      const auto g = static_cast<std::size_t>(first) + static_cast<std::size_t>(i);
       double* const fn = flow_now_.data() + g * pw;
       double* const ff = flow_free_.data() + g * pw;
       const double* const fe = flow_end_.data() + g * pw;
@@ -282,7 +293,7 @@ class StringLayout {
     constexpr int PI = P - 1;
     const auto pw = static_cast<std::size_t>(pw_);
     for (int i = 0; i < count; ++i) {
-      const auto g = static_cast<std::size_t>(first + i);
+      const auto g = static_cast<std::size_t>(first) + static_cast<std::size_t>(i);
       const CBBoundary& bd = bd_[g];
       double* const ef = eff_.data() + g * pw;
       double* const fe = flow_end_.data() + g * pw;

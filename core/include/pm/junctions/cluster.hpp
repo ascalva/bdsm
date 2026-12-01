@@ -922,7 +922,8 @@ class Cluster {
       ss.G = ss.s->G_.data();
       StringLayout<T>* layout = ss.s->layout();
       const int ports = ss.pi + 1;
-      if (!runs_enabled_ || layout == nullptr || ports > StringLayout<T>::kMaxPorts) continue;
+      if (!runs_enabled_ || layout == nullptr || ports > StringLayout<T>::kMaxPorts || !layout->holds(*ss.s))
+        continue;
       const int seg = ss.s->layout_segment();
       if (n_runs_ > 0) {
         RunSlot& r = runs_[static_cast<std::size_t>(n_runs_ - 1)];

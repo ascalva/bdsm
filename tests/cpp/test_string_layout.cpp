@@ -440,6 +440,46 @@ TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]
   CHECK(s.layout_segment() == -1);
 }
 
+TEST_CASE("a string whose bank left its layout runs on the per-bank path", "[layout][cluster]") {
+  const double fs = 48000.0;
+  const pm::StringPhysics sp = string_at(220.0, 20);
+  const int modes = pm::string_mode_count(sp, fs);
+  const Layout32::Capacity cap{2, 2 * modes, 2};
+  pm::HeapArena arena(Layout32::required_bytes(cap) + pm::ModalBank<float>::required_bytes(modes, 2));
+  Layout32 layout;
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  pm::CBString<float> a, b;
+  for (pm::CBString<float>* s : {&a, &b}) {
+    REQUIRE(s->init(layout, modes, 1, fs) == pm::Status::ok);
+    const double pos[1] = {0.125};
+    REQUIRE(pm::configure_cb_string(*s, sp, pos) == pm::Status::ok);
+  }
+  pmtest::OwnedBank<float> host(4, 1, fs);
+  fill_bank(host.bank, 90.0, 5.0, 0.1, fs, 0.0);
+  pmtest::OwnedCluster<float> oc(
+      {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  REQUIRE(oc.cluster.add_bank(&host.bank) == 0);
+  REQUIRE(oc.cluster.add_string(&a, 0, 0, 1.0) == 0);
+  REQUIRE(oc.cluster.add_string(&b, 0, 0, 1.0) == 1);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  CHECK(layout.holds(a));
+  CHECK(oc.cluster.string_runs() == 1);
+  CHECK(oc.cluster.string_run(1) == 0);
+  // b's bank is re-initialized directly from the arena: the layout no longer holds it, so the
+  // next prepare() leaves it on the per-bank path instead of running its stale segment.
+  REQUIRE(b.bank().init(arena, modes, 2, fs) == pm::Status::ok);
+  const double pos[1] = {0.125};
+  REQUIRE(pm::configure_string_modes(b.bank(), sp, pos) == pm::Status::ok);
+  CHECK_FALSE(layout.holds(b));
+  CHECK(layout.holds(a));
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  CHECK(oc.cluster.string_run(0) == 0);
+  CHECK(oc.cluster.string_run(1) == -1);
+  oc.cluster.external_string_effort(1, 0, 0.5);
+  for (int k = 0; k < 100; ++k) oc.cluster.step();
+  CHECK(b.bank().energy() > 0.0);  // it moved through its own bank
+}
+
 TEST_CASE("the run kernels are bit-identical to the per-bank path on a mixed scene", "[layout][energy]") {
   SECTION("float") { check_mixed_scene<float>(); }
   SECTION("double") { check_mixed_scene<double>(); }
