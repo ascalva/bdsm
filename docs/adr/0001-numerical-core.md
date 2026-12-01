@@ -1,9 +1,10 @@
 # ADR-0001: Numerical core
 
-- Status: proposed (awaiting review; M1 and M2 implemented against it, with the
-  amendments marked "amended during M1", "amended during/after the M2 review",
-  "amended after the third review" and "amended after its verification": 2.1, 2.3, 3.3, 3.4,
-  5.4, 7, 8 and questions 15 and 18-23)
+- Status: accepted on 2026-12-01 (merged to `main` in PR #1). M1 and M2 were implemented
+  against it, with the amendments marked "amended during M1", "amended during/after the M2
+  review", "amended after the third review" and "amended after its verification": 2.1, 2.3,
+  3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records the decisions on its
+  open questions.
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -1278,7 +1279,10 @@ sleep (PROGRESS.md, open question 2). Proposal, for your decision:
    constants by the time the hammer arrives.
 
 Please confirm this direction, or say whether string sleep should wait for the
-contiguous-mode layout of PROGRESS.md open question 2.
+contiguous-mode layout of PROGRESS.md open question 10.
+
+**Decided on 2026-12-01 (section 10):** approved, with each string and each host owning its
+own sleep state, so that they can also be tested as separate items. ADR-0002 gives the design.
 
 ---
 
@@ -1306,12 +1310,14 @@ marked as an interpretation.
 5. **Horizontal bridge admittance.** Implemented as weight $\sqrt{0.1}$ on the vertical
    segment degree of freedom (section 5.2). The alternative, a separate horizontal bridge
    degree of freedom, doubles the segment system to 32 x 32 at M3. Which one?
+   **Decided on 2026-12-01:** the separate horizontal degree of freedom (section 10).
 6. **Board loading above the modal range (affects M3).** DESIGN.md drives the high-band
    FDN with the segment forces but does not say whether the FDN loads the bridge. If it
    does not, treble strings (whose partials sit above about 1.5 kHz) lose almost no energy
    to the board and ring too long. Proposal: a passive per-segment resistance at the
    infinite-plate impedance $8\sqrt{D\rho h}$ (about 400 kg/s for 9 mm spruce), whose
-   absorbed power drives the FDN.
+   absorbed power drives the FDN. **Decided on 2026-12-01:** the proposal, kept as a
+   parameter (section 10).
 7. **The M2 lumped board.** One overdamped mode: 20 g local mass, 500 kg/s resistance,
    200 kN/m stiffness. This puts the bridge admittance near $2\cdot10^{-3}$ s/kg over
    100 Hz to 3 kHz, which gives C4 a vertical $T_{60}$ near 3 s. These are placeholders
@@ -1513,3 +1519,36 @@ marked as an interpretation.
     of always-failing scenes acceptable (tens of periods per failing step from about 32
     contacts), and recurring, passive failures in the undamped regime until an instrument needs
     it?
+
+## 10. Decisions (2026-12-01)
+
+The ADR was accepted when PR #1 merged. The answers to its open questions:
+
+- **Accepted as written:** every proposal in sections 1-9 not listed below. That includes the
+  contact solver of 5.4 with questions 18-21 and 23 (the checked fallback, 16 joint
+  evaluations, the two joint-Newton rules of round 4, counting a lone contact by the joint
+  residual, the scalar-solve refinements and their testing aids), the T4 bound and
+  impulse-step rule of question 22, heavily damped modes as in 2.3 (accepted for the board;
+  later tables are checked by mobility), and the tooling of question 15.
+- **Section 8, sleep for Craig-Bampton strings:** the proposal is approved. Each string and
+  each host owns its own sleep state. The group rule of item 4 (a host sleeps only with its
+  strings) is the default policy. An independent policy, where host and strings each sleep by
+  their own tests, stays available so that the two can be tested as separate items.
+- **Question 5, horizontal bridge admittance:** the alternative. Each bridge segment gets a
+  separate horizontal degree of freedom, so the segment system grows from 16 to 32 rows. It
+  was chosen for physical accuracy over cost. ADR-0002 gives the model and the new default
+  of `polarization_detune_cents`, which the $\sqrt{0.1}$ weighting needed to break the dark
+  mode.
+- **Question 6, board loading above the modal range:** the proposal. Each bridge segment gets
+  a passive resistance, by default the infinite-plate impedance $8\sqrt{D\rho h}$ (about
+  400 kg/s for 9 mm spruce), whose absorbed power drives the high-band FDN. It stays a
+  parameter per segment, with the plate values behind the default, for later tuning.
+- **Beyond this ADR** (PROGRESS.md questions 10, 12 and 18; ADR-0002 designs them):
+  - The piano's cost: the contiguous-mode layout, benchmarked before the keyboard is built
+    on it.
+  - The top octave at 48 kHz: the user asked for the most accurate picture of reality, so
+    keys whose contact is under-resolved at the host rate run internally at a higher rate.
+    That couples a sub-stepped subsystem to a host-rate cluster, a change to the port
+    contract of section 1, so it is built only after ADR-0002 is approved.
+  - The benchmark gate: the baseline comes from the M2 Pro and `scripts/ci_local.sh`
+    enforces it. GitHub Actions only reports until a stable runner exists.

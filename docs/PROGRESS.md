@@ -4,14 +4,40 @@ Milestone entries: status, tests with their numbers, benchmarks, open questions,
 listen to. Newest first. Machine for all numbers: Apple M2 Pro, macOS 27, Apple clang 21,
 48 kHz unless noted.
 
-Branch `milestone/m0-m2` holds M0-M2 and the fixes from four adversarial review rounds.
-`main` holds only the brief and CLAUDE.md. Both are pushed to the private GitHub repository
-`ascalva/pm-engine`. The latest GitHub Actions run passed all 14 jobs on ad46daa (see "CI
-status").
+`main` holds M0-M2 and the fixes from four adversarial review rounds: PR #1, squash-merged
+on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in progress on
+`milestone/m3`. Both are on the private GitHub repository `ascalva/pm-engine`.
 
 ---
 
-## Review checklist (start here)
+## M3 Piano v0 — in progress
+
+Branch `milestone/m3`, from `main` at f66ec78. DESIGN.md scope: 88 keys with unisons,
+dampers and pedals, a 16-segment bridge, an analytic orthotropic board stand-in, case noise,
+MIDI, and the PM Piano plugin (VST3, AU, Standalone, generic editor). Done when T9, T18 and
+the piano part of T19 pass and the plugin is tested in Live.
+
+**Decisions from the M0-M2 review (2026-12-01).** ADR-0001 is accepted, and its section 10
+records the answers.
+
+| Question | Decision |
+| --- | --- |
+| ADR-0001 | Accepted as written, which settles questions 3-7, 9, 15 and 16 as implemented |
+| 2, string sleep | ADR-0001 section 8's proposal. Each string and each host owns its sleep state; the group rule is the default policy, and independent sleep stays available so the two can be tested separately |
+| 10, piano cost | The contiguous-mode layout with segmented reductions, benchmarked before the keyboard is built on it |
+| 11 and ADR 9.5, horizontal polarization | A separate horizontal bridge degree of freedom per segment (a 32-row segment system), for accuracy |
+| ADR 9.6, the board above the modal range | A passive resistance per segment at the plate impedance (about 400 kg/s), kept as a parameter for later tuning |
+| 12, the top octave at 48 kHz | The most accurate option: keys whose contact is under-resolved run internally at a higher rate. It changes the port contract, so ADR-0002 designs it for approval first |
+| 18, benchmark gate | The baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it; GitHub Actions only reports |
+
+**Plan.** First the contiguous-mode layout with its benchmarks (including the 32-row bridge
+solve), and ADR-0002, the M3 design: string sleep, the two-axis bridge, high-band loading,
+top-octave sub-stepping, the benchmark gate, and the gaps M3 finds in DESIGN.md. Both come
+to review before the keyboard is built on them.
+
+---
+
+## M0-M2 review checklist — done (PR #1 merged on 2026-12-01)
 
 1. Read [ADR-0001](adr/0001-numerical-core.md).
    - Read section 9 (23 questions) and the "amended during M1" notes.
@@ -426,6 +452,10 @@ round-4 table).
 ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 reviews;
 8-17 are from M1-M2.
 
+**Answered on 2026-12-01** (ADR-0001 section 10): accepting ADR-0001 as written settles 3-7,
+9, 15 and 16 as implemented; 2, 10, 11, 12 and 18 are answered below; 14 was answered
+before. Still open: 1 (M4), 8 and 13 (M10), 17 (hardware), 19, and 20 (new).
+
 1. **Tuning (your requirement: flexible and configurable).** Tuning comes in M4 (DESIGN.md
    "Tuning"), and you asked that it be flexible and configurable:
    - Piano: an A4 reference; equal and non-equal temperaments in a chosen key; Scala
@@ -454,6 +484,9 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
    - a host and its strings sleep only as a group
    - a look-ahead wake before a hammer closes
    - strings on a moving bridge stay awake, so sympathetic resonance is never cut
+   - **Decided:** approved. Each string and each host owns its sleep state; the group rule
+     is the default policy, and independent sleep stays available so the two can be tested
+     as separate items.
 3. **T4 bound on impulse steps (ADR 9.22).**
    - The problem: one fuzz scene with near-redundant rigid rows rounds to 1165 eps G on
      its impulse step, 11.6x the specified bound.
@@ -526,6 +559,7 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
     - The linear-junction solve is not free either: BM_JunctionCluster's 16 rows cost about
       1 us per sample even on tiny banks, about half of the bridge-sized cluster's 2.1 us
       (the 300-mode board alone takes 0.8 us).
+    - **Decided:** the contiguous layout, built and benchmarked before the keyboard.
 11. **Polarization detune (new parameter).** With identical frequencies, the combination of
     the two polarizations that does not move the bridge is an exact dark mode, so the
     aftersound never reaches the board.
@@ -534,10 +568,15 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
     - It is `polarization_detune_cents`, default 0.3.
     - Keep it as a user control, or switch to a separate horizontal bridge degree of
       freedom (ADR 9.5)?
+    - **Decided:** the separate horizontal bridge degree of freedom (ADR 9.5), for accuracy.
+      ADR-0002 sets the detune's new default.
 12. **Top-octave contact at 48 kHz.** The C7 ff contact (1.08 ms, about 52 samples) is
     under-resolved: high-partial levels move by up to 8 dB against a 96 kHz render. Run the
     top octave's keys at 2x internally (cheap, few modes), or accept it? HQ mode as
     specified covers offline bounces only.
+    - **Decided:** the most accurate picture of reality: keys whose contact is under-resolved
+      run internally at a higher rate. It changes the port contract, so ADR-0002 designs it
+      for approval first.
 13. **Placeholder physics.** String scaling, felt (alpha, force at 1 mm, damping), hammer
     masses and the lumped board are literature-scale guesses until M10. Consequences:
     - C4 contact time runs 4.2 -> 3.0 ms, where DESIGN.md expects about 4 -> 2 ms.
@@ -567,6 +606,8 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
     above 15%" is not met; changing that text needs an ADR. Note: bench_counters requires
     BM_ContactFallback to keep taking the fallback (fallback_share >= 0.5). A solver change
     that makes its scene converge would fail CI until a new failing scene is chosen.
+    - **Decided:** the baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it;
+      GitHub Actions only reports until a stable runner exists.
 19. **Limits chosen during the fixes.** Confirm these:
     - strike speeds up to 100 m/s (faster throws are refused), \|output_gain\| up to 1e6,
       fs up to 1e7 Hz
@@ -583,14 +624,17 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
       exit 0
     - the MIDI writer refuses times that are not finite or past the 4-byte range
     - should hammer mass and felt force get magnitude bounds too?
+20. **Licenses (new).** The project will be open source with no commercial plans, so JUCE
+    fits best under its AGPLv3 option: every build that links JUCE (the plugins) is
+    distributed under the AGPLv3 with its source. The JUCE-free core and tools can carry
+    their own license: the AGPLv3 too, or a permissive one if the engine should be
+    embeddable anywhere. Choose before the repository goes public.
 
 ---
 
-## What M3 needs from this review
+## What M3 needed from this review — answered on 2026-12-01
 
-- Answers to open questions 2 and 10-12, which shape the full keyboard, the 16-segment
-  board and its budget.
-- Decisions on ADR-0001 9.5 and 9.6: the horizontal bridge, and board high-band loading.
+- Open questions 2 and 10-12, and ADR-0001 9.5 and 9.6: see "M3 Piano v0" at the top.
 
 ## What M4 needs (recorded now)
 
