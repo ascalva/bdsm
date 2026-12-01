@@ -340,16 +340,85 @@ def test_load_scene_reports_unparsable_files_as_scene_errors(tmp_path: Path, con
         S.load_scene(path)
 
 
+DEEP = 10**6  # levels: json refuses this on every supported Python (3.15 parses 1e5)
+
+
 @pytest.mark.parametrize(
     "content",
-    [b"[" * 100_000 + b"]" * 100_000, b'{"a":' * 50_000 + b"1" + b"}" * 50_000],
-    ids=["arrays 1e5 deep", "objects 5e4 deep"],
+    [b"[" * DEEP + b"]" * DEEP, b'{"a":' * DEEP + b"1" + b"}" * DEEP],
+    ids=["arrays 1e6 deep", "objects 1e6 deep"],
 )
 def test_load_scene_reports_deep_nesting_as_a_scene_error(tmp_path: Path, content) -> None:
-    """json.loads raised RecursionError on a scene nested about 10^4 levels deep or more,
-    and pmrender exited 1 with a traceback."""
+    """json.loads raised RecursionError on a scene nested about 10^4 levels deep or more
+    (Python 3.12 and 3.13), and pmrender exited 1 with a traceback. Python 3.14 bounds
+    recursion by the C stack: its json parses 5e4 levels (3.15: 1e5), so objects 5e4 deep
+    reached validation there ("'schema' is a required property"). 1e6 levels are past
+    every supported Python's json with an 8 MB stack."""
+    try:
+        json.loads(content)
+    except RecursionError:
+        pass
+    else:  # pragma: no cover - a Python whose json parses 1e6 levels
+        pytest.skip(f"this Python's json parses {DEEP} levels")
     path = tmp_path / "deep.json"
     path.write_bytes(content)
+    with pytest.raises(S.SceneError, match=r"^arrays or objects nested too deeply to read$"):
+        S.load_scene(path)
+
+
+def _deep_strike(depth: int) -> bytes:
+    """The C4 scene with a strike whose speed_mps is an array nested depth levels deep.
+    Both validators show the bad value in their message, and its repr recurses once per
+    level, more deeply than json's parser does."""
+    text = json.dumps(_with("events", [{**STRIKE, "speed_mps": "@"}]))
+    return text.replace('"@"', "[" * depth + "]" * depth).encode()
+
+
+@pytest.mark.parametrize("validator", ["jsonschema", "by hand"])
+def test_a_scene_json_reads_but_validation_cannot_is_a_scene_error(
+    tmp_path: Path, monkeypatch, validator: str
+) -> None:
+    """Where json parses a deeply nested scene (Python 3.14 parses 5e4 levels, 3.15 1e5),
+    validation can still raise RecursionError, which load_scene must report as well. The
+    depth is the first that this Python's json parses and its validation cannot; where json
+    refuses every such depth (3.12 and 3.13), the case above covers it and this one skips."""
+    if validator == "jsonschema":
+        pytest.importorskip("jsonschema")
+    else:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)  # import jsonschema -> ImportError
+    for depth in (20_000, 35_000, 50_000, 75_000, 100_000, 125_000):
+        content = _deep_strike(depth)
+        try:
+            scene = json.loads(content)
+        except RecursionError:
+            continue  # json refuses it here: the case above
+        try:
+            S.validate_scene(scene)
+        except RecursionError:
+            break  # json reads it, and validation recurses too deeply: this case
+        except S.SceneError:
+            continue  # validation reported the bad speed_mps at this depth
+    else:
+        pytest.skip(f"Python {sys.version.split()[0]}: no depth json parses but validation cannot")
+    path = tmp_path / "deep.json"
+    path.write_bytes(content)
+    with pytest.raises(S.SceneError, match=r"^arrays or objects nested too deeply to read$"):
+        S.load_scene(path)
+
+
+def test_load_scene_reports_recursion_in_validation_as_a_scene_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """load_scene must catch a RecursionError from validation too, not only from json. On
+    Python 3.12 and 3.13 json always refuses first, so a load_scene that validated outside
+    its try passed the whole suite there; this case fails it on every Python."""
+
+    def recursing(scene):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(S, "validate_scene", recursing)
+    path = tmp_path / "c4.json"
+    path.write_text(json.dumps(_c4()))
     with pytest.raises(S.SceneError, match=r"^arrays or objects nested too deeply to read$"):
         S.load_scene(path)
 

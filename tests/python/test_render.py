@@ -227,9 +227,10 @@ USAGE_ERRORS = {
     "--midi truncated": (_c4_text(), ["--midi", "TRUNCATED"], "truncated or malformed"),
     # A 161-byte delta time: OverflowError (int too large to convert to float), exit 1.
     "--midi delta time past 4 bytes": (_c4_text(), ["--midi", "LONGDELTA"], "longer than 4 bytes"),
-    # RecursionError from json, exit 1 (about 10000 levels and up).
-    "arrays nested 1e5 deep": (b"[" * 100_000 + b"]" * 100_000, [], "nested too deeply"),
-    "objects nested 5e4 deep": (b'{"a":' * 50_000 + b"1" + b"}" * 50_000, [], "nested too deeply"),
+    # RecursionError from json, exit 1 (about 10000 levels and up with Python 3.12). Python
+    # 3.14 parses 5e4 levels and 3.15 1e5; 1e6 is past every supported Python's json.
+    "arrays nested 1e6 deep": (b"[" * 10**6 + b"]" * 10**6, [], "nested too deeply"),
+    "objects nested 1e6 deep": (b'{"a":' * 10**6 + b"1" + b"}" * 10**6, [], "nested too deeply"),
     # The key refused it at render time; the validators name the field now.
     "strike faster than the key takes": (
         json.dumps({**json.loads(_c4_text()), "events": FAST_STRIKE}),
