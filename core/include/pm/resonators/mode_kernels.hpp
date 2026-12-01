@@ -90,8 +90,8 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
 
 /// Apply pass over N modes with P ports (P <= 4): advances q and v, writes out[0..P) and
 /// returns the dissipation sum diss_n vbar_n^2 (Audit only; 0 otherwise), accumulated in
-/// double in mode order.
-template <class T, int P, bool HasE, bool Audit>
+/// double in mode order. Without Tail, N must be a multiple of the lane count.
+template <class T, int P, bool HasE, bool Audit, bool Tail = true>
 PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
                                     const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
                                     [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
@@ -127,21 +127,23 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       }
     }
   }
-  for (int l = 0; i < N; ++i, ++l) {
-    T d = dv[i];
-    if constexpr (HasE) {
-      T u = T(0);
-      for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
-      d += y0[i] * u;
-    }
-    const T v0 = v[i];
-    const T v1 = v0 + d;
-    q[i] += h * (v0 + v1);
-    v[i] = v1;
-    for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
-    if constexpr (Audit) {
-      const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-      diss += static_cast<double>(dsp[i]) * vb * vb;
+  if constexpr (Tail) {
+    for (int l = 0; i < N; ++i, ++l) {
+      T d = dv[i];
+      if constexpr (HasE) {
+        T u = T(0);
+        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
+        d += y0[i] * u;
+      }
+      const T v0 = v[i];
+      const T v1 = v0 + d;
+      q[i] += h * (v0 + v1);
+      v[i] = v1;
+      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
+      if constexpr (Audit) {
+        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+        diss += static_cast<double>(dsp[i]) * vb * vb;
+      }
     }
   }
   for (int a = 0; a < P; ++a) out[a] = reduce_lanes<T, L>(acc[a]);
@@ -172,6 +174,10 @@ PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RE
 /// no external effort. Lanes and their order are free_modes' and apply_modes'. dv is not
 /// written. Without Tail, N must be a multiple of the lane count L (a padded StringLayout
 /// segment): the scalar tail is not compiled, and the partial sums can stay in registers.
+/// One or two ports only (eight lanes): with three or four, the fused pass holds too many
+/// values for the vector registers and ran slower than the two passes it replaces (the M2
+/// key's three-port strings, 9.8 -> 13.2 us per 48 samples), so StringLayout runs those as
+/// free_modes and apply_modes.
 template <class T, int P, bool HasX, bool HasE, bool Tail = true>
 PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dk,
                                  const T* PM_RESTRICT cq, [[maybe_unused]] const T* PM_RESTRICT y0,
@@ -179,6 +185,7 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
                                  [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out_end,
                                  double* PM_RESTRICT out_next) noexcept PM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
+  static_assert(L == 8, "the fused pass serves one or two ports");
   const T* PM_RESTRICT w[P];
   T x[P];
   T e[P];

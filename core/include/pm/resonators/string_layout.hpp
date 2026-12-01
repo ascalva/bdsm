@@ -17,10 +17,12 @@
 // per-bank Cluster path included, still applies to it.
 //
 // Run kernels. free_run and apply_run advance `count` consecutive segments that all have P
-// ports, one segment after another with no per-bank call: per segment the port rows, the
-// fused mode kernel over the padded slots (mode_kernels.hpp, the kernels ModalBank runs), and
-// in free_run the string's hybrid terms (CBString::hybrid_terms). A Cluster calls them for
-// every run of consecutive layout strings it holds (Cluster::prepare() finds the runs).
+// ports, one segment after another with no per-bank call: per segment the port rows, the mode
+// kernels over the padded slots (mode_kernels.hpp, the kernels ModalBank runs), and in
+// free_run the string's hybrid terms (CBString::hybrid_terms). With one or two ports (kFused)
+// apply_run makes one fused pass that also precomputes the next free pass, so each sample
+// passes over those modes once. A Cluster calls them for every run of consecutive layout
+// strings it holds (Cluster::prepare() finds the runs).
 //
 // Bit-identity with the per-bank path. Per mode the arithmetic is the same function. Per
 // port, the flow sums use the same lanes in the same order: a segment starts at lane 0 as a
@@ -73,6 +75,12 @@ class StringLayout {
   /// Ports per string at most: three interior ports and beta, the fused kernels' range.
   /// Strings with more interior ports use arena storage and the per-bank path.
   static constexpr int kMaxPorts = 4;
+  /// Whether runs of P-port segments use the fused pass (kernels::step_modes: one pass over
+  /// the modes per sample, the next free pass precomputed): one or two ports. With three or
+  /// four the fused pass holds too many values for the vector registers and ran slower than the
+  /// two passes, so those runs make the free pass and the apply pass of the bank kernels.
+  template <int P>
+  static constexpr bool kFused = kernels::lanes_for<P>() == 8;
 
   struct Capacity {
     int strings = 0;        ///< segments (one per string, polarizations counted separately)
@@ -178,10 +186,10 @@ class StringLayout {
   /// segment first + i is done, done(i, its boundary record) runs (a Cluster adds R0 to its
   /// host there, in string order).
   ///
-  /// A segment whose last apply_run precomputed this pass (Audit false, no bank call since:
-  /// its `fresh` flag) and that has no external effort now takes the precomputed free sums and
-  /// does no mode work; otherwise the free kernel runs and stores dv. Full (an audited step:
-  /// apply_run<P, true> reads dv) runs the kernel on every segment.
+  /// A segment whose last apply_run precomputed this pass (kFused, Audit false, no bank call
+  /// since: its `fresh` flag) and that has no external effort now takes the precomputed free
+  /// sums and does no mode work; otherwise the free kernel runs and stores dv. Full (an audited
+  /// step: apply_run<P, true> reads dv) runs the kernel on every segment.
   ///
   /// asleep (nullable, indexed by segment): the segments whose banks sleep, treated as
   /// ModalBank::free_pass treats a sleeping bank: no mode work and zero free flows, or woken
@@ -218,7 +226,7 @@ class StringLayout {
           continue;
         }
       }
-      if (!Full && !has_ext && fresh_[g] != 0) {
+      if (kFused<P> && !Full && !has_ext && fresh_[g] != 0) {
         const double* const pre = next_free_.data() + g * pw;
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + pre[a];
       } else {
@@ -255,8 +263,10 @@ class StringLayout {
   /// The boundary itself is not advanced (the Cluster moves it onto the host's end-of-step
   /// velocity).
   ///
-  /// Without Audit, one fused pass per segment (kernels::step_modes) also computes the next
-  /// step's free sums, which the next free_run takes if nothing touched the bank in between.
+  /// Without Audit and with one or two ports (kFused), one fused pass per segment
+  /// (kernels::step_modes) also computes the next step's free sums, which the next free_run
+  /// takes if nothing touched the bank in between; with three or four ports the bank's apply
+  /// kernel runs on the padded segment, reading the dv this step's free_run stored.
   /// With Audit it makes exactly the bank's call on the unpadded modes, reading the dv that
   /// this step's free_run<P, true> stored: the dissipation is one double sum over the modes in
   /// order, which a vectorized loop may evaluate unfused (llvm.fmuladd may or may not fuse)
@@ -312,6 +322,21 @@ class StringLayout {
         for (int a = 0; a < P; ++a) fe[a] = out[a];
         bank_[g]->audit_ = ModalBank<T>::step_audit(P, bd.T, ex, ef, flow_now_.data() + g * pw,
                                                     flow_free_.data() + g * pw, fe, diss);
+        fresh_[g] = 0;
+      } else if constexpr (!kFused<P>) {
+        // Three or four ports: the bank's apply kernel on the padded segment, reading the dv
+        // this step's free_run stored.
+        const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
+        double out[P];
+        if (has_e)
+          kernels::apply_modes<T, P, true, false, false>(n, q_.data() + off, v_.data() + off,
+                                                         dv_.data() + off, y0_.data() + off,
+                                                         diss_.data() + off, wp, e, h_[g], out);
+        else
+          kernels::apply_modes<T, P, false, false, false>(n, q_.data() + off, v_.data() + off,
+                                                          dv_.data() + off, y0_.data() + off,
+                                                          diss_.data() + off, wp, e, h_[g], out);
+        for (int a = 0; a < P; ++a) fe[a] = out[a];
         fresh_[g] = 0;
       } else {
         const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
