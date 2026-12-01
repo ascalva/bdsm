@@ -1954,6 +1954,10 @@ TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just af
 // missed solve continues from its bracket. Unison 3 retries the same way when a scalar solve of
 // the warm-start gate misses (note 73; note 96 at 11.025 kHz, a rate pmcore takes: 7 failed steps
 // without) or one of its contacts is live alone in the joint solve (note 60 at 11.025 kHz: 1).
+// Bursts of 3-5 strikes all within 1 ms (gaps of 4-7 samples at 22.05 kHz; 88 notes, unison 1-3,
+// three MIDI patterns and 50 m/s): 467 of 10 560 runs failed at ee3eba7 (note 82, three 50 m/s
+// strikes 7 samples apart: 3 failed steps, balance 0.10; note 100, five velocity-127 strikes
+// 5 samples apart: 1), none now.
 TEST_CASE("T3 restrike: three or more strikes within 1 ms, and fast throws", "[contact][T3]") {
   struct Throws {
     double fs;
@@ -1966,7 +1970,8 @@ TEST_CASE("T3 restrike: three or more strikes within 1 ms, and fast throws", "[c
   for (const Throws t : {Throws{22050.0, 82, 1, 20, 22, 0.0}, Throws{22050.0, 89, 1, 20, 15, 0.0},
                          Throws{22050.0, 80, 1, 1, 1, 50.0}, Throws{22050.0, 60, 1, 1, 1, 100.0},
                          Throws{22050.0, 73, 3, 10, 110, 50.0}, Throws{11025.0, 96, 3, 10, 55, 100.0},
-                         Throws{11025.0, 60, 3, 10, 77, 90.0}}) {
+                         Throws{11025.0, 60, 3, 10, 77, 90.0}, Throws{22050.0, 82, 1, 3, 7, 50.0},
+                         Throws{22050.0, 100, 1, 5, 5, 6.0}}) {
     pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
     spec.unison = t.unison;
     auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
