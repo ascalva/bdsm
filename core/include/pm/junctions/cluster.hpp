@@ -1105,8 +1105,10 @@ class Cluster {
   /// Iterations of a scalar solve (DESIGN.md: at most 6).
   static constexpr int kScalarIterations = 6;
   /// Further iterations for a missed scalar solve of a lone contact, which continues from
-  /// its bracket and next iterate (contact_update_retried). Restrikes and fast throws on the
-  /// M2 key need 7-12 in all, so at most 6 of these; only a missed step pays for them.
+  /// its bracket and next iterate (contact_update_retried). The M2 key needs up to 13 in all,
+  /// 7 of them here (a re-contact at the 100 m/s cap on lambda = 1 s/m felt; with 6, 42 of
+  /// 8 448 restrikes during contact at 22.05 kHz failed), and keys with felt exponents of 4-7
+  /// up to 16-24, with the restart. Only a missed step pays for them.
   static constexpr int kRetryIterations = 12;
   /// Joint residual evaluations (trial points) before the step counts as failed and takes
   /// the fallback. 8 cut off joint Newtons one step short of quadratic convergence (three
@@ -1114,6 +1116,10 @@ class Cluster {
   /// replaced a nearly exact force split with a very different one. Only failing steps pay
   /// for the larger budget: a converged step stops at its first acceptable evaluation.
   static constexpr int kJointEvaluations = 16;
+  /// The joint Newton's backtracking cuts the step length by 4 instead of 2 after a trial point
+  /// whose merit is above this many times the current one, or 10 times this after the full
+  /// Newton step (joint_newton).
+  static constexpr double kMeritJump = 1e3;
   /// The fallback's Gauss-Seidel sweeps at most (contact_fallback); each is checked, and the
   /// first that passes is taken. Damped stiff chains of 1 mg bodies need up to 8 (with 4, six
   /// such chains stayed locked in the freeze's period-2 orbit; 16 found no more).
@@ -1231,7 +1237,13 @@ class Cluster {
   /// damping (Phi = 0 where F_el > 0) whose force misses its tolerance gets the law's linear
   /// extension past the clamp boundary x_cl = d - T k / c, the residual F_c - F_el (c/k) / T
   /// (x_c - x_cl) and the slope F_el (c/k) / T: with Phi' = 0 the step sent its force to zero
-  /// (ADR-0001 5.4).
+  /// (ADR-0001 5.4). It does so only where that extension's root, with the other forces held,
+  /// is a positive force: where the damping factor is positive at x0 = x_c + (T/2) B_cc F_c,
+  /// the contact's end compression without its own force. Elsewhere the scalar root is F_c = 0
+  /// (Phi clamped there too), and Phi' = 0 steps right to it; the extension's step went far
+  /// below zero, the projection cut it off there, and the other contacts moved as if it had not
+  /// (a force of 1e-17 N that the LU's rounding left beside two of 3.8 N: they overshot by 1.3%
+  /// and the line search used up the evaluations).
   JointResidual joint_residual(std::span<const double> F, std::span<double> G,
                                std::span<double> dphi) const noexcept PM_NONBLOCKING {
     JointResidual jr;
@@ -1259,11 +1271,12 @@ class Cluster {
                          8.0 * kContactEps * ev.dphi * x_scale;
       if (!(std::fabs(g) <= tol)) {
         jr.ok = false;
-        if (ev.phi == 0.0 && ev.fe > 0.0 && cs.law.c > 0.0) {
-          // Clamped by its damping (the factor 1 + (c/k)(x - d)/T <= 0) with a force left: the
+        const double lam = cs.law.c / cs.law.k;
+        if (ev.phi == 0.0 && ev.fe > 0.0 && cs.law.c > 0.0 &&
+            1.0 + lam * (x + 0.5 * T_ * contact_b(c, c) * F[cu] - cs.d) / T_ > 0.0) {
+          // Clamped by its damping (the factor 1 + (c/k)(x - d)/T <= 0) by its own force: the
           // step uses the linear extension F_el (c/k) / T (x - x_cl) = F_el times the factor, as
           // the scalar solve's step from the clamp boundary does.
-          const double lam = cs.law.c / cs.law.k;
           G[cu] = F[cu] - ev.fe * (1.0 + lam * (x - cs.d) / T_);
           dphi[cu] = ev.fe * lam / T_;
         }
@@ -1325,15 +1338,20 @@ class Cluster {
 
   /// Joint safeguarded Newton from F_, with jr, cg_ and cdphi_ at F_: Armijo backtracking
   /// on the sum of squared residuals with projection onto F >= 0, at most kJointEvaluations
-  /// trial points; the scalar solve (retried, with its passive fallback) when one contact is
-  /// live. Once the joint residual meets the tolerance the forces are polished
-  /// (joint_polish). With one live contact the scalar problem is the joint one, and the joint
-  /// residual decides: converged if it meets the tolerance (also at a missed scalar solve's
-  /// passive end, as with one contact); otherwise passive if the scalar solve missed (its
-  /// bracket end is passive, and every other contact has F = Phi = 0, so does no work), and
-  /// failed if the scalar solve claims a root that the joint residual does not confirm.
-  /// Failed also when the evaluations run out or a Newton step is not finite: the forces are
-  /// then not passive, and the caller replaces them (contact_fallback).
+  /// trial points. A rejected trial point halves the step length, or quarters it if its merit
+  /// is above kMeritJump times the current one (10 kMeritJump after the full step): at
+  /// simultaneous fast onsets of unison contacts the gate leaves the first ones carrying nearly
+  /// the whole load, released once all forces act, and the Newton accepted t = 1/8 three times
+  /// in a row, at 4 evaluations each. The scalar solve (retried, with its passive fallback)
+  /// when one contact is live. Once the joint
+  /// residual meets the tolerance the forces are polished (joint_polish). With one live contact
+  /// the scalar problem is the joint one, and the joint residual decides: converged if it meets
+  /// the tolerance (also at a missed scalar solve's passive end, as with one contact);
+  /// otherwise passive if the scalar solve missed (its bracket end is passive, and every other
+  /// contact has F = Phi = 0, so does no work), and failed if the scalar solve claims a root
+  /// that the joint residual does not confirm. Failed also when the evaluations run out or a
+  /// Newton step is not finite: the forces are then not passive, and the caller replaces them
+  /// (contact_fallback).
   JointOutcome joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
     int evals = 0;
@@ -1382,7 +1400,14 @@ class Cluster {
           jr = trial;
           accepted = true;
         }
-        t *= 0.5;
+        // A trial far worse than the current point went past a kink of a law: a contact the
+        // linear model holds at Phi = 0 (released, or clamped by its damping) ends deep in
+        // compression, where the merit grows like a high power of t, and halving spends
+        // evaluations on points nearly as bad (ADR-0001 5.4). After the full step the bar is
+        // 10 times higher: a full step that overshoots 1e3-1e4-fold is mostly halved into an
+        // accepted point (93 of 124 times on two walls on a 16 mg body).
+        const double jump = t < 1.0 ? kMeritJump : 10.0 * kMeritJump;
+        t *= trial.merit > jump * jr.merit ? 0.25 : 0.5;
       }
       if (!accepted) return JointOutcome::failed;  // the line search used up the evaluations
     }

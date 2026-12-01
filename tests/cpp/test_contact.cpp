@@ -2070,24 +2070,131 @@ TEST_CASE("T3 on the treble with damped felt", "[contact][T3]") {
 // the line search crawled (steps of 1/16 to 1/32) until the evaluations ran out: of 76 032 throws
 // (88 notes, lambda 0.1-1, 6-100 m/s, 11.025-96 kHz, unison 1-3), 8 failed one step each, all at
 // lambda 1 and 100 m/s, with balance errors up to 1.4e-4. The joint step now treats such a
-// contact as the scalar solve does, from the clamp boundary, and none fails.
+// contact as the scalar solve does, from the clamp boundary, and none fails. Since the line
+// search cuts the step by 4 after a large rise of the merit, those throws converge without the
+// clamp-boundary step too; velocity-127 restrikes of default keys at 11.025 and 16 kHz on felt of
+// lambda 0.85-0.95 s/m still need it: without it each fails one step (balance 1.8e-5 and 7.1e-10)
+// on arm64 clang, g++-16, clang 23 Debug and x86_64 without FMA alike, and with it each converges
+// within 9 of the 16 joint evaluations on all four.
 TEST_CASE("T3 at the speed cap on damped felt: the joint step from the damping clamp", "[contact][T3]") {
   struct Throw {
     double fs;
     int note;
+    double lambda_s_m;
+    std::vector<int> restrikes;  ///< velocity-127 strikes at these samples; none: one 100 m/s throw
   };
-  for (const Throw t : {Throw{11025.0, 90}, Throw{16000.0, 100}, Throw{22050.0, 105}}) {
+  for (const Throw& t : {Throw{11025.0, 90, 1.0, {}}, Throw{16000.0, 100, 1.0, {}},
+                         Throw{22050.0, 105, 1.0, {}}, Throw{11025.0, 90, 0.95354607853156037, {0, 24, 56}},
+                         Throw{16000.0, 88, 0.85019411510821141, {0, 38, 47}}}) {
     pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
     spec.unison = 3;
-    spec.hammer.felt_lambda_s_m = 1.0;
+    spec.hammer.felt_lambda_s_m = t.lambda_s_m;
+    spec.hammer.v_min_mps = 0.5;
+    spec.hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
     auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
     auto key = std::make_unique<pm::StringKey<double>>();
     REQUIRE(key->init(*arena, spec) == pm::Status::ok);
-    REQUIRE(key->strike(pm::HammerSpec::kMaxSpeedMps));
+    if (t.restrikes.empty()) REQUIRE(key->strike(pm::HammerSpec::kMaxSpeedMps));
+    int done = 0;
+    for (const int at : t.restrikes) {
+      key->process<true>(nullptr, at - done);
+      done = at;
+      REQUIRE(key->strike_velocity(127.0));
+    }
     key->process<true>(nullptr, static_cast<int>(0.03 * t.fs));
-    INFO("note " << t.note << " at " << t.fs << " Hz");
+    INFO("note " << t.note << " at " << t.fs << " Hz, lambda " << t.lambda_s_m << ", " << t.restrikes.size()
+                 << " strikes");
     CHECK(key->newton_failures() == 0);
     CHECK(key->max_balance_error() < 1e-9);
     CHECK(key->cluster().contact_fallback_sweeps() == 0);
+  }
+}
+
+// Hammer specs the third verification found failing T3. Each must converge on every step with a
+// per-step balance below 1e-9.
+//  - Note 100 at 22.05 kHz, unison 1, v_max 100 on lambda = 1 s/m felt, velocity 127 at samples
+//    0, 8 and 10 (piano D1): step 15, a re-contact after the hammer bounced off, needs 13
+//    iterations, 7 of them in the continuation of the missed solve. With kRetryIterations = 6,
+//    steps 15 and 17 failed (5384 N applied where the root is 5031 N; balance 0.043 and 0.061).
+//  - A unison-3 key on heavily damped felt (piano D0: note 34, 18.1 g, 1257 N at 1 mm, alpha 2.80,
+//    lambda 7.41 s/m, one velocity-127 strike), which 3e5bea5's clamp-boundary step made fail. At
+//    a release (step 56) the LU's rounding left one contact at 1.5e-16 N, clamped by its damping;
+//    the extension past the clamp boundary gave it a residual of 24 N, and its step, cut off at
+//    zero by the projection, moved the other two forces 1% past their roots, again and again until
+//    the evaluations ran out. That contact's extension has its root below zero, so its step now
+//    keeps Phi' = 0, which steps to F = 0.
+//  - Note 98 at 11.025 kHz, unison 3, lambda 0.532 s/m, v_max 100, velocity 127 at samples 0, 3 and
+//    6 (critic D0). At step 8 the three strings meet a hammer at about 100 m/s, 9 mm per sample.
+//    The gate's solves, one after another, left 4015, 3132 and 2430 N where the roots are 2783,
+//    2791 and 2775 N; the first two contacts end released, the Newton's full steps raised the
+//    merit 1e5- to 3e7-fold, and halving accepted t = 1/8 after 4 evaluations, three times: the
+//    evaluations ran out one short. The step is now cut by 4 after such a rise.
+//  - Note 27 at 22.05 kHz, unison 3, 2.5 g, 1821 N at 1 mm, alpha 1.58, lambda 6.51 s/m, MIDI
+//    velocities 88, 63 and 127 at samples 0, 34 and 85 (a spec of piano D0's fuzz that passed
+//    before 3e5bea5). At step 87 the gate leaves 4309, 2584 and 1561 N where every root is 2394 N,
+//    and the full steps raise the merit 1e5-fold: cut by 4 only after shortened steps, the Newton
+//    still halved each full step first and used up its evaluations with a residual of 1.5e-2 N
+//    left.
+// On Apple clang arm64, g++-16, clang 23 (Debug, ASan and UBSan) and x86_64 without FMA alike,
+// all four converge on every step, with a per-step balance of at most 4.3e-15.
+TEST_CASE("T3 on hammer specs at the edge of the envelope (third verification)", "[contact][T3]") {
+  struct Strike {
+    int at;           ///< sample
+    double velocity;  ///< MIDI velocity
+  };
+  struct Spec {
+    double fs;
+    int note, unison;
+    double mass_kg, felt_force_1mm_n, felt_alpha;  ///< 0: the key's own
+    double lambda_s_m, v_min_mps;
+    std::vector<Strike> strikes;
+    int tail;  ///< samples after the last strike
+  };
+  const Spec specs[] = {
+      {22050.0, 100, 1, 0.0, 0.0, 0.0, 1.0, 0.3, {{0, 127.0}, {8, 127.0}, {10, 127.0}}, 661},
+      {22050.0,
+       34,
+       3,
+       0.018086493510309023,
+       1256.7108862504031,
+       2.8021597411015238,
+       7.4137164049136279,
+       0.5,
+       {{0, 127.0}},
+       661},
+      {11025.0, 98, 3, 0.0, 0.0, 0.0, 0.53232495181935691, 0.5, {{0, 127.0}, {3, 127.0}, {6, 127.0}}, 330},
+      {22050.0,
+       27,
+       3,
+       0.0025299701754181343,
+       1820.7596730605869,
+       1.5769194306533163,
+       6.5104433067596315,
+       0.3,
+       {{0, 88.0}, {34, 63.0}, {85, 127.0}},
+       661},
+  };
+  for (const Spec& s : specs) {
+    pm::StringKeySpec spec = pm::default_piano_key(s.note, s.fs);
+    spec.unison = s.unison;
+    if (s.mass_kg > 0.0) spec.hammer.mass_kg = s.mass_kg;
+    if (s.felt_force_1mm_n > 0.0) spec.hammer.felt_force_1mm_n = s.felt_force_1mm_n;
+    if (s.felt_alpha > 0.0) spec.hammer.felt_alpha = s.felt_alpha;
+    spec.hammer.felt_lambda_s_m = s.lambda_s_m;
+    spec.hammer.v_min_mps = s.v_min_mps;
+    spec.hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
+    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    int done = 0;
+    for (const Strike& st : s.strikes) {
+      key->process<true>(nullptr, st.at - done);
+      done = st.at;
+      REQUIRE(key->strike_velocity(st.velocity));
+    }
+    key->process<true>(nullptr, s.tail);
+    INFO("note " << s.note << " unison " << s.unison << " at " << s.fs << " Hz, lambda " << s.lambda_s_m);
+    CHECK(key->newton_failures() == 0);
+    CHECK(key->max_balance_error() < 1e-9);
   }
 }
