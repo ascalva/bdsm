@@ -146,8 +146,8 @@ BENCHMARK(BM_PianoScaleCluster<float>)->Args({230, 48})->Args({230, 96})->Unit(b
 
 // Linear junctions sized like DESIGN.md's 16-segment bridge: a board bank with 16 ports
 // joined port by port to four bridge banks (4 ports each) by 16 junction rows, rigid or
-// spring-damper. prepare() factors the 16 x 16 junction matrix; every sample solves
-// lambda0 = A^-1 (C phi - r) with it and applies the junction efforts (ADR-0001 6). No
+// spring-damper (ADR-0001 section 4). prepare() factors the 16 x 16 junction matrix; every
+// sample solves lambda0 = A^-1 (C phi - r) with it and applies the junction efforts. No
 // strings, no contacts.
 template <class T>
 struct JunctionScale {
