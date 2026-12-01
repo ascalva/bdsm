@@ -1,8 +1,9 @@
 # ADR-0001: Numerical core
 
 - Status: proposed (awaiting review; M1 and M2 implemented against it, with the
-  amendments marked "amended during M1", "amended during/after the M2 review" and
-  "amended after the third review": 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 18-23)
+  amendments marked "amended during M1", "amended during/after the M2 review",
+  "amended after the third review" and "amended after its verification": 2.1, 2.3, 3.3, 3.4,
+  5.4, 7, 8 and questions 15 and 18-23)
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -637,7 +638,12 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   misses too, a fresh 6-iteration solve starts from the passive bracket end
   (`Cluster::contact_update_retried`). The continuation serves a fast closure, where damping
   dominates $\Phi'$ and the iterates climb linearly from the secant start: 50-100 m/s throws
-  at 11-22 kHz need 7-12 iterations in all. The restart serves a contact that releases within
+  at 11-22 kHz need 7-12 iterations in all, and a re-contact at the 100 m/s cap on
+  $\lambda = 1$ s/m felt needs 13, 7 of them in the continuation (amended after its
+  verification: with 6 more instead of 12, 42 of 8 448 restrikes during contact at 22.05 kHz
+  failed; random hammers need up to 16 with felt exponents of 3.6-4, and up to 24, with the
+  restart, with exponents of 4-7; a T3 case needs those 7). The restart serves a contact
+  that releases within
   about $10^{-11}$ m of $x = 0$ at the end of the step: there the Newton steps leave the
   bracket, the iterates bisect, and the root lies within rounding of the passive end, where
   a fresh solve converges in one or two iterations. Measured on unison-1 keys (88 notes; 20
@@ -645,7 +651,7 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   single throws; 11.025-96 kHz; 19 536 runs per precision) and on 432 pushed-wall scenes:
   the second review's retry (6 iterations from the passive end) failed 4 027 runs; a fresh
   12-iteration retry failed none of them but needed all 12 at 11-22 kHz, and failed 14 wall
-  steps; the continuation alone needed at most 6 more but failed 252 wall steps; both
+  steps; the continuation alone needed at most 6 more there but failed 252 wall steps; both
   stages fail none, and none of 3 456 more one-contact scenes (873 failed some step
   before). The same retry serves a gate solve and a lone live contact in the joint solve
   below: 30 failing runs of the unison-2 and -3 sweep before, none now. Bursts of 3-5 strikes
@@ -667,10 +673,16 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   above the root and the solve needs 21-24 iterations (4 of 24 000 random one-wall scenes over
   0.1 mg-1 kg and walls of 1 N-10 MN at 1 mm, 28 of 12 000 over 0.1 mg-10 g and 1 kN-10 MN;
   every one a body below 10 mg on a wall above 0.15 MN). There the opposite gap shows too: at
-  $\kappa$ near $10^6$ the joint tolerance asks for the force to about 16 ulps, and a converged
-  scalar solve, stopped once its Newton step is below $10^{-9}F$ (about $10^{-13}$ from the
-  root), can leave a joint residual above it (203 steps of one such scene in 0.1 s), which
-  `newton_failures` does not count. Checking the joint residual after every converged lone
+  $\kappa$ of $10^6$ and above the joint tolerance asks for the force to about 16 ulps, and a
+  converged scalar solve, stopped once its Newton step is below $10^{-9}F$, can leave a joint
+  residual above it, which `newton_failures` does not count (amended after its verification:
+  up to $1.5\cdot10^4$ times the tolerance at $\kappa = 7.5\cdot10^8$, the force $5.4\cdot10^{-11}$
+  from the bisection root, on a 0.22 mg body pushed with 2 MN into a linear wall, whose free
+  increment of $3.7\cdot10^4$ m per step cancels against the force; 31 851 such steps in 3 000
+  random one-wall scenes over 0.1 mg-1 kg and 1 N-10 MN at 1 mm, 97% of them on bodies below
+  10 mg, none doing work below $-2.9\cdot10^{-14}$ of the step scale). With a second contact in
+  the cluster the joint residual decides, and a step like that converges or fails as judged.
+  Checking the joint residual after every converged lone
   solve would cost a law evaluation per contact step on the piano path, and the key reaches
   neither case: 15 840 throws (88 notes, felt $\lambda$ of 0.1, 0.3 and 1 s/m, 2-100 m/s,
   11.025-96 kHz, unison 1-3; 21 M steps) have no failed step and no converged one above the
@@ -717,7 +729,31 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
      100 m/s cap on $\lambda = 1$ s/m felt the gate's solves, made one after another, leave two
      contacts clamped once all three forces act, and 8 of 76 032 throws over 88 notes,
      $\lambda$ of 0.1-1 s/m, 6-100 m/s, 11.025-96 kHz and unison 1-3 failed a step, balance up to
-     $1.4\cdot10^{-4}$; none now). The scalar solve, with its safeguards, retry and passive
+     $1.4\cdot10^{-4}$; none now). It does so only where that extension's root, with the other
+     forces held, is a positive force: where the damping factor is positive at the contact's
+     end compression without its own force, $x_c + \tfrac{T}{2}B_{cc}F_c$. Elsewhere the scalar
+     root is $F_c = 0$, and $\Phi_c' = 0$ steps right to it (amended after its verification: the
+     extension's step went far below zero, the projection cut it off there, and the other
+     contacts moved as if it had not; at a release on felt of $\lambda = 7.4$ s/m the LU left
+     $1.5\cdot10^{-16}$ N on one such contact, and the other two overshot their roots by 1%
+     until the evaluations ran out, a step that passed before the extension). A rejected
+     trial point halves the step length, or quarters it if its merit is above $10^3$ times
+     the current one, $10^4$ after the full step (amended after its verification: at fast
+     unison onsets the gate's solves, made one after another, leave the first contacts
+     carrying nearly the whole load and released once all forces act; the full steps raised
+     the merit $10^5$- to $3\cdot10^7$-fold, and halving accepted $t = 1/8$ three times at 4
+     evaluations each, one short of convergence on a default treble key restruck at 100 m/s at
+     11.025 kHz. A converging full step can overshoot $10^3$- to $10^4$-fold, and half of it is
+     then mostly accepted: 93 of 124 times on two walls on a 16 mg body, which with the lower
+     bar after the full step failed 4 steps of 2000). Measured with the verifiers' spec fuzz
+     of T3 (default and random hammers of 2-30 g, 10-2000 N at 1 mm, felt exponents of 1.5-7,
+     $\lambda$ of 0-10 s/m and $v_\text{max}$ of 50-100 m/s; single strikes, restrikes during
+     contact and bursts of 3-5 strikes inside 1 ms at MIDI velocities; unison 1-3;
+     11.025-96 kHz; double key with the audit; 13 classes of 820 000 runs on each of two seed
+     sets; arm64 clang only): before the third review 47 564 and 47 276 runs failed, after it
+     68 and 72, 48 of which had passed before, and now 0 and 3. None fails that passed before
+     the third review; the 3 (unison 3, $\lambda$ of 6.0 and 9.0 s/m at 22.05 kHz and 0.81 s/m
+     at 11.025 kHz) failed then as well. The scalar solve, with its safeguards, retry and passive
      fallback, when one contact is live: that step converges if the joint residual meets
      the tolerance; otherwise a missed scalar solve keeps its passive bracket end (every
      other contact then has $F = \Phi = 0$), and a scalar root the joint residual does not
@@ -756,7 +792,11 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   of the audit's step scale (section 7): the contacts' stored energy before and after the
   step, and the gross work $T|e|\max(|f|, |f_\text{free}|)$ at the bank ports whose effort is
   the solver's alone (not host ports). So a candidate that passes is passive within
-  $10^{-12}$ of the audit's scale, 1000 times inside T4's double check. In order:
+  $10^{-12}$ of the audit's scale per contact at the motion the solver predicts, computed in
+  double, 1000 times inside T4's per-contact double check (amended after its verification:
+  the check covers the predicted motion only, and three things escape it, all measured below:
+  the prediction's rounding where junctions amplify it, float banks, and steps whose gross
+  work dwarfs the stored energy). In order:
   1. Up to 8 Gauss-Seidel sweeps from the Newton's forces, each contact's scalar solve with
      the others held. Sweeps that meet the joint tolerance end the step converged (and
      polished); the first sweep that passes the check is taken. It keeps the laws' damping.
@@ -804,10 +844,15 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
     duplicate and scaled rows) the basis $\{0, 1, 3, 5, 7\}$ has $z_3 = -z_7 = 1.06\cdot10^{10}$,
     whose rounding left $w_2 = -9.1\cdot10^{-9}$ and flipped 2 in; the re-solve gave
     $z_2 = -0.65$ and flipped it out, index 2 cycling to the cap of $2^{\min(n,20)}$ pivots (41 µs
-    for that step, 150 ms with 12 open contacts added). With the regularization's scale
-    (0.01 on that basis) it ends in 6 pivots. A basis that repeats one of the last 16 (a
-    64-bit hash of each) also stops it at once, and the budget is $2n^2 + 8$ pivots; a
-    failed LCP leaves the glue.
+    for that step, 150 ms with 12 open contacts added). That $w_2$ is the value with FMA
+    contraction, as arm64 clang compiles it (amended after its verification): without it
+    (x86_64, or `-ffp-contract=off`) $w_2 = +1.67\cdot10^{-8}$, and the same problem does not
+    cycle and solves in 6 pivots. With the regularization's scale (0.01 on that basis) it ends
+    in 6 pivots on every build. A basis that repeats one of the last 16 (a 64-bit hash of each)
+    also stops it at once, and the budget is $2n^2 + 8$ pivots; a failed LCP leaves the glue.
+    The stop on a repeated basis is tested on a cycle that no rounding decides ($n = 1$,
+    $M = [1]$, $q = [0.25]$ and a tolerance of $-2$ flip index 0 in and out in exact
+    arithmetic): $-2$ on every build, $-1$ without the stop.
   - A contact held by rigid junctions ($B_{cc}$ below $10^{-9}$ of $C_c\mathcal Y C_c^\mathsf{T}$: no
     force moves it, and its freeze force would be unbounded) is left out of the freeze and
     the glue and keeps its law, a scalar solve with the others' forces, which moves another
@@ -820,7 +865,11 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
     energy before ($C$), 8 sweeps of up to $11C$ (solves, residual, check), the freeze's and
     the glue's checks ($4C$) and rigid rows ($16R$). That is 865 for unison 3 and 1 560 for 8
     contacts; the passivity fuzz below (8 contacts at most) measured 812 without a junction
-    and 891 with one. Pivots: at most $2n^2 + 8$, each a Cholesky of the basic block
+    and 891 with one. `Cluster::contact_law_evaluations()` counts them (amended after its
+    verification), and a test holds the bound on scenes that fail steps: milligram bodies on
+    meganewton walls reach 29, a stiff three-contact chain 285 of 865, and 16 walls whose laws
+    overflow, so that every joint Newton step is not finite, 1 497 of 2 672 (with a sweep on a
+    non-finite step, as before the third review, 3 396). Pivots: at most $2n^2 + 8$, each a Cholesky of the basic block
     ($m^3/3$ flops); the fuzz measured 17. Time (release, min of 5 runs per step): fuzz
     scene 481's worst step 29.5 µs (42.4 µs before, with its LCP cycling to the cap), 40.2 µs
     with 12 open contacts added (143 ms); 8 walls on a 0.14 mg body at 96 kHz, which fail
@@ -829,8 +878,18 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
     median of 8.9-12.5 µs and a 99th percentile of 11.3-18.3 µs (3.2-4.5 and 4.7-5.4 µs
     under the freeze before), against medians of 0.2-3.0 µs for a converged one, and the
     chains fail far fewer steps (13-4 367 against 2 982-23 999 a second); one sample reached
-    30.2 µs. The key never enters the fallback: none of 13 376 unison-2 and -3 runs (felt
-    $\lambda$ of 0.1-1 s/m at 6-100 m/s, and 20 strikes 0.3-3 ms apart; 11.025-96 kHz) does.
+    30.2 µs. Larger $C$: question 23. The default key did not enter the fallback in 13 376
+    unison-2 and -3 runs (felt $\lambda$ of 0.1-1 s/m at 6-100 m/s, and 20 strikes 0.3-3 ms
+    apart; 11.025-96 kHz), nor in the verification's 79 200 (88 notes, unison 2-3, $\lambda$ of
+    0.1, 0.4 and 1 s/m, 0.5-100 m/s, single strikes and restrikes, 11.025-96 kHz, float and
+    double). That holds for those runs only (amended after its verification): default treble
+    keys restruck at 50-100 m/s at 11.025 kHz on felt of $\lambda$ 0.18-0.97 s/m took the
+    sweeps in 8 of 80 000 runs before the line-search change above, and random unison-3
+    hammers on felt of $\lambda$ 1-10 s/m at 22.05 kHz in 23 of 40 000 (none below 2.3 s/m); in
+    the spec fuzz above 3 runs of 1.64 M still take them (arm64 clang). Valid but extreme
+    hammers (1 µg-0.1 kg, felt of 130 N-$10^{10}$ N at 1 mm, unison 3) took the fallback in
+    1 953-2 830 of 7 560 runs per rate, within T4's double bound (worst ratio
+    $8.7\cdot10^{-7}$; at the third review's code).
   - Measured against the second review's fallback (double; final code, the clamp-boundary
     step above included):
     - damped chain wall - 3 x 10 mg - wall above: 1 failed step in 1 s instead of 23 999,
@@ -842,7 +901,20 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
       work over the step scale; T4 ratio): 497 $-1.1\cdot10^{-3} \to -2.4\cdot10^{-9}$,
       $1.5\cdot10^9 \to 0$; 104425 $-0.17 \to -1.6\cdot10^{-11}$, $8\cdot10^{30} \to 0$;
       302251 $-5\cdot10^{-3} \to -4\cdot10^{-15}$, $10^{13} \to 0.035$. Scene 285 (no
-      junction): $-2.7\cdot10^{-8} \to -3.5\cdot10^{-12}$;
+      junction): $-2.7\cdot10^{-8} \to -3.5\cdot10^{-12}$. These are arm64 clang's numbers at
+      the third review (amended after its verification). Scene 497's work is set by the
+      rounding of the predicted motion, so by the code generation: per contact, on steps that
+      took a checked candidate, now $-6.3\cdot10^{-7}$ of the scale with Apple clang on arm64,
+      $-4.6\cdot10^{-7}$ with g++-16 and with clang 23 Debug, and $-2.9\cdot10^{-6}$ on x86_64
+      without FMA, T4's excess 0 on all four. It is real energy: on x86_64 at the third
+      review's code those steps created $6.05\cdot10^7$ J over the run, 5.6% of $E_0$, while
+      dissipation kept T4's excess at 0. The prediction's rounding there is about
+      $\varepsilon$ times the junction's amplification of $3\cdot10^8$ times the cancelling
+      increments; the test adds each contact's floor,
+      $16\varepsilon A(|\Delta d_\text{free}| + |\tfrac{T}{2}B_{cc}F|)(|F| + |F_\text{el}| + |\Phi|)$
+      with $A$ the row's own admittance over $B_{cc}$, up to $6\cdot10^{-5}$ of the scale in 497,
+      and with it the checked steps of
+      the six review scenes stay above $-5.3\cdot10^{-13}$ on all four;
     - the review's passivity fuzz (1000 scenes of 2-8 contacts, 1 µg-1 kg, $\omega_c T$ of
       1-$10^4$, 2000 steps, without and with a junction): failed steps with total contact
       work below $-10^{-9}$ of the scale 123 $\to$ 0 and 143 $\to$ 16, below $-10^{-6}$
@@ -852,11 +924,26 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
       rounding); no non-finite scene; failed steps
       603 946 $\to$ 503 517 and 356 907 $\to$ 304 066 (14 011 and 31 122 took the sweeps;
       4 841 and 4 280 no checked candidate); at most 812 and 891 law evaluations and 14 and
-      17 pivots in a step;
+      17 pivots in a step. Those are totals over a step's contacts and the $\omega_c T$ range
+      1-$10^4$ (amended after its verification). Per contact, the measure of the check and of
+      T4's double check, failed steps that took a checked candidate do down to $-5.5\cdot10^{-5}$
+      of the scale with a junction (and $-4.5\cdot10^{-3}$ over $\omega_c T$ of 0.01-$10^4$:
+      below; both at the third review's code). Over 5 000 scenes with $\omega_c T$ of
+      0.01-$10^4$, without a junction, T4's double bound failed in 10 scenes before the third
+      review, 9 after it, and 7 now, with 6 956 steps unverified (8 000 after the third
+      review); over 2 500 where about a quarter of the multi-body scenes carry a junction, in
+      10, 8 and 8;
     - 3 000 random scenes with 2-4 contacts on 1 mg-1 g bodies: no failure of T4's double
-      bound, worst growth $1.3\cdot10^{-5}$ ($1.5\cdot10^{-5}$), 6 failed steps (7 384);
+      bound, worst growth $1.3\cdot10^{-5}$ ($1.5\cdot10^{-5}$), 6 failed steps (7 384), none
+      since the line-search change above;
       the 72 stiff chains (chainvar): finite, worst growth $5.2\cdot10^{-12}$, 14 496 failed
-      steps (159 088), all but 19 of them in undamped chains;
+      steps (159 088), all but 19 of them in undamped chains. Since the line-search change
+      38 134: all of the rise is one undamped configuration (4 contacts, 1 mg, 48 kHz, 20 N)
+      that now locks into the freeze's period-2 orbit at its third step, a step both line
+      searches fail (361 failed steps before). It is chaotic, not systematic: 400 random
+      chains in that corner (1-3 mg, 5-20 N, undamped) lock 2 under either rule, failed steps
+      80 883 before and 81 480 after, and 400 over 1 mg-0.1 g and 0.2-20 N fail 6 254 and
+      6 213;
     - the default T4: no Newton failure (3 of 19.1 M float contact steps and 1 of 1.2 M double
       before).
 
@@ -872,6 +959,50 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
     failures still recur, passive within the check: lossless chains of 1 mg bodies
     (3 contacts at 96 kHz, 20 N: 13 675 failed steps in 1 s), a 1 µg body on 20 kN walls
     (47 999 of 48 000, as before); question 23.
+
+    What escapes the check (amended after its verification; measured at the third review's
+    code, per contact, by the verification's instrumented passivity fuzz):
+    - **The prediction's rounding.** The check judges the work at
+      $\Delta d = \Delta d_\text{free} - \tfrac{T}{2}BF$; the banks move by the actual flows. Where junctions cancel most of a
+      row's admittance the two differ by about $\varepsilon$ times that amplification, and a held
+      stiff contact multiplies the difference by $|F - F_\text{el}|$: checked candidates did
+      down to $-4.5\cdot10^{-3}$ of the step scale (freezes; sweeps $-2.5\cdot10^{-3}$, the glue
+      $-2.2\cdot10^{-3}$) in a junction scene with $\omega_c T$ of 0.01-$10^4$, and 4, 21 and 809
+      checked steps fell below $-10^{-9}$ in three 1 000-scene runs. One such step decides a
+      scene's T4 ratio by its sign: in scene 1148 (a rigid junction, a contact holding
+      $10^9$ N and $10^5$ J) the sweeps' candidate of step 0 did $+277$ J after the third review
+      and does $-331$ J ($-3.1\cdot10^{-3}$ of the scale; T4 ratio $2.9\cdot10^6$) after the
+      joint Newton change above, which changed only the point the sweeps start from.
+    - **Float banks.** The prediction is double, the banks' motion float32: checked
+      candidates did down to $-0.11$ of the step scale per contact (a freeze at predicted
+      margin 0, on a contact with $F = 0$ against $F_\text{el} = 4.4\cdot10^{15}$ N, whose actual
+      $\Delta d$ was $+1.2\cdot10^{-5}$ m against a predicted $-1.2\cdot10^{-14}$ m); that scene
+      ends at 206 times T4's float bound (the worst before the third review was 43.8), and
+      three float junction scenes go non-finite (one new). A checked candidate is not passive
+      there. T4's float scenes (question 19) do not reach this regime: fuzz-full float passes.
+    - **Steps whose gross work dwarfs the stored energy.** The scale $S$ is then the gross
+      term, and $-10^{-12}S$ per contact is up to 45 times T4's whole per-step allowance of
+      $100\varepsilon G$: a checked sweep did $-2.0\cdot10^{-7}$ J against an allowance of
+      $1.4\cdot10^{-8}$ J (scene 4768, ending at 14.4 times T4's double bound). Bounding the
+      gross part by T4's own allowance
+      ($S = \max(V_\text{start}, V_\text{end}, 0.022\,G_\text{lb})$, so that
+      $10^{-12}S \ge 100\varepsilon G_\text{lb}$) removes 3 of the 7
+      T4 failures over the 5 000 scenes above (239, 3603 and 4768; the 4 left come from converged
+      steps and the glue), 1 of 8 with junctions, and none of 1 over $\omega_c T$ of
+      1-$10^4$, but raises the unverified steps 2.2, 1.9 and 1.5 times (6 956 $\to$ 15 314,
+      6 163 $\to$ 11 665, 4 096 $\to$ 5 956); a $10^3$ times smaller gross term, 5.4 times
+      (37 392); summing the negative work against $10^{-12}\max V + \varepsilon G_\text{lb}$
+      (the verification's proposal), 8 times. The tolerance is kept; question 20 asks.
+    - **Converged steps.** The joint tolerance admits about $10^{-9}F$ plus $8\varepsilon\Phi'$
+      times the rounding scale of $x$; where $10^8$ N cancel on a 20 µg body that is about
+      $6\cdot10^{-7}$ relative, and converged steps did down to $-8.2\cdot10^{-7}$ of the scale
+      per contact in scene 285, a floor already there before the third review
+      ($-6.8\cdot10^{-7}$). Per contact, converged steps below $-10^{-9}$ of the scale went 136
+      $\to$ 792 without a junction and 978 $\to$ 1 115 with one in the 1 000-scene fuzz (the
+      totals above: 129 $\to$ 247 and 153 $\to$ 323). Residuals at $10^{-9}F$ can add up past
+      T4's $\tau = 10^{-9}$: scene 1530's converged steps end at 3.46 times T4's double bound
+      (0.92 before), and since the joint Newton change above scene 88's (over $\omega_c T$ of
+      1-$10^4$) at 10.9 times. Neither T4 double nor fuzz-full double reaches this regime.
 
   Storage is allocated from the arena in `init`, bounded by the contact capacity. Each
   contact's state is written from the final forces, including its scalar problem given the
@@ -893,16 +1024,29 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
   the check. Six milligram bodies on meganewton walls reach the scalar fallback without the
   cap (33 failed steps in all here) and are checked the same way, except that a step counted
   converged may miss the joint tolerance (above); fast releases on damped felt must count no
-  failure, alone and beside an open contact. Damped chains of 10 mg and 1 mg bodies must
-  settle within 0.1 s, and six fuzz scenes (the three amplified ones above, and three where
-  a mistuned freeze fails the check: a regularization of $10^{-9}$, rigid rows put into the
-  LCP) must stay finite and within T4's bound, with failed-step contact work above
-  $-10^{-7}$ of the scale, checked candidates on nearly every failed step, and rigid rows on
-  their law. On the M2 key the T3 tests take restrikes during and just after contact, 20
-  strikes 15 and 22 samples apart, bursts of three and five strikes inside 1 ms, single
-  throws at 50 and 100 m/s, unison-3 throws at 11.025 kHz, and unison-3 throws at the
-  100 m/s cap on $\lambda = 1$ s/m felt (the clamp-boundary step); each must converge on
-  every step with a per-step balance below $10^{-9}$. On the M2 key the coupling is weak (the
+  failure, alone and beside an open contact, including an 82 g body whose one-live branch
+  meets a missed scalar solve inside the joint tolerance (amended after its verification).
+  Damped chains of 10 mg and 1 mg bodies must settle within 0.1 s, and six fuzz scenes (the
+  three amplified ones above, and three where a mistuned freeze fails the check: a
+  regularization of $10^{-9}$, rigid rows put into the LCP) must stay finite and within T4's
+  bound, with the work of every failed step that took a checked candidate above $-10^{-9}$
+  of the scale once each contact's rounding floor is added (amended after its verification:
+  the raw bound of $-10^{-7}$ held on arm64 clang only; steps where no candidate passed are
+  bounded by T4's bound alone), checked candidates on nearly every failed step, and rigid
+  rows on their law. Five more fuzz scenes, 6 steps each, must decide on gross-dominated
+  steps as the check does: within T4's bound, and failed-step work above $-10^{-10}$ of the
+  scale (amended after its verification: a tolerance of $10^{-9}$, a scale counting the gross
+  work 1 000 times, or a freeze taken unchecked each fail them). The law evaluations per
+  sample are held to their bound (above). On the M2 key the T3 tests take restrikes during
+  and just after contact, 20 strikes 15 and 22 samples apart, bursts of three and five
+  strikes inside 1 ms, single throws at 50 and 100 m/s, unison-3 throws at 11.025 kHz,
+  unison-3 throws at the 100 m/s cap on $\lambda = 1$ s/m felt and restrikes there (the
+  clamp-boundary step), and four specs the verification found failing (amended after it: a
+  re-contact that needs 7 continuation iterations; felt of $\lambda = 7.4$ s/m whose release
+  met the clamp-boundary step; the note-98 burst at 11.025 kHz and a note-27 burst at
+  22.05 kHz that ran out of joint evaluations); each must converge on every step with a
+  per-step balance below $10^{-9}$, on Apple clang, g++-16, clang 23 Debug and x86_64 without
+  FMA alike (at most $4.3\cdot10^{-15}$). On the M2 key the coupling is weak (the
   hammer-mass cross term $T/m_H \approx 2\cdot10^{-3}$ s/kg against a string driving-point
   admittance of about $0.2$ s/kg): a unison-3 strike costs 29% less than the 8-sweep
   Gauss-Seidel did.
@@ -1196,9 +1340,12 @@ marked as an interpretation.
     no JSON parser yet.
 15. **Tooling choices that DESIGN.md implies but does not name** (asking before
     keeping them): numpy, scipy (both already pulled in by pyloudnorm and scikit-fem),
-    matplotlib (spectrogram PNGs), jsonschema (scene validation); the PyPI wheels of
-    cmake, ninja and clang-format as pinned dev tools. RealtimeSanitizer needs upstream
-    clang 20 or newer: local runs use Homebrew LLVM, CI uses apt.llvm.org clang.
+    matplotlib (spectrogram PNGs), jsonschema (scene validation); clang-format as a pinned
+    PyPI wheel (23.1.5, in the dev group). cmake (3.25 or newer) and ninja come from the
+    system, and CI installs ninja per OS (amended after the third review's verification: this
+    question had listed cmake and ninja wheels, which the repository never pinned).
+    RealtimeSanitizer needs upstream clang 20 or newer: local runs use Homebrew LLVM, CI uses
+    apt.llvm.org clang.
 16. **Conventions that differ from the rest of the code directory.** DESIGN.md says
     Python 3.12 and GitHub Actions; the parent `code/CLAUDE.md` says Python 3.14 and GitLab
     with semantic-release. I followed DESIGN.md. Which should win for this repo?
@@ -1210,17 +1357,26 @@ marked as an interpretation.
     Proposal: return the passive end of the bracket (section 5.4), which keeps a single
     contact passive whether or not Newton converged. With two or more contacts a failed joint
     solve takes a fallback force whose passivity is checked (5.4, question 20): passive within
-    $10^{-12}$ of the step's energy scale when a candidate passes the check, and otherwise the
-    candidate closest to passive (in the review's passivity fuzz no failed step does work below
-    $-10^{-6}$ of its scale; the worst, $-2.2\cdot10^{-7}$, with a junction). Non-convergences
-    are counted; T3 requires zero.
+    $10^{-12}$ of the step's energy scale per contact at the predicted motion, in double, when
+    a candidate passes the check, and otherwise the candidate closest to passive (in the
+    review's passivity fuzz, $\omega_c T$ of 1-$10^4$, no failed step's total contact work is
+    below $-10^{-6}$ of its scale; the worst, $-2.2\cdot10^{-7}$, with a junction). Amended after
+    the third review's verification: that is arm64 clang's code generation. Per contact, and on
+    other builds, the prediction's rounding shows: in fuzz scene 497 checked steps reach
+    $-6.3\cdot10^{-7}$ of the scale (Apple clang), $-4.6\cdot10^{-7}$ (g++-16, clang 23 Debug)
+    and $-2.9\cdot10^{-6}$ (x86_64 without FMA), real energy within T4's bound; with a junction
+    over $\omega_c T$ of 0.01-$10^4$ checked candidates reached $-4.5\cdot10^{-3}$ per contact,
+    and with float banks $-0.11$ (5.4). Non-convergences are counted; T3 requires zero.
 19. **T4 and Newton counts.** The random contacts span regimes far stiffer and faster than
     any instrument; a few of their contact steps still miss $10^{-9}$. Since the third
     review's changes none of 19.1 M active contact steps in the default 1000 float scenes on
     arm64 does (3 before them, 48 before the second review's), none of 1.2 M in the 100 double
     scenes (1 before), and in fuzz-full 19 of 183 M float and none of 185 M double (71 and 92
     before them, and 1 660 double before the second review's); fuzz-full's worst energy
-    excess is 0.023 of the bound in float and 0.012 in double. T4 therefore reports Newton
+    excess is 0.023 of the bound in float and 0.012 in double. After its verification's
+    changes (5.4) fuzz-full is unchanged: 19 of 182 504 682 float steps and none of 184 977 763
+    double fail, worst excess 0.0233 and 0.0120, worst per-step balance $6.9\cdot10^{-13}$ and
+    worst contact passivity $-6.0\cdot10^{-16}$ in double (release, arm64). T4 therefore reports Newton
     non-convergences instead of failing on them (its pass conditions in DESIGN.md are
     finiteness and the energy bound). The double run checks every contact's actual work
     $F\Delta d - \Delta V$ on every step, unconverged ones included. With unconverged steps this
@@ -1249,10 +1405,19 @@ marked as an interpretation.
     if every contact's predicted work is above $-10^{-12}$ of the step's energy scale (a lower
     bound of T4's), and if none is, the one closest to passive. The LCP stops at a repeated
     basis and within $2n^2 + 8$ pivots. The step is still counted. Measured (5.4): in the
-    review's passivity fuzz no failed step does work below $-10^{-6}$ of its scale (70 before),
-    T4's ratio is 0.71 without junctions (27.8), every damped chain settles, and no step runs
-    more than $139C + 16R + 448$ law evaluations. Proposal: keep this fallback, counted, with
-    zero required in T3. Confirm, or name another fallback.
+    review's passivity fuzz ($\omega_c T$ of 1-$10^4$, arm64 clang) no failed step's total
+    contact work is below $-10^{-6}$ of its scale (70 before), T4's ratio is 0.71 without
+    junctions (27.8), every damped chain settles, and no step runs more than $139C + 16R + 448$
+    law evaluations (now counted and tested). Amended after the third review's verification:
+    the check judges each contact's work at the predicted motion in double, so the
+    prediction's rounding (amplified by junctions), float banks, and steps whose gross work
+    dwarfs the stored energy escape it (5.4, with numbers). Over $\omega_c T$ of 0.01-$10^4$,
+    5 000 scenes without a junction fail T4's double bound in 7 (10 before the third review);
+    one checked sweep alone can exceed the bound where the gross work is $10^6$ times the
+    stored energy. Bounding the check's gross part by T4's own per-step allowance removes 3 of
+    those 7 but more than doubles the steps where no candidate passes (6 956 to 15 314). Proposal:
+    keep this fallback and its tolerance, counted, with zero required in T3. Confirm, name
+    another fallback, or choose the tighter tolerance and its unverified steps.
 21. **Scalar-solve changes beyond the review's fixes.** The review asked for the root-side
     test at $x = 0$, the elastic-dominance condition for $\log x$, residual-checked
     convergence, and a bisection from the clamped region. Three further changes, measured
@@ -1276,8 +1441,15 @@ marked as an interpretation.
     force moves by more than an ulp); a lone contact is judged by the joint residual, like
     several, so a passive end within its rounding term converges; and the joint Newton steps
     from the damping clamp's boundary (5.4). The restrike fixes leave the key's output at MIDI
-    velocities bit-identical (88 notes, unison 1-3, 22.05-96 kHz, float and double). Please
-    confirm.
+    velocities bit-identical for single strikes and for restrikes after the hammer has left
+    (88 notes, unison 1-3, 22.05-96 kHz, float and double); a restrike during contact starts
+    cold now, and in rare samples differs by at most an ulp (amended after the third review's
+    verification, which found 1 sample in 25 344 two-strike runs and 3 runs of 12 672 with
+    dense restrikes, each 1 ulp, $-224$ dB). After the verification the joint Newton's
+    clamp-boundary step is kept to contacts whose extension has a positive root, and its line
+    search quarters the step after a large rise of the merit (5.4); with them the key's output
+    at MIDI velocities is bit-identical to the third review's (single strikes, and restrikes
+    0.25-50 ms after the first strike: 38 016 runs). Please confirm.
 22. **T4 generator and bound.** Banks draw 1-16 ports (the generic kernels for more than 4
     ports, the 16-segment board's path, had no check) and scenes up to 3 contacts (the joint
     solve with three). The default `ctest` T4 takes 42 s instead of 26 s in release on the
@@ -1296,25 +1468,48 @@ marked as an interpretation.
     convergence costs more than a counted failure: the fallback replaced a nearly exact force
     split with a very different one, 4 799 times a second on three walls on a 10 mg port,
     and in 3 000 random multi-contact scenes 8 evaluations failed 122 075 steps against
-    7 384 with 16 (6 now). Only failing steps pay for the budget and for the fallback, and
-    the worst case per sample is now bounded (5.4): at most 29 law evaluations for one
+    7 384 with 16 (6 after the third review, none since its verification). Only failing steps
+    pay for the budget and for the fallback, and the worst case per sample is now bounded
+    (5.4): at most 29 law evaluations for one
     contact and $139C + 16R + 448$ for $C \ge 2$ (865 for unison 3, 1 560 for 8 contacts; the
     passivity fuzz measured 891 at most), and at most $2n^2 + 8$ LCP pivots (17 measured),
     where the third review found the LCP cycling to $2^{20}$ pivots (150 ms in one step) and a
     Gauss-Seidel path of 780 law evaluations. A scene that fails every step costs more per
     step than under the freeze, since each such step runs the fallback's sweeps: 8 walls on a
     0.14 mg body at 96 kHz take 20.8 µs per step on average (8.0 µs before), twice the 10.4 µs
-    period. The key never enters the fallback (5.4). Where the F-space joint Newton cannot
+    period. With more contacts the cost grows quickly (amended after the third review's
+    verification, which measured walls on a light body at 96 kHz at the third review's code,
+    the minimum of 5 copies run in lockstep, against the 10.4 µs period):
+
+    | Contacts | Worst step | Mean step | One full-block LCP pivot | $2n^2 + 8$ pivots at most |
+    |---|---|---|---|---|
+    | 8 | 35.8 µs | 32 µs | 0.21 µs | 0.03 ms |
+    | 16 | 67 µs | 49 µs | 0.75 µs | 0.39 ms |
+    | 32 | 254 µs | 141 µs | 3.2 µs | 6.5 ms |
+    | 64 | 441 µs | 360 µs | 20 µs | 165 ms |
+
+    The bound holds (64 walls took 5 623 law evaluations, 0.6 of $139C + 448$), but the worst
+    steps measured there are 24 and 42 periods long at 32 and 64 contacts, and the pivot budget
+    alone allows milliseconds in one step from 32 contacts on. The default key does not enter the fallback in
+    the key sweeps of 5.4, and that statement is scoped to them: default treble keys restruck
+    at 50-100 m/s at 11.025 kHz, and random unison-3 hammers on felt of $\lambda$ above 2.3 s/m
+    at 22.05 kHz, did before the joint Newton changes of 5.4, and 3 of the 1.64 M runs
+    of the verifiers' spec fuzz still do (unison 3, $\lambda$ of 0.81-9 s/m, each failing before
+    the third review too; arm64 clang). Where the F-space joint Newton cannot
     converge at all and no contact is damped, the failing step still recurs as long as the
     push lasts, passive within the check every time: the 72 stiff chains of 1 mg-0.1 g bodies
     fail 14 496 steps in 1 s, all but 19 of them in undamped chains (3 contacts on 1 mg at
     96 kHz, 20 N: 13 675), and a 1 µg body on 20 kN walls 47 999 of 48 000 (3 under the
-    first fallback, a sweep that was not passive). The third review found that the freeze
+    first fallback, a sweep that was not passive). Since the joint Newton changes of 5.4 the
+    chains fail 38 134 steps: one undamped chain (4 contacts on 1 mg at 48 kHz, 20 N) now
+    locks into the freeze's period-2 orbit from its third step, as 2 of 400 random chains in
+    that corner do under either line search. The third review found that the freeze
     also locked damped chains into a period-2 orbit of the trapezoidal rule; the sweeps now
     keep the laws' damping, and every damped chain of the scan settles. No instrument in
-    DESIGN.md is near the undamped regime: the M2 hammer is 8 g, T4's bodies are 0.1 g or
-    heavier (no failure in 19.1 M contact steps), and no key sweep of 5.4 fails a run. A
+    DESIGN.md is near the undamped regime: the M2 hammer is 8 g, and T4's bodies are 0.1 g or
+    heavier (no failure in 19.1 M contact steps). A
     $\log x$ joint Newton, or a semismooth one on the complementarity form, would converge
     there; neither is in this change. Are 16 evaluations, this bound per sample and the cost
-    of always-failing scenes acceptable, and recurring, passive failures in the undamped
-    regime until an instrument needs it?
+    of always-failing scenes acceptable (tens of periods per failing step from about 32
+    contacts), and recurring, passive failures in the undamped regime until an instrument needs
+    it?

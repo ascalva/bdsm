@@ -72,7 +72,8 @@ struct ContactState {
   bool active = false;
   /// The cluster's contact solve met the tolerance this step (the joint residual with every
   /// contact's final force, or with one contact a converged scalar solve, whose result can
-  /// miss that tolerance by a little where kappa nears 1e6: ADR-0001 5.4); true for a
+  /// miss that tolerance where kappa is 1e6 or more: by up to 1.5e4 times at kappa 7.5e8,
+  /// milligram bodies pushed into meganewton walls; ADR-0001 5.4); true for a
   /// contact outside the active set. False on a step whose solve failed, where the forces
   /// are a fallback's: the passive scalar bracket end when one contact is live, otherwise a
   /// candidate whose passivity was checked (the Gauss-Seidel sweeps', the freeze's or the
@@ -1130,7 +1131,10 @@ class Cluster {
   static constexpr int kFallbackSweeps = 8;
   /// The fallback's passivity check: a candidate passes if no contact's predicted work is
   /// below -kPassiveTol of the step's energy scale (passivity_margin), 1000 times tighter
-  /// than T4's double check of -1e-9 of the audit's step scale, which bounds that scale.
+  /// than T4's per-contact double check of -1e-9 of the audit's step scale, which bounds that
+  /// scale. It judges the motion the solver predicts, in double: the prediction's rounding
+  /// (amplified by junctions), float banks, and steps whose gross work dwarfs the stored
+  /// energy escape it (ADR-0001 5.4, with what each did in the passivity fuzz).
   static constexpr double kPassiveTol = 1e-12;
   /// The freeze's and the glue's refinement steps at most (freeze_refine).
   static constexpr int kFreezeRefinements = 3;
@@ -1217,7 +1221,8 @@ class Cluster {
   /// continues from its bracket and next iterate for kRetryIterations more, and if that
   /// misses too, a fresh solve starts from the passive bracket end (kScalarIterations).
   /// The continuation is for a fast closure, which converges only linearly from the secant
-  /// start (7-12 iterations in all for 50-100 m/s throws on the M2 key at 11-22 kHz); the
+  /// start (7-12 iterations in all for 50-100 m/s throws on the M2 key at 11-22 kHz, 13 for a
+  /// re-contact at the 100 m/s cap on lambda = 1 s/m felt; kRetryIterations); the
   /// fresh start is for a contact that releases within about 1e-11 m of x = 0 at the end of
   /// the step, where Newton steps leave the bracket and the iterates bisect toward a root
   /// that lies within rounding of the passive bracket end. Leaves the outcome in
