@@ -3,21 +3,34 @@
     pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
 
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
-telemetry stays at the internal rate, which the .npz records as ``fs``.
+telemetry stays at the internal rate, which the .npz records as ``fs``. Before M3 a
+string_key scene plays one key, its ``assembly.note``: events for other notes, scripted or
+from ``--midi``, are dropped and reported on stderr.
 
 Exit status: 0 on success; 2 for a usage error (bad arguments, an output path that cannot
 be written, a scene or MIDI file that cannot be read, is not valid, or has a value the
 engine rejects); 1 when the render is not finite (a NaN or inf sample). With a usage error
-or a non-finite render, no file is written.
+or a non-finite render, no output file is created or changed.
+
+Outputs are written to new temporary files next to their destinations and renamed over them
+only once every output has been written, so a write that fails (a full disk) leaves no
+partial file and keeps the files that were there. A symbolic link is followed: the link
+stays and the file it points to is replaced. A device or a pipe, such as ``--out
+/dev/null``, is written in place and never removed.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import math
 import os
+import secrets
+import stat
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -70,7 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Standard MIDI File with notes; the render lasts at least to its last event "
-        "plus the scene's tail_s",
+        "plus the scene's tail_s. A string_key scene plays only its assembly.note: notes "
+        "for other keys are dropped and reported on stderr (scenes/string_key_c4_midi.json "
+        "is a C4 key with no scripted strike of its own)",
     )
     p.add_argument("--out", type=Path, required=True, help="output WAV path")
     p.add_argument(
@@ -114,7 +129,8 @@ def render_scene(
     Length: ``duration_s`` when given (``--duration``); else the scene's render.duration_s,
     extended to the last MIDI event + tail_s when there is MIDI; else the last event +
     tail_s. Events in the last two frames or later cannot sound (a strike needs three
-    samples to reach the strings), and are reported on stderr.
+    samples to reach the strings), and are reported on stderr, as are strikes and note-ons
+    for other notes than a string_key scene's assembly.note, which it does not play.
 
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
@@ -142,6 +158,7 @@ def render_scene(
     audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels)
     check_finite(audio, internal_fs)  # before filtfilt, which smears a NaN over the take
     _warn_late_events(events, internal_fs, duration_s)  # after render() checked the length
+    _warn_unplayed_notes(scene, events)
     if hq:
         audio = engine.decimate_by_two(audio)
         check_finite(audio, fs)  # the filter's gain may still push a huge sample past float32
@@ -163,7 +180,34 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
         )
 
 
+def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
+    """Report the strikes and note-ons for other keys than the scene's: a string_key scene
+    plays only its assembly.note before M3, and pmrender --midi dropped every other note of
+    a file without a word."""
+    from . import engine
+
+    dropped = engine.unplayed_notes(scene, events)
+    if dropped:
+        notes = ", ".join(str(n) for n in sorted({e.note for e in dropped}))
+        print(
+            f"pmrender: warning: {len(dropped)} note(s) for keys other than note "
+            f"{scene['assembly']['note']} are dropped (notes {notes}): a string_key scene "
+            "plays only its assembly.note",
+            file=sys.stderr,
+        )
+
+
 # --------------------------------------------------------------------------- output files
+
+
+@dataclass(frozen=True)
+class Output:
+    """A file pmrender writes."""
+
+    option: str  # the option that names it
+    path: Path  # the file as named, with the .npz or .png its writer adds
+    dest: Path  # where it lands: path with symbolic links resolved, or path for a device
+    in_place: bool  # a device or a pipe (/dev/null): written directly, never replaced
 
 
 def _telemetry_file(path: Path) -> Path:
@@ -177,86 +221,226 @@ def _spectrogram_file(path: Path) -> Path:
     return path if os.path.splitext(path)[1][1:] else Path(str(path).rstrip(".") + ".png")
 
 
-def _unwritable(path: Path) -> str | None:
-    """Why pmrender cannot write the file path, or None when it can. The writers create
-    missing parent directories, so a new file needs its nearest existing ancestor to be a
-    directory this process may create files in."""
+def _destination(path: Path) -> tuple[Path, bool] | str:
+    """Where pmrender writes the file path and whether it writes it in place, or why it
+    cannot write it.
+
+    A file is written as a new file in its destination's directory and renamed over the
+    destination, so that directory (or, when it is missing, its nearest existing ancestor:
+    missing directories are created) must let this process create files. A symbolic link is
+    followed, so the link stays and the file it points to is replaced; a broken one is
+    refused. A device or a pipe, such as /dev/null, is written in place. os.path's checks
+    are used throughout: they treat a path they may not stat as missing on every Python,
+    where pathlib's raised PermissionError before 3.14."""
+    if "\0" in str(path):
+        return "the path holds a NUL character"
     try:
-        if path.is_dir():
+        for p in (path, *path.parents):
+            if os.path.islink(p) and not os.path.exists(p):
+                return f"{p} is a broken symbolic link"
+        if os.path.isdir(path):
             return "it is a directory"
-        if path.exists():
-            return None if os.access(path, os.W_OK) else "permission denied"
-        parent = path.parent
-        while not parent.exists() and parent != parent.parent:
+        if os.path.exists(path):
+            if not os.access(path, os.W_OK):
+                return "permission denied"
+            if not os.path.isfile(path):  # a device or a pipe
+                return path, True
+        dest = Path(os.path.realpath(path))
+        parent = dest.parent
+        while not os.path.exists(parent) and parent != parent.parent:
             parent = parent.parent
-        if not parent.is_dir():
+        if not os.path.isdir(parent):
             return f"{parent} is not a directory"
         if not os.access(parent, os.W_OK | os.X_OK):
             return f"permission denied in {parent}"
-    except (OSError, ValueError) as e:  # stat failed: a directory it may not search, a NUL
+    except (OSError, ValueError) as e:  # ValueError: a name the file system cannot encode
         return str(e)
-    return None
+    return dest, False
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """a and b are one file: one path once symbolic links are resolved, two names in one
+    directory that differ only in letter case (one file on macOS and Windows), or two names
+    of an existing file (a hard link)."""
+    ra, rb = Path(os.path.realpath(a)), Path(os.path.realpath(b))
+    if ra == rb or (ra.parent == rb.parent and ra.name.casefold() == rb.name.casefold()):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:  # one of them does not exist yet
+        return False
+
+
+# Formats matplotlib writes only with a program it does not ship.
+_NEEDS_A_PROGRAM = {"pgf": "a TeX installation"}
 
 
 def _spectrogram_format_error(path: Path) -> str | None:
-    """Why matplotlib cannot save a figure as path (an extension it has no writer for)."""
+    """Why pmrender cannot save a figure as path: an extension matplotlib has no writer
+    for, or one whose writer needs an outside program (pgf runs xelatex, which stock CI
+    runners lack: it failed after the WAV was written)."""
     from matplotlib.backend_bases import FigureCanvasBase
 
-    formats = FigureCanvasBase.get_supported_filetypes()
+    formats = sorted(set(FigureCanvasBase.get_supported_filetypes()) - set(_NEEDS_A_PROGRAM))
     ext = os.path.splitext(path)[1][1:].lower()
     if ext in formats:
         return None
-    return f"no image format '.{ext}' (matplotlib writes {', '.join(sorted(formats))})"
+    if ext in _NEEDS_A_PROGRAM:
+        return f"'.{ext}' needs {_NEEDS_A_PROGRAM[ext]} (pmrender writes {', '.join(formats)})"
+    return f"no image format '.{ext}' (pmrender writes {', '.join(formats)})"
 
 
-def _check_outputs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> dict[str, Path]:
+def _check_outputs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> list[Output]:
     """The file each output option writes. One that cannot be written is a usage error
     (exit 2) here, before the render: an --out that named a directory, or a --telemetry in
     a read-only directory, used to end in a traceback after the render, with the WAV
-    already written."""
-    outputs = {"--out": args.out}
+    already written. So are two outputs that are one file (--out x.npz --telemetry x): the
+    second replaced the first, and pmrender named the telemetry as its WAV."""
+    named = [("--out", args.out)]
     if args.telemetry is not None:
-        outputs["--telemetry"] = _telemetry_file(args.telemetry)
+        named.append(("--telemetry", _telemetry_file(args.telemetry)))
     if args.spectrogram is not None:
-        outputs["--spectrogram"] = _spectrogram_file(args.spectrogram)
-    for option, path in outputs.items():
-        reason = _unwritable(path)
-        if reason is None and option == "--spectrogram":
-            reason = _spectrogram_format_error(path)
-        if reason is not None:
+        named.append(("--spectrogram", _spectrogram_file(args.spectrogram)))
+    outputs: list[Output] = []
+    for option, path in named:
+        plan = _destination(path)
+        if isinstance(plan, str):
+            parser.error(f"argument {option}: cannot write {path}: {plan}")
+        if option == "--spectrogram" and (reason := _spectrogram_format_error(path)):
             parser.error(f"argument {option}: cannot write {path}: {reason}")
+        dest, in_place = plan
+        for other in outputs:
+            if _same_file(dest, other.dest):
+                parser.error(
+                    f"argument {option}: cannot write {path}: it is the file {other.option} "
+                    f"writes ({other.path})"
+                )
+        outputs.append(Output(option, path, dest, in_place))
     return outputs
 
 
-def _write_outputs(
-    parser: argparse.ArgumentParser,
-    outputs: dict[str, Path],
+def _make_dirs(directory: Path, made: list[Path]) -> None:
+    """Create directory and its missing parents, appending each one made to made."""
+    missing = []
+    while not os.path.lexists(directory) and directory != directory.parent:
+        missing.append(directory)
+        directory = directory.parent
+    for d in reversed(missing):
+        os.mkdir(d)
+        made.append(d)
+
+
+def _new_temp(dest: Path, temps: list[Path], made: list[Path]) -> Path:
+    """Create an empty file next to dest, with dest's mode when dest exists (else the mode
+    a new file gets), and append it to temps. The missing directories created on the way
+    are appended to made. Both are this run's own, the only paths it may remove."""
+    _make_dirs(dest.parent, made)
+    for _ in range(100):
+        temp = dest.parent / f".{dest.name[:32]}.{secrets.token_hex(6)}.pmrender-tmp"
+        try:
+            os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        except FileExistsError:
+            continue
+        temps.append(temp)
+        if os.path.isfile(dest):
+            os.chmod(temp, stat.S_IMODE(os.stat(dest).st_mode))
+        return temp
+    raise FileExistsError(f"no free temporary file name in {dest.parent}")
+
+
+def _check_replaceable(dest: Path) -> None:
+    """Raise OSError unless a file in dest's directory can still be renamed over dest. A
+    render takes long enough for dest to turn into a directory, or for its directory to
+    turn read-only, after _check_outputs; checking every output before the first rename
+    keeps the outputs renamed before a failing one from staying in place."""
+    if os.path.isdir(dest):
+        raise IsADirectoryError(errno.EISDIR, "it is now a directory", str(dest))
+    if not os.access(dest.parent, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, f"permission denied in {dest.parent}", str(dest))
+
+
+def _write(
+    out: Output,
+    target: Path,
     scene: dict,
     audio: np.ndarray,
     telemetry: dict[str, np.ndarray],
     fs: int,
     bits: int,
 ) -> None:
-    """Write the outputs _check_outputs named. If one still fails (a full disk, or a path
-    changed since the check), the ones already written are removed: exit 2."""
-    written: list[Path] = []
-    for option, path in outputs.items():
-        try:
-            if option == "--out":
-                write_wav(path, audio, fs, bits=bits)
-            elif option == "--telemetry":
-                path.parent.mkdir(parents=True, exist_ok=True)
-                np.savez_compressed(path, **telemetry)
-            else:
-                from pmtools.analysis.plots import save_spectrogram
+    """Write out's content to target: its temporary file, or out.path for a device."""
+    if out.option == "--out":
+        write_wav(target, audio, fs, bits=bits)
+    elif out.option == "--telemetry":
+        with open(target, "wb") as f:  # a file object: numpy appends .npz to a name
+            np.savez_compressed(f, **telemetry)
+    else:
+        from pmtools.analysis.plots import save_spectrogram
 
-                save_spectrogram(path, audio.mean(axis=1), fs, title=scene["name"])
-        except OSError as e:
-            for done in written:
-                done.unlink(missing_ok=True)
-            removed = "".join(f"; removed {done}" for done in written)
-            parser.error(f"argument {option}: cannot write {path}: {e}{removed}")
-        written.append(path)
+        image_format = os.path.splitext(out.path)[1][1:].lower()
+        save_spectrogram(
+            target, audio.mean(axis=1), fs, title=scene["name"], image_format=image_format
+        )
+
+
+def _write_outputs(
+    parser: argparse.ArgumentParser,
+    outputs: list[Output],
+    scene: dict,
+    audio: np.ndarray,
+    telemetry: dict[str, np.ndarray],
+    fs: int,
+    bits: int,
+) -> None:
+    """Write the outputs _check_outputs planned, changing no output file unless all of
+    them can be written.
+
+    Each file goes to a new temporary file next to its destination; devices and pipes are
+    written in place after those; then, once every destination is checked again, the
+    temporary files are renamed over their destinations. If a write fails (a full disk, a
+    path changed since the check), or the spectrogram writer raises anything at all, the
+    temporary files and the directories this run made are removed and pmrender exits 2.
+    Only a rename that fails after that last check can leave the outputs renamed before it
+    in place, and a temporary file in a directory that turned read-only cannot be removed;
+    the message names both. The old backstop unlinked every output already written
+    instead: the user's file, the symbolic link --out named, /dev/null; and it left the
+    failing output's partial file."""
+    temps: list[Path] = []
+    made: list[Path] = []
+    renamed: list[Output] = []
+    current = outputs[0]
+    try:
+        files = [out for out in outputs if not out.in_place]
+        for current in files:
+            _write(current, _new_temp(current.dest, temps, made), scene, audio, telemetry, fs, bits)
+        for current in outputs:
+            if current.in_place:
+                _write(current, current.path, scene, audio, telemetry, fs, bits)
+        for current in files:
+            _check_replaceable(current.dest)
+        for current, temp in zip(files, list(temps), strict=True):
+            os.replace(temp, current.dest)
+            temps.remove(temp)
+            renamed.append(current)
+    except BaseException as e:
+        left = []
+        for temp in temps:
+            try:
+                os.unlink(temp)
+            except FileNotFoundError:
+                pass
+            except OSError:  # its directory turned read-only
+                left.append(temp)
+        for d in reversed(made):  # only the empty ones go: an output renamed into one stays
+            with contextlib.suppress(OSError):
+                os.rmdir(d)
+        spectrogram_error = isinstance(e, Exception) and current.option == "--spectrogram"
+        if not (isinstance(e, OSError) or spectrogram_error):
+            raise
+        reason = str(e) if isinstance(e, OSError) else f"{type(e).__name__}: {e}"
+        kept = "".join(f"; {out.path} was written" for out in renamed)
+        kept += "".join(f"; {temp} could not be removed" for temp in left)
+        parser.error(f"argument {current.option}: cannot write {current.path}: {reason}{kept}")
 
 
 def main(argv: list[str] | None = None) -> int:

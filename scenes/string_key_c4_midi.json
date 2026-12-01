@@ -1,0 +1,7 @@
+{
+  "schema": "pm-scene/1",
+  "name": "string_key_c4_midi",
+  "description": "M2: the C4 key of string_key_c4 for --midi renders. It has no scripted events, so only the MIDI file's note-ons for note 60 strike it (pmrender drops and reports other notes), and the render lasts to the last MIDI event plus tail_s.",
+  "assembly": { "type": "string_key", "note": 60, "unison": 1 },
+  "render": { "tail_s": 3.0, "channels": 2 }
+}

@@ -24,8 +24,19 @@
             "required": ["note"],
             "properties": {
               "type": true,
-              "note": { "type": "integer", "minimum": 21, "maximum": 108 },
-              "unison": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "note": {
+                "type": "integer",
+                "minimum": 21,
+                "maximum": 108,
+                "description": "MIDI note of the key (A0 = 21 ... C8 = 108). Before M3 a scene plays one key: events for other notes, scripted or from --midi, are dropped (pmrender reports them)."
+              },
+              "unison": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3,
+                "default": 1,
+                "description": "Strings per key. A scene without it renders 1 string, not the 1-3 of the piano table (pmcore.default_piano_key)."
+              },
               "precision": { "enum": ["float", "double"] },
               "output_gain": { "type": "number", "exclusiveMinimum": 0 },
               "string": { "type": "object" },
@@ -57,7 +68,7 @@
     },
     "events": {
       "type": "array",
-      "description": "Scripted events, merged with --midi input.",
+      "description": "Scripted events, merged with --midi input. A string_key scene plays only assembly.note: events for other notes are dropped (pmrender reports them). For MIDI renders, use a scene without scripted strikes, such as scenes/string_key_c4_midi.json.",
       "items": {
         "type": "object",
         "required": ["time_s", "type"],

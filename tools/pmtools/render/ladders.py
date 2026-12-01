@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -85,6 +86,36 @@ def aliasing_comparison(note: int, velocity: int, fs: int, seconds: float = 0.5)
     }
 
 
+def loudness_or_none(x: np.ndarray, fs: int) -> float | None:
+    """Integrated loudness [LUFS], or None when BS.1770's -70 LUFS absolute gate drops every
+    400 ms block: loudness_lufs gives -inf then (C7 at velocity 10), and json.dumps wrote
+    that as -Infinity, which is not JSON."""
+    lufs = F.loudness_lufs(x, fs)
+    return lufs if math.isfinite(lufs) else None
+
+
+def features_json(summary: dict) -> str:
+    """summary as strict JSON (RFC 8259): a non-finite number raises ValueError instead of
+    being written as NaN or -Infinity, which jq, JSON.parse and other strict parsers reject."""
+    return json.dumps(summary, indent=2, allow_nan=False)
+
+
+def features_table(rows: list[dict]) -> list[str]:
+    """The feature table in Markdown, one line per take; a gated loudness reads 'gated'."""
+    lines = [
+        "| note | vel | v [m/s] | contact [ms] | F peak [N] | peak [dBFS] | LUFS | centroid [Hz] |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for r in rows:
+        lufs = "gated" if r["lufs"] is None else f"{r['lufs']:.1f}"
+        lines.append(
+            f"| {r['note']} | {r['velocity']} | {r['hammer_speed_mps']:.2f} "
+            f"| {r['contact_ms']:.2f} | {r['peak_force_n']:.1f} | {r['peak_dbfs']:.1f} "
+            f"| {lufs} | {r['centroid_hz']:.0f} |"
+        )
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--out", type=Path, default=Path("artifacts/m2"))
@@ -108,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
                 "contact_ms": 1e3 * F.contact_duration(tel["force"], int(tel["fs"])),
                 "peak_force_n": float(np.max(tel["force"])),
                 "peak_dbfs": float(20 * np.log10(np.max(np.abs(x)))),
-                "lufs": F.loudness_lufs(x, fs),
+                "lufs": loudness_or_none(x, fs),  # None (null): below the absolute gate
                 "centroid_hz": F.spectral_centroid(F.normalize_loudness(x, fs), fs, 0.0, 1.0),
                 "newton_failures": int(tel["newton_failures"][0]),
             }
@@ -146,18 +177,9 @@ def main(argv: list[str] | None = None) -> int:
 
     aliasing = [aliasing_comparison(n, 127, fs) for n in (60, 96)]
     summary = {"fs": fs, "takes": table, "aliasing_1x_vs_2x": aliasing}
-    (out / "features.json").write_text(json.dumps(summary, indent=2))
+    (out / "features.json").write_text(features_json(summary))
 
-    lines = [
-        "| note | vel | v [m/s] | contact [ms] | F peak [N] | peak [dBFS] | LUFS | centroid [Hz] |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for r in table:
-        lines.append(
-            f"| {r['note']} | {r['velocity']} | {r['hammer_speed_mps']:.2f} "
-            f"| {r['contact_ms']:.2f} | {r['peak_force_n']:.1f} | {r['peak_dbfs']:.1f} "
-            f"| {r['lufs']:.1f} | {r['centroid_hz']:.0f} |"
-        )
+    lines = features_table(table)
     (out / "features.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     for a in aliasing:

@@ -7,6 +7,7 @@ tempo map. Note on with velocity 0 is reported as note off.
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,7 +64,8 @@ def _read_varlen(buf: bytes, pos: int) -> tuple[int, int]:
 
 def read_midi(path: str | Path) -> MidiFile:
     """Read a format 0 or 1 file. Raises MidiError for anything else or a malformed or
-    truncated file, and OSError when the file cannot be read."""
+    truncated file (a chunk, an event or a meta or sysex length that runs past its track
+    or the file), and OSError when the file cannot be read."""
     blob = Path(path).read_bytes()
     try:
         return _parse_midi(blob)
@@ -73,11 +75,27 @@ def read_midi(path: str | Path) -> MidiFile:
         raise MidiError(f"{path}: {e}") from None
 
 
+def _within(stop: int, end: int, what: str, start: int, where: str) -> None:
+    """Raise MidiError unless what, from byte start to stop, ends by byte end of where. A
+    meta event whose 4-byte length ran past its track swallowed the rest of the track:
+    every later note was dropped without an error."""
+    if stop > end:
+        raise MidiError(
+            f"truncated or malformed MIDI file: {what} at byte {start} runs past the end of "
+            f"{where} (byte {end})"
+        )
+
+
 def _parse_midi(blob: bytes) -> MidiFile:
     """The events of an SMF in blob. Raises MidiError (read_midi adds the file name)."""
     if blob[:4] != b"MThd":
         raise MidiError("not a Standard MIDI File")
     hlen = struct.unpack(">I", blob[4:8])[0]
+    if hlen < 6:  # format, track count and division would be read from the next chunk
+        raise MidiError(
+            f"truncated or malformed MIDI file: header length {hlen} is shorter than its 6 "
+            "bytes of fields"
+        )
     fmt, ntracks, division = struct.unpack(">HHH", blob[8:14])
     if fmt not in (0, 1):
         raise MidiError(f"SMF format {fmt} is not supported")
@@ -91,16 +109,19 @@ def _parse_midi(blob: bytes) -> MidiFile:
     tempos: list[tuple[int, int]] = [(0, 500_000)]  # (tick, microseconds per quarter)
     pos = 8 + hlen
     order = 0
-    for _ in range(ntracks):
+    for track in range(ntracks):
         if blob[pos : pos + 4] != b"MTrk":
             raise MidiError(f"expected MTrk at byte {pos}")
         tlen = struct.unpack(">I", blob[pos + 4 : pos + 8])[0]
         p = pos + 8
         end = p + tlen
+        _within(end, len(blob), f"track {track} ({tlen} bytes)", pos, "the file")
         tick = 0
         status = 0
         while p < end:
+            start = p
             delta, p = _read_varlen(blob, p)
+            _within(p + 1, end, "the event", start, "its track")
             tick += delta
             b = blob[p]
             if b & 0x80:
@@ -111,6 +132,7 @@ def _parse_midi(blob: bytes) -> MidiFile:
             if status == 0xFF:  # meta event
                 mtype = blob[p]
                 mlen, p = _read_varlen(blob, p + 1)
+                _within(p + mlen, end, f"a meta event of {mlen} bytes", start, "its track")
                 if mtype == 0x51 and mlen == 3:
                     tempos.append((tick, int.from_bytes(blob[p : p + 3], "big")))
                 p += mlen
@@ -120,6 +142,7 @@ def _parse_midi(blob: bytes) -> MidiFile:
                 continue
             if status in (0xF0, 0xF7):  # sysex: skip
                 slen, p = _read_varlen(blob, p)
+                _within(p + slen, end, f"a sysex event of {slen} bytes", start, "its track")
                 p += slen
                 status = 0
                 continue
@@ -143,6 +166,7 @@ def _parse_midi(blob: bytes) -> MidiFile:
                     raw.append((tick, order, CONTROL, ch, d1, d2))
                 elif hi == 0xE0:
                     raw.append((tick, order, PITCH_BEND, ch, d1 | (d2 << 7), 0))
+            _within(p, end, "the event", start, "its track")
             order += 1
         pos = end
 
@@ -190,7 +214,13 @@ def write_midi(
     path: str | Path, events: list[MidiEvent], ticks_per_quarter: int = 960, tempo_us: int = 500_000
 ) -> None:
     """Write a format-0 file at a fixed tempo (used to make test and ladder inputs). Raises
-    ValueError for an event before 0 s, or one more than VARLEN_MAX ticks after the last."""
+    ValueError for an event at a time that is not finite (inf raised OverflowError from
+    round()), before 0 s, or more than VARLEN_MAX ticks after the last event."""
+    for ev in events:
+        if not math.isfinite(ev.time_s):
+            raise ValueError(
+                f"event time {ev.time_s} s is not finite, outside the MIDI variable-length range"
+            )
     sec_per_tick = tempo_us / (1e6 * ticks_per_quarter)
     track = bytearray()
     track += _varlen(0) + b"\xff\x51\x03" + tempo_us.to_bytes(3, "big")

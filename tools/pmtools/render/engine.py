@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
-from .scene import COUPLING_FIELDS, SceneError, SceneEvent, frame_index
+from .scene import COUPLING_FIELDS, UNISON_DEFAULT, SceneError, SceneEvent, frame_index
 
 Renderer = Callable[
     [dict, Sequence[SceneEvent], int, float, int], tuple[np.ndarray, dict[str, np.ndarray]]
@@ -94,11 +94,12 @@ def _apply_overrides(
 def build_string_key_spec(assembly: dict, fs: int):
     """StringKeySpec from the per-key defaults plus the scene's overrides. Raises
     SceneError for an override that is not a field of its group (coupling takes only
-    COUPLING_FIELDS) or that the binding refuses."""
+    COUPLING_FIELDS) or that the binding refuses. A scene without unison gets
+    UNISON_DEFAULT (1) strings, not the 1-3 of the piano table default_piano_key fills in."""
     import pmcore
 
     spec = pmcore.default_piano_key(int(assembly["note"]), float(fs))
-    spec.unison = int(assembly.get("unison", 1))
+    spec.unison = int(assembly.get("unison", UNISON_DEFAULT))
     if "output_gain" in assembly:
         spec.output_gain = float(assembly["output_gain"])
     if "string" in assembly:
@@ -117,6 +118,20 @@ def build_string_key_spec(assembly: dict, fs: int):
     if "coupling" in assembly:
         _apply_overrides(spec, assembly["coupling"], "$.assembly.coupling", COUPLING_FIELDS)
     return spec
+
+
+def unplayed_notes(scene: dict, events: Iterable[SceneEvent]) -> list[SceneEvent]:
+    """The strikes and note-ons (velocity above 0) the scene's assembly does not play: a
+    string_key scene plays one key before M3, its assembly.note, and _render_string_key
+    skips the others. A silence scene plays nothing by design, so none of its events count."""
+    if scene["assembly"]["type"] != "string_key":
+        return []
+    note = int(scene["assembly"]["note"])
+    return [
+        e
+        for e in events
+        if e.note != note and (e.kind == "strike" or (e.kind == "note_on" and e.velocity > 0))
+    ]
 
 
 TELEMETRY_CHANNELS = (
@@ -163,7 +178,7 @@ def _render_string_key(
     for ev in events:
         advance(frame_index(ev.time_s, fs))
         if ev.note != note:
-            continue  # another key's event: a scene plays one key before M3
+            continue  # another key's event: a scene plays one key before M3 (unplayed_notes)
         if ev.kind == "strike" and ev.speed_mps is not None:
             speed_mps = float(ev.speed_mps)
             struck = key.strike(speed_mps)
