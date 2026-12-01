@@ -80,12 +80,17 @@ TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {
   REQUIRE(q.init(arena, 15) == pm::Status::ok);
   REQUIRE(q.capacity() == 15);
   REQUIRE(q.push(7));
+  int v = 0;
+  REQUIRE(q.pop(v));
+  REQUIRE(v == 7);
+  // Head and tail are both 1 now, so the re-init must reset each of them: with tail reset
+  // and head left at 1, push writes through the empty span (mask 0: next = 0 != head);
+  // with head reset and tail left at 1, pop reads from it.
   // A re-init on the rest of the arena fails (1024 ints need 4096 bytes). The old init kept
   // the stale mask, head and tail: push wrote through the empty span and pop read from it.
   REQUIRE(q.init(arena, 1000) == pm::Status::out_of_memory);
   REQUIRE(q.capacity() == 0);
   REQUIRE_FALSE(q.push(42));
-  int v = 0;
   REQUIRE_FALSE(q.pop(v));
   // Capacities near the size_t range are out_of_memory: capacity + 1 used to wrap (a queue
   // of 1 for SIZE_MAX), or the doubling overflowed into an endless loop.

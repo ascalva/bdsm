@@ -56,8 +56,8 @@ class ModalBank {
   }
 
   /// Carve the bank from the arena. Also resets every sleep setting and state (sleep
-  /// disabled, unlocked, awake), so a re-initialized bank starts fresh. fs must be finite
-  /// and positive.
+  /// disabled, unlocked, awake), so a re-initialized bank starts fresh. The sample rate
+  /// fs_hz must be finite and positive.
   ///
   /// The bank is initialized() only once init has returned ok. Every failure
   /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
@@ -66,12 +66,12 @@ class ModalBank {
   /// refuses the bank, a Cluster that already holds it returns not_ready from its next
   /// prepare(), prepare() does nothing, and free_pass, apply and control_tick touch no
   /// memory.
-  Status init(Arena& arena, int modes, int ports, double fs) noexcept {
+  Status init(Arena& arena, int modes, int ports, double fs_hz) noexcept {
     reset_uninitialized();
-    if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs > 0.0) || !std::isfinite(fs))
+    if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs_hz > 0.0) || !std::isfinite(fs_hz))
       return Status::invalid_argument;
-    fs_ = fs;
-    T_ = 1.0 / fs;
+    fs_ = fs_hz;
+    T_ = 1.0 / fs_hz;
     half_T_ = static_cast<T>(0.5 * T_);
     hold_ticks_ = hold_ticks_for(kDefaultHoldS);
     const auto n = static_cast<std::size_t>(modes);

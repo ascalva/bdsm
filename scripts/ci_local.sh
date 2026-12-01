@@ -2,9 +2,11 @@
 # Run the CI jobs (.github/workflows/ci.yml) that a macOS dev machine can run, each in its
 # own build tree, with the same presets and flags as the workflow:
 #   scripts/ci_local.sh [job...]
+#   scripts/ci_local.sh -h | --help      (this text)
 #   jobs: lint apple gcc asan rtsan double universal embedded python python-double bench
 #         fuzz-full
 #   default: lint apple gcc asan rtsan double universal python python-double
+#   Every job name is checked before anything runs: an unknown one exits 2.
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
 #   apple      build-test dev entries (linux-clang, linux-gcc, windows-msvc): dev preset, -Werror
@@ -26,12 +28,36 @@
 # FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_BENCHMARK (pre-fetched sources,
 # passed to every configure when set, for offline builds).
 set -uo pipefail
+
+usage() { # the header comment above, without its '#' marks
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+known_job() {
+  case "$1" in
+    lint | apple | gcc | asan | rtsan | double | universal | embedded | python | python-double | bench | fuzz-full) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Arguments first, before the script changes directory or creates anything.
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) usage; exit 0 ;;
+  esac
+done
+JOBS=("$@")
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan double universal python python-double)
+for job in "${JOBS[@]}"; do
+  if ! known_job "$job"; then
+    echo "unknown job '$job' (scripts/ci_local.sh --help lists the jobs); nothing was run" >&2
+    exit 2
+  fi
+done
+
 cd "$(dirname "$0")/.." || exit 1
 
 LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 GCC="${GCC_CXX:-g++-16}"
-JOBS=("$@")
-[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan double universal python python-double)
 
 CFG=""
 for var in FETCHCONTENT_SOURCE_DIR_CATCH2 FETCHCONTENT_SOURCE_DIR_BENCHMARK; do
@@ -77,7 +103,7 @@ for job in "${JOBS[@]}"; do
       run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j 8 && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
       run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j 8 && ctest --test-dir build/fuzz-full --output-on-failure --no-tests=error -L fuzz-full" ;;
-    *) echo "unknown job $job"; exit 2 ;;
+    *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above
   esac
 done
 

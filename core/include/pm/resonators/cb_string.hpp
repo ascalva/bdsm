@@ -43,20 +43,20 @@ class CBString {
   /// returned ok. Every failure leaves the string and its bank uninitialized (no interior
   /// ports, no bank ports), also after an earlier successful init, so Cluster::add_string
   /// refuses it and prepare() returns not_ready. An invalid argument (interior_ports
-  /// outside [0, kMaxInterior], modes < 1, fs not finite and positive) touches no arena
-  /// memory.
-  Status init(Arena& arena, int modes, int interior_ports, double fs) noexcept {
+  /// outside [0, kMaxInterior], modes < 1, the sample rate fs_hz not finite and positive)
+  /// touches no arena memory.
+  Status init(Arena& arena, int modes, int interior_ports, double fs_hz) noexcept {
     initialized_ = false;
     pi_ = 0;
     psi_ = {};
     G_ = {};
     ftilde_ = {};
-    // The bank validates modes and fs, and is handed no ports for an interior count out of
-    // range, so it refuses that as well: each invalid argument resets the bank too.
+    // The bank validates modes and fs_hz, and is handed no ports for an interior count out
+    // of range, so it refuses that as well: each invalid argument resets the bank too.
     const bool interior_ok = interior_ports >= 0 && interior_ports <= kMaxInterior;
-    if (Status s = bank_.init(arena, modes, interior_ok ? interior_ports + 1 : 0, fs); s != Status::ok)
+    if (Status s = bank_.init(arena, modes, interior_ok ? interior_ports + 1 : 0, fs_hz); s != Status::ok)
       return s;
-    T_ = 1.0 / fs;
+    T_ = 1.0 / fs_hz;
     m_bb_ = k_bb_ = schur_mass_ = residual_mass_ = Z_ = R0_ = 0.0;
     reset_boundary();
     const auto pi = static_cast<std::size_t>(interior_ports > 0 ? interior_ports : 1);
@@ -66,7 +66,7 @@ class CBString {
     if (arena.failed()) {
       // The bank fitted but the boundary arrays did not. Forget the bank as well: an init
       // with no ports leaves it uninitialized without touching the arena.
-      (void)bank_.init(arena, 0, 0, fs);
+      (void)bank_.init(arena, 0, 0, fs_hz);
       psi_ = {};
       G_ = {};
       ftilde_ = {};
@@ -86,9 +86,9 @@ class CBString {
   [[nodiscard]] int beta_port() const noexcept { return pi_; }
 
   /// Boundary mass M_bb [kg] and static stiffness K_bb [N/m] of the constraint mode.
-  void set_boundary(double m_bb, double k_bb) noexcept {
-    m_bb_ = m_bb;
-    k_bb_ = k_bb;
+  void set_boundary(double m_bb_kg, double k_bb_n_per_m) noexcept {
+    m_bb_ = m_bb_kg;
+    k_bb_ = k_bb_n_per_m;
   }
   /// Constraint-mode shape psi at interior port i (x_i / L for a string).
   void set_psi(int i, double psi) noexcept { psi_[static_cast<std::size_t>(i)] = psi; }
