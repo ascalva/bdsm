@@ -148,7 +148,7 @@ double log_uniform(std::mt19937_64& rng, double lo, double hi) {
 }
 
 constexpr int kMaxFuzzBanks = 4;
-constexpr int kMaxFuzzPorts = 16;  // ModalBank::kMaxPorts: the generic kernels (P > 4) run too
+constexpr int kMaxFuzzPorts = 16;  // of ModalBank::kMaxPorts (32): the generic kernels (P > 4) run too
 constexpr int kMaxFuzzStrings = 3;
 constexpr int kMaxFuzzContacts = 3;
 

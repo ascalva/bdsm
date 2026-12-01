@@ -802,8 +802,9 @@ TEST_CASE("a failed init leaves the bank uninitialized", "[mode][arena]") {
     int modes, ports;
     double fs;
   };
-  for (const Bad b : {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, 17, 48000.0}, Bad{4, 2, -1.0},
-                      Bad{4, 2, std::nan("")}, Bad{4, 2, std::numeric_limits<double>::infinity()}}) {
+  for (const Bad b :
+       {Bad{0, 2, 48000.0}, Bad{4, 0, 48000.0}, Bad{4, pm::ModalBank<float>::kMaxPorts + 1, 48000.0},
+        Bad{4, 2, -1.0}, Bad{4, 2, std::nan("")}, Bad{4, 2, std::numeric_limits<double>::infinity()}}) {
     INFO("modes " << b.modes << ", ports " << b.ports << ", fs " << b.fs);
     arena->reset();
     REQUIRE(bank.init(*arena, 4, 2, 48000.0) == pm::Status::ok);

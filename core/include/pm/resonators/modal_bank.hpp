@@ -48,7 +48,7 @@ class StringLayout;
 template <class T>
 class ModalBank {
  public:
-  static constexpr int kMaxPorts = 16;
+  static constexpr int kMaxPorts = 32;  // a two-axis bridge: 16 segments x (vertical, horizontal)
 
   ModalBank() noexcept = default;
   ModalBank(const ModalBank&) = delete;
