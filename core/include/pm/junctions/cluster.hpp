@@ -186,46 +186,32 @@ class Cluster {
     return ab > cd ? ab : cd;
   }
 
-  static std::size_t required_bytes(const Capacity& c) noexcept {
-    const auto P = static_cast<std::size_t>(c.ports);
-    const auto J = static_cast<std::size_t>(c.junctions);
-    const auto C = static_cast<std::size_t>(c.contacts);
-    const auto H = static_cast<std::size_t>(c.host_ports);
-    const auto B = static_cast<std::size_t>(c.banks);
-    const auto S = static_cast<std::size_t>(c.strings);
-    const auto mx = max4(P, J, C, H);
-    std::size_t bytes = Arena::bytes_for<ModalBank<T>*>(B) + Arena::bytes_for<StringSlot>(S) +
-                        Arena::bytes_for<PortSlot>(P) + Arena::bytes_for<JunctionSlot>(J) +
-                        Arena::bytes_for<ContactSlot>(C) +
-                        Arena::bytes_for<Term>(static_cast<std::size_t>(c.terms)) +
-                        Arena::bytes_for<HostSlot>(B) + Arena::bytes_for<int>(H) +
-                        Arena::bytes_for<double>(B * kMaxBankPorts) * 2 +  // bank ext, bank efforts
-                        Arena::bytes_for<double>(S * kMaxBankPorts) * 2;   // string ext, string efforts
-    bytes += Arena::bytes_for<double>(P * P);                              // Yeff
-    bytes += Arena::bytes_for<double>(J * J);                              // A (factored)
-    bytes += Arena::bytes_for<double>(C * J) * 2;                          // W, K
-    bytes += Arena::bytes_for<double>(C * C);                              // B
-    bytes += Arena::bytes_for<double>(H * H) * 3;                          // Y_H, M, MY blocks
-    bytes += Arena::bytes_for<double>(H) * 6;                              // Z_H, rhs, R0H, Delta0, Delta, ge
-    bytes += Arena::bytes_for<double>(P) * 4;                              // phi, f_start, f_end, e_S
-    bytes += Arena::bytes_for<double>(J) * 3;                              // lambda, rhs, frel
-    bytes += Arena::bytes_for<double>(C) * 4;                              // F, a, dd_free, scratch
-    bytes += Arena::bytes_for<double>(mx * mx) + Arena::bytes_for<int>(mx);  // prepare scratch
+  /// The most banks, and the most strings, a cluster takes: a solver port stores its owner's
+  /// index in 16 bits (bank 32768 became owner -32768, and prepare() indexed banks_ with it).
+  static constexpr int kMaxOwners = std::numeric_limits<std::int16_t>::max();
 
-    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
-    // and the flags of contacts live once this step.
-    bytes += Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<double>(C * C) + Arena::bytes_for<int>(C) * 3;
-    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces, row
-    // regularizations, the best candidate; basic and rigid-row flags; candidate efforts and
-    // the gross-work port map.
-    bytes += Arena::bytes_for<double>(C * C) + Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<int>(C) * 2;
-    bytes += Arena::bytes_for<double>(P) + Arena::bytes_for<int>(P);
-    return bytes;
+  /// Whether init takes capacity c on a target whose std::size_t holds at most size_max (a
+  /// parameter so that a 64-bit host can check a 32-bit target's bound): every count
+  /// non-negative, banks and strings at most kMaxOwners, and every element count of init's
+  /// storage (products such as ports^2 doubles for the effective admittance), every byte
+  /// count and their sum at most size_max. With a 32-bit size_t, 65536 ports wrapped to an
+  /// empty block and 65537 to one of 1 MB, which prepare() then indexed as 2^32 doubles.
+  static constexpr bool capacity_fits(
+      const Capacity& c, std::size_t size_max = std::numeric_limits<std::size_t>::max()) noexcept {
+    return storage_bytes(c, size_max).ok;
+  }
+
+  /// The arena bytes init needs for capacity c, or SIZE_MAX for a capacity it refuses
+  /// (capacity_fits is false).
+  static constexpr std::size_t required_bytes(const Capacity& c) noexcept {
+    const ByteSum sum = storage_bytes(c, std::numeric_limits<std::size_t>::max());
+    return sum.ok ? sum.total : std::numeric_limits<std::size_t>::max();
   }
 
   /// Carve the cluster from the arena: a new, empty cluster (no components, nothing
   /// prepared, every counter at zero). The sample rate fs_hz must be finite and positive and
-  /// every capacity non-negative.
+  /// every capacity non-negative, and the capacity one the cluster can hold (capacity_fits:
+  /// at most kMaxOwners banks and strings, and storage whose size std::size_t can count).
   ///
   /// The cluster is initialized() only once init has returned ok. Every failure
   /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
@@ -234,9 +220,7 @@ class Cluster {
   /// -1, prepare() returns not_ready, and step() does nothing.
   Status init(Arena& arena, const Capacity& cap, double fs_hz) noexcept {
     reset_uninitialized();
-    if (!(fs_hz > 0.0) || !std::isfinite(fs_hz) || cap.banks < 0 || cap.strings < 0 || cap.ports < 0 ||
-        cap.junctions < 0 || cap.contacts < 0 || cap.terms < 0 || cap.host_ports < 0)
-      return Status::invalid_argument;
+    if (!(fs_hz > 0.0) || !std::isfinite(fs_hz) || !capacity_fits(cap)) return Status::invalid_argument;
     fs_ = fs_hz;
     T_ = 1.0 / fs_hz;
     const auto P = static_cast<std::size_t>(cap.ports);
@@ -594,6 +578,81 @@ class Cluster {
   }
 
  private:
+  // A sum of arena byte counts that stops (ok false) once a count, a product of counts, a
+  // byte count or the sum would pass max.
+  struct ByteSum {
+    std::size_t limit = 0;
+    std::size_t total = 0;
+    bool ok = true;
+    // `times` blocks of a * b objects of U, each rounded up to the arena's alignment.
+    template <class U>
+    constexpr void add(std::size_t a, std::size_t b = 1, std::size_t times = 1) noexcept {
+      if (!ok || (b != 0 && a > limit / b) || a * b > (limit - (Arena::kAlign - 1)) / sizeof(U)) {
+        ok = false;
+        return;
+      }
+      const std::size_t block = Arena::bytes_for<U>(a * b);
+      if (block != 0 && times > (limit - total) / block) {
+        ok = false;
+        return;
+      }
+      total += times * block;
+    }
+  };
+
+  // Everything init carves for capacity c, in its order, counted against size_max.
+  static constexpr ByteSum storage_bytes(const Capacity& c, std::size_t size_max) noexcept {
+    ByteSum s{size_max, 0, size_max >= Arena::kAlign};
+    if (c.banks < 0 || c.strings < 0 || c.ports < 0 || c.junctions < 0 || c.contacts < 0 || c.terms < 0 ||
+        c.host_ports < 0 || c.banks > kMaxOwners || c.strings > kMaxOwners) {
+      s.ok = false;
+      return s;
+    }
+    const auto P = static_cast<std::size_t>(c.ports);
+    const auto J = static_cast<std::size_t>(c.junctions);
+    const auto C = static_cast<std::size_t>(c.contacts);
+    const auto H = static_cast<std::size_t>(c.host_ports);
+    const auto B = static_cast<std::size_t>(c.banks);
+    const auto S = static_cast<std::size_t>(c.strings);
+    const auto mx = max4(P, J, C, H);
+    const auto bp = static_cast<std::size_t>(kMaxBankPorts);
+    s.template add<ModalBank<T>*>(B);
+    s.template add<StringSlot>(S);
+    s.template add<PortSlot>(P);
+    s.template add<JunctionSlot>(J);
+    s.template add<ContactSlot>(C);
+    s.template add<Term>(static_cast<std::size_t>(c.terms));
+    s.template add<HostSlot>(B);
+    s.template add<int>(H);
+    s.template add<double>(B, bp, 2);  // bank ext, bank efforts
+    s.template add<double>(S, bp, 2);  // string ext, string efforts
+    s.template add<double>(P, P);      // Yeff
+    s.template add<double>(J, J);      // A (factored)
+    s.template add<double>(C, J, 2);   // W, K
+    s.template add<double>(C, C);      // B
+    s.template add<double>(H, H, 3);   // Y_H, M, MY blocks
+    s.template add<double>(H, 1, 6);   // Z_H, rhs, R0H, Delta0, Delta, ge
+    s.template add<double>(P, 1, 4);   // phi, f_start, f_end, e_S
+    s.template add<double>(J, 1, 3);   // lambda, rhs, frel
+    s.template add<double>(C, 1, 4);   // F, a, dd_free, scratch
+    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
+    // and the flags of contacts live once this step.
+    s.template add<double>(C, 1, 5);
+    s.template add<double>(C, C);
+    s.template add<int>(C, 1, 3);
+    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces, row
+    // regularizations, the best candidate; basic and rigid-row flags; candidate efforts and
+    // the gross-work port map.
+    s.template add<double>(C, C);
+    s.template add<double>(C, 1, 5);
+    s.template add<int>(C, 1, 2);
+    s.template add<double>(P);
+    s.template add<int>(P);
+    s.template add<double>(mx, mx);  // prepare scratch
+    s.template add<int>(mx);
+    return s;
+  }
+
   struct StringSlot {
     CBString<T>* s = nullptr;
     int host = -1;

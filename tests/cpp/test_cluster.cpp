@@ -1101,3 +1101,96 @@ TEST_CASE("T3 balance holds through sleep and wake in a cluster", "[cluster][sle
   CHECK(sleeps[1] >= 2);               // and slept again after ringing down
   CHECK(cl.newton_failures() == 0);
 }
+
+// tools D0: Cluster::init checked only that each capacity was non-negative. Products of
+// capacities (ports^2 doubles for the effective admittance, and as many for prepare's scratch)
+// were formed in std::size_t before Arena::alloc saw them: where size_t has 32 bits (the
+// Cortex-M7 target), 65536 ports wrapped to an empty block and 65537 to one of 1 MB, init
+// returned ok, and prepare() wrote the effective admittance megabytes past it. And a solver port
+// stores its owner in 16 bits: a port on bank 32768 got owner -32768, which prepare() used as an
+// index. init now refuses both before it touches the arena, and required_bytes returns SIZE_MAX.
+TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D0)", "[cluster][arena]") {
+  using Cl = pm::Cluster<double>;
+  constexpr std::size_t kSizeMax = std::numeric_limits<std::size_t>::max();
+  constexpr std::size_t kSize32 = 0xFFFFFFFFu;  // SIZE_MAX of a 32-bit target
+  const double fs = 48000.0;
+  const Cl::Capacity small{
+      .banks = 1, .strings = 1, .ports = 2, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 1};
+  CHECK(Cl::capacity_fits(small));
+  CHECK(Cl::capacity_fits(small, kSize32));
+  CHECK(Cl::required_bytes(small) < 64 * 1024);
+  // Ports: 65536 and 65537 need 2^32 doubles or more, which a 32-bit size_t cannot count (a
+  // 64-bit one can); about 16 000 is the most it holds. On a 64-bit host, 1 518 500 250 ports
+  // need 8 (2^61 + 3.6e7) bytes for the effective admittance, which wrap past 2^64 to 291 MB, and
+  // INT_MAX ports pass 2^64 bytes as well.
+  constexpr int kWrapping64 = 1518500250;
+  for (const int ports : {65536, 65537, 16500, kWrapping64, std::numeric_limits<int>::max()}) {
+    INFO(ports << " ports");
+    Cl::Capacity cap = small;
+    cap.ports = ports;
+    CHECK_FALSE(Cl::capacity_fits(cap, kSize32));
+    if constexpr (sizeof(std::size_t) >= 8) {
+      const bool counted = ports < kWrapping64;
+      CHECK(Cl::capacity_fits(cap) == counted);
+      if (counted)
+        CHECK(Cl::required_bytes(cap) >
+              16 * static_cast<std::size_t>(ports) * static_cast<std::size_t>(ports));
+      else
+        CHECK(Cl::required_bytes(cap) == kSizeMax);
+    }
+  }
+  Cl::Capacity many_ports = small;
+  many_ports.ports = 16000;
+  CHECK(Cl::capacity_fits(many_ports, kSize32));
+  // Banks and strings: at most 32767 each (kMaxOwners).
+  for (const bool strings : {false, true}) {
+    INFO((strings ? "strings" : "banks"));
+    Cl::Capacity cap = small;
+    (strings ? cap.strings : cap.banks) = Cl::kMaxOwners;
+    CHECK(Cl::capacity_fits(cap));
+    CHECK(Cl::capacity_fits(cap, kSize32));
+    (strings ? cap.strings : cap.banks) = Cl::kMaxOwners + 1;
+    CHECK_FALSE(Cl::capacity_fits(cap));
+    CHECK(Cl::required_bytes(cap) == kSizeMax);
+  }
+  CHECK(Cl::kMaxOwners == 32767);
+  // init refuses such a capacity before it touches the arena, and the cluster stays
+  // uninitialized, also after an earlier successful init.
+  pm::HeapArena arena(Cl::required_bytes(small) + 64 * 1024 * 1024);
+  Cl cl;
+  Cl::Capacity banks = small;
+  banks.banks = 32768;
+  Cl::Capacity ports = small;
+  ports.ports = std::numeric_limits<int>::max();
+  Cl::Capacity negative = small;
+  negative.terms = -1;
+  for (const Cl::Capacity& bad : {banks, ports, negative}) {
+    arena.reset();
+    REQUIRE(cl.init(arena, small, fs) == pm::Status::ok);
+    const std::size_t used = arena.used();
+    CHECK(cl.init(arena, bad, fs) == pm::Status::invalid_argument);
+    CHECK(arena.used() == used);
+    CHECK_FALSE(cl.initialized());
+    CHECK(Cl::required_bytes(bad) == kSizeMax);
+  }
+  // The largest owner index works: 32767 banks (one bank added again and again), a solver port
+  // on the last of them, whose effective admittance is that bank's.
+  pmtest::OwnedBank<double> body(1, 1, fs);
+  pm::ModeCoeffs mc;
+  REQUIRE(pm::design_rigid_body(0.01, fs, mc) == pm::Status::ok);
+  body.bank.set_mode(0, mc);
+  body.bank.set_weight(0, 0, 1.0);
+  Cl::Capacity widest = small;
+  widest.banks = Cl::kMaxOwners;
+  widest.strings = 0;
+  pm::HeapArena wide(Cl::required_bytes(widest));
+  REQUIRE(cl.init(wide, widest, fs) == pm::Status::ok);
+  int added = 0;
+  for (int b = 0; b < Cl::kMaxOwners; ++b) added += cl.add_bank(&body.bank) == b ? 1 : 0;
+  CHECK(added == Cl::kMaxOwners);
+  CHECK(cl.add_bank(&body.bank) == -1);
+  const int port = cl.bank_port(Cl::kMaxOwners - 1, 0);
+  REQUIRE(port == 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  CHECK(cl.effective_admittance(port, port) == body.bank.Y0(0, 0));
+}
