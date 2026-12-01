@@ -71,10 +71,12 @@ struct ContactState {
   /// F < 0), or it could close this step.
   bool active = false;
   /// The cluster's contact solve met the tolerance this step (the joint residual with every
-  /// contact's final force); true for a contact outside the active set. False on a step
-  /// whose solve failed, where the forces are a fallback's: the passive scalar bracket end
-  /// when one contact is live, otherwise a candidate whose passivity was checked (the
-  /// Gauss-Seidel sweeps', the freeze's or the glue's; ADR-0001 5.4).
+  /// contact's final force, or with one contact a converged scalar solve, whose result can
+  /// miss that tolerance by a little where kappa nears 1e6: ADR-0001 5.4); true for a
+  /// contact outside the active set. False on a step whose solve failed, where the forces
+  /// are a fallback's: the passive scalar bracket end when one contact is live, otherwise a
+  /// candidate whose passivity was checked (the Gauss-Seidel sweeps', the freeze's or the
+  /// glue's; ADR-0001 5.4).
   bool converged = true;
   // The contact's scalar problem with the other contacts' final forces (diagnostics):
   // solve_contact(law, start_compression, free_increment, half_T_b, T, warm_start)
