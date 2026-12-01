@@ -12,6 +12,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The jobs only read the repository. Artifact uploads and the ccache cache use the runner's
+# own runtime token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
+# Third-party actions are pinned by full commit SHA, with the release in a trailing comment
+# (gh api repos/<owner>/<repo>/commits/<tag> --jq .sha), so a moved tag cannot change CI
+# without a commit here.
+
 # CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
 # CMake reads it from the environment even for project()'s compiler check, so a job
 # without ccache would fail at configure time.
@@ -20,7 +29,8 @@ env:
   UV_PYTHON: "3.12"
 
 # bash -eo pipefail on every OS: a command that fails inside a pipe (cmake | tee,
-# wget | bash, git ls-files | xargs) fails its step instead of taking the last command's status.
+# git ls-files | xargs, sha256sum -c after echo) fails its step instead of taking the last
+# command's status.
 defaults:
   run:
     shell: bash
@@ -29,8 +39,8 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install clang-tidy and ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
       - name: clang-format (pinned wheel)
@@ -61,14 +71,14 @@ jobs:
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         if: runner.os != 'Windows'
         with:
           key: ${{ matrix.name }}
       - name: MSVC developer environment (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
       - name: Install ninja (Linux)
@@ -98,8 +108,8 @@ jobs:
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: asan
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
@@ -112,14 +122,25 @@ jobs:
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: rtsan
+      # From apt.llvm.org's repository, with no script run as root. apt trusts the repository's
+      # key for this repository only (signed-by), and only after the key file matches its
+      # pinned SHA-256 (fingerprint 6084 F3CF 814B 57C1 CF12 EFD5 15CF 4D18 AF4F 7421, as
+      # apt.llvm.org lists it). libclang-rt-20-dev holds the sanitizer runtimes.
       - name: Install clang 20 (RealtimeSanitizer)
         run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build lsb-release wget software-properties-common gnupg
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 20
+          key="$RUNNER_TEMP/llvm-snapshot.gpg.key"
+          curl -fsSL --retry 3 -o "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $key" | sha256sum -c -
+          sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/apt.llvm.org.gpg "$key"
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-20 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev
       # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
       - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
@@ -130,8 +151,8 @@ jobs:
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: double
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
@@ -142,12 +163,12 @@ jobs:
   embedded-m7:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
       - run: cmake --preset embedded-m7
       - name: Build and size report
         run: cmake --build --preset embedded-m7 2>&1 | tee embedded-size.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded-size
           path: embedded-size.txt
@@ -162,8 +183,8 @@ jobs:
     # 6-hour default.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build
@@ -173,7 +194,7 @@ jobs:
         run: |
           uv run pmrender scenes/silence.json --out artifacts/silence.wav
           uv run python -m pmtools.render.reference --out artifacts/reference
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: renders-${{ matrix.os }}
           path: artifacts/
@@ -186,8 +207,8 @@ jobs:
     env:
       UV_PROJECT_ENVIRONMENT: build/venv-double
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Build pmcore with PM_DOUBLE
@@ -200,8 +221,8 @@ jobs:
   bench:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_TESTS=OFF
       - run: cmake --build --preset release --target pm_bench
@@ -212,7 +233,7 @@ jobs:
         # nothing, as now: no bench/baseline.json is committed yet. On a dedicated runner,
         # PM_BENCH_STRICT=1 fails it on a regression above 15% or on an empty comparison.
         run: uv run --no-project python bench/compare.py bench/baseline.json bench.json --threshold 0.15
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bench
           path: bench.json
@@ -223,7 +244,7 @@ jobs:
     # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon).
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_BENCH=OFF
       - run: cmake --build --preset release
