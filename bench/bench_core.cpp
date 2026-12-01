@@ -1,10 +1,14 @@
-// Core benchmarks: modal bank throughput, piano-scale bridge cluster, contact solve.
+// Core benchmarks: modal bank throughput, piano-scale bridge cluster, linear junctions,
+// contact solve and the multi-contact fallback.
 //   items_per_second on BM_ModalBank = mode-steps per second; divide by 48000 for
 //   "modes per sample per core" at 48 kHz (PROGRESS.md).
 // Derived counters (checked against the measured time by bench/check_counters.py):
 //   modes_per_sample_48k  modes one core can run at 48 kHz = modes / (48000 * time per sample)
 //   core_share_48k        share of one core a 48 kHz stream needs = 48000 * time per sample
+//   core_share_96k        the same for a 96 kHz stream = 96000 * time per sample
+//   fallback_share        steps that failed and took the multi-contact fallback, per step
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -14,6 +18,7 @@
 #include "pm/junctions/contact.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
@@ -22,10 +27,11 @@ namespace {
 constexpr double kFs = 48000.0;
 constexpr double kPi = 3.14159265358979323846;
 
-// 48000 * (time per sample). A rate counter divides its value by the measured time and
-// kInvert flips the result, so the value is the number of samples rendered over 48000.
-benchmark::Counter core_share_48k(const benchmark::State& state, double samples_per_iteration) {
-  return benchmark::Counter(static_cast<double>(state.iterations()) * samples_per_iteration / 48000.0,
+// rate_hz * (time per sample): the share of one core a stream at rate_hz needs. A rate
+// counter divides its value by the measured time and kInvert flips the result, so the
+// value is the number of samples rendered over rate_hz.
+benchmark::Counter core_share(const benchmark::State& state, double samples_per_iteration, double rate_hz) {
+  return benchmark::Counter(static_cast<double>(state.iterations()) * samples_per_iteration / rate_hz,
                             benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
 
@@ -134,9 +140,132 @@ void BM_PianoScaleCluster(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * modes);
   state.counters["modes"] = static_cast<double>(modes);
-  state.counters["core_share_48k"] = core_share_48k(state, 1.0);  // one iteration = one sample
+  state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
 BENCHMARK(BM_PianoScaleCluster<float>)->Args({230, 48})->Args({230, 96})->Unit(benchmark::kMicrosecond);
+
+// Linear junctions sized like DESIGN.md's 16-segment bridge: a board bank with 16 ports
+// joined port by port to four bridge banks (4 ports each) by 16 junction rows, rigid or
+// spring-damper. prepare() factors the 16 x 16 junction matrix; every sample solves
+// lambda0 = A^-1 (C phi - r) with it and applies the junction efforts (ADR-0001 6). No
+// strings, no contacts.
+template <class T>
+struct JunctionScale {
+  static constexpr int kPieces = 4;
+  static constexpr int kPiecePorts = 4;
+  static constexpr int kRows = kPieces * kPiecePorts;  // one row per board port
+  static constexpr double kSpringNPerM = 1e5;
+  static constexpr double kDamperKgPerS = 2.0;
+
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::ModalBank<T> board;
+  pm::ModalBank<T> pieces[kPieces];
+  pm::Cluster<T> cluster;
+  pm::Status status = pm::Status::ok;
+
+  // The first `rigid` rows are rigid, the rest spring-dampers.
+  JunctionScale(int rigid, int board_modes, int piece_modes) {
+    typename pm::Cluster<T>::Capacity cap{.banks = 1 + kPieces,
+                                          .strings = 0,
+                                          .ports = 2 * kRows,
+                                          .junctions = kRows,
+                                          .contacts = 0,
+                                          .terms = 2 * kRows,
+                                          .host_ports = 0};
+    std::size_t bytes =
+        pm::ModalBank<T>::required_bytes(board_modes, kRows) + pm::Cluster<T>::required_bytes(cap);
+    bytes += static_cast<std::size_t>(kPieces) * pm::ModalBank<T>::required_bytes(piece_modes, kPiecePorts);
+    arena = std::make_unique<pm::HeapArena>(bytes + 4096);
+    (void)board.init(*arena, board_modes, kRows, kFs);
+    for (int n = 0; n < board_modes; ++n) {
+      pm::ModeCoeffs c;
+      (void)pm::design_resonant_mode(50.0 + 5.0 * n, 20.0, 2.0, kFs, c);
+      board.set_mode(n, c);
+      for (int s = 0; s < kRows; ++s) board.set_weight(s, n, std::sin((n + 1) * 0.37 * (s + 1)));
+    }
+    for (int i = 0; i < kPieces; ++i) {
+      (void)pieces[i].init(*arena, piece_modes, kPiecePorts, kFs);
+      for (int n = 0; n < piece_modes; ++n) {
+        pm::ModeCoeffs c;
+        (void)pm::design_resonant_mode(120.0 + 37.0 * n + 11.0 * i, 8.0, 0.05, kFs, c);
+        pieces[i].set_mode(n, c);
+        for (int p = 0; p < kPiecePorts; ++p) pieces[i].set_weight(p, n, std::sin((n + 1) * 0.53 * (p + 1)));
+      }
+    }
+    (void)cluster.init(*arena, cap, kFs);
+    const int b = cluster.add_bank(&board);
+    for (int i = 0; i < kPieces; ++i) {
+      const int ib = cluster.add_bank(&pieces[i]);
+      for (int p = 0; p < kPiecePorts; ++p) {
+        const int row = i * kPiecePorts + p;
+        const pm::Term terms[2] = {{cluster.bank_port(b, row), 1.0}, {cluster.bank_port(ib, p), -1.0}};
+        const int j = row < rigid ? cluster.add_rigid(terms)
+                                  : cluster.add_spring_damper(terms, kSpringNPerM, kDamperKgPerS);
+        if (j < 0) status = pm::Status::invalid_argument;
+      }
+    }
+    if (status == pm::Status::ok) status = cluster.prepare();
+    for (int n = 0; n < board_modes; ++n) board.set_state(n, 0.0, 1e-3 * std::cos(n));
+    for (auto& piece : pieces)
+      for (int n = 0; n < piece_modes; ++n) piece.set_state(n, 0.0, 1e-3 * std::sin(n));
+  }
+  [[nodiscard]] std::int64_t modes() const {
+    std::int64_t m = board.modes();
+    for (const auto& piece : pieces) m += piece.modes();
+    return m;
+  }
+};
+
+// Args: rigid rows (the rest of the 16 are spring-dampers), board modes, modes per bridge
+// bank. 300 / 48 is the bridge (its board as in BM_PianoScaleCluster); 16 / 4 leaves
+// little but the junction solve. One iteration = one sample.
+template <class T>
+void BM_JunctionCluster(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  JunctionScale<T> js(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)),
+                      static_cast<int>(state.range(2)));
+  if (js.status != pm::Status::ok) {
+    state.SkipWithError("the junction cluster did not prepare");
+    return;
+  }
+  const std::int64_t modes = js.modes();
+  for (auto _ : state) {
+    js.cluster.template step<false>();
+    benchmark::DoNotOptimize(js.board.flow_end(0));
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * modes);
+  state.counters["modes"] = static_cast<double>(modes);
+  state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
+}
+BENCHMARK(BM_JunctionCluster<float>)
+    ->Args({16, 300, 48})
+    ->Args({0, 300, 48})
+    ->Args({8, 300, 48})
+    ->Args({16, 16, 4})
+    ->Args({0, 16, 4});
+
+// The control-rate path DESIGN.md keeps inline for the bridge: one spring-damper changes
+// and prepare() refactors the 16 x 16 junction matrix (and rebuilds the admittances). Arg:
+// board modes; 16 spring-damper rows, 48 modes per bridge bank. One iteration = one change.
+template <class T>
+void BM_JunctionPrepare(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  JunctionScale<T> js(0, static_cast<int>(state.range(0)), 48);
+  if (js.status != pm::Status::ok) {
+    state.SkipWithError("the junction cluster did not prepare");
+    return;
+  }
+  int changes = 0;
+  for (auto _ : state) {
+    const double k = (changes & 1) ? 1.1 * JunctionScale<T>::kSpringNPerM : JunctionScale<T>::kSpringNPerM;
+    (void)js.cluster.set_spring_damper(changes % JunctionScale<T>::kRows, k, JunctionScale<T>::kDamperKgPerS);
+    pm::Status st = js.cluster.prepare();
+    benchmark::DoNotOptimize(st);
+    ++changes;
+  }
+  if (!js.cluster.prepared()) state.SkipWithError("a re-prepare failed");
+}
+BENCHMARK(BM_JunctionPrepare<float>)->Arg(300)->Unit(benchmark::kMicrosecond);
 
 void BM_ContactSolveWarm(benchmark::State& state) {
   const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
@@ -150,6 +279,74 @@ void BM_ContactSolveWarm(benchmark::State& state) {
   }
 }
 BENCHMARK(BM_ContactSolveWarm);
+
+// A failing multi-contact step (ADR-0001 5.4 and question 23): 8 walls of 0.1-0.8 MN at
+// 1 mm on a 0.14 mg body at 96 kHz, pushed by 100 N whose sign flips every 100 samples
+// (the third review's walls scene). Nearly every step's joint Newton misses within its 16
+// evaluations and takes the checked fallback: Gauss-Seidel sweeps, then the freeze. One
+// iteration = one step; the scene restarts from the same state every 2000 steps, so the
+// work per step does not drift with the run's length. core_share_96k above 1 means a step
+// takes longer than the 10.4 us period; fallback_share is the share of steps that failed
+// (check_counters.py requires at least 0.5, so this keeps timing the fallback).
+template <class T>
+void BM_ContactFallback(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  constexpr double rate_hz = 96000.0;
+  constexpr int walls = 8;
+  constexpr int episode_steps = 2000;
+  constexpr double push_n = 100.0;
+  const typename pm::Cluster<T>::Capacity cap{.banks = 1,
+                                              .strings = 0,
+                                              .ports = 1,
+                                              .junctions = 0,
+                                              .contacts = walls,
+                                              .terms = walls,
+                                              .host_ports = 0};
+  pm::HeapArena arena(pm::ModalBank<T>::required_bytes(1, 1) + pm::Cluster<T>::required_bytes(cap) + 4096);
+  pm::ModalBank<T> body;
+  pm::Cluster<T> cl;
+  pm::ModeCoeffs mc;
+  bool ok = body.init(arena, 1, 1, rate_hz) == pm::Status::ok &&
+            pm::design_rigid_body(1.4e-7, rate_hz, mc) == pm::Status::ok &&
+            cl.init(arena, cap, rate_hz) == pm::Status::ok;
+  if (ok) {
+    body.set_mode(0, mc);
+    body.set_weight(0, 0, 1.0);
+    const int port = cl.bank_port(cl.add_bank(&body), 0);
+    const double alphas[walls] = {3.86, 1.0, 1.5, 3.47, 3.0, 1.2, 2.5, 3.3};
+    for (int w = 0; w < walls; ++w) {  // walls on both sides: rows +1 and -1
+      const pm::Term row[1] = {{port, w % 2 == 0 ? 1.0 : -1.0}};
+      ok = ok &&
+           cl.add_contact(row, pm::ContactLaw::from_reference(1e5 * (1.0 + w), 1e-3, alphas[w], 0.0)) >= 0;
+    }
+    ok = ok && cl.prepare() == pm::Status::ok;
+  }
+  if (!ok) {
+    state.SkipWithError("the walls scene did not prepare");
+    return;
+  }
+  auto restart = [&] {
+    for (int w = 0; w < walls; ++w) cl.set_contact_compression(w, 1e-4 * (w % 3 == 0 ? 1.0 : -0.5));
+    body.set_state(0, 0.0, 0.1);
+  };
+  restart();
+  const std::uint64_t failed_before = cl.newton_failures();
+  int k = 0;
+  for (auto _ : state) {
+    if (k == episode_steps) {
+      restart();
+      k = 0;
+    }
+    cl.external_bank_effort(0, 0, (k / 100) % 2 == 0 ? -push_n : push_n);
+    cl.template step<false>();
+    benchmark::DoNotOptimize(body.flow_end(0));
+    ++k;
+  }
+  state.counters["core_share_96k"] = core_share(state, 1.0, rate_hz);  // one iteration = one step
+  state.counters["fallback_share"] = benchmark::Counter(
+      static_cast<double>(cl.newton_failures() - failed_before), benchmark::Counter::kAvgIterations);
+}
+BENCHMARK(BM_ContactFallback<float>)->Unit(benchmark::kMicrosecond);
 
 }  // namespace
 
@@ -178,7 +375,7 @@ void BM_StringKey(benchmark::State& state) {
     benchmark::DoNotOptimize(block[47]);
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
-  state.counters["core_share_48k"] = core_share_48k(state, 48.0);  // one iteration = one block
+  state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
 }
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
 }  // namespace
