@@ -30,17 +30,20 @@ class Arena {
     return (n * sizeof(T) + kAlign - 1) / kAlign * kAlign;
   }
 
-  /// n value-initialized (zeroed) objects, 64-byte aligned.
+  /// n value-initialized (zeroed) objects, 64-byte aligned. A request larger than the space
+  /// left fails, also one whose byte count n sizeof(T) would overflow std::size_t (it used
+  /// to wrap to a small block and hand out n objects past its end).
   template <class T>
   std::span<T> alloc(std::size_t n) noexcept {
     static_assert(std::is_trivially_destructible_v<T>, "arena objects are never destroyed");
     static_assert(alignof(T) <= kAlign);
     if (n == 0) return {};
-    const std::size_t need = bytes_for<T>(n);
-    if (base_ == nullptr || used_ + need > capacity_) {
+    const std::size_t left = capacity_ - used_;  // used_ <= capacity_ always
+    if (base_ == nullptr || n > left / sizeof(T) || bytes_for<T>(n) > left) {
       failed_ = true;
       return {};
     }
+    const std::size_t need = bytes_for<T>(n);
     std::byte* p = base_ + used_;
     used_ += need;
     T* first = reinterpret_cast<T*>(p);

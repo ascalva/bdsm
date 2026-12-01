@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <type_traits>
 
@@ -19,15 +20,21 @@ class SpscQueue {
  public:
   SpscQueue() noexcept = default;
 
-  /// Capacity is rounded up to a power of two; one slot stays empty.
+  /// Capacity is rounded up to a power of two; one slot stays empty. A failed init, also a
+  /// re-init, leaves an empty queue of capacity 0: push and pop return false and touch no
+  /// memory. A capacity of a quarter of the address space or more is out_of_memory.
   Status init(Arena& arena, std::size_t capacity) noexcept {
-    std::size_t n = 2;
-    while (n < capacity + 1) n <<= 1;
-    slots_ = arena.alloc<T>(n);
-    if (slots_.empty()) return Status::out_of_memory;
-    mask_ = n - 1;
+    slots_ = {};
+    mask_ = 0;
     head_.store(0, std::memory_order_relaxed);
     tail_.store(0, std::memory_order_relaxed);
+    if (capacity >= (std::numeric_limits<std::size_t>::max() >> 2)) return Status::out_of_memory;
+    std::size_t n = 2;
+    while (n < capacity + 1) n <<= 1;
+    const std::span<T> slots = arena.alloc<T>(n);
+    if (slots.empty()) return Status::out_of_memory;
+    slots_ = slots;
+    mask_ = n - 1;
     return Status::ok;
   }
 

@@ -58,6 +58,43 @@ TEST_CASE("spsc queue preserves order and reports full and empty", "[rt]") {
   REQUIRE_FALSE(q.pop(v));
 }
 
+TEST_CASE("arena refuses a request whose byte count overflows", "[rt]") {
+  pm::HeapArena arena(4096);
+  // n sizeof(double) wraps to 8 bytes: the old check handed out n doubles in 64 bytes, and
+  // zeroing them ran off the block.
+  const std::size_t wraps = std::numeric_limits<std::size_t>::max() / sizeof(double) + 2;
+  REQUIRE(arena.alloc<double>(wraps).empty());
+  REQUIRE(arena.failed());
+  REQUIRE(arena.used() == 0);
+  arena.reset();
+  // Exactly the space left fits; one more byte does not.
+  REQUIRE(arena.alloc<double>(4096 / sizeof(double)).size() == 4096 / sizeof(double));
+  REQUIRE_FALSE(arena.failed());
+  REQUIRE(arena.alloc<char>(1).empty());
+  REQUIRE(arena.failed());
+}
+
+TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {
+  pm::HeapArena arena(4096);
+  pm::SpscQueue<int> q;
+  REQUIRE(q.init(arena, 15) == pm::Status::ok);
+  REQUIRE(q.capacity() == 15);
+  REQUIRE(q.push(7));
+  // A re-init on the rest of the arena fails (1024 ints need 4096 bytes). The old init kept
+  // the stale mask, head and tail: push wrote through the empty span and pop read from it.
+  REQUIRE(q.init(arena, 1000) == pm::Status::out_of_memory);
+  REQUIRE(q.capacity() == 0);
+  REQUIRE_FALSE(q.push(42));
+  int v = 0;
+  REQUIRE_FALSE(q.pop(v));
+  // Capacities near the size_t range are out_of_memory: capacity + 1 used to wrap (a queue
+  // of 1 for SIZE_MAX), or the doubling overflowed into an endless loop.
+  REQUIRE(q.init(arena, std::numeric_limits<std::size_t>::max()) == pm::Status::out_of_memory);
+  REQUIRE(q.init(arena, std::numeric_limits<std::size_t>::max() / 2) == pm::Status::out_of_memory);
+  REQUIRE(q.capacity() == 0);
+  REQUIRE_FALSE(q.push(42));
+}
+
 TEST_CASE("denormal guard flushes subnormal results", "[rt]") {
   volatile float tiny = std::numeric_limits<float>::min();  // smallest normal
   {
