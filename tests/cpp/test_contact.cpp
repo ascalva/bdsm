@@ -324,6 +324,9 @@ struct FzRun {
   /// The smallest per-contact F dd - (V(d+) - V(d)) on a failed step over the step scale (the
   /// audit's measure, from the discrete-gradient force: potentials lose these digits here).
   double min_work_failed = 0.0;
+  /// The same with each contact's rounding floor added (run_fuzz_scene): what the fallback's
+  /// check of the predicted work guarantees at the actual motion, on every platform.
+  double min_margin_failed = 0.0;
   double worst_excess = 0.0;  ///< T4's double bound
   /// Failed steps on which a contact held by the rigid junction (its row a multiple of the
   /// junction's: no force moves it) missed its own law, F = Phi(d, d + dd_free), by more than
@@ -416,6 +419,32 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
     r.worst_excess = std::fmax(r.worst_excess, (ea - e0 - work) / allowed);
     if (cl.newton_failures() != counted) {
       r.min_work_failed = std::fmin(r.min_work_failed, au.contact_actual_dissipated_min / scale);
+      // The fallback checks each candidate's work at the motion the solver predicts, dd =
+      // free_increment - half_T_b F. The audit measures it at the banks' actual motion. The two
+      // differ by the prediction's rounding, which a junction amplifies: where it cancels most
+      // of a row's own admittance sum_k coeff_k^2 Y0_k (amplification A = that over B_cc), B
+      // and the free increment keep only eps A of their size. dd then carries up to eps A
+      // (|free_increment| + |half_T_b F|), and the work F dd - (V(d+) - V(d)) up to
+      // (|F| + |F_el| + |Phi|) times that (16 times, for margin). In scene 497 (a k = 3e26 wall
+      // on a 2.5 ug body tied to a 0.76 kg one: A = 3e8) the floor reaches 6e-5 of the step
+      // scale; the compiler's rounding (FMA contraction, libm) decides how much of it shows,
+      // up to 3e-6 so far. The freeze's energy-creating mutants leave -1.1e-3 there.
+      for (int c = 0; c < nc; ++c) {
+        const pm::ContactState& st = cl.contact_state(c);
+        double own = 0.0;
+        for (const FzTerm& t : sc.contacts[static_cast<std::size_t>(c)].terms)
+          if (t.port >= 0) own += t.coeff * t.coeff * banks[static_cast<std::size_t>(t.port)]->bank.Y0(0, 0);
+        const double b_cc = 2.0 * fs * st.half_T_b;
+        const double amp = std::fmax(1.0, own / std::fmax(b_cc, 1e-300 + 1e-12 * own));
+        const double d0 = st.start_compression;
+        const double d1 = st.compression;
+        const pm::ContactLaw::Eval ev = cl.contact_law(c).eval(d0, d1, 1.0 / fs);
+        const double w = (st.force - ev.fe) * (d1 - d0);
+        const double ddd =
+            16.0 * kEpsD * amp * (std::fabs(st.free_increment) + std::fabs(st.half_T_b * st.force));
+        const double floor = (std::fabs(st.force) + std::fabs(ev.fe) + std::fabs(ev.phi)) * ddd;
+        r.min_margin_failed = std::fmin(r.min_margin_failed, (w + floor) / scale);
+      }
       for (int c = 0; c < nc; ++c)
         if (on_rigid_row(sc, c)) {
           const pm::ContactState& st = cl.contact_state(c);
@@ -1094,8 +1123,9 @@ TEST_CASE("damped stiff chains settle: the fallback keeps the laws' damping (con
 // fallback force is checked before it is taken. The last three scenes catch freezes that are
 // wrong but still checked (regularization 1e-9 in 298; rigid rows put into the LCP in 276 and
 // 300367, where they created energy): those fail the check and fall to the glue or to no
-// verified candidate. The work floor -1e-7 is the banks' rounding of a 2.5 ug body tied to a
-// 0.8 kg one and pushed with 1.6e10 N (497: -1.5e-8).
+// verified candidate. The work is judged with its rounding floor (run_fuzz_scene): the
+// predicted motion's rounding, which the rigid junction amplifies 3e8-fold in 497 (a 2.5 ug
+// body tied to a 0.76 kg one, pushed with 1.6e10 N).
 TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (contact-freeze D1, D3)",
           "[contact]") {
   const FzScene scenes[] = {
@@ -1313,12 +1343,16 @@ TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (conta
     const FzRun r = run_fuzz_scene(sc, 2000);
     INFO("scene " << sc.seed << ": " << r.failures << " failed steps (" << r.sweeps << " sweeps, "
                   << r.freezes << " freezes, " << r.glues << " glues, " << r.unverified
-                  << " unverified), worst work " << r.min_work_failed << " of the step scale, excess "
-                  << r.worst_excess << " of T4's bound");
+                  << " unverified), worst work " << r.min_work_failed << " of the step scale ("
+                  << r.min_margin_failed << " with the measurement floor), excess " << r.worst_excess
+                  << " of T4's bound");
     CHECK(r.finite);
     CHECK(r.failures > 100);
     CHECK(r.worst_excess < 1.0);
-    CHECK(r.min_work_failed > -1e-7);
+    // Passive within T4's double check (-1e-9 of the step scale) once the rounding floor is
+    // added; the raw measure in scene 497 is -6e-9 (Apple clang), -7e-7 (gcc 16), -1e-6
+    // (clang 23) or -3e-6 (x86_64).
+    CHECK(r.min_margin_failed > -1e-9);
     // A contact held by the rigid junction keeps its law in the fallback (497: 3 such rows).
     CHECK(r.rigid_misses == 0);
     if (sc.seed == 497) CHECK(r.rigid_rows == 3);
@@ -1733,13 +1767,17 @@ TEST_CASE(
     WARN("review fuzz scene 481's freeze LCP among " << n << " contacts: " << pivots << " pivots in " << us
                                                      << " us");
   }
-  // Without the regularization's scale the method cycles on index 2: the repeated basis stops
-  // it at its 7th pivot (-2) instead of the budget (-1, after 2^20 pivots here).
+  // Without the regularization's scale the method cycles on index 2 where rounding makes it
+  // (arm64 with FMA contraction): the repeated basis stops it at its 7th pivot (-2) instead of
+  // the budget (-1, after 2^20 pivots here). Rounded without FMA (x86_64), the same problem
+  // does not cycle and solves in 6 pivots.
   std::vector<double> z(k8), L(k8 * k8), r(k8);
   std::vector<int> basic(k8), idx(k8);
   int m = 0;
-  CHECK(pm::lcp_least_index(k8, M8, nullptr, q8, kTol, 1 << 20, z.data(), basic.data(), idx.data(), m,
-                            L.data(), r.data()) == -2);
+  const int unregularized = pm::lcp_least_index(k8, M8, nullptr, q8, kTol, 1 << 20, z.data(), basic.data(),
+                                                idx.data(), m, L.data(), r.data());
+  INFO("without the regularization's scale: " << unregularized);
+  CHECK((unregularized == -2 || (unregularized >= 0 && unregularized <= 8)));
   // A budget below the pivots it needs ends it with -1.
   const std::vector<double> reg8(k8, kReg);
   CHECK(pm::lcp_least_index(k8, M8, reg8.data(), q8, kTol, 2, z.data(), basic.data(), idx.data(), m, L.data(),
