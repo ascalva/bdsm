@@ -73,3 +73,16 @@ loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRE
 | `tests/cpp`, `tests/python` | Catch2 and pytest suites |
 | `bench/` | Google Benchmark |
 | `artifacts/` | renders for listening (gitignored) |
+
+## License
+
+Copyright (C) 2026 the pm-engine contributors.
+
+pm-engine is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version (SPDX
+`AGPL-3.0-or-later`). It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+The plugins will link JUCE 8, which they use under its AGPLv3 option.

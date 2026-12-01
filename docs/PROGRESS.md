@@ -454,7 +454,8 @@ ADR-0001 section 9 has 23. Questions 1-7 and 18-19 below came out of the M2 revi
 
 **Answered on 2026-12-01** (ADR-0001 section 10): accepting ADR-0001 as written settles 3-7,
 9, 15 and 16 as implemented; 2, 10, 11, 12 and 18 are answered below; 14 was answered
-before. Still open: 1 (M4), 8 and 13 (M10), 17 (hardware), 19, and 20 (new).
+before. Still open: 1 (M4), 8 and 13 (M10), 17 (hardware) and 19; 20 (new) is answered
+below.
 
 1. **Tuning (your requirement: flexible and configurable).** Tuning comes in M4 (DESIGN.md
    "Tuning"), and you asked that it be flexible and configurable:
@@ -629,6 +630,8 @@ before. Still open: 1 (M4), 8 and 13 (M10), 17 (hardware), 19, and 20 (new).
     distributed under the AGPLv3 with its source. The JUCE-free core and tools can carry
     their own license: the AGPLv3 too, or a permissive one if the engine should be
     embeddable anywhere. Choose before the repository goes public.
+    - **Decided:** the AGPLv3 everywhere (core, tools and plugins), as AGPL-3.0-or-later.
+      The text is in LICENSE, from gnu.org (34 523 bytes).
 
 ---
 
