@@ -6,7 +6,7 @@ listen to. Newest first. Machine for all numbers: Apple M2 Pro, macOS 27, Apple 
 
 Branch `milestone/m0-m2` holds M0-M2 and the fixes from four adversarial review rounds.
 `main` holds only the brief and CLAUDE.md. Both are pushed to the private GitHub repository
-`ascalva/pm-engine`. The latest GitHub Actions run passed all 14 jobs on 3f9d5ee (see "CI
+`ascalva/pm-engine`. The latest GitHub Actions run passed all 14 jobs on ad46daa (see "CI
 status").
 
 ---
@@ -417,6 +417,7 @@ round-4 table).
 | 1 | 741f96d (before the fixes) | 8 passed, 6 failed: lint, python (both OSes), bench and embedded-m7 at configure ('ccache: not found', as conf15 predicted); windows-msvc (no Visual Studio 2022 on windows-2025) |
 | 2 | de55400 | 12 of 13 passed. windows-msvc compiled the core and every test but one under MSVC 14.52, then failed on C4459: a local kPi in string_modes.hpp hid a test's global |
 | 3 | 3f9d5ee | 14 of 14 passed, windows-msvc and the new python-double included (fuzz-full runs nightly only) |
+| 4 | ad46daa (after rounds 3 and 4) | 14 of 14 passed in 11 min: the first real run of the round-3/4 code on Linux (gcc, clang), Windows MSVC and Intel macOS, of the SHA-pinned actions, and of the new clang 20 install for RTSan. fuzz-full runs nightly only, once ci.yml is on main |
 
 ---
 
