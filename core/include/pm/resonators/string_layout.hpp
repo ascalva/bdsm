@@ -30,11 +30,15 @@
 // and each inert slot adds an exact zero to its lane (0 * dv with dv = -0.0, finite; a lane
 // that starts at +0.0 can never become -0.0, so adding a zero of either sign leaves it as it
 // is). The hybrid terms, the beta effort and the audit use the same functions as the per-bank
-// path (CBString::hybrid_terms, CBString::beta_effort, ModalBank::step_audit). So a cluster
-// stepped through its runs is bit-identical to one stepped string by string, its audit
-// included; no summation order changes, and tests/cpp/test_string_layout.cpp checks it
-// bitwise. A non-finite effort on a string makes its padding NaN as well (0 * inf), which only
-// matters where its own modes are non-finite already.
+// path (CBString::hybrid_terms, CBString::beta_effort, ModalBank::step_audit), and an audited
+// apply is the one out-of-line kernels::apply_modes_audited both paths call (its dissipation
+// is an ordered double sum, which a vectorizer may fuse in one caller and not in another).
+// Equal expressions round equally wherever they are inlined because contraction into FMAs is
+// decided per expression (clang) or off (GCC: pm_fp_rules). So a cluster stepped through its
+// runs is bit-identical to one stepped string by string, its audit included; no summation
+// order changes, and tests/cpp/test_string_layout.cpp checks it bitwise on every build. A
+// non-finite effort on a string makes its padding NaN as well (0 * inf), which only matters
+// where its own modes are non-finite already.
 //
 // Anticipated M3 work (not implemented here; ADR-0002 designs it):
 // - String sleep: a sleeping string's segment is skipped. Both kernels take a per-segment
@@ -49,8 +53,8 @@
 //   coefficients and half step h (from its own sample rate), and a run is a range of
 //   segments with one port count; a sub-stepped run would be a run whose segments share the
 //   rate multiplier k, advanced k times per host step by a kernel variant, with the coupling
-//   ADR-0002 defines. The mode columns are an array of columns, so a variant that needs
-//   extra per-mode columns (a k-step response, say) adds them here.
+//   ADR-0002 defines. The mode columns are carved in one place (init, required_bytes), so a
+//   variant that needs extra per-mode columns (a k-step response, say) adds them there.
 
 #include <cmath>
 #include <cstddef>
