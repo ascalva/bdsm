@@ -321,12 +321,16 @@ struct FzScene {
 struct FzRun {
   bool finite = true;
   std::uint64_t failures = 0, sweeps = 0, freezes = 0, glues = 0, unverified = 0;
-  /// The smallest per-contact F dd - (V(d+) - V(d)) on a failed step over the step scale (the
-  /// audit's measure, from the discrete-gradient force: potentials lose these digits here).
+  /// The smallest per-contact F dd - (V(d+) - V(d)) on a failed step that took a checked
+  /// candidate, over the step scale (the audit's measure, from the discrete-gradient force:
+  /// potentials lose these digits here).
   double min_work_failed = 0.0;
   /// The same with each contact's rounding floor added (run_fuzz_scene): what the fallback's
   /// check of the predicted work guarantees at the actual motion, on every platform.
   double min_margin_failed = 0.0;
+  /// The smallest per-contact work on a step where no candidate passed the check, over the step
+  /// scale: the least negative candidate is taken there, bounded by nothing but T4's bound.
+  double min_work_unverified = 0.0;
   double worst_excess = 0.0;  ///< T4's double bound
   /// Failed steps on which a contact held by the rigid junction (its row a multiple of the
   /// junction's: no force moves it) missed its own law, F = Phi(d, d + dd_free), by more than
@@ -397,6 +401,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
   const double e0 = cl.energy();
   double work = 0.0, gross = 0.0, prev_gross = 0.0;
   std::uint64_t counted = 0;
+  std::uint64_t unverified = 0;
   for (int k = 0; k < steps; ++k) {
     const double sign = sc.alternate != 0 && (k / sc.period) % 2 == 1 ? -1.0 : 1.0;
     for (int b = 0; b < nb; ++b)
@@ -417,7 +422,11 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
     prev_gross = au.gross_work;
     const double allowed = 1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * kEpsD * gross + 1e-300;
     r.worst_excess = std::fmax(r.worst_excess, (ea - e0 - work) / allowed);
-    if (cl.newton_failures() != counted) {
+    const bool took_unverified = cl.contact_unverified() != unverified;
+    unverified = cl.contact_unverified();
+    if (took_unverified)
+      r.min_work_unverified = std::fmin(r.min_work_unverified, au.contact_actual_dissipated_min / scale);
+    if (cl.newton_failures() != counted && !took_unverified) {
       r.min_work_failed = std::fmin(r.min_work_failed, au.contact_actual_dissipated_min / scale);
       // The fallback checks each candidate's work at the motion the solver predicts, dd =
       // free_increment - half_T_b F. The audit measures it at the banks' actual motion. The two
@@ -445,6 +454,8 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
         const double floor = (std::fabs(st.force) + std::fabs(ev.fe) + std::fabs(ev.phi)) * ddd;
         r.min_margin_failed = std::fmin(r.min_margin_failed, (w + floor) / scale);
       }
+    }
+    if (cl.newton_failures() != counted) {
       for (int c = 0; c < nc; ++c)
         if (on_rigid_row(sc, c)) {
           const pm::ContactState& st = cl.contact_state(c);
@@ -1344,14 +1355,17 @@ TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (conta
     INFO("scene " << sc.seed << ": " << r.failures << " failed steps (" << r.sweeps << " sweeps, "
                   << r.freezes << " freezes, " << r.glues << " glues, " << r.unverified
                   << " unverified), worst work " << r.min_work_failed << " of the step scale ("
-                  << r.min_margin_failed << " with the measurement floor), excess " << r.worst_excess
-                  << " of T4's bound");
+                  << r.min_margin_failed << " with the measurement floor; " << r.min_work_unverified
+                  << " unverified), excess " << r.worst_excess << " of T4's bound");
     CHECK(r.finite);
     CHECK(r.failures > 100);
     CHECK(r.worst_excess < 1.0);
-    // Passive within T4's double check (-1e-9 of the step scale) once the rounding floor is
-    // added; the raw measure in scene 497 is -6e-9 (Apple clang), -7e-7 (gcc 16), -1e-6
-    // (clang 23) or -3e-6 (x86_64).
+    // Every checked candidate is passive within T4's double check (-1e-9 of the step scale) once
+    // the rounding floor is added: at worst -5.3e-13 in these scenes on Apple clang arm64,
+    // g++-16, clang 23 (Debug, ASan) and x86_64 without FMA. The raw measure in scene 497 is
+    // -6.3e-7, -4.6e-7, -4.6e-7 and -2.9e-6 there. A step where no candidate passed takes the
+    // least negative one, bounded by T4's bound alone (497: 2 such steps on Apple clang, at
+    // -2.6e-7 raw; 15 on x86_64).
     CHECK(r.min_margin_failed > -1e-9);
     // A contact held by the rigid junction keeps its law in the fallback (497: 3 such rows).
     CHECK(r.rigid_misses == 0);
@@ -1359,6 +1373,175 @@ TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (conta
     // Every failed step took a checked force (104425's unverified steps sit at -1e-12 to -1e-9
     // of the scale, the precision of its predicted motion).
     if (sc.seed != 104425) CHECK(r.glues + r.unverified <= r.failures / 20);
+  }
+}
+
+// contact D3: the fallback's check itself (its tolerance kPassiveTol, its scale, and that the
+// freeze is checked at all) had no test that fails without it. Five scenes of the review's
+// passivity fuzz without a junction (omega_c T of 1-1e4), whose first steps fail and take a
+// candidate that the check decides. In 299, 383, 467 and 817 the gross work of the pushes
+// (2e2-3e13 N) dwarfs the stored energy, and the first sweeps' margins lie between -1e-9 and
+// -1e-12 of the step scale: a 1e-9 tolerance, or a scale that counts the gross work 1000 times,
+// takes one of them and ends T4's double bound 4e2-1.2e4 times over within two steps (here the
+// worst excess is 2e-3 of it). In 285 (k up to 3.5e20 at 192 kHz) the freeze of step 3 fails
+// the check and the glue is taken (worst contact work -6e-14 of the scale); taken unchecked, the
+// freeze's worst contact does -1.0e-8 of it. On Apple clang arm64, g++-16, clang 23 (Debug, ASan)
+// and x86_64 without FMA the five scenes' worst failed-step work is -4.3e-13 of the scale and
+// their worst excess 1.8e-3 of T4's bound.
+TEST_CASE("the fallback's check decides on gross-dominated steps (contact D3)", "[contact]") {
+  const FzScene scenes[] = {
+      {285,
+       192000,
+       {{0, 2.2658235592925044e-05, 3.3069563764935708e-06, 44.025616322220174, 0.054092021359318038,
+         -0.12481974828894915},
+        {0, 0.037306280878941681, 17.124136538221563, 497805251.09826732, 0, 0},
+        {1, 1.9926095895023938e-08, 0, 0, 0.031877432974177979, 218.63949081238479},
+        {0, 0.3662440611629833, 6729.091870599801, 6928532453.8019533, -0.10343275565933571, 0}},
+       {-1, -1, -1, 0, 0},
+       {{{{3, 1}, {-1, 0.0}, {-1, 0.0}},
+         4.2262854476548614e+17,
+         1.7206026354942794,
+         0,
+         2.1153293569670027e-05},
+        {{{2, 2.8058357339633289}, {-1, 0.0}, {-1, 0.0}},
+         1002435220486.217,
+         2.3957533230309185,
+         0,
+         -9.9181921091678825e-05},
+        {{{3, 1}, {2, -1}, {-1, 0.0}}, 1609829411.0461838, 2.5711129938739599, 0, -0.00058031913312866926},
+        {{{0, 4.2944743975703012}, {-1, 0.0}, {-1, 0.0}},
+         70967562126007664,
+         3.0694734891518434,
+         1.5402196444649318e+17,
+         -1.0244386326347456e-06},
+        {{{2, -1}, {-1, 0.0}, {-1, 0.0}},
+         3.5424322451548956e+20,
+         2.6728786967178824,
+         0,
+         -5.0839958973119777e-07},
+        {{{3, -1}, {2, 1}, {-1, 0.0}}, 53530886612446168, 2.0147765393975776, 81273970776621408, 0},
+        {{{0, -4.2944743975703012}, {-1, 0.0}, {-1, 0.0}},
+         1509967969408599,
+         3.9874153333386135,
+         0,
+         -0.00077708409969160105}},
+       0,
+       26},
+      {299,
+       48000,
+       {{0, 3.5806673726424871e-07, 0.00029023511737653451, 4670.221199683976, -0.038361747337162501, 0},
+        {1, 0.70832097221838086, 0, 0, 3.9794828402330999, -684665228.91321111},
+        {1, 0.00087750998266653045, 0, 0, 0.045492524533041111, 49059.51413452487}},
+       {-1, -1, -1, 0, 0},
+       {{{{2, -1}, {0, 1}, {-1, 0.0}}, 51055484128.538956, 2.2313889559414819, 0, -5.2225885179232612e-06},
+        {{{2, -1}, {0, 1}, {-1, 0.0}},
+         9772415.5070250351,
+         1.4842193134924886,
+         685936.53086711036,
+         5.2746935247532806e-05},
+        {{{0, 1}, {-1, 0.0}, {-1, 0.0}}, 8602579989.5965881, 2.2056939996523428, 0, 2.8507842040243532e-06},
+        {{{2, 1.3718982809174527}, {-1, 0.0}, {-1, 0.0}},
+         1216473336750634,
+         1.329445427924649,
+         0,
+         -1.3221531680550062e-07},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}}, 472731752547835, 1.1260236151851468, 0, 0},
+        {{{2, -1}, {1, 1}, {-1, 0.0}},
+         789244202506.21216,
+         2.2238821613057942,
+         1678162086467.4204,
+         -8.4064143570097312e-05},
+        {{{0, -1}, {2, 1}, {-1, 0.0}}, 1.2507076635432358e+18, 2.5, 0, 4.2773725326289068e-07},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}}, 212930969.52001473, 1.5, 0, 6.0972298373222795e-06}},
+       0,
+       269},
+      {383,
+       192000,
+       {{0, 2.0941866187936775e-09, 4.6726957559595663e-07, 0.00028146294265985356, -0.69356003187506265,
+         -0.0032290448976939235},
+        {1, 0.19801876982645236, 0, 0, -0.39849420721267526, 32681944365269.031}},
+       {-1, -1, -1, 0, 0},
+       {{{{1, 1}, {-1, 0.0}, {-1, 0.0}},
+         4.8104308234162725e+21,
+         3.0286194236510102,
+         2.7656042085822916e+21,
+         1.1340232028709129e-06},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}},
+         7.0755200321054531e+23,
+         3.3249115734968773,
+         7.2464729450206412e+23,
+         1.3885189101493725e-06},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}},
+         4.9160251263360002e+20,
+         1.8145609447866251,
+         2.5179657355652265e+18,
+         1.4874806121097536e-05},
+        {{{1, 1}, {0, -1}, {-1, 0.0}}, 3903059945.959909, 1, 2884257439.5994611, 0.00033702324015852652},
+        {{{0, -0.64640875295250477}, {-1, 0.0}, {-1, 0.0}},
+         84307846237507392,
+         3.3420945364579953,
+         1.634826585566369e+17,
+         -7.4758030708475716e-06},
+        {{{1, 1}, {-1, 0.0}, {-1, 0.0}},
+         6414524355762989,
+         1.8172045880765724,
+         14278827068340804,
+         0.00020993380209867479}},
+       0,
+       25},
+      {467,
+       48000,
+       {{1, 2.0898501932563437e-09, 0, 0, 0.008077741741672563, 8.4555271591104904e-05},
+        {1, 1.0802999325159199e-08, 0, 0, 1.4512159593998519, -63246.936534924949},
+        {1, 2.1492615543662837e-06, 0, 0, -8.7996082895830224e-06, 0},
+        {1, 3.1566677260871516e-07, 0, 0, 0.016168778709746236, 0},
+        {1, 6.290997039525817e-09, 0, 0, 0.50875309105477751, 16428.01344280718}},
+       {-1, -1, -1, 0, 0},
+       {{{{2, 1}, {4, -1}, {-1, 0.0}},
+         4546139257.0019321,
+         1.1558711739853345,
+         78161715.243128598,
+         2.0033153665813797e-05},
+        {{{2, -1}, {4, 1}, {-1, 0.0}},
+         8.6084177976207237e+18,
+         3.5243712791446073,
+         7.9482080737923758e+18,
+         -1.9253425623278265e-07},
+        {{{3, 1}, {1, -1}, {-1, 0.0}}, 56155079.979105547, 1, 0, -0.00043758783461593135},
+        {{{4, -1}, {0, 1}, {-1, 0.0}}, 70847649.55756022, 1.7379096953533575, 0, -1.447792211928241e-07},
+        {{{2, -1}, {4, 1}, {-1, 0.0}},
+         1.0650206255111627e+23,
+         3.5520292062239212,
+         2.0192817920406677e+22,
+         -2.2512225200891352e-07},
+        {{{3, -1}, {-1, 0.0}, {-1, 0.0}}, 181791382414131.06, 2.8032843586876584, 0, 5.7074600660936858e-06}},
+       0,
+       89},
+      {817,
+       192000,
+       {{1, 0.00014833711530244946, 0, 0, 0.30963497641550997, 1357.5826842291369},
+        {1, 1.7754973876076175e-06, 0, 0, 0.10882151885062462, -18402.250408717915}},
+       {-1, -1, -1, 0, 0},
+       {{{{0, 1}, {-1, 0.0}, {-1, 0.0}}, 475896827781776.44, 1, 1072632300092120.2, -1.9882656474346252e-05},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}},
+         1.2333861103698588e+23,
+         3.9084141551101519,
+         0,
+         -8.1173052135770642e-07},
+        {{{0, 1}, {1, -1}, {-1, 0.0}}, 1520907.2867440288, 1, 0, -9.6753465368805405e-06},
+        {{{0, 0.5}, {1, -0.5}, {-1, 0.0}}, 970149833878.59119, 1.5, 0, -2.1035299489888378e-06}},
+       0,
+       394}};
+  for (const FzScene& sc : scenes) {
+    const FzRun r = run_fuzz_scene(sc, 6);
+    INFO("scene " << sc.seed << ": " << r.failures << " failed steps (" << r.sweeps << " sweeps, "
+                  << r.freezes << " freezes, " << r.glues << " glues, " << r.unverified
+                  << " unverified), worst work " << r.min_work_failed << " of the step scale, excess "
+                  << r.worst_excess << " of T4's bound");
+    CHECK(r.finite);
+    CHECK(r.failures > 0);
+    CHECK(r.worst_excess < 1.0);
+    CHECK(r.min_work_failed > -1e-10);
   }
 }
 
@@ -1399,7 +1582,7 @@ struct PushedWall {
 
 // integration D0: a missed single-contact solve was retried once, with a fresh 6-iteration
 // solve from its passive bracket end. Two kinds of step need more. A fast closure climbs
-// linearly from the secant start (7-12 iterations in all; the T3 restrikes): the solve now
+// linearly from the secant start (7-13 iterations in all; the T3 restrikes): the solve now
 // continues from its bracket and next iterate for up to 12 more. A contact that releases within
 // about 1e-11 m of x = 0 at the end of the step bisects toward a root that lies within
 // rounding of the passive bracket end: if the continuation misses, a fresh solve from that end
@@ -1448,9 +1631,10 @@ TEST_CASE("single-contact solve failures return the passive end of the bracket",
 // extrapolated from the last two forces, lies 15-40 times above the root, and the solve needs
 // 21-24 iterations: more than the solve and both its retries give. Each such step must stay
 // passive, and every counted step must miss the joint tolerance. (Here a converged scalar solve
-// can also leave a joint residual above the tolerance: at kappa near 1e6 that tolerance asks for
-// the force to about 16 ulps, and the solve stops once its Newton step is below 1e-9 of the
-// force, about 1e-13 from the root; ADR-0001 5.4.)
+// can also leave a joint residual above the tolerance: at kappa of 1e6 and above that tolerance
+// asks for the force to about 16 ulps, and the solve stops once its Newton step is below 1e-9
+// of the force; the third verification measured up to 1.5e4 times the tolerance at kappa 7.5e8,
+// the force 5.4e-11 from the root; ADR-0001 5.4.)
 TEST_CASE("single-contact solve failures on physical scenes: milligram bodies on meganewton walls",
           "[contact]") {
   struct Scene {
@@ -1485,13 +1669,110 @@ TEST_CASE("single-contact solve failures on physical scenes: milligram bodies on
   CHECK(failures > 0);  // 33 on arm64 macOS
 }
 
+// ADR-0001 5.4 bounds the contact solve's law evaluations per sample: 29 for one contact (a
+// 6-iteration solve, its 12-iteration continuation and its restart, with their setup, and the
+// joint residual), 139 C + 16 R + 448 for C >= 2 contacts, R of them on rigid rows. The bound is
+// checked on scenes that fail steps: the milligram bodies on meganewton walls above (their worst
+// step takes 29), the stiff three-contact chain (285 at most), and 16 walls on one body whose
+// laws overflow (k = 1e300 N/m, c = 1e304 N s/m^2, compressed 1 mm), so that every joint Newton
+// step is not finite: it ends the Newton at once and the fallback follows (1497 evaluations in a
+// step, against a bound of 2672). Until the third review a non-finite step ran a Gauss-Seidel
+// sweep instead, counted as one evaluation, up to 16 times a step: 3396 here (contact D3). The
+// counts are the same on Apple clang arm64, g++-16, clang 23 (Debug, ASan) and x86_64 without FMA.
+TEST_CASE("the contact solve's law evaluations per sample stay within their bound", "[contact]") {
+  // Most evaluations in one step over n steps; push(cl, k) adds step k's external efforts.
+  const auto most = [](pm::Cluster<double>& cl, int n, const auto& push) {
+    std::uint64_t worst = 0;
+    for (int k = 0; k < n; ++k) {
+      push(cl, k);
+      const std::uint64_t before = cl.contact_law_evaluations();
+      cl.step<false>();
+      worst = std::max(worst, cl.contact_law_evaluations() - before);
+    }
+    return worst;
+  };
+  struct Wall {
+    double fs, mass, f1, alpha, lambda, v, push;
+  };
+  std::uint64_t lone = 0;
+  for (const Wall s : {Wall{48000.0, 1.4347427893556025e-06, 7092568.2203755118, 1.0802269348203131,
+                            0.068981314038527544, 2.9256922219828483, 0.027680284492722064},
+                       Wall{22050.0, 3.2243533223176624e-07, 1363927.7780567061, 1.0002307692846493,
+                            0.81353789232103835, 2.5484645082235744, 0.023027587090101345},
+                       Wall{48000.0, 5.4064367661386908e-06, 2701018.2860167911, 1.005845517016783,
+                            0.053480831243267017, 0.20389337379440547, 0.078616431371004061},
+                       Wall{48000.0, 9.6524362345473455e-07, 1467880.8856782266, 1.1138701768550172, 0.0,
+                            0.25089250304753602, 0.023871303285985686},
+                       Wall{44100.0, 5.0488460479134146e-07, 1487597.6857061766, 1.1456341146406768,
+                            0.16970783591601532, 3.0562978159684917, 0.0022310435083564995}}) {
+    PushedWall w(s.mass, s.push, s.f1, s.alpha, s.fs, s.lambda, s.v);
+    lone = std::max(lone,
+                    most(w.oc.cluster, static_cast<int>(0.1 * s.fs),
+                         [&w](pm::Cluster<double>& cl, int) { cl.external_bank_effort(w.ib, 0, w.push); }));
+  }
+  INFO("one contact: at most " << lone << " law evaluations in a step");
+  CHECK(lone <= 29);
+  CHECK(lone >= 20);  // the scenes reach the retries
+
+  Chain chain(2, 1e-6, 200.0, 0.0, 48000.0);
+  const std::uint64_t chained = most(chain.oc.cluster, 4000, [](pm::Cluster<double>& cl, int) {
+    cl.external_bank_effort(0, 0, 200.0);
+    cl.external_bank_effort(1, 0, -200.0);
+  });
+  INFO("stiff chain, 3 contacts: at most " << chained << " in a step, " << chain.oc.cluster.newton_failures()
+                                           << " failed steps");
+  CHECK(chain.oc.cluster.newton_failures() > 100);
+  CHECK(chained <= 139 * 3 + 448);
+
+  constexpr int kWalls = 16;
+  const double fs = 48000.0;
+  pmtest::OwnedBank<double> body(1, 1, fs);
+  pm::ModeCoeffs mc;
+  REQUIRE(pm::design_rigid_body(1e-3, fs, mc) == pm::Status::ok);
+  body.bank.set_mode(0, mc);
+  body.bank.set_weight(0, 0, 1.0);
+  pmtest::OwnedCluster<double> oc({.banks = 1,
+                                   .strings = 0,
+                                   .ports = 1,
+                                   .junctions = 0,
+                                   .contacts = kWalls,
+                                   .terms = kWalls,
+                                   .host_ports = 1},
+                                  fs);
+  pm::Cluster<double>& cl = oc.cluster;
+  const int ib = cl.add_bank(&body.bank);
+  const int port = cl.bank_port(ib, 0);
+  pm::ContactLaw overflowing;
+  overflowing.k = 1e300;
+  overflowing.alpha = 1.0;
+  overflowing.c = 1e304;
+  for (int c = 0; c < kWalls; ++c) {
+    const pm::Term row[1] = {{port, c % 2 == 0 ? 1.0 : -1.0}};
+    REQUIRE(cl.add_contact(row, overflowing) == c);
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (int c = 0; c < kWalls; ++c) cl.set_contact_compression(c, 1e-3);
+  body.bank.set_state(0, 0.0, 0.1);
+  const std::uint64_t walls =
+      most(cl, 4, [ib](pm::Cluster<double>& cc, int) { cc.external_bank_effort(ib, 0, 10.0); });
+  INFO(kWalls << " overflowing walls: at most " << walls << " in a step, " << cl.newton_failures()
+              << " failed steps");
+  CHECK(cl.newton_failures() == 4);
+  CHECK(walls <= 139 * kWalls + 448);
+}
+
 // A lone contact's step is judged as several contacts' are, by the joint residual, whose tolerance
 // allows the rounding of x times Phi'. A fast release on damped felt decays toward the damping
 // clamp, where Phi is a small difference and that rounding exceeds 1e-9 of the force, which the
 // scalar step test asks for: there 200 iterations converge no better, the passive bracket end is
 // within the joint tolerance, and these steps were counted as failures (a 10 g body thrown at
 // 30 m/s on lambda 1 s/m felt: 14 in 0.1 s, every one with its joint residual met; a 1 g body 9,
-// a 0.56 kg one 6). With a second contact, open, the joint path counts the same steps right.
+// a 0.56 kg one 6). With a second contact, open, the joint path counts the same steps right. In
+// the last scene (an 82 g body at 52 m/s on linear felt, lambda 0.44 s/m, at 192 kHz) the joint
+// Newton's one-live branch meets such a step itself: the branch's scalar solve misses and its
+// passive end meets the joint tolerance, 5 times in 0.1 s on Apple clang arm64 (piano D2). The
+// branch counts them converged; returning the passive end as a failure first, as before
+// 9a8c2cc, miscounts them. No toolchain of the four counts a failure here.
 TEST_CASE("a lone contact's step is judged by the joint residual: fast releases on damped felt",
           "[contact]") {
   struct Scene {
@@ -1500,7 +1781,9 @@ TEST_CASE("a lone contact's step is judged by the joint residual: fast releases 
   for (const Scene s :
        {Scene{96000.0, 1e-2, 100.0, 2.5, 1.0, 30.0}, Scene{48000.0, 1e-3, 10.0, 2.5, 1.0, 30.0},
         Scene{96000.0, 0.56417311376818213, 4.8887714042716279, 2.4608652960030346, 0.62489863958296488,
-              69.06375012435997}}) {
+              69.06375012435997},
+        Scene{192000.0, 0.082151439787493188, 30.054447195419854, 1.0, 0.44217992971778031,
+              52.174698043194816}}) {
     PushedWall w(s.mass, 0.0, s.f1, s.alpha, s.fs, s.lambda, s.v);
     const FailRun r = w.run(static_cast<int>(0.1 * s.fs));
     INFO("one contact: " << s.mass << " kg at " << s.fs << " Hz: " << r.failures << " failed steps, "
@@ -1646,8 +1929,9 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
 // contact-freeze D0: the freeze LCP of review fuzz scene 481 (8 contacts: opposed, duplicate and
 // scaled rows, so M is singular up to the regularization 1e-12). Murty's least-index method
 // 2-cycled in floating point: on the basis {0 1 3 5 7}, where z_3 = -z_7 = 1.06e10, the
-// rounding left w_2 = -9.1e-9, which flipped 2 in; the re-solve gave z_2 = -0.65, which flipped
-// it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12 open contacts added).
+// rounding left w_2 = -9.1e-9 (arm64 with FMA contraction), which flipped 2 in; the re-solve gave
+// z_2 = -0.65, which flipped it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12
+// open contacts added).
 // Complementarity is now judged no finer than the regularization changes the basic equations
 // (max reg_a |z_a|, 0.01 on that basis), a repeated basis stops the method at once, and the
 // budget is 2 n^2 + 8 pivots.
@@ -1768,9 +2052,10 @@ TEST_CASE(
                                                      << " us");
   }
   // Without the regularization's scale the method cycles on index 2 where rounding makes it
-  // (arm64 with FMA contraction): the repeated basis stops it at its 7th pivot (-2) instead of
-  // the budget (-1, after 2^20 pivots here). Rounded without FMA (x86_64), the same problem
-  // does not cycle and solves in 6 pivots.
+  // (arm64 with FMA contraction, where w_2 = -9.1e-9): the repeated basis stops it at its 7th
+  // pivot (-2) instead of the budget (-1, after 2^20 pivots here). Rounded without FMA (x86_64,
+  // or -ffp-contract=off), w_2 = +1.67e-8, and the same problem does not cycle and solves in 6
+  // pivots. Either way it never runs to the budget.
   std::vector<double> z(k8), L(k8 * k8), r(k8);
   std::vector<int> basic(k8), idx(k8);
   int m = 0;
@@ -1782,6 +2067,14 @@ TEST_CASE(
   const std::vector<double> reg8(k8, kReg);
   CHECK(pm::lcp_least_index(k8, M8, reg8.data(), q8, kTol, 2, z.data(), basic.data(), idx.data(), m, L.data(),
                             r.data()) == -1);
+  // The repeated-basis stop on a cycle that no rounding decides (skeptic-pr-1): n = 1, M = [1],
+  // q = [0.25] and a tolerance of -2 flip index 0 in (w = 0.25 < 0.5) and out again (z = -0.25 <
+  // 1), all in exact arithmetic. The stop returns -2 at once on every build; without it the
+  // method cycles to the budget (-1).
+  const double m1[1] = {1.0};
+  const double q1[1] = {0.25};
+  CHECK(pm::lcp_least_index(1, m1, nullptr, q1, -2.0, 1 << 20, z.data(), basic.data(), idx.data(), m,
+                            L.data(), r.data()) == -2);
 }
 
 // lcp_least_index on random LCPs with a symmetric positive definite M (n of 1 to 6, condition
@@ -1986,7 +2279,7 @@ TEST_CASE("T3 restrike: unison 1 at 22.05 kHz, a second strike during or just af
 // strike moved the contacts without clearing their force history, so a restrike during contact
 // warm-started from the old contact's extrapolated force (note 82: 164.3 N against a root of
 // 32.6 N), and the missed solve's one retry, 6 iterations from its passive bracket end, ran out
-// on fast closures, which need 7-12 in all: note 82 with 20 strikes 1 ms apart failed 2 steps
+// on fast closures, which need 7-13 in all: note 82 with 20 strikes 1 ms apart failed 2 steps
 // (93.1 N applied where the root was 32.6 N, balance 0.16), note 89 with strikes 15 samples
 // apart 7, and single 50 and 100 m/s throws one each. Now a moved contact starts cold and a
 // missed solve continues from its bracket. Unison 3 retries the same way when a scalar solve of
@@ -2060,24 +2353,131 @@ TEST_CASE("T3 on the treble with damped felt", "[contact][T3]") {
 // the line search crawled (steps of 1/16 to 1/32) until the evaluations ran out: of 76 032 throws
 // (88 notes, lambda 0.1-1, 6-100 m/s, 11.025-96 kHz, unison 1-3), 8 failed one step each, all at
 // lambda 1 and 100 m/s, with balance errors up to 1.4e-4. The joint step now treats such a
-// contact as the scalar solve does, from the clamp boundary, and none fails.
+// contact as the scalar solve does, from the clamp boundary, and none fails. Since the line
+// search cuts the step by 4 after a large rise of the merit, those throws converge without the
+// clamp-boundary step too; velocity-127 restrikes of default keys at 11.025 and 16 kHz on felt of
+// lambda 0.85-0.95 s/m still need it: without it each fails one step (balance 1.8e-5 and 7.1e-10)
+// on arm64 clang, g++-16, clang 23 Debug and x86_64 without FMA alike, and with it each converges
+// within 9 of the 16 joint evaluations on all four.
 TEST_CASE("T3 at the speed cap on damped felt: the joint step from the damping clamp", "[contact][T3]") {
   struct Throw {
     double fs;
     int note;
+    double lambda_s_m;
+    std::vector<int> restrikes;  ///< velocity-127 strikes at these samples; none: one 100 m/s throw
   };
-  for (const Throw t : {Throw{11025.0, 90}, Throw{16000.0, 100}, Throw{22050.0, 105}}) {
+  for (const Throw& t : {Throw{11025.0, 90, 1.0, {}}, Throw{16000.0, 100, 1.0, {}},
+                         Throw{22050.0, 105, 1.0, {}}, Throw{11025.0, 90, 0.95354607853156037, {0, 24, 56}},
+                         Throw{16000.0, 88, 0.85019411510821141, {0, 38, 47}}}) {
     pm::StringKeySpec spec = pm::default_piano_key(t.note, t.fs);
     spec.unison = 3;
-    spec.hammer.felt_lambda_s_m = 1.0;
+    spec.hammer.felt_lambda_s_m = t.lambda_s_m;
+    spec.hammer.v_min_mps = 0.5;
+    spec.hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
     auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
     auto key = std::make_unique<pm::StringKey<double>>();
     REQUIRE(key->init(*arena, spec) == pm::Status::ok);
-    REQUIRE(key->strike(pm::HammerSpec::kMaxSpeedMps));
+    if (t.restrikes.empty()) REQUIRE(key->strike(pm::HammerSpec::kMaxSpeedMps));
+    int done = 0;
+    for (const int at : t.restrikes) {
+      key->process<true>(nullptr, at - done);
+      done = at;
+      REQUIRE(key->strike_velocity(127.0));
+    }
     key->process<true>(nullptr, static_cast<int>(0.03 * t.fs));
-    INFO("note " << t.note << " at " << t.fs << " Hz");
+    INFO("note " << t.note << " at " << t.fs << " Hz, lambda " << t.lambda_s_m << ", " << t.restrikes.size()
+                 << " strikes");
     CHECK(key->newton_failures() == 0);
     CHECK(key->max_balance_error() < 1e-9);
     CHECK(key->cluster().contact_fallback_sweeps() == 0);
+  }
+}
+
+// Hammer specs the third verification found failing T3. Each must converge on every step with a
+// per-step balance below 1e-9.
+//  - Note 100 at 22.05 kHz, unison 1, v_max 100 on lambda = 1 s/m felt, velocity 127 at samples
+//    0, 8 and 10 (piano D1): step 15, a re-contact after the hammer bounced off, needs 13
+//    iterations, 7 of them in the continuation of the missed solve. With kRetryIterations = 6,
+//    steps 15 and 17 failed (5384 N applied where the root is 5031 N; balance 0.043 and 0.061).
+//  - A unison-3 key on heavily damped felt (piano D0: note 34, 18.1 g, 1257 N at 1 mm, alpha 2.80,
+//    lambda 7.41 s/m, one velocity-127 strike), which 3e5bea5's clamp-boundary step made fail. At
+//    a release (step 56) the LU's rounding left one contact at 1.5e-16 N, clamped by its damping;
+//    the extension past the clamp boundary gave it a residual of 24 N, and its step, cut off at
+//    zero by the projection, moved the other two forces 1% past their roots, again and again until
+//    the evaluations ran out. That contact's extension has its root below zero, so its step now
+//    keeps Phi' = 0, which steps to F = 0.
+//  - Note 98 at 11.025 kHz, unison 3, lambda 0.532 s/m, v_max 100, velocity 127 at samples 0, 3 and
+//    6 (critic D0). At step 8 the three strings meet a hammer at about 100 m/s, 9 mm per sample.
+//    The gate's solves, one after another, left 4015, 3132 and 2430 N where the roots are 2783,
+//    2791 and 2775 N; the first two contacts end released, the Newton's full steps raised the
+//    merit 1e5- to 3e7-fold, and halving accepted t = 1/8 after 4 evaluations, three times: the
+//    evaluations ran out one short. The step is now cut by 4 after such a rise.
+//  - Note 27 at 22.05 kHz, unison 3, 2.5 g, 1821 N at 1 mm, alpha 1.58, lambda 6.51 s/m, MIDI
+//    velocities 88, 63 and 127 at samples 0, 34 and 85 (a spec of piano D0's fuzz that passed
+//    before 3e5bea5). At step 87 the gate leaves 4309, 2584 and 1561 N where every root is 2394 N,
+//    and the full steps raise the merit 1e5-fold: cut by 4 only after shortened steps, the Newton
+//    still halved each full step first and used up its evaluations with a residual of 1.5e-2 N
+//    left.
+// On Apple clang arm64, g++-16, clang 23 (Debug, ASan and UBSan) and x86_64 without FMA alike,
+// all four converge on every step, with a per-step balance of at most 4.3e-15.
+TEST_CASE("T3 on hammer specs at the edge of the envelope (third verification)", "[contact][T3]") {
+  struct Strike {
+    int at;           ///< sample
+    double velocity;  ///< MIDI velocity
+  };
+  struct Spec {
+    double fs;
+    int note, unison;
+    double mass_kg, felt_force_1mm_n, felt_alpha;  ///< 0: the key's own
+    double lambda_s_m, v_min_mps;
+    std::vector<Strike> strikes;
+    int tail;  ///< samples after the last strike
+  };
+  const Spec specs[] = {
+      {22050.0, 100, 1, 0.0, 0.0, 0.0, 1.0, 0.3, {{0, 127.0}, {8, 127.0}, {10, 127.0}}, 661},
+      {22050.0,
+       34,
+       3,
+       0.018086493510309023,
+       1256.7108862504031,
+       2.8021597411015238,
+       7.4137164049136279,
+       0.5,
+       {{0, 127.0}},
+       661},
+      {11025.0, 98, 3, 0.0, 0.0, 0.0, 0.53232495181935691, 0.5, {{0, 127.0}, {3, 127.0}, {6, 127.0}}, 330},
+      {22050.0,
+       27,
+       3,
+       0.0025299701754181343,
+       1820.7596730605869,
+       1.5769194306533163,
+       6.5104433067596315,
+       0.3,
+       {{0, 88.0}, {34, 63.0}, {85, 127.0}},
+       661},
+  };
+  for (const Spec& s : specs) {
+    pm::StringKeySpec spec = pm::default_piano_key(s.note, s.fs);
+    spec.unison = s.unison;
+    if (s.mass_kg > 0.0) spec.hammer.mass_kg = s.mass_kg;
+    if (s.felt_force_1mm_n > 0.0) spec.hammer.felt_force_1mm_n = s.felt_force_1mm_n;
+    if (s.felt_alpha > 0.0) spec.hammer.felt_alpha = s.felt_alpha;
+    spec.hammer.felt_lambda_s_m = s.lambda_s_m;
+    spec.hammer.v_min_mps = s.v_min_mps;
+    spec.hammer.v_max_mps = pm::HammerSpec::kMaxSpeedMps;
+    auto arena = std::make_unique<pm::HeapArena>(pm::StringKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<double>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    int done = 0;
+    for (const Strike& st : s.strikes) {
+      key->process<true>(nullptr, st.at - done);
+      done = st.at;
+      REQUIRE(key->strike_velocity(st.velocity));
+    }
+    key->process<true>(nullptr, s.tail);
+    INFO("note " << s.note << " unison " << s.unison << " at " << s.fs << " Hz, lambda " << s.lambda_s_m);
+    CHECK(key->newton_failures() == 0);
+    CHECK(key->max_balance_error() < 1e-9);
   }
 }

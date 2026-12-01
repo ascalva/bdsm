@@ -72,7 +72,8 @@ struct ContactState {
   bool active = false;
   /// The cluster's contact solve met the tolerance this step (the joint residual with every
   /// contact's final force, or with one contact a converged scalar solve, whose result can
-  /// miss that tolerance by a little where kappa nears 1e6: ADR-0001 5.4); true for a
+  /// miss that tolerance where kappa is 1e6 or more: by up to 1.5e4 times at kappa 7.5e8,
+  /// milligram bodies pushed into meganewton walls; ADR-0001 5.4); true for a
   /// contact outside the active set. False on a step whose solve failed, where the forces
   /// are a fallback's: the passive scalar bracket end when one contact is live, otherwise a
   /// candidate whose passivity was checked (the Gauss-Seidel sweeps', the freeze's or the
@@ -186,59 +187,43 @@ class Cluster {
     return ab > cd ? ab : cd;
   }
 
-  static std::size_t required_bytes(const Capacity& c) noexcept {
-    const auto P = static_cast<std::size_t>(c.ports);
-    const auto J = static_cast<std::size_t>(c.junctions);
-    const auto C = static_cast<std::size_t>(c.contacts);
-    const auto H = static_cast<std::size_t>(c.host_ports);
-    const auto B = static_cast<std::size_t>(c.banks);
-    const auto S = static_cast<std::size_t>(c.strings);
-    const auto mx = max4(P, J, C, H);
-    std::size_t bytes = Arena::bytes_for<ModalBank<T>*>(B) + Arena::bytes_for<StringSlot>(S) +
-                        Arena::bytes_for<PortSlot>(P) + Arena::bytes_for<JunctionSlot>(J) +
-                        Arena::bytes_for<ContactSlot>(C) +
-                        Arena::bytes_for<Term>(static_cast<std::size_t>(c.terms)) +
-                        Arena::bytes_for<HostSlot>(B) + Arena::bytes_for<int>(H) +
-                        Arena::bytes_for<double>(B * kMaxBankPorts) * 2 +  // bank ext, bank efforts
-                        Arena::bytes_for<double>(S * kMaxBankPorts) * 2;   // string ext, string efforts
-    bytes += Arena::bytes_for<double>(P * P);                              // Yeff
-    bytes += Arena::bytes_for<double>(J * J);                              // A (factored)
-    bytes += Arena::bytes_for<double>(C * J) * 2;                          // W, K
-    bytes += Arena::bytes_for<double>(C * C);                              // B
-    bytes += Arena::bytes_for<double>(H * H) * 3;                          // Y_H, M, MY blocks
-    bytes += Arena::bytes_for<double>(H) * 6;                              // Z_H, rhs, R0H, Delta0, Delta, ge
-    bytes += Arena::bytes_for<double>(P) * 4;                              // phi, f_start, f_end, e_S
-    bytes += Arena::bytes_for<double>(J) * 3;                              // lambda, rhs, frel
-    bytes += Arena::bytes_for<double>(C) * 4;                              // F, a, dd_free, scratch
-    bytes += Arena::bytes_for<double>(mx * mx) + Arena::bytes_for<int>(mx);  // prepare scratch
+  /// The most banks, and the most strings, a cluster takes: a solver port stores its owner's
+  /// index in 16 bits (bank 32768 became owner -32768, and prepare() indexed banks_ with it).
+  static constexpr int kMaxOwners = std::numeric_limits<std::int16_t>::max();
 
-    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
-    // and the flags of contacts live once this step.
-    bytes += Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<double>(C * C) + Arena::bytes_for<int>(C) * 3;
-    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces, row
-    // regularizations, the best candidate; basic and rigid-row flags; candidate efforts and
-    // the gross-work port map.
-    bytes += Arena::bytes_for<double>(C * C) + Arena::bytes_for<double>(C) * 5 + Arena::bytes_for<int>(C) * 2;
-    bytes += Arena::bytes_for<double>(P) + Arena::bytes_for<int>(P);
-    return bytes;
+  /// Whether init takes capacity c on a target whose std::size_t holds at most size_max (a
+  /// parameter so that a 64-bit host can check a 32-bit target's bound): every count
+  /// non-negative, banks and strings at most kMaxOwners, and every element count of init's
+  /// storage (products such as ports^2 doubles for the effective admittance), every byte
+  /// count and their sum at most size_max. With a 32-bit size_t, 65536 ports wrapped to an
+  /// empty block and 65537 to one of 1 MB, which prepare() then indexed as 2^32 doubles.
+  static constexpr bool capacity_fits(
+      const Capacity& c, std::size_t size_max = std::numeric_limits<std::size_t>::max()) noexcept {
+    return storage_bytes(c, size_max).ok;
+  }
+
+  /// The arena bytes init needs for capacity c, or SIZE_MAX for a capacity it refuses
+  /// (capacity_fits is false).
+  static constexpr std::size_t required_bytes(const Capacity& c) noexcept {
+    const ByteSum sum = storage_bytes(c, std::numeric_limits<std::size_t>::max());
+    return sum.ok ? sum.total : std::numeric_limits<std::size_t>::max();
   }
 
   /// Carve the cluster from the arena: a new, empty cluster (no components, nothing
-  /// prepared, every counter at zero). fs must be finite and positive and every capacity
-  /// non-negative.
+  /// prepared, every counter at zero). The sample rate fs_hz must be finite and positive and
+  /// every capacity non-negative, and the capacity one the cluster can hold (capacity_fits:
+  /// at most kMaxOwners banks and strings, and storage whose size std::size_t can count).
   ///
   /// The cluster is initialized() only once init has returned ok. Every failure
   /// (invalid_argument, returned before the arena is touched, or out_of_memory) leaves it
   /// uninitialized, also when an earlier init had succeeded: zero capacity and no
   /// components. add_bank, add_string, the port, junction and contact calls then return
   /// -1, prepare() returns not_ready, and step() does nothing.
-  Status init(Arena& arena, const Capacity& cap, double fs) noexcept {
+  Status init(Arena& arena, const Capacity& cap, double fs_hz) noexcept {
     reset_uninitialized();
-    if (!(fs > 0.0) || !std::isfinite(fs) || cap.banks < 0 || cap.strings < 0 || cap.ports < 0 ||
-        cap.junctions < 0 || cap.contacts < 0 || cap.terms < 0 || cap.host_ports < 0)
-      return Status::invalid_argument;
-    fs_ = fs;
-    T_ = 1.0 / fs;
+    if (!(fs_hz > 0.0) || !std::isfinite(fs_hz) || !capacity_fits(cap)) return Status::invalid_argument;
+    fs_ = fs_hz;
+    T_ = 1.0 / fs_hz;
     const auto P = static_cast<std::size_t>(cap.ports);
     const auto J = static_cast<std::size_t>(cap.junctions);
     const auto C = static_cast<std::size_t>(cap.contacts);
@@ -391,17 +376,17 @@ class Cluster {
     contacts_[static_cast<std::size_t>(c)].law = law;
     return Status::ok;
   }
-  /// Set a contact's compression state (for example to place a hammer at rest, or to
+  /// Set a contact's compression state d_m [m] (for example to place a hammer at rest, or to
   /// throw it again). A moved contact starts a new contact: its force history (the warm
   /// start's extrapolation) is cleared, so its next closing step starts cold, as at onset.
   /// Ignores a bad index.
-  void set_contact_compression(int c, double d) noexcept PM_NONBLOCKING {
+  void set_contact_compression(int c, double d_m) noexcept PM_NONBLOCKING {
     if (c < 0 || c >= n_contacts_) return;
     ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
-    cs.d = d;
+    cs.d = d_m;
     cs.F_prev = 0.0;
     cs.F_prev2 = 0.0;
-    cs.state.compression = d;
+    cs.state.compression = d_m;
   }
 
   /// Recompute every control-rate matrix: host inverses, effective admittance,
@@ -512,6 +497,10 @@ class Cluster {
   }
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return newton_failures_; }
   [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return newton_iterations_; }
+  /// Contact-law evaluations (force, elastic or potential) the contact solve has made since
+  /// init, a diagnostic of its worst case per sample (ADR-0001 5.4): at most 29 in a step with
+  /// one contact, and 139 C + 16 R + 448 with C >= 2 contacts, R of them held by rigid junctions.
+  [[nodiscard]] std::uint64_t contact_law_evaluations() const noexcept { return law_evaluations_; }
   /// Steps whose multi-contact solve failed (each also counts in newton_failures), by the
   /// fallback force they took (ADR-0001 5.4): the Gauss-Seidel sweeps' forces, the freeze
   /// force, the glue force, all passive within the fallback's check; and, if no candidate
@@ -594,6 +583,81 @@ class Cluster {
   }
 
  private:
+  // A sum of arena byte counts that stops (ok false) once a count, a product of counts, a
+  // byte count or the sum would pass max.
+  struct ByteSum {
+    std::size_t limit = 0;
+    std::size_t total = 0;
+    bool ok = true;
+    // `times` blocks of a * b objects of U, each rounded up to the arena's alignment.
+    template <class U>
+    constexpr void add(std::size_t a, std::size_t b = 1, std::size_t times = 1) noexcept {
+      if (!ok || (b != 0 && a > limit / b) || a * b > (limit - (Arena::kAlign - 1)) / sizeof(U)) {
+        ok = false;
+        return;
+      }
+      const std::size_t block = Arena::bytes_for<U>(a * b);
+      if (block != 0 && times > (limit - total) / block) {
+        ok = false;
+        return;
+      }
+      total += times * block;
+    }
+  };
+
+  // Everything init carves for capacity c, in its order, counted against size_max.
+  static constexpr ByteSum storage_bytes(const Capacity& c, std::size_t size_max) noexcept {
+    ByteSum s{size_max, 0, size_max >= Arena::kAlign};
+    if (c.banks < 0 || c.strings < 0 || c.ports < 0 || c.junctions < 0 || c.contacts < 0 || c.terms < 0 ||
+        c.host_ports < 0 || c.banks > kMaxOwners || c.strings > kMaxOwners) {
+      s.ok = false;
+      return s;
+    }
+    const auto P = static_cast<std::size_t>(c.ports);
+    const auto J = static_cast<std::size_t>(c.junctions);
+    const auto C = static_cast<std::size_t>(c.contacts);
+    const auto H = static_cast<std::size_t>(c.host_ports);
+    const auto B = static_cast<std::size_t>(c.banks);
+    const auto S = static_cast<std::size_t>(c.strings);
+    const auto mx = max4(P, J, C, H);
+    const auto bp = static_cast<std::size_t>(kMaxBankPorts);
+    s.template add<ModalBank<T>*>(B);
+    s.template add<StringSlot>(S);
+    s.template add<PortSlot>(P);
+    s.template add<JunctionSlot>(J);
+    s.template add<ContactSlot>(C);
+    s.template add<Term>(static_cast<std::size_t>(c.terms));
+    s.template add<HostSlot>(B);
+    s.template add<int>(H);
+    s.template add<double>(B, bp, 2);  // bank ext, bank efforts
+    s.template add<double>(S, bp, 2);  // string ext, string efforts
+    s.template add<double>(P, P);      // Yeff
+    s.template add<double>(J, J);      // A (factored)
+    s.template add<double>(C, J, 2);   // W, K
+    s.template add<double>(C, C);      // B
+    s.template add<double>(H, H, 3);   // Y_H, M, MY blocks
+    s.template add<double>(H, 1, 6);   // Z_H, rhs, R0H, Delta0, Delta, ge
+    s.template add<double>(P, 1, 4);   // phi, f_start, f_end, e_S
+    s.template add<double>(J, 1, 3);   // lambda, rhs, frel
+    s.template add<double>(C, 1, 4);   // F, a, dd_free, scratch
+    // Joint contact Newton: residuals and slopes (two sets), step, Jacobian, live set, pivots,
+    // and the flags of contacts live once this step.
+    s.template add<double>(C, 1, 5);
+    s.template add<double>(C, C);
+    s.template add<int>(C, 1, 3);
+    // Freeze fallback: the scaled LCP matrix; scales, scaled gaps, scaled forces, row
+    // regularizations, the best candidate; basic and rigid-row flags; candidate efforts and
+    // the gross-work port map.
+    s.template add<double>(C, C);
+    s.template add<double>(C, 1, 5);
+    s.template add<int>(C, 1, 2);
+    s.template add<double>(P);
+    s.template add<int>(P);
+    s.template add<double>(mx, mx);  // prepare scratch
+    s.template add<int>(mx);
+    return s;
+  }
+
   struct StringSlot {
     CBString<T>* s = nullptr;
     int host = -1;
@@ -1046,8 +1110,10 @@ class Cluster {
   /// Iterations of a scalar solve (DESIGN.md: at most 6).
   static constexpr int kScalarIterations = 6;
   /// Further iterations for a missed scalar solve of a lone contact, which continues from
-  /// its bracket and next iterate (contact_update_retried). Restrikes and fast throws on the
-  /// M2 key need 7-12 in all, so at most 6 of these; only a missed step pays for them.
+  /// its bracket and next iterate (contact_update_retried). The M2 key needs up to 13 in all,
+  /// 7 of them here (a re-contact at the 100 m/s cap on lambda = 1 s/m felt; with 6, 42 of
+  /// 8 448 restrikes during contact at 22.05 kHz failed), and keys with felt exponents of 4-7
+  /// up to 16-24, with the restart. Only a missed step pays for them.
   static constexpr int kRetryIterations = 12;
   /// Joint residual evaluations (trial points) before the step counts as failed and takes
   /// the fallback. 8 cut off joint Newtons one step short of quadratic convergence (three
@@ -1055,13 +1121,20 @@ class Cluster {
   /// replaced a nearly exact force split with a very different one. Only failing steps pay
   /// for the larger budget: a converged step stops at its first acceptable evaluation.
   static constexpr int kJointEvaluations = 16;
+  /// The joint Newton's backtracking cuts the step length by 4 instead of 2 after a trial point
+  /// whose merit is above this many times the current one, or 10 times this after the full
+  /// Newton step (joint_newton).
+  static constexpr double kMeritJump = 1e3;
   /// The fallback's Gauss-Seidel sweeps at most (contact_fallback); each is checked, and the
   /// first that passes is taken. Damped stiff chains of 1 mg bodies need up to 8 (with 4, six
   /// such chains stayed locked in the freeze's period-2 orbit; 16 found no more).
   static constexpr int kFallbackSweeps = 8;
   /// The fallback's passivity check: a candidate passes if no contact's predicted work is
   /// below -kPassiveTol of the step's energy scale (passivity_margin), 1000 times tighter
-  /// than T4's double check of -1e-9 of the audit's step scale, which bounds that scale.
+  /// than T4's per-contact double check of -1e-9 of the audit's step scale, which bounds that
+  /// scale. It judges the motion the solver predicts, in double: the prediction's rounding
+  /// (amplified by junctions), float banks, and steps whose gross work dwarfs the stored
+  /// energy escape it (ADR-0001 5.4, with what each did in the passivity fuzz).
   static constexpr double kPassiveTol = 1e-12;
   /// The freeze's and the glue's refinement steps at most (freeze_refine).
   static constexpr int kFreezeRefinements = 3;
@@ -1124,6 +1197,7 @@ class Cluster {
     cs.state.converged = sol.converged;
     cs.state.iterations += sol.iterations;
     newton_iterations_ += static_cast<std::uint64_t>(sol.iterations);
+    law_evaluations_ += static_cast<std::uint64_t>(sol.evaluations);
     F = sol.force;
     return sol.converged;
   }
@@ -1139,6 +1213,7 @@ class Cluster {
     cs.state.converged = sol.converged;
     cs.state.iterations += added;
     newton_iterations_ += static_cast<std::uint64_t>(added);
+    law_evaluations_ += static_cast<std::uint64_t>(sol.evaluations);
     F_[static_cast<std::size_t>(c)] = sol.force;
   }
 
@@ -1146,7 +1221,8 @@ class Cluster {
   /// continues from its bracket and next iterate for kRetryIterations more, and if that
   /// misses too, a fresh solve starts from the passive bracket end (kScalarIterations).
   /// The continuation is for a fast closure, which converges only linearly from the secant
-  /// start (7-12 iterations in all for 50-100 m/s throws on the M2 key at 11-22 kHz); the
+  /// start (7-12 iterations in all for 50-100 m/s throws on the M2 key at 11-22 kHz, 13 for a
+  /// re-contact at the 100 m/s cap on lambda = 1 s/m felt; kRetryIterations); the
   /// fresh start is for a contact that releases within about 1e-11 m of x = 0 at the end of
   /// the step, where Newton steps leave the bracket and the iterates bisect toward a root
   /// that lies within rounding of the passive bracket end. Leaves the outcome in
@@ -1172,7 +1248,13 @@ class Cluster {
   /// damping (Phi = 0 where F_el > 0) whose force misses its tolerance gets the law's linear
   /// extension past the clamp boundary x_cl = d - T k / c, the residual F_c - F_el (c/k) / T
   /// (x_c - x_cl) and the slope F_el (c/k) / T: with Phi' = 0 the step sent its force to zero
-  /// (ADR-0001 5.4).
+  /// (ADR-0001 5.4). It does so only where that extension's root, with the other forces held,
+  /// is a positive force: where the damping factor is positive at x0 = x_c + (T/2) B_cc F_c,
+  /// the contact's end compression without its own force. Elsewhere the scalar root is F_c = 0
+  /// (Phi clamped there too), and Phi' = 0 steps right to it; the extension's step went far
+  /// below zero, the projection cut it off there, and the other contacts moved as if it had not
+  /// (a force of 1e-17 N that the LU's rounding left beside two of 3.8 N: they overshot by 1.3%
+  /// and the line search used up the evaluations).
   JointResidual joint_residual(std::span<const double> F, std::span<double> G,
                                std::span<double> dphi) const noexcept PM_NONBLOCKING {
     JointResidual jr;
@@ -1187,7 +1269,10 @@ class Cluster {
         x_scale += std::fabs(dx);
       }
       ContactLaw::Eval ev;
-      if (cs.d > 0.0 || x > 0.0) ev = cs.law.eval(cs.d, x, T_);
+      if (cs.d > 0.0 || x > 0.0) {
+        ev = cs.law.eval(cs.d, x, T_);
+        ++law_evaluations_;
+      }
       const double g = F[cu] - ev.phi;
       G[cu] = g;
       dphi[cu] = ev.dphi;
@@ -1200,11 +1285,12 @@ class Cluster {
                          8.0 * kContactEps * ev.dphi * x_scale;
       if (!(std::fabs(g) <= tol)) {
         jr.ok = false;
-        if (ev.phi == 0.0 && ev.fe > 0.0 && cs.law.c > 0.0) {
-          // Clamped by its damping (the factor 1 + (c/k)(x - d)/T <= 0) with a force left: the
+        const double lam = cs.law.c / cs.law.k;
+        if (ev.phi == 0.0 && ev.fe > 0.0 && cs.law.c > 0.0 &&
+            1.0 + lam * (x + 0.5 * T_ * contact_b(c, c) * F[cu] - cs.d) / T_ > 0.0) {
+          // Clamped by its damping (the factor 1 + (c/k)(x - d)/T <= 0) by its own force: the
           // step uses the linear extension F_el (c/k) / T (x - x_cl) = F_el times the factor, as
           // the scalar solve's step from the clamp boundary does.
-          const double lam = cs.law.c / cs.law.k;
           G[cu] = F[cu] - ev.fe * (1.0 + lam * (x - cs.d) / T_);
           dphi[cu] = ev.fe * lam / T_;
         }
@@ -1266,15 +1352,20 @@ class Cluster {
 
   /// Joint safeguarded Newton from F_, with jr, cg_ and cdphi_ at F_: Armijo backtracking
   /// on the sum of squared residuals with projection onto F >= 0, at most kJointEvaluations
-  /// trial points; the scalar solve (retried, with its passive fallback) when one contact is
-  /// live. Once the joint residual meets the tolerance the forces are polished
-  /// (joint_polish). With one live contact the scalar problem is the joint one, and the joint
-  /// residual decides: converged if it meets the tolerance (also at a missed scalar solve's
-  /// passive end, as with one contact); otherwise passive if the scalar solve missed (its
-  /// bracket end is passive, and every other contact has F = Phi = 0, so does no work), and
-  /// failed if the scalar solve claims a root that the joint residual does not confirm.
-  /// Failed also when the evaluations run out or a Newton step is not finite: the forces are
-  /// then not passive, and the caller replaces them (contact_fallback).
+  /// trial points. A rejected trial point halves the step length, or quarters it if its merit
+  /// is above kMeritJump times the current one (10 kMeritJump after the full step): at
+  /// simultaneous fast onsets of unison contacts the gate leaves the first ones carrying nearly
+  /// the whole load, released once all forces act, and the Newton accepted t = 1/8 three times
+  /// in a row, at 4 evaluations each. The scalar solve (retried, with its passive fallback)
+  /// when one contact is live. Once the joint
+  /// residual meets the tolerance the forces are polished (joint_polish). With one live contact
+  /// the scalar problem is the joint one, and the joint residual decides: converged if it meets
+  /// the tolerance (also at a missed scalar solve's passive end, as with one contact);
+  /// otherwise passive if the scalar solve missed (its bracket end is passive, and every other
+  /// contact has F = Phi = 0, so does no work), and failed if the scalar solve claims a root
+  /// that the joint residual does not confirm. Failed also when the evaluations run out or a
+  /// Newton step is not finite: the forces are then not passive, and the caller replaces them
+  /// (contact_fallback).
   JointOutcome joint_newton(JointResidual jr) noexcept PM_NONBLOCKING {
     const int C = n_contacts_;
     int evals = 0;
@@ -1323,7 +1414,14 @@ class Cluster {
           jr = trial;
           accepted = true;
         }
-        t *= 0.5;
+        // A trial far worse than the current point went past a kink of a law: a contact the
+        // linear model holds at Phi = 0 (released, or clamped by its damping) ends deep in
+        // compression, where the merit grows like a high power of t, and halving spends
+        // evaluations on points nearly as bad (ADR-0001 5.4). After the full step the bar is
+        // 10 times higher: a full step that overshoots 1e3-1e4-fold is mostly halved into an
+        // accepted point (93 of 124 times on two walls on a 16 mg body).
+        const double jump = t < 1.0 ? kMeritJump : 10.0 * kMeritJump;
+        t *= trial.merit > jump * jr.merit ? 0.25 : 0.5;
       }
       if (!accepted) return JointOutcome::failed;  // the line search used up the evaluations
     }
@@ -1387,6 +1485,7 @@ class Cluster {
       w_min = c == 0 ? w : std::fmin(w_min, w);
       v_end += cs.law.potential(d1);
     }
+    law_evaluations_ += 2U * static_cast<std::uint64_t>(C);  // elastic and potential per contact
     const double scale = std::fmax(std::fmax(v_start, v_end), gross_lower_bound());
     if (!finite || !std::isfinite(scale)) return -kNoMargin;
     if (!(scale > 0.0)) return w_min >= 0.0 ? 0.0 : -kNoMargin;
@@ -1606,6 +1705,7 @@ class Cluster {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       v_start += cs.law.potential(cs.d);
     }
+    law_evaluations_ += static_cast<std::uint64_t>(C);
     double best = -kNoMargin;
     for (int s = 0; s < kFallbackSweeps; ++s) {
       for (int c = 0; c < C; ++c) contact_update(c);
@@ -1919,6 +2019,7 @@ class Cluster {
     tick_ = 0;
     newton_failures_ = newton_iterations_ = 0;
     contact_sweeps_ = contact_freezes_ = contact_glues_ = contact_unverified_ = 0;
+    law_evaluations_ = 0;
     audit_ = ClusterAudit{};
     banks_ = {};
     strings_ = {};
@@ -1953,6 +2054,8 @@ class Cluster {
   std::uint64_t contact_freezes_ = 0;
   std::uint64_t contact_glues_ = 0;
   std::uint64_t contact_unverified_ = 0;
+  // contact_law_evaluations(); mutable for joint_residual, which is const otherwise
+  mutable std::uint64_t law_evaluations_ = 0;
   int freeze_pivot_limit_ = -1;     // < 0: 2 n^2 + 8 (set_freeze_pivot_limit)
   int scalar_iteration_limit_ = 0;  // <= 0: none (set_scalar_iteration_limit)
   ClusterAudit audit_;
