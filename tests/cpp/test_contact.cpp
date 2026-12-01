@@ -321,12 +321,16 @@ struct FzScene {
 struct FzRun {
   bool finite = true;
   std::uint64_t failures = 0, sweeps = 0, freezes = 0, glues = 0, unverified = 0;
-  /// The smallest per-contact F dd - (V(d+) - V(d)) on a failed step over the step scale (the
-  /// audit's measure, from the discrete-gradient force: potentials lose these digits here).
+  /// The smallest per-contact F dd - (V(d+) - V(d)) on a failed step that took a checked
+  /// candidate, over the step scale (the audit's measure, from the discrete-gradient force:
+  /// potentials lose these digits here).
   double min_work_failed = 0.0;
   /// The same with each contact's rounding floor added (run_fuzz_scene): what the fallback's
   /// check of the predicted work guarantees at the actual motion, on every platform.
   double min_margin_failed = 0.0;
+  /// The smallest per-contact work on a step where no candidate passed the check, over the step
+  /// scale: the least negative candidate is taken there, bounded by nothing but T4's bound.
+  double min_work_unverified = 0.0;
   double worst_excess = 0.0;  ///< T4's double bound
   /// Failed steps on which a contact held by the rigid junction (its row a multiple of the
   /// junction's: no force moves it) missed its own law, F = Phi(d, d + dd_free), by more than
@@ -397,6 +401,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
   const double e0 = cl.energy();
   double work = 0.0, gross = 0.0, prev_gross = 0.0;
   std::uint64_t counted = 0;
+  std::uint64_t unverified = 0;
   for (int k = 0; k < steps; ++k) {
     const double sign = sc.alternate != 0 && (k / sc.period) % 2 == 1 ? -1.0 : 1.0;
     for (int b = 0; b < nb; ++b)
@@ -417,7 +422,11 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
     prev_gross = au.gross_work;
     const double allowed = 1e-9 * (e0 + std::fmax(work, 0.0)) + 100.0 * kEpsD * gross + 1e-300;
     r.worst_excess = std::fmax(r.worst_excess, (ea - e0 - work) / allowed);
-    if (cl.newton_failures() != counted) {
+    const bool took_unverified = cl.contact_unverified() != unverified;
+    unverified = cl.contact_unverified();
+    if (took_unverified)
+      r.min_work_unverified = std::fmin(r.min_work_unverified, au.contact_actual_dissipated_min / scale);
+    if (cl.newton_failures() != counted && !took_unverified) {
       r.min_work_failed = std::fmin(r.min_work_failed, au.contact_actual_dissipated_min / scale);
       // The fallback checks each candidate's work at the motion the solver predicts, dd =
       // free_increment - half_T_b F. The audit measures it at the banks' actual motion. The two
@@ -445,6 +454,8 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
         const double floor = (std::fabs(st.force) + std::fabs(ev.fe) + std::fabs(ev.phi)) * ddd;
         r.min_margin_failed = std::fmin(r.min_margin_failed, (w + floor) / scale);
       }
+    }
+    if (cl.newton_failures() != counted) {
       for (int c = 0; c < nc; ++c)
         if (on_rigid_row(sc, c)) {
           const pm::ContactState& st = cl.contact_state(c);
@@ -1344,14 +1355,17 @@ TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (conta
     INFO("scene " << sc.seed << ": " << r.failures << " failed steps (" << r.sweeps << " sweeps, "
                   << r.freezes << " freezes, " << r.glues << " glues, " << r.unverified
                   << " unverified), worst work " << r.min_work_failed << " of the step scale ("
-                  << r.min_margin_failed << " with the measurement floor), excess " << r.worst_excess
-                  << " of T4's bound");
+                  << r.min_margin_failed << " with the measurement floor; " << r.min_work_unverified
+                  << " unverified), excess " << r.worst_excess << " of T4's bound");
     CHECK(r.finite);
     CHECK(r.failures > 100);
     CHECK(r.worst_excess < 1.0);
-    // Passive within T4's double check (-1e-9 of the step scale) once the rounding floor is
-    // added; the raw measure in scene 497 is -6e-9 (Apple clang), -7e-7 (gcc 16), -1e-6
-    // (clang 23) or -3e-6 (x86_64).
+    // Every checked candidate is passive within T4's double check (-1e-9 of the step scale) once
+    // the rounding floor is added: at worst -5.3e-13 in these scenes on Apple clang arm64,
+    // g++-16, clang 23 (Debug, ASan) and x86_64 without FMA. The raw measure in scene 497 is
+    // -6.3e-7, -4.6e-7, -4.6e-7 and -2.9e-6 there. A step where no candidate passed takes the
+    // least negative one, bounded by T4's bound alone (497: 2 such steps on Apple clang, at
+    // -2.6e-7 raw; 15 on x86_64).
     CHECK(r.min_margin_failed > -1e-9);
     // A contact held by the rigid junction keeps its law in the fallback (497: 3 such rows).
     CHECK(r.rigid_misses == 0);
@@ -1359,6 +1373,106 @@ TEST_CASE("review fuzz scenes: every multi-contact fallback stays passive (conta
     // Every failed step took a checked force (104425's unverified steps sit at -1e-12 to -1e-9
     // of the scale, the precision of its predicted motion).
     if (sc.seed != 104425) CHECK(r.glues + r.unverified <= r.failures / 20);
+  }
+}
+
+// contact D3: the fallback's check itself (its tolerance kPassiveTol, its scale, and that the
+// freeze is checked at all) had no test that fails without it. Five scenes of the review's
+// passivity fuzz without a junction (omega_c T of 1-1e4), whose first steps fail and take a
+// candidate that the check decides. In 299, 383, 467 and 817 the gross work of the pushes
+// (2e2-3e13 N) dwarfs the stored energy, and the first sweeps' margins lie between -1e-9 and
+// -1e-12 of the step scale: a 1e-9 tolerance, or a scale that counts the gross work 1000 times,
+// takes one of them and ends T4's double bound 4e2-1.2e4 times over within two steps (here the
+// worst excess is 2e-3 of it). In 285 (k up to 3.5e20 at 192 kHz) the freeze of step 3 fails
+// the check and the glue is taken (worst contact work -6e-14 of the scale); taken unchecked, the
+// freeze's worst contact does -1.0e-8 of it. On Apple clang arm64, g++-16, clang 23 (Debug, ASan)
+// and x86_64 without FMA the five scenes' worst failed-step work is -4.3e-13 of the scale and
+// their worst excess 1.8e-3 of T4's bound.
+TEST_CASE("the fallback's check decides on gross-dominated steps (contact D3)", "[contact]") {
+  const FzScene scenes[] = {
+      {285,
+       192000,
+       {{0, 2.2658235592925044e-05, 3.3069563764935708e-06, 44.025616322220174, 0.054092021359318038, -0.12481974828894915},
+        {0, 0.037306280878941681, 17.124136538221563, 497805251.09826732, 0, 0},
+        {1, 1.9926095895023938e-08, 0, 0, 0.031877432974177979, 218.63949081238479},
+        {0, 0.3662440611629833, 6729.091870599801, 6928532453.8019533, -0.10343275565933571, 0}},
+       {-1, -1, -1, 0, 0},
+       {{{{3, 1}, {-1, 0.0}, {-1, 0.0}}, 4.2262854476548614e+17, 1.7206026354942794, 0, 2.1153293569670027e-05},
+        {{{2, 2.8058357339633289}, {-1, 0.0}, {-1, 0.0}}, 1002435220486.217, 2.3957533230309185, 0, -9.9181921091678825e-05},
+        {{{3, 1}, {2, -1}, {-1, 0.0}}, 1609829411.0461838, 2.5711129938739599, 0, -0.00058031913312866926},
+        {{{0, 4.2944743975703012}, {-1, 0.0}, {-1, 0.0}}, 70967562126007664, 3.0694734891518434, 1.5402196444649318e+17, -1.0244386326347456e-06},
+        {{{2, -1}, {-1, 0.0}, {-1, 0.0}}, 3.5424322451548956e+20, 2.6728786967178824, 0, -5.0839958973119777e-07},
+        {{{3, -1}, {2, 1}, {-1, 0.0}}, 53530886612446168, 2.0147765393975776, 81273970776621408, 0},
+        {{{0, -4.2944743975703012}, {-1, 0.0}, {-1, 0.0}}, 1509967969408599, 3.9874153333386135, 0, -0.00077708409969160105}},
+       0,
+       26},
+      {299,
+       48000,
+       {{0, 3.5806673726424871e-07, 0.00029023511737653451, 4670.221199683976, -0.038361747337162501, 0},
+        {1, 0.70832097221838086, 0, 0, 3.9794828402330999, -684665228.91321111},
+        {1, 0.00087750998266653045, 0, 0, 0.045492524533041111, 49059.51413452487}},
+       {-1, -1, -1, 0, 0},
+       {{{{2, -1}, {0, 1}, {-1, 0.0}}, 51055484128.538956, 2.2313889559414819, 0, -5.2225885179232612e-06},
+        {{{2, -1}, {0, 1}, {-1, 0.0}}, 9772415.5070250351, 1.4842193134924886, 685936.53086711036, 5.2746935247532806e-05},
+        {{{0, 1}, {-1, 0.0}, {-1, 0.0}}, 8602579989.5965881, 2.2056939996523428, 0, 2.8507842040243532e-06},
+        {{{2, 1.3718982809174527}, {-1, 0.0}, {-1, 0.0}}, 1216473336750634, 1.329445427924649, 0, -1.3221531680550062e-07},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}}, 472731752547835, 1.1260236151851468, 0, 0},
+        {{{2, -1}, {1, 1}, {-1, 0.0}}, 789244202506.21216, 2.2238821613057942, 1678162086467.4204, -8.4064143570097312e-05},
+        {{{0, -1}, {2, 1}, {-1, 0.0}}, 1.2507076635432358e+18, 2.5, 0, 4.2773725326289068e-07},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}}, 212930969.52001473, 1.5, 0, 6.0972298373222795e-06}},
+       0,
+       269},
+      {383,
+       192000,
+       {{0, 2.0941866187936775e-09, 4.6726957559595663e-07, 0.00028146294265985356, -0.69356003187506265, -0.0032290448976939235},
+        {1, 0.19801876982645236, 0, 0, -0.39849420721267526, 32681944365269.031}},
+       {-1, -1, -1, 0, 0},
+       {{{{1, 1}, {-1, 0.0}, {-1, 0.0}}, 4.8104308234162725e+21, 3.0286194236510102, 2.7656042085822916e+21, 1.1340232028709129e-06},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}}, 7.0755200321054531e+23, 3.3249115734968773, 7.2464729450206412e+23, 1.3885189101493725e-06},
+        {{{1, -1}, {-1, 0.0}, {-1, 0.0}}, 4.9160251263360002e+20, 1.8145609447866251, 2.5179657355652265e+18, 1.4874806121097536e-05},
+        {{{1, 1}, {0, -1}, {-1, 0.0}}, 3903059945.959909, 1, 2884257439.5994611, 0.00033702324015852652},
+        {{{0, -0.64640875295250477}, {-1, 0.0}, {-1, 0.0}}, 84307846237507392, 3.3420945364579953, 1.634826585566369e+17, -7.4758030708475716e-06},
+        {{{1, 1}, {-1, 0.0}, {-1, 0.0}}, 6414524355762989, 1.8172045880765724, 14278827068340804, 0.00020993380209867479}},
+       0,
+       25},
+      {467,
+       48000,
+       {{1, 2.0898501932563437e-09, 0, 0, 0.008077741741672563, 8.4555271591104904e-05},
+        {1, 1.0802999325159199e-08, 0, 0, 1.4512159593998519, -63246.936534924949},
+        {1, 2.1492615543662837e-06, 0, 0, -8.7996082895830224e-06, 0},
+        {1, 3.1566677260871516e-07, 0, 0, 0.016168778709746236, 0},
+        {1, 6.290997039525817e-09, 0, 0, 0.50875309105477751, 16428.01344280718}},
+       {-1, -1, -1, 0, 0},
+       {{{{2, 1}, {4, -1}, {-1, 0.0}}, 4546139257.0019321, 1.1558711739853345, 78161715.243128598, 2.0033153665813797e-05},
+        {{{2, -1}, {4, 1}, {-1, 0.0}}, 8.6084177976207237e+18, 3.5243712791446073, 7.9482080737923758e+18, -1.9253425623278265e-07},
+        {{{3, 1}, {1, -1}, {-1, 0.0}}, 56155079.979105547, 1, 0, -0.00043758783461593135},
+        {{{4, -1}, {0, 1}, {-1, 0.0}}, 70847649.55756022, 1.7379096953533575, 0, -1.447792211928241e-07},
+        {{{2, -1}, {4, 1}, {-1, 0.0}}, 1.0650206255111627e+23, 3.5520292062239212, 2.0192817920406677e+22, -2.2512225200891352e-07},
+        {{{3, -1}, {-1, 0.0}, {-1, 0.0}}, 181791382414131.06, 2.8032843586876584, 0, 5.7074600660936858e-06}},
+       0,
+       89},
+      {817,
+       192000,
+       {{1, 0.00014833711530244946, 0, 0, 0.30963497641550997, 1357.5826842291369},
+        {1, 1.7754973876076175e-06, 0, 0, 0.10882151885062462, -18402.250408717915}},
+       {-1, -1, -1, 0, 0},
+       {{{{0, 1}, {-1, 0.0}, {-1, 0.0}}, 475896827781776.44, 1, 1072632300092120.2, -1.9882656474346252e-05},
+        {{{0, -1}, {-1, 0.0}, {-1, 0.0}}, 1.2333861103698588e+23, 3.9084141551101519, 0, -8.1173052135770642e-07},
+        {{{0, 1}, {1, -1}, {-1, 0.0}}, 1520907.2867440288, 1, 0, -9.6753465368805405e-06},
+        {{{0, 0.5}, {1, -0.5}, {-1, 0.0}}, 970149833878.59119, 1.5, 0, -2.1035299489888378e-06}},
+       0,
+       394}
+  };
+  for (const FzScene& sc : scenes) {
+    const FzRun r = run_fuzz_scene(sc, 6);
+    INFO("scene " << sc.seed << ": " << r.failures << " failed steps (" << r.sweeps << " sweeps, "
+                  << r.freezes << " freezes, " << r.glues << " glues, " << r.unverified
+                  << " unverified), worst work " << r.min_work_failed << " of the step scale, excess "
+                  << r.worst_excess << " of T4's bound");
+    CHECK(r.finite);
+    CHECK(r.failures > 0);
+    CHECK(r.worst_excess < 1.0);
+    CHECK(r.min_work_failed > -1e-10);
   }
 }
 
@@ -1582,7 +1696,12 @@ TEST_CASE("the contact solve's law evaluations per sample stay within their boun
 // scalar step test asks for: there 200 iterations converge no better, the passive bracket end is
 // within the joint tolerance, and these steps were counted as failures (a 10 g body thrown at
 // 30 m/s on lambda 1 s/m felt: 14 in 0.1 s, every one with its joint residual met; a 1 g body 9,
-// a 0.56 kg one 6). With a second contact, open, the joint path counts the same steps right.
+// a 0.56 kg one 6). With a second contact, open, the joint path counts the same steps right. In
+// the last scene (an 82 g body at 52 m/s on linear felt, lambda 0.44 s/m, at 192 kHz) the joint
+// Newton's one-live branch meets such a step itself: the branch's scalar solve misses and its
+// passive end meets the joint tolerance, 5 times in 0.1 s on Apple clang arm64 (piano D2). The
+// branch counts them converged; returning the passive end as a failure first, as before
+// 9a8c2cc, miscounts them. No toolchain of the four counts a failure here.
 TEST_CASE("a lone contact's step is judged by the joint residual: fast releases on damped felt",
           "[contact]") {
   struct Scene {
@@ -1591,7 +1710,9 @@ TEST_CASE("a lone contact's step is judged by the joint residual: fast releases 
   for (const Scene s :
        {Scene{96000.0, 1e-2, 100.0, 2.5, 1.0, 30.0}, Scene{48000.0, 1e-3, 10.0, 2.5, 1.0, 30.0},
         Scene{96000.0, 0.56417311376818213, 4.8887714042716279, 2.4608652960030346, 0.62489863958296488,
-              69.06375012435997}}) {
+              69.06375012435997},
+        Scene{192000.0, 0.082151439787493188, 30.054447195419854, 1.0, 0.44217992971778031,
+              52.174698043194816}}) {
     PushedWall w(s.mass, 0.0, s.f1, s.alpha, s.fs, s.lambda, s.v);
     const FailRun r = w.run(static_cast<int>(0.1 * s.fs));
     INFO("one contact: " << s.mass << " kg at " << s.fs << " Hz: " << r.failures << " failed steps, "
