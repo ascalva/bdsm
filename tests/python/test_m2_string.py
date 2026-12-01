@@ -235,7 +235,12 @@ def test_pmrender_string_key_with_midi(tmp_path) -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert "warning" not in proc.stderr
+    # The note-72 key is not played, and pmrender says so; nothing else is warned about.
+    warnings = [line for line in proc.stderr.splitlines() if "warning" in line]
+    assert warnings == [
+        "pmrender: warning: 1 note(s) for keys other than note 60 are dropped (notes 72): "
+        "a string_key scene plays only its assembly.note"
+    ], proc.stderr
     y, fs = wav.read_wav(out)
     assert y.shape == (int(1.2 * fs), 2)
     tel = np.load(npz)

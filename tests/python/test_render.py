@@ -113,9 +113,10 @@ def test_late_event_warning_matches_what_can_sound(before_end: int, dropped: boo
     assert (np.max(tel["force"]) > 0.0) == (not dropped), np.flatnonzero(tel["force"])
 
 
-def test_strike_events_for_another_note_are_ignored() -> None:
+def test_strike_events_for_another_note_are_ignored(capsys) -> None:
     """Both strike forms obey the note filter (a speed_mps strike for note 72 used to
-    strike a C4 key, while a velocity strike for 72 did not)."""
+    strike a C4 key, while a velocity strike for 72 did not), and the dropped strikes are
+    reported."""
     scene = {
         "schema": "pm-scene/1",
         "name": "filter",
@@ -123,6 +124,7 @@ def test_strike_events_for_another_note_are_ignored() -> None:
         "events": [
             {"time_s": 0.01, "type": "strike", "note": 72, "speed_mps": 3.0},
             {"time_s": 0.10, "type": "strike", "note": 72, "velocity": 100},
+            {"time_s": 0.15, "type": "note_on", "note": 72, "velocity": 0},  # sounds nothing
             {"time_s": 0.20, "type": "strike", "speed_mps": 3.0},  # note defaults to the key's
             {"time_s": 0.30, "type": "strike", "note": 60, "velocity": 100},
         ],
@@ -131,6 +133,56 @@ def test_strike_events_for_another_note_are_ignored() -> None:
     validate_scene(scene)
     _, tel = render_scene(scene, None, FS)
     np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.20, 0.30], atol=1e-3)
+    err = capsys.readouterr().err
+    assert "warning: 2 note(s) for keys other than note 60 are dropped (notes 72)" in err, err
+
+
+C4_MIDI_SCENE = REPO / "scenes" / "string_key_c4_midi.json"  # no scripted events
+
+
+def test_midi_notes_for_other_keys_are_reported(tmp_path: Path, capsys) -> None:
+    """pmrender --midi played only the scene's key and dropped every other note without a
+    word: a file of notes 62, 64 and 67 rendered exactly like the scene without MIDI (its
+    own strike at 10 ms), exit 0. The dropped note-ons are reported now, with their count
+    and notes; note-offs, and note-ons of velocity 0, sound nothing and are not counted.
+    The MIDI scene has no strike of its own: only the file's C4 sounds."""
+    mid = tmp_path / "chord.mid"
+    on, off = midi.NOTE_ON, midi.NOTE_OFF
+    midi.write_midi(
+        mid,
+        [
+            midi.MidiEvent(0.20, on, 0, 60, 90),
+            midi.MidiEvent(0.30, on, 0, 62, 90),
+            midi.MidiEvent(0.40, on, 0, 64, 90),
+            midi.MidiEvent(0.50, on, 0, 67, 90),
+            midi.MidiEvent(0.55, on, 0, 64, 0),  # velocity 0: a note-off
+            midi.MidiEvent(0.60, on, 0, 64, 90),
+            midi.MidiEvent(0.70, off, 0, 62, 0),
+        ],
+    )
+    audio, tel = render_scene(load_scene(C4_MIDI_SCENE), mid, FS)
+    err = capsys.readouterr().err
+    assert err.splitlines() == [
+        "pmrender: warning: 4 note(s) for keys other than note 60 are dropped "
+        "(notes 62, 64, 67): a string_key scene plays only its assembly.note"
+    ], err
+    np.testing.assert_allclose(first_strikes(tel["force"], FS), [0.20], atol=1e-3)
+    assert audio.shape[0] == round((0.70 + 3.0) * FS)  # the last MIDI event plus tail_s
+    render_scene(load_scene(REPO / "scenes" / "silence.json"), mid, FS)
+    assert capsys.readouterr().err == ""  # silence plays nothing by design: nothing dropped
+
+
+def test_the_one_key_rule_is_in_the_midi_help_and_the_schema() -> None:
+    """Neither --midi's help nor the schema said that a scene plays only its key."""
+    from pmtools.render.scene import load_schema
+
+    (midi_option,) = [a for a in cli.build_parser()._actions if a.dest == "midi"]
+    assert "plays only its assembly.note" in midi_option.help
+    schema = load_schema()
+    assert "plays only assembly.note" in schema["properties"]["events"]["description"]
+    note = schema["properties"]["assembly"]["allOf"][0]["then"]["properties"]["note"]
+    assert "plays one key" in note["description"]
+    assert "events" not in load_scene(C4_MIDI_SCENE)
 
 
 def test_hq_telemetry_records_its_sample_rate(tmp_path: Path) -> None:

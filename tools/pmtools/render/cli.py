@@ -3,7 +3,9 @@
     pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]
 
 ``--hq`` renders at twice the sample rate and decimates the audio (DESIGN.md "HQ mode");
-telemetry stays at the internal rate, which the .npz records as ``fs``.
+telemetry stays at the internal rate, which the .npz records as ``fs``. Before M3 a
+string_key scene plays one key, its ``assembly.note``: events for other notes, scripted or
+from ``--midi``, are dropped and reported on stderr.
 
 Exit status: 0 on success; 2 for a usage error (bad arguments, an output path that cannot
 be written, a scene or MIDI file that cannot be read, is not valid, or has a value the
@@ -81,7 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Standard MIDI File with notes; the render lasts at least to its last event "
-        "plus the scene's tail_s",
+        "plus the scene's tail_s. A string_key scene plays only its assembly.note: notes "
+        "for other keys are dropped and reported on stderr (scenes/string_key_c4_midi.json "
+        "is a C4 key with no scripted strike of its own)",
     )
     p.add_argument("--out", type=Path, required=True, help="output WAV path")
     p.add_argument(
@@ -125,7 +129,8 @@ def render_scene(
     Length: ``duration_s`` when given (``--duration``); else the scene's render.duration_s,
     extended to the last MIDI event + tail_s when there is MIDI; else the last event +
     tail_s. Events in the last two frames or later cannot sound (a strike needs three
-    samples to reach the strings), and are reported on stderr.
+    samples to reach the strings), and are reported on stderr, as are strikes and note-ons
+    for other notes than a string_key scene's assembly.note, which it does not play.
 
     Telemetry is sampled at the internal rate (2 fs with hq), stored as ``telemetry["fs"]``
     (a 0-d integer array) so a saved .npz says how to read it.
@@ -153,6 +158,7 @@ def render_scene(
     audio, telemetry = engine.render(scene, events, internal_fs, duration_s, channels)
     check_finite(audio, internal_fs)  # before filtfilt, which smears a NaN over the take
     _warn_late_events(events, internal_fs, duration_s)  # after render() checked the length
+    _warn_unplayed_notes(scene, events)
     if hq:
         audio = engine.decimate_by_two(audio)
         check_finite(audio, fs)  # the filter's gain may still push a huge sample past float32
@@ -170,6 +176,23 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
             f"pmrender: warning: {len(late)} event(s) in the last {LATE_FRAMES} samples or "
             f"later are dropped (the render ends at {duration_s:.3f} s, the last event is at "
             f"{late[-1].time_s:.3f} s); raise render.duration_s or --duration",
+            file=sys.stderr,
+        )
+
+
+def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
+    """Report the strikes and note-ons for other keys than the scene's: a string_key scene
+    plays only its assembly.note before M3, and pmrender --midi dropped every other note of
+    a file without a word."""
+    from . import engine
+
+    dropped = engine.unplayed_notes(scene, events)
+    if dropped:
+        notes = ", ".join(str(n) for n in sorted({e.note for e in dropped}))
+        print(
+            f"pmrender: warning: {len(dropped)} note(s) for keys other than note "
+            f"{scene['assembly']['note']} are dropped (notes {notes}): a string_key scene "
+            "plays only its assembly.note",
             file=sys.stderr,
         )
 

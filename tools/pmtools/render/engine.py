@@ -119,6 +119,20 @@ def build_string_key_spec(assembly: dict, fs: int):
     return spec
 
 
+def unplayed_notes(scene: dict, events: Iterable[SceneEvent]) -> list[SceneEvent]:
+    """The strikes and note-ons (velocity above 0) the scene's assembly does not play: a
+    string_key scene plays one key before M3, its assembly.note, and _render_string_key
+    skips the others. A silence scene plays nothing by design, so none of its events count."""
+    if scene["assembly"]["type"] != "string_key":
+        return []
+    note = int(scene["assembly"]["note"])
+    return [
+        e
+        for e in events
+        if e.note != note and (e.kind == "strike" or (e.kind == "note_on" and e.velocity > 0))
+    ]
+
+
 TELEMETRY_CHANNELS = (
     "force",
     "compression",
@@ -163,7 +177,7 @@ def _render_string_key(
     for ev in events:
         advance(frame_index(ev.time_s, fs))
         if ev.note != note:
-            continue  # another key's event: a scene plays one key before M3
+            continue  # another key's event: a scene plays one key before M3 (unplayed_notes)
         if ev.kind == "strike" and ev.speed_mps is not None:
             speed_mps = float(ev.speed_mps)
             struck = key.strike(speed_mps)

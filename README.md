@@ -27,8 +27,13 @@ uv run pmrender scenes/string_key_c4.json --out artifacts/c4.wav --telemetry art
 ```
 
 ```bash
-uv run pmrender scenes/string_key_c4.json --midi notes.mid --out artifacts/c4_midi.wav --hq
+uv run pmrender scenes/string_key_c4_midi.json --midi notes.mid --out artifacts/c4_midi.wav --hq
 ```
+
+Before M3 a scene plays one key: a string_key scene plays only its `assembly.note`, and
+notes for other keys, from `--midi` or scripted, are dropped and reported on stderr.
+`string_key_c4_midi.json` is the C4 key without scripted events, for MIDI renders; the
+other `string_key_*` scenes strike their key at 10 ms, with or without `--midi`.
 
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
 (`--duration` sets an exact length; events too close to the end to sound are reported on
