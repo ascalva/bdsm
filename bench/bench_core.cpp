@@ -19,6 +19,7 @@
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
@@ -80,15 +81,23 @@ BENCHMARK(BM_ModalBank<float>)
 BENCHMARK(BM_ModalBank<double>)->Args({48, 2})->Args({1024, 2});
 
 // Piano-scale bridge cluster: 230 strings x 2 polarizations on 16 segments of a 300-mode
-// board, no active contacts. One iteration = one sample.
+// board, no active contacts, every string awake (pedal down). The strings sit in one
+// StringLayout, so the cluster advances them as one run (the production path); the PerBank
+// variant carves each string from the arena instead, so each runs as its own bank (the path
+// before the layout, kept for reference). One iteration = one sample.
 template <class T>
 struct PianoScale {
   std::unique_ptr<pm::HeapArena> arena;
   pm::ModalBank<T> board;
+  pm::StringLayout<T> layout;
   std::vector<std::unique_ptr<pm::CBString<T>>> strings;
   pm::Cluster<T> cluster;
 
-  PianoScale(int n_strings, int segments, int board_modes, int modes_per_string) {
+  PianoScale(int n_strings, int segments, int board_modes, int modes_per_string, bool use_layout) {
+    std::vector<int> mode_counts;
+    for (int i = 0; i < n_strings; ++i)
+      mode_counts.push_back(
+          std::min(modes_per_string, pm::string_mode_count(physics(i, modes_per_string), kFs)));
     std::size_t bytes = pm::ModalBank<T>::required_bytes(board_modes, segments);
     typename pm::Cluster<T>::Capacity cap{.banks = 1,
                                           .strings = 2 * n_strings,
@@ -98,7 +107,11 @@ struct PianoScale {
                                           .terms = 1,
                                           .host_ports = segments};
     bytes += pm::Cluster<T>::required_bytes(cap);
-    bytes += static_cast<std::size_t>(2 * n_strings) * pm::CBString<T>::required_bytes(modes_per_string, 1);
+    typename pm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
+    for (const int m : mode_counts) lcap.modes += 2 * m;
+    bytes += use_layout ? pm::StringLayout<T>::required_bytes(lcap)
+                        : static_cast<std::size_t>(2 * n_strings) *
+                              pm::CBString<T>::required_bytes(modes_per_string, 1);
     arena = std::make_unique<pm::HeapArena>(bytes + 4096);
     (void)board.init(*arena, board_modes, segments, kFs);
     for (int n = 0; n < board_modes; ++n) {
@@ -108,15 +121,15 @@ struct PianoScale {
       for (int s = 0; s < segments; ++s) board.set_weight(s, n, std::sin((n + 1) * 0.37 * (s + 1)));
     }
     board.prepare();
+    if (use_layout) (void)layout.init(*arena, lcap);
     (void)cluster.init(*arena, cap, kFs);
     const int b = cluster.add_bank(&board);
     for (int i = 0; i < n_strings; ++i) {
-      pm::StringPhysics sp;
-      sp.max_modes = modes_per_string;
-      sp.tension_n = pm::string_tension_for_f0(sp, 27.5 * std::pow(2.0, i / 30.0));
+      const pm::StringPhysics sp = physics(i, modes_per_string);
       for (int pol = 0; pol < 2; ++pol) {
         auto s = std::make_unique<pm::CBString<T>>();
-        (void)s->init(*arena, std::min(modes_per_string, pm::string_mode_count(sp, kFs)), 1, kFs);
+        const int m = mode_counts[static_cast<std::size_t>(i)];
+        (void)(use_layout ? s->init(layout, m, 1, kFs) : s->init(*arena, m, 1, kFs));
         const double pos[1] = {0.125};
         (void)pm::configure_cb_string(*s, sp, pos);
         cluster.add_string(s.get(), b, i % segments, pol == 0 ? 1.0 : std::sqrt(0.1));
@@ -126,12 +139,23 @@ struct PianoScale {
     (void)cluster.prepare();
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
   }
+
+  static pm::StringPhysics physics(int i, int modes_per_string) {
+    pm::StringPhysics sp;
+    sp.max_modes = modes_per_string;
+    sp.tension_n = pm::string_tension_for_f0(sp, 27.5 * std::pow(2.0, i / 30.0));
+    return sp;
+  }
 };
 
-template <class T>
-void BM_PianoScaleCluster(benchmark::State& state) {
+template <class T, bool Layout>
+void piano_scale(benchmark::State& state) {
   pm::DenormalGuard guard;
-  PianoScale<T> ps(static_cast<int>(state.range(0)), 16, 300, static_cast<int>(state.range(1)));
+  PianoScale<T> ps(static_cast<int>(state.range(0)), 16, 300, static_cast<int>(state.range(1)), Layout);
+  if (!ps.cluster.prepared() || ps.cluster.string_runs() != (Layout ? 1 : 0)) {
+    state.SkipWithError("the cluster did not prepare, or the strings did not form the expected runs");
+    return;
+  }
   std::int64_t modes = ps.board.modes();
   for (auto& s : ps.strings) modes += s->bank().modes();
   for (auto _ : state) {
@@ -142,7 +166,17 @@ void BM_PianoScaleCluster(benchmark::State& state) {
   state.counters["modes"] = static_cast<double>(modes);
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
+
+template <class T>
+void BM_PianoScaleCluster(benchmark::State& state) {
+  piano_scale<T, true>(state);
+}
+template <class T>
+void BM_PianoScaleClusterPerBank(benchmark::State& state) {
+  piano_scale<T, false>(state);
+}
 BENCHMARK(BM_PianoScaleCluster<float>)->Args({230, 48})->Args({230, 96})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleClusterPerBank<float>)->Args({230, 48})->Unit(benchmark::kMicrosecond);
 
 // Linear junctions sized like DESIGN.md's 16-segment bridge: a board bank with 16 ports
 // joined port by port to four bridge banks (4 ports each) by 16 junction rows, rigid or

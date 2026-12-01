@@ -16,8 +16,8 @@
 // dropped. A Cluster locks sleep on banks whose sleep its audit cannot follow exactly.
 //
 // Memory is struct-of-arrays from an Arena, or storage the caller provides (init(Storage):
-// several banks laid out in one contiguous store, say); the per-sample functions never
-// allocate.
+// StringLayout lays many strings' banks out in one contiguous store); the per-sample functions
+// never allocate.
 
 #include <cmath>
 #include <cstddef>
@@ -43,6 +43,9 @@ struct BankStepAudit {
 };
 
 template <class T>
+class StringLayout;
+
+template <class T>
 class ModalBank {
  public:
   static constexpr int kMaxPorts = 16;
@@ -61,10 +64,10 @@ class ModalBank {
   /// Storage a caller provides for init(const Storage&, ...) instead of an arena: each mode
   /// span (q ... diss, and w[a] for every port a) holds at least `modes` elements, Y0 at least
   /// ports^2 and each port span at least `ports`. The bank uses the leading elements and never
-  /// touches the rest.
+  /// touches the rest. StringLayout carves one per string from its contiguous store.
   /// `fresh` (nullable): a flag the bank clears whenever its state, coefficients or weights
-  /// change through any of its own functions (where the owner of the storage keeps whether
-  /// work it precomputed for the bank still holds).
+  /// change through any of its own functions (StringLayout keeps there whether the next free
+  /// pass it precomputed still holds).
   struct Storage {
     std::span<T> q, v, dv, dk, cq, y0, mass, stiff, diss;
     std::span<T> w[kMaxPorts];
@@ -384,7 +387,7 @@ class ModalBank {
 
   /// A step's audit from its port rows (ports entries each) and its dissipation sum diss (in
   /// T sum damping vbar^2 units already, as the apply kernels return it): what apply<true>
-  /// records.
+  /// records. StringLayout's run kernels use it too.
   [[nodiscard]] static BankStepAudit step_audit(int ports, double step_s, const double* ext,
                                                 const double* eff, const double* flow_now,
                                                 const double* flow_free, const double* flow_end,
@@ -507,6 +510,10 @@ class ModalBank {
   }
 
  private:
+  // StringLayout's run kernels write a string bank's audit and wake it, as apply() does.
+  template <class U>
+  friend class StringLayout;
+
   // ---- fused kernels (mode_kernels.hpp): one pass over the modes for up to four ports ----
 
   template <int P, bool HasE>
@@ -701,7 +708,7 @@ class ModalBank {
     }
   }
 
-  /// Mark work precomputed for this bank void (Storage::fresh).
+  /// Mark a StringLayout's precomputed free pass for this bank void (Storage::fresh).
   void touch() noexcept PM_NONBLOCKING {
     if (fresh_ != nullptr) *fresh_ = 0;
   }
