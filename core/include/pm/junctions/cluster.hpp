@@ -258,6 +258,7 @@ class Cluster {
     Bc_ = arena.alloc<double>(C * C);
     YH_ = arena.alloc<double>(H * H);
     M_ = arena.alloc<double>(H * H);
+    Mt_ = arena.alloc<double>(H * H);
     MY_ = arena.alloc<double>(H * H);
     ZH_ = arena.alloc<double>(H);
     rhs_h_ = arena.alloc<double>(H);
@@ -657,7 +658,7 @@ class Cluster {
     s.template add<double>(J, J);      // A (factored)
     s.template add<double>(C, J, 2);   // W, K
     s.template add<double>(C, C);      // B
-    s.template add<double>(H, H, 3);   // Y_H, M, MY blocks
+    s.template add<double>(H, H, 4);   // Y_H, M, M transposed, MY blocks
     s.template add<double>(H, 1, 6);   // Z_H, rhs, R0H, Delta0, Delta, ge
     s.template add<double>(P, 1, 4);   // phi, f_start, f_end, e_S
     s.template add<double>(J, 1, 3);   // lambda, rhs, frel
@@ -859,6 +860,7 @@ class Cluster {
       for (int b2 = 0; b2 < n_hport_; ++b2) {
         YH_[hh(a, b2)] = 0.0;
         M_[hh(a, b2)] = 0.0;
+        Mt_[hh(a, b2)] = 0.0;
         MY_[hh(a, b2)] = 0.0;
       }
     }
@@ -899,6 +901,9 @@ class Cluster {
           MY_[hh(hs.first + i, hs.first + j)] = avg;
           MY_[hh(hs.first + j, hs.first + i)] = avg;
         }
+      // M transposed, for the column-by-column products of the per-sample elimination.
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) Mt_[hh(hs.first + j, hs.first + i)] = M_[hh(hs.first + i, hs.first + j)];
     }
     return Status::ok;
   }
@@ -1059,6 +1064,21 @@ class Cluster {
 
   // ---- step phases
 
+  // One column of a host block's matrix-vector products: d[i] += a[i] r, then (in the
+  // two-column form) d[i] -= b[i] r2, for every row i. Restrict-qualified so the rows
+  // vectorize; each row's own sequence of operations is that of a row-by-row loop.
+  static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a,
+                            double r) noexcept PM_NONBLOCKING {
+    for (int i = 0; i < n; ++i) d[i] += a[i] * r;
+  }
+  static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a, double r,
+                            const double* PM_RESTRICT b, double r2) noexcept PM_NONBLOCKING {
+    for (int i = 0; i < n; ++i) {
+      d[i] += a[i] * r;
+      d[i] -= b[i] * r2;
+    }
+  }
+
   // A string's free reaction loads its host port: R0H += w R0, in string order.
   void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
     if (ss.hidx >= 0) R0H_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.bd->R0;
@@ -1171,14 +1191,16 @@ class Cluster {
         const int port = host_port_list_[static_cast<std::size_t>(hs.first + i)];
         rhs_h_[static_cast<std::size_t>(hs.first + i)] = bank.flow_free(port) - bank.flow_now(port);
       }
-      for (int i = 0; i < hs.count; ++i) {
-        double d = 0.0;
-        for (int j = 0; j < hs.count; ++j) {
-          d += M_[hh(hs.first + i, hs.first + j)] * rhs_h_[static_cast<std::size_t>(hs.first + j)];
-          d -= MY_[hh(hs.first + i, hs.first + j)] * R0H_[static_cast<std::size_t>(hs.first + j)];
-        }
-        delta0_[static_cast<std::size_t>(hs.first + i)] = d;
-      }
+      // delta0 = M (f_free - f) - MY R0H, column by column: each row still adds its terms in
+      // the order j = 0, 1, ... (M term, then MY term), so the sums are the row-by-row ones bit
+      // for bit, and the rows are independent accumulators (Mt is M transposed; MY is
+      // symmetric to the bit).
+      double* const d = delta0_.data() + hs.first;
+      for (int i = 0; i < hs.count; ++i) d[i] = 0.0;
+      for (int j = 0; j < hs.count; ++j)
+        column_update(hs.count, d, &Mt_[hh(hs.first + j, hs.first)],
+                      rhs_h_[static_cast<std::size_t>(hs.first + j)], &MY_[hh(hs.first + j, hs.first)],
+                      R0H_[static_cast<std::size_t>(hs.first + j)]);
     }
     // Free solver-port flows.
     for (int p = 0; p < n_ports_; ++p) {
@@ -2002,12 +2024,13 @@ class Cluster {
     }
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
-      for (int i = 0; i < hs.count; ++i) {
-        double d = delta0_[static_cast<std::size_t>(hs.first + i)];
-        for (int j = 0; j < hs.count; ++j)
-          d += MY_[hh(hs.first + i, hs.first + j)] * ge_[static_cast<std::size_t>(hs.first + j)];
-        delta_[static_cast<std::size_t>(hs.first + i)] = d;
-      }
+      // delta = delta0 + MY ge, column by column (rows in the order j = 0, 1, ...; MY is
+      // symmetric to the bit), as in host_free_phase.
+      double* const d = delta_.data() + hs.first;
+      for (int i = 0; i < hs.count; ++i) d[i] = delta0_[static_cast<std::size_t>(hs.first + i)];
+      for (int j = 0; j < hs.count; ++j)
+        column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)],
+                      ge_[static_cast<std::size_t>(hs.first + j)]);
     }
     // Per-bank effort buffers start with solver-port efforts at bank ports.
     // Clear only the slots each component uses.
@@ -2184,11 +2207,11 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,    &A_,      &W_,      &K_,     &Bc_,
-        &YH_,       &M_,        &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_, &delta_, &ge_,
-        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,   &F_,     &a_c_,
-        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
-        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_};
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,   &A_,       &W_,      &K_,      &Bc_,
+        &Mt_,       &YH_,       &M_,       &MY_,      &ZH_,     &rhs_h_,   &R0H_,    &delta0_, &delta_,
+        &ge_,       &phi_,      &f_start_, &f_end_,   &e_S_,    &lambda_,  &rhs_j_,  &frel_,   &F_,
+        &a_c_,      &ddf_,      &cscr_,    &cg_,      &cg2_,    &cdphi_,   &cdphi2_, &cstep_,  &cjac_,
+        &fz_M_,     &fz_s_,     &fz_q_,    &fz_z_,    &fz_reg_, &fb_best_, &fb_eff_, &scratch_};
     for (std::span<double>* s : doubles) *s = {};
     std::span<int>* const ints[] = {&cidx_, &cpiv_, &clive_, &fz_basic_, &fz_rigid_, &gport_, &iscratch_};
     for (std::span<int>* s : ints) *s = {};
@@ -2227,7 +2250,7 @@ class Cluster {
   std::span<HostSlot> hosts_;
   std::span<int> host_port_list_;
   std::span<double> bank_ext_, bank_eff_, str_ext_, str_eff_;
-  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, M_, MY_;
+  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, M_, Mt_, MY_;
   std::span<double> ZH_, rhs_h_, R0H_, delta0_, delta_, ge_;
   std::span<double> phi_, f_start_, f_end_, e_S_;
   std::span<double> lambda_, rhs_j_, frel_;
