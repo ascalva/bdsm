@@ -35,10 +35,13 @@ With `--midi` the render lasts at least to the last MIDI event plus the scene's 
 stderr). Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz`
 stores that rate as `fs`.
 
-`pmrender` exits with 2 for a usage error: a bad argument, a scene or MIDI file that cannot
-be read or is not valid, or a scene value the engine rejects (the message names the field).
-It exits with 1, and writes nothing, when the render holds a NaN or inf sample (the message
-gives the time of the first one).
+`pmrender` exits with 2 for a usage error: a bad argument, an output it cannot write, a
+scene or MIDI file that cannot be read or is not valid, or a scene value the engine
+rejects (the message names the field). It exits with 1 when the render holds a NaN or inf
+sample (the message gives the time of the first one). Either way no output file is created
+or changed: outputs go to temporary files that are moved into place only once all of them
+are written. An output that is a symbolic link is followed (the link stays), and
+`--out /dev/null` keeps only the telemetry or spectrogram.
 
 ```bash
 uv run python -m pmtools.render.ladders --out artifacts/m2

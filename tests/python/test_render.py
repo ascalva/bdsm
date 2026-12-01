@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ import numpy as np
 import pytest
 
 from pmtools.analysis import features as F
+from pmtools.analysis import plots
 from pmtools.render import cli, engine, midi, wav
 from pmtools.render.cli import render_scene
 from pmtools.render.scene import SceneError, load_scene, validate_scene
@@ -298,6 +300,20 @@ def test_pmrender_usage_error_has_no_traceback(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- output files
 
 
+def _tree(root: Path) -> dict[str, object]:
+    """Every path under root: a symbolic link's target, a file's bytes, or "dir"."""
+    tree: dict[str, object] = {}
+    for p in sorted(root.rglob("*")):
+        key = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            tree[key] = ("link", os.readlink(p))
+        elif p.is_dir():
+            tree[key] = "dir"
+        else:
+            tree[key] = p.read_bytes()
+    return tree
+
+
 def _read_only(path: Path) -> bool:
     """Make path read-only; False (and path left writable) where the mode does not stop
     this process from writing (running as root)."""
@@ -308,20 +324,42 @@ def _read_only(path: Path) -> bool:
     return True
 
 
+def _not_searchable(path: Path) -> bool:
+    """Make the directory path writable but not searchable (rw-); False (and path left
+    searchable) where the mode does not stop this process (running as root)."""
+    path.chmod(0o600)
+    if os.access(path, os.X_OK):
+        path.chmod(0o700)
+        return False
+    return True
+
+
 # name: (option, path under tmp_path, why pmrender cannot write it). "adir", "t.npz" and
-# "s.png" are directories, "afile" is a file, "ro" a read-only directory and "ro.wav" a
-# read-only file.
+# "s.png" are directories, "afile" is a file, "ro" a read-only directory, "ro.wav" a
+# read-only file, "nox" a directory it may write but not search, and "dangling" a symbolic
+# link to a directory that does not exist.
 OUTPUT_ERRORS = {
     "--out is a directory": ("--out", "adir", "it is a directory"),
     "--out under a file": ("--out", "afile/x.wav", "afile is not a directory"),
     "--out is a read-only file": ("--out", "ro.wav", "ro.wav: permission denied"),
+    "--out with a NUL": ("--out", "x\0.wav", "the path holds a NUL character"),
+    # os.access(W_OK) alone passed it, and the write failed after the render.
+    "--out in a directory it may not search": ("--out", "nox/x.wav", "permission denied in"),
     "--telemetry in a read-only directory": ("--telemetry", "ro/t.npz", "permission denied in"),
     "--telemetry in a new directory there": ("--telemetry", "ro/new/t", "permission denied in"),
     "--telemetry is a directory": ("--telemetry", "t.npz", "it is a directory"),
     "--telemetry gets .npz, a directory": ("--telemetry", "t", "t.npz: it is a directory"),
+    # The check walked past it, and the writer's mkdir raised FileExistsError after the render.
+    "--telemetry under a broken link": (
+        "--telemetry",
+        "dangling/t.npz",
+        "dangling is a broken symbolic link",
+    ),
     "--spectrogram in a read-only directory": ("--spectrogram", "ro/s.png", "permission denied in"),
     "--spectrogram gets .png, a directory": ("--spectrogram", "s", "s.png: it is a directory"),
     "--spectrogram format": ("--spectrogram", "s.wav", "no image format '.wav'"),
+    # Its writer runs xelatex, which stock CI runners lack: exit 1 after the WAV was written.
+    "--spectrogram pgf": ("--spectrogram", "s.pgf", "'.pgf' needs a TeX installation"),
 }
 
 
@@ -336,11 +374,16 @@ def test_unwritable_outputs_are_usage_errors_before_the_render(
     for directory in ("adir", "t.npz", "s.png"):
         (tmp_path / directory).mkdir()
     (tmp_path / "afile").write_text("a file, not a directory")
+    (tmp_path / "dangling").symlink_to(tmp_path / "gone")
     if name.startswith("ro"):
         (tmp_path / "ro").mkdir()
         (tmp_path / "ro.wav").write_bytes(b"")
         if not _read_only(tmp_path / name.split("/")[0]):
             pytest.skip("this process writes read-only files (root)")
+    if name.startswith("nox"):
+        (tmp_path / "nox").mkdir()
+        if not _not_searchable(tmp_path / "nox"):
+            pytest.skip("this process searches any directory (root)")
 
     def render(*args):
         raise AssertionError("pmrender rendered before it checked its outputs")
@@ -349,48 +392,307 @@ def test_unwritable_outputs_are_usage_errors_before_the_render(
     scene = tmp_path / "scene.json"
     scene.write_text(_c4_text(duration_s=0.05))
     before = sorted(tmp_path.rglob("*"))
-    with pytest.raises(SystemExit) as exit_info:
-        cli.main([str(scene), "--out", str(tmp_path / "x.wav"), option, str(tmp_path / name)])
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main([str(scene), "--out", str(tmp_path / "x.wav"), option, str(tmp_path / name)])
+    finally:
+        if (tmp_path / "nox").exists():
+            (tmp_path / "nox").chmod(0o700)
     assert exit_info.value.code == 2
     err = capsys.readouterr().err
     assert f"argument {option}: cannot write {tmp_path}" in err and reason in err, err
     assert sorted(tmp_path.rglob("*")) == before  # nothing written, no directory made
 
 
-def test_outputs_have_the_names_their_writers_give_them(tmp_path: Path) -> None:
+# name: (arguments, the option refused, the file both name). "real.npz" exists, "link.npz"
+# is a symbolic link to it, and "hard.npz" a second name (hard link) of "a.wav".
+SAME_FILE = {
+    "--out x.npz --telemetry x": (["--out", "x.npz", "--telemetry", "x"], "--telemetry", "x.npz"),
+    "--out s.png --spectrogram s": (
+        ["--out", "s.png", "--spectrogram", "s"],
+        "--spectrogram",
+        "s.png",
+    ),
+    "a symbolic link to the other": (
+        ["--out", "link.npz", "--telemetry", "real"],
+        "--telemetry",
+        "real.npz",
+    ),
+    "a hard link to the other": (
+        ["--out", "a.wav", "--telemetry", "hard"],
+        "--telemetry",
+        "hard.npz",
+    ),
+    # One file on macOS and Windows; refused everywhere, as a mistake on Linux too.
+    "names that differ in case": (["--out", "X.npz", "--telemetry", "x"], "--telemetry", "x.npz"),
+}
+
+
+@pytest.mark.parametrize(("args", "option", "name"), SAME_FILE.values(), ids=SAME_FILE)
+def test_two_outputs_that_are_one_file_are_a_usage_error(
+    tmp_path: Path, capsys, monkeypatch, args: list[str], option: str, name: str
+) -> None:
+    """--out x.npz --telemetry x exited 0 and named x.npz as its WAV, but the telemetry had
+    replaced the WAV (and a PNG did with --spectrogram). Two outputs that resolve to one
+    file are refused before the render: exit 2, nothing written."""
+    (tmp_path / "real.npz").write_bytes(b"real")
+    (tmp_path / "link.npz").symlink_to(tmp_path / "real.npz")
+    (tmp_path / "a.wav").write_bytes(b"a")
+    os.link(tmp_path / "a.wav", tmp_path / "hard.npz")
+
+    def render(*args):
+        raise AssertionError("pmrender rendered before it checked its outputs")
+
+    monkeypatch.setattr(engine, "render", render)
+    monkeypatch.chdir(tmp_path)
+    Path("scene.json").write_text(_c4_text(duration_s=0.05))
+    before = _tree(tmp_path)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["scene.json", *args])
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument {option}: cannot write {name}: it is the file --out writes" in err, err
+    assert _tree(tmp_path) == before
+
+
+# (option, name given, file written, its first bytes)
+WRITER_NAMES = {
+    "--telemetry gets .npz": ("--telemetry", "b/c/tel", "b/c/tel.npz", b"PK\x03\x04"),
+    # numpy appends .npz unless the name ends in .npz, in that case.
+    "--telemetry T.NPZ": ("--telemetry", "T.NPZ", "T.NPZ.npz", b"PK\x03\x04"),
+    "--spectrogram gets .png": ("--spectrogram", "spec", "spec.png", b"\x89PNG"),
+    # savefig drops the trailing dot before it appends .png.
+    "--spectrogram 'spec.'": ("--spectrogram", "spec.", "spec.png", b"\x89PNG"),
+    # matplotlib takes the extension in any case, and so does the format check.
+    "--spectrogram s.PNG": ("--spectrogram", "s.PNG", "s.PNG", b"\x89PNG"),
+    "--spectrogram s.Jpg": ("--spectrogram", "s.Jpg", "s.Jpg", b"\xff\xd8\xff"),
+}
+
+
+@pytest.mark.parametrize(
+    ("option", "name", "written", "magic"), WRITER_NAMES.values(), ids=WRITER_NAMES
+)
+def test_outputs_have_the_names_their_writers_give_them(
+    tmp_path: Path, option: str, name: str, written: str, magic: bytes
+) -> None:
     """numpy appends .npz to a --telemetry name without it, and matplotlib .png to a
-    --spectrogram name without an extension; those are the files pmrender checks. Missing
-    parent directories are created, so they pass the check."""
+    --spectrogram name without an extension; those are the files pmrender checks and
+    writes. Missing parent directories are created, so they pass the check."""
     scene = tmp_path / "scene.json"
     scene.write_text(_c4_text(duration_s=0.05))
-    out, tel, spec = tmp_path / "a" / "x.wav", tmp_path / "b" / "c" / "tel", tmp_path / "spec"
-    argv = [str(scene), "--out", str(out), "--telemetry", str(tel), "--spectrogram", str(spec)]
-    assert cli.main(argv) == 0
-    assert out.is_file() and (tmp_path / "b" / "c" / "tel.npz").is_file()
-    assert (tmp_path / "spec.png").is_file()
-    assert not tel.exists() and not spec.exists()
+    out = tmp_path / "a" / "x.wav"
+    assert cli.main([str(scene), "--out", str(out), option, str(tmp_path / name)]) == 0
+    files = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
+    assert files == {"scene.json", "a/x.wav", written}
+    assert (tmp_path / written).read_bytes().startswith(magic)
+    assert out.read_bytes().startswith(b"RIFF")
 
 
-def test_an_output_that_fails_after_the_check_is_a_usage_error(
+def _partial_wav(path, audio, fs, bits=32):
+    Path(path).write_bytes(b"RIFF" + bytes(4000))  # part of the WAV, then the disk is full
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _partial_npz(file, **arrays):
+    data = b"PK\x03\x04" + bytes(4000)
+    if hasattr(file, "write"):
+        file.write(data)
+    else:
+        Path(file).write_bytes(data)
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _partial_png(path, *args, **kwargs):
+    Path(path).write_bytes(b"\x89PNG" + bytes(4000))
+    raise RuntimeError("the image writer failed")  # matplotlib raises more than OSError
+
+
+# The writer that fails after writing part of its file: (option, module, name, writer,
+# the reason pmrender gives).
+PARTIAL_WRITES = {
+    "--out": ("--out", cli, "write_wav", _partial_wav, f"[Errno {errno.ENOSPC}]"),
+    "--telemetry": ("--telemetry", np, "savez_compressed", _partial_npz, f"[Errno {errno.ENOSPC}]"),
+    "--spectrogram": (
+        "--spectrogram",
+        plots,
+        "save_spectrogram",
+        _partial_png,
+        "RuntimeError: the image writer failed",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("option", "module", "name", "writer", "reason"), PARTIAL_WRITES.values(), ids=PARTIAL_WRITES
+)
+def test_a_write_that_fails_part_way_changes_no_file(
+    tmp_path: Path, capsys, monkeypatch, option, module, name, writer, reason
+) -> None:
+    """A write can still fail after the check (a full disk, a path changed meanwhile, any
+    error from matplotlib). The old backstop unlinked every output already written, the
+    user's own files among them, left the failing output's partial file, and let a
+    spectrogram error other than OSError escape as a traceback (exit 1). Now pmrender exits
+    2 and changes nothing: an existing output keeps its content, and no partial file,
+    temporary file or new directory is left."""
+    monkeypatch.setattr(module, name, writer)
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    out = tmp_path / "x.wav"
+    out.write_bytes(b"an older render, not to be lost")
+    paths = {
+        "--out": out,
+        "--telemetry": tmp_path / "new" / "dir" / "x.npz",
+        "--spectrogram": tmp_path / "x.png",
+    }
+    before = _tree(tmp_path)
+    argv = [str(scene), *(a for option_, path in paths.items() for a in (option_, str(path)))]
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument {option}: cannot write {paths[option]}: {reason}" in err, err
+    assert _tree(tmp_path) == before
+
+
+def _savez_then(change):
+    """np.savez_compressed that writes its file, then changes a path as another process
+    could while pmrender renders."""
+    real = np.savez_compressed
+
+    def savez(file, **arrays):
+        real(file, **arrays)
+        change()
+
+    return savez
+
+
+def test_a_destination_that_changes_meanwhile_leaves_every_output_unrenamed(
     tmp_path: Path, capsys, monkeypatch
 ) -> None:
-    """A write can still fail after the check (a full disk, or a path changed meanwhile):
-    exit 2 with one line, and the outputs already written are removed."""
-
-    def full_disk(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(np, "savez_compressed", full_disk)
+    """t.npz turned into a directory during a render: the WAV was renamed into place, and
+    only then did the telemetry's rename fail. Every destination is checked again before
+    the first rename, so nothing is written."""
+    npz = tmp_path / "t.npz"
+    monkeypatch.setattr(np, "savez_compressed", _savez_then(npz.mkdir))
     scene = tmp_path / "scene.json"
     scene.write_text(_c4_text(duration_s=0.05))
-    out, npz = tmp_path / "x.wav", tmp_path / "x.npz"
+    out = tmp_path / "x.wav"
     with pytest.raises(SystemExit) as exit_info:
         cli.main([str(scene), "--out", str(out), "--telemetry", str(npz)])
     assert exit_info.value.code == 2
     err = capsys.readouterr().err
-    assert f"argument --telemetry: cannot write {npz}: [Errno {errno.ENOSPC}]" in err, err
-    assert f"removed {out}" in err, err
-    assert not out.exists() and not npz.exists()
+    reason = f"[Errno {errno.EISDIR}] it is now a directory"
+    assert f"argument --telemetry: cannot write {npz}: {reason}" in err, err
+    assert "was written" not in err
+    assert sorted(_tree(tmp_path)) == ["scene.json", "t.npz"]
+
+
+def test_temporary_files_that_cannot_be_removed_are_named(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """A directory that turns read-only during the render keeps pmrender from renaming its
+    temporary files into place, and from removing them: the message names them."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    if not _read_only(sub):
+        pytest.skip("this process writes in read-only directories (root)")
+    sub.chmod(0o700)
+    monkeypatch.setattr(np, "savez_compressed", _savez_then(lambda: sub.chmod(0o500)))
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    out, npz = sub / "x.wav", sub / "x.npz"
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main([str(scene), "--out", str(out), "--telemetry", str(npz)])
+    finally:
+        sub.chmod(0o700)
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument --out: cannot write {out}: [Errno {errno.EACCES}] permission denied" in err
+    left = sorted(p for p in sub.iterdir())
+    assert len(left) == 2 and all(p.name.endswith(".pmrender-tmp") for p in left), left
+    assert all(f"; {p} could not be removed" in err for p in left), err
+
+
+def test_a_symbolic_link_output_is_followed_and_kept(tmp_path: Path, monkeypatch) -> None:
+    """--out naming a symbolic link (latest.wav -> renders/r1.wav): the link stays and the
+    file it points to gets the render. When the telemetry write failed, the old backstop
+    removed the link and left r1.wav overwritten with the new render."""
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    target = tmp_path / "renders" / "r1.wav"
+    target.parent.mkdir()
+    target.write_bytes(b"an older render")
+    link = tmp_path / "latest.wav"
+    link.symlink_to(Path("renders") / "r1.wav")  # relative, as ln -s makes it
+    argv = [str(scene), "--out", str(link), "--telemetry", str(tmp_path / "t.npz")]
+    with monkeypatch.context() as m:
+        m.setattr(np, "savez_compressed", _partial_npz)
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main(argv)
+        assert exit_info.value.code == 2
+    assert link.is_symlink() and target.read_bytes() == b"an older render"
+    assert sorted(_tree(tmp_path)) == ["latest.wav", "renders", "renders/r1.wav", "scene.json"]
+    assert cli.main(argv) == 0
+    assert link.is_symlink() and os.readlink(link) == os.path.join("renders", "r1.wav")
+    y, fs = wav.read_wav(target)
+    assert fs == FS and y.shape == (round(0.05 * FS), 2)
+
+
+@pytest.mark.skipif(not os.path.exists(os.devnull), reason="no null device")
+def test_dev_null_as_out_is_written_in_place_and_never_removed(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """--out /dev/null is the natural sink when only telemetry is wanted. When the
+    telemetry write failed, the old backstop called unlink('/dev/null'): PermissionError
+    and a traceback (exit 1) as a user, and as root it deleted /dev/null. A device is
+    written in place, and pmrender removes only the temporary files it made."""
+    removed: list[str] = []
+    real_unlink, real_rmdir = os.unlink, os.rmdir
+
+    def spy_unlink(path, *args, **kwargs):
+        removed.append(os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    def spy_rmdir(path, *args, **kwargs):
+        removed.append(os.fspath(path))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", spy_unlink)
+    monkeypatch.setattr(os, "remove", spy_unlink)
+    monkeypatch.setattr(os, "rmdir", spy_rmdir)
+    scene = tmp_path / "scene.json"
+    scene.write_text(_c4_text(duration_s=0.05))
+    npz = tmp_path / "t.npz"
+    argv = [str(scene), "--out", os.devnull, "--telemetry", str(npz)]
+    assert cli.main(argv) == 0
+    assert np.load(npz)["force"].shape == (round(0.05 * FS),)
+    assert removed == []
+    npz.unlink()
+    removed.clear()
+    monkeypatch.setattr(np, "savez_compressed", _partial_npz)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    assert f"argument --telemetry: cannot write {npz}: [Errno {errno.ENOSPC}]" in (
+        capsys.readouterr().err
+    )
+    assert os.devnull not in removed
+    assert removed and all(Path(p).parent == tmp_path for p in removed), removed  # its own
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["scene.json"]
+    assert stat.S_ISCHR(os.stat(os.devnull).st_mode)
+
+
+@pytest.mark.parametrize("name", ["C4 $\\notacommand$", "C4 ${$", "C4 $v_max_2$ sweep"])
+def test_a_scene_name_is_a_plain_spectrogram_title(tmp_path: Path, name: str) -> None:
+    """The scene name titles the spectrogram, and matplotlib read a '$' in it as mathtext:
+    'C4 $\\notacommand$' raised ParseFatalException after the WAV and telemetry were
+    written (exit 1, a traceback). The title is plain text now."""
+    scene = tmp_path / "scene.json"
+    scene.write_text(json.dumps({**json.loads(_c4_text(duration_s=0.05)), "name": name}))
+    out, png = tmp_path / "m.wav", tmp_path / "m.png"
+    assert cli.main([str(scene), "--out", str(out), "--spectrogram", str(png)]) == 0
+    assert png.read_bytes().startswith(b"\x89PNG") and out.is_file()
 
 
 # --------------------------------------------------------------------------- non-finite renders
