@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -329,6 +331,99 @@ TEST_CASE("ModalBank::required_bytes is exactly what init uses", "[mode][arena]"
       CHECK(arena_d.used() == pm::ModalBank<double>::required_bytes(n, p));
     }
   }
+}
+
+namespace {
+
+/// Caller storage for a bank of n modes and p ports, poisoned with NaN (init must zero it),
+/// with `slack` more elements in every span than the bank needs.
+template <class T>
+struct OwnedStorage {
+  std::vector<T> modes;      // 9 + p mode arrays
+  std::vector<double> rows;  // Y0 and the six port arrays
+  std::uint8_t fresh = 1;
+  typename pm::ModalBank<T>::Storage s;
+  OwnedStorage(int n, int p, int slack) {
+    const auto nm = static_cast<std::size_t>(n + slack);
+    const auto np = static_cast<std::size_t>(p + slack);
+    modes.assign((9 + static_cast<std::size_t>(p)) * nm, std::numeric_limits<T>::quiet_NaN());
+    rows.assign(np * np + 6 * np, std::numeric_limits<double>::quiet_NaN());
+    std::span<T>* const m[] = {&s.q, &s.v, &s.dv, &s.dk, &s.cq, &s.y0, &s.mass, &s.stiff, &s.diss};
+    std::size_t at = 0;
+    for (std::span<T>* x : m) {
+      *x = std::span<T>(modes).subspan(at, nm);
+      at += nm;
+    }
+    for (int a = 0; a < p; ++a) {
+      s.w[a] = std::span<T>(modes).subspan(at, nm);
+      at += nm;
+    }
+    s.Y0 = std::span<double>(rows).first(np * np);
+    std::span<double>* const r[] = {&s.flow_now, &s.flow_free, &s.flow_end, &s.ext, &s.eff, &s.quiet};
+    std::size_t rat = np * np;
+    for (std::span<double>* x : r) {
+      *x = std::span<double>(rows).subspan(rat, np);
+      rat += np;
+    }
+    s.fresh = &fresh;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short storage is refused",
+          "[mode][arena]") {
+  const double fs = 48000.0;
+  for (const int p : {1, 3, 6}) {
+    INFO(p << " ports");
+    const int n = 13;
+    pmtest::OwnedBank<float> arena_bank(n, p, fs);
+    OwnedStorage<float> st(n, p, 3);
+    pm::ModalBank<float> bound;
+    REQUIRE(bound.init(st.s, n, p, fs) == pm::Status::ok);
+    CHECK(st.fresh == 0);  // init touched it
+    // init zeroed the storage it uses (an arena hands it out zeroed) and left the rest alone.
+    CHECK(st.s.q[static_cast<std::size_t>(n - 1)] == 0.0f);
+    CHECK(std::isnan(st.s.q[static_cast<std::size_t>(n)]));
+    configure_test_bank(arena_bank.bank, fs);
+    configure_test_bank(bound, fs);
+    for (pm::ModalBank<float>* b : {&arena_bank.bank, &bound}) b->set_state(3, 1e-5, -2e-3);
+    double ext[16] = {}, e[16] = {};
+    bool same = true;
+    for (int k = 0; k < 2000; ++k) {
+      ext[0] = k == 10 ? 0.5 : 0.0;
+      e[p - 1] = 1e-3 * std::sin(0.01 * k);
+      st.fresh = 1;
+      for (pm::ModalBank<float>* b : {&arena_bank.bank, &bound}) {
+        b->free_pass(ext);
+        if (k % 3 == 0)
+          b->apply<true>(e);
+        else
+          b->apply<false>(e);
+      }
+      same = same && st.fresh == 0;  // every step through the bank touches it
+      for (int m = 0; m < n; ++m)
+        same = same && arena_bank.bank.position(m) == bound.position(m) &&
+               arena_bank.bank.velocity(m) == bound.velocity(m);
+      for (int a = 0; a < p; ++a) same = same && arena_bank.bank.flow_end(a) == bound.flow_end(a);
+      same = same && arena_bank.bank.last_audit().dissipated == bound.last_audit().dissipated;
+    }
+    CHECK(same);
+  }
+  // A span shorter than the bank needs: refused, nothing touched, the bank uninitialized.
+  OwnedStorage<double> st(8, 2, 0);
+  st.s.w[1] = st.s.w[1].first(7);
+  pm::ModalBank<double> bank;
+  CHECK(bank.init(st.s, 8, 2, 48000.0) == pm::Status::invalid_argument);
+  CHECK_FALSE(bank.initialized());
+  CHECK(std::isnan(st.s.q[0]));
+  CHECK(st.fresh == 1);
+  st.s.w[1] = std::span<double>(st.modes).subspan(10 * 8, 8);
+  st.s.flow_end = st.s.flow_end.first(1);
+  CHECK(bank.init(st.s, 8, 2, 48000.0) == pm::Status::invalid_argument);
+  st.s.flow_end = std::span<double>(st.rows).subspan(4 + 2 * 2, 2);
+  REQUIRE(bank.init(st.s, 8, 2, 48000.0) == pm::Status::ok);
+  CHECK(bank.initialized());
 }
 
 // ---------------------------------------------------------------- sleep and wake
