@@ -56,6 +56,20 @@ def test_schema_limits_match_the_hand_validation() -> None:
     assert event["speed_mps"]["maximum"] == S.SPEED_MAX_MPS
 
 
+def test_unison_default_is_the_one_the_engine_uses() -> None:
+    """A scene without unison renders UNISON_DEFAULT (1) strings, not the piano table's
+    count that default_piano_key fills in (3 for C4); the schema states that default."""
+    import pmcore
+    from pmtools.render import engine
+
+    unison = S.load_schema()["properties"]["assembly"]["allOf"][0]["then"]["properties"]["unison"]
+    assert unison["default"] == S.UNISON_DEFAULT == 1
+    assert "1 string" in unison["description"]
+    assert pmcore.default_piano_key(60, 48000.0).unison == 3
+    spec = engine.build_string_key_spec({"type": "string_key", "note": 60}, 48000)
+    assert spec.unison == S.UNISON_DEFAULT
+
+
 @pytest.mark.parametrize("key_cls", ["StringKey", "StringKeyD"])
 def test_strike_speed_limit_is_the_one_the_key_takes(key_cls: str) -> None:
     """SPEED_MAX_MPS (and the schema's maximum) is HammerSpec::kMaxSpeedMps: a scene strike

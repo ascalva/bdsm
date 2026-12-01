@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
-from .scene import COUPLING_FIELDS, SceneError, SceneEvent, frame_index
+from .scene import COUPLING_FIELDS, UNISON_DEFAULT, SceneError, SceneEvent, frame_index
 
 Renderer = Callable[
     [dict, Sequence[SceneEvent], int, float, int], tuple[np.ndarray, dict[str, np.ndarray]]
@@ -94,11 +94,12 @@ def _apply_overrides(
 def build_string_key_spec(assembly: dict, fs: int):
     """StringKeySpec from the per-key defaults plus the scene's overrides. Raises
     SceneError for an override that is not a field of its group (coupling takes only
-    COUPLING_FIELDS) or that the binding refuses."""
+    COUPLING_FIELDS) or that the binding refuses. A scene without unison gets
+    UNISON_DEFAULT (1) strings, not the 1-3 of the piano table default_piano_key fills in."""
     import pmcore
 
     spec = pmcore.default_piano_key(int(assembly["note"]), float(fs))
-    spec.unison = int(assembly.get("unison", 1))
+    spec.unison = int(assembly.get("unison", UNISON_DEFAULT))
     if "output_gain" in assembly:
         spec.output_gain = float(assembly["output_gain"])
     if "string" in assembly:

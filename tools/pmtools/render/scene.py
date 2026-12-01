@@ -27,6 +27,7 @@ SCHEMA_RESOURCE = "scene.schema.json"
 # Limits the engine relies on, mirrored from the schema (tests check that they agree).
 NOTE_RANGE = (21, 108)  # A0 ... C8
 UNISON_RANGE = (1, 3)  # StringKeySpec::kMaxUnison
+UNISON_DEFAULT = 1  # strings per key when a scene gives no unison (the schema's default)
 MIDI_RANGE = (0, 127)
 CHANNELS_RANGE = (1, 2)
 # Strings keep modes below 0.45 fs: 0.45 fs must stay above the highest table
