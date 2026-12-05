@@ -395,7 +395,10 @@ class StringLayout {
         const T* const dks = dk_.data() + off;
         const T* const cqs = cq_.data() + off;
         const T* const y0s = y0_.data() + off;
-        // x and e are zero where there is no effort, so they are checked whole.
+        // x and e are zero where there is no effort, so they are checked whole. Both halves
+        // are needed: this kernel applies x as well as e, and a non-finite x need not reach e
+        // (on a string with no host the beta effort stays finite, its boundary velocity change
+        // being zero: tests/cpp/test_string_layout.cpp, [nonfinite], Hosts::even).
         if (!finite_efforts<P>(x) || !finite_efforts<P>(e)) [[unlikely]] {
           step_own_modes<P>(g, has_x, has_e, wp, x, e, fe, pre);  // the bank's form, as in free_run
         } else if (has_x) {

@@ -786,11 +786,17 @@ namespace {
 
 // ------------------------------------------------------------------ non-finite efforts
 
-/// A 4-port board hosting four strings with `interior` interior ports each (P = interior + 1
-/// ports: one and two run the fused pass, three and four the two passes), with 13, 19, 21 and
-/// 30 modes, so every segment is padded.
+/// Which strings the board hosts: all four, or strings 0 and 2 only, strings 1 and 3 being
+/// added with add_string's default host (-1: a fixed boundary). A string with no host has a
+/// zero boundary velocity change, so its beta effort stays finite whatever its external
+/// efforts are: a non-finite external effort reaches its fused pass through x alone.
+enum class Hosts { all, even };
+
+/// A 4-port board and four strings (on the board as `hosts` says) with `interior` interior
+/// ports each (P = interior + 1 ports: one and two run the fused pass, three and four the two
+/// passes), with 13, 19, 21 and 30 modes, so every segment is padded.
 template <class T>
-void build_board(Scene<T>& sc, Storage storage, int interior) {
+void build_board(Scene<T>& sc, Storage storage, int interior, Hosts hosts = Hosts::all) {
   const double fs = sc.fs;
   sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 4, fs));
   fill_bank(sc.banks[0]->bank, 70.0, 12.0, 0.3, fs, 0.13);
@@ -807,9 +813,13 @@ void build_board(Scene<T>& sc, Storage storage, int interior) {
   pm::Cluster<T>& cl = sc.cl();
   if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
   REQUIRE(cl.add_bank(&sc.banks[0]->bank) == 0);
-  for (int s = 0; s < 4; ++s)
-    REQUIRE(cl.add_string(sc.strings[static_cast<std::size_t>(s)].get(), 0, s,
-                          plans[static_cast<std::size_t>(s)].weight) == s);
+  for (int s = 0; s < 4; ++s) {
+    pm::CBString<T>* const str = sc.strings[static_cast<std::size_t>(s)].get();
+    if (hosts == Hosts::all || s % 2 == 0)
+      REQUIRE(cl.add_string(str, 0, s, plans[static_cast<std::size_t>(s)].weight) == s);
+    else
+      REQUIRE(cl.add_string(str) == s);  // no host
+  }
   REQUIRE(cl.prepare() == pm::Status::ok);
 }
 
@@ -841,17 +851,17 @@ bool same_bits_or_nan(const std::vector<double>& a, const std::vector<double>& b
   return true;
 }
 
-/// One non-finite effort (`bad`, on a string's last interior port or on the board) at
+/// One non-finite effort (`bad`, on string 1's last interior port or on the board) at
 /// bad_step, a reset 50 steps later, then 250 steps of finite pulses, audited every 5th step,
 /// in the three storages. Before the effort and after the reset every snapshot must agree bit
 /// for bit; in between, bit for bit or both NaN (the run path takes the bank's form on such a
 /// step, so it has inf where the bank has inf).
 template <class T>
-void check_nonfinite(int interior, double bad, bool on_string, Reset how, int bad_step) {
+void check_nonfinite(Hosts hosts, int interior, double bad, bool on_string, Reset how, int bad_step) {
   Scene<T> arena, runs, per_bank;
-  build_board(arena, Storage::arena, interior);
-  build_board(runs, Storage::layout, interior);
-  build_board(per_bank, Storage::layout_per_bank, interior);
+  build_board(arena, Storage::arena, interior, hosts);
+  build_board(runs, Storage::layout, interior, hosts);
+  build_board(per_bank, Storage::layout_per_bank, interior, hosts);
   REQUIRE(runs.cl().string_runs() == 1);
   const int reset_step = bad_step + 50;
   long exact_diff = -1;   // first step at which an exact comparison failed
@@ -885,8 +895,9 @@ void check_nonfinite(int interior, double bad, bool on_string, Reset how, int ba
     }
   }
   INFO((sizeof(T) == 4 ? "float" : "double")
+       << (hosts == Hosts::all ? ", every string hosted" : ", strings 1 and 3 without a host")
        << ", interior ports " << interior << ", effort " << bad
-       << (on_string ? " on a string" : " on the board") << ", reset by "
+       << (on_string ? " on string 1" : " on the board") << ", reset by "
        << (how == Reset::clear ? "clear()" : "set_state()") << ", at step " << bad_step
        << ": first exact difference at step " << exact_diff << ", first non-finite-phase difference at step "
        << nonfin_diff);
@@ -904,17 +915,19 @@ TEST_CASE(
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double inf = std::numeric_limits<double>::infinity();
   const double bad[] = {nan, inf, -inf, 1e39};  // 1e39: finite as a double, inf once cast to float
-  int i = 0;
-  for (int interior = 0; interior <= 3; ++interior)
-    for (const double b : bad)
-      for (const bool on_string : {false, true}) {
-        if (on_string && interior == 0) continue;  // one-port strings: beta only, reached through the board
-        const Reset how = i % 2 == 0 ? Reset::clear : Reset::set_state;
-        const int bad_step = 100 + (i / 2) % 2;  // an audited step (100) or not (101)
-        ++i;
-        check_nonfinite<float>(interior, b, on_string, how, bad_step);
-        check_nonfinite<double>(interior, b, on_string, how, bad_step);
-      }
+  // Hosts::even puts the string effort on a string with no host, where only the external
+  // efforts carry it: the case for which the fused pass checks x as well as e.
+  for (const Hosts hosts : {Hosts::all, Hosts::even})
+    for (int interior = 0; interior <= 3; ++interior)
+      for (const double b : bad)
+        for (const bool on_string : {false, true}) {
+          if (on_string && interior == 0) continue;  // one-port strings: beta only, reached through the board
+          for (const Reset how : {Reset::clear, Reset::set_state})
+            for (const int bad_step : {100, 101}) {  // an audited step (100) or not (101)
+              check_nonfinite<float>(hosts, interior, b, on_string, how, bad_step);
+              check_nonfinite<double>(hosts, interior, b, on_string, how, bad_step);
+            }
+        }
 }
 
 namespace {
