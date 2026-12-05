@@ -81,14 +81,17 @@ struct FdnTailParams {
   double fit_lo_hz = 0.0;       ///< loss fit band, low edge; 0: 2 f_N / 3
   double fit_hi_hz = 16000.0;   ///< loss fit band, high edge; clamped to 0.35 fs
   double fit_tolerance = 0.05;  ///< max relative error of the per-pass attenuation in the band
-  int sections = 0;             ///< loss sections per line; 0: the fewest meeting fit_tolerance
-  double length_spread = 0.3;   ///< line lengths spread over n fs / 16 (1 +- spread)
-  std::uint64_t seed = 1;       ///< line-length jitter and order, microphone tap signs
-  bool lossless = false;        ///< unit loss filters (energy-conservation tests)
+  /// Loss sections per line. 0: the fewest meeting fit_tolerance, or, where one more section
+  /// no longer helps (or at kMaxSections), the best count found; fit_error() reports it.
+  int sections = 0;
+  double length_spread = 0.3;  ///< line lengths spread over n fs / 16 (1 +- spread)
+  std::uint64_t seed = 1;      ///< line-length jitter and order, microphone tap signs
+  bool lossless = false;       ///< unit loss filters (energy-conservation tests)
 };
 
 /// Energy terms over the steps of one process_audited call, added to the caller's totals [J].
-/// E+ - E = input + coupling - dissipated, to rounding of the order of gross.
+/// E+ - E = input + coupling - dissipated, to rounding: eps of the sample type times gross,
+/// plus eps of double times E (energy() sums every slot).
 struct FdnAudit {
   double input = 0.0;       ///< T ||u||^2 per step: the incident drive energy
   double coupling = 0.0;    ///< 2 T y . u per step: the drive's work against the field in the lines

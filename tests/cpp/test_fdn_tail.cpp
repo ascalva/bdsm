@@ -510,7 +510,7 @@ TEST_CASE("FdnTail coupling term averages out for a broadband drive", "[fdn]") {
     o.fdn->process_audited(u, nullptr, nullptr, 1, au);
   }
   INFO("coupling / input " << au.coupling / au.input);
-  CHECK(std::fabs(au.coupling) <= 0.03 * au.input);
+  CHECK(std::fabs(au.coupling) <= 0.01 * au.input);
 }
 
 TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
@@ -527,5 +527,49 @@ TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
       std::printf("  %6.0f Hz: T60 %.2f ms, target %.2f ms, ratio %.4f\n", fc, 1e3 * t60, 1e3 * want,
                   t60 / want);
     }
+  }
+  // Lossless drift over 200k free steps, and the coupling share under a broadband drive.
+  auto drift = [](auto tag) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    p.lossless = true;
+    OwnedFdn<T> o(p, 48000.0);
+    Noise nz{7};
+    T u[kL];
+    for (int n = 0; n < 4000; ++n) {
+      for (T& x : u) x = static_cast<T>(nz.next());
+      o.fdn->step(u, nullptr);
+    }
+    const double e0 = o.fdn->energy();
+    for (int n = 0; n < 200; ++n) o.fdn->process(nullptr, nullptr, nullptr, 1000);
+    return (o.fdn->energy() - e0) / e0;
+  };
+  std::printf("lossless drift over 200k steps: double %.3g, float %.3g\n", drift(double{}), drift(float{}));
+  for (const double vrms : {1e-3, 1e-1}) {
+    pm::FdnTailParams p;
+    OwnedFdn<double> o(p, 48000.0);
+    TestDriver<double> drv(p.board.modal_cutoff_hz, 48000.0);
+    pm::FdnAudit au;
+    double u[kL];
+    for (int n = 0; n < 96000; ++n) {
+      drv.noise_frame(vrms, u);
+      o.fdn->process_audited(u, nullptr, nullptr, 1, au);
+    }
+    std::printf(
+        "2 s of noise, vbar rms %g m/s: input %.4g J, coupling / input %.4f, dissipated / input %.4f\n", vrms,
+        au.input, au.coupling / au.input, au.dissipated / au.input);
+  }
+  // Tonal drives (a partial above f_N on every segment, seeded phases): the coupling is the
+  // drive's work against the field it already built, so here it need not average out.
+  for (const double ft : {1700.0, 2500.0, 4100.0, 7300.0}) {
+    pm::FdnTailParams p;
+    OwnedFdn<double> o(p, 48000.0);
+    pm::FdnAudit au;
+    double u[kL];
+    for (int n = 0; n < 48000; ++n) {
+      for (int i = 0; i < kL; ++i) u[i] = std::sin(2 * kPi * ft * n / 48000.0 + 0.7 * i * i);
+      o.fdn->process_audited(u, nullptr, nullptr, 1, au);
+    }
+    std::printf("1 s of a %.0f Hz tone on every line: coupling / input %+.4f\n", ft, au.coupling / au.input);
   }
 }
