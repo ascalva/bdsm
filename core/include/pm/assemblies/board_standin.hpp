@@ -7,11 +7,12 @@
 // of two virtual mics. Every value is a placeholder until M10's FEM tables and calibration.
 //
 // Frame: x along the strings (agraffe to bridge), y across them from A0 toward C8, z = x cross
-// y the board normal. Vertical velocities are along z; the horizontal axis of segment k is
-// h_k = z cross s_k, s_k its mean string direction. In a grand seen from the keyboard z points
-// down, away from the lid: the hammers strike along -z, and the default mics (z > 0) sit under
-// the board, where a baffled plate's field is the mirror of the field above with the opposite
-// sign (for M3, without a lid, only the output polarity depends on it).
+// y the board normal. Vertical velocities (and the board's deflection w) are along z; the
+// horizontal axis of segment k is h_k = z cross s_k, s_k its mean string direction. In a grand
+// seen from the keyboard z points down, away from the lid: the hammers strike along -z, the
+// strings and the bridge caps are on the -z side of the board, and the default mics (z > 0)
+// sit under the board, where a baffled plate's field is the mirror of the field above with the
+// opposite sign (for M3, without a lid, only the output polarity depends on it).
 //
 // Bridges (B16). Each key lands at the scale's point (x from its speaking length, y from its
 // key number) mapped linearly onto the plate margin_m inside the rim: the longest string at
@@ -22,9 +23,11 @@
 //
 // Ports (4.5): [v_0 .. v_S-1 | h_0 .. h_S-1], S segments (16 by default, 32 ports).
 //   vertical  w_v(k, n) = (1/|G_k|) int_{G_k} phi_n ds                      (B17)
-//   rocking   w_h(k, n) = -(s_r l_k / |G_k|) int_{G_k} h_k . grad phi_n ds  (4.2)
+//   rocking   w_h(k, n) = +(s_r l_k / |G_k|) int_{G_k} h_k . grad phi_n ds  (4.2)
 // G_k is the segment's polyline and l_k its bridge's lever arm (cap height + h / 2); the line
-// integrals are exact.
+// integrals are exact. The cap sits at normal coordinate zeta = -l_k (the strings' side), and
+// Kirchhoff kinematics moves a point at zeta in-plane by -zeta grad w, so the cap moves by
+// +l_k grad w. ADR-0002 4.2 writes -l_k grad w because its w is positive toward the cap.
 //
 // High band (5.1, 5.3): R_v = 4 M / n on every segment, n the general orthotropic modal
 // density; R_h = R_v / kappa_hb with kappa_hb = s_r^2 l_k^2 k_h(f_N)^2 / 2, k_h the free
@@ -97,9 +100,10 @@ struct BoardStandinSpec {
   OrthotropicPlateSpec plate;
   BridgeLayoutSpec bridges;
   int mic_count = 2;
-  /// Placeholder pair 2.5 m over the board: one over the bass side toward the tail, one over
-  /// the treble side, not mirror images through the centre (those would hear every mode at
-  /// the same level).
+  /// Placeholder pair 2.5 m from the board on the +z side, under it in this header's frame: one
+  /// under the bass side toward the tail, one under the treble side, not mirror images through
+  /// the centre (those would hear every mode at the same level). A mic at (dx, dy, -z) is over
+  /// the board and hears the negative of what (dx, dy, z) hears.
   VirtualMicSpec mics[kMaxMics] = {{0.35, -0.40, 2.5}, {0.05, 0.45, 2.5}, {}, {}};
   double air_density_kg_m3 = 1.204;
   double sound_speed_m_s = 343.0;

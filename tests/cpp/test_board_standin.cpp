@@ -320,7 +320,7 @@ TEST_CASE("board description: line-averaged and rocking weights, resistance (B17
         total += ln;
       }
       const double wv = iv / total;
-      const double wh = -spec.bridges.rocking_scale * g.lever_m * ih / total;
+      const double wh = spec.bridges.rocking_scale * g.lever_m * ih / total;  // the sign: next case
       worst_v = std::max(worst_v, std::fabs(d.weight_at(d.vertical_port(s), n) - wv));
       worst_h = std::max(worst_h, std::fabs(d.weight_at(d.horizontal_port(s), n) - wh));
     }
@@ -364,6 +364,67 @@ TEST_CASE("board description: line-averaged and rocking weights, resistance (B17
   CHECK(std::isinf(os.d.segment[3].r_h_kg_s));
 }
 
+TEST_CASE("rocking weights are the cap's in-plane motion in the header's frame (4.2)", "[board]") {
+  // The frame of board_standin.hpp: z = x cross y points down and the hammers strike along -z,
+  // so the strings and the bridge cap are on the -z side of the board, at normal coordinate
+  // zeta = -l_k. Kirchhoff kinematics (the normal turns with the slope) moves a point at zeta
+  // in-plane by U = -zeta grad w, so per unit modal displacement the cap moves along h_k by the
+  // line average of h_k . U. The slopes come from central differences of the mode shape, not
+  // from the closed form the generator and the quadrature test above share.
+  const pm::BoardStandinSpec spec = pm::default_board_standin();
+  OwnedBoard ob(spec);
+  REQUIRE(ob.status == pm::Status::ok);
+  const pm::BoardDescription& d = ob.d;
+  const double eps = 1e-6;
+  std::vector<double> expect(static_cast<std::size_t>(d.modes));
+  for (int s = 0; s < d.segments; ++s) {
+    const pm::BoardSegment& g = d.segment[s];
+    const double zeta_cap = -g.lever_m;  // the strings' side of the board
+    double scale = 0.0;
+    for (int n = 0; n < d.modes; ++n) {
+      const pm::PlateMode& md = d.mode[static_cast<std::size_t>(n)];
+      auto phi = [&](double x, double y) { return std::sin(md.kx_rad_m * x) * std::sin(md.ky_rad_m * y); };
+      double u = 0.0;
+      double total = 0.0;
+      for (int v = g.vertex_begin; v + 1 < g.vertex_begin + g.vertex_count; ++v) {
+        const double x0 = d.vertex_x_m[v];
+        const double y0 = d.vertex_y_m[v];
+        const double dx = d.vertex_x_m[v + 1] - x0;
+        const double dy = d.vertex_y_m[v + 1] - y0;
+        const double ln = std::hypot(dx, dy);
+        u += ln * gauss01(
+                      [&](double t) {
+                        const double x = x0 + t * dx;
+                        const double y = y0 + t * dy;
+                        const double wx = (phi(x + eps, y) - phi(x - eps, y)) / (2.0 * eps);
+                        const double wy = (phi(x, y + eps) - phi(x, y - eps)) / (2.0 * eps);
+                        return g.h_dir_x * (-zeta_cap * wx) + g.h_dir_y * (-zeta_cap * wy);
+                      },
+                      16);
+        total += ln;
+      }
+      expect[static_cast<std::size_t>(n)] = spec.bridges.rocking_scale * u / total;
+      scale = std::max(scale, std::fabs(expect[static_cast<std::size_t>(n)]));
+    }
+    REQUIRE(scale > 0.0);
+    double worst = 0.0;
+    int same_sign = 0;
+    int counted = 0;
+    for (int n = 0; n < d.modes; ++n) {
+      const double want = expect[static_cast<std::size_t>(n)];
+      const double got = d.weight_at(d.horizontal_port(s), n);
+      worst = std::max(worst, std::fabs(got - want));
+      if (std::fabs(want) > 1e-3 * scale) {
+        ++counted;
+        if ((got > 0.0) == (want > 0.0)) ++same_sign;
+      }
+    }
+    INFO("segment " << s << ": " << same_sign << " of " << counted << " modes with the cap's sign");
+    CHECK(same_sign == counted);
+    CHECK(worst <= 1e-7 * scale);
+  }
+}
+
 TEST_CASE("board description: radiation weights of the virtual mics (B22)", "[board]") {
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   OwnedBoard ob(spec);
@@ -402,10 +463,11 @@ TEST_CASE("board description: radiation weights of the virtual mics (B22)", "[bo
       CHECK(std::fabs(d.rad_vel_at(mi, n) + w * qim) <= 1e-9 * w * scale);
     }
   }
-  // A mic under the board hears the mirrored field with the opposite sign.
-  pm::BoardStandinSpec below = spec;
-  below.mics[0].z_m = -spec.mics[0].z_m;
-  OwnedBoard ob2(below);
+  // The default mics are under the board (z > 0, away from the strings); mirrored over it
+  // (z < 0, the strings' side), a mic hears the negative of what it heard under it.
+  pm::BoardStandinSpec over = spec;
+  over.mics[0].z_m = -spec.mics[0].z_m;
+  OwnedBoard ob2(over);
   REQUIRE(ob2.status == pm::Status::ok);
   for (int n = 0; n < d.modes; ++n) {
     CHECK(ob2.d.rad_accel_at(0, n) == -d.rad_accel_at(0, n));

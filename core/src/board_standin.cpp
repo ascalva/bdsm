@@ -341,7 +341,8 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardDescription& d)
                          wh);
         total += ln;
       }
-      const double lever_scale = -br.rocking_scale * rg.lever;
+      // The cap sits on the strings' side, at zeta = -l along z: it moves by +l grad w.
+      const double lever_scale = br.rocking_scale * rg.lever;
       for (int n = 0; n < count; ++n) {
         wv[n] = wv[n] / total;
         wh[n] = lever_scale * wh[n] / total;

@@ -112,6 +112,41 @@ def test_cpp_matches_the_python_reference(cpp, ref):
     np.testing.assert_allclose(cpp["mic_distance_m"], ref.mic_distance_m, rtol=1e-15)
 
 
+def test_rocking_weights_are_the_cap_motion_in_the_stated_frame(ref):
+    """The frame (board_standin.hpp, board_standin.py): z = x cross y points down and the
+    hammers strike along -z, so the strings and the bridge cap sit on the -z side of the board,
+    at normal coordinate zeta = -l. Kirchhoff kinematics moves a point at zeta in-plane by
+    U = -zeta grad w, so a unit modal displacement moves the cap along h by the line average of
+    h . U = +l h . grad phi. Slopes by central differences, not the reference's closed form."""
+    xg, wg = np.polynomial.legendre.leggauss(24)
+    t_nodes, t_weights = 0.5 * (xg + 1.0), 0.5 * wg
+    kx, ky = ref.modes.kx, ref.modes.ky
+
+    def phi(x, y):
+        return np.sin(kx * x) * np.sin(ky * y)
+
+    eps = 1e-6
+    S = ref.num_segments
+    for k, seg in enumerate(ref.segments):
+        zeta_cap = -seg.lever_m  # the strings' side
+        want = np.zeros(ref.modes.count)
+        total = 0.0
+        for p0, p1 in zip(seg.polyline[:-1], seg.polyline[1:], strict=True):
+            ln = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            total += ln
+            for t, wt in zip(t_nodes, t_weights, strict=True):
+                x, y = p0 + t * (p1 - p0)
+                wx = (phi(x + eps, y) - phi(x - eps, y)) / (2 * eps)
+                wy = (phi(x, y + eps) - phi(x, y - eps)) / (2 * eps)
+                want += ln * wt * (seg.h_dir[0] * -zeta_cap * wx + seg.h_dir[1] * -zeta_cap * wy)
+        want *= ref.spec.bridges.rocking_scale / total
+        got = ref.weights[S + k]
+        scale = np.abs(want).max()
+        sel = np.abs(want) > 1e-3 * scale
+        assert (np.sign(got[sel]) == np.sign(want[sel])).all(), (k, np.median(got[sel] / want[sel]))
+        assert np.abs(got - want).max() <= 1e-7 * scale, k
+
+
 def test_mode_count_lowest_mode_and_density(cpp, ref):
     # DESIGN.md L223: 200-300 modes up to about 1.5 kHz (the draft's stand-in had 182).
     n = len(cpp["freq_hz"])

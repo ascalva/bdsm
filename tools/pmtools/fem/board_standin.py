@@ -32,11 +32,16 @@ bridge the rest; each is the polyline through its keys' landing points, cut into
 of equal arc length. A key belongs to the segment that holds its landing point.
 
 Weights (B17, 4.2). Port order [v_0 .. v_15 | h_0 .. h_15]. Vertical: the mode shape
-averaged along the segment's polyline; horizontal (rocking): -s_r l_k times the slope
+averaged along the segment's polyline; horizontal (rocking): +s_r l_k times the slope
 along h_k = z x s_k averaged the same way, l_k the bridge's lever arm. Both in closed form.
+The cap sits at normal coordinate zeta = -l_k (on the strings' side; see the frame next),
+and Kirchhoff kinematics moves a point at zeta in-plane by -zeta grad w, so the cap moves by
++l_k grad w (ADR-0002 4.2 writes -l_k grad w because its w is positive toward the cap).
 
 Frame: x along the strings (agraffe to bridge), y across them from A0 toward C8, z = x cross
-y the board normal; vertical velocities are along z.
+y the board normal; vertical velocities and the deflection w are along z. In a grand seen
+from the keyboard z points down: the hammers strike along -z, the strings and the bridge
+caps are on the -z side of the board, and the default mics (z > 0) sit under the board.
 
 Radiation (B22). Far-field weights of the baffled plate at each mode's own frequency: the
 pressure at a virtual mic (position relative to the plate centre; its distance r and the
@@ -103,8 +108,10 @@ class MicSpec:
     z_m: float
 
 
-# Placeholder pair 2.5 m over the board: one over the bass side toward the tail, one over the
-# treble side. Not mirror images through the centre: those hear every mode at the same level.
+# Placeholder pair 2.5 m from the board on the +z side, under it in the frame above: one under
+# the bass side toward the tail, one under the treble side. Not mirror images through the
+# centre: those hear every mode at the same level. A mic at (dx, dy, -z) is over the board and
+# hears the negative of what (dx, dy, z) hears.
 DEFAULT_MICS = (MicSpec(0.35, -0.40, 2.5), MicSpec(0.05, 0.45, 2.5))
 
 
@@ -390,7 +397,8 @@ def segment_weights(
         acc_v += ln * phi
         acc_h += ln * (seg.h_dir[0] * gx + seg.h_dir[1] * gy)
         total += ln
-    return acc_v / total, -rocking_scale * seg.lever_m * acc_h / total
+    # The cap sits on the strings' side, at zeta = -l along z: it moves by +l grad w.
+    return acc_v / total, rocking_scale * seg.lever_m * acc_h / total
 
 
 def point_weights(modes: Modes, x: float, y: float) -> np.ndarray:
