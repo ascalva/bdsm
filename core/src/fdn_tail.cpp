@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <initializer_list>
 #include <limits>
 
@@ -41,6 +42,16 @@ bool used(const int* v, int count, int x) noexcept {
   for (int i = 0; i < count; ++i)
     if (v[i] == x) return true;
   return false;
+}
+
+// Up to kNear primes past `from` in direction dir (+1 or -1) within [lo, hi] that no line of
+// v holds, nearest first; returns how many.
+constexpr int kNear = 3;
+int free_primes(const int* v, int from, int dir, int lo, int hi, int (&c)[kNear]) noexcept {
+  int n = 0;
+  for (int x = from + dir; n < kNear && x >= lo && x <= hi; x += dir)
+    if (is_prime(x) && !used(v, fdn::kLines, x)) c[n++] = x;
+  return n;
 }
 
 // ---- loss fit -------------------------------------------------------------------------
@@ -222,26 +233,54 @@ Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLi
   int sum = 0;
   for (const int m : out) sum += m;
   int miss = total - sum;
+  // Close the miss: each round moves one line to its next free prime toward the total, the
+  // move that leaves the smallest miss. Where no such move shrinks it (every line's next
+  // free prime that way is more than twice the miss away), one line moves up and another
+  // down, each to one of its kNear nearest free primes. Every move changes the sum by an
+  // even number (odd primes), so an odd total ends at best 1 off.
   for (int it = 0; it < 256 && miss != 0; ++it) {
-    int best = -1, best_len = 0, best_abs = miss < 0 ? -miss : miss;
+    int best = -1, best_len = 0, best_abs = std::abs(miss);
     for (int i = 0; i < kLines; ++i) {
-      int cand = out[i];
-      do cand += miss > 0 ? 1 : -1;
-      while (cand >= lo && cand <= hi && !(is_prime(cand) && !used(out, kLines, cand)));
-      if (cand < lo || cand > hi) continue;
-      const int m2 = miss - (cand - out[i]);
-      const int a2 = m2 < 0 ? -m2 : m2;
+      int c[kNear];
+      if (free_primes(out, out[i], miss > 0 ? 1 : -1, lo, hi, c) == 0) continue;
+      const int a2 = std::abs(miss - (c[0] - out[i]));
       if (a2 < best_abs) {
         best = i;
-        best_len = cand;
+        best_len = c[0];
         best_abs = a2;
       }
     }
-    if (best < 0) break;
-    miss -= best_len - out[best];
-    out[best] = best_len;
+    if (best >= 0) {
+      miss -= best_len - out[best];
+      out[best] = best_len;
+      continue;
+    }
+    int up[kLines][kNear], down[kLines][kNear], n_up[kLines], n_down[kLines];
+    for (int i = 0; i < kLines; ++i) {
+      n_up[i] = free_primes(out, out[i], 1, lo, hi, up[i]);
+      n_down[i] = free_primes(out, out[i], -1, lo, hi, down[i]);
+    }
+    int bi = -1, bj = -1, bi_len = 0, bj_len = 0;
+    for (int i = 0; i < kLines; ++i)
+      for (int a = 0; a < n_up[i]; ++a)
+        for (int j = 0; j < kLines; ++j)
+          for (int b = 0; b < n_down[j]; ++b) {
+            if (j == i || up[i][a] == down[j][b]) continue;
+            const int a2 = std::abs(miss - (up[i][a] - out[i]) - (down[j][b] - out[j]));
+            if (a2 < best_abs) {
+              bi = i;
+              bj = j;
+              bi_len = up[i][a];
+              bj_len = down[j][b];
+              best_abs = a2;
+            }
+          }
+    if (bi < 0) break;
+    miss -= (bi_len - out[bi]) + (bj_len - out[bj]);
+    out[bi] = bi_len;
+    out[bj] = bj_len;
   }
-  return Status::ok;
+  return std::abs(miss) <= kLengthSlack ? Status::ok : Status::invalid_argument;
 }
 
 double loss_target(double c, double w_floor, double w) noexcept { return -c * std::max(w, w_floor); }

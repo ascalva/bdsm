@@ -16,8 +16,9 @@
 //   lines <- w          a value written now is read again m_i samples later
 //   mic_j = c_j . w     two taps; ||c_j|| = 1 by default, orthogonal, signs from the seed
 //
-// Delay. Line lengths are distinct primes spread around n fs / 16 whose sum is n fs to a
-// few samples, so the network's modal density is the board's asymptotic density n.
+// Delay. Line lengths are distinct primes spread around n fs / 16 whose sum is n fs to 2
+// samples, so the network's modal density is the board's asymptotic density n; a board
+// whose n fs no such set reaches is refused (invalid_argument).
 //
 // Loss. A field with loss factor eta decays at sigma(f) = pi eta f, T60 = 3 ln 10 / (pi eta
 // f) (the ADR's 2.2 / (eta f)). Line i of length m_i must then attenuate by
@@ -105,6 +106,7 @@ inline constexpr int kLines = 16;
 inline constexpr int kMics = 2;
 inline constexpr int kMaxSections = 12;
 inline constexpr int kMinMeanLength = 32;  ///< samples per line on average, at least
+inline constexpr int kLengthSlack = 2;     ///< line_lengths' sum is the total to this many samples
 
 /// One line's loss filter in the prewarped form the fit uses (W = tan(w/2)):
 /// ln|H(w)| = ln gain - 1/2 sum_k [ln(1 + W^2 / alpha_k^2) - ln(1 + W^2 / beta_k^2)].
@@ -124,8 +126,12 @@ struct ShelfCoeffs {
 ShelfCoeffs shelf_coeffs(double alpha, double beta) noexcept;
 
 /// Line lengths: distinct primes around total / 16 (1 +- spread, jittered and ordered by
-/// the seed) whose sum is total to within a few samples. invalid_argument if total < 16
-/// kMinMeanLength, spread outside [0, 0.9] or no such set exists.
+/// the seed) whose sum is total to within kLengthSlack samples (an odd total is missed by at
+/// least 1: sixteen odd primes have an even sum). invalid_argument if total < 16
+/// kMinMeanLength, spread outside [0, 0.9] or the search finds no such set among the primes
+/// of [0.8 (1 - spread), 1.2 (1 + spread) + 16 / mean] mean, mean = total / 16; ok is never
+/// returned with a sum further off. (Checked against an exhaustive search for totals
+/// 512-20000, spreads 0-0.9 and seeds 1-4: it refuses only where no such set exists.)
 Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLines]) noexcept;
 
 /// The per-pass target ln|H| = -c max(w, w_floor) (w in radians per sample).
@@ -180,7 +186,7 @@ class FdnTail {
   }
 
   /// A delay capacity that holds the network of a board with this modal density at fs_hz:
-  /// n fs rounded up, plus room for the prime lengths' few samples of mismatch.
+  /// n fs rounded up, plus 64 samples (the lengths miss n fs by at most fdn::kLengthSlack).
   static int capacity_for(double modal_density_per_hz, double fs_hz) noexcept {
     const double m = std::ceil(modal_density_per_hz * fs_hz);
     return m > 0.0 && m < 1e8 ? static_cast<int>(m) + 64 : 0;

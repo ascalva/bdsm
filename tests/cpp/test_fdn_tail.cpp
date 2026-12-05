@@ -6,8 +6,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -191,6 +193,82 @@ TEST_CASE("FdnTail line lengths: distinct primes summing to n fs", "[fdn]") {
   CHECK(differ);
   CHECK(pm::fdn::line_lengths(16 * 31, 0.3, 1, a) == pm::Status::invalid_argument);
   CHECK(pm::fdn::line_lengths(6326, 0.95, 1, a) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]") {
+  // The sum sets the network's modal density, so a set that misses the total by more than 2
+  // samples is refused, never returned. Sixteen odd primes have an even sum, so
+  // an odd total is missed by at least 1.
+  auto lengths = [](int total, double spread, std::uint64_t seed, int& sum, bool& valid) {
+    int m[kL];
+    const pm::Status st = pm::fdn::line_lengths(total, spread, seed, m);
+    sum = 0;
+    valid = true;
+    const double mean = total / 16.0;
+    for (int i = 0; i < kL; ++i) {
+      sum += m[i];
+      valid = valid && is_prime(m[i]) && m[i] >= std::floor(0.8 * mean * (1.0 - spread)) &&
+              m[i] <= std::ceil(1.2 * mean * (1.0 + spread)) + 16;
+      for (int j = 0; j < i; ++j) valid = valid && m[i] != m[j];
+    }
+    return st;
+  };
+  // Too few primes in the window around total / 16: the 16 smallest in [35, 114] (total 1000,
+  // spread 0.3) sum to 1104, the only 16 in [17, 82] (total 512, spread 0.7) to 750.
+  int sum = 0;
+  bool valid = false;
+  CHECK(lengths(1000, 0.3, 1, sum, valid) == pm::Status::invalid_argument);
+  CHECK(lengths(512, 0.7, 1, sum, valid) == pm::Status::invalid_argument);
+  // Sets that single-line moves leave 3 or 4 off: one line up and another down closes them
+  // (9227 and 12621 are board totals; the last three need a farther free prime).
+  struct Case {
+    int total;
+    double spread;
+    std::uint64_t seed;
+  };
+  for (const Case& c : {Case{9227, 0.3, 2}, Case{12621, 0.3, 4}, Case{1406, 0.3, 1}, Case{2383, 0.1, 1},
+                        Case{3439, 0.0, 1}}) {
+    INFO("total " << c.total << " spread " << c.spread << " seed " << c.seed);
+    REQUIRE(lengths(c.total, c.spread, c.seed, sum, valid) == pm::Status::ok);
+    CHECK(valid);
+    CHECK(std::abs(sum - c.total) <= 2);
+  }
+  // Every board total (n fs: 0.1056 /Hz at 44.1 kHz to 0.1920 /Hz at 96 kHz, 4657 to 18432)
+  // succeeds.
+  for (const double spread : {0.1, 0.3, 0.6}) {
+    int refused = 0, wrong = 0, first = 0;
+    for (int total = 4000; total <= 20000; total += 7)
+      for (std::uint64_t seed = 1; seed <= 4; ++seed) {
+        const pm::Status st = lengths(total, spread, seed, sum, valid);
+        const bool bad = st != pm::Status::ok || !valid || std::abs(sum - total) > 2;
+        refused += st != pm::Status::ok ? 1 : 0;
+        wrong += st == pm::Status::ok && bad ? 1 : 0;
+        if (bad && first == 0) first = total;
+      }
+    INFO("board totals, spread " << spread << ": " << refused << " refused, " << wrong << " wrong (first at "
+                                 << first << ")");
+    CHECK(refused == 0);
+    CHECK(wrong == 0);
+  }
+  // Any total, spread and seed: ok means a valid set within 2 samples.
+  for (const double spread : {0.0, 0.1, 0.3, 0.6, 0.9}) {
+    int wrong = 0, first = 0;
+    for (int total = 512; total <= 4000; total += 3)
+      for (std::uint64_t seed = 1; seed <= 3; ++seed)
+        if (lengths(total, spread, seed, sum, valid) == pm::Status::ok &&
+            (!valid || std::abs(sum - total) > 2) && wrong++ == 0)
+          first = total;
+    INFO("spread " << spread << ": " << wrong << " wrong (first at " << first << ")");
+    CHECK(wrong == 0);
+  }
+  // configure() inherits the refusal instead of realizing another density (1104 for 1000).
+  pm::FdnTailParams p;
+  p.board.modal_density_per_hz = 1000.0 / 48000.0;
+  pm::HeapArena arena(pm::FdnTail<float>::required_bytes(2000));
+  pm::FdnTail<float> f;
+  REQUIRE(f.init(arena, 2000, 48000.0) == pm::Status::ok);
+  CHECK(f.configure(p) == pm::Status::invalid_argument);
+  CHECK(!f.configured());
 }
 
 TEST_CASE("FdnTail configure: the stand-in's delay, taps and refusals", "[fdn]") {
