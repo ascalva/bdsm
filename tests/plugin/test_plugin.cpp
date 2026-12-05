@@ -1,0 +1,441 @@
+// PM Piano's processor (plugin/common, plugin/piano) through JUCE's AudioProcessor API, with
+// no host: the host parameters against the engine's table (spec map B26), the identity
+// placeholders (B30), the buses (B28), MIDI and parameters reaching the engine facade at
+// their samples (B24), sample rates (B31) and the JSON state with its migrations (B27).
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "pm/engine/piano_params.hpp"
+
+#include "plugin_test_util.hpp"
+
+namespace {
+
+namespace pp = pm::engine::piano::param;
+using Catch::Approx;
+using pm::engine::ParamKind;
+using pm::plugin::EngineProcessor;
+using pm::plugin::to_juce;
+using pm::plugin::test::make_piano;
+using pm::plugin::test::param;
+using pm::plugin::test::peak;
+using pm::plugin::test::plain;
+using pm::plugin::test::set_plain;
+
+constexpr double kRate = 48000.0;
+constexpr int kBlock = 256;
+
+// Never rename, reorder or remove one (params.hpp): hosts store these with every project.
+constexpr std::array<std::string_view, 14> kHostIds{
+    "output_gain_db",        "touch_gamma",          "hammer_speed_min_mps", "hammer_speed_max_mps",
+    "damper_strength_scale", "damper_ramp_min_s",    "damper_ramp_max_s",    "half_pedal_bite",
+    "half_pedal_width",      "una_corda_felt_scale", "sostenuto_mode",       "case_noise_level_db",
+    "high_band_level_db",    "sidechain_monitor"};
+
+constexpr std::uint32_t fourcc(const char (&c)[5]) {
+  return (static_cast<std::uint32_t>(static_cast<unsigned char>(c[0])) << 24U) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(c[1])) << 16U) |
+         (static_cast<std::uint32_t>(static_cast<unsigned char>(c[2])) << 8U) |
+         static_cast<std::uint32_t>(static_cast<unsigned char>(c[3]));
+}
+
+#define PM_TEST_STRINGIFY_IMPL(x) #x
+#define PM_TEST_STRINGIFY(x) PM_TEST_STRINGIFY_IMPL(x)
+
+void fill(juce::AudioBuffer<float>& b, float v) {
+  for (int ch = 0; ch < b.getNumChannels(); ++ch) {
+    juce::FloatVectorOperations::fill(b.getWritePointer(ch), v, b.getNumSamples());
+  }
+}
+
+}  // namespace
+
+TEST_CASE("PM Piano: the host parameters are the table's exposed entries, by stable ID", "[plugin][B26]") {
+  const auto proc = make_piano();
+  const juce::Array<juce::AudioProcessorParameter*>& host = proc->getParameters();
+  REQUIRE(host.size() == static_cast<int>(kHostIds.size()));
+
+  const auto table = proc->engine().params();
+  std::size_t next = 0;
+  for (const pm::engine::ParamSpec& spec : table) {
+    INFO(std::string(spec.id));
+    if (!pm::engine::exposed(spec)) {
+      CHECK(proc->host_param(spec.id) == nullptr);  // reserved for M4: no host parameter
+      continue;
+    }
+    REQUIRE(next < kHostIds.size());
+    auto* p = dynamic_cast<juce::RangedAudioParameter*>(host[static_cast<int>(next)]);
+    REQUIRE(p != nullptr);
+    CHECK(spec.id == kHostIds[next]);
+    CHECK(p->getParameterID() == to_juce(kHostIds[next]));
+    CHECK(p == proc->host_param(spec.id));
+    CHECK(p->getVersionHint() == pm::engine::piano::kTableVersion);
+    CHECK(p->getName(64) == to_juce(spec.name));
+    CHECK(p->getLabel() == to_juce(spec.unit));
+    const juce::NormalisableRange<float>& range = p->getNormalisableRange();
+    CHECK(range.start == spec.min);
+    CHECK(range.end == spec.max);
+    CHECK(p->convertFrom0to1(p->getDefaultValue()) == Approx(spec.def).margin(1e-5));
+    switch (spec.kind) {
+      case ParamKind::continuous:
+        CHECK(dynamic_cast<juce::AudioParameterFloat*>(p) != nullptr);
+        CHECK(range.interval == spec.step);
+        if (spec.skew_centre != 0.0F)
+          CHECK(range.convertFrom0to1(0.5F) == Approx(spec.skew_centre).epsilon(1e-4));
+        break;
+      case ParamKind::toggle:
+        CHECK(dynamic_cast<juce::AudioParameterBool*>(p) != nullptr);
+        break;
+      case ParamKind::choice: {
+        auto* c = dynamic_cast<juce::AudioParameterChoice*>(p);
+        REQUIRE(c != nullptr);
+        REQUIRE(c->choices.size() == static_cast<int>(spec.choices.size()));
+        for (std::size_t i = 0; i < spec.choices.size(); ++i) {
+          CHECK(c->choices[static_cast<int>(i)] == to_juce(spec.choices[i]));
+        }
+        break;
+      }
+    }
+    ++next;
+  }
+  CHECK(next == kHostIds.size());
+}
+
+TEST_CASE("PM Piano: the identity placeholders are pinned", "[plugin][B30]") {
+  // PLACEHOLDERS from plugin/identity.cmake. Change them there and here together, and only
+  // before the first release: hosts find the plugin and its saved projects by them.
+  CHECK(std::string_view(JucePlugin_Name) == "PM Piano");
+  CHECK(std::string_view(JucePlugin_Manufacturer) == "PM Engine");
+  CHECK(static_cast<std::uint32_t>(JucePlugin_ManufacturerCode) == fourcc("Pmen"));
+  CHECK(static_cast<std::uint32_t>(JucePlugin_PluginCode) == fourcc("Pmpn"));
+  CHECK(std::string_view(PM_TEST_STRINGIFY(JucePlugin_CFBundleIdentifier)) == "org.example.pmengine.pmpiano");
+  CHECK(JucePlugin_IsSynth == 1);
+  CHECK(JucePlugin_WantsMidiInput == 1);
+  CHECK(JucePlugin_ProducesMidiOutput == 0);
+  CHECK(JucePlugin_IsMidiEffect == 0);
+  CHECK(make_piano()->getName() == "PM Piano");
+}
+
+TEST_CASE("PM Piano: stereo output and an optional stereo sidechain, disabled by default", "[plugin][B28]") {
+  const auto proc = make_piano();
+  REQUIRE(proc->getBusCount(false) == 1);
+  REQUIRE(proc->getBusCount(true) == 1);
+  CHECK(proc->getChannelLayoutOfBus(false, 0) == juce::AudioChannelSet::stereo());
+  CHECK(proc->getBus(true, 0)->getName() == "Sidechain");
+  CHECK_FALSE(proc->getBus(true, 0)->isEnabled());
+  CHECK(proc->getTotalNumInputChannels() == 0);
+  CHECK(proc->acceptsMidi());
+  CHECK_FALSE(proc->producesMidi());
+
+  juce::AudioProcessor::BusesLayout layout;
+  layout.outputBuses.add(juce::AudioChannelSet::stereo());
+  layout.inputBuses.add(juce::AudioChannelSet::disabled());
+  CHECK(proc->checkBusesLayoutSupported(layout));
+  layout.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+  CHECK(proc->checkBusesLayoutSupported(layout));
+  layout.inputBuses.getReference(0) = juce::AudioChannelSet::mono();
+  CHECK_FALSE(proc->checkBusesLayoutSupported(layout));
+  layout.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+  layout.outputBuses.getReference(0) = juce::AudioChannelSet::mono();
+  CHECK_FALSE(proc->checkBusesLayoutSupported(layout));
+  layout.outputBuses.getReference(0) = juce::AudioChannelSet::disabled();
+  CHECK_FALSE(proc->checkBusesLayoutSupported(layout));
+
+  CHECK(proc->getBus(true, 0)->enable(true));
+  CHECK(proc->getTotalNumInputChannels() == 2);
+}
+
+TEST_CASE("PM Piano: MIDI and host parameters reach the engine", "[plugin][B24]") {
+  const auto proc = make_piano();
+  proc->prepareToPlay(kRate, kBlock);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+
+  fill(buffer, 0.5F);  // whatever the host left there is overwritten
+  proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) == 0.0F);
+
+  // A note-on at sample 100 sounds from sample 100, on any channel, not before.
+  midi.addEvent(juce::MidiMessage::noteOn(3, 60, static_cast<juce::uint8>(127)), 100);
+  proc->processBlock(buffer, midi);
+  CHECK(peak(buffer, 0, 0, 100) == 0.0F);
+  CHECK(peak(buffer, 0, 100, kBlock) > 0.0F);
+  CHECK(peak(buffer, 1, 100, kBlock) > 0.0F);
+  CHECK(proc->engine().queued_events() == 0);
+  CHECK(proc->engine().sample_time() == 2U * kBlock);
+
+  // Host parameters are pushed with the next block, by index; stored-only ones too.
+  midi.clear();
+  set_plain(param(*proc, "output_gain_db"), -6.0F);
+  set_plain(param(*proc, "sostenuto_mode"), 1.0F);
+  set_plain(param(*proc, "touch_gamma"), 2.0F);
+  CHECK(proc->engine().param(pp::output_gain_db) == 0.0F);
+  proc->processBlock(buffer, midi);
+  CHECK(proc->engine().param(pp::output_gain_db) == Approx(-6.0).margin(1e-4));
+  CHECK(proc->engine().param(pp::sostenuto_mode) == 1.0F);
+  CHECK(proc->engine().param(pp::touch_gamma) == Approx(2.0).epsilon(1e-5));
+
+  // The note releases: silence within the stub's 50 ms release.
+  midi.addEvent(juce::MidiMessage::noteOff(3, 60), 0);
+  proc->processBlock(buffer, midi);
+  midi.clear();
+  for (int b = 0; b < 20; ++b) proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) == 0.0F);
+}
+
+TEST_CASE("PM Piano: host values set before prepareToPlay apply from the first sample", "[plugin][B27]") {
+  const auto proc = make_piano();
+  set_plain(param(*proc, "output_gain_db"), -60.0F);
+  set_plain(param(*proc, "sidechain_monitor"), 1.0F);
+  proc->prepareToPlay(kRate, kBlock);
+  CHECK(proc->engine().param(pp::output_gain_db) == -60.0F);
+  CHECK(proc->engine().param(pp::sidechain_monitor) == 1.0F);
+}
+
+TEST_CASE("PM Piano: sidechain_monitor routes the sidechain to the output, through the engine",
+          "[plugin][B28]") {
+  const auto proc = make_piano();
+  REQUIRE(proc->getBus(true, 0)->enable(true));
+  juce::RangedAudioParameter& monitor = param(*proc, "sidechain_monitor");
+  set_plain(monitor, 1.0F);
+  proc->prepareToPlay(kRate, kBlock);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+  std::array<float, kBlock> in_l{};
+  std::array<float, kBlock> in_r{};
+  for (int i = 0; i < kBlock; ++i) {
+    in_l[static_cast<std::size_t>(i)] = 0.25F * std::sin(0.05F * static_cast<float>(i));
+    in_r[static_cast<std::size_t>(i)] = -0.125F * std::cos(0.03F * static_cast<float>(i));
+  }
+  const auto load_input = [&] {
+    juce::FloatVectorOperations::copy(buffer.getWritePointer(0), in_l.data(), kBlock);
+    juce::FloatVectorOperations::copy(buffer.getWritePointer(1), in_r.data(), kBlock);
+  };
+
+  for (int b = 0; b < 4; ++b) {
+    load_input();
+    proc->processBlock(buffer, midi);
+  }
+  float err = 0.0F;
+  for (int i = 0; i < kBlock; ++i) {
+    err = std::max(err, std::fabs(buffer.getSample(0, i) - in_l[static_cast<std::size_t>(i)]));
+    err = std::max(err, std::fabs(buffer.getSample(1, i) - in_r[static_cast<std::size_t>(i)]));
+  }
+  CHECK(err < 1e-6F);
+
+  // Monitor off: the sidechain no longer reaches the output, once the engine's 10 ms
+  // smoother has settled (it snaps to its target within 1e-12, about 28 time constants).
+  set_plain(monitor, 0.0F);
+  for (int b = 0; b < 80; ++b) {
+    load_input();
+    proc->processBlock(buffer, midi);
+  }
+  CHECK(peak(buffer) == 0.0F);
+
+  // Sidechain bus disabled again: the engine gets no input, whatever the buffer holds.
+  set_plain(monitor, 1.0F);
+  proc->releaseResources();
+  REQUIRE(proc->getBus(true, 0)->enable(false));
+  proc->prepareToPlay(kRate, kBlock);
+  for (int b = 0; b < 4; ++b) {
+    load_input();
+    proc->processBlock(buffer, midi);
+  }
+  CHECK(peak(buffer) == 0.0F);
+}
+
+TEST_CASE("PM Piano: bypassed, it is silent but still follows MIDI", "[plugin]") {
+  const auto proc = make_piano();
+  proc->prepareToPlay(kRate, kBlock);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::noteOn(1, 69, static_cast<juce::uint8>(100)), 0);
+  proc->processBlockBypassed(buffer, midi);
+  CHECK(peak(buffer) == 0.0F);
+  midi.clear();
+  proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) > 0.0F);  // the note-on of the bypassed block is sounding
+}
+
+TEST_CASE("PM Piano: a block with more MIDI than the engine's queue holds loses nothing", "[plugin][B24]") {
+  const auto proc = make_piano();
+  constexpr int kN = 512;
+  proc->prepareToPlay(kRate, kN);
+  juce::AudioBuffer<float> buffer(2, kN);
+  juce::MidiBuffer midi;
+  constexpr int kEvents = 3 * pm::engine::Engine::kMaxEventsPerBlock;
+  for (int i = 0; i < kEvents; ++i) {
+    const int pos = (i * kN) / kEvents;
+    if (i % 3 == 0) {
+      midi.addEvent(juce::MidiMessage::noteOn(1, 21 + (i % 88), static_cast<juce::uint8>(90)), pos);
+    } else if (i % 3 == 1) {
+      midi.addEvent(juce::MidiMessage::noteOff(1, 21 + ((i - 1) % 88)), pos);
+    } else {
+      midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, i % 128), pos);
+    }
+  }
+  const std::array<juce::uint8, 4> sysex{0xF0, 0x7E, 0x01, 0xF7};  // refused by the engine
+  midi.addEvent(sysex.data(), static_cast<int>(sysex.size()), 7);
+  proc->processBlock(buffer, midi);
+  CHECK(proc->engine().dropped_events() == 0);
+  CHECK(proc->engine().queued_events() == 0);
+  CHECK(proc->engine().sample_time() == static_cast<std::uint64_t>(kN));
+  CHECK(std::isfinite(peak(buffer)));
+}
+
+TEST_CASE("PM Piano: plays at 44.1 to 192 kHz; a failed prepare renders silence", "[plugin][B31]") {
+  for (const double rate : {44100.0, 48000.0, 88200.0, 96000.0, 192000.0}) {
+    INFO(rate);
+    const auto proc = make_piano();
+    proc->prepareToPlay(rate, kBlock);
+    juce::AudioBuffer<float> buffer(2, kBlock);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 108, static_cast<juce::uint8>(127)), 0);
+    proc->processBlock(buffer, midi);
+    CHECK(peak(buffer) > 0.0F);
+    CHECK(peak(buffer) < 1.0F);
+  }
+  const auto proc = make_piano();
+  proc->prepareToPlay(0.0, kBlock);
+  CHECK_FALSE(proc->engine().prepared());
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  fill(buffer, 0.5F);
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+  proc->processBlock(buffer, midi);
+  CHECK(peak(buffer) == 0.0F);
+}
+
+TEST_CASE("PM Piano: the state is JSON schema 1 and restores every host parameter", "[plugin][B27]") {
+  const auto a = make_piano();
+  set_plain(param(*a, "output_gain_db"), -12.5F);
+  set_plain(param(*a, "touch_gamma"), 2.0F);
+  set_plain(param(*a, "damper_ramp_min_s"), 0.0123F);
+  set_plain(param(*a, "sostenuto_mode"), 1.0F);
+  set_plain(param(*a, "sidechain_monitor"), 1.0F);
+  juce::MemoryBlock block;
+  a->getStateInformation(block);
+
+  const juce::var json = juce::JSON::parse(block.toString());
+  REQUIRE(json.isObject());
+  CHECK(json["schema"].toString() == "pm-piano-state/1");
+  CHECK(json["scene"].toString() == "builtin:grand-placeholder/1");
+  CHECK(json["meta"].isObject());
+  const juce::var params = json["params"];
+  REQUIRE(params.isObject());
+  CHECK(params.getDynamicObject()->getProperties().size() == static_cast<int>(kHostIds.size()));
+  CHECK(static_cast<double>(params["output_gain_db"]) == Approx(-12.5));
+  CHECK(static_cast<double>(params["sostenuto_mode"]) == 1.0);
+  CHECK_FALSE(params.hasProperty("string_tension_scale"));  // reserved: no host parameter, not stored
+
+  const auto b = make_piano();
+  b->setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+  for (const std::string_view id : kHostIds) {
+    INFO(std::string(id));
+    CHECK(plain(param(*b, id)) == Approx(plain(param(*a, id))).epsilon(1e-6).margin(1e-7));
+  }
+}
+
+TEST_CASE("PM Piano: a state without a parameter gives it its default; unknown IDs and meta",
+          "[plugin][B27]") {
+  const auto p = make_piano();
+  set_plain(param(*p, "touch_gamma"), 3.0F);
+  const juce::String older = R"({"schema": "pm-piano-state/1", "scene": "builtin:grand-placeholder/1",
+      "params": {"output_gain_db": -3.0, "no_such_param": 5, "sidechain_monitor": true},
+      "meta": {"name": "Soft", "tags": ["a", "b"]}})";
+  REQUIRE(p->load_state_json(older));
+  CHECK(plain(param(*p, "output_gain_db")) == Approx(-3.0));
+  CHECK(plain(param(*p, "touch_gamma")) == Approx(1.0));  // missing: its default
+  CHECK(plain(param(*p, "sidechain_monitor")) == 1.0F);
+  const juce::var saved = juce::JSON::parse(p->state_json());
+  CHECK(saved["meta"]["name"].toString() == "Soft");
+  CHECK(saved["meta"]["tags"].size() == 2);
+  CHECK_FALSE(saved["params"].hasProperty("no_such_param"));
+
+  // Out-of-range and non-numeric values: sanitized like the engine does, or the default.
+  REQUIRE(p->load_state_json(
+      R"({"schema": "pm-piano-state/1", "params": {"output_gain_db": 1e9, "touch_gamma": "loud"}})"));
+  CHECK(plain(param(*p, "output_gain_db")) == Approx(12.0));
+  CHECK(plain(param(*p, "touch_gamma")) == Approx(1.0));
+}
+
+TEST_CASE("PM Piano: a state it cannot read changes nothing", "[plugin][B27]") {
+  const auto p = make_piano();
+  juce::RangedAudioParameter& gain = param(*p, "output_gain_db");
+  set_plain(gain, -7.0F);
+  const char* const bad[] = {
+      "",
+      "not json",
+      "[1, 2]",
+      R"({"params": {"output_gain_db": 0}})",
+      R"({"schema": 1, "params": {"output_gain_db": 0}})",
+      R"({"schema": "pm-piano-state/2", "params": {"output_gain_db": 0}})",
+      R"({"schema": "pm-piano-state/1", "params": [0]})",
+  };
+  for (const char* text : bad) {
+    INFO(text);
+    CHECK_FALSE(p->load_state_json(text));
+    CHECK(plain(gain) == Approx(-7.0));
+  }
+  const std::array<unsigned char, 6> bytes{0xFF, 0x00, 0x7B, 0x22, 0xC3, 0x28};
+  p->setStateInformation(bytes.data(), static_cast<int>(bytes.size()));
+  p->setStateInformation(nullptr, 0);
+  CHECK(plain(gain) == Approx(-7.0));
+}
+
+namespace {
+
+bool rename_gain(juce::DynamicObject& state) {
+  juce::DynamicObject* params = state.getProperty("params").getDynamicObject();
+  if (params == nullptr) return false;
+  if (params->hasProperty("gain")) {
+    params->setProperty("output_gain_db", params->getProperty("gain"));
+    params->removeProperty("gain");
+  }
+  return true;
+}
+bool reject(juce::DynamicObject& /*state*/) { return false; }
+bool accept(juce::DynamicObject& /*state*/) { return true; }
+
+constexpr std::array<pm::plugin::StateMigration, 2> kTestMigrations{{
+    {.from = "pm-test-state/1", .to = "pm-test-state/2", .apply = rename_gain},
+    {.from = "pm-test-state/0", .to = "pm-test-state/1", .apply = reject},
+}};
+constexpr pm::plugin::PluginInfo kTestInfo{.state_schema = "pm-test-state/2",
+                                           .scene = "builtin:test/1",
+                                           .sidechain = false,
+                                           .migrations = kTestMigrations};
+
+}  // namespace
+
+TEST_CASE("Plugin state: migrations bring an older schema to the current one", "[plugin][B27]") {
+  pm::plugin::piano::PianoProcessor p(kTestInfo);
+  CHECK(p.getBusCount(true) == 0);  // no sidechain declared
+  REQUIRE(p.load_state_json(R"({"schema": "pm-test-state/1", "params": {"gain": -9.0}})"));
+  CHECK(plain(param(p, "output_gain_db")) == Approx(-9.0));
+  CHECK(juce::JSON::parse(p.state_json())["schema"].toString() == "pm-test-state/2");
+  CHECK(juce::JSON::parse(p.state_json())["scene"].toString() == "builtin:test/1");
+
+  CHECK_FALSE(p.load_state_json(R"({"schema": "pm-test-state/0", "params": {"gain": 0}})"));
+  CHECK_FALSE(p.load_state_json(R"({"schema": "pm-test-state/7", "params": {}})"));
+  CHECK(plain(param(p, "output_gain_db")) == Approx(-9.0));
+
+  constexpr std::array<pm::plugin::StateMigration, 2> kLoop{{
+      {.from = "a", .to = "b", .apply = accept},
+      {.from = "b", .to = "a", .apply = accept},
+  }};
+  juce::DynamicObject state;
+  state.setProperty("schema", "a");
+  CHECK_FALSE(pm::plugin::migrate_state(state, "c", kLoop));
+  state.setProperty("schema", "a");
+  CHECK(pm::plugin::migrate_state(state, "b", kLoop));
+  CHECK(state.getProperty("schema").toString() == "b");
+}
