@@ -84,7 +84,13 @@ if(PM_SANITIZE)
     target_compile_options(pm_sanitizers INTERFACE -fsanitize=${_pm_san} -fno-omit-frame-pointer)
     target_link_options(pm_sanitizers INTERFACE -fsanitize=${_pm_san})
     if("undefined" IN_LIST PM_SANITIZE)
-      target_compile_options(pm_sanitizers INTERFACE -fno-sanitize-recover=undefined)
+      # vptr needs RTTI for every polymorphic class it checks, and the core has none
+      # (pm_core_rules): a test compiled with RTTI that calls a core class with virtual
+      # functions (the engine facade's instruments) references a typeinfo that no object
+      # file defines, which ELF linkers refuse. The check cannot apply to core types anyway.
+      target_compile_options(pm_sanitizers INTERFACE -fno-sanitize-recover=undefined
+                                                     -fno-sanitize=vptr)
+      target_link_options(pm_sanitizers INTERFACE -fno-sanitize=vptr)
     endif()
   endif()
 endif()
