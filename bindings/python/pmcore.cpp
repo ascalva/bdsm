@@ -1,5 +1,6 @@
 // pmcore: Python bindings for the core. The plugin layer and these bindings only
 // translate; all DSP lives in core/.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -469,15 +470,25 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("sound_speed_m_s", &pm::BoardStandinSpec::sound_speed_m_s)
       .def_property(
           "mics",
-          [](const pm::BoardStandinSpec& s) {
-            return std::vector<pm::VirtualMicSpec>(s.mics, s.mics + pm::BoardStandinSpec::kMaxMics);
+          // The mic_count mics in use, each a view of its slot in the spec (and keeping the spec
+          // alive), so that spec.mics[0].z_m = -2.5 changes the spec; a tuple, so that an item
+          // assignment or an append raises instead of changing a copy.
+          [](const py::object& self) {
+            auto& s = self.cast<pm::BoardStandinSpec&>();
+            const int n = std::clamp(s.mic_count, 0, pm::BoardStandinSpec::kMaxMics);
+            py::list views;
+            for (int k = 0; k < n; ++k)
+              views.append(py::cast(&s.mics[k], py::return_value_policy::reference_internal, self));
+            return py::tuple(views);
           },
           [](pm::BoardStandinSpec& s, const std::vector<pm::VirtualMicSpec>& v) {
             if (v.empty() || v.size() > static_cast<std::size_t>(pm::BoardStandinSpec::kMaxMics))
               throw std::invalid_argument("need 1-4 mics");
             for (std::size_t k = 0; k < v.size(); ++k) s.mics[k] = v[k];
             s.mic_count = static_cast<int>(v.size());
-          });
+          },
+          "The mic_count mics in use (views: edit them in place); assign a list of 1-4 mics to set "
+          "them and mic_count");
 
   m.def("default_board_standin", &pm::default_board_standin,
         "Board stand-in spec: plate and bridge placeholders, keys from default_piano_key");

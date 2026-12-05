@@ -59,6 +59,39 @@ def test_python_defaults_match_the_cpp_spec():
     assert list(bs.default_unisons()) == list(br.key_strings)
 
 
+def test_spec_mics_edit_in_place_and_keep_their_count():
+    """BoardStandinSpec.mics holds the mic_count mics in use. An edit through it changes the
+    spec, a read-modify-write keeps the count, assigning a list sets the mics and the count,
+    and an item assignment raises instead of being lost."""
+    spec = pmcore.default_board_standin()
+    assert spec.mic_count == 2 and len(spec.mics) == 2
+    base = pmcore.board_standin(spec)
+    modes = len(base["freq_hz"])
+    spec.mics[0].z_m = -2.5  # mirrored over the board: the same field with the opposite sign
+    assert spec.mics[0].z_m == -2.5
+    over = pmcore.board_standin(spec)
+    np.testing.assert_array_equal(over["rad_accel"][0], -base["rad_accel"][0])
+    np.testing.assert_array_equal(over["rad_accel"][1], base["rad_accel"][1])
+    m = spec.mics
+    m[1].dx_m = 0.10
+    spec.mics = m
+    assert spec.mic_count == 2
+    assert (spec.mics[0].z_m, spec.mics[1].dx_m) == (-2.5, 0.10)
+    assert pmcore.board_standin(spec)["rad_accel"].shape == (2, modes)
+    with pytest.raises(TypeError):
+        spec.mics[0] = pmcore.VirtualMicSpec(0.0, 0.0, 1.0)
+    spec.mics = [pmcore.VirtualMicSpec(0.0, 0.2, 3.0)]
+    assert spec.mic_count == 1 and len(spec.mics) == 1
+    assert pmcore.board_standin(spec)["rad_accel"].shape == (1, modes)
+    spec.mics = [*spec.mics, pmcore.VirtualMicSpec(0.1, 0.0, -2.0)]
+    assert [(v.dx_m, v.dy_m, v.z_m) for v in spec.mics] == [(0.0, 0.2, 3.0), (0.1, 0.0, -2.0)]
+    with pytest.raises(ValueError):
+        spec.mics = []
+    # A mic taken from a temporary spec keeps that spec alive.
+    mic = pmcore.default_board_standin().mics[1]
+    assert (mic.dx_m, mic.dy_m, mic.z_m) == (0.05, 0.45, 2.5)
+
+
 def test_cpp_matches_the_python_reference(cpp, ref):
     # Plate constants.
     assert cpp["dx"] == pytest.approx(ref.rig.dx, rel=1e-15)
