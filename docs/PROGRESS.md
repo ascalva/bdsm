@@ -106,9 +106,32 @@ pre-roll of 1-31 samples could strike before the damper lifted) fixed in 479e06d
 re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_ControlBlock
 1.07-4.04 us per 128-sample block (0.04-0.15% of a core). No renders change.
 
-**Next, after your review of ADR-0002:** the steps of its section 8.4, starting with the
-plugin scaffold on JUCE 9.0.6 (in progress on `m3/plugin`) and, once approved, the two-axis
-segment system and the damper and sleep work.
+### Engine facade and PM Piano plugin — done, merged as cab701f
+
+- **Engine facade** (`core/include/pm/engine/`, no JUCE): prepare, raw MIDI 1.0 and
+  parameter changes queued with their sample offsets, process with an optional stereo
+  sidechain, and a parameter table with stable IDs (version 1: 14 exposed, 6 reserved for
+  M4; the list is spec map B26's proposal, pending ADR-0002). Control ticks run on the
+  absolute sample count; output is bit-identical for any block split. Behind it a stub
+  instrument (a quiet sine per held key) until the piano exists.
+- **PM Piano** on JUCE 9.0.6: VST3, AU and Standalone with the generic editor, an optional
+  sidechain bus (off by default), JSON state v1. Names, AU codes and bundle ID are
+  placeholders in `plugin/identity.cmake`. The build never installs a plugin.
+- **CI:** a `plugins` job on macOS (pluginval and auval on an AU installed on the runner),
+  Linux and Windows, and `plugins-rtsan`; pluginval v1.0.4 pinned by SHA-256 for each OS.
+  Locally: `ctest --preset plugins` 19/19 and pluginval at strictness 8 pass on the macOS
+  VST3 (10 passes too). The AU, Linux and Windows legs run for the first time on GitHub.
+- **Verified adversarially:** two defects fixed with tests (pluginval was skipped on Linux
+  and Windows while the jobs passed; a save and reload changed parameter values), then a
+  clean re-review.
+- **Open:** the facade applies a MIDI offset at or past the block end after the block,
+  while the control layer clamps it to the last sample; this is reconciled when the engine
+  routes MIDI through the control layer. Bypass still renders the engine.
+- **Cost:** BM_EngineStub 0.70 / 5.56 / 43.5 us per 128-sample block with 0 / 10 / 88 keys
+  (the stub only).
+
+**Next, after your review of ADR-0002:** the steps of its section 8.4: the two-axis
+segment system, the host-block rebuild service, dampers, sleep, then the piano builder.
 
 ---
 

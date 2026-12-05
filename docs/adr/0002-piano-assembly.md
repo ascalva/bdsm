@@ -1361,18 +1361,18 @@ HQ mode, presets and the WebView UI (M11); damper-felt noise, CLAP and 97 keys (
 "Indep." marks work that does not depend on this ADR and can proceed now. Every step keeps
 the embedded build green and benchmarks before and after any DSP change (CLAUDE.md).
 
-| Step | Work | Depends on | Indep. | Status (2026-12-01) |
+| Step | Work | Depends on | Indep. | Status (2026-12-05) |
 | --- | --- | --- | --- | --- |
-| I1 | Plugin scaffold: `PM_BUILD_PLUGINS`, JUCE 9.0.6, shared plugin template, PM Piano (VST3, AU, Standalone), generic editor, stereo out, sidechain bus, stable parameter IDs, JSON state v1, engine facade with sample-accurate events over a stub engine | placeholder identity (1.3) | yes | branch `m3/plugin` created, no commits |
-| I2 | Control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una corda latch, absolute-sample scheduling, edge cases | — | yes | in progress on `m3/control` (head 83c1cc2) |
-| I3 | CI `plugins` job: pluginval 8, auval, RTSan harness; the same job in `ci_local.sh` | I1 | yes | |
+| I1 | Plugin scaffold: `PM_BUILD_PLUGINS`, JUCE 9.0.6, shared plugin template, PM Piano (VST3, AU, Standalone), generic editor, stereo out, sidechain bus, stable parameter IDs, JSON state v1, engine facade with sample-accurate events over a stub engine | placeholder identity (1.3) | yes | done: merged as cab701f (pluginval 8 passes on the macOS VST3; the AU only in CI) |
+| I2 | Control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una corda latch, absolute-sample scheduling, edge cases | — | yes | done: merged as 8dba018 |
+| I3 | CI `plugins` job: pluginval 8, auval, RTSan harness; the same job in `ci_local.sh` | I1 | yes | done with I1 (first GitHub run pending) |
 | I4 | Python: piano scene schema, `control` events, CC passthrough, velocity-0 note-on as release 64, synthetic T19 MIDI files, T9 helpers | — | yes | |
 | I5 | Board stand-in: modes, line-averaged weights, on-plate placeholder geometry, crown term, radiation weights, $R = 4M/n$; Python reference and C++ generator with tests | — | yes | |
 | I6 | FDN tail as a standalone resonator with energy tests and a benchmark | — | yes (not its drive) | |
 | I7 | Case bank and action impactors with T3 and T5, no rim coupling | — | yes | |
 | I8 | Safety limiter in `core/output` | Q9 | yes | |
 | G | This ADR approved | — | — | |
-| L | Contiguous layout merged; section 2 completed | — | — | `m3/layout`, head 26835f5 |
+| L | Contiguous layout merged; section 2 completed | — | — | done: merged as d423ea6 (head 5800b24) |
 | A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | |
 | A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | |
 | A3 | Dampers in the cluster | A2, I2, Q3 | no | |
