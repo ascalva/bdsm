@@ -1287,13 +1287,14 @@ double term(double d, double s, double a, double r, bool fused) {
 /// How the reference evaluates the elimination: the documented way, or a variant of it.
 struct Arithmetic {
   bool fused = true;      ///< each term one fused multiply-add (else the product rounded first)
-  bool reversed = false;  ///< j = n - 1, ..., 0 instead of j = 0, 1, ...
-  bool swapped = false;   ///< the MY term of each j before its M term (delta0)
+  bool reversed = false;  ///< j = loaded - 1, ..., 0 (and n - 1, ..., 0 in delta) instead of upward
+  bool split = false;     ///< delta0 as rhs - MY (Z rhs) - MY R0H, two terms per j (the M form)
 };
 
-/// delta0 and delta of the last step, recomputed from the cluster's M, MY and vectors for a
-/// single host block: delta0_i starts at +0.0 and adds, for j = 0, 1, ..., M_ij rhs_j and then
-/// -MY_ij R0H_j; delta_i starts at the cluster's delta0_i and adds MY_ij ge_j, j = 0, 1, ....
+/// delta0 and delta of the last step, recomputed from the cluster's MY, Z and vectors for a
+/// single host block: delta0_i starts at rhs_i and, for j = 0, 1, ... over the loaded rows
+/// (Z_j > 0), subtracts MY_ij c_j with c_j = Z_j rhs_j + R0H_j (one multiply-add); delta_i
+/// starts at the cluster's delta0_i and adds MY_ij ge_j for j = 0, 1, ... with ge_j != 0.
 template <class T>
 void eliminate(const pm::Cluster<T>& cl, const Arithmetic& ar, std::vector<double>& delta0,
                std::vector<double>& delta) {
@@ -1301,19 +1302,22 @@ void eliminate(const pm::Cluster<T>& cl, const Arithmetic& ar, std::vector<doubl
   delta0.assign(static_cast<std::size_t>(n), 0.0);
   delta.assign(static_cast<std::size_t>(n), 0.0);
   for (int i = 0; i < n; ++i) {
-    double d0 = 0.0;
+    double d0 = cl.host_row(i).rhs;
     double d = cl.host_row(i).delta0;
     for (int jj = 0; jj < n; ++jj) {
       const int j = ar.reversed ? n - 1 - jj : jj;
       const auto r = cl.host_row(j);
-      if (ar.swapped) {
-        d0 = term(d0, -1.0, cl.host_MY(i, j), r.r0h, ar.fused);
-        d0 = term(d0, 1.0, cl.host_M(i, j), r.rhs, ar.fused);
-      } else {
-        d0 = term(d0, 1.0, cl.host_M(i, j), r.rhs, ar.fused);
-        d0 = term(d0, -1.0, cl.host_MY(i, j), r.r0h, ar.fused);
+      const double z = cl.host_Z(j);
+      if (z > 0.0) {
+        if (ar.split) {
+          d0 = term(d0, -1.0, cl.host_MY(i, j), z * r.rhs, ar.fused);
+          d0 = term(d0, -1.0, cl.host_MY(i, j), r.r0h, ar.fused);
+        } else {
+          const double c = ar.fused ? std::fma(z, r.rhs, r.r0h) : z * r.rhs + r.r0h;
+          d0 = term(d0, -1.0, cl.host_MY(i, j), c, ar.fused);
+        }
       }
-      d = term(d, 1.0, cl.host_MY(i, j), r.ge, ar.fused);
+      if (r.ge != 0.0) d = term(d, 1.0, cl.host_MY(i, j), r.ge, ar.fused);
     }
     delta0[static_cast<std::size_t>(i)] = d0;
     delta[static_cast<std::size_t>(i)] = d;
@@ -1321,7 +1325,7 @@ void eliminate(const pm::Cluster<T>& cl, const Arithmetic& ar, std::vector<doubl
 }
 
 /// Over 300 steps of an ElimRig, every row of delta0 and delta equals the documented sum bit
-/// for bit; and each variant (j reversed, the terms of each j swapped, the other rounding)
+/// for bit; and each variant (j reversed, the M form's two terms per j, the other rounding)
 /// differs from it somewhere, so the comparison would see a change of order or rounding.
 template <class T>
 void check_elimination(int H) {
@@ -1329,11 +1333,13 @@ void check_elimination(int H) {
   const pm::Cluster<T>& cl = rig.oc->cluster;
   REQUIRE(cl.host_ports() == H);
   bool M_symmetric = true;  // then M and its transpose could not be told apart
-  for (int i = 0; i < H; ++i)
+  for (int i = 0; i < H; ++i) {
+    CHECK(cl.host_Z(i) > 0.0);  // every row carries a string
     for (int j = 0; j < H; ++j) {
       CHECK(same_bits(cl.host_MY(i, j), cl.host_MY(j, i)));
       M_symmetric = M_symmetric && cl.host_M(i, j) == cl.host_M(j, i);
     }
+  }
   CHECK_FALSE(M_symmetric);
   CHECK_FALSE(contracts_multiply_add());
   const bool fused = pm::kFastFma<double>;
@@ -1371,8 +1377,8 @@ void check_elimination(int H) {
   if (H >= 8) {
     CHECK(d0_seen[0]);  // j reversed in delta0
     CHECK(d_seen[0]);   // and in delta
-    CHECK(d0_seen[1]);  // the two terms of each j swapped
   }
+  CHECK(d0_seen[1]);  // the M form's two terms per j
   CHECK(d0_seen[2]);  // the other rounding, in delta0
   CHECK(d_seen[2]);   // and in delta
 }
