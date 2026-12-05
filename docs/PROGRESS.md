@@ -52,6 +52,75 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Safety limiter (ADR-0002 step I8) — done on `m3/limiter`, waiting for review
+
+- **Built:** `pm::output::SafetyLimiter` (`core/include/pm/output/safety_limiter.hpp`;
+  DESIGN.md L282-L283, ADR-0002 question 9 (a), spec map B22). `Engine::process()` runs it on
+  both outputs once the instrument has rendered the block, so PM Piano and every render
+  through the facade get it, and the plugin still does no DSP. At or below the knee
+  (−1 dBFS) it is the identity, bit for bit: the sample is not written. Above it
+  $y = \operatorname{sign}(x)\,(k + w\,u/\sqrt{1+u^2})$, $u = (|x|-k)/w$, $w = c - k$: the
+  same value, slope and curvature as the identity at the knee, rising strictly towards the
+  ceiling $c$ (0 dBFS). ±inf gives ±ceiling and NaN gives 0, so every output is finite and
+  within the ceiling. No lookahead, no memory, no latency; the output still does not depend
+  on the block split.
+- **Stereo: unlinked.** DESIGN.md asks for transparency below −1 dBFS with no lookahead
+  (L282-L283), and its outputs are stereo plus per-mic and per-drum outs (L237, L367). Only a
+  curve per channel leaves every sample at or below the knee untouched whatever the other
+  channel carries; a linked gain would change a quiet channel whenever the other went over.
+  Linking keeps the image steady while a shared gain recovers after a peak; this curve holds
+  no gain, so it changes only the over samples, and it serves any number of outputs without
+  link groups.
+- **Parameters:** knee and ceiling (`LimiterConfig`: −60 ≤ knee < ceiling ≤ 0 dBFS, defaults
+  −1 and 0), set off the audio thread with `Engine::configure_limiter()`; `prepare()` keeps
+  them. They are not host parameters. As with question 8's tolerance, narrowing the 1 dB
+  between knee and ceiling later is a value change.
+- **Reporting:** `Engine::limiter().stats()` since `prepare()` or `reset()`: samples over the
+  knee, non-finite samples, and the peak of the samples over the knee (with none over, the
+  output's peak is the input's).
+- **Levels and distortion** (a coherent 1 kHz sine at 48 kHz through the header; THD over
+  harmonics 2-23, aliases included). The float output departs from the input only above
+  −0.991 dBFS and reaches the ceiling at +43.4 dBFS in.
+
+  | Sine peak in (dBFS) | ≤ −1.0 | −0.9 | −0.5 | 0 | +1 | +3 | +6 | +12 |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Peak out (dBFS) | unchanged | −0.900 | −0.549 | −0.281 | −0.091 | −0.020 | −0.005 | −0.001 |
+  | THD (dB) | −157 (float floor) | −97 | −54.5 | −38.4 | −26.1 | −17.6 | −12.8 | −9.0 |
+
+- **Tests:** `test_safety_limiter` (6 cases, 1 s): the identity on every float from knee/2
+  to the knee and on every 61st bit pattern below, both signs, through `limit()` and
+  `process()`; monotonic, odd and never louder on all 68.9 M floats from the knee to 256;
+  finite and within the ceiling on every 4099th bit pattern (4096 NaN payloads among them);
+  just above the knee the deviation from the identity is $-h^3/(2w^2)$ (value, slope and
+  curvature continuous), and the slope stays in (0, 1] with no kink up to +12 dBFS;
+  statistics; bad configs refused, three other knees and ceilings hold. `test_engine`: the
+  facade's outputs equal `limit()` of the rendered samples bit for bit (random blocks, in
+  place, a null output), and the quiet channel stays untouched while the other is over;
+  B24 with the limiter engaged (+12 dB and a 24-key ff chord: 13 772 of 96 000 samples over
+  the knee, output peak −0.0006 dBFS) for blocks of 1, 7, 32, 128 and 1024, random splits and
+  the in-place sidechain. `test_realtime`: T5, no allocation with the facade's limiter
+  engaged and on inf and NaN. `ctest --preset dev` 173/173; pytest 301 passed, 2 skipped;
+  GCC 16 with `-Werror` 173/173. ASan with UBSan (Debug), RealtimeSanitizer (Homebrew LLVM
+  23, `-Werror`) and the PM_DOUBLE build pass `test_safety_limiter`, `test_engine` and T5.
+- **Cost** (release, per 128-sample block): BM_SafetyLimiter (stereo, two 512-byte copies
+  included) 34 ns with nothing over the knee, 367 ns for a +3 dBFS sine (56% over), 550 ns
+  with every sample over. BM_EngineStub 0.732 / 5.68 / 42.70 µs before the limiter and
+  0.749 / 5.80 / 42.64 µs with it (0 / 10 / 88 keys; the 0-key figure moves by about 0.1 µs
+  with code placement alone). The first wiring cost about 0.1 µs more: a running peak kept
+  the scan scalar, and its benchmark had let the compiler drop that peak. Fixed in 4a1116e.
+- **Open:**
+  - pmrender reaches the facade at step A7; until then its string-key renders stay
+    unlimited float32, which analysis wants.
+  - Neither PM Piano nor pmrender reports the statistics yet (A7, A9).
+  - NaN becomes silence at the output only: a NaN inside the instrument stays until a reset
+    or the energy monitor (DESIGN.md L281, not yet built).
+  - The ceiling bounds sample peaks. Inter-sample peaks can pass 0 dBFS after
+    reconstruction; a ceiling below 0 dBFS would leave a margin, as a value change.
+  - Above the knee, an output can differ by one float step between targets with and without
+    FMA (`pm::fmadd`); at and below the knee it is the input on every target.
+- **Renders:** none. The stub's sines are not a piano; the ff chords of step A7 are the
+  listening check.
+
 ### Contiguous-mode layout (question 10) — done, merged as d423ea6
 
 `StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
