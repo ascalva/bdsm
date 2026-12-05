@@ -55,8 +55,11 @@ to a multiple of 8 (segments start on 32-byte boundaries). The Cluster groups co
 strings with one port count into runs and advances them without per-bank calls: strings
 with one or two ports take one fused pass per sample (this step's apply and the next
 step's free increment, whose sums are reused unless the bank changed), three or four ports
-take two passes. The host elimination runs column by column. GCC builds use
-`-ffp-contract=off` so that equal expressions round equally wherever they are inlined.
+take two passes. The host elimination runs column by column. No compiler contracts
+floating-point operations on its own (`-ffp-contract=off` on every GCC-compatible compiler;
+MSVC does not contract), and the multiply-adds that fuse are explicit (`pm::fmadd`,
+`core/include/pm/fp.hpp`: fused where the target has fast FMA), so equal expressions round
+equally wherever they are inlined, on every compiler.
 `ModalBank::kMaxPorts` is 32 for the two-axis bridge.
 
 - **Equivalence:** bit-identical to the per-bank path, except two cases found by the

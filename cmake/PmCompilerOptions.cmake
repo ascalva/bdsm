@@ -44,17 +44,32 @@ else()
   target_compile_options(pm_core_rules INTERFACE -fno-exceptions -fno-rtti)
 endif()
 
-# pm_fp_rules: floating-point contraction is decided per source expression, so equal
-# expressions give equal results in every function that inlines them, and code that runs the
-# same arithmetic on two paths (the M3 contiguous-mode layout and the per-bank path) can stay
-# bit-identical. Clang does this by default (-ffp-contract=on: an expression's a * b + c may
-# become one FMA, decided in the front end). GCC contracts late and across statements (its
-# default, fast), and fused one expression differently in two kernels (the free increment
-# -(c_q (q + h v) + delta v): c_q (q + h v) in one, delta v in the other); without FMA
-# hardware (x86-64 without -mfma) nothing contracts anyway. So GCC builds do not contract at
-# all: the arithmetic the x86-64 builds already run.
+# pm_fp_rules: no compiler contracts floating-point operations on its own, so the source
+# decides every rounding. A multiply-add that should be fused is written as pm::fmadd
+# (core/include/pm/fp.hpp): std::fma where the target has fast hardware FMA for the type
+# (FP_FAST_FMAF, FP_FAST_FMA), a * b + c with two roundings elsewhere. Equal expressions then
+# give equal results in every function that inlines them, on every compiler, and code that runs
+# the same arithmetic on two paths (the M3 contiguous-mode layout and the per-bank path) stays
+# bit-identical by construction.
+#
+# Implicit contraction is not decided per source expression in practice. GCC contracts late
+# and across statements (its default, -ffp-contract=fast) and fused the free increment
+# -(c_q (q + h v) + delta v) as c_q (q + h v) in one kernel and as delta v in the other (so
+# 9aeee62 turned it off for GCC). Clang's -ffp-contract=on marks a * b + c in one expression as
+# llvm.fmuladd, which the optimizer may still split: the loop vectorizer turns an fmuladd
+# reduction into a vector product and an in-order sum, unfused, while the same statement stays
+# fused in a loop it does not vectorize. AppleClang 17 (macos-15) failed the layout's
+# bit-identity tests that Apple clang 21 passed. So -ffp-contract=off for every GCC-compatible
+# compiler (GCC, Clang, AppleClang, IntelLLVM; clang-cl through /clang:). MSVC's /fp:precise,
+# the default, has not contracted since Visual Studio 2022 (contractions became opt-in with
+# /fp:contract, which the build never gives), and MSVC's headers define no FP_FAST_FMA*, so
+# MSVC builds never fuse. Without FMA hardware (x86-64 without -mfma) nothing was fused anyway.
 add_library(pm_fp_rules INTERFACE)
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+if(MSVC)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")  # clang-cl
+    target_compile_options(pm_fp_rules INTERFACE /clang:-ffp-contract=off)
+  endif()
+else()
   target_compile_options(pm_fp_rules INTERFACE -ffp-contract=off)
 endif()
 

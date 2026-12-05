@@ -32,12 +32,14 @@
 // zero of either sign leaves it as it is). The hybrid terms, the beta effort and the audit use
 // the same functions as the per-bank path (CBString::hybrid_terms, CBString::beta_effort,
 // ModalBank::step_audit), and an audited apply is the one out-of-line
-// kernels::apply_modes_audited both paths call (its dissipation is an ordered double sum,
-// which a vectorizer may fuse in one caller and not in another). Equal expressions round
-// equally wherever they are inlined because contraction into FMAs is decided per expression
-// (clang) or off (GCC: pm_fp_rules). So a cluster stepped through its runs is bit-identical to
-// one stepped string by string, its audit included; no summation order changes, and
-// tests/cpp/test_string_layout.cpp checks it bitwise on every build.
+// kernels::apply_modes_audited both paths call. Equal expressions round equally wherever they
+// are inlined because the source, not the compiler, decides every rounding (pm/fp.hpp):
+// implicit contraction is off on every compiler (pm_fp_rules), and each multiply-add that
+// fuses is an explicit pm::fmadd, fused where the target has fast FMA and unfused elsewhere,
+// in every caller alike (a contracted llvm.fmuladd was not: the loop vectorizer could split
+// it in one caller and not in another). So a cluster stepped through its runs is bit-identical
+// to one stepped string by string, its audit included; no summation order changes, and
+// tests/cpp/test_string_layout.cpp checks it bitwise on every build, and checks the rules.
 //
 // Flush-to-zero. The above holds with IEEE subnormals. Under flush-to-zero (DenormalGuard,
 // with which pmcore renders) the two paths agree up to the sign of zero: a mode the bank runs

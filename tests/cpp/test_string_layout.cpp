@@ -2,7 +2,8 @@
 // question 10). Alignment, padding and capacity limits; the run kernels against the
 // per-bank path, bit for bit, on a hand-built mixed scene and on random scenes (float and
 // double, audited steps included); through and after non-finite efforts; under flush-to-zero
-// (equal up to the sign of zero); and the segment skip that string sleep will use.
+// (equal up to the sign of zero); the segment skip that string sleep will use; and the build's
+// floating-point rules that the bit-identity rests on.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
@@ -326,7 +328,64 @@ void check_mixed_scene() {
   CHECK(per_bank.cl().newton_failures() == runs.cl().newton_failures());
 }
 
+// The build's floating-point rules (pm/fp.hpp, pm_fp_rules), on which the bit-identity of the
+// run kernels and the per-bank path rests: no compiler contracts a multiply-add on its own, and
+// pm::fmadd fuses exactly where <cmath> reports fast hardware FMA for the type. The kernels
+// are instantiated in this translation unit, which links pm_core and so gets its rules. If a
+// rule broke, the equivalence tests below could still pass with one compiler and fail with
+// another, as they did with contraction on: Apple clang 21 passed them, AppleClang 17 did not.
+#if defined(FP_FAST_FMAF)
+static_assert(pm::kFastFma<float>, "FP_FAST_FMAF is defined: fmadd<float> must be std::fma");
+#else
+static_assert(!pm::kFastFma<float>, "FP_FAST_FMAF is not defined: fmadd<float> must not fuse");
+#endif
+#if defined(FP_FAST_FMA)
+static_assert(pm::kFastFma<double>, "FP_FAST_FMA is defined: fmadd<double> must be std::fma");
+#else
+static_assert(!pm::kFastFma<double>, "FP_FAST_FMA is not defined: fmadd<double> must not fuse");
+#endif
+
+/// a = 1 + 2^-e with 2e > digits, so a * a - 1 = 2^(1-e) + 2^-2e is exact only when the
+/// product is not rounded first: rounded, a * a drops the 2^-2e, less than half an ulp of 1
+/// (2^-digits). Float e = 13, double 27.
+template <class T>
+struct FmaProbe {
+  static constexpr int e = (std::numeric_limits<T>::digits + 2) / 2;
+  T a;
+  T c;
+  FmaProbe() {
+    volatile T va = T(1) + std::ldexp(T(1), -e);  // volatile: no constant folding
+    volatile T vc = T(-1);
+    a = va;
+    c = vc;
+  }
+  static T unfused() { return std::ldexp(T(1), 1 - e); }
+  static T fused() { return std::ldexp(T(1), 1 - e) + std::ldexp(T(1), -2 * e); }
+};
+
+template <class T>
+void check_fp_rules() {
+  const FmaProbe<T> p;
+  REQUIRE(FmaProbe<T>::fused() != FmaProbe<T>::unfused());
+  // Implicit contraction is off: one expression and a compound assignment both round the
+  // product first (a compiler that contracts would fuse either).
+  const T expr = p.a * p.a + p.c;
+  T acc = p.c;
+  acc += p.a * p.a;
+  CHECK(expr == FmaProbe<T>::unfused());
+  CHECK(acc == FmaProbe<T>::unfused());
+  // fmadd fuses exactly where the target has fast FMA for T.
+  CHECK(pm::fmadd(p.a, p.a, p.c) == (pm::kFastFma<T> ? FmaProbe<T>::fused() : FmaProbe<T>::unfused()));
+}
+
 }  // namespace
+
+TEST_CASE("the build's floating-point rules: no implicit contraction, fmadd fused where FMA is fast",
+          "[layout][fp]") {
+  INFO("fast FMA: float " << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+  check_fp_rules<float>();
+  check_fp_rules<double>();
+}
 
 TEST_CASE("layout segments are aligned and padded, and the layout keeps to its capacity", "[layout][arena]") {
   const double fs = 48000.0;
