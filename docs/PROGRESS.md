@@ -90,7 +90,8 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 - **Tests:** `test_safety_limiter` (6 cases, 1 s): the identity on every float from knee/2
   to the knee and on every 61st bit pattern below, both signs, through `limit()` and
   `process()`; monotonic, odd and never louder on all 68.9 M floats from the knee to 256;
-  finite and within the ceiling on every 4099th bit pattern (4096 NaN payloads among them);
+  finite and within the ceiling on every 4099th bit pattern (4093 NaN payloads among them, no
+  infinity) and on ±inf;
   just above the knee the deviation from the identity is $-h^3/(2w^2)$ (value, slope and
   curvature continuous), and the slope stays in (0, 1] with no kink up to +12 dBFS;
   statistics; bad configs refused, three other knees and ceilings hold. `test_engine`: the

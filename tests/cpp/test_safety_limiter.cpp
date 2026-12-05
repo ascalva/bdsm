@@ -173,11 +173,13 @@ TEST_CASE("I8 every output is finite and within the ceiling: inf gives the ceili
           "[output][limiter][I8]") {
   SafetyLimiter lim;
   const float c = lim.ceiling();
-  // Every 4099th bit pattern: both signs, every exponent, infinities' neighbours and NaN
-  // payloads (quiet and signalling).
+  // Every 4099th bit pattern, 1 047 809 in all: both signs, every exponent, and 4093 NaN
+  // payloads (2046 quiet, 2047 signalling). No infinity falls on this grid: limit(+-inf) is
+  // checked below, process(-inf) in the statistics test.
   std::uint64_t out_of_bounds = 0;
   std::uint64_t nan_not_zero = 0;
   std::uint64_t nans = 0;
+  std::uint64_t quiet_nans = 0;
   std::uint64_t infs = 0;
   std::uint64_t total = 0;
   sweep(0, 0xFFFF'FFFFU, 4099, [&](const float* x, int n) {
@@ -190,14 +192,18 @@ TEST_CASE("I8 every output is finite and within the ceiling: inf gives the ceili
       out_of_bounds += bits(lim.limit(x[i])) == bits(yi) ? 0 : 1;
       if (std::isnan(x[i])) {
         ++nans;
+        quiet_nans += (bits(x[i]) & 0x0040'0000U) != 0 ? 1 : 0;
         nan_not_zero += bits(yi) == 0 ? 0 : 1;  // +0, whatever the NaN's sign and payload
       }
       infs += std::isinf(x[i]) ? 1 : 0;
     }
     total += static_cast<std::uint64_t>(n);
   });
-  CHECK(total > 1'000'000);
-  CHECK(nans > 1000);
+  // The counts are exact so that the ones in docs/PROGRESS.md stay true.
+  CHECK(total == 1'047'809);
+  CHECK(nans == 4093);
+  CHECK(quiet_nans == 2046);
+  CHECK(infs == 0);
   CHECK(out_of_bounds == 0);
   CHECK(nan_not_zero == 0);
   CHECK(lim.stats().nonfinite == nans + infs);
