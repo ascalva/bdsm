@@ -97,6 +97,9 @@ struct ControlSpec {
   static constexpr int kMaxKeys = 128;  ///< MIDI notes
   static constexpr int kMaxDampers = 128;
   static constexpr int kMaxPedals = 8;
+  /// The shortest pre-roll other than 0: one control period, so that a tick falls between
+  /// every note-on and its throw (B5, pre_roll_samples).
+  static constexpr int kMinPreRollSamples = kControlPeriod;
   static constexpr int kMaxPreRollSamples = 4096;
   static constexpr double kMaxFsHz = 1.0e7;
 
@@ -113,9 +116,12 @@ struct ControlSpec {
   /// event-time update in the physics). N > 0: every event takes effect N samples late
   /// (option a, a note pre-roll the plugin reports as latency), while a note-on marks its
   /// key's strike pending at once, so its damper lifts at the first tick at or after the
-  /// note-on and ControlFrame::strikes_pending names the key for the wake. A pending strike
-  /// is not a key down: the sostenuto does not catch it, so with N = kControlPeriod the
-  /// output is the N = 0 output one tick later, except for those early lifts (tested).
+  /// note-on and ControlFrame::strikes_pending names the key for the wake. That tick comes
+  /// before the throw for a note-on at any sample only if N >= kControlPeriod, so a nonzero
+  /// N runs from kMinPreRollSamples to kMaxPreRollSamples: a shorter one could throw the
+  /// hammer at a damped string that no frame woke (tested). A pending strike is not a key
+  /// down: the sostenuto does not catch it, so with N = kControlPeriod the output is the
+  /// N = 0 output one tick later, except for those early lifts (tested).
   int pre_roll_samples = 0;
   ControlParams params;  ///< initial Tier-B values
 };
@@ -170,7 +176,8 @@ inline const char* invalid_field(const ControlSpec& spec, double fs) noexcept {
         return "pedals.role";
     }
   }
-  if (spec.pre_roll_samples < 0 || spec.pre_roll_samples > ControlSpec::kMaxPreRollSamples)
+  if (spec.pre_roll_samples != 0 && (spec.pre_roll_samples < ControlSpec::kMinPreRollSamples ||
+                                     spec.pre_roll_samples > ControlSpec::kMaxPreRollSamples))
     return "pre_roll_samples";
   return invalid_field(spec.params);
 }

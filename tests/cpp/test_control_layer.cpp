@@ -485,6 +485,69 @@ TEST_CASE("the pre-roll hook (B5): throws come pre_roll samples late, the damper
   }
 }
 
+TEST_CASE("every pre-roll configure accepts lifts the damper and names the strike at a tick before the throw",
+          "[control][B5]") {
+  // B5 option a, for a note-on at every phase within a tick: the first tick at or after the
+  // note-on comes before the throw at note-on + N, names the key in strikes_pending and has
+  // its damper lifted. Otherwise the hammer strikes a damped string that no frame woke.
+  struct FirstTick : pm::ControlSink {
+    std::int64_t arrival = 0;
+    int damper = -1;
+    std::int64_t throw_time = -1;  ///< the first throw
+    std::int64_t tick = -1;        ///< the first tick at or after the arrival,
+    bool pending = false;          ///< whether it names the key as a strike pending,
+    double engagement = 1.0;       ///< and the key's damper there
+    void on_throw(const pm::HammerThrow& t) noexcept {
+      if (throw_time < 0) throw_time = t.time;
+    }
+    void on_tick(const pm::ControlFrame& f) noexcept {
+      if (tick >= 0 || f.time < arrival) return;
+      tick = f.time;
+      pending = f.strikes_pending.test(kC4);
+      engagement = f.engagement[damper];
+    }
+  };
+  constexpr std::int64_t T0 = 2 * pm::kControlPeriod;
+  std::vector<int> pre_rolls;
+  for (int n = 1; n <= 3 * pm::kControlPeriod + 1; ++n) pre_rolls.push_back(n);
+  pre_rolls.push_back(pm::ControlSpec::kMaxPreRollSamples);
+  pm::ControlLayer layer;
+  int broken = 0;  // (pre-roll, phase) pairs that miss the guarantee
+  int first_n = 0;
+  FirstTick first;
+  for (const int n : pre_rolls) {
+    pm::ControlSpec s = pm::piano_control_spec();
+    s.pre_roll_samples = n;
+    if (pm::invalid_field(s, kFs) != nullptr) {
+      INFO("pre_roll_samples " << n << " is rejected");
+      CHECK(n < pm::kControlPeriod);  // a control period or more is always enough
+      CHECK(layer.configure(s, kFs) == pm::Status::invalid_argument);
+      continue;
+    }
+    REQUIRE(layer.configure(s, kFs) == pm::Status::ok);
+    for (int o = 0; o < pm::kControlPeriod; ++o) {
+      layer.reset();
+      FirstTick sink;
+      sink.arrival = T0 + o;
+      sink.damper = layer.damper_of(kC4);
+      pm::TimedMidi on = pmtest::midi_at(0, 0x90, kC4, 90).msg;
+      on.offset = static_cast<std::int32_t>(T0 + o);
+      layer.process(&on, 1, static_cast<int>(T0 + o + n + pm::kControlPeriod + 1), sink);
+      const bool holds = sink.throw_time == T0 + o + n && sink.tick >= 0 && sink.tick < sink.throw_time &&
+                         sink.pending && sink.engagement == 0.0;
+      if (!holds && broken++ == 0) {
+        first_n = n;
+        first = sink;
+      }
+    }
+  }
+  INFO("first miss: pre_roll_samples " << first_n << ", note-on at " << first.arrival << ", throw at "
+                                       << first.throw_time << "; the first tick at or after the note-on, "
+                                       << first.tick << ", names the key: " << first.pending
+                                       << ", engagement " << first.engagement);
+  CHECK(broken == 0);
+}
+
 TEST_CASE("with a 32-sample pre-roll the output is the event-time output shifted by one tick",
           "[control][B5][B24]") {
   constexpr std::int64_t kTotal = 48000;
@@ -690,6 +753,8 @@ TEST_CASE("configure validates the map and keeps the previous one on failure", "
       {"pedals.role", [](pm::ControlSpec& s) { s.pedals[1].role = pm::PedalRole::shift; }},
       {"pedals.role", [](pm::ControlSpec& s) { s.pedals[1].role = static_cast<pm::PedalRole>(9); }},
       {"pre_roll_samples", [](pm::ControlSpec& s) { s.pre_roll_samples = -1; }},
+      {"pre_roll_samples", [](pm::ControlSpec& s) { s.pre_roll_samples = 1; }},  // shorter than a tick
+      {"pre_roll_samples", [](pm::ControlSpec& s) { s.pre_roll_samples = pm::kControlPeriod - 1; }},
       {"pre_roll_samples",
        [](pm::ControlSpec& s) { s.pre_roll_samples = pm::ControlSpec::kMaxPreRollSamples + 1; }},
       {"params.touch", [](pm::ControlSpec& s) { s.params.touch.gamma = 0.0; }},
