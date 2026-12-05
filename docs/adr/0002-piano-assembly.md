@@ -1,7 +1,7 @@
 # ADR-0002: Piano assembly (M3)
 
-- Status: accepted on 2026-12-05, except question 4 (T9's damped half), which is pending.
-  Section 11 records the answers; where an answer differs from a proposal, section 11 wins.
+- Status: accepted on 2026-12-05 (question 4 answered the same day). Section 11 records the
+  answers; where an answer differs from a proposal, section 11 wins.
 - Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
   two-axis bridge, high-band loading, top-octave sub-stepping (an amendment to ADR-0001
@@ -1599,7 +1599,7 @@ approving this ADR.
      (poles within 0.26 cent and 0.018% in $T_{60}$ of the damped oscillator, no parametric
      work; `spec-gaps/s3`).
 
-4. **T9's damped half (DESIGN.md L568).** *Pending (section 11).*
+4. **T9's damped half (DESIGN.md L568).** *Decided: the new criterion (section 11).*
    - Proposal: replace "with C3 damped, more than 80 dB below" by "with C3 damped, at least
      20 dB below the held-C3 run, and C3's partial 2 (coincident with C4's fundamental) at
      least 30 dB below the held run's"; energy as in 9.6; starting thresholds, re-measured
@@ -1774,14 +1774,15 @@ approving this ADR.
 
 ## 11. Decisions (2026-12-05)
 
-The user's answers to section 10. Approving the ADR accepts everything not listed there.
+The user's answers to section 10, all given on 2026-12-05. Approving the ADR accepts
+everything not listed there.
 
 | Q | Decision |
 | --- | --- |
 | 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
 | 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
 | 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user |
-| 4 | **Pending:** T9's damped half (the user asked for an explanation). It is needed only at step A7 |
+| 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 |
 | 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
 | 6 | As proposed: (a)-(e), every value a parameter |
 | 7 | As proposed: deferred to M10 |
