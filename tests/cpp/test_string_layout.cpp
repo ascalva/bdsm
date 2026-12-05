@@ -1,0 +1,1023 @@
+// StringLayout: the contiguous-mode layout of Craig-Bampton strings (PROGRESS.md open
+// question 10). Alignment, padding and capacity limits; the run kernels against the
+// per-bank path, bit for bit, on a hand-built mixed scene and on random scenes (float and
+// double, audited steps included); through and after non-finite efforts; under flush-to-zero
+// (equal up to the sign of zero); and the segment skip that string sleep will use.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <random>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/string_layout.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/denormal.hpp"
+
+#include "test_util.hpp"
+
+namespace {
+
+using Layout32 = pm::StringLayout<float>;
+
+pm::StringPhysics string_at(double f0, int max_modes) {
+  pm::StringPhysics s;
+  s.max_modes = max_modes;
+  s.tension_n = pm::string_tension_for_f0(s, f0);
+  return s;
+}
+
+/// Bitwise equality of two doubles (+0 and -0 differ, NaNs with one payload agree).
+bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
+/// Where two snapshots first differ: the index, or -1 when they are bitwise equal.
+long first_difference(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return 0;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same_bits(a[i], b[i])) return static_cast<long>(i);
+  return -1;
+}
+
+// ------------------------------------------------------------------ scenes
+
+/// How a scene stores its strings: each in its own arena (the per-bank path), or in
+/// StringLayouts (runs), or in StringLayouts with the cluster's runs disabled (the per-bank
+/// path on layout storage).
+enum class Storage { arena, layout, layout_per_bank };
+
+/// One string of a scene: interior ports, physics, host (bank index or -1), host port,
+/// attachment weight, and which layout to carve it from (-1: an arena, whatever the policy).
+struct StringPlan {
+  int interior = 1;
+  pm::StringPhysics physics;
+  int host = 0;
+  int host_port = 0;
+  double weight = 1.0;
+  int layout = 0;
+};
+
+/// A scene built from plans under one storage policy. Layout strings are carved in
+/// carve_order (indices into plans), so a scene can put segments out of cluster order.
+template <class T>
+struct Scene {
+  double fs = 48000.0;
+  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;
+  std::vector<std::unique_ptr<pm::HeapArena>> arenas;
+  std::vector<std::unique_ptr<pm::StringLayout<T>>> layouts;
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  std::vector<int> contact_ids;
+
+  pm::Cluster<T>& cl() { return oc->cluster; }
+
+  /// Carve every string (layout ones in carve_order), then configure them.
+  void build_strings(const std::vector<StringPlan>& plans, const std::vector<int>& carve_order,
+                     Storage storage, int n_layouts) {
+    const bool use_layouts = storage != Storage::arena;
+    strings.clear();
+    for (std::size_t i = 0; i < plans.size(); ++i) strings.push_back(std::make_unique<pm::CBString<T>>());
+    if (use_layouts) {
+      for (int l = 0; l < n_layouts; ++l) {
+        typename pm::StringLayout<T>::Capacity cap{0, 0, pm::StringLayout<T>::kMaxPorts};
+        for (const StringPlan& p : plans)
+          if (p.layout == l) {
+            ++cap.strings;
+            cap.modes += pm::string_mode_count(p.physics, fs);
+          }
+        arenas.push_back(std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap)));
+        layouts.push_back(std::make_unique<pm::StringLayout<T>>());
+        REQUIRE(layouts.back()->init(*arenas.back(), cap) == pm::Status::ok);
+      }
+    }
+    for (const int i : carve_order) {
+      const StringPlan& p = plans[static_cast<std::size_t>(i)];
+      const int modes = pm::string_mode_count(p.physics, fs);
+      pm::CBString<T>& s = *strings[static_cast<std::size_t>(i)];
+      if (use_layouts && p.layout >= 0) {
+        REQUIRE(s.init(*layouts[static_cast<std::size_t>(p.layout)], modes, p.interior, fs) ==
+                pm::Status::ok);
+      } else {
+        arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, p.interior)));
+        REQUIRE(s.init(*arenas.back(), modes, p.interior, fs) == pm::Status::ok);
+      }
+    }
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+      std::vector<double> pos;
+      for (int k = 0; k < plans[i].interior; ++k)
+        pos.push_back(0.05 + 0.18 * k + 0.011 * static_cast<double>(i));
+      REQUIRE(pm::configure_cb_string(*strings[i], plans[i].physics, pos) == pm::Status::ok);
+    }
+  }
+
+  /// Every quantity a step changes, as doubles (float widens exactly): modes, boundaries,
+  /// port flows, bank states, contact states and the energy.
+  [[nodiscard]] std::vector<double> snapshot() const {
+    std::vector<double> x;
+    for (const auto& s : strings) {
+      const pm::ModalBank<T>& b = s->bank();
+      for (int n = 0; n < b.modes(); ++n) {
+        x.push_back(b.position(n));
+        x.push_back(b.velocity(n));
+      }
+      for (int p = 0; p < b.ports(); ++p) {
+        x.push_back(b.flow_now(p));
+        x.push_back(b.flow_free(p));
+        x.push_back(b.flow_end(p));
+        x.push_back(b.external_effort(p));
+      }
+      for (int i = 0; i < s->interior_ports(); ++i) x.push_back(s->ftilde(i));
+      x.push_back(s->u_b());
+      x.push_back(s->v_b());
+      x.push_back(s->v_b_start());
+      x.push_back(s->R0());
+      x.push_back(s->energy());
+    }
+    for (const auto& ob : banks) {
+      for (int n = 0; n < ob->bank.modes(); ++n) {
+        x.push_back(ob->bank.position(n));
+        x.push_back(ob->bank.velocity(n));
+      }
+      for (int p = 0; p < ob->bank.ports(); ++p) x.push_back(ob->bank.flow_end(p));
+    }
+    const pm::Cluster<T>& c = oc->cluster;
+    for (int k = 0; k < c.contacts(); ++k) {
+      x.push_back(c.contact_state(k).force);
+      x.push_back(c.contact_state(k).compression);
+    }
+    x.push_back(c.energy());
+    return x;
+  }
+
+  [[nodiscard]] std::vector<double> audit_snapshot() const {
+    const pm::ClusterAudit& a = oc->cluster.last_audit();
+    return {
+        a.dissipated, a.ext_work,        a.constraint_work, a.contact_dissipated, a.contact_actual_dissipated,
+        a.gross_work, a.prediction_error};
+  }
+};
+
+/// Resonant modes on every port of a bank.
+template <class T>
+void fill_bank(pm::ModalBank<T>& bank, double f1, double decay, double mass, double fs, double seed) {
+  for (int n = 0; n < bank.modes(); ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(f1 * (1.0 + 0.83 * n), decay * (1.0 + 0.1 * n), mass, fs, c) ==
+            pm::Status::ok);
+    bank.set_mode(n, c);
+    for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, n, std::sin((n + 1) * (0.37 + seed) * (p + 1)));
+  }
+  bank.prepare();
+}
+
+/// The hand-built mixed scene: two hosts (a 6-port board on the generic kernels, a 2-port
+/// bar), a plate and a hammer; strings with 0 to 3 interior ports from two layouts, carved
+/// partly out of cluster order, plus two arena strings (one with 5 interior ports, beyond the
+/// layout's kernels); a rigid and a spring-damper junction, contacts from the hammer on three
+/// strings (the joint solve) and one between a plate and a string.
+template <class T>
+void build_mixed(Scene<T>& sc, Storage storage) {
+  const double fs = sc.fs;
+  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 6, fs));  // 0: board, 6 ports
+  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar, 2 ports
+  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
+  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 3: hammer
+  fill_bank(sc.banks[0]->bank, 55.0, 15.0, 0.4, fs, 0.0);
+  fill_bank(sc.banks[1]->bank, 140.0, 8.0, 0.05, fs, 0.21);
+  fill_bank(sc.banks[2]->bank, 310.0, 4.0, 0.02, fs, 0.47);
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  sc.banks[3]->bank.set_mode(0, hc);
+  sc.banks[3]->bank.set_weight(0, 0, 1.0);
+  sc.banks[3]->bank.prepare();
+
+  // interior, physics (f0, max modes), host, host port, weight, layout
+  const double wh = std::sqrt(0.1);
+  const std::vector<StringPlan> plans = {
+      {1, string_at(110.0, 48), 0, 0, 1.0, 0}, {1, string_at(110.3, 48), 0, 0, wh, 0},
+      {2, string_at(262.0, 9), 0, 1, 1.0, 0},  {2, string_at(262.4, 16), 0, 2, 1.0, 0},
+      {0, string_at(523.0, 7), 0, 3, 1.0, 0},  {3, string_at(196.0, 17), 0, 4, 1.0, 0},
+      {3, string_at(392.0, 1), -1, 0, 1.0, 0}, {5, string_at(330.0, 12), 1, 0, 1.0, -1},
+      {1, string_at(147.0, 30), 1, 1, 0.7, 1}, {1, string_at(1760.0, 48), 0, 5, 1.0, 0},
+      {2, string_at(659.0, 8), 0, 2, wh, -1},  {1, string_at(87.0, 25), 0, 1, 1.0, 0},
+      {2, string_at(98.0, 3), 1, 1, 1.0, 1},
+  };
+  // Strings 9 and 11 are carved before string 6: their segments follow 5, out of cluster order.
+  const std::vector<int> carve = {0, 1, 2, 3, 4, 5, 9, 11, 6, 7, 8, 10, 12};
+  sc.build_strings(plans, carve, storage, 2);
+
+  typename pm::Cluster<T>::Capacity cap{
+      .banks = 4, .strings = 13, .ports = 16, .junctions = 2, .contacts = 4, .terms = 24, .host_ports = 8};
+  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
+  pm::Cluster<T>& cl = sc.cl();
+  if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
+  for (auto& b : sc.banks) REQUIRE(cl.add_bank(&b->bank) >= 0);
+  for (std::size_t i = 0; i < plans.size(); ++i)
+    REQUIRE(cl.add_string(sc.strings[i].get(), plans[i].host, plans[i].host_port, plans[i].weight) ==
+            static_cast<int>(i));
+  const int ph = cl.bank_port(3, 0);
+  const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+  for (const int s : {2, 3, 5}) {  // one hammer on three strings: the joint contact solve
+    const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+    const int c = cl.add_contact(row, felt);
+    REQUIRE(c >= 0);
+    sc.contact_ids.push_back(c);
+  }
+  const int pp = cl.bank_port(2, 0);
+  const pm::Term plate_string[2] = {{pp, 1.0}, {cl.string_port(8, 0), -1.0}};
+  sc.contact_ids.push_back(
+      cl.add_contact(plate_string, pm::ContactLaw::from_reference(400.0, 1e-3, 2.0, 0.05)));
+  REQUIRE(sc.contact_ids.back() >= 0);
+  const pm::Term rigid[2] = {{cl.bank_port(1, 1), 1.0}, {pp, -1.0}};
+  REQUIRE(cl.add_rigid(rigid) >= 0);
+  const pm::Term spring[2] = {{cl.bank_port(0, 5), 1.0}, {cl.string_port(5, 2), -1.0}};
+  REQUIRE(cl.add_spring_damper(spring, 3e4, 2.0) >= 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (const int c : sc.contact_ids) cl.set_contact_compression(c, -2e-5);
+  sc.banks[3]->bank.set_state(0, 0.0, 2.5);  // the hammer flies at the strings
+}
+
+/// Drive a mixed scene for one step k: impulses on string and bank ports at fixed steps,
+/// a restrike of the hammer, then the step (audited every 7th).
+template <class T>
+void drive_mixed(Scene<T>& sc, int k) {
+  pm::Cluster<T>& cl = sc.cl();
+  if (k % 997 == 3) cl.external_string_effort(0, 0, 0.3);
+  if (k % 1301 == 50) cl.external_string_effort(5, 2, -0.2);
+  if (k % 1777 == 9) cl.external_string_effort(7, 4, 0.05);  // the arena string's fifth port
+  if (k % 2003 == 77) cl.external_string_effort(12, 1, 0.1);
+  if (k % 613 == 11) cl.external_bank_effort(0, 3, 0.02);
+  if (k == 4000) sc.banks[3]->bank.set_state(0, 0.0, 4.0);
+  // Changes through a string's bank between steps void what a run precomputed for it: a
+  // state set directly, and a retune at control rate followed by prepare().
+  if (k == 3001) sc.strings[1]->bank().set_state(2, 1e-7, -1e-3);
+  if (k == 6002) {
+    for (const int s : {0, 9}) {
+      pm::ModeCoeffs c;
+      REQUIRE(pm::design_resonant_mode(500.0 + 30.0 * s, 3.0, 0.002, sc.fs, c) == pm::Status::ok);
+      sc.strings[static_cast<std::size_t>(s)]->bank().set_mode(1, c);
+      REQUIRE(sc.strings[static_cast<std::size_t>(s)]->prepare() == pm::Status::ok);
+    }
+    REQUIRE(cl.prepare() == pm::Status::ok);
+  }
+  if (k % 7 == 0)
+    cl.template step<true>();
+  else
+    cl.template step<false>();
+}
+
+template <class T>
+void check_mixed_scene() {
+  Scene<T> per_bank, runs, layout_per_bank;
+  build_mixed(per_bank, Storage::arena);
+  build_mixed(runs, Storage::layout);
+  build_mixed(layout_per_bank, Storage::layout_per_bank);
+  // The runs the cluster formed: {0, 1} (2 ports), {2, 3} (3), {4} (1), {5} (4: string 6 is
+  // not on the next segment), {6} (4), {8} (2, the second layout), {9} (2), {11} (2), {12} (3);
+  // strings 7 and 10 are arena strings.
+  pm::Cluster<T>& cr = runs.cl();
+  CHECK(cr.string_runs() == 9);
+  CHECK(cr.string_run(0) == cr.string_run(1));
+  CHECK(cr.string_run(2) == cr.string_run(3));
+  CHECK(cr.string_run(5) != cr.string_run(6));
+  CHECK(cr.string_run(7) == -1);
+  CHECK(cr.string_run(10) == -1);
+  CHECK(layout_per_bank.cl().string_runs() == 0);
+  CHECK(per_bank.cl().string_runs() == 0);
+
+  const int steps = static_cast<int>(0.25 * per_bank.fs);
+  long first_diff_step = -1;
+  long first_diff_index = -1;
+  bool audit_same = true;
+  double peak_force = 0.0;
+  for (int k = 0; k < steps && first_diff_step < 0; ++k) {
+    drive_mixed(per_bank, k);
+    drive_mixed(runs, k);
+    drive_mixed(layout_per_bank, k);
+    const std::vector<double> ref = per_bank.snapshot();
+    for (const Scene<T>* other : {&runs, &layout_per_bank}) {
+      const long d = first_difference(ref, other->snapshot());
+      if (d >= 0) {
+        first_diff_step = k;
+        first_diff_index = d;
+      }
+    }
+    if (k % 7 == 0) {
+      const std::vector<double> au = per_bank.audit_snapshot();
+      audit_same = audit_same && first_difference(au, runs.audit_snapshot()) < 0 &&
+                   first_difference(au, layout_per_bank.audit_snapshot()) < 0;
+    }
+    for (const int c : per_bank.contact_ids)
+      peak_force = std::fmax(peak_force, per_bank.cl().contact_state(c).force);
+  }
+  INFO("first difference at step " << first_diff_step << ", snapshot index " << first_diff_index);
+  CHECK(first_diff_step == -1);
+  CHECK(audit_same);
+  // The scene exercised what it should: contacts, the joint solve, and the energy audit.
+  CHECK(peak_force > 1.0);
+  CHECK(per_bank.cl().newton_iterations() > 0);
+  CHECK(per_bank.cl().newton_failures() == runs.cl().newton_failures());
+}
+
+}  // namespace
+
+TEST_CASE("layout segments are aligned and padded, and the layout keeps to its capacity", "[layout][arena]") {
+  const double fs = 48000.0;
+  const int counts[] = {1, 7, 8, 9, 15, 16, 17, 48};
+  Layout32::Capacity cap{8, 0, 3};
+  for (const int n : counts) cap.modes += n;
+  const std::size_t bytes = Layout32::required_bytes(cap);
+  pm::HeapArena arena(bytes);
+  Layout32 layout;
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  CHECK(arena.used() == bytes);  // required_bytes is exact
+  std::vector<std::unique_ptr<pm::CBString<float>>> strings;
+  for (const int n : counts) {
+    strings.push_back(std::make_unique<pm::CBString<float>>());
+    REQUIRE(strings.back()->init(layout, n, 2, fs) == pm::Status::ok);
+  }
+  int expect_offset = 0;
+  for (int g = 0; g < layout.strings(); ++g) {
+    INFO("segment " << g << " with " << counts[g] << " modes");
+    CHECK(layout.segment_offset(g) == expect_offset);
+    CHECK(layout.segment_offset(g) % Layout32::kSegmentAlign == 0);
+    CHECK(layout.segment_slots(g) % Layout32::kSegmentAlign == 0);
+    CHECK(layout.segment_slots(g) >= counts[g]);
+    CHECK(layout.segment_slots(g) < counts[g] + Layout32::kSegmentAlign);
+    CHECK(layout.segment_modes(g) == counts[g]);
+    CHECK(layout.segment_ports(g) == 3);
+    // Every segment starts on a 32-byte boundary: whole NEON and AVX2 vectors.
+    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % (Layout32::kSegmentAlign * sizeof(float)) ==
+          0);
+    CHECK(strings[static_cast<std::size_t>(g)]->layout() == &layout);
+    CHECK(strings[static_cast<std::size_t>(g)]->layout_segment() == g);
+    expect_offset += layout.segment_slots(g);
+  }
+  CHECK(layout.slots_used() == expect_offset);
+  CHECK(layout.modes_used() == cap.modes);
+  // The padding is inert: a configured string leaves every slot past its modes at zero.
+  for (std::size_t i = 0; i < strings.size(); ++i) {
+    const pm::StringPhysics sp = string_at(110.0, counts[i]);
+    REQUIRE(pm::string_mode_count(sp, fs) == counts[i]);
+    const double pos[2] = {0.125, 0.4};
+    REQUIRE(pm::configure_cb_string(*strings[i], sp, pos) == pm::Status::ok);
+  }
+  for (int g = 0; g < layout.strings(); ++g)
+    for (int k = layout.segment_modes(g); k < layout.segment_slots(g); ++k)
+      CHECK(layout.segment_q(g)[k] == 0.0f);
+
+  // Full: a ninth string, and refused inits consume nothing.
+  pm::CBString<float> extra;
+  CHECK(extra.init(layout, 1, 2, fs) == pm::Status::out_of_memory);
+  CHECK_FALSE(extra.initialized());
+  CHECK(extra.bank().ports() == 0);
+  CHECK(layout.strings() == 8);
+}
+
+TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]") {
+  const double fs = 48000.0;
+  // Capacities init refuses, before touching the arena.
+  const Layout32::Capacity bad[] = {{-1, 10, 2},
+                                    {1, -1, 2},
+                                    {1, 10, 0},
+                                    {1, 10, Layout32::kMaxPorts + 1},
+                                    {1, std::numeric_limits<int>::max(), 2}};
+  for (const Layout32::Capacity& c : bad) {
+    INFO("strings " << c.strings << " modes " << c.modes << " ports " << c.ports);
+    CHECK_FALSE(Layout32::capacity_fits(c));
+    CHECK(Layout32::required_bytes(c) == std::numeric_limits<std::size_t>::max());
+    pm::HeapArena arena(1024);
+    Layout32 layout;
+    CHECK(layout.init(arena, c) == pm::Status::invalid_argument);
+    CHECK_FALSE(layout.initialized());
+    CHECK(arena.used() == 0);
+  }
+  // A 32-bit target counts its storage in 32 bits: a capacity whose bytes pass that is refused.
+  const Layout32::Capacity big{1 << 20, 1 << 28, 4};
+  CHECK(Layout32::capacity_fits(big));
+  CHECK_FALSE(Layout32::capacity_fits(big, std::numeric_limits<std::uint32_t>::max()));
+
+  // One alignment unit short: out_of_memory, and the layout stays uninitialized.
+  const Layout32::Capacity cap{2, 20, 2};
+  pm::HeapArena small(Layout32::required_bytes(cap) - pm::Arena::kAlign);
+  Layout32 layout;
+  CHECK(layout.init(small, cap) == pm::Status::out_of_memory);
+  CHECK_FALSE(layout.initialized());
+  pm::CBString<float> s;
+  CHECK(s.init(layout, 4, 1, fs) == pm::Status::invalid_argument);  // not initialized
+  CHECK_FALSE(s.initialized());
+
+  pm::HeapArena arena(Layout32::required_bytes(cap));
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  // Refused arguments consume no segment.
+  CHECK(s.init(layout, 0, 1, fs) == pm::Status::invalid_argument);            // no mode
+  CHECK(s.init(layout, 4, 2, fs) == pm::Status::invalid_argument);            // 3 ports > 2
+  CHECK(s.init(layout, 4, -1, fs) == pm::Status::invalid_argument);           // negative interior count
+  CHECK(s.init(layout, 4, 1, std::nan("")) == pm::Status::invalid_argument);  // no sample rate
+  CHECK(s.init(layout, 21, 1, fs) == pm::Status::out_of_memory);              // more modes than left
+  CHECK(layout.strings() == 0);
+  REQUIRE(s.init(layout, 12, 1, fs) == pm::Status::ok);
+  pm::CBString<float> s2;
+  CHECK(s2.init(layout, 9, 1, fs) == pm::Status::out_of_memory);  // 12 + 9 > 20 modes
+  REQUIRE(s2.init(layout, 8, 0, fs) == pm::Status::ok);
+  pm::CBString<float> s3;
+  CHECK(s3.init(layout, 1, 0, fs) == pm::Status::out_of_memory);  // two strings already
+  CHECK(layout.strings() == 2);
+
+  // A string whose layout init failed is refused by a cluster, as one whose arena init failed.
+  pmtest::OwnedCluster<float> oc(
+      {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  CHECK(oc.cluster.add_string(&s3) == -1);
+  // A re-init from an arena leaves the layout: its string is then an arena string.
+  pm::HeapArena own(pm::CBString<float>::required_bytes(5, 1));
+  REQUIRE(s.init(own, 5, 1, fs) == pm::Status::ok);
+  CHECK(s.layout() == nullptr);
+  CHECK(s.layout_segment() == -1);
+}
+
+TEST_CASE("a string whose bank left its layout runs on the per-bank path", "[layout][cluster]") {
+  const double fs = 48000.0;
+  const pm::StringPhysics sp = string_at(220.0, 20);
+  const int modes = pm::string_mode_count(sp, fs);
+  const Layout32::Capacity cap{2, 2 * modes, 2};
+  pm::HeapArena arena(Layout32::required_bytes(cap) + pm::ModalBank<float>::required_bytes(modes, 2));
+  Layout32 layout;
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  pm::CBString<float> a, b;
+  for (pm::CBString<float>* s : {&a, &b}) {
+    REQUIRE(s->init(layout, modes, 1, fs) == pm::Status::ok);
+    const double pos[1] = {0.125};
+    REQUIRE(pm::configure_cb_string(*s, sp, pos) == pm::Status::ok);
+  }
+  pmtest::OwnedBank<float> host(4, 1, fs);
+  fill_bank(host.bank, 90.0, 5.0, 0.1, fs, 0.0);
+  pmtest::OwnedCluster<float> oc(
+      {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
+  REQUIRE(oc.cluster.add_bank(&host.bank) == 0);
+  REQUIRE(oc.cluster.add_string(&a, 0, 0, 1.0) == 0);
+  REQUIRE(oc.cluster.add_string(&b, 0, 0, 1.0) == 1);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  CHECK(layout.holds(a));
+  CHECK(oc.cluster.string_runs() == 1);
+  CHECK(oc.cluster.string_run(1) == 0);
+  // b's bank is re-initialized directly from the arena: the layout no longer holds it, so the
+  // next prepare() leaves it on the per-bank path instead of running its stale segment.
+  REQUIRE(b.bank().init(arena, modes, 2, fs) == pm::Status::ok);
+  const double pos[1] = {0.125};
+  REQUIRE(pm::configure_string_modes(b.bank(), sp, pos) == pm::Status::ok);
+  CHECK_FALSE(layout.holds(b));
+  CHECK(layout.holds(a));
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  CHECK(oc.cluster.string_run(0) == 0);
+  CHECK(oc.cluster.string_run(1) == -1);
+  oc.cluster.external_string_effort(1, 0, 0.5);
+  for (int k = 0; k < 100; ++k) oc.cluster.step();
+  CHECK(b.bank().energy() > 0.0);  // it moved through its own bank
+}
+
+TEST_CASE("the run kernels are bit-identical to the per-bank path on a mixed scene", "[layout][energy]") {
+  SECTION("float") { check_mixed_scene<float>(); }
+  SECTION("double") { check_mixed_scene<double>(); }
+}
+
+namespace {
+
+/// A random scene: 1-3 banks (1-8 ports), 1-12 strings with 0-4 interior ports (4 takes the
+/// per-bank path) from up to two layouts in shuffled carve order, random hosts and weights,
+/// up to 3 junctions and 3 contacts, and impulses on string and bank ports.
+template <class T>
+bool build_random(Scene<T>& sc, std::uint64_t seed, Storage storage,
+                  std::vector<std::pair<int, std::pair<int, int>>>& impulses) {
+  std::mt19937_64 rng(seed);
+  std::uniform_real_distribution<double> uni(0.0, 1.0);
+  auto irand = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+  const double fs = sc.fs;
+  const int n_banks = irand(1, 3);
+  for (int b = 0; b < n_banks; ++b) {
+    sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(irand(1, 20), irand(1, 8), fs));
+    fill_bank(sc.banks.back()->bank, 40.0 + 200.0 * uni(rng), 2.0 + 20.0 * uni(rng), 0.01 + uni(rng), fs,
+              uni(rng));
+  }
+  const int n_strings = irand(1, 12);
+  std::vector<StringPlan> plans;
+  for (int s = 0; s < n_strings; ++s) {
+    StringPlan p;
+    p.interior = irand(0, 4);
+    p.physics = string_at(30.0 * std::pow(2.0, 6.0 * uni(rng)), irand(1, 48));
+    p.host = uni(rng) < 0.15 ? -1 : irand(0, n_banks - 1);
+    p.host_port = p.host >= 0 ? irand(0, sc.banks[static_cast<std::size_t>(p.host)]->bank.ports() - 1) : 0;
+    p.weight = uni(rng) < 0.5 ? 1.0 : 0.2 + 0.8 * uni(rng);
+    p.layout = (p.interior > 3 || uni(rng) < 0.1) ? -1 : irand(0, 1);
+    plans.push_back(p);
+  }
+  std::vector<int> carve(static_cast<std::size_t>(n_strings));
+  for (int s = 0; s < n_strings; ++s) carve[static_cast<std::size_t>(s)] = s;
+  if (uni(rng) < 0.5) std::shuffle(carve.begin(), carve.end(), rng);
+  sc.build_strings(plans, carve, storage, 2);
+
+  typename pm::Cluster<T>::Capacity cap{.banks = n_banks,
+                                        .strings = n_strings,
+                                        .ports = 40,
+                                        .junctions = 3,
+                                        .contacts = 3,
+                                        .terms = 12,
+                                        .host_ports = 24};
+  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
+  pm::Cluster<T>& cl = sc.cl();
+  if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
+  for (auto& b : sc.banks) cl.add_bank(&b->bank);
+  for (int s = 0; s < n_strings; ++s) {
+    const StringPlan& p = plans[static_cast<std::size_t>(s)];
+    cl.add_string(sc.strings[static_cast<std::size_t>(s)].get(), p.host, p.host_port, p.weight);
+  }
+  std::vector<int> sports;
+  for (int b = 0; b < n_banks; ++b)
+    for (int p = 0; p < sc.banks[static_cast<std::size_t>(b)]->bank.ports(); ++p)
+      if (uni(rng) < 0.5) sports.push_back(cl.bank_port(b, p));
+  for (int s = 0; s < n_strings; ++s)
+    for (int p = 0; p < plans[static_cast<std::size_t>(s)].interior; ++p)
+      if (uni(rng) < 0.5) sports.push_back(cl.string_port(s, p));
+  std::erase(sports, -1);
+  auto pick = [&] { return sports[static_cast<std::size_t>(irand(0, static_cast<int>(sports.size()) - 1))]; };
+  if (sports.size() > 1) {
+    for (int j = irand(0, 3); j > 0; --j) {
+      const int a = pick();
+      int b = pick();
+      for (int tries = 0; b == a && tries < 8; ++tries) b = pick();
+      if (a == b) break;
+      const pm::Term row[2] = {{a, 1.0}, {b, -(0.5 + uni(rng))}};
+      if (uni(rng) < 0.3)
+        cl.add_rigid(row);
+      else
+        cl.add_spring_damper(row, 1e3 + 1e5 * uni(rng), uni(rng));
+    }
+    for (int c = irand(0, 3); c > 0; --c) {
+      const int a = pick();
+      int b = pick();
+      for (int tries = 0; b == a && tries < 8; ++tries) b = pick();
+      if (a == b) break;
+      const pm::Term row[2] = {{a, 1.0}, {b, -1.0}};
+      const int id = cl.add_contact(
+          row, pm::ContactLaw::from_reference(50.0 + 500.0 * uni(rng), 1e-3, 1.5 + 2.0 * uni(rng),
+                                              uni(rng) < 0.3 ? 0.0 : 0.2 * uni(rng)));
+      if (id >= 0) cl.set_contact_compression(id, (uni(rng) - 0.7) * 1e-4);
+    }
+  }
+  if (cl.prepare() != pm::Status::ok) return false;
+  for (int i = irand(2, 6); i > 0; --i) {
+    const bool to_string = uni(rng) < 0.6;
+    const int owner = to_string ? irand(0, n_strings - 1) : irand(0, n_banks - 1);
+    const int ports = to_string ? plans[static_cast<std::size_t>(owner)].interior
+                                : sc.banks[static_cast<std::size_t>(owner)]->bank.ports();
+    if (ports == 0) continue;
+    // encoded as (step, (owner + 1000 if a string, port))
+    impulses.push_back({irand(0, 1500), {owner + (to_string ? 1000 : 0), irand(0, ports - 1)}});
+  }
+  return true;
+}
+
+template <class T>
+void check_random_scenes(int scenes, int steps) {
+  int compared = 0;
+  int with_runs = 0;
+  for (int i = 0; i < scenes; ++i) {
+    const std::uint64_t seed = 0x5eed0000u + static_cast<std::uint64_t>(i);
+    Scene<T> a, b, c;
+    std::vector<std::pair<int, std::pair<int, int>>> ia, ib, ic;
+    const bool ok_a = build_random(a, seed, Storage::arena, ia);
+    const bool ok_b = build_random(b, seed, Storage::layout, ib);
+    const bool ok_c = build_random(c, seed, Storage::layout_per_bank, ic);
+    REQUIRE(ok_a == ok_b);
+    REQUIRE(ok_a == ok_c);
+    if (!ok_a) continue;  // a redundant rigid set, refused alike
+    ++compared;
+    with_runs += b.cl().string_runs() > 0 ? 1 : 0;
+    long diff_step = -1;
+    for (int k = 0; k < steps && diff_step < 0; ++k) {
+      for (Scene<T>* sc : {&a, &b, &c}) {
+        for (const auto& [step, target] : ia) {
+          if (step != k) continue;
+          if (target.first >= 1000)
+            sc->cl().external_string_effort(target.first - 1000, target.second, 0.5);
+          else
+            sc->cl().external_bank_effort(target.first, target.second, 0.05);
+        }
+        if (k % 5 == 0)
+          sc->cl().template step<true>();
+        else
+          sc->cl().template step<false>();
+      }
+      if (k % 50 == 49 || k == steps - 1) {
+        const std::vector<double> ref = a.snapshot();
+        if (first_difference(ref, b.snapshot()) >= 0 || first_difference(ref, c.snapshot()) >= 0 ||
+            first_difference(a.audit_snapshot(), b.audit_snapshot()) >= 0)
+          diff_step = k;
+      }
+    }
+    INFO("seed " << seed << ": first difference by step " << diff_step);
+    CHECK(diff_step == -1);
+  }
+  CHECK(compared > scenes / 2);
+  CHECK(with_runs > compared / 2);
+}
+
+}  // namespace
+
+TEST_CASE("random scenes: the run kernels and the per-bank path agree bit for bit", "[layout][energy]") {
+  SECTION("float") { check_random_scenes<float>(120, 2000); }
+  SECTION("double") { check_random_scenes<double>(40, 2000); }
+}
+
+namespace {
+
+/// Two identical sets of layout strings, stepped without a cluster: one string by string
+/// (ModalBank and CBString calls), one by the run kernels with an asleep mask.
+template <class T>
+struct SkipRig {
+  static constexpr int kStrings = 6;
+  double fs = 48000.0;
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::StringLayout<T> layout;
+  pm::CBString<T> s[kStrings];
+  std::uint8_t asleep[kStrings] = {};
+
+  SkipRig() {
+    typename pm::StringLayout<T>::Capacity cap{kStrings, 0, 3};
+    const int modes[kStrings] = {48, 9, 17, 1, 30, 8};
+    for (const int m : modes) cap.modes += m;
+    arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
+    REQUIRE(layout.init(*arena, cap) == pm::Status::ok);
+    for (int i = 0; i < kStrings; ++i) {
+      REQUIRE(s[i].init(layout, modes[i], 2, fs) == pm::Status::ok);
+      const pm::StringPhysics sp = string_at(200.0 + 37.0 * i, modes[i]);
+      REQUIRE(pm::string_mode_count(sp, fs) == modes[i]);
+      const double pos[2] = {0.12, 0.33};
+      REQUIRE(pm::configure_cb_string(s[i], sp, pos) == pm::Status::ok);
+      for (int n = 0; n < modes[i]; ++n)
+        s[i].bank().set_state(n, 1e-6 * std::cos(n + i), 1e-3 * std::sin(n + 2 * i));
+    }
+  }
+
+  /// Put string i's bank to sleep the way a bank does (zeroed state), and flag it. Its sleep
+  /// stays enabled (disabling it would wake it), but no control tick runs afterwards, so no
+  /// further sleep decision is taken.
+  void sleep(int i) {
+    REQUIRE(s[i].bank().set_sleep(1e9, 0.0) == pm::Status::ok);
+    for (int k = 0; k < pm::kControlPeriod; ++k) {
+      s[i].bank().free_pass(nullptr);
+      s[i].bank().apply(nullptr);
+    }
+    s[i].bank().control_tick();
+    REQUIRE(s[i].bank().asleep());
+    REQUIRE(s[i].bank().energy() == 0.0);
+    asleep[i] = 1;
+  }
+
+  // One step string by string: free pass and hybrid terms, then the modes with interior
+  // efforts e (2 per string) and boundary changes delta; audited or not.
+  void step_per_bank(const double* ext, const double* e, const double* delta, bool audit) {
+    for (int i = 0; i < kStrings; ++i) {
+      double x[3] = {ext[2 * i], ext[2 * i + 1], 0.0};
+      s[i].bank().free_pass(x);
+      s[i].hybrid_free();
+    }
+    for (int i = 0; i < kStrings; ++i) {
+      if (audit)
+        s[i].template apply_modes<true>(e + 2 * i, delta[i]);
+      else
+        s[i].template apply_modes<false>(e + 2 * i, delta[i]);
+    }
+  }
+  void step_runs(const double* ext, const double* e, const double* delta, bool mask, bool audit) {
+    std::uint8_t* m = mask ? asleep : nullptr;
+    const auto delta_of = [delta](int i) noexcept PM_NONBLOCKING { return delta[i]; };
+    if (audit) {
+      layout.template free_run<3, true>(0, kStrings, ext, 2, m);
+      layout.template apply_run<3, true>(0, kStrings, e, 2, delta_of, m);
+    } else {
+      layout.template free_run<3, false>(0, kStrings, ext, 2, m);
+      layout.template apply_run<3, false>(0, kStrings, e, 2, delta_of, m);
+    }
+  }
+  [[nodiscard]] std::vector<double> snapshot() const {
+    std::vector<double> x;
+    for (const auto& str : s) {
+      for (int n = 0; n < str.bank().modes(); ++n) {
+        x.push_back(str.bank().position(n));
+        x.push_back(str.bank().velocity(n));
+      }
+      for (int p = 0; p < 3; ++p) {
+        x.push_back(str.bank().flow_free(p));
+        x.push_back(str.bank().flow_end(p));
+      }
+      x.push_back(str.R0());
+      x.push_back(str.ftilde(0));
+      x.push_back(str.bank().last_audit().dissipated);
+      x.push_back(str.bank().last_audit().gross_work);
+      x.push_back(str.bank().asleep() ? 1.0 : 0.0);
+    }
+    return x;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("an asleep segment is skipped and wakes on an effort, as a sleeping bank does", "[layout][sleep]") {
+  SkipRig<double> ref, run;
+  for (SkipRig<double>* r : {&ref, &run}) {
+    r->sleep(1);
+    r->sleep(4);
+  }
+  double ext[2 * SkipRig<double>::kStrings] = {};
+  double e[2 * SkipRig<double>::kStrings] = {};
+  double delta[SkipRig<double>::kStrings] = {};
+  for (int k = 0; k < 600; ++k) {
+    for (int i = 0; i < SkipRig<double>::kStrings; ++i) {
+      ext[2 * i] = (k == 100 && i == 1) ? 0.4 : 0.0;     // wakes string 1 in the free pass
+      e[2 * i + 1] = (k == 300 && i == 4) ? -0.2 : 0.0;  // wakes string 4 in the apply
+      e[2 * i] = (i == 0 || i == 2) ? 1e-3 * std::sin(0.01 * k * (i + 1)) : 0.0;
+      delta[i] = (i == 1 || i == 4) ? 0.0 : 1e-7 * std::cos(0.02 * k + i);
+    }
+    const bool audit = k % 3 == 0;
+    ref.step_per_bank(ext, e, delta, audit);
+    run.step_runs(ext, e, delta, true, audit);
+    INFO("step " << k);
+    REQUIRE(first_difference(ref.snapshot(), run.snapshot()) == -1);
+    if (k == 99) {  // asleep until their efforts: zero state, zero flows, no mode work
+      CHECK(run.s[1].bank().energy() == 0.0);
+      CHECK(run.s[4].bank().flow_end(2) == 0.0);
+      CHECK(run.asleep[1] == 1);
+    }
+  }
+  // Each woke on its effort: the mask byte cleared, the bank awake and ringing.
+  CHECK(run.asleep[1] == 0);
+  CHECK(run.asleep[4] == 0);
+  CHECK_FALSE(run.s[1].bank().asleep());
+  CHECK(run.s[1].bank().energy() > 0.0);
+  CHECK(run.s[4].bank().energy() > 0.0);
+
+  // A flagged segment is not touched at all: even a string that is not at rest keeps its
+  // state, reports zero free flows, and the others run as without the mask.
+  SkipRig<float> frozen, free_ref;
+  frozen.asleep[2] = 1;
+  std::vector<double> before;
+  for (int n = 0; n < frozen.s[2].bank().modes(); ++n) before.push_back(frozen.s[2].bank().velocity(n));
+  const double zero[2 * SkipRig<float>::kStrings] = {};  // no effort anywhere: nothing wakes
+  for (int k = 0; k < 64; ++k) {
+    frozen.step_runs(zero, zero, zero, true, k % 2 == 0);
+    free_ref.step_runs(zero, zero, zero, false, k % 2 == 0);
+  }
+  for (int n = 0; n < frozen.s[2].bank().modes(); ++n)
+    CHECK(frozen.s[2].bank().velocity(n) == before[static_cast<std::size_t>(n)]);
+  CHECK(frozen.s[2].bank().flow_free(2) == 0.0);
+  for (const int i : {0, 1, 3, 4, 5})
+    for (int n = 0; n < frozen.s[i].bank().modes(); ++n)
+      CHECK(same_bits(frozen.s[i].bank().velocity(n), free_ref.s[i].bank().velocity(n)));
+}
+
+namespace {
+
+// ------------------------------------------------------------------ non-finite efforts
+
+/// Which strings the board hosts: all four, or strings 0 and 2 only, strings 1 and 3 being
+/// added with add_string's default host (-1: a fixed boundary). A string with no host has a
+/// zero boundary velocity change, so its beta effort stays finite whatever its external
+/// efforts are: a non-finite external effort reaches its fused pass through x alone.
+enum class Hosts { all, even };
+
+/// A 4-port board and four strings (on the board as `hosts` says) with `interior` interior
+/// ports each (P = interior + 1 ports: one and two run the fused pass, three and four the two
+/// passes), with 13, 19, 21 and 30 modes, so every segment is padded.
+template <class T>
+void build_board(Scene<T>& sc, Storage storage, int interior, Hosts hosts = Hosts::all) {
+  const double fs = sc.fs;
+  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 4, fs));
+  fill_bank(sc.banks[0]->bank, 70.0, 12.0, 0.3, fs, 0.13);
+  const int modes[4] = {13, 19, 21, 30};
+  std::vector<StringPlan> plans;
+  for (int s = 0; s < 4; ++s)
+    plans.push_back({interior, string_at(110.0 * (1.0 + 0.37 * s), modes[s]), 0, s,
+                     s % 2 == 1 ? std::sqrt(0.1) : 1.0, 0});
+  sc.build_strings(plans, {0, 1, 2, 3}, storage, 1);
+  for (int s = 0; s < 4; ++s) REQUIRE(sc.strings[static_cast<std::size_t>(s)]->bank().modes() == modes[s]);
+  typename pm::Cluster<T>::Capacity cap{
+      .banks = 1, .strings = 4, .ports = 16, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 4};
+  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
+  pm::Cluster<T>& cl = sc.cl();
+  if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
+  REQUIRE(cl.add_bank(&sc.banks[0]->bank) == 0);
+  for (int s = 0; s < 4; ++s) {
+    pm::CBString<T>* const str = sc.strings[static_cast<std::size_t>(s)].get();
+    if (hosts == Hosts::all || s % 2 == 0)
+      REQUIRE(cl.add_string(str, 0, s, plans[static_cast<std::size_t>(s)].weight) == s);
+    else
+      REQUIRE(cl.add_string(str) == s);  // no host
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+}
+
+/// How a scene is brought back to rest: every bank cleared, or every mode set to rest one by
+/// one (ModalBank::set_state); then the strings' boundaries reset and synced.
+enum class Reset { clear, set_state };
+
+template <class T>
+void reset_scene(Scene<T>& sc, Reset how) {
+  std::vector<pm::ModalBank<T>*> banks;
+  for (auto& b : sc.banks) banks.push_back(&b->bank);
+  for (auto& s : sc.strings) banks.push_back(&s->bank());
+  for (pm::ModalBank<T>* b : banks) {
+    if (how == Reset::clear) {
+      b->clear();
+    } else {
+      for (int n = 0; n < b->modes(); ++n) b->set_state(n, 0.0, 0.0);
+    }
+  }
+  for (auto& s : sc.strings) s->reset_boundary();
+  sc.cl().sync_boundaries();
+}
+
+/// Bitwise equality of two snapshots, except that NaNs agree whatever their payloads.
+bool same_bits_or_nan(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same_bits(a[i], b[i]) && !(std::isnan(a[i]) && std::isnan(b[i]))) return false;
+  return true;
+}
+
+/// One non-finite effort (`bad`, on string 1's last interior port or on the board) at
+/// bad_step, a reset 50 steps later, then 250 steps of finite pulses, audited every 5th step,
+/// in the three storages. Before the effort and after the reset every snapshot must agree bit
+/// for bit; in between, bit for bit or both NaN (the run path takes the bank's form on such a
+/// step, so it has inf where the bank has inf).
+template <class T>
+void check_nonfinite(Hosts hosts, int interior, double bad, bool on_string, Reset how, int bad_step) {
+  Scene<T> arena, runs, per_bank;
+  build_board(arena, Storage::arena, interior, hosts);
+  build_board(runs, Storage::layout, interior, hosts);
+  build_board(per_bank, Storage::layout_per_bank, interior, hosts);
+  REQUIRE(runs.cl().string_runs() == 1);
+  const int reset_step = bad_step + 50;
+  long exact_diff = -1;   // first step at which an exact comparison failed
+  long nonfin_diff = -1;  // first step in the non-finite phase at which the classes differed
+  bool went_nonfinite = false;
+  for (int k = 0; k < reset_step + 250; ++k) {
+    for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
+      pm::Cluster<T>& cl = sc->cl();
+      if (interior > 0 && k % 37 == 1) cl.external_string_effort(k % 4, 0, 0.3);
+      if (k % 53 == 7) cl.external_bank_effort(0, k % 4, 0.05);
+      if (k == bad_step) {
+        if (on_string)
+          cl.external_string_effort(1, interior - 1, bad);
+        else
+          cl.external_bank_effort(0, 2, bad);
+      }
+      if (k == reset_step) reset_scene(*sc, how);
+      if (k % 5 == 0)
+        cl.template step<true>();
+      else
+        cl.template step<false>();
+    }
+    const std::vector<double> ref = arena.snapshot();
+    const bool exact = k < bad_step || k >= reset_step;
+    if (k == reset_step - 1)
+      went_nonfinite = std::any_of(ref.begin(), ref.end(), [](double x) { return !std::isfinite(x); });
+    for (const Scene<T>* other : {&runs, &per_bank}) {
+      const std::vector<double> x = other->snapshot();
+      if (exact && exact_diff < 0 && first_difference(ref, x) >= 0) exact_diff = k;
+      if (!exact && nonfin_diff < 0 && !same_bits_or_nan(ref, x)) nonfin_diff = k;
+    }
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << (hosts == Hosts::all ? ", every string hosted" : ", strings 1 and 3 without a host")
+       << ", interior ports " << interior << ", effort " << bad
+       << (on_string ? " on string 1" : " on the board") << ", reset by "
+       << (how == Reset::clear ? "clear()" : "set_state()") << ", at step " << bad_step
+       << ": first exact difference at step " << exact_diff << ", first non-finite-phase difference at step "
+       << nonfin_diff);
+  CHECK(exact_diff == -1);
+  CHECK(nonfin_diff == -1);
+  // The effort did make the scene non-finite where it is non-finite as T.
+  CHECK(went_nonfinite == !std::isfinite(static_cast<T>(bad)));
+}
+
+}  // namespace
+
+TEST_CASE(
+    "a non-finite effort leaves no trace in a layout string's padding: after a reset the run path matches",
+    "[layout][nonfinite]") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double bad[] = {nan, inf, -inf, 1e39};  // 1e39: finite as a double, inf once cast to float
+  // Hosts::even puts the string effort on a string with no host, where only the external
+  // efforts carry it: the case for which the fused pass checks x as well as e.
+  for (const Hosts hosts : {Hosts::all, Hosts::even})
+    for (int interior = 0; interior <= 3; ++interior)
+      for (const double b : bad)
+        for (const bool on_string : {false, true}) {
+          if (on_string && interior == 0) continue;  // one-port strings: beta only, reached through the board
+          for (const Reset how : {Reset::clear, Reset::set_state})
+            for (const int bad_step : {100, 101}) {  // an audited step (100) or not (101)
+              check_nonfinite<float>(hosts, interior, b, on_string, how, bad_step);
+              check_nonfinite<double>(hosts, interior, b, on_string, how, bad_step);
+            }
+        }
+}
+
+namespace {
+
+// ------------------------------------------------------------------ flush-to-zero
+
+/// Equality of two snapshots up to the sign of zero: bit for bit, except that +0.0 and -0.0
+/// agree. The first index where they differ, or -1.
+long first_difference_but_zero_sign(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return 0;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same_bits(a[i], b[i]) && !(a[i] == 0.0 && b[i] == 0.0)) return static_cast<long>(i);
+  return -1;
+}
+
+/// Every mode of every bank (board and strings) set to a state of size `scale` (subnormal in
+/// T for the smaller scales), the boundaries synced, then 600 steps with pulses of that size,
+/// with flush-to-zero on or off. With it off the three storages must agree bit for bit; with
+/// it on, up to the sign of zero (string_layout.hpp: a mode in the bank's scalar tail runs in
+/// a padded vector chunk on the run path, and with subnormals flushed the two can give zeros
+/// of opposite sign). Returns the number of steps on which the run path differed from the
+/// arena strings only in the sign of a zero.
+template <class T>
+int check_flush(int interior, double scale, bool ftz) {
+  Scene<T> arena, runs, per_bank;
+  build_board(arena, Storage::arena, interior);
+  build_board(runs, Storage::layout, interior);
+  build_board(per_bank, Storage::layout_per_bank, interior);
+  bool subnormal = false;  // the scene starts with subnormal states in T
+  for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
+    std::vector<pm::ModalBank<T>*> banks;
+    for (auto& b : sc->banks) banks.push_back(&b->bank);
+    for (auto& str : sc->strings) banks.push_back(&str->bank());
+    for (pm::ModalBank<T>* b : banks)
+      for (int n = 0; n < b->modes(); ++n) {
+        const double q = scale * (n + 1) * ((n % 3) - 1.0);
+        b->set_state(n, q, -scale * 3.0 * (n + 2) * (n % 2 == 1 ? 1.0 : -1.0));
+        subnormal = subnormal || std::fpclassify(static_cast<T>(q)) == FP_SUBNORMAL;
+      }
+    sc->cl().sync_boundaries();
+  }
+  long exact_diff = -1, sign_diff = -1;
+  int sign_only_steps = 0;
+  {
+    std::unique_ptr<pm::DenormalGuard> guard;
+    if (ftz) guard = std::make_unique<pm::DenormalGuard>();
+    if (pm::DenormalGuard::active() != ftz) {
+      WARN("flush-to-zero cannot be " << (ftz ? "set" : "cleared") << " on this target: scenario skipped");
+      return 0;
+    }
+    for (int k = 0; k < 600; ++k) {
+      for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
+        pm::Cluster<T>& cl = sc->cl();
+        if (interior > 0 && k % 41 == 3) cl.external_string_effort(k % 4, 0, scale * 10.0);
+        if (k % 59 == 7) cl.external_bank_effort(0, k % 4, -scale * 5.0);
+        cl.template step<false>();
+      }
+      const std::vector<double> ref = arena.snapshot();
+      bool sign_only = false;
+      for (const Scene<T>* other : {&runs, &per_bank}) {
+        const std::vector<double> x = other->snapshot();
+        const bool bits = first_difference(ref, x) < 0;
+        const bool values = first_difference_but_zero_sign(ref, x) < 0;
+        if (!bits && exact_diff < 0) exact_diff = k;
+        if (!values && sign_diff < 0) sign_diff = k;
+        sign_only = sign_only || (!bits && values);
+      }
+      sign_only_steps += sign_only ? 1 : 0;
+    }
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", interior ports " << interior << ", scale " << scale << ", flush-to-zero " << (ftz ? "on" : "off")
+       << ": first bitwise difference at step " << exact_diff
+       << ", first difference beyond the sign of zero at step " << sign_diff);
+  if (!ftz) CHECK(exact_diff == -1);
+  CHECK(sign_diff == -1);
+  if (scale < static_cast<double>(std::numeric_limits<T>::min())) CHECK(subnormal);
+  return sign_only_steps;
+}
+
+}  // namespace
+
+TEST_CASE("under flush-to-zero the run path matches the per-bank path up to the sign of zero",
+          "[layout][ftz]") {
+  int sign_only = 0;
+  for (const int interior : {0, 1, 3})
+    for (const bool ftz : {false, true}) {
+      for (const double scale : {1e-30, 1e-39, 1e-42}) sign_only += check_flush<float>(interior, scale, ftz);
+      for (const double scale : {1e-300, 1e-309, 1e-311})
+        sign_only += check_flush<double>(interior, scale, ftz);
+    }
+  WARN("steps on which the run path differed only in the sign of a zero: " << sign_only);
+}

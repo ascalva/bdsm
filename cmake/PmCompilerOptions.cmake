@@ -44,6 +44,20 @@ else()
   target_compile_options(pm_core_rules INTERFACE -fno-exceptions -fno-rtti)
 endif()
 
+# pm_fp_rules: floating-point contraction is decided per source expression, so equal
+# expressions give equal results in every function that inlines them, and code that runs the
+# same arithmetic on two paths (the M3 contiguous-mode layout and the per-bank path) can stay
+# bit-identical. Clang does this by default (-ffp-contract=on: an expression's a * b + c may
+# become one FMA, decided in the front end). GCC contracts late and across statements (its
+# default, fast), and fused one expression differently in two kernels (the free increment
+# -(c_q (q + h v) + delta v): c_q (q + h v) in one, delta v in the other); without FMA
+# hardware (x86-64 without -mfma) nothing contracts anyway. So GCC builds do not contract at
+# all: the arithmetic the x86-64 builds already run.
+add_library(pm_fp_rules INTERFACE)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(pm_fp_rules INTERFACE -ffp-contract=off)
+endif()
+
 add_library(pm_sanitizers INTERFACE)
 if(PM_SANITIZE)
   if(MSVC)

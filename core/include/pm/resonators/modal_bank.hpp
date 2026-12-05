@@ -15,7 +15,9 @@
 // step is computed exactly like a step of an awake bank at rest, so no effort is ever
 // dropped. A Cluster locks sleep on banks whose sleep its audit cannot follow exactly.
 //
-// Memory is struct-of-arrays from an Arena; the per-sample functions never allocate.
+// Memory is struct-of-arrays from an Arena, or storage the caller provides (init(Storage):
+// StringLayout lays many strings' banks out in one contiguous store); the per-sample functions
+// never allocate.
 
 #include <cmath>
 #include <cstddef>
@@ -25,6 +27,7 @@
 
 #include "pm/config.hpp"
 #include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/mode_kernels.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/simd/simd.hpp"
 
@@ -40,9 +43,12 @@ struct BankStepAudit {
 };
 
 template <class T>
+class StringLayout;
+
+template <class T>
 class ModalBank {
  public:
-  static constexpr int kMaxPorts = 16;
+  static constexpr int kMaxPorts = 32;  // a two-axis bridge: 16 segments x (vertical, horizontal)
 
   ModalBank() noexcept = default;
   ModalBank(const ModalBank&) = delete;
@@ -54,6 +60,20 @@ class ModalBank {
     return 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) + Arena::bytes_for<double>(p * p) +
            6 * Arena::bytes_for<double>(p);
   }
+
+  /// Storage a caller provides for init(const Storage&, ...) instead of an arena: each mode
+  /// span (q ... diss, and w[a] for every port a) holds at least `modes` elements, Y0 at least
+  /// ports^2 and each port span at least `ports`. The bank uses the leading elements and never
+  /// touches the rest. StringLayout carves one per string from its contiguous store.
+  /// `fresh` (nullable): a flag the bank clears whenever its state, coefficients or weights
+  /// change through any of its own functions (StringLayout keeps there whether the next free
+  /// pass it precomputed still holds).
+  struct Storage {
+    std::span<T> q, v, dv, dk, cq, y0, mass, stiff, diss;
+    std::span<T> w[kMaxPorts];
+    std::span<double> Y0, flow_now, flow_free, flow_end, ext, eff, quiet;
+    std::uint8_t* fresh = nullptr;
+  };
 
   /// Carve the bank from the arena. Also resets every sleep setting and state (sleep
   /// disabled, unlocked, awake), so a re-initialized bank starts fresh. The sample rate
@@ -68,12 +88,8 @@ class ModalBank {
   /// memory.
   Status init(Arena& arena, int modes, int ports, double fs_hz) noexcept {
     reset_uninitialized();
-    if (modes < 1 || ports < 1 || ports > kMaxPorts || !(fs_hz > 0.0) || !std::isfinite(fs_hz))
-      return Status::invalid_argument;
-    fs_ = fs_hz;
-    T_ = 1.0 / fs_hz;
-    half_T_ = static_cast<T>(0.5 * T_);
-    hold_ticks_ = hold_ticks_for(kDefaultHoldS);
+    if (!init_args_ok(modes, ports, fs_hz)) return Status::invalid_argument;
+    set_rate(fs_hz);
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     q_ = arena.alloc<T>(n);
@@ -97,10 +113,60 @@ class ModalBank {
       reset_uninitialized();
       return Status::out_of_memory;
     }
-    n_ = modes;  // initialized from here on
-    p_ = ports;
-    for (std::size_t i = 0; i < n; ++i) mass_[i] = T(1);
-    update_quiet_thresholds();
+    finish_init(modes, ports);
+    return Status::ok;
+  }
+
+  /// Bind the bank to caller-provided storage (Storage) and initialize it there: the same
+  /// bank as init(Arena&, ...) gives, with every array zeroed and the modal masses 1, so it
+  /// runs bit for bit as an arena bank. Fails with invalid_argument, touching nothing, for the
+  /// arguments init(Arena&, ...) refuses or a span shorter than Storage asks for; every failure
+  /// leaves the bank uninitialized.
+  Status init(const Storage& s, int modes, int ports, double fs_hz) noexcept {
+    reset_uninitialized();
+    if (!init_args_ok(modes, ports, fs_hz)) return Status::invalid_argument;
+    const auto n = static_cast<std::size_t>(modes);
+    const auto p = static_cast<std::size_t>(ports);
+    const std::span<T> mode_spans[] = {s.q, s.v, s.dv, s.dk, s.cq, s.y0, s.mass, s.stiff, s.diss};
+    for (const std::span<T>& m : mode_spans)
+      if (m.size() < n) return Status::invalid_argument;
+    for (std::size_t a = 0; a < p; ++a)
+      if (s.w[a].size() < n) return Status::invalid_argument;
+    const std::span<double> port_spans[] = {s.flow_now, s.flow_free, s.flow_end, s.ext, s.eff, s.quiet};
+    for (const std::span<double>& r : port_spans)
+      if (r.size() < p) return Status::invalid_argument;
+    if (s.Y0.size() < p * p) return Status::invalid_argument;
+    set_rate(fs_hz);
+    q_ = s.q.first(n);
+    v_ = s.v.first(n);
+    dv_ = s.dv.first(n);
+    dk_ = s.dk.first(n);
+    cq_ = s.cq.first(n);
+    y0_ = s.y0.first(n);
+    mass_ = s.mass.first(n);
+    stiff_ = s.stiff.first(n);
+    diss_ = s.diss.first(n);
+    for (std::size_t a = 0; a < p; ++a) w_[a] = s.w[a].first(n);
+    Y0_ = s.Y0.first(p * p);
+    flow_now_ = s.flow_now.first(p);
+    flow_free_ = s.flow_free.first(p);
+    flow_end_ = s.flow_end.first(p);
+    ext_ = s.ext.first(p);
+    eff_ = s.eff.first(p);
+    quiet_ = s.quiet.first(p);
+    // What an arena hands out zeroed.
+    std::span<T>* const modes_used[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    for (std::span<T>* m : modes_used)
+      for (T& x : *m) x = T(0);
+    for (std::size_t a = 0; a < p; ++a)
+      for (T& x : w_[a]) x = T(0);
+    std::span<double>* const doubles_used[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
+                                               &ext_, &eff_,      &quiet_};
+    for (std::span<double>* r : doubles_used)
+      for (double& x : *r) x = 0.0;
+    fresh_ = s.fresh;
+    touch();
+    finish_init(modes, ports);
     return Status::ok;
   }
 
@@ -119,18 +185,21 @@ class ModalBank {
     stiff_[i] = static_cast<T>(c.stiffness);
     diss_[i] = static_cast<T>(c.damping * T_);
     prepared_ = false;
+    touch();
   }
 
   /// Mode shape of mode n at port p (dimensionless for points; kg for Craig-Bampton beta ports).
   void set_weight(int port, int n, double w) noexcept {
     w_[static_cast<std::size_t>(port)][static_cast<std::size_t>(n)] = static_cast<T>(w);
     prepared_ = false;
+    touch();
   }
 
   /// Recompute Y0 and the cached start-of-step flows after configuration changes. Does
   /// nothing on a bank that is not initialized() (prepared() stays false).
   void prepare() noexcept {
     if (!initialized()) return;
+    touch();
     const auto P = static_cast<std::size_t>(p_);
     const auto N = static_cast<std::size_t>(n_);
     for (std::size_t a = 0; a < P; ++a) {
@@ -234,6 +303,7 @@ class ModalBank {
   /// step (injections, test impulses); they are folded into flow_free. A sleeping bank
   /// wakes on any nonzero ext and runs the step from rest.
   void free_pass(const double* ext) noexcept PM_NONBLOCKING {
+    touch();
     const auto P = static_cast<std::size_t>(p_);
     bool has_ext = false;
     for (std::size_t a = 0; a < P; ++a) {
@@ -273,6 +343,7 @@ class ModalBank {
   /// pass then had no external effort, so its flow_free of zero was exact).
   template <bool Audit = false>
   void apply(const double* e) noexcept PM_NONBLOCKING {
+    touch();
     const auto P = static_cast<std::size_t>(p_);
     bool has_e = false;
     for (std::size_t a = 0; a < P; ++a) {
@@ -309,19 +380,29 @@ class ModalBank {
     // against that port's threshold.
     if (sleep_energy_ > 0.0)
       for (std::size_t a = 0; a < P; ++a) active_ = active_ || std::fabs(ext_[a] + eff_[a]) > quiet_[a];
-    if constexpr (Audit) {
-      BankStepAudit au;
-      au.dissipated = diss;
-      for (std::size_t a = 0; a < P; ++a) {
-        const double fbar = 0.5 * (flow_now_[a] + flow_end_[a]);
-        au.port_work += T_ * (ext_[a] + eff_[a]) * fbar;
-        au.ext_work += T_ * ext_[a] * fbar;
-        const double fmax =
-            std::fmax(std::fabs(flow_now_[a]), std::fmax(std::fabs(flow_free_[a]), std::fabs(flow_end_[a])));
-        au.gross_work += T_ * (std::fabs(ext_[a]) + std::fabs(eff_[a])) * fmax;
-      }
-      audit_ = au;
+    if constexpr (Audit)
+      audit_ = step_audit(p_, T_, ext_.data(), eff_.data(), flow_now_.data(), flow_free_.data(),
+                          flow_end_.data(), diss);
+  }
+
+  /// A step's audit from its port rows (ports entries each) and its dissipation sum diss (in
+  /// T sum damping vbar^2 units already, as the apply kernels return it): what apply<true>
+  /// records. StringLayout's run kernels use it too.
+  [[nodiscard]] static BankStepAudit step_audit(int ports, double step_s, const double* ext,
+                                                const double* eff, const double* flow_now,
+                                                const double* flow_free, const double* flow_end,
+                                                double diss) noexcept PM_NONBLOCKING {
+    BankStepAudit au;
+    au.dissipated = diss;
+    for (std::size_t a = 0; a < static_cast<std::size_t>(ports); ++a) {
+      const double fbar = 0.5 * (flow_now[a] + flow_end[a]);
+      au.port_work += step_s * (ext[a] + eff[a]) * fbar;
+      au.ext_work += step_s * ext[a] * fbar;
+      const double fmax =
+          std::fmax(std::fabs(flow_now[a]), std::fmax(std::fabs(flow_free[a]), std::fabs(flow_end[a])));
+      au.gross_work += step_s * (std::fabs(ext[a]) + std::fabs(eff[a])) * fmax;
     }
+    return au;
   }
 
   /// Control-rate housekeeping, after the apply of every kControlPeriod-th step: the sleep
@@ -371,6 +452,12 @@ class ModalBank {
   [[nodiscard]] double mass(int n) const noexcept {
     return static_cast<double>(mass_[static_cast<std::size_t>(n)]);
   }
+  /// Whole port rows (ports() entries each): flow_now, flow_free, flow_end and the external
+  /// efforts of the current step.
+  [[nodiscard]] std::span<const double> flow_now_row() const noexcept { return flow_now_; }
+  [[nodiscard]] std::span<const double> flow_free_row() const noexcept { return flow_free_; }
+  [[nodiscard]] std::span<const double> flow_end_row() const noexcept { return flow_end_; }
+  [[nodiscard]] std::span<const double> external_effort_row() const noexcept { return ext_; }
   [[nodiscard]] const BankStepAudit& last_audit() const noexcept { return audit_; }
 
   /// Stored energy sum m/2 (v^2 + Omega^2 q^2), accumulated in double.
@@ -410,6 +497,7 @@ class ModalBank {
     q_[static_cast<std::size_t>(n)] = static_cast<T>(q);
     v_[static_cast<std::size_t>(n)] = static_cast<T>(v);
     asleep_ = false;
+    touch();
     recompute_flows();
   }
 
@@ -417,131 +505,16 @@ class ModalBank {
   /// Cluster::sync_boundaries() (see set_state).
   void clear() noexcept PM_NONBLOCKING {
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) q_[i] = v_[i] = dv_[i] = T(0);
+    touch();
     recompute_flows();
   }
 
  private:
-  // ---- fused kernels: one pass over the modes for up to four ports ----
-  //
-  // Each loop works in chunks of simd::kLanes modes with independent per-lane partial
-  // sums, so compilers vectorize it without -ffast-math and the summation order (and
-  // hence every render) is fixed.
+  // StringLayout's run kernels write a string bank's audit and wake it, as apply() does.
+  template <class U>
+  friend class StringLayout;
 
-  /// Accumulator lanes per port: eight for one or two ports, four above (register pressure).
-  template <int P>
-  static constexpr int lanes_for() noexcept {
-    return P <= 2 ? 8 : 4;
-  }
-
-  template <int L>
-  static double reduce_lanes(const T (&acc)[L]) noexcept {
-    if constexpr (L == 8) {
-      return static_cast<double>(((acc[0] + acc[1]) + (acc[2] + acc[3])) +
-                                 ((acc[4] + acc[5]) + (acc[6] + acc[7])));
-    } else {
-      return static_cast<double>((acc[0] + acc[1]) + (acc[2] + acc[3]));
-    }
-  }
-
-  // The kernels are static with restrict-qualified parameters: compilers honor restrict
-  // reliably only on function parameters, and without it the stores to dv, q and v
-  // block vectorization ("unsafe dependent memory operations").
-
-  template <int P, bool HasE>
-  static void free_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q, const T* PM_RESTRICT v,
-                          const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
-                          [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
-                          const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
-    constexpr int L = lanes_for<P>();
-    const T* PM_RESTRICT w[P];
-    T e[P];
-    for (int a = 0; a < P; ++a) {
-      w[a] = wp[a];
-      e[a] = ep[a];
-    }
-    T acc[P][L] = {};
-    std::size_t i = 0;
-    for (; i + L <= N; i += L) {
-      for (int l = 0; l < L; ++l) {
-        const std::size_t k = i + static_cast<std::size_t>(l);
-        T d = -(cq[k] * (q[k] + h * v[k]) + dk[k] * v[k]);
-        if constexpr (HasE) {
-          T u = T(0);
-          for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
-          d += y0[k] * u;
-        }
-        dv[k] = d;
-        for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * d;
-      }
-    }
-    for (int l = 0; i < N; ++i, ++l) {
-      T d = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
-      if constexpr (HasE) {
-        T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
-        d += y0[i] * u;
-      }
-      dv[i] = d;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * d;
-    }
-    for (int a = 0; a < P; ++a) out[a] = reduce_lanes<L>(acc[a]);
-  }
-
-  template <int P, bool HasE, bool Audit>
-  static double apply_kernel(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dv,
-                             [[maybe_unused]] const T* PM_RESTRICT y0,
-                             [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
-                             const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
-    constexpr int L = lanes_for<P>();
-    const T* PM_RESTRICT w[P];
-    T e[P];
-    for (int a = 0; a < P; ++a) {
-      w[a] = wp[a];
-      e[a] = ep[a];
-    }
-    T acc[P][L] = {};
-    double diss = 0.0;
-    std::size_t i = 0;
-    for (; i + L <= N; i += L) {
-      for (int l = 0; l < L; ++l) {
-        const std::size_t k = i + static_cast<std::size_t>(l);
-        T d = dv[k];
-        if constexpr (HasE) {
-          T u = T(0);
-          for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
-          d += y0[k] * u;
-        }
-        const T v0 = v[k];
-        const T v1 = v0 + d;
-        q[k] += h * (v0 + v1);
-        v[k] = v1;
-        for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * v1;
-        if constexpr (Audit) {
-          const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-          diss += static_cast<double>(dsp[k]) * vb * vb;
-        }
-      }
-    }
-    for (int l = 0; i < N; ++i, ++l) {
-      T d = dv[i];
-      if constexpr (HasE) {
-        T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
-        d += y0[i] * u;
-      }
-      const T v0 = v[i];
-      const T v1 = v0 + d;
-      q[i] += h * (v0 + v1);
-      v[i] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
-      if constexpr (Audit) {
-        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-        diss += static_cast<double>(dsp[i]) * vb * vb;
-      }
-    }
-    for (int a = 0; a < P; ++a) out[a] = reduce_lanes<L>(acc[a]);
-    return diss;
-  }
+  // ---- fused kernels (mode_kernels.hpp): one pass over the modes for up to four ports ----
 
   template <int P, bool HasE>
   void free_loop() noexcept PM_NONBLOCKING {
@@ -552,8 +525,8 @@ class ModalBank {
       wp[a] = w_[static_cast<std::size_t>(a)].data();
       e[a] = static_cast<T>(ext_[static_cast<std::size_t>(a)]);
     }
-    free_kernel<P, HasE>(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), dk_.data(),
-                         cq_.data(), y0_.data(), wp, e, half_T_, out);
+    kernels::free_modes<T, P, HasE>(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(),
+                                    dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out);
     for (int a = 0; a < P; ++a)
       flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
   }
@@ -567,9 +540,14 @@ class ModalBank {
       wp[a] = w_[static_cast<std::size_t>(a)].data();
       e[a] = static_cast<T>(eff_[static_cast<std::size_t>(a)]);
     }
-    const double diss =
-        apply_kernel<P, HasE, Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
-                                     y0_.data(), diss_.data(), wp, e, half_T_, out);
+    const auto n = static_cast<std::size_t>(n_);
+    double diss = 0.0;
+    if constexpr (Audit)
+      diss = kernels::apply_modes_audited<T, P, HasE>(n, q_.data(), v_.data(), dv_.data(), y0_.data(),
+                                                      diss_.data(), wp, e, half_T_, out);
+    else
+      kernels::apply_modes<T, P, HasE, false>(n, q_.data(), v_.data(), dv_.data(), y0_.data(), diss_.data(),
+                                              wp, e, half_T_, out);
     for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
     return diss;
   }
@@ -632,7 +610,7 @@ class ModalBank {
           acc[b][l] += w[b][i + static_cast<std::size_t>(l)] * x[i + static_cast<std::size_t>(l)];
     for (int l = 0; i < N; ++i, ++l)
       for (int b = 0; b < B; ++b) acc[b][l] += w[b][i] * x[i];
-    for (int b = 0; b < B; ++b) out[b] = reduce_lanes<L>(acc[b]);
+    for (int b = 0; b < B; ++b) out[b] = kernels::reduce_lanes<T, L>(acc[b]);
   }
 
   void add_efforts_blocked(const double* e) noexcept PM_NONBLOCKING {
@@ -730,6 +708,33 @@ class ModalBank {
     }
   }
 
+  /// Mark a StringLayout's precomputed free pass for this bank void (Storage::fresh).
+  void touch() noexcept PM_NONBLOCKING {
+    if (fresh_ != nullptr) *fresh_ = 0;
+  }
+
+  // ---- init helpers
+
+  static bool init_args_ok(int modes, int ports, double fs_hz) noexcept {
+    return modes >= 1 && ports >= 1 && ports <= kMaxPorts && fs_hz > 0.0 && std::isfinite(fs_hz);
+  }
+
+  /// The sample rate and what depends on it; init sets it before carving storage.
+  void set_rate(double fs_hz) noexcept {
+    fs_ = fs_hz;
+    T_ = 1.0 / fs_hz;
+    half_T_ = static_cast<T>(0.5 * T_);
+    hold_ticks_ = hold_ticks_for(kDefaultHoldS);
+  }
+
+  /// The last step of both inits, once the storage is in place (and zeroed).
+  void finish_init(int modes, int ports) noexcept {
+    n_ = modes;  // initialized from here on
+    p_ = ports;
+    for (T& m : mass_) m = T(1);
+    update_quiet_thresholds();
+  }
+
   // ---- sleep helpers
 
   /// ceil(hold_s fs / kControlPeriod), computed in double and capped at kMaxHoldTicks
@@ -755,6 +760,7 @@ class ModalBank {
                                               &ext_, &eff_,      &quiet_};
     for (std::span<double>* s : port_arrays) *s = {};
     audit_ = BankStepAudit{};
+    fresh_ = nullptr;
     quiet_override_ = 0;
     asleep_ = false;
     sleep_locked_ = false;
@@ -797,6 +803,7 @@ class ModalBank {
   std::span<T> w_[kMaxPorts];
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
   BankStepAudit audit_;
+  std::uint8_t* fresh_ = nullptr;  ///< Storage::fresh: cleared on every change (touch)
   bool prepared_ = false;
   // sleep and wake (ADR-0001 section 8)
   std::span<double> quiet_;           ///< per-port quiet thresholds

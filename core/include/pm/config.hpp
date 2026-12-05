@@ -63,3 +63,13 @@ constexpr const char* to_string(Status s) noexcept {
 #else
 #define PM_RESTRICT __restrict__
 #endif
+
+// Inline a small kernel into every caller, or keep one out of line so that every caller runs
+// the same machine code.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define PM_ALWAYS_INLINE __forceinline
+#define PM_NOINLINE __declspec(noinline)
+#else
+#define PM_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define PM_NOINLINE [[gnu::noinline]]
+#endif

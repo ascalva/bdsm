@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <span>
 #include <vector>
 #if defined(_WIN32)
 #include <malloc.h>  // _aligned_malloc, _aligned_free: the Windows CRT has no posix_memalign
@@ -22,6 +23,7 @@
 #include "pm/control/control_layer.hpp"
 #include "pm/control/control_spec.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
 
 #include "control_util.hpp"
@@ -152,6 +154,77 @@ TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]")
   CHECK(cl.newton_iterations() > 0);  // the contact was exercised
   CHECK(cl.newton_failures() == 0);
   CHECK(max_extension > 0.0);  // and so was the spring-damper
+}
+
+// The StringLayout run kernels on the audio thread's path: strings with one interior port (the
+// fused pass) and two (the two-pass form) in one layout, on a two-port host, with a hammer
+// contact, external string efforts and audited steps.
+TEST_CASE("T5 no allocation in the StringLayout run kernels", "[rt][T5][layout]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<pm::sample_t> board(8, 2, fs), hammer(1, 1, fs);
+  for (int n = 0; n < 8; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    board.bank.set_mode(n, c);
+    board.bank.set_weight(0, n, 1.0);
+    board.bank.set_weight(1, n, std::cos(0.9 * n));
+  }
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  constexpr int kStrings = 6;
+  pm::StringPhysics sp[kStrings];
+  pm::StringLayout<pm::sample_t>::Capacity lcap{kStrings, 0, 3};
+  for (int i = 0; i < kStrings; ++i) {
+    sp[i].tension_n = pm::string_tension_for_f0(sp[i], 110.0 * (1.0 + 0.3 * i));
+    lcap.modes += pm::string_mode_count(sp[i], fs);
+  }
+  pm::HeapArena larena(pm::StringLayout<pm::sample_t>::required_bytes(lcap));
+  pm::StringLayout<pm::sample_t> layout;
+  REQUIRE(layout.init(larena, lcap) == pm::Status::ok);
+  pm::CBString<pm::sample_t> strings[kStrings];
+  for (int i = 0; i < kStrings; ++i) {
+    const int interior = i < 3 ? 1 : 2;
+    REQUIRE(strings[i].init(layout, pm::string_mode_count(sp[i], fs), interior, fs) == pm::Status::ok);
+    const double pos[2] = {0.125, 0.37};
+    REQUIRE(pm::configure_cb_string(strings[i], sp[i], std::span<const double>(pos, interior)) ==
+            pm::Status::ok);
+  }
+  pmtest::OwnedCluster<pm::sample_t> oc({.banks = 2,
+                                         .strings = kStrings,
+                                         .ports = 4,
+                                         .junctions = 0,
+                                         .contacts = 2,
+                                         .terms = 8,
+                                         .host_ports = 2},
+                                        fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank);
+  for (int i = 0; i < kStrings; ++i)
+    REQUIRE(cl.add_string(&strings[i], ib, i % 2, i % 2 == 0 ? 1.0 : 0.3) == i);
+  const int ph = cl.bank_port(ih, 0);
+  for (const int s : {0, 4}) {
+    const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) >= 0);
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.string_runs() == 2);  // the one-port strings fused, the two-port ones in two passes
+  hammer.bank.set_state(0, 0.0, 3.0);
+
+  g_allocs = 0;
+  g_watch = true;
+  for (int k = 0; k < 20000; ++k) {
+    if (k % 997 == 5) cl.external_string_effort(k % kStrings, 0, 0.01);
+    if (k % 1000 == 0)
+      cl.step<true>();
+    else
+      cl.step<false>();
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(cl.newton_iterations() > 0);  // the contacts were exercised
+  CHECK(cl.newton_failures() == 0);
 }
 
 // The M2 key on the audio thread's path: note-on strikes (one while the strings still

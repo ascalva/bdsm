@@ -17,6 +17,7 @@ endfunction()
 pm_add_test(test_rt test_rt.cpp)
 pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
+pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 
 # T4: the discovered tests run 1000 scenes; fuzz-full runs the 10000 DESIGN.md asks for.

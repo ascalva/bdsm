@@ -11,6 +11,14 @@
 //
 // with delta = v_b+ - v_b.
 //
+// Storage: init(Arena&, ...) carves the bank and the interior arrays from an arena, and the
+// boundary constants and state (CBBoundary) live in the string. init(StringLayout&, ...)
+// (string_layout.hpp) puts all of them in a StringLayout's contiguous store instead, where a
+// Cluster advances many strings with one pass per phase; every function below works on
+// either. The per-step arithmetic (hybrid_terms, reaction_of, beta_effort, advance) is one set
+// of static functions that StringLayout's run kernels call as well, so both paths compute the
+// same values bit for bit (under flush-to-zero up to the sign of zero: string_layout.hpp).
+//
 // The bank never sleeps inside a Cluster (ADR-0001 section 8: sleep for Craig-Bampton
 // components is M3 work); Cluster::prepare() locks it.
 
@@ -24,12 +32,36 @@
 
 namespace pm {
 
+/// A Craig-Bampton string's boundary constants and state (ADR-0001 3.2-3.4). One per string:
+/// in the CBString itself, or in a StringLayout's record array.
+struct CBBoundary {
+  double T = 1.0 / 48000.0;    ///< step [s]
+  double m_bb = 0.0;           ///< constraint-mode mass M_bb [kg]
+  double k_bb = 0.0;           ///< static boundary stiffness K_bb [N/m]
+  double schur_mass = 0.0;     ///< M_bb - sum_n M_qb,n^2 / m_n [kg]
+  double residual_mass = 0.0;  ///< M_bb - Y_bb / T [kg]
+  double Z = 0.0;              ///< boundary impedance of the hybrid relation [kg/s]
+  double R0 = 0.0;             ///< free reaction of this step [N]
+  double u_b = 0.0;            ///< boundary displacement [m]
+  double v_b = 0.0;            ///< boundary velocity, end of the last step [m/s]
+  double v_b_now = 0.0;        ///< boundary velocity at the start of this step [m/s]
+};
+
+template <class T>
+class StringLayout;
+template <class T>
+class Cluster;
+
 template <class T>
 class CBString {
  public:
   static constexpr int kMaxInterior = ModalBank<T>::kMaxPorts - 1;
   /// prepare() requires the mass matrix's Schur complement S > kSchurTolerance * M_bb.
   static constexpr double kSchurTolerance = 1e-6;
+
+  CBString() noexcept = default;
+  CBString(const CBString&) = delete;
+  CBString& operator=(const CBString&) = delete;
 
   /// Arena bytes init() uses (exactly). A string with no interior port still gets one
   /// slot per boundary array.
@@ -46,19 +78,12 @@ class CBString {
   /// outside [0, kMaxInterior], modes < 1, the sample rate fs_hz not finite and positive)
   /// touches no arena memory.
   Status init(Arena& arena, int modes, int interior_ports, double fs_hz) noexcept {
-    initialized_ = false;
-    pi_ = 0;
-    psi_ = {};
-    G_ = {};
-    ftilde_ = {};
+    reset_storage();
     // The bank validates modes and fs_hz, and is handed no ports for an interior count out
     // of range, so it refuses that as well: each invalid argument resets the bank too.
     const bool interior_ok = interior_ports >= 0 && interior_ports <= kMaxInterior;
     if (Status s = bank_.init(arena, modes, interior_ok ? interior_ports + 1 : 0, fs_hz); s != Status::ok)
       return s;
-    T_ = 1.0 / fs_hz;
-    m_bb_ = k_bb_ = schur_mass_ = residual_mass_ = Z_ = R0_ = 0.0;
-    reset_boundary();
     const auto pi = static_cast<std::size_t>(interior_ports > 0 ? interior_ports : 1);
     psi_ = arena.alloc<double>(pi);
     G_ = arena.alloc<double>(pi);
@@ -72,10 +97,16 @@ class CBString {
       ftilde_ = {};
       return Status::out_of_memory;
     }
-    pi_ = interior_ports;  // initialized from here on
-    initialized_ = true;
+    finish_init(interior_ports, fs_hz);
     return Status::ok;
   }
+
+  /// Carve the string from a StringLayout instead: its modes become one padded segment of the
+  /// layout's contiguous store, and its boundary record and interior arrays the layout's
+  /// (string_layout.hpp, which defines it). Same validation and failure rules as the arena
+  /// init; a layout that is not initialized() or full, or whose port width is below
+  /// interior_ports + 1, refuses with out_of_memory (full) or invalid_argument.
+  Status init(StringLayout<T>& layout, int modes, int interior_ports, double fs_hz) noexcept;
 
   /// init() has succeeded (and the bank has not been re-initialized since and failed).
   [[nodiscard]] bool initialized() const noexcept { return initialized_ && bank_.initialized(); }
@@ -85,10 +116,16 @@ class CBString {
   [[nodiscard]] int interior_ports() const noexcept { return pi_; }
   [[nodiscard]] int beta_port() const noexcept { return pi_; }
 
+  /// The layout this string's storage lives in and its segment there (nullptr and -1 for a
+  /// string carved from an arena).
+  [[nodiscard]] StringLayout<T>* layout() noexcept { return layout_; }
+  [[nodiscard]] const StringLayout<T>* layout() const noexcept { return layout_; }
+  [[nodiscard]] int layout_segment() const noexcept { return segment_; }
+
   /// Boundary mass M_bb [kg] and static stiffness K_bb [N/m] of the constraint mode.
   void set_boundary(double m_bb_kg, double k_bb_n_per_m) noexcept {
-    m_bb_ = m_bb_kg;
-    k_bb_ = k_bb_n_per_m;
+    bd_->m_bb = m_bb_kg;
+    bd_->k_bb = k_bb_n_per_m;
   }
   /// Constraint-mode shape psi at interior port i (x_i / L for a string).
   void set_psi(int i, double psi) noexcept { psi_[static_cast<std::size_t>(i)] = psi; }
@@ -103,6 +140,7 @@ class CBString {
   Status prepare() noexcept {
     if (!initialized()) return Status::not_ready;
     bank_.prepare();
+    CBBoundary& bd = *bd_;
     const int b = beta_port();
     bool masses_ok = true;
     double coupled = 0.0;  // sum_n M_qb,n^2 / m_n
@@ -112,29 +150,62 @@ class CBString {
       masses_ok = masses_ok && m > 0.0;
       coupled += w * w / m;
     }
-    schur_mass_ = m_bb_ - coupled;
+    bd.schur_mass = bd.m_bb - coupled;
     const double ybb = bank_.Y0(b, b);
-    residual_mass_ = m_bb_ - ybb / T_;
-    Z_ = residual_mass_ / T_ + 0.25 * k_bb_ * T_;
-    for (int i = 0; i < pi_; ++i) G_[static_cast<std::size_t>(i)] = bank_.Y0(b, i) / T_ - psi(i);
-    if (!masses_ok || !(m_bb_ > 0.0) || !(schur_mass_ > kSchurTolerance * m_bb_)) return Status::unstable;
-    if (!(k_bb_ >= 0.0) || !std::isfinite(k_bb_)) return Status::unstable;
-    if (!(residual_mass_ > 0.0) || !(Z_ > 0.0)) return Status::unstable;
+    bd.residual_mass = bd.m_bb - ybb / bd.T;
+    bd.Z = bd.residual_mass / bd.T + 0.25 * bd.k_bb * bd.T;
+    for (int i = 0; i < pi_; ++i) G_[static_cast<std::size_t>(i)] = bank_.Y0(b, i) / bd.T - psi(i);
+    if (!masses_ok || !(bd.m_bb > 0.0) || !(bd.schur_mass > kSchurTolerance * bd.m_bb))
+      return Status::unstable;
+    if (!(bd.k_bb >= 0.0) || !std::isfinite(bd.k_bb)) return Status::unstable;
+    if (!(bd.residual_mass > 0.0) || !(bd.Z > 0.0)) return Status::unstable;
     return Status::ok;
+  }
+
+  // ---------------------------------------------------------------- per-step arithmetic
+  // Shared with StringLayout's run kernels, so both paths compute these bit for bit alike.
+
+  /// The free hybrid terms of a step (ADR-0001 3.3), from the bank's port rows after its free
+  /// pass (pi interior ports, beta at index pi): v_b_now, R0 and ftilde[0..pi).
+  static void hybrid_terms(CBBoundary& bd, int pi, const double* psi, const double* ext,
+                           const double* flow_free, const double* flow_now,
+                           double* ftilde) noexcept PM_NONBLOCKING {
+    bd.v_b_now = bd.v_b;
+    double ext_psi = 0.0;
+    for (int i = 0; i < pi; ++i) {
+      ext_psi += psi[i] * ext[i];
+      ftilde[i] = flow_free[i] + psi[i] * bd.v_b;
+    }
+    bd.R0 = (flow_free[pi] - flow_now[pi]) / bd.T + bd.k_bb * (bd.u_b + 0.5 * bd.T * bd.v_b) - ext_psi;
+  }
+
+  /// The beta port's effort for a boundary velocity change delta: minus the mean boundary
+  /// acceleration.
+  static double beta_effort(const CBBoundary& bd, double delta) noexcept PM_NONBLOCKING {
+    return -delta / bd.T;
+  }
+
+  /// Rbar = Z delta + R0 + sum_i G_i e_i (interior efforts nullable).
+  static double reaction_of(const CBBoundary& bd, int pi, const double* G, const double* interior_efforts,
+                            double delta) noexcept PM_NONBLOCKING {
+    double r = bd.Z * delta + bd.R0;
+    if (interior_efforts != nullptr)
+      for (int i = 0; i < pi; ++i) r += G[i] * interior_efforts[i];
+    return r;
+  }
+
+  /// Move the boundary to its end-of-step velocity (trapezoidal displacement).
+  static void advance(CBBoundary& bd, double vb_end) noexcept PM_NONBLOCKING {
+    bd.u_b += 0.5 * bd.T * (bd.v_b + vb_end);
+    bd.v_b = vb_end;
   }
 
   // ---------------------------------------------------------------- per sample
 
   /// After bank().free_pass(ext): free hybrid terms R0 and ftilde for this step.
   void hybrid_free() noexcept PM_NONBLOCKING {
-    v_b_now_ = v_b_;
-    const int b = beta_port();
-    double ext_psi = 0.0;
-    for (int i = 0; i < pi_; ++i) {
-      ext_psi += psi(i) * bank_.external_effort(i);
-      ftilde_[static_cast<std::size_t>(i)] = bank_.flow_free(i) + psi(i) * v_b_;
-    }
-    R0_ = (bank_.flow_free(b) - bank_.flow_now(b)) / T_ + k_bb_ * (u_b_ + 0.5 * T_ * v_b_) - ext_psi;
+    hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
+                 bank_.flow_now_row().data(), ftilde_.data());
   }
 
   /// Apply solved interior efforts (pi_ values, nullable) and the boundary velocity change
@@ -142,7 +213,7 @@ class CBString {
   template <bool Audit = false>
   void apply(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
     apply_modes<Audit>(interior_efforts, delta);
-    advance_boundary(v_b_ + delta);
+    advance_boundary(bd_->v_b + delta);
   }
 
   /// First half of apply(): drive the fixed-interface modes (beta effort -delta / T).
@@ -150,79 +221,95 @@ class CBString {
   void apply_modes(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
     double e[ModalBank<T>::kMaxPorts];
     for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
-    e[pi_] = -delta / T_;
+    e[pi_] = beta_effort(*bd_, delta);
     bank_.template apply<Audit>(e);
   }
 
   /// Second half: move the boundary to its end-of-step velocity. A cluster passes the
   /// host port's actual velocity (times the attachment weight) rather than v_b + delta,
   /// so the string's copy of the boundary state cannot drift from the host by rounding.
-  void advance_boundary(double vb_end) noexcept PM_NONBLOCKING {
-    u_b_ += 0.5 * T_ * (v_b_ + vb_end);
-    v_b_ = vb_end;
-  }
+  void advance_boundary(double vb_end) noexcept PM_NONBLOCKING { advance(*bd_, vb_end); }
 
   /// Force from the host on the boundary over the step, for the solved efforts and delta.
   [[nodiscard]] double reaction(const double* interior_efforts, double delta) const noexcept PM_NONBLOCKING {
-    double r = Z_ * delta + R0_;
-    if (interior_efforts != nullptr)
-      for (int i = 0; i < pi_; ++i) r += G_[static_cast<std::size_t>(i)] * interior_efforts[i];
-    return r;
+    return reaction_of(*bd_, pi_, G_.data(), interior_efforts, delta);
   }
 
   // ---------------------------------------------------------------- queries
 
-  [[nodiscard]] double Z() const noexcept { return Z_; }
-  [[nodiscard]] double R0() const noexcept { return R0_; }
+  [[nodiscard]] double Z() const noexcept { return bd_->Z; }
+  [[nodiscard]] double R0() const noexcept { return bd_->R0; }
   [[nodiscard]] double G(int i) const noexcept { return G_[static_cast<std::size_t>(i)]; }
   [[nodiscard]] double ftilde(int i) const noexcept { return ftilde_[static_cast<std::size_t>(i)]; }
   /// Discrete boundary residual mass M_bb - Y_bb / T [kg] (what Z uses).
-  [[nodiscard]] double residual_mass() const noexcept { return residual_mass_; }
+  [[nodiscard]] double residual_mass() const noexcept { return bd_->residual_mass; }
   /// Schur complement of the Craig-Bampton mass matrix, M_bb - sum_n M_qb,n^2 / m_n [kg]:
   /// the mass the truncated modes leave at the boundary. Positive iff M is positive definite.
-  [[nodiscard]] double schur_mass() const noexcept { return schur_mass_; }
-  [[nodiscard]] double boundary_mass() const noexcept { return m_bb_; }
-  [[nodiscard]] double boundary_stiffness() const noexcept { return k_bb_; }
-  [[nodiscard]] double u_b() const noexcept { return u_b_; }
-  [[nodiscard]] double v_b() const noexcept { return v_b_; }
-  [[nodiscard]] double v_b_start() const noexcept { return v_b_now_; }
+  [[nodiscard]] double schur_mass() const noexcept { return bd_->schur_mass; }
+  [[nodiscard]] double boundary_mass() const noexcept { return bd_->m_bb; }
+  [[nodiscard]] double boundary_stiffness() const noexcept { return bd_->k_bb; }
+  [[nodiscard]] double u_b() const noexcept { return bd_->u_b; }
+  [[nodiscard]] double v_b() const noexcept { return bd_->v_b; }
+  [[nodiscard]] double v_b_start() const noexcept { return bd_->v_b_now; }
 
   /// Interior port flow including the constraint mode, start and end of the step.
-  [[nodiscard]] double flow_now(int i) const noexcept { return bank_.flow_now(i) + psi(i) * v_b_now_; }
-  [[nodiscard]] double flow_end(int i) const noexcept { return bank_.flow_end(i) + psi(i) * v_b_; }
+  [[nodiscard]] double flow_now(int i) const noexcept { return bank_.flow_now(i) + psi(i) * bd_->v_b_now; }
+  [[nodiscard]] double flow_end(int i) const noexcept { return bank_.flow_end(i) + psi(i) * bd_->v_b; }
 
   /// H = 1/2 vhat^T M vhat + 1/2 qhat^T K qhat (ADR-0001 3.2).
   [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+    const CBBoundary& bd = *bd_;
     const double coupling = bank_.flow_end(beta_port());  // sum_n M_qb,n v_n
-    return bank_.energy() + v_b_ * coupling + 0.5 * m_bb_ * v_b_ * v_b_ + 0.5 * k_bb_ * u_b_ * u_b_;
+    return bank_.energy() + bd.v_b * coupling + 0.5 * bd.m_bb * bd.v_b * bd.v_b +
+           0.5 * bd.k_bb * bd.u_b * bd.u_b;
   }
 
   /// Set the boundary displacement u_b [m] and velocity v_b [m/s]. On an attached string
   /// they must equal w times the host port's displacement and velocity (ADR-0001 3.4);
   /// Cluster::sync_boundaries() sets them that way.
   void set_boundary_state(double displacement_m, double velocity_mps) noexcept PM_NONBLOCKING {
-    u_b_ = displacement_m;
-    v_b_ = velocity_mps;
-    v_b_now_ = velocity_mps;
+    bd_->u_b = displacement_m;
+    bd_->v_b = velocity_mps;
+    bd_->v_b_now = velocity_mps;
   }
   /// Boundary at rest (u_b = v_b = 0). On a string attached to a moving host, follow it
   /// with Cluster::sync_boundaries().
   void reset_boundary() noexcept PM_NONBLOCKING { set_boundary_state(0.0, 0.0); }
 
  private:
+  // The Cluster keeps each string's record and G row at hand for its per-sample loops.
+  template <class U>
+  friend class Cluster;
+
+  /// Back to the string's own (zeroed) record, with nothing carved: the start of every init.
+  void reset_storage() noexcept {
+    initialized_ = false;
+    pi_ = 0;
+    psi_ = {};
+    G_ = {};
+    ftilde_ = {};
+    own_ = CBBoundary{};
+    bd_ = &own_;
+    layout_ = nullptr;
+    segment_ = -1;
+  }
+
+  /// The last step of both inits, once the bank and the interior arrays are in place: the
+  /// boundary constants zeroed, the step set and the boundary at rest.
+  void finish_init(int interior_ports, double fs_hz) noexcept {
+    *bd_ = CBBoundary{};
+    bd_->T = 1.0 / fs_hz;
+    pi_ = interior_ports;  // initialized from here on
+    initialized_ = true;
+  }
+
   ModalBank<T> bank_;
   bool initialized_ = false;
   int pi_ = 0;
-  double T_ = 1.0 / 48000.0;
-  double m_bb_ = 0.0;
-  double k_bb_ = 0.0;
-  double schur_mass_ = 0.0;
-  double residual_mass_ = 0.0;
-  double Z_ = 0.0;
-  double R0_ = 0.0;
-  double u_b_ = 0.0;
-  double v_b_ = 0.0;
-  double v_b_now_ = 0.0;
+  CBBoundary own_;
+  CBBoundary* bd_ = &own_;  ///< own_, or the record of a StringLayout segment
+  StringLayout<T>* layout_ = nullptr;
+  int segment_ = -1;
   std::span<double> psi_, G_, ftilde_;
 };
 

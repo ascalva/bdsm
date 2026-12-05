@@ -24,7 +24,7 @@ target_compile_definitions(pm_core PUBLIC
   PM_VERSION_STRING="${PROJECT_VERSION}"
   $<$<BOOL:${PM_DOUBLE}>:PM_DOUBLE=1>
   $<$<BOOL:${PM_EMBEDDED}>:PM_EMBEDDED=1>)
-target_link_libraries(pm_core PRIVATE pm_warnings pm_core_rules PUBLIC pm_sanitizers)
+target_link_libraries(pm_core PRIVATE pm_warnings pm_core_rules PUBLIC pm_sanitizers pm_fp_rules)
 
 if(NOT PM_EMBEDDED)
   # Compile every public header once with the core rules (no exceptions, no RTTI),

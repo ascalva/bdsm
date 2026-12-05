@@ -10,6 +10,13 @@
 //   5. efforts e_S = -C_L^T lambda - C_C^T F, host Delta, string deltas and reactions
 //   6. apply everything; junction states advance with the actual flows
 //
+// Strings whose storage is a StringLayout's run through it: prepare() groups consecutive
+// strings (in cluster order) that sit on consecutive segments of one layout with one port
+// count into runs, and steps 1 and 6 advance a run with one segmented pass (free_run,
+// apply_run) instead of one bank call per string. That is bit-identical to the per-bank path,
+// which every other string takes; under flush-to-zero, up to the sign of zero
+// (string_layout.hpp).
+//
 // All solver math is double; banks run in T. Configuration and prepare() run off the
 // audio thread (or at control rate); step() never allocates.
 
@@ -28,6 +35,7 @@
 #include "pm/la/dense.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/string_layout.hpp"
 #include "pm/rt/arena.hpp"
 
 namespace pm {
@@ -233,6 +241,7 @@ class Cluster {
     const auto mx = max4(P, J, C, H);
     banks_ = arena.alloc<ModalBank<T>*>(B);
     strings_ = arena.alloc<StringSlot>(S);
+    runs_ = arena.alloc<RunSlot>(S);
     ports_ = arena.alloc<PortSlot>(P);
     junctions_ = arena.alloc<JunctionSlot>(J);
     contacts_ = arena.alloc<ContactSlot>(C);
@@ -250,6 +259,7 @@ class Cluster {
     Bc_ = arena.alloc<double>(C * C);
     YH_ = arena.alloc<double>(H * H);
     M_ = arena.alloc<double>(H * H);
+    Mt_ = arena.alloc<double>(H * H);
     MY_ = arena.alloc<double>(H * H);
     ZH_ = arena.alloc<double>(H);
     rhs_h_ = arena.alloc<double>(H);
@@ -422,10 +432,23 @@ class Cluster {
     build_gross_ports();
     if (Status st = factor_junctions(); st != Status::ok) return st;
     build_contact_matrices();
+    build_runs();
     sync_boundaries();
     prepared_ = true;
     return Status::ok;
   }
+
+  /// Testing aid: with false, the next prepare() forms no string run, so every string takes
+  /// the per-bank path, also one whose storage is a StringLayout's (default true). Both paths
+  /// are bit-identical (under flush-to-zero, up to the sign of zero); tests compare them.
+  /// Takes effect at the next prepare().
+  void set_string_runs(bool enabled) noexcept {
+    runs_enabled_ = enabled;
+    prepared_ = false;
+  }
+  /// String runs formed by the last prepare(), and the run of string s (-1: the per-bank path).
+  [[nodiscard]] int string_runs() const noexcept { return n_runs_; }
+  [[nodiscard]] int string_run(int s) const noexcept { return strings_[static_cast<std::size_t>(s)].run; }
 
   /// Put every string's boundary on its host port: v_b = w f_h and u_b = w x_h, the host
   /// port's velocity and displacement times the attachment weight (ADR-0001 3.4 needs
@@ -456,6 +479,7 @@ class Cluster {
   /// Known effort for the next step on a string's interior port.
   void external_string_effort(int string, int port, double e) noexcept PM_NONBLOCKING {
     str_ext_[static_cast<std::size_t>(string) * kMaxBankPorts + static_cast<std::size_t>(port)] += e;
+    string_ext_pending_ = true;
   }
 
   /// One sample. Does nothing (with Audit, leaves an all-zero audit) unless prepare()
@@ -466,7 +490,7 @@ class Cluster {
       if constexpr (Audit) audit_ = ClusterAudit{};
       return;
     }
-    free_phase();
+    free_phase<Audit>();
     host_free_phase();
     solve_phase();
     apply_phase<Audit>();
@@ -537,6 +561,26 @@ class Cluster {
   /// an unattached string it is the force from the fixed support.
   [[nodiscard]] double string_reaction(int s) const noexcept {
     return strings_[static_cast<std::size_t>(s)].reaction;
+  }
+
+  /// Testing aid: the host elimination (ADR-0001 4.2) in the host-port index space,
+  /// 0 .. host_ports() - 1, where each host bank's ports are a block of consecutive indices.
+  /// host_M(a, b) and host_MY(a, b) are M = (I + Y_H Z_H)^-1 and M Y_H from the last
+  /// prepare() (zero across hosts), and host_row(a) the last step's vectors at index a. Tests
+  /// pin the elimination's arithmetic with them (column_update).
+  struct HostRow {
+    double rhs = 0.0;     ///< f_free - f at the host port
+    double r0h = 0.0;     ///< R0H: the free reactions w R0 of the strings on it, summed
+    double ge = 0.0;      ///< solver-port efforts on it (junction, or w G e through a string)
+    double delta0 = 0.0;  ///< (M rhs - MY R0H) at this index
+    double delta = 0.0;   ///< (delta0 + MY ge) at this index
+  };
+  [[nodiscard]] int host_ports() const noexcept { return n_hport_; }
+  [[nodiscard]] double host_M(int a, int b) const noexcept { return M_[hh(a, b)]; }
+  [[nodiscard]] double host_MY(int a, int b) const noexcept { return MY_[hh(a, b)]; }
+  [[nodiscard]] HostRow host_row(int a) const noexcept {
+    const auto i = static_cast<std::size_t>(a);
+    return {rhs_h_[i], R0H_[i], ge_[i], delta0_[i], delta_[i]};
   }
 
 #if !defined(PM_EMBEDDED)
@@ -623,6 +667,7 @@ class Cluster {
     const auto bp = static_cast<std::size_t>(kMaxBankPorts);
     s.template add<ModalBank<T>*>(B);
     s.template add<StringSlot>(S);
+    s.template add<RunSlot>(S);  // at most one run per string
     s.template add<PortSlot>(P);
     s.template add<JunctionSlot>(J);
     s.template add<ContactSlot>(C);
@@ -635,7 +680,7 @@ class Cluster {
     s.template add<double>(J, J);      // A (factored)
     s.template add<double>(C, J, 2);   // W, K
     s.template add<double>(C, C);      // B
-    s.template add<double>(H, H, 3);   // Y_H, M, MY blocks
+    s.template add<double>(H, H, 4);   // Y_H, M, M transposed, MY blocks
     s.template add<double>(H, 1, 6);   // Z_H, rhs, R0H, Delta0, Delta, ge
     s.template add<double>(P, 1, 4);   // phi, f_start, f_end, e_S
     s.template add<double>(J, 1, 3);   // lambda, rhs, frel
@@ -666,6 +711,20 @@ class Cluster {
     int hidx = -1;  // index into host_port_list_ (global), -1 if unattached
     double reaction = 0.0;
     double vb0 = 0.0;  // boundary velocity at the start of the step
+    int run = -1;      // its run (runs_), or -1: the per-bank path (set by prepare)
+    int pi = 0;        // interior ports (set by prepare)
+    // The string's boundary record and G row (set by prepare; valid until the string is
+    // re-initialized, which needs a prepare() anyway).
+    CBBoundary* bd = nullptr;
+    const double* G = nullptr;
+  };
+  /// Consecutive strings on consecutive segments of one StringLayout, with one port count.
+  struct RunSlot {
+    StringLayout<T>* layout = nullptr;
+    int first_string = 0;
+    int count = 0;
+    int first_segment = 0;
+    int ports = 1;  // interior ports + beta, 1..StringLayout::kMaxPorts
   };
   struct PortSlot {
     std::uint8_t kind = 0;  // 0 bank, 1 string
@@ -823,6 +882,7 @@ class Cluster {
       for (int b2 = 0; b2 < n_hport_; ++b2) {
         YH_[hh(a, b2)] = 0.0;
         M_[hh(a, b2)] = 0.0;
+        Mt_[hh(a, b2)] = 0.0;
         MY_[hh(a, b2)] = 0.0;
       }
     }
@@ -863,8 +923,42 @@ class Cluster {
           MY_[hh(hs.first + i, hs.first + j)] = avg;
           MY_[hh(hs.first + j, hs.first + i)] = avg;
         }
+      // M transposed, for the column-by-column products of the per-sample elimination.
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) Mt_[hh(hs.first + j, hs.first + i)] = M_[hh(hs.first + i, hs.first + j)];
     }
     return Status::ok;
+  }
+
+  // String runs: maximal ranges of consecutive strings (in cluster order) whose storage is a
+  // range of consecutive segments of one StringLayout with one port count. A run is advanced
+  // by the layout's run kernels; every other string by its own bank (the per-bank path). With
+  // set_string_runs(false) no run forms.
+  void build_runs() noexcept {
+    n_runs_ = 0;
+    for (int s = 0; s < n_strings_; ++s) {
+      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      ss.run = -1;
+      ss.pi = ss.s->interior_ports();
+      ss.bd = ss.s->bd_;
+      ss.G = ss.s->G_.data();
+      StringLayout<T>* layout = ss.s->layout();
+      const int ports = ss.pi + 1;
+      if (!runs_enabled_ || layout == nullptr || ports > StringLayout<T>::kMaxPorts || !layout->holds(*ss.s))
+        continue;
+      const int seg = ss.s->layout_segment();
+      if (n_runs_ > 0) {
+        RunSlot& r = runs_[static_cast<std::size_t>(n_runs_ - 1)];
+        if (r.layout == layout && r.ports == ports && r.first_string + r.count == s &&
+            r.first_segment + r.count == seg) {
+          ++r.count;
+          ss.run = n_runs_ - 1;
+          continue;
+        }
+      }
+      runs_[static_cast<std::size_t>(n_runs_)] = RunSlot{layout, s, 1, seg, ports};
+      ss.run = n_runs_++;
+    }
   }
 
   // The fallback's gross-work lower bound counts the bank ports whose effort is the solver's
@@ -993,16 +1087,119 @@ class Cluster {
 
   // ---- step phases
 
+  // One column of a host block's matrix-vector products: d[i] += a[i] r, then (in the
+  // two-column form) d[i] -= b[i] r2, for every row i. Restrict-qualified so the rows
+  // vectorize. Each statement is one multiply-add: rounded once where the build contracts it
+  // into a fused multiply-add (clang, whose default -ffp-contract=on contracts within an
+  // expression, on a target with FMA: arm64, or x86-64 built for FMA), and as a rounded product
+  // and then a rounded sum where it does not (GCC: pm_fp_rules gives it -ffp-contract=off; a
+  // target without FMA). The vector and the scalar forms of a statement round alike, so a
+  // row's result does not depend on which rows the compiler vectorizes.
+  static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a,
+                            double r) noexcept PM_NONBLOCKING {
+    for (int i = 0; i < n; ++i) d[i] += a[i] * r;
+  }
+  static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a, double r,
+                            const double* PM_RESTRICT b, double r2) noexcept PM_NONBLOCKING {
+    for (int i = 0; i < n; ++i) {
+      d[i] += a[i] * r;
+      d[i] -= b[i] * r2;
+    }
+  }
+
+  // A string's free reaction loads its host port: R0H += w R0, in string order.
+  void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
+    if (ss.hidx >= 0) R0H_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.bd->R0;
+  }
+
+  // A string's part of the apply phase before its modes move: its boundary velocity change,
+  // its reaction (which loads the host port) and its start-of-step boundary velocity. Returns
+  // the change delta.
+  double string_reaction_step(int s) noexcept PM_NONBLOCKING {
+    StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
+    const double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
+    ss.reaction = CBString<T>::reaction_of(*ss.bd, ss.pi, ss.G, e_int, delta);  // = ss.s->reaction(...)
+    if (ss.hidx >= 0)
+      bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts + static_cast<std::size_t>(ss.host_port)] -=
+          ss.w * ss.reaction;
+    ss.vb0 = ss.bd->v_b;
+    return delta;
+  }
+
+  // A run's passes, dispatched on its port count. An audited step runs the full free pass
+  // (its apply reads dv); otherwise the layout takes what the last apply precomputed. Each
+  // string's R0 loads its host right after its free pass, and its reaction is computed right
+  // before its modes move: the per-bank path's order.
+  template <bool Audit>
+  void run_free(const RunSlot& r) noexcept PM_NONBLOCKING {
+    // Without a pending string effort every interior row of str_ext_ is zero: pass none.
+    const double* ext =
+        string_ext_pending_ ? &str_ext_[static_cast<std::size_t>(r.first_string) * kMaxBankPorts] : nullptr;
+    constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
+    const StringSlot* const slots = &strings_[static_cast<std::size_t>(r.first_string)];
+    const auto done = [this, slots](int i, const CBBoundary&) noexcept PM_NONBLOCKING {
+      add_free_reaction(slots[i]);
+    };
+    switch (r.ports) {
+      case 1:
+        r.layout->template free_run<1, Audit>(r.first_segment, r.count, ext, stride, nullptr, done);
+        break;
+      case 2:
+        r.layout->template free_run<2, Audit>(r.first_segment, r.count, ext, stride, nullptr, done);
+        break;
+      case 3:
+        r.layout->template free_run<3, Audit>(r.first_segment, r.count, ext, stride, nullptr, done);
+        break;
+      default:
+        r.layout->template free_run<4, Audit>(r.first_segment, r.count, ext, stride, nullptr, done);
+        break;
+    }
+  }
+
+  template <bool Audit>
+  void run_apply(const RunSlot& r) noexcept PM_NONBLOCKING {
+    const int s0 = r.first_string;
+    const double* eff = &str_eff_[static_cast<std::size_t>(s0) * kMaxBankPorts];
+    constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
+    const auto delta_of = [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step(s0 + i); };
+    switch (r.ports) {
+      case 1:
+        r.layout->template apply_run<1, Audit>(r.first_segment, r.count, eff, stride, delta_of, nullptr);
+        break;
+      case 2:
+        r.layout->template apply_run<2, Audit>(r.first_segment, r.count, eff, stride, delta_of, nullptr);
+        break;
+      case 3:
+        r.layout->template apply_run<3, Audit>(r.first_segment, r.count, eff, stride, delta_of, nullptr);
+        break;
+      default:
+        r.layout->template apply_run<4, Audit>(r.first_segment, r.count, eff, stride, delta_of, nullptr);
+        break;
+    }
+  }
+
+  template <bool Audit>
   void free_phase() noexcept PM_NONBLOCKING {
     for (int b = 0; b < n_banks_; ++b)
       banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
-    for (int s = 0; s < n_strings_; ++s) {
-      CBString<T>* str = strings_[static_cast<std::size_t>(s)].s;
+    for (int g = 0; g < n_hport_; ++g) R0H_[static_cast<std::size_t>(g)] = 0.0;
+    for (int s = 0; s < n_strings_;) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.run >= 0) {  // a run starts here (runs cover consecutive strings)
+        const RunSlot& r = runs_[static_cast<std::size_t>(ss.run)];
+        run_free<Audit>(r);
+        s += r.count;
+        continue;
+      }
+      CBString<T>* str = ss.s;
       // ext efforts only on interior ports; the beta slot stays zero.
       double* ext = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
       ext[str->beta_port()] = 0.0;
       str->bank().free_pass(ext);
       str->hybrid_free();
+      add_free_reaction(ss);
+      ++s;
     }
     for (int p = 0; p < n_ports_; ++p) {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
@@ -1013,13 +1210,8 @@ class Cluster {
   }
 
   void host_free_phase() noexcept PM_NONBLOCKING {
-    for (int g = 0; g < n_hport_; ++g) {
-      R0H_[static_cast<std::size_t>(g)] = 0.0;
-    }
-    for (int s = 0; s < n_strings_; ++s) {
-      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-      if (ss.hidx >= 0) R0H_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.s->R0();
-    }
+    // R0H, the strings' free reactions on their host ports, was summed in string order by
+    // free_phase.
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
       const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(hs.bank)];
@@ -1027,14 +1219,19 @@ class Cluster {
         const int port = host_port_list_[static_cast<std::size_t>(hs.first + i)];
         rhs_h_[static_cast<std::size_t>(hs.first + i)] = bank.flow_free(port) - bank.flow_now(port);
       }
-      for (int i = 0; i < hs.count; ++i) {
-        double d = 0.0;
-        for (int j = 0; j < hs.count; ++j) {
-          d += M_[hh(hs.first + i, hs.first + j)] * rhs_h_[static_cast<std::size_t>(hs.first + j)];
-          d -= MY_[hh(hs.first + i, hs.first + j)] * R0H_[static_cast<std::size_t>(hs.first + j)];
-        }
-        delta0_[static_cast<std::size_t>(hs.first + i)] = d;
-      }
+      // delta0 = M (f_free - f) - MY R0H, column by column, the rows independent accumulators
+      // (Mt is M transposed; MY is symmetric to the bit). Row i starts at +0.0 and adds its
+      // terms in the order j = 0, 1, ...: for each j, d += M_ij rhs_j, then d -= MY_ij R0H_j,
+      // each one multiply-add as column_update says. tests/cpp/test_cluster.cpp pins this
+      // against a reference sum. It is the arithmetic of a scalar row-by-row loop, not
+      // necessarily that of a compiled one: a compiler may vectorize a row's sum as an ordered
+      // reduction that rounds the products separately (see apply_phase).
+      double* const d = delta0_.data() + hs.first;
+      for (int i = 0; i < hs.count; ++i) d[i] = 0.0;
+      for (int j = 0; j < hs.count; ++j)
+        column_update(hs.count, d, &Mt_[hh(hs.first + j, hs.first)],
+                      rhs_h_[static_cast<std::size_t>(hs.first + j)], &MY_[hh(hs.first + j, hs.first)],
+                      R0H_[static_cast<std::size_t>(hs.first + j)]);
     }
     // Free solver-port flows.
     for (int p = 0; p < n_ports_; ++p) {
@@ -1858,12 +2055,18 @@ class Cluster {
     }
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
-      for (int i = 0; i < hs.count; ++i) {
-        double d = delta0_[static_cast<std::size_t>(hs.first + i)];
-        for (int j = 0; j < hs.count; ++j)
-          d += MY_[hh(hs.first + i, hs.first + j)] * ge_[static_cast<std::size_t>(hs.first + j)];
-        delta_[static_cast<std::size_t>(hs.first + i)] = d;
-      }
+      // delta = delta0 + MY ge, column by column as in host_free_phase: row i starts at
+      // delta0_i and adds d += MY_ij ge_j for j = 0, 1, ... (MY is symmetric to the bit).
+      // Not bit-identical to 9f54c5c, whose row loop clang vectorized for a host with 8 or more
+      // ports (VF 2, interleave 4) as an in-order reduction with the products rounded
+      // separately, where this form fuses each term: with nonzero ge, rows of delta differ in
+      // the last bit (Cluster<double> shows it; in the float renders compared, the cast of the
+      // efforts to float hid it).
+      double* const d = delta_.data() + hs.first;
+      for (int i = 0; i < hs.count; ++i) d[i] = delta0_[static_cast<std::size_t>(hs.first + i)];
+      for (int j = 0; j < hs.count; ++j)
+        column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)],
+                      ge_[static_cast<std::size_t>(hs.first + j)]);
     }
     // Per-bank effort buffers start with solver-port efforts at bank ports.
     // Clear only the slots each component uses.
@@ -1873,7 +2076,7 @@ class Cluster {
     }
     for (int s = 0; s < n_strings_; ++s) {
       double* e = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
-      for (int k = 0, n = strings_[static_cast<std::size_t>(s)].s->interior_ports(); k < n; ++k) e[k] = 0.0;
+      for (int k = 0, n = strings_[static_cast<std::size_t>(s)].pi; k < n; ++k) e[k] = 0.0;
     }
     for (int p = 0; p < n_ports_; ++p) {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
@@ -1884,24 +2087,28 @@ class Cluster {
       else
         str_eff_[static_cast<std::size_t>(ps.owner) * kMaxBankPorts + static_cast<std::size_t>(ps.port)] += e;
     }
-    // Strings: delta, reaction, apply; their reactions load the hosts. Attachment is
-    // decided by hidx (set by prepare), for the reaction and the boundary sync alike.
+    // Strings, in order: delta, reaction, apply; their reactions load the hosts. Attachment is
+    // decided by hidx (set by prepare), for the reaction and the boundary sync alike. A run
+    // does the same for each of its strings (run_apply).
     // Read only by step<true> (maybe_unused: MSVC may flag them in step<false>, C4189).
     [[maybe_unused]] double ext_work = 0.0;
     [[maybe_unused]] double dissipated = 0.0;
     [[maybe_unused]] double gross = 0.0;
-    for (int s = 0; s < n_strings_; ++s) {
-      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-      const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
-      const double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
-      ss.reaction = ss.s->reaction(e_int, delta);
-      if (ss.hidx >= 0)
-        bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
-                  static_cast<std::size_t>(ss.host_port)] -= ss.w * ss.reaction;
-      ss.vb0 = ss.s->v_b();
-      ss.s->template apply_modes<Audit>(e_int, delta);
-      if constexpr (Audit) {
-        const BankStepAudit& au = ss.s->bank().last_audit();
+    for (int s = 0; s < n_strings_;) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.run >= 0) {  // a run starts here
+        const RunSlot& r = runs_[static_cast<std::size_t>(ss.run)];
+        run_apply<Audit>(r);
+        s += r.count;
+        continue;
+      }
+      const double delta = string_reaction_step(s);
+      ss.s->template apply_modes<Audit>(&str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts], delta);
+      ++s;
+    }
+    if constexpr (Audit) {
+      for (int s = 0; s < n_strings_; ++s) {  // in string order, as the per-bank path adds them
+        const BankStepAudit& au = strings_[static_cast<std::size_t>(s)].s->bank().last_audit();
         dissipated += au.dissipated;
         ext_work += au.ext_work;
         gross += au.gross_work;
@@ -1922,7 +2129,7 @@ class Cluster {
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       const double vb1 =
           ss.hidx >= 0 ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port) : 0.0;
-      ss.s->advance_boundary(vb1);
+      CBString<T>::advance(*ss.bd, vb1);  // = ss.s->advance_boundary(vb1)
       if constexpr (Audit) {
         gross += T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(ss.vb0), std::fabs(vb1));
         // External work at interior ports includes the constraint-mode motion psi * vbar_b.
@@ -1993,9 +2200,12 @@ class Cluster {
       double* e = &bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts];
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
     }
-    for (int s = 0; s < n_strings_; ++s) {
-      double* e = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
-      for (int k = 0, n = strings_[static_cast<std::size_t>(s)].s->interior_ports(); k < n; ++k) e[k] = 0.0;
+    if (string_ext_pending_) {
+      for (int s = 0; s < n_strings_; ++s) {
+        double* e = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
+        for (int k = 0, n = strings_[static_cast<std::size_t>(s)].pi; k < n; ++k) e[k] = 0.0;
+      }
+      string_ext_pending_ = false;
     }
     if constexpr (Audit) {
       audit_.dissipated = dissipated + contact_diss;
@@ -2016,6 +2226,8 @@ class Cluster {
     cap_ = Capacity{0, 0, 0, 0, 0, 0, 0};
     n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
     n_hosts_ = n_hport_ = 0;
+    n_runs_ = 0;
+    string_ext_pending_ = false;
     tick_ = 0;
     newton_failures_ = newton_iterations_ = 0;
     contact_sweeps_ = contact_freezes_ = contact_glues_ = contact_unverified_ = 0;
@@ -2023,6 +2235,7 @@ class Cluster {
     audit_ = ClusterAudit{};
     banks_ = {};
     strings_ = {};
+    runs_ = {};
     ports_ = {};
     junctions_ = {};
     contacts_ = {};
@@ -2030,11 +2243,11 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,    &A_,      &W_,      &K_,     &Bc_,
-        &YH_,       &M_,        &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_, &delta_, &ge_,
-        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,   &F_,     &a_c_,
-        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
-        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_};
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,   &A_,       &W_,      &K_,      &Bc_,
+        &Mt_,       &YH_,       &M_,       &MY_,      &ZH_,     &rhs_h_,   &R0H_,    &delta0_, &delta_,
+        &ge_,       &phi_,      &f_start_, &f_end_,   &e_S_,    &lambda_,  &rhs_j_,  &frel_,   &F_,
+        &a_c_,      &ddf_,      &cscr_,    &cg_,      &cg2_,    &cdphi_,   &cdphi2_, &cstep_,  &cjac_,
+        &fz_M_,     &fz_s_,     &fz_q_,    &fz_z_,    &fz_reg_, &fb_best_, &fb_eff_, &scratch_};
     for (std::span<double>* s : doubles) *s = {};
     std::span<int>* const ints[] = {&cidx_, &cpiv_, &clive_, &fz_basic_, &fz_rigid_, &gport_, &iscratch_};
     for (std::span<int>* s : ints) *s = {};
@@ -2045,9 +2258,12 @@ class Cluster {
   double T_ = 1.0 / 48000.0;
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
   int n_hosts_ = 0, n_hport_ = 0;
+  int n_runs_ = 0;
   int tick_ = 0;
   bool initialized_ = false;
   bool prepared_ = false;
+  bool runs_enabled_ = true;         // set_string_runs (a testing aid: not reset by init)
+  bool string_ext_pending_ = false;  // external_string_effort since the last step
   std::uint64_t newton_failures_ = 0;
   std::uint64_t newton_iterations_ = 0;
   std::uint64_t contact_sweeps_ = 0;
@@ -2062,6 +2278,7 @@ class Cluster {
 
   std::span<ModalBank<T>*> banks_;
   std::span<StringSlot> strings_;
+  std::span<RunSlot> runs_;
   std::span<PortSlot> ports_;
   std::span<JunctionSlot> junctions_;
   std::span<ContactSlot> contacts_;
@@ -2069,7 +2286,7 @@ class Cluster {
   std::span<HostSlot> hosts_;
   std::span<int> host_port_list_;
   std::span<double> bank_ext_, bank_eff_, str_ext_, str_eff_;
-  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, M_, MY_;
+  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, M_, Mt_, MY_;
   std::span<double> ZH_, rhs_h_, R0H_, delta0_, delta_, ge_;
   std::span<double> phi_, f_start_, f_end_, e_S_;
   std::span<double> lambda_, rhs_j_, frel_;
