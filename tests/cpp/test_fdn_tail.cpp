@@ -1,0 +1,531 @@
+// FdnTail: the high-band FDN (ADR-0002 5.5, 5.7, 8.3 B21; tests 9.3 item 4).
+//
+// The hidden test "[fdn-measure]" prints the measured numbers behind the bounds below:
+//   test_fdn_tail "[fdn-measure]"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <memory>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/resonators/fdn_tail.hpp"
+#include "pm/rt/arena.hpp"
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr int kL = pm::fdn::kLines;
+
+template <class T>
+struct OwnedFdn {
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::FdnTail<T>> fdn = std::make_unique<pm::FdnTail<T>>();
+  OwnedFdn(const pm::FdnTailParams& p, double fs) {
+    const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+    arena = std::make_unique<pm::HeapArena>(pm::FdnTail<T>::required_bytes(cap));
+    REQUIRE(fdn->init(*arena, cap, fs) == pm::Status::ok);
+    REQUIRE(fdn->configure(p) == pm::Status::ok);
+  }
+};
+
+// Deterministic uniform noise in [-1, 1).
+struct Noise {
+  std::uint64_t s;
+  double next() {
+    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+    return static_cast<double>(s >> 11) * 0x1.0p-52 - 1.0;
+  }
+};
+
+// RBJ band-pass (0 dB peak), transposed direct form II, in double.
+struct Bandpass {
+  double b0 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+  Bandpass(double fc, double q, double fs) {
+    const double w = 2 * kPi * fc / fs, alpha = std::sin(w) / (2 * q), a0 = 1 + alpha;
+    b0 = alpha / a0;
+    b2 = -alpha / a0;
+    a1 = -2 * std::cos(w) / a0;
+    a2 = (1 - alpha) / a0;
+  }
+  double operator()(double x) {
+    const double y = b0 * x + z1;
+    z1 = -a1 * y + z2;
+    z2 = b2 * x - a2 * y;
+    return y;
+  }
+};
+
+// Four identical band-passes in cascade: about -86 dB at fc / 2 with q = 8.
+struct Bandpass4 {
+  Bandpass s[4];
+  Bandpass4(double fc, double q, double fs) : s{{fc, q, fs}, {fc, q, fs}, {fc, q, fs}, {fc, q, fs}} {}
+  double operator()(double x) {
+    for (Bandpass& b : s) x = b(x);
+    return x;
+  }
+};
+
+// The bridge's drive as the test driver builds it: u = sqrt(R) vbar per segment, then the
+// fourth-order high-pass at f_N. R from ADR-0002 5.1 (the stand-in's 377 kg/s).
+template <class T>
+struct TestDriver {
+  pm::FdnDriveHighpass<T> hp;
+  double sqrt_r = std::sqrt(377.0);
+  Noise noise{12345};
+  TestDriver(double f_n, double fs) { REQUIRE(hp.configure(f_n, fs) == pm::Status::ok); }
+  // One frame from segment velocities [m/s]: u_hp (kL values).
+  void frame(const double* vbar, T* u_hp) {
+    T u[kL];
+    for (int i = 0; i < kL; ++i) u[i] = static_cast<T>(sqrt_r * vbar[i]);
+    hp.process(u, u_hp);
+  }
+  // Broadband segment velocities of rms about vrms.
+  void noise_frame(double vrms, T* u_hp) {
+    double v[kL];
+    for (double& x : v) x = vrms * std::sqrt(3.0) * noise.next();
+    frame(v, u_hp);
+  }
+};
+
+// Slope fit of 10 log10(e) against time between from_db and to_db below e[0] (e sampled
+// every `hop` samples): the T60 it implies [s].
+double t60_from_energy(const std::vector<double>& e, int hop, double fs, double from_db, double to_db) {
+  const double e0 = e.front();
+  double sx = 0, sy = 0, sxx = 0, sxy = 0;
+  int n = 0;
+  for (std::size_t k = 0; k < e.size(); ++k) {
+    const double db = 10 * std::log10(e[k] / e0);
+    if (db > from_db) continue;
+    if (db < to_db) break;
+    const double t = static_cast<double>(k) * hop / fs;
+    sx += t;
+    sy += db;
+    sxx += t * t;
+    sxy += t * db;
+    ++n;
+  }
+  if (n < 4) return 0.0;
+  const double slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);  // dB per second
+  return -60.0 / slope;
+}
+
+// T60 at fc measured on the network's stored energy: drive every line with independent
+// noise band-passed at fc until the field is steady, stop, and fit the energy decay from
+// -10 to -60 dB.
+double measured_t60(pm::FdnTail<double>& fdn, double fc) {
+  fdn.clear();
+  const double fs = fdn.fs();
+  int m_max = 0;
+  for (int i = 0; i < kL; ++i) m_max = std::max(m_max, fdn.line_length(i));
+  const double t60 = fdn.target_t60(fc);
+  const int on = std::max(static_cast<int>(4 * t60 * fs), 8 * m_max);
+  std::vector<Bandpass4> bp;
+  for (int i = 0; i < kL; ++i) bp.emplace_back(fc, 8.0, fs);
+  Noise nz{0xfdu + static_cast<std::uint64_t>(fc)};
+  double u[kL];
+  for (int n = 0; n < on; ++n) {
+    for (int i = 0; i < kL; ++i) u[i] = bp[static_cast<std::size_t>(i)](nz.next());
+    fdn.step(u, nullptr);
+  }
+  const int hop = 4;
+  const int off = static_cast<int>(4 * t60 * fs) + 4 * m_max;
+  std::vector<double> e;
+  for (int n = 0; n < off; ++n) {
+    if (n % hop == 0) e.push_back(fdn.energy());
+    for (int i = 0; i < kL; ++i) u[i] = bp[static_cast<std::size_t>(i)](0.0);  // the filters ring out
+    fdn.step(u, nullptr);
+  }
+  return t60_from_energy(e, hop, fs, -10.0, -60.0);
+}
+
+// |x| in units of the rounding an audited step can show: eps_T of the step's scale (gross)
+// plus eps_double of the stored energy e (the double sum over every slot).
+template <class T>
+double rounding_units(double x, double gross, double e) {
+  const auto eps_t = static_cast<double>(std::numeric_limits<T>::epsilon());
+  return std::fabs(x) / (eps_t * gross + std::numeric_limits<double>::epsilon() * e);
+}
+
+bool is_prime(int n) {
+  if (n < 2) return false;
+  for (int d = 2; d * d <= n; ++d)
+    if (n % d == 0) return false;
+  return true;
+}
+
+}  // namespace
+
+TEST_CASE("FdnTail line lengths: distinct primes summing to n fs", "[fdn]") {
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    for (const double n : {0.1318, 0.1920}) {
+      for (const std::uint64_t seed : {1ULL, 2ULL, 77ULL}) {
+        const int total = static_cast<int>(std::lround(n * fs));
+        int m[kL];
+        REQUIRE(pm::fdn::line_lengths(total, 0.3, seed, m) == pm::Status::ok);
+        int sum = 0;
+        for (int i = 0; i < kL; ++i) {
+          CHECK(is_prime(m[i]));
+          for (int j = 0; j < i; ++j) CHECK(m[i] != m[j]);
+          const double mean = total / 16.0;
+          CHECK(m[i] >= 0.8 * mean * 0.7);
+          CHECK(m[i] <= 1.2 * mean * 1.3 + 16);
+          sum += m[i];
+        }
+        CHECK(std::abs(sum - total) <= 2);
+        int again[kL];
+        REQUIRE(pm::fdn::line_lengths(total, 0.3, seed, again) == pm::Status::ok);
+        for (int i = 0; i < kL; ++i) CHECK(again[i] == m[i]);
+      }
+    }
+  }
+  int a[kL], b[kL];
+  REQUIRE(pm::fdn::line_lengths(6326, 0.3, 1, a) == pm::Status::ok);
+  REQUIRE(pm::fdn::line_lengths(6326, 0.3, 2, b) == pm::Status::ok);
+  bool differ = false;
+  for (int i = 0; i < kL; ++i) differ = differ || a[i] != b[i];
+  CHECK(differ);
+  CHECK(pm::fdn::line_lengths(16 * 31, 0.3, 1, a) == pm::Status::invalid_argument);
+  CHECK(pm::fdn::line_lengths(6326, 0.95, 1, a) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("FdnTail configure: the stand-in's delay, taps and refusals", "[fdn]") {
+  pm::FdnTailParams p;  // the stand-in: n = 0.1318 /Hz, eta = 0.02, f_N = 1.5 kHz
+  OwnedFdn<float> o(p, 48000.0);
+  const auto& f = *o.fdn;
+  CHECK(std::abs(f.total_delay() - 6326) <= 2);  // ADR-0002 5.7: 6326 samples at 48 kHz
+  CHECK(std::abs(f.modal_density_per_hz() - 0.1318) < 1e-4);
+  CHECK(f.sections() >= 1);
+  CHECK(f.fit_error() <= p.fit_tolerance);
+  // Taps: unit norm and orthogonal.
+  double n0 = 0, n1 = 0, d01 = 0;
+  for (int i = 0; i < kL; ++i) {
+    n0 += f.mic_tap(0, i) * f.mic_tap(0, i);
+    n1 += f.mic_tap(1, i) * f.mic_tap(1, i);
+    d01 += f.mic_tap(0, i) * f.mic_tap(1, i);
+  }
+  CHECK(n0 == 1.0);
+  CHECK(n1 == 1.0);
+  CHECK(d01 == 0.0);
+
+  pm::HeapArena arena(pm::FdnTail<float>::required_bytes(1000));
+  pm::FdnTail<float> small;
+  CHECK(small.configure(p) == pm::Status::not_ready);
+  REQUIRE(small.init(arena, 1000, 48000.0) == pm::Status::ok);
+  CHECK(small.configure(p) == pm::Status::out_of_memory);  // 6326 samples do not fit in 1000
+  CHECK(!small.configured());
+  float out[2] = {1.0f, 1.0f};
+  small.step(nullptr, out);  // an unconfigured network is silent
+  CHECK(out[0] == 0.0f);
+  CHECK(out[1] == 0.0f);
+  pm::FdnTailParams bad = p;
+  bad.board.modal_density_per_hz = 0.005;  // 240 samples: fewer than 16 x 32
+  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  bad = p;
+  bad.board.loss_factor = -0.1;
+  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  bad = p;
+  bad.board.modal_cutoff_hz = 30000.0;
+  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+  bad = p;
+  bad.sections = pm::fdn::kMaxSections + 1;
+  CHECK(small.configure(bad) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss factor", "[fdn]") {
+  // Line i must pass exp(-pi eta f m_i / fs) per pass (every pole near f then sits at the
+  // radius of decay rate pi eta f). Checked from the stored coefficients on a dense grid.
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    pm::FdnTailParams p;
+    OwnedFdn<float> o(p, fs);
+    const auto& f = *o.fdn;
+    INFO("fs " << fs << " sections " << f.sections() << " fit error " << f.fit_error());
+    CHECK(f.fit_error() <= p.fit_tolerance);
+    const double lo = p.board.modal_cutoff_hz * 2.0 / 3.0, hi = std::min(p.fit_hi_hz, 0.35 * fs);
+    for (int i = 0; i < kL; ++i) {
+      for (int j = 0; j <= 200; ++j) {
+        const double fr = lo * std::pow(hi / lo, j / 200.0);
+        const double got = std::log(f.line_gain(i, fr)), want = std::log(f.target_gain(i, fr));
+        INFO("line " << i << " f " << fr);
+        CHECK(std::fabs(got / want - 1.0) <= p.fit_tolerance + 1e-3);
+      }
+      // Passive everywhere: |H| <= 1 from DC to Nyquist, and lossy at DC.
+      for (int j = 0; j <= 100; ++j) CHECK(f.line_gain(i, 0.5 * fs * j / 100.0) <= 1.0);
+      CHECK(f.line_gain(i, 0.0) < 1.0);
+    }
+  }
+  // A tighter tolerance buys sections; the error follows it (kept a parameter, as the
+  // user asked for the sub-stepping tolerance).
+  pm::FdnTailParams tight;
+  tight.fit_tolerance = 0.02;
+  OwnedFdn<float> o2(tight, 48000.0);
+  pm::FdnTailParams loose;
+  OwnedFdn<float> o5(loose, 48000.0);
+  CHECK(o2.fdn->fit_error() <= 0.02);
+  CHECK(o2.fdn->sections() > o5.fdn->sections());
+}
+
+TEST_CASE("FdnTail fit_loss matches the reference fits", "[fdn]") {
+  // scipy least_squares fits of plain lowpass sections (zeros at Nyquist, a subset of this
+  // model) as the reference: at 48 kHz, band 1-16 kHz, floor 750 Hz, the 8.2 ms line
+  // (c = 3.94) reaches 2.7% with 4 sections, the 11.2 ms line (c = 5.38) 5.0% with 5; at
+  // 96 kHz the 8.2 ms line (c = 7.87) 2.9% with 7. The shelf fit must do at least as well.
+  struct Case {
+    double fs, c;
+    int k;
+    double max_err;
+  };
+  for (const Case& cs :
+       {Case{48000, 3.94, 4, 0.030}, Case{48000, 5.38, 5, 0.053}, Case{96000, 7.87, 7, 0.032}}) {
+    pm::fdn::LossFit fit;
+    const double wf = 2 * kPi * 750 / cs.fs, wl = 2 * kPi * 1000 / cs.fs, wh = 2 * kPi * 16000 / cs.fs;
+    REQUIRE(pm::fdn::fit_loss(cs.c, wf, wl, wh, cs.k, fit) == pm::Status::ok);
+    INFO("fs " << cs.fs << " c " << cs.c << " K " << cs.k << " error " << fit.max_rel_error);
+    CHECK(fit.max_rel_error <= cs.max_err);
+    CHECK(fit.gain <= 1.0);
+    for (int k = 0; k < fit.sections; ++k) {
+      if (k > 0) CHECK(fit.pole[k] >= fit.pole[k - 1]);
+      CHECK(fit.zero[k] > fit.pole[k]);
+    }
+  }
+  pm::fdn::LossFit fit;
+  CHECK(pm::fdn::fit_loss(0.0, 0.1, 0.1, 1.0, 3, fit) == pm::Status::invalid_argument);
+  CHECK(pm::fdn::fit_loss(3.0, 0.1, 1.0, 0.1, 3, fit) == pm::Status::invalid_argument);
+  CHECK(pm::fdn::fit_loss(3.0, 0.1, 0.1, 1.0, 0, fit) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("FdnTail conserves energy with orthogonal feedback and lossless filters", "[fdn]") {
+  pm::FdnTailParams p;
+  p.lossless = true;
+  // Load the lines with a noise burst, then run free: the stored energy stays put. Per
+  // step the change is rounding: of the step's float arithmetic (eps_T times its scale,
+  // FdnAudit::gross) and of the double sum over the 6326 slots (eps_double times E).
+  auto run = [&](auto tag, int steps, double tol_drift) {
+    using T = decltype(tag);
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    REQUIRE(f.sections() == 0);
+    Noise nz{7};
+    T u[kL];
+    for (int n = 0; n < 4000; ++n) {
+      for (T& x : u) x = static_cast<T>(nz.next());
+      f.step(u, nullptr);
+    }
+    const double e0 = f.energy();
+    REQUIRE(e0 > 0.0);
+    double worst = 0.0;
+    for (int n = 0; n < 2000; ++n) {  // audited single steps
+      const double before = f.energy();
+      pm::FdnAudit au;
+      f.process_audited(nullptr, nullptr, nullptr, 1, au);
+      CHECK(au.dissipated == 0.0);
+      CHECK(au.input == 0.0);
+      worst = std::max(worst, rounding_units<T>(f.energy() - before, au.gross, before));
+    }
+    for (int n = 2000; n < steps; n += 1000) f.process(nullptr, nullptr, nullptr, 1000);
+    const double drift = std::fabs(f.energy() - e0) / e0;
+    INFO("drift " << drift << " worst step residual in rounding units " << worst);
+    CHECK(drift <= tol_drift);
+    CHECK(worst <= 64.0);
+  };
+  run(double{}, 200000, 1e-12);
+  run(float{}, 200000, 1e-5);
+}
+
+TEST_CASE("FdnTail energy balance per step: input, coupling, dissipation", "[fdn]") {
+  // Driven by the test driver (sqrt(R) vbar high-passed at f_N), each audited step closes
+  // E+ - E = input + coupling - dissipated to rounding, dissipation is never negative, and
+  // with the drive off the stored energy never grows.
+  auto run = [&](auto tag) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0);
+    T u[kL];
+    double worst = 0.0, worst_growth = 0.0;
+    for (int n = 0; n < 30000; ++n) {
+      const bool driven = n < 20000;
+      if (driven) drv.noise_frame(1e-3, u);
+      const double before = f.energy();
+      pm::FdnAudit au;
+      f.process_audited(driven ? u : nullptr, nullptr, nullptr, 1, au);
+      const double after = f.energy();
+      const double resid = (after - before) - (au.input + au.coupling - au.dissipated);
+      worst = std::max(worst, rounding_units<T>(resid, au.gross, before));
+      CHECK(au.dissipated >= 0.0);
+      if (!driven)
+        worst_growth =
+            std::max(worst_growth, rounding_units<T>(std::max(0.0, after - before), au.gross, before));
+    }
+    INFO("worst residual " << worst << ", worst undriven growth " << worst_growth << " (rounding units)");
+    CHECK(worst <= 64.0);
+    CHECK(worst_growth <= 64.0);
+  };
+  run(double{});
+  run(float{});
+}
+TEST_CASE("FdnTail input energy equals the high-passed drive's energy, bit-exact", "[fdn]") {
+  pm::FdnTailParams p;
+  OwnedFdn<float> o(p, 48000.0);
+  auto& f = *o.fdn;
+  TestDriver<float> drv(p.board.modal_cutoff_hz, 48000.0);
+  const double dt = 1.0 / 48000.0;
+  constexpr int kBlock = 256;
+  std::vector<float> drive(static_cast<std::size_t>(kBlock) * kL);
+  double booked = 0.0;  // what the bridge books, frame by frame
+  pm::FdnAudit au;
+  for (int b = 0; b < 8; ++b) {
+    for (int n = 0; n < kBlock; ++n) {
+      float* frame = drive.data() + static_cast<std::ptrdiff_t>(n) * kL;
+      drv.noise_frame(2e-3, frame);
+      booked += pm::FdnTail<float>::drive_energy(frame, dt);
+    }
+    f.process_audited(drive.data(), nullptr, nullptr, kBlock, au);
+    CHECK(au.input == booked);
+  }
+  CHECK(booked > 0.0);
+}
+
+TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]") {
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    pm::FdnDriveHighpass<float> hp;
+    REQUIRE(hp.configure(1500.0, fs) == pm::Status::ok);
+    for (int j = 1; j <= 100; ++j) {
+      const double fr = 750.0 * j / 100.0;
+      CHECK(20 * std::log10(hp.magnitude(fr)) <= -24.0 + 0.05);
+    }
+    CHECK(std::fabs(20 * std::log10(hp.magnitude(1500.0)) + 3.0103) < 0.01);  // Butterworth corner
+    for (const double fr : {3000.0, 6000.0, 12000.0})
+      CHECK(std::fabs(20 * std::log10(hp.magnitude(fr))) < 0.2);
+    // In the time domain: a sine at f_N / 2 through the float filter, 16 lanes.
+    TestDriver<float> drv(1500.0, fs);
+    double in2 = 0, out2 = 0;
+    const int n_settle = static_cast<int>(0.05 * fs), n_run = static_cast<int>(0.2 * fs);
+    for (int n = 0; n < n_settle + n_run; ++n) {
+      double v[kL];
+      for (int i = 0; i < kL; ++i) v[i] = 1e-3 * std::sin(2 * kPi * 750.0 * n / fs + i);
+      float uhp[kL];
+      drv.frame(v, uhp);
+      if (n >= n_settle)
+        for (int i = 0; i < kL; ++i) {
+          const double ui = drv.sqrt_r * v[i];
+          in2 += ui * ui;
+          out2 += static_cast<double>(uhp[i]) * static_cast<double>(uhp[i]);
+        }
+    }
+    CHECK(10 * std::log10(out2 / in2) <= -20.0);
+  }
+  pm::FdnDriveHighpass<double> bad;
+  CHECK(bad.configure(30000.0, 48000.0) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("FdnTail per-band decay matches T60 = 3 ln 10 / (pi eta f) within 10%", "[fdn]") {
+  // ADR-0002 9.3 item 4 (T60(f) = 2.2 / (eta f): 73, 55, 28 ms at 1.5, 2, 4 kHz). Measured on
+  // the stored energy after a steady narrowband excitation, where the decay spans at least
+  // two passes through the lines; above that the per-pass attenuation test above holds.
+  pm::FdnTailParams p;
+  OwnedFdn<double> o(p, 48000.0);
+  for (const double fc : {1500.0, 2000.0, 3000.0, 4000.0, 6000.0}) {
+    const double t60 = measured_t60(*o.fdn, fc), want = o.fdn->target_t60(fc);
+    INFO("fc " << fc << " T60 " << t60 << " target " << want);
+    CHECK(std::fabs(t60 / want - 1.0) <= 0.10);
+  }
+}
+
+TEST_CASE("FdnTail output is independent of the block size", "[fdn]") {
+  pm::FdnTailParams p;
+  const int frames = 4096;
+  std::vector<float> drive(static_cast<std::size_t>(frames) * kL);
+  {
+    TestDriver<float> drv(1500.0, 48000.0);
+    for (int n = 0; n < frames; ++n)
+      drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * kL);
+  }
+  auto render = [&](const std::vector<int>& blocks, bool audited, bool by_step) {
+    OwnedFdn<float> o(p, 48000.0);
+    std::vector<float> out(2 * static_cast<std::size_t>(frames));
+    int at = 0;
+    std::size_t bi = 0;
+    while (at < frames) {
+      const int len = std::min(blocks[bi++ % blocks.size()], frames - at);
+      const float* d = drive.data() + static_cast<std::ptrdiff_t>(at) * kL;
+      if (by_step) {
+        for (int n = 0; n < len; ++n) {
+          float m[2];
+          o.fdn->step(d + static_cast<std::ptrdiff_t>(n) * kL, m);
+          out[static_cast<std::size_t>(at + n)] = m[0];
+          out[static_cast<std::size_t>(frames + at + n)] = m[1];
+        }
+      } else if (audited) {
+        pm::FdnAudit au;
+        o.fdn->process_audited(d, out.data() + at, out.data() + frames + at, len, au);
+      } else {
+        o.fdn->process(d, out.data() + at, out.data() + frames + at, len);
+      }
+      at += len;
+    }
+    return out;
+  };
+  const std::vector<float> ref = render({frames}, false, false);
+  double level = 0;
+  for (const float v : ref) level = std::max(level, static_cast<double>(std::fabs(v)));
+  CHECK(level > 0.0);
+  for (const int bs : {1, 7, 32, 128, 1024}) CHECK(render({bs}, false, false) == ref);
+  CHECK(render({3, 250, 1, 77, 1024, 5}, false, false) == ref);
+  CHECK(render({64}, true, false) == ref);  // the audit changes nothing
+  CHECK(render({1}, false, true) == ref);   // step() is process() of one frame
+}
+
+TEST_CASE("FdnTail is deterministic for a seed", "[fdn]") {
+  auto render = [](std::uint64_t seed) {
+    pm::FdnTailParams p;
+    p.seed = seed;
+    OwnedFdn<float> o(p, 48000.0);
+    std::vector<float> out(8192);
+    float u[kL] = {};
+    for (int i = 0; i < kL; ++i) u[i] = (i % 3 == 0) ? 1.0f : -0.5f;
+    o.fdn->step(u, nullptr);
+    o.fdn->process(nullptr, out.data(), nullptr, 8192);
+    return out;
+  };
+  CHECK(render(3) == render(3));
+  CHECK(render(3) != render(4));
+}
+
+TEST_CASE("FdnTail coupling term averages out for a broadband drive", "[fdn]") {
+  // The drive's work against the field already in the lines, 2 T y.u, has zero mean when u
+  // is uncorrelated with the drive m_i samples earlier (broadband). Over 2 s of high-passed
+  // noise its sum stays a small fraction of the incident energy.
+  pm::FdnTailParams p;
+  OwnedFdn<double> o(p, 48000.0);
+  TestDriver<double> drv(p.board.modal_cutoff_hz, 48000.0);
+  pm::FdnAudit au;
+  double u[kL];
+  for (int n = 0; n < 96000; ++n) {
+    drv.noise_frame(1e-3, u);
+    o.fdn->process_audited(u, nullptr, nullptr, 1, au);
+  }
+  INFO("coupling / input " << au.coupling / au.input);
+  CHECK(std::fabs(au.coupling) <= 0.03 * au.input);
+}
+
+TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    pm::FdnTailParams p;
+    OwnedFdn<double> o(p, fs);
+    auto& f = *o.fdn;
+    std::printf("fs %.0f: total delay %d (n fs = %.1f), sections %d, fit error %.4f\nlines:", fs,
+                f.total_delay(), p.board.modal_density_per_hz * fs, f.sections(), f.fit_error());
+    for (int i = 0; i < kL; ++i) std::printf(" %d", f.line_length(i));
+    std::printf("\n");
+    for (const double fc : {1500.0, 2000.0, 3000.0, 4000.0, 6000.0, 8000.0, 10000.0, 12000.0}) {
+      const double t60 = measured_t60(f, fc), want = f.target_t60(fc);
+      std::printf("  %6.0f Hz: T60 %.2f ms, target %.2f ms, ratio %.4f\n", fc, 1e3 * t60, 1e3 * want,
+                  t60 / want);
+    }
+  }
+}

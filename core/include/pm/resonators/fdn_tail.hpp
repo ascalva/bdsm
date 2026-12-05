@@ -1,0 +1,478 @@
+#pragma once
+// FdnTail: the board's high band above its modal bank, a 16-line feedback delay network.
+// ADR-0002 5.5, 5.7 and 8.3 B21; DESIGN.md L224.
+//
+// Above f_N the board's modes overlap and the bank stops. The high-band element of each
+// bridge segment absorbs power R vbar^2 there (ADR-0002 5.5); this network carries that
+// energy as the diffuse field's reverberation and radiates it to two virtual microphones.
+// It is one-way: nothing flows back into the bridge.
+//
+// Per sample, with o the 16 line outputs (the oldest samples), u the drive:
+//
+//   x = L(o)            per-line loss filter: a gain g_i <= 1, then K first-order shelf
+//                       sections (DC gain 1, falling to alpha/beta at Nyquist)
+//   y = H x / 4         16 x 16 Sylvester Hadamard: orthogonal, ||y|| = ||x||
+//   w = y + u           one drive per line (an isometric injection)
+//   lines <- w          a value written now is read again m_i samples later
+//   mic_j = c_j . w     two taps; ||c_j|| = 1 by default, orthogonal, signs from the seed
+//
+// Delay. Line lengths are distinct primes spread around n fs / 16 whose sum is n fs to a
+// few samples, so the network's modal density is the board's asymptotic density n.
+//
+// Loss. A field with loss factor eta decays at sigma(f) = pi eta f, T60 = 3 ln 10 / (pi eta
+// f) (the ADR's 2.2 / (eta f)). Line i of length m_i must then attenuate by
+// exp(-sigma m_i / fs) = exp(-c_i w) per pass, c_i = eta m_i / 2, w = 2 pi f / fs: every
+// loop of total length M decays by exp(-sigma M / fs), so every pole near f sits at radius
+// exp(-sigma / fs) (Jot's rule). Below floor_hz the rate is held at sigma(floor_hz) so the
+// network never stores energy forever. The filter of each line is a gain and K sections
+// fitted to that target (log magnitude, relative error) over the fit band; K is the
+// fewest sections that meet fit_tolerance, the same for all lines (one vector loop).
+//
+// A section is the bilinear image of (1 + s/beta) / (1 + s/alpha), beta > alpha (corners
+// prewarped: alpha = tan(pi f_pole / fs)), in transposed direct form II:
+//
+//   y = b0 x + z,  z+ = b1 x + p y,   p = (1 - alpha)/(1 + alpha),  b0 + b1 = 1 - p.
+//
+// Its DC gain is 1, so it is passive exactly with storage P z^2, P = 1 / ((1 - b0)(1 - p)),
+// and dissipates mu (z - (1 - b0) x)^2 per step, mu = (p + b0) / (1 - b0) > 0: the
+// dissipation form vanishes on the DC steady state, which fixes P. beta -> infinity gives
+// the plain bilinear lowpass (zero at Nyquist, P = 2 / (1 - p^2), mu = 1).
+//
+// Energy (state in sqrt(W): a drive u = sqrt(R) vbar carries power u^2):
+//
+//   E = T (sum over all line slots s^2 + sum over sections P z^2)
+//
+// Each step, exactly in exact arithmetic,
+//
+//   E+ - E = T ||u||^2 + 2 T y . u - D,
+//   D = T sum_i [ (1 - g_i^2) o_i^2 + sum_k mu_ik (z_ik - (1 - b0_ik) x_ik)^2 ] >= 0,
+//
+// x_ik the input of section k. T ||u||^2 is the incident drive energy, the number the
+// bridge books (FdnTail::drive_energy, bit-exact). 2 T y . u is the drive's work against
+// the field already in the lines: it averages to zero for a broadband drive and is reported
+// on its own (FdnAudit::coupling).
+//
+// Memory: the delay lines come from an Arena sized at init (max_total_delay samples); every
+// other array is a fixed member. configure() designs the network (not on the audio thread,
+// no allocation); step, process, process_audited, clear and energy never allocate.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "pm/config.hpp"
+#include "pm/fp.hpp"
+#include "pm/rt/arena.hpp"
+
+namespace pm {
+
+/// What the high-band tail needs from the board (ADR-0002 5.1, 5.7).
+struct BoardHighBand {
+  double modal_density_per_hz = 0.1318;  ///< asymptotic modal density n [1/Hz]: total delay n fs
+  double loss_factor = 0.02;             ///< eta: decay rate pi eta f [1/s]
+  double modal_cutoff_hz = 1500.0;       ///< f_N, the top of the board's modal bank
+};
+
+/// Parameters of one FdnTail. Zero means "derived from the board" where stated.
+struct FdnTailParams {
+  BoardHighBand board;
+  double floor_hz = 0.0;        ///< decay rate held at sigma(floor_hz) below it; 0: f_N / 2
+  double fit_lo_hz = 0.0;       ///< loss fit band, low edge; 0: 2 f_N / 3
+  double fit_hi_hz = 16000.0;   ///< loss fit band, high edge; clamped to 0.35 fs
+  double fit_tolerance = 0.05;  ///< max relative error of the per-pass attenuation in the band
+  int sections = 0;             ///< loss sections per line; 0: the fewest meeting fit_tolerance
+  double length_spread = 0.3;   ///< line lengths spread over n fs / 16 (1 +- spread)
+  std::uint64_t seed = 1;       ///< line-length jitter and order, microphone tap signs
+  bool lossless = false;        ///< unit loss filters (energy-conservation tests)
+};
+
+/// Energy terms over the steps of one process_audited call, added to the caller's totals [J].
+/// E+ - E = input + coupling - dissipated, to rounding of the order of gross.
+struct FdnAudit {
+  double input = 0.0;       ///< T ||u||^2 per step: the incident drive energy
+  double coupling = 0.0;    ///< 2 T y . u per step: the drive's work against the field in the lines
+  double dissipated = 0.0;  ///< energy the loss filters absorbed (>= 0)
+  double gross = 0.0;       ///< the scale rounding acts on
+};
+
+namespace fdn {
+
+inline constexpr int kLines = 16;
+inline constexpr int kMics = 2;
+inline constexpr int kMaxSections = 12;
+inline constexpr int kMinMeanLength = 32;  ///< samples per line on average, at least
+
+/// One line's loss filter in the prewarped form the fit uses (W = tan(w/2)):
+/// ln|H(w)| = ln gain - 1/2 sum_k [ln(1 + W^2 / alpha_k^2) - ln(1 + W^2 / beta_k^2)].
+struct LossFit {
+  double gain = 1.0;
+  int sections = 0;
+  double pole[kMaxSections] = {};  ///< alpha_k = tan(pi f_pole / fs), ascending
+  double zero[kMaxSections] = {};  ///< beta_k > alpha_k (huge: a plain lowpass section)
+  double max_rel_error = 0.0;      ///< over the fit band (dense grid), against the target
+};
+
+/// Digital coefficients of the section with prewarped corners alpha < beta:
+/// H(z) = (b0 + b1 z^-1) / (1 - p z^-1).
+struct ShelfCoeffs {
+  double b0 = 1.0, b1 = 0.0, p = 0.0;
+};
+ShelfCoeffs shelf_coeffs(double alpha, double beta) noexcept;
+
+/// Line lengths: distinct primes around total / 16 (1 +- spread, jittered and ordered by
+/// the seed) whose sum is total to within a few samples. invalid_argument if total < 16
+/// kMinMeanLength, spread outside [0, 0.9] or no such set exists.
+Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLines]) noexcept;
+
+/// The per-pass target ln|H| = -c max(w, w_floor) (w in radians per sample).
+double loss_target(double c, double w_floor, double w) noexcept;
+
+/// The fitted model's ln|H(w)|.
+double loss_model(const LossFit& f, double w) noexcept;
+
+/// Fit the gain and `sections` (pole, zero) pairs (1 <= sections <= kMaxSections) to
+/// loss_target over [w_lo, w_hi] (0 < w_lo < w_hi < pi), minimizing the relative error of
+/// ln|H| (projected Levenberg-Marquardt from four plain-lowpass starts, plus `warm`, a fit
+/// with at most `sections` sections whose missing ones start transparent). The gain stays
+/// <= 1 and every zero above its pole, so the filter is passive. invalid_argument on bad
+/// arguments.
+Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
+                const LossFit* warm = nullptr) noexcept;
+
+/// Microphone tap j (0 or 1) of the default set: s_i H(r_j, i) / 4 with seeded signs s and
+/// two distinct Hadamard rows r_0, r_1, so the two taps are orthogonal with unit norm.
+void default_mic_taps(std::uint64_t seed, double (&taps)[kMics][kLines]) noexcept;
+
+/// 16-point fast Walsh-Hadamard transform in place (unnormalized: H v with entries +-1).
+template <class T>
+PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
+  for (int h = 1; h < kLines; h <<= 1) {
+    for (int i = 0; i < kLines; i += 2 * h) {
+      for (int j = i; j < i + h; ++j) {
+        const T a = v[j];
+        const T b = v[j + h];
+        v[j] = a + b;
+        v[j + h] = a - b;
+      }
+    }
+  }
+}
+
+}  // namespace fdn
+
+template <class T>
+class FdnTail {
+ public:
+  static constexpr int kLines = fdn::kLines;
+  static constexpr int kMics = fdn::kMics;
+  static constexpr int kMaxSections = fdn::kMaxSections;
+
+  FdnTail() noexcept = default;
+  FdnTail(const FdnTail&) = delete;
+  FdnTail& operator=(const FdnTail&) = delete;
+
+  static std::size_t required_bytes(int max_total_delay) noexcept {
+    return max_total_delay > 0 ? Arena::bytes_for<T>(static_cast<std::size_t>(max_total_delay)) : 0;
+  }
+
+  /// A delay capacity that holds the network of a board with this modal density at fs_hz:
+  /// n fs rounded up, plus room for the prime lengths' few samples of mismatch.
+  static int capacity_for(double modal_density_per_hz, double fs_hz) noexcept {
+    const double m = std::ceil(modal_density_per_hz * fs_hz);
+    return m > 0.0 && m < 1e8 ? static_cast<int>(m) + 64 : 0;
+  }
+
+  /// Carve the delay store (max_total_delay samples) from the arena. Leaves the network
+  /// unconfigured. invalid_argument for a non-positive capacity or sample rate.
+  Status init(Arena& arena, int max_total_delay, double fs_hz) noexcept {
+    initialized_ = false;
+    configured_ = false;
+    if (!(max_total_delay > 0) || !(fs_hz > 0.0) || !(fs_hz < 1e7)) return Status::invalid_argument;
+    buf_ = arena.alloc<T>(static_cast<std::size_t>(max_total_delay));
+    if (arena.failed() || buf_.empty()) {
+      buf_ = {};
+      return Status::out_of_memory;
+    }
+    capacity_ = max_total_delay;
+    fs_ = fs_hz;
+    dt_ = 1.0 / fs_hz;
+    initialized_ = true;
+    return Status::ok;
+  }
+
+  /// Design the network for p and clear its state: line lengths, loss filters, taps. Not
+  /// for the audio thread (it fits the filters); allocates nothing. On failure the network
+  /// is unconfigured and processes silence. out_of_memory if n fs exceeds the capacity.
+  Status configure(const FdnTailParams& p) noexcept;
+
+  /// Zero every line and section state (energy 0). Bounded work, no allocation.
+  void clear() noexcept PM_NONBLOCKING {
+    if (!initialized_) return;
+    for (T& s : buf_) s = T(0);
+    for (int i = 0; i < kLines; ++i) pos_[i] = 0;
+    for (int k = 0; k < kMaxSections; ++k)
+      for (int i = 0; i < kLines; ++i) z_[k][i] = T(0);
+  }
+
+  /// One sample: u (kLines drives in sqrt(W), nullable for none), out (kMics, nullable).
+  void step(const T* u, T* out) noexcept PM_NONBLOCKING {
+    T m0 = T(0), m1 = T(0);
+    if (configured_) tick<false>(u, m0, m1, nullptr);
+    if (out != nullptr) {
+      out[0] = m0;
+      out[1] = m1;
+    }
+  }
+
+  /// `frames` samples. drive: frames x kLines, interleaved by frame (nullable for none);
+  /// out0, out1: one value per frame each (nullable). Bit-identical to `frames` step() calls.
+  void process(const T* drive, T* out0, T* out1, int frames) noexcept PM_NONBLOCKING {
+    run<false>(drive, out0, out1, frames, nullptr);
+  }
+
+  /// process() plus the energy terms of these steps, added to `audit`.
+  void process_audited(const T* drive, T* out0, T* out1, int frames,
+                       FdnAudit& audit) noexcept PM_NONBLOCKING {
+    run<true>(drive, out0, out1, frames, &audit);
+  }
+
+  /// T ||u||^2 for one frame of kLines drives, summed in lane order in double. The bridge
+  /// books its high-passed drive with this function, so its number and the network's
+  /// FdnAudit::input agree to the bit.
+  static double drive_energy(const T* u, double dt) noexcept PM_NONBLOCKING {
+    double s = 0.0;
+    for (int i = 0; i < kLines; ++i) {
+      const double v = static_cast<double>(u[i]);
+      s += v * v;
+    }
+    return dt * s;
+  }
+
+  /// Stored energy [J]: T (sum of squares over every line slot + section storages).
+  [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
+    if (!configured_) return 0.0;
+    double lines = 0.0;
+    for (int n = 0; n < total_; ++n) {
+      const double v = static_cast<double>(buf_[static_cast<std::size_t>(n)]);
+      lines += v * v;
+    }
+    double sections = 0.0;
+    for (int k = 0; k < sections_; ++k)
+      for (int i = 0; i < kLines; ++i) {
+        const double z = static_cast<double>(z_[k][i]);
+        sections += store_[k][i] * z * z;
+      }
+    return dt_ * (lines + sections);
+  }
+
+  /// Replace microphone tap `mic` (kLines weights, applied to the line inputs w).
+  void set_mic_taps(int mic, const double* taps) noexcept {
+    if (mic < 0 || mic >= kMics || taps == nullptr) return;
+    for (int i = 0; i < kLines; ++i) mic_[mic][i] = static_cast<T>(taps[i]);
+  }
+  [[nodiscard]] double mic_tap(int mic, int line) const noexcept {
+    return static_cast<double>(mic_[mic][line]);
+  }
+
+  [[nodiscard]] bool initialized() const noexcept { return initialized_; }
+  [[nodiscard]] bool configured() const noexcept { return configured_; }
+  [[nodiscard]] double fs() const noexcept { return fs_; }
+  [[nodiscard]] int capacity() const noexcept { return capacity_; }
+  [[nodiscard]] int total_delay() const noexcept { return total_; }
+  [[nodiscard]] int line_length(int i) const noexcept { return len_[i]; }
+  [[nodiscard]] int sections() const noexcept { return sections_; }
+  /// Realized modal density sum m_i / fs [1/Hz] (the loss filters add a little group delay).
+  [[nodiscard]] double modal_density_per_hz() const noexcept { return static_cast<double>(total_) / fs_; }
+  /// Largest relative error of the fitted per-pass attenuation over the fit band (design).
+  [[nodiscard]] double fit_error() const noexcept { return fit_error_; }
+  [[nodiscard]] const FdnTailParams& params() const noexcept { return params_; }
+
+  /// Realized per-pass gain |H_i(e^{jw})| of line i at f_hz, from the stored coefficients.
+  [[nodiscard]] double line_gain(int i, double f_hz) const noexcept;
+  /// The target per-pass gain exp(-pi eta max(f, floor) m_i / fs) of line i.
+  [[nodiscard]] double target_gain(int i, double f_hz) const noexcept;
+  /// Target T60 [s] at f_hz: 3 ln 10 / (pi eta max(f, floor)).
+  [[nodiscard]] double target_t60(double f_hz) const noexcept;
+
+ private:
+  template <bool kAudit>
+  void run(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept PM_NONBLOCKING {
+    for (int n = 0; n < frames; ++n) {
+      T m0 = T(0), m1 = T(0);
+      if (configured_)
+        tick<kAudit>(drive != nullptr ? drive + static_cast<std::ptrdiff_t>(n) * kLines : nullptr, m0, m1,
+                     au);
+      if (out0 != nullptr) out0[n] = m0;
+      if (out1 != nullptr) out1[n] = m1;
+    }
+  }
+
+  template <bool kAudit>
+  PM_ALWAYS_INLINE void tick(const T* PM_RESTRICT u, T& m0, T& m1, FdnAudit* au) noexcept PM_NONBLOCKING {
+    alignas(kCacheLine) T x[kLines];
+    T* PM_RESTRICT buf = buf_.data();
+    for (int i = 0; i < kLines; ++i) x[i] = buf[off_[i] + pos_[i]];
+
+    double diss = 0.0, gross = 0.0;
+    if constexpr (kAudit) {
+      for (int i = 0; i < kLines; ++i) {
+        const double o = static_cast<double>(x[i]);
+        const double g = static_cast<double>(gain_[i]);
+        diss += (1.0 - g * g) * (o * o);
+        gross += o * o;
+      }
+    }
+    for (int i = 0; i < kLines; ++i) x[i] *= gain_[i];
+    for (int k = 0; k < sections_; ++k) {
+      if constexpr (kAudit) {
+        for (int i = 0; i < kLines; ++i) {
+          const double xi = static_cast<double>(x[i]);
+          const double zi = static_cast<double>(z_[k][i]);
+          const double d = zi - dc_[k][i] * xi;
+          diss += mu_[k][i] * (d * d);
+          gross += xi * xi + store_[k][i] * zi * zi;
+        }
+      }
+      for (int i = 0; i < kLines; ++i) {
+        const T y = fmadd(b0_[k][i], x[i], z_[k][i]);
+        z_[k][i] = fmadd(p_[k][i], y, b1_[k][i] * x[i]);
+        x[i] = y;
+      }
+      if constexpr (kAudit) {
+        for (int i = 0; i < kLines; ++i) {
+          const double zi = static_cast<double>(z_[k][i]);
+          gross += store_[k][i] * zi * zi;
+        }
+      }
+    }
+
+    fdn::fwht16(x);
+    for (int i = 0; i < kLines; ++i) x[i] *= T(0.25);
+
+    if constexpr (kAudit) {
+      double in = 0.0, coup = 0.0;
+      if (u != nullptr) {
+        in = drive_energy(u, dt_);
+        for (int i = 0; i < kLines; ++i) {
+          const double ui = static_cast<double>(u[i]);
+          const double yi = static_cast<double>(x[i]);
+          coup += yi * ui;
+          gross += std::fabs(yi * ui);
+        }
+      }
+      au->input += in;
+      au->coupling += 2.0 * dt_ * coup;
+      au->dissipated += dt_ * diss;
+      au->gross += dt_ * gross + in;
+    }
+
+    if (u != nullptr)
+      for (int i = 0; i < kLines; ++i) x[i] += u[i];
+    for (int i = 0; i < kLines; ++i) buf[off_[i] + pos_[i]] = x[i];
+    for (int i = 0; i < kLines; ++i) pos_[i] = pos_[i] + 1 == len_[i] ? 0 : pos_[i] + 1;
+
+    // Taps in four interleaved partial sums (short dependency chains), then a fixed tree.
+    T a0[4] = {T(0), T(0), T(0), T(0)}, a1[4] = {T(0), T(0), T(0), T(0)};
+    for (int i = 0; i < kLines; i += 4)
+      for (int j = 0; j < 4; ++j) {
+        a0[j] = fmadd(mic_[0][i + j], x[i + j], a0[j]);
+        a1[j] = fmadd(mic_[1][i + j], x[i + j], a1[j]);
+      }
+    m0 = (a0[0] + a0[1]) + (a0[2] + a0[3]);
+    m1 = (a1[0] + a1[1]) + (a1[2] + a1[3]);
+
+    if constexpr (kAudit) {
+      double w2 = 0.0;
+      for (int i = 0; i < kLines; ++i) {
+        const double wi = static_cast<double>(x[i]);
+        w2 += wi * wi;
+      }
+      au->gross += dt_ * w2;
+    }
+  }
+
+  std::span<T> buf_;
+  int capacity_ = 0;
+  int total_ = 0;
+  int sections_ = 0;
+  double fs_ = 0.0;
+  double dt_ = 0.0;
+  double fit_error_ = 0.0;
+  bool initialized_ = false;
+  bool configured_ = false;
+  FdnTailParams params_{};
+  double floor_hz_ = 0.0;
+  double eta_ = 0.0;  ///< loss factor the filters realize (0 when lossless)
+
+  alignas(kCacheLine) int len_[kLines] = {};
+  alignas(kCacheLine) int off_[kLines] = {};
+  alignas(kCacheLine) int pos_[kLines] = {};
+  alignas(kCacheLine) T gain_[kLines] = {};
+  alignas(kCacheLine) T b0_[kMaxSections][kLines] = {};
+  alignas(kCacheLine) T b1_[kMaxSections][kLines] = {};
+  alignas(kCacheLine) T p_[kMaxSections][kLines] = {};
+  alignas(kCacheLine) T z_[kMaxSections][kLines] = {};
+  alignas(kCacheLine) T mic_[kMics][kLines] = {};
+  // From the stored coefficients, in double: the section's storage weight P, its
+  // dissipation weight mu and the DC state ratio 1 - b0 (energy and audit only).
+  double store_[kMaxSections][kLines] = {};
+  double mu_[kMaxSections][kLines] = {};
+  double dc_[kMaxSections][kLines] = {};
+};
+
+/// The drive's high-pass at f_N (ADR-0002 5.5, Q6(e)): a fourth-order Butterworth high-pass
+/// per lane (two biquads, transposed direct form II, bilinear with the corner prewarped),
+/// on kLanes drives at once. -24 dB at f_N / 2, -48 dB at f_N / 4. The bridge books the
+/// whole T u^2 of its elements as dissipation and feeds the network this filter's output;
+/// the in-band part leaves as heat.
+template <class T>
+class FdnDriveHighpass {
+ public:
+  static constexpr int kLanes = fdn::kLines;
+
+  /// invalid_argument unless 0 < cutoff_hz < fs_hz / 2. Clears the state.
+  Status configure(double cutoff_hz, double fs_hz) noexcept;
+
+  void clear() noexcept PM_NONBLOCKING {
+    for (int s = 0; s < 2; ++s)
+      for (int i = 0; i < kLanes; ++i) {
+        z1_[s][i] = T(0);
+        z2_[s][i] = T(0);
+      }
+  }
+
+  /// One frame: kLanes inputs to kLanes outputs (may alias).
+  void process(const T* in, T* out) noexcept PM_NONBLOCKING {
+    alignas(kCacheLine) T x[kLanes];
+    for (int i = 0; i < kLanes; ++i) x[i] = in[i];
+    for (int s = 0; s < 2; ++s) {
+      const T b0 = c_[s][0], b1 = c_[s][1], b2 = c_[s][2], a1 = c_[s][3], a2 = c_[s][4];
+      for (int i = 0; i < kLanes; ++i) {
+        const T y = fmadd(b0, x[i], z1_[s][i]);
+        z1_[s][i] = fmadd(b1, x[i], fmadd(-a1, y, z2_[s][i]));
+        z2_[s][i] = fmadd(b2, x[i], -a2 * y);
+        x[i] = y;
+      }
+    }
+    for (int i = 0; i < kLanes; ++i) out[i] = x[i];
+  }
+
+  /// |H(e^{jw})| at f_hz from the stored coefficients.
+  [[nodiscard]] double magnitude(double f_hz) const noexcept;
+  [[nodiscard]] bool configured() const noexcept { return configured_; }
+
+ private:
+  T c_[2][5] = {};  ///< per section: b0, b1, b2, a1, a2 (a0 = 1)
+  alignas(kCacheLine) T z1_[2][kLanes] = {};
+  alignas(kCacheLine) T z2_[2][kLanes] = {};
+  double fs_ = 0.0;
+  bool configured_ = false;
+};
+
+extern template class FdnTail<float>;
+extern template class FdnTail<double>;
+extern template class FdnDriveHighpass<float>;
+extern template class FdnDriveHighpass<double>;
+
+}  // namespace pm

@@ -16,6 +16,7 @@ endfunction()
 
 pm_add_test(test_rt test_rt.cpp)
 pm_add_test(test_modal_bank test_modal_bank.cpp)
+pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
