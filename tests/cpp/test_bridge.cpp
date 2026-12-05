@@ -5,6 +5,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <random>
 #include <span>
@@ -68,6 +69,40 @@ void fill_board(pm::ModalBank<double>& b, int seed = -1) {
                    seed < 0 ? std::sin((n + 1) * 0.41 * (p + 1)) + 0.1 * std::cos(0.7 * n * p) : u(rng));
   }
   b.prepare();
+}
+
+/// The smallest pivot of S = I + Z^1/2 Y Z^1/2 over the loaded host rows (host_Z > 0) with
+/// index in [first, last), from host_Y and host_Z: Gaussian elimination in the cluster's row
+/// order, whose pivots are the Cholesky factor's L_jj^2. Y_H is zero across hosts, so a range
+/// over several hosts gives the smallest of their blocks' pivots. Infinity with no loaded row.
+double smallest_pivot(const pm::Cluster<double>& cl, int first, int last) {
+  std::vector<int> rows;
+  for (int a = first; a < last; ++a)
+    if (cl.host_Z(a) > 0.0) rows.push_back(a);
+  const std::size_t n = rows.size();
+  std::vector<double> s(n * n), zr(n);
+  for (std::size_t i = 0; i < n; ++i) zr[i] = std::sqrt(cl.host_Z(rows[i]));
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j)
+      s[i * n + j] = (i == j ? 1.0 : 0.0) + zr[i] * cl.host_Y(rows[i], rows[j]) * zr[j];
+  double smallest = std::numeric_limits<double>::infinity();
+  for (std::size_t k = 0; k < n; ++k) {
+    const double p = s[k * n + k];
+    smallest = std::min(smallest, p);
+    for (std::size_t i = k + 1; i < n; ++i)
+      for (std::size_t j = k + 1; j < n; ++j) s[i * n + j] -= s[i * n + k] / p * s[k * n + j];
+  }
+  return smallest;
+}
+
+/// A string for the pivot tests (an ideal string on 16 modes).
+std::unique_ptr<pmtest::OwnedString<double>> pivot_string(double f0) {
+  pm::StringPhysics sp = ideal_string(f0, 0.7);
+  sp.max_modes = 16;
+  auto s = std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs);
+  const double pos[1] = {0.13};
+  REQUIRE(pm::configure_cb_string(s->str, sp, pos) == pm::Status::ok);
+  return s;
 }
 
 }  // namespace
@@ -177,6 +212,112 @@ TEST_CASE("the host block factor matches LU, with the rows of Z = 0 last in bank
     worst = std::max(worst, audited_step(cl, prev));
   }
   CHECK(worst < 1e-9);
+}
+
+TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with none, 0 with no factor",
+          "[bridge][host][pivot]") {
+  // The two-axis key's block (v_k, h_k, dense with rocking) on the placeholder board. The
+  // accessor reported min(1, smallest pivot), so 1 for every passive host.
+  {
+    const pm::SyntheticBoardSpec spec;
+    pm::HeapArena arena(pm::SyntheticBoard::required_bytes(spec));
+    pm::SyntheticBoard sb;
+    REQUIRE(sb.init(arena, spec) == pm::Status::ok);
+    const pm::BoardDescription d = sb.description();
+    for (const int note : {60, 96}) {
+      const pm::BridgeKeySpec ks = pm::default_bridge_key(note, kFs, sb.segment_of_note(note));
+      pm::HeapArena karena(pm::BridgeKey<double>::required_bytes(ks, d));
+      auto key = std::make_unique<pm::BridgeKey<double>>();
+      REQUIRE(key->init(karena, ks, d) == pm::Status::ok);
+      const pm::Cluster<double>& cl = key->cluster();
+      const double pivot = smallest_pivot(cl, 0, cl.host_ports());
+      std::printf("[bridge] two-axis key %d: host_min_pivot() %.6f, smallest pivot computed here %.6f\n",
+                  note, cl.host_min_pivot(), pivot);
+      CHECK(pivot > 1.0 + 1e-6);
+      CHECK(std::fabs(cl.host_min_pivot() - pivot) <= 1e-12 * pivot);
+    }
+  }
+  // Two hosts, each with loaded rows (and a row with Z = 0 on the first): the smallest pivot of
+  // both blocks. The second block's light strings put it there.
+  pmtest::OwnedBank<double> board(40, 6, kFs), other(12, 4, kFs);
+  fill_board(board.bank);
+  fill_board(other.bank, 5);
+  {
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 2, .strings = 5, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 5},
+        kFs);
+    pm::Cluster<double>& cl = oc.cluster;
+    CHECK(cl.host_min_pivot() == 0.0);  // no factor before the first build
+    REQUIRE(cl.add_bank(&board.bank) == 0);
+    REQUIRE(cl.add_bank(&other.bank) == 1);
+    std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+    const int banks[5] = {0, 0, 0, 1, 1};
+    const int ports[5] = {4, 1, 2, 3, 0};
+    const double weights[5] = {1.0, 0.7, 0.0, 0.2, 0.15};
+    for (int i = 0; i < 5; ++i) {
+      strings.push_back(pivot_string(98.0 * (1.0 + 0.29 * i)));
+      REQUIRE(cl.add_string(&strings.back()->str, banks[i], ports[i], weights[i]) == i);
+    }
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    REQUIRE(cl.host_ports() == 5);  // host 0: rows 0-1 loaded, row 2 with Z = 0; host 1: rows 3-4
+    const double first = smallest_pivot(cl, 0, 3);
+    const double second = smallest_pivot(cl, 3, 5);
+    std::printf("[bridge] two hosts: host_min_pivot() %.9f, the blocks' smallest pivots %.9f, %.9f\n",
+                cl.host_min_pivot(), first, second);
+    CHECK(second > 1.0 + 1e-6);
+    CHECK(first > second);
+    CHECK(std::fabs(cl.host_min_pivot() - second) <= 1e-12 * second);
+  }
+  // No loaded row: 1. A host whose only row has Z = 0 (a string of weight 0), and no host.
+  for (const int host : {0, -1}) {
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1},
+        kFs);
+    REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
+    auto str = pivot_string(110.0);
+    REQUIRE(oc.cluster.add_string(&str->str, host, 2, 0.0) == 0);
+    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    CHECK(oc.cluster.host_ports() == (host == 0 ? 1 : 0));
+    CHECK(oc.cluster.host_min_pivot() == 1.0);
+  }
+  // A failed build leaves no factor (0), not the previous build's pivot: three loaded rows on a
+  // capacity of two.
+  {
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 3, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 2},
+        kFs);
+    REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
+    std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+    for (int i = 0; i < 3; ++i) strings.push_back(pivot_string(130.0 + 40.0 * i));
+    REQUIRE(oc.cluster.add_string(&strings[0]->str, 0, 0, 1.0) == 0);
+    REQUIRE(oc.cluster.add_string(&strings[1]->str, 0, 3, 1.0) == 1);
+    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    CHECK(oc.cluster.host_min_pivot() > 1.0);
+    REQUIRE(oc.cluster.add_string(&strings[2]->str, 0, 5, 1.0) == 2);
+    CHECK(oc.cluster.prepare() == pm::Status::out_of_memory);
+    CHECK(oc.cluster.host_min_pivot() == 0.0);
+  }
+  // A build the pivot check refuses (an active bank: one mode with y0 < 0, so Y_H is not
+  // positive semidefinite) reports the smallest pivot it reached; one whose factorization
+  // breaks down (S <= 0) reports 0.
+  for (const double s : {0.75, -1.0}) {
+    auto str = pivot_string(110.0);
+    REQUIRE(str->str.prepare() == pm::Status::ok);
+    pmtest::OwnedBank<double> active(1, 1, kFs);
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(80.0, 3.0, 0.05, kFs, c) == pm::Status::ok);
+    c.y0 = (s - 1.0) / str->str.Z();  // S = 1 + Z y0 = s
+    active.bank.set_mode(0, c);
+    active.bank.set_weight(0, 0, 1.0);
+    active.bank.prepare();
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 1, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1},
+        kFs);
+    REQUIRE(oc.cluster.add_bank(&active.bank) == 0);
+    REQUIRE(oc.cluster.add_string(&str->str, 0, 0, 1.0) == 0);
+    CHECK(oc.cluster.prepare() == pm::Status::unstable);
+    CHECK(std::fabs(oc.cluster.host_min_pivot() - (s > 0.0 ? s : 0.0)) <= 1e-12);
+  }
 }
 
 TEST_CASE("rank-one host updates agree with a full rebuild after 1000 random updates",

@@ -687,8 +687,10 @@ class Cluster {
     return strings_[static_cast<std::size_t>(s)].hidx;
   }
   /// Smallest pivot of the loaded blocks' Cholesky factors S = L L^T at the last full build
-  /// (prepare(), or a refresh by update_string_impedances); 1 with no loaded rows. S >= I, so
-  /// it is >= 1 up to rounding (ADR-0002 4.5).
+  /// (prepare(), refresh_hosts(), or a refresh by update_string_impedances); 1 with no loaded
+  /// rows. S >= I, so it is >= 1 up to rounding (ADR-0002 4.5). A build the pivot check refused
+  /// reports the smallest pivot it reached (below 1); 0 before the first build and after one
+  /// that failed otherwise (no factor).
   [[nodiscard]] double host_min_pivot() const noexcept { return host_min_pivot_; }
   /// Rank-one host updates since the last full build (update_string_impedances).
   [[nodiscard]] int host_updates() const noexcept { return host_updates_; }
@@ -976,7 +978,7 @@ class Cluster {
   Status build_hosts() noexcept {
     n_hosts_ = 0;
     host_updates_ = 0;
-    host_min_pivot_ = 1.0;
+    host_min_pivot_ = 0.0;  // no factor until the build succeeds (or a refused pivot: factor_host)
     int used = 0;
     for (int s = 0; s < n_strings_; ++s) strings_[static_cast<std::size_t>(s)].hidx = -1;
     for (int p = 0; p < n_ports_; ++p) ports_[static_cast<std::size_t>(p)].hidx = -1;
@@ -1030,6 +1032,8 @@ class Cluster {
         YH_[hh(a, b2)] = 0.0;
         MY_[hh(a, b2)] = 0.0;
       }
+    double min_pivot = std::numeric_limits<double>::infinity();  // over every loaded block
+    int loaded = 0;
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
       const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(hs.bank)];
@@ -1038,14 +1042,17 @@ class Cluster {
         for (int j = 0; j < hs.count; ++j)
           YH_[hh(f + i, f + j)] = bank.Y0(host_port_list_[static_cast<std::size_t>(f + i)],
                                           host_port_list_[static_cast<std::size_t>(f + j)]);
-      if (Status st = factor_host(hs); st != Status::ok) return st;
+      if (Status st = factor_host(hs, min_pivot); st != Status::ok) return st;
+      loaded += hs.loaded;
     }
+    host_min_pivot_ = loaded > 0 ? min_pivot : 1.0;  // 1: no loaded rows (S is empty, M = I)
     return Status::ok;
   }
 
-  // One host block's M Y_H from its Y_H and Z_H (see build_hosts). Scratch: scratch_ (the
-  // factor), hu_ (Z^1/2 of the loaded rows), rhs_h_ (one column).
-  Status factor_host(const HostSlot& hs) noexcept {
+  // One host block's M Y_H from its Y_H and Z_H (see build_hosts); min_pivot takes the smallest
+  // pivot of its factor. Scratch: scratch_ (the factor), hu_ (Z^1/2 of the loaded rows), rhs_h_
+  // (one column).
+  Status factor_host(const HostSlot& hs, double& min_pivot) noexcept {
     const int f = hs.first;
     const int n = hs.count;
     const int ns = hs.loaded;
@@ -1060,11 +1067,14 @@ class Cluster {
           L[i * ns + j] = sij;
           if (i == j) max_diag = std::fmax(max_diag, sij);
         }
-      if (!la::cholesky_factor(L, ns)) return Status::unstable;
-      double min_pivot = std::numeric_limits<double>::infinity();
-      for (int j = 0; j < ns; ++j) min_pivot = std::fmin(min_pivot, L[j * ns + j] * L[j * ns + j]);
-      host_min_pivot_ = std::fmin(host_min_pivot_, min_pivot);
-      if (!(min_pivot >= 1.0 - kHostPivotSlack * max_diag)) return Status::unstable;  // Y_H not PSD
+      if (!la::cholesky_factor(L, ns)) return Status::unstable;  // a pivot at or below its floor
+      double block_min = std::numeric_limits<double>::infinity();
+      for (int j = 0; j < ns; ++j) block_min = std::fmin(block_min, L[j * ns + j] * L[j * ns + j]);
+      min_pivot = std::fmin(min_pivot, block_min);
+      if (!(block_min >= 1.0 - kHostPivotSlack * max_diag)) {  // Y_H not PSD
+        host_min_pivot_ = min_pivot;
+        return Status::unstable;
+      }
       double* x = rhs_h_.data();
       for (int c = 0; c < n; ++c) {
         for (int i = 0; i < ns; ++i) x[i] = zr[i] * YH_[hh(f + i, f + c)];
@@ -2473,7 +2483,7 @@ class Cluster {
   int n_hosts_ = 0, n_hport_ = 0;
   int host_updates_ = 0;                    // rank-one host updates since the last full build (build_hosts)
   int host_refresh_ = kHostRefreshUpdates;  // set_host_refresh_updates (a testing aid: not reset by init)
-  double host_min_pivot_ = 0.0;  // smallest Cholesky pivot of the last full build (1 with no strings)
+  double host_min_pivot_ = 0.0;             // smallest Cholesky pivot of the last full build (host_min_pivot)
   int n_runs_ = 0;
   int tick_ = 0;
   bool initialized_ = false;
