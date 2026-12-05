@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "pm/fp.hpp"
+
 namespace pm {
 
 /// Largest 14-bit velocity: velocity byte 127 with a CC88 prefix of 127.
@@ -37,7 +39,7 @@ constexpr double velocity_fraction(std::uint16_t v14) noexcept {
 constexpr double smoothstep(double x) noexcept {
   if (!(x > 0.0)) return 0.0;
   if (x >= 1.0) return 1.0;
-  return x * x * (3.0 - 2.0 * x);
+  return x * x * fmadd(-2.0, x, 3.0);
 }
 
 /// Touch curve (B4): u = velocity_fraction(v14), u' = u^gamma,

@@ -55,8 +55,11 @@ to a multiple of 8 (segments start on 32-byte boundaries). The Cluster groups co
 strings with one port count into runs and advances them without per-bank calls: strings
 with one or two ports take one fused pass per sample (this step's apply and the next
 step's free increment, whose sums are reused unless the bank changed), three or four ports
-take two passes. The host elimination runs column by column. GCC builds use
-`-ffp-contract=off` so that equal expressions round equally wherever they are inlined.
+take two passes. The host elimination runs column by column. No compiler contracts
+floating-point operations on its own (`-ffp-contract=off` on every GCC-compatible compiler;
+MSVC does not contract), and the multiply-adds that fuse are explicit (`pm::fmadd`,
+`core/include/pm/fp.hpp`: fused where the target has fast FMA), so equal expressions round
+equally wherever they are inlined, on every compiler.
 `ModalBank::kMaxPorts` is 32 for the two-axis bridge.
 
 - **Equivalence:** bit-identical to the per-bank path, except two cases found by the
@@ -129,6 +132,73 @@ re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_Contro
   routes MIDI through the control layer. Bypass still renders the engine.
 - **Cost:** BM_EngineStub 0.70 / 5.56 / 43.5 us per 128-sample block with 0 / 10 / 88 keys
   (the stub only).
+
+### Floating-point rules: explicit fused multiply-adds — done on `m3/fma`, waiting for review
+
+The layout's five bit-identity tests (non-finite, asleep segment, random scenes, mixed scene,
+flush-to-zero) failed on GitHub's macos-15 runner (AppleClang 17, macos-universal, arm64) from
+step 1, and passed with Apple clang 21, Homebrew clang 23 and GCC 16. Under clang's default
+`-ffp-contract=on` a multiply-add in one expression becomes an `llvm.fmuladd` that the
+optimizer may keep fused or split: the loop vectorizer turns an fmuladd reduction into a vector
+product and an in-order sum, unfused, so one expression could round two ways in two callers.
+Turning contraction off alone cost 21-27% (BM_PianoScaleCluster<float>/230/48 15.8 -> 19.2 us).
+
+- **Fix:** `pm::fmadd` (`core/include/pm/fp.hpp`) is `std::fma` where `<cmath>` reports fast
+  FMA for the type (`FP_FAST_FMAF`, `FP_FAST_FMA`: arm64, x86-64 built for FMA) and
+  `a * b + c` elsewhere (x86-64 without FMA, MSVC). 153 multiply-adds in 14 core files use it,
+  each where Apple clang 21 contracted (with contraction on, no `llvm.fmuladd` is left in the
+  core's -O0 IR): the mode kernels 42, ModalBank 14, simd 2, the Cluster 44 (host elimination,
+  junction and contact solves), CBString 13, the contact law 8, the dense solves 7, StringKey
+  1, and 22 in coefficient design, string modes, tables, control curves and the stub piano.
+  `pm_fp_rules` gives `-ffp-contract=off` to every GCC-compatible compiler (clang-cl through
+  `/clang:`); MSVC's `/fp:precise` has not contracted since Visual Studio 2022.
+- **Output against 98f9b10** (Apple clang 21, release): the audio of string_key_a0, _c4, _c7,
+  _c4 `--hq` and _c4 with a MIDI file is bit-identical, and so is their telemetry except c4's
+  bridge force (max |d| 9.3e-10, 6.3e-11 of its peak: a six-term sum the old optimizer had
+  compiled partly unfused). The piano-scale cluster state after 24000 steps is bit-identical
+  in float (layout, per-bank, two-axis proxy); in double it differs in the last bits (30032 of
+  30188 values, at most 1.4e-17, 9.6e-15 of the peak), where 98f9b10's vectorizer had split
+  reductions of the double instantiation (ModalBank's Y0 and port-displacement sums among
+  them). GCC 16 (-O2) and Homebrew clang 23 (-O3) now give the Apple clang 21 state exactly,
+  float and double; at 98f9b10 GCC 16 differed in every hash.
+  No renders to listen to: the audio does not change.
+- **Tests:** a new test checks the rules (`kFastFma` follows `FP_FAST_FMA*`, a test
+  translation unit does not contract, fmadd fuses exactly where FMA is fast; float and
+  double), and the host-elimination test takes its rounding from `kFastFma`. ctest 164/164;
+  pytest 301 passed, 2 skipped; `scripts/ci_local.sh` gcc 164/164, asan 162/162, rtsan
+  162/162, double 162/162, universal 164/164 and all 11 test binaries under Rosetta; Homebrew
+  clang 23 release with -Werror 162/162 (without fuzz-full).
+- **Open:** only a GitHub run on macos-15 confirms the fix for AppleClang 17 (it holds by
+  construction: no rounding is left to the compiler). ADR-0001's note on the freeze LCP
+  (section 5.4) still gives $w_2 = +1.67\cdot10^{-8}$ "without it (x86_64, or
+  `-ffp-contract=off`)"; arm64 now keeps the fused $w_2 = -9.1\cdot10^{-9}$ under
+  `-ffp-contract=off` (the test still ends at the repeated basis there), so it should read
+  "x86-64 without FMA, or MSVC": left for your approval. On Linux, clang does not predefine
+  `__FP_FAST_FMA*` for x86-64, so glibc leaves `FP_FAST_FMA` undefined and a clang build with
+  `-mfma` would not fuse (no build uses `-mfma`).
+
+Benchmarks (release, M2 Pro, 8 interleaved rounds at 0.5 s, load 2.0-2.6; median):
+
+| Benchmark | 98f9b10 | m3/fma |
+| --- | --- | --- |
+| BM_PianoScaleCluster<float>/230/48 | 15.62 us | 15.72 us (+0.6%) |
+| BM_PianoScaleClusterPerBank<float>/230/48 | 36.05 us | 36.10 us (+0.1%) |
+| BM_PianoScaleTwoAxisProxy<float>/230/48 | 17.07 us | 17.15 us (+0.5%) |
+| BM_ModalBank<float>/16/2 | 19.05 ns | 18.85 ns (-1.0%) |
+| BM_ModalBank<float>/96/2 | 50.08 ns | 49.04 ns (-2.1%) |
+| BM_JunctionCluster<float>/16/300/48 | 1679 ns | 1662 ns (-1.0%) |
+| BM_ContactSolveWarm | 54.91 ns | 55.40 ns (+0.9%) |
+| BM_StringKey/1/0 | 9844 ns | 9722 ns (-1.2%) |
+| BM_StringKey/3/0 | 22.55 us | 22.82 us (+1.2%) |
+
+Every difference is inside the rounds' spread (2-6%), and an earlier 12-round run at 1 s of
+the same binaries put PianoScaleCluster, PianoScaleClusterPerBank, ModalBank/96/2 and
+JunctionCluster within 0.2%. Over the whole suite (38 benchmarks, 3 rounds) the minima are
+within 2.5%, and a 10-round rerun of the largest differences put them within 0.6%, except two:
+BM_JunctionPrepare<float>/300 is faster, 2.53 -> 2.48 us (-2.0%), and BM_ControlBlock/0
+slower, 1076 -> 1169 ns (+8.6%), though its code (the benchmark loop and
+`ControlLayer::apply`) is the same instructions in both binaries; with 64-byte function and
+loop alignment in both builds it is 1089 -> 1084 ns, so code placement.
 
 **Next, after your review of ADR-0002:** the steps of its section 8.4: the two-axis
 segment system, the host-block rebuild service, dampers, sleep, then the piano builder.

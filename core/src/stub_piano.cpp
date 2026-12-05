@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <numbers>
 
+#include "pm/fp.hpp"
+
 namespace pm::engine {
 
 namespace {
@@ -154,10 +156,10 @@ void StubPiano::render(const float* in_l, const float* in_r, float* out_l, float
           key.step = 0.0;
         }
       }
-      sum[i] += env * s;
-      const double c2 = c * rc - s * rs;
-      const double s2 = s * rc + c * rs;
-      const double g = 1.5 - 0.5 * (c2 * c2 + s2 * s2);  // keeps |phasor| at 1
+      sum[i] = fmadd(env, s, sum[i]);
+      const double c2 = fmadd(c, rc, -(s * rs));
+      const double s2 = fmadd(s, rc, c * rs);
+      const double g = fmadd(-0.5, fmadd(c2, c2, s2 * s2), 1.5);  // keeps |phasor| at 1
       c = c2 * g;
       s = s2 * g;
     }
@@ -168,15 +170,15 @@ void StubPiano::render(const float* in_l, const float* in_r, float* out_l, float
   }
   const bool side = in_l != nullptr && in_r != nullptr;
   for (std::size_t i = 0; i < len; ++i) {
-    gain_ += (gain_target_ - gain_) * smooth_;
+    gain_ = fmadd(gain_target_ - gain_, smooth_, gain_);
     if (std::fabs(gain_target_ - gain_) < kSnap) gain_ = gain_target_;
-    monitor_ += (monitor_target_ - monitor_) * smooth_;
+    monitor_ = fmadd(monitor_target_ - monitor_, smooth_, monitor_);
     if (std::fabs(monitor_target_ - monitor_) < kSnap) monitor_ = monitor_target_;
     double l = sum[i];
     double r = sum[i];
     if (side) {
-      l += monitor_ * static_cast<double>(in_l[i]);
-      r += monitor_ * static_cast<double>(in_r[i]);
+      l = fmadd(monitor_, static_cast<double>(in_l[i]), l);
+      r = fmadd(monitor_, static_cast<double>(in_r[i]), r);
     }
     out_l[i] = static_cast<float>(gain_ * l);
     out_r[i] = static_cast<float>(gain_ * r);

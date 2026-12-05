@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -1264,8 +1265,9 @@ struct ElimRig {
 };
 
 /// Whether this build evaluates `d += a * r` as one fused multiply-add (one rounding) or as a
-/// rounded product and a rounded sum. Cluster::column_update is compiled in this translation
-/// unit with these flags, so its statements are evaluated the same way.
+/// rounded product and a rounded sum. pm_fp_rules turns implicit contraction off, so it is the
+/// second on every compiler; Cluster::column_update writes its terms as pm::fmadd, fused
+/// exactly where pm::kFastFma<double>.
 bool contracts_multiply_add() {
   volatile double vd = -1.0;
   volatile double va = 1.0 + 0x1p-27;
@@ -1333,7 +1335,8 @@ void check_elimination(int H) {
       M_symmetric = M_symmetric && cl.host_M(i, j) == cl.host_M(j, i);
     }
   CHECK_FALSE(M_symmetric);
-  const bool fused = contracts_multiply_add();
+  CHECK_FALSE(contracts_multiply_add());
+  const bool fused = pm::kFastFma<double>;
   const Arithmetic documented{fused};
   const Arithmetic variants[] = {{fused, true, false}, {fused, false, true}, {!fused}};
   bool d0_seen[3] = {}, d_seen[3] = {};
@@ -1379,7 +1382,7 @@ void check_elimination(int H) {
 TEST_CASE("the host elimination adds each row's terms in the documented order and rounding",
           "[cluster][elim]") {
   // Cluster::host_free_phase and apply_phase: column by column, each row in the order
-  // j = 0, 1, ..., each term one multiply-add (fused where the build contracts it).
+  // j = 0, 1, ..., each term one multiply-add (pm::fmadd: fused where the target has fast FMA).
   for (const int H : {3, 8, 16, 32}) {
     check_elimination<float>(H);
     check_elimination<double>(H);

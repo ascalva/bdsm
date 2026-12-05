@@ -13,6 +13,7 @@
 #include <limits>
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/contact.hpp"
 #include "pm/resonators/cb_string.hpp"
@@ -397,7 +398,8 @@ class StringKey {
     if (t.bridge_force != nullptr) {
       const double wh = std::sqrt(spec_.horizontal_admittance_factor);
       double fb = 0.0;
-      for (int s = 0; s < 2 * spec_.unison; ++s) fb -= (s % 2 == 0 ? 1.0 : wh) * cluster_.string_reaction(s);
+      for (int s = 0; s < 2 * spec_.unison; ++s)
+        fb = fmadd(-(s % 2 == 0 ? 1.0 : wh), cluster_.string_reaction(s), fb);
       t.bridge_force[k] = static_cast<float>(fb);
     }
     if (t.pickup != nullptr) t.pickup[k] = static_cast<float>(strings_[0].flow_end(1));
