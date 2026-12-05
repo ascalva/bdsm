@@ -561,6 +561,26 @@ class Cluster {
     return strings_[static_cast<std::size_t>(s)].reaction;
   }
 
+  /// Testing aid: the host elimination (ADR-0001 4.2) in the host-port index space,
+  /// 0 .. host_ports() - 1, where each host bank's ports are a block of consecutive indices.
+  /// host_M(a, b) and host_MY(a, b) are M = (I + Y_H Z_H)^-1 and M Y_H from the last
+  /// prepare() (zero across hosts), and host_row(a) the last step's vectors at index a. Tests
+  /// pin the elimination's arithmetic with them (column_update).
+  struct HostRow {
+    double rhs = 0.0;     ///< f_free - f at the host port
+    double r0h = 0.0;     ///< R0H: the free reactions w R0 of the strings on it, summed
+    double ge = 0.0;      ///< solver-port efforts on it (junction, or w G e through a string)
+    double delta0 = 0.0;  ///< (M rhs - MY R0H) at this index
+    double delta = 0.0;   ///< (delta0 + MY ge) at this index
+  };
+  [[nodiscard]] int host_ports() const noexcept { return n_hport_; }
+  [[nodiscard]] double host_M(int a, int b) const noexcept { return M_[hh(a, b)]; }
+  [[nodiscard]] double host_MY(int a, int b) const noexcept { return MY_[hh(a, b)]; }
+  [[nodiscard]] HostRow host_row(int a) const noexcept {
+    const auto i = static_cast<std::size_t>(a);
+    return {rhs_h_[i], R0H_[i], ge_[i], delta0_[i], delta_[i]};
+  }
+
 #if !defined(PM_EMBEDDED)
   /// Human-readable topology (debugging only; allocates).
   [[nodiscard]] std::string describe() const {
@@ -1067,7 +1087,12 @@ class Cluster {
 
   // One column of a host block's matrix-vector products: d[i] += a[i] r, then (in the
   // two-column form) d[i] -= b[i] r2, for every row i. Restrict-qualified so the rows
-  // vectorize; each row's own sequence of operations is that of a row-by-row loop.
+  // vectorize. Each statement is one multiply-add: rounded once where the build contracts it
+  // into a fused multiply-add (clang, whose default -ffp-contract=on contracts within an
+  // expression, on a target with FMA: arm64, or x86-64 built for FMA), and as a rounded product
+  // and then a rounded sum where it does not (GCC: pm_fp_rules gives it -ffp-contract=off; a
+  // target without FMA). The vector and the scalar forms of a statement round alike, so a
+  // row's result does not depend on which rows the compiler vectorizes.
   static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a,
                             double r) noexcept PM_NONBLOCKING {
     for (int i = 0; i < n; ++i) d[i] += a[i] * r;
@@ -1192,10 +1217,13 @@ class Cluster {
         const int port = host_port_list_[static_cast<std::size_t>(hs.first + i)];
         rhs_h_[static_cast<std::size_t>(hs.first + i)] = bank.flow_free(port) - bank.flow_now(port);
       }
-      // delta0 = M (f_free - f) - MY R0H, column by column: each row still adds its terms in
-      // the order j = 0, 1, ... (M term, then MY term), so the sums are the row-by-row ones bit
-      // for bit, and the rows are independent accumulators (Mt is M transposed; MY is
-      // symmetric to the bit).
+      // delta0 = M (f_free - f) - MY R0H, column by column, the rows independent accumulators
+      // (Mt is M transposed; MY is symmetric to the bit). Row i starts at +0.0 and adds its
+      // terms in the order j = 0, 1, ...: for each j, d += M_ij rhs_j, then d -= MY_ij R0H_j,
+      // each one multiply-add as column_update says. tests/cpp/test_cluster.cpp pins this
+      // against a reference sum. It is the arithmetic of a scalar row-by-row loop, not
+      // necessarily that of a compiled one: a compiler may vectorize a row's sum as an ordered
+      // reduction that rounds the products separately (see apply_phase).
       double* const d = delta0_.data() + hs.first;
       for (int i = 0; i < hs.count; ++i) d[i] = 0.0;
       for (int j = 0; j < hs.count; ++j)
@@ -2025,8 +2053,13 @@ class Cluster {
     }
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
-      // delta = delta0 + MY ge, column by column (rows in the order j = 0, 1, ...; MY is
-      // symmetric to the bit), as in host_free_phase.
+      // delta = delta0 + MY ge, column by column as in host_free_phase: row i starts at
+      // delta0_i and adds d += MY_ij ge_j for j = 0, 1, ... (MY is symmetric to the bit).
+      // Not bit-identical to 9f54c5c, whose row loop clang vectorized for a host with 8 or more
+      // ports (VF 2, interleave 4) as an in-order reduction with the products rounded
+      // separately, where this form fuses each term: with nonzero ge, rows of delta differ in
+      // the last bit (Cluster<double> shows it; in the float renders compared, the cast of the
+      // efforts to float hid it).
       double* const d = delta_.data() + hs.first;
       for (int i = 0; i < hs.count; ++i) d[i] = delta0_[static_cast<std::size_t>(hs.first + i)];
       for (int j = 0; j < hs.count; ++j)
