@@ -14,8 +14,10 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/synthetic_board.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
@@ -195,6 +197,124 @@ void bind_key(py::module_& m, const char* name) {
           "A copy of the spec the key was built from; changing it does not change the key");
 }
 
+/// One BridgeKey (ADR-0002 section 4, step A1) on its own synthetic two-axis board, owned by
+/// Python: the key's strings, each polarization on its own row of the note's segment (or
+/// `segment`), the board the placeholder of synthetic_board.hpp with rocking scale s_r. Calls
+/// are serialized as PyStringKey's.
+template <class T>
+class PyBridgeKey {
+ public:
+  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale) {
+    validate_key_spec(key);
+    pm::SyntheticBoardSpec bs;
+    bs.rocking_scale = rocking_scale;
+    const std::size_t board_bytes = pm::SyntheticBoard::required_bytes(bs);
+    if (board_bytes == 0) throw std::invalid_argument("rocking_scale must be finite and >= 0");
+    board_arena_ = std::make_unique<pm::HeapArena>(board_bytes);
+    board_ = std::make_unique<pm::SyntheticBoard>();
+    check(board_->init(*board_arena_, bs), "SyntheticBoard.init");
+    pm::BridgeKeySpec spec{key, segment < 0 ? board_->segment_of_note(key.midi_note) : segment};
+    const pm::BoardDescription d = board_->description();
+    if (const char* field = pm::BridgeKey<T>::invalid_field(spec, d))
+      throw std::invalid_argument(std::string("BridgeKey: ") + field + " is out of range");
+    arena_ = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec, d));
+    key_ = std::make_unique<pm::BridgeKey<T>>();
+    check(key_->init(*arena_, spec, d), "BridgeKey.init");
+    segment_ = spec.segment;
+  }
+
+  bool strike(double speed_mps) {
+    return locked([speed_mps](pm::BridgeKey<T>& k) { return k.strike(speed_mps); });
+  }
+  bool strike_velocity(double midi_velocity) {
+    return locked([midi_velocity](pm::BridgeKey<T>& k) { return k.strike_velocity(midi_velocity); });
+  }
+
+  /// Render n samples: {"out": volume velocity x output_gain, "vertical", "horizontal" (the
+  /// segment's velocities), "volume", "force"} as float32, plus "balance_error" with audit.
+  py::dict render(int n, bool audit) {
+    if (n < 0) throw std::invalid_argument("n must be >= 0");
+    py::dict result;
+    py::array_t<float> out(n), vertical(n), horizontal(n), volume(n), force(n);
+    pm::BridgeKeyTelemetry tel;
+    tel.vertical = vertical.mutable_data();
+    tel.horizontal = horizontal.mutable_data();
+    tel.volume = volume.mutable_data();
+    tel.force = force.mutable_data();
+    if (audit) {
+      py::array_t<double> balance(n);
+      tel.balance_error = balance.mutable_data();
+      result["balance_error"] = balance;
+    }
+    float* const out_data = out.mutable_data();
+    {
+      py::gil_scoped_release release;
+      const std::lock_guard<std::mutex> lock(mutex_);
+      pm::DenormalGuard guard;
+      if (audit)
+        key_->template process<true>(out_data, n, &tel);
+      else
+        key_->template process<false>(out_data, n, &tel);
+    }
+    result["out"] = out;
+    result["vertical"] = vertical;
+    result["horizontal"] = horizontal;
+    result["volume"] = volume;
+    result["force"] = force;
+    return result;
+  }
+
+  [[nodiscard]] double max_balance_error() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.max_balance_error(); });
+  }
+  [[nodiscard]] double energy() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.energy(); });
+  }
+  [[nodiscard]] int segment() const { return segment_; }
+  [[nodiscard]] int board_modes() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.bridge().board().modes(); });
+  }
+
+ private:
+  template <class F>
+  auto locked(F&& f) {
+    py::gil_scoped_release release;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::forward<F>(f)(*key_);
+  }
+  template <class F>
+  auto locked(F&& f) const {
+    py::gil_scoped_release release;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::forward<F>(f)(std::as_const(*key_));
+  }
+
+  std::unique_ptr<pm::HeapArena> board_arena_;
+  std::unique_ptr<pm::SyntheticBoard> board_;
+  std::unique_ptr<pm::HeapArena> arena_;
+  std::unique_ptr<pm::BridgeKey<T>> key_;
+  int segment_ = 0;
+  mutable std::mutex mutex_;
+};
+
+template <class T>
+void bind_bridge_key(py::module_& m, const char* name) {
+  py::class_<PyBridgeKey<T>>(m, name,
+                             "One piano key on a two-axis bridge segment of the synthetic placeholder board\n"
+                             "(ADR-0002 section 4): each polarization on its own row, rocking couples them")
+      .def(py::init<const pm::StringKeySpec&, int, double>(), py::arg("spec"), py::arg("segment") = -1,
+           py::arg("rocking_scale") = 1.0,
+           "Build the key and its board. segment -1: the note's segment. Raises ValueError naming an\n"
+           "out-of-range field, RuntimeError if init fails")
+      .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
+      .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
+      .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false)
+      .def_property_readonly("max_balance_error", &PyBridgeKey<T>::max_balance_error)
+      .def_property_readonly("energy", &PyBridgeKey<T>::energy)
+      .def_property_readonly("segment", &PyBridgeKey<T>::segment)
+      .def_property_readonly("board_modes", &PyBridgeKey<T>::board_modes);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(pmcore, m) {
@@ -283,15 +403,27 @@ PYBIND11_MODULE(pmcore, m) {
   m.def("default_piano_key", &pm::default_piano_key, py::arg("midi_note"), py::arg("fs") = 48000.0,
         "Placeholder per-key defaults (strings, hammer, lumped board)");
   m.def("midi_note_hz", &pm::midi_note_hz, py::arg("midi_note"), py::arg("a4_hz") = 440.0);
+  m.def(
+      "default_bridge_key",
+      [](int midi_note, double fs) { return pm::default_bridge_key(midi_note, fs, 0).key; },
+      py::arg("midi_note"), py::arg("fs") = 48000.0,
+      "default_piano_key with the two-axis defaults (ADR-0002 Q5): polarization detune 0.0, signed\n"
+      "horizontal_fraction +0.05");
+  m.def("hammer_tilt_rad", &pm::hammer_tilt_rad, py::arg("horizontal_fraction"),
+        "The hammer's tilt sign(h) atan2(|h|, 1 - |h|) [rad] (ADR-0002 4.3)");
 
   if constexpr (std::is_same_v<pm::sample_t, double>) {
     // PM_DOUBLE build: the audio-path key is the double key. pybind11 refuses to register
     // one C++ type twice, so register it once and alias the second name.
     bind_key<double>(m, "StringKeyD");
     m.attr("StringKey") = m.attr("StringKeyD");
+    bind_bridge_key<double>(m, "BridgeKeyD");
+    m.attr("BridgeKey") = m.attr("BridgeKeyD");
   } else {
     bind_key<pm::sample_t>(m, "StringKey");
     bind_key<double>(m, "StringKeyD");
+    bind_bridge_key<pm::sample_t>(m, "BridgeKey");
+    bind_bridge_key<double>(m, "BridgeKeyD");
   }
 
   m.def(
