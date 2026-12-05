@@ -26,6 +26,7 @@
 #include "pm/engine/piano_params.hpp"
 #include "pm/engine/stub_piano.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/resonators/fdn_tail.hpp"
 #include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -366,6 +367,58 @@ TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, sette
   CHECK(rec.n_frames == kTotal / pm::kControlPeriod + kBlock / pm::kControlPeriod);
   CHECK(flood->overflow_count() == 1);
   CHECK(flood_rec.n_throws == 300);
+}
+
+// The high-band FDN (ADR-0002 I6) and its drive high-pass on the audio path: blocks with and
+// without a drive and outputs, audited blocks, single steps, the energy readout and clear().
+// configure() is a design step, not audio-path code, but allocates nothing either.
+TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt][T5][fdn]") {
+  const double fs = 48000.0;
+  pm::FdnTailParams p;
+  const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
+  pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap));
+  auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
+  REQUIRE(fdn->init(arena, cap, fs) == pm::Status::ok);
+  pm::FdnDriveHighpass<pm::sample_t> hp;
+  constexpr int kLines = pm::fdn::kLines, kBlock = 128;
+  std::vector<pm::sample_t> drive(static_cast<std::size_t>(kBlock) * kLines), out0(kBlock), out1(kBlock);
+
+  g_allocs = 0;
+  g_watch = true;
+  const pm::Status configured = fdn->configure(p);
+  const pm::Status hp_configured = hp.configure(p.board.modal_cutoff_hz, fs);
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  REQUIRE(configured == pm::Status::ok);
+  REQUIRE(hp_configured == pm::Status::ok);
+
+  g_allocs = 0;
+  g_watch = true;
+  pm::FdnAudit audit;
+  double energy = 0.0;
+  for (int b = 0; b < 200; ++b) {
+    for (int n = 0; n < kBlock; ++n) {
+      pm::sample_t u[kLines];
+      for (int i = 0; i < kLines; ++i)
+        u[i] = static_cast<pm::sample_t>(1e-3 * std::sin(0.37 * (b * kBlock + n) + 1.3 * i));
+      hp.process(u, drive.data() + static_cast<std::ptrdiff_t>(n) * kLines);
+    }
+    if (b % 4 == 0)
+      fdn->process_audited(drive.data(), out0.data(), out1.data(), kBlock, audit);
+    else if (b % 4 == 1)
+      fdn->process(nullptr, out0.data(), nullptr, kBlock);
+    else
+      fdn->process(drive.data(), out0.data(), out1.data(), kBlock);
+    pm::sample_t m[2];
+    fdn->step(drive.data(), m);
+    if (b % 50 == 0) energy += fdn->energy();
+  }
+  fdn->clear();
+  hp.clear();
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(audit.input > 0.0);
+  CHECK(energy > 0.0);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
