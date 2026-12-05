@@ -68,6 +68,10 @@ struct ClusterAudit {
   /// max |f_end - (phi + Yeff e)| / max(|f_end|, |phi|) over solver ports: the solve's
   /// prediction against the banks' actual end-of-step flows (should be rounding level).
   double prediction_error = 0.0;
+  /// The banks' one-port elements' part of `dissipated` (ADR-0002 5.5: D_hb, the bridge's
+  /// high band): the sum over banks, in bank order, of BankStepAudit::element_dissipated, each
+  /// T sum_i u_i^2 over that bank's element drives.
+  double high_band_dissipated = 0.0;
 };
 
 /// Per-contact telemetry for the last step, written from the final forces.
@@ -2298,6 +2302,7 @@ class Cluster {
     [[maybe_unused]] double ext_work = 0.0;
     [[maybe_unused]] double dissipated = 0.0;
     [[maybe_unused]] double gross = 0.0;
+    [[maybe_unused]] double high_band = 0.0;
     for (int s = 0; s < n_strings_;) {
       const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       if (ss.run >= 0) {  // a run starts here
@@ -2325,6 +2330,7 @@ class Cluster {
         dissipated += bank->last_audit().dissipated;
         ext_work += bank->last_audit().ext_work;
         gross += bank->last_audit().gross_work;
+        high_band += bank->last_audit().element_dissipated;
       }
     }
     // Boundaries follow the hosts' actual end-of-step port velocities (no drift between
@@ -2419,6 +2425,7 @@ class Cluster {
       audit_.ext_work = ext_work;
       audit_.constraint_work = constraint_work;
       audit_.gross_work = gross;
+      audit_.high_band_dissipated = high_band;
     }
   }
 

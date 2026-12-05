@@ -18,6 +18,16 @@
 // Memory is struct-of-arrays from an Arena, or storage the caller provides (init(Storage):
 // StringLayout lays many strings' banks out in one contiguous store); the per-sample functions
 // never allocate.
+//
+// One-port elements (ADR-0002 5.3, 5.7): an arena bank may also hold a sparse list of
+// synthetic modes, each with weight 1 on one port and 0 on every other (the bridge's high-band
+// Kelvin-Voigt elements). An element is a mode like any other, advanced by the same delta-form
+// update with the port's effort, so it adds its y0 to Y0(g, g), its velocity to port g's flows
+// and its q to the port's displacement, its energy to energy() and its losses to the audit.
+// Its losses are booked through its drive u = sqrt(c) vbar (c its realized damping, vbar its
+// step-mean velocity, in double): D = T u^2, so the audit's element_dissipated and whatever
+// consumes the drives (the FDN, ADR-0002 5.5) see the same numbers to the bit. The list costs
+// O(elements) per step instead of the dense kernels' O(elements x ports).
 
 #include <cmath>
 #include <cstddef>
@@ -36,11 +46,16 @@ namespace pm {
 
 /// Per-step energy bookkeeping of one bank (filled by apply<true>).
 struct BankStepAudit {
-  double dissipated = 0.0;  ///< T * sum damping * vbar^2 over modes
+  double dissipated = 0.0;  ///< T * sum damping * vbar^2 over modes, plus element_dissipated
   double port_work = 0.0;   ///< T * sum_p e_p * fbar_p, all efforts (external + solved)
   double ext_work = 0.0;    ///< the external-effort part of port_work
-  double gross_work = 0.0;  ///< T * sum_p |e_p| * max|f_p|: the scale rounding acts on
-  double discarded = 0.0;   ///< energy zeroed by going to sleep this step
+  /// T * sum_p |e_p| * max|f_p|, plus T |e_g| max(|v|, |v_free|, |v+|) per one-port element:
+  /// the scale rounding acts on
+  double gross_work = 0.0;
+  double discarded = 0.0;  ///< energy zeroed by going to sleep this step
+  /// The one-port elements' part of `dissipated`: T * sum_i u_i^2 over the element drives
+  /// u_i = sqrt(c_i) vbar_i, summed in element order as s = fmadd(u_i, u_i, s), then times T.
+  double element_dissipated = 0.0;
 };
 
 template <class T>
@@ -55,11 +70,18 @@ class ModalBank {
   ModalBank(const ModalBank&) = delete;
   ModalBank& operator=(const ModalBank&) = delete;
 
-  static std::size_t required_bytes(int modes, int ports) noexcept {
+  /// Most one-port elements an arena bank takes.
+  static constexpr int kMaxElements = 256;
+
+  static std::size_t required_bytes(int modes, int ports, int elements = 0) noexcept {
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
-    return 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) + Arena::bytes_for<double>(p * p) +
-           6 * Arena::bytes_for<double>(p);
+    const auto e = static_cast<std::size_t>(elements > 0 ? elements : 0);
+    std::size_t b = 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) + Arena::bytes_for<double>(p * p) +
+                    6 * Arena::bytes_for<double>(p);
+    if (e > 0)
+      b += 8 * Arena::bytes_for<T>(e) + 2 * Arena::bytes_for<double>(e) + Arena::bytes_for<int>(e);
+    return b;
   }
 
   /// Storage a caller provides for init(const Storage&, ...) instead of an arena: each mode
@@ -87,10 +109,29 @@ class ModalBank {
   /// refuses the bank, a Cluster that already holds it returns not_ready from its next
   /// prepare(), prepare() does nothing, and free_pass, apply and control_tick touch no
   /// memory.
-  Status init(Arena& arena, int modes, int ports, double fs_hz) noexcept {
+  ///
+  /// `elements` (0 to kMaxElements) one-port elements follow the modes (set_element); each
+  /// starts as a unit mass on port 0 with no spring, no damping, no y0 and no state, which
+  /// adds nothing to any flow or to Y0 until set_element configures it.
+  Status init(Arena& arena, int modes, int ports, double fs_hz, int elements = 0) noexcept {
     reset_uninitialized();
-    if (!init_args_ok(modes, ports, fs_hz)) return Status::invalid_argument;
+    if (!init_args_ok(modes, ports, fs_hz) || elements < 0 || elements > kMaxElements)
+      return Status::invalid_argument;
     set_rate(fs_hz);
+    if (elements > 0) {
+      const auto e = static_cast<std::size_t>(elements);
+      eq_ = arena.alloc<T>(e);
+      ev_ = arena.alloc<T>(e);
+      edv_ = arena.alloc<T>(e);
+      edk_ = arena.alloc<T>(e);
+      ecq_ = arena.alloc<T>(e);
+      ey0_ = arena.alloc<T>(e);
+      emass_ = arena.alloc<T>(e);
+      estiff_ = arena.alloc<T>(e);
+      egain_ = arena.alloc<double>(e);
+      eu_ = arena.alloc<double>(e);
+      eport_ = arena.alloc<int>(e);
+    }
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     q_ = arena.alloc<T>(n);
@@ -114,6 +155,8 @@ class ModalBank {
       reset_uninitialized();
       return Status::out_of_memory;
     }
+    ne_ = elements;
+    for (T& m : emass_) m = T(1);
     finish_init(modes, ports);
     return Status::ok;
   }
@@ -196,6 +239,31 @@ class ModalBank {
     touch();
   }
 
+  /// Configure one-port element i (0 <= i < elements()) on `port` with coefficients c (for
+  /// the bridge's high band, design_bilinear_mode). Its state (q, v) is kept: a change of mass
+  /// or stiffness changes its stored energy by element_energy() after minus before, which a
+  /// caller books as parametric work (ADR-0002 5.5). Call prepare() afterwards (Y0 changes),
+  /// and on a Cluster host Cluster::refresh_hosts() before the next step. invalid_argument,
+  /// changing nothing, for a bad index or port, a mass that is not positive and finite, or a
+  /// negative damping, stiffness or y0.
+  Status set_element(int i, int port, const ModeCoeffs& c) noexcept {
+    if (i < 0 || i >= ne_ || port < 0 || port >= p_) return Status::invalid_argument;
+    if (!(c.mass > 0.0) || !std::isfinite(c.mass) || !(c.damping >= 0.0) || !std::isfinite(c.damping) ||
+        !(c.stiffness >= 0.0) || !std::isfinite(c.stiffness) || !(c.y0 >= 0.0) || !std::isfinite(c.y0))
+      return Status::invalid_argument;
+    const auto k = static_cast<std::size_t>(i);
+    eport_[k] = port;
+    edk_[k] = static_cast<T>(c.delta);
+    ecq_[k] = static_cast<T>(c.c_q);
+    ey0_[k] = static_cast<T>(c.y0);
+    emass_[k] = static_cast<T>(c.mass);
+    estiff_[k] = static_cast<T>(c.stiffness);
+    egain_[k] = std::sqrt(c.damping);
+    prepared_ = false;
+    touch();
+    return Status::ok;
+  }
+
   /// Recompute Y0 and the cached start-of-step flows after configuration changes. Does
   /// nothing on a bank that is not initialized() (prepared() stays false).
   void prepare() noexcept {
@@ -212,6 +280,11 @@ class ModalBank {
         Y0_[a * P + b] = s;
         Y0_[b * P + a] = s;
       }
+    }
+    // One-port elements: Y0(g, g) += y0_E, in element order after the dense sum.
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      const auto g = static_cast<std::size_t>(eport_[k]);
+      Y0_[g * P + g] += static_cast<double>(ey0_[k]);
     }
     recompute_flows();
     update_quiet_thresholds();
@@ -338,6 +411,7 @@ class ModalBank {
         free_generic(has_ext);
         break;
     }
+    if (ne_ > 0) free_elements(has_ext);
   }
 
   /// Phase 4: apply the solved efforts (nullable, one per port) and advance the state.
@@ -378,13 +452,19 @@ class ModalBank {
         diss = apply_generic<Audit>(has_e);
         break;
     }
+    [[maybe_unused]] ElementAudit ea;  // read only by the audit
+    if (ne_ > 0) ea = apply_elements<Audit>(has_e);
     // Quiet test, once per step and outside the mode loops: the net effort on each port
     // against that port's threshold.
     if (sleep_energy_ > 0.0)
       for (std::size_t a = 0; a < P; ++a) active_ = active_ || std::fabs(ext_[a] + eff_[a]) > quiet_[a];
-    if constexpr (Audit)
+    if constexpr (Audit) {
       audit_ = step_audit(p_, T_, ext_.data(), eff_.data(), flow_now_.data(), flow_free_.data(),
                           flow_end_.data(), diss);
+      audit_.dissipated += ea.dissipated;
+      audit_.element_dissipated = ea.dissipated;
+      audit_.gross_work += ea.gross;
+    }
   }
 
   /// A step's audit from its port rows (ports entries each) and its dissipation sum diss (in
@@ -462,7 +542,8 @@ class ModalBank {
   [[nodiscard]] std::span<const double> external_effort_row() const noexcept { return ext_; }
   [[nodiscard]] const BankStepAudit& last_audit() const noexcept { return audit_; }
 
-  /// Stored energy sum m/2 (v^2 + Omega^2 q^2), accumulated in double.
+  /// Stored energy sum m/2 (v^2 + Omega^2 q^2), accumulated in double; the one-port elements'
+  /// (element_energy) included, after the modes.
   [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
     double e = 0.0;
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
@@ -470,7 +551,55 @@ class ModalBank {
       const auto qi = static_cast<double>(q_[i]);
       e += fmadd(static_cast<double>(mass_[i]) * vi, vi, static_cast<double>(stiff_[i]) * qi * qi);
     }
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      const auto vk = static_cast<double>(ev_[k]);
+      const auto qk = static_cast<double>(eq_[k]);
+      e += fmadd(static_cast<double>(emass_[k]) * vk, vk, static_cast<double>(estiff_[k]) * qk * qk);
+    }
     return 0.5 * e;
+  }
+
+  // ---------------------------------------------------------------- one-port elements
+
+  [[nodiscard]] int elements() const noexcept { return ne_; }
+  [[nodiscard]] int element_port(int i) const noexcept { return eport_[static_cast<std::size_t>(i)]; }
+  [[nodiscard]] double element_position(int i) const noexcept {
+    return static_cast<double>(eq_[static_cast<std::size_t>(i)]);
+  }
+  [[nodiscard]] double element_velocity(int i) const noexcept {
+    return static_cast<double>(ev_[static_cast<std::size_t>(i)]);
+  }
+  [[nodiscard]] double element_y0(int i) const noexcept {
+    return static_cast<double>(ey0_[static_cast<std::size_t>(i)]);
+  }
+  [[nodiscard]] double element_mass(int i) const noexcept {
+    return static_cast<double>(emass_[static_cast<std::size_t>(i)]);
+  }
+  [[nodiscard]] double element_stiffness(int i) const noexcept {
+    return static_cast<double>(estiff_[static_cast<std::size_t>(i)]);
+  }
+  /// sqrt(c) of element i's realized damping c [sqrt(kg/s)]: its drive per unit step-mean
+  /// velocity.
+  [[nodiscard]] double element_drive_gain(int i) const noexcept { return egain_[static_cast<std::size_t>(i)]; }
+  /// Stored energy of element i, (m v^2 + k q^2) / 2 [J].
+  [[nodiscard]] double element_energy(int i) const noexcept {
+    const auto k = static_cast<std::size_t>(i);
+    const auto vk = static_cast<double>(ev_[k]);
+    const auto qk = static_cast<double>(eq_[k]);
+    return 0.5 * fmadd(static_cast<double>(emass_[k]) * vk, vk, static_cast<double>(estiff_[k]) * qk * qk);
+  }
+  /// Element i's drive of the last apply, u = sqrt(c) vbar [sqrt(W)] with vbar = (v + v+) / 2
+  /// in double: T u^2 is the energy it absorbed in that step (0 while the bank sleeps).
+  [[nodiscard]] double element_drive(int i) const noexcept { return eu_[static_cast<std::size_t>(i)]; }
+  /// Every element's drive of the last apply (elements() entries).
+  [[nodiscard]] std::span<const double> element_drive_row() const noexcept { return eu_; }
+  /// Set one element's state and the cached port flows; wakes a sleeping bank (as set_state).
+  void set_element_state(int i, double q, double v) noexcept PM_NONBLOCKING {
+    eq_[static_cast<std::size_t>(i)] = static_cast<T>(q);
+    ev_[static_cast<std::size_t>(i)] = static_cast<T>(v);
+    asleep_ = false;
+    touch();
+    recompute_flows();
   }
 
   [[nodiscard]] double position(int n) const noexcept {
@@ -480,13 +609,16 @@ class ModalBank {
     return static_cast<double>(v_[static_cast<std::size_t>(n)]);
   }
 
-  /// Displacement at port p, sum_n w_pn q_n, accumulated in double (the flow's integral:
-  /// [m] for a point port). Cluster::sync_boundaries() reads it from host ports.
+  /// Displacement at port p, sum_n w_pn q_n plus the q of the one-port elements on p,
+  /// accumulated in double (the flow's integral: [m] for a point port).
+  /// Cluster::sync_boundaries() reads it from host ports.
   [[nodiscard]] double port_displacement(int p) const noexcept PM_NONBLOCKING {
     const T* w = w_[static_cast<std::size_t>(p)].data();
     double x = 0.0;
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
       x = fmadd(static_cast<double>(w[i]), static_cast<double>(q_[i]), x);
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k)
+      if (eport_[k] == p) x += static_cast<double>(eq_[k]);
     return x;
   }
 
@@ -503,10 +635,14 @@ class ModalBank {
     recompute_flows();
   }
 
-  /// Zero every mode (and the cached flows). On a host, follow it with
-  /// Cluster::sync_boundaries() (see set_state).
+  /// Zero every mode and element (and the cached flows and element drives). On a host, follow
+  /// it with Cluster::sync_boundaries() (see set_state).
   void clear() noexcept PM_NONBLOCKING {
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) q_[i] = v_[i] = dv_[i] = T(0);
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      eq_[k] = ev_[k] = edv_[k] = T(0);
+      eu_[k] = 0.0;
+    }
     touch();
     recompute_flows();
   }
@@ -703,11 +839,64 @@ class ModalBank {
     }
   }
 
+  // ---- one-port elements: the sparse list after the dense modes (ADR-0002 5.7)
+
+  struct ElementAudit {
+    double dissipated = 0.0;  // T sum u^2
+    double gross = 0.0;       // T sum (|ext_g| + |eff_g|) max(|v|, |v_free|, |v+|)
+  };
+
+  // Free increment of every element (the dense modes' increment_kernel with weight 1 on its
+  // port, the external effort folded in as add_efforts does), added to its port's flow_free.
+  void free_elements(bool has_ext) noexcept PM_NONBLOCKING {
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      const auto g = static_cast<std::size_t>(eport_[k]);
+      T d = -fmadd(ecq_[k], fmadd(half_T_, ev_[k], eq_[k]), edk_[k] * ev_[k]);
+      if (has_ext) d = fmadd(ey0_[k], static_cast<T>(ext_[g]), d);
+      edv_[k] = d;
+      flow_free_[g] += static_cast<double>(d);
+    }
+  }
+
+  // Apply the port efforts to every element, advance it (update_kernel's form), add its end
+  // velocity to its port's flow_end and write its drive u = sqrt(c) vbar.
+  template <bool Audit>
+  ElementAudit apply_elements(bool has_e) noexcept PM_NONBLOCKING {
+    ElementAudit au;
+    double s = 0.0;
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      const auto g = static_cast<std::size_t>(eport_[k]);
+      const T v0 = ev_[k];
+      T d = edv_[k];
+      [[maybe_unused]] const T vfree = v0 + d;  // read only by the audit
+      if (has_e) d = fmadd(ey0_[k], static_cast<T>(eff_[g]), d);
+      const T v1 = v0 + d;
+      eq_[k] = fmadd(half_T_, v0 + v1, eq_[k]);
+      ev_[k] = v1;
+      flow_end_[g] += static_cast<double>(v1);
+      const double u = egain_[k] * (0.5 * (static_cast<double>(v0) + static_cast<double>(v1)));
+      eu_[k] = u;
+      if constexpr (Audit) {
+        s = fmadd(u, u, s);
+        const double vmax = std::fmax(std::fabs(static_cast<double>(v0)),
+                                      std::fmax(std::fabs(static_cast<double>(vfree)), std::fabs(static_cast<double>(v1))));
+        au.gross = fmadd(T_ * (std::fabs(ext_[g]) + std::fabs(eff_[g])), vmax, au.gross);
+      }
+    }
+    au.dissipated = T_ * s;
+    return au;
+  }
+
   void recompute_flows() noexcept PM_NONBLOCKING {
     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
       const double f = static_cast<double>(simd::dot(w_[a].data(), v_.data(), static_cast<std::size_t>(n_)));
       flow_end_[a] = f;
       flow_now_[a] = f;
+    }
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      const auto g = static_cast<std::size_t>(eport_[k]);
+      flow_end_[g] += static_cast<double>(ev_[k]);
+      flow_now_[g] = flow_end_[g];
     }
   }
 
@@ -762,6 +951,12 @@ class ModalBank {
     std::span<double>* const port_arrays[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
                                               &ext_, &eff_,      &quiet_};
     for (std::span<double>* s : port_arrays) *s = {};
+    ne_ = 0;
+    std::span<T>* const element_arrays[] = {&eq_, &ev_, &edv_, &edk_, &ecq_, &ey0_, &emass_, &estiff_};
+    for (std::span<T>* s : element_arrays) *s = {};
+    egain_ = {};
+    eu_ = {};
+    eport_ = {};
     audit_ = BankStepAudit{};
     fresh_ = nullptr;
     quiet_override_ = 0;
@@ -805,6 +1000,11 @@ class ModalBank {
   std::span<T> q_, v_, dv_, dk_, cq_, y0_, mass_, stiff_, diss_;
   std::span<T> w_[kMaxPorts];
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
+  // one-port elements (ADR-0002 5.3): state, coefficients, drive gain sqrt(c), last drive, port
+  int ne_ = 0;
+  std::span<T> eq_, ev_, edv_, edk_, ecq_, ey0_, emass_, estiff_;
+  std::span<double> egain_, eu_;
+  std::span<int> eport_;
   BankStepAudit audit_;
   std::uint8_t* fresh_ = nullptr;  ///< Storage::fresh: cleared on every change (touch)
   bool prepared_ = false;
