@@ -1,6 +1,7 @@
-// T4: stability fuzz. Random scenes (banks with 1-16 ports, rigid bodies, Craig-Bampton
-// strings on hosts, rigid and spring-damper junctions, Hunt-Crossley contacts, random
-// impulses), 1 s each. Pass: no NaN or Inf, and stored energy bounded by the initial energy
+// T4: stability fuzz. Random scenes (banks with 1-16 ports, a few with 17-32, rigid bodies,
+// one-port damped elements on banks (ADR-0002 5.3: bilinear Kelvin-Voigt modes, some lossless),
+// Craig-Bampton strings on hosts, rigid and spring-damper junctions, Hunt-Crossley contacts,
+// random impulses), 1 s each. Pass: no NaN or Inf, and stored energy bounded by the initial energy
 // plus the input work at every step,
 //
 //   E_k - E_0 - W_k - sum_{j<=k, impulse} min(|r_j|, cap S_j)
@@ -125,6 +126,8 @@ struct FuzzStats {
   std::uint64_t unconverged_steps = 0;
   std::uint64_t bad_contact_states = 0;  // inactive contacts with F != 0 or converged false
   int max_bank_ports = 0;
+  int banks_with_elements = 0;
+  int elements = 0;
 };
 
 template <class T>
@@ -148,7 +151,9 @@ double log_uniform(std::mt19937_64& rng, double lo, double hi) {
 }
 
 constexpr int kMaxFuzzBanks = 4;
-constexpr int kMaxFuzzPorts = 16;  // of ModalBank::kMaxPorts (32): the generic kernels (P > 4) run too
+constexpr int kMaxFuzzPorts = 32;     // ModalBank::kMaxPorts: the generic kernels (P > 4) run too
+constexpr int kCommonFuzzPorts = 16;  // most banks draw 1-16 ports; about 8% draw 17-32
+constexpr int kMaxFuzzElements = 4;   // one-port elements per bank (half the banks have some)
 constexpr int kMaxFuzzStrings = 3;
 constexpr int kMaxFuzzContacts = 3;
 
@@ -157,13 +162,20 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s)
   std::mt19937_64 rng(seed);
   std::uniform_real_distribution<double> uni(0.0, 1.0);
   auto irand = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+  // Wide banks and one-port elements draw from their own stream, so the rest of a scene draws
+  // as it did before they existed (a wide bank's extra weights excepted).
+  std::mt19937_64 erng(seed ^ 0x5DEECE66DULL);
+  auto eirand = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(erng); };
 
   const int n_banks = irand(1, kMaxFuzzBanks);
   for (int b = 0; b < n_banks; ++b) {
     const bool rigid = uni(rng) < 0.15;
     const int modes = rigid ? 1 : irand(1, 24);
-    const int ports = irand(1, kMaxFuzzPorts);
-    auto ob = std::make_unique<pmtest::OwnedBank<T>>(modes, ports, fs);
+    int ports = irand(1, kCommonFuzzPorts);
+    if (std::uniform_real_distribution<double>(0.0, 1.0)(erng) < 0.08)
+      ports = eirand(kCommonFuzzPorts + 1, kMaxFuzzPorts);
+    const int elements = eirand(0, 1) == 0 ? 0 : eirand(1, kMaxFuzzElements);
+    auto ob = std::make_unique<pmtest::OwnedBank<T>>(modes, ports, fs, elements);
     for (int n = 0; n < modes; ++n) {
       pm::ModeCoeffs c;
       const double mass = log_uniform(rng, 1e-4, 10.0);
@@ -178,6 +190,16 @@ bool build_scene(Scene<T>& sc, std::uint64_t seed, double fs, double duration_s)
       if (st != pm::Status::ok) return false;
       ob->bank.set_mode(n, c);
       for (int p = 0; p < ports; ++p) ob->bank.set_weight(p, n, 2.0 * uni(rng) - 1.0);
+    }
+    for (int i = 0; i < elements; ++i) {
+      // R from 1 to 3000 kg/s (10% lossless), k_c from 1e3 to 1e8 N/m (10% none), m_c from
+      // 0.1 to 100 g: from a soft, nearly free mass to the bridge's stiff high-band element.
+      const double R = log_uniform(erng, 1.0, 3000.0) * (eirand(0, 9) == 0 ? 0.0 : 1.0);
+      const double k = log_uniform(erng, 1e3, 1e8) * (eirand(0, 9) == 0 ? 0.0 : 1.0);
+      const double m = log_uniform(erng, 1e-4, 0.1);
+      pm::ModeCoeffs c;
+      if (pm::design_bilinear_mode(m, R, k, fs, c) != pm::Status::ok) return false;
+      if (ob->bank.set_element(i, eirand(0, ports - 1), c) != pm::Status::ok) return false;
     }
     ob->bank.prepare();
     sc.banks.push_back(std::move(ob));
@@ -306,7 +328,11 @@ void run_scene(Scene<T>& sc, double fs, double duration_s, FuzzStats& st, std::u
   bool finite = true;
   double worst_ratio = 0.0;
   double worst_passivity = 0.0;
-  for (const auto& b : sc.banks) st.max_bank_ports = std::max(st.max_bank_ports, b->bank.ports());
+  for (const auto& b : sc.banks) {
+    st.max_bank_ports = std::max(st.max_bank_ports, b->bank.ports());
+    st.elements += b->bank.elements();
+    if (b->bank.elements() > 0) ++st.banks_with_elements;
+  }
   for (int k = 0; k < steps && finite; ++k) {
     bool impulse = false;
     for (const auto& in : sc.inputs) {
@@ -398,13 +424,16 @@ TEST_CASE("T4 stability fuzz, float audio path", "[fuzz][T4]") {
                     << " non-finite, " << st.energy_violations << " energy violations, worst energy excess "
                     << st.worst_energy_ratio << " of the bound (seed " << st.worst_energy_seed << "), "
                     << st.contact_steps << " active contact steps, " << st.newton_failures
-                    << " Newton failures, up to " << st.max_bank_ports << " ports per bank");
+                    << " Newton failures, up to " << st.max_bank_ports << " ports per bank, " << st.elements
+                    << " one-port elements on " << st.banks_with_elements << " banks");
   CHECK(st.nonfinite == 0);
   CHECK(st.energy_violations == 0);
   CHECK(st.negative_dissipation_steps == 0);
   CHECK(st.bad_contact_states == 0);
   CHECK(st.rejected < n / 5);
-  if (st.scenes >= 50) CHECK(st.max_bank_ports > 4);  // the generic kernels (P > 4) ran
+  if (st.scenes >= 50) CHECK(st.max_bank_ports > 4);                 // the generic kernels (P > 4) ran
+  if (st.scenes >= 50) CHECK(st.max_bank_ports > kCommonFuzzPorts);  // and wide banks
+  if (st.scenes >= 50) CHECK(st.banks_with_elements > 0);
 }
 
 TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity", "[fuzz][T4]") {
@@ -417,7 +446,8 @@ TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity
                      << st.worst_passivity << " (seed " << st.worst_passivity_seed << "), "
                      << st.unconverged_steps << " steps with an unconverged contact, " << st.newton_failures
                      << " Newton failures, " << st.contact_steps
-                     << " active contact steps, worst dissipation " << st.worst_dissipation);
+                     << " active contact steps, worst dissipation " << st.worst_dissipation << ", "
+                     << st.elements << " one-port elements on " << st.banks_with_elements << " banks");
   CHECK(st.nonfinite == 0);
   CHECK(st.energy_violations == 0);
   CHECK(st.negative_dissipation_steps == 0);
