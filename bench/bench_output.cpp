@@ -1,8 +1,9 @@
 // Output stage: the safety limiter (pm/output/safety_limiter.hpp). One iteration is one stereo
 // 128-sample block, copied in from fixed source blocks (as the instrument renders a new block)
-// and limited in place one channel at a time, as the engine facade does; the two 512-byte
-// copies are part of the time. items_per_second counts samples per channel (128 per
-// iteration); over_share is the share of the samples above the knee.
+// and limited in place one channel at a time, as the engine facade does: out of line, with the
+// block length a run-time value and the statistics kept. The two 512-byte copies are part of
+// the time. items_per_second counts samples per channel (128 per iteration); over_share is the
+// share of the samples above the knee.
 //   /0  every sample at or below the knee (the usual case: one scan, nothing written)
 //   /1  a sine on each channel peaking at +3 dBFS: 56% of the samples above the knee
 //   /2  every sample above the knee: noise with magnitudes from +1 to +12 dBFS
@@ -13,7 +14,16 @@
 
 #include <benchmark/benchmark.h>
 
+#include "pm/config.hpp"
 #include "pm/output/safety_limiter.hpp"
+
+namespace {
+// The facade calls the limiter out of line with a run-time length. Inlined into the loop with
+// a constant 128, the compiler unrolls the scan instead of vectorizing it, and with fixed
+// sources and unread statistics it may hoist or drop work: the wrapper, the escaped sources
+// and the escaped limiter prevent all three.
+PM_NOINLINE void limit_block(pm::output::SafetyLimiter& lim, float* x, int n) noexcept { lim.process(x, n); }
+}  // namespace
 
 static void BM_SafetyLimiter(benchmark::State& state) {
   constexpr int kBlock = 128;
@@ -42,11 +52,15 @@ static void BM_SafetyLimiter(benchmark::State& state) {
   pm::output::SafetyLimiter lim;
   std::array<float, kBlock> l{};
   std::array<float, kBlock> r{};
+  int n = kBlock;
+  benchmark::DoNotOptimize(n);
+  benchmark::DoNotOptimize(src_l.data());
+  benchmark::DoNotOptimize(src_r.data());
   for (auto _ : state) {
     l = src_l;
     r = src_r;
-    lim.process(l.data(), kBlock);
-    lim.process(r.data(), kBlock);
+    limit_block(lim, l.data(), n);
+    limit_block(lim, r.data(), n);
     benchmark::DoNotOptimize(l.data());
     benchmark::DoNotOptimize(r.data());
     benchmark::ClobberMemory();

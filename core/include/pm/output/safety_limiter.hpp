@@ -65,7 +65,10 @@ struct LimiterConfig {
 struct LimiterStats {
   std::uint64_t over_knee = 0;  ///< samples above the knee, the non-finite ones included
   std::uint64_t nonfinite = 0;  ///< +-inf samples (now +-ceiling) and NaN samples (now 0)
-  float peak_in = 0.0F;         ///< largest |x| of the samples that were not NaN (inf after an inf)
+  /// Largest |x| over the knee (NaN aside; inf after an inf), 0 if none: the input's peak
+  /// whenever over_knee > 0. With over_knee == 0 the output is the input, so its peak is the
+  /// output's.
+  float peak_over = 0.0F;
 };
 
 class SafetyLimiter {
@@ -116,23 +119,24 @@ class SafetyLimiter {
   /// n samples in place (nothing for a null x or n <= 0); the statistics accumulate.
   void process(float* x, int n) noexcept PM_NONBLOCKING {
     if (x == nullptr || n <= 0) return;
-    // One pass finds the block's peak and counts its samples above the knee (NaN counts): it
-    // vectorizes, and a block with none ends here, untouched.
-    float peak = 0.0F;
+    // One pass counts the samples above the knee (NaN counts). It has no loop-carried chain
+    // but the count, so it vectorizes, and a block with none ends here, untouched.
+    const float knee = knee_;
     int over_n = 0;
+    for (int i = 0; i < n; ++i) over_n += std::fabs(x[i]) <= knee ? 0 : 1;
+    if (over_n == 0) return;
+    std::uint64_t nonfinite = 0;
+    float peak = stats_.peak_over;
     for (int i = 0; i < n; ++i) {
       const float a = std::fabs(x[i]);
+      if (a <= knee) continue;
+      nonfinite += std::isfinite(a) ? 0 : 1;
       peak = std::fmax(peak, a);  // ignores NaN
-      over_n += a <= knee_ ? 0 : 1;
-    }
-    stats_.peak_in = std::fmax(stats_.peak_in, peak);
-    if (over_n == 0) return;
-    stats_.over_knee += static_cast<std::uint64_t>(over_n);
-    for (int i = 0; i < n; ++i) {
-      if (std::fabs(x[i]) <= knee_) continue;
-      if (!std::isfinite(x[i])) ++stats_.nonfinite;
       x[i] = over(x[i]);
     }
+    stats_.over_knee += static_cast<std::uint64_t>(over_n);
+    stats_.nonfinite += nonfinite;
+    stats_.peak_over = peak;
   }
 
   [[nodiscard]] const LimiterStats& stats() const noexcept { return stats_; }

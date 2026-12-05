@@ -267,7 +267,7 @@ TEST_CASE("I8 the curve meets the identity at the knee in value, slope and curva
   CHECK(worst_jump <= 0.859 / w * step * 1.01 + 1e-8);
 }
 
-TEST_CASE("I8 the statistics count the samples above the knee and the non-finite ones, and keep the peak",
+TEST_CASE("I8 the statistics count the samples above the knee and the non-finite ones, and keep their peak",
           "[output][limiter][I8]") {
   SafetyLimiter lim;
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -276,7 +276,7 @@ TEST_CASE("I8 the statistics count the samples above the knee and the non-finite
   lim.process(x.data(), static_cast<int>(x.size()));
   CHECK(lim.stats().over_knee == 5);
   CHECK(lim.stats().nonfinite == 2);
-  CHECK(lim.stats().peak_in == kInf);
+  CHECK(lim.stats().peak_over == kInf);
   for (std::size_t i = 0; i < x.size(); ++i) {
     INFO("sample " << i);
     CHECK(bits(x[i]) == bits(lim.limit(in[i])));
@@ -289,20 +289,24 @@ TEST_CASE("I8 the statistics count the samples above the knee and the non-finite
   lim.reset_stats();
   CHECK(lim.stats().over_knee == 0);
   CHECK(lim.stats().nonfinite == 0);
-  CHECK(lim.stats().peak_in == 0.0F);
+  CHECK(lim.stats().peak_over == 0.0F);
   std::array<float, 3> quiet{0.25F, -0.5F, 0.125F};
   lim.process(quiet.data(), 3);
   CHECK(lim.stats().over_knee == 0);
-  CHECK(lim.stats().peak_in == 0.5F);
+  CHECK(lim.stats().peak_over == 0.0F);  // nothing over the knee: the output's peak is the input's
   std::array<float, 2> loud{nan, -3.0F};
   lim.process(loud.data(), 2);
   CHECK(lim.stats().over_knee == 2);
   CHECK(lim.stats().nonfinite == 1);
-  CHECK(lim.stats().peak_in == 3.0F);  // NaN is not a peak
+  CHECK(lim.stats().peak_over == 3.0F);  // NaN is not a peak
+  std::array<float, 2> less{1.5F, 0.0F};
+  lim.process(less.data(), 2);
+  CHECK(lim.stats().over_knee == 3);
+  CHECK(lim.stats().peak_over == 3.0F);  // the largest so far
   lim.process(nullptr, 4);
   lim.process(loud.data(), 0);
   lim.process(loud.data(), -1);
-  CHECK(lim.stats().over_knee == 2);
+  CHECK(lim.stats().over_knee == 3);
 }
 
 TEST_CASE("I8 the knee and the ceiling are parameters: bad values are refused, good ones hold",

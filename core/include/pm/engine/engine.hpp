@@ -130,7 +130,7 @@ class Engine {
   [[nodiscard]] int queued_events() const noexcept { return queued_; }
 
   /// The safety limiter on both outputs: its knee and ceiling, and its statistics since
-  /// prepare() or reset() (samples above the knee, non-finite samples, the peak it was given).
+  /// prepare() or reset() (samples above the knee, non-finite samples, their peak).
   [[nodiscard]] const output::SafetyLimiter& limiter() const noexcept { return limiter_; }
   /// Off the audio thread, never concurrently with process(): the limiter's knee and ceiling
   /// (defaults -1 and 0 dBFS). An invalid config returns invalid_argument and changes nothing.

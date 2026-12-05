@@ -720,7 +720,7 @@ TEST_CASE("I8 the facade passes each output through the safety limiter after the
   CHECK(right_changed == 0);
   CHECK(p->limiter().stats().over_knee == over);
   CHECK(p->limiter().stats().nonfinite == 4);
-  CHECK(p->limiter().stats().peak_in == kInf);
+  CHECK(p->limiter().stats().peak_over == kInf);
 
   // In place, and with one output null: the other is still limited.
   std::vector<float> bl = in_l;
@@ -735,7 +735,7 @@ TEST_CASE("I8 the facade passes each output through the safety limiter after the
   // reset() and prepare() restart the statistics.
   p->reset();
   CHECK(p->limiter().stats().over_knee == 0);
-  CHECK(p->limiter().stats().peak_in == 0.0F);
+  CHECK(p->limiter().stats().peak_over == 0.0F);
   p->process(in_l.data(), in_r.data(), l.data(), r.data(), 64);
   CHECK(p->limiter().stats().over_knee == 64);
   REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
