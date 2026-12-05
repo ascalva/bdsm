@@ -3,6 +3,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "pm/fp.hpp"
+
 namespace pm {
 namespace {
 
@@ -10,11 +12,11 @@ constexpr double kPi = std::numbers::pi;
 
 // From s = eps1 + eps2 and p = eps1 * eps2 (eps_i = 1 - z_i). ADR-0001 section 2.2.
 Status from_eps_sums(double s, double p, double mass, double T, ModeCoeffs& out) noexcept {
-  const double d4 = 4.0 - 2.0 * s + p;  // (1 + z1)(1 + z2) = 4 / Delta
+  const double d4 = fmadd(-2.0, s, 4.0) + p;  // (1 + z1)(1 + z2) = 4 / Delta
   if (!(d4 > 0.0) || !(mass > 0.0) || !std::isfinite(s) || !std::isfinite(p)) return Status::invalid_argument;
   const double delta = 4.0 / d4;
   out.mass = mass;
-  out.c_v = s - 0.5 * p;
+  out.c_v = fmadd(-0.5, p, s);
   out.c_q = p / T;
   out.delta = s - p;  // 1 - z1 z2
   out.y0 = T * d4 / (4.0 * mass);
@@ -38,8 +40,8 @@ Status design_resonant_mode(double freq_hz, double decay_per_s, double mass_kg, 
   const double r = 1.0 - one_minus_r;
   const double sh = std::sin(0.5 * theta);
   const double four_r_sin2 = 4.0 * r * sh * sh;  // 2 r (1 - cos theta)
-  const double s = 2.0 * one_minus_r + four_r_sin2;
-  const double p = one_minus_r * one_minus_r + four_r_sin2;
+  const double s = fmadd(2.0, one_minus_r, four_r_sin2);
+  const double p = fmadd(one_minus_r, one_minus_r, four_r_sin2);
   return from_eps_sums(s, p, mass_kg, T, out);
 }
 
@@ -58,7 +60,7 @@ Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stif
   const double m = mass_kg;
   const double c = damping_kg_per_s;
   const double k = stiffness_n_per_m;
-  const double disc = c * c - 4.0 * m * k;
+  const double disc = fmadd(c, c, -(4.0 * m * k));
   if (disc < 0.0) {
     const double sigma = c / (2.0 * m);
     const double wd = std::sqrt(-disc) / (2.0 * m);
@@ -85,7 +87,7 @@ PolePair discrete_poly(const ModeCoeffs& c, double fs) noexcept {
   const double a12 = h * (2.0 - hc - c.delta);
   const double a21 = -c.c_q;
   const double a22 = 1.0 - hc - c.delta;
-  return PolePair{-(a11 + a22), a11 * a22 - a12 * a21};
+  return PolePair{-(a11 + a22), fmadd(a11, a22, -(a12 * a21))};
 }
 
 }  // namespace pm

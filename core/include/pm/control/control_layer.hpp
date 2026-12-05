@@ -36,6 +36,7 @@
 #include "pm/control/control_spec.hpp"
 #include "pm/control/curves.hpp"
 #include "pm/control/midi.hpp"
+#include "pm/fp.hpp"
 
 namespace pm {
 
@@ -302,7 +303,7 @@ class ControlLayer {
     if (dt <= 0) return ps.y0;
     const double x = static_cast<double>(dt) / tau;
     if (x >= kSettledTimeConstants) return ps.target;
-    return ps.target + (ps.y0 - ps.target) * std::exp(-x);
+    return fmadd(ps.y0 - ps.target, std::exp(-x), ps.target);
   }
 
   /// Every pedal's lift at time t (lift pedals through their curve, switches 0 or 1).

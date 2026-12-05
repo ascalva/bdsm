@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "pm/fp.hpp"
+
 namespace pm {
 namespace {
 
@@ -32,7 +34,7 @@ constexpr Anchor kAnchors[] = {
 // wound, single up to E1 and pairs from F1.
 constexpr int kBassBreak = 43;
 
-double lerp(double a, double b, double t) { return a + (b - a) * t; }
+double lerp(double a, double b, double t) { return fmadd(b - a, t, a); }
 
 }  // namespace
 
