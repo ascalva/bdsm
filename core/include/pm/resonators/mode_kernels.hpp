@@ -19,6 +19,12 @@
 // with IEEE subnormals: under flush-to-zero the scalar tail and a vector chunk can give a
 // flushed result zeros of opposite sign, so the sums agree up to the sign of zero.
 //
+// Every multiply-add is written as pm::fmadd (pm/fp.hpp), so the source decides its rounding:
+// fused where the target has fast FMA (arm64), a rounded product and a rounded sum where it
+// does not (x86-64 without FMA, MSVC), the same in every caller and on every compiler. The free
+// increment is fmadd(c_q, fmadd(h, v, q), delta v), negated: the product c_q (q + h v) fused,
+// delta v rounded first, as clang contracted it before.
+//
 // The kernels are free functions with restrict-qualified parameters: compilers honor restrict
 // reliably only on function parameters, and without it the stores to dv, q and v block
 // vectorization ("unsafe dependent memory operations").
@@ -26,6 +32,7 @@
 #include <cstddef>
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 
 namespace pm::kernels {
 
@@ -66,26 +73,26 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
   for (; i + L <= N; i += L) {
     for (int l = 0; l < L; ++l) {
       const std::size_t k = i + static_cast<std::size_t>(l);
-      T d = -(cq[k] * (q[k] + h * v[k]) + dk[k] * v[k]);
+      T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
       if constexpr (HasE) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
-        d += y0[k] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+        d = fmadd(y0[k], u, d);
       }
       dv[k] = d;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * d;
+      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], d, acc[a][l]);
     }
   }
   if constexpr (Tail) {
     for (int l = 0; i < N; ++i, ++l) {
-      T d = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+      T d = -fmadd(cq[i], fmadd(h, v[i], q[i]), dk[i] * v[i]);
       if constexpr (HasE) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
-        d += y0[i] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][i], e[a], u);
+        d = fmadd(y0[i], u, d);
       }
       dv[i] = d;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * d;
+      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][i], d, acc[a][l]);
     }
   }
   for (int a = 0; a < P; ++a) out[a] = reduce_lanes<T, L>(acc[a]);
@@ -116,17 +123,17 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       T d = dv[k];
       if constexpr (HasE) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
-        d += y0[k] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+        d = fmadd(y0[k], u, d);
       }
       const T v0 = v[k];
       const T v1 = v0 + d;
-      q[k] += h * (v0 + v1);
+      q[k] = fmadd(h, v0 + v1, q[k]);
       v[k] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * v1;
+      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
       if constexpr (Audit) {
         const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-        diss += static_cast<double>(dsp[k]) * vb * vb;
+        diss = fmadd(static_cast<double>(dsp[k]) * vb, vb, diss);
       }
     }
   }
@@ -135,17 +142,17 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       T d = dv[i];
       if constexpr (HasE) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
-        d += y0[i] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][i], e[a], u);
+        d = fmadd(y0[i], u, d);
       }
       const T v0 = v[i];
       const T v1 = v0 + d;
-      q[i] += h * (v0 + v1);
+      q[i] = fmadd(h, v0 + v1, q[i]);
       v[i] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
+      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][i], v1, acc[a][l]);
       if constexpr (Audit) {
         const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-        diss += static_cast<double>(dsp[i]) * vb * vb;
+        diss = fmadd(static_cast<double>(dsp[i]) * vb, vb, diss);
       }
     }
   }
@@ -155,9 +162,9 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
 
 /// The audited apply (apply_modes with Audit), kept out of line: ModalBank and StringLayout
 /// call this one function, so they run the same machine code. Its dissipation is a double sum
-/// over the modes in order, which a compiler may vectorize differently in different callers
-/// (llvm.fmuladd may stay fused in one and not in another); the per-mode and per-lane
-/// arithmetic does not depend on the caller.
+/// over the modes in order. Written as a contracted a * b + c it was an llvm.fmuladd
+/// reduction, which the loop vectorizer could split (unfused) in one caller and keep fused in
+/// another; as pm::fmadd it rounds alike in any caller, and the one copy keeps that certain.
 template <class T, int P, bool HasE>
 PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
                                        const T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
@@ -203,48 +210,48 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   for (; i + L <= N; i += L) {
     for (int l = 0; l < L; ++l) {
       const std::size_t k = i + static_cast<std::size_t>(l);
-      T d = -(cq[k] * (q[k] + h * v[k]) + dk[k] * v[k]);
+      T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
       if constexpr (HasX) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][k] * x[a];
-        d += y0[k] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], x[a], u);
+        d = fmadd(y0[k], u, d);
       }
       if constexpr (HasE) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][k] * e[a];
-        d += y0[k] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+        d = fmadd(y0[k], u, d);
       }
       const T v0 = v[k];
       const T v1 = v0 + d;
-      const T q1 = q[k] + h * (v0 + v1);
+      const T q1 = fmadd(h, v0 + v1, q[k]);
       q[k] = q1;
       v[k] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][k] * v1;
-      const T d1 = -(cq[k] * (q1 + h * v1) + dk[k] * v1);
-      for (int a = 0; a < P; ++a) nxt[a][l] += w[a][k] * d1;
+      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
+      const T d1 = -fmadd(cq[k], fmadd(h, v1, q1), dk[k] * v1);
+      for (int a = 0; a < P; ++a) nxt[a][l] = fmadd(w[a][k], d1, nxt[a][l]);
     }
   }
   if constexpr (Tail) {
     for (int l = 0; i < N; ++i, ++l) {
-      T d = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+      T d = -fmadd(cq[i], fmadd(h, v[i], q[i]), dk[i] * v[i]);
       if constexpr (HasX) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][i] * x[a];
-        d += y0[i] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][i], x[a], u);
+        d = fmadd(y0[i], u, d);
       }
       if constexpr (HasE) {
         T u = T(0);
-        for (int a = 0; a < P; ++a) u += w[a][i] * e[a];
-        d += y0[i] * u;
+        for (int a = 0; a < P; ++a) u = fmadd(w[a][i], e[a], u);
+        d = fmadd(y0[i], u, d);
       }
       const T v0 = v[i];
       const T v1 = v0 + d;
-      const T q1 = q[i] + h * (v0 + v1);
+      const T q1 = fmadd(h, v0 + v1, q[i]);
       q[i] = q1;
       v[i] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] += w[a][i] * v1;
-      const T d1 = -(cq[i] * (q1 + h * v1) + dk[i] * v1);
-      for (int a = 0; a < P; ++a) nxt[a][l] += w[a][i] * d1;
+      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][i], v1, acc[a][l]);
+      const T d1 = -fmadd(cq[i], fmadd(h, v1, q1), dk[i] * v1);
+      for (int a = 0; a < P; ++a) nxt[a][l] = fmadd(w[a][i], d1, nxt[a][l]);
     }
   }
   for (int a = 0; a < P; ++a) {

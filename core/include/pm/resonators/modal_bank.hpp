@@ -26,6 +26,7 @@
 #include <span>
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/mode_kernels.hpp"
 #include "pm/rt/arena.hpp"
@@ -206,7 +207,8 @@ class ModalBank {
       for (std::size_t b = a; b < P; ++b) {
         double s = 0.0;
         for (std::size_t i = 0; i < N; ++i)
-          s += static_cast<double>(w_[a][i]) * static_cast<double>(w_[b][i]) * static_cast<double>(y0_[i]);
+          s = fmadd(static_cast<double>(w_[a][i]) * static_cast<double>(w_[b][i]),
+                    static_cast<double>(y0_[i]), s);
         Y0_[a * P + b] = s;
         Y0_[b * P + a] = s;
       }
@@ -396,11 +398,11 @@ class ModalBank {
     au.dissipated = diss;
     for (std::size_t a = 0; a < static_cast<std::size_t>(ports); ++a) {
       const double fbar = 0.5 * (flow_now[a] + flow_end[a]);
-      au.port_work += step_s * (ext[a] + eff[a]) * fbar;
-      au.ext_work += step_s * ext[a] * fbar;
+      au.port_work = fmadd(step_s * (ext[a] + eff[a]), fbar, au.port_work);
+      au.ext_work = fmadd(step_s * ext[a], fbar, au.ext_work);
       const double fmax =
           std::fmax(std::fabs(flow_now[a]), std::fmax(std::fabs(flow_free[a]), std::fabs(flow_end[a])));
-      au.gross_work += step_s * (std::fabs(ext[a]) + std::fabs(eff[a])) * fmax;
+      au.gross_work = fmadd(step_s * (std::fabs(ext[a]) + std::fabs(eff[a])), fmax, au.gross_work);
     }
     return au;
   }
@@ -466,7 +468,7 @@ class ModalBank {
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
       const auto vi = static_cast<double>(v_[i]);
       const auto qi = static_cast<double>(q_[i]);
-      e += static_cast<double>(mass_[i]) * vi * vi + static_cast<double>(stiff_[i]) * qi * qi;
+      e += fmadd(static_cast<double>(mass_[i]) * vi, vi, static_cast<double>(stiff_[i]) * qi * qi);
     }
     return 0.5 * e;
   }
@@ -484,7 +486,7 @@ class ModalBank {
     const T* w = w_[static_cast<std::size_t>(p)].data();
     double x = 0.0;
     for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
-      x += static_cast<double>(w[i]) * static_cast<double>(q_[i]);
+      x = fmadd(static_cast<double>(w[i]), static_cast<double>(q_[i]), x);
     return x;
   }
 
@@ -559,7 +561,7 @@ class ModalBank {
   static void increment_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
                                const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
                                T h) noexcept PM_NONBLOCKING {
-    for (std::size_t i = 0; i < N; ++i) dv[i] = -(cq[i] * (q[i] + h * v[i]) + dk[i] * v[i]);
+    for (std::size_t i = 0; i < N; ++i) dv[i] = -fmadd(cq[i], fmadd(h, v[i], q[i]), dk[i] * v[i]);
   }
 
   template <int B>
@@ -574,8 +576,8 @@ class ModalBank {
     }
     for (std::size_t i = 0; i < N; ++i) {
       T u = T(0);
-      for (int b = 0; b < B; ++b) u += w[b][i] * e[b];
-      dv[i] += y0[i] * u;
+      for (int b = 0; b < B; ++b) u = fmadd(w[b][i], e[b], u);
+      dv[i] = fmadd(y0[i], u, dv[i]);
     }
   }
 
@@ -586,11 +588,11 @@ class ModalBank {
     for (std::size_t i = 0; i < N; ++i) {
       const T v0 = v[i];
       const T v1 = v0 + dv[i];
-      q[i] += h * (v0 + v1);
+      q[i] = fmadd(h, v0 + v1, q[i]);
       v[i] = v1;
       if constexpr (Audit) {
         const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-        diss += static_cast<double>(dsp[i]) * vb * vb;
+        diss = fmadd(static_cast<double>(dsp[i]) * vb, vb, diss);
       }
     }
     return diss;
@@ -607,9 +609,10 @@ class ModalBank {
     for (; i + L <= N; i += L)
       for (int l = 0; l < L; ++l)
         for (int b = 0; b < B; ++b)
-          acc[b][l] += w[b][i + static_cast<std::size_t>(l)] * x[i + static_cast<std::size_t>(l)];
+          acc[b][l] =
+              fmadd(w[b][i + static_cast<std::size_t>(l)], x[i + static_cast<std::size_t>(l)], acc[b][l]);
     for (int l = 0; i < N; ++i, ++l)
-      for (int b = 0; b < B; ++b) acc[b][l] += w[b][i] * x[i];
+      for (int b = 0; b < B; ++b) acc[b][l] = fmadd(w[b][i], x[i], acc[b][l]);
     for (int b = 0; b < B; ++b) out[b] = kernels::reduce_lanes<T, L>(acc[b]);
   }
 
