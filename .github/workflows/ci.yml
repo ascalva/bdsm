@@ -341,7 +341,9 @@ jobs:
           cp -R "$src" "$dest/"
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           for attempt in 1 2 3 4 5; do
-            if auval -a | grep -q "$type $subtype $manufacturer"; then break; fi
+            # grep reads all of auval's output (no -q): with pipefail, an early exit would
+            # fail the pipeline through SIGPIPE even when the line is there.
+            if auval -a | grep -F "$type $subtype $manufacturer" > /dev/null; then break; fi
             echo "AU not registered yet (attempt $attempt)"; sleep 5
           done
           auval -v "$type" "$subtype" "$manufacturer"
