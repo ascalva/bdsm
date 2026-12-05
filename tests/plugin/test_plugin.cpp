@@ -154,6 +154,12 @@ TEST_CASE("PM Piano: stereo output and an optional stereo sidechain, disabled by
 
   CHECK(proc->getBus(true, 0)->enable(true));
   CHECK(proc->getTotalNumInputChannels() == 2);
+
+  // JUCE's VST3 wrapper declares input bus 0 kMain unless these extensions say the plugin
+  // has no main input: the sidechain must reach VST3 hosts as kAux.
+  juce::VST3ClientExtensions* const vst3 = proc->getVST3ClientExtensions();
+  REQUIRE(vst3 != nullptr);
+  CHECK_FALSE(vst3->getPluginHasMainInput());
 }
 
 TEST_CASE("PM Piano: MIDI and host parameters reach the engine", "[plugin][B24]") {

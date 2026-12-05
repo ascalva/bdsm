@@ -10,7 +10,8 @@
 //   MIDI             raw MIDI 1.0 messages with their sample offsets (Engine::push_midi), so
 //                    the control layer can take over the decoding without a plugin change
 //   buses            stereo output; an optional stereo sidechain input, disabled by default
-//                    (spec map B28), passed to the engine as its sidechain
+//                    (spec map B28), passed to the engine as its sidechain; VST3 hosts see
+//                    it as an auxiliary (sidechain) bus, kAux, as there is no main input
 //   state            JSON, schema-versioned, with migrations (state.hpp, spec map B27)
 //
 // Threads. The engine is used only by prepareToPlay(), releaseResources() and reset(), which
@@ -76,6 +77,7 @@ class EngineProcessor : public juce::AudioProcessor {
   void changeProgramName(int, const juce::String&) override {}
   void getStateInformation(juce::MemoryBlock& dest) override;
   void setStateInformation(const void* data, int size) override;
+  juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3_extensions_; }
 
   /// The state as JSON text (state.hpp).
   [[nodiscard]] juce::String state_json() const;
@@ -113,6 +115,11 @@ class EngineProcessor : public juce::AudioProcessor {
     float* out_l = nullptr;
     float* out_r = nullptr;
   };
+  /// No main audio input: input bus 0, when there is one, is the sidechain, so JUCE's VST3
+  /// wrapper declares it kAux (the VST3 SDK's sidechain bus type), not kMain.
+  struct Vst3Extensions final : juce::VST3ClientExtensions {
+    bool getPluginHasMainInput() const override { return false; }
+  };
 
   [[nodiscard]] static BusesProperties buses_for(const PluginInfo& plugin_info);
   [[nodiscard]] static float plain_value(const HostParam& h) noexcept;
@@ -124,6 +131,7 @@ class EngineProcessor : public juce::AudioProcessor {
   std::vector<HostParam> host_params_;  ///< filled by the constructor, never resized after
   mutable std::mutex meta_mutex_;       ///< state threads only; the audio thread never takes it
   juce::var meta_;                      ///< the "meta" object of the last loaded state
+  Vst3Extensions vst3_extensions_;
 };
 
 /// Holds the concrete engine as Processor's first base, so it is built before EngineProcessor

@@ -12,6 +12,20 @@ target_include_directories(test_plugin PRIVATE "${PROJECT_SOURCE_DIR}/plugin/pia
 target_link_libraries(test_plugin PRIVATE PmPiano pm::core pm_warnings Catch2::Catch2)
 catch_discover_tests(test_plugin DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "plugin")
 
+# The built VST3 as a host sees it (vst3_bus_info.cpp): its sidechain must be a kAux bus.
+# macOS only (the inspector enters the bundle through bundleEntry); sanitized builds build
+# no plugin binaries.
+if(APPLE AND NOT PM_SANITIZE AND TARGET PmPiano_VST3)
+  add_executable(vst3_bus_info vst3_bus_info.cpp)
+  target_include_directories(vst3_bus_info SYSTEM PRIVATE
+    "${JUCE_MODULES_DIR}/juce_audio_processors_headless/format_types/VST3_SDK")
+  target_link_libraries(vst3_bus_info PRIVATE pm_warnings "-framework CoreFoundation")
+  add_dependencies(vst3_bus_info PmPiano_VST3)
+  add_test(NAME vst3_sidechain_bus
+    COMMAND vst3_bus_info "$<TARGET_BUNDLE_DIR:PmPiano_VST3>" "$<TARGET_FILE:PmPiano_VST3>")
+  set_tests_properties(vst3_sidechain_bus PROPERTIES LABELS "plugin")
+endif()
+
 # In a RealtimeSanitizer build: the canary must be reported, or the checks are not live.
 if("realtime" IN_LIST PM_SANITIZE)
   add_test(NAME rtsan_canary COMMAND test_plugin "[.rtsan-canary]")
