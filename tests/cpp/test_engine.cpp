@@ -1,6 +1,7 @@
-// pm/engine: the parameter tables and the pinned PM Piano table (spec map B26), and the engine
+// pm/engine: the parameter tables and the pinned PM Piano table (spec map B26); the engine
 // facade checked through a probe instrument: event timing (B24), parameters by index and ID,
-// MIDI intake, the sidechain and output buffers (B28).
+// MIDI intake, the sidechain and output buffers (B28); and the stub engine behind PM Piano,
+// whose output does not depend on how a host splits the stream into blocks (B24).
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 #include "pm/engine/engine.hpp"
 #include "pm/engine/params.hpp"
 #include "pm/engine/piano_params.hpp"
+#include "pm/engine/stub_piano.hpp"
 
 namespace {
 
@@ -652,4 +654,487 @@ TEST_CASE("B28 Engine sidechain and output buffers: in place, one channel, none,
   CHECK(l == in_l);
   p->process(nullptr, nullptr, static_cast<int>(n));
   CHECK(p->sample_time() == t + 3 * n);
+}
+
+// The stub engine behind PM Piano.
+
+namespace {
+
+using pm::engine::StubPiano;
+
+Timed cc(std::uint64_t t, int num, int val) { return msg(t, 0xB0, num, val); }
+
+/// Two seconds of piano-like MIDI and parameter automation in time order: chords, restrikes,
+/// sustain, a velocity-0 note-off, notes outside the keyboard, other channels, system and
+/// program messages, CC120 and CC123, gain and monitor changes on and between control ticks,
+/// and events around the block edges of every block size the tests use (the last sample of
+/// a block, the first of the next, the one after), several at one sample.
+std::vector<Timed> score() {
+  std::vector<Timed> s{
+      set(0, pp::output_gain_db, -3.0F),
+      set(0, pp::sidechain_monitor, 1.0F),
+      note_on(0, 60, 100),
+      note_on(0, 64, 90),
+      note_on(31, 67, 80),
+      note_on(32, 72, 70),  // a tick boundary
+      cc(500, 64, 127),
+      note_off(4096, 60),  // sustained
+      note_off(4096, 64),
+      note_on(7001, 60, 127),                 // restrike while sustained
+      msg(7001, 0x95, 21, 64),                // A0 on channel 6
+      note_on(9000, 20, 100),                 // below A0: ignored
+      note_on(9000, 109, 100),                // above C8: ignored
+      cc(12000, 64, 0),                       // pedal up: releases 60 and 64
+      msg(12000, 0x90, 67, 0),                // velocity 0: note off
+      set(15003, pp::output_gain_db, -9.0F),  // between ticks
+      note_on(20000, 108, 64),
+      set(25000, pp::sidechain_monitor, 0.0F),
+      cc(30000, 123, 0),  // all notes off
+      note_on(40000, 33, 50),
+      note_on(40000, 45, 60),
+      note_on(40001, 57, 70),
+      short_msg(50000, 0xC0, 2),          // program change: ignored by the stub
+      short_msg(50001, 0xF8, 1),          // timing clock: ignored
+      set(55000, pp::touch_gamma, 2.0F),  // stored only
+      set(58016, pp::sidechain_monitor, 1.0F),
+      set(58016, pp::output_gain_db, 0.0F),
+      cc(60000, 120, 0),  // all sound off
+      note_on(70000, 69, 127),
+      note_off(90000, 69),
+  };
+  int key = 74;
+  for (const std::uint64_t edge : {21ULL, 350ULL, 5439ULL, 35000ULL,  // multiples of 7
+                                   96ULL, 3200ULL, 32000ULL,          // of 32
+                                   384ULL, 12800ULL, 64000ULL,        // of 128
+                                   1024ULL, 10240ULL, 81920ULL,       // of 1024
+                                   7168ULL, 14336ULL}) {              // of all four
+    s.push_back(note_on(edge - 1, key, 90));
+    s.push_back(note_on(edge, key + 1, 70));
+    s.push_back(note_off(edge, key));
+    s.push_back(set(edge, pp::output_gain_db, -1.0F - static_cast<float>(key % 5)));
+    s.push_back(note_off(edge + 1, key + 1));
+    s.push_back(set(edge + 1, pp::sidechain_monitor, static_cast<float>((key / 2) % 2)));
+    key += 2;
+  }
+  std::stable_sort(s.begin(), s.end(), [](const Timed& a, const Timed& b) { return a.t < b.t; });
+  return s;
+}
+
+enum class Side { separate, in_place, none, left_only };
+
+struct Stereo {
+  std::vector<float> l;
+  std::vector<float> r;
+};
+
+/// Renders `total` samples of `s` through a fresh StubPiano with blocks of the sizes
+/// `next_block` gives (0 allowed). The sidechain is noise, different on each channel.
+Stereo render(const std::vector<Timed>& s, std::uint64_t total, const std::function<int()>& next_block,
+              Side side = Side::separate) {
+  auto eng = std::make_unique<StubPiano>();
+  REQUIRE(eng->prepare(kFs, 512) == pm::Status::ok);
+  std::vector<float> side_l(total);
+  std::vector<float> side_r(total);
+  std::mt19937 noise(7);
+  std::uniform_real_distribution<float> u(-0.1F, 0.1F);
+  for (std::size_t i = 0; i < total; ++i) {
+    side_l[i] = u(noise);
+    side_r[i] = u(noise);
+  }
+  Stereo out{std::vector<float>(total, 99.0F), std::vector<float>(total, 99.0F)};
+  std::uint64_t t0 = 0;
+  std::size_t e = 0;
+  while (t0 < total) {
+    const auto n =
+        static_cast<int>(std::min<std::uint64_t>(static_cast<std::uint64_t>(next_block()), total - t0));
+    push_block(*eng, s, e, t0, n);
+    float* ol = out.l.data() + t0;
+    float* orr = out.r.data() + t0;
+    const float* il = side_l.data() + t0;
+    const float* ir = side_r.data() + t0;
+    switch (side) {
+      case Side::separate:
+        eng->process(il, ir, ol, orr, n);
+        break;
+      case Side::in_place:
+        std::copy(il, il + n, ol);
+        std::copy(ir, ir + n, orr);
+        eng->process(ol, orr, ol, orr, n);
+        break;
+      case Side::none:
+        eng->process(ol, orr, n);
+        break;
+      case Side::left_only:
+        eng->process(il, nullptr, ol, orr, n);
+        break;
+    }
+    t0 += static_cast<std::uint64_t>(n);
+  }
+  REQUIRE(e == s.size());
+  REQUIRE(eng->sample_time() == total);
+  REQUIRE(eng->dropped_events() == 0);
+  return out;
+}
+
+std::size_t first_difference(const std::vector<float>& a, const std::vector<float>& b) {
+  REQUIRE(a.size() == b.size());
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) return i;
+  }
+  return a.size();
+}
+
+}  // namespace
+
+TEST_CASE("B24 the output does not depend on how the stream is split into blocks", "[engine][B24]") {
+  const std::uint64_t total = 96000;
+  const auto s = score();
+  REQUIRE(s.back().t < total);
+  const auto whole = [&] { return static_cast<int>(total); };
+  const Stereo ref = render(s, total, whole);
+  CHECK(std::any_of(ref.l.begin(), ref.l.end(), [](float x) { return std::fabs(x) > 0.01F; }));
+  CHECK(first_difference(ref.l, ref.r) < total);  // each channel carries its own sidechain
+
+  const auto same = [&](const Stereo& o, const Stereo& want) {
+    CHECK(first_difference(o.l, want.l) == total);
+    CHECK(first_difference(o.r, want.r) == total);
+  };
+  for (const int block : {1, 7, 32, 128, 1024}) {
+    INFO("block size " << block);
+    same(render(s, total, [&] { return block; }), ref);
+  }
+  for (const unsigned seed : {1U, 2U, 3U}) {
+    INFO("random splits, seed " << seed);
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> size(1, 300);
+    same(render(s, total, [&] { return size(rng); }), ref);
+  }
+  {
+    INFO("blocks of 64 with the sidechain passed in place (in == out)");
+    same(render(s, total, [] { return 64; }, Side::in_place), ref);
+  }
+  {
+    INFO("zero-length blocks between the others");
+    bool zero = false;
+    same(render(s, total, [&] { return (zero = !zero) ? 0 : 100; }), ref);
+  }
+  for (const Side side : {Side::none, Side::left_only}) {
+    INFO("sidechain mode " << static_cast<int>(side));
+    const Stereo one = render(s, total, whole, side);
+    for (const int block : {1, 7, 1024}) {
+      INFO("block size " << block);
+      same(render(s, total, [&] { return block; }, side), one);
+    }
+  }
+  {
+    INFO("the comparison sees a note-on moved by one sample: the sine starts at phase 0");
+    auto moved = s;
+    for (Timed& e : moved) {
+      if (e.t == 70000) e.t = 70001;
+    }
+    CHECK(first_difference(render(moved, total, whole).l, ref.l) == 70001);
+  }
+  {
+    INFO("and a parameter change moved by one sample: it acts on its own sample");
+    auto moved = s;
+    for (Timed& e : moved) {
+      if (e.t == 15003) e.t = 15004;
+    }
+    CHECK(first_difference(render(moved, total, whole).l, ref.l) == 15003);
+  }
+}
+
+TEST_CASE("Engine: a caller can split a block where the queue fills and lose nothing", "[engine][B24]") {
+  // 3000 note-ons and offs at every sample of one 1500-sample block, against the same stream
+  // with nothing refused: the caller processes up to a refused event and pushes the rest again.
+  std::vector<Timed> s;
+  for (std::uint64_t t = 0; t < 1500; ++t) {
+    s.push_back(note_on(t, 21 + static_cast<int>(t % 88), 1 + static_cast<int>(t % 127)));
+    s.push_back(note_off(t, 21 + static_cast<int>((t + 44) % 88)));
+  }
+  const auto ref = render(s, 1500, [] { return 200; });  // under the capacity per block
+
+  auto eng = std::make_unique<StubPiano>();
+  REQUIRE(eng->prepare(kFs, 1500) == pm::Status::ok);
+  std::vector<float> l(1500);
+  std::vector<float> r(1500);
+  std::vector<float> side_l(1500);
+  std::vector<float> side_r(1500);
+  std::mt19937 noise(7);  // the sidechain render() uses
+  std::uniform_real_distribution<float> u(-0.1F, 0.1F);
+  for (std::size_t i = 0; i < 1500; ++i) {
+    side_l[i] = u(noise);
+    side_r[i] = u(noise);
+  }
+  std::uint64_t t0 = 0;  // start of the rest of the host block
+  std::size_t e = 0;
+  int splits = 0;
+  while (t0 < 1500) {
+    std::uint64_t t1 = 1500;  // end of this sub-block
+    for (; e < s.size(); ++e) {
+      if (!eng->push_midi(s[e].b.data(), s[e].size, static_cast<int>(s[e].t - t0))) {
+        t1 = s[e].t;
+        ++splits;
+        break;
+      }
+    }
+    const auto n = static_cast<int>(t1 - t0);
+    eng->process(side_l.data() + t0, side_r.data() + t0, l.data() + t0, r.data() + t0, n);
+    t0 = t1;
+  }
+  CHECK(splits >= 2);
+  CHECK(eng->dropped_events() == static_cast<std::uint64_t>(splits));
+  CHECK(first_difference(l, ref.l) == l.size());
+  CHECK(first_difference(r, ref.r) == r.size());
+}
+
+TEST_CASE("StubPiano: a message takes effect at its sample offset", "[engine][B24]") {
+  StubPiano eng;
+  REQUIRE(eng.prepare(kFs, 128) == pm::Status::ok);
+  std::array<float, 128> l{};
+  std::array<float, 128> r{};
+  const std::array<std::uint8_t, 3> on{0x90, 69, 127};
+  REQUIRE(eng.push_midi(on.data(), 3, 37));
+  eng.process(l.data(), r.data(), 128);
+  // The sine starts at phase 0: sample 37 is the first rendered with the key down, sample 38
+  // the first that is not zero.
+  CHECK(all_zero(l.data(), 38));
+  CHECK(l[38] > 0.0F);
+  CHECK(l == r);
+  CHECK(eng.sounding_keys() == 1);
+}
+
+TEST_CASE("StubPiano: events at one offset keep their push order", "[engine][B24]") {
+  std::array<float, 256> l{};
+  std::array<float, 256> r{};
+  const std::array<std::uint8_t, 3> on{0x90, 60, 100};
+  const std::array<std::uint8_t, 3> off{0x80, 60, 0};
+
+  StubPiano a;  // pushed out of order: on at 10, off at 200
+  REQUIRE(a.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(a.push_midi(off.data(), 3, 200));
+  REQUIRE(a.push_midi(on.data(), 3, 10));
+  a.process(l.data(), r.data(), 256);
+  CHECK(l[100] != 0.0F);
+  CHECK(a.sounding_keys() == 1);  // still releasing
+
+  StubPiano b;  // on then off at one sample: silent
+  REQUIRE(b.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(b.push_midi(on.data(), 3, 10));
+  REQUIRE(b.push_midi(off.data(), 3, 10));
+  b.process(l.data(), r.data(), 256);
+  CHECK(all_zero(l.data(), l.size()));
+  CHECK(b.sounding_keys() == 0);
+
+  StubPiano c;  // off then on at one sample: sounds
+  REQUIRE(c.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(c.push_midi(off.data(), 3, 10));
+  REQUIRE(c.push_midi(on.data(), 3, 10));
+  c.process(l.data(), r.data(), 256);
+  CHECK(c.sounding_keys() == 1);
+}
+
+TEST_CASE("StubPiano plays A4 at 440 Hz and its peak level at every supported rate", "[engine]") {
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    INFO("fs " << fs);
+    StubPiano eng;
+    REQUIRE(eng.prepare(fs, 512) == pm::Status::ok);
+    const std::array<std::uint8_t, 3> on{0x90, 69, 127};
+    REQUIRE(eng.push_midi(on.data(), 3, 0));
+    const auto n = static_cast<std::size_t>(fs * 1.2);
+    std::vector<float> l(n);
+    std::vector<float> r(n);
+    eng.process(l.data(), r.data(), static_cast<int>(n));
+    // Rising zero crossings over the second after the attack, interpolated.
+    const auto a = static_cast<std::size_t>(fs * 0.1);
+    const std::size_t b = a + static_cast<std::size_t>(fs);
+    double first = -1.0;
+    double last = -1.0;
+    int crossings = 0;
+    float peak = 0.0F;
+    for (std::size_t i = a; i < b; ++i) {
+      peak = std::max(peak, std::fabs(l[i]));
+      if (l[i - 1] < 0.0F && l[i] >= 0.0F) {
+        const double t = static_cast<double>(i - 1) + static_cast<double>(l[i - 1] / (l[i - 1] - l[i]));
+        if (first < 0.0) first = t;
+        last = t;
+        ++crossings;
+      }
+    }
+    const double f_hz = (crossings - 1) * fs / (last - first);
+    CHECK_THAT(f_hz, Catch::Matchers::WithinAbs(440.0, 1e-3));
+    CHECK_THAT(peak, Catch::Matchers::WithinRel(static_cast<float>(StubPiano::kPeakLevel), 1e-4F));
+  }
+}
+
+TEST_CASE("StubPiano: every key at every rate stays finite; keys at or above 0.45 fs stay silent",
+          "[engine]") {
+  StubPiano eng;
+  for (const double fs : {8000.0, 22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0}) {
+    INFO("fs " << fs);
+    REQUIRE(eng.prepare(fs, 0) == pm::Status::ok);
+    for (int key = 0; key <= 127; ++key) {
+      const std::array<std::uint8_t, 3> k{0x90, static_cast<std::uint8_t>(key), 127};
+      REQUIRE(eng.push_midi(k.data(), 3, 0));
+    }
+    std::vector<float> bl(4096);
+    std::vector<float> br(4096);
+    eng.process(bl.data(), br.data(), 4096);  // n > max_block is fine
+    CHECK(std::all_of(bl.begin(), bl.end(), [](float x) { return std::isfinite(x) && std::fabs(x) < 5.0F; }));
+    int audible = 0;
+    for (int key = 21; key <= 108; ++key) audible += 440.0 * std::exp2((key - 69) / 12.0) < 0.45 * fs ? 1 : 0;
+    CHECK(eng.sounding_keys() == audible);
+    if (fs == 8000.0) CHECK(audible == 85);  // A#7 to C8 are silent at 8 kHz
+  }
+}
+
+TEST_CASE("StubPiano: sustain holds, releases fade to silence, CC120, CC121 and CC123", "[engine]") {
+  StubPiano eng;
+  REQUIRE(eng.prepare(kFs, 4800) == pm::Status::ok);
+  std::vector<float> l(4800);
+  std::vector<float> r(4800);
+  auto push = [&](std::array<std::uint8_t, 3> m) { REQUIRE(eng.push_midi(m.data(), 3, 0)); };
+  auto run = [&] { eng.process(l.data(), r.data(), 4800); };  // 100 ms
+  auto silent = [&] { return all_zero(l.data(), l.size()); };
+
+  push({0xB3, 64, 127});  // any channel
+  push({0x90, 60, 100});
+  push({0x80, 60, 0});
+  run();
+  run();
+  CHECK(eng.sustain_down());
+  CHECK(eng.sounding_keys() == 1);  // held by the pedal
+  push({0xB0, 64, 63});
+  run();  // 50 ms release inside these 100 ms
+  CHECK_FALSE(eng.sustain_down());
+  CHECK(eng.sounding_keys() == 0);
+  run();
+  CHECK(silent());
+
+  push({0xB0, 64, 64});  // CC121 resets the pedal and releases what it held
+  push({0x90, 62, 100});
+  push({0x80, 62, 0});
+  run();
+  CHECK(eng.sounding_keys() == 1);
+  push({0xB0, 121, 0});
+  run();
+  CHECK_FALSE(eng.sustain_down());
+  CHECK(eng.sounding_keys() == 0);
+
+  push({0x90, 60, 100});
+  push({0x90, 64, 100});
+  run();
+  push({0xB0, 123, 0});  // all notes off: released
+  run();
+  CHECK(eng.sounding_keys() == 0);
+
+  push({0x90, 60, 100});
+  run();
+  push({0xB0, 120, 0});  // all sound off: silent at once
+  run();
+  CHECK(eng.sounding_keys() == 0);
+  CHECK(silent());
+
+  push({0x90, 20, 100});  // outside 21-108
+  push({0x90, 109, 100});
+  run();
+  CHECK(eng.sounding_keys() == 0);
+  CHECK(silent());
+}
+
+TEST_CASE("B28 StubPiano: output gain and the sidechain monitor, each change at its sample",
+          "[engine][B28]") {
+  StubPiano eng;
+  REQUIRE(eng.prepare(kFs, 4800) == pm::Status::ok);
+  REQUIRE(eng.set_param(pp::output_gain_db, -6.0F));  // before the first sample: no ramp
+  std::vector<float> in(4800, 0.25F);
+  std::vector<float> l(4800);
+  std::vector<float> r(4800);
+  eng.process(in.data(), in.data(), l.data(), r.data(), 4800);
+  CHECK(all_zero(l.data(), l.size()));  // monitor off
+
+  REQUIRE(eng.set_param("sidechain_monitor", 1.0F));
+  eng.process(in.data(), in.data(), l.data(), r.data(), 4800);
+  const float g = std::pow(10.0F, -6.0F / 20.0F);
+  CHECK(l[0] < 0.25F * g * 0.01F);                                    // ramps in (10 ms time constant)
+  CHECK_THAT(l[4799], Catch::Matchers::WithinRel(0.25F * g, 1e-4F));  // 10 time constants
+  CHECK(l == r);
+
+  // In place, one channel each: the sidechain buffers are the outputs.
+  std::vector<float> io_l(4800, 0.25F);
+  std::vector<float> io_r(4800, -0.25F);
+  eng.process(io_l.data(), io_r.data(), io_l.data(), io_r.data(), 4800);
+  CHECK_THAT(io_l[4799], Catch::Matchers::WithinRel(0.25F * g, 1e-6F));  // 20 time constants in
+  CHECK_THAT(io_r[4799], Catch::Matchers::WithinRel(-0.25F * g, 1e-6F));
+
+  // A change at offset 100 leaves the first 100 samples alone and moves the 101st.
+  eng.process(in.data(), in.data(), l.data(), r.data(), 4800);  // settle
+  const float settled = l[4799];
+  REQUIRE(eng.set_param(pp::output_gain_db, 0.0F, 100));
+  eng.process(in.data(), in.data(), l.data(), r.data(), 200);
+  CHECK(std::all_of(l.begin(), l.begin() + 100, [&](float x) { return x == settled; }));
+  CHECK(l[100] > settled);
+}
+
+TEST_CASE("StubPiano: reset silences at once, restarts time and keeps the parameters", "[engine]") {
+  StubPiano eng;
+  REQUIRE(eng.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(eng.set_param(pp::output_gain_db, -12.0F));
+  const std::array<std::uint8_t, 3> on{0x90, 69, 127};
+  const std::array<std::uint8_t, 3> pedal{0xB0, 64, 127};
+  REQUIRE(eng.push_midi(pedal.data(), 3, 0));
+  REQUIRE(eng.push_midi(on.data(), 3, 0));
+  std::array<float, 256> l{};
+  std::array<float, 256> r{};
+  eng.process(l.data(), r.data(), 256);
+  CHECK(eng.sounding_keys() == 1);
+  REQUIRE(eng.push_midi(on.data(), 3, 10));  // dropped by reset()
+  eng.reset();
+  CHECK(eng.sounding_keys() == 0);
+  CHECK_FALSE(eng.sustain_down());
+  CHECK(eng.sample_time() == 0);
+  CHECK(eng.param(pp::output_gain_db) == -12.0F);
+  eng.process(l.data(), r.data(), 256);
+  CHECK(all_zero(l.data(), l.size()));
+
+  // After reset() the stub plays as after prepare(), at the kept gain: bit for bit.
+  StubPiano fresh;
+  REQUIRE(fresh.prepare(kFs, 256) == pm::Status::ok);
+  REQUIRE(fresh.set_param(pp::output_gain_db, -12.0F));
+  std::array<float, 256> fl{};
+  std::array<float, 256> fr{};
+  eng.reset();
+  REQUIRE(eng.push_midi(on.data(), 3, 3));
+  REQUIRE(fresh.push_midi(on.data(), 3, 3));
+  eng.process(l.data(), r.data(), 256);
+  fresh.process(fl.data(), fr.data(), 256);
+  CHECK(l == fl);
+  CHECK_FALSE(all_zero(l.data(), l.size()));
+}
+
+TEST_CASE("StubPiano takes the whole PM Piano table, by index and by ID; values survive prepare",
+          "[engine][B26]") {
+  const auto& table = pm::engine::piano::kParams;
+  StubPiano eng;
+  REQUIRE(eng.params().size() == table.size());
+  CHECK(eng.params().data() == table.data());
+  for (std::size_t i = 0; i < table.size(); ++i) {
+    INFO(table[i].id);
+    CHECK(eng.find_param(table[i].id) == static_cast<int>(i));
+    CHECK(eng.param(static_cast<int>(i)) == table[i].def);
+  }
+  REQUIRE(eng.prepare(kFs, 64) == pm::Status::ok);
+  CHECK(eng.set_param("output_gain_db", -6.04F));
+  CHECK(eng.param(pp::output_gain_db) == -6.04F);
+  CHECK(eng.set_param(pp::sidechain_monitor, 0.7F));
+  CHECK(eng.param(pp::sidechain_monitor) == 1.0F);
+  CHECK(eng.set_param("segment_resistance_kg_s", 500.0F));  // reserved IDs are accepted
+  CHECK(eng.set_param("string_tension_scale", 1.25F));
+  CHECK_FALSE(eng.set_param("no_such_param", 1.0F));
+  CHECK_FALSE(eng.set_param(pp::count, 1.0F));
+  REQUIRE(eng.prepare(96000.0, 64) == pm::Status::ok);
+  CHECK(eng.param(pp::output_gain_db) == -6.04F);
+  CHECK(eng.param(pp::sidechain_monitor) == 1.0F);
+  CHECK(eng.param(pp::segment_resistance_kg_s) == 500.0F);
+  CHECK(eng.param(pp::string_tension_scale) == 1.25F);
 }

@@ -3,6 +3,7 @@
 // RealtimeSanitizer, which aborts on any allocation, lock or syscall inside a
 // [[clang::nonblocking]] function.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,8 @@
 
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/engine/piano_params.hpp"
+#include "pm/engine/stub_piano.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -234,4 +237,61 @@ TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
   ::operator delete(sink);
   ::operator delete(aligned_sink, kAlign);
   CHECK(g_allocs.load() == 2);
+}
+
+// The engine facade on the plugin's audio path: parameter changes by index and by ID at
+// offsets, MIDI with offsets (in and out of order, past the block end, malformed, overflowing
+// the queue), the sidechain in place, on one channel and absent, a null output, empty blocks
+// and blocks longer than max_block, reset. Under the rtsan preset every PM_NONBLOCKING facade
+// and stub function also runs under RealtimeSanitizer.
+TEST_CASE("T5 no allocation in the engine facade: set_param, push_midi, process, reset", "[rt][T5]") {
+  namespace pp = pm::engine::piano::param;
+  auto eng = std::make_unique<pm::engine::StubPiano>();
+  REQUIRE(eng->prepare(48000.0, 256) == pm::Status::ok);
+  constexpr int kBlock = 256;
+  std::array<float, 4 * kBlock> l{};
+  std::array<float, 4 * kBlock> r{};
+  const std::uint8_t on[3] = {0x90, 60, 100};
+  const std::uint8_t off[3] = {0x80, 60, 0};
+  const std::uint8_t pedal[3] = {0xB0, 64, 127};
+  const std::uint8_t sysex[3] = {0xF0, 1, 0xF7};
+  float peak = 0.0f;
+  g_allocs = 0;
+  g_watch = true;
+  for (int b = 0; b < 400; ++b) {
+    const int n = b % 7 == 3 ? 0 : (b % 11 == 5 ? 4 * kBlock : kBlock);
+    (void)eng->set_param(pp::output_gain_db, static_cast<float>(-(b % 12)));
+    (void)eng->set_param(pp::sidechain_monitor, static_cast<float>(b % 2), b % kBlock);
+    (void)eng->set_param("touch_gamma", 2.0f, 17);
+    (void)eng->set_param("no_such_param", 1.0f, 0);
+    (void)eng->push_midi(off, 3, 200);
+    (void)eng->push_midi(on, 3, b % kBlock);
+    (void)eng->push_midi(pedal, 3, 5000);
+    (void)eng->push_midi(sysex, 3, 0);
+    if (b % 50 == 0) {
+      for (int i = 0; i < pm::engine::Engine::kMaxEventsPerBlock + 1; ++i)
+        (void)eng->push_midi(on, 3, i % kBlock);
+    }
+    for (int i = 0; i < n; ++i) l[static_cast<std::size_t>(i)] = r[static_cast<std::size_t>(i)] = 0.01f;
+    switch (b % 4) {
+      case 0:
+        eng->process(l.data(), r.data(), l.data(), r.data(), n);  // sidechain in place
+        break;
+      case 1:
+        eng->process(l.data(), nullptr, l.data(), r.data(), n);  // one sidechain channel
+        break;
+      case 2:
+        eng->process(l.data(), r.data(), n);  // no sidechain
+        break;
+      default:
+        eng->process(l.data(), r.data(), nullptr, r.data(), n);  // a null output
+        break;
+    }
+    for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(r[static_cast<std::size_t>(i)]));
+    if (b % 100 == 99) eng->reset();
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(peak > 0.01f);               // notes and sidechain both reached the output
+  CHECK(eng->dropped_events() > 0);  // the overflow path ran
 }
