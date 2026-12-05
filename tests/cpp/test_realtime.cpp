@@ -19,6 +19,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/control/control_layer.hpp"
@@ -366,6 +367,23 @@ TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, sette
   CHECK(rec.n_frames == kTotal / pm::kControlPeriod + kBlock / pm::kControlPeriod);
   CHECK(flood->overflow_count() == 1);
   CHECK(flood_rec.n_throws == 300);
+}
+
+TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regeneration)", "[rt][T5][board]") {
+  pm::BoardStandinSpec spec = pm::default_board_standin();
+  pm::HeapArena arena(pm::board_standin_bytes(spec));
+  pm::BoardDescription d;
+  REQUIRE(pm::board_standin_alloc(spec, arena, d) == pm::Status::ok);
+  g_allocs = 0;
+  g_watch = true;
+  const pm::Status first = pm::board_standin_generate(spec, d);
+  spec.plate.loss_factor = 0.03;  // a morph step: same modes, new decays
+  spec.bridges.rocking_scale = 0.8;
+  const pm::Status second = pm::board_standin_generate(spec, d);
+  g_watch = false;
+  CHECK(first == pm::Status::ok);
+  CHECK(second == pm::Status::ok);
+  CHECK(g_allocs.load() == 0);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
