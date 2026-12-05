@@ -17,7 +17,7 @@
 // Cluster advances many strings with one pass per phase; every function below works on
 // either. The per-step arithmetic (hybrid_terms, reaction_of, beta_effort, advance) is one set
 // of static functions that StringLayout's run kernels call as well, so both paths compute the
-// same values bit for bit.
+// same values bit for bit (under flush-to-zero up to the sign of zero: string_layout.hpp).
 //
 // The bank never sleeps inside a Cluster (ADR-0001 section 8: sleep for Craig-Bampton
 // components is M3 work); Cluster::prepare() locks it.

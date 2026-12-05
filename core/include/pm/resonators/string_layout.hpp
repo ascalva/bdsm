@@ -39,6 +39,15 @@
 // one stepped string by string, its audit included; no summation order changes, and
 // tests/cpp/test_string_layout.cpp checks it bitwise on every build.
 //
+// Flush-to-zero. The above holds with IEEE subnormals. Under flush-to-zero (DenormalGuard,
+// with which pmcore renders) the two paths agree up to the sign of zero: a mode the bank runs
+// in its scalar tail runs in a padded vector chunk here, compiled to other instructions,
+// which can give a flushed result the opposite sign; and a lane sum flushed to -0.0 becomes
+// +0.0 when an inert slot adds its +0.0. A zero's sign changes no nonzero value in these
+// kernels (they add and multiply), so their values agree; tests/cpp/test_string_layout.cpp
+// compares whole clusters bitwise with flush-to-zero off and up to the sign of zero with it
+// on.
+//
 // Non-finite efforts. In an inert slot 0 * inf and 0 * NaN are NaN: a kernel that applied a
 // non-finite effort over the padded segment would leave NaN in the padding, which no reset of
 // the string's bank reaches (clear, set_state and go_to_sleep set its own modes), and every
@@ -205,7 +214,8 @@ class StringLayout {
 
   /// Free pass of the segments [first, first + count), each with P ports (P - 1 interior
   /// ports, beta last), then each string's free hybrid terms: what ModalBank::free_pass and
-  /// CBString::hybrid_free do for each of them, bit for bit. Known efforts on the interior
+  /// CBString::hybrid_free do for each of them, bit for bit (under flush-to-zero, up to the
+  /// sign of zero: "Flush-to-zero" above). Known efforts on the interior
   /// ports: row i at ext + i ext_stride (P - 1 values; nullptr: none; beta's is zero). After
   /// segment first + i is done, done(i, its boundary record) runs (a Cluster adds R0 to its
   /// host there, in string order).
@@ -287,7 +297,8 @@ class StringLayout {
   /// boundary velocity change delta_of(i) (beta effort CBString::beta_effort; delta_of is
   /// called once per segment, in order, before the segment's update: a Cluster computes the
   /// string's reaction there), then the mode update: what CBString::apply_modes<Audit> does
-  /// for each of them, bit for bit, with the bank's audit written as apply<true> writes it.
+  /// for each of them, bit for bit (under flush-to-zero, up to the sign of zero), with the
+  /// bank's audit written as apply<true> writes it.
   /// The boundary itself is not advanced (the Cluster moves it onto the host's end-of-step
   /// velocity).
   ///
@@ -547,7 +558,8 @@ class StringLayout {
 
   /// apply_run's fused kernel (one or two ports) for segment g when its external efforts x or
   /// its efforts e are not all finite; out_next over the own modes equals the padded sums
-  /// (each inert slot adds an exact zero), so the next free_run may take it.
+  /// (each inert slot adds an exact zero; under flush-to-zero, up to the sign of zero), so
+  /// the next free_run may take it.
   template <int P>
   PM_NOINLINE void step_own_modes(std::size_t g, bool has_x, bool has_e, const T* const* wp, const T* x,
                                   const T* e, double* out_end, double* out_next) noexcept PM_NONBLOCKING {

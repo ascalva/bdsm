@@ -1,7 +1,8 @@
 // StringLayout: the contiguous-mode layout of Craig-Bampton strings (PROGRESS.md open
 // question 10). Alignment, padding and capacity limits; the run kernels against the
 // per-bank path, bit for bit, on a hand-built mixed scene and on random scenes (float and
-// double, audited steps included); and the segment skip that string sleep will use.
+// double, audited steps included); through and after non-finite efforts; under flush-to-zero
+// (equal up to the sign of zero); and the segment skip that string sleep will use.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
+#include "pm/rt/denormal.hpp"
 
 #include "test_util.hpp"
 
@@ -913,4 +915,96 @@ TEST_CASE(
         check_nonfinite<float>(interior, b, on_string, how, bad_step);
         check_nonfinite<double>(interior, b, on_string, how, bad_step);
       }
+}
+
+namespace {
+
+// ------------------------------------------------------------------ flush-to-zero
+
+/// Equality of two snapshots up to the sign of zero: bit for bit, except that +0.0 and -0.0
+/// agree. The first index where they differ, or -1.
+long first_difference_but_zero_sign(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return 0;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same_bits(a[i], b[i]) && !(a[i] == 0.0 && b[i] == 0.0)) return static_cast<long>(i);
+  return -1;
+}
+
+/// Every mode of every bank (board and strings) set to a state of size `scale` (subnormal in
+/// T for the smaller scales), the boundaries synced, then 600 steps with pulses of that size,
+/// with flush-to-zero on or off. With it off the three storages must agree bit for bit; with
+/// it on, up to the sign of zero (string_layout.hpp: a mode in the bank's scalar tail runs in
+/// a padded vector chunk on the run path, and with subnormals flushed the two can give zeros
+/// of opposite sign). Returns the number of steps on which the run path differed from the
+/// arena strings only in the sign of a zero.
+template <class T>
+int check_flush(int interior, double scale, bool ftz) {
+  Scene<T> arena, runs, per_bank;
+  build_board(arena, Storage::arena, interior);
+  build_board(runs, Storage::layout, interior);
+  build_board(per_bank, Storage::layout_per_bank, interior);
+  bool subnormal = false;  // the scene starts with subnormal states in T
+  for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
+    std::vector<pm::ModalBank<T>*> banks;
+    for (auto& b : sc->banks) banks.push_back(&b->bank);
+    for (auto& str : sc->strings) banks.push_back(&str->bank());
+    for (pm::ModalBank<T>* b : banks)
+      for (int n = 0; n < b->modes(); ++n) {
+        const double q = scale * (n + 1) * ((n % 3) - 1.0);
+        b->set_state(n, q, -scale * 3.0 * (n + 2) * (n % 2 == 1 ? 1.0 : -1.0));
+        subnormal = subnormal || std::fpclassify(static_cast<T>(q)) == FP_SUBNORMAL;
+      }
+    sc->cl().sync_boundaries();
+  }
+  long exact_diff = -1, sign_diff = -1;
+  int sign_only_steps = 0;
+  {
+    std::unique_ptr<pm::DenormalGuard> guard;
+    if (ftz) guard = std::make_unique<pm::DenormalGuard>();
+    if (pm::DenormalGuard::active() != ftz) {
+      WARN("flush-to-zero cannot be " << (ftz ? "set" : "cleared") << " on this target: scenario skipped");
+      return 0;
+    }
+    for (int k = 0; k < 600; ++k) {
+      for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
+        pm::Cluster<T>& cl = sc->cl();
+        if (interior > 0 && k % 41 == 3) cl.external_string_effort(k % 4, 0, scale * 10.0);
+        if (k % 59 == 7) cl.external_bank_effort(0, k % 4, -scale * 5.0);
+        cl.template step<false>();
+      }
+      const std::vector<double> ref = arena.snapshot();
+      bool sign_only = false;
+      for (const Scene<T>* other : {&runs, &per_bank}) {
+        const std::vector<double> x = other->snapshot();
+        const bool bits = first_difference(ref, x) < 0;
+        const bool values = first_difference_but_zero_sign(ref, x) < 0;
+        if (!bits && exact_diff < 0) exact_diff = k;
+        if (!values && sign_diff < 0) sign_diff = k;
+        sign_only = sign_only || (!bits && values);
+      }
+      sign_only_steps += sign_only ? 1 : 0;
+    }
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", interior ports " << interior << ", scale " << scale << ", flush-to-zero " << (ftz ? "on" : "off")
+       << ": first bitwise difference at step " << exact_diff
+       << ", first difference beyond the sign of zero at step " << sign_diff);
+  if (!ftz) CHECK(exact_diff == -1);
+  CHECK(sign_diff == -1);
+  if (scale < static_cast<double>(std::numeric_limits<T>::min())) CHECK(subnormal);
+  return sign_only_steps;
+}
+
+}  // namespace
+
+TEST_CASE("under flush-to-zero the run path matches the per-bank path up to the sign of zero",
+          "[layout][ftz]") {
+  int sign_only = 0;
+  for (const int interior : {0, 1, 3})
+    for (const bool ftz : {false, true}) {
+      for (const double scale : {1e-30, 1e-39, 1e-42}) sign_only += check_flush<float>(interior, scale, ftz);
+      for (const double scale : {1e-300, 1e-309, 1e-311})
+        sign_only += check_flush<double>(interior, scale, ftz);
+    }
+  WARN("steps on which the run path differed only in the sign of a zero: " << sign_only);
 }

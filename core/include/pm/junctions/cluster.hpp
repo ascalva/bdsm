@@ -14,7 +14,8 @@
 // strings (in cluster order) that sit on consecutive segments of one layout with one port
 // count into runs, and steps 1 and 6 advance a run with one segmented pass (free_run,
 // apply_run) instead of one bank call per string. That is bit-identical to the per-bank path,
-// which every other string takes (string_layout.hpp).
+// which every other string takes; under flush-to-zero, up to the sign of zero
+// (string_layout.hpp).
 //
 // All solver math is double; banks run in T. Configuration and prepare() run off the
 // audio thread (or at control rate); step() never allocates.
@@ -439,7 +440,8 @@ class Cluster {
 
   /// Testing aid: with false, the next prepare() forms no string run, so every string takes
   /// the per-bank path, also one whose storage is a StringLayout's (default true). Both paths
-  /// are bit-identical; tests compare them. Takes effect at the next prepare().
+  /// are bit-identical (under flush-to-zero, up to the sign of zero); tests compare them.
+  /// Takes effect at the next prepare().
   void set_string_runs(bool enabled) noexcept {
     runs_enabled_ = enabled;
     prepared_ = false;
