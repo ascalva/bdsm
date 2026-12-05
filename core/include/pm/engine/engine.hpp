@@ -7,6 +7,11 @@
 //     push_midi(bytes, size, offset)...          raw MIDI 1.0 messages
 //     process([in_l, in_r,] out_l, out_r, n)
 //
+// Output path: the instrument renders, then the safety limiter (pm/output/safety_limiter.hpp)
+// runs on each output channel: the identity at or below its knee (-1 dBFS), a smooth curve
+// up to its ceiling (0 dBFS), NaN to 0, no lookahead and no memory. So the plugin and every
+// render through the facade get it, and the plugin does no DSP of its own.
+//
 // Parameter changes and MIDI messages are events in one queue (DESIGN.md: "host parameters and
 // MIDI go into the core's control queue"), each with a sample offset into the next process()
 // block. The plugin pushes its parameter changes at offset 0 (host automation need not be
@@ -42,6 +47,7 @@
 
 #include "pm/config.hpp"
 #include "pm/engine/params.hpp"
+#include "pm/output/safety_limiter.hpp"
 
 namespace pm::engine {
 
@@ -71,8 +77,9 @@ class Engine {
   [[nodiscard]] int find_param(std::string_view id) const noexcept { return engine::find_param(params_, id); }
 
   /// Off the audio thread, never concurrently with process(). Rebuilds for this rate, resets
-  /// the playing state and the sample count, drops queued MIDI, and keeps the parameter values
-  /// (queued changes included). sample_rate_hz must be finite and in (0, kMaxSampleRateHz];
+  /// the playing state, the sample count and the limiter's statistics, drops queued MIDI, and
+  /// keeps the parameter values (queued changes included) and the limiter's knee and ceiling.
+  /// sample_rate_hz must be finite and in (0, kMaxSampleRateHz];
   /// max_block (the largest n a process() call is expected to take; any n still works) >= 0.
   /// On failure the engine renders silence until a prepare() succeeds.
   Status prepare(double sample_rate_hz, int max_block) noexcept;
@@ -98,10 +105,11 @@ class Engine {
   bool push_midi(const std::uint8_t* bytes, int size, int offset) noexcept PM_NONBLOCKING;
 
   /// Renders n samples into out_l and out_r (overwritten; a null output is rendered and
-  /// discarded; the two must not overlap), applying the queued events at their offsets, then
-  /// empties the queue. in_l and in_r are the sidechain input: both null for none, one null
-  /// for a silent channel. They may alias the outputs (in-place buffers). Unprepared: writes
-  /// silence, drops the queued MIDI and keeps the parameter values.
+  /// discarded; the two must not overlap), applying the queued events at their offsets, passes
+  /// each output through the safety limiter (limiter()), then empties the queue. in_l and in_r
+  /// are the sidechain input: both null for none, one null for a silent channel. They may
+  /// alias the outputs (in-place buffers). Unprepared: writes silence, drops the queued MIDI
+  /// and keeps the parameter values.
   void process(const float* in_l, const float* in_r, float* out_l, float* out_r,
                int n) noexcept PM_NONBLOCKING;
   /// process() without a sidechain.
@@ -110,7 +118,7 @@ class Engine {
   }
 
   /// Silences the instrument and drops the queued MIDI; queued parameter changes apply at
-  /// once, the values stay, and the absolute sample count restarts at 0.
+  /// once, the values stay, and the absolute sample count and the limiter's statistics restart.
   void reset() noexcept PM_NONBLOCKING;
 
   /// The absolute index of the next sample process() renders (in a hook: of the sample the
@@ -120,6 +128,13 @@ class Engine {
   [[nodiscard]] std::uint64_t dropped_events() const noexcept { return dropped_events_; }
   /// Events waiting for the next process().
   [[nodiscard]] int queued_events() const noexcept { return queued_; }
+
+  /// The safety limiter on both outputs: its knee and ceiling, and its statistics since
+  /// prepare() or reset() (samples above the knee, non-finite samples, the peak it was given).
+  [[nodiscard]] const output::SafetyLimiter& limiter() const noexcept { return limiter_; }
+  /// Off the audio thread, never concurrently with process(): the limiter's knee and ceiling
+  /// (defaults -1 and 0 dBFS). An invalid config returns invalid_argument and changes nothing.
+  Status configure_limiter(const output::LimiterConfig& cfg) noexcept { return limiter_.configure(cfg); }
 
  protected:
   /// `params` must outlive the engine (the built-in tables are static) and pass valid_table();
@@ -164,6 +179,7 @@ class Engine {
   std::array<float, kControlPeriod> side_r_{};
   std::array<float, kControlPeriod> discard_l_{};
   std::array<float, kControlPeriod> discard_r_{};
+  output::SafetyLimiter limiter_;
   double sample_rate_hz_ = 0.0;
   int max_block_ = 0;
   bool prepared_ = false;

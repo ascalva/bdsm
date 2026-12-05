@@ -35,6 +35,7 @@ Status Engine::prepare(double sample_rate_hz, int max_block) noexcept {
   prepared_ = false;
   queued_ = 0;  // values_ already holds the queued parameter changes; the MIDI goes
   sample_time_ = 0;
+  limiter_.reset_stats();
   if (!std::isfinite(sample_rate_hz) || sample_rate_hz <= 0.0 || sample_rate_hz > kMaxSampleRateHz ||
       max_block < 0) {
     return Status::invalid_argument;
@@ -163,11 +164,16 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
     sample_time_ += static_cast<std::uint64_t>(len);
     pos = end;
   }
+  // The output stage, once the whole block is rendered (every sidechain sample has been read,
+  // so in-place buffers are safe). The limiter is memoryless: splitting the block changes nothing.
+  limiter_.process(out_l, n);
+  limiter_.process(out_r, n);
   queued_ = 0;
 }
 
 void Engine::reset() noexcept PM_NONBLOCKING {
   sample_time_ = 0;
+  limiter_.reset_stats();
   if (prepared_) {
     on_reset();
     // Queued parameter changes apply now, in time order; values_ already holds the result.

@@ -1,7 +1,8 @@
 // pm/engine: the parameter tables and the pinned PM Piano table (spec map B26); the engine
 // facade checked through a probe instrument: event timing (B24), parameters by index and ID,
-// MIDI intake, the sidechain and output buffers (B28); and the stub engine behind PM Piano,
-// whose output does not depend on how a host splits the stream into blocks (B24).
+// MIDI intake, the sidechain and output buffers (B28), the safety limiter on both outputs
+// (I8); and the stub engine behind PM Piano, whose output does not depend on how a host splits
+// the stream into blocks (B24), with the limiter idle or engaged.
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,7 @@
 #include "pm/engine/params.hpp"
 #include "pm/engine/piano_params.hpp"
 #include "pm/engine/stub_piano.hpp"
+#include "pm/output/safety_limiter.hpp"
 
 namespace {
 
@@ -656,6 +658,113 @@ TEST_CASE("B28 Engine sidechain and output buffers: in place, one channel, none,
   CHECK(p->sample_time() == t + 3 * n);
 }
 
+TEST_CASE("I8 the facade passes each output through the safety limiter after the instrument renders",
+          "[engine][I8]") {
+  auto p = std::make_unique<Probe>();  // renders its sidechain input
+  REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
+  const pm::output::SafetyLimiter ref;  // the default knee (-1 dBFS) and ceiling (0 dBFS)
+  CHECK(p->limiter().knee() == ref.knee());
+  CHECK(p->limiter().ceiling() == 1.0F);
+
+  // Left: a ramp from -4 to +4 (every level through the knee and past the ceiling) with inf,
+  // -inf and NaN in it. Right: a sine at -6 dBFS, under the knee while the left is over, with
+  // the largest float and a NaN in it.
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  constexpr std::size_t kTotal = 4096;
+  std::vector<float> in_l(kTotal);
+  std::vector<float> in_r(kTotal);
+  for (std::size_t i = 0; i < kTotal; ++i) {
+    in_l[i] = -4.0F + 8.0F * static_cast<float>(i) / static_cast<float>(kTotal - 1);
+    in_r[i] = 0.5F * std::sin(0.01F * static_cast<float>(i));
+  }
+  in_l[100] = kInf;
+  in_l[101] = -kInf;
+  in_l[2047] = nan;
+  in_r[3000] = std::numeric_limits<float>::max();
+  in_r[3001] = nan;
+  std::uint64_t over = 0;
+  for (std::size_t i = 0; i < kTotal; ++i) {
+    over += std::fabs(in_l[i]) <= ref.knee() ? 0 : 1;
+    over += std::fabs(in_r[i]) <= ref.knee() ? 0 : 1;
+  }
+
+  const auto bit_equal = [](float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0; };
+  const auto limited = [&](const std::vector<float>& in, const std::vector<float>& out,
+                           const pm::output::SafetyLimiter& lim) {
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < in.size(); ++i) bad += bit_equal(out[i], lim.limit(in[i])) ? 0 : 1;
+    return bad;
+  };
+  // Blocks of 1 to 300 samples: each output sample is the limiter's output for its input.
+  std::vector<float> l(kTotal, 9.0F);
+  std::vector<float> r(kTotal, 9.0F);
+  std::mt19937 rng(5);
+  std::uniform_int_distribution<int> size(1, 300);
+  for (std::size_t t = 0; t < kTotal;) {
+    const auto n = std::min<std::size_t>(static_cast<std::size_t>(size(rng)), kTotal - t);
+    p->process(in_l.data() + t, in_r.data() + t, l.data() + t, r.data() + t, static_cast<int>(n));
+    t += n;
+  }
+  CHECK(limited(in_l, l, ref) == 0);
+  CHECK(limited(in_r, r, ref) == 0);
+  CHECK(l[100] == 1.0F);
+  CHECK(l[101] == -1.0F);
+  CHECK(l[2047] == 0.0F);
+  CHECK(r[3000] == 1.0F);
+  // Unlinked: the right channel's samples under the knee pass unchanged while the left is over.
+  std::size_t right_changed = 0;
+  for (std::size_t i = 0; i < kTotal; ++i) {
+    if (i != 3000 && i != 3001) right_changed += bit_equal(r[i], in_r[i]) ? 0 : 1;
+  }
+  CHECK(right_changed == 0);
+  CHECK(p->limiter().stats().over_knee == over);
+  CHECK(p->limiter().stats().nonfinite == 4);
+  CHECK(p->limiter().stats().peak_in == kInf);
+
+  // In place, and with one output null: the other is still limited.
+  std::vector<float> bl = in_l;
+  std::vector<float> br = in_r;
+  p->process(bl.data(), br.data(), bl.data(), br.data(), static_cast<int>(kTotal));
+  CHECK(limited(in_l, bl, ref) == 0);
+  CHECK(limited(in_r, br, ref) == 0);
+  r.assign(kTotal, 9.0F);
+  p->process(in_l.data(), in_r.data(), nullptr, r.data(), static_cast<int>(kTotal));
+  CHECK(limited(in_r, r, ref) == 0);
+
+  // reset() and prepare() restart the statistics.
+  p->reset();
+  CHECK(p->limiter().stats().over_knee == 0);
+  CHECK(p->limiter().stats().peak_in == 0.0F);
+  p->process(in_l.data(), in_r.data(), l.data(), r.data(), 64);
+  CHECK(p->limiter().stats().over_knee == 64);
+  REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
+  CHECK(p->limiter().stats().over_knee == 0);
+  CHECK(p->limiter().stats().nonfinite == 0);
+
+  // The knee and the ceiling through the facade; prepare() keeps them; bad values are refused.
+  const pm::output::LimiterConfig custom{.knee_dbfs = -3.0, .ceiling_dbfs = -0.5};
+  REQUIRE(p->configure_limiter(custom) == pm::Status::ok);
+  CHECK(p->configure_limiter(pm::output::LimiterConfig{.knee_dbfs = 0.0, .ceiling_dbfs = 0.0}) ==
+        pm::Status::invalid_argument);
+  REQUIRE(p->prepare(kFs, 256) == pm::Status::ok);
+  CHECK(p->limiter().config().knee_dbfs == -3.0);
+  CHECK(p->limiter().config().ceiling_dbfs == -0.5);
+  pm::output::SafetyLimiter ref_custom;
+  REQUIRE(ref_custom.configure(custom) == pm::Status::ok);
+  p->process(in_l.data(), in_r.data(), l.data(), r.data(), static_cast<int>(kTotal));
+  CHECK(limited(in_l, l, ref_custom) == 0);
+  CHECK(limited(in_r, r, ref_custom) == 0);
+  const auto peak = [](const std::vector<float>& x) {
+    float m = 0.0F;
+    for (const float v : x) m = std::max(m, std::fabs(v));
+    return m;
+  };
+  CHECK(peak(l) == ref_custom.ceiling());
+  CHECK(static_cast<double>(peak(l)) <= std::pow(10.0, -0.5 / 20.0));
+  CHECK(peak(r) <= ref_custom.ceiling());
+}
+
 // The stub engine behind PM Piano.
 
 namespace {
@@ -841,6 +950,58 @@ TEST_CASE("B24 the output does not depend on how the stream is split into blocks
       if (e.t == 15003) e.t = 15004;
     }
     CHECK(first_difference(render(moved, total, whole).l, ref.l) == 15003);
+  }
+}
+
+TEST_CASE("I8 B24 with the safety limiter engaged the output still does not depend on the block split",
+          "[engine][B24][I8]") {
+  // +12 dB of output gain and a 24-key chord at velocity 127 drive the stub far over 0 dBFS
+  // (up to 24 x 0.05 x 4 = 4.8 before the limiter); later the gain steps down through the knee
+  // (the 10 ms smoother) and back up, with restrikes, the sidechain noise and CC120.
+  std::vector<Timed> s{set(0, pp::output_gain_db, 12.0F), set(0, pp::sidechain_monitor, 1.0F)};
+  for (int key = 36; key < 60; ++key)
+    s.push_back(note_on(static_cast<std::uint64_t>(key - 36) * 37, key, 127));
+  s.push_back(set(20000, pp::output_gain_db, -6.0F));
+  s.push_back(note_on(25001, 72, 127));
+  s.push_back(set(30007, pp::output_gain_db, 12.0F));
+  s.push_back(note_on(35000, 40, 127));
+  s.push_back(cc(40000, 120, 0));
+  s.push_back(note_on(41023, 60, 127));
+  std::stable_sort(s.begin(), s.end(), [](const Timed& a, const Timed& b) { return a.t < b.t; });
+  const std::uint64_t total = 48000;
+  const Stereo ref = render(s, total, [&] { return static_cast<int>(total); });
+
+  const pm::output::SafetyLimiter lim;
+  std::size_t over = 0;
+  float peak = 0.0F;
+  for (const std::vector<float>* ch : {&ref.l, &ref.r}) {
+    for (const float x : *ch) {
+      over += std::fabs(x) > lim.knee() ? 1 : 0;
+      peak = std::max(peak, std::fabs(x));
+    }
+  }
+  INFO(over << " samples above the knee, peak " << 20.0 * std::log10(static_cast<double>(peak)) << " dBFS");
+  CHECK(over > 1000);  // the limiter's curve shaped these
+  CHECK(peak <= 1.0F);
+  CHECK(peak > 0.999F);
+
+  const auto same = [&](const Stereo& o) {
+    CHECK(first_difference(o.l, ref.l) == total);
+    CHECK(first_difference(o.r, ref.r) == total);
+  };
+  for (const int block : {1, 7, 32, 128, 1024}) {
+    INFO("block size " << block);
+    same(render(s, total, [&] { return block; }));
+  }
+  for (const unsigned seed : {4U, 5U}) {
+    INFO("random splits, seed " << seed);
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> size(0, 300);
+    same(render(s, total, [&] { return size(rng); }));
+  }
+  {
+    INFO("blocks of 64 with the sidechain passed in place (in == out)");
+    same(render(s, total, [] { return 64; }, Side::in_place));
   }
 }
 

@@ -26,6 +26,7 @@
 #include "pm/engine/piano_params.hpp"
 #include "pm/engine/stub_piano.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/output/safety_limiter.hpp"
 #include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -438,4 +439,40 @@ TEST_CASE("T5 no allocation in the engine facade: set_param, push_midi, process,
   CHECK(g_allocs.load() == 0);
   CHECK(peak > 0.01f);               // notes and sidechain both reached the output
   CHECK(eng->dropped_events() > 0);  // the overflow path ran
+}
+
+// The output stage: the facade's safety limiter with the stub driven far over 0 dBFS, and the
+// limiter alone on blocks with overs, inf and NaN. Under the rtsan preset both also run under
+// RealtimeSanitizer.
+TEST_CASE("T5 no allocation in the safety limiter and the facade's output stage", "[rt][T5][I8]") {
+  namespace pp = pm::engine::piano::param;
+  auto eng = std::make_unique<pm::engine::StubPiano>();
+  REQUIRE(eng->prepare(48000.0, 128) == pm::Status::ok);
+  (void)eng->set_param(pp::output_gain_db, 12.0f);
+  for (int key = 40; key < 70; ++key) {
+    const std::uint8_t on[3] = {0x90, static_cast<std::uint8_t>(key), 127};
+    (void)eng->push_midi(on, 3, key % 128);
+  }
+  pm::output::SafetyLimiter lim;
+  constexpr int kBlock = 128;
+  std::array<float, kBlock> l{};
+  std::array<float, kBlock> r{};
+  std::array<float, kBlock> x{};
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  g_allocs = 0;
+  g_watch = true;
+  for (int b = 0; b < 300; ++b) {
+    eng->process(l.data(), r.data(), kBlock);
+    for (int i = 0; i < kBlock; ++i) x[static_cast<std::size_t>(i)] = 0.05f * static_cast<float>(i - 64);
+    x[3] = inf;
+    x[4] = -inf;
+    x[5] = nan;
+    lim.process(x.data(), kBlock);
+    (void)lim.limit(2.0f);
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(eng->limiter().stats().over_knee > 0);  // the facade's limiter was engaged
+  CHECK(lim.stats().nonfinite == 900);
 }
