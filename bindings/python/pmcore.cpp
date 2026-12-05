@@ -199,12 +199,13 @@ void bind_key(py::module_& m, const char* name) {
 
 /// One BridgeKey (ADR-0002 section 4, step A1) on its own synthetic two-axis board, owned by
 /// Python: the key's strings, each polarization on its own row of the note's segment (or
-/// `segment`), the board the placeholder of synthetic_board.hpp with rocking scale s_r. Calls
-/// are serialized as PyStringKey's.
+/// `segment`), the board the placeholder of synthetic_board.hpp with rocking scale s_r and the
+/// high-band elements of ADR-0002 section 5 (default_high_band) with every R (and k_c, m_c)
+/// scaled by high_band_scale, or none at 0. Calls are serialized as PyStringKey's.
 template <class T>
 class PyBridgeKey {
  public:
-  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale) {
+  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale, double high_band_scale) {
     validate_key_spec(key);
     pm::SyntheticBoardSpec bs;
     bs.rocking_scale = rocking_scale;
@@ -213,7 +214,11 @@ class PyBridgeKey {
     board_arena_ = std::make_unique<pm::HeapArena>(board_bytes);
     board_ = std::make_unique<pm::SyntheticBoard>();
     check(board_->init(*board_arena_, bs), "SyntheticBoard.init");
+    if (!(high_band_scale >= 0.0) || !std::isfinite(high_band_scale))
+      throw std::invalid_argument("high_band_scale must be finite and >= 0");
     pm::BridgeKeySpec spec{key, segment < 0 ? board_->segment_of_note(key.midi_note) : segment};
+    spec.high_band = high_band_scale > 0.0;
+    if (spec.high_band) spec.high_band_rules.resistance_scale = high_band_scale;
     const pm::BoardDescription d = board_->description();
     if (const char* field = pm::BridgeKey<T>::invalid_field(spec, d))
       throw std::invalid_argument(std::string("BridgeKey: ") + field + " is out of range");
@@ -231,8 +236,10 @@ class PyBridgeKey {
   }
 
   /// Render n samples: {"out": volume velocity x output_gain, "vertical", "horizontal" (the
-  /// segment's velocities), "volume", "force"} as float32, plus "balance_error" with audit.
-  py::dict render(int n, bool audit) {
+  /// segment's velocities), "volume", "force"} as float32, plus "balance_error" and
+  /// "high_band" (the elements' absorbed energy per step [J], float64) with audit, and with
+  /// drive "drive": the FDN drive, n x elements float32 (element i on column i).
+  py::dict render(int n, bool audit, bool drive) {
     if (n < 0) throw std::invalid_argument("n must be >= 0");
     py::dict result;
     py::array_t<float> out(n), vertical(n), horizontal(n), volume(n), force(n);
@@ -242,9 +249,19 @@ class PyBridgeKey {
     tel.volume = volume.mutable_data();
     tel.force = force.mutable_data();
     if (audit) {
-      py::array_t<double> balance(n);
+      py::array_t<double> balance(n), high_band(n);
       tel.balance_error = balance.mutable_data();
+      tel.high_band = high_band.mutable_data();
       result["balance_error"] = balance;
+      result["high_band"] = high_band;
+    }
+    const int channels = high_band_elements();
+    std::unique_ptr<pm::HeapArena> drive_arena;
+    pm::FdnDriveBuffer buffer;
+    if (drive && channels > 0 && n > 0) {
+      drive_arena = std::make_unique<pm::HeapArena>(pm::FdnDriveBuffer::required_bytes(channels, n));
+      check(buffer.init(*drive_arena, channels, n), "FdnDriveBuffer.init");
+      tel.drive = &buffer;
     }
     float* const out_data = out.mutable_data();
     {
@@ -261,6 +278,15 @@ class PyBridgeKey {
     result["horizontal"] = horizontal;
     result["volume"] = volume;
     result["force"] = force;
+    if (drive) {
+      py::array_t<float> d({n, channels});
+      float* p = d.mutable_data();
+      for (int k = 0; k < n; ++k)
+        for (int c = 0; c < channels; ++c)
+          p[static_cast<std::size_t>(k) * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)] =
+              tel.drive != nullptr ? buffer.at(k, c) : 0.0f;
+      result["drive"] = d;
+    }
     return result;
   }
 
@@ -273,6 +299,9 @@ class PyBridgeKey {
   [[nodiscard]] int segment() const { return segment_; }
   [[nodiscard]] int board_modes() const {
     return locked([](const pm::BridgeKey<T>& k) { return k.bridge().board().modes(); });
+  }
+  [[nodiscard]] int high_band_elements() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.bridge().high_band_elements(); });
   }
 
  private:
@@ -302,17 +331,20 @@ void bind_bridge_key(py::module_& m, const char* name) {
   py::class_<PyBridgeKey<T>>(m, name,
                              "One piano key on a two-axis bridge segment of the synthetic placeholder board\n"
                              "(ADR-0002 section 4): each polarization on its own row, rocking couples them")
-      .def(py::init<const pm::StringKeySpec&, int, double>(), py::arg("spec"), py::arg("segment") = -1,
-           py::arg("rocking_scale") = 1.0,
-           "Build the key and its board. segment -1: the note's segment. Raises ValueError naming an\n"
-           "out-of-range field, RuntimeError if init fails")
+      .def(py::init<const pm::StringKeySpec&, int, double, double>(), py::arg("spec"),
+           py::arg("segment") = -1, py::arg("rocking_scale") = 1.0, py::arg("high_band_scale") = 1.0,
+           "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
+           "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. Raises ValueError\n"
+           "naming an out-of-range field, RuntimeError if init fails")
       .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
       .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
-      .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false)
+      .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false,
+           py::arg("drive") = false)
       .def_property_readonly("max_balance_error", &PyBridgeKey<T>::max_balance_error)
       .def_property_readonly("energy", &PyBridgeKey<T>::energy)
       .def_property_readonly("segment", &PyBridgeKey<T>::segment)
-      .def_property_readonly("board_modes", &PyBridgeKey<T>::board_modes);
+      .def_property_readonly("board_modes", &PyBridgeKey<T>::board_modes)
+      .def_property_readonly("high_band_elements", &PyBridgeKey<T>::high_band_elements);
 }
 
 }  // namespace
