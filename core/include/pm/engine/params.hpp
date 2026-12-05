@@ -37,9 +37,13 @@ enum class ParamKind : std::uint8_t {
 };
 
 struct ParamSpec {
-  std::string_view id;         ///< stable string ID: lowercase snake_case, with a unit suffix if it has one
-  std::string_view name;       ///< display name
-  std::string_view unit = {};  ///< display unit ("dB", "m/s", "s"), or empty (optional)
+  std::string_view id;    ///< stable string ID: lowercase snake_case, with a unit suffix if it has one
+  std::string_view name;  ///< display name
+  // unit and choices have default member initializers so that tables may omit them in
+  // designated initializers (clang's -Wmissing-designated-field-initializers); id and name
+  // have none, so every entry must give them.
+  // NOLINTNEXTLINE(readability-redundant-member-init): makes the field optional (above)
+  std::string_view unit = {};  ///< display unit ("dB", "m/s", "s"), or empty
   ParamKind kind = ParamKind::continuous;
   float min = 0.0F;
   float max = 1.0F;
@@ -47,6 +51,7 @@ struct ParamSpec {
   float step = 0.0F;         ///< continuous: the host slider's interval (0: none); the engine takes any value
   float skew_centre = 0.0F;  ///< continuous: > 0 puts this value at the middle of a host slider
   int version = 1;           ///< host-parameter version hint; 0 = reserved (not exposed)
+  // NOLINTNEXTLINE(readability-redundant-member-init): makes the field optional (above)
   std::span<const std::string_view> choices = {};  ///< choice: labels, value = index
 };
 

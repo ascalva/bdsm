@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace pm::engine {
 
@@ -136,8 +137,7 @@ void Engine::process(const float* in_l, const float* in_r, float* out_l, float* 
     // At the end of the block every remaining event is due: offsets >= n land between this
     // block's last sample and the next block's first.
     const bool at_end = pos >= n;
-    while (e < queued_ &&
-           (at_end || static_cast<std::int64_t>(queue_[static_cast<std::size_t>(e)].offset) <= pos)) {
+    while (e < queued_ && (at_end || std::cmp_less_equal(queue_[static_cast<std::size_t>(e)].offset, pos))) {
       dispatch(queue_[static_cast<std::size_t>(e)]);
       ++e;
     }
