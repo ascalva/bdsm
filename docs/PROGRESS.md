@@ -32,11 +32,16 @@ records the answers.
 | 20, licenses | AGPL-3.0-or-later everywhere (`LICENSE`); JUCE under its AGPLv3 option |
 | Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
-**Status: checkpoint for review.** Built so far: the contiguous-mode layout and the control
-layer, both independent of ADR-0002. ADR-0002 (proposed) designs the rest and asks 12
-questions. Nothing that changes a contract is built.
+**Status: ADR-0002 accepted on 2026-12-05** (its section 11 has the answers; question 4,
+T9's damped half, is pending). Built and merged: the contiguous-mode layout, the control
+layer, the engine facade and PM Piano, and the floating-point rules. GitHub CI is green on
+all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
-### ADR-0002 (proposed): the M3 design
+Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
+active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
+parameter, so a tighter one later is a data change.
+
+### ADR-0002 (accepted 2026-12-05): the M3 design
 
 [docs/adr/0002-piano-assembly.md](adr/0002-piano-assembly.md): string sleep, the two-axis
 bridge, high-band loading, top-octave sub-stepping, the benchmark gate, M3's scope against
@@ -168,12 +173,9 @@ Turning contraction off alone cost 21-27% (BM_PianoScaleCluster<float>/230/48 15
   pytest 301 passed, 2 skipped; `scripts/ci_local.sh` gcc 164/164, asan 162/162, rtsan
   162/162, double 162/162, universal 164/164 and all 11 test binaries under Rosetta; Homebrew
   clang 23 release with -Werror 162/162 (without fuzz-full).
-- **Open:** only a GitHub run on macos-15 confirms the fix for AppleClang 17 (it holds by
-  construction: no rounding is left to the compiler). ADR-0001's note on the freeze LCP
-  (section 5.4) still gives $w_2 = +1.67\cdot10^{-8}$ "without it (x86_64, or
-  `-ffp-contract=off`)"; arm64 now keeps the fused $w_2 = -9.1\cdot10^{-9}$ under
-  `-ffp-contract=off` (the test still ends at the repeated basis there), so it should read
-  "x86-64 without FMA, or MSVC": left for your approval. On Linux, clang does not predefine
+- **Confirmed:** GitHub's macos-15 run (AppleClang 17) passes since ae2c25d. ADR-0001's note
+  on the freeze LCP (section 5.4) now reads "without FMA (x86-64 without `-mfma`, or MSVC)",
+  as approved on 2026-12-05. On Linux, clang does not predefine
   `__FP_FAST_FMA*` for x86-64, so glibc leaves `FP_FAST_FMA` undefined and a clang build with
   `-mfma` would not fuse (no build uses `-mfma`).
 

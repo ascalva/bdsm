@@ -1,7 +1,8 @@
 # ADR-0002: Piano assembly (M3)
 
-- Status: proposed (awaiting review)
-- Date: 2026-12-01
+- Status: accepted on 2026-12-05, except question 4 (T9's damped half), which is pending.
+  Section 11 records the answers; where an answer differs from a proposal, section 11 wins.
+- Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
   two-axis bridge, high-band loading, top-octave sub-stepping (an amendment to ADR-0001
   section 1) and the benchmark gate; then M3's scope against DESIGN.md, the tests that prove
@@ -96,7 +97,7 @@ damped physical modes as in 2.3 (synthetic elements: Q6(c)), and the tooling of 
 | ADR-0001 3.4, 5.2 | Horizontal on its own row with $w = 1$ (no $\sqrt{\kappa_h}$ weight on the vertical row); $H = 32$; host blocks kept by rank-one updates; detune default 0.0 | 4.3, 4.5, 3.7, Q5 |
 | ADR-0001 9.4 | The horizontal hammer fraction becomes signed, with an odd tilt map | 4.3, Q5 |
 | ADR-0001 2.3 | Synthetic high-band elements use the bilinear design ($R$, $k_c$, $m_c$ exact, poles frequency-warped) instead of pole matching | 5.4, Q6(c) |
-| ADR-0001 5.4 | Solver structure for chords (per-key joint Newton) and for sub-stepped keys (passes, with a new worst case per host sample) | 8.3 B6, 6.5, 6.10, Q11, Q12 |
+| ADR-0001 5.4 | Solver structure for sub-stepped keys (passes, with a new worst case per host sample); chords keep 5.4's joint Newton over all active contacts (Q11, decided) | 6.5, 6.10, Q12 |
 | ADR-0001 §6 | Passes for sub-stepped keys; gate checks after the step; wakes inside apply; sleeping-row reaction terms | 6.5, 3.4-3.6, Q1, Q2(a), Q12 |
 | ADR-0001 §7 | Row-owned boundary energy and row dissipation of sleeping strings; `high_band_dissipated` and the elements' gross work; the superposed trajectory's dissipation | 3.6, 5.5, 6.10 |
 | DESIGN.md | Plugin section, stack table and licensing risk (JUCE 9.0.6, license; L76, L501-506, L660); T19 and CI benchmark text; mode-count estimate; horizontal factor 0.1; the 16 × 16 segment system (L222); and, by your answers, pole matching for synthetic elements (L71), the FDN drive (L224), the damper law, sostenuto and damping tier (L213, L216, L461), T9, the budgets, the limiter and tension-modulation milestones | 8.1, 8.2, 7.3 |
@@ -1322,7 +1323,7 @@ and an M3 build. "Here" means approval of this ADR settles it; "Qn" needs your a
 | B3 | Una corda (L209) | CC67 ≥ 64, latched per key at the throw; triples strike 2 (leftmost missed), pairs 1, single strings only the softer felt ($F_1 \times 0.6$, placeholder). The felt law changes only while the contact is open, since $V(d)$ depends on $k$ | here |
 | B4 | Touch curve and CC88 | $u = \min(1, (128\,vel + cc_{88})/(127\cdot128))$, $v = v_\min(v_\max/v_\min)^{u^\gamma}$, $\gamma$ a host parameter (default 1); CC88 applies to the next note-on or note-off on its channel, then clears | here |
 | B5 | Damper lift and wake before the contact | Event time: the struck key's damper lift is a rank-one host update at the note-on sample (about 0.5 µs per key: two rows at 0.26-0.27 µs each, 3.7; about 1 µs with `bridge-hb/cost_probe`'s 0.525 µs per update; estimate); sleep wakes are exact at any sample (3.3). No pre-roll and no added latency | here |
-| B6 | Chords: simultaneous contacts across keys | A joint Newton per key (5.4 unchanged inside a key, at most 3 contacts); cross-key terms, about $2\cdot10^{-8}$ of the diagonal (estimate), enter from the previous iterate, then one joint-residual check across keys; a miss counts as a failure. Not yet measured: `BM_PianoChordFF` and T3 on 10- and 20-key ff chords | Q11 |
+| B6 | Chords: simultaneous contacts across keys | **Decided (Q11): one joint Newton over all active contacts, ADR-0001 5.4 unchanged; the per-key solve proposed here is withdrawn.** Its cost on ff chords is measured at step A5 (`BM_PianoChordFF`, worst block); if it does not fit real time, the options come back to the user | Q11 |
 | B7 | Hammer width (ADR-0001 9.17) | A per-key column; changes the top octave | Q8 |
 | B8-B10 | Damper law, tier, position and strength | Exact dashpot over a span, Tier B per tick, placeholder table columns | Q3 |
 | B11 | Release velocity | Ramp $t = 100\,\text{ms}\cdot0.3^{rv/127}$ (rv 0, 64, 127 give 100, 54.5, 30 ms) with a smoothstep; a note-on with velocity 0 is a release at 64 (today `tools/pmtools/render/midi.py:159` reports 0) | here |
@@ -1598,7 +1599,7 @@ approving this ADR.
      (poles within 0.26 cent and 0.018% in $T_{60}$ of the damped oscillator, no parametric
      work; `spec-gaps/s3`).
 
-4. **T9's damped half (DESIGN.md L568).**
+4. **T9's damped half (DESIGN.md L568).** *Pending (section 11).*
    - Proposal: replace "with C3 damped, more than 80 dB below" by "with C3 damped, at least
      20 dB below the held-C3 run, and C3's partial 2 (coincident with C4's fundamental) at
      least 30 dB below the held run's"; energy as in 9.6; starting thresholds, re-measured
@@ -1680,7 +1681,7 @@ approving this ADR.
      (35). On a simply supported stand-in the rim does not move, so M3 would gain little
      for that change.
 
-8. **Top-octave sub-stepping parameters.**
+8. **Top-octave sub-stepping parameters.** *Decided: 1 dB, kept flexible (section 11).*
    - Proposal: $e_\text{tol}$ = 1 dB with integer $K \le 8$ (24 keys at 48 kHz, 6.7); hammer
      width (ADR-0001 9.17) added in M3 as a per-key table column with placeholder widths,
      before the selection table is generated; the worst-block risk accepted for now and
@@ -1706,7 +1707,7 @@ approving this ADR.
 10. **Plugin identity (B30).** No longer a question: you decided on placeholders (1.3). It
     is in the unresolved list below.
 
-11. **Chord contact solve (B6; amends ADR-0001 5.4).**
+11. **Chord contact solve (B6; amends ADR-0001 5.4).** *Decided: the alternative (section 11).*
     - Proposal: a joint Newton per key (5.4's rules unchanged inside a key, at most 3
       contacts); cross-key terms, about $2\cdot10^{-8}$ of the diagonal (estimate), taken
       from the previous iterate; one joint-residual check across keys; a miss counts as a
@@ -1770,6 +1771,27 @@ approving this ADR.
   copy the scripts the tests will reuse into `tools/analysis/` when their steps are built.
 
 ---
+
+## 11. Decisions (2026-12-05)
+
+The user's answers to section 10. Approving the ADR accepts everything not listed there.
+
+| Q | Decision |
+| --- | --- |
+| 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
+| 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
+| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user |
+| 4 | **Pending:** T9's damped half (the user asked for an explanation). It is needed only at step A7 |
+| 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
+| 6 | As proposed: (a)-(e), every value a parameter |
+| 7 | As proposed: deferred to M10 |
+| 8 | 1 dB with integer $K \le 8$ for now, and kept flexible: $e_\text{tol}$ is a parameter and the selection table is regenerated from the measured $e(K)$, so a smaller tolerance later is a data change. Hammer width in M3; the worst-block risk measured at step A6 |
+| 9 | As proposed: (a) the safety limiter in M3, in `core/output`; (b) piano-string tension modulation in M4 |
+| 10 | Settled earlier: placeholders until the user chooses (1.3) |
+| 11 | **The alternative:** one joint Newton over all active contacts, as accepted in ADR-0001 5.4, chosen for accuracy. The per-key solve of 8.3 B6 is withdrawn; table 1.4's row for ADR-0001 5.4 now covers only the sub-stepped keys' passes (Q12) |
+| 12 | As proposed: the sub-stepping scheme of 6.2-6.6 and the amendment text of 6.10 to ADR-0001 §1 |
+| 13 | As proposed: no hammer-return contact for sub-stepped keys in M3 (today's backcheck); the interface comes back for approval before it is built |
+| — | ADR-0001 5.4's note on the freeze LCP now names the builds without FMA (housekeeping, approved) |
 
 ## Appendix: evidence by section
 

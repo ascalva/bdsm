@@ -846,8 +846,9 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
     whose rounding left $w_2 = -9.1\cdot10^{-9}$ and flipped 2 in; the re-solve gave
     $z_2 = -0.65$ and flipped it out, index 2 cycling to the cap of $2^{\min(n,20)}$ pivots (41 µs
     for that step, 150 ms with 12 open contacts added). That $w_2$ is the value with FMA
-    contraction, as arm64 clang compiles it (amended after its verification): without it
-    (x86_64, or `-ffp-contract=off`) $w_2 = +1.67\cdot10^{-8}$, and the same problem does not
+    contraction, as arm64 builds compute it (amended after its verification; since the explicit
+    fused multiply-adds of ADR-0002's floating-point rules, every arm64 build fuses it): without
+    FMA (x86-64 without `-mfma`, or MSVC) $w_2 = +1.67\cdot10^{-8}$, and the same problem does not
     cycle and solves in 6 pivots. With the regularization's scale (0.01 on that basis) it ends
     in 6 pivots on every build. A basis that repeats one of the last 16 (a 64-bit hash of each)
     also stops it at once, and the budget is $2n^2 + 8$ pivots; a failed LCP leaves the glue.
