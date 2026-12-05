@@ -2,12 +2,15 @@
 // no host: the host parameters against the engine's table (spec map B26), the identity
 // placeholders (B30), the buses (B28), MIDI and parameters reaching the engine facade at
 // their samples (B24), sample rates (B31) and the JSON state with its migrations (B27).
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -365,6 +368,159 @@ TEST_CASE("PM Piano: a state without a parameter gives it its default; unknown I
       R"({"schema": "pm-piano-state/1", "params": {"output_gain_db": 1e9, "touch_gamma": "loud"}})"));
   CHECK(plain(param(*p, "output_gain_db")) == Approx(12.0));
   CHECK(plain(param(*p, "touch_gamma")) == Approx(1.0));
+}
+
+namespace {
+
+using Values = std::array<float, kHostIds.size()>;
+
+Values host_values(const EngineProcessor& p) {
+  Values v{};
+  for (std::size_t i = 0; i < kHostIds.size(); ++i) v[i] = plain(param(p, kHostIds[i]));
+  return v;
+}
+
+/// How many floats differ bit for bit (B24's and B35's null tests compare samples so).
+template <class Floats>
+int differing(const Floats& a, const Floats& b) {
+  REQUIRE(a.size() == b.size());
+  int n = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (std::bit_cast<std::uint32_t>(a[i]) != std::bit_cast<std::uint32_t>(b[i])) ++n;
+  }
+  return n;
+}
+
+/// Every host parameter at a random normalized value, as host automation leaves them.
+void randomize(EngineProcessor& p, juce::Random& rng) {
+  for (const std::string_view id : kHostIds) param(p, id).setValueNotifyingHost(rng.nextFloat());
+}
+
+/// Six notes, then their release: 20 blocks, both channels, every sample.
+std::vector<float> render_notes(EngineProcessor& p) {
+  p.prepareToPlay(kRate, kBlock);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+  std::vector<float> out;
+  for (int b = 0; b < 20; ++b) {
+    midi.clear();
+    if (b == 0) {
+      for (int k = 0; k < 6; ++k) {
+        midi.addEvent(juce::MidiMessage::noteOn(1, 48 + 5 * k, static_cast<juce::uint8>(30 + 15 * k)),
+                      17 * k);
+      }
+    }
+    if (b == 10) {
+      for (int k = 0; k < 6; ++k) midi.addEvent(juce::MidiMessage::noteOff(1, 48 + 5 * k), 3 * k);
+    }
+    p.processBlock(buffer, midi);
+    for (int ch = 0; ch < 2; ++ch) {
+      out.insert(out.end(), buffer.getReadPointer(ch), buffer.getReadPointer(ch) + kBlock);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("PM Piano: a saved state loads back exactly, and loading it again changes nothing",
+          "[plugin][B27]") {
+  // Into a new instance and into one holding other values; each load twice. A state that
+  // moved by a bit would break the null tests across a save and reopen (B24, B35).
+  juce::Random rng(20261205);
+  int changed = 0;
+  int json_changed = 0;
+  for (int trial = 0; trial < 200; ++trial) {
+    const auto a = make_piano();
+    randomize(*a, rng);
+    const juce::String saved = a->state_json();
+    const auto fresh = make_piano();
+    const auto used = make_piano();
+    randomize(*used, rng);
+    for (EngineProcessor* b : {fresh.get(), used.get()}) {
+      for (int load = 0; load < 2; ++load) {
+        REQUIRE(b->load_state_json(saved));
+        changed += differing(host_values(*b), host_values(*a));
+        if (b->state_json() != saved) ++json_changed;
+      }
+    }
+  }
+  CHECK(changed == 0);
+  CHECK(json_changed == 0);
+
+  // A hundred saves and loads through one instance: no drift.
+  const auto p = make_piano();
+  randomize(*p, rng);
+  const Values start = host_values(*p);
+  for (int cycle = 0; cycle < 100; ++cycle) REQUIRE(p->load_state_json(p->state_json()));
+  CHECK(differing(host_values(*p), start) == 0);
+}
+
+TEST_CASE("PM Piano: a value on a parameter's grid, a default and a missing value load exactly",
+          "[plugin][B27]") {
+  const auto fresh = make_piano();
+  const Values defaults = host_values(*fresh);
+  for (std::size_t i = 0; i < kHostIds.size(); ++i) {
+    INFO(std::string(kHostIds[i]));
+    const int index = pm::engine::find_param(pm::engine::piano::kParams, kHostIds[i]);
+    REQUIRE(index >= 0);
+    CHECK(defaults[i] == pm::engine::piano::kParams[static_cast<std::size_t>(index)].def);
+  }
+
+  juce::Random rng(88);
+  const auto p = make_piano();
+  randomize(*p, rng);  // away from the defaults
+  REQUIRE(p->load_state_json(R"({"schema": "pm-piano-state/1", "params": {
+      "output_gain_db": -9.0, "case_noise_level_db": -12.3, "half_pedal_width": 0.3,
+      "hammer_speed_max_mps": 7.25}})"));
+  CHECK(plain(param(*p, "output_gain_db")) == -9.0F);
+  CHECK(plain(param(*p, "case_noise_level_db")) == -12.3F);
+  CHECK(plain(param(*p, "half_pedal_width")) == 0.3F);
+  CHECK(plain(param(*p, "hammer_speed_max_mps")) == 7.25F);
+  const Values loaded = host_values(*p);
+  for (std::size_t i = 0; i < kHostIds.size(); ++i) {
+    const std::string_view id = kHostIds[i];
+    if (id == "output_gain_db" || id == "case_noise_level_db" || id == "half_pedal_width" ||
+        id == "hammer_speed_max_mps") {
+      continue;
+    }
+    INFO(std::string(id));  // missing from the state: exactly its default
+    CHECK(std::bit_cast<std::uint32_t>(loaded[i]) == std::bit_cast<std::uint32_t>(defaults[i]));
+  }
+
+  // The defaults written out, as a new instance saves them.
+  randomize(*p, rng);
+  REQUIRE(p->load_state_json(fresh->state_json()));
+  CHECK(differing(host_values(*p), defaults) == 0);
+
+  // A host's reset to default: the default's normalized value, back to the default exactly.
+  randomize(*p, rng);
+  for (const std::string_view id : kHostIds)
+    param(*p, id).setValueNotifyingHost(param(*p, id).getDefaultValue());
+  CHECK(differing(host_values(*p), defaults) == 0);
+}
+
+TEST_CASE("PM Piano: an instance that loads another's state renders the same samples", "[plugin][B27][B24]") {
+  // A new instance's own state, and a state with other values, into a new instance and into
+  // one that held other values: every sample bit for bit.
+  juce::Random rng(5);
+  const auto other = make_piano();
+  randomize(*other, rng);
+  for (const bool defaults : {true, false}) {
+    INFO((defaults ? "a new instance's state" : "a state with random values"));
+    const auto a = make_piano();
+    if (!defaults) REQUIRE(a->load_state_json(other->state_json()));
+    const juce::String saved = a->state_json();
+    const std::vector<float> expected = render_notes(*a);
+    REQUIRE(std::ranges::any_of(expected, [](float x) { return x != 0.0F; }));
+    const auto fresh = make_piano();
+    const auto used = make_piano();
+    randomize(*used, rng);
+    for (EngineProcessor* b : {fresh.get(), used.get()}) {
+      REQUIRE(b->load_state_json(saved));
+      CHECK(differing(render_notes(*b), expected) == 0);
+    }
+  }
 }
 
 TEST_CASE("PM Piano: a state it cannot read changes nothing", "[plugin][B27]") {

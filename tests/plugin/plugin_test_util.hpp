@@ -36,7 +36,16 @@ inline void set_plain(juce::RangedAudioParameter& h, float value) {
   h.setValueNotifyingHost(h.convertTo0to1(value));
 }
 
-inline float plain(const juce::RangedAudioParameter& h) { return h.convertFrom0to1(h.getValue()); }
+/// The plain value a host parameter holds, exactly: the value the processor hands to the
+/// engine. (convertFrom0to1(getValue()) need not give it back: in float arithmetic the two
+/// conversions are not inverses.)
+inline float plain(const juce::RangedAudioParameter& h) {
+  if (const auto* f = dynamic_cast<const juce::AudioParameterFloat*>(&h)) return f->get();
+  if (const auto* b = dynamic_cast<const juce::AudioParameterBool*>(&h)) return b->get() ? 1.0F : 0.0F;
+  const auto* c = dynamic_cast<const juce::AudioParameterChoice*>(&h);
+  REQUIRE(c != nullptr);
+  return static_cast<float>(c->getIndex());
+}
 
 /// Largest |sample| of channel `ch` in [from, to).
 inline float peak(const juce::AudioBuffer<float>& b, int ch, int from, int to) {

@@ -1,9 +1,12 @@
 #include "engine_processor.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <utility>
 
 #include "pm/rt/denormal.hpp"
 
@@ -29,6 +32,71 @@ float state_value(const juce::var& v, const ParamSpec& spec) {
 }
 
 juce::var empty_object() { return {new juce::DynamicObject()}; }
+
+/// The host range of a continuous entry: JUCE's linear or skewed mapping, made to hold the
+/// default exactly. In float arithmetic JUCE's two conversions are not inverses, so the
+/// default (which JUCE stores as given) could be a value no normalized value maps to: a
+/// host's reset to default, or a state holding the default, left touch_gamma at 0.99999994
+/// and 0 dB at 8.9e-7 dB. So the default's own normalized value maps back to the default.
+/// With a step, the legal values are a grid through the default computed in double, so that
+/// round values (-9 dB) are on it too; JUCE's snapping, start + interval * k in float, may
+/// be contracted to an FMA and miss them (-9 dB became -8.99999905 dB on arm64).
+juce::NormalisableRange<float> host_range(const ParamSpec& spec) {
+  juce::NormalisableRange<float> mapping(spec.min, spec.max);
+  if (spec.skew_centre != 0.0F) mapping.setSkewForCentre(spec.skew_centre);
+  const float def = spec.def;
+  const float def_n = mapping.convertTo0to1(def);
+  juce::NormalisableRange<float>::ValueRemapFunction snap;
+  if (spec.step > 0.0F) {
+    snap = [def_d = static_cast<double>(def), step = static_cast<double>(spec.step)](float start, float end,
+                                                                                     float v) {
+      const double k = std::round((static_cast<double>(v) - def_d) / step);
+      return std::clamp(static_cast<float>(def_d + (k * step)), start, end);  // k * step is exact
+    };
+  }
+  juce::NormalisableRange<float> range(
+      spec.min, spec.max,
+      [mapping, def, def_n](float, float, float n) { return n == def_n ? def : mapping.convertFrom0to1(n); },
+      [mapping, def, def_n](float, float, float v) { return v == def ? def_n : mapping.convertTo0to1(v); },
+      std::move(snap));
+  range.interval = spec.step;  // still read for the slider's steps and the text's decimals
+  return range;
+}
+
+/// The normalized value whose plain value is exactly `v`, or, when the parameter cannot hold
+/// `v`, the one whose plain value is nearest. In float arithmetic convertTo0to1() and
+/// convertFrom0to1() are not inverses, so convertTo0to1(v) may miss `v` by a step.
+float normalized_for(const juce::RangedAudioParameter& p, float v) {
+  const float guess = p.convertTo0to1(v);
+  if (p.convertFrom0to1(guess) == v) return guess;
+  // convertFrom0to1() does not decrease, and non-negative floats are ordered like their bit
+  // patterns: bisect the patterns of [0, 1] for the first one mapping to v or above, then
+  // take the nearest around it (a few patterns either side, in case rounding makes the
+  // mapping wobble).
+  const auto one = std::bit_cast<std::uint32_t>(1.0F);
+  std::uint32_t lo = 0;
+  std::uint32_t hi = one;
+  while (lo < hi) {
+    const std::uint32_t mid = lo + ((hi - lo) / 2U);
+    if (p.convertFrom0to1(std::bit_cast<float>(mid)) < v) {
+      lo = mid + 1U;
+    } else {
+      hi = mid;
+    }
+  }
+  constexpr std::uint32_t kWindow = 4;
+  float best = guess;
+  float best_error = std::fabs(p.convertFrom0to1(guess) - v);
+  for (std::uint32_t b = lo > kWindow ? lo - kWindow : 0U; b <= std::min(lo + kWindow, one); ++b) {
+    const float n = std::bit_cast<float>(b);
+    const float error = std::fabs(p.convertFrom0to1(n) - v);
+    if (error < best_error) {
+      best = n;
+      best_error = error;
+    }
+  }
+  return best;
+}
 
 }  // namespace
 
@@ -57,10 +125,8 @@ EngineProcessor::EngineProcessor(pm::engine::Engine& engine_ref, const PluginInf
     const juce::String unit = to_juce(spec.unit);
     switch (spec.kind) {
       case ParamKind::continuous: {
-        juce::NormalisableRange<float> range(spec.min, spec.max, spec.step);
-        if (spec.skew_centre != 0.0F) range.setSkewForCentre(spec.skew_centre);
         auto p = std::make_unique<juce::AudioParameterFloat>(
-            id, name, range, spec.def, juce::AudioParameterFloatAttributes{}.withLabel(unit));
+            id, name, host_range(spec), spec.def, juce::AudioParameterFloatAttributes{}.withLabel(unit));
         h.as_float = p.get();
         h.param = p.get();
         addParameter(p.release());
@@ -214,8 +280,11 @@ bool EngineProcessor::load_state_json(const juce::String& json) {
     meta_ = meta.getDynamicObject() != nullptr ? meta.clone() : empty_object();
   }
   for (std::size_t i = 0; i < host_params_.size(); ++i) {
-    juce::RangedAudioParameter& p = *host_params_[i].param;
-    p.setValueNotifyingHost(p.convertTo0to1(values[i]));
+    const HostParam& h = host_params_[i];
+    // Left alone when it holds the value already: loading a state twice, or a new instance's
+    // own state, changes nothing.
+    if (plain_value(h) == values[i]) continue;
+    h.param->setValueNotifyingHost(normalized_for(*h.param, values[i]));
   }
   return true;
 }
