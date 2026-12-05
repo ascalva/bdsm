@@ -15,6 +15,7 @@ add_library(pm_core STATIC
   src/piano_tables.cpp
   src/string_modes.cpp
   src/stub_piano.cpp
+  src/synthetic_board.cpp
   src/version.cpp
 )
 add_library(pm::core ALIAS pm_core)

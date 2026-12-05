@@ -1,0 +1,515 @@
+// Two-axis bridge (ADR-0002 section 4, step A1): the host block factor and its rank-one
+// updates, the board description and its Gram admittance, the signed hammer tilt, and the
+// two-axis key's energy audit and polarization coupling.
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <memory>
+#include <random>
+#include <span>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/synthetic_board.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/la/dense.hpp"
+#include "pm/resonators/string_modes.hpp"
+
+#include "test_util.hpp"
+
+namespace {
+
+constexpr double kFs = 48000.0;
+
+pm::StringPhysics ideal_string(double f0, double length) {
+  pm::StringPhysics s;
+  s.length_m = length;
+  s.core_diameter_m = 1.0e-3;
+  s.youngs_pa = 0.0;
+  s.b1 = 0.0;
+  s.b2 = 0.0;
+  s.tension_n = pm::string_tension_for_f0(s, f0);
+  return s;
+}
+
+/// Per-step balance of a cluster step, normalized as ADR-0001 section 7 (prev_gross carries the
+/// previous step's gross work).
+template <class T>
+double audited_step(pm::Cluster<T>& cl, double& prev_gross) {
+  const double e0 = cl.energy();
+  cl.template step<true>();
+  const double e1 = cl.energy();
+  const pm::ClusterAudit& au = cl.last_audit();
+  const double err = (e1 - e0) - (au.ext_work - au.dissipated);
+  const double denom =
+      std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+  prev_gross = au.gross_work;
+  return std::fabs(err) / denom;
+}
+
+/// A board bank with `ports` ports and `modes` modes, weights from a smooth pattern (or random
+/// signed weights with a seed).
+void fill_board(pm::ModalBank<double>& b, int seed = -1) {
+  std::mt19937 rng(static_cast<unsigned>(seed < 0 ? 1 : seed));
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int n = 0; n < b.modes(); ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+            pm::Status::ok);
+    b.set_mode(n, c);
+    for (int p = 0; p < b.ports(); ++p)
+      b.set_weight(p, n,
+                   seed < 0 ? std::sin((n + 1) * 0.41 * (p + 1)) + 0.1 * std::cos(0.7 * n * p) : u(rng));
+  }
+  b.prepare();
+}
+
+}  // namespace
+
+TEST_CASE("the signed hammer tilt is odd to the bit and is M2's map for h >= 0", "[bridge][tilt]") {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  std::vector<double> hs = {0.0, 0.05, 0.5, 1.0, 1e-300, 0.999999, 0.25};
+  for (int i = 0; i < 1000; ++i) hs.push_back(u(rng));
+  for (const double h : hs) {
+    const double tp = pm::hammer_tilt_rad(h);
+    const double tm = pm::hammer_tilt_rad(-h);
+    CHECK(tm == -tp);
+    CHECK(std::signbit(tm) != std::signbit(tp));  // the zeros too
+    CHECK(tp == std::atan2(h, 1.0 - h));          // M2's map for h >= 0
+    CHECK(tp >= 0.0);
+    CHECK(tp <= 0.5 * pmtest::kPi);
+  }
+  // +-0.05 now give +-3.01 degrees (M2's atan2(h, 1 - h) gave -2.73 for -0.05).
+  CHECK(std::fabs(pm::hammer_tilt_rad(-0.05) * 180.0 / pmtest::kPi + 3.0128) < 1e-3);
+  // The contact rows of +h and -h mirror the horizontal coefficient only.
+  pm::Term rp[3], rm[3];
+  pm::TwoAxisBridge<double>::hammer_row(0, 1, 2, 0.05, rp);
+  pm::TwoAxisBridge<double>::hammer_row(0, 1, 2, -0.05, rm);
+  CHECK(rp[0].coeff == 1.0);
+  CHECK(rp[1].coeff == rm[1].coeff);
+  CHECK(rp[2].coeff == -rm[2].coeff);
+  CHECK(rp[2].coeff < 0.0);
+  // StringKey takes the signed range [-1, 1].
+  pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+  ks.hammer.horizontal_fraction = -0.05;
+  CHECK(pm::StringKey<double>::invalid_field(ks) == nullptr);
+  ks.hammer.horizontal_fraction = -1.0;
+  CHECK(pm::StringKey<double>::invalid_field(ks) == nullptr);
+}
+
+TEST_CASE("the host block factor matches LU, with the rows of Z = 0 last in bank-port order",
+          "[bridge][host]") {
+  pmtest::OwnedBank<double> board(40, 6, kFs), other(4, 2, kFs);
+  fill_board(board.bank);
+  fill_board(other.bank);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 2, .strings = 4, .ports = 8, .junctions = 2, .contacts = 0, .terms = 4, .host_ports = 6},
+      kFs);
+  pm::Cluster<double>& cl = oc.cluster;
+  REQUIRE(cl.add_bank(&board.bank) == 0);
+  REQUIRE(cl.add_bank(&other.bank) == 1);
+  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+  const int ports[4] = {4, 1, 3, 5};
+  const double weights[4] = {1.0, 0.7, 1.3, 0.0};  // weight 0: a row with Z = 0
+  for (int i = 0; i < 4; ++i) {
+    pm::StringPhysics sp = ideal_string(110.0 * (1.0 + 0.37 * i), 0.6);
+    sp.max_modes = 24;
+    strings.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+    const double pos[1] = {0.13};
+    REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+    REQUIRE(cl.add_string(&strings.back()->str, 0, ports[i], weights[i]) == i);
+  }
+  for (int j = 0; j < 2; ++j) {
+    const pm::Term row[2] = {{cl.bank_port(0, 2 * j), 1.0}, {cl.bank_port(1, j), -1.0}};
+    REQUIRE(cl.add_spring_damper(row, 3e3, 0.4) == j);
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  const int H = cl.host_ports();
+  REQUIRE(H == 6);
+  const int order[6] = {1, 3, 4, 0, 2, 5};  // loaded rows, then Z = 0, each by bank port
+  for (int a = 0; a < H; ++a) {
+    CHECK(cl.host_bank_port(a) == order[a]);
+    CHECK((cl.host_Z(a) > 0.0) == (a < 3));
+  }
+  // Reference: M = (I + Y Z)^-1 by LU, MY = M Y.
+  std::vector<double> A(36), Mref(36), MYref(36), x(6);
+  std::vector<int> piv(6);
+  for (int i = 0; i < H; ++i)
+    for (int j = 0; j < H; ++j) A[i * H + j] = (i == j ? 1.0 : 0.0) + cl.host_Y(i, j) * cl.host_Z(j);
+  REQUIRE(pm::la::lu_factor(A.data(), H, piv.data()));
+  for (int c = 0; c < H; ++c) {
+    for (int i = 0; i < H; ++i) x[i] = i == c ? 1.0 : 0.0;
+    pm::la::lu_solve(A.data(), piv.data(), H, x.data());
+    for (int i = 0; i < H; ++i) Mref[i * H + c] = x[i];
+  }
+  double scale = 0.0, err_my = 0.0, err_m = 0.0;
+  for (int i = 0; i < H; ++i)
+    for (int j = 0; j < H; ++j) {
+      double s = 0.0;
+      for (int k = 0; k < H; ++k) s += Mref[i * H + k] * cl.host_Y(k, j);
+      MYref[i * H + j] = s;
+      scale = std::max(scale, std::fabs(s));
+    }
+  for (int i = 0; i < H; ++i)
+    for (int j = 0; j < H; ++j) {
+      err_my = std::max(err_my, std::fabs(cl.host_MY(i, j) - MYref[i * H + j]));
+      err_m = std::max(err_m, std::fabs(cl.host_M(i, j) - Mref[i * H + j]));
+      CHECK(cl.host_MY(i, j) == cl.host_MY(j, i));
+    }
+  std::printf(
+      "[bridge] block factor vs LU (H = 6, 3 rows with Z = 0): MY %.2e relative, M %.2e; min pivot %.6f\n",
+      err_my / scale, err_m, cl.host_min_pivot());
+  CHECK(err_my <= 1e-14 * scale);
+  CHECK(err_m <= 1e-14);
+  CHECK(cl.host_min_pivot() >= 1.0);
+  // The elimination is exact: T3 per step with external efforts on strings and ports.
+  double prev = 0.0, worst = 0.0;
+  for (int k = 0; k < 4000; ++k) {
+    if (k % 97 == 3) cl.external_string_effort(k % 4, 0, 0.2);
+    if (k % 61 == 7) cl.external_bank_effort(0, k % 6, 0.05);
+    worst = std::max(worst, audited_step(cl, prev));
+  }
+  CHECK(worst < 1e-9);
+}
+
+TEST_CASE("rank-one host updates agree with a full rebuild after 1000 random updates",
+          "[bridge][host][rank1]") {
+  constexpr int H = 32;
+  pmtest::OwnedBank<double> board(80, H, kFs);
+  fill_board(board.bank);
+  pmtest::OwnedCluster<double> oc(
+      {.banks = 1, .strings = 2 * H, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = H},
+      kFs);
+  pm::Cluster<double>& cl = oc.cluster;
+  REQUIRE(cl.add_bank(&board.bank) == 0);
+  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+  std::vector<double> k0;
+  for (int i = 0; i < 2 * H; ++i) {
+    pm::StringPhysics sp = ideal_string(55.0 * std::pow(2.0, i / 12.0), 1.2 - 0.012 * i);
+    sp.max_modes = 12;
+    strings.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+    const double pos[1] = {0.12};
+    REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+    REQUIRE(cl.add_string(&strings.back()->str, 0, i % H, 1.0) == i);
+    k0.push_back(strings.back()->str.boundary_stiffness());
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  for (int k = 0; k < 64; ++k) cl.step();
+  cl.set_host_refresh_updates(1 << 20);
+  std::mt19937 rng(2026);
+  std::uniform_int_distribution<int> pick(0, 2 * H - 1);
+  std::uniform_real_distribution<double> factor(0.25, 4.0);
+  auto change = [&](int s) {
+    pm::CBString<double>& str = strings[static_cast<std::size_t>(s)]->str;
+    str.set_boundary(str.boundary_mass(), k0[static_cast<std::size_t>(s)] * factor(rng));
+    REQUIRE(str.prepare() == pm::Status::ok);
+    const int one[1] = {s};
+    REQUIRE(cl.update_string_impedances(one) == pm::Status::ok);
+  };
+  for (int u = 0; u < 1000; ++u) {
+    change(pick(rng));
+    if (u % 100 == 0) cl.step();
+  }
+  CHECK(cl.host_updates() == 1000);
+  std::vector<double> my(H * H);
+  double scale = 0.0;
+  for (int i = 0; i < H; ++i)
+    for (int j = 0; j < H; ++j) {
+      my[i * H + j] = cl.host_MY(i, j);
+      scale = std::max(scale, std::fabs(my[i * H + j]));
+      CHECK(cl.host_MY(i, j) == cl.host_MY(j, i));
+    }
+  REQUIRE(cl.prepare() == pm::Status::ok);  // the full rebuild
+  double drift = 0.0;
+  for (int i = 0; i < H; ++i)
+    for (int j = 0; j < H; ++j) drift = std::max(drift, std::fabs(my[i * H + j] - cl.host_MY(i, j)));
+  std::printf("[bridge] 1000 rank-one updates at H = 32 against a rebuild: %.2e relative (min pivot %.4f)\n",
+              drift / scale, cl.host_min_pivot());
+  CHECK(drift <= 1e-12 * scale);
+  // The default refresh: a rebuild after kHostRefreshUpdates updates.
+  cl.set_host_refresh_updates(0);
+  for (int u = 0; u < 70; ++u) change(pick(rng));
+  // Updates 1-64 accumulate, the 65th is a rebuild (the count restarts), 66-70 accumulate.
+  CHECK(cl.host_updates() == 70 - pm::Cluster<double>::kHostRefreshUpdates - 1);
+  CHECK(cl.update_string_impedances(std::span<const int>{}) == pm::Status::ok);
+  const int bad[1] = {2 * H};
+  CHECK(cl.update_string_impedances(bad) == pm::Status::invalid_argument);
+}
+
+TEST_CASE("the synthetic board's segment admittance is a Gram matrix, dense with rocking",
+          "[bridge][board]") {
+  const pm::SyntheticBoardSpec spec;
+  REQUIRE(pm::SyntheticBoard::mode_count(spec) == 182);  // the stand-in's count up to 1500 Hz
+  pm::HeapArena arena(pm::SyntheticBoard::required_bytes(spec));
+  pm::SyntheticBoard sb;
+  REQUIRE(sb.init(arena, spec) == pm::Status::ok);
+  // ADR-0002 4.4's assignment: C4 on segment 9; the bridges split at G2.
+  CHECK(sb.segment_of_note(21) == 0);
+  CHECK(sb.segment_of_note(42) == 5);
+  CHECK(sb.segment_of_note(43) == 6);
+  CHECK(sb.segment_of_note(60) == 9);
+  CHECK(sb.segment_of_note(108) == 15);
+  const pm::BoardDescription d = sb.description();
+  REQUIRE(pm::invalid_board_field(d, kFs) == nullptr);
+  pm::HeapArena barena(pm::TwoAxisBridge<double>::required_bytes(d));
+  pm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(barena, d, kFs) == pm::Status::ok);
+  const pm::ModalBank<double>& b = br.board();
+  REQUIRE(b.ports() == 32);
+  // Y_H = W diag(y0) W^T: the bank's Y0 is exactly that sum.
+  double worst = 0.0;
+  for (int p = 0; p < 32; ++p)
+    for (int q = 0; q < 32; ++q) {
+      double s = 0.0;
+      for (int n = 0; n < b.modes(); ++n) s = pm::fmadd(b.weight(p, n) * b.weight(q, n), b.y0(n), s);
+      worst = std::max(worst, std::fabs(s - b.Y0(p, q)) / std::max(1e-300, std::fabs(b.Y0(p, p))));
+    }
+  CHECK(worst <= 1e-15);
+  // Rocking couples the axes, but no segment is the shared degree of freedom (|rho| = 1).
+  double rho_max = 0.0;
+  int dense = 0;
+  for (int k = 0; k < 16; ++k) {
+    const double yvv = b.Y0(br.vertical_port(k), br.vertical_port(k));
+    const double yhh = b.Y0(br.horizontal_port(k), br.horizontal_port(k));
+    const double yvh = b.Y0(br.vertical_port(k), br.horizontal_port(k));
+    REQUIRE(yvv > 0.0);
+    REQUIRE(yhh > 0.0);
+    rho_max = std::max(rho_max, std::fabs(yvh) / std::sqrt(yvv * yhh));
+    dense += yvh != 0.0 ? 1 : 0;
+  }
+  CHECK(dense == 16);
+  CHECK(rho_max < 0.99);
+  // C4's segment: kappa_h = Re Y_hh / Re Y_vv and |Y_vh| / |Y_vv| of the continuous mobility at
+  // 261.6 Hz (ADR-0002 4.2: 0.098 for |Y_vh|/|Y_vv| at C4; kappa_h 0.12 median over 200-400 Hz).
+  {
+    const int k = sb.segment_of_note(60);
+    const double w = 2.0 * pmtest::kPi * 261.6;
+    std::complex<double> yvv, yhh, yvh;
+    for (int n = 0; n < d.modes; ++n) {
+      const double wn = 2.0 * pmtest::kPi * d.freq_hz[n];
+      const double sg = d.decay_per_s[n];
+      const double w0sq = wn * wn + sg * sg;  // undamped omega^2 from the damped pole
+      const std::complex<double> y =
+          std::complex<double>(0.0, w) / (d.mass_kg[n] * std::complex<double>(w0sq - w * w, 2.0 * sg * w));
+      const double wv = d.w_vertical[k * d.modes + n];
+      const double wh = d.w_horizontal[k * d.modes + n];
+      yvv += wv * wv * y;
+      yhh += wh * wh * y;
+      yvh += wv * wh * y;
+    }
+    const double kappa = yhh.real() / yvv.real();
+    const double ratio = std::abs(yvh) / std::abs(yvv);
+    std::printf("[bridge] synthetic board, C4 segment %d at 261.6 Hz: kappa_h %.3f, |Y_vh|/|Y_vv| %.3f\n", k,
+                kappa, ratio);
+    CHECK(kappa > 0.0);
+    CHECK(kappa < 1.0);
+    CHECK(ratio > 0.0);
+  }
+  // Passive for any weights: random signed weights on 32 rows, every row loaded, pivots >= 1.
+  for (int seed = 1; seed <= 3; ++seed) {
+    pmtest::OwnedBank<double> rb(64, 32, kFs);
+    fill_board(rb.bank, seed);
+    pmtest::OwnedCluster<double> oc(
+        {.banks = 1, .strings = 32, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 32},
+        kFs);
+    REQUIRE(oc.cluster.add_bank(&rb.bank) == 0);
+    std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strings;
+    for (int i = 0; i < 32; ++i) {
+      pm::StringPhysics sp = ideal_string(80.0 + 13.0 * i, 0.9);
+      sp.max_modes = 8;
+      strings.push_back(
+          std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+      const double pos[1] = {0.1};
+      REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+      REQUIRE(oc.cluster.add_string(&strings.back()->str, 0, i, 1.0) == i);
+    }
+    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    CHECK(oc.cluster.host_min_pivot() >= 1.0 - 1e-12);
+  }
+}
+
+TEST_CASE("a two-axis key keeps the per-step energy balance, also across a rank-one update",
+          "[bridge][energy][T3]") {
+  const pm::SyntheticBoardSpec spec;
+  pm::HeapArena arena(pm::SyntheticBoard::required_bytes(spec));
+  pm::SyntheticBoard sb;
+  REQUIRE(sb.init(arena, spec) == pm::Status::ok);
+  const pm::BoardDescription d = sb.description();
+  pm::BridgeKeySpec ks = pm::default_bridge_key(60, kFs, sb.segment_of_note(60));
+  REQUIRE(ks.key.unison == 3);
+  pm::HeapArena karena(pm::BridgeKey<double>::required_bytes(ks, d));
+  auto key = std::make_unique<pm::BridgeKey<double>>();
+  REQUIRE(key->init(karena, ks, d) == pm::Status::ok);
+  REQUIRE(key->cluster().host_ports() == 2);  // v_9, h_9
+  CHECK(key->cluster().host_bank_port(0) == 9);
+  CHECK(key->cluster().host_bank_port(1) == 25);
+  REQUIRE(key->strike_velocity(100));
+  key->process<true>(nullptr, 4800);
+  const double before = key->max_balance_error();
+  CHECK(before < 1e-9);
+  // A parametric change (K_bb of one string up 10%): its stored-energy change is booked apart,
+  // the host follows by one rank-one update, and the balance stays exact.
+  pm::CBString<double>& s = key->string(1, 0);
+  s.set_boundary(s.boundary_mass(), 1.1 * s.boundary_stiffness());
+  REQUIRE(s.prepare() == pm::Status::ok);
+  const int changed[1] = {pm::BridgeKey<double>::string_index(1, 0)};
+  REQUIRE(key->cluster().update_string_impedances(changed) == pm::Status::ok);
+  CHECK(key->cluster().host_updates() == 1);
+  key->reset_balance_error();
+  key->process<true>(nullptr, 4800);
+  std::printf(
+      "[bridge] C4 unison 3 on a two-axis segment, velocity 100: worst T3 %.2e before and %.2e after a "
+      "rank-one update\n",
+      before, key->max_balance_error());
+  CHECK(key->max_balance_error() < 1e-9);
+  CHECK(key->newton_failures() == 0);
+}
+
+namespace {
+
+/// One string's two polarizations on a board bank, built by hand: the vertical on port vport,
+/// the horizontal on hport with weight wh (-1: unattached), optionally struck by a hammer.
+struct HandKey {
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::CBString<double> s[2];
+  pm::ModalBank<double> hammer;
+  pm::Cluster<double> cl;
+  int contact = -1;
+
+  HandKey(pm::ModalBank<double>& board, int vport, int hport, double wh, const pm::StringKeySpec& ks) {
+    const pm::StringPhysics sp = pm::StringKey<double>::polarized(ks, 0, 0);
+    const int modes = pm::string_mode_count(sp, kFs);
+    const pm::Cluster<double>::Capacity cap{
+        .banks = 2, .strings = 2, .ports = 3, .junctions = 0, .contacts = 1, .terms = 3, .host_ports = 2};
+    arena = std::make_unique<pm::HeapArena>(2 * pm::CBString<double>::required_bytes(modes, 2) +
+                                            pm::ModalBank<double>::required_bytes(1, 1) +
+                                            pm::Cluster<double>::required_bytes(cap) + 1024);
+    const double pos[2] = {ks.hammer.strike_position, ks.pickup_position};
+    for (int pol = 0; pol < 2; ++pol) {
+      REQUIRE(s[pol].init(*arena, modes, 2, kFs) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(s[pol], pm::StringKey<double>::polarized(ks, 0, pol), pos) ==
+              pm::Status::ok);
+    }
+    REQUIRE(hammer.init(*arena, 1, 1, kFs) == pm::Status::ok);
+    pm::ModeCoeffs hc;
+    REQUIRE(pm::design_rigid_body(ks.hammer.mass_kg, kFs, hc) == pm::Status::ok);
+    hammer.set_mode(0, hc);
+    hammer.set_weight(0, 0, 1.0);
+    hammer.prepare();
+    REQUIRE(cl.init(*arena, cap, kFs) == pm::Status::ok);
+    REQUIRE(cl.add_bank(&board) == 0);
+    REQUIRE(cl.add_bank(&hammer) == 1);
+    REQUIRE(cl.add_string(&s[0], 0, vport, 1.0) == 0);
+    REQUIRE(cl.add_string(&s[1], hport >= 0 ? 0 : -1, std::max(hport, 0), wh) == 1);
+    pm::Term row[3];
+    pm::TwoAxisBridge<double>::hammer_row(cl.bank_port(1, 0), cl.string_port(0, 0), cl.string_port(1, 0),
+                                          ks.hammer.horizontal_fraction, row);
+    contact = cl.add_contact(row, ks.hammer.felt_law());
+    REQUIRE(contact == 0);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    cl.set_contact_compression(contact, -ks.hammer.catch_distance_m);
+  }
+  void strike(double v) {
+    cl.set_contact_compression(contact, -2.0 * v / kFs);
+    hammer.set_state(0, 0.0, v);
+  }
+};
+
+/// A synthetic two-axis board (rocking scale s_r) built into its own arena.
+struct Board {
+  pm::HeapArena arena{1 << 22};
+  pm::SyntheticBoard sb;
+  pm::TwoAxisBridge<double> br;
+  explicit Board(double rocking) {
+    pm::SyntheticBoardSpec spec;
+    spec.rocking_scale = rocking;
+    REQUIRE(sb.init(arena, spec) == pm::Status::ok);
+    REQUIRE(br.init(arena, sb.description(), kFs) == pm::Status::ok);
+  }
+};
+
+/// Largest |volume velocity| over n steps.
+double run_volume(HandKey& hk, const pm::TwoAxisBridge<double>& br, int n) {
+  double peak = 0.0;
+  for (int k = 0; k < n; ++k) {
+    hk.cl.step();
+    peak = std::max(peak, std::fabs(br.volume_velocity()));
+  }
+  return peak;
+}
+
+}  // namespace
+
+TEST_CASE("rocking leaves no exact dark mode: the horizontal polarization reaches the board",
+          "[bridge][dark]") {
+  // One C4 string, detune 0, no strike: both polarizations start in their fundamental, in M2's
+  // dark combination -w y_v + y_h (w = sqrt 0.1): on one shared row it exerts no net force.
+  pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+  ks.polarization_detune_cents = 0.0;
+  const double w = std::sqrt(0.1);
+  const double v0 = 1e-2;
+  auto start = [&](HandKey& hk, double av, double ah) {
+    hk.s[0].bank().set_state(0, 0.0, av * v0);
+    hk.s[1].bank().set_state(0, 0.0, ah * v0);
+    hk.cl.sync_boundaries();
+  };
+  const int n = static_cast<int>(0.2 * kFs);
+  Board shared_board(0.0);  // M2's shared degree of freedom: both polarizations on v_k
+  const int k = shared_board.sb.segment_of_note(60);
+  HandKey shared(shared_board.br.board(), k, k, w, ks);
+  start(shared, -w, 1.0);
+  const double dark = run_volume(shared, shared_board.br, n);
+  Board rock_board(1.0);  // two axes with rocking
+  HandKey two_axis(rock_board.br.board(), rock_board.br.vertical_port(k), rock_board.br.horizontal_port(k),
+                   1.0, ks);
+  start(two_axis, -w, 1.0);
+  const double lit = run_volume(two_axis, rock_board.br, n);
+  Board ref_board(1.0);  // the vertical alone, the same energy
+  HandKey ref(ref_board.br.board(), ref_board.br.vertical_port(k), ref_board.br.horizontal_port(k), 1.0, ks);
+  start(ref, std::sqrt(1.0 + w * w), 0.0);
+  const double vertical = run_volume(ref, ref_board.br, n);
+  std::printf(
+      "[bridge] dark combination, peak volume velocity vs the vertical alone: shared row %.1f dB, two axes "
+      "with rocking %.1f dB\n",
+      20.0 * std::log10(std::max(dark, 1e-300) / vertical), 20.0 * std::log10(lit / vertical));
+  CHECK(dark <= 1e-10 * vertical);  // exactly dark up to rounding
+  CHECK(lit >= 1e-4 * vertical);    // above -80 dB: no dark mode
+}
+
+TEST_CASE("with zero rocking weights the vertical output is bit-identical to a vertical-only bridge",
+          "[bridge][regression]") {
+  pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+  ks.polarization_detune_cents = 0.0;
+  Board two(0.0);  // 32 ports, horizontal rows with zero weights
+  const int k = two.sb.segment_of_note(60);
+  const pm::BoardDescription d = two.sb.description();
+  // A vertical-only bank: the same modes and vertical weights on 16 ports.
+  pmtest::OwnedBank<double> vonly(d.modes, d.segments, kFs);
+  for (int n = 0; n < d.modes; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(d.freq_hz[n], d.decay_per_s[n], d.mass_kg[n], kFs, c) == pm::Status::ok);
+    vonly.bank.set_mode(n, c);
+    for (int s = 0; s < d.segments; ++s) vonly.bank.set_weight(s, n, d.w_vertical[s * d.modes + n]);
+  }
+  vonly.bank.prepare();
+  HandKey a(two.br.board(), two.br.vertical_port(k), two.br.horizontal_port(k), 1.0, ks);
+  HandKey b(vonly.bank, k, -1, 1.0, ks);  // the horizontal on a fixed end
+  a.strike(3.0);
+  b.strike(3.0);
+  int differ = 0;
+  for (int i = 0; i < 9600; ++i) {
+    a.cl.step();
+    b.cl.step();
+    const double ya = two.br.board().flow_end(two.br.vertical_port(k));
+    const double yb = vonly.bank.flow_end(k);
+    differ += (ya == yb) ? 0 : 1;  // == treats +0 and -0 alike
+  }
+  CHECK(differ == 0);
+  CHECK(two.br.board().flow_end(two.br.horizontal_port(k)) == 0.0);
+}

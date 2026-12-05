@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 
+#include "pm/assemblies/bridge.hpp"
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -30,14 +31,17 @@ struct HammerSpec {
   static constexpr double kMaxSpeedMps = 100.0;
 
   double mass_kg = 8.0e-3;
-  double felt_force_1mm_n = 130.0;    ///< felt force at 1 mm compression (sets k with alpha)
-  double felt_alpha = 2.6;            ///< Hunt-Crossley exponent
-  double felt_lambda_s_m = 0.1;       ///< Hunt-Crossley damping c / k [s/m]
-  double strike_position = 0.125;     ///< fraction of L
-  double horizontal_fraction = 0.05;  ///< force split 95/5 -> direction tan(theta) = 0.05/0.95
-  double v_min_mps = 0.5;             ///< hammer speed at MIDI velocity 0
-  double v_max_mps = 6.0;             ///< hammer speed at MIDI velocity 127
-  double catch_distance_m = 0.01;     ///< backcheck: a hammer this far below the string is caught
+  double felt_force_1mm_n = 130.0;  ///< felt force at 1 mm compression (sets k with alpha)
+  double felt_alpha = 2.6;          ///< Hunt-Crossley exponent
+  double felt_lambda_s_m = 0.1;     ///< Hunt-Crossley damping c / k [s/m]
+  double strike_position = 0.125;   ///< fraction of L
+  /// Signed, in [-1, 1]: the hammer's tilt from the board normal is hammer_tilt_rad(h) =
+  /// sign(h) atan2(|h|, 1 - |h|), odd in h (ADR-0002 4.3, amending ADR-0001 9.4); the default
+  /// +0.05 is M2's direction tan(theta) = 0.05/0.95 (99.86% vertical, 5.26% horizontal).
+  double horizontal_fraction = 0.05;
+  double v_min_mps = 0.5;          ///< hammer speed at MIDI velocity 0
+  double v_max_mps = 6.0;          ///< hammer speed at MIDI velocity 127
+  double catch_distance_m = 0.01;  ///< backcheck: a hammer this far below the string is caught
 
   [[nodiscard]] ContactLaw felt_law() const noexcept {
     return ContactLaw::from_reference(felt_force_1mm_n, 1e-3, felt_alpha, felt_lambda_s_m);
@@ -137,7 +141,7 @@ class StringKey {
     if (!law.valid() || !std::isfinite(law.k) || !std::isfinite(law.c) || !std::isfinite(law.alpha))
       return "hammer.felt";
     if (!inside_unit(hs.strike_position)) return "hammer.strike_position";
-    if (!(hs.horizontal_fraction >= 0.0 && hs.horizontal_fraction <= 1.0))
+    if (!(hs.horizontal_fraction >= -1.0 && hs.horizontal_fraction <= 1.0))
       return "hammer.horizontal_fraction";
     if (!positive_at_most(hs.v_min_mps, HammerSpec::kMaxSpeedMps)) return "hammer.v_min_mps";
     if (!positive_at_most(hs.v_max_mps, HammerSpec::kMaxSpeedMps)) return "hammer.v_max_mps";
@@ -221,8 +225,7 @@ class StringKey {
     const int host = spec.attach_to_board ? ib_ : -1;
     const double wh = std::sqrt(spec.horizontal_admittance_factor);
     const int ph = cluster_.bank_port(ih_, 0);
-    const double h = spec.hammer.horizontal_fraction;
-    const double theta = std::atan2(h, 1.0 - h);
+    const double theta = hammer_tilt_rad(spec.hammer.horizontal_fraction);
     for (int i = 0; i < spec.unison; ++i) {
       const int sv = cluster_.add_string(&strings_[2 * i], host, 0, 1.0);
       const int sh = cluster_.add_string(&strings_[2 * i + 1], host, 0, wh);
