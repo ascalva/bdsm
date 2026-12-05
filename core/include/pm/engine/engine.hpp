@@ -1,0 +1,174 @@
+#pragma once
+// Engine facade: the one interface the plugin layer drives (no JUCE, no allocation).
+//
+//   off the audio thread:  prepare(sample_rate_hz, max_block)
+//   audio thread, per block:
+//     set_param(index or ID, value, offset)...   host parameters (params(), by stable string ID)
+//     push_midi(bytes, size, offset)...          raw MIDI 1.0 messages
+//     process([in_l, in_r,] out_l, out_r, n)
+//
+// Parameter changes and MIDI messages are events in one queue (DESIGN.md: "host parameters and
+// MIDI go into the core's control queue"), each with a sample offset into the next process()
+// block. The plugin pushes its parameter changes at offset 0 (host automation need not be
+// sample-accurate, DESIGN.md "Host automation"); a renderer or a host with sample-accurate
+// automation passes the exact offset.
+//
+// Timing (spec map B24). Time is the absolute sample count since prepare() or reset().
+//   - An event pushed with offset k takes effect before sample k of the next process() block;
+//     events at one sample apply in push order, whatever order their offsets came in.
+//   - A control tick (on_control_tick) runs before every sample whose absolute index is a
+//     multiple of kControlPeriod, after the events at that sample. A block that ends on a
+//     tick leaves the tick to the next block, after that block's events at offset 0.
+//   - An event with an offset >= n takes effect after the block's last sample: at the start of
+//     the next block, before that block's own events. A block of n = 0 applies its events at
+//     sample_time() and leaves the tick to the next block.
+// Every rule depends only on absolute sample positions, so the output is the same, bit for
+// bit, however the host splits the stream into blocks, provided the events sit at the same
+// absolute samples.
+//
+// Real time: set_param, push_midi, process and reset are PM_NONBLOCKING and allocate nothing;
+// the queue has a fixed capacity. The engine is not thread-safe: one thread at a time, and
+// prepare() never while process() runs.
+//
+// An instrument derives from Engine and implements the protected hooks. The facade calls them
+// per event, per control tick and per sub-block (1 to kControlPeriod samples), never per
+// sample. The raw MIDI goes to on_midi() unchanged, so the control layer's decoder can take it
+// over later without any change to the plugin.
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+#include "pm/config.hpp"
+#include "pm/engine/params.hpp"
+
+namespace pm::engine {
+
+/// One raw MIDI 1.0 message (1-3 bytes; SysEx is not taken) with its offset in the block.
+struct MidiMessage {
+  std::uint32_t offset = 0;  ///< samples from the start of the block passed to process()
+  std::uint8_t size = 0;     ///< 1-3
+  std::array<std::uint8_t, 3> bytes{};
+};
+
+class Engine {
+ public:
+  /// Events (MIDI and parameter changes) one block can queue. A push past it is refused and
+  /// counted in dropped_events(); the caller can process() up to the event's offset and push
+  /// it again at offset 0 of the rest of the block.
+  static constexpr int kMaxEventsPerBlock = 1024;
+  static constexpr double kMaxSampleRateHz = 768000.0;
+
+  Engine(const Engine&) = delete;
+  Engine& operator=(const Engine&) = delete;
+  Engine(Engine&&) = delete;
+  Engine& operator=(Engine&&) = delete;
+
+  /// The instrument's parameter table: exposed and reserved entries (params.hpp).
+  [[nodiscard]] std::span<const ParamSpec> params() const noexcept { return params_; }
+  /// Index of the entry with this stable ID in params(), or -1.
+  [[nodiscard]] int find_param(std::string_view id) const noexcept { return engine::find_param(params_, id); }
+
+  /// Off the audio thread, never concurrently with process(). Rebuilds for this rate, resets
+  /// the playing state and the sample count, drops queued MIDI, and keeps the parameter values
+  /// (queued changes included). sample_rate_hz must be finite and in (0, kMaxSampleRateHz];
+  /// max_block (the largest n a process() call is expected to take; any n still works) >= 0.
+  /// On failure the engine renders silence until a prepare() succeeds.
+  Status prepare(double sample_rate_hz, int max_block) noexcept;
+  [[nodiscard]] bool prepared() const noexcept { return prepared_; }
+  [[nodiscard]] double sample_rate_hz() const noexcept { return sample_rate_hz_; }
+  [[nodiscard]] int max_block() const noexcept { return max_block_; }
+
+  /// Sets entry `index` of params() (exposed or reserved) to sanitize(value), taking effect at
+  /// `offset` in the next process() block (a negative offset counts as 0). Before prepare()
+  /// succeeds the value is stored at once. Returns false, and changes nothing, for an index
+  /// outside params() or when the queue is full (counted in dropped_events()).
+  bool set_param(int index, float value, int offset = 0) noexcept PM_NONBLOCKING;
+  /// The same by stable string ID; an unknown ID returns false. A linear search: the plugin
+  /// looks the indices up once, renders and state loading may use the IDs.
+  bool set_param(std::string_view id, float value, int offset = 0) noexcept PM_NONBLOCKING;
+  /// The value of entry `index` once every queued change has applied (0 for a bad index).
+  [[nodiscard]] float param(int index) const noexcept;
+
+  /// Queues one message for the next process(). Returns false, and queues nothing, for a
+  /// message that is not 1-3 bytes starting with a status byte other than SysEx (0xF0, 0xF7)
+  /// with data bytes < 0x80, when the engine is not prepared, or when the queue is full
+  /// (counted in dropped_events()). A negative offset counts as 0.
+  bool push_midi(const std::uint8_t* bytes, int size, int offset) noexcept PM_NONBLOCKING;
+
+  /// Renders n samples into out_l and out_r (overwritten; a null output is rendered and
+  /// discarded; the two must not overlap), applying the queued events at their offsets, then
+  /// empties the queue. in_l and in_r are the sidechain input: both null for none, one null
+  /// for a silent channel. They may alias the outputs (in-place buffers). Unprepared: writes
+  /// silence, drops the queued MIDI and keeps the parameter values.
+  void process(const float* in_l, const float* in_r, float* out_l, float* out_r,
+               int n) noexcept PM_NONBLOCKING;
+  /// process() without a sidechain.
+  void process(float* out_l, float* out_r, int n) noexcept PM_NONBLOCKING {
+    process(nullptr, nullptr, out_l, out_r, n);
+  }
+
+  /// Silences the instrument and drops the queued MIDI; queued parameter changes apply at
+  /// once, the values stay, and the absolute sample count restarts at 0.
+  void reset() noexcept PM_NONBLOCKING;
+
+  /// The absolute index of the next sample process() renders (in a hook: of the sample the
+  /// event or tick precedes, or the first sample of the sub-block).
+  [[nodiscard]] std::uint64_t sample_time() const noexcept { return sample_time_; }
+  /// Events refused because the queue was full, since construction.
+  [[nodiscard]] std::uint64_t dropped_events() const noexcept { return dropped_events_; }
+  /// Events waiting for the next process().
+  [[nodiscard]] int queued_events() const noexcept { return queued_; }
+
+ protected:
+  /// `params` must outlive the engine (the built-in tables are static) and pass valid_table();
+  /// entries past kMaxParams are ignored.
+  explicit Engine(std::span<const ParamSpec> params) noexcept;
+  ~Engine() = default;  // instruments are owned by their concrete type, never deleted through Engine*
+
+  /// Off the audio thread: rebuild for this rate. The facade then replays every parameter
+  /// through on_param(). The playing state must be silent afterwards.
+  virtual Status on_prepare(double sample_rate_hz, int max_block) noexcept = 0;
+  /// Silence everything now; keep the parameter values.
+  virtual void on_reset() noexcept PM_NONBLOCKING = 0;
+  /// A queued message, at its sample.
+  virtual void on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING = 0;
+  /// A parameter's new (sanitized) value: at its sample, or replayed by prepare().
+  virtual void on_param(int index, float value) noexcept PM_NONBLOCKING = 0;
+  /// A control tick, before the sample whose absolute index is a multiple of kControlPeriod.
+  virtual void on_control_tick() noexcept PM_NONBLOCKING {}
+  /// Render n (1 to kControlPeriod) samples, overwriting out_l and out_r (never null). in_l and
+  /// in_r are the sidechain (copies that never alias the outputs) or both null.
+  virtual void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
+                      int n) noexcept PM_NONBLOCKING = 0;
+
+ private:
+  /// A queued event: a MIDI message (param < 0) or a parameter change.
+  struct Event {
+    std::uint32_t offset = 0;
+    std::int16_t param = -1;
+    std::uint8_t size = 0;
+    std::array<std::uint8_t, 3> bytes{};
+    float value = 0.0F;
+  };
+
+  bool enqueue(const Event& ev) noexcept PM_NONBLOCKING;
+  void dispatch(const Event& ev) noexcept PM_NONBLOCKING;
+
+  std::span<const ParamSpec> params_;
+  std::array<float, kMaxParams> values_{};  ///< each entry's value after every queued change
+  std::array<Event, kMaxEventsPerBlock> queue_{};
+  int queued_ = 0;
+  std::array<float, kControlPeriod> side_l_{};
+  std::array<float, kControlPeriod> side_r_{};
+  std::array<float, kControlPeriod> discard_l_{};
+  std::array<float, kControlPeriod> discard_r_{};
+  double sample_rate_hz_ = 0.0;
+  int max_block_ = 0;
+  bool prepared_ = false;
+  std::uint64_t sample_time_ = 0;
+  std::uint64_t dropped_events_ = 0;
+};
+
+}  // namespace pm::engine

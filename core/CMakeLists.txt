@@ -10,6 +10,7 @@ if(MSVC)
 endif()
 
 add_library(pm_core STATIC
+  src/engine.cpp
   src/mode_design.cpp
   src/piano_tables.cpp
   src/string_modes.cpp
