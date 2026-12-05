@@ -94,6 +94,7 @@ struct TestDriver {
 // Slope fit of 10 log10(e) against time between from_db and to_db below e[0] (e sampled
 // every `hop` samples): the T60 it implies [s].
 double t60_from_energy(const std::vector<double>& e, int hop, double fs, double from_db, double to_db) {
+  if (e.empty()) return 0.0;
   const double e0 = e.front();
   double sx = 0, sy = 0, sxx = 0, sxy = 0;
   int n = 0;
