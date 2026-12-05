@@ -52,6 +52,63 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Board stand-in (ADR-0002 step I5) — done on `m3/board`, waiting for review
+
+The analytic orthotropic board (gaps B16-B18, B22; ADR-0002 4.2, 5.1, 5.3), generated in C++
+at plan time with a Python reference. Every value is a placeholder until M10.
+
+- **Code.** `core/include/pm/resonators/orthotropic_plate.hpp` (simply supported
+  orthotropic plate: modes, exact line averages of the shapes and slopes, far-field factors,
+  the general modal density) and `core/include/pm/assemblies/board_standin.hpp` (the board
+  description: bridges and segments, 32 port weights, $R$ per segment and axis, two virtual
+  mics, FDN inputs $n$, $\eta$, $f_N$; `init_board_bank` configures a `ModalBank`).
+  `board_standin_generate` allocates nothing. Python: `tools/pmtools/fem/board_standin.py`
+  (reference), `standin_tables.py` (the ADR's tables), `pmcore.board_standin`.
+- **Tuning (B18).** The draft's 1.9 x 1.3 m plate had 182 modes below 1.5 kHz. Since
+  $R = 4M/n$ does not depend on the area and $M = nR/4$, 200-300 modes at the ADR's
+  $R \approx 380$ kg/s need a 13.6-20 kg board; the area was enlarged (2.1 x 1.45 m, ribs
+  still $D_y$ x10, $\rho h$ x1.3) rather than the ribs softened (x3 would give 229 modes
+  but $R$ = 277 kg/s). With the orthotropic Poisson denominator (1%) and a crown of
+  $R_c$ = 20 m ($E_c = E_L$: +35.3 Hz in quadrature): **227 modes**, lowest 36.4 Hz (A0 is
+  27.5 Hz; 9.1 Hz flat), $M$ = 15.3 kg, $n$ = 0.1617 /Hz, **$R$ = 378.9 kg/s**, 235 modes
+  in 1.5-3 kHz against $nf_N$ = 242.6 (−3.1%), FDN total delay 7763 samples at 48 kHz.
+- **Bridges (B16).** Landing points mapped onto the plate 0.15 m inside the rim (segment 0
+  included); 6 bass segments (A0-F#2, 36 strings, 0.129 m each), 10 treble (198 strings,
+  0.144 m), 3-33 strings per segment; $\kappa_{hb}$ 1.417 (bass), 0.415 (treble): $R_h$ 267
+  and 913 kg/s.
+- **Tests.** `test_board_standin` (10 cases): modes against the closed form, cap and order;
+  the density integral against Gauss-Legendre and the isotropic limit; line averages,
+  segment weights and far-field factors against quadrature to $10^{-12}$; keys, strings and
+  on-plate geometry; $\mathrm{Re}\,Y_H$ with the 5.3 elements positive definite at 7
+  frequencies; a 32-port board bank driven at random closes its balance to $10^{-12}$; T5:
+  no allocation in a regeneration. `test_board_standin.py` (8): C++ against Python (modes
+  and $(i, j)$ exact, frequencies $10^{-14}$, weights and radiation $10^{-12}$ of their
+  scale, $n$ and $R$ $10^{-12}$); mean point $\mathrm{Re}\,Y \cdot R$ = 1.00 (bridge region),
+  0.94 (whole plate); segment ports 1.04-1.43x the M2 board's band mean (1.88e-3 s/kg,
+  100-1400 Hz); $\mathrm{Re}\,Y_H$ PSD at 60 frequencies; radiation within 0.58 dB of a
+  numerical Rayleigh integral at 60 m on every mode within 60 dB of the strongest.
+- **Benchmarks** (M2 Pro, release): `BM_BoardStandinGenerate` 176 us (0.26 of a 32-sample
+  control tick; 637 us before the separable trig factors), `BM_BoardStandinPlateModes`
+  2.35 us, `BM_BoardBank` 1.43 us float / 1.99 us double per sample (227 modes, 32 ports
+  driven: 6.8% of a 48 kHz core).
+- **ADR-0002's unresolved tables, recomputed** (`artifacts/m3-board/standin_tables.out.txt`;
+  old values in brackets). 4.2 $\kappa_h$ medians 0.019 / 0.052 / 0.111 / 0.224 / 0.388
+  [0.039 / 0.053 / 0.120 / 0.215 / 0.416], median $|\rho|$ 0.20 / 0.13 / 0.071 / 0.050 /
+  0.058 [0.44 / 0.21 / 0.24 / 0.095 / 0.072]; C4 $|Y_{vh}|/|Y_{vv}|$ 0.159 [0.098]. 5.2,
+  in band / above: truncated 0.22 at 1.4-2 kHz [0.18]; parallel $R$ 0.51-0.54 / 0.01-0.48
+  [0.50 / 0.01-0.46]; series $R$ 2.00-2.03 / 1.00-1.19 [1.86-1.97 / 0.86-1.05]; the
+  draft's KV rule 1.05-1.15 / 0.52-0.98 [1.04-1.14 / 0.43-0.86]; the adopted element
+  ($f_c = f_N$, $m_c$) 1.11-1.32 / 0.78-1.01. 5.3 medians, 354-1414 Hz: 0.87-0.95 with
+  $f_c = f_N$ [0.83-0.90], 0.55-0.76 without [0.52-0.73], 0.76-0.81 at $\pi f_N/2$
+  [0.72-0.78], 1.09-1.30 at $f_N/2$ [1.03-1.21]. 5.5: C4 2.1% / 18.4% [1.7 / 14.5], C6
+  54.4% / 35.8% [38 / 47], median 3.9% / 20.0% [4.3 / 20.8], max 59.7% / 76.7% [56 / 77].
+- **Open.** The ADR's text still carries the draft's numbers (tables above, 182 modes, 377
+  kg/s, 0.417/1.424): amending it is yours. The crown's membrane modulus ($E_L$) and the
+  mic pair are placeholders; at the mics' 2.56 m the far-field weights are off by a median
+  1.0-1.9 dB (worst 19 dB on weak modes) against the near-field Rayleigh integral. B17's
+  transfer check: a segment's port and two of its keys' points first differ by 3 dB at a
+  median 403 Hz (third-octave means). No renders yet (the board is not in a key).
+
 ### Contiguous-mode layout (question 10) — done, merged as d423ea6
 
 `StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
