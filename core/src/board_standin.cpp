@@ -31,6 +31,55 @@ Pt arc_point(const Pt* pts, const double* cum, int n, double s) noexcept {
   return {pts[k].x + t * (pts[k + 1].x - pts[k].x), pts[k].y + t * (pts[k + 1].y - pts[k].y)};
 }
 
+// Landing points of the keys A0..C8: the scale's shape mapped onto the plate, margin_m inside
+// the rim. Needs validate()'s key lengths (positive, not all equal), margin and plate.
+void landing_points(const BoardStandinSpec& spec, double* x, double* y) noexcept {
+  const BridgeLayoutSpec& br = spec.bridges;
+  double lmin = br.key_length_m[0];
+  double lmax = br.key_length_m[0];
+  for (int k = 1; k < kBoardKeys; ++k) {
+    lmin = std::fmin(lmin, br.key_length_m[k]);
+    lmax = std::fmax(lmax, br.key_length_m[k]);
+  }
+  const double m = br.margin_m;
+  const double a = spec.plate.length_x_m;
+  const double b = spec.plate.width_y_m;
+  for (int k = 0; k < kBoardKeys; ++k) {
+    x[k] = m + (br.key_length_m[k] - lmin) / (lmax - lmin) * (a - 2.0 * m);
+    y[k] = m + static_cast<double>(k) / static_cast<double>(kBoardKeys - 1) * (b - 2.0 * m);
+  }
+}
+
+// One bridge: the polyline through the landing points of the keys [lo, hi) (0 = A0), its
+// cumulative arc lengths, its cut into `segments` equal arcs (bounds[0, segments]), and the
+// segment on this bridge that holds each key's landing point.
+struct BridgeArcs {
+  int points = 0;
+  Pt pts[kBoardKeys];
+  double cum[kBoardKeys];
+  double bounds[BridgeLayoutSpec::kMaxSegments + 1];
+  int key_segment[kBoardKeys];
+};
+
+void bridge_arcs(const double* lx, const double* ly, int lo, int hi, int segments, BridgeArcs& out) noexcept {
+  const int np = hi - lo;
+  out.points = np;
+  for (int v = 0; v < np; ++v) out.pts[v] = {lx[lo + v], ly[lo + v]};
+  out.cum[0] = 0.0;
+  for (int v = 1; v < np; ++v)
+    out.cum[v] =
+        out.cum[v - 1] + std::hypot(out.pts[v].x - out.pts[v - 1].x, out.pts[v].y - out.pts[v - 1].y);
+  const double tot = out.cum[np - 1];
+  for (int s = 0; s < segments; ++s)
+    out.bounds[s] = tot * static_cast<double>(s) / static_cast<double>(segments);
+  out.bounds[segments] = tot;
+  for (int v = 0; v < np; ++v) {
+    int s = 0;
+    while (s + 1 < segments && out.bounds[s + 1] <= out.cum[v]) ++s;
+    out.key_segment[v] = s;
+  }
+}
+
 // Per-index trig factors of one straight piece: phi_ij = sin(k_x x) sin(k_y y) separates, so
 // every phase plate_piece_average needs is a sum or difference of an x and a y phase, and the
 // angle-addition formulas need only 4 (imax + jmax) sines and cosines per piece instead of 6
@@ -160,6 +209,23 @@ Status validate(const BoardStandinSpec& spec) noexcept {
   if (!std::isfinite(spec.air_density_kg_m3) || !(spec.air_density_kg_m3 > 0.0) ||
       !std::isfinite(spec.sound_speed_m_s) || !(spec.sound_speed_m_s > 0.0))
     return Status::invalid_argument;
+  // Every segment holds at least one key: equal arcs leave a segment empty when its bridge has
+  // too few keys for its segments (first_treble_note 23 puts 2 keys on the 6 bass segments).
+  double lx[kBoardKeys];
+  double ly[kBoardKeys];
+  landing_points(spec, lx, ly);
+  const int split = br.first_treble_note - kBoardLowestNote;
+  const int lo[2] = {0, split};
+  const int hi[2] = {split, kBoardKeys};
+  const int segments[2] = {br.bass_segments, br.treble_segments};
+  BridgeArcs arcs;
+  for (int bridge = 0; bridge < 2; ++bridge) {
+    bridge_arcs(lx, ly, lo[bridge], hi[bridge], segments[bridge], arcs);
+    int keys[BridgeLayoutSpec::kMaxSegments] = {};
+    for (int v = 0; v < arcs.points; ++v) ++keys[arcs.key_segment[v]];
+    for (int s = 0; s < segments[bridge]; ++s)
+      if (keys[s] == 0) return Status::invalid_argument;
+  }
   return Status::ok;
 }
 
@@ -231,18 +297,7 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardDescription& d)
   d.modal_density_per_hz = plate_modal_density(p);
   d.resistance_kg_s = 4.0 * rig.mass_kg / d.modal_density_per_hz;
 
-  // Landing points: the scale's shape mapped onto the plate, margin_m inside the rim.
-  double lmin = br.key_length_m[0];
-  double lmax = br.key_length_m[0];
-  for (int k = 1; k < kBoardKeys; ++k) {
-    lmin = std::fmin(lmin, br.key_length_m[k]);
-    lmax = std::fmax(lmax, br.key_length_m[k]);
-  }
-  const double m = br.margin_m;
-  for (int k = 0; k < kBoardKeys; ++k) {
-    d.landing_x_m[k] = m + (br.key_length_m[k] - lmin) / (lmax - lmin) * (a - 2.0 * m);
-    d.landing_y_m[k] = m + static_cast<double>(k) / static_cast<double>(kBoardKeys - 1) * (b - 2.0 * m);
-  }
+  landing_points(spec, d.landing_x_m, d.landing_y_m);
 
   const double hx = -br.string_dir_y;  // h = z x s
   const double hy = br.string_dir_x;
@@ -261,25 +316,16 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardDescription& d)
   d.segments = S;
   int seg_index = 0;
   int vtx = 0;
+  BridgeArcs arcs;
   for (int bridge = 0; bridge < 2; ++bridge) {
     const Range& rg = ranges[bridge];
-    const int np = rg.hi - rg.lo;
-    Pt pts[kBoardKeys];
-    double cum[kBoardKeys];
-    for (int v = 0; v < np; ++v) pts[v] = {d.landing_x_m[rg.lo + v], d.landing_y_m[rg.lo + v]};
-    cum[0] = 0.0;
-    for (int v = 1; v < np; ++v)
-      cum[v] = cum[v - 1] + std::hypot(pts[v].x - pts[v - 1].x, pts[v].y - pts[v - 1].y);
-    const double tot = cum[np - 1];
+    bridge_arcs(d.landing_x_m, d.landing_y_m, rg.lo, rg.hi, rg.segments, arcs);
+    const int np = arcs.points;
+    const Pt* pts = arcs.pts;
+    const double* cum = arcs.cum;
+    const double* bounds = arcs.bounds;
     const int ns = rg.segments;
-    double bounds[BridgeLayoutSpec::kMaxSegments + 1];
-    for (int s = 0; s < ns; ++s) bounds[s] = tot * static_cast<double>(s) / static_cast<double>(ns);
-    bounds[ns] = tot;
-    for (int v = 0; v < np; ++v) {
-      int s = 0;
-      while (s + 1 < ns && bounds[s + 1] <= cum[v]) ++s;
-      d.note_segment[rg.lo + v] = seg_index + s;
-    }
+    for (int v = 0; v < np; ++v) d.note_segment[rg.lo + v] = seg_index + arcs.key_segment[v];
     const double kap = (br.rocking_scale * rg.lever * kh) * (br.rocking_scale * rg.lever * kh) / 2.0;
     for (int s = 0; s < ns; ++s, ++seg_index) {
       BoardSegment& g = d.segment[seg_index];

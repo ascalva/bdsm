@@ -116,13 +116,15 @@ BoardStandinSpec default_board_standin() noexcept;
 /// in all, both bridges hold at least two keys, the margin leaves room on the plate, the
 /// lever arms and rocking scale are finite and >= 0, the string direction is a unit vector,
 /// every key length is positive and finite (not all equal), every key has 1-3 strings,
-/// 1 <= mic_count <= kMaxMics, every mic is off the plate's plane (z != 0), and the air
-/// density and sound speed are positive.
+/// 1 <= mic_count <= kMaxMics, every mic is off the plate's plane (z != 0), the air density
+/// and sound speed are positive, and every segment holds at least one key (equal arcs leave a
+/// segment empty when its bridge has too few keys for its segments, as first_treble_note 23
+/// does with 2 keys on the 6 bass segments).
 Status validate(const BoardStandinSpec& spec) noexcept;
 
 struct BoardSegment {
   int bridge = 0;      ///< 0 bass, 1 treble
-  int first_note = 0;  ///< MIDI notes of the keys landing on it, first..last
+  int first_note = 0;  ///< MIDI notes of the keys landing on it, first..last (at least one)
   int last_note = 0;
   int strings = 0;
   double length_m = 0.0;    ///< arc length of its bridge line

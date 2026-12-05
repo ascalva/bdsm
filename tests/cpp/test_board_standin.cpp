@@ -598,6 +598,41 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
   CHECK(bad([](auto& s) {
     for (double& l : s.bridges.key_length_m) l = 1.0;
   }));
+  // Equal arcs leave a segment with no key when a bridge's keys cannot fill its segments: 2 bass
+  // keys on 6 segments, 2 treble keys on 10.
+  CHECK(bad([](auto& s) { s.bridges.first_treble_note = 23; }));
+  CHECK(bad([](auto& s) { s.bridges.first_treble_note = 107; }));
+  // Every layout validate() accepts gives every segment at least one key: consecutive keys,
+  // bass bridge first, first_note..last_note a non-empty range.
+  int accepted = 0;
+  int rejected = 0;
+  for (const int bass : {1, 4, 6, 10, 15}) {
+    for (int ftn = pm::kBoardLowestNote + 2; ftn <= pm::kBoardHighestNote - 1; ++ftn) {
+      pm::BoardStandinSpec s = pm::default_board_standin();
+      s.bridges.bass_segments = bass;
+      s.bridges.treble_segments = pm::BridgeLayoutSpec::kMaxSegments - bass;
+      s.bridges.first_treble_note = ftn;
+      if (pm::validate(s) != pm::Status::ok) {
+        ++rejected;
+        continue;
+      }
+      ++accepted;
+      OwnedBoard o(s);
+      REQUIRE(o.status == pm::Status::ok);
+      int next = pm::kBoardLowestNote;
+      for (int k = 0; k < o.d.segments; ++k) {
+        const pm::BoardSegment& g = o.d.segment[k];
+        INFO("bass segments " << bass << ", first treble note " << ftn << ", segment " << k);
+        CHECK(g.first_note == next);
+        CHECK(g.last_note >= g.first_note);
+        CHECK(g.strings > 0);
+        next = g.last_note + 1;
+      }
+      CHECK(next == pm::kBoardHighestNote + 1);
+    }
+  }
+  CHECK(accepted > 0);
+  CHECK(rejected > 0);
   // A 12/4 split (an overstrung bass, B16's estimate) is valid.
   pm::BoardStandinSpec split = pm::default_board_standin();
   split.bridges.bass_segments = 4;

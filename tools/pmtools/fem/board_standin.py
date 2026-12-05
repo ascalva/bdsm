@@ -309,7 +309,8 @@ def segments(
     lengths: np.ndarray | None = None,
     unisons: np.ndarray | None = None,
 ) -> tuple[list[Segment], np.ndarray]:
-    """The segments, bass bridge first, and the segment of each key (88,)."""
+    """The segments, bass bridge first, and the segment of each key (88,). ValueError if a
+    segment holds no key (C++: validate())."""
     lengths = default_lengths() if lengths is None else lengths
     unisons = default_unisons() if unisons is None else unisons
     pts_all = landing_points(p, br, lengths)
@@ -343,6 +344,11 @@ def segments(
             notes = [
                 LOWEST_NOTE + lo_k + v for v in range(len(pts)) if note_seg[lo_k + v] == base + s
             ]
+            if not notes:  # as validate() in C++: too few keys for the bridge's segments
+                raise ValueError(
+                    f"{name} bridge segment {s} (of {ns}) holds no key: its {len(pts)} keys"
+                    " cannot fill its equal arcs"
+                )
             strings = int(sum(unisons[n - LOWEST_NOTE] for n in notes))
             out.append(
                 Segment(

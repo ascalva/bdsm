@@ -5,6 +5,7 @@ Rayleigh integral."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -145,6 +146,50 @@ def test_rocking_weights_are_the_cap_motion_in_the_stated_frame(ref):
         sel = np.abs(want) > 1e-3 * scale
         assert (np.sign(got[sel]) == np.sign(want[sel])).all(), (k, np.median(got[sel] / want[sel]))
         assert np.abs(got - want).max() <= 1e-7 * scale, k
+
+
+def test_layouts_that_leave_a_segment_without_a_key_are_rejected():
+    """Equal arcs leave a segment with no key when a bridge's keys cannot fill its segments
+    (first_treble_note 23: 2 bass keys on 6 segments; 107: 2 treble keys on 10). The C++
+    validate() and the Python reference reject the same layouts, so the tables never see an
+    empty segment, and every layout both accept gives every segment at least one key."""
+    base = pmcore.default_board_standin()
+    lengths = np.array(base.bridges.key_length_m)
+    unisons = np.array(base.bridges.key_strings)
+    plate = bs.PlateSpec()
+    for ftn in (23, 107):
+        br = dataclasses.replace(bs.BridgeSpec(), first_treble_note=ftn)
+        with pytest.raises(ValueError, match="no key"):
+            bs.build_board(spec=bs.BoardSpec(bridges=br), lengths=lengths, unisons=unisons)
+    accepted = rejected = 0
+    for bass in (1, 4, 6, 10, 15):
+        for ftn in range(bs.LOWEST_NOTE + 2, bs.HIGHEST_NOTE):
+            br = dataclasses.replace(
+                bs.BridgeSpec(), first_treble_note=ftn, bass_segments=bass,
+                treble_segments=16 - bass,
+            )  # fmt: skip
+            try:
+                segs, _ = bs.segments(plate, br, lengths, unisons)
+            except ValueError:
+                segs = None
+            spec = pmcore.default_board_standin()
+            spec.bridges.first_treble_note = ftn
+            spec.bridges.bass_segments = bass
+            spec.bridges.treble_segments = 16 - bass
+            try:
+                cpp_segs = pmcore.board_standin(spec)["segments"]
+            except RuntimeError:
+                cpp_segs = None
+            assert (segs is None) == (cpp_segs is None), (bass, ftn)
+            if segs is None:
+                rejected += 1
+                continue
+            accepted += 1
+            assert all(s.notes and s.strings > 0 for s in segs), (bass, ftn)
+            assert [(c["first_note"], c["last_note"]) for c in cpp_segs] == [
+                (s.notes[0], s.notes[-1]) for s in segs
+            ], (bass, ftn)
+    assert accepted > 0 and rejected > 0
 
 
 def test_mode_count_lowest_mode_and_density(cpp, ref):
