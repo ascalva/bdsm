@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <vector>
 #if defined(_WIN32)
 #include <malloc.h>  // _aligned_malloc, _aligned_free: the Windows CRT has no posix_memalign
 #endif
@@ -18,9 +19,12 @@
 
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/control/control_layer.hpp"
+#include "pm/control/control_spec.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_modes.hpp"
 
+#include "control_util.hpp"
 #include "test_util.hpp"
 
 namespace {
@@ -219,6 +223,73 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   CHECK(peak_force[0] > 0.0f);  // both strikes reached the strings
   CHECK(peak_force[1] > 0.0f);
   CHECK(unwritten_blocks == 0);  // every tap was written on every sample of every block
+}
+
+// The control layer on the audio thread's path (M3 I2): process() with every MIDI kind the
+// decoder handles, the pre-roll queue and its overflow flush, control ticks, the Tier-B
+// setters and reset(). Under the rtsan preset these are [[clang::nonblocking]] functions that
+// RealtimeSanitizer checks. Building the layers, the recorder and the event stream
+// allocates and is not watched.
+TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, setters", "[rt][T5][control]") {
+  constexpr int kBlock = 128;
+  constexpr std::int64_t kTotal = 48000;
+  pm::ControlSpec spec = pm::piano_control_spec();
+  spec.pre_roll_samples = 32;
+  auto layer = std::make_unique<pm::ControlLayer>();
+  REQUIRE(layer->configure(spec, 48000.0) == pm::Status::ok);
+  pm::ControlSpec flood_spec = pm::piano_control_spec();
+  flood_spec.pre_roll_samples = pm::ControlSpec::kMaxPreRollSamples;
+  auto flood = std::make_unique<pm::ControlLayer>();
+  REQUIRE(flood->configure(flood_spec, 48000.0) == pm::Status::ok);
+  pmtest::Recorder rec(1 << 14);
+  pmtest::Recorder flood_rec(1 << 12);
+
+  // Pre-split the stream into blocks.
+  const std::vector<pmtest::TimedEvent> stream = pmtest::random_stream(5, kTotal);
+  std::vector<std::vector<pm::TimedMidi>> blocks(static_cast<std::size_t>(kTotal / kBlock));
+  for (const pmtest::TimedEvent& e : stream) {
+    pm::TimedMidi m = e.msg;
+    m.offset = static_cast<std::int32_t>(e.time % kBlock);
+    blocks[static_cast<std::size_t>(e.time / kBlock)].push_back(m);
+  }
+  std::vector<pm::TimedMidi> notes(300);  // overflows the 256-event pre-roll queue
+  for (int i = 0; i < 300; ++i) {
+    notes[i].offset = i;
+    notes[i].size = 3;
+    notes[i].bytes[0] = 0x90;
+    notes[i].bytes[1] = static_cast<std::uint8_t>(21 + i % 88);
+    notes[i].bytes[2] = 100;
+  }
+  pm::ControlParams params = layer->params();
+  params.touch.gamma = 1.5;
+  params.sostenuto_mode = pm::SostenutoMode::keys_down;
+
+  g_allocs = 0;
+  g_watch = true;
+  for (std::size_t b = 0; b < blocks.size(); ++b) {
+    if (b == blocks.size() / 2) {
+      (void)layer->set_params(params);
+      (void)layer->set_pedal_curve(0, pm::LiftCurve{0.4, 0.2}, 0.005);
+    }
+    rec.block_start = layer->now();
+    layer->process(blocks[b].data(), static_cast<int>(blocks[b].size()), kBlock, rec);
+  }
+  layer->reset();
+  rec.block_start = 0;
+  rec.rendered_to = 0;
+  layer->process(blocks[0].data(), static_cast<int>(blocks[0].size()), kBlock, rec);
+  flood->process(notes.data(), static_cast<int>(notes.size()), 512, flood_rec);
+  flood->process(nullptr, 0, pm::ControlSpec::kMaxPreRollSamples, flood_rec);
+  g_watch = false;
+
+  CHECK(g_allocs.load() == 0);
+  CHECK_FALSE(rec.overflow);
+  CHECK_FALSE(rec.render_gap);
+  CHECK(rec.n_throws > 100);
+  CHECK(rec.n_releases > 100);
+  CHECK(rec.n_frames == kTotal / pm::kControlPeriod + kBlock / pm::kControlPeriod);
+  CHECK(flood->overflow_count() == 1);
+  CHECK(flood_rec.n_throws == 300);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
