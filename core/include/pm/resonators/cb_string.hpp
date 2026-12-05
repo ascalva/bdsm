@@ -27,6 +27,7 @@
 #include <span>
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/rt/arena.hpp"
 
@@ -153,7 +154,7 @@ class CBString {
     bd.schur_mass = bd.m_bb - coupled;
     const double ybb = bank_.Y0(b, b);
     bd.residual_mass = bd.m_bb - ybb / bd.T;
-    bd.Z = bd.residual_mass / bd.T + 0.25 * bd.k_bb * bd.T;
+    bd.Z = fmadd(0.25 * bd.k_bb, bd.T, bd.residual_mass / bd.T);
     for (int i = 0; i < pi_; ++i) G_[static_cast<std::size_t>(i)] = bank_.Y0(b, i) / bd.T - psi(i);
     if (!masses_ok || !(bd.m_bb > 0.0) || !(bd.schur_mass > kSchurTolerance * bd.m_bb))
       return Status::unstable;
@@ -173,10 +174,11 @@ class CBString {
     bd.v_b_now = bd.v_b;
     double ext_psi = 0.0;
     for (int i = 0; i < pi; ++i) {
-      ext_psi += psi[i] * ext[i];
-      ftilde[i] = flow_free[i] + psi[i] * bd.v_b;
+      ext_psi = fmadd(psi[i], ext[i], ext_psi);
+      ftilde[i] = fmadd(psi[i], bd.v_b, flow_free[i]);
     }
-    bd.R0 = (flow_free[pi] - flow_now[pi]) / bd.T + bd.k_bb * (bd.u_b + 0.5 * bd.T * bd.v_b) - ext_psi;
+    bd.R0 =
+        fmadd(bd.k_bb, fmadd(0.5 * bd.T, bd.v_b, bd.u_b), (flow_free[pi] - flow_now[pi]) / bd.T) - ext_psi;
   }
 
   /// The beta port's effort for a boundary velocity change delta: minus the mean boundary
@@ -188,15 +190,15 @@ class CBString {
   /// Rbar = Z delta + R0 + sum_i G_i e_i (interior efforts nullable).
   static double reaction_of(const CBBoundary& bd, int pi, const double* G, const double* interior_efforts,
                             double delta) noexcept PM_NONBLOCKING {
-    double r = bd.Z * delta + bd.R0;
+    double r = fmadd(bd.Z, delta, bd.R0);
     if (interior_efforts != nullptr)
-      for (int i = 0; i < pi; ++i) r += G[i] * interior_efforts[i];
+      for (int i = 0; i < pi; ++i) r = fmadd(G[i], interior_efforts[i], r);
     return r;
   }
 
   /// Move the boundary to its end-of-step velocity (trapezoidal displacement).
   static void advance(CBBoundary& bd, double vb_end) noexcept PM_NONBLOCKING {
-    bd.u_b += 0.5 * bd.T * (bd.v_b + vb_end);
+    bd.u_b = fmadd(0.5 * bd.T, bd.v_b + vb_end, bd.u_b);
     bd.v_b = vb_end;
   }
 
@@ -253,15 +255,17 @@ class CBString {
   [[nodiscard]] double v_b_start() const noexcept { return bd_->v_b_now; }
 
   /// Interior port flow including the constraint mode, start and end of the step.
-  [[nodiscard]] double flow_now(int i) const noexcept { return bank_.flow_now(i) + psi(i) * bd_->v_b_now; }
-  [[nodiscard]] double flow_end(int i) const noexcept { return bank_.flow_end(i) + psi(i) * bd_->v_b; }
+  [[nodiscard]] double flow_now(int i) const noexcept {
+    return fmadd(psi(i), bd_->v_b_now, bank_.flow_now(i));
+  }
+  [[nodiscard]] double flow_end(int i) const noexcept { return fmadd(psi(i), bd_->v_b, bank_.flow_end(i)); }
 
   /// H = 1/2 vhat^T M vhat + 1/2 qhat^T K qhat (ADR-0001 3.2).
   [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
     const CBBoundary& bd = *bd_;
     const double coupling = bank_.flow_end(beta_port());  // sum_n M_qb,n v_n
-    return bank_.energy() + bd.v_b * coupling + 0.5 * bd.m_bb * bd.v_b * bd.v_b +
-           0.5 * bd.k_bb * bd.u_b * bd.u_b;
+    return fmadd(0.5 * bd.k_bb * bd.u_b, bd.u_b,
+                 fmadd(0.5 * bd.m_bb * bd.v_b, bd.v_b, fmadd(bd.v_b, coupling, bank_.energy())));
   }
 
   /// Set the boundary displacement u_b [m] and velocity v_b [m/s]. On an attached string

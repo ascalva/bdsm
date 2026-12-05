@@ -31,6 +31,7 @@
 #endif
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 #include "pm/junctions/contact.hpp"
 #include "pm/la/dense.hpp"
 #include "pm/resonators/cb_string.hpp"
@@ -160,7 +161,7 @@ inline int lcp_least_index(int n, const double* M, const double* reg, const doub
         w += t;
         size += std::fabs(t);
       }
-      if ((basic[i] != 0 ? z[i] : w) < -(tol * size + zreg)) violated = i;
+      if ((basic[i] != 0 ? z[i] : w) < -fmadd(tol, size, zreg)) violated = i;
     }
     if (violated < 0) return pivots;
     if (++pivots > max_pivots) return -1;
@@ -617,7 +618,7 @@ class Cluster {
     for (int s = 0; s < n_strings_; ++s) e += strings_[static_cast<std::size_t>(s)].s->energy();
     for (int j = 0; j < n_junctions_; ++j) {
       const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
-      if (js.kind == JunctionKind::spring_damper) e += 0.5 * js.k * js.x * js.x;
+      if (js.kind == JunctionKind::spring_damper) e = fmadd(0.5 * js.k * js.x, js.x, e);
     }
     for (int c = 0; c < n_contacts_; ++c) {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
@@ -888,7 +889,9 @@ class Cluster {
     }
     for (int s = 0; s < n_strings_; ++s) {
       const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-      if (ss.hidx >= 0) ZH_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.w * ss.s->Z();
+      if (ss.hidx >= 0)
+        ZH_[static_cast<std::size_t>(ss.hidx)] =
+            fmadd(ss.w * ss.w, ss.s->Z(), ZH_[static_cast<std::size_t>(ss.hidx)]);
     }
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
@@ -903,8 +906,8 @@ class Cluster {
       double* a = scratch_.data();
       for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j)
-          a[i * n + j] = (i == j ? 1.0 : 0.0) +
-                         YH_[hh(hs.first + i, hs.first + j)] * ZH_[static_cast<std::size_t>(hs.first + j)];
+          a[i * n + j] = fmadd(YH_[hh(hs.first + i, hs.first + j)],
+                               ZH_[static_cast<std::size_t>(hs.first + j)], i == j ? 1.0 : 0.0);
       if (!la::lu_factor(a, n, iscratch_.data())) return Status::unstable;
       for (int col = 0; col < n; ++col) {
         double* x = rhs_h_.data();
@@ -999,7 +1002,7 @@ class Cluster {
           const StringSlot& sb = strings_[static_cast<std::size_t>(b.owner)];
           if (a.owner == b.owner) y = sa.s->bank().Y0(a.port, b.port);
           if (sa.hidx >= 0 && sb.hidx >= 0)
-            y += sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w * sb.s->G(b.port);
+            y = fmadd(sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w, sb.s->G(b.port), y);
         } else {
           const PortSlot& sp = a.kind == 1 ? a : b;  // string port
           const PortSlot& bp = a.kind == 1 ? b : a;  // bank port
@@ -1017,7 +1020,7 @@ class Cluster {
     double s = 0.0;
     for (int t = 0; t < count; ++t) {
       const Term& tm = terms_[static_cast<std::size_t>(first) + static_cast<std::size_t>(t)];
-      s += tm.coeff * v[static_cast<std::size_t>(tm.port)];
+      s = fmadd(tm.coeff, v[static_cast<std::size_t>(tm.port)], s);
     }
     return s;
   }
@@ -1029,7 +1032,7 @@ class Cluster {
       const Term& ti = terms_[static_cast<std::size_t>(fa) + static_cast<std::size_t>(i)];
       for (int j = 0; j < cb; ++j) {
         const Term& tj = terms_[static_cast<std::size_t>(fb) + static_cast<std::size_t>(j)];
-        s += ti.coeff * Yc(ti.port, tj.port) * tj.coeff;
+        s = fmadd(ti.coeff * Yc(ti.port, tj.port), tj.coeff, s);
       }
     }
     return s;
@@ -1039,7 +1042,7 @@ class Cluster {
     const int J = n_junctions_;
     for (int j = 0; j < J; ++j) {
       JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
-      js.g = js.kind == JunctionKind::spring_damper ? 0.25 * js.k * T_ + 0.5 * js.c : 0.0;
+      js.g = js.kind == JunctionKind::spring_damper ? fmadd(0.25 * js.k, T_, 0.5 * js.c) : 0.0;
     }
     for (int i = 0; i < J; ++i) {
       const JunctionSlot& ji = junctions_[static_cast<std::size_t>(i)];
@@ -1078,8 +1081,9 @@ class Cluster {
         const ContactSlot& cd = contacts_[static_cast<std::size_t>(d)];
         double b = row_y_row(ci.first, ci.count, cd.first, cd.count);
         for (int j = 0; j < J; ++j)
-          b -= W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
-               K_[static_cast<std::size_t>(d) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)];
+          b = fmadd(
+              -W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)],
+              K_[static_cast<std::size_t>(d) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)], b);
         Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(d)] = b;
       }
     }
@@ -1089,27 +1093,28 @@ class Cluster {
 
   // One column of a host block's matrix-vector products: d[i] += a[i] r, then (in the
   // two-column form) d[i] -= b[i] r2, for every row i. Restrict-qualified so the rows
-  // vectorize. Each statement is one multiply-add: rounded once where the build contracts it
-  // into a fused multiply-add (clang, whose default -ffp-contract=on contracts within an
-  // expression, on a target with FMA: arm64, or x86-64 built for FMA), and as a rounded product
-  // and then a rounded sum where it does not (GCC: pm_fp_rules gives it -ffp-contract=off; a
-  // target without FMA). The vector and the scalar forms of a statement round alike, so a
-  // row's result does not depend on which rows the compiler vectorizes.
+  // vectorize. Each statement is one multiply-add, pm::fmadd (pm/fp.hpp): rounded once where
+  // the target has fast FMA (arm64, or x86-64 built for FMA), as a rounded product and then a
+  // rounded sum where it does not, on every compiler. The vector and the scalar forms of a
+  // statement round alike, so a row's result does not depend on which rows the compiler
+  // vectorizes.
   static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a,
                             double r) noexcept PM_NONBLOCKING {
-    for (int i = 0; i < n; ++i) d[i] += a[i] * r;
+    for (int i = 0; i < n; ++i) d[i] = fmadd(a[i], r, d[i]);
   }
   static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a, double r,
                             const double* PM_RESTRICT b, double r2) noexcept PM_NONBLOCKING {
     for (int i = 0; i < n; ++i) {
-      d[i] += a[i] * r;
-      d[i] -= b[i] * r2;
+      d[i] = fmadd(a[i], r, d[i]);
+      d[i] = fmadd(-b[i], r2, d[i]);
     }
   }
 
   // A string's free reaction loads its host port: R0H += w R0, in string order.
   void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
-    if (ss.hidx >= 0) R0H_[static_cast<std::size_t>(ss.hidx)] += ss.w * ss.bd->R0;
+    if (ss.hidx >= 0)
+      R0H_[static_cast<std::size_t>(ss.hidx)] =
+          fmadd(ss.w, ss.bd->R0, R0H_[static_cast<std::size_t>(ss.hidx)]);
   }
 
   // A string's part of the apply phase before its modes move: its boundary velocity change,
@@ -1120,9 +1125,11 @@ class Cluster {
     const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
     const double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
     ss.reaction = CBString<T>::reaction_of(*ss.bd, ss.pi, ss.G, e_int, delta);  // = ss.s->reaction(...)
-    if (ss.hidx >= 0)
-      bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts + static_cast<std::size_t>(ss.host_port)] -=
-          ss.w * ss.reaction;
+    if (ss.hidx >= 0) {
+      double& eff = bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
+                              static_cast<std::size_t>(ss.host_port)];
+      eff = fmadd(-ss.w, ss.reaction, eff);
+    }
     ss.vb0 = ss.bd->v_b;
     return delta;
   }
@@ -1244,7 +1251,8 @@ class Cluster {
       } else {
         const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
         phi = ss.s->ftilde(ps.port);
-        if (ss.hidx >= 0) phi -= ss.s->G(ps.port) * ss.w * delta0_[static_cast<std::size_t>(ss.hidx)];
+        if (ss.hidx >= 0)
+          phi = fmadd(-(ss.s->G(ps.port) * ss.w), delta0_[static_cast<std::size_t>(ss.hidx)], phi);
       }
       phi_[static_cast<std::size_t>(p)] = phi;
     }
@@ -1272,12 +1280,14 @@ class Cluster {
       const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
       double lam = lambda_[static_cast<std::size_t>(j)];
       for (int c = 0; c < n_contacts_; ++c)
-        lam -= K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
-               F_[static_cast<std::size_t>(c)];
+        lam = fmadd(
+            -K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)],
+            F_[static_cast<std::size_t>(c)], lam);
       lambda_[static_cast<std::size_t>(j)] = lam;
       for (int t = 0; t < js.count; ++t) {
         const Term& tm = terms_[static_cast<std::size_t>(js.first + t)];
-        e_S_[static_cast<std::size_t>(tm.port)] -= tm.coeff * lam;
+        e_S_[static_cast<std::size_t>(tm.port)] =
+            fmadd(-tm.coeff, lam, e_S_[static_cast<std::size_t>(tm.port)]);
       }
     }
     for (int c = 0; c < n_contacts_; ++c) {
@@ -1286,7 +1296,8 @@ class Cluster {
       if (F == 0.0) continue;
       for (int t = 0; t < cs.count; ++t) {
         const Term& tm = terms_[static_cast<std::size_t>(cs.first + t)];
-        e_S_[static_cast<std::size_t>(tm.port)] -= tm.coeff * F;
+        e_S_[static_cast<std::size_t>(tm.port)] =
+            fmadd(-tm.coeff, F, e_S_[static_cast<std::size_t>(tm.port)]);
       }
     }
   }
@@ -1366,7 +1377,7 @@ class Cluster {
   [[nodiscard]] double contact_increment(int c, std::span<const double> F) const noexcept PM_NONBLOCKING {
     double ddf = ddf_[static_cast<std::size_t>(c)];
     for (int d = 0; d < n_contacts_; ++d)
-      if (d != c) ddf -= 0.5 * T_ * contact_b(c, d) * F[static_cast<std::size_t>(d)];
+      if (d != c) ddf = fmadd(-(0.5 * T_ * contact_b(c, d)), F[static_cast<std::size_t>(d)], ddf);
     return ddf;
   }
 
@@ -1477,18 +1488,18 @@ class Cluster {
         ++jr.live;
         jr.last_live = c;
       }
-      jr.merit += g * g;
-      const double tol = kContactRelTol * std::fmax(std::fabs(F[cu]), kContactTinyForce) +
-                         8.0 * kContactEps * ev.dphi * x_scale;
+      jr.merit = fmadd(g, g, jr.merit);
+      const double tol = fmadd(kContactRelTol, std::fmax(std::fabs(F[cu]), kContactTinyForce),
+                               8.0 * kContactEps * ev.dphi * x_scale);
       if (!(std::fabs(g) <= tol)) {
         jr.ok = false;
         const double lam = cs.law.c / cs.law.k;
         if (ev.phi == 0.0 && ev.fe > 0.0 && cs.law.c > 0.0 &&
-            1.0 + lam * (x + 0.5 * T_ * contact_b(c, c) * F[cu] - cs.d) / T_ > 0.0) {
+            1.0 + lam * (fmadd(0.5 * T_ * contact_b(c, c), F[cu], x) - cs.d) / T_ > 0.0) {
           // Clamped by its damping (the factor 1 + (c/k)(x - d)/T <= 0) by its own force: the
           // step uses the linear extension F_el (c/k) / T (x - x_cl) = F_el times the factor, as
           // the scalar solve's step from the clamp boundary does.
-          G[cu] = F[cu] - ev.fe * (1.0 + lam * (x - cs.d) / T_);
+          G[cu] = fmadd(-ev.fe, 1.0 + lam * (x - cs.d) / T_, F[cu]);
           dphi[cu] = ev.fe * lam / T_;
         }
       }
@@ -1517,7 +1528,7 @@ class Cluster {
       const int ci = cidx_[i];
       const double s = 0.5 * T_ * cdphi_[static_cast<std::size_t>(ci)];
       for (std::size_t j = 0; j < mu; ++j)
-        cjac_[i * mu + j] = (i == j ? 1.0 : 0.0) + s * contact_b(ci, cidx_[j]);
+        cjac_[i * mu + j] = fmadd(s, contact_b(ci, cidx_[j]), i == j ? 1.0 : 0.0);
       cstep_[i] = -cg_[static_cast<std::size_t>(ci)];
     }
     if (!la::lu_factor(cjac_.data(), m, cpiv_.data())) return -1;
@@ -1599,12 +1610,12 @@ class Cluster {
         for (int c = 0; c < C; ++c) cscr_[static_cast<std::size_t>(c)] = F_[static_cast<std::size_t>(c)];
         for (std::size_t i = 0; i < mu; ++i) {
           const auto ci = static_cast<std::size_t>(cidx_[i]);
-          cscr_[ci] = std::fmax(0.0, F_[ci] + t * cstep_[i]);
+          cscr_[ci] = std::fmax(0.0, fmadd(t, cstep_[i], F_[ci]));
           ++contacts_[ci].state.iterations;
         }
         newton_iterations_ += static_cast<std::uint64_t>(m);
         const JointResidual trial = joint_residual(cscr_, cg2_, cdphi2_);
-        if (trial.ok || trial.merit <= (1.0 - 2e-4 * t) * jr.merit) {
+        if (trial.ok || trial.merit <= fmadd(-2e-4, t, 1.0) * jr.merit) {
           for (int c = 0; c < C; ++c) F_[static_cast<std::size_t>(c)] = cscr_[static_cast<std::size_t>(c)];
           std::swap(cg_, cg2_);
           std::swap(cdphi_, cdphi2_);
@@ -1672,7 +1683,7 @@ class Cluster {
     for (int c = 0; c < C; ++c) {
       const auto cu = static_cast<std::size_t>(c);
       const ContactSlot& cs = contacts_[cu];
-      const double dd = contact_increment(c, F_) - h * contact_b(c, c) * F_[cu];
+      const double dd = fmadd(-(h * contact_b(c, c)), F_[cu], contact_increment(c, F_));
       const double d1 = cs.d + dd;
       double fe = 0.0;
       double dfe = 0.0;
@@ -1701,19 +1712,22 @@ class Cluster {
     for (int j = 0; j < J; ++j) {
       double lam = lambda_[static_cast<std::size_t>(j)];  // lambda0 during the contact solve
       for (int c = 0; c < C; ++c)
-        lam -= K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
-               F_[static_cast<std::size_t>(c)];
+        lam = fmadd(
+            -K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)],
+            F_[static_cast<std::size_t>(c)], lam);
       const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
       for (int t = 0; t < js.count; ++t) {
         const Term& tm = terms_[static_cast<std::size_t>(js.first + t)];
-        fb_eff_[static_cast<std::size_t>(tm.port)] -= tm.coeff * lam;
+        fb_eff_[static_cast<std::size_t>(tm.port)] =
+            fmadd(-tm.coeff, lam, fb_eff_[static_cast<std::size_t>(tm.port)]);
       }
     }
     for (int c = 0; c < C; ++c) {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       for (int t = 0; t < cs.count; ++t) {
         const Term& tm = terms_[static_cast<std::size_t>(cs.first + t)];
-        fb_eff_[static_cast<std::size_t>(tm.port)] -= tm.coeff * F_[static_cast<std::size_t>(c)];
+        fb_eff_[static_cast<std::size_t>(tm.port)] =
+            fmadd(-tm.coeff, F_[static_cast<std::size_t>(c)], fb_eff_[static_cast<std::size_t>(tm.port)]);
       }
     }
     for (int p = 0; p < P; ++p) {
@@ -1724,7 +1738,7 @@ class Cluster {
     for (int p = 0; p < P; ++p) {
       const auto pu = static_cast<std::size_t>(p);
       if (gport_[pu] == p)
-        g += T_ * std::fabs(fb_eff_[pu]) * std::fmax(std::fabs(f_start_[pu]), std::fabs(phi_[pu]));
+        g = fmadd(T_ * std::fabs(fb_eff_[pu]), std::fmax(std::fabs(f_start_[pu]), std::fabs(phi_[pu])), g);
     }
     return g;
   }
@@ -1803,10 +1817,10 @@ class Cluster {
     for (int it = 0; it < kFreezeRefinements; ++it) {
       for (std::size_t a = 0; a < mu; ++a) {
         const auto ia = static_cast<std::size_t>(idx[a]);
-        double rho = rhs[ia] + fz_reg_[ia] * fz_z_[ia];
+        double rho = fmadd(fz_reg_[ia], fz_z_[ia], rhs[ia]);
         for (std::size_t b = 0; b < mu; ++b) {
           const auto ib = static_cast<std::size_t>(idx[b]);
-          rho -= fz_M_[ia * nu + ib] * fz_z_[ib];
+          rho = fmadd(-fz_M_[ia * nu + ib], fz_z_[ib], rho);
         }
         cstep_[a] = rho;
       }
@@ -1983,8 +1997,9 @@ class Cluster {
       ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
       double a = row_dot(cs.first, cs.count, phi_);
       for (int j = 0; j < J; ++j)
-        a -= W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] *
-             lambda_[static_cast<std::size_t>(j)];
+        a = fmadd(
+            -W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)],
+            lambda_[static_cast<std::size_t>(j)], a);
       a_c_[static_cast<std::size_t>(c)] = a;
       const double rate0 = row_dot(cs.first, cs.count, f_start_);
       ddf_[static_cast<std::size_t>(c)] = 0.5 * T_ * (rate0 + a);  // free compression increment
@@ -1995,7 +2010,7 @@ class Cluster {
       // that small onset force, and from a cold start solve_contact takes its secant start
       // from the classified bracket instead. set_contact_compression clears the history, so
       // a restrike during contact also starts cold.
-      const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? 2.0 * cs.F_prev - cs.F_prev2 : 0.0;
+      const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? fmadd(2.0, cs.F_prev, -cs.F_prev2) : 0.0;
       const bool can_close = cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0;
       any_can_close = any_can_close || can_close;
       F_[static_cast<std::size_t>(c)] = can_close ? std::fmax(extrap, 0.0) : 0.0;
@@ -2050,7 +2065,9 @@ class Cluster {
         ge_[static_cast<std::size_t>(ps.hidx)] += e;  // junction effort at a host port
       } else if (ps.kind == 1) {
         const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
-        if (ss.hidx >= 0) ge_[static_cast<std::size_t>(ss.hidx)] -= ss.w * ss.s->G(ps.port) * e;
+        if (ss.hidx >= 0)
+          ge_[static_cast<std::size_t>(ss.hidx)] =
+              fmadd(-(ss.w * ss.s->G(ps.port)), e, ge_[static_cast<std::size_t>(ss.hidx)]);
       }
     }
     for (int h = 0; h < n_hosts_; ++h) {
@@ -2131,12 +2148,12 @@ class Cluster {
           ss.hidx >= 0 ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port) : 0.0;
       CBString<T>::advance(*ss.bd, vb1);  // = ss.s->advance_boundary(vb1)
       if constexpr (Audit) {
-        gross += T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(ss.vb0), std::fabs(vb1));
+        gross = fmadd(T_ * std::fabs(ss.reaction), std::fmax(std::fabs(ss.vb0), std::fabs(vb1)), gross);
         // External work at interior ports includes the constraint-mode motion psi * vbar_b.
         double ext_psi = 0.0;
         for (int i = 0; i < ss.s->interior_ports(); ++i)
-          ext_psi += ss.s->bank().external_effort(i) * ss.s->psi(i);
-        ext_work += T_ * ext_psi * 0.5 * (ss.vb0 + vb1);
+          ext_psi = fmadd(ss.s->bank().external_effort(i), ss.s->psi(i), ext_psi);
+        ext_work = fmadd(T_ * ext_psi * 0.5, ss.vb0 + vb1, ext_work);
       }
     }
     // Actual end-of-step solver-port flows; junction and contact states advance with them.
@@ -2150,7 +2167,7 @@ class Cluster {
       double worst = 0.0;
       for (int p = 0; p < n_ports_; ++p) {
         double pred = phi_[static_cast<std::size_t>(p)];
-        for (int q = 0; q < n_ports_; ++q) pred += Yc(p, q) * e_S_[static_cast<std::size_t>(q)];
+        for (int q = 0; q < n_ports_; ++q) pred = fmadd(Yc(p, q), e_S_[static_cast<std::size_t>(q)], pred);
         const double actual = f_end_[static_cast<std::size_t>(p)];
         const double scale = std::fmax(std::fabs(actual), std::fabs(phi_[static_cast<std::size_t>(p)]));
         if (scale > 0.0) worst = std::fmax(worst, std::fabs(actual - pred) / scale);
@@ -2163,10 +2180,10 @@ class Cluster {
       const double frel1 = row_dot(js.first, js.count, f_end_);
       const double fbar = 0.5 * (frel_[static_cast<std::size_t>(j)] + frel1);
       if (js.kind == JunctionKind::spring_damper) {
-        js.x += T_ * fbar;
-        if constexpr (Audit) dissipated += T_ * js.c * fbar * fbar;
+        js.x = fmadd(T_, fbar, js.x);
+        if constexpr (Audit) dissipated = fmadd(T_ * js.c * fbar, fbar, dissipated);
       } else if constexpr (Audit) {
-        constraint_work += T_ * lambda_[static_cast<std::size_t>(j)] * fbar;
+        constraint_work = fmadd(T_ * lambda_[static_cast<std::size_t>(j)], fbar, constraint_work);
       }
     }
     // Used only by step<true> (maybe_unused: MSVC may flag them in step<false>, C4189).
@@ -2184,7 +2201,7 @@ class Cluster {
         // force: F dd - (V(d+) - V(d)) = (F - F_el) dd (discrete gradient).
         const double d1 = cs.d + dd;
         const ContactLaw::Eval ev = cs.law.eval(cs.d, d1, T_);
-        contact_diss += (ev.phi - ev.fe) * (d1 - cs.d);
+        contact_diss = fmadd(ev.phi - ev.fe, d1 - cs.d, contact_diss);
         const double w = (F - ev.fe) * (d1 - cs.d);
         contact_actual += w;
         contact_actual_min = c == 0 ? w : std::fmin(contact_actual_min, w);
