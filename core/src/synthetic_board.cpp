@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 
 #include "pm/assemblies/piano_tables.hpp"
 
@@ -9,7 +10,7 @@ namespace pm {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = std::numbers::pi;
 
 struct Plate {
   double Dx = 0.0, Dy = 0.0, Hc = 0.0, rh = 0.0;

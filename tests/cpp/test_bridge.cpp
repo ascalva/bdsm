@@ -14,6 +14,7 @@
 
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -512,4 +513,33 @@ TEST_CASE("with zero rocking weights the vertical output is bit-identical to a v
   }
   CHECK(differ == 0);
   CHECK(two.br.board().flow_end(two.br.horizontal_port(k)) == 0.0);
+}
+
+TEST_CASE("the FDN drive buffer is a drive sink: channels by element, frames by sample", "[bridge][fdn]") {
+  static_assert(pm::FdnDriveSink<pm::FdnDriveBuffer>);
+  pm::HeapArena arena(pm::FdnDriveBuffer::required_bytes(32, 4));
+  pm::FdnDriveBuffer buf;
+  REQUIRE(buf.init(arena, 32, 4) == pm::Status::ok);
+  CHECK(buf.drive_channels() == 32);
+  buf.add_drive(3, 0.5);
+  buf.add_drive(3, 0.25);  // accumulates within a sample
+  buf.add_drive(16 + 3, -1.0);
+  buf.add_drive(32, 9.0);  // ignored: no such channel
+  buf.end_drive_sample();
+  buf.add_drive(0, 2.0);
+  buf.end_drive_sample();
+  CHECK(buf.frames_written() == 2);
+  CHECK(buf.at(0, 3) == 0.75f);
+  CHECK(buf.at(0, 19) == -1.0f);
+  CHECK(buf.at(1, 0) == 2.0f);
+  CHECK(buf.at(1, 3) == 0.0f);
+  for (int i = 0; i < 10; ++i) buf.end_drive_sample();
+  buf.add_drive(0, 1.0);  // past the last frame: ignored
+  CHECK(buf.frames_written() == 4);
+  buf.rewind();
+  CHECK(buf.frames_written() == 0);
+  CHECK(buf.at(0, 3) == 0.0f);
+  pm::FdnDriveBuffer none;
+  CHECK(none.init(arena, 0, 4) == pm::Status::invalid_argument);
+  CHECK(none.drive_channels() == 0);
 }

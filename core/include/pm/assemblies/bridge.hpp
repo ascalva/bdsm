@@ -132,7 +132,7 @@ class TwoAxisBridge {
     for (int n = 0; n < d.modes; ++n) {
       const auto i = static_cast<std::size_t>(n);
       ModeCoeffs c;
-      if (Status s = design_resonant_mode(d.freq_hz[i], d.decay_per_s[i], d.mass_kg[i], fs, c);
+      if (const Status s = design_resonant_mode(d.freq_hz[i], d.decay_per_s[i], d.mass_kg[i], fs, c);
           s != Status::ok)
         return s;
       board_.set_mode(n, c);

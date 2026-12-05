@@ -98,7 +98,7 @@ class BridgeKey {
     if (Status s = board_.init(arena, board, fs); s != Status::ok) return s;
     if (Status s = hammer_.init(arena, 1, 1, fs); s != Status::ok) return s;
     ModeCoeffs hc;
-    if (Status s = design_rigid_body(ks.hammer.mass_kg, fs, hc); s != Status::ok) return s;
+    if (const Status s = design_rigid_body(ks.hammer.mass_kg, fs, hc); s != Status::ok) return s;
     hammer_.set_mode(0, hc);
     hammer_.set_weight(0, 0, 1.0);
     hammer_.prepare();
