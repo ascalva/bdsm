@@ -67,6 +67,7 @@ TEST_CASE("the bilinear Kelvin-Voigt element realizes R, k_c and m_c and the war
           "[high_band][element]") {
   double worst_level = 0.0;
   double worst_mobility = 0.0;
+  double min_re = 1e300;  // passivity (ADR-0002 5.5): Re Y_E > 0 at every frequency
   // ADR-0002 5.4: pole matching on the warped m_c realizes 0.497, 0.595, 0.925 R and 0.468,
   // 0.567, 0.917 k_c at 44.1, 48 and 96 kHz, whatever R.
   const double pole_matched_R[3] = {0.497, 0.595, 0.925};
@@ -90,6 +91,7 @@ TEST_CASE("the bilinear Kelvin-Voigt element realizes R, k_c and m_c and the war
         const std::complex<double> yc = kv_mobility(R, k, m, 2.0 * fs * std::tan(kPi * f / fs));
         worst_mobility =
             std::max(worst_mobility, std::abs(std::complex<double>(y.re, y.im) - yc) / std::abs(yc));
+        min_re = std::min(min_re, y.re);
       }
       for (double f = 1500.0; f <= 16000.0; f += 25.0)
         min_resistive = std::min(min_resistive, R * pm::discrete_mobility(c, fs, f).re);
@@ -108,6 +110,7 @@ TEST_CASE("the bilinear Kelvin-Voigt element realizes R, k_c and m_c and the war
        << worst_level << "; discrete against warped continuous mobility " << worst_mobility);
   CHECK(worst_level <= 1e-12);
   CHECK(worst_mobility <= 1e-12);
+  CHECK(min_re > 0.0);
   // A lossless element is exactly lossless: delta = 0.
   pm::ModeCoeffs c0;
   REQUIRE(pm::design_bilinear_mode(2e-3, 0.0, 3.5e6, 48000.0, c0) == pm::Status::ok);
@@ -336,6 +339,9 @@ TEST_CASE(
     REQUIRE(key->init(arena, spec, d) == pm::Status::ok);
     const pm::ModalBank<double>& board = key->bridge().board();
     REQUIRE(board.elements() == 32);
+    // Passivity of the segment system with the elements on Y_H's diagonal: the block factor's
+    // pivots of S = I + Z^1/2 Y_ss Z^1/2 stay >= 1 (ADR-0002 4.5, 5.5).
+    CHECK(key->cluster().host_min_pivot() >= 1.0 - 1e-12);
     REQUIRE(key->strike_velocity(90.0));
     double hb = 0.0;
     pm::BridgeKeyTelemetry tel;
