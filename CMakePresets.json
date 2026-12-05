@@ -68,6 +68,15 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     },
     {
+      "name": "plugins",
+      "inherits": "dev",
+      "displayName": "Plugins: PM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
+      "cacheVariables": {
+        "PM_BUILD_PLUGINS": "ON",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
       "name": "embedded-m7",
       "inherits": "base",
       "displayName": "Cortex-M7 cross build (arm-none-eabi-gcc)",
@@ -87,7 +96,8 @@
     { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
     { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
-    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 }
+    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 },
+    { "name": "plugins", "configurePreset": "plugins", "configuration": "RelWithDebInfo", "jobs": 8 }
   ],
   "testPresets": [
     {

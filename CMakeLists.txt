@@ -8,6 +8,7 @@ option(PM_BUILD_PYTHON "Build the pmcore Python module" OFF)
 option(PM_DOUBLE "Use double precision in the audio path (energy-audit build)" OFF)
 option(PM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
 option(PM_WERROR "Treat warnings as errors" OFF)
+option(PM_BUILD_PLUGINS "Build the JUCE plugins (PM Piano) and, with PM_BUILD_TESTS, their tests; fetches JUCE" OFF)
 set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined' or 'realtime'")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -20,6 +21,12 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(PmCompilerOptions)
+
+# JUCE compiles C sources and requires the top-level project to enable C. Only the plugins
+# need it: the core, its tests and the Cortex-M7 build stay C++ only.
+if(PM_BUILD_PLUGINS AND NOT PM_EMBEDDED)
+  enable_language(C)
+endif()
 
 add_subdirectory(core)
 
@@ -42,4 +49,12 @@ if(PM_BUILD_PYTHON)
   # independent. Nothing else needs PIC, and the Cortex-M7 firmware must not have it.
   set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(bindings/python)
+endif()
+
+# The plugins (plugin/) are the only targets that use JUCE; the core never includes it.
+# VST3 and AU binaries are shared modules, so the static core linked into them must be
+# position-independent too (Linux; macOS and Windows code is anyway).
+if(PM_BUILD_PLUGINS)
+  set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+  add_subdirectory(plugin)
 endif()
