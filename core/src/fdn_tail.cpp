@@ -520,11 +520,14 @@ template <class T>
 double FdnTail<T>::line_gain(int i, double f_hz) const noexcept {
   const double w = 2.0 * kPi * f_hz / fs_;
   double g = static_cast<double>(gain_[i]);
-  const double cw = std::cos(w);
+  const double cw = std::cos(w), sw = std::sin(w);
   for (int k = 0; k < sections_; ++k) {
     const double b0 = static_cast<double>(b0_[k][i]), b1 = static_cast<double>(b1_[k][i]);
     const double pk = static_cast<double>(p_[k][i]);
-    g *= std::sqrt((b0 * b0 + 2.0 * b0 * b1 * cw + b1 * b1) / (1.0 - 2.0 * pk * cw + pk * pk));
+    // |b0 + b1 e^{-jw}| and |1 - p e^{-jw}| from their real and imaginary parts: expanded,
+    // b0^2 + 2 b0 b1 cos w + b1^2 cancels near Nyquist for b0 ~ b1 and can round negative.
+    const double nr = b0 + b1 * cw, ni = b1 * sw, dr = 1.0 - pk * cw, di = pk * sw;
+    g *= std::sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
   }
   return g;
 }

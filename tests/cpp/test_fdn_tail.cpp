@@ -347,6 +347,46 @@ TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss 
   CHECK(o2.fdn->sections() > o5.fdn->sections());
 }
 
+TEST_CASE("FdnTail line_gain is finite up to Nyquist and never rises with f", "[fdn]") {
+  // Plain-lowpass sections have b0 ~ b1, so |b0 + b1 e^{-jw}|^2 nearly cancels at Nyquist;
+  // the accessor must not turn that into a negative number (NaN). Each stored section's
+  // |H|^2 is a ratio of two functions linear in cos w, so |H| is monotone on [0, fs/2].
+  // (Passivity, |H| <= 1, is the loss-filter tests' business.)
+  auto run = [](auto tag, double fs, double eta) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    p.board.loss_factor = eta;
+    OwnedFdn<T> o(p, fs);
+    const auto& f = *o.fdn;
+    int bad = 0, first = -1;
+    double first_f = 0.0, first_g = 0.0;
+    for (int i = 0; i < kL; ++i) {
+      double prev = f.line_gain(i, 0.0);
+      for (int j = 0; j <= 401; ++j) {
+        const double fr = j <= 400 ? 0.5 * fs * j / 400.0 : 0.5 * fs * (1.0 - 1e-7);
+        const double g = f.line_gain(i, fr);
+        const double ref = j <= 400 ? prev : f.line_gain(i, 0.5 * fs);  // the last point lies below fs/2
+        const bool ok =
+            std::isfinite(g) && g >= 0.0 && (j <= 400 ? g <= ref * (1.0 + 1e-12) : ref <= g * (1.0 + 1e-12));
+        if (!ok && bad++ == 0) {
+          first = i;
+          first_f = fr;
+          first_g = g;
+        }
+        if (j <= 400) prev = g;
+      }
+    }
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << " fs " << fs << " eta " << eta << ": " << bad << " bad values, first line " << first << " at "
+         << first_f << " Hz: " << first_g);
+    CHECK(bad == 0);
+  };
+  run(double{}, 96000.0, 0.03);  // lines 5, 6, 10, 13, 15 returned NaN at 48 kHz
+  run(double{}, 48000.0, 0.02);
+  run(float{}, 96000.0, 0.03);
+  run(float{}, 44100.0, 0.02);
+}
+
 TEST_CASE("FdnTail fit_loss matches the reference fits", "[fdn]") {
   // scipy least_squares fits of plain lowpass sections (zeros at Nyquist, a subset of this
   // model) as the reference: at 48 kHz, band 1-16 kHz, floor 750 Hz, the 8.2 ms line
