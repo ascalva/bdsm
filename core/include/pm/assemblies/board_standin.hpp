@@ -8,7 +8,10 @@
 //
 // Frame: x along the strings (agraffe to bridge), y across them from A0 toward C8, z = x cross
 // y the board normal. Vertical velocities are along z; the horizontal axis of segment k is
-// h_k = z cross s_k, s_k its mean string direction.
+// h_k = z cross s_k, s_k its mean string direction. In a grand seen from the keyboard z points
+// down, away from the lid: the hammers strike along -z, and the default mics (z > 0) sit under
+// the board, where a baffled plate's field is the mirror of the field above with the opposite
+// sign (for M3, without a lid, only the output polarity depends on it).
 //
 // Bridges (B16). Each key lands at the scale's point (x from its speaking length, y from its
 // key number) mapped linearly onto the plate margin_m inside the rim: the longest string at
