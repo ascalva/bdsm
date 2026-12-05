@@ -84,16 +84,16 @@ Status design_bilinear_mode(double mass_kg, double damping_kg_per_s, double stif
   const double m = mass_kg;
   const double c = damping_kg_per_s;
   const double k = stiffness_n_per_m;
-  if (!(m > 0.0) || !(c >= 0.0) || !(k >= 0.0) || !std::isfinite(m) || !std::isfinite(c) || !std::isfinite(k) ||
-      !(fs > 0.0) || !std::isfinite(fs))
+  if (!(m > 0.0) || !(c >= 0.0) || !(k >= 0.0) || !std::isfinite(m) || !std::isfinite(c) ||
+      !std::isfinite(k) || !(fs > 0.0) || !std::isfinite(fs))
     return Status::invalid_argument;
   const double T = 1.0 / fs;
   // D = m + c T/2 + k T^2/4 = m Delta: (1 - s1 T/2)(1 - s2 T/2) times m, all terms >= 0.
   const double D = fmadd(0.25 * k * T, T, fmadd(0.5 * c, T, m));
   if (!(D > 0.0) || !std::isfinite(D)) return Status::invalid_argument;
   out.mass = m;
-  out.delta = c * T / D;       // 1 - z1 z2
-  out.c_q = k * T / D;         // p / T with p = eps1 eps2 = k T^2 / D
+  out.delta = c * T / D;                         // 1 - z1 z2
+  out.c_q = k * T / D;                           // p / T with p = eps1 eps2 = k T^2 / D
   out.c_v = fmadd(0.5 * T, out.c_q, out.delta);  // h c_q + delta
   out.y0 = T / D;
   // The trapezoidal rule realizes the targets themselves (ADR-0002 5.4): energy uses them.

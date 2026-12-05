@@ -1,7 +1,7 @@
 #pragma once
 // A placeholder board for the two-axis bridge until step I5's stand-in lands (ADR-0002 8.4).
 // It follows the corrected stand-in behind ADR-0002 4.4 (artifacts/m3-design/adr0002-final/a1,
-// on bridge-hb/standin.py), without its high-band elements (part 2 of step A1):
+// on bridge-hb/standin.py):
 //
 // - a simply supported orthotropic plate a x b = 1.9 x 1.3 m, grain and strings along x,
 //   E_L 11 GPa, E_R 0.8 GPa, G_LR 0.7 GPa, nu_LR 0.37, rho 430 kg/m^3, h 9 mm, ribs smeared
@@ -14,7 +14,11 @@
 //   times the mean of d phi / d y (strings along x, so h_k = z x s_k = y);
 // - lever arms l_k = bridge height + h/2: 29.5 mm treble, 54.5 mm bass, s_r = 1 (secondary
 //   technician sources: placeholders, ADR-0002 4.2);
-// - volume weights int phi dA = (a b / (pi^2 i j)) (1 - (-1)^i) (1 - (-1)^j).
+// - volume weights int phi dA = (a b / (pi^2 i j)) (1 - (-1)^i) (1 - (-1)^j);
+// - the high band's inputs (ADR-0002 5.1, 5.3; adr0002-final/a1): M = rho h a b, the general
+//   orthotropic modal density n (R_v = 4M/n = 377 kg/s), f_N = fmax_hz, and per segment
+//   kappa_hb = s_r^2 l_k^2 k_y(f_N)^2 / 2 with k_y^4 = rho h omega_N^2 / D_y (0.417 treble,
+//   1.424 bass: R_h = 904 and 265 kg/s).
 //
 // Every number here is a placeholder, recalibrated by I5 and at M10.
 
@@ -77,11 +81,14 @@ class SyntheticBoard {
   [[nodiscard]] const SyntheticBoardSpec& spec() const noexcept { return spec_; }
   /// Total plate mass rho h a b [kg].
   [[nodiscard]] double mass_kg() const noexcept { return mass_kg_; }
+  /// The general orthotropic modal density n [1/Hz] (ADR-0002 5.1): R_v = 4 M / n.
+  [[nodiscard]] double modal_density_per_hz() const noexcept { return density_; }
 
  private:
   SyntheticBoardSpec spec_;
   int modes_ = 0;
-  std::span<double> freq_, decay_, mass_, wv_, wh_, vol_;
+  std::span<double> freq_, decay_, mass_, wv_, wh_, vol_, kappa_;
+  double density_ = 0.0;
   int first_note_[SyntheticBoardSpec::kMaxSegments + 1] = {};  // segment k carries [first_k, first_k+1)
   double mass_kg_ = 0.0;
 };

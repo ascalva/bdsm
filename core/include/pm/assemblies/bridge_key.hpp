@@ -8,13 +8,19 @@
 // The output is the board's volume velocity (TwoAxisBridge::volume_velocity, a radiation
 // proxy) times output_gain, or the segment's vertical velocity times output_gain on a board
 // without volume weights.
+//
+// The board carries the high-band elements of ADR-0002 section 5 (default_high_band, from the
+// description's M, n, f_N and kappa_hb), on every segment, unless the spec turns them off; the
+// telemetry can collect their FDN drive.
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 #include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
@@ -33,6 +39,10 @@ struct BridgeKeySpec {
   /// are not used: the board is the TwoAxisBridge, and each polarization has weight 1.
   StringKeySpec key;
   int segment = 0;  ///< the bridge segment k the strings land on
+  /// The board's high-band elements (ADR-0002 section 5): default_high_band with these rules
+  /// on every segment (the description must then give M, n, f_N and kappa_hb), or none.
+  bool high_band = true;
+  HighBandRules high_band_rules;
 };
 
 /// Per-sample telemetry (each nullable, length n).
@@ -43,6 +53,11 @@ struct BridgeKeyTelemetry {
   float* force = nullptr;           ///< total hammer force on the strings [N]
   double* energy = nullptr;         ///< stored energy after the step [J]
   double* balance_error = nullptr;  ///< per-step audit error, normalized (audit renders)
+  /// The high-band elements' absorbed energy per step, ClusterAudit::high_band_dissipated [J]
+  /// (audit renders only).
+  double* high_band = nullptr;
+  /// Collects the elements' FDN drive (TwoAxisBridge::drive_fdn), one frame per sample.
+  FdnDriveBuffer* drive = nullptr;
 };
 
 /// default_piano_key with the two-axis defaults of ADR-0002 Q5: polarization_detune_cents 0.0
@@ -62,19 +77,35 @@ class BridgeKey {
   static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;
   static constexpr int kInterior = 2;  // hammer port, pickup port
 
-  /// The first field init() refuses ("segment", "board.<field>", or StringKey's names for the
+  static constexpr int kMaxElements = 2 * ModalBank<T>::kMaxPorts;
+
+  /// The first field init() refuses ("segment", "board", "high_band" when the elements are on
+  /// and default_high_band refuses the description or the rules, or StringKey's names for the
   /// key's own fields), or nullptr.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
     if (spec.segment < 0 || spec.segment >= board.segments) return "segment";
+    if (spec.high_band) {
+      HighBandElement e[kMaxElements];
+      if (default_high_band(board, spec.key.fs, e, spec.high_band_rules) == 0) return "high_band";
+    }
     return nullptr;
+  }
+
+  /// The high-band elements init() puts on the board (into out, at least kMaxElements): their
+  /// count, 0 with the elements off.
+  static int high_band_of(const BridgeKeySpec& spec, const BoardDescription& board,
+                          std::span<HighBandElement> out) noexcept {
+    return spec.high_band ? default_high_band(board, spec.key.fs, out, spec.high_band_rules) : 0;
   }
 
   /// Arena bytes init() needs, or 0 when the spec is invalid.
   static std::size_t required_bytes(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (invalid_field(spec, board) != nullptr) return 0;
-    std::size_t b = TwoAxisBridge<T>::required_bytes(board) + ModalBank<T>::required_bytes(1, 1);
+    HighBandElement e[kMaxElements];
+    const int ne = high_band_of(spec, board, e);
+    std::size_t b = TwoAxisBridge<T>::required_bytes(board, ne) + ModalBank<T>::required_bytes(1, 1);
     for (int i = 0; i < spec.key.unison; ++i)
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(
@@ -95,7 +126,12 @@ class BridgeKey {
     spec_ = spec;
     const StringKeySpec& ks = spec.key;
     const double fs = ks.fs;
-    if (Status s = board_.init(arena, board, fs); s != Status::ok) return s;
+    HighBandElement elements[kMaxElements];
+    const int ne = high_band_of(spec, board, elements);
+    if (Status s = board_.init(arena, board, fs,
+                               std::span<const HighBandElement>(elements, static_cast<std::size_t>(ne)));
+        s != Status::ok)
+      return s;
     if (Status s = hammer_.init(arena, 1, 1, fs); s != Status::ok) return s;
     ModeCoeffs hc;
     if (const Status s = design_rigid_body(ks.hammer.mass_kg, fs, hc); s != Status::ok) return s;
@@ -166,6 +202,7 @@ class BridgeKey {
       [[maybe_unused]] double e0 = 0.0;
       if constexpr (Audit) e0 = cluster_.energy();
       cluster_.template step<Audit>();
+      if (tel != nullptr && tel->drive != nullptr) board_.drive_fdn(*tel->drive);
       double caught = 0.0;
       catch_hammer(caught);
       const double vol = board_.volume_velocity();
@@ -182,6 +219,7 @@ class BridgeKey {
         const double rel = std::fabs(err) / denom;
         max_balance_error_ = std::fmax(max_balance_error_, rel);
         if (tel != nullptr && tel->balance_error != nullptr) tel->balance_error[k] = rel;
+        if (tel != nullptr && tel->high_band != nullptr) tel->high_band[k] = au.high_band_dissipated;
       }
       if (tel != nullptr) {
         if (tel->vertical != nullptr) tel->vertical[k] = static_cast<float>(b.flow_end(pv));

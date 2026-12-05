@@ -77,10 +77,9 @@ class ModalBank {
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
     const auto e = static_cast<std::size_t>(elements > 0 ? elements : 0);
-    std::size_t b = 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) + Arena::bytes_for<double>(p * p) +
-                    6 * Arena::bytes_for<double>(p);
-    if (e > 0)
-      b += 8 * Arena::bytes_for<T>(e) + 2 * Arena::bytes_for<double>(e) + Arena::bytes_for<int>(e);
+    std::size_t b = 9 * Arena::bytes_for<T>(n) + p * Arena::bytes_for<T>(n) +
+                    Arena::bytes_for<double>(p * p) + 6 * Arena::bytes_for<double>(p);
+    if (e > 0) b += 8 * Arena::bytes_for<T>(e) + 2 * Arena::bytes_for<double>(e) + Arena::bytes_for<int>(e);
     return b;
   }
 
@@ -580,7 +579,9 @@ class ModalBank {
   }
   /// sqrt(c) of element i's realized damping c [sqrt(kg/s)]: its drive per unit step-mean
   /// velocity.
-  [[nodiscard]] double element_drive_gain(int i) const noexcept { return egain_[static_cast<std::size_t>(i)]; }
+  [[nodiscard]] double element_drive_gain(int i) const noexcept {
+    return egain_[static_cast<std::size_t>(i)];
+  }
   /// Stored energy of element i, (m v^2 + k q^2) / 2 [J].
   [[nodiscard]] double element_energy(int i) const noexcept {
     const auto k = static_cast<std::size_t>(i);
@@ -848,42 +849,64 @@ class ModalBank {
 
   // Free increment of every element (the dense modes' increment_kernel with weight 1 on its
   // port, the external effort folded in as add_efforts does), added to its port's flow_free.
+  // A pass over the states (vectorizable), then the gather and the scatter by port, each in
+  // element order.
   void free_elements(bool has_ext) noexcept PM_NONBLOCKING {
-    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
-      const auto g = static_cast<std::size_t>(eport_[k]);
-      T d = -fmadd(ecq_[k], fmadd(half_T_, ev_[k], eq_[k]), edk_[k] * ev_[k]);
-      if (has_ext) d = fmadd(ey0_[k], static_cast<T>(ext_[g]), d);
-      edv_[k] = d;
-      flow_free_[g] += static_cast<double>(d);
-    }
+    const auto E = static_cast<std::size_t>(ne_);
+    T* PM_RESTRICT dv = edv_.data();
+    const T* PM_RESTRICT q = eq_.data();
+    const T* PM_RESTRICT v = ev_.data();
+    const T* PM_RESTRICT dk = edk_.data();
+    const T* PM_RESTRICT cq = ecq_.data();
+    for (std::size_t k = 0; k < E; ++k) dv[k] = -fmadd(cq[k], fmadd(half_T_, v[k], q[k]), dk[k] * v[k]);
+    if (has_ext)
+      for (std::size_t k = 0; k < E; ++k)
+        dv[k] = fmadd(ey0_[k], static_cast<T>(ext_[static_cast<std::size_t>(eport_[k])]), dv[k]);
+    for (std::size_t k = 0; k < E; ++k)
+      flow_free_[static_cast<std::size_t>(eport_[k])] += static_cast<double>(dv[k]);
   }
 
-  // Apply the port efforts to every element, advance it (update_kernel's form), add its end
-  // velocity to its port's flow_end and write its drive u = sqrt(c) vbar.
+  // Apply the port efforts to every element, advance it (update_kernel's form), write its drive
+  // u = sqrt(c) vbar and add its end velocity to its port's flow_end: the gather, a pass over
+  // the states (vectorizable), then the scatter, each in element order.
   template <bool Audit>
   ElementAudit apply_elements(bool has_e) noexcept PM_NONBLOCKING {
+    const auto E = static_cast<std::size_t>(ne_);
     ElementAudit au;
-    double s = 0.0;
-    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
-      const auto g = static_cast<std::size_t>(eport_[k]);
-      const T v0 = ev_[k];
-      T d = edv_[k];
-      [[maybe_unused]] const T vfree = v0 + d;  // read only by the audit
-      if (has_e) d = fmadd(ey0_[k], static_cast<T>(eff_[g]), d);
-      const T v1 = v0 + d;
-      eq_[k] = fmadd(half_T_, v0 + v1, eq_[k]);
-      ev_[k] = v1;
-      flow_end_[g] += static_cast<double>(v1);
-      const double u = egain_[k] * (0.5 * (static_cast<double>(v0) + static_cast<double>(v1)));
-      eu_[k] = u;
-      if constexpr (Audit) {
-        s = fmadd(u, u, s);
-        const double vmax = std::fmax(std::fabs(static_cast<double>(v0)),
-                                      std::fmax(std::fabs(static_cast<double>(vfree)), std::fabs(static_cast<double>(v1))));
+    if constexpr (Audit) {
+      // T (|ext_g| + |eff_g|) max(|v|, |v_free|, |v+|), with v_free = v + the free increment.
+      for (std::size_t k = 0; k < E; ++k) {
+        const auto g = static_cast<std::size_t>(eport_[k]);
+        const T vf = ev_[k] + edv_[k];
+        const T v1 = has_e ? ev_[k] + fmadd(ey0_[k], static_cast<T>(eff_[g]), edv_[k]) : vf;
+        const double vmax =
+            std::fmax(std::fabs(static_cast<double>(ev_[k])),
+                      std::fmax(std::fabs(static_cast<double>(vf)), std::fabs(static_cast<double>(v1))));
         au.gross = fmadd(T_ * (std::fabs(ext_[g]) + std::fabs(eff_[g])), vmax, au.gross);
       }
     }
-    au.dissipated = T_ * s;
+    T* PM_RESTRICT dv = edv_.data();
+    if (has_e)
+      for (std::size_t k = 0; k < E; ++k)
+        dv[k] = fmadd(ey0_[k], static_cast<T>(eff_[static_cast<std::size_t>(eport_[k])]), dv[k]);
+    T* PM_RESTRICT q = eq_.data();
+    T* PM_RESTRICT v = ev_.data();
+    double* PM_RESTRICT u = eu_.data();
+    const double* PM_RESTRICT gain = egain_.data();
+    for (std::size_t k = 0; k < E; ++k) {
+      const T v0 = v[k];
+      const T v1 = v0 + dv[k];
+      q[k] = fmadd(half_T_, v0 + v1, q[k]);
+      v[k] = v1;
+      u[k] = gain[k] * (0.5 * (static_cast<double>(v0) + static_cast<double>(v1)));
+    }
+    for (std::size_t k = 0; k < E; ++k)
+      flow_end_[static_cast<std::size_t>(eport_[k])] += static_cast<double>(v[k]);
+    if constexpr (Audit) {
+      double s = 0.0;
+      for (std::size_t k = 0; k < E; ++k) s = fmadd(u[k], u[k], s);
+      au.dissipated = T_ * s;
+    }
     return au;
   }
 

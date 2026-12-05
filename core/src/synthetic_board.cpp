@@ -50,6 +50,23 @@ double omega_of(const Plate& p, double kx, double ky) noexcept {
   return std::sqrt((p.Dx * kx2 * kx2 + 2.0 * p.Hc * kx2 * ky2 + p.Dy * ky2 * ky2) / p.rh);
 }
 
+// The general orthotropic modal density n = (a b / pi) sqrt(rho h) int_0^pi/2 D(theta)^-1/2
+// dtheta [1/Hz], D(theta) = Dx cos^4 + 2 Hc cos^2 sin^2 + Dy sin^4 (ADR-0002 5.1, verifier R1):
+// composite Simpson on 2048 intervals (the integrand is smooth and positive).
+double modal_density(const SyntheticBoardSpec& s, const Plate& p) noexcept {
+  constexpr int kIntervals = 2048;
+  const double h = 0.5 * kPi / kIntervals;
+  double sum = 0.0;
+  for (int i = 0; i <= kIntervals; ++i) {
+    const double t = i * h;
+    const double c2 = std::cos(t) * std::cos(t);
+    const double s2 = std::sin(t) * std::sin(t);
+    const double f = 1.0 / std::sqrt(p.Dx * c2 * c2 + 2.0 * p.Hc * c2 * s2 + p.Dy * s2 * s2);
+    sum += f * ((i == 0 || i == kIntervals) ? 1.0 : (i % 2 == 1 ? 4.0 : 2.0));
+  }
+  return s.a_m * s.b_m / kPi * std::sqrt(p.rh) * (sum * h / 3.0);
+}
+
 // Calls f(i, j, omega) for every mode up to fmax (the stand-in's enumeration).
 template <class F>
 void for_each_mode(const SyntheticBoardSpec& s, const Plate& p, F&& f) noexcept {
@@ -82,7 +99,7 @@ std::size_t SyntheticBoard::required_bytes(const SyntheticBoardSpec& spec) noexc
   const auto N = static_cast<std::size_t>(n);
   const auto KN = N * static_cast<std::size_t>(spec.segments);
   return 4 * Arena::bytes_for<double>(N) + 2 * Arena::bytes_for<double>(KN) + 2 * Arena::bytes_for<int>(N) +
-         Arena::kAlign;
+         Arena::bytes_for<double>(static_cast<std::size_t>(spec.segments)) + Arena::kAlign;
 }
 
 bool SyntheticBoard::landing(int note, double& x_m, double& y_m) const noexcept {
@@ -114,11 +131,16 @@ Status SyntheticBoard::init(Arena& arena, const SyntheticBoardSpec& spec) noexce
   vol_ = arena.alloc<double>(n);
   wv_ = arena.alloc<double>(n * static_cast<std::size_t>(K));
   wh_ = arena.alloc<double>(n * static_cast<std::size_t>(K));
+  kappa_ = arena.alloc<double>(static_cast<std::size_t>(K));
   std::span<int> mi = arena.alloc<int>(n);
   std::span<int> mj = arena.alloc<int>(n);
   if (arena.failed()) return Status::out_of_memory;
   const Plate p = plate_of(spec);
   mass_kg_ = p.rh * spec.a_m * spec.b_m;
+  density_ = modal_density(spec, p);
+  // Bending wavenumber across the segments (along y) at f_N: k_y^4 = rho h omega_N^2 / Dy.
+  const double wn = 2.0 * kPi * spec.fmax_hz;
+  const double ky2 = std::sqrt(p.rh * wn * wn / p.Dy);
   // Modes sorted by frequency (insertion sort; ties by i, then j).
   std::span<double> w = decay_;  // omega while sorting
   int count = 0;
@@ -173,6 +195,7 @@ Status SyntheticBoard::init(Arena& arena, const SyntheticBoardSpec& spec) noexce
       y = py[q] + t * (py[q + 1] - py[q]);
     };
     for (int sg = 0; sg < ns; ++sg, ++k) {
+      kappa_[static_cast<std::size_t>(k)] = 0.5 * lever * lever * ky2;  // s_r^2 l_k^2 k_y^2 / 2
       const double lo = static_cast<double>(sg) / ns * tot;
       const double hi = static_cast<double>(sg + 1) / ns * tot;
       int first = -1;
@@ -214,6 +237,12 @@ BoardDescription SyntheticBoard::description() const noexcept {
   d.w_vertical = wv_;
   d.w_horizontal = wh_;
   d.volume_m2 = vol_;
+  if (modes_ > 0) {
+    d.plate_mass_kg = mass_kg_;
+    d.modal_density_per_hz = density_;
+    d.band_edge_hz = spec_.fmax_hz;
+    d.kappa_hb = kappa_;
+  }
   return d;
 }
 
