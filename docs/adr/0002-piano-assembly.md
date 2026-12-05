@@ -5,8 +5,8 @@
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
   two-axis bridge, high-band loading, top-octave sub-stepping (an amendment to ADR-0001
   section 1) and the benchmark gate; then M3's scope against DESIGN.md, the tests that prove
-  each part, and the questions that need you. The contiguous-mode layout (section 2) is a
-  placeholder until its numbers are verified.
+  each part, and the questions that need you. The contiguous-mode layout (section 2) is
+  built and measured.
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time
   rules", "Plugins", "Testing", "CI") and ADR-0001 as accepted on 2026-12-01.
 - Base: branch `milestone/m3` at 701b952 (9f54c5c plus the license commit, which changed no
@@ -81,8 +81,8 @@ damped physical modes as in 2.3 (synthetic elements: Q6(c)), and the tooling of 
   releases only. Section 8.1 amends DESIGN.md where it names JUCE 8 or the license.
 - **Plugin identity** (product and manufacturer names, AU codes, bundle ID; gap B30) uses
   placeholders until you pick it (section 10, unresolved list).
-- **Contiguous-mode layout**: implemented on `m3/layout` and under verification; section 2
-  stays a placeholder until its numbers are verified.
+- **Contiguous-mode layout**: built, verified and merged (d423ea6); section 2 gives its
+  measured numbers.
 
 ### 1.4 What this ADR amends, if approved
 
@@ -106,15 +106,40 @@ multirate interface; it is not designed and comes back as its own amendment (Q13
 
 ---
 
-## 2. Contiguous-mode layout (placeholder)
+## 2. Contiguous-mode layout (built; merged as d423ea6)
 
-Decision 3 is being implemented and measured on branch `m3/layout` (head 26835f5 on
-2026-12-01) and is under verification. This section will be completed with the measured
-numbers: `BM_PianoScaleCluster` before and after, the bytes touched per sample, and the
-two-axis cost proxies. Until then, every cost in sections 3-6 that depends on the layout is
-labelled an estimate.
+Decision 3 is built and merged on `milestone/m3` (branch `m3/layout`, head 5800b24, merge
+d423ea6). It changes no contract: `StringLayout<T>` stores many Craig-Bampton strings'
+modes in one struct-of-arrays store, each string a segment padded to a multiple of 8; the
+Cluster advances runs of consecutive strings with one port count, with one fused pass per
+sample for one- and two-port strings (this step's apply and the next step's free
+increment) and two passes for three or four ports; the host elimination runs column by
+column. Results equal the per-bank path bit for bit, except that in double a host with 8
+or more ports and nonzero host-port efforts rounds the elimination differently from
+9f54c5c (1 ulp; float output unchanged), and under flush-to-zero the two paths agree up to
+the sign of zero. Both are stated in the code and pinned by tests.
 
-What this ADR needs from the layout, to agree before step A1 of section 8.4:
+Measured (release, M2 Pro; an independent A/B of 22 interleaved rounds per binary against
+9f54c5c, at a load of 3.8-7.3 from other jobs, so absolute times are slightly high and
+ratios robust; min / median, % of one core at 48 kHz):
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| `BM_PianoScaleCluster<float>/230/48` (230 strings, all awake, 16-port board) | 35.39 / 36.36 µs (169.9% / 174.5%) | 15.43 / 15.88 µs (74.1% / 76.2%) |
+| `BM_PianoScaleCluster<float>/230/96` | 36.87 / 38.02 µs | 16.01 / 16.50 µs (76.8% / 79.2%) |
+| `BM_PianoScaleTwoAxisProxy<float>/230/48` (32-port board, cost proxy) | — | 16.83 / 17.40 µs (80.8% / 83.5%) |
+| `BM_JunctionCluster32Proxy<float>/32/300/48` (32-row solve, cost proxy) | 16 rows: 1.69 / 1.73 µs | 3.51 / 3.58 µs |
+| `BM_JunctionPrepare<float>/300` (control rate) | 2.43 / 2.50 µs | 2.49 / 2.56 µs (+2.5% / +2.8%, cause not found) |
+
+The piano-scale scene has no bridge-board junction solve, hammers or dampers, and its
+timed loop is the layout's best case (no external effort, so every step reuses the
+precomputed sums). The two proxies do not contain each other; a rough sum for a two-axis
+piano (17.4 + 3.6 µs, less about 1.4 µs of board work counted twice) is about 19.6 µs, about
+94% of a core (estimate), before contacts, dampers, the FDN and sub-stepping. This is the
+basis of Q2's budget figures.
+
+What this ADR needs from the layout, to agree before step A1 of section 8.4 (line numbers
+at 26835f5):
 
 1. Sleeping strings leave the per-sample runs, and a $\beta$ effort never wakes a string
    (3.4). Today the branch's anticipated mask puts the $\beta$ effort into `has_e`
@@ -1525,8 +1550,8 @@ approving this ADR.
      costs at least what all-awake costs, more with Q3's dashpot: 88-99% of a core with the
      two-axis bridge already counted at an assumed +1.0 µs (88-104% across 4.5's
      +0.9-2.0 µs; 90-101% with the layout branch's measured +1.5 µs proxy), before contacts,
-     the FDN and sub-stepping (estimates, `review/numbers/budget_check`; section 2 will
-     measure). PROGRESS question 10's "string sleep covers typical playing" does not hold,
+     the FDN and sub-stepping (estimates, `review/numbers/budget_check`; section 2's
+     measured layout gives about 94% for strings and the two-axis bridge alone). PROGRESS question 10's "string sleep covers typical playing" does not hold,
      and M3's definition of done says "the piano part of T19 pass[es]".
 
 3. **Dampers and pedals (DESIGN.md L213-216).**
@@ -1726,8 +1751,8 @@ approving this ADR.
 
 **Unresolved, but needing no decision from you** (each is closed at the step named, where one is named):
 
-- Section 2's measured layout numbers; every cost in sections 3-6 that rests on them stays an
-  estimate until then (step L).
+- The assembled piano's cost: section 2 measures the strings and the two-axis proxies, but
+  contacts, dampers, the FDN and sub-stepping are estimates until steps A5-A8 measure them.
 - T-S2, the monolithic check of the rest model, has not been run on this model (step A4).
 - The "can close within the step" predicate (6.6) is not yet designed (step A6).
 - The $\kappa_h$ table (4.2), the connection comparison (5.2), the crossover medians (5.3) and

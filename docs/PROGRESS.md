@@ -29,11 +29,86 @@ records the answers.
 | ADR 9.6, the board above the modal range | A passive resistance per segment at the plate impedance (about 400 kg/s), kept as a parameter for later tuning |
 | 12, the top octave at 48 kHz | The most accurate option: keys whose contact is under-resolved run internally at a higher rate. It changes the port contract, so ADR-0002 designs it for approval first |
 | 18, benchmark gate | The baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it; GitHub Actions only reports |
+| 20, licenses | AGPL-3.0-or-later everywhere (`LICENSE`); JUCE under its AGPLv3 option |
+| Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
-**Plan.** First the contiguous-mode layout with its benchmarks (including the 32-row bridge
-solve), and ADR-0002, the M3 design: string sleep, the two-axis bridge, high-band loading,
-top-octave sub-stepping, the benchmark gate, and the gaps M3 finds in DESIGN.md. Both come
-to review before the keyboard is built on them.
+**Status: checkpoint for review.** Built so far: the contiguous-mode layout and the control
+layer, both independent of ADR-0002. ADR-0002 (proposed) designs the rest and asks 12
+questions. Nothing that changes a contract is built.
+
+### ADR-0002 (proposed): the M3 design
+
+[docs/adr/0002-piano-assembly.md](adr/0002-piano-assembly.md): string sleep, the two-axis
+bridge, high-band loading, top-octave sub-stepping, the benchmark gate, M3's scope against
+DESIGN.md, the tests, and the questions in its section 10 (Q1-Q9 and Q11-Q13; Q10, the
+plugin's identity, is settled as placeholders). It was assembled from verified designs and
+then checked by two more reviewers (36 issues, all resolved). Its evidence is in
+`artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
+strict sleep gate no string sleeps while anything sounds, so typical playing costs at
+least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Contiguous-mode layout (question 10) — done, merged as d423ea6
+
+`StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
+Craig-Bampton strings' modes in one struct-of-arrays store, each string a segment padded
+to a multiple of 8 (segments start on 32-byte boundaries). The Cluster groups consecutive
+strings with one port count into runs and advances them without per-bank calls: strings
+with one or two ports take one fused pass per sample (this step's apply and the next
+step's free increment, whose sums are reused unless the bank changed), three or four ports
+take two passes. The host elimination runs column by column. GCC builds use
+`-ffp-contract=off` so that equal expressions round equally wherever they are inlined.
+`ModalBank::kMaxPorts` is 32 for the two-axis bridge.
+
+- **Equivalence:** bit-identical to the per-bank path, except two cases found by the
+  adversarial review, stated in the code and pinned by tests: in double, a host with 8 or
+  more ports and nonzero host-port efforts rounds the elimination differently from
+  9f54c5c (1 ulp; float output unchanged), and under flush-to-zero the paths agree up to
+  the sign of zero.
+- **Defect found and fixed:** a non-finite effort left a layout string's padding NaN, and
+  the string never recovered after a reset; such steps now run on the segment's own modes
+  (dca2997, test 5800b24).
+- **Tests:** ctest 143/143 after merging with the control layer; the asan, rtsan, double,
+  gcc, universal, python and python-double jobs passed on the branch; 9 of 9 mutants killed.
+- **Not done:** the M2 key stays on per-bank strings (2-6 strings of 44 modes have no
+  per-bank overhead to save; padding costs more). Sleep, the two-axis bridge and
+  sub-stepped strings are anticipated in the layout but not built (ADR-0002 section 2 lists
+  what they need from it).
+
+Benchmarks (release, M2 Pro; independent A/B, 22 interleaved rounds per binary against
+9f54c5c, load 3.8-7.3 from other jobs; min / median; % of one core at 48 kHz):
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| BM_PianoScaleCluster<float>/230/48 | 35.39 / 36.36 us (169.9% / 174.5%) | 15.43 / 15.88 us (74.1% / 76.2%) |
+| BM_PianoScaleCluster<float>/230/96 | 36.87 / 38.02 us | 16.01 / 16.50 us |
+| BM_PianoScaleTwoAxisProxy<float>/230/48 (new, cost proxy) | — | 16.83 / 17.40 us (80.8% / 83.5%) |
+| BM_JunctionCluster32Proxy<float>/32/300/48 (new, cost proxy) | 16 rows: 1.69 / 1.73 us | 3.51 / 3.58 us |
+| BM_StringKey/1/0 and /3/0 (48 samples; min of each) | 10.57 and 25.24 us | 9.57 and 22.18 us (-9% and -12%) |
+| BM_ModalBank<float>/16/2 (min) | 23.32 ns | 18.58 ns (-20%) |
+| BM_JunctionPrepare<float>/300 (control rate) | 2.43 / 2.50 us | 2.49 / 2.56 us (+2.5% / +2.8%, cause not found) |
+
+The piano-scale scene is the layout's best case: no external efforts, no hammers, dampers
+or bridge-board junction solve. Strings and the two-axis bridge together come to about 94%
+of a core (estimate, ADR-0002 section 2), so the 70% budget needs the decisions of
+ADR-0002 Q2.
+
+### Control layer — done, merged as 8dba018
+
+`core/include/pm/control/`: a MIDI 1.0 decoder (note on and off with 14-bit release
+velocity, the CC88 high-resolution velocity prefix, CC120/121/123, omni with a channel
+mask), the touch, release and half-pedal curves, a data-driven pedal and damper map
+(dampers up to F6, CC64 half-pedal, CC66 sostenuto, CC67 una corda latched at the throw),
+and `ControlLayer`, which applies events at their sample and runs control ticks on the
+absolute sample count, so its output does not depend on block sizes. The spec map's
+proposals are the defaults, as data, pending ADR-0002. The touch curve equals the M2
+velocity map bit for bit when no CC88 arrives. Verified adversarially: one defect (a
+pre-roll of 1-31 samples could strike before the damper lifted) fixed in 479e06d; the
+re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_ControlBlock
+1.07-4.04 us per 128-sample block (0.04-0.15% of a core). No renders change.
+
+**Next, after your review of ADR-0002:** the steps of its section 8.4, starting with the
+plugin scaffold on JUCE 9.0.6 (in progress on `m3/plugin`) and, once approved, the two-axis
+segment system and the damper and sleep work.
 
 ---
 
