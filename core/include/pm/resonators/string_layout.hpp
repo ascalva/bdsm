@@ -27,18 +27,27 @@
 // Bit-identity with the per-bank path. Per mode the arithmetic is the same function. Per
 // port, the flow sums use the same lanes in the same order: a segment starts at lane 0 as a
 // bank does, a bank's scalar tail puts mode chunk_end + l on lane l as the padded chunk does,
-// and each inert slot adds an exact zero to its lane (0 * dv with dv = -0.0, finite; a lane
-// that starts at +0.0 can never become -0.0, so adding a zero of either sign leaves it as it
-// is). The hybrid terms, the beta effort and the audit use the same functions as the per-bank
-// path (CBString::hybrid_terms, CBString::beta_effort, ModalBank::step_audit), and an audited
-// apply is the one out-of-line kernels::apply_modes_audited both paths call (its dissipation
-// is an ordered double sum, which a vectorizer may fuse in one caller and not in another).
-// Equal expressions round equally wherever they are inlined because contraction into FMAs is
-// decided per expression (clang) or off (GCC: pm_fp_rules). So a cluster stepped through its
-// runs is bit-identical to one stepped string by string, its audit included; no summation
-// order changes, and tests/cpp/test_string_layout.cpp checks it bitwise on every build. A
-// non-finite effort on a string makes its padding NaN as well (0 * inf), which only matters
-// where its own modes are non-finite already.
+// and each inert slot adds an exact zero to its lane (0 * dv with dv = +-0.0: an inert slot's
+// state stays zero, see below; a lane that starts at +0.0 can never become -0.0, so adding a
+// zero of either sign leaves it as it is). The hybrid terms, the beta effort and the audit use
+// the same functions as the per-bank path (CBString::hybrid_terms, CBString::beta_effort,
+// ModalBank::step_audit), and an audited apply is the one out-of-line
+// kernels::apply_modes_audited both paths call (its dissipation is an ordered double sum,
+// which a vectorizer may fuse in one caller and not in another). Equal expressions round
+// equally wherever they are inlined because contraction into FMAs is decided per expression
+// (clang) or off (GCC: pm_fp_rules). So a cluster stepped through its runs is bit-identical to
+// one stepped string by string, its audit included; no summation order changes, and
+// tests/cpp/test_string_layout.cpp checks it bitwise on every build.
+//
+// Non-finite efforts. In an inert slot 0 * inf and 0 * NaN are NaN: a kernel that applied a
+// non-finite effort over the padded segment would leave NaN in the padding, which no reset of
+// the string's bank reaches (clear, set_state and go_to_sleep set its own modes), and every
+// later pass would add it to the lane sums, so the string's flows would stay NaN after the
+// reset. A step whose efforts are not all finite in T (a double effort beyond float's range
+// included) therefore runs the kernel on the segment's own modes with the scalar tail, the
+// bank's form, out of line. The padding never meets such an effort: through the non-finite
+// steps the flows are the per-bank path's (bit for bit, or NaN where it has NaN), and after a
+// reset of the bank they are bit-identical again.
 //
 // Anticipated M3 work (not implemented here; ADR-0002 designs it):
 // - String sleep: a sleeping string's segment is skipped. Both kernels take a per-segment
@@ -203,8 +212,10 @@ class StringLayout {
   ///
   /// A segment whose last apply_run precomputed this pass (kFused, Audit false, no bank call
   /// since: its `fresh` flag) and that has no external effort now takes the precomputed free
-  /// sums and does no mode work; otherwise the free kernel runs and stores dv. Full (an audited
-  /// step: apply_run<P, true> reads dv) runs the kernel on every segment.
+  /// sums and does no mode work; otherwise the free kernel runs and stores dv (on the padded
+  /// segment, or on its own modes if an external effort is not finite in T: "Non-finite
+  /// efforts" above). Full (an audited step: apply_run<P, true> reads dv) runs the kernel on
+  /// every segment.
   ///
   /// asleep (nullable, indexed by segment): the segments whose banks sleep, treated as
   /// ModalBank::free_pass treats a sleeping bank: no mode work and zero free flows, or woken
@@ -254,14 +265,16 @@ class StringLayout {
           wp[a] = w_[static_cast<std::size_t>(a)].data() + off;
           e[a] = static_cast<T>(ex[a]);
         }
-        if (has_ext)
+        if (!has_ext)
+          kernels::free_modes<T, P, false, false>(n, dv_.data() + off, q_.data() + off, v_.data() + off,
+                                                  dk_.data() + off, cq_.data() + off, y0_.data() + off, wp, e,
+                                                  h_[g], out);
+        else if (finite_efforts<P>(e)) [[likely]]
           kernels::free_modes<T, P, true, false>(n, dv_.data() + off, q_.data() + off, v_.data() + off,
                                                  dk_.data() + off, cq_.data() + off, y0_.data() + off, wp, e,
                                                  h_[g], out);
         else
-          kernels::free_modes<T, P, false, false>(n, dv_.data() + off, q_.data() + off, v_.data() + off,
-                                                  dk_.data() + off, cq_.data() + off, y0_.data() + off, wp, e,
-                                                  h_[g], out);
+          free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
       }
       CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
@@ -281,7 +294,9 @@ class StringLayout {
   /// Without Audit and with one or two ports (kFused), one fused pass per segment
   /// (kernels::step_modes) also computes the next step's free sums, which the next free_run
   /// takes if nothing touched the bank in between; with three or four ports the bank's apply
-  /// kernel runs on the padded segment, reading the dv this step's free_run stored.
+  /// kernel runs on the padded segment, reading the dv this step's free_run stored. A segment
+  /// whose efforts (or, fused, external efforts) are not all finite in T runs on its own modes
+  /// instead ("Non-finite efforts" above).
   /// With Audit it makes exactly the bank's call on the unpadded modes, reading the dv that
   /// this step's free_run<P, true> stored: the dissipation is one double sum over the modes in
   /// order, which a vectorized loop may evaluate unfused (llvm.fmuladd may or may not fuse)
@@ -343,14 +358,16 @@ class StringLayout {
         // this step's free_run stored.
         const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
         double out[P];
-        if (has_e)
+        if (!has_e)
+          kernels::apply_modes<T, P, false, false, false>(n, q_.data() + off, v_.data() + off,
+                                                          dv_.data() + off, y0_.data() + off,
+                                                          diss_.data() + off, wp, e, h_[g], out);
+        else if (finite_efforts<P>(e)) [[likely]]
           kernels::apply_modes<T, P, true, false, false>(n, q_.data() + off, v_.data() + off,
                                                          dv_.data() + off, y0_.data() + off,
                                                          diss_.data() + off, wp, e, h_[g], out);
         else
-          kernels::apply_modes<T, P, false, false, false>(n, q_.data() + off, v_.data() + off,
-                                                          dv_.data() + off, y0_.data() + off,
-                                                          diss_.data() + off, wp, e, h_[g], out);
+          apply_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) fe[a] = out[a];
         fresh_[g] = 0;
       } else {
@@ -367,7 +384,10 @@ class StringLayout {
         const T* const dks = dk_.data() + off;
         const T* const cqs = cq_.data() + off;
         const T* const y0s = y0_.data() + off;
-        if (has_x) {
+        // x and e are zero where there is no effort, so they are checked whole.
+        if (!finite_efforts<P>(x) || !finite_efforts<P>(e)) [[unlikely]] {
+          step_own_modes<P>(g, has_x, has_e, wp, x, e, fe, pre);  // the bank's form, as in free_run
+        } else if (has_x) {
           if (has_e)
             kernels::step_modes<T, P, true, true, false>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], fe, pre);
           else
@@ -489,6 +509,65 @@ class StringLayout {
   void wake(std::size_t g, std::uint8_t* asleep) noexcept PM_NONBLOCKING {
     asleep[g] = 0;
     if (bank_[g] != nullptr) bank_[g]->wake();
+  }
+
+  // ---- a step with a non-finite effort ("Non-finite efforts" above): the kernel on the
+  // segment's own modes with the scalar tail, as the bank runs it (same function, same lanes),
+  // so the padding never meets the effort. Out of line: a finite step never runs it.
+
+  /// Whether every effort a kernel would apply is finite in T (a double effort beyond T's
+  /// range is infinite once cast).
+  template <int P>
+  static bool finite_efforts(const T (&e)[P]) noexcept PM_NONBLOCKING {
+    bool finite = true;
+    for (int a = 0; a < P; ++a) finite = finite && std::isfinite(e[a]);
+    return finite;
+  }
+
+  /// free_run's kernel for segment g with external efforts e not all finite.
+  template <int P>
+  PM_NOINLINE void free_own_modes(std::size_t g, const T* const* wp, const T* e,
+                                  double* out) noexcept PM_NONBLOCKING {
+    const auto off = static_cast<std::size_t>(offset_[g]);
+    kernels::free_modes<T, P, true, true>(static_cast<std::size_t>(modes_[g]), dv_.data() + off,
+                                          q_.data() + off, v_.data() + off, dk_.data() + off,
+                                          cq_.data() + off, y0_.data() + off, wp, e, h_[g], out);
+  }
+
+  /// apply_run's two-pass kernel (three or four ports) for segment g with efforts e not all
+  /// finite.
+  template <int P>
+  PM_NOINLINE void apply_own_modes(std::size_t g, const T* const* wp, const T* e,
+                                   double* out) noexcept PM_NONBLOCKING {
+    const auto off = static_cast<std::size_t>(offset_[g]);
+    kernels::apply_modes<T, P, true, false, true>(static_cast<std::size_t>(modes_[g]), q_.data() + off,
+                                                  v_.data() + off, dv_.data() + off, y0_.data() + off,
+                                                  diss_.data() + off, wp, e, h_[g], out);
+  }
+
+  /// apply_run's fused kernel (one or two ports) for segment g when its external efforts x or
+  /// its efforts e are not all finite; out_next over the own modes equals the padded sums
+  /// (each inert slot adds an exact zero), so the next free_run may take it.
+  template <int P>
+  PM_NOINLINE void step_own_modes(std::size_t g, bool has_x, bool has_e, const T* const* wp, const T* x,
+                                  const T* e, double* out_end, double* out_next) noexcept PM_NONBLOCKING {
+    const auto off = static_cast<std::size_t>(offset_[g]);
+    const auto n = static_cast<std::size_t>(modes_[g]);
+    T* const qs = q_.data() + off;
+    T* const vs = v_.data() + off;
+    const T* const dks = dk_.data() + off;
+    const T* const cqs = cq_.data() + off;
+    const T* const y0s = y0_.data() + off;
+    // A non-finite effort is nonzero, so has_x or has_e holds.
+    if (has_x && has_e)
+      kernels::step_modes<T, P, true, true, true>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], out_end,
+                                                  out_next);
+    else if (has_x)
+      kernels::step_modes<T, P, true, false, true>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], out_end,
+                                                   out_next);
+    else
+      kernels::step_modes<T, P, false, true, true>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], out_end,
+                                                   out_next);
   }
 
   void reset_uninitialized() noexcept {

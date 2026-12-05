@@ -779,3 +779,138 @@ TEST_CASE("an asleep segment is skipped and wakes on an effort, as a sleeping ba
     for (int n = 0; n < frozen.s[i].bank().modes(); ++n)
       CHECK(same_bits(frozen.s[i].bank().velocity(n), free_ref.s[i].bank().velocity(n)));
 }
+
+namespace {
+
+// ------------------------------------------------------------------ non-finite efforts
+
+/// A 4-port board hosting four strings with `interior` interior ports each (P = interior + 1
+/// ports: one and two run the fused pass, three and four the two passes), with 13, 19, 21 and
+/// 30 modes, so every segment is padded.
+template <class T>
+void build_board(Scene<T>& sc, Storage storage, int interior) {
+  const double fs = sc.fs;
+  sc.banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 4, fs));
+  fill_bank(sc.banks[0]->bank, 70.0, 12.0, 0.3, fs, 0.13);
+  const int modes[4] = {13, 19, 21, 30};
+  std::vector<StringPlan> plans;
+  for (int s = 0; s < 4; ++s)
+    plans.push_back({interior, string_at(110.0 * (1.0 + 0.37 * s), modes[s]), 0, s,
+                     s % 2 == 1 ? std::sqrt(0.1) : 1.0, 0});
+  sc.build_strings(plans, {0, 1, 2, 3}, storage, 1);
+  for (int s = 0; s < 4; ++s) REQUIRE(sc.strings[static_cast<std::size_t>(s)]->bank().modes() == modes[s]);
+  typename pm::Cluster<T>::Capacity cap{
+      .banks = 1, .strings = 4, .ports = 16, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 4};
+  sc.oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, fs);
+  pm::Cluster<T>& cl = sc.cl();
+  if (storage == Storage::layout_per_bank) cl.set_string_runs(false);
+  REQUIRE(cl.add_bank(&sc.banks[0]->bank) == 0);
+  for (int s = 0; s < 4; ++s)
+    REQUIRE(cl.add_string(sc.strings[static_cast<std::size_t>(s)].get(), 0, s,
+                          plans[static_cast<std::size_t>(s)].weight) == s);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+}
+
+/// How a scene is brought back to rest: every bank cleared, or every mode set to rest one by
+/// one (ModalBank::set_state); then the strings' boundaries reset and synced.
+enum class Reset { clear, set_state };
+
+template <class T>
+void reset_scene(Scene<T>& sc, Reset how) {
+  std::vector<pm::ModalBank<T>*> banks;
+  for (auto& b : sc.banks) banks.push_back(&b->bank);
+  for (auto& s : sc.strings) banks.push_back(&s->bank());
+  for (pm::ModalBank<T>* b : banks) {
+    if (how == Reset::clear) {
+      b->clear();
+    } else {
+      for (int n = 0; n < b->modes(); ++n) b->set_state(n, 0.0, 0.0);
+    }
+  }
+  for (auto& s : sc.strings) s->reset_boundary();
+  sc.cl().sync_boundaries();
+}
+
+/// Bitwise equality of two snapshots, except that NaNs agree whatever their payloads.
+bool same_bits_or_nan(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same_bits(a[i], b[i]) && !(std::isnan(a[i]) && std::isnan(b[i]))) return false;
+  return true;
+}
+
+/// One non-finite effort (`bad`, on a string's last interior port or on the board) at
+/// bad_step, a reset 50 steps later, then 250 steps of finite pulses, audited every 5th step,
+/// in the three storages. Before the effort and after the reset every snapshot must agree bit
+/// for bit; in between, bit for bit or both NaN (the run path takes the bank's form on such a
+/// step, so it has inf where the bank has inf).
+template <class T>
+void check_nonfinite(int interior, double bad, bool on_string, Reset how, int bad_step) {
+  Scene<T> arena, runs, per_bank;
+  build_board(arena, Storage::arena, interior);
+  build_board(runs, Storage::layout, interior);
+  build_board(per_bank, Storage::layout_per_bank, interior);
+  REQUIRE(runs.cl().string_runs() == 1);
+  const int reset_step = bad_step + 50;
+  long exact_diff = -1;   // first step at which an exact comparison failed
+  long nonfin_diff = -1;  // first step in the non-finite phase at which the classes differed
+  bool went_nonfinite = false;
+  for (int k = 0; k < reset_step + 250; ++k) {
+    for (Scene<T>* sc : {&arena, &runs, &per_bank}) {
+      pm::Cluster<T>& cl = sc->cl();
+      if (interior > 0 && k % 37 == 1) cl.external_string_effort(k % 4, 0, 0.3);
+      if (k % 53 == 7) cl.external_bank_effort(0, k % 4, 0.05);
+      if (k == bad_step) {
+        if (on_string)
+          cl.external_string_effort(1, interior - 1, bad);
+        else
+          cl.external_bank_effort(0, 2, bad);
+      }
+      if (k == reset_step) reset_scene(*sc, how);
+      if (k % 5 == 0)
+        cl.template step<true>();
+      else
+        cl.template step<false>();
+    }
+    const std::vector<double> ref = arena.snapshot();
+    const bool exact = k < bad_step || k >= reset_step;
+    if (k == reset_step - 1)
+      went_nonfinite = std::any_of(ref.begin(), ref.end(), [](double x) { return !std::isfinite(x); });
+    for (const Scene<T>* other : {&runs, &per_bank}) {
+      const std::vector<double> x = other->snapshot();
+      if (exact && exact_diff < 0 && first_difference(ref, x) >= 0) exact_diff = k;
+      if (!exact && nonfin_diff < 0 && !same_bits_or_nan(ref, x)) nonfin_diff = k;
+    }
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", interior ports " << interior << ", effort " << bad
+       << (on_string ? " on a string" : " on the board") << ", reset by "
+       << (how == Reset::clear ? "clear()" : "set_state()") << ", at step " << bad_step
+       << ": first exact difference at step " << exact_diff << ", first non-finite-phase difference at step "
+       << nonfin_diff);
+  CHECK(exact_diff == -1);
+  CHECK(nonfin_diff == -1);
+  // The effort did make the scene non-finite where it is non-finite as T.
+  CHECK(went_nonfinite == !std::isfinite(static_cast<T>(bad)));
+}
+
+}  // namespace
+
+TEST_CASE(
+    "a non-finite effort leaves no trace in a layout string's padding: after a reset the run path matches",
+    "[layout][nonfinite]") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  const double bad[] = {nan, inf, -inf, 1e39};  // 1e39: finite as a double, inf once cast to float
+  int i = 0;
+  for (int interior = 0; interior <= 3; ++interior)
+    for (const double b : bad)
+      for (const bool on_string : {false, true}) {
+        if (on_string && interior == 0) continue;  // one-port strings: beta only, reached through the board
+        const Reset how = i % 2 == 0 ? Reset::clear : Reset::set_state;
+        const int bad_step = 100 + (i / 2) % 2;  // an audited step (100) or not (101)
+        ++i;
+        check_nonfinite<float>(interior, b, on_string, how, bad_step);
+        check_nonfinite<double>(interior, b, on_string, how, bad_step);
+      }
+}

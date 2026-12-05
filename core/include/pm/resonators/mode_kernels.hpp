@@ -14,7 +14,8 @@
 // number of chunks ends in a scalar tail that puts mode chunk_end + l on lane l, the lane a
 // longer run would use, so a range padded with inert modes (every coefficient, weight and
 // state zero: each adds an exact zero to its lane) gives the same sums. StringLayout relies on
-// that.
+// that. Only with finite efforts: an inert mode's weight times an infinite or NaN effort is
+// NaN, so StringLayout runs a step with a non-finite effort on the unpadded range.
 //
 // The kernels are free functions with restrict-qualified parameters: compilers honor restrict
 // reliably only on function parameters, and without it the stores to dv, q and v block
