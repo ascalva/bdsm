@@ -8,24 +8,14 @@
 # .component the system has registered) at strictness 8. Extra options are passed on, for
 # example --skip-gui-tests or --output-dir <dir>.
 #
-# Exit status: pluginval's (0 every test passed, 1 a test failed); 2 usage; 3 no SHA-256 is
-# pinned for this OS (nothing downloaded or run); 4 the download failed or its SHA-256 did
-# not match (the archive is deleted).
+# Exit status: pluginval's (0 every test passed, 1 a test failed); 2 usage, or an OS with no
+# pinned archive (nothing downloaded or run); 4 the download failed or its SHA-256 did not
+# match (the archive is deleted).
 #
 # Environment: PLUGINVAL_DIR (default build/pluginval), PLUGINVAL_STRICTNESS (default 8).
 set -euo pipefail
 
 VERSION=v1.0.4
-# SHA-256 of each release archive (GitHub publishes no digests for this release). macOS:
-# hashed from the archive whose app carries Tracktion's Developer ID signature, notarized.
-# Linux and Windows: NOT PINNED YET; until they are, this script refuses to run there (exit 3).
-pinned_sha256() {
-  case "$1" in
-    macOS) echo "3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f" ;;
-    Linux) echo "" ;;
-    Windows) echo "" ;;
-  esac
-}
 
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -39,17 +29,23 @@ fi
 plugin="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"  # absolute: the script changes directory
 shift
 
+# The release archive for this OS, its SHA-256 and the executable in it. GitHub publishes no
+# digests for this release (2024-12-04), so each archive was hashed when it was pinned:
+# macOS's from the archive whose app carries Tracktion's Developer ID signature, notarized;
+# Linux's (an x86-64 executable, glibc 2.35 or later) and Windows's (an x86-64 executable)
+# from the archives the release served on 2026-12-05, of the sizes GitHub lists for them.
 case "$(uname -s)" in
-  Darwin) os=macOS exe=bin/pluginval.app/Contents/MacOS/pluginval ;;
-  Linux) os=Linux exe=bin/pluginval ;;
-  MINGW* | MSYS* | CYGWIN*) os=Windows exe=bin/pluginval.exe ;;
-  *) echo "pluginval.sh: unsupported OS $(uname -s)" >&2; exit 2 ;;
+  Darwin)
+    os=macOS exe=bin/pluginval.app/Contents/MacOS/pluginval
+    sha=3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f ;;
+  Linux)
+    os=Linux exe=bin/pluginval
+    sha=c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352 ;;
+  MINGW* | MSYS* | CYGWIN*)
+    os=Windows exe=bin/pluginval.exe
+    sha=c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab ;;
+  *) echo "pluginval.sh: no pluginval archive is pinned for $(uname -s)" >&2; exit 2 ;;
 esac
-sha="$(pinned_sha256 "$os")"
-if [ -z "$sha" ]; then
-  echo "pluginval.sh: no SHA-256 is pinned for pluginval_$os.zip ($VERSION); not downloading or running it" >&2
-  exit 3
-fi
 
 cd "$(dirname "$0")/.."
 dir="${PLUGINVAL_DIR:-build/pluginval}"

@@ -309,22 +309,17 @@ jobs:
       - name: Plugin-layer tests
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a ctest --preset plugins; else ctest --preset plugins; fi
-      # Exit 3: no SHA-256 is pinned for this OS's pluginval archive (scripts/pluginval.sh), so
-      # nothing was downloaded or run; the job warns instead of running an unchecked binary.
+      # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
+      # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
+      # Xvfb, for the editor tests.
       - name: pluginval, strictness 8 (VST3)
         run: |
           vst3="$ARTEFACTS/VST3/PM Piano.vst3"
-          rc=0
           if [ "${{ runner.os }}" = "Linux" ]; then
-            xvfb-run -a scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs || rc=$?
+            xvfb-run -a scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
           else
-            scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs || rc=$?
+            scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
           fi
-          if [ "$rc" -eq 3 ]; then
-            echo "::warning::pluginval has no pinned SHA-256 for ${{ runner.os }} (scripts/pluginval.sh): the VST3 was not validated"
-            exit 0
-          fi
-          exit "$rc"
       # auval and pluginval find an AU only through the system's component registry, so the
       # component is installed into this ephemeral runner's ~/Library (never on a dev machine:
       # scripts/ci_local.sh validates the VST3 only). The codes come from the built bundle.

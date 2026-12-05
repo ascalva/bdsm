@@ -35,11 +35,11 @@ scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInf
 - The bundles stay in `build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/`
   (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
   folder: to try one in a host, add that folder to the host's search paths.
-- `scripts/pluginval.sh` gets pluginval v1.0.4 into `build/pluginval/` (once), checks the
-  archive's SHA-256, and validates at strictness 8; options after the plugin go to
-  pluginval (for example `--skip-gui-tests`). Only the macOS archive is pinned so far: on
-  Linux and Windows the script exits with 3, downloading and running nothing, until a
-  SHA-256 for that archive is pinned in it.
+- `scripts/pluginval.sh` gets pluginval v1.0.4 for this OS (macOS, Linux or Windows) into
+  `build/pluginval/` (once), checks the archive against the SHA-256 pinned in the script,
+  and validates at strictness 8; options after the plugin go to pluginval (for example
+  `--skip-gui-tests`). CI's `plugins` job runs it on the VST3 on all three, under Xvfb on
+  Linux, and fails unless pluginval ran and passed.
 - pluginval and auval find an AU only through the system's component registry, so CI's
   `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
   pluginval on it. Locally only the VST3 is validated.
