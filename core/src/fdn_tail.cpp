@@ -70,6 +70,7 @@ constexpr double kLogGainMin = -50.0;
 struct FitProblem {
   int sections = 0;
   double log_pole_min = 0.0;
+  double log_gain_max = 0.0;    // -c w_floor: no line passes more than the floor's target
   bool free_zeros = true;       // false: every zero held where it is (plain lowpass sections)
   double w2[kFitPoints] = {};   // tan^2(w/2)
   double t[kFitPoints] = {};    // target ln|H|
@@ -79,7 +80,7 @@ struct FitProblem {
     return a == 0 ? kLogGainMin : a <= sections ? log_pole_min : kLogRatioMin;
   }
   [[nodiscard]] double upper(int a) const noexcept {
-    return a == 0 ? 0.0 : a <= sections ? kLogPoleMax : kLogRatioMax;
+    return a == 0 ? log_gain_max : a <= sections ? kLogPoleMax : kLogRatioMax;
   }
 };
 
@@ -183,6 +184,43 @@ double fit_lm(const FitProblem& P, double* x) noexcept {
     if (!accepted || gain <= 1e-13 * cost) break;
   }
   return cost;
+}
+
+// The largest T at or below x.
+template <class T>
+T round_down(double x) noexcept {
+  T t = static_cast<T>(x);
+  if (static_cast<double>(t) > x) t = std::nextafter(t, -std::numeric_limits<T>::infinity());
+  return t;
+}
+
+// a - b rounded down in T. Knuth's TwoSum recovers the rounding error of a - b exactly
+// (additions only, so no contraction applies); a negative error means the rounded
+// difference lies above the exact one.
+template <class T>
+T sub_down(T a, T b) noexcept {
+  const T s = a - b;
+  const T bv = s - a;
+  const T av = s - bv;
+  const T err = (a - av) + ((-b) - bv);  // a - b = s + err exactly
+  return err < T(0) ? std::nextafter(s, -std::numeric_limits<T>::infinity()) : s;
+}
+
+// One section in T whose DC gain (b0 + b1) / (1 - p) is at most 1 in the stored numbers:
+// p and q = 1 - p both exact in T (whichever lies in [0.5, 2] is rounded, the other is its
+// complement, exact by Sterbenz's lemma), b0 rounded, b1 = q - b0 rounded down.
+template <class T>
+void store_section(const fdn::ShelfCoeffs& sc, T& b0, T& b1, T& p) noexcept {
+  T q;
+  if (sc.p >= 0.5) {
+    p = static_cast<T>(sc.p);
+    q = T(1) - p;
+  } else {
+    q = static_cast<T>(1.0 - sc.p);
+    p = T(1) - q;
+  }
+  b0 = static_cast<T>(sc.b0);
+  b1 = sub_down(q, b0);
 }
 
 // Butterworth high-pass biquad (bilinear, corner prewarped), normalized to a0 = 1.
@@ -308,6 +346,9 @@ Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections
   FitProblem P;
   P.sections = sections;
   P.log_pole_min = std::log(std::tan(0.5 * w_lo)) - kLogPoleBelow;
+  // Every section passes at most 1, so the gain caps |H| at every frequency: bounded by the
+  // floor's target, no frequency below the band (where nothing is fitted) can keep more.
+  P.log_gain_max = loss_target(c, w_floor, 0.0);
   for (int j = 0; j < kFitPoints; ++j) {
     const double w = w_lo * std::pow(w_hi / w_lo, static_cast<double>(j) / (kFitPoints - 1));
     const double tn = std::tan(0.5 * w);
@@ -411,7 +452,7 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       !(bd.loss_factor >= 0.0) || !(bd.loss_factor <= 1.0) || !(bd.modal_cutoff_hz > 0.0) ||
       !(bd.modal_cutoff_hz < nyq))
     return Status::invalid_argument;
-  const double floor_hz = p.floor_hz > 0.0 ? p.floor_hz : 0.5 * bd.modal_cutoff_hz;
+  const double floor_hz = p.floor_hz > 0.0 ? p.floor_hz : 0.25 * bd.modal_cutoff_hz;
   const double lo_hz = p.fit_lo_hz > 0.0 ? p.fit_lo_hz : bd.modal_cutoff_hz * (2.0 / 3.0);
   const double hi_hz = std::min(p.fit_hi_hz, 0.35 * fs_);
   if (!(floor_hz < nyq) || !(lo_hz > 0.0) || !(hi_hz > lo_hz) || !(p.fit_tolerance > 0.0) || p.sections < 0 ||
@@ -460,30 +501,44 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       const double wpk = std::clamp(1.0, wl, wh);
       const double slope = c_max * 2.0 * wpk / (1.0 + wpk * wpk);
       const int k0 = std::clamp(static_cast<int>(std::ceil(slope)) - 1, 1, kMaxSections);
-      fdn::LossFit prev[kLines];
-      double prev_err = std::numeric_limits<double>::infinity();
+      // Add sections until the tolerance is met. One that does not cut the worst error by
+      // 2% can still let the next one do so (a line's fit stalls for a step), so the count
+      // stops only after two such sections in a row, and then keeps the best count found.
+      fdn::LossFit prev[kLines], best[kLines];
+      double best_err = std::numeric_limits<double>::infinity();
+      int best_k = k0, stalled = 0;
       for (K = k0;; ++K) {
         err = fit_all(K, fits, K > k0 ? prev : nullptr);
         if (err <= p.fit_tolerance) break;
-        if (K > k0 && err > 0.98 * prev_err) {  // no real gain from the last section
-          --K;
-          err = prev_err;
-          for (int i = 0; i < kLines; ++i) fits[i] = prev[i];
+        if (err < 0.98 * best_err) {
+          best_err = err;
+          best_k = K;
+          stalled = 0;
+          for (int i = 0; i < kLines; ++i) best[i] = fits[i];
+        } else if (++stalled == 2) {
           break;
         }
         if (K == kMaxSections) break;
         for (int i = 0; i < kLines; ++i) prev[i] = fits[i];
-        prev_err = err;
+      }
+      if (err > p.fit_tolerance) {
+        K = best_k;
+        err = best_err;
+        for (int i = 0; i < kLines; ++i) fits[i] = best[i];
       }
     }
   }
 
+  floor_hz_ = floor_hz;
+  eta_ = lossless ? 0.0 : bd.loss_factor;
   total_ = 0;
   for (int i = 0; i < kLines; ++i) {
     len_[i] = lens[i];
     off_[i] = total_;
     total_ += lens[i];
-    gain_[i] = lossless ? T(1) : static_cast<T>(fits[i].gain);
+    // At most the floor's target, also as stored; with sections that pass at most 1 at DC
+    // (store_section), line_gain(i, f) <= target_gain(i, 0) at every f.
+    gain_[i] = lossless ? T(1) : round_down<T>(std::min(fits[i].gain, target_gain(i, 0.0)));
     for (int k = 0; k < kMaxSections; ++k) {
       if (k >= K) {  // unused: identity, never run, no storage
         b0_[k][i] = T(1);
@@ -492,11 +547,9 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
         store_[k][i] = mu_[k][i] = dc_[k][i] = 0.0;
         continue;
       }
-      const fdn::ShelfCoeffs sc = fdn::shelf_coeffs(fits[i].pole[k], fits[i].zero[k]);
-      b0_[k][i] = static_cast<T>(sc.b0);
-      b1_[k][i] = static_cast<T>(sc.b1);
-      p_[k][i] = static_cast<T>(sc.p);
-      // Storage and dissipation weights of the section as stored (DC gain 1 to rounding).
+      store_section(fdn::shelf_coeffs(fits[i].pole[k], fits[i].zero[k]), b0_[k][i], b1_[k][i], p_[k][i]);
+      // Storage and dissipation weights of the section as stored (DC gain 1, or below 1 by
+      // an ulp of b1 where T cannot hold 1 - p - b0).
       const double b0 = static_cast<double>(b0_[k][i]), pk = static_cast<double>(p_[k][i]);
       dc_[k][i] = 1.0 - b0;
       mu_[k][i] = (pk + b0) / (1.0 - b0);
@@ -509,8 +562,6 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
   fdn::default_mic_taps(p.seed, taps);
   for (int j = 0; j < kMics; ++j) set_mic_taps(j, taps[j]);
   params_ = p;
-  floor_hz_ = floor_hz;
-  eta_ = lossless ? 0.0 : bd.loss_factor;
   configured_ = true;
   clear();
   return Status::ok;

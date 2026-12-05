@@ -24,10 +24,19 @@
 // f) (the ADR's 2.2 / (eta f)). Line i of length m_i must then attenuate by
 // exp(-sigma m_i / fs) = exp(-c_i w) per pass, c_i = eta m_i / 2, w = 2 pi f / fs: every
 // loop of total length M decays by exp(-sigma M / fs), so every pole near f sits at radius
-// exp(-sigma / fs) (Jot's rule). Below floor_hz the rate is held at sigma(floor_hz) so the
-// network never stores energy forever. The filter of each line is a gain and K sections
-// fitted to that target (log magnitude, relative error) over the fit band; K is the
-// fewest sections that meet fit_tolerance, the same for all lines (one vector loop).
+// exp(-sigma / fs) (Jot's rule). The filter of each line is a gain and K sections fitted to
+// that target (log magnitude, relative error) over the fit band; K is the fewest sections
+// that meet fit_tolerance, the same for all lines (one vector loop).
+//
+// Floor. Below the band nothing is fitted; floor_hz bounds the loss from below instead. The
+// gain is at most the floor's per-pass target exp(-c_i w_floor) and every section passes at
+// most 1, so line i passes at most that at every frequency (stored coefficients included):
+// by Jot's rule, as in the band, the field decays at least at sigma(floor_hz) at every
+// frequency, and the network never stores energy. The default f_N / 4 lets the fit bend
+// down to the band's slope: the sections' attenuation is concave in tan^2(w/2), so from a
+// gain at the floor's level the model can meet the target's value and slope only from
+// 2 w_floor up. A floor at f_N / 2, a third below the default band, leaves the band's low
+// edge 9-10% too lossy for any K from 5 to 12.
 //
 // A section is the bilinear image of (1 + s/beta) / (1 + s/alpha), beta > alpha (corners
 // prewarped: alpha = tan(pi f_pole / fs)), in transposed direct form II:
@@ -37,7 +46,9 @@
 // Its DC gain is 1, so it is passive exactly with storage P z^2, P = 1 / ((1 - b0)(1 - p)),
 // and dissipates mu (z - (1 - b0) x)^2 per step, mu = (p + b0) / (1 - b0) > 0: the
 // dissipation form vanishes on the DC steady state, which fixes P. beta -> infinity gives
-// the plain bilinear lowpass (zero at Nyquist, P = 2 / (1 - p^2), mu = 1).
+// the plain bilinear lowpass (zero at Nyquist, P = 2 / (1 - p^2), mu = 1). Stored in T, p
+// and 1 - p are both exact and b1 is 1 - p - b0 rounded down: the stored DC gain is 1 or
+// just below, never above.
 //
 // Energy (state in sqrt(W): a drive u = sqrt(R) vbar carries power u^2):
 //
@@ -78,12 +89,12 @@ struct BoardHighBand {
 /// Parameters of one FdnTail. Zero means "derived from the board" where stated.
 struct FdnTailParams {
   BoardHighBand board;
-  double floor_hz = 0.0;        ///< decay rate held at sigma(floor_hz) below it; 0: f_N / 2
+  double floor_hz = 0.0;        ///< every line passes at most its target at floor_hz, at every f; 0: f_N / 4
   double fit_lo_hz = 0.0;       ///< loss fit band, low edge; 0: 2 f_N / 3
   double fit_hi_hz = 16000.0;   ///< loss fit band, high edge; clamped to 0.35 fs
   double fit_tolerance = 0.05;  ///< max relative error of the per-pass attenuation in the band
-  /// Loss sections per line. 0: the fewest meeting fit_tolerance, or, where one more section
-  /// no longer helps (or at kMaxSections), the best count found; fit_error() reports it.
+  /// Loss sections per line. 0: the fewest meeting fit_tolerance, or, where two more in a
+  /// row no longer help (or at kMaxSections), the best count found; fit_error() reports it.
   int sections = 0;
   double length_spread = 0.3;  ///< line lengths spread over n fs / 16 (1 +- spread)
   std::uint64_t seed = 1;      ///< line-length jitter and order, microphone tap signs
@@ -143,9 +154,10 @@ double loss_model(const LossFit& f, double w) noexcept;
 /// Fit the gain and `sections` (pole, zero) pairs (1 <= sections <= kMaxSections) to
 /// loss_target over [w_lo, w_hi] (0 < w_lo < w_hi < pi), minimizing the relative error of
 /// ln|H| (projected Levenberg-Marquardt from four plain-lowpass starts, plus `warm`, a fit
-/// with at most `sections` sections whose missing ones start transparent). The gain stays
-/// <= 1 and every zero above its pole, so the filter is passive. invalid_argument on bad
-/// arguments.
+/// with at most `sections` sections whose missing ones start transparent). The gain stays at
+/// or below exp(-c w_floor), the target's level below w_floor, and every zero above its
+/// pole, so |H| <= gain at every w: the filter is passive, and lossy everywhere for
+/// w_floor > 0. invalid_argument on bad arguments.
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
                 const LossFit* warm = nullptr) noexcept;
 
@@ -299,9 +311,10 @@ class FdnTail {
 
   /// Realized per-pass gain |H_i(e^{jw})| of line i at f_hz, from the stored coefficients.
   [[nodiscard]] double line_gain(int i, double f_hz) const noexcept;
-  /// The target per-pass gain exp(-pi eta max(f, floor) m_i / fs) of line i.
+  /// The target per-pass gain exp(-pi eta max(f, floor) m_i / fs) of line i. Below floor_hz
+  /// a cap: line_gain(i, f) <= target_gain(i, 0) at every f.
   [[nodiscard]] double target_gain(int i, double f_hz) const noexcept;
-  /// Target T60 [s] at f_hz: 3 ln 10 / (pi eta max(f, floor)).
+  /// Target T60 [s] at f_hz: 3 ln 10 / (pi eta max(f, floor)); below floor_hz the longest.
   [[nodiscard]] double target_t60(double f_hz) const noexcept;
 
  private:

@@ -347,6 +347,82 @@ TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss 
   CHECK(o2.fdn->sections() > o5.fdn->sections());
 }
 
+TEST_CASE("FdnTail loss filters: no line passes more than the floor's target at any frequency", "[fdn]") {
+  // Below the fit band nothing is fitted; floor_hz bounds the loss from below instead. Every
+  // line passes at most exp(-pi eta floor m_i / fs) at every frequency, from the stored
+  // coefficients, so the network decays at least at sigma(floor) everywhere (Jot's rule)
+  // and never stores energy. Boards inside DESIGN.md's ranges (n 0.1056-0.1920 /Hz, eta 0.01-0.03),
+  // float and double, the default floor (f_N / 4) and an explicit one.
+  struct Board {
+    double fs, n, eta, floor_hz;
+  };
+  auto run = [](auto tag, const Board& b) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    p.board.modal_density_per_hz = b.n;
+    p.board.loss_factor = b.eta;
+    p.floor_hz = b.floor_hz;
+    OwnedFdn<T> o(p, b.fs);
+    const auto& f = *o.fdn;
+    const double floor_hz = b.floor_hz > 0.0 ? b.floor_hz : p.board.modal_cutoff_hz / 4.0;
+    INFO((sizeof(T) == 4 ? "float" : "double") << " fs " << b.fs << " n " << b.n << " eta " << b.eta
+                                               << " floor " << floor_hz << " Hz, sections " << f.sections());
+    CHECK(std::fabs(f.target_t60(0.0) * kPi * b.eta * floor_hz / std::log(1000.0) - 1.0) < 1e-12);
+    int bad = 0, first = -1;
+    double first_f = 0.0, first_excess = 0.0;
+    for (int i = 0; i < kL; ++i) {
+      const double cap = f.target_gain(i, 0.0);
+      REQUIRE(cap < 1.0);
+      for (int j = 0; j <= 200; ++j) {
+        const double fr = 0.5 * b.fs * j / 200.0;
+        const double g = f.line_gain(i, fr);
+        if (!(g <= (j == 0 ? cap : cap * (1.0 + 1e-12))) && bad++ == 0) {
+          first = i;
+          first_f = fr;
+          first_excess = g / cap - 1.0;
+        }
+      }
+    }
+    INFO(bad << " values above the floor's target; first line " << first << " at " << first_f << " Hz: x(1 "
+             << (first_excess >= 0 ? "+ " : "- ") << std::fabs(first_excess) << ")");
+    CHECK(bad == 0);
+  };
+  // The first four boards held lines that passed more than 1 at DC: 1 + 1.2e-7 (float, 96
+  // kHz), 1 + 7.6e-7 (float) and 1 + 2.2e-16 (double) at 48 kHz, 1 + 6.3e-7 (float, 44.1
+  // kHz); and the stand-in's line 5 at 44.1 kHz, whose DC T60 was 2.45 times the old floor's.
+  for (const Board& b :
+       {Board{96000, 0.1318, 0.03, 0}, Board{48000, 0.1920, 0.03, 0}, Board{44100, 0.1664, 0.03, 0},
+        Board{44100, 0.1318, 0.02, 0}, Board{48000, 0.1318, 0.02, 0}, Board{96000, 0.1056, 0.01, 0},
+        Board{48000, 0.1318, 0.02, 250.0}}) {
+    run(float{}, b);
+    run(double{}, b);
+  }
+}
+
+TEST_CASE("FdnTail: a DC load decays even with one loss section", "[fdn]") {
+  // configure() accepts sections = 1. Its fit misses the band, but the floor still holds: a
+  // load at DC (every line driven with a constant) loses at least 60 dB in a second (the
+  // floor's T60 is 293 ms at eta 0.02).
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    p.sections = 1;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    REQUIRE(f.sections() == 1);
+    T u[kL];
+    for (int i = 0; i < kL; ++i) u[i] = static_cast<T>(i % 2 == 0 ? 1e-3 : -1e-3);
+    for (int n = 0; n < 4800; ++n) f.step(u, nullptr);
+    const double e0 = f.energy();
+    REQUIRE(e0 > 0.0);
+    f.process(nullptr, nullptr, nullptr, 48000);
+    INFO((sizeof(T) == 4 ? "float" : "double") << ": E(1 s) / E(0) = " << f.energy() / e0);
+    CHECK(f.energy() <= 1e-6 * e0);
+  };
+  run(float{});
+  run(double{});
+}
+
 TEST_CASE("FdnTail line_gain is finite up to Nyquist and never rises with f", "[fdn]") {
   // Plain-lowpass sections have b0 ~ b1, so |b0 + b1 e^{-jw}|^2 nearly cancels at Nyquist;
   // the accessor must not turn that into a negative number (NaN). Each stored section's
@@ -389,9 +465,12 @@ TEST_CASE("FdnTail line_gain is finite up to Nyquist and never rises with f", "[
 
 TEST_CASE("FdnTail fit_loss matches the reference fits", "[fdn]") {
   // scipy least_squares fits of plain lowpass sections (zeros at Nyquist, a subset of this
-  // model) as the reference: at 48 kHz, band 1-16 kHz, floor 750 Hz, the 8.2 ms line
-  // (c = 3.94) reaches 2.7% with 4 sections, the 11.2 ms line (c = 5.38) 5.0% with 5; at
-  // 96 kHz the 8.2 ms line (c = 7.87) 2.9% with 7. The shelf fit must do at least as well.
+  // model) as the reference: at 48 kHz, band 1-16 kHz, the 8.2 ms line (c = 3.94) reaches
+  // 2.7% with 4 sections, the 11.2 ms line (c = 5.38) 5.0% with 5; at 96 kHz the 8.2 ms line
+  // (c = 7.87) 2.9% with 7. The shelf fit must do at least as well with its gain at or below
+  // the floor's level, here the default 375 Hz (f_N / 4). The reference's 750 Hz floor lay a
+  // third below the band, where no gain at its level can bend to the band's slope (the
+  // bounded fit stays 9-10% off at 1 kHz for K from 5 to 12); the reference left it free.
   struct Case {
     double fs, c;
     int k;
@@ -400,11 +479,11 @@ TEST_CASE("FdnTail fit_loss matches the reference fits", "[fdn]") {
   for (const Case& cs :
        {Case{48000, 3.94, 4, 0.030}, Case{48000, 5.38, 5, 0.053}, Case{96000, 7.87, 7, 0.032}}) {
     pm::fdn::LossFit fit;
-    const double wf = 2 * kPi * 750 / cs.fs, wl = 2 * kPi * 1000 / cs.fs, wh = 2 * kPi * 16000 / cs.fs;
+    const double wf = 2 * kPi * 375 / cs.fs, wl = 2 * kPi * 1000 / cs.fs, wh = 2 * kPi * 16000 / cs.fs;
     REQUIRE(pm::fdn::fit_loss(cs.c, wf, wl, wh, cs.k, fit) == pm::Status::ok);
     INFO("fs " << cs.fs << " c " << cs.c << " K " << cs.k << " error " << fit.max_rel_error);
     CHECK(fit.max_rel_error <= cs.max_err);
-    CHECK(fit.gain <= 1.0);
+    CHECK(fit.gain <= std::exp(pm::fdn::loss_target(cs.c, wf, 0.0)));
     for (int k = 0; k < fit.sections; ++k) {
       if (k > 0) CHECK(fit.pole[k] >= fit.pole[k - 1]);
       CHECK(fit.zero[k] > fit.pole[k]);
