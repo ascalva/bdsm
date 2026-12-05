@@ -4,7 +4,7 @@
 #   scripts/ci_local.sh [job...]
 #   scripts/ci_local.sh -h | --help      (this text)
 #   jobs: lint apple gcc asan rtsan double universal embedded python python-double bench
-#         fuzz-full
+#         fuzz-full plugins plugins-rtsan
 #   default: lint apple gcc asan rtsan double universal python python-double
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
@@ -22,11 +22,20 @@
 #              build/python-double), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: T4 with 10 000 scenes
+#   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
+#              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
+#              at strictness 8 on the VST3 (scripts/pluginval.sh: the pinned release, SHA-256
+#              checked; its editor tests open windows). No auval and no AU validation: both
+#              need the AU installed in ~/Library, which this script never does (CI does)
+#   plugins-rtsan
+#              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
+#              as C and C++ compiler, -Werror
 #
 # Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
 # PM_CMAKE_ARGS (extra configure arguments for every CMake job), and
-# FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_BENCHMARK (pre-fetched sources,
-# passed to every configure when set, for offline builds).
+# FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_BENCHMARK /
+# FETCHCONTENT_SOURCE_DIR_JUCE (pre-fetched sources, passed to every configure when set, for
+# offline builds).
 set -uo pipefail
 
 usage() { # the header comment above, without its '#' marks
@@ -34,7 +43,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | double | universal | embedded | python | python-double | bench | fuzz-full) return 0 ;;
+    lint | apple | gcc | asan | rtsan | double | universal | embedded | python | python-double | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -60,7 +69,7 @@ LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 GCC="${GCC_CXX:-g++-16}"
 
 CFG=""
-for var in FETCHCONTENT_SOURCE_DIR_CATCH2 FETCHCONTENT_SOURCE_DIR_BENCHMARK; do
+for var in FETCHCONTENT_SOURCE_DIR_CATCH2 FETCHCONTENT_SOURCE_DIR_BENCHMARK FETCHCONTENT_SOURCE_DIR_JUCE; do
   if [ -n "${!var:-}" ]; then CFG+=" $(printf '%q' "-D$var=${!var}")"; fi
 done
 CFG+=" ${PM_CMAKE_ARGS:-}"
@@ -103,6 +112,10 @@ for job in "${JOBS[@]}"; do
       run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j 8 && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
       run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j 8 && ctest --test-dir build/fuzz-full --output-on-failure --no-tests=error -L fuzz-full" ;;
+    plugins)
+      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins && ctest --preset plugins && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
+    plugins-rtsan)
+      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan && ctest --preset plugins-rtsan" ;;
     *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above
   esac
 done

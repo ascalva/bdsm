@@ -68,6 +68,23 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     },
     {
+      "name": "plugins",
+      "inherits": "dev",
+      "displayName": "Plugins: PM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
+      "cacheVariables": {
+        "PM_BUILD_PLUGINS": "ON",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
+      "name": "plugins-rtsan",
+      "inherits": "rtsan",
+      "displayName": "Plugin tests under RealtimeSanitizer (no plugin binaries; upstream clang >= 20: set CC and CXX)",
+      "cacheVariables": {
+        "PM_BUILD_PLUGINS": "ON"
+      }
+    },
+    {
       "name": "embedded-m7",
       "inherits": "base",
       "displayName": "Cortex-M7 cross build (arm-none-eabi-gcc)",
@@ -87,7 +104,9 @@
     { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
     { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
-    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 }
+    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 },
+    { "name": "plugins", "configurePreset": "plugins", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "plugins-rtsan", "configurePreset": "plugins-rtsan", "configuration": "RelWithDebInfo", "jobs": 8 }
   ],
   "testPresets": [
     {
@@ -110,6 +129,21 @@
     },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },
     { "name": "macos-universal", "inherits": "base-test", "configurePreset": "macos-universal", "configuration": "Release" },
+    {
+      "name": "plugins",
+      "inherits": "base-test",
+      "configurePreset": "plugins",
+      "configuration": "RelWithDebInfo",
+      "description": "The plugin-layer tests only: the core's run in the dev preset",
+      "filter": { "include": { "label": "plugin" } }
+    },
+    {
+      "name": "plugins-rtsan",
+      "inherits": "base-test",
+      "configurePreset": "plugins-rtsan",
+      "configuration": "RelWithDebInfo",
+      "filter": { "include": { "label": "plugin" } }
+    },
     {
       "name": "fuzz-full",
       "configurePreset": "release",

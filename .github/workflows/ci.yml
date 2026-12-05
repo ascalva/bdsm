@@ -249,3 +249,140 @@ jobs:
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_BENCH=OFF
       - run: cmake --build --preset release
       - run: ctest --preset fuzz-full
+
+  # T18 (spec map B34): PM Piano with JUCE (plugins preset, -Werror on first-party code), its
+  # plugin-layer tests, then pluginval at strictness 8 through scripts/pluginval.sh, which
+  # fetches a pinned release and checks its SHA-256 before running it: the VST3 on every OS,
+  # and on macOS the AU too, with auval. The plugin binaries are uploaded: JUCE is used under
+  # its AGPLv3 option, like the project.
+  plugins:
+    name: plugins (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-15 }
+          - { name: linux, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14 }
+          - { name: windows, os: windows-2025, cc: cl, cxx: cl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      ARTEFACTS: build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        if: runner.os != 'Windows'
+        with:
+          key: plugins-${{ matrix.name }}
+      - name: MSVC developer environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      # JUCE's Linux packages for the modules the plugins use (docs/Linux Dependencies.md in
+      # JUCE 9.0.6), without WebKit or curl (JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0), and Xvfb so
+      # pluginval's editor tests have a display.
+      - name: Install ninja, JUCE's build dependencies and Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
+            libxrender-dev libxi-dev xvfb
+      - name: Install ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Install ninja (Windows)
+        if: runner.os == 'Windows'
+        run: command -v ninja || choco install ninja -y --no-progress
+      - name: Configure
+        run: |
+          # No ccache with MSVC: RelWithDebInfo's /Zi is not cacheable.
+          if [ "${{ runner.os }}" = "Windows" ]; then unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER; fi
+          if [ -n "${{ matrix.cc }}" ]; then export CC="${{ matrix.cc }}" CXX="${{ matrix.cxx }}"; fi
+          cmake --preset plugins -DPM_WERROR=ON
+      - name: Build
+        run: cmake --build --preset plugins
+      # Under Xvfb on Linux in case JUCE's GUI initialisation looks for a display.
+      - name: Plugin-layer tests
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a ctest --preset plugins; else ctest --preset plugins; fi
+      # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
+      # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
+      # Xvfb, for the editor tests.
+      - name: pluginval, strictness 8 (VST3)
+        run: |
+          vst3="$ARTEFACTS/VST3/PM Piano.vst3"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
+          else
+            scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
+          fi
+      # auval and pluginval find an AU only through the system's component registry, so the
+      # component is installed into this ephemeral runner's ~/Library (never on a dev machine:
+      # scripts/ci_local.sh validates the VST3 only). The codes come from the built bundle.
+      - name: auval and pluginval, strictness 8 (AU, macOS)
+        if: runner.os == 'macOS'
+        run: |
+          src="$ARTEFACTS/AU/PM Piano.component"
+          plist="$src/Contents/Info.plist"
+          type=$(plutil -extract AudioComponents.0.type raw -o - "$plist")
+          subtype=$(plutil -extract AudioComponents.0.subtype raw -o - "$plist")
+          manufacturer=$(plutil -extract AudioComponents.0.manufacturer raw -o - "$plist")
+          dest="$HOME/Library/Audio/Plug-Ins/Components"
+          mkdir -p "$dest"
+          cp -R "$src" "$dest/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          for attempt in 1 2 3 4 5; do
+            # grep reads all of auval's output (no -q): with pipefail, an early exit would
+            # fail the pipeline through SIGPIPE even when the line is there.
+            if auval -a | grep -F "$type $subtype $manufacturer" > /dev/null; then break; fi
+            echo "AU not registered yet (attempt $attempt)"; sleep 5
+          done
+          auval -v "$type" "$subtype" "$manufacturer"
+          scripts/pluginval.sh "$dest/PM Piano.component" --output-dir build/pluginval-logs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pm-piano-${{ matrix.name }}
+          if-no-files-found: ignore
+          path: |
+            ${{ env.ARTEFACTS }}/VST3/
+            ${{ env.ARTEFACTS }}/AU/
+            ${{ env.ARTEFACTS }}/Standalone/
+            build/pluginval-logs/
+
+  # The plugin-layer tests (tests/plugin, T5 for processBlock) under RealtimeSanitizer with
+  # clang 20, as in the rtsan job: processBlock runs inside a [[clang::nonblocking]] host
+  # callback, and rtsan_canary checks that a violation there is reported. Sanitized builds
+  # never build the plugin binaries (cmake/PmPlugin.cmake).
+  plugins-rtsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: plugins-rtsan
+      # The rtsan job's install (key pinned by SHA-256, signed-by), plus JUCE's packages.
+      - name: Install clang 20 (RealtimeSanitizer) and JUCE's build dependencies
+        run: |
+          key="$RUNNER_TEMP/llvm-snapshot.gpg.key"
+          curl -fsSL --retry 3 -o "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $key" | sha256sum -c -
+          sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/apt.llvm.org.gpg "$key"
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-20 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev libasound2-dev \
+            libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev xvfb
+      - run: CC=clang-20 CXX=clang++-20 cmake --preset plugins-rtsan -DPM_WERROR=ON
+      - run: cmake --build --preset plugins-rtsan
+      - run: xvfb-run -a ctest --preset plugins-rtsan

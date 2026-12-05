@@ -1,7 +1,7 @@
 include(PmDependencies)
 pm_fetch_benchmark()
 
-add_executable(pm_bench bench_main.cpp bench_rt.cpp bench_core.cpp bench_control.cpp)
+add_executable(pm_bench bench_main.cpp bench_rt.cpp bench_core.cpp bench_control.cpp bench_engine.cpp)
 target_link_libraries(pm_bench PRIVATE pm::core pm_warnings benchmark::benchmark)
 
 # bench_counters: the derived counters (core_share_48k and _96k, modes_per_sample_48k, items
