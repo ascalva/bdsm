@@ -1819,6 +1819,19 @@ class Cluster {
           fmadd(ss.w, ss.bd->R0, R0H_[static_cast<std::size_t>(ss.hidx)]);
   }
 
+  // Zero the first n slots of a string's interior effort row (str_eff_, str_ext_). Up to four, as
+  // four plain stores: written as a loop of n stores it compiled to a call of memset per string,
+  // about 1 us per sample on the piano's 468 strings. The slots from n on are never read (each row
+  // has kMaxBankPorts >= 4 slots; a string's efforts are read for its interior ports only).
+  static void clear_interior(double* e, int n) noexcept PM_NONBLOCKING {
+    static_assert(kMaxBankPorts >= 4, "rows of at least four slots");
+    e[0] = 0.0;
+    e[1] = 0.0;
+    e[2] = 0.0;
+    e[3] = 0.0;
+    for (int k = 4; k < n; ++k) e[k] = 0.0;  // more than three interior ports: per-bank strings only
+  }
+
   // String s's boundary velocity change this step (the host's, times the attachment weight).
   double string_delta(const StringSlot& ss) const noexcept PM_NONBLOCKING {
     return ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
@@ -1899,6 +1912,7 @@ class Cluster {
     // same), so that each string's kernel starts on efforts at hand instead of waiting on them.
     if (r.engaged > 0)
       for (int s = s0; s < s0 + r.count; ++s) {
+        if (dslots_[static_cast<std::size_t>(s)].dash == nullptr) continue;
         const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
         dashpot_effort(s, ss, string_delta(ss));
       }
@@ -2855,10 +2869,9 @@ class Cluster {
       double* e = &bank_eff_[static_cast<std::size_t>(b) * kMaxBankPorts];
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
     }
-    for (int s = 0; s < n_strings_; ++s) {
-      double* e = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
-      for (int k = 0, n = strings_[static_cast<std::size_t>(s)].pi; k < n; ++k) e[k] = 0.0;
-    }
+    for (int s = 0; s < n_strings_; ++s)
+      clear_interior(&str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts],
+                     strings_[static_cast<std::size_t>(s)].pi);
     for (int p = 0; p < n_ports_; ++p) {
       const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
       const double e = e_S_[static_cast<std::size_t>(p)];
@@ -2991,10 +3004,9 @@ class Cluster {
       for (int k = 0, n = banks_[static_cast<std::size_t>(b)]->ports(); k < n; ++k) e[k] = 0.0;
     }
     if (string_ext_pending_) {
-      for (int s = 0; s < n_strings_; ++s) {
-        double* e = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
-        for (int k = 0, n = strings_[static_cast<std::size_t>(s)].pi; k < n; ++k) e[k] = 0.0;
-      }
+      for (int s = 0; s < n_strings_; ++s)
+        clear_interior(&str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts],
+                       strings_[static_cast<std::size_t>(s)].pi);
       string_ext_pending_ = false;
     }
     if constexpr (Audit) {
