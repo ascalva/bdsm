@@ -366,16 +366,14 @@ TEST_CASE("FdnTail section count: the search's rule on given error sequences", "
       {"met at the first count", 4, {0.03}, 4, {4}, 0},
       {"met after counts that each gain 2%", 4, {0.12, 0.08, 0.045}, 6, {4, 5, 6}, 5},
       {"one stall does not end the search", 4, {0.10, 0.099, 0.04}, 6, {4, 5, 6}, 4},
-      {"two stalls in a row end it on the best count", 4, {0.10, 0.08, 0.0795, 0.079, 0.01}, 5, {4, 5, 6, 7}, 5},
-      {"a count that gains 2% resets the stalls", 4, {0.10, 0.099, 0.09, 0.0895, 0.04}, 8, {4, 5, 6, 7, 8}, 6},
-      {"the 2% is against the best, not the count before", 4, {0.10, 0.0985, 0.0975, 0.0974, 0.0973, 0.01}, 6,
-       {4, 5, 6, 7, 8}, 6},
+      {"two stalls in a row: the best count", 4, {0.10, 0.08, 0.0795, 0.079, 0.01}, 5, {4, 5, 6, 7}, 5},
+      {"a 2% gain resets the stalls", 4, {0.10, 0.099, 0.09, 0.0895, 0.04}, 8, {4, 5, 6, 7, 8}, 6},
+      {"the 2% is against the best so far", 4, {0.1, 0.0985, 0.0975, 0.0974, 0.0973}, 6, {4, 5, 6, 7, 8}, 6},
       {"kMaxSections ends it", 11, {0.10, 0.09, 0.01}, 12, {11, 12}, 12},
       {"kMaxSections ends it at once", 12, {0.10, 0.01}, 12, {12}, 12},
       {"k0 above kMaxSections starts at it", 20, {0.10, 0.01}, 12, {12}, 12},
       {"k0 below 1 starts at 1", 0, {0.03}, 1, {1}, 0},
-      {"an infinite first error is kept, then beaten", 4, {inf, 0.2, 0.15, 0.149, 0.148, 0.01}, 6, {4, 5, 6, 7, 8},
-       6},
+      {"an infinite first error, then beaten", 4, {inf, 0.2, 0.15, 0.149, 0.148}, 6, {4, 5, 6, 7, 8}, 6},
       {"infinite errors throughout keep the first count", 4, {inf, inf, inf, 0.01}, 4, {4, 5, 6}, 4},
       {"NaN errors throughout keep the first count", 4, {nan, nan, nan, 0.01}, 4, {4, 5, 6}, 4},
   };
@@ -423,12 +421,12 @@ TEST_CASE("FdnTail section count: a stalled line does not stop the search; the d
     for (int i = 0; i < kL; ++i)
       for (int j = 0; j < 256; ++j) {
         const double fr = lo * std::pow(hi / lo, j / 255.0);
-        realized = std::max(realized, std::fabs(std::log(f.line_gain(i, fr)) / std::log(f.target_gain(i, fr)) - 1.0));
+        realized = std::max(realized,
+                            std::fabs(std::log(f.line_gain(i, fr)) / std::log(f.target_gain(i, fr)) - 1.0));
       }
     INFO("n " << b.n << ": sections " << f.sections() << ", fit error " << f.fit_error() << ", realized "
               << realized);
-    if (b.meets) CHECK(f.fit_error() <= p.fit_tolerance);
-    else CHECK(f.fit_error() > p.fit_tolerance);
+    CHECK((f.fit_error() <= p.fit_tolerance) == b.meets);
     CHECK(std::fabs(realized - f.fit_error()) <= 1e-4);
   }
 }
@@ -629,8 +627,8 @@ TEST_CASE("FdnTail configure: a floor target below e^-50 gives a network that pa
     p.floor_hz = floor_hz;
     OwnedFdn<T> o(p, 48000.0);
     auto& f = *o.fdn;
-    INFO((sizeof(T) == 4 ? "float" : "double") << ", floor " << floor_hz << " Hz: sections " << f.sections()
-                                               << ", fit error " << f.fit_error());
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << ", floor " << floor_hz << " Hz: sections " << f.sections() << ", fit error " << f.fit_error());
     CHECK(f.sections() >= 1);
     int bad = 0;
     for (int i = 0; i < kL; ++i) {
