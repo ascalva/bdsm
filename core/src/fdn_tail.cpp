@@ -366,11 +366,19 @@ Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections
     P.inv[j] = 1.0 / std::fabs(P.t[j]);
   }
   const int K = sections, n = 2 * K + 1;
+  // The first start is kept whatever its cost, so the design is always one the bounds
+  // allow; a later one replaces it only with a lower cost (a NaN counts as +inf). No start
+  // has a finite cost where the squared relative residuals overflow (a target near 0: a tiny
+  // c) or are not numbers (an infinite target: w_floor = +inf, or c w_floor past the largest
+  // double); the descent cannot move then, and the first start, clamped, is the design.
+  constexpr double kInf = std::numeric_limits<double>::infinity();
   double best[kMaxParams] = {};
-  double best_cost = std::numeric_limits<double>::infinity();
+  double best_cost = kInf;
+  bool have_best = false;
   auto keep = [&](const double* x, double cost) noexcept {
-    if (!(cost < best_cost)) return;
-    best_cost = cost;
+    if (have_best && !(cost < best_cost)) return;
+    have_best = true;
+    best_cost = std::isnan(cost) ? kInf : cost;
     for (int a = 0; a < n; ++a) best[a] = x[a];
   };
   // 1. Plain lowpass sections (zeros held at the top bound), poles spread over the band
@@ -430,7 +438,8 @@ Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections
   for (int j = 0; j < kCheckPoints; ++j) {
     const double w = w_lo * std::pow(w_hi / w_lo, static_cast<double>(j) / (kCheckPoints - 1));
     const double t = loss_target(c, w_floor, w);
-    err = std::max(err, std::fabs((loss_model(out, w) - t) / t));
+    const double e = std::fabs((loss_model(out, w) - t) / t);
+    err = std::isnan(e) ? kInf : std::max(err, e);  // a point whose error is not a number: infinite
   }
   out.max_rel_error = err;
   return Status::ok;

@@ -127,7 +127,7 @@ struct LossFit {
   int sections = 0;
   double pole[kMaxSections] = {};  ///< alpha_k = tan(pi f_pole / fs), ascending
   double zero[kMaxSections] = {};  ///< beta_k > alpha_k (huge: a plain lowpass section)
-  double max_rel_error = 0.0;      ///< over the fit band (dense grid), against the target
+  double max_rel_error = 0.0;      ///< over the fit band (dense grid), against the target; never NaN
 };
 
 /// Digital coefficients of the section with prewarped corners alpha < beta:
@@ -171,9 +171,12 @@ double loss_model(const LossFit& f, double w) noexcept;
 /// pole, so |H| <= gain at every w: the filter is passive, and lossy everywhere for
 /// w_floor > 0. The gain's lower bound, e^-50, gives way where the target's level lies below
 /// it (c w_floor > 50): the gain is held at that level, and is 0 (max_rel_error infinite)
-/// where exp(-c w_floor) underflows. Pole corners lie between tan(w_lo / 2) / e^4 and 0.498
-/// fs (alpha = e^5), held at the top for a band that starts above it. invalid_argument on
-/// bad arguments.
+/// where exp(-c w_floor) underflows, w_floor = +inf included. Pole corners lie between
+/// tan(w_lo / 2) / e^4 and 0.498 fs (alpha = e^5), held at the top for a band that starts
+/// above it. Where no start's cost is finite (the squared relative residuals overflow for a
+/// target near 0, a tiny c; they are NaN for an infinite one) the design is the first
+/// start, clamped to these bounds, and max_rel_error shows the misfit (a point whose error
+/// is NaN counts as infinite). invalid_argument on bad arguments.
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
                 const LossFit* warm = nullptr) noexcept;
 
@@ -357,6 +360,9 @@ class FdnTail {
   [[nodiscard]] double modal_density_per_hz() const noexcept { return static_cast<double>(total_) / fs_; }
   /// Largest relative error of the fitted per-pass attenuation over the fit band (design).
   /// Infinite where a line's floor target underflows to 0 (eta near 1, a floor near Nyquist).
+  /// Far above 1 for an eta too small for any section to follow (the most transparent loses
+  /// about 1e-5 neper per pass at 16 kHz): 4.2e4 at eta 1e-12 and 2.3e193 at 1e-200 for the
+  /// stand-in at 48 kHz, whose lines still pass at most their floor targets.
   [[nodiscard]] double fit_error() const noexcept { return fit_error_; }
   [[nodiscard]] const FdnTailParams& params() const noexcept { return params_; }
 

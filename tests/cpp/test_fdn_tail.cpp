@@ -670,6 +670,52 @@ TEST_CASE("FdnTail fit_loss: a floor target below e^-50 and a band at Nyquist ke
   CHECK(fit.gain <= std::exp(pm::fdn::loss_target(3.0, 0.1, 0.0)));
 }
 
+TEST_CASE("FdnTail fit_loss: where no start has a finite cost the design still keeps its bounds", "[fdn]") {
+  // The fit's cost is the sum of ((model - t) / t)^2 over the band. A start was kept only for
+  // a cost below +inf, so where no start had one fit_loss returned its parameters' initial
+  // zeros: gain 1 and every pole and zero 1, sections that are the identity (b0 1, b1 0, p 0)
+  // with infinite storage and dissipation weights. (a) An infinite target, w_floor = +inf or
+  // c w_floor past the largest double, makes every residual NaN; the result was gain 1
+  // against a cap of 0 and max_rel_error 0 (std::max dropped every NaN point). (b) A target
+  // near 0 makes the squared residuals overflow: c 1.7e-198 is the stand-in's line 0 at eta
+  // 1e-200 (48 kHz), and configure() accepts any eta in (0, 1]; at 1.7e-308 1 / |t|
+  // overflows too, and for the least subnormal c the target rounds to 0. Every design must
+  // keep the bounds (gain at most exp(-c w_floor), every zero above its pole, all finite),
+  // and max_rel_error must not hide the misfit: infinite where a point's error is not a
+  // number, and at least the error at the band's low edge.
+  const double inf = std::numeric_limits<double>::infinity();
+  const double fs = 48000.0;
+  const double wf = 2 * kPi * 375 / fs, wl = 2 * kPi * 1000 / fs, wh = 2 * kPi * 16000 / fs;
+  struct Case {
+    const char* what;
+    double c, w_floor, w_lo, w_hi;
+    int k;
+  };
+  for (const Case& cs :
+       {Case{"w_floor +inf", 1.0, inf, 0.1, 1.0, 2}, Case{"c w_floor overflows", 1e300, 1e10, 0.1, 1.0, 2},
+        Case{"c 1.7e-198", 1.735e-198, wf, wl, wh, 3}, Case{"c 1.7e-308", 1.735e-308, wf, wl, wh, 3},
+        Case{"c the least subnormal", std::numeric_limits<double>::denorm_min(), wf, wl, wh, 3}}) {
+    pm::fdn::LossFit fit;
+    REQUIRE(pm::fdn::fit_loss(cs.c, cs.w_floor, cs.w_lo, cs.w_hi, cs.k, fit) == pm::Status::ok);
+    const double cap = std::exp(pm::fdn::loss_target(cs.c, cs.w_floor, 0.0));
+    const double t_lo = pm::fdn::loss_target(cs.c, cs.w_floor, cs.w_lo);
+    const double err_lo = std::fabs((pm::fdn::loss_model(fit, cs.w_lo) - t_lo) / t_lo);
+    INFO(cs.what << ": gain " << fit.gain << " (cap " << cap << "), max_rel_error " << fit.max_rel_error
+                 << ", error at w_lo " << err_lo);
+    CHECK(fit.sections == cs.k);
+    CHECK(fit.gain >= 0.0);
+    CHECK(fit.gain <= cap);
+    for (int k = 0; k < fit.sections; ++k) {
+      INFO("section " << k << ": pole " << fit.pole[k] << ", zero " << fit.zero[k]);
+      CHECK(fit.pole[k] > 0.0);
+      CHECK(fit.zero[k] > fit.pole[k]);
+      CHECK(std::isfinite(fit.zero[k]));
+    }
+    CHECK(!std::isnan(fit.max_rel_error));
+    CHECK((std::isnan(err_lo) ? fit.max_rel_error == inf : fit.max_rel_error >= err_lo));
+  }
+}
+
 TEST_CASE("FdnTail configure: a floor target below e^-50 gives a network that passes at most it", "[fdn]") {
   // configure() accepts loss_factor up to 1 and any floor below Nyquist. With eta 1 and a
   // 5 kHz floor every line's floor target lies below e^-50 (c w_floor 93-165 at 48 kHz); with
@@ -708,6 +754,65 @@ TEST_CASE("FdnTail configure: a floor target below e^-50 gives a network that pa
   for (const double floor_hz : {5000.0, 23000.0}) {
     run(float{}, floor_hz);
     run(double{}, floor_hz);
+  }
+}
+
+TEST_CASE("FdnTail configure: a loss factor too small to fit still gives a passive network", "[fdn]") {
+  // configure() accepts any loss_factor in (0, 1]. On the stand-in at 48 kHz below about
+  // 1e-161 no start of any line's fit had a finite cost, every stored section was the
+  // identity, with an infinite storage weight 1 / ((1 - b0)(1 - p)): energy() and the audit
+  // were NaN (inf * 0) and fit_error() read 1. No section can follow such a target (the most
+  // transparent still loses about 1e-5 neper per pass at the band's top), so the fit misses
+  // it by orders of magnitude, and fit_error() must say so; the network must stay passive,
+  // its energy and audit finite, each driven step balanced to rounding. 1e-12 is fitted, far
+  // off; 1e-310 is subnormal (1 / |target| overflows).
+  auto run = [](auto tag, double eta) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    p.board.loss_factor = eta;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << ", eta " << eta << ": sections " << f.sections() << ", fit error " << f.fit_error());
+    CHECK(f.sections() >= 1);
+    CHECK(f.fit_error() > p.fit_tolerance);
+    CHECK(!std::isnan(f.fit_error()));
+    int bad = 0;
+    for (int i = 0; i < kL; ++i) {
+      const double cap = f.target_gain(i, 0.0);
+      for (int j = 0; j <= 200; ++j) {
+        const double g = f.line_gain(i, 0.5 * 48000.0 * j / 200.0);
+        bad += std::isfinite(g) && g >= 0.0 && g <= cap ? 0 : 1;
+      }
+    }
+    CHECK(bad == 0);
+    T u[kL];
+    for (int i = 0; i < kL; ++i) u[i] = static_cast<T>(i % 2 == 0 ? 1e-3 : -1e-3);
+    pm::FdnAudit total;
+    int unbalanced = 0;
+    for (int n = 0; n < 4800; ++n) {
+      const double before = f.energy();
+      pm::FdnAudit au;
+      f.process_audited(u, nullptr, nullptr, 1, au);
+      const double resid = (f.energy() - before) - (au.input + au.coupling - au.dissipated);
+      unbalanced += rounding_units<T>(resid, au.gross, before) <= 64.0 ? 0 : 1;  // NaN counts
+      total.input += au.input;
+      total.coupling += au.coupling;
+      total.dissipated += au.dissipated;
+    }
+    const double e = f.energy();
+    INFO("energy " << e << ", input " << total.input << ", coupling " << total.coupling << ", dissipated "
+                   << total.dissipated << ", unbalanced steps " << unbalanced);
+    CHECK(std::isfinite(e));
+    CHECK(e > 0.0);
+    CHECK(std::isfinite(total.coupling));
+    CHECK(std::isfinite(total.dissipated));
+    CHECK(total.dissipated >= 0.0);
+    CHECK(unbalanced == 0);
+  };
+  for (const double eta : {1e-12, 1e-165, 1e-200, 1e-300, 1e-310}) {
+    run(float{}, eta);
+    run(double{}, eta);
   }
 }
 
