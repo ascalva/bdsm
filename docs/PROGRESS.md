@@ -39,7 +39,9 @@ the safety limiter (I8), the two-axis bridge with its high-band elements (A1), t
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
 for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
-all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
+all 18 jobs at ae2c25d. Built on `m3/substep`, waiting for review: top-octave sub-stepping and its
+selection table (step A6; its worst-block cost comes back to you). Next: the piano itself, in the order
+of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -55,6 +57,171 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Top-octave sub-stepping and its selection table (ADR-0002 step A6) — branch `m3/substep`, waiting for review
+
+Built on `milestone/m3` at 2400ccf. ADR-0002 section 6 as approved (Q12: the scheme of 6.2-6.6
+and 6.10's amendment, now in ADR-0001 section 1; Q8: e_tol 1 dB with integer K <= 8, a
+parameter; Q11: one joint Newton over all host-rate contacts, ADR-0001 5.4 unchanged; Q13: no
+hammer return for sub-stepped keys). It fixes PROGRESS's "Contact aliasing" (M2), and it
+measures the worst-block risk Q8 asked for, which comes back to you (Open, item 1). Your note of
+this run, "you can leave the correction for the damper in": the damper's warping compensation
+is untouched; for a sub-stepped string it would scale with that string's sub-step, since
+`warp_compensate_port` reads the bank's step (dampers on sub-stepped keys are Open, item 3).
+
+- **Built:**
+  - `junctions/substep.hpp`, `junctions/cluster_substep.hpp`: a sub-stepped component is a
+    `SubstepGroup` whose fast side is a Cluster of its own at K fs (the hammer, the strings
+    unattached with their boundary flow held at the step's mean flow vhat, the contacts), so
+    ADR-0001 5.4's scalar solve, retries, joint Newton and checked fallback run unchanged at step
+    tau with the key's own Schur complement. Its strings sit on the host's rows as sub-stepped
+    string slots (`Cluster::add_substep_string`) with the hybrid relation Z^(K), R0^(K) of 6.4,
+    written through the beta port's flow X = sum M_qb,n v_n:
+    Rbar = S delta/T + K_bb (u_b + T/2 v_b + T/4 delta) + (X_end - X_jumped)/T - sum_i psi_i <e_i>,
+    which is 6.2's slow equation (the momentum balance turns -<F_B> - sum kappa_i <e_i> into the
+    beta-flow change). The jump at each host node keeps v_n + c_n vhat continuous.
+  - Idle path (6.6): per mode A_n^K in double (2x2), the jump and the beta-flow functional, about
+    10 multiply-adds per mode with the flows; a rigid hammer moves in closed form. The "can close
+    within the step" predicate (open since the ADR): without contact force each mode's energy is
+    non-increasing, so a string's modal flow at port i stays within
+    W_i (sqrt(2E) + sqrt(sum m c^2)|vhat - vhat_prev|), W_i = sqrt(sum_n w_in^2/m_n), and a contact
+    whose bound d + T rate stays below zero cannot close; it is evaluated at every host solve, so
+    a closure caused by another key's passes is not missed.
+  - Passes (6.5): a live group runs first at the extrapolated flow 2 vhat_n-1 - vhat_n-2; an idle
+    group whose bound fails runs at the solved flow (the exact linear part). After any run the host
+    step is solved again with the runs' forces frozen (host-rate contacts re-solved by their joint
+    Newton). A run is accepted if every contact meets the tolerance at the superposed motion in
+    every sub-step, else it runs again from the solved flow with its forces as warm starts, at most
+    4 runs; the state is then superposed onto the boundary's step-mean flow (per mode the K-step
+    response, per contact K compression offsets). A fallback run is committed once vhat has
+    converged to 1e-12 or after 4 runs, counted as a Newton failure.
+  - **Two departures from the ADR's letter, both stricter (for you to confirm).** (1) In double a
+    run is accepted before the last run only at 1e-12 of each force (the last run at 5.4's 1e-9):
+    accepting at 1e-9 left force errors up to 1e-9 that a rerun polishes, so K = 1 rendered
+    ADR-0001's step only to 2.6e-10 (9.4 asks 1e-12) and the balance reached 1.9e-9; now 2e-13 and
+    6.3e-14, for about 10% more runs (2.0-2.6 per contact step). (2) In float the runs' beta flows
+    carry float rounding, so the solved flow moves at that level from run to run and the
+    superposition never shrinks below it: every run is judged at 1e-9 with 5.4's rounding term at
+    float precision (with double precision there, a float chord of the top ten keys failed 9 steps
+    in 400 strikes; none now). The audit books the superposed trajectory's dissipation (the run's,
+    a cross term and the unit response's, 6.10) and the laws at the committed motion.
+  - Keys: `StringKeySpec::substeps` (0 the host rate; K >= 1 sub-stepped; K = 1 is ADR-0001's step
+    in other variables) for StringKey and BridgeKey; `KeyChord` (several keys, host-rate and
+    sub-stepped, on one two-axis bridge with its high-band elements: the chord assembly until A5).
+    Telemetry: the step-mean force and the sub-steps in contact (`SubstepGroup::mean_force`,
+    `contact_substeps`). Sub-stepped keys keep the backcheck (Q13).
+  - Hammer width (B7, ADR-0001 9.17): `HammerSpec::width_m`, span-averaged hammer weights, and a
+    per-key column of the piano table, placeholders from 20 mm at A0 to 9 mm at C8 (C8's span must
+    stay inside its first eighth: 13 mm at most). It changes every key's upper partials (C7's sixth
+    mode by -1.9 dB at 1 cm, ADR-0002 Q8); no existing test moved but the restrike reference, which
+    now spans its hammer port too.
+  - **The selection table** (6.7): `assemblies/substep_table.hpp`, `substep_count(note, fs, e_tol,
+    k_max)` over e(K), K = 1..8, per key and table rate, in the generated `substep_table_data.cpp`;
+    `uv run python -m pmtools.analysis.substep_table` regenerates it (3-4 min with 6 jobs). e(K):
+    the worst band (250 Hz-16 kHz, within 40 dB of the loudest) of an ff strike of the M3 key
+    (BridgeKey on the stand-in, the mics) at K against K = 16 at the same rate; a key with
+    e(1) <= 0.05 dB stores e(1) alone. Off-table rates keep the nearest rate's sub-step rate.
+  - Bindings and scenes: `HammerSpec.width_m`, `StringKeySpec.substeps`, `pmcore.substep_count`,
+    `substep_error_db`; the scene's `string_key` assembly takes `substeps`; `ladders.take` and
+    `aliasing_comparison` take sub-steps and a hammer width.
+- **The selection at e_tol = 1 dB** (K per key; host rate elsewhere):
+
+| Rate | Keys | K |
+| --- | --- | --- |
+| 44.1 kHz | 46 | 2 for G2-A#2, F3, G3, A3, B3-E4, F#4, G4, A4, A#4, C5, C#5, A5-D6, E6-C#7; 3 for D7-G#7; 4 for A7, A#7, C8; 5 for B7 |
+| 48 kHz | 48 | 2 for G2-B2, E3, F3, G3-A3, B3-E4, F#4, G4, A4-C#5, A5-C#6, E6-G#6, A#6-C#7; 3 for D7-G#7; 4 for A7, A#7, C8; 5 for B7 |
+| 88.2, 96 kHz | 11 | 2 for D7-A#7 and C8; 3 for B7 |
+
+  The ADR's design model sub-stepped 24 keys at 48 kHz; the M3 key sub-steps twice as many. Most
+  are K = 2 keys whose 8-12 kHz band (about 31 dB under the loudest) is just over 1 dB low at the
+  host rate: C4 has e(1) = 1.19 dB, e(2) = 0.26 dB. That band is real contact error: against a
+  192 kHz render of the same key, C4's 8-12 kHz band is -1.18 dB at 48 kHz and +0.01 dB at
+  K = 16. The worst key is B7, e(1) = 12.3 dB, e(4) = 1.25 dB.
+
+- **Tests** (`test_substep`, 14 cases; `test_realtime` [substep]; `tests/python/test_substep.py`):
+
+| Test (ADR-0002 9.4) | Result |
+| --- | --- |
+| K = 1 identity | Z^(1) = ADR-0001's Z to 1e-12 (C7: 1.00126 kg/s); the board velocity of C7 ff equal to ADR-0001's step within 3.9e-14 (unison 1) and 2.0e-13 (unison 3) of its peak, in double (the ADR's design: 1.2e-13) |
+| Linear condensation | the slow equation above holds at the committed motion every step, idle and in contact: at most 1.8e-14 N of 15 N, K = 1, 2, 3, 5, 8 |
+| Superposition, consistency | covered by the slow equation in contact (the superposed beta flow against the relation the host solved with) and the per-step balance; no separate frozen-force rerun |
+| T3 matrix | 324 configurations (C6, C7, C8; unison 1-3; velocity 10, 64, 127; lambda 0.1 and 1 s/m; K = 2, 5, 8; 44.1 and 96 kHz; onset at 0, 1/4, 1/2, 3/4 of a host step): worst balance 6.3e-14, no failure, at most 4 runs; with K = 2, 4, 8 at 48 kHz, 2.0-2.6 runs per contact step, at most 3 |
+| Restrikes, bursts | a burst of three strikes inside the contact and restrikes at 50 and 100 m/s, unison 1-3, K = 2 and 5 at 96 kHz: balance below 2e-14, no failure |
+| Chords | a top-octave chord on its segments, a cluster of six keys (K = 2-8) on one segment, host-rate keys in contact on the sub-stepped keys' segment, the 32-row two-axis host: balance at most 4.2e-15, no failure, at most 4 runs and 4 host solves; float: the ten top keys restruck while ringing (300 strikes), no failure, 1.9 runs per contact step; the BridgeKey (stand-in, FDN) at 44.1 and 96 kHz: 8.6e-15 |
+| Fallback | the fast cluster's scalar solve capped at one iteration: the failed steps are counted (group and cluster agree), the contacts' worst work is >= -1e-12 of the stored energy and the energy never rises |
+| Contact pulse | against the same key at K fs: the step-mean force within 2.0e-5 (K = 2) and 2.5e-5 (K = 4) of the 106.6 N peak (the ADR: 8.8e-5); the contact lasts 105 sub-steps at K = 2, the 96 kHz contact exactly (1.094 ms), and 212 at K = 4 |
+| Selection | at every table rate and e_tol 0.25-2 dB every key's K is the least with e(K) <= e_tol; the stored table matches a re-measurement (C7, C8 at 48 kHz) |
+| Contact aliasing | PROGRESS's M2 numbers reproduced with the point hammer (C7: +2.29 / +8.20 / -5.49 dB, contact 1.083 ms) and fixed: with K = 2 every band within 0.58 dB of the 96 kHz render; against 192 kHz, 9.93 dB at 48 kHz, 2.31 dB at K = 2, 0.70 dB at K = 4, 0.78 dB at K = 8, and the 96 kHz render 1.74 dB (the ADR's design measured 9.90, 2.28, 0.68, 0.75 and 1.70) |
+| Idle path | no run and one host solve per step before the strike and once the hammer is caught |
+| Block sizes | blocks of 1, 13, 64 and 512 with strikes inside blocks: identical output |
+| Real time (T5) | no allocation: sub-stepped keys (idle, runs, reruns, restrikes in contact, audit) and a chord with passes |
+
+- **Benchmarks** (release, M2 Pro; against 2400ccf in 5 interleaved rounds, min / median; new
+  benchmarks in 3 runs):
+
+| Benchmark | 2400ccf | m3/substep |
+| --- | --- | --- |
+| BM_StringKey/1/0 (C4, M2 key) | 9288 / 9467 ns | 9507 / 9562 ns |
+| BM_StringKey/3/0 | 22.63 / 23.06 µs | 23.43 / 23.70 µs |
+| BM_BridgeKey<float>/0 | 104.8 / 106.0 µs | 104.8 / 108.6 µs |
+| BM_PianoScaleCluster<float>/230/48 | 15.35 / 15.44 µs | 15.52 / 15.58 µs |
+| C7 key at the host rate, idle (BM_SubsteppedKey/0/0, 48 samples) | 18.12 / 18.42 µs | 18.77 / 19.24 µs |
+| ... its ff strike window (0/1: strike + 192 samples) | 118.5 / 120.8 µs | 119.2 / 121.6 µs |
+| C7 sub-stepped, idle (K = 1-8) | | 17.6-18.1 µs (below the host rate's) |
+| C7 sub-stepped, ff strike window, K = 2, 3, 4, 8 | | 198.6, 240.6, 278.6, 363.5 µs |
+
+  The host-rate keys are 1-4% slower (median): the per-string branches and the larger string
+  slot; they take no sub-stepped work. An ff strike of a sub-stepped C7 costs 77 µs more at K = 2
+  and 157 µs more at K = 4 (the ADR estimated 105-133 and 241-293 µs), at 2.2 runs per contact
+  step.
+
+  **BM_TopChordFF: the worst 128-sample block** (2.667 ms), the n top keys (C8 down) struck ff at
+  its start on the stand-in board with its high-band elements (KeyChord, no FDN, no other keys):
+
+| n | Host rate | Selected K | Added | Share of the block |
+| --- | --- | --- | --- | --- |
+| 0 (idle) | 216 µs | 207 µs | | 8% |
+| 1 | 254 µs | 416 µs | +162 µs | 16% |
+| 3 | 412 µs | 992 µs | +580 µs | 37% |
+| 5 | 624 µs | 1535 µs | +911 µs | 58% |
+| 8 | 1128 µs | 2334 µs | +1206 µs | 88% |
+| 10 | 1523 µs | 2969 µs | +1446 µs | 111% |
+
+- **Open:**
+  1. **The worst block (Q8's risk) comes back to you.** Five top keys struck ff in one block add
+     34% of a core for that block (the ADR estimated 36-64%), and the chord's block takes 58% with
+     nothing else playing; eight take 88% and ten 111%, over real time for that block. With the
+     rest of the piano (Q2: 88-99% typical) such a block overruns. Options: accept the
+     overruns as rare (they need many simultaneous top-octave ff strikes); spread the cost
+     (larger host blocks do not help: the cost is per contact step); a cheaper scheme for
+     simultaneous strikes (fewer runs: the 1e-12 acceptance in double costs about 10%; float is
+     already at 1e-9); or a lower K for chords (a data change: e_tol per load).
+  2. **The selection's size.** At 1 dB the M3 key sub-steps 48 keys at 48 kHz (the ADR's design
+     model: 24); most at K = 2 for an 8-12 kHz band about 31 dB down. Keeping 1 dB is your
+     decision as recorded; a wider tolerance, or bands within 30 dB of the loudest, would cut the
+     set to the top octave (a data change: regenerate with the tool).
+  3. **Dampers on sub-stepped keys.** A group refuses a string with a dashpot port: the dashpot
+     couples the modes, so the per-mode collapsed map and the superposition do not apply (6.8).
+     At 48 kHz the sub-stepped set includes damped keys (G2 to F6). Proposal: the per-mode loss
+     for those keys (B9, which the cost work on `m3/dampers-cost` may bring from C4 up) fits the
+     collapsed map, with A_n^K recomputed at control rate; the alternative is an N x N response
+     (18 modes per polarization at F6, but the 96-mode cap at G2). Needed by A5.
+  4. **Q13, the interface that would come back for approval:** a sub-stepped key's hammer return
+     onto the case would be a second multirate interface: the hammer (fast side) against a case
+     bank port at the host rate, the case port's flow held at its step mean over the K sub-steps
+     and no jump (the rigid hammer has no light modal end), the case seeing the contact's
+     step-mean force, solved per pass with the case on the host. Not built; sub-stepped keys keep
+     the backcheck.
+  5. Not built from 9.4: a frozen-force rerun comparison for the superposition (covered above),
+     T4 fuzz with random sub-stepped components, and the sleep tests (A4).
+  6. Sub-stepped strings take no external string effort (pickup injection) and no host update
+     (`set_string_impedance` refuses them); their Z^(K) changes only through a re-prepare.
+
+- **Listen** (`artifacts/m3/substep/`, WAV and spectrogram PNG each; in this worktree): the M3
+  key ff at 48 kHz at the host rate, at its selected K and at K = 16, for C7 (K = 2), A7 and C8
+  (K = 4): `c7_ff_bridge_48k_{host,k2,k16}`, `a7_ff_bridge_48k_{host,k4,k16}`,
+  `c8_ff_bridge_48k_{host,k4,k16}`; the M2 measurement's C7 (one string, point hammer) at 48 kHz
+  with K = 1, 2, 4 and the 192 kHz reference: `c7_ff_m2_48k_k{1,2,4}`, `c7_ff_m2_192k_reference`.
 
 ### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — merged as 1c1b5e9
 
@@ -2067,7 +2234,8 @@ Not changed, documented in ADR 5.4:
 | C4 | 2.979 / 2.969 ms | within +0.8/-0.6 dB from 250 Hz to 16 kHz |
 | C7 | 1.083 / 1.094 ms | +2.3 dB at 2-4 kHz, +8.2 dB at 8-12 kHz, -5.5 dB at 12-16 kHz |
 
-C4 is resolved at 48 kHz. The top octave is not: its ff contact lasts about 52 samples.
+C4 is resolved at 48 kHz. The top octave is not: its ff contact lasts about 52 samples. (M3 step
+A6 sub-steps the contact: reproduced and fixed under "Top-octave sub-stepping" above.)
 
 **Feature table of the ladders** (`artifacts/m2/features.md`)
 
