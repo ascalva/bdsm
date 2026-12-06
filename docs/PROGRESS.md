@@ -55,13 +55,123 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Review fixes on `m3/wire` (round 4, second pass): the tilt rule at MIDI 63 and 35 — branch `m3/wire`, waiting for review
+
+The verification of the round-4 fixes found the corrected tilt rule wrong on two keys of the
+stand-in. Each finding got a test that failed first, then the fix. No engine code changed:
+`board_frame.hpp`'s comment and `test_wire`'s pair analysis (so no benchmark).
+
+- **Corrected: the aftersound is the slower mode** (MIDI 63; 86f8952). The round-4 rule took
+  the aftersound to be the horizontal-like eigenvector $(-\varepsilon, 1)$ on every key. At 63
+  ($\varepsilon = 0.915 + 0.388i$, $|\varepsilon| = 0.99$) the vertical-like mode is the slower,
+  7.9 s against 4.2 s, although $\mathrm{Re}(Y_{vv} - Y_{hh}) > 0$. So the aftersound there is
+  $(1, \varepsilon)$, excited by $\cos\theta - \varepsilon\sin\theta$, and its louder tilt is
+  $-\mathrm{Re}\,\varepsilon$'s, which is $\rho$'s sign. Engine: −0.86 dB for $+0.05$ against
+  $-0.05$ at 6.0-6.5 s, T60 8.0 s (pair −0.85 dB, 7.89 s). The +0.87 dB (F) in the round-4
+  table is the faster mode's. The rule now covers any mode $(x, y)$ in $(v, h)$: it is louder for
+  the tilt of the sign of $-\mathrm{Re}(x\bar y)$. For the aftersound that is
+  $\mathrm{Re}\,\varepsilon_h$'s sign where the horizontal-like mode $(-\varepsilon_h, 1)$ is the
+  slower, and $-\mathrm{Re}\,\varepsilon_v$'s where the vertical-like one $(1, \varepsilon_v)$ is.
+- **Corrected: each mode at its own frequency** (MIDI 35; 3edf3bd). The pair analysis put $Y$ at
+  $f_1$ for both modes (first order). At 35 board mode 5 sits at 62.36 Hz (3.92 /s), 0.62 Hz
+  above $f_1$ = 61.735 Hz, so $Y$ changes fast near $f_1$. There the first-order
+  $\mathrm{Re}\,\varepsilon = +0.0058$ gives +0.62 dB, but the engine's aftersound is −0.59 dB
+  (−0.592, −0.591 and −0.591 dB at 6, 10 and 15.5 s), at T60 17.9 s (the horizontal-like
+  mode's). That resolves the round-4 open item. At 63 the engine goes −0.860, −0.850 and
+  −0.849 dB at the same times, T60 7.90 s. The pair's modes are the roots of
+  $\det((\omega - \omega_n)I - i c\,Y(\omega)) = 0$, with $Y$ at each mode's own complex
+  frequency ($c = (T/L)(1 + Bn^2)$, $\omega_n = 2\pi f_n + i\sigma_n$; `test_wire`'s `pair_modes`
+  solves it by Newton from the first-order roots). The horizontal-like mode then sits 0.072 Hz
+  below $f_1$ with $\varepsilon_h = -0.0052 - 0.0722i$, and the pair gives −0.59 dB. The change
+  also moves 74: the vertical-like mode is the slower there, 2.18 s against 2.15 s (first
+  order: 1.96 against 2.22), too close for a distinct aftersound. The review's two-pole fit
+  of the engine found the same two modes (−0.52 dB at 2.18 s, +0.59 dB at 2.15 s).
+
+  The 11 keys where the aftersound's louder tilt is against $\rho$'s sign (pair at its own
+  frequencies; one string at $f_1$, $h_f = \pm0.05$; the aftersound and the gaps for $+0.05$
+  against $-0.05$; engine: `test_wire` (T) or the hidden `[wire-tilt-88]` (M)). Against the
+  round-4 list, 35 is in and 63 and 74 are out:
+
+  | MIDI | $f_1$ [Hz] | $\rho$ | T60: aftersound (prompt) | its $\varepsilon_h$ | pair [dB] | engine [dB] | first order [dB] |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | 35 | 61.74 | +0.845 | 17.84 s (4.12 s) | −0.0052 − 0.0722i | −0.59 | −0.59 (T), −0.63 (M) | +0.62 |
+  | 40 | 82.41 | −0.425 | 13.61 s (3.73 s) | +0.0179 + 0.0902i | +1.47 | +1.39 (T), +1.44 (M) | +0.59 |
+  | 43 | 98.00 | −0.024 | 17.75 s (15.31 s) | +0.1849 + 0.0285i | +4.95 | +3.74 (M, window at 20 s) | +4.95 |
+  | 64 | 329.63 | −0.391 | 4.82 s (3.28 s) | +0.1255 + 0.1431i | +3.06 | +3.08 (M) | +3.12 |
+  | 75 | 622.25 | −0.026 | 3.00 s (1.13 s) | +0.1956 − 0.2312i | +1.92 | +1.92 (T), +1.93 (M) | +1.99 |
+  | 78 | 739.99 | −0.153 | 1.20 s (1.09 s) | +0.3212 − 0.1820i | +2.16 | +0.31 (M, see below) | +1.98 |
+  | 81 | 880.00 | +0.411 | 2.12 s (1.51 s) | −0.2013 + 0.5281i | −0.57 | −0.60 (T), −0.57 (M) | −0.45 |
+  | 83 | 987.77 | +0.072 | 2.32 s (1.24 s) | −0.0177 + 0.0277i | −4.60 | −4.62 (T), −4.60 (M) | −3.70 |
+  | 84 | 1046.50 | +0.200 | 1.75 s (1.08 s) | −0.0129 + 0.0840i | −1.19 | −1.23 (M) | −0.45 |
+  | 104 | 3322.44 | +0.001 | 0.55 s (0.25 s) | −0.000015 − 0.00074i | −0.005 | −0.004 (M) | −0.005 |
+  | 105 | 3520.00 | +0.003 | 0.51 s (0.23 s) | −0.0000066 − 0.00069i | −0.002 | −0.001 (M) | −0.002 |
+
+  The aftersound is the horizontal-like mode on all 11. The first-order pair gives the
+  aftersound's louder tilt right on every key but 35 and 74, though not its size: on these 11
+  it is up to 0.9 dB off (40, 83).
+- **Tests** (ctest 275/275 with `-DPM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
+  rtsan and double jobs 273/273 each, rtsan with `-Werror`; clang-format clean):
+  - Written first, against the documented rule. MIDI 63 in the engine case failed (sign
+    −1 == 1, and 1.71 dB from the pair against a 1.5 dB tolerance), and the rule's premise
+    (the horizontal-like mode the slower) held on 87 of 88 keys. After the first fix, MIDI 35 in
+    the engine case for the slower mode, predicted to first order, failed: sign −1 == 1
+    (engine −0.59 dB, pair +0.62), 1.21 < 0.3.
+  - "the aftersound's louder tilt is the slower mode's at its own frequency; rho's sign misses
+    11 keys" (`[wire][frame][sign]`, all 88 keys, replacing round 4's "Re eps's" case):
+    - `mobility_at`, `discrete_mobility`'s closed form at a complex frequency, matches it on
+      the real axis to $< 10^{-12}$, and Newton converges on 88 keys to two distinct roots.
+    - The gap is the closed form to 1.1e-14 dB. The louder tilt is $-\mathrm{Re}(x\bar y)$'s on
+      88 keys, and the $\varepsilon$ form of the rule holds on 88.
+    - The aftersound's level against the prompt moves its way on 88 keys. The prompt itself
+      moves the same way at 39 and 62, by at most 0.059 dB (its eigenvector is not orthogonal
+      at its own frequency).
+    - The vertical-like mode is the slower at 63 and 74, and $\rho$'s sign misses exactly the
+      11 keys above.
+    - The first-order pair's rule is exact and its prompt quieter on all 88 keys, and its T60s
+      are `pair_analysis`'s. It gets the aftersound's louder tilt wrong at 35 and 74 only, and
+      $\mathrm{Re}\,\varepsilon$ changes sign between $f_1$ and the mode's own frequency at 35
+      only.
+    - To first order, $\mathrm{Re}\,\varepsilon$ and $\rho$ differ on the round-4 12 keys, and
+      the reactive product leads on each.
+  - "where rho's sign misses the engine's aftersound follows the pair at its own frequency"
+    (round 4's "where rho's sign and Re eps's differ ..."): 40, 75, 81 and 83 within 0.25 dB
+    (1.5 before; the first-order pair was 0.92 dB off at 83).
+  - "the engine's aftersound is the pair's slower mode at its own frequency (MIDI 63 and 35)":
+    −0.86 / −0.59 dB against −0.85 / −0.59 (within 0.1 dB), the late T60 within 5% of the
+    slower mode's (8.02 and 8.00 s against 7.89; 17.87 and 17.90 against 17.84). At 63 the
+    vertical-like mode is the slower in both forms. At 35 board mode 5 is 1.01 half-widths
+    from $f_1$, $\mathrm{Re}\,\varepsilon$ changes sign, and the first order has the wrong
+    sign. It takes 2.5 s in dev and 443 s under asan (the case before it 2.2 s and 383 s).
+  - Hidden, "measurements: the aftersound's tilt on all 88 keys, the engine against the pair at
+    its own frequency" (`./test_wire "[wire-tilt-88]"`, 99 s in dev). It runs every key as the
+    engine cases do, with the window where the aftersound should lead the prompt by 45 dB
+    (from 1 s to at most 20 s). 21, 22, 23 and 74 have no distinct aftersound (T60s within 5%).
+    On the other 84 keys the engine's sign is the pair's on all 84, and within 0.25 dB on 76.
+    The 8 others are 7 keys whose window stopped at 20 s with the prompt not yet down (24, 25,
+    36, 43, 44, 54, 55) and 78, whose window at 9.4 s finds its horizontal string held by
+    something slower than either mode (T60 3.55 s against the pair's 1.20 s). The review's
+    two-pole fit of 78's engine gave +2.155 dB at 1.20 s, the pair's.
+- **Benchmarks:** none. No code on the audio path changed.
+- **Open:**
+  - The C4 frame case ("the tilt's sign against the rocking's") and the hidden ADR-0002 4.4
+    table still use the first-order pair, as 4.4 does (at C4 −6.10 dB against −6.08 at the
+    modes' own frequencies; the engine −6.08).
+  - On 21-23 and 74 the two modes decay within 5% of each other, so there is no single
+    aftersound for a tilt to favor; their beat sets the late sound.
+- **Renders:** unchanged (no engine change); the round-4 renders stand.
+
 ### Review fixes on `m3/wire` (round 4): the tilt rule, the output path's tests, `fdn_calibration`, the mics' level — branch `m3/wire`, waiting for review
 
 Four findings of the third review round. Each got a test that failed first (for the second,
 the mutants that stand for its regressions), then the fix.
 
-- **Corrected: the tilt rule** (`board_frame.hpp`; the wiring entry below said the same). "A
-  tilt of $\rho$'s sign makes the aftersound louder" came from the weak-coupling pair: the
+- **Corrected: the tilt rule** (`board_frame.hpp`; the wiring entry below said the same).
+  **Corrected again in the second pass above:** the aftersound is the slower mode, which at
+  MIDI 63 is the vertical-like one, and each mode is taken at its own frequency, which changes
+  35 and 74. This bullet's table and counts are this round's first-order analysis with the
+  horizontal-like mode as the aftersound; its engine numbers for 63 and 74 are the faster
+  mode's.
+  "A tilt of $\rho$'s sign makes the aftersound louder" came from the weak-coupling pair: the
   aftersound's eigenvector is $(-\varepsilon, 1)$ in $(v, h)$, the prompt's $(1, \varepsilon)$,
   and the push $d = (-\cos\theta, \sin\theta)$ excites the aftersound by
   $\sin\theta + \varepsilon\cos\theta$. But
@@ -151,7 +261,8 @@ the mutants that stand for its regressions), then the fix.
   ruff clean, no new clang-tidy warning. The engine case below takes 2.6 s in dev and 381 s
   under asan):
   - "the louder aftersound's tilt is Re eps's, key by key on the stand-in; rho's sign misses
-    12 keys" (`[wire][frame][sign]`, pair analysis, all 88 keys): the gap between the tilts is
+    12 keys" (`[wire][frame][sign]`, pair analysis, all 88 keys; replaced in the second pass
+    above, as is the next case): the gap between the tilts is
     $10\log_{10}\frac{s^2 + 2\,\mathrm{Re}\,\varepsilon\,sc + |\varepsilon|^2c^2}{s^2 - 2\,\mathrm{Re}\,\varepsilon\,sc + |\varepsilon|^2c^2}$
     to 7.1e-15 dB; the louder tilt is $\mathrm{Re}\,\varepsilon$'s on 88 of 88 keys and the
     level against the prompt moves the same way; the weak-coupling $\varepsilon$ has the same
@@ -207,7 +318,9 @@ the mutants that stand for its regressions), then the fix.
   - The pair analysis is first order: where $\mathrm{Re}\,\varepsilon$ is small the engine can
     disagree with it. MIDI 35 ($\rho = +0.845$, $\mathrm{Re}\,\varepsilon = +0.006$): the pair
     gives +0.62 dB for $+0.05$ against $-0.05$, the engine's late window −0.9 dB (a two-pole fit
-    +0.3 dB, with a 31% residual): unresolved.
+    +0.3 dB, with a 31% residual): unresolved. Resolved in the second pass above: the engine's
+    −0.59 dB is steady from 6 to 16 s, and the pair with each mode at its own frequency gives
+    −0.59 dB.
   - The mics' level is a placeholder until A5, with the per-mic delays and the output stage.
   - Of the earlier review's two `fdn_tail.hpp` mutants, the matrix loss's booking is killed
     above; the scale's rounding (no rounding down) is equivalent at 16 and 32 lines: the
@@ -457,11 +570,12 @@ heard at two virtual mics.
   aftersound 11.15 s, aftersound −33.1 dB at the volume velocity (pair: 2.54 s, 11.13 s,
   −33.4 dB), −27.1 dB at mic 0 (pair −27.1). $h_f = -0.05$, the tilt of $\rho$'s sign:
   −27.6 dB (pair −27.2), mic 0 −22.1 dB (pair −20.8). ADR 4.4: −33.5 dB, A1's engine −33.2 dB
-  (draft geometry). A tilt of $\mathrm{Re}\,\varepsilon$'s sign adds to the rocking's share of
-  the aftersound ($\sin\theta + \varepsilon\cos\theta$, board_frame.hpp); at C4 that is $\rho$'s
-  sign, but not on every key (corrected in the round-4 entry above: this entry first said
-  $\rho$'s sign, which fails on 12 of 88 keys); 4.3's lumped pair (+0.3: −66 dB, −0.3: −57 dB)
-  reads the same once its $w$ (toward the cap) is turned into this frame.
+  (draft geometry). The aftersound is louder for the tilt of the sign of $-\mathrm{Re}(x\bar y)$,
+  $(x, y)$ its eigenvector (board_frame.hpp): $\mathrm{Re}\,\varepsilon$'s where it is the
+  horizontal-like mode ($\sin\theta + \varepsilon\cos\theta$); at C4 that is $\rho$'s sign, but
+  not on every key (corrected in the round-4 entries above: this entry first said $\rho$'s
+  sign, which fails on 11 of 88 keys); 4.3's lumped pair (+0.3: −66 dB, −0.3: −57 dB) reads the
+  same once its $w$ (toward the cap) is turned into this frame.
 - **ADR 4.4's 88-key table** (pair analysis; one string per key, both polarizations, rocking,
   the elements, detune 0). Checked on the draft geometry against 4.4's eigen-analysis:
   T60 ratio 0.83-25.43 (median 2.21) [0.67-10.23 (2.16)], 16 keys below 1.5 [18], level at its
