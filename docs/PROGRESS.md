@@ -37,7 +37,8 @@ makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.m
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
-FDN tail (I6) and the control-rate host update service (A2). GitHub CI is green on
+FDN tail (I6), the control-rate host update service (A2) and the dampers (A3; cost and
+warping compensation wait for the user). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -55,7 +56,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — on branch m3/dampers, waiting for review
+### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — merged as 1c1b5e9
 
 - **Defect** (from the A3 verification): A3's new `RunSlot::engaged` in `cluster.hpp` moved the
   trailing-comment alignment of the unchanged line above it, `RunSlot::ports`: the pinned
@@ -93,7 +94,7 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
   - The guard runs CI's lint check in `uv run pytest`, which CLAUDE.md runs before every commit.
     Say if you would rather keep it in CI's lint job only (then delete the test).
 
-### Dampers: the test harness under -Wfunction-effects (A3 review fix) — on branch m3/dampers, waiting for review
+### Dampers: the test harness under -Wfunction-effects (A3 review fix) — merged as 1c1b5e9
 
 - **Defect** (from the A3 verification): `tests/cpp/test_dampers.cpp` did not compile with `-Werror`
   under clang 20 or later. Its `MiniPiano` is a `ControlSink`, so its callbacks run inside
@@ -128,7 +129,15 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 - **Open:** the guard makes one warning an error in plain dev builds of the tests. Say if you would
   rather keep `-Wfunction-effects` under `PM_WERROR` only (then revert the guard, keep the fix).
 
-### Dampers in the cluster (ADR-0002 step A3) — on branch m3/dampers, waiting for review
+### Dampers in the cluster (ADR-0002 step A3) — merged as 1c1b5e9
+
+Merge notes. The three review rounds' probes joined the suite as `test_dampers_review_r1`
+to `_r3` (0794a3c). Round 3's last two probes fail on the merged code and go to a follow-up
+with the cost work: a value that `update_string_impedances` stages overrides a damper hook
+pending for the same string, and `DamperDriver` does not re-stage a change that
+`prepare()` dropped. Waiting for the user: the cost decision below (question 3) and the
+warping compensation, on by default. CI: the lint job is clean again (70b1435) and the
+rtsan jobs' clang-20 crash, from `extern template` in fdn_tail.hpp, is removed (21fd6de).
 
 **The cost decision comes back to you (Q3).** The dashpot breaks the budget: on a typical-playing
 scene of the real piano strings (18 600 modes, every string awake, pedal up, 8 keys held) it costs
