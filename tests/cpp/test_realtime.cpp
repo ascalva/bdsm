@@ -164,6 +164,109 @@ TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]")
   CHECK(max_extension > 0.0);  // and so was the spring-damper
 }
 
+namespace {
+// A commit hook for the host update service: string s swaps between two precomputed mode sets
+// (a loss-only damper) and is re-prepared.
+struct ToggleModes {
+  pm::CBString<pm::sample_t>* str[2] = {nullptr, nullptr};
+  pm::ModeCoeffs sets[2][2][128];  // [string][state][mode]
+  int state[2] = {0, 0};
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* t = static_cast<ToggleModes*>(ctx);
+    t->state[s] = 1 - t->state[s];
+    for (int n = 0; n < t->str[s]->bank().modes(); ++n) t->str[s]->bank().set_mode(n, t->sets[s][t->state[s]][n]);
+    (void)t->str[s]->prepare();
+  }
+};
+}  // namespace
+
+// ADR-0002 3.7 (step A2): the host update service on the audio thread. Staging values and hook
+// changes, updates at control ticks inside step() and at once (the note-on lift), on every path
+// (Sherman-Morrison, Woodbury, refactor, a row class change), with a junction on a host row and a
+// hammer in contact (stale contact rows evaluated on demand and stored when they can close).
+TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<pm::sample_t> board(12, 3, fs), hammer(1, 1, fs), plate(6, 1, fs);
+  for (int n = 0; n < 12; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    board.bank.set_mode(n, c);
+    for (int p = 0; p < 3; ++p) board.bank.set_weight(p, n, std::cos(0.9 * n + 1.3 * p));
+  }
+  for (int n = 0; n < 6; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, fs, c) == pm::Status::ok);
+    plate.bank.set_mode(n, c);
+    plate.bank.set_weight(0, n, 1.0);
+  }
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  pm::StringPhysics sp;
+  sp.max_modes = 64;
+  sp.tension_n = pm::string_tension_for_f0(sp, 261.6);
+  const int modes = pm::string_mode_count(sp, fs);
+  REQUIRE(modes <= 128);
+  pmtest::OwnedString<pm::sample_t> s0(modes, 1, fs), s1(modes, 1, fs);
+  const double pos[1] = {0.125};
+  REQUIRE(pm::configure_cb_string(s0.str, sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_cb_string(s1.str, sp, pos) == pm::Status::ok);
+  auto toggle = std::make_unique<ToggleModes>();
+  toggle->str[0] = &s0.str;
+  toggle->str[1] = &s1.str;
+  const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
+  for (int s = 0; s < 2; ++s)
+    for (int n = 0; n < modes; ++n) {
+      pm::ModeCoeffs& c0 = toggle->sets[s][0][n];
+      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n + 1), pm::string_mode_decay(sp, n + 1), m, fs, c0) ==
+              pm::Status::ok);
+      REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 0.5 * c0.mass, c0.stiffness, fs,
+                                       toggle->sets[s][1][n]) == pm::Status::ok);
+    }
+  pmtest::OwnedCluster<pm::sample_t> oc(
+      {.banks = 3, .strings = 2, .ports = 4, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 3}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank), ip = cl.add_bank(&plate.bank);
+  REQUIRE(cl.add_string(&s0.str, ib, 0, 1.0) == 0);
+  REQUIRE(cl.add_string(&s1.str, ib, 1, 0.7) == 1);
+  const pm::Term contact[2] = {{cl.bank_port(ih, 0), 1.0}, {cl.string_port(0, 0), -1.0}};
+  REQUIRE(cl.add_contact(contact, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
+  const pm::Term spring[2] = {{cl.bank_port(ib, 2), 1.0}, {cl.bank_port(ip, 0), -1.0}};
+  REQUIRE(cl.add_spring_damper(spring, 2.0e4, 5.0) >= 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_string_commit_hook(&ToggleModes::commit, toggle.get());
+  cl.set_contact_compression(0, -2e-4);
+
+  const pm::HostUpdateMethod paths[] = {pm::HostUpdateMethod::automatic, pm::HostUpdateMethod::rank_one,
+                                        pm::HostUpdateMethod::woodbury, pm::HostUpdateMethod::rebuild};
+  g_allocs = 0;
+  g_watch = true;
+  int updates = 0;
+  for (int k = 0; k < 20000; ++k) {
+    cl.set_host_update_method(paths[(k / 2000) % 4]);
+    if (k % 2000 == 100) hammer.bank.set_state(0, 0.0, 2.0);  // a strike: the contact closes
+    if (k % 97 == 5) (void)cl.stage_string_update(k % 2);   // applied at the next tick
+    if (k % 211 == 7) (void)cl.set_string_impedance(1, s1.str.Z() * 1.25);
+    if (k % 211 == 8) (void)cl.set_string_impedance(1, s1.str.Z() / 1.25);
+    if (k % 1000 == 500) {  // a lift at an event sample
+      (void)cl.stage_string_update(0);
+      (void)cl.stage_string_update(1);
+      REQUIRE(cl.apply_host_updates<true>() == pm::Status::ok);
+    }
+    const std::int64_t before = cl.last_host_update().sample;
+    if (k % 1000 == 0) cl.step<true>();
+    else cl.step<false>();
+    updates += cl.last_host_update().sample != before ? 1 : 0;
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(cl.prepared());
+  CHECK(updates > 100);
+  CHECK(cl.newton_iterations() > 0);
+  CHECK(cl.newton_failures() == 0);
+}
+
 // The StringLayout run kernels on the audio thread's path: strings with one interior port (the
 // fused pass) and two (the two-pass form) in one layout, on a two-port host, with a hammer
 // contact, external string efforts and audited steps.
