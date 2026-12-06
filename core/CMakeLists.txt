@@ -11,6 +11,7 @@ endif()
 
 add_library(pm_core STATIC
   src/board_standin.cpp
+  src/case_bank.cpp
   src/engine.cpp
   src/mode_design.cpp
   src/orthotropic_plate.cpp

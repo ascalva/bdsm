@@ -30,6 +30,8 @@
 
 namespace py = pybind11;
 
+void bind_case_noise(py::module_& m);  // case_noise.cpp
+
 namespace {
 
 void check(pm::Status s, const char* what) {
@@ -660,4 +662,6 @@ PYBIND11_MODULE(pmcore, m) {
         "Generate the board description (ADR-0002 I5) as a dict of numpy arrays");
   m.def("plate_mode_count", &pm::plate_mode_count, py::arg("plate"), py::arg("max_freq_hz"));
   m.def("plate_modal_density", &pm::plate_modal_density, py::arg("plate"));
+
+  bind_case_noise(m);
 }

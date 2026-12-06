@@ -279,6 +279,170 @@ at plan time with a Python reference. Every value is a placeholder until M10.
 - **Renders:** none. The stub's sines are not a piano; the ff chords of step A7 are the
   listening check.
 
+### Case bank and action impactors (ADR-0002 step I7) — done on `m3/case`, waiting for review
+
+- **Built** (B20; DESIGN.md L227-L230 and L447; no rim coupling, question 7):
+  - `core/include/pm/assemblies/case_bank.hpp`, `core/src/case_bank.cpp`: a placeholder case
+    description generated at plan time (arena, no allocation), as the board stand-in's is. 64
+    modes log-spaced over 80 Hz-4 kHz (83-3844 Hz after the seeded jitter, each inside its own
+    log step), $\eta$ from 0.02 to 0.05 with $\log f$ (T60 1.31 s at 83 Hz to 11.5 ms at
+    3.8 kHz), modal mass 60 kg; shapes along the keyboard $a_n\sqrt2\cos(\pi j_n y +
+    \theta_n)$ with a beam-like order $j_n \approx 6\sqrt{f/f_\max}$ on 6 keybed ports, 3 rail
+    ports (backcheck and rest rail) and the lyre port; mic radiation as compact baffled
+    sources, $\rho_0 S_n D_{mn}/(2\pi r_m)$ on the modal acceleration, for the board
+    stand-in's two default mics (2.99 and 2.82 m from the case's acoustic centre, under the
+    keyboard). splitmix64 from a seed: renders are deterministic. `init_case_bank` adds one
+    port per mic whose flow difference over a step is the mic's pressure.
+  - `core/include/pm/assemblies/case_noise.hpp`, `CaseNoise<T>`: rigid impactors on
+    Hunt-Crossley felts (`contact.hpp`'s law and scalar Newton) against a point of the case,
+    two keybed or rail ports interpolated by the key's place, or the lyre:
+    - key bottoming: key + wippen + finger at the key front, 60 g, at the hammer's throw speed
+      over an action ratio of 5 (B20), on punching felt (2000 N at 1 mm, $\alpha$ 3,
+      $\lambda$ 0.3 s/m);
+    - hammer return: the caller's hammer mass and the speed StringKey's backcheck catches it at
+      (today it books that energy as dissipated, `string_key.hpp:371-377`), on the rail felt
+      (600 N at 1 mm, $\alpha$ 2.2, $\lambda$ 1.0 s/m);
+    - pedals (three placeholders: 0.8, 0.3, 0.5 kg on 3000 N felt stops): press on the down
+      stop, release on the up stop (the lyre row's sign flips).
+    An impactor starts two samples of travel from its felt (as `StringKey::strike`) and is
+    caught once the felt is open and it no longer approaches: its rebound energy is booked as
+    dissipated (finger, backcheck, foot). Every value is a placeholder until M10.
+  - Per step: the case's free pass, the impacts' free compression increments, the forces,
+    the case's efforts, the impactors and compressions advanced with the actual flows (the
+    cluster's scheme, ADR-0001 5.3-5.4). A lone contact takes the scalar Newton retried as the
+    cluster retries one; several (a chord) take scalar updates for poor warm starts, a joint
+    Newton with backtracking judged on the joint residual and the cluster's tolerance, then
+    Gauss-Seidel sweeps if it stalls (each sweep is an exact coordinate step of a strictly
+    convex dual, so the sweeps converge). An impact in flight joins the solve when the others'
+    forces would close it. 24 slots; one more impact steals the oldest (its energy booked).
+  - Interfaces for A5: `key_bottom(note, key_speed, offset)`, `hammer_return(note,
+    hammer_mass, hammer_speed, offset)`, `pedal_impact(pedal, press, speed, offset)` with the
+    engine's timing rules (an offset past the block takes effect at the next block's start,
+    before its own events); `process(mics, n)` writes each mic's pressure [Pa] before the
+    distance delay $r_m/c$, which A5 applies when it mixes the case into the board's mics;
+    `CaseNoiseSpec::key_speed_for_hammer`. `string_key.hpp` is unchanged.
+  - Sleep under the −110 dBFS output bound (B23): ModalBank's own sleep (hold 50 ms, quiet
+    ports) with the energy `case_sleep_energy()`: in free decay
+    $|a_n| \le (\Omega_n + 2\Sigma_n)\sqrt{2E_n/m_n}$ at every later step (the trapezoidal
+    step's mean acceleration with the mapped $\Omega$, $\Sigma$), so with
+    $g_{mn} = |r_{mn}|(\Omega_n + 2\Sigma_n)\sqrt{2/m_n}$ Cauchy-Schwarz bounds each mic by
+    $\|g_m\|\sqrt E$. `output_scale_fs_per_pa` (placeholder 1 FS/Pa) is the largest gain the
+    output path may apply; A5 sets it from its mic and case-level gains. Asleep with nothing
+    in flight, `process()` writes zeros and nothing else (10.5 ns per 64 samples).
+  - Bindings (`bindings/python/case_noise.cpp`): `pmcore.case_bank()`, `pmcore.CaseNoise` and
+    `CaseNoiseD`. `tools/pmtools/render/case_demo.py` renders the listening scene below.
+- **Tests:** `test_case_noise` (13 cases, 4151 assertions): the description (log steps,
+  $\eta$, decay, orders, shape and radiation bounds), determinism, validation (a case per rule),
+  sizing; `init_case_bank`'s weights, mic ports and symmetric $Y_0$; the sleep bound in free
+  decay from worst-case states at $E_\text{sleep}$ (velocities aligned with mic 0, positions,
+  alternating signs): every mic stays at or below −110 dBFS for 1 s (loudest −112.3, −111.0
+  and −122.8 dBFS: the bound is nearly sharp for the aligned states; the test asks for 12 dB);
+  invalid specs and events, the queue (offsets, order, overflow, reset); T3 over 32 scenes
+  (keys at notes 21/60/108 × velocities 1/64/127, hammer returns 0.2-8 m/s, every pedal
+  pressed and released, a 10-key chord at one sample, a spread chord, 8 keys with their hammer
+  returns and a pedal): per-step balance below $10^{-9}$ (worst $5.2\times10^{-12}$, the
+  mixed scene), zero solver failures, cumulative books injected = stored + booked out to
+  $10^{-9}$, every felt's actual dissipation $\ge 0$, and the stored energy never above the
+  energy injected so far (passivity); float banks to $10^{-5}$; louder thump at ff: peak
+  force, radiated energy over 30 ms and peak pressure strictly rising over velocities 1-127
+  (step 7), +22.2 dB of thump energy from velocity 20 to 120 (B20 asks $\ge 20$ dB), and
+  hammer returns and pedals rising with speed; block-size invariance (blocks 1, 7, 32, 33,
+  64, 480 and the audited path, bit-identical); sleep after an ff key bottom with every
+  sample of the 50 ms before it below −110 dBFS, the discard at most $E_\text{sleep}$, the
+  idle path, and an exact wake (the same output as a fresh case at the same tick phase);
+  stealing with the books closed; and A5's hammer-return wiring done by hand on the M2 key:
+  the energy its backcheck discards is exactly what `hammer_return` injects. T5 in
+  `test_realtime` (a chord, its returns, pedals, steals, sleep and reset, audited and not).
+  `tests/python/test_case_noise.py` (5). ctest 199/199, pytest 317 passed + 2 skipped. The
+  case tests and the case T5 also pass under the asan preset (ASan + UBSan), under
+  RealtimeSanitizer with Homebrew clang and `-Werror` (`-Wfunction-effects`; the CI rtsan
+  job's setup), and with GCC 16 and `-Werror` (the gcc job's).
+- **Benchmarks** (M2 Pro, release, median of 3; new, no existing benchmark touched):
+  `BM_CaseBank<float>` 8.93 µs per 64 samples, 140 ns per sample, 0.67% of a core at 48 kHz
+  while the case rings (64 modes, 12 ports; 12.6 µs with the first draft's 15 ports and
+  per-sample slot scans), `<double>` 12.46 µs; `BM_CaseImpact<float>` 23.5 µs per ff key
+  bottom over its 64 samples (flight, contact, rebound), `<double>` 26.9 µs;
+  `BM_CaseChord<float>` 252 µs per 10-key chord (64 samples, joint solves); `BM_CaseIdle`
+  10.5 ns per 64 samples.
+- **Numbers** (each event alone, double; peak and energy over the first 30 ms of both mics;
+  the case's share of the impact energy when the impactor is caught):
+
+  | Event | Speed (m/s) | Peak force (N) | Contact (ms) | Peak (mPa) | Case share |
+  | --- | --- | --- | --- | --- | --- |
+  | Key C4, velocity 20 | 0.148 | 13.4 | 3.42 | 2.47 | 2.2% |
+  | Key C4, velocity 80 | 0.478 | 74.8 | 1.94 | 13.3 | 2.9% |
+  | Key C4, velocity 127 | 1.200 | 278.5 | 1.27 | 38.7 | 3.2% |
+  | Six-key chord, velocity 100 | 0.708 | 763 (sum) | 1.62 | 112.7 | 14.2% |
+  | Hammer return, 8 g | 0.5 / 3.0 | 14.4 / 172 | 1.15 / 0.79 | 1.7 / 21.2 | 0.36% / 0.30% |
+  | Damper pedal press / release | 0.25 / 0.30 | 148 / 190 | 3.65 / 3.38 | 35.6 / 43.7 | 28% / 29% |
+  | Una corda press | 0.15 | 106 | 5.08 | 17.7 | 15% |
+
+  An ff key thump peaks at 38.7 mPa at the mics (−28.3 dBFS at the placeholder 1 FS/Pa).
+  The case falls asleep 2.15 s after an ff key bottom; the loudest sample of its last 50 ms is
+  −150 dBFS: the bound is sharp only when the energy sits where $g$ is large, and late in a
+  decay it sits in the slow low modes while $\|g\|$ is set by the high ones, so in practice
+  the case sleeps about 40 dB under the −110 dBFS it guarantees.
+- **Renders:** `artifacts/m3-case/case_impacts.wav` (stereo, the two mics, normalised to −6
+  dBFS: 4.45 FS/Pa), `case_impacts_mic0.png`, `case_impacts_mic1.png`, `case_impacts.json`
+  (`uv run python -m pmtools.render.case_demo`): C4 key bottoms at velocities 20, 50, 80,
+  110, 127; a six-key chord at velocity 100 with its hammers' returns 20 ms later; hammer
+  returns at 0.5, 1.5 and 3 m/s; damper pedal press and release; una corda press and
+  release. Books over the render: 0.436 J injected, 0.236 J in the felts, 0.170 J caught,
+  0.030 J in the case's damping; asleep 2.2 s after the last event; zero solver failures
+  (114 joint solves); the float build's worst per-step balance $1.1\times10^{-7}$. The
+  thump's bandwidth grows with velocity (the felt's contact shortens from 3.4 to 1.3 ms),
+  and the pedals' long contacts stay below about 1 kHz.
+- **Open:**
+  - Question 13 rested on a hammer-return contact between a sub-stepped hammer and the case
+    (a multirate interface). This design hands the caught hammer's mass and speed to the case
+    at the base rate, so no multirate contact is needed; A5 follows Q13 (no hammer return for
+    sub-stepped keys) unless you want it for them too.
+  - A5 books the backcheck's caught energy as moved into the case, not dissipated, in the
+    piano's audit; it calls `key_bottom` at the throw (B20: note-on) and takes pedal speeds
+    from the controller's rate.
+  - Levels: the radiating area (0.05 m²) and the output scale are guesses. The case's level
+    against the strings is set at A5/A7 by listening (B26's case level).
+  - Cost: 0.67% of a core while the case rings, mostly the bank's flows on 10 contact ports
+    that matter only during impacts. Options: fewer ports, or a ModalBank port mask (a
+    change to the shared bank kernel, so not here). A per-mode bound at control rate
+    ($\sum_n g_{mn}\sqrt{E_n}$, about 10 ns per sample) would sleep the case about 0.9 s
+    sooner than the energy bound; the board (A5) would gain more from it.
+  - DESIGN.md L597's M10 table list has no case table (spec map B20); adding one is a
+    DESIGN.md change for you to decide.
+
+### Case noise fix: an empty block's events (ADR-0002 step I7) — done on `m3/case`, waiting for review
+
+- **Defect** (found in review): `CaseNoise::process(mics, n)` returned at once for n <= 0,
+  before the end-of-block carry-over that moves the events past a block to offset 0. A queued
+  event kept its offset into the next block: `key_bottom(60, 1.0, 5)`, `process(0)`,
+  `process(400)` sounded from sample 7 instead of 2, after that block's own offset-0 events
+  instead of before them, so the output depended on whether the stream held an empty block.
+  The header's timing rule (an offset >= n takes effect at the next block's start, before its
+  own events) and engine.hpp (a block of n = 0 applies its events at `sample_time()`) both ask
+  for the carry-over. The engine never renders an instrument with n = 0, so only a direct
+  caller could hit it: A5 forwarding an empty block, or the Python binding.
+- **Fix** (`case_noise.hpp`): n <= 0 moves every queued event to offset 0, in order, through
+  the same `carry_over()` as the end of a block; a negative n counts as 0, as in
+  `Engine::process`. The n > 0 path is unchanged, and so is `artifacts/m3-case/case_impacts.wav`
+  (its renderer never passes an empty block).
+- **Tests:** `test_case_noise` "a block of n = 0 applies its events at the next block's start,
+  before its own": key A at offset 9, an empty block (n = 0, then n = −3), key B at offset 0,
+  against A then B at offset 0 of one block, with 24 slots and with 1 slot (B steals A's slot,
+  so the order at one sample is heard: A then B and B then A differ). Before the fix 4 of its
+  26 assertions failed (the four output comparisons); after it all pass.
+  `test_case_noise.py::test_empty_block_applies_its_events_at_the_next_block_start` (the
+  review's reproduction, first sound at sample 2) failed before (796 of 800 samples differ)
+  and passes after. The case T5 in `test_realtime` now also runs an empty block with an event
+  queued. `test_case_noise` 14 cases, 4177 assertions; ctest 200/200, pytest 318 passed + 2
+  skipped; the asan preset (ASan + UBSan) 198/198, with `test_realtime` rerun after the T5
+  change; RealtimeSanitizer with Homebrew clang and `-Werror` 198/198; the double preset
+  198/198; `test_case_noise` and `test_realtime` with GCC 16 and `-Werror`.
+- **Benchmarks** (M2 Pro, release, interleaved A/B builds of `bench_case.cpp`, median of 5,
+  before → after): `BM_CaseBank<float>` 8.917 → 8.920 µs, `<double>` 12.10 → 12.06 µs;
+  `BM_CaseImpact<float>` 23.44 → 23.43 µs, `<double>` 27.06 → 26.50 µs;
+  `BM_CaseChord<float>` 250.3 → 248.6 µs; `BM_CaseIdle` 10.30 → 10.51 ns. Within noise.
+- **Open:** none. **Renders:** none new.
+
 ### Contiguous-mode layout (question 10) — done, merged as d423ea6
 
 `StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
