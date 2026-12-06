@@ -274,7 +274,10 @@ class BridgeKey {
       board_.radiate(p);
       double y[kMics] = {};
       for (int j = 0; j < kMics; ++j) y[j] = net ? fdn_gain_[j] * tail_.out(j) : 0.0;
-      const double vol = board_.volume_velocity();
+      // The proxy only where it is heard or recorded: O(N) per sample.
+      const bool want_volume =
+          spec_.output == BridgeKeyOutput::volume_velocity || (tel != nullptr && tel->volume != nullptr);
+      const double vol = want_volume ? board_.volume_velocity() : 0.0;
       if (spec_.output == BridgeKeyOutput::mics) {
         if (out0 != nullptr) out0[k] = static_cast<float>(spec_.key.output_gain * (p[0] + y[0]));
         if (out1 != nullptr) out1[k] = static_cast<float>(spec_.key.output_gain * (p[1] + y[1]));
