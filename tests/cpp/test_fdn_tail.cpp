@@ -483,6 +483,63 @@ TEST_CASE("FdnTail loss filters: no line passes more than the floor's target at 
   }
 }
 
+TEST_CASE("FdnTail stored loss sections pass at most 1 at DC: b1 = 1 - p - b0 is rounded down", "[fdn]") {
+  // fdn::store_shelf keeps p and q = 1 - p exact and rounds b1 = q - b0 down, so that
+  // b0 + b1 <= q exactly: a stored section never passes more than 1 at DC. q - b0 is exact
+  // unless q > 2 b0, which takes a plain lowpass (beta = e^20 alpha, the fit's top ratio)
+  // whose rounded p moves q past 2 b0 (float only); it then rounds where it crosses a power
+  // of two, b0 just below one: alpha just above 2^-8 to 2^-13 (2^-10 is a 30 Hz corner at
+  // 96 kHz, inside the fit's range there). Rounded to nearest, half of those round up (DC
+  // gain 1 + 2^-25): the windows must reach such cases, and every section keep b0 + b1 <= q.
+  struct Count {
+    int sections = 0, inexact = 0, nearest_up = 0, q_inexact = 0, above = 0;
+  };
+  auto store = [](auto tag, double alpha, double beta, Count& n) {
+    using T = decltype(tag);
+    T b0, b1, p;
+    pm::fdn::store_shelf(pm::fdn::shelf_coeffs(alpha, beta), b0, b1, p);
+    // TwoSum: a - b = s + e exactly.
+    auto diff = [](T a, T b, T& e) {
+      const T s = a - b, bv = s - a, av = s - bv;
+      e = (a - av) + ((-b) - bv);
+      return s;
+    };
+    T e1, e2;
+    const T q = diff(T(1), p, e1);
+    const T s = diff(q, b0, e2);  // q - b0 = s + e2
+    ++n.sections;
+    n.q_inexact += e1 != T(0) ? 1 : 0;
+    n.inexact += e2 != T(0) ? 1 : 0;
+    n.nearest_up += e2 < T(0) ? 1 : 0;
+    n.above += (b1 < s || (b1 == s && e2 >= T(0))) ? 0 : 1;  // not b1 <= q - b0
+  };
+  Count win;
+  for (int m = 8; m <= 13; ++m)
+    for (int j = 0; j < 4000; ++j) {
+      const double k = std::ldexp(1.0 - 1e-4 * j / 4000.0, -m);  // alpha / (1 + alpha), just below 2^-m
+      const double alpha = k / (1.0 - k);
+      store(float{}, alpha, alpha * std::exp(20.0), win);
+    }
+  INFO("windows: " << win.sections << " float sections, " << win.inexact << " with q - b0 inexact ("
+                   << win.nearest_up << " rounding up to nearest), " << win.above << " above 1 at DC");
+  CHECK(win.inexact > 0);
+  CHECK(win.nearest_up > 0);
+  CHECK(win.q_inexact == 0);
+  CHECK(win.above == 0);
+  // Over the fit's range (alpha from 1e-4 to e^5, beta / alpha from e^0.1 to e^20), float
+  // and double.
+  Count all;
+  for (const double lr : {0.1, 0.5, 2.0, 5.0, 10.0, 20.0})
+    for (int j = 0; j < 20000; ++j) {
+      const double alpha = 1e-4 * std::pow(std::exp(5.0) / 1e-4, (j + 0.5) / 20000.0);
+      store(float{}, alpha, alpha * std::exp(lr), all);
+      store(double{}, alpha, alpha * std::exp(lr), all);
+    }
+  INFO("range: " << all.sections << " sections, " << all.inexact << " with q - b0 inexact");
+  CHECK(all.q_inexact == 0);
+  CHECK(all.above == 0);
+}
+
 TEST_CASE("FdnTail: a DC load decays even with one loss section", "[fdn]") {
   // configure() accepts sections = 1. Its fit misses the band, but the floor still holds: a
   // load at DC (every line driven with a constant) loses at least 60 dB in a second (the

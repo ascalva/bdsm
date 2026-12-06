@@ -208,9 +208,8 @@ T sub_down(T a, T b) noexcept {
   return err < T(0) ? std::nextafter(s, -std::numeric_limits<T>::infinity()) : s;
 }
 
-// One section in T whose DC gain (b0 + b1) / (1 - p) is at most 1 in the stored numbers:
-// p and q = 1 - p both exact in T (whichever lies in [0.5, 2] is rounded, the other is its
-// complement, exact by Sterbenz's lemma), b0 rounded, b1 = q - b0 rounded down.
+// fdn::store_shelf: one section in T whose DC gain (b0 + b1) / (1 - p) is at most 1 in the
+// stored numbers (the header says when q - b0 rounds).
 template <class T>
 void store_section(const fdn::ShelfCoeffs& sc, T& b0, T& b1, T& p) noexcept {
   T q;
@@ -338,6 +337,13 @@ double loss_model(const LossFit& f, double w) noexcept {
 ShelfCoeffs shelf_coeffs(double alpha, double beta) noexcept {
   const double k = alpha / (1.0 + alpha), ib = 1.0 / beta;
   return {k * (1.0 + ib), k * (1.0 - ib), (1.0 - alpha) / (1.0 + alpha)};
+}
+
+void store_shelf(const ShelfCoeffs& sc, float& b0, float& b1, float& p) noexcept {
+  store_section(sc, b0, b1, p);
+}
+void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexcept {
+  store_section(sc, b0, b1, p);
 }
 
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
@@ -544,7 +550,7 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
         store_[k][i] = mu_[k][i] = dc_[k][i] = 0.0;
         continue;
       }
-      store_section(fdn::shelf_coeffs(fits[i].pole[k], fits[i].zero[k]), b0_[k][i], b1_[k][i], p_[k][i]);
+      fdn::store_shelf(fdn::shelf_coeffs(fits[i].pole[k], fits[i].zero[k]), b0_[k][i], b1_[k][i], p_[k][i]);
       // Storage and dissipation weights of the section as stored (DC gain 1, or below 1 by
       // an ulp of b1 where T cannot hold 1 - p - b0).
       const double b0 = static_cast<double>(b0_[k][i]), pk = static_cast<double>(p_[k][i]);

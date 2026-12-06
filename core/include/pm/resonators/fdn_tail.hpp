@@ -47,8 +47,8 @@
 // and dissipates mu (z - (1 - b0) x)^2 per step, mu = (p + b0) / (1 - b0) > 0: the
 // dissipation form vanishes on the DC steady state, which fixes P. beta -> infinity gives
 // the plain bilinear lowpass (zero at Nyquist, P = 2 / (1 - p^2), mu = 1). Stored in T, p
-// and 1 - p are both exact and b1 is 1 - p - b0 rounded down: the stored DC gain is 1 or
-// just below, never above.
+// and 1 - p are both exact and b1 is 1 - p - b0 rounded down (fdn::store_shelf): the stored
+// DC gain is 1 or just below, never above.
 //
 // Energy (state in sqrt(W): a drive u = sqrt(R) vbar carries power u^2):
 //
@@ -136,6 +136,17 @@ struct ShelfCoeffs {
   double b0 = 1.0, b1 = 0.0, p = 0.0;
 };
 ShelfCoeffs shelf_coeffs(double alpha, double beta) noexcept;
+
+/// The section as FdnTail stores it in T, with a DC gain (b0 + b1) / (1 - p) of at most 1
+/// in the stored numbers: p and q = 1 - p both exact (whichever lies in [0.5, 2] is rounded,
+/// the other is its complement, exact by Sterbenz's lemma), b0 rounded to nearest, and
+/// b1 = q - b0 rounded down. That difference is exact for b0 / 2 <= q <= 2 b0 (Sterbenz)
+/// and for q < b0 / 2 (then p >= 0.5, so q is a multiple of 2^-24 in float, 2^-53 in
+/// double, and b0 <= 1). q > 2 b0 takes a section close to a plain lowpass whose q the
+/// rounding of p moves past 2 b0 (for the fit's beta <= e^20 alpha, only in float): then
+/// q - b0 rounds where it crosses a power of two, and it must round down.
+void store_shelf(const ShelfCoeffs& sc, float& b0, float& b1, float& p) noexcept;
+void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexcept;
 
 /// Line lengths: distinct primes around total / 16 (1 +- spread, jittered and ordered by
 /// the seed) whose sum is total to within kLengthSlack samples (an odd total is missed by at
