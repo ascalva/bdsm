@@ -171,6 +171,10 @@ heard at two virtual mics.
     horizontal-like mode barely couples at $f_1$.
   - Cost: the 32-line FDN costs 2.9 times the 16-line one, the radiation 2.3% of a core;
     neither is vectorized for it yet (A5). Splitting the radiation's sums did not help.
+  - I6's sparse first pass is not measured: one line per element gives 32 first echoes, 3-8 ms
+    after the drive, where 16 lines gave 16; a struck key's drive lasts the whole note, which
+    smears them. An echo-density measure, and an allpass per line if it is audible, are left
+    for listening.
   - ADR-0002's text still carries the draft's numbers (182 modes, 377 kg/s, 4.2's and 4.4's
     tables) and 5.7's "16 lines per axis"; amending it is yours. 9.2 item 2's M2 regression
     stays untested (A1's open item), and 9.2 item 5 is T9 itself (A7).
