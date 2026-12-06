@@ -86,9 +86,11 @@ The board's diffuse field above its modal bank as a standalone resonator (ADR-00
   storage weight made the energy and the audit NaN) (6bc5957); `configure` refuses a network
   whose loss fit `fit_loss` refuses (the least subnormal eta, a subnormal `fit_lo_hz`: NaN
   coefficients) (6a180fe, 2f3e865). The review's surviving mutants F5, F7, F8 and F11 now
-  fail tests, and so do the third round's M1 and M3-M6; M2 (a NaN cost kept as NaN) is
-  equivalent: a cost is NaN only through the targets, and then no start's is finite.
-- **Tests.** `test_fdn_tail` (24 cases, plus the hidden `[fdn-measure]`): line lengths
+  fail tests, and so do the third round's M1 to M6 and N1 (equal costs replace). M2 is not
+  equivalent, as 2f3e865's message says: the model also makes a cost NaN (the corner weight
+  overflows for a pole below $e^{-354.9}$ where $\tan^2(w_{lo}/2)$ has underflowed: $0\cdot\infty$),
+  which only direct `fit_loss` calls reach; a fourth-round test pins both.
+- **Tests.** `test_fdn_tail` (25 cases, plus the hidden `[fdn-measure]`): line lengths
   (distinct primes; ok only within 2 samples, 0 refused and 0 wrong over every 7th board
   total from 4000 to 20000 at 3 spreads and 4 seeds); the stand-in's delay, taps and
   refusals; per-pass attenuation within the tolerance + 0.1% at 201 band frequencies, at

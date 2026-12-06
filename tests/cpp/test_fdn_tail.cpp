@@ -716,6 +716,40 @@ TEST_CASE("FdnTail fit_loss: where no start has a finite cost the design still k
   }
 }
 
+TEST_CASE("FdnTail fit_loss: a finite cost replaces a NaN one; with no finite cost the first start stays",
+          "[fdn]") {
+  // A start's NaN cost is kept as +inf, so a later finite one replaces it; kept as NaN, the
+  // first start would stay whatever followed (nothing compares below NaN). The model makes a
+  // cost NaN, not only the targets: the corner weight exp(-2 ln alpha) overflows for a pole
+  // below e^-354.9, and where tan^2(w_lo / 2) has underflowed to 0 the product is 0 * inf.
+  // Here the plain-lowpass spreads 0.3 and 0.6 put the first pole there (NaN costs) and 1.0
+  // and 2.0 do not. Only direct fit_loss calls reach such inputs; configure() keeps c below
+  // about 1e9 and its starting poles above e^-22.
+  {
+    pm::fdn::LossFit fit;
+    REQUIRE(pm::fdn::fit_loss(1e154, 0.0, 1e-163, 1.0, 2, fit) == pm::Status::ok);
+    INFO("gain " << fit.gain << ", max_rel_error " << fit.max_rel_error << ", poles " << fit.pole[0] << ", "
+                 << fit.pole[1]);
+    CHECK(std::isfinite(fit.max_rel_error));
+  }
+  // Equal costs do not replace. Where no start's cost is finite (c 1.7e-198: the squared
+  // residuals overflow), the design is the first start, clamped: plain lowpass sections with
+  // every zero e^20 above its pole. If ties replaced, the last start (zeros released a factor
+  // 4 above their poles) would be the design.
+  {
+    const double fs = 48000.0;
+    const double wf = 2 * kPi * 375 / fs, wl = 2 * kPi * 1000 / fs, wh = 2 * kPi * 16000 / fs;
+    pm::fdn::LossFit fit;
+    REQUIRE(pm::fdn::fit_loss(1.735e-198, wf, wl, wh, 3, fit) == pm::Status::ok);
+    REQUIRE(fit.sections == 3);
+    for (int k = 0; k < fit.sections; ++k) {
+      const double ratio = fit.zero[k] / fit.pole[k];
+      INFO("section " << k << ": pole " << fit.pole[k] << ", zero " << fit.zero[k] << ", ratio " << ratio);
+      CHECK(std::fabs(ratio / std::exp(20.0) - 1.0) < 1e-12);
+    }
+  }
+}
+
 TEST_CASE("FdnTail configure: a floor target below e^-50 gives a network that passes at most it", "[fdn]") {
   // configure() accepts loss_factor up to 1 and any floor below Nyquist. With eta 1 and a
   // 5 kHz floor every line's floor target lies below e^-50 (c w_floor 93-165 at 48 kHz); with
