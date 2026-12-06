@@ -1,0 +1,252 @@
+#pragma once
+// Dampers (ADR-0002 Q3, B5, B8-B11, B14, B15): data and wiring, no damper physics of their own.
+//
+// The physics is the generic dashpot of CBString (cb_string.hpp): e_d = -c fbar_d on an interior
+// port whose weights are the mode shapes averaged over the felt's span (set_span_port),
+// eliminated inside the string's hybrid relation. This file only wires data to it:
+//   - the per-key table (DamperKeySpec, default_piano_damper: placeholders, every column a
+//     parameter): felt position 0.12-0.14 L, felt width 0.015 m, a damped T60 from 0.5 s at A0
+//     to 0.1 s at F6, and no damper from F#6 (MIDI 90-108, B14);
+//   - damper_c_for_t60, the full coefficient c of a string from the table's T60;
+//   - DamperDriver, which takes the control layer's engagement (ControlFrame::engagement, the
+//     data-driven pedal map of core/control: sustain with the half-pedal curve, the sostenuto,
+//     the release-velocity ramp) to c = engagement x c_full per string. Tier B: a change is
+//     staged at a control tick through the Cluster's host update service, whose commit hook sets
+//     the string's dashpot (Z_s, G and Y change together at the update), and holds until the next
+//     tick; the lift at a note-on is applied at the note-on sample (B5, lift_now).
+// Nothing here is piano-specific engine code (DESIGN.md "Piano assembly", B15): a damper is a list
+// of (string, c_full) pairs, and a drum's hand damping or M6's damping patch would be another.
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "pm/config.hpp"
+#include "pm/control/control_layer.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/arena.hpp"
+
+namespace pm {
+
+/// One key's damper (ADR-0002 Q3's table columns; placeholders, all parameters).
+struct DamperKeySpec {
+  bool has_damper = true;  ///< has_damper (false from F#6, B14)
+  double position = 0.12;  ///< damper_pos: felt centre, fraction of L
+  double width_m = 0.015;  ///< damper_width_m: felt span along the string [m]
+  /// damper_t60_s: damped T60 of partial 1 [s] in the per-mode reading (damper_c_for_t60).
+  double t60_s = 0.5;
+  /// The felt's weights scaled for the trapezoidal rule (warp_compensate_port): the damped
+  /// partials then decay as the continuous damped string's (ADR-0002 step A3's measurement; with
+  /// false, the plain span weights, the upper partials of the treble decay up to 2.9 times too
+  /// slowly).
+  bool compensate_warping = true;
+};
+
+/// The placeholder table: position from 0.12 L at A0 (21) to 0.14 L at F6 (89), linear in the
+/// note; width 0.015 m; T60 geometric from 0.5 s at A0 to 0.1 s at F6, 0.5 (0.2)^((note - 21) /
+/// 68); no damper from F#6 (90). Notes are clamped into 21..108.
+DamperKeySpec default_piano_damper(int midi_note) noexcept;
+
+/// The full damper coefficient c [kg/s] of a string: partial 1's decay rate in the per-mode
+/// reading, sigma_1 + c w_1^2 / (2 m) with m = mu L / 2 and w_1 the span-averaged weight of mode 1
+/// at `position` over width_m (set_span_port), equals ln(1000) / t60_s. 0 when the string's own
+/// decay is already that fast; 0 for a t60_s that is not finite and positive or a span that does
+/// not fit inside the string. (The real damped string's partial 1 decays at another rate: the
+/// dashpot is not diagonal; ADR-0002 Q3 quotes how far.)
+double damper_c_for_t60(const StringPhysics& s, double position, double width_m, double t60_s) noexcept;
+
+/// Make interior port `port` of a configured string the damper felt of `spec`: span weights
+/// (set_span_port, which re-prepares the string; scaled by warp_compensate_port when
+/// spec.compensate_warping), the dashpot on it, and its coefficient at
+/// c_full_kg_s (engaged, as ControlLayer::reset() leaves every damper). Before Cluster::prepare.
+/// invalid_argument for a spec without a damper, a port out of range or a span that does not
+/// fit; the string's prepare() status otherwise.
+template <class T>
+Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, const DamperKeySpec& spec,
+                        double c_full_kg_s) noexcept {
+  if (!spec.has_damper || !(c_full_kg_s >= 0.0) || !std::isfinite(c_full_kg_s))
+    return Status::invalid_argument;
+  if (Status st = str.set_dashpot_port(port); st != Status::ok) return st;
+  if (Status st = set_span_port(str, s, port, spec.position, spec.width_m); st != Status::ok) {
+    (void)str.set_dashpot_port(-1);
+    return st;
+  }
+  if (spec.compensate_warping) {
+    warp_compensate_port(str.bank(), port);
+    if (Status st = str.prepare(); st != Status::ok) return st;
+  }
+  return str.set_dashpot(c_full_kg_s);  // the eliminated Z, G and Y at c
+}
+
+/// Drives the dashpots of a Cluster's strings from the control layer's damper engagement (see
+/// the header comment). Damper d acts on the strings added with add_string(d, ...); engagement e
+/// in [0, 1] (0 lifted, 1 resting) gives each of them c = e c_full. The driver owns the cluster's
+/// commit hook while attached.
+///
+/// Real time: init and add_string run off the audio thread; on_tick, set_engagement, lift_now
+/// and the hook are allocation-free and PM_NONBLOCKING.
+template <class T>
+class DamperDriver {
+ public:
+  DamperDriver() noexcept = default;
+  DamperDriver(const DamperDriver&) = delete;
+  DamperDriver& operator=(const DamperDriver&) = delete;
+
+  /// Arena bytes init needs for a cluster of `strings` strings and `dampers` dampers.
+  static std::size_t required_bytes(int strings, int dampers) noexcept {
+    const auto s = static_cast<std::size_t>(strings > 0 ? strings : 0);
+    const auto d = static_cast<std::size_t>(dampers > 0 ? dampers : 0);
+    return Arena::bytes_for<CBString<T>*>(s) + 3 * Arena::bytes_for<double>(s) + Arena::bytes_for<int>(s) +
+           Arena::bytes_for<int>(d) + Arena::bytes_for<double>(d);
+  }
+
+  /// Carve the tables for `strings` cluster strings (the cluster's string capacity, or more) and
+  /// `dampers` dampers, every damper engaged and empty. invalid_argument for a negative count;
+  /// out_of_memory if the arena is full (the driver is then empty).
+  Status init(Arena& arena, Cluster<T>& cluster, int strings, int dampers) noexcept {
+    reset();
+    if (strings < 0 || dampers < 0) return Status::invalid_argument;
+    const auto s = static_cast<std::size_t>(strings);
+    const auto d = static_cast<std::size_t>(dampers);
+    str_ = arena.alloc<CBString<T>*>(s);
+    c_full_ = arena.alloc<double>(s);
+    target_ = arena.alloc<double>(s);
+    applied_ = arena.alloc<double>(s);
+    next_ = arena.alloc<int>(s);
+    first_ = arena.alloc<int>(d);
+    engagement_ = arena.alloc<double>(d);
+    if (arena.failed()) {
+      reset();
+      return Status::out_of_memory;
+    }
+    for (std::size_t i = 0; i < s; ++i) {
+      str_[i] = nullptr;
+      next_[i] = -1;
+    }
+    for (std::size_t i = 0; i < d; ++i) {
+      first_[i] = -1;
+      engagement_[i] = 1.0;
+    }
+    cluster_ = &cluster;
+    n_strings_ = strings;
+    n_dampers_ = dampers;
+    return Status::ok;
+  }
+
+  /// Damper `damper` acts on cluster string `string` (the CBString str, configured with a dashpot
+  /// port: configure_damper) with full coefficient c_full_kg_s >= 0. The string's dashpot is set
+  /// to the damper's current engagement times c_full. Off the audio thread, before
+  /// Cluster::prepare(). invalid_argument for an index out of range, a string added before, a
+  /// string without a dashpot port or a bad c_full.
+  Status add_string(int damper, int string, CBString<T>* str, double c_full_kg_s) noexcept {
+    if (damper < 0 || damper >= n_dampers_ || string < 0 || string >= n_strings_ || str == nullptr)
+      return Status::invalid_argument;
+    const auto si = static_cast<std::size_t>(string);
+    if (str_[si] != nullptr || str->dashpot_port() < 0 || !(c_full_kg_s >= 0.0) ||
+        !std::isfinite(c_full_kg_s))
+      return Status::invalid_argument;
+    const double c = engagement_[static_cast<std::size_t>(damper)] * c_full_kg_s;
+    if (Status st = str->set_dashpot(c); st != Status::ok) return st;
+    str_[si] = str;
+    c_full_[si] = c_full_kg_s;
+    target_[si] = c;
+    applied_[si] = c;
+    next_[si] = first_[static_cast<std::size_t>(damper)];
+    first_[static_cast<std::size_t>(damper)] = string;
+    return Status::ok;
+  }
+
+  /// Install the commit hook on the cluster (it replaces any other hook).
+  void attach() noexcept { cluster_->set_string_commit_hook(&DamperDriver::commit, this); }
+
+  /// Tier B (ADR-0002 Q3): take a control frame's engagements. Each damper whose engagement
+  /// differs from the driver's stages its strings' new c for the next control tick (the frame's
+  /// own: a ControlLayer emits it before its sample is rendered). The comparison is with the
+  /// driver's state, not ControlFrame::changed, so a lift_now between two equal frames is
+  /// undone. O(dampers + strings changed).
+  void on_tick(const ControlFrame& f) noexcept PM_NONBLOCKING {
+    const int n = f.num_dampers < n_dampers_ ? f.num_dampers : n_dampers_;
+    for (int d = 0; d < n; ++d) (void)set_engagement(d, f.engagement[d]);
+  }
+
+  /// Stage damper d's engagement e (clamped into [0, 1]) for the next host update: c = e c_full
+  /// for each of its strings whose c changes. Returns the strings staged (0 if nothing changed or
+  /// d is out of range).
+  int set_engagement(int damper, double e) noexcept PM_NONBLOCKING {
+    if (damper < 0 || damper >= n_dampers_ || !(e == e)) return 0;
+    e = e < 0.0 ? 0.0 : (e > 1.0 ? 1.0 : e);
+    const auto du = static_cast<std::size_t>(damper);
+    if (e == engagement_[du]) return 0;
+    engagement_[du] = e;
+    int staged = 0;
+    for (int s = first_[du]; s >= 0; s = next_[static_cast<std::size_t>(s)]) {
+      const auto si = static_cast<std::size_t>(s);
+      const double c = e * c_full_[si];
+      target_[si] = c;  // a string staged before with another target keeps its stage
+      if (c == applied_[si]) continue;
+      if (cluster_->stage_string_update(s) == Status::ok) ++staged;
+    }
+    return staged;
+  }
+
+  /// B5: lift damper d now (engagement 0) and apply the host update at once, at the note-on
+  /// sample, before the hammer is thrown. Every other staged change is applied with it. The
+  /// status of Cluster::apply_host_updates (ok if nothing changed).
+  Status lift_now(int damper) noexcept PM_NONBLOCKING {
+    (void)set_engagement(damper, 0.0);
+    return cluster_->apply_host_updates();
+  }
+
+  [[nodiscard]] int dampers() const noexcept { return n_dampers_; }
+  /// Damper d's engagement as last set (1 after init).
+  [[nodiscard]] double engagement(int damper) const noexcept {
+    return (damper >= 0 && damper < n_dampers_) ? engagement_[static_cast<std::size_t>(damper)] : 1.0;
+  }
+  /// String s's full coefficient and the coefficient its last commit applied [kg/s] (0 for a
+  /// string no damper drives).
+  [[nodiscard]] double full(int string) const noexcept {
+    return driven(string) ? c_full_[static_cast<std::size_t>(string)] : 0.0;
+  }
+  [[nodiscard]] double applied(int string) const noexcept {
+    return driven(string) ? applied_[static_cast<std::size_t>(string)] : 0.0;
+  }
+  /// Commits the hook made (each sets one string's dashpot).
+  [[nodiscard]] std::uint64_t commits() const noexcept { return commits_; }
+
+  /// The commit hook: string s's dashpot takes its target c (strings no damper drives are left
+  /// as they are).
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<DamperDriver*>(ctx);
+    if (!self->driven(s)) return;
+    const auto si = static_cast<std::size_t>(s);
+    if (self->str_[si]->set_dashpot(self->target_[si]) == Status::ok) self->applied_[si] = self->target_[si];
+    ++self->commits_;
+  }
+
+ private:
+  [[nodiscard]] bool driven(int s) const noexcept {
+    return s >= 0 && s < n_strings_ && str_[static_cast<std::size_t>(s)] != nullptr;
+  }
+  void reset() noexcept {
+    cluster_ = nullptr;
+    n_strings_ = n_dampers_ = 0;
+    commits_ = 0;
+    str_ = {};
+    c_full_ = target_ = applied_ = engagement_ = {};
+    next_ = first_ = {};
+  }
+
+  Cluster<T>* cluster_ = nullptr;
+  int n_strings_ = 0;
+  int n_dampers_ = 0;
+  std::uint64_t commits_ = 0;
+  std::span<CBString<T>*> str_;
+  std::span<double> c_full_, target_, applied_;
+  std::span<int> next_;
+  std::span<int> first_;
+  std::span<double> engagement_;
+};
+
+}  // namespace pm

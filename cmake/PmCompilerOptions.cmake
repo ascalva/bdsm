@@ -18,7 +18,8 @@ else()
     -Wimplicit-fallthrough -Wnull-dereference -Wdouble-promotion)
   # Clang 20+: check PM_NONBLOCKING ([[clang::nonblocking]]) at compile time, in every
   # instantiation a target compiles (allocation, static locals, locks, calls to functions
-  # not known to be nonblocking). -Wall does not enable it; PM_WERROR makes it an error.
+  # not known to be nonblocking). -Wall does not enable it; PM_WERROR makes it an error, and
+  # the tests (tests/cpp/CMakeLists.txt) make it one in every build.
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     check_cxx_compiler_flag(-Wfunction-effects PM_HAS_WFUNCTION_EFFECTS)
     if(PM_HAS_WFUNCTION_EFFECTS)

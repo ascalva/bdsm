@@ -12,6 +12,7 @@ endif()
 add_library(pm_core STATIC
   src/board_standin.cpp
   src/case_bank.cpp
+  src/dampers.cpp
   src/engine.cpp
   src/fdn_tail.cpp
   src/mode_design.cpp

@@ -87,6 +87,9 @@ struct ClusterAudit {
   /// high band): the sum over banks, in bank order, of BankStepAudit::element_dissipated, each
   /// T sum_i u_i^2 over that bank's element drives.
   double high_band_dissipated = 0.0;
+  /// The strings' dashpots' part of `dissipated` (ADR-0002 Q3): the sum over strings with an
+  /// engaged dashpot, in string order, of T c fbar_d^2 >= 0 (CBString::dashpot_dissipation).
+  double damper_dissipated = 0.0;
   /// Stored energy a host update at the start of this step changed (ADR-0002 3.6): the sum over
   /// the strings it committed of their energy after minus before the commit, so that
   /// E(k+1) - E(k) = ext_work - dissipated + parametric_work. A change of Z_s alone (a damper, the
@@ -267,6 +270,7 @@ class Cluster {
     const auto mx = max4(P, J, C, H);
     banks_ = arena.alloc<ModalBank<T>*>(B);
     strings_ = arena.alloc<StringSlot>(S);
+    dslots_ = arena.alloc<DashSlot>(S);
     runs_ = arena.alloc<RunSlot>(S);
     ports_ = arena.alloc<PortSlot>(P);
     junctions_ = arena.alloc<JunctionSlot>(J);
@@ -463,6 +467,11 @@ class Cluster {
     for (int s = 0; s < n_strings_; ++s) {
       if (Status st = strings_[static_cast<std::size_t>(s)].s->prepare(); st != Status::ok) return st;
     }
+    for (int p = 0; p < n_ports_; ++p) {  // a dashpot's port is eliminated inside its string
+      const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+      if (ps.kind == 1 && strings_[static_cast<std::size_t>(ps.owner)].s->dashpot_port() == ps.port)
+        return Status::invalid_argument;
+    }
     clear_staged();  // every string's Z now comes from its own prepare()
     if (Status st = build_hosts(); st != Status::ok) return st;
     build_gross_ports();
@@ -497,11 +506,16 @@ class Cluster {
   /// step constants match z at that same update (A3's dashpot changes Z_s with G and the
   /// interior Y; a lone Z_s change would act as a boundary mass T dZ, which T3 sees). Z_s is no
   /// stored-energy constant: the change does no parametric work (audit parametric_work).
-  /// Staging again before the update replaces the value. not_ready unless prepared();
+  /// Staging rules for one string before an update (ADR-0002 step A3 settled them): the request
+  /// made last decides Z, and a staged hook is never dropped. A value staged again replaces the
+  /// value; a value staged after stage_string_update keeps the hook, which runs first at the
+  /// update, and then z replaces the Z the hook left; stage_string_update after a value drops
+  /// the value (Z then comes from the string after its hook). not_ready unless prepared();
   /// invalid_argument, staging nothing, for a bad index or z. Real-time safe, O(1).
   Status set_string_impedance(int s, double z_kg_s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
-    if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s)) return Status::invalid_argument;
+    if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s))
+      return Status::invalid_argument;
     stage(s, kStagedValue);
     pend_z_[static_cast<std::size_t>(s)] = z_kg_s;
     return Status::ok;
@@ -510,7 +524,9 @@ class Cluster {
   /// Stage a change of string s's constants: at the next host update the commit hook runs for s
   /// (without a hook, nothing does), then its Z is read from the string. The stored-energy change
   /// the hook makes is the update's parametric work (0 for a loss-only change such as a damper's;
-  /// tension moves it). Same errors as set_string_impedance.
+  /// tension moves it). Staged again before the update, the hook still runs once; staged after
+  /// set_string_impedance, it drops that value (set_string_impedance's staging rules). Same
+  /// errors as set_string_impedance.
   Status stage_string_update(int s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (s < 0 || s >= n_strings_) return Status::invalid_argument;
@@ -906,6 +922,7 @@ class Cluster {
     const auto bp = static_cast<std::size_t>(kMaxBankPorts);
     s.template add<ModalBank<T>*>(B);
     s.template add<StringSlot>(S);
+    s.template add<DashSlot>(S);
     s.template add<RunSlot>(S);  // at most one run per string
     s.template add<PortSlot>(P);
     s.template add<JunctionSlot>(J);
@@ -971,13 +988,22 @@ class Cluster {
     CBBoundary* bd = nullptr;
     const double* G = nullptr;
   };
+  // A string's dashpot as the step sees it (dslots_, by string; apart from StringSlot so that the
+  // step of a run without an engaged dashpot reads none of it): the dashpot while engaged
+  // (CBString: c > 0), else nullptr, and the bank's Y0 row of its port. Set by prepare() and by
+  // each host update that commits the string (sync_dashpot).
+  struct DashSlot {
+    CBDashpot* dash = nullptr;
+    const double* yd = nullptr;
+  };
   /// Consecutive strings on consecutive segments of one StringLayout, with one port count.
   struct RunSlot {
     StringLayout<T>* layout = nullptr;
     int first_string = 0;
     int count = 0;
     int first_segment = 0;
-    int ports = 1;  // interior ports + beta, 1..StringLayout::kMaxPorts
+    int ports = 1;    // interior ports + beta, 1..StringLayout::kMaxPorts
+    int engaged = 0;  // its strings with an engaged dashpot (sync_dashpot)
   };
   struct PortSlot {
     std::uint8_t kind = 0;  // 0 bank, 1 string
@@ -1010,19 +1036,21 @@ class Cluster {
     // Rows [first, first + loaded) carry strings (Z_H > 0), the rest none (Z_H = 0: junction
     // ports, or strings of weight 0); each part in bank-port order (build_hosts).
     int loaded = 0;
-    int updates = 0;          // incremental updates (changed rows) since its factor was built
-    double min_pivot = 1.0;   // smallest pivot of its factor (1: no loaded rows)
+    int updates = 0;         // incremental updates (changed rows) since its factor was built
+    double min_pivot = 1.0;  // smallest pivot of its factor (1: no loaded rows)
     // Yc's entries among the block's solver ports may have changed at the current host update
     // (apply_host_updates): a string on one of its rows was committed (its G and interior Y0,
     // which may change with its Z or alone, enter every entry between its ports and the
     // block's), whether or not M Y_H changed; or every block was built.
     bool changed = false;
   };
-  // Staged host updates (pend_kind_): a value (set_string_impedance), the commit hook
-  // (stage_string_update), committed at the current update.
+  // Staged host updates (pend_kind_), flags: the commit hook is pending (stage_string_update;
+  // staging a value later keeps it), Z comes from the staged value (set_string_impedance was
+  // the last request; stage_string_update clears it); or committed at the current update.
   static constexpr std::uint8_t kStagedValue = 1;
   static constexpr std::uint8_t kStagedHook = 2;
-  static constexpr std::uint8_t kCommitted = 3;
+  static constexpr std::uint8_t kStagedBoth = 3;  // kStagedHook and kStagedValue
+  static constexpr std::uint8_t kCommitted = 4;
   // Contact Schur validity (cvalid_): the whole row and column are stored up to date; the
   // diagonal is.
   static constexpr std::uint8_t kRowValid = 1;
@@ -1081,7 +1109,7 @@ class Cluster {
     } else if (a.kind == 1 && b.kind == 1) {
       const StringSlot& sa = strings_[static_cast<std::size_t>(a.owner)];
       const StringSlot& sb = strings_[static_cast<std::size_t>(b.owner)];
-      if (a.owner == b.owner) y = sa.s->bank().Y0(a.port, b.port);
+      if (a.owner == b.owner) y = sa.s->Y(a.port, b.port);  // the dashpot's Y' when engaged
       if (sa.hidx >= 0 && sb.hidx >= 0)
         y = fmadd(sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w, sb.s->G(b.port), y);
     } else {
@@ -1291,10 +1319,16 @@ class Cluster {
   // ---- host update service (ADR-0002 3.7, step A2)
 
   // Staged strings are listed in request order (pend_list_) and marked (pend_kind_).
+  // A value keeps a pending hook and becomes the Z source; a hook makes the string's own Z the
+  // source again (the hook-then-value semantics, ADR-0002 step A3).
   void stage(int s, std::uint8_t kind) noexcept PM_NONBLOCKING {
     std::uint8_t& k = pend_kind_[static_cast<std::size_t>(s)];
     if (k == 0) pend_list_[static_cast<std::size_t>(n_pend_++)] = s;
-    k = kind;
+    k = kind == kStagedValue ? (has(k, kStagedHook) ? kStagedBoth : kStagedValue) : kStagedHook;
+  }
+  // Whether staging flags k hold flag f.
+  static constexpr bool has(std::uint8_t k, std::uint8_t f) noexcept {
+    return (static_cast<unsigned>(k) & static_cast<unsigned>(f)) != 0U;
   }
   // Drop every staged change (prepare(): each string's Z then comes from its own constants).
   void clear_staged() noexcept {
@@ -1328,7 +1362,7 @@ class Cluster {
     int m = 0;
     for (int s = 0; s < n_strings_ && m < n; ++s) {
       const std::uint8_t k = pend_kind_[static_cast<std::size_t>(s)];
-      if (k == kStagedValue || k == kStagedHook) list[m++] = s;
+      if (k != 0 && k != kCommitted) list[m++] = s;
     }
   }
 
@@ -1378,12 +1412,16 @@ class Cluster {
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       [[maybe_unused]] double e0 = 0.0;
       if constexpr (Audit) e0 = ss.s->energy();
-      if (kind == kStagedHook && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
-      const double z = kind == kStagedValue ? pend_z_[static_cast<std::size_t>(s)] : ss.s->Z();
+      // The hook is never dropped (it runs whenever one was staged); Z is the value staged last
+      // when the last request was set_string_impedance, else the string's Z after its hook.
+      if (has(kind, kStagedHook) && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
+      const double z = has(kind, kStagedValue) ? pend_z_[static_cast<std::size_t>(s)] : ss.s->Z();
+      if (has(kind, kStagedHook)) sync_dashpot(s);  // the hook may have engaged or lifted its dashpot
       kind = kCommitted;
       n_committed_ = i + 1;
       if (!(z > 0.0) || !std::isfinite(z)) {  // drop the rest; the cluster is unprepared
-        for (int r = i + 1; r < n; ++r) pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(r)])] = 0;
+        for (int r = i + 1; r < n; ++r)
+          pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(r)])] = 0;
         return Status::unstable;
       }
       ss.s->bd_->Z = z;
@@ -1470,19 +1508,20 @@ class Cluster {
         done = true;
         for (int t = 0; t < k && done; ++t) {
           double den = 1.0;
-          done = host_rank_one_update(blk, ld, n, wrow_[static_cast<std::size_t>(t)], dz[t], kHostMinDenominator,
-                                      V, den);
+          done = host_rank_one_update(blk, ld, n, wrow_[static_cast<std::size_t>(t)], dz[t],
+                                      kHostMinDenominator, V, den);
           rep.min_denominator = std::fmin(rep.min_denominator, den);
         }
         if (done) rep.rank_one_rows += k;
       } else if (m == HostUpdateMethod::woodbury) {
         double pivot = 1.0;
-        done = host_woodbury_update(blk, ld, n, wrow_.data(), dz, k, kHostMinDenominator, U, V, G, L, hv, cc, neg,
-                                    pivot);
+        done = host_woodbury_update(blk, ld, n, wrow_.data(), dz, k, kHostMinDenominator, U, V, G, L, hv, cc,
+                                    neg, pivot);
         rep.min_denominator = std::fmin(rep.min_denominator, pivot);
         if (done) rep.woodbury_rows += k;
       }
-      for (int t = 0; t < k; ++t) ZH_[static_cast<std::size_t>(f + wrow_[static_cast<std::size_t>(t)])] = zn[t];
+      for (int t = 0; t < k; ++t)
+        ZH_[static_cast<std::size_t>(f + wrow_[static_cast<std::size_t>(t)])] = zn[t];
       if (done) {
         hs.updates += k;
         continue;
@@ -1619,6 +1658,7 @@ class Cluster {
       ss.pi = ss.s->interior_ports();
       ss.bd = ss.s->bd_;
       ss.G = ss.s->G_.data();
+      dslots_[static_cast<std::size_t>(s)] = DashSlot{};
       StringLayout<T>* layout = ss.s->layout();
       const int ports = ss.pi + 1;
       if (!runs_enabled_ || layout == nullptr || ports > StringLayout<T>::kMaxPorts || !layout->holds(*ss.s))
@@ -1636,6 +1676,7 @@ class Cluster {
       runs_[static_cast<std::size_t>(n_runs_)] = RunSlot{layout, s, 1, seg, ports};
       ss.run = n_runs_++;
     }
+    for (int s = 0; s < n_strings_; ++s) sync_dashpot(s);
   }
 
   // The fallback's gross-work lower bound counts the bank ports whose effort is the solver's
@@ -1751,6 +1792,25 @@ class Cluster {
     for (int i = 0; i < n; ++i) d[i] = fmadd(a[i], r, d[i]);
   }
 
+  // String s's dashpot as the step sees it (DashSlot), and its run's count of engaged dashpots.
+  void sync_dashpot(int s) noexcept PM_NONBLOCKING {
+    const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
+    CBDashpot* now = ss.s->dashpot_engaged() ? &ss.s->dash_ : nullptr;
+    if (ss.run >= 0 && (now != nullptr) != (ds.dash != nullptr))
+      runs_[static_cast<std::size_t>(ss.run)].engaged += now != nullptr ? 1 : -1;
+    ds.dash = now;
+    ds.yd = ss.s->dash_.port >= 0 ? ss.s->bank().Y0_row(ss.s->dash_.port) : nullptr;
+  }
+  // String s's engaged dashpot's free terms after its free pass (CBString::hybrid_free's call).
+  void dashpot_free(int s) noexcept PM_NONBLOCKING {
+    const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
+    CBString<T>* str = ss.s;
+    CBString<T>::dashpot_free(*ss.bd, *ds.dash, ss.pi, str->psi_.data(), ds.yd,
+                              str->bank().flow_now(ds.dash->port), str->ftilde_.data());
+  }
+
   // A string's free reaction loads its host port: R0H += w R0, in string order.
   void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
     if (ss.hidx >= 0)
@@ -1761,10 +1821,19 @@ class Cluster {
   // A string's part of the apply phase before its modes move: its boundary velocity change,
   // its reaction (which loads the host port) and its start-of-step boundary velocity. Returns
   // the change delta.
+  // With Dash (a string that may have an engaged dashpot), the dashpot's effort first.
+  template <bool Dash = true>
   double string_reaction_step(int s) noexcept PM_NONBLOCKING {
     StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const double delta = ss.hidx >= 0 ? ss.w * delta_[static_cast<std::size_t>(ss.hidx)] : 0.0;
-    const double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
+    double* e_int = &str_eff_[static_cast<std::size_t>(s) * kMaxBankPorts];
+    // An engaged dashpot's effort (the eliminated port: G' is 0 there, so the reaction below
+    // takes it through Z', R0' and G' alone).
+    if constexpr (Dash) {
+      const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
+      if (ds.dash != nullptr)
+        e_int[ds.dash->port] = CBString<T>::dashpot_effort(*ds.dash, ss.pi, ds.yd, e_int, delta);
+    }
     ss.reaction = CBString<T>::reaction_of(*ss.bd, ss.pi, ss.G, e_int, delta);  // = ss.s->reaction(...)
     if (ss.hidx >= 0) {
       double& eff = bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
@@ -1784,11 +1853,22 @@ class Cluster {
     // Without a pending string effort every interior row of str_ext_ is zero: pass none.
     const double* ext =
         string_ext_pending_ ? &str_ext_[static_cast<std::size_t>(r.first_string) * kMaxBankPorts] : nullptr;
-    constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
     const StringSlot* const slots = &strings_[static_cast<std::size_t>(r.first_string)];
-    const auto done = [this, slots](int i, const CBBoundary&) noexcept PM_NONBLOCKING {
-      add_free_reaction(slots[i]);
-    };
+    if (r.engaged > 0) {
+      const int s0 = r.first_string;
+      run_free_with<Audit>(r, ext, [this, slots, s0](int i, const CBBoundary&) noexcept PM_NONBLOCKING {
+        if (dslots_[static_cast<std::size_t>(s0 + i)].dash != nullptr) dashpot_free(s0 + i);
+        add_free_reaction(slots[i]);
+      });
+    } else {
+      run_free_with<Audit>(r, ext, [this, slots](int i, const CBBoundary&) noexcept PM_NONBLOCKING {
+        add_free_reaction(slots[i]);
+      });
+    }
+  }
+  template <bool Audit, class Done>
+  void run_free_with(const RunSlot& r, const double* ext, Done&& done) noexcept PM_NONBLOCKING {
+    constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
     switch (r.ports) {
       case 1:
         r.layout->template free_run<1, Audit>(r.first_segment, r.count, ext, stride, nullptr, done);
@@ -1808,9 +1888,17 @@ class Cluster {
   template <bool Audit>
   void run_apply(const RunSlot& r) noexcept PM_NONBLOCKING {
     const int s0 = r.first_string;
-    const double* eff = &str_eff_[static_cast<std::size_t>(s0) * kMaxBankPorts];
+    if (r.engaged > 0)
+      run_apply_with<Audit>(
+          r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<true>(s0 + i); });
+    else
+      run_apply_with<Audit>(
+          r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<false>(s0 + i); });
+  }
+  template <bool Audit, class Delta>
+  void run_apply_with(const RunSlot& r, Delta&& delta_of) noexcept PM_NONBLOCKING {
+    const double* eff = &str_eff_[static_cast<std::size_t>(r.first_string) * kMaxBankPorts];
     constexpr auto stride = static_cast<std::size_t>(kMaxBankPorts);
-    const auto delta_of = [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step(s0 + i); };
     switch (r.ports) {
       case 1:
         r.layout->template apply_run<1, Audit>(r.first_segment, r.count, eff, stride, delta_of, nullptr);
@@ -1845,7 +1933,7 @@ class Cluster {
       double* ext = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
       ext[str->beta_port()] = 0.0;
       str->bank().free_pass(ext);
-      str->hybrid_free();
+      str->hybrid_free();  // with an engaged dashpot's free terms (its own state, which a commit syncs)
       add_free_reaction(ss);
       ++s;
     }
@@ -2018,7 +2106,8 @@ class Cluster {
   // diagonal), else evaluated on demand (refresh_solver_blocks): the same number either way.
   [[nodiscard]] double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
     if (n_stale_rows_ == 0)
-      return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) + static_cast<std::size_t>(d)];
+      return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
+                 static_cast<std::size_t>(d)];
     const std::uint8_t vc = cvalid_[static_cast<std::size_t>(c)];
     const bool stored = c == d ? vc != 0 : ((vc | cvalid_[static_cast<std::size_t>(d)]) & kRowValid) != 0;
     return stored ? Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
@@ -2777,6 +2866,7 @@ class Cluster {
     [[maybe_unused]] double dissipated = 0.0;
     [[maybe_unused]] double gross = 0.0;
     [[maybe_unused]] double high_band = 0.0;
+    [[maybe_unused]] double damper = 0.0;
     for (int s = 0; s < n_strings_;) {
       const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       if (ss.run >= 0) {  // a run starts here
@@ -2815,6 +2905,12 @@ class Cluster {
           ss.hidx >= 0 ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port) : 0.0;
       CBString<T>::advance(*ss.bd, vb1);  // = ss.s->advance_boundary(vb1)
       if constexpr (Audit) {
+        const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
+        if (ds.dash != nullptr) {  // the dashpot's T c fbar_d^2, its end flow with psi_d v_b+
+          const double dd = CBString<T>::dashpot_dissipation(*ds.dash, T_, ss.s->flow_end(ds.dash->port));
+          dissipated += dd;
+          damper += dd;
+        }
         gross = fmadd(T_ * std::fabs(ss.reaction), std::fmax(std::fabs(ss.vb0), std::fabs(vb1)), gross);
         // External work at interior ports includes the constraint-mode motion psi * vbar_b.
         double ext_psi = 0.0;
@@ -2900,6 +2996,7 @@ class Cluster {
       audit_.constraint_work = constraint_work;
       audit_.gross_work = gross;
       audit_.high_band_dissipated = high_band;
+      audit_.damper_dissipated = damper;
     }
   }
 
@@ -2926,6 +3023,7 @@ class Cluster {
     audit_ = ClusterAudit{};
     banks_ = {};
     strings_ = {};
+    dslots_ = {};
     runs_ = {};
     ports_ = {};
     junctions_ = {};
@@ -2934,14 +3032,14 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &pend_z_,  &A_,      &W_,      &K_,     &Bc_,
-        &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_, &delta_, &ge_,
-        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,   &F_,     &a_c_,
-        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &pend_z_,  &A_,      &W_,       &K_,     &Bc_,
+        &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_,  &delta_, &ge_,
+        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,    &F_,     &a_c_,
+        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,   &cjac_,  &fz_M_,
         &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_, &wb_};
     for (std::span<double>* s : doubles) *s = {};
-    std::span<int>* const ints[] = {&cidx_,     &cpiv_,     &clive_, &fz_basic_, &fz_rigid_,
-                                    &gport_,    &iscratch_, &hmem_,  &hfirst_,   &wrow_, &pend_list_};
+    std::span<int>* const ints[] = {&cidx_,     &cpiv_, &clive_,  &fz_basic_, &fz_rigid_, &gport_,
+                                    &iscratch_, &hmem_, &hfirst_, &wrow_,     &pend_list_};
     for (std::span<int>* s : ints) *s = {};
     std::span<std::uint8_t>* const bytes[] = {&pend_kind_, &row_dirty_, &cvalid_};
     for (std::span<std::uint8_t>* s : bytes) *s = {};
@@ -2955,15 +3053,15 @@ class Cluster {
   int host_refresh_ = kHostRefreshUpdates;  // set_host_refresh_updates (a testing aid: not reset by init)
   // Host update service: staged strings, the absolute sample counter, the last update, the
   // forced path (a testing aid) and the commit hook (neither reset by init).
-  int n_pend_ = 0;       // staged strings (pend_list_[0, n_pend_))
-  int n_committed_ = 0;  // strings the current update committed (pend_list_[0, n_committed_))
+  int n_pend_ = 0;        // staged strings (pend_list_[0, n_pend_))
+  int n_committed_ = 0;   // strings the current update committed (pend_list_[0, n_committed_))
   int n_stale_rows_ = 0;  // contacts whose stored Schur row is stale (contact_b's fast path at 0)
   std::int64_t sample_time_ = 0;
   HostUpdateReport last_host_update_;
   HostUpdateMethod forced_method_ = HostUpdateMethod::automatic;
   StringCommitFn commit_fn_ = nullptr;
   void* commit_ctx_ = nullptr;
-  double host_min_pivot_ = 0.0;             // smallest Cholesky pivot of the last full build (host_min_pivot)
+  double host_min_pivot_ = 0.0;  // smallest Cholesky pivot of the last full build (host_min_pivot)
   int n_runs_ = 0;
   int tick_ = 0;
   bool initialized_ = false;
@@ -2984,6 +3082,7 @@ class Cluster {
 
   std::span<ModalBank<T>*> banks_;
   std::span<StringSlot> strings_;
+  std::span<DashSlot> dslots_;
   std::span<RunSlot> runs_;
   std::span<PortSlot> ports_;
   std::span<JunctionSlot> junctions_;

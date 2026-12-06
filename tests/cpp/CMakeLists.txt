@@ -8,9 +8,22 @@ if(MSVC)
 endif()
 
 # One executable per area keeps rebuilds small; every test is registered with ctest.
-function(pm_add_test name)
+#
+# The sinks, hooks and callbacks a test hands to PM_NONBLOCKING code (ControlLayer::process,
+# the cluster's commit hooks) are checked where that code instantiates them, in the test's own
+# translation unit, and an allocation there fails CI's rtsan job (-Werror). So in the tests
+# -Wfunction-effects is an error wherever the compiler has it, not only under PM_WERROR: the
+# dev preset stops at such a violation too.
+function(pm_test_executable name)
   add_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE pm::core pm_warnings Catch2::Catch2WithMain)
+  if(PM_HAS_WFUNCTION_EFFECTS)
+    target_compile_options(${name} PRIVATE -Werror=function-effects)
+  endif()
+endfunction()
+
+function(pm_add_test name)
+  pm_test_executable(${name} ${ARGN})
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
 endfunction()
 
@@ -22,8 +35,7 @@ pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 
 # T4: the discovered tests run 1000 scenes; fuzz-full runs the 10000 DESIGN.md asks for.
-add_executable(test_fuzz test_fuzz.cpp)
-target_link_libraries(test_fuzz PRIVATE pm::core pm_warnings Catch2::Catch2WithMain)
+pm_test_executable(test_fuzz test_fuzz.cpp)
 catch_discover_tests(test_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
 add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10000" LABELS "fuzz-full")
@@ -38,5 +50,7 @@ pm_add_test(test_bridge test_bridge.cpp)
 pm_add_test(test_high_band test_high_band.cpp)
 pm_add_test(test_case_noise test_case_noise.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
+pm_add_test(test_dampers test_dampers.cpp)
+pm_add_test(test_dampers_rt test_dampers_rt.cpp)
 pm_add_test(test_host_updates_review test_host_updates_review.cpp)
 pm_add_test(test_host_updates_rt test_host_updates_rt.cpp)
