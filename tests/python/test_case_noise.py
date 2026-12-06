@@ -104,6 +104,23 @@ def test_block_size_invariance_and_events() -> None:
     assert cn.process(0)["mics"].shape == (2, 0)
 
 
+def test_empty_block_applies_its_events_at_the_next_block_start() -> None:
+    """engine.hpp: a block of n = 0 applies its events at sample_time(). A key queued at offset 5
+    before process(0) takes effect at the next block's start, before that block's own events:
+    the same output as both keys pushed at offset 0 of one block."""
+    a = pmcore.CaseNoiseD()
+    assert a.key_bottom(40, 0.5, 5)
+    assert a.process(0)["mics"].shape == (2, 0)
+    assert a.sample_time == 0 and a.pending_events == 1
+    assert a.key_bottom(80, 0.9, 0)
+    x = a.process(400)["mics"]
+    b = pmcore.CaseNoiseD()
+    assert b.key_bottom(40, 0.5, 0)
+    assert b.key_bottom(80, 0.9, 0)
+    np.testing.assert_array_equal(x, b.process(400)["mics"])
+    assert int(np.flatnonzero(x[0])[0]) == 2  # two samples of travel from the block's start
+
+
 def test_case_sleeps_after_an_impact() -> None:
     cn = pmcore.CaseNoise()
     cn.key_bottom(60, cn.key_speed_for_hammer(hammer_speed(127.0)))

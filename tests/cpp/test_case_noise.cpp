@@ -474,6 +474,48 @@ TEST_CASE("CaseNoise: an event past the block takes effect at the next block's s
   CHECK(peak(ax) > 0.0);
 }
 
+TEST_CASE("CaseNoise: a block of n = 0 applies its events at the next block's start, before its own",
+          "[case]") {
+  // engine.hpp: a block of n = 0 applies its events at sample_time(). Key A pushed at offset 9
+  // before a block of n = 0 (or of n < 0, which counts as 0), then key B at offset 0 of the next
+  // block: the same as pushing A, then B, at offset 0, as if there had been no empty block. With
+  // one slot B steals A's, so the order of the two at one sample is heard as well.
+  for (const int slots : {24, 1}) {
+    CAPTURE(slots);
+    pm::CaseNoiseSpec spec;
+    spec.slots = slots;
+    const auto one_block = [&spec](bool a_first) {
+      OwnedCase<double> c(spec);
+      REQUIRE(c.status == pm::Status::ok);
+      std::vector<float> a(400);
+      float* m[2] = {a.data(), nullptr};
+      if (a_first) c.cn->key_bottom(40, 0.5, 0);
+      c.cn->key_bottom(80, 0.9, 0);
+      if (!a_first) c.cn->key_bottom(40, 0.5, 0);
+      c.cn->process(m, 400);
+      return a;
+    };
+    const std::vector<float> ay = one_block(true);
+    CHECK(peak(ay) > 0.0);
+    if (slots == 1) CHECK(ay != one_block(false));
+    for (const int empty : {0, -3}) {
+      CAPTURE(empty);
+      OwnedCase<double> x(spec);
+      REQUIRE(x.status == pm::Status::ok);
+      std::vector<float> ax(400, 1.0f);
+      float* mx[2] = {ax.data(), nullptr};
+      x.cn->key_bottom(40, 0.5, 9);
+      x.cn->process(mx, empty);
+      CHECK(ax[0] == 1.0f);  // nothing written
+      CHECK(x.cn->sample_time() == 0);
+      CHECK(x.cn->pending_events() == 1);
+      x.cn->key_bottom(80, 0.9, 0);
+      x.cn->process(mx, 400);
+      CHECK(ax == ay);
+    }
+  }
+}
+
 TEST_CASE("CaseNoise T3: energy balance per step with impacts, zero solver failures", "[case][T3]") {
   const pm::CaseNoiseSpec spec;
   const double fs = spec.fs;

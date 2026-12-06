@@ -40,9 +40,11 @@
 // Timing (the engine's rules, engine.hpp): an event pushed with offset k takes effect before
 // sample k of the next process() block; events at one sample apply in push order; an event with
 // an offset >= n takes effect after the block's last sample, at the start of the next block
-// before that block's own events; a negative offset counts as 0. The case bank's sleep decision
+// before that block's own events; a negative offset counts as 0. A block of n <= 0 renders
+// nothing: every queued event is past it, so it takes effect at the next block's start, which is
+// sample_time() (where the engine applies such a block's events). The case bank's sleep decision
 // runs after every kControlPeriod-th sample of the absolute count. The output therefore does not
-// depend on how the stream is split into blocks.
+// depend on how the stream is split into blocks, empty blocks included.
 //
 // Output: per mic the case's pressure [Pa] (case_bank.hpp), before the distance delay r_m / c,
 // which the piano builder applies when it mixes the case into the board's mics.
@@ -285,10 +287,13 @@ class CaseNoise {
 
   /// Render n samples: mic m's pressure [Pa] into mics[m] for m < mics() (mics and its entries
   /// nullable). A CaseNoise that is not ready() has no mics and writes nothing. Audit keeps the
-  /// energy books.
+  /// energy books. n <= 0 writes nothing and leaves the queued events to the next block's start.
   template <bool Audit = false>
   void process(float* const* mics, int n, const CaseTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
-    if (n <= 0) return;
+    if (n <= 0) {  // no sample: every queued event is past the block
+      if (ready_) carry_over(0);
+      return;
+    }
     if (!ready_) {
       silence(mics, tel, 0, n);
       return;
@@ -324,13 +329,7 @@ class CaseNoise {
       }
       ++k;
     }
-    // Events at offsets >= n take effect at the start of the next block, before its own.
-    const int left = n_events_ - next;
-    for (int i = 0; i < left; ++i) {
-      events_[static_cast<std::size_t>(i)] = events_[static_cast<std::size_t>(next + i)];
-      events_[static_cast<std::size_t>(i)].offset = 0;
-    }
-    n_events_ = left;
+    carry_over(next);
     time_ += n;
   }
 
@@ -460,6 +459,18 @@ class CaseNoise {
     events_[static_cast<std::size_t>(i)] = e;
     ++n_events_;
     return true;
+  }
+
+  /// The end of a block: the queued events from `next` on are past it, so they take effect at
+  /// the start of the next block, before its own; they move to the queue's front, in order, at
+  /// offset 0 (push() files a new event at offset 0 after them).
+  void carry_over(int next) noexcept PM_NONBLOCKING {
+    const int left = n_events_ - next;
+    for (int i = 0; i < left; ++i) {
+      events_[static_cast<std::size_t>(i)] = events_[static_cast<std::size_t>(next + i)];
+      events_[static_cast<std::size_t>(i)].offset = 0;
+    }
+    n_events_ = left;
   }
 
   void silence(float* const* mics, const CaseTelemetry* tel, int from, int to) const noexcept PM_NONBLOCKING {
