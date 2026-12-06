@@ -157,7 +157,11 @@ double loss_model(const LossFit& f, double w) noexcept;
 /// with at most `sections` sections whose missing ones start transparent). The gain stays at
 /// or below exp(-c w_floor), the target's level below w_floor, and every zero above its
 /// pole, so |H| <= gain at every w: the filter is passive, and lossy everywhere for
-/// w_floor > 0. invalid_argument on bad arguments.
+/// w_floor > 0. The gain's lower bound, e^-50, gives way where the target's level lies below
+/// it (c w_floor > 50): the gain is held at that level, and is 0 (max_rel_error infinite)
+/// where exp(-c w_floor) underflows. Pole corners lie between tan(w_lo / 2) / e^4 and 0.498
+/// fs (alpha = e^5), held at the top for a band that starts above it. invalid_argument on
+/// bad arguments.
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
                 const LossFit* warm = nullptr) noexcept;
 
@@ -306,6 +310,7 @@ class FdnTail {
   /// Realized modal density sum m_i / fs [1/Hz] (the loss filters add a little group delay).
   [[nodiscard]] double modal_density_per_hz() const noexcept { return static_cast<double>(total_) / fs_; }
   /// Largest relative error of the fitted per-pass attenuation over the fit band (design).
+  /// Infinite where a line's floor target underflows to 0 (eta near 1, a floor near Nyquist).
   [[nodiscard]] double fit_error() const noexcept { return fit_error_; }
   [[nodiscard]] const FdnTailParams& params() const noexcept { return params_; }
 

@@ -495,6 +495,81 @@ TEST_CASE("FdnTail fit_loss matches the reference fits", "[fdn]") {
   CHECK(pm::fdn::fit_loss(3.0, 0.1, 0.1, 1.0, 0, fit) == pm::Status::invalid_argument);
 }
 
+TEST_CASE("FdnTail fit_loss: a floor target below e^-50 and a band at Nyquist keep their bounds", "[fdn]") {
+  // The gain is bounded above by the floor's target exp(-c w_floor) and below by e^-50; past
+  // c w_floor = 50 (eta 1 and a 3 kHz floor on an 800-sample line: 157) the two crossed and
+  // std::clamp got its bounds inverted, which is undefined: libc++'s hardened mode aborts
+  // (unhardened, each clamp swapped the gain between e^-50 and the target). Now the gain is
+  // held at the target, 0 where the target underflows. Likewise a band whose low edge lies
+  // above the poles' top corner (0.498 fs) holds the poles there.
+  const double fs = 48000.0;
+  const double wf = 2 * kPi * 3000 / fs, wl = 2 * kPi * 1000 / fs, wh = 2 * kPi * 16000 / fs;
+  for (const double c : {40.0, 400.0, 4000.0}) {
+    pm::fdn::LossFit fit;
+    REQUIRE(pm::fdn::fit_loss(c, wf, wl, wh, 4, fit) == pm::Status::ok);
+    const double cap = std::exp(pm::fdn::loss_target(c, wf, 0.0));
+    INFO("c " << c << ", c w_floor " << c * wf << ": gain " << fit.gain << " (target " << cap << "), error "
+              << fit.max_rel_error);
+    CHECK(fit.gain <= cap);
+    if (c * wf > 50.0) CHECK(fit.gain == cap);
+    if (cap > 0.0) CHECK(std::isfinite(fit.max_rel_error));
+    for (int k = 0; k < fit.sections; ++k) {
+      CHECK(fit.pole[k] > 0.0);
+      CHECK(fit.zero[k] > fit.pole[k]);
+    }
+  }
+  // A band in the last 0.003% below Nyquist: its low edge lies e^5.9 above the poles' top.
+  pm::fdn::LossFit fit;
+  REQUIRE(pm::fdn::fit_loss(3.0, 0.1, kPi - 1e-4, kPi - 5e-5, 3, fit) == pm::Status::ok);
+  for (int k = 0; k < fit.sections; ++k) {
+    INFO("section " << k << ": pole " << fit.pole[k] << ", zero " << fit.zero[k]);
+    CHECK(fit.pole[k] <= std::exp(5.0));
+    CHECK(fit.zero[k] > fit.pole[k]);
+  }
+  CHECK(fit.gain <= std::exp(pm::fdn::loss_target(3.0, 0.1, 0.0)));
+}
+
+TEST_CASE("FdnTail configure: a floor target below e^-50 gives a network that passes at most it", "[fdn]") {
+  // configure() accepts loss_factor up to 1 and any floor below Nyquist. With eta 1 and a
+  // 5 kHz floor every line's floor target lies below e^-50 (c w_floor 93-165 at 48 kHz); with
+  // a 23 kHz floor the longest line's (c w_floor 757) lies below the smallest double, so its
+  // fit's gain underflows to 0 and every count's fit error is infinite. The count search then
+  // kept no design at all (NaN coefficients). Every line must stay at or below its target,
+  // with finite coefficients, and the network must lose its energy.
+  auto run = [](auto tag, double floor_hz) {
+    using T = decltype(tag);
+    pm::FdnTailParams p;
+    p.board.loss_factor = 1.0;
+    p.floor_hz = floor_hz;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    INFO((sizeof(T) == 4 ? "float" : "double") << ", floor " << floor_hz << " Hz: sections " << f.sections()
+                                               << ", fit error " << f.fit_error());
+    CHECK(f.sections() >= 1);
+    int bad = 0;
+    for (int i = 0; i < kL; ++i) {
+      const double cap = f.target_gain(i, 0.0);
+      for (int j = 0; j <= 200; ++j) {
+        const double g = f.line_gain(i, 0.5 * 48000.0 * j / 200.0);
+        bad += std::isfinite(g) && g >= 0.0 && g <= cap ? 0 : 1;
+      }
+    }
+    CHECK(bad == 0);
+    T u[kL];
+    for (int i = 0; i < kL; ++i) u[i] = static_cast<T>(i % 2 == 0 ? 1e-3 : -1e-3);
+    for (int n = 0; n < 4800; ++n) f.step(u, nullptr);
+    const double e0 = f.energy();
+    REQUIRE(std::isfinite(e0));
+    REQUIRE(e0 > 0.0);
+    f.process(nullptr, nullptr, nullptr, 48000);
+    CHECK(f.energy() <= 1e-6 * e0);
+  };
+  for (const double floor_hz : {5000.0, 23000.0}) {
+    run(float{}, floor_hz);
+    run(double{}, floor_hz);
+  }
+}
+
 TEST_CASE("FdnTail conserves energy with orthogonal feedback and lossless filters", "[fdn]") {
   pm::FdnTailParams p;
   p.lossless = true;

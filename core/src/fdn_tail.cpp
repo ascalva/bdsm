@@ -69,15 +69,17 @@ constexpr double kLogGainMin = -50.0;
 
 struct FitProblem {
   int sections = 0;
-  double log_pole_min = 0.0;
+  double log_pole_min = 0.0;    // at most kLogPoleMax
   double log_gain_max = 0.0;    // -c w_floor: no line passes more than the floor's target
   bool free_zeros = true;       // false: every zero held where it is (plain lowpass sections)
   double w2[kFitPoints] = {};   // tan^2(w/2)
   double t[kFitPoints] = {};    // target ln|H|
   double inv[kFitPoints] = {};  // 1 / |target|
 
+  // lower(a) <= upper(a) for every a (std::clamp requires it): where the floor's target lies
+  // below e^kLogGainMin (c w_floor > 50) the gain is held at the target.
   [[nodiscard]] double lower(int a) const noexcept {
-    return a == 0 ? kLogGainMin : a <= sections ? log_pole_min : kLogRatioMin;
+    return a == 0 ? std::min(kLogGainMin, log_gain_max) : a <= sections ? log_pole_min : kLogRatioMin;
   }
   [[nodiscard]] double upper(int a) const noexcept {
     return a == 0 ? log_gain_max : a <= sections ? kLogPoleMax : kLogRatioMax;
@@ -345,7 +347,8 @@ Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections
     return Status::invalid_argument;
   FitProblem P;
   P.sections = sections;
-  P.log_pole_min = std::log(std::tan(0.5 * w_lo)) - kLogPoleBelow;
+  // A band whose low edge lies above the poles' top corner (0.498 fs) holds them there.
+  P.log_pole_min = std::min(std::log(std::tan(0.5 * w_lo)) - kLogPoleBelow, kLogPoleMax);
   // Every section passes at most 1, so the gain caps |H| at every frequency: bounded by the
   // floor's target, no frequency below the band (where nothing is fitted) can keep more.
   P.log_gain_max = loss_target(c, w_floor, 0.0);
@@ -504,13 +507,15 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       // Add sections until the tolerance is met. One that does not cut the worst error by
       // 2% can still let the next one do so (a line's fit stalls for a step), so the count
       // stops only after two such sections in a row, and then keeps the best count found.
+      // The first count is the best so far whatever its error: an infinite one (a gain that
+      // underflows to 0) must not leave `best` unset.
       fdn::LossFit prev[kLines], best[kLines];
       double best_err = std::numeric_limits<double>::infinity();
       int best_k = k0, stalled = 0;
       for (K = k0;; ++K) {
         err = fit_all(K, fits, K > k0 ? prev : nullptr);
         if (err <= p.fit_tolerance) break;
-        if (err < 0.98 * best_err) {
+        if (K == k0 || err < 0.98 * best_err) {
           best_err = err;
           best_k = K;
           stalled = 0;
