@@ -1,5 +1,6 @@
 // pmcore: Python bindings for the core. The plugin layer and these bindings only
 // translate; all DSP lives in core/.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -14,10 +15,12 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/orthotropic_plate.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
@@ -195,6 +198,98 @@ void bind_key(py::module_& m, const char* name) {
           "A copy of the spec the key was built from; changing it does not change the key");
 }
 
+/// The board description as a dict of numpy arrays and lists (tests and tools).
+py::dict board_dict(const pm::BoardStandinSpec& spec) {
+  check(pm::validate(spec), "board_standin");
+  pm::HeapArena arena(pm::board_standin_bytes(spec));
+  pm::BoardDescription d;
+  check(pm::make_board_standin(spec, arena, d), "board_standin");
+  const auto N = static_cast<py::ssize_t>(d.modes);
+  py::dict out;
+  py::array_t<long long> mi(N), mj(N);
+  py::array_t<double> kx(N), ky(N), f(N), sig(N), mass(N);
+  for (py::ssize_t n = 0; n < N; ++n) {
+    const pm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
+    mi.mutable_at(n) = m.i;
+    mj.mutable_at(n) = m.j;
+    kx.mutable_at(n) = m.kx_rad_m;
+    ky.mutable_at(n) = m.ky_rad_m;
+    f.mutable_at(n) = m.freq_hz;
+    sig.mutable_at(n) = m.decay_per_s;
+    mass.mutable_at(n) = m.mass_kg;
+  }
+  out["i"] = mi;
+  out["j"] = mj;
+  out["kx"] = kx;
+  out["ky"] = ky;
+  out["freq_hz"] = f;
+  out["decay_per_s"] = sig;
+  out["mass_kg"] = mass;
+  const auto P = static_cast<py::ssize_t>(d.ports());
+  py::array_t<double> w({P, N});
+  for (py::ssize_t p = 0; p < P; ++p)
+    for (py::ssize_t n = 0; n < N; ++n)
+      w.mutable_at(p, n) = d.weight_at(static_cast<int>(p), static_cast<int>(n));
+  out["weights"] = w;
+  const auto M = static_cast<py::ssize_t>(d.mics);
+  py::array_t<double> ra({M, N}), rv({M, N}), dist(M);
+  for (py::ssize_t m = 0; m < M; ++m) {
+    dist.mutable_at(m) = d.mic_distance_m[m];
+    for (py::ssize_t n = 0; n < N; ++n) {
+      ra.mutable_at(m, n) = d.rad_accel_at(static_cast<int>(m), static_cast<int>(n));
+      rv.mutable_at(m, n) = d.rad_vel_at(static_cast<int>(m), static_cast<int>(n));
+    }
+  }
+  out["rad_accel"] = ra;
+  out["rad_vel"] = rv;
+  out["mic_distance_m"] = dist;
+  py::array_t<long long> ns(pm::kBoardKeys);
+  py::array_t<double> lx(pm::kBoardKeys), ly(pm::kBoardKeys);
+  for (int k = 0; k < pm::kBoardKeys; ++k) {
+    ns.mutable_at(k) = d.note_segment[k];
+    lx.mutable_at(k) = d.landing_x_m[k];
+    ly.mutable_at(k) = d.landing_y_m[k];
+  }
+  out["note_segment"] = ns;
+  out["landing_x_m"] = lx;
+  out["landing_y_m"] = ly;
+  py::list segs;
+  for (int k = 0; k < d.segments; ++k) {
+    const pm::BoardSegment& g = d.segment[k];
+    py::dict sd;
+    sd["bridge"] = g.bridge == 0 ? "bass" : "treble";
+    sd["first_note"] = g.first_note;
+    sd["last_note"] = g.last_note;
+    sd["strings"] = g.strings;
+    sd["length_m"] = g.length_m;
+    sd["centre"] = py::make_tuple(g.centre_x_m, g.centre_y_m);
+    sd["h_dir"] = py::make_tuple(g.h_dir_x, g.h_dir_y);
+    sd["lever_m"] = g.lever_m;
+    sd["kappa_hb"] = g.kappa_hb;
+    sd["r_v_kg_s"] = g.r_v_kg_s;
+    sd["r_h_kg_s"] = g.r_h_kg_s;
+    py::array_t<double> poly({static_cast<py::ssize_t>(g.vertex_count), static_cast<py::ssize_t>(2)});
+    for (int v = 0; v < g.vertex_count; ++v) {
+      poly.mutable_at(v, 0) = d.vertex_x_m[g.vertex_begin + v];
+      poly.mutable_at(v, 1) = d.vertex_y_m[g.vertex_begin + v];
+    }
+    sd["polyline"] = poly;
+    segs.append(sd);
+  }
+  out["segments"] = segs;
+  out["dx"] = d.rigidities.dx_n_m;
+  out["dy"] = d.rigidities.dy_n_m;
+  out["hc"] = d.rigidities.hc_n_m;
+  out["rho_h"] = d.rigidities.rho_h_kg_m2;
+  out["mass_kg_total"] = d.rigidities.mass_kg;
+  out["crown_omega2"] = d.rigidities.crown_omega2;
+  out["modal_density_per_hz"] = d.modal_density_per_hz;
+  out["resistance_kg_s"] = d.resistance_kg_s;
+  out["max_freq_hz"] = d.max_freq_hz;
+  out["loss_factor"] = d.loss_factor;
+  return out;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(pmcore, m) {
@@ -309,4 +404,96 @@ PYBIND11_MODULE(pmcore, m) {
         return d;
       },
       py::arg("freq_hz"), py::arg("decay_per_s"), py::arg("mass_kg"), py::arg("fs"));
+  py::class_<pm::OrthotropicPlateSpec>(m, "OrthotropicPlateSpec")
+      .def(py::init<>())
+      .def_readwrite("length_x_m", &pm::OrthotropicPlateSpec::length_x_m)
+      .def_readwrite("width_y_m", &pm::OrthotropicPlateSpec::width_y_m)
+      .def_readwrite("thickness_m", &pm::OrthotropicPlateSpec::thickness_m)
+      .def_readwrite("density_kg_m3", &pm::OrthotropicPlateSpec::density_kg_m3)
+      .def_readwrite("youngs_x_pa", &pm::OrthotropicPlateSpec::youngs_x_pa)
+      .def_readwrite("youngs_y_pa", &pm::OrthotropicPlateSpec::youngs_y_pa)
+      .def_readwrite("shear_xy_pa", &pm::OrthotropicPlateSpec::shear_xy_pa)
+      .def_readwrite("poisson_xy", &pm::OrthotropicPlateSpec::poisson_xy)
+      .def_readwrite("rib_stiffness_factor", &pm::OrthotropicPlateSpec::rib_stiffness_factor)
+      .def_readwrite("rib_mass_factor", &pm::OrthotropicPlateSpec::rib_mass_factor)
+      .def_readwrite("crown_radius_m", &pm::OrthotropicPlateSpec::crown_radius_m)
+      .def_readwrite("crown_modulus_pa", &pm::OrthotropicPlateSpec::crown_modulus_pa)
+      .def_readwrite("loss_factor", &pm::OrthotropicPlateSpec::loss_factor)
+      .def_readwrite("max_freq_hz", &pm::OrthotropicPlateSpec::max_freq_hz);
+
+  py::class_<pm::BridgeLayoutSpec>(m, "BridgeLayoutSpec")
+      .def(py::init<>())
+      .def_readwrite("first_treble_note", &pm::BridgeLayoutSpec::first_treble_note)
+      .def_readwrite("bass_segments", &pm::BridgeLayoutSpec::bass_segments)
+      .def_readwrite("treble_segments", &pm::BridgeLayoutSpec::treble_segments)
+      .def_readwrite("margin_m", &pm::BridgeLayoutSpec::margin_m)
+      .def_readwrite("bass_lever_m", &pm::BridgeLayoutSpec::bass_lever_m)
+      .def_readwrite("treble_lever_m", &pm::BridgeLayoutSpec::treble_lever_m)
+      .def_readwrite("rocking_scale", &pm::BridgeLayoutSpec::rocking_scale)
+      .def_readwrite("string_dir_x", &pm::BridgeLayoutSpec::string_dir_x)
+      .def_readwrite("string_dir_y", &pm::BridgeLayoutSpec::string_dir_y)
+      .def_property(
+          "key_length_m",
+          [](const pm::BridgeLayoutSpec& s) {
+            return std::vector<double>(s.key_length_m, s.key_length_m + pm::kBoardKeys);
+          },
+          [](pm::BridgeLayoutSpec& s, const std::vector<double>& v) {
+            if (v.size() != static_cast<std::size_t>(pm::kBoardKeys))
+              throw std::invalid_argument("need 88 lengths");
+            for (int k = 0; k < pm::kBoardKeys; ++k) s.key_length_m[k] = v[static_cast<std::size_t>(k)];
+          })
+      .def_property(
+          "key_strings",
+          [](const pm::BridgeLayoutSpec& s) {
+            return std::vector<int>(s.key_strings, s.key_strings + pm::kBoardKeys);
+          },
+          [](pm::BridgeLayoutSpec& s, const std::vector<int>& v) {
+            if (v.size() != static_cast<std::size_t>(pm::kBoardKeys))
+              throw std::invalid_argument("need 88 counts");
+            for (int k = 0; k < pm::kBoardKeys; ++k) s.key_strings[k] = v[static_cast<std::size_t>(k)];
+          });
+
+  py::class_<pm::VirtualMicSpec>(m, "VirtualMicSpec")
+      .def(py::init<>())
+      .def(py::init([](double dx, double dy, double z) { return pm::VirtualMicSpec{dx, dy, z}; }),
+           py::arg("dx_m"), py::arg("dy_m"), py::arg("z_m"))
+      .def_readwrite("dx_m", &pm::VirtualMicSpec::dx_m)
+      .def_readwrite("dy_m", &pm::VirtualMicSpec::dy_m)
+      .def_readwrite("z_m", &pm::VirtualMicSpec::z_m);
+
+  py::class_<pm::BoardStandinSpec>(m, "BoardStandinSpec")
+      .def(py::init<>())
+      .def_readwrite("plate", &pm::BoardStandinSpec::plate)
+      .def_readwrite("bridges", &pm::BoardStandinSpec::bridges)
+      .def_readwrite("mic_count", &pm::BoardStandinSpec::mic_count)
+      .def_readwrite("air_density_kg_m3", &pm::BoardStandinSpec::air_density_kg_m3)
+      .def_readwrite("sound_speed_m_s", &pm::BoardStandinSpec::sound_speed_m_s)
+      .def_property(
+          "mics",
+          // The mic_count mics in use, each a view of its slot in the spec (and keeping the spec
+          // alive), so that spec.mics[0].z_m = -2.5 changes the spec; a tuple, so that an item
+          // assignment or an append raises instead of changing a copy.
+          [](const py::object& self) {
+            auto& s = self.cast<pm::BoardStandinSpec&>();
+            const int n = std::clamp(s.mic_count, 0, pm::BoardStandinSpec::kMaxMics);
+            py::list views;
+            for (int k = 0; k < n; ++k)
+              views.append(py::cast(&s.mics[k], py::return_value_policy::reference_internal, self));
+            return py::tuple(views);
+          },
+          [](pm::BoardStandinSpec& s, const std::vector<pm::VirtualMicSpec>& v) {
+            if (v.empty() || v.size() > static_cast<std::size_t>(pm::BoardStandinSpec::kMaxMics))
+              throw std::invalid_argument("need 1-4 mics");
+            for (std::size_t k = 0; k < v.size(); ++k) s.mics[k] = v[k];
+            s.mic_count = static_cast<int>(v.size());
+          },
+          "The mic_count mics in use (views: edit them in place); assign a list of 1-4 mics to set "
+          "them and mic_count");
+
+  m.def("default_board_standin", &pm::default_board_standin,
+        "Board stand-in spec: plate and bridge placeholders, keys from default_piano_key");
+  m.def("board_standin", &board_dict, py::arg("spec"),
+        "Generate the board description (ADR-0002 I5) as a dict of numpy arrays");
+  m.def("plate_mode_count", &pm::plate_mode_count, py::arg("plate"), py::arg("max_freq_hz"));
+  m.def("plate_modal_density", &pm::plate_modal_density, py::arg("plate"));
 }

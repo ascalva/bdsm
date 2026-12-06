@@ -548,7 +548,12 @@ $$
    (treble) and 54.5 mm (bass), and a global rocking scale $s_r = 1$. The heights (about
    25 and 50 mm) come from secondary technician sources: **placeholders**. The closed forms
    for the stand-in's $\sin\cdot\sin$ modes are in `bridge-hb/standin.py`; at M10 the FEM
-   tables supply $\phi$ and $\nabla\phi$.
+   tables supply $\phi$ and $\nabla\phi$. Here $w$ is positive toward the cap, that is toward
+   the strings. The stand-in's frame (`board_standin.hpp`: $x$ along the strings, $y$ from A0
+   toward C8, $\hat z = \hat x\times\hat y$) measures $w$ along $\hat z$, away from the
+   strings, so there the cap sits at $\zeta = -\ell_k$, moves by $+\ell_k\nabla w$, and
+   $w_{h_kn}$ takes a plus sign. $\kappa_h$ and $|\rho|$ do not depend on the sign; the sign
+   of $\rho$ against the hammer's tilt (4.3) does.
 3. **Horizontal: in-plane membrane motion.** For a point force on an infinite plate,
    $\mathrm{Re}\,Y_\text{ip} = \frac{\omega}{8\rho h}(c_L^{-2} + c_S^{-2})$ (Cremer, Heckl
    and Petersson): 1.0%, 2.6% and 10% of the vertical mean $1/Z_\infty$ at 100 Hz, 262 Hz
