@@ -11,8 +11,8 @@
 //     once (set_string_impedance, apply_host_updates), the path forced (1 Sherman-Morrison,
 //     2 Woodbury, 3 refactor); k = 1 is one update.
 //   BM_PedalLift<float>/contacts: the sustain pedal lifting (and, next iteration, dropping) every
-//     damper at once: the Z of every damped string (notes below 90, B14: 180 keys' strings, both
-//     polarizations) changes at one tick, end to end.
+//     damper at once: the Z of every damped string (the 181 strings below MIDI 90, B14, both
+//     polarizations: 362, on 30 of the 32 rows) changes at one tick, end to end.
 //   BM_HostUpdateCompat<float>/contacts and BM_PedalLiftCompat<float>/contacts: the same through
 //     update_string_impedances, which both e9d7c69 and the service have, the strings re-prepared
 //     outside the timed part (PauseTiming costs about 0.2-0.5 us per iteration in both): the

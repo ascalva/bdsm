@@ -485,7 +485,8 @@ class Cluster {
   /// The commit hook of stage_string_update (set_string_commit_hook): at the host update it runs
   /// for each string staged with stage_string_update, in string order, before the string's Z is
   /// read. It changes the string's constants (modes, boundary constants) and re-prepares it
-  /// (CBString::prepare); it must not allocate.
+  /// (CBString::prepare); it must not allocate, and must not call the cluster (which is
+  /// mid-update: staging would refuse).
   using StringCommitFn = void (*)(void* ctx, int string) noexcept PM_NONBLOCKING;
 
   /// Stage a new port impedance Z_s = z_kg_s (finite, > 0) for string s: at the next host update

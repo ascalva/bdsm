@@ -53,6 +53,107 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Host update service (ADR-0002 step A2) — done on `m3/host-updates`, waiting for review
+
+- **Built** (`core/include/pm/junctions/cluster.hpp`, new `host_update.hpp`):
+  - The service (3.7). `set_string_impedance(s, Z)` stages a new $Z_s$ (A3's dampers);
+    `stage_string_update(s)` stages a change of the string's constants made by a commit hook
+    at the update (`set_string_commit_hook`; the hook re-prepares the string, then $Z_s$ is
+    read from it). Staged changes apply at the next control tick, the start of the first step
+    whose `sample_time()` (a new absolute sample counter, `set_sample_time` aligns it with an
+    engine's) is a multiple of `kControlPeriod`, or at once through `apply_host_updates()`
+    (B5's lift at the note-on sample). An update commits the staged strings in string order,
+    recomputes each touched row's $Z_H$ from its member list in string order (bit-identical
+    to `build_hosts`' sum, so nothing drifts), and updates $\mathcal MY_H$ per changed row;
+    $\mathcal M = I - (\mathcal MY_H)Z_H$ follows (it is never stored). `update_string_impedances`
+    keeps its contract through the service; `last_host_update()` reports what an update did.
+  - Paths (`host_update.hpp`): Sherman-Morrison per row; one Woodbury update through the
+    $LDL^T$ factor of the capacitance matrix in row order (its pivots are the sequential
+    denominators, so the same small-pivot test applies); the block refactor. Both incremental
+    kernels end in one symmetric downdate on commuting products, so $\mathcal MY_H$ stays
+    symmetric to the bit. Per-block update counts and minimum pivots. A block refactors when
+    it would pass 64 updates or a denominator falls below $10^{-3}$; every block is built
+    again when a row changes class or a host bank's table changed (as `refresh_hosts`).
+  - Cost model (`host_update_costs`, fits to the timings below): rank-one
+    $k(0.12n^2 + 17)$ ns, Woodbury $0.12n^2k + 0.22(nk^2 + k^3) + 60$ ns, refactor
+    $1.25n^3 + 1000$ ns. **Measured crossover: none up to $k = n = 32$.** Woodbury's last pass
+    does the $n^2k$ multiply-adds of $k$ Sherman-Morrison passes, which are vectorized on a
+    block in L1, and adds $O(nk^2 + k^3)$; the refactor's $n^3$ stays above $n^2k$. So the
+    choice is rank-one throughout; the other paths stay selectable (`set_host_update_method`,
+    a testing aid) for larger blocks.
+  - Member lists per host row (CSR, string order; `host_row_members`), built by `build_hosts`.
+  - Solver blocks, refreshed once per update and incrementally. The effective admittance is
+    no longer stored: `Yc` evaluates an entry from $\mathcal MY_H$ on demand with the old
+    stored matrix's arithmetic (ADR-0001 3.5), which also drops $P^2$ doubles (0.8 MB at 318
+    ports). Contact Schur rows carry a validity flag: an update refreshes the diagonals of the
+    contacts whose entries changed and the rows of the active ones (in contact, or with a force
+    at the last step); the other rows go stale, `contact_b` evaluates their entries on demand
+    (the same numbers), and `solve_contacts` stores the row of a contact that can close. A
+    junction on a changed row or string refactors the junctions and rebuilds $W$, $K$ only. No
+    update is $O(P^2)$ or $O(C^2)$. `contact_increment` and `joint_residual` skip zero forces
+    (the same numbers up to the sign of a zero sum), so stale rows of open contacts are not read.
+  - Energy (3.6): with `Audit`, the commit's stored-energy change is booked as
+    `ClusterAudit::parametric_work`, and $E(k+1) - E(k) = W_\text{ext} - D + W_p$. A change of
+    $Z_s$ moves no stored-energy constant and touches no state, so it books exactly 0.
+- **Tests** (`tests/cpp/test_host_updates.cpp`; ctest 210/210, pytest 318 passed and 2
+  skipped; the double preset's cluster, bridge, contact, realtime and host tests pass):
+  - 1001 row updates at $H = 32$ (increases and decreases, ticks of 1-6 strings) against a
+    rebuild: $3.67\cdot10^{-15}$ relative (3.7: $2.3\cdot10^{-15}$); $Z_H$ equal to the
+    rebuild's bit for bit. $10^4$ toggles without refresh: random strings
+    $9.91\cdot10^{-15}$ (3.7: $\le 1.1\cdot10^{-14}$), one row toggled $10^4$ times
+    $5.62\cdot10^{-14}$; smallest denominator 0.975.
+  - Woodbury and the refactor against Sherman-Morrison, $k$ = 1-32 rows: $1.87\cdot10^{-16}$
+    and $2.34\cdot10^{-15}$; staging order within an update changes nothing.
+  - Refresh rules: the 65th update refactors and restarts the count; a tick whose $k$ rows
+    would pass 64 refactors; $Z$ from $10^7$ to 3.8 kg/s gives a denominator of
+    $5.6\cdot10^{-5}$ and a refactor; both refactors equal a rebuild bit for bit.
+  - Member lists against a scan on two hosts with unattached, weight-0 and junction-only rows.
+  - T3 over 12 000 steps with 48 tick updates of a per-mode loss damper (fixed mass and mapped
+    stiffness: the fallback of Q3), note-on lifts applied at once, three hammers and a junction
+    on a host row: worst $1.03\cdot10^{-15}$, every update booking exactly 0. $K_{bb}$ changes
+    through the hook (as tension would) book $4.3\cdot10^{-7}$ J and keep T3 at
+    $6.3\cdot10^{-16}$. The mutant, a lone $Z_s$ change of +50%: $6.45\cdot10^{-8}$.
+  - The incremental contact refresh against an eager rebuild of every contact block, with and
+    without a junction: identical bit for bit over 8000 steps (220 stale rows evaluated).
+  - Block sizes 1, 7, 32, 128, 1024 and a random split: bit-identical; with the counter
+    started at 1005, updates land at absolute multiples of 32 (the first at 1024).
+  - T5 (`test_realtime.cpp`): every path, ticks inside `step()`, a lift at an event sample, a
+    junction on a host row, a hammer in contact: 0 allocations.
+- **Benchmarks** (`bench/bench_host_updates.cpp`, M2 Pro, Release; the piano-scale bridge:
+  synthetic board, 16 or 32 rows, 230 strings, optionally 88 hammers with 230 contacts; before
+  = e9d7c69 with the same benchmark file, interleaved, min / median):
+  - One string through `update_string_impedances`: 156.7 / 162.6 µs → 3.47 / 3.67 µs with
+    the contacts, 1.00 / 1.03 → 0.78 / 0.82 µs without (both include about 0.3 µs of
+    PauseTiming). The sustain pedal lifting every damper (362 strings on 30 of the 32 rows;
+    the top segment carries only damper-less keys): 166.5 /
+    172.7 → 10.9 / 11.2 µs with the contacts, 13.1 / 13.5 → 8.26 / 8.34 µs without; through
+    `set_string_impedance`: 9.68 µs and 6.96 µs (`BM_PedalLift`), 1.5% of a 48 kHz tick.
+  - One update: kernel 46 ns at $H = 16$ and 137 ns at $H = 32$ (3.7: 72-78 and 263-271 ns);
+    through the service 96 and 198 ns. $k$ = 2/4/8 rows at $H = 32$: rank-one 0.29/0.57/1.14
+    µs, Woodbury 0.35/0.77/1.80 µs (3.7: 1.0/2.3/6.3); $k = 32$: 5.76, 18.5 µs; the refactor
+    38.1 µs; `BM_HostRebuild32` 40.3 → 40.8 µs.
+  - Per sample: `BM_StringKey/1/0` 9.70 → 9.58 µs, `/3/0` 22.5 → 22.3 µs,
+    `BM_PianoScaleTwoAxis<float>/230/48/1500` 16.03 → 15.85 µs (unchanged within noise);
+    `BM_ContactFallback<float>` 24.34 → 24.86 µs (+2%: the zero-force branches and the
+    validity check in the fallback's dense loops).
+- **Open:**
+  - A3's dashpot changes $Z_s$, $G$ and the interior $Y$ together; it must stage its $g$ at the
+    same update ($Z_s$ alone is not physical: the mutant above). The commit hook does this for
+    a caller that owns the string; a damper inside the cluster can extend the staged record.
+  - Parametric work is measured only by audited updates (a release tick skips the two energy
+    evaluations per string); M4's tension needs its own release-build booking in $W_k$.
+  - Every update refreshes the diagonal of each affected contact (230 contacts: about 3 µs of
+    the 3.5 µs single-string update), because the solver reads every diagonal each sample
+    (`half_T_b`). A5's active-contact solve can narrow this to the active set, and drop the
+    per-sample loops over all contacts that the skip-zero branches only shorten.
+  - The audit's prediction check now evaluates $P^2$ entries on demand per audited step
+    (slower audits at piano scale; release steps never run it).
+  - A4's sleeping sums ($S_h$, $K_h$, $R_h$, $Z_{\text{err},h}$, 3.6) can use the member lists.
+  - A1's open items on `update_string_impedances` (the $O(P^2)$ rebuild per update and the
+    row scan) are resolved here.
+- **Renders:** none; no audible change (the per-sample arithmetic gives the same numbers, up
+  to the sign of a zero sum, and the test above pins the contact refresh bit for bit).
+
 ### Two-axis bridge and high-band element (ADR-0002 step A1) — merged as e06a798
 
 - **Built:**
