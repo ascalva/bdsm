@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -543,7 +544,9 @@ TEST_CASE("T3 holds across host updates; a damper or a lift does no parametric w
 TEST_CASE("the incremental contact refresh equals an eager one, bit for bit", "[host][A2][contact]") {
   // The same scene on two identical rigs, every update applied between steps; after each, b
   // stores every contact block from M Y_H (refresh_contact_blocks) while a leaves stale rows.
-  Rig a(6, 12, 3, false), b(6, 12, 3, false);
+  // With a junction on a host row, every update also refactors the junction and W, K.
+  const bool junction = GENERATE(false, true);
+  Rig a(6, 12, 3, junction), b(6, 12, 3, junction);
   const std::vector<Event> ev = scene_events(12, 3, 7000, 33);
   std::size_t next = 0;
   bool same = true;
@@ -569,9 +572,9 @@ TEST_CASE("the incremental contact refresh equals an eager one, bit for bit", "[
     same = same && a.cl().energy() == b.cl().energy();
     for (int ct = 0; ct < 6; ++ct) same = same && a.cl().contact_state(ct).force == b.cl().contact_state(ct).force;
   }
-  std::printf("[host] incremental against eager contact refresh: %s over 8000 steps (%d active rows refreshed, "
-              "%d stale rows seen)\n",
-              same ? "identical" : "DIFFERENT", active, stale);
+  std::printf("[host] incremental against eager contact refresh%s: %s over 8000 steps (%d active rows "
+              "refreshed, %d stale rows seen)\n",
+              junction ? " with a junction" : "", same ? "identical" : "DIFFERENT", active, stale);
   CHECK(same);
   CHECK(stale > 0);
   CHECK(active > 0);

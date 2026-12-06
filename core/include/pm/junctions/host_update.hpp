@@ -156,12 +156,38 @@ inline bool host_woodbury_update(double* PM_RESTRICT a, int ld, int n, const int
   return true;
 }
 
-/// The path for k changed rows of an n-row block (1 <= k <= n), by the measured cost model
-/// (ADR-0002 3.7; the constants and crossovers are docs/PROGRESS.md's A2 entry).
-[[nodiscard]] constexpr HostUpdateMethod host_update_method(int n, int k) noexcept {
-  (void)n;
-  (void)k;
-  return HostUpdateMethod::rank_one;
+/// Estimated cost [ns] of each path for k changed rows of an n-row block: fits to the M2 Pro's
+/// Release timings (bench_host_updates.cpp, BM_HostKernelRank1, BM_HostKernelRankK,
+/// BM_HostKernelWoodbury and BM_HostUpdateRows; docs/PROGRESS.md, step A2):
+///   rank_one  k (0.12 n^2 + 17)                     48 / 144 ns per update at n = 16 / 32
+///   woodbury  0.12 n^2 k + 0.22 (n k^2 + k^3) + 60  0.37 / 0.81 / 1.9 us at n = 32, k = 2 / 4 / 8
+///   rebuild   1.25 n^3 + 1000                       40 us at n = 32
+/// Woodbury's final pass does the n^2 k multiply-adds that k Sherman-Morrison passes do, and
+/// those passes are vectorized on a block that stays in L1, so the O(n k^2 + k^3) it adds is
+/// never paid back; the refactor's n^3 is above n^2 k for every k <= n. Measured crossover:
+/// none up to k = n = 32 (k rank-one updates at H = 32: 0.30 / 0.60 / 1.2 / 6.0 us for
+/// k = 2 / 4 / 8 / 32). The refresh rules (64 updates, small denominators) still refactor.
+struct HostUpdateCosts {
+  double rank_one_ns = 0.0;
+  double woodbury_ns = 0.0;
+  double rebuild_ns = 0.0;
+};
+[[nodiscard]] constexpr HostUpdateCosts host_update_costs(int n, int k) noexcept {
+  const double nn = n;
+  const double kk = k;
+  return {kk * (0.12 * nn * nn + 17.0), 0.12 * nn * nn * kk + 0.22 * (nn * kk * kk + kk * kk * kk) + 60.0,
+          1.25 * nn * nn * nn + 1000.0};
 }
+
+/// The path for k changed rows of an n-row block (1 <= k <= n): the cheapest by
+/// host_update_costs. A pure function of n and k, so the same events take the same path.
+[[nodiscard]] constexpr HostUpdateMethod host_update_method(int n, int k) noexcept {
+  const HostUpdateCosts c = host_update_costs(n, k);
+  if (c.rank_one_ns <= c.woodbury_ns && c.rank_one_ns <= c.rebuild_ns) return HostUpdateMethod::rank_one;
+  return c.woodbury_ns <= c.rebuild_ns ? HostUpdateMethod::woodbury : HostUpdateMethod::rebuild;
+}
+static_assert(host_update_method(16, 1) == HostUpdateMethod::rank_one);
+static_assert(host_update_method(32, 8) == HostUpdateMethod::rank_one);
+static_assert(host_update_method(35, 35) == HostUpdateMethod::rank_one);
 
 }  // namespace pm

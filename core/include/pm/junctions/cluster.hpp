@@ -531,10 +531,11 @@ class Cluster {
   /// refactoring instead when the block would pass kHostRefreshUpdates updates or a denominator
   /// falls below kHostMinDenominator (and building every block when a row changes class or a host
   /// bank's table changed, as refresh_hosts does); M = I - (M Y_H) Z_H follows. Then, once: a
-  /// junction on a changed row or string refactors the junctions and the contact matrices;
-  /// otherwise the contacts on changed rows or strings refresh their Schur diagonal, and the
-  /// active ones (in contact, or with a force at the last step) their row; every other entry is
-  /// evaluated on demand until its contact can close (contact_b). Nothing O(ports^2) runs.
+  /// junction on a changed row or string refactors the junctions and rebuilds the contacts' W
+  /// and K (O(contacts x junctions)); the contacts whose Schur entries changed refresh their
+  /// diagonal, and the active ones (in contact, or with a force at the last step) their row;
+  /// every other entry is evaluated on demand until its contact can close (contact_b). Nothing
+  /// O(ports^2) or O(contacts^2) runs (refresh_solver_blocks).
   /// step() calls it at each control tick with strings staged; call it yourself for a change at
   /// an event sample (B5: the note-on lift). With Audit, the commit's stored-energy change is
   /// measured (last_host_update().parametric_work). Returns ok (also with nothing staged);
@@ -1514,31 +1515,29 @@ class Cluster {
   }
 
   // The solver blocks after a host update, once. A junction on an affected port (or a full
-  // build) refactors the junctions and rebuilds every contact matrix. Otherwise W, K and A keep
-  // their values (no junction entry changed), and of the contact Schur complement B only the
-  // affected contacts' entries changed: their diagonals are refreshed, the active contacts' rows
-  // as well (in contact, a force at the last step, or active then), and the other affected rows
-  // are marked stale, so contact_b evaluates those entries on demand until solve_contacts
-  // refreshes a row whose contact can close. No step depends on which entries are stored: a
-  // stored entry and an evaluated one are the same number.
+  // build) refactors the junctions and rebuilds W and K (O(contacts x junctions)); every
+  // contact's Schur entries then changed (through W K). Otherwise A, W and K keep their values
+  // (no junction entry changed), and only the affected contacts' Schur entries changed. Of
+  // those, the diagonals are refreshed, the active contacts' rows as well (in contact, a force
+  // at the last step, or active then), and the other rows are marked stale: contact_b evaluates
+  // their entries on demand until solve_contacts stores the row of a contact that can close.
+  // No step depends on which entries are stored: a stored entry and an evaluated one are the
+  // same number. Nothing here is O(contacts^2) unless every contact is active.
   Status refresh_solver_blocks(HostUpdateReport& rep, bool rebuild_all) noexcept PM_NONBLOCKING {
-    bool junctions = rebuild_all;
+    bool junctions = false;
     for (int j = 0; j < n_junctions_ && !junctions; ++j) {
       const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
       for (int t = 0; t < js.count && !junctions; ++t)
-        junctions = port_affected(terms_[static_cast<std::size_t>(js.first + t)].port);
+        junctions = rebuild_all || port_affected(terms_[static_cast<std::size_t>(js.first + t)].port);
     }
     if (junctions) {
       rep.junctions_refactored = true;
       if (Status st = factor_junctions(); st != Status::ok) return st;
-      build_contact_matrices();
-      rep.contact_rows = n_contacts_;
-      rep.contact_diagonals = n_contacts_;
-      return Status::ok;
+      build_contact_wk();
     }
     for (int c = 0; c < n_contacts_; ++c) {
       const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
-      bool affected = false;
+      bool affected = junctions || rebuild_all;
       for (int t = 0; t < cs.count && !affected; ++t)
         affected = port_affected(terms_[static_cast<std::size_t>(cs.first + t)].port);
       if (!affected) continue;
@@ -1679,20 +1678,7 @@ class Cluster {
   void build_contact_matrices() noexcept PM_NONBLOCKING {
     const int J = n_junctions_;
     const int C = n_contacts_;
-    // W = C_C Y C_L^T (C x J); K = A^-1 C_L Y C_C^T (J x C, stored row-major as C x J transposed).
-    for (int c = 0; c < C; ++c) {
-      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
-      double* col = rhs_j_.data();
-      for (int j = 0; j < J; ++j) {
-        const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
-        const double w = row_y_row(cs.first, cs.count, js.first, js.count);
-        W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = w;
-        col[j] = w;  // C_L Y C_C^T column c (symmetric Yeff)
-      }
-      if (J > 0) la::cholesky_solve(A_.data(), J, col);
-      for (int j = 0; j < J; ++j)
-        K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = col[j];
-    }
+    build_contact_wk();
     // B = C_C Y C_C^T - W K
     for (int c = 0; c < C; ++c) {
       const ContactSlot& ci = contacts_[static_cast<std::size_t>(c)];
@@ -1708,6 +1694,26 @@ class Cluster {
     }
     for (int c = 0; c < C; ++c) cvalid_[static_cast<std::size_t>(c)] = kRowValid | kDiagValid;
     n_stale_rows_ = 0;
+  }
+
+  // W = C_C Y C_L^T (C x J); K = A^-1 C_L Y C_C^T (J x C, stored row-major as C x J transposed):
+  // O(C J) entries, each O(terms^2), and one solve with the junction factor per contact.
+  void build_contact_wk() noexcept PM_NONBLOCKING {
+    const int J = n_junctions_;
+    const int C = n_contacts_;
+    for (int c = 0; c < C; ++c) {
+      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      double* col = rhs_j_.data();
+      for (int j = 0; j < J; ++j) {
+        const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+        const double w = row_y_row(cs.first, cs.count, js.first, js.count);
+        W_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = w;
+        col[j] = w;  // C_L Y C_C^T column c (symmetric Yeff)
+      }
+      if (J > 0) la::cholesky_solve(A_.data(), J, col);
+      for (int j = 0; j < J; ++j)
+        K_[static_cast<std::size_t>(c) * static_cast<std::size_t>(J) + static_cast<std::size_t>(j)] = col[j];
+    }
   }
 
   // ---- step phases
