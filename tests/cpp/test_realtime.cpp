@@ -20,6 +20,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/case_bank.hpp"
+#include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/control/control_layer.hpp"
@@ -385,6 +387,48 @@ TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regenerati
   CHECK(first == pm::Status::ok);
   CHECK(second == pm::Status::ok);
   CHECK(g_allocs.load() == 0);
+}
+
+TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sleep, audit",
+          "[rt][T5][case]") {
+  const pm::CaseNoiseSpec spec;
+  pm::HeapArena arena(pm::CaseNoise<float>::required_bytes(spec));
+  auto cn = std::make_unique<pm::CaseNoise<float>>();
+  REQUIRE(cn->init(arena, spec) == pm::Status::ok);
+  constexpr int kBlock = 64;
+  std::vector<float> m0(kBlock), m1(kBlock), force(kBlock);
+  std::vector<double> energy(kBlock), balance(kBlock);
+  float* mics[2] = {m0.data(), m1.data()};
+  pm::CaseTelemetry tel;
+  tel.force = force.data();
+  tel.energy = energy.data();
+  tel.balance_error = balance.data();
+  const int blocks = static_cast<int>(4.0 * spec.fs) / kBlock;  // long enough to sleep
+  g_allocs = 0;
+  g_watch = true;
+  for (int i = 0; i < 10; ++i) cn->key_bottom(48 + 3 * i, 1.0, 3);  // a chord: the joint solve
+  cn->pedal_impact(2, true, 0.3, 10);
+  for (int b = 0; b < blocks; ++b) {
+    if (b == 2)
+      for (int i = 0; i < 10; ++i) cn->hammer_return(48 + 3 * i, 0.009, 2.5, i);
+    if (b == 3) cn->pedal_impact(2, false, 0.3, 200);  // offset past the block
+    if ((b & 1) != 0)
+      cn->process<true>(mics, kBlock, &tel);
+    else
+      cn->process(mics, kBlock);
+  }
+  const bool slept = cn->idle();
+  for (int i = 0; i < 40; ++i) cn->key_bottom(30 + i, 0.5, i);  // more than the 24 slots: steals
+  cn->process<true>(mics, kBlock, &tel);
+  cn->reset();
+  cn->key_bottom(60, 0.4, 0);
+  cn->process(mics, kBlock);
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(slept);
+  CHECK(cn->solver_failures() == 0);
+  CHECK(cn->joint_solves() > 0);
+  CHECK(cn->steals() > 0);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
