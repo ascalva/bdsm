@@ -15,7 +15,7 @@ if(NOT pybind11_FOUND)
   find_package(pybind11 CONFIG REQUIRED PATHS "${_pm_pybind11_dir}" NO_DEFAULT_PATH)
 endif()
 
-pybind11_add_module(pmcore MODULE pmcore.cpp)
+pybind11_add_module(pmcore MODULE pmcore.cpp case_noise.cpp)
 target_link_libraries(pmcore PRIVATE pm::core pm_warnings)
 
 if(SKBUILD)
