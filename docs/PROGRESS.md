@@ -55,6 +55,172 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Dampers in the cluster (ADR-0002 step A3) — on branch m3/dampers, waiting for review
+
+**The cost decision comes back to you (Q3).** The dashpot breaks the budget: on a typical-playing
+scene of the real piano strings (18 600 modes, every string awake, pedal up, 8 keys held) it costs
+36.1 µs per sample against 18.5 µs for the per-mode loss fallback on the same scene, +17.6 µs or
+85% of a 48 kHz core (20.8 µs). Q3's estimate was +1.5 to +4.7 µs; the difference is the
+layout's kernels: a damper port makes a string's third bank port, and a 3-port string runs the
+two-pass form at about twice the 2-port fused kernel's cost per mode, engaged or not. The hybrid of
+your Q3 answer (the dashpot below C4, the per-mode loss from C4 up) costs 31.0 µs. Nothing is
+switched; the options are listed under Open.
+
+- **Built:**
+  - A generic dashpot on a resonator's interior port (`cb_string.hpp`, B15): $e_d = -c\bar f_d$,
+    eliminated inside the string's hybrid relation with $g = \frac{c/2}{1 + cY_{dd}/2}$ (derived from
+    ADR-0001 3.3; the derivation is in the header comment): $Z_s' = Z_s + gG_d^2$,
+    $G_i' = G_i - gG_dY_{di}$, $Y_{ij}' = Y_{ij} - gY_{id}Y_{dj}$, $R_0' = R_0 - gG_d(f_d + \tilde f_d)$,
+    $\tilde f_i' = \tilde f_i - gY_{id}(f_d + \tilde f_d)$, with $G_d' = 0$ (the dashpot's effort enters
+    $\bar R$ only through the eliminated terms). `CBString::set_dashpot(c)` recomputes $Z'$, $G'$ in
+    O(ports) without touching the bank; `CBString::Y(i, j)` is $Y'$. Skipped while $c = 0$. The
+    Cluster reads $Y'$ in `Yc`, computes $e_d$ before each string's reaction (`dashpot_effort`),
+    books $Tc\bar f_d^2$ as `ClusterAudit::damper_dissipated` (part of `dissipated`), refuses a solver
+    port on a dashpot's port at `prepare()`, and dispatches each layout run on whether it holds an
+    engaged dashpot, so runs without one read no dashpot state.
+  - The damper wiring as data (`assemblies/dampers.hpp`, `src/dampers.cpp`): the placeholder table
+    (`DamperKeySpec`, `default_piano_damper`: position 0.12 L at A0 to 0.14 L at F6, felt width
+    0.015 m, damped $T_{60}$ 0.5 s at A0 to 0.1 s at F6, no damper from F#6), `damper_c_for_t60` (c
+    such that partial 1's per-mode reading decays at $\ln 1000/T_{60}$, the review's formula with the
+    span-averaged weight), `configure_damper` (span-averaged weights, `set_span_port` in
+    `string_modes.hpp`, and the warping compensation below), and `DamperDriver`: damper d acts on a
+    list of (string, $c_\text{full}$); a `ControlFrame`'s engagement e gives $c = e\,c_\text{full}$,
+    staged per control tick through the host update service's commit hook (Tier B: the hook sets the
+    dashpot, so $Z_s$, $G$ and $Y$ change together at the update); `lift_now` applies a note-on's
+    lift at the note-on sample (B5). The driver compares each frame with its own state, not
+    `ControlFrame::changed`, so a lift between two equal frames is undone. It owns the cluster's
+    commit hook while attached.
+  - **Warping compensation (a design addition for you to confirm).** The trapezoidal rule leaves a
+    loss coupled through a port scaled by $1/(1 + (T\Omega/2)^2)$ at a partial's mapped frequency
+    $\Omega$; the pole-matched modes undo this for their own loss, nothing undoes it for the
+    dashpot's. With the plain span weights the table's upper treble partials decay up to 2.9 times
+    too slowly (T60 errors up to 187% for partials 1-12 at C6, worse than the per-mode loss's 0.5%
+    there). `configure_damper` therefore scales the damper port's weights by
+    $\sqrt{1 + (T\Omega_n/2)^2}$ (`warp_compensate_port`, the per-mode loss fallback's
+    $(1 + (T\Omega_n/2)^2)$ in weight form; `DamperKeySpec::compensate_warping`, default true). The
+    port's flow is then no physical velocity; nothing else reads it. Passivity and the energy audit
+    are unchanged (still $e_d = -c\bar f_d$ on a port).
+  - Staging rules, settled (A2's open item): a staged hook is never dropped, and the request made
+    last decides $Z$. A value staged after `stage_string_update` keeps the hook, which runs first,
+    and replaces its $Z$; `stage_string_update` after a value drops the value; repeated hooks run
+    once; repeated values keep the last (`Cluster::set_string_impedance`'s comment).
+  - Small additions: `ModalBank::Y0_row` and `ModalBank::stiffness`; `span_averaged_weight`.
+- **Tests** (`tests/cpp/test_dampers.cpp`, `test_dampers_rt.cpp`, `eig_util.hpp`; ctest 273/273 in
+  the dev preset, 271/271 (float and double give the same T9 preview) in the double preset; pytest 529 passed and 2 skipped):
+  - The elimination against a monolithic solve: a C3 string (hammer and damper ports) on a board
+    row, a hammer joined to its hammer port by a spring-damper, a known effort on the hammer port
+    each step; the reference steps the same components by one dense solve of the step's coupling
+    (the string bank's map, the boundary equation of ADR-0001 3.2, the dashpot's law, the host row
+    and the spring-damper's law: no hybrid relation, no elimination). At c = 0, $c_\text{full}$
+    (1.40 kg/s) and $12c_\text{full}$, per bank and in a layout run: per step from the same state at
+    most $8.1\cdot10^{-15}$ (relative), 600 free steps at most $1.04\cdot10^{-12}$, T3 at most
+    $6.9\cdot10^{-16}$, prediction error below $10^{-12}$, damper dissipation $\ge 0$ every step.
+  - Passivity: $Z' \ge Z$ and $0 \le g \le c/2$ over 1200 draws (keys A0-F6, positions 0.08-0.38 L,
+    c from $10^{-3}$ to $10^4$ kg/s); c = 0 restores $Z$ bit for bit.
+  - The table's damped decay against the exact complex eigenvalues of the damped string (the
+    implementation's one-step map from unit states, its eigenvalues by an EISPACK-style QR; the
+    continuous $M\ddot q + (C + c\,ww^\mathsf T)\dot q + Kq = 0$ by the same QR). The
+    implementation's poles equal the trapezoidal rule's prediction on the pole-matched modes plus
+    the dashpot to $1.4\cdot10^{-14}$. Errors against the exact damped string (worst of partials
+    1-12; all partials):
+
+    | note | c [kg/s] | c/Z0 | exact $T_{60,1}$ [s] | default damper: $T_{60}$, cent (1-12); $T_{60}$ (all) | plain span weights: $T_{60}$, cent; $T_{60}$ (all) | per-mode loss: $T_{60}$, cent |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | 21 (A0) | 29.677 | 1.81 | 0.595 | 0.156%, 0.653; 0.676% | 0.387%, 1.012; 4.409% | 347.0%, 199.5 |
+    | 24 (C1) | 22.275 | 1.62 | 0.534 | 0.142%, 0.594; 0.822% | 0.450%, 0.998; 6.740% | 238.3%, 189.1 |
+    | 27 (D#1) | 16.652 | 1.44 | 0.483 | 0.189%, 0.543; 0.947% | 0.569%, 0.948; 10.236% | 155.5%, 167.8 |
+    | 30 (F#1) | 12.390 | 1.28 | 0.439 | 0.212%, 0.418; 1.022% | 0.624%, 0.743; 15.165% | 92.6%, 130.1 |
+    | 33 (A1) | 9.170 | 1.14 | 0.402 | 0.171%, 0.283; 1.087% | 0.621%, 0.506; 22.861% | 56.1%, 91.0 |
+    | 36 (C2) | 6.743 | 1.02 | 0.369 | 0.133%, 0.214; 1.128% | 0.662%, 0.380; 35.254% | 36.8%, 63.0 |
+    | 40 (E2) | 4.564 | 0.87 | 0.331 | 0.118%, 0.171; 1.047% | 0.803%, 0.299; 65.523% | 22.8%, 39.8 |
+    | 43 (G2) | 1.692 | 0.78 | 0.306 | 0.129%, 0.151; 0.879% | 0.980%, 0.253; 132.099% | 16.2%, 31.3 |
+    | 48 (C3) | 1.401 | 0.64 | 0.269 | 0.137%, 0.136; 0.884% | 1.471%, 0.234; 153.602% | 10.0%, 21.3 |
+    | 52 (E3) | 1.209 | 0.55 | 0.243 | 0.141%, 0.121; 0.717% | 2.122%, 0.206; 126.039% | 6.8%, 15.6 |
+    | 55 (G3) | 1.082 | 0.49 | 0.226 | 0.146%, 0.113; 0.640% | 2.865%, 0.199; 121.970% | 5.2%, 12.3 |
+    | 60 (C4) | 0.897 | 0.41 | 0.200 | 0.160%, 0.108; 0.536% | 4.905%, 0.192; 149.592% | 3.3%, 8.3 |
+    | 64 (E4) | 0.729 | 0.35 | 0.182 | 0.164%, 0.099; 0.402% | 7.835%, 0.178; 159.413% | 2.2%, 6.0 |
+    | 67 (G4) | 0.623 | 0.31 | 0.169 | 0.159%, 0.089; 0.334% | 11.381%, 0.163; 117.436% | 1.6%, 4.7 |
+    | 72 (C5) | 0.479 | 0.26 | 0.150 | 0.153%, 0.079; 0.237% | 22.397%, 0.191; 101.578% | 1.2%, 3.0 |
+    | 76 (E5) | 0.401 | 0.22 | 0.136 | 0.146%, 0.073; 0.166% | 41.466%, 0.183; 169.471% | 0.9%, 2.1 |
+    | 80 (G#5) | 0.336 | 0.19 | 0.124 | 0.127%, 0.066; 0.131% | 84.482%, 0.135; 98.334% | 0.7%, 1.5 |
+    | 84 (C6) | 0.282 | 0.16 | 0.113 | 0.106%, 0.065; 0.106% | 187.259%, 0.123; 187.259% | 0.5%, 1.0 |
+    | 89 (F6) | 0.224 | 0.14 | 0.100 | 0.058%, 0.052; 0.058% | 164.633%, 0.137; 164.633% | 0.3%, 0.6 |
+
+    The default damper is within 0.21% in $T_{60}$ and 0.65 cent on partials 1-12 of every row and
+    within 1.13% on every partial; the per-mode loss is off by up to 347% and 200 cents (A0), the
+    numbers Q3 quotes (with span weights instead of point weights). The exact damped string's
+    partial 1 does not decay at the table's $T_{60}$ in the bass (A0: 0.595 s for 0.5 s): c comes
+    from the per-mode reading, as Q3's table defined it (Open).
+  - Staging rules: hook then value (the hook runs, the value replaces its Z: A2 dropped the hook),
+    value then hook, repeated hooks and values, hook-value-hook; a hook with its own Z as a later
+    value keeps T3 at $<10^{-14}$ and books no parametric work.
+  - The wiring with the `ControlLayer` on four keys (33, 48, 60, and 96 without a damper; strings
+    with hammer and damper ports on a small board, felt contacts): over 15 360 audited steps of a
+    scripted performance (strikes off the tick grid, releases at release velocities 0-127,
+    half-pedal sweeps, the sostenuto, a restrike) T3 is at most $6.8\cdot10^{-16}$, every update books
+    exactly 0 parametric work, each note-on lift lands at its note-on sample and leaves the stored
+    energy bit for bit, after every tick each string's c is exactly engagement × $c_\text{full}$
+    (1440 checks), and every tick update lands on a multiple of 32 of the absolute counter.
+  - Block-size invariance: blocks of 1, 7, 32, 128, 1024 and a mixed split give bit-identical
+    output (float build).
+  - Release ramps (B11): release velocity 0, 64, 127 give 100.0, 54.5 and 30.0 ms; c per tick is
+    $c_\text{full}\,\mathrm{smoothstep}((t - t_\text{off})/\text{ramp})$ within $7.9\cdot10^{-17}c_\text{full}$
+    and the damper is fully down at the first tick past the ramp (100.27, 54.94, 30.27 ms).
+  - Half-pedal and sostenuto: c = (1 − lift(p)) $c_\text{full}$ for CC64 0-127 (bite 0.5, width
+    0.25); the mechanical sostenuto holds the key down at its press and not a later key, and with
+    the sustain down at its press it catches every damper where `keys_down` catches only the key's.
+  - T5 (`test_dampers_rt`): ticks, note-on lifts, ramps and pedals on a layout run and a per-bank
+    string: 0 allocations.
+  - T9 preview (two strings on the M2 lumped board: C3 held without a hammer or damped, C4 struck;
+    the real T9 is A7's): held C3 −9.2 dB re C4 at velocities 112 and 127
+    (held half: within 40 dB); with the table's C3 damper (T60 0.264 s, c = 1.40 kg/s) the damped
+    C3 is 25.0 dB below the held run (criterion 20 dB: passes) but its partial 2 only 25.9 dB
+    (criterion 30 dB: **misses by 4.1 dB**); with a 0.1 s damper 30.3 and 33.8 dB (both pass). Q4's
+    thresholds are re-measured at A7 with this damper; this preview says the placeholder table's C3
+    damper may be too weak for the partial-2 criterion, or the criterion too strict for it.
+- **Benchmarks** (`bench/bench_dampers.cpp`, M2 Pro, Release, interleaved with c8cc3ba where the
+  benchmark exists there; min / median of 15 repetitions, µs per sample unless stated):
+  - The string kernel (`BM_DamperStrings`, 230 strings × 2 polarizations of 48 modes, one layout
+    run, 16 rows): no damper port (2 ports, the fused kernel; the scene of c8cc3ba's
+    `BM_PianoScaleCluster<float>/230/48`, 15.23 / 15.64 there) 15.53 / 15.98; a damper port with the
+    dashpot lifted (3 ports, two-pass) 29.32 / 30.06; engaged 32.89 / 34.19. The damper port alone
+    costs +89% (two passes over the modes instead of one); the engaged dashpot's per-string terms
+    +3.6 µs more (about 7.8 ns per string).
+  - Typical playing (`BM_DamperTypical`: the real piano strings, 468 strings and 18 600 modes, on a
+    32-row, 300-mode board; pedal up, 8 keys held; every string awake): dashpot 36.10 / 37.26
+    (308 dashpots engaged); per-mode loss 18.50 / 19.21; dashpot with every damper lifted 32.87 /
+    34.25; hybrid (dashpot below C4) 30.95 / 31.89.
+  - A pedal event on those strings (`BM_DamperRelease`, µs per event: 354 strings, 26 rows, a
+    refactor every third event under the default 64-update rule): dashpot 22.16 / 22.49 (3.4% of a
+    32-sample tick at 48 kHz); per-mode loss 127.1 / 130.6 (19%); hybrid 44.42 / 45.56.
+  - Unchanged paths (before → after): `BM_PianoScaleCluster<float>/230/48` 15.23 / 15.64 → 15.24 /
+    15.54; `BM_PianoScaleTwoAxis<float>/230/48/1500` 15.62 / 16.15 → 15.59 / 15.80;
+    `BM_StringKey/1/0` 9.47 / 9.67 → 9.32 / 9.54 (µs per 48-sample block); `BM_PedalLift<float>/0`
+    6.88 / 7.07 → 6.91 / 7.10 (µs per event). At the first commit `BM_StringKey/3/0` (per-bank
+    strings) read 22.49 / 23.06 → 22.78 / 23.52.
+- **Open:**
+  - **The cost (your decision, Q3).** Measured: dashpot 36.1, per-mode loss 18.5, hybrid
+    (dashpot below C4) 31.0, dashpot with every damper lifted 32.9 µs per sample. Options, none
+    done: (a) the per-mode loss everywhere (no per-sample cost; the bass errors of the table above;
+    each pedal event 127 µs instead of 22, since every damped string's modes are designed again
+    and its bank re-prepared: about 20% of a 32-sample tick while a release ramps); (b) the hybrid;
+    (c) cut the dashpot's cost: skip the damper port while its damper is lifted (the string runs the
+    2-port fused kernel; saves about 14 µs per sample with the pedal down, nothing with it
+    up), a fused one-pass 3-port kernel (the layout found two passes faster at 3-4 ports; worth
+    another try with a specialised damper port), and the dashpot's per-string terms in the layout's
+    records (about 7.8 ns per engaged string per sample now, scattered in the CBString objects).
+    Sleep (A4) does not help while anything sounds (Q2's strict gate).
+  - Confirm the warping compensation (above), or take the plain span weights of Q3's text.
+  - c comes from the per-mode reading of partial 1 (Q3's table): the damped string's partial 1
+    decays more slowly than the table's $T_{60}$ in the bass (0.595 s for 0.5 s at A0, 0.269 s for
+    0.264 s at C3; exact from F6 down to about C4). Calibrating c on the exact eigenvalues is a table
+    computation for M10.
+  - Both polarizations of a key take the same c (placeholder); the piano builder (A5) wires them.
+  - `lift_now` applies every staged change with the lift (between ticks nothing is staged in normal
+    use). The driver owns the cluster's commit hook: M4's tension needs a dispatcher (the benchmark's
+    `Scene::commit` is one).
+- **Renders:** none; A7 renders the piano.
+
 ### Host update service: commits that change G but not Z (A2 review fixes) — merged as c133816
 
 - **Defects** (from the A2 verification; one root cause):
