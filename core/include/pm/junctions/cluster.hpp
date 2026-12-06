@@ -514,7 +514,8 @@ class Cluster {
   /// invalid_argument, staging nothing, for a bad index or z. Real-time safe, O(1).
   Status set_string_impedance(int s, double z_kg_s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
-    if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s)) return Status::invalid_argument;
+    if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s))
+      return Status::invalid_argument;
     stage(s, kStagedValue);
     pend_z_[static_cast<std::size_t>(s)] = z_kg_s;
     return Status::ok;
@@ -1001,7 +1002,7 @@ class Cluster {
     int first_string = 0;
     int count = 0;
     int first_segment = 0;
-    int ports = 1;  // interior ports + beta, 1..StringLayout::kMaxPorts
+    int ports = 1;    // interior ports + beta, 1..StringLayout::kMaxPorts
     int engaged = 0;  // its strings with an engaged dashpot (sync_dashpot)
   };
   struct PortSlot {
@@ -1035,8 +1036,8 @@ class Cluster {
     // Rows [first, first + loaded) carry strings (Z_H > 0), the rest none (Z_H = 0: junction
     // ports, or strings of weight 0); each part in bank-port order (build_hosts).
     int loaded = 0;
-    int updates = 0;          // incremental updates (changed rows) since its factor was built
-    double min_pivot = 1.0;   // smallest pivot of its factor (1: no loaded rows)
+    int updates = 0;         // incremental updates (changed rows) since its factor was built
+    double min_pivot = 1.0;  // smallest pivot of its factor (1: no loaded rows)
     // Yc's entries among the block's solver ports may have changed at the current host update
     // (apply_host_updates): a string on one of its rows was committed (its G and interior Y0,
     // which may change with its Z or alone, enter every entry between its ports and the
@@ -1419,7 +1420,8 @@ class Cluster {
       kind = kCommitted;
       n_committed_ = i + 1;
       if (!(z > 0.0) || !std::isfinite(z)) {  // drop the rest; the cluster is unprepared
-        for (int r = i + 1; r < n; ++r) pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(r)])] = 0;
+        for (int r = i + 1; r < n; ++r)
+          pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(r)])] = 0;
         return Status::unstable;
       }
       ss.s->bd_->Z = z;
@@ -1506,19 +1508,20 @@ class Cluster {
         done = true;
         for (int t = 0; t < k && done; ++t) {
           double den = 1.0;
-          done = host_rank_one_update(blk, ld, n, wrow_[static_cast<std::size_t>(t)], dz[t], kHostMinDenominator,
-                                      V, den);
+          done = host_rank_one_update(blk, ld, n, wrow_[static_cast<std::size_t>(t)], dz[t],
+                                      kHostMinDenominator, V, den);
           rep.min_denominator = std::fmin(rep.min_denominator, den);
         }
         if (done) rep.rank_one_rows += k;
       } else if (m == HostUpdateMethod::woodbury) {
         double pivot = 1.0;
-        done = host_woodbury_update(blk, ld, n, wrow_.data(), dz, k, kHostMinDenominator, U, V, G, L, hv, cc, neg,
-                                    pivot);
+        done = host_woodbury_update(blk, ld, n, wrow_.data(), dz, k, kHostMinDenominator, U, V, G, L, hv, cc,
+                                    neg, pivot);
         rep.min_denominator = std::fmin(rep.min_denominator, pivot);
         if (done) rep.woodbury_rows += k;
       }
-      for (int t = 0; t < k; ++t) ZH_[static_cast<std::size_t>(f + wrow_[static_cast<std::size_t>(t)])] = zn[t];
+      for (int t = 0; t < k; ++t)
+        ZH_[static_cast<std::size_t>(f + wrow_[static_cast<std::size_t>(t)])] = zn[t];
       if (done) {
         hs.updates += k;
         continue;
@@ -2103,7 +2106,8 @@ class Cluster {
   // diagonal), else evaluated on demand (refresh_solver_blocks): the same number either way.
   [[nodiscard]] double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
     if (n_stale_rows_ == 0)
-      return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) + static_cast<std::size_t>(d)];
+      return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
+                 static_cast<std::size_t>(d)];
     const std::uint8_t vc = cvalid_[static_cast<std::size_t>(c)];
     const bool stored = c == d ? vc != 0 : ((vc | cvalid_[static_cast<std::size_t>(d)]) & kRowValid) != 0;
     return stored ? Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
@@ -3028,14 +3032,14 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &pend_z_,  &A_,      &W_,      &K_,     &Bc_,
-        &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_, &delta_, &ge_,
-        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,   &F_,     &a_c_,
-        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &pend_z_,  &A_,      &W_,       &K_,     &Bc_,
+        &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_,  &delta_, &ge_,
+        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,    &F_,     &a_c_,
+        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,   &cjac_,  &fz_M_,
         &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_, &wb_};
     for (std::span<double>* s : doubles) *s = {};
-    std::span<int>* const ints[] = {&cidx_,     &cpiv_,     &clive_, &fz_basic_, &fz_rigid_,
-                                    &gport_,    &iscratch_, &hmem_,  &hfirst_,   &wrow_, &pend_list_};
+    std::span<int>* const ints[] = {&cidx_,     &cpiv_, &clive_,  &fz_basic_, &fz_rigid_, &gport_,
+                                    &iscratch_, &hmem_, &hfirst_, &wrow_,     &pend_list_};
     for (std::span<int>* s : ints) *s = {};
     std::span<std::uint8_t>* const bytes[] = {&pend_kind_, &row_dirty_, &cvalid_};
     for (std::span<std::uint8_t>* s : bytes) *s = {};
@@ -3049,15 +3053,15 @@ class Cluster {
   int host_refresh_ = kHostRefreshUpdates;  // set_host_refresh_updates (a testing aid: not reset by init)
   // Host update service: staged strings, the absolute sample counter, the last update, the
   // forced path (a testing aid) and the commit hook (neither reset by init).
-  int n_pend_ = 0;       // staged strings (pend_list_[0, n_pend_))
-  int n_committed_ = 0;  // strings the current update committed (pend_list_[0, n_committed_))
+  int n_pend_ = 0;        // staged strings (pend_list_[0, n_pend_))
+  int n_committed_ = 0;   // strings the current update committed (pend_list_[0, n_committed_))
   int n_stale_rows_ = 0;  // contacts whose stored Schur row is stale (contact_b's fast path at 0)
   std::int64_t sample_time_ = 0;
   HostUpdateReport last_host_update_;
   HostUpdateMethod forced_method_ = HostUpdateMethod::automatic;
   StringCommitFn commit_fn_ = nullptr;
   void* commit_ctx_ = nullptr;
-  double host_min_pivot_ = 0.0;             // smallest Cholesky pivot of the last full build (host_min_pivot)
+  double host_min_pivot_ = 0.0;  // smallest Cholesky pivot of the last full build (host_min_pivot)
   int n_runs_ = 0;
   int tick_ = 0;
   bool initialized_ = false;
