@@ -370,6 +370,10 @@ BAD = {
     "override of note 109": _with("assembly.keys.overrides", {"109": {}}),
     "override key 060": _with("assembly.keys.overrides", {"060": {}}),
     "override key C4": _with("assembly.keys.overrides", {"C4": {}}),
+    "override key 60 newline": _with("assembly.keys.overrides", {"60\n": {}}),
+    "overrides 60 and 60 newline": _with(
+        "assembly.keys.overrides", {"60": {"unison": 1}, "60\n": {"unison": 3}}
+    ),
     "override not an object": _with("assembly.keys.overrides", {"60": 1}),
     "override unknown field": _with("assembly.keys.overrides", {"60": {"strings": 1}}),
     "override unison 4": _with("assembly.keys.overrides", {"60": {"unison": 4}}),
@@ -451,6 +455,7 @@ def test_bad_scenes_fail_both_validators(scene: dict) -> None:
         ("sustain on CC88", r"\$\.assembly\.pedals\.sustain\.controller"),
         ("mic in the plane", r"\$\.assembly\.mics\[0\]\.z_m"),
         ("override key 060", r"\$\.assembly\.keys\.overrides"),
+        ("overrides 60 and 60 newline", r"\$\.assembly\.keys\.overrides"),
         ("thickness 0", r"\$\.assembly\.board\.plate\.thickness_m"),
         ("control without value", r"\$\.events\[0\]"),
         ("v1 channel", r"\$\.events\[0\]"),
@@ -459,6 +464,41 @@ def test_bad_scenes_fail_both_validators(scene: dict) -> None:
 def test_the_hand_validation_names_the_field(name: str, path: str) -> None:
     with pytest.raises(S.SceneError, match=rf"^{path}: "):
         S.validate_scene_basic(BAD[name])
+
+
+def test_the_note_key_pattern_finds_the_88_keys_only() -> None:
+    """re.search, as python-jsonschema applies a pattern, finds the 88 note keys and no other
+    text: not a key with a newline after it, which "$" alone lets through in Python's re (it
+    also matches before a final newline; ECMA-262's does not), nor a leading zero or sign."""
+    keys = {str(n) for n in range(P.NOTE_RANGE[0], P.NOTE_RANGE[1] + 1)}
+    assert len(keys) == 88
+    texts = {str(n) for n in range(-1, 1000)} | {
+        t for k in keys for t in (k + "\n", "\n" + k, k + "\r", "0" + k, "+" + k, k + " ")
+    }
+    assert {t for t in texts if re.search(P.NOTE_KEY_PATTERN, t)} == keys
+
+
+# Texts int() reads as 60, besides "60" (the last is Arabic-Indic six and zero). "60\n" passed
+# both validators and replaced the "60" override when piano_config turned keys into notes.
+SPELLINGS_OF_60 = ("60\n", "60\r", " 60", "60 ", "\t60", "+60", "6_0", "\u0666\u0660")
+
+
+@pytest.mark.parametrize("key", SPELLINGS_OF_60, ids=ascii)
+def test_only_the_notes_own_key_names_it(key: str) -> None:
+    """Both validators and piano_config refuse another text int() reads as 60 next to "60",
+    and resolving such keys unchecked refuses too: no key can replace another's override."""
+    assert int(key) == 60
+    overrides = {"60": {"unison": 1}, key: {"unison": 3}}
+    scene = _with("assembly.keys.overrides", overrides)
+    with pytest.raises(S.SceneError, match=r"^\$\.assembly\.keys\.overrides: key .+ is not a"):
+        S.validate_scene_basic(scene)
+    with pytest.raises(S.SceneError, match="is not a note of the keyboard"):
+        P.piano_config(scene["assembly"])
+    with pytest.raises(S.SceneError, match="is not a note of the keyboard"):
+        P.KEYS.fields["overrides"].resolve(overrides)
+    jsonschema = pytest.importorskip("jsonschema")
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(scene, S.load_schema())
 
 
 def test_pmrender_refuses_a_piano_scene_until_the_engine_has_one(tmp_path: Path) -> None:

@@ -415,7 +415,17 @@ which steps A5 and A7 build and bind.
   killed (the reader's 64 and prefix drop, the old sort, the string_key filter, prefix
   consumption by velocity 0, by notes out of range and by CC121, restrikes, releases of keys
   up, piano strikes, CC88 as a pedal, the margin check, velocity-0 notes counted as ignored).
-- **Tests:** pytest 505 passed, 2 skipped (312 at 75ee2b0; new: test_piano_scene 131,
+- **Review fixes.** (1) This entry had replaced the M0-M2 review checklist's separator and
+  heading; both are back, below it. (2) An override keyed `"60\n"` passed both validators
+  (in Python's `re`, which python-jsonschema uses, `$` also matches before a final newline;
+  in ECMA-262 it does not), and `piano_config`'s `int()` made it note 60, silently replacing
+  the `"60"` override. The note-key pattern now ends `$(?!\n)`, the key's end in both
+  dialects (node agrees: the 88 keys only); the hand check uses `re.fullmatch`; and
+  `KeyMap.resolve` reads only keys the check accepts, so no two keys give one note. New
+  tests: two bad scenes for both validators, the pattern against 1,529 texts, and 8 texts
+  `int()` reads as 60, refused by both validators, `piano_config` and an unchecked `resolve`.
+  Reverting the pattern fails 4 of them, reverting `resolve` 8.
+- **Tests:** pytest 517 passed, 2 skipped (312 at 75ee2b0; new: test_piano_scene 143,
   test_scene_events 36, test_t9 18, test_t19 7, and test_scene's reference-scene check of
   `scenes/piano.json`); ctest 185/185 (no C++ change).
 - **Benchmarks:** none: no DSP or core change.
@@ -435,6 +445,10 @@ which steps A5 and A7 build and bind.
   5. A scripted CC88 pending when a MIDI file's velocity-0 note-on arrives on the same
      channel at the same time applies to that release (the reader has already turned the
      note-on into a note-off at 64). Only mixed scripted and file prefixes reach this case.
+  6. `json.loads` keeps the last of two equal names in an object, so a scene file naming
+     `"60"` twice under `overrides` (or any field twice, in either version) keeps the second
+     without a word. `load_scene` could refuse repeated names (`object_pairs_hook`); not
+     done here, as it changes pm-scene/1 too.
 
 ---
 

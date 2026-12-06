@@ -294,9 +294,23 @@ class BlockArray(Field):
         return [self.item.resolve(v) for v in items]
 
 
-# Object keys naming the notes of the keyboard, 21..108, without leading zeros.
-NOTE_KEY_PATTERN = "^(2[1-9]|[3-9][0-9]|10[0-8])$"
+# Object keys naming the notes of the keyboard, 21..108, without leading zeros. A schema
+# pattern is ECMA-262, where "$" matches only at the end of the text; in Python's re, which
+# python-jsonschema searches with, "$" also matches before a final newline, so "60\n" would
+# pass. The lookahead (?!\n) after "$" ends the key in both. The pattern holds the newline
+# character itself, as the schema's JSON string "\n" does.
+NOTE_KEY_PATTERN = "^(2[1-9]|[3-9][0-9]|10[0-8])$(?!\n)"
 assert NOTE_RANGE == (21, 108), "NOTE_KEY_PATTERN spells out 21..108"
+_NOTE_KEY = re.compile(NOTE_KEY_PATTERN)
+
+
+def _note_of_key(key: Any) -> int | None:
+    """The note an override's key names, else None. A note has one key, its decimal text
+    "60": int() also reads "60\\n", " 60", "+60" and "6_0" as 60, so a second key for one note
+    would replace the first one's block."""
+    if isinstance(key, str) and _NOTE_KEY.fullmatch(key):
+        return int(key)
+    return None
 
 
 @dataclass(frozen=True)
@@ -316,17 +330,20 @@ class KeyMap(Field):
         if not isinstance(value, dict):
             _fail(path, "must be an object")
         for key, v in value.items():
-            if not (isinstance(key, str) and re.match(NOTE_KEY_PATTERN, key)):
+            if _note_of_key(key) is None:
                 _fail(path, f"key {key!r} is not a note of the keyboard (21..108)")
             self.item.check(v, f"{path}.{key}")
 
     def resolve(self, value: Any) -> Any:
-        value = value if value is not None else {}
-        return {int(key): self.item.resolve(v) for key, v in sorted(value.items(), key=_note_key)}
-
-
-def _note_key(item: tuple[str, Any]) -> int:
-    return int(item[0])
+        """The blocks keyed by int note, in note order. Refuses the keys check() refuses
+        rather than reading them with int(), which gives "60" and "60\\n" one note."""
+        blocks: dict[int, Any] = {}
+        for key, v in (value if value is not None else {}).items():
+            note = _note_of_key(key)
+            if note is None:
+                raise SceneError(f"key {key!r} is not a note of the keyboard (21..108)")
+            blocks[note] = self.item.resolve(v)
+        return {note: blocks[note] for note in sorted(blocks)}
 
 
 # --------------------------------------------------------------------------- the table

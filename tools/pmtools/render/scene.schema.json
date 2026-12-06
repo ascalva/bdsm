@@ -109,7 +109,10 @@
                   "overrides": {
                     "type": "object",
                     "description": "Per-key overrides keyed by MIDI note (\"60\", 21-108), applied after keys.unison, keys.string and keys.hammer.",
-                    "propertyNames": { "pattern": "^(2[1-9]|[3-9][0-9]|10[0-8])$" },
+                    "propertyNames": {
+                      "pattern": "^(2[1-9]|[3-9][0-9]|10[0-8])$(?!\n)",
+                      "$comment": "The lookahead after $ refuses a key that ends in a newline, such as \"60\\n\": in Python's re, which python-jsonschema uses, $ also matches before a final newline (in ECMA-262 it does not)."
+                    },
                     "additionalProperties": {
                       "type": "object",
                       "additionalProperties": false,
