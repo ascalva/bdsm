@@ -32,18 +32,19 @@
 // The sign that matters physically is the cross admittance's against the tilt; flipping either
 // one alone is the same as flipping h_f. At a partial the two polarizations form a
 // near-degenerate pair coupled through the segment's 2 x 2 admittance Y (the high-band
-// elements in Y_vv and Y_hh, none in Y_vh). Its two modes are the roots w of
-//   det((w - w_n) I - i c Y(w)) = 0   (e^{i w t}; w_n = 2 pi f_n + i sigma_n the string's own,
-//                                      c = (T/L)(1 + B n^2)),
-// each with Y at its own complex frequency and an eigenvector (x, y) of Y(w) in (v, h). The
+// elements in Y_vv and Y_hh, none in Y_vh). Its two modes are the roots omega of
+//   det((omega - omega_n) I - i c Y(omega)) = 0   (e^{i omega t}; c = (T/L)(1 + B n^2), and
+//                                                  omega_n = 2 pi f_n + i sigma_n the string's own),
+// each with Y at its own complex frequency and an eigenvector (x, y) of Y(omega) in (v, h). The
 // push d = (-cos theta, sin theta) excites a mode by -x cos theta + y sin theta, so
 //   |.|^2 = |x|^2 cos^2 theta + |y|^2 sin^2 theta - 2 Re(x conj y) sin theta cos theta:
 // a mode is louder for the tilt of the sign of -Re(x conj y), at every output alike. The
 // aftersound is the slower mode, the prompt the faster. Writing the vertical-like mode as
 // (1, eps_v) and the horizontal-like one as (-eps_h, 1), the aftersound's louder tilt has the
 // sign of Re(eps_h) where the horizontal-like mode is the slower, and of -Re(eps_v) where the
-// vertical-like one is. To first order (weak coupling) both modes see Y at f_n, w = w_n + i c
-// lambda, the eigenvectors are orthogonal (e^T e' = 0) and eps_v = eps_h = eps with
+// vertical-like one is. To first order (weak coupling) both modes see Y at f_n,
+// omega = omega_n + i c lambda, the eigenvectors are orthogonal (e^T e' = 0) and
+// eps_v = eps_h = eps with
 //   eps = Y_vh / (lambda_v - Y_hh) ~ Y_vh / (Y_vv - Y_hh)   (lambda_v the vertical-like
 //                                                             eigenvalue; the second form to
 //                                                             first order),
