@@ -8,6 +8,15 @@ and editors; tests/python/test_scene.py checks that the two agree.
 jsonschema is a dev dependency. Without it, :func:`validate_scene_basic` checks by hand
 every field the engine relies on, with the same limits as the schema (the tests run both
 on the same good and bad scenes).
+
+Versions (the scene's ``schema`` field):
+
+- ``pm-scene/1``: the silence and string_key assemblies; events note_on, note_off and strike.
+  Frozen: a pm-scene/1 scene validates and renders as it always has.
+- ``pm-scene/2`` (ADR-0002 step I4) adds the piano assembly (piano_scene.py), ``control``
+  events (MIDI control changes: pedals, the CC88 velocity prefix, CC120-127 and any other
+  controller) and a ``channel`` (0-15) on events. Control events need a piano; a piano's
+  note events name their note, and it takes no strike (a hammer speed has no MIDI message).
 """
 
 from __future__ import annotations
@@ -19,9 +28,11 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .midi import NOTE_OFF, NOTE_ON, MidiFile
+from .midi import CONTROL, NOTE_OFF, NOTE_ON, MidiFile
 
-SCHEMA_ID = "pm-scene/1"
+SCHEMA_V1 = "pm-scene/1"
+SCHEMA_IDS = (SCHEMA_V1, "pm-scene/2")  # every version the schema accepts, oldest first
+SCHEMA_ID = SCHEMA_IDS[-1]  # the current version, for new scenes
 SCHEMA_RESOURCE = "scene.schema.json"
 
 # Limits the engine relies on, mirrored from the schema (tests check that they agree).
@@ -36,8 +47,14 @@ FS_RANGE_HZ = (22050, 384000)
 # The fastest strike speed_mps the key takes (HammerSpec::kMaxSpeedMps). The validators name
 # the event field of a faster one, which the key would only refuse at render time.
 SPEED_MAX_MPS = 100.0
-ASSEMBLY_TYPES = ("silence", "string_key")
-EVENT_TYPES = ("note_on", "note_off", "strike")
+ASSEMBLY_TYPES = ("silence", "string_key", "piano")
+ASSEMBLY_TYPES_V1 = ("silence", "string_key")
+EVENT_TYPES = ("note_on", "note_off", "strike", "control")
+EVENT_TYPES_NO_PIANO = ("note_on", "note_off", "strike")  # silence and string_key scenes
+PIANO_EVENT_TYPES = ("note_on", "note_off", "control")
+EVENT_FIELDS_V1 = ("time_s", "type", "note", "velocity", "speed_mps")
+EVENT_FIELDS = (*EVENT_FIELDS_V1, "channel", "controller", "value")
+CHANNEL_RANGE = (0, 15)  # MIDI channels 1-16; every channel plays the one keyboard (omni)
 PRECISIONS = ("float", "double")
 # assembly.coupling: the StringKeySpec fields without a scene field of their own (board
 # coupling, pickup, unison detuning), and nothing else. fs, unison, midi_note, output_gain,
@@ -167,22 +184,24 @@ def _coupling(value: Any, path: str) -> None:
 
 def validate_scene_basic(scene: Any) -> None:
     """Check by hand, without jsonschema, the structure and every field the engine relies
-    on: note range, unison, sample rate, event fields. Same limits as the schema."""
+    on: note range, unison, sample rate, event fields, the piano's fields. Same limits as
+    the schema."""
     top = _object(
         scene,
         "$",
         required=("schema", "name", "assembly"),
         allowed=("schema", "name", "description", "assembly", "events", "render"),
     )
-    if top["schema"] != SCHEMA_ID:
-        _fail("$.schema", f"must be {SCHEMA_ID!r}, got {top['schema']!r}")
+    if top["schema"] not in SCHEMA_IDS:
+        _fail("$.schema", f"must be one of {list(SCHEMA_IDS)}, got {top['schema']!r}")
+    v1 = top["schema"] == SCHEMA_V1
     if not isinstance(top["name"], str) or not top["name"]:
         _fail("$.name", "must be a non-empty string")
     if "description" in top and not isinstance(top["description"], str):
         _fail("$.description", "must be a string")
 
     asm = _object(top["assembly"], "$.assembly", required=("type",), allowed=None)
-    _enum(asm, "type", "$.assembly", ASSEMBLY_TYPES)
+    _enum(asm, "type", "$.assembly", ASSEMBLY_TYPES_V1 if v1 else ASSEMBLY_TYPES)
     if asm["type"] == "string_key":
         groups = ("string", "hammer", "board", "coupling")
         fields = ("type", "note", "unison", "precision", "output_gain", *groups)
@@ -196,6 +215,11 @@ def validate_scene_basic(scene: Any) -> None:
                 _fail(f"$.assembly.{group}", "must be an object")
         if "coupling" in asm:
             _coupling(asm["coupling"], "$.assembly.coupling")
+    elif asm["type"] == "piano":
+        from .piano_scene import check_piano_assembly  # piano_scene imports this module
+
+        check_piano_assembly(asm, "$.assembly")
+    piano = asm["type"] == "piano"
 
     events = top.get("events", [])
     if not isinstance(events, list):
@@ -206,15 +230,31 @@ def validate_scene_basic(scene: Any) -> None:
             item,
             path,
             required=("time_s", "type"),
-            allowed=("time_s", "type", "note", "velocity", "speed_mps"),
+            allowed=EVENT_FIELDS_V1 if v1 else EVENT_FIELDS,
         )
         _number(ev, "time_s", path, 0.0)
-        _enum(ev, "type", path, EVENT_TYPES)
+        _enum(ev, "type", path, PIANO_EVENT_TYPES if piano else EVENT_TYPES_NO_PIANO)
         _int(ev, "note", path, *MIDI_RANGE)
         _int(ev, "velocity", path, *MIDI_RANGE)
         _number(ev, "speed_mps", path, 0.0, exclusive=True, maximum=SPEED_MAX_MPS)
+        _int(ev, "channel", path, *CHANNEL_RANGE)
+        _int(ev, "controller", path, *MIDI_RANGE)
+        _int(ev, "value", path, *MIDI_RANGE)
         if ev["type"] == "strike" and "speed_mps" not in ev and ev.get("velocity", 0) < 1:
             _fail(path, "a strike needs speed_mps or a velocity of at least 1")
+        if ev["type"] == "control":
+            for name in ("controller", "value"):
+                if name not in ev:
+                    _fail(path, f"a control event needs '{name}'")
+            for name in ("note", "velocity", "speed_mps"):
+                if name in ev:
+                    _fail(path, f"a control event takes no '{name}'")
+        else:
+            for name in ("controller", "value"):
+                if name in ev:
+                    _fail(path, f"only a control event takes '{name}'")
+            if piano and "note" not in ev:
+                _fail(path, "a piano's note event needs 'note'")
 
     if "render" in top:
         render = _object(
@@ -234,11 +274,20 @@ def validate_scene_basic(scene: Any) -> None:
 
 @dataclass(frozen=True)
 class SceneEvent:
+    """One event: a MIDI 1.0 note or control message (with its channel), or a strike.
+
+    note_on: velocity 1-127 strikes; velocity 0 is a release at release velocity 64 (the
+    MIDI file reader reports one as a note_off with velocity 64). note_off: velocity is the
+    release velocity. control: controller and value; its note and velocity are unused."""
+
     time_s: float
-    kind: str  # "note_on", "note_off", "strike"
+    kind: str  # "note_on", "note_off", "strike", "control"
     note: int = 60
     velocity: int = 0
     speed_mps: float | None = None
+    channel: int = 0  # 0-15
+    controller: int = 0
+    value: int = 0
 
 
 _FAR_FRAME = 2**62  # past any render: engine.MAX_FRAMES is 2**31 - 1
@@ -298,23 +347,53 @@ def load_scene(path: str | Path) -> dict[str, Any]:
 
 
 def scene_events(scene: dict[str, Any], midi: MidiFile | None = None) -> list[SceneEvent]:
-    """Scripted scene events plus MIDI note events, sorted by time."""
+    """Scripted scene events plus the MIDI file's notes and control changes, in time order.
+
+    Events at one time keep the order they were given in: the scene's own as listed, then
+    the file's in file order, as the engine applies the events of one sample in push order.
+    So a CC88 prefix stays before the note message it belongs to (sorting note-offs first
+    handed a note-off's prefix to the next note). Nothing is dropped here: the assembly
+    decides what it plays (a string_key scene plays its own note and ignores control events;
+    a piano ignores notes outside 21-108, see keyboard.py)."""
+    default_note = int(scene["assembly"].get("note", 60))
     events: list[SceneEvent] = []
     for ev in scene.get("events", []):
+        if ev["type"] == "control":
+            events.append(
+                SceneEvent(
+                    time_s=float(ev["time_s"]),
+                    kind="control",
+                    channel=int(ev.get("channel", 0)),
+                    controller=int(ev["controller"]),
+                    value=int(ev["value"]),
+                )
+            )
+            continue
         events.append(
             SceneEvent(
                 time_s=float(ev["time_s"]),
                 kind=ev["type"],
-                note=int(ev.get("note", scene["assembly"].get("note", 60))),
+                note=int(ev.get("note", default_note)),
                 velocity=int(ev.get("velocity", 0)),
                 speed_mps=ev.get("speed_mps"),
+                channel=int(ev.get("channel", 0)),
             )
         )
     if midi is not None:
         for ev in midi.events:
-            if ev.kind == NOTE_ON:
-                events.append(SceneEvent(ev.time_s, "note_on", ev.data1, ev.data2))
-            elif ev.kind == NOTE_OFF:
-                events.append(SceneEvent(ev.time_s, "note_off", ev.data1, ev.data2))
-    events.sort(key=lambda e: (e.time_s, 0 if e.kind == "note_off" else 1))
+            if ev.kind in (NOTE_ON, NOTE_OFF):
+                events.append(
+                    SceneEvent(ev.time_s, ev.kind, ev.data1, ev.data2, channel=ev.channel)
+                )
+            elif ev.kind == CONTROL:
+                events.append(
+                    SceneEvent(
+                        ev.time_s,
+                        "control",
+                        channel=ev.channel,
+                        controller=ev.data1,
+                        value=ev.data2,
+                    )
+                )
+    events.sort(key=lambda e: e.time_s)  # stable: events at one time keep the given order
     return events
