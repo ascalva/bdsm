@@ -37,8 +37,8 @@ makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.m
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
-FDN tail (I6), the control-rate host update service (A2) and the dampers (A3; cost and
-warping compensation wait for the user). GitHub CI is green on
+FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
+for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -135,8 +135,8 @@ Merge notes. The three review rounds' probes joined the suite as `test_dampers_r
 to `_r3` (0794a3c). Round 3's last two probes fail on the merged code and go to a follow-up
 with the cost work: a value that `update_string_impedances` stages overrides a damper hook
 pending for the same string, and `DamperDriver` does not re-stage a change that
-`prepare()` dropped. Waiting for the user: the cost decision below (question 3) and the
-warping compensation, on by default. CI: the lint job is clean again (70b1435) and the
+`prepare()` dropped. Waiting for the user: the cost decision below (question 3). The warping
+compensation stays on by default: the user confirmed it on 2026-12-06. CI: the lint job is clean again (70b1435) and the
 rtsan jobs' clang-20 crash, from `extern template` in fdn_tail.hpp, is removed (21fd6de).
 
 **The cost decision comes back to you (Q3).** The dashpot breaks the budget: on a typical-playing
@@ -295,7 +295,8 @@ switched; the options are listed under Open.
     another try with a specialised damper port), and the dashpot's per-string terms in the layout's
     records (about 7.8 ns per engaged string per sample now, scattered in the CBString objects).
     Sleep (A4) does not help while anything sounds (Q2's strict gate).
-  - Confirm the warping compensation (above), or take the plain span weights of Q3's text.
+  - The warping compensation (above): confirmed by the user on 2026-12-06; it stays on by
+    default.
   - c comes from the per-mode reading of partial 1 (Q3's table): the damped string's partial 1
     decays more slowly than the table's $T_{60}$ in the bass (0.595 s for 0.5 s at A0, 0.269 s for
     0.264 s at C3; exact from F6 down to about C4). Calibrating c on the exact eigenvalues is a table
@@ -489,7 +490,7 @@ hook; and `BM_PedalLift` disables the 64-update refresh, while under the default
 - **Renders:** none; no audible change (the per-sample arithmetic gives the same numbers, up
   to the sign of a zero sum, and the test above pins the contact refresh bit for bit).
 
-### Review fixes on `m3/wire` (round 4, second pass): the tilt rule at MIDI 63 and 35 — branch `m3/wire`, waiting for review
+### Review fixes on `m3/wire` (round 4, second pass): the tilt rule at MIDI 63 and 35 — merged as 1b1c45e
 
 The verification of the round-4 fixes found the corrected tilt rule wrong on two keys of the
 stand-in. Each finding got a test that failed first, then the fix. No engine code changed:
@@ -594,7 +595,7 @@ stand-in. Each finding got a test that failed first, then the fix. No engine cod
     aftersound for a tilt to favor; their beat sets the late sound.
 - **Renders:** unchanged (no engine change); the round-4 renders stand.
 
-### Review fixes on `m3/wire` (round 4): the tilt rule, the output path's tests, `fdn_calibration`, the mics' level — branch `m3/wire`, waiting for review
+### Review fixes on `m3/wire` (round 4): the tilt rule, the output path's tests, `fdn_calibration`, the mics' level — merged as 1b1c45e
 
 Four findings of the third review round. Each got a test that failed first (for the second,
 the mutants that stand for its regressions), then the fix.
@@ -768,7 +769,7 @@ the mutants that stand for its regressions), then the fix.
   `c7_u1_high_band_fdn_only` (the FDN's part of mic 0 at the output's gain) −35.6 dBFS. Their
   decays, the aftersound and the FDN's shares are the previous renders', to the printed digit.
 
-### Review fix on `m3/wire`: the default key at 22.05 and 24 kHz, `invalid_field` against the network — branch `m3/wire`, waiting for review
+### Review fix on `m3/wire`: the default key at 22.05 and 24 kHz, `invalid_field` against the network — merged as 1b1c45e
 
 One confirmed defect in the wiring step below. `bridge_key_fdn_defaults()` asked for 32
 lines at spread 0.5, which has no set of 32 distinct primes summing to the stand-in's
@@ -873,7 +874,7 @@ this branch: at efb37e1 the key had no network. The tests below failed first, th
   6 Hz apart, about 40 Hz wide at 2 kHz) wherever each set of line lengths puts them, so that
   share moves by a few dB from one network to another.
 
-### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — branch `m3/wire`, waiting for review
+### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — merged as 1b1c45e
 
 Three confirmed defects in the wiring step below. Each got a test that failed first (for the
 third, on the mutants that stand for its regressions), then the fix.
@@ -955,7 +956,7 @@ third, on the mutants that stand for its regressions), then the fix.
     `fdn_tail.hpp` (the scale's rounding, the matrix loss's booking) were not rerun.
 - **Renders:** none; the sound did not change.
 
-### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — branch `m3/wire`, waiting for review
+### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — merged as 1b1c45e
 
 A key now runs on the board stand-in, its high band rings through one 32-line FDN, and it is
 heard at two virtual mics.
@@ -1008,7 +1009,7 @@ heard at two virtual mics.
   $(x, y)$ its eigenvector (board_frame.hpp): $\mathrm{Re}\,\varepsilon$'s where it is the
   horizontal-like mode ($\sin\theta + \varepsilon\cos\theta$); at C4 that is $\rho$'s sign, but
   not on every key (corrected in the round-4 entries above: this entry first said $\rho$'s
-  sign, which fails on 11 of 88 keys); 4.3's lumped pair (+0.3: −66 dB, −0.3: −57 dB) reads the
+  sign, which fails on 11 of 88 keys at 48 kHz); 4.3's lumped pair (+0.3: −66 dB, −0.3: −57 dB) reads the
   same once its $w$ (toward the cap) is turned into this frame.
 - **ADR 4.4's 88-key table** (pair analysis; one string per key, both polarizations, rocking,
   the elements, detune 0). Checked on the draft geometry against 4.4's eigen-analysis:

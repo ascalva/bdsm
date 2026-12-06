@@ -64,9 +64,12 @@
 // +0.05 in the engine and in the pair at its own frequencies (to first order 0.62 dB quieter).
 // Re(eps) has the sign of Re Y_vh Re D + Im Y_vh Im D (D = Y_vv - Y_hh, first order): rho's,
 // rho = Re Y_vh / sqrt(Re Y_vv Re Y_hh) (the modal part), only while the resistive product
-// leads. On the default stand-in (one string, h_f = +-0.05; the pair at its own frequencies)
-// the aftersound's louder tilt is against rho's sign on 11 of 88 keys, MIDI 35, 40, 43, 64, 75,
-// 78, 81, 83, 84, 104 and 105, by 0.002 dB (105) to 4.95 dB (43). The engine agrees where
+// leads. On the default stand-in at 48 kHz (one string, h_f = +-0.05; the pair at its own
+// frequencies) the aftersound's louder tilt is against rho's sign on 11 of 88 keys, MIDI 35,
+// 40, 43, 64, 75, 78, 81, 83, 84, 104 and 105, by 0.002 dB (105) to 4.95 dB (43). The top keys
+// on that list (gaps below 0.02 dB) depend on the sample rate: at 44.1 kHz 106 and 107 join
+// it, and at 88.2 and 96 kHz 102 and 103 replace 104 and 105; the nine from 35 to 84 are on it
+// at every rate, and the rule itself holds at every rate. The engine agrees where
 // test_wire measures it (35, 40, 63, 75, 81 and 83, within 0.08 dB) and, in sign, on all 84
 // keys with a distinct aftersound (its hidden [wire-tilt-88]). ADR-0002 4.3's lumped pair
 // (rho = +0.3: aftersound -66 dB, rho = -0.3: -57 dB) reads the same way once its w, toward the
