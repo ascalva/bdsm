@@ -55,6 +55,88 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — branch `m3/wire`, waiting for review
+
+Three confirmed defects in the wiring step below. Each got a test that failed first (for the
+third, on the mutants that stand for its regressions), then the fix.
+
+- **Fixed:**
+  - **`BridgeKey.fdn_gain` crashed Python** (`bindings/python/pmcore.cpp`): the property built
+    its tuple inside `locked()`, which releases the GIL, so reading it segfaulted for
+    `BridgeKey` and `BridgeKeyD` on either board. The locked lambda now returns a
+    `std::pair<double, double>`; the tuple is built after, with the GIL held, and `locked()`
+    says its functor must return plain C++ values.
+  - **A board without mics rendered silence** (`BridgeKey::invalid_field`): on a description
+    with `mics == 0` (the synthetic board) the default output, the two mics, heard nothing:
+    both channels were exact zeros while the 32-line FDN ran. `invalid_field` now names
+    `"output"` for the mics on such a board, so `required_bytes` is 0 and `init` refuses; the
+    volume proxy still builds there. pmcore's ValueError says to pass `output="volume"`. The
+    two tests that built a synthetic-board key with the default output read only the segment's
+    velocities; they now ask for the proxy.
+  - **No test pinned the output path's level**: seven mutants of `radiate()` and
+    `high_band_mic_gain` passed every `[wire]` case. Above $f_N$ the board's own
+    (mass-controlled) radiation is about as loud as the network, so the summed spectrum stays
+    within the continuity test's 6 dB whatever the network's level. Three new `[wire][output]`
+    cases and a two-sided check now pin it. No engine code changed for this one.
+- **Tests** (ctest 261/261 with `-DPM_WERROR=ON`, pytest 532 passed and 2 skipped; the asan,
+  rtsan and double jobs 259/259, gcc 261/261, rtsan and gcc with `-Werror`):
+  - `test_fdn_gain_is_built_with_the_gil` reads the property in a child process. Before the
+    fix the child died with SIGSEGV (−11). Now it gives (2.280695, 2.453294) Pa/$\sqrt{\text{W}}$
+    against (2.28052, 2.45311) computed in Python from `board_standin()`'s weights with the
+    board's $n$ ($n_\text{net}/n$ = 1.00015), their ratio to 1e-12, and (0, 0) on the
+    synthetic board.
+  - "a key heard through the mics needs a board with mics" (C++) and
+    `test_a_board_without_mics_refuses_the_mics_output`: on the synthetic board and on the
+    stand-in's description with its mics removed, `invalid_field` (float and double) names
+    `"output"` (before: none), `required_bytes` is 0 (before: 169 984) and `init` refuses
+    (before: ok); the volume proxy sounds (peaks 0.0273 and 0.0168); Python raises (before: it
+    did not).
+  - "radiate() is the far field of the step's mean acceleration and velocity":
+    $p_j = \sum_n r_{a,jn}(v^+_n - v_n)f_s + r_{v,jn}(v^+_n + v_n)/2$ from modal velocities set
+    by hand, over steps that carry and one after `reset_radiation()`: worst error 7.0e-16 of
+    the terms' size.
+  - "the FDN's gain at each mic is the level rule's ...": `fdn_gain(j)` and
+    `high_band_mic_gain` equal $\sqrt{n_\text{net}\langle\varepsilon_j\rangle}$ computed in
+    the test to 1e-12, with $n_\text{net}$ = total delay / $f_s$ within 1e-3 of the board's
+    $n$; the float key's gains equal the double key's; `fdn_calibration` (level scale 0.5,
+    one octave) reaches the key.
+  - "a joule in the network sounds at each mic like a joule in the board's top
+    third-octave": each of the band's 51 modes rings alone, and `radiate()`'s mean square per
+    joule of the bank's energy is averaged over them; the key's own network, driven to a
+    steady state by white noise high-passed at $f_N$, gives the mean square of $g_j$ times its
+    tap $j$ per joule of its stored energy. They differ by +0.006 dB (mic 0) and −0.028 dB
+    (mic 1), checked within 0.5 dB (gcc's random numbers: +0.063 and −0.040 dB).
+  - The continuity test also checks, two-sided within 4 dB, the network's part just above
+    $f_N$ against the board's part just below: −0.80 to −2.40 dB over its three drives and two
+    mics (gcc: −0.95 to −2.84 dB).
+  - Mutation check (an exported tree; each mutant built and each `[wire][output]` case run
+    alone). Before these tests all seven survived `[wire]`:
+
+    | Mutant | Killed by |
+    | --- | --- |
+    | `radiate()` without its carry (pressure $\propto f_s r_a v$) | radiate (error 0.23), per joule (−12.1 / −13.8 dB), continuity (−14.2 to −16.7 dB) |
+    | the $r_v$ term's sign flipped | radiate (0.021) |
+    | the $r_v$ term dropped | radiate (0.011), per joule (+3.6 / +1.8 dB) |
+    | $g_j \times 2$ | gain, per joule (+6.0 dB), continuity (+3.6 to +5.2 dB) |
+    | $g_j / 2$ | gain, per joule (−6.0 dB), continuity (−6.8 to −8.4 dB) |
+    | $g_j$ without $n_\text{net}$ | gain, per joule (+7.9 dB), continuity (+5.5 to +7.1 dB) |
+    | the band one octave wide | gain, per joule (−1.1 / −1.7 dB) |
+- **Benchmarks:** none of the three is a DSP change (the bindings, a plan-time check, tests):
+  `process()`, `radiate()` and the network are untouched, and no benchmark builds a
+  `BridgeKey`.
+- **Open:**
+  - With one mic (the stand-in allows 1 to 4) the mics output's channel 1 stays silent;
+    `process(out, n)` is the mono path. Refusing that, or putting mic 0 on both channels, is a
+    choice for A5's output.
+  - With `output = volume_velocity` the network still runs every sample: its energy is in the
+    combined audit and the telemetry, not in the output.
+  - Of the review's other surviving mutants, the network's $n \times 0.8$ in `BridgeKey` is now
+    killed by the gain case ($n_\text{net}$ against $n$). Its $\eta \times 2$ and modal cutoff
+    $\times 2$ still pass every `[wire][output]` case: they change the decay, not the level per
+    joule. A check of the T60 the mics hear above $f_N$ would cover them. The two in
+    `fdn_tail.hpp` (the scale's rounding, the matrix loss's booking) were not rerun.
+- **Renders:** none; the sound did not change.
+
 ### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — branch `m3/wire`, waiting for review
 
 A key now runs on the board stand-in, its high band rings through one 32-line FDN, and it is
