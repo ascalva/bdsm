@@ -347,6 +347,90 @@ TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss 
   CHECK(o2.fdn->sections() > o5.fdn->sections());
 }
 
+TEST_CASE("FdnTail section count: the search's rule on given error sequences", "[fdn]") {
+  // fdn::choose_sections as configure() runs it, with fit(K) returning the next error of a
+  // list (the first for the first count tried) and keep() recording the count it saves.
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  struct Case {
+    const char* what;
+    int k0;
+    std::vector<double> errors;  // of counts k0, k0 + 1, ...
+    int sections;                // chosen
+    std::vector<int> tried;
+    int kept;  // the count keep() saved last (0: none)
+  };
+  const Case cases[] = {
+      {"met at the first count", 4, {0.03}, 4, {4}, 0},
+      {"met after counts that each gain 2%", 4, {0.12, 0.08, 0.045}, 6, {4, 5, 6}, 5},
+      {"one stall does not end the search", 4, {0.10, 0.099, 0.04}, 6, {4, 5, 6}, 4},
+      {"two stalls in a row end it on the best count", 4, {0.10, 0.08, 0.0795, 0.079, 0.01}, 5, {4, 5, 6, 7}, 5},
+      {"a count that gains 2% resets the stalls", 4, {0.10, 0.099, 0.09, 0.0895, 0.04}, 8, {4, 5, 6, 7, 8}, 6},
+      {"the 2% is against the best, not the count before", 4, {0.10, 0.0985, 0.0975, 0.0974, 0.0973, 0.01}, 6,
+       {4, 5, 6, 7, 8}, 6},
+      {"kMaxSections ends it", 11, {0.10, 0.09, 0.01}, 12, {11, 12}, 12},
+      {"kMaxSections ends it at once", 12, {0.10, 0.01}, 12, {12}, 12},
+      {"k0 above kMaxSections starts at it", 20, {0.10, 0.01}, 12, {12}, 12},
+      {"k0 below 1 starts at 1", 0, {0.03}, 1, {1}, 0},
+      {"an infinite first error is kept, then beaten", 4, {inf, 0.2, 0.15, 0.149, 0.148, 0.01}, 6, {4, 5, 6, 7, 8},
+       6},
+      {"infinite errors throughout keep the first count", 4, {inf, inf, inf, 0.01}, 4, {4, 5, 6}, 4},
+      {"NaN errors throughout keep the first count", 4, {nan, nan, nan, 0.01}, 4, {4, 5, 6}, 4},
+  };
+  for (const Case& c : cases) {
+    std::vector<int> tried;
+    int kept = 0;
+    const pm::fdn::SectionChoice choice = pm::fdn::choose_sections(
+        c.k0, 0.05,
+        [&](int k) {
+          tried.push_back(k);
+          const auto j = static_cast<std::size_t>(k - tried.front());
+          return j < c.errors.size() ? c.errors[j] : 0.0;
+        },
+        [&] { kept = tried.back(); });
+    INFO(c.what << ": sections " << choice.sections << ", error " << choice.error << ", " << tried.size()
+                << " counts tried, kept " << kept);
+    CHECK(choice.sections == c.sections);
+    const double want = c.errors[static_cast<std::size_t>(c.sections - c.tried.front())];
+    CHECK((choice.error == want || (std::isnan(choice.error) && std::isnan(want))));
+    CHECK(tried == c.tried);
+    CHECK(kept == c.kept);
+  }
+}
+
+TEST_CASE("FdnTail section count: a stalled line does not stop the search; the design is the one reported",
+          "[fdn]") {
+  // At 96 kHz, n 0.1318, eta 0.01 one line's fit gains less than 2% at K 7: stopping there
+  // (or at the first such count) left the board at K 6 and 5.8%; K 8 meets the tolerance.
+  // On both boards the stored network must realize the error fit_error() reports, on the
+  // fit's check grid (256 points, log-spaced over the band): also at 96 kHz, n 0.1056, where
+  // no count meets the tolerance and the search ends on its best count, restoring its design.
+  struct Board {
+    double n;
+    bool meets;
+  };
+  for (const Board& b : {Board{0.1318, true}, Board{0.1056, false}}) {
+    pm::FdnTailParams p;
+    p.board.modal_density_per_hz = b.n;
+    p.board.loss_factor = 0.01;
+    const double fs = 96000.0;
+    OwnedFdn<float> o(p, fs);
+    const auto& f = *o.fdn;
+    const double lo = p.board.modal_cutoff_hz * 2.0 / 3.0, hi = std::min(p.fit_hi_hz, 0.35 * fs);
+    double realized = 0.0;
+    for (int i = 0; i < kL; ++i)
+      for (int j = 0; j < 256; ++j) {
+        const double fr = lo * std::pow(hi / lo, j / 255.0);
+        realized = std::max(realized, std::fabs(std::log(f.line_gain(i, fr)) / std::log(f.target_gain(i, fr)) - 1.0));
+      }
+    INFO("n " << b.n << ": sections " << f.sections() << ", fit error " << f.fit_error() << ", realized "
+              << realized);
+    if (b.meets) CHECK(f.fit_error() <= p.fit_tolerance);
+    else CHECK(f.fit_error() > p.fit_tolerance);
+    CHECK(std::fabs(realized - f.fit_error()) <= 1e-4);
+  }
+}
+
 TEST_CASE("FdnTail loss filters: no line passes more than the floor's target at any frequency", "[fdn]") {
   // Below the fit band nothing is fitted; floor_hz bounds the loss from below instead. Every
   // line passes at most exp(-pi eta floor m_i / fs) at every frequency, from the stored

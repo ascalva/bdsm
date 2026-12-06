@@ -94,7 +94,8 @@ struct FdnTailParams {
   double fit_hi_hz = 16000.0;   ///< loss fit band, high edge; clamped to 0.35 fs
   double fit_tolerance = 0.05;  ///< max relative error of the per-pass attenuation in the band
   /// Loss sections per line. 0: the fewest meeting fit_tolerance, or, where two more in a
-  /// row no longer help (or at kMaxSections), the best count found; fit_error() reports it.
+  /// row no longer help (or at kMaxSections), the best count found (fdn::choose_sections);
+  /// fit_error() reports it.
   int sections = 0;
   double length_spread = 0.3;  ///< line lengths spread over n fs / 16 (1 +- spread)
   std::uint64_t seed = 1;      ///< line-length jitter and order, microphone tap signs
@@ -164,6 +165,40 @@ double loss_model(const LossFit& f, double w) noexcept;
 /// bad arguments.
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
                 const LossFit* warm = nullptr) noexcept;
+
+/// The section count of a search (choose_sections) and its worst fit error.
+struct SectionChoice {
+  int sections = 0;
+  double error = 0.0;
+};
+
+/// configure()'s search for the section count (FdnTailParams::sections = 0). fit(K) designs
+/// every line with K sections and returns the worst fit error; keep() saves the design fitted
+/// last. Counts are tried one at a time from k0 (clamped to [1, kMaxSections]) up, and the
+/// first whose error meets `tolerance` is chosen. A count whose error is not 2% below the
+/// best so far is a stall: one line's fit can stall for a count and recover at the next, so
+/// the search ends only after two stalls in a row, or at kMaxSections, and then chooses the
+/// best count (the first to reach the lowest error, to 2%). keep() runs whenever the count
+/// just fitted becomes the best, and always for the first, whatever its error (an infinite
+/// one included); a choice whose error misses the tolerance is the design keep() saved last.
+template <class Fit, class Keep>
+SectionChoice choose_sections(int k0, double tolerance, Fit&& fit, Keep&& keep) noexcept {
+  k0 = k0 < 1 ? 1 : (k0 > kMaxSections ? kMaxSections : k0);
+  SectionChoice best{k0, 0.0};
+  int stalled = 0;
+  for (int k = k0;; ++k) {
+    const double err = fit(k);
+    if (err <= tolerance) return {k, err};
+    if (k == k0 || err < 0.98 * best.error) {
+      best = {k, err};
+      stalled = 0;
+      keep();
+    } else if (++stalled == 2) {
+      return best;
+    }
+    if (k == kMaxSections) return best;
+  }
+}
 
 /// Microphone tap j (0 or 1) of the default set: s_i H(r_j, i) / 4 with seeded signs s and
 /// two distinct Hadamard rows r_0, r_1, so the two taps are orthogonal with unit norm.

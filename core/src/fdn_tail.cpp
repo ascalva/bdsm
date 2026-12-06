@@ -504,33 +504,25 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       const double wpk = std::clamp(1.0, wl, wh);
       const double slope = c_max * 2.0 * wpk / (1.0 + wpk * wpk);
       const int k0 = std::clamp(static_cast<int>(std::ceil(slope)) - 1, 1, kMaxSections);
-      // Add sections until the tolerance is met. One that does not cut the worst error by
-      // 2% can still let the next one do so (a line's fit stalls for a step), so the count
-      // stops only after two such sections in a row, and then keeps the best count found.
-      // The first count is the best so far whatever its error: an infinite one (a gain that
-      // underflows to 0) must not leave `best` unset.
+      // Add sections until the tolerance is met, or keep the best count (fdn::choose_sections
+      // has the rule). Each count starts from the fits of the one before; `best` holds the
+      // design of the best count so far (the first count's whatever its error: an infinite
+      // one, from a gain that underflows to 0, must not leave it unset).
       fdn::LossFit prev[kLines], best[kLines];
-      double best_err = std::numeric_limits<double>::infinity();
-      int best_k = k0, stalled = 0;
-      for (K = k0;; ++K) {
-        err = fit_all(K, fits, K > k0 ? prev : nullptr);
-        if (err <= p.fit_tolerance) break;
-        if (K == k0 || err < 0.98 * best_err) {
-          best_err = err;
-          best_k = K;
-          stalled = 0;
-          for (int i = 0; i < kLines; ++i) best[i] = fits[i];
-        } else if (++stalled == 2) {
-          break;
-        }
-        if (K == kMaxSections) break;
-        for (int i = 0; i < kLines; ++i) prev[i] = fits[i];
-      }
-      if (err > p.fit_tolerance) {
-        K = best_k;
-        err = best_err;
+      const fdn::SectionChoice choice = fdn::choose_sections(
+          k0, p.fit_tolerance,
+          [&](int k) noexcept {
+            if (k > k0)
+              for (int i = 0; i < kLines; ++i) prev[i] = fits[i];
+            return fit_all(k, fits, k > k0 ? prev : nullptr);
+          },
+          [&]() noexcept {
+            for (int i = 0; i < kLines; ++i) best[i] = fits[i];
+          });
+      K = choice.sections;
+      err = choice.error;
+      if (!(err <= p.fit_tolerance))
         for (int i = 0; i < kLines; ++i) fits[i] = best[i];
-      }
     }
   }
 
