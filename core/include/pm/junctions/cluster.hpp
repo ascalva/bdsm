@@ -68,6 +68,10 @@ struct ClusterAudit {
   /// max |f_end - (phi + Yeff e)| / max(|f_end|, |phi|) over solver ports: the solve's
   /// prediction against the banks' actual end-of-step flows (should be rounding level).
   double prediction_error = 0.0;
+  /// The banks' one-port elements' part of `dissipated` (ADR-0002 5.5: D_hb, the bridge's
+  /// high band): the sum over banks, in bank order, of BankStepAudit::element_dissipated, each
+  /// T sum_i u_i^2 over that bank's element drives.
+  double high_band_dissipated = 0.0;
 };
 
 /// Per-contact telemetry for the last step, written from the final forces.
@@ -259,10 +263,9 @@ class Cluster {
     K_ = arena.alloc<double>(C * J);
     Bc_ = arena.alloc<double>(C * C);
     YH_ = arena.alloc<double>(H * H);
-    M_ = arena.alloc<double>(H * H);
-    Mt_ = arena.alloc<double>(H * H);
     MY_ = arena.alloc<double>(H * H);
     ZH_ = arena.alloc<double>(H);
+    hu_ = arena.alloc<double>(H);
     rhs_h_ = arena.alloc<double>(H);
     R0H_ = arena.alloc<double>(H);
     delta0_ = arena.alloc<double>(H);
@@ -439,6 +442,96 @@ class Cluster {
     return Status::ok;
   }
 
+  /// Rank-one host updates update_string_impedances makes before it rebuilds the host blocks
+  /// instead (ADR-0002 3.7: a full refresh every 64 updates).
+  static constexpr int kHostRefreshUpdates = 64;
+  /// Smallest denominator 1 + dZ (M Y_H)_hh a rank-one update takes; below it the blocks are
+  /// rebuilt. It is >= 1 for an increase of Z, and >= Z'/Z for a decrease to Z' (since
+  /// 0 <= (M Y_H)_hh <= 1/Z_h on a loaded row).
+  static constexpr double kHostMinDenominator = 1e-3;
+
+  /// Control rate (ADR-0002 3.7, 4.5): the boundary impedance Z of the listed strings changed;
+  /// each was re-prepared (CBString::prepare) after a change of its modes or boundary constants
+  /// (tension, a damper's loss, a note-on lift). Every host row they hang on recomputes
+  /// Z_H = sum w^2 Z from its strings in string order (so nothing drifts), and M Y_H follows by
+  /// one rank-one update per changed row, in increasing row order:
+  ///   (M Y_H)' = M Y_H - c u u^T,  u = (M Y_H)_{:h},  c = dZ_h / (1 + dZ_h (M Y_H)_hh)
+  /// (Sherman-Morrison on I + Y_H Z_H; computed on one triangle and mirrored, so M Y_H stays
+  /// symmetric to the bit). M = I - (M Y_H) Z_H follows with it. The host blocks are rebuilt
+  /// instead (as prepare() builds them) once kHostRefreshUpdates updates have accumulated since
+  /// the last build, or where a denominator falls below kHostMinDenominator. Then the effective
+  /// admittances, the junction factor and the contact matrices are rebuilt from the new blocks
+  /// and the strings' new constants, as prepare() does. A string on no host changes only those.
+  /// Topology (add_string, attachment weights, ports) needs prepare().
+  ///
+  /// Returns not_ready unless prepared(), invalid_argument (changing nothing) for an index out
+  /// of range; a failure of the rebuild or of the junction factor leaves the cluster unprepared,
+  /// as a failed prepare() does. Allocation-free; O(H^2) per changed row plus the rebuilds.
+  Status update_string_impedances(std::span<const int> strings) noexcept {
+    if (!prepared_) return Status::not_ready;
+    for (const int s : strings)
+      if (s < 0 || s >= n_strings_) return Status::invalid_argument;
+    int* touched = iscratch_.data();
+    for (int a = 0; a < n_hport_; ++a) touched[a] = 0;
+    for (const int s : strings) {
+      const int a = strings_[static_cast<std::size_t>(s)].hidx;
+      if (a >= 0) touched[a] = 1;
+    }
+    prepared_ = false;
+    bool rebuild = false;
+    for (int a = 0; a < n_hport_ && !rebuild; ++a) {
+      if (touched[a] == 0) continue;
+      double z = 0.0;
+      for (int s = 0; s < n_strings_; ++s) {
+        const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+        if (ss.hidx == a) z = fmadd(ss.w * ss.w, ss.s->Z(), z);
+      }
+      const double z0 = ZH_[static_cast<std::size_t>(a)];
+      if (z == z0) continue;
+      if (!(z > 0.0) || !(z0 > 0.0) || host_updates_ >= host_refresh_) {
+        rebuild = true;  // a row that would change class, or the refresh is due
+        break;
+      }
+      rebuild = !host_rank_one(a, z - z0);
+      if (!rebuild) ZH_[static_cast<std::size_t>(a)] = z;
+    }
+    if (rebuild)
+      if (Status st = build_hosts(); st != Status::ok) return st;
+    build_effective_admittance();
+    if (Status st = factor_junctions(); st != Status::ok) return st;
+    build_contact_matrices();
+    prepared_ = true;
+    return Status::ok;
+  }
+
+  /// Control rate: rebuild every host block from scratch (ADR-0002 3.7's full refresh): Z_H
+  /// from the strings' current Z, Y_H from the host banks' current Y0 (a host bank whose modes
+  /// or weights changed is prepared first, as prepare() does), M Y_H by the block factor; then
+  /// the effective admittances, the junction factor and the contact matrices. Strings are not
+  /// re-prepared and no boundary moves. update_string_impedances does this itself when its
+  /// refresh is due. Returns not_ready unless prepared(); a failure leaves the cluster
+  /// unprepared. Allocation-free.
+  Status refresh_hosts() noexcept {
+    if (!prepared_) return Status::not_ready;
+    prepared_ = false;
+    for (int h = 0; h < n_hosts_; ++h) {
+      ModalBank<T>* bank = banks_[static_cast<std::size_t>(hosts_[static_cast<std::size_t>(h)].bank)];
+      if (!bank->prepared()) bank->prepare();
+    }
+    if (Status st = build_hosts(); st != Status::ok) return st;
+    build_effective_admittance();
+    if (Status st = factor_junctions(); st != Status::ok) return st;
+    build_contact_matrices();
+    prepared_ = true;
+    return Status::ok;
+  }
+
+  /// Testing aid: rebuild the host blocks after `updates` rank-one updates instead of
+  /// kHostRefreshUpdates (a value <= 0 restores it), to measure the drift of long update runs.
+  void set_host_refresh_updates(int updates) noexcept {
+    host_refresh_ = updates > 0 ? updates : kHostRefreshUpdates;
+  }
+
   /// Testing aid: with false, the next prepare() forms no string run, so every string takes
   /// the per-bank path, also one whose storage is a StringLayout's (default true). Both paths
   /// are bit-identical (under flush-to-zero, up to the sign of zero); tests compare them.
@@ -564,11 +657,14 @@ class Cluster {
     return strings_[static_cast<std::size_t>(s)].reaction;
   }
 
-  /// Testing aid: the host elimination (ADR-0001 4.2) in the host-port index space,
-  /// 0 .. host_ports() - 1, where each host bank's ports are a block of consecutive indices.
-  /// host_M(a, b) and host_MY(a, b) are M = (I + Y_H Z_H)^-1 and M Y_H from the last
-  /// prepare() (zero across hosts), and host_row(a) the last step's vectors at index a. Tests
-  /// pin the elimination's arithmetic with them (column_update).
+  /// Testing aid: the host elimination (ADR-0001 3.4, ADR-0002 4.5) in the host-port index
+  /// space, 0 .. host_ports() - 1, where each host bank's rows are a block of consecutive
+  /// indices: first the rows that carry strings (host_Z > 0), then those with Z = 0, each in
+  /// bank-port order (host_bank_port). host_MY(a, b) is M Y_H, host_Y(a, b) Y_H and host_Z(a)
+  /// Z_H from the last prepare() or host update (zero across hosts); host_M(a, b) is
+  /// M = (I + Y_H Z_H)^-1 = I - (M Y_H) Z_H, which the cluster never stores; host_row(a) the
+  /// last step's vectors at index a. Tests pin the elimination's arithmetic with them
+  /// (column_update).
   struct HostRow {
     double rhs = 0.0;     ///< f_free - f at the host port
     double r0h = 0.0;     ///< R0H: the free reactions w R0 of the strings on it, summed
@@ -577,8 +673,27 @@ class Cluster {
     double delta = 0.0;   ///< (delta0 + MY ge) at this index
   };
   [[nodiscard]] int host_ports() const noexcept { return n_hport_; }
-  [[nodiscard]] double host_M(int a, int b) const noexcept { return M_[hh(a, b)]; }
+  [[nodiscard]] double host_M(int a, int b) const noexcept {
+    return fmadd(-MY_[hh(a, b)], ZH_[static_cast<std::size_t>(b)], a == b ? 1.0 : 0.0);
+  }
   [[nodiscard]] double host_MY(int a, int b) const noexcept { return MY_[hh(a, b)]; }
+  [[nodiscard]] double host_Y(int a, int b) const noexcept { return YH_[hh(a, b)]; }
+  [[nodiscard]] double host_Z(int a) const noexcept { return ZH_[static_cast<std::size_t>(a)]; }
+  [[nodiscard]] int host_bank_port(int a) const noexcept {
+    return host_port_list_[static_cast<std::size_t>(a)];
+  }
+  /// Host row of string s (-1: unattached), after prepare().
+  [[nodiscard]] int string_host_row(int s) const noexcept {
+    return strings_[static_cast<std::size_t>(s)].hidx;
+  }
+  /// Smallest pivot of the loaded blocks' Cholesky factors S = L L^T at the last full build
+  /// (prepare(), refresh_hosts(), or a refresh by update_string_impedances); 1 with no loaded
+  /// rows. S >= I, so it is >= 1 up to rounding (ADR-0002 4.5). A build the pivot check refused
+  /// reports the smallest pivot it reached (below 1); 0 before the first build and after one
+  /// that failed otherwise (no factor).
+  [[nodiscard]] double host_min_pivot() const noexcept { return host_min_pivot_; }
+  /// Rank-one host updates since the last full build (update_string_impedances).
+  [[nodiscard]] int host_updates() const noexcept { return host_updates_; }
   [[nodiscard]] HostRow host_row(int a) const noexcept {
     const auto i = static_cast<std::size_t>(a);
     return {rhs_h_[i], R0H_[i], ge_[i], delta0_[i], delta_[i]};
@@ -681,8 +796,8 @@ class Cluster {
     s.template add<double>(J, J);      // A (factored)
     s.template add<double>(C, J, 2);   // W, K
     s.template add<double>(C, C);      // B
-    s.template add<double>(H, H, 4);   // Y_H, M, M transposed, MY blocks
-    s.template add<double>(H, 1, 6);   // Z_H, rhs, R0H, Delta0, Delta, ge
+    s.template add<double>(H, H, 2);   // Y_H, MY blocks
+    s.template add<double>(H, 1, 7);   // Z_H, host scratch, rhs, R0H, Delta0, Delta, ge
     s.template add<double>(P, 1, 4);   // phi, f_start, f_end, e_S
     s.template add<double>(J, 1, 3);   // lambda, rhs, frel
     s.template add<double>(C, 1, 4);   // F, a, dd_free, scratch
@@ -755,6 +870,9 @@ class Cluster {
     int bank = -1;
     int first = 0;  // into host_port_list_ (bank port numbers); global host-port index = first + local
     int count = 0;
+    // Rows [first, first + loaded) carry strings (Z_H > 0), the rest none (Z_H = 0: junction
+    // ports, or strings of weight 0); each part in bank-port order (build_hosts).
+    int loaded = 0;
   };
 
   int add_port(std::uint8_t kind, int owner, int port) noexcept {
@@ -842,8 +960,25 @@ class Cluster {
     return Status::ok;
   }
 
+  // Host blocks (ADR-0001 3.4; ADR-0002 4.5). A host bank's rows are the bank ports that carry
+  // strings or solver ports, ordered [loaded rows (Z_H > 0) | rows with Z_H = 0 (junction ports,
+  // strings of weight 0)], each part in bank-port order. On a two-axis bridge whose board numbers
+  // its ports [v_0 .. v_15 | h_0 .. h_15] the loaded part is [v | h], so its leading factor is the
+  // vertical system's own, and with zero rocking weights the system splits exactly. With the
+  // Z = 0 rows last, I + Y_H Z_H is block lower triangular and only the loaded block s is factored:
+  //   S = I + Z_s^1/2 Y_ss Z_s^1/2 = L L^T (Cholesky). S >= I, so every pivot is >= 1: a pivot
+  //     below 1 (past rounding) means Y_H is not positive semidefinite, and prepare() refuses it;
+  //   (M Y_H)_sc = Z_s^-1/2 S^-1 Z_s^1/2 Y_sc for every column c (triangular solves, column by
+  //     column; the closed form Z^-1/2 (I - S^-1) Z^-1/2 would subtract nearly equal terms);
+  //   (M Y_H)_zs = (M Y_H)_sz^T and (M Y_H)_zz = Y_zz - Y_zs Z_s (M Y_H)_sz.
+  // M itself is never formed: M = I - (M Y_H) Z_H (from M (I + Y_H Z_H) = I), which is how the
+  // per-sample elimination uses it (host_free_phase) and how host_M reports it.
+  static constexpr double kHostPivotSlack = 1e-12;  // relative to the largest diagonal of S
+
   Status build_hosts() noexcept {
     n_hosts_ = 0;
+    host_updates_ = 0;
+    host_min_pivot_ = 0.0;  // no factor until the build succeeds (or a refused pivot: factor_host)
     int used = 0;
     for (int s = 0; s < n_strings_; ++s) strings_[static_cast<std::size_t>(s)].hidx = -1;
     for (int p = 0; p < n_ports_; ++p) ports_[static_cast<std::size_t>(p)].hidx = -1;
@@ -852,85 +987,151 @@ class Cluster {
       for (int s = 0; s < n_strings_; ++s)
         has_strings = has_strings || strings_[static_cast<std::size_t>(s)].host == b;
       if (!has_strings) continue;
-      HostSlot hs{b, used, 0};
-      auto add_hport = [&](int bank_port) -> int {
-        for (int i = 0; i < hs.count; ++i)
-          if (host_port_list_[static_cast<std::size_t>(hs.first + i)] == bank_port) return hs.first + i;
-        if (used >= cap_.host_ports) return -1;
-        host_port_list_[static_cast<std::size_t>(used)] = bank_port;
-        ++hs.count;
-        return used++;
-      };
+      // Per bank port: in use, its Z_H (w^2 Z summed in string order) and its row.
+      bool in_use[kMaxBankPorts] = {};
+      double z[kMaxBankPorts] = {};
+      int row[kMaxBankPorts];
+      for (int s = 0; s < n_strings_; ++s) {
+        const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+        if (ss.host != b) continue;
+        const auto q = static_cast<std::size_t>(ss.host_port);
+        in_use[q] = true;
+        z[q] = fmadd(ss.w * ss.w, ss.s->Z(), z[q]);
+      }
+      for (int p = 0; p < n_ports_; ++p) {
+        const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+        if (ps.kind == 0 && ps.owner == b) in_use[static_cast<std::size_t>(ps.port)] = true;
+      }
+      HostSlot hs{b, used, 0, 0};
+      const int nb = banks_[static_cast<std::size_t>(b)]->ports();
+      for (int pass = 0; pass < 2; ++pass) {  // loaded rows, then rows with Z = 0
+        for (int q = 0; q < nb; ++q) {
+          const auto qi = static_cast<std::size_t>(q);
+          if (!in_use[qi] || (z[qi] > 0.0) != (pass == 0)) continue;
+          if (used >= cap_.host_ports) return Status::out_of_memory;
+          host_port_list_[static_cast<std::size_t>(used)] = q;
+          ZH_[static_cast<std::size_t>(used)] = z[qi];
+          row[qi] = used++;
+          ++hs.count;
+          if (pass == 0) ++hs.loaded;
+        }
+      }
       for (int s = 0; s < n_strings_; ++s) {
         StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-        if (ss.host != b) continue;
-        ss.hidx = add_hport(ss.host_port);
-        if (ss.hidx < 0) return Status::out_of_memory;
+        if (ss.host == b) ss.hidx = row[static_cast<std::size_t>(ss.host_port)];
       }
       for (int p = 0; p < n_ports_; ++p) {
         PortSlot& ps = ports_[static_cast<std::size_t>(p)];
-        if (ps.kind != 0 || ps.owner != b) continue;
-        ps.hidx = add_hport(ps.port);
-        if (ps.hidx < 0) return Status::out_of_memory;
+        if (ps.kind == 0 && ps.owner == b) ps.hidx = row[static_cast<std::size_t>(ps.port)];
       }
       hosts_[static_cast<std::size_t>(n_hosts_++)] = hs;
     }
     n_hport_ = used;
-    // Per host: Y_H, Z_H, M = (I + Y_H Z_H)^-1 and MY = M Y_H. Blocks live in the
-    // global host-port index space; cross-host entries stay zero.
-    for (int a = 0; a < n_hport_; ++a) {
-      ZH_[static_cast<std::size_t>(a)] = 0.0;
+    for (int a = 0; a < n_hport_; ++a)
       for (int b2 = 0; b2 < n_hport_; ++b2) {
         YH_[hh(a, b2)] = 0.0;
-        M_[hh(a, b2)] = 0.0;
-        Mt_[hh(a, b2)] = 0.0;
         MY_[hh(a, b2)] = 0.0;
       }
-    }
-    for (int s = 0; s < n_strings_; ++s) {
-      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-      if (ss.hidx >= 0)
-        ZH_[static_cast<std::size_t>(ss.hidx)] =
-            fmadd(ss.w * ss.w, ss.s->Z(), ZH_[static_cast<std::size_t>(ss.hidx)]);
-    }
+    double min_pivot = std::numeric_limits<double>::infinity();  // over every loaded block
+    int loaded = 0;
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
       const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(hs.bank)];
-      const int n = hs.count;
-      for (int i = 0; i < n; ++i)
-        for (int j = 0; j < n; ++j)
-          YH_[hh(hs.first + i, hs.first + j)] =
-              bank.Y0(host_port_list_[static_cast<std::size_t>(hs.first + i)],
-                      host_port_list_[static_cast<std::size_t>(hs.first + j)]);
-      // LU of (I + Y Z), then solve for M (identity columns) and MY.
-      double* a = scratch_.data();
-      for (int i = 0; i < n; ++i)
-        for (int j = 0; j < n; ++j)
-          a[i * n + j] = fmadd(YH_[hh(hs.first + i, hs.first + j)],
-                               ZH_[static_cast<std::size_t>(hs.first + j)], i == j ? 1.0 : 0.0);
-      if (!la::lu_factor(a, n, iscratch_.data())) return Status::unstable;
-      for (int col = 0; col < n; ++col) {
-        double* x = rhs_h_.data();
-        for (int i = 0; i < n; ++i) x[i] = (i == col) ? 1.0 : 0.0;
-        la::lu_solve(a, iscratch_.data(), n, x);
-        for (int i = 0; i < n; ++i) M_[hh(hs.first + i, hs.first + col)] = x[i];
-        for (int i = 0; i < n; ++i) x[i] = YH_[hh(hs.first + i, hs.first + col)];
-        la::lu_solve(a, iscratch_.data(), n, x);
-        for (int i = 0; i < n; ++i) MY_[hh(hs.first + i, hs.first + col)] = x[i];
-      }
-      // Symmetrize MY against rounding (it is symmetric in exact arithmetic).
-      for (int i = 0; i < n; ++i)
-        for (int j = i + 1; j < n; ++j) {
-          const double avg =
-              0.5 * (MY_[hh(hs.first + i, hs.first + j)] + MY_[hh(hs.first + j, hs.first + i)]);
-          MY_[hh(hs.first + i, hs.first + j)] = avg;
-          MY_[hh(hs.first + j, hs.first + i)] = avg;
-        }
-      // M transposed, for the column-by-column products of the per-sample elimination.
-      for (int i = 0; i < n; ++i)
-        for (int j = 0; j < n; ++j) Mt_[hh(hs.first + j, hs.first + i)] = M_[hh(hs.first + i, hs.first + j)];
+      const int f = hs.first;
+      for (int i = 0; i < hs.count; ++i)
+        for (int j = 0; j < hs.count; ++j)
+          YH_[hh(f + i, f + j)] = bank.Y0(host_port_list_[static_cast<std::size_t>(f + i)],
+                                          host_port_list_[static_cast<std::size_t>(f + j)]);
+      if (Status st = factor_host(hs, min_pivot); st != Status::ok) return st;
+      loaded += hs.loaded;
     }
+    host_min_pivot_ = loaded > 0 ? min_pivot : 1.0;  // 1: no loaded rows (S is empty, M = I)
     return Status::ok;
+  }
+
+  // One host block's M Y_H from its Y_H and Z_H (see build_hosts); min_pivot takes the smallest
+  // pivot of its factor. Scratch: scratch_ (the factor), hu_ (Z^1/2 of the loaded rows), rhs_h_
+  // (one column).
+  Status factor_host(const HostSlot& hs, double& min_pivot) noexcept {
+    const int f = hs.first;
+    const int n = hs.count;
+    const int ns = hs.loaded;
+    if (ns > 0) {
+      double* zr = hu_.data() + f;
+      for (int i = 0; i < ns; ++i) zr[i] = std::sqrt(ZH_[static_cast<std::size_t>(f + i)]);
+      double* L = scratch_.data();
+      double max_diag = 1.0;
+      for (int i = 0; i < ns; ++i)
+        for (int j = 0; j < ns; ++j) {
+          const double sij = fmadd(zr[i] * YH_[hh(f + i, f + j)], zr[j], i == j ? 1.0 : 0.0);
+          L[i * ns + j] = sij;
+          if (i == j) max_diag = std::fmax(max_diag, sij);
+        }
+      if (!la::cholesky_factor(L, ns)) return Status::unstable;  // a pivot at or below its floor
+      double block_min = std::numeric_limits<double>::infinity();
+      for (int j = 0; j < ns; ++j) block_min = std::fmin(block_min, L[j * ns + j] * L[j * ns + j]);
+      min_pivot = std::fmin(min_pivot, block_min);
+      if (!(block_min >= 1.0 - kHostPivotSlack * max_diag)) {  // Y_H not PSD
+        host_min_pivot_ = min_pivot;
+        return Status::unstable;
+      }
+      double* x = rhs_h_.data();
+      for (int c = 0; c < n; ++c) {
+        for (int i = 0; i < ns; ++i) x[i] = zr[i] * YH_[hh(f + i, f + c)];
+        la::cholesky_solve(L, ns, x);
+        for (int i = 0; i < ns; ++i) MY_[hh(f + i, f + c)] = x[i] / zr[i];
+      }
+      // Symmetrize the loaded block against rounding (it is symmetric in exact arithmetic).
+      for (int i = 0; i < ns; ++i)
+        for (int j = i + 1; j < ns; ++j) {
+          const double avg = 0.5 * (MY_[hh(f + i, f + j)] + MY_[hh(f + j, f + i)]);
+          MY_[hh(f + i, f + j)] = avg;
+          MY_[hh(f + j, f + i)] = avg;
+        }
+      for (int r = ns; r < n; ++r)
+        for (int j = 0; j < ns; ++j) MY_[hh(f + r, f + j)] = MY_[hh(f + j, f + r)];
+    }
+    // (M Y_H)_zz = Y_zz - Y_zs Z_s (M Y_H)_sz (= Y_zz with no loaded rows: M = I).
+    for (int r = ns; r < n; ++r)
+      for (int q = ns; q < n; ++q) {
+        double acc = YH_[hh(f + r, f + q)];
+        for (int k = 0; k < ns; ++k)
+          acc = fmadd(-(YH_[hh(f + r, f + k)] * ZH_[static_cast<std::size_t>(f + k)]), MY_[hh(f + k, f + q)],
+                      acc);
+        MY_[hh(f + r, f + q)] = acc;
+      }
+    for (int r = ns; r < n; ++r)
+      for (int q = r + 1; q < n; ++q) {
+        const double avg = 0.5 * (MY_[hh(f + r, f + q)] + MY_[hh(f + q, f + r)]);
+        MY_[hh(f + r, f + q)] = avg;
+        MY_[hh(f + q, f + r)] = avg;
+      }
+    return Status::ok;
+  }
+
+  // Rank-one update of row a's host block for Z_a += dz (update_string_impedances). False,
+  // changing nothing, if the denominator is below kHostMinDenominator.
+  bool host_rank_one(int a, double dz) noexcept {
+    int h = 0;
+    while (h + 1 < n_hosts_ && hosts_[static_cast<std::size_t>(h + 1)].first <= a) ++h;
+    const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+    const int f = hs.first;
+    const int n = hs.count;
+    double* u = hu_.data() + f;
+    for (int i = 0; i < n; ++i) u[i] = MY_[hh(a, f + i)];
+    const double den = fmadd(dz, u[a - f], 1.0);
+    if (!(den >= kHostMinDenominator)) return false;
+    const double c = dz / den;
+    for (int i = 0; i < n; ++i) {
+      const double ci = c * u[i];
+      for (int j = i; j < n; ++j) {
+        const double v = fmadd(-ci, u[j], MY_[hh(f + i, f + j)]);
+        MY_[hh(f + i, f + j)] = v;
+        MY_[hh(f + j, f + i)] = v;
+      }
+    }
+    ++host_updates_;
+    return true;
   }
 
   // String runs: maximal ranges of consecutive strings (in cluster order) whose storage is a
@@ -1091,23 +1292,14 @@ class Cluster {
 
   // ---- step phases
 
-  // One column of a host block's matrix-vector products: d[i] += a[i] r, then (in the
-  // two-column form) d[i] -= b[i] r2, for every row i. Restrict-qualified so the rows
-  // vectorize. Each statement is one multiply-add, pm::fmadd (pm/fp.hpp): rounded once where
-  // the target has fast FMA (arm64, or x86-64 built for FMA), as a rounded product and then a
-  // rounded sum where it does not, on every compiler. The vector and the scalar forms of a
-  // statement round alike, so a row's result does not depend on which rows the compiler
-  // vectorizes.
+  // One column of a host block's matrix-vector products: d[i] += a[i] r for every row i.
+  // Restrict-qualified so the rows vectorize. Each statement is one multiply-add, pm::fmadd (pm/fp.hpp):
+  // rounded once where the target has fast FMA (arm64, or x86-64 built for FMA), as a rounded product and
+  // then a rounded sum where it does not, on every compiler. The vector and the scalar forms of a statement
+  // round alike, so a row's result does not depend on which rows the compiler vectorizes.
   static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a,
                             double r) noexcept PM_NONBLOCKING {
     for (int i = 0; i < n; ++i) d[i] = fmadd(a[i], r, d[i]);
-  }
-  static void column_update(int n, double* PM_RESTRICT d, const double* PM_RESTRICT a, double r,
-                            const double* PM_RESTRICT b, double r2) noexcept PM_NONBLOCKING {
-    for (int i = 0; i < n; ++i) {
-      d[i] = fmadd(a[i], r, d[i]);
-      d[i] = fmadd(-b[i], r2, d[i]);
-    }
   }
 
   // A string's free reaction loads its host port: R0H += w R0, in string order.
@@ -1226,19 +1418,24 @@ class Cluster {
         const int port = host_port_list_[static_cast<std::size_t>(hs.first + i)];
         rhs_h_[static_cast<std::size_t>(hs.first + i)] = bank.flow_free(port) - bank.flow_now(port);
       }
-      // delta0 = M (f_free - f) - MY R0H, column by column, the rows independent accumulators
-      // (Mt is M transposed; MY is symmetric to the bit). Row i starts at +0.0 and adds its
-      // terms in the order j = 0, 1, ...: for each j, d += M_ij rhs_j, then d -= MY_ij R0H_j,
-      // each one multiply-add as column_update says. tests/cpp/test_cluster.cpp pins this
-      // against a reference sum. It is the arithmetic of a scalar row-by-row loop, not
-      // necessarily that of a compiled one: a compiler may vectorize a row's sum as an ordered
-      // reduction that rounds the products separately (see apply_phase).
+      // delta0 = M (f_free - f) - MY R0H with M = I - MY Z_H (build_hosts):
+      //   delta0 = rhs - MY c,   c_j = Z_j rhs_j + R0H_j,
+      // one product with MY instead of two. c_j is zero off the loaded rows (Z_j = 0, and the
+      // strings there have weight 0), so only the loaded columns j < loaded enter. Column by
+      // column, the rows independent accumulators (MY is symmetric to the bit, so its row j is
+      // its column j): row i starts at rhs_i and, for j = 0, 1, ..., loaded - 1, subtracts
+      // MY_ij c_j, c_j = fmadd(Z_j, rhs_j, R0H_j); each one multiply-add as column_update
+      // says. tests/cpp/test_cluster.cpp pins this against a reference sum. It is the arithmetic
+      // of a scalar row-by-row loop, not necessarily that of a compiled one: a compiler may
+      // vectorize a row's sum as an ordered reduction that rounds the products separately
+      // (see apply_phase).
+      const auto f = static_cast<std::size_t>(hs.first);
       double* const d = delta0_.data() + hs.first;
-      for (int i = 0; i < hs.count; ++i) d[i] = 0.0;
-      for (int j = 0; j < hs.count; ++j)
-        column_update(hs.count, d, &Mt_[hh(hs.first + j, hs.first)],
-                      rhs_h_[static_cast<std::size_t>(hs.first + j)], &MY_[hh(hs.first + j, hs.first)],
-                      R0H_[static_cast<std::size_t>(hs.first + j)]);
+      for (int i = 0; i < hs.count; ++i) d[i] = rhs_h_[f + static_cast<std::size_t>(i)];
+      for (int j = 0; j < hs.loaded; ++j) {
+        const auto g = f + static_cast<std::size_t>(j);
+        column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)], -fmadd(ZH_[g], rhs_h_[g], R0H_[g]));
+      }
     }
     // Free solver-port flows.
     for (int p = 0; p < n_ports_; ++p) {
@@ -2073,17 +2270,21 @@ class Cluster {
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
       // delta = delta0 + MY ge, column by column as in host_free_phase: row i starts at
-      // delta0_i and adds d += MY_ij ge_j for j = 0, 1, ... (MY is symmetric to the bit).
-      // Not bit-identical to 9f54c5c, whose row loop clang vectorized for a host with 8 or more
+      // delta0_i and adds d += MY_ij ge_j for the j = 0, 1, ... with ge_j != 0 (MY is
+      // symmetric to the bit). A zero column would add exactly zero (up to the sign of a zero
+      // row), so a step whose solver efforts reach no host row costs no product, and one with a
+      // struck key's string on the bridge only its rows' columns (ADR-0002 4.5). Not
+      // bit-identical to 9f54c5c, whose row loop clang vectorized for a host with 8 or more
       // ports (VF 2, interleave 4) as an in-order reduction with the products rounded
       // separately, where this form fuses each term: with nonzero ge, rows of delta differ in
       // the last bit (Cluster<double> shows it; in the float renders compared, the cast of the
       // efforts to float hid it).
       double* const d = delta_.data() + hs.first;
       for (int i = 0; i < hs.count; ++i) d[i] = delta0_[static_cast<std::size_t>(hs.first + i)];
-      for (int j = 0; j < hs.count; ++j)
-        column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)],
-                      ge_[static_cast<std::size_t>(hs.first + j)]);
+      for (int j = 0; j < hs.count; ++j) {
+        const double g = ge_[static_cast<std::size_t>(hs.first + j)];
+        if (g != 0.0) column_update(hs.count, d, &MY_[hh(hs.first + j, hs.first)], g);
+      }
     }
     // Per-bank effort buffers start with solver-port efforts at bank ports.
     // Clear only the slots each component uses.
@@ -2111,6 +2312,7 @@ class Cluster {
     [[maybe_unused]] double ext_work = 0.0;
     [[maybe_unused]] double dissipated = 0.0;
     [[maybe_unused]] double gross = 0.0;
+    [[maybe_unused]] double high_band = 0.0;
     for (int s = 0; s < n_strings_;) {
       const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       if (ss.run >= 0) {  // a run starts here
@@ -2138,6 +2340,7 @@ class Cluster {
         dissipated += bank->last_audit().dissipated;
         ext_work += bank->last_audit().ext_work;
         gross += bank->last_audit().gross_work;
+        high_band += bank->last_audit().element_dissipated;
       }
     }
     // Boundaries follow the hosts' actual end-of-step port velocities (no drift between
@@ -2232,6 +2435,7 @@ class Cluster {
       audit_.ext_work = ext_work;
       audit_.constraint_work = constraint_work;
       audit_.gross_work = gross;
+      audit_.high_band_dissipated = high_band;
     }
   }
 
@@ -2243,6 +2447,8 @@ class Cluster {
     cap_ = Capacity{0, 0, 0, 0, 0, 0, 0};
     n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
     n_hosts_ = n_hport_ = 0;
+    host_updates_ = 0;
+    host_min_pivot_ = 0.0;
     n_runs_ = 0;
     string_ext_pending_ = false;
     tick_ = 0;
@@ -2260,11 +2466,11 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,   &A_,       &W_,      &K_,      &Bc_,
-        &Mt_,       &YH_,       &M_,       &MY_,      &ZH_,     &rhs_h_,   &R0H_,    &delta0_, &delta_,
-        &ge_,       &phi_,      &f_start_, &f_end_,   &e_S_,    &lambda_,  &rhs_j_,  &frel_,   &F_,
-        &a_c_,      &ddf_,      &cscr_,    &cg_,      &cg2_,    &cdphi_,   &cdphi2_, &cstep_,  &cjac_,
-        &fz_M_,     &fz_s_,     &fz_q_,    &fz_z_,    &fz_reg_, &fb_best_, &fb_eff_, &scratch_};
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,    &A_,      &W_,      &K_,     &Bc_,
+        &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_, &delta_, &ge_,
+        &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,   &F_,     &a_c_,
+        &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
+        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_};
     for (std::span<double>* s : doubles) *s = {};
     std::span<int>* const ints[] = {&cidx_, &cpiv_, &clive_, &fz_basic_, &fz_rigid_, &gport_, &iscratch_};
     for (std::span<int>* s : ints) *s = {};
@@ -2275,6 +2481,9 @@ class Cluster {
   double T_ = 1.0 / 48000.0;
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
   int n_hosts_ = 0, n_hport_ = 0;
+  int host_updates_ = 0;                    // rank-one host updates since the last full build (build_hosts)
+  int host_refresh_ = kHostRefreshUpdates;  // set_host_refresh_updates (a testing aid: not reset by init)
+  double host_min_pivot_ = 0.0;             // smallest Cholesky pivot of the last full build (host_min_pivot)
   int n_runs_ = 0;
   int tick_ = 0;
   bool initialized_ = false;
@@ -2303,8 +2512,10 @@ class Cluster {
   std::span<HostSlot> hosts_;
   std::span<int> host_port_list_;
   std::span<double> bank_ext_, bank_eff_, str_ext_, str_eff_;
-  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, M_, Mt_, MY_;
-  std::span<double> ZH_, rhs_h_, R0H_, delta0_, delta_, ge_;
+  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, MY_;
+  // Host blocks: Z_H per row, scratch of one row (build_hosts, the rank-one updates), and the
+  // per-sample vectors.
+  std::span<double> ZH_, hu_, rhs_h_, R0H_, delta0_, delta_, ge_;
   std::span<double> phi_, f_start_, f_end_, e_S_;
   std::span<double> lambda_, rhs_j_, frel_;
   std::span<double> F_, a_c_, ddf_, cscr_;

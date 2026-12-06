@@ -28,7 +28,7 @@ benchmark::Counter core_share(const benchmark::State& state, double samples_per_
 void BM_BoardStandinGenerate(benchmark::State& state) {
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   pm::HeapArena arena(pm::board_standin_bytes(spec));
-  pm::BoardDescription d;
+  pm::BoardStandin d;
   if (pm::board_standin_alloc(spec, arena, d) != pm::Status::ok) {
     state.SkipWithError("board_standin_alloc failed");
     return;
@@ -61,7 +61,7 @@ void BM_BoardBank(benchmark::State& state) {
   pm::DenormalGuard guard;
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   pm::HeapArena darena(pm::board_standin_bytes(spec));
-  pm::BoardDescription d;
+  pm::BoardStandin d;
   if (pm::make_board_standin(spec, darena, d) != pm::Status::ok) {
     state.SkipWithError("make_board_standin failed");
     return;

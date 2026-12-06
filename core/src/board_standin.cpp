@@ -245,22 +245,22 @@ std::size_t board_standin_bytes(const BoardStandinSpec& spec, int extra_modes) n
   if (cap < 1) return 0;
   const auto c = static_cast<std::size_t>(cap);
   return Arena::bytes_for<PlateMode>(c) +
-         Arena::bytes_for<double>(static_cast<std::size_t>(2 * BoardDescription::kMaxSegments) * c) +
-         2 * Arena::bytes_for<double>(static_cast<std::size_t>(BoardDescription::kMaxMics) * c);
+         Arena::bytes_for<double>(static_cast<std::size_t>(2 * BoardStandin::kMaxSegments) * c) +
+         2 * Arena::bytes_for<double>(static_cast<std::size_t>(BoardStandin::kMaxMics) * c);
 }
 
-Status board_standin_alloc(const BoardStandinSpec& spec, Arena& arena, BoardDescription& out,
+Status board_standin_alloc(const BoardStandinSpec& spec, Arena& arena, BoardStandin& out,
                            int extra_modes) noexcept {
   const int cap = capacity_for(spec, extra_modes);
   if (cap < 1) return Status::invalid_argument;
   const auto c = static_cast<std::size_t>(cap);
   const std::span<PlateMode> mode = arena.alloc<PlateMode>(c);
   const std::span<double> weight =
-      arena.alloc<double>(static_cast<std::size_t>(2 * BoardDescription::kMaxSegments) * c);
-  const std::span<double> ra = arena.alloc<double>(static_cast<std::size_t>(BoardDescription::kMaxMics) * c);
-  const std::span<double> rv = arena.alloc<double>(static_cast<std::size_t>(BoardDescription::kMaxMics) * c);
+      arena.alloc<double>(static_cast<std::size_t>(2 * BoardStandin::kMaxSegments) * c);
+  const std::span<double> ra = arena.alloc<double>(static_cast<std::size_t>(BoardStandin::kMaxMics) * c);
+  const std::span<double> rv = arena.alloc<double>(static_cast<std::size_t>(BoardStandin::kMaxMics) * c);
   if (mode.empty() || weight.empty() || ra.empty() || rv.empty()) return Status::out_of_memory;
-  out = BoardDescription{};
+  out = BoardStandin{};
   out.mode_capacity = cap;
   out.mode = mode;
   out.weight = weight;
@@ -269,14 +269,14 @@ Status board_standin_alloc(const BoardStandinSpec& spec, Arena& arena, BoardDesc
   return Status::ok;
 }
 
-Status board_standin_generate(const BoardStandinSpec& spec, BoardDescription& d) noexcept {
+Status board_standin_generate(const BoardStandinSpec& spec, BoardStandin& d) noexcept {
   if (validate(spec) != Status::ok) return Status::invalid_argument;
   if (d.mode_capacity < 1) return Status::not_ready;
   const auto cap = static_cast<std::size_t>(d.mode_capacity);
   if (d.mode.size() < cap ||
-      d.weight.size() < 2 * static_cast<std::size_t>(BoardDescription::kMaxSegments) * cap ||
-      d.rad_accel.size() < static_cast<std::size_t>(BoardDescription::kMaxMics) * cap ||
-      d.rad_vel.size() < static_cast<std::size_t>(BoardDescription::kMaxMics) * cap)
+      d.weight.size() < 2 * static_cast<std::size_t>(BoardStandin::kMaxSegments) * cap ||
+      d.rad_accel.size() < static_cast<std::size_t>(BoardStandin::kMaxMics) * cap ||
+      d.rad_vel.size() < static_cast<std::size_t>(BoardStandin::kMaxMics) * cap)
     return Status::not_ready;
   const OrthotropicPlateSpec& p = spec.plate;
   const BridgeLayoutSpec& br = spec.bridges;
@@ -427,7 +427,7 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardDescription& d)
   return Status::ok;
 }
 
-Status make_board_standin(const BoardStandinSpec& spec, Arena& arena, BoardDescription& out) noexcept {
+Status make_board_standin(const BoardStandinSpec& spec, Arena& arena, BoardStandin& out) noexcept {
   if (const Status s = board_standin_alloc(spec, arena, out); s != Status::ok) return s;
   return board_standin_generate(spec, out);
 }

@@ -25,7 +25,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 struct OwnedBoard {
   std::unique_ptr<pm::HeapArena> arena;
-  pm::BoardDescription d;
+  pm::BoardStandin d;
   pm::Status status = pm::Status::not_ready;
   explicit OwnedBoard(const pm::BoardStandinSpec& spec, int extra = 0) {
     arena = std::make_unique<pm::HeapArena>(pm::board_standin_bytes(spec, extra));
@@ -224,7 +224,7 @@ TEST_CASE("board description: geometry, segments and keys (B16)", "[board]") {
   REQUIRE(pm::validate(spec) == pm::Status::ok);
   OwnedBoard ob(spec);
   REQUIRE(ob.status == pm::Status::ok);
-  const pm::BoardDescription& d = ob.d;
+  const pm::BoardStandin& d = ob.d;
   CHECK(d.modes == pm::plate_mode_count(spec.plate, spec.plate.max_freq_hz));
   CHECK(d.segments == 16);
   CHECK(d.ports() == 32);
@@ -286,7 +286,7 @@ TEST_CASE("board description: line-averaged and rocking weights, resistance (B17
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   OwnedBoard ob(spec);
   REQUIRE(ob.status == pm::Status::ok);
-  const pm::BoardDescription& d = ob.d;
+  const pm::BoardStandin& d = ob.d;
   // Weights against a dense quadrature along each segment's polyline.
   double worst_v = 0.0;
   double worst_h = 0.0;
@@ -374,7 +374,7 @@ TEST_CASE("rocking weights are the cap's in-plane motion in the header's frame (
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   OwnedBoard ob(spec);
   REQUIRE(ob.status == pm::Status::ok);
-  const pm::BoardDescription& d = ob.d;
+  const pm::BoardStandin& d = ob.d;
   const double eps = 1e-6;
   std::vector<double> expect(static_cast<std::size_t>(d.modes));
   for (int s = 0; s < d.segments; ++s) {
@@ -429,7 +429,7 @@ TEST_CASE("board description: radiation weights of the virtual mics (B22)", "[bo
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   OwnedBoard ob(spec);
   REQUIRE(ob.status == pm::Status::ok);
-  const pm::BoardDescription& d = ob.d;
+  const pm::BoardStandin& d = ob.d;
   REQUIRE(d.mics == 2);
   const double a = spec.plate.length_x_m;
   const double b = spec.plate.width_y_m;
@@ -479,7 +479,7 @@ TEST_CASE("board description is passive: parameters, port admittance, a driven b
   const pm::BoardStandinSpec spec = pm::default_board_standin();
   OwnedBoard ob(spec);
   REQUIRE(ob.status == pm::Status::ok);
-  const pm::BoardDescription& d = ob.d;
+  const pm::BoardStandin& d = ob.d;
   for (int n = 0; n < d.modes; ++n) {
     const pm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
     CHECK(m.freq_hz > 0.0);
@@ -570,11 +570,11 @@ TEST_CASE("board description: storage, regeneration and validation", "[board]") 
   bigger.plate.max_freq_hz = 2000.0;
   CHECK(pm::board_standin_generate(bigger, ob.d) == pm::Status::invalid_argument);
   // An unsized description is not ready.
-  pm::BoardDescription empty;
+  pm::BoardStandin empty;
   CHECK(pm::board_standin_generate(spec, empty) == pm::Status::not_ready);
   // A small arena.
   pm::HeapArena tiny(1024);
-  pm::BoardDescription d2;
+  pm::BoardStandin d2;
   CHECK(pm::board_standin_alloc(spec, tiny, d2) == pm::Status::out_of_memory);
 
   auto bad = [](auto mutate) {

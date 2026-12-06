@@ -373,7 +373,7 @@ TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, sette
 TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regeneration)", "[rt][T5][board]") {
   pm::BoardStandinSpec spec = pm::default_board_standin();
   pm::HeapArena arena(pm::board_standin_bytes(spec));
-  pm::BoardDescription d;
+  pm::BoardStandin d;
   REQUIRE(pm::board_standin_alloc(spec, arena, d) == pm::Status::ok);
   g_allocs = 0;
   g_watch = true;

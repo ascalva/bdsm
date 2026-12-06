@@ -136,11 +136,11 @@ struct BoardSegment {
   double kappa_hb = 0.0;  ///< rocking continuity factor at f_N
   double r_v_kg_s = 0.0;  ///< high-band resistance, vertical axis
   double r_h_kg_s = 0.0;  ///< horizontal axis
-  int vertex_begin = 0;   ///< its polyline: BoardDescription::vertex_x/y[begin, begin + count)
+  int vertex_begin = 0;   ///< its polyline: BoardStandin::vertex_x/y[begin, begin + count)
   int vertex_count = 0;
 };
 
-struct BoardDescription {
+struct BoardStandin {
   static constexpr int kMaxSegments = BridgeLayoutSpec::kMaxSegments;
   static constexpr int kMaxMics = BoardStandinSpec::kMaxMics;
   static constexpr int kMaxVertices = kBoardKeys + 2 * kMaxSegments;
@@ -200,20 +200,20 @@ std::size_t board_standin_bytes(const BoardStandinSpec& spec, int extra_modes = 
 
 /// Size out's storage for the spec's modes plus extra_modes (plan time). invalid_argument for
 /// an invalid spec or negative extra_modes, out_of_memory if the arena is too small.
-Status board_standin_alloc(const BoardStandinSpec& spec, Arena& arena, BoardDescription& out,
+Status board_standin_alloc(const BoardStandinSpec& spec, Arena& arena, BoardStandin& out,
                            int extra_modes = 0) noexcept;
 
 /// Fill out from the spec into its storage. Allocates nothing. invalid_argument for an invalid
 /// spec or more modes than out.mode_capacity (out is then left partly written).
-Status board_standin_generate(const BoardStandinSpec& spec, BoardDescription& out) noexcept;
+Status board_standin_generate(const BoardStandinSpec& spec, BoardStandin& out) noexcept;
 
 /// board_standin_alloc, then board_standin_generate.
-Status make_board_standin(const BoardStandinSpec& spec, Arena& arena, BoardDescription& out) noexcept;
+Status make_board_standin(const BoardStandinSpec& spec, Arena& arena, BoardStandin& out) noexcept;
 
 /// Configure a board bank from a description: its modes pole-matched at fs (mode_design.hpp)
 /// and its 2 S ports' weights. The bank's energy() and audits are the board's.
 template <class T>
-Status init_board_bank(ModalBank<T>& bank, Arena& arena, const BoardDescription& d, double fs) noexcept {
+Status init_board_bank(ModalBank<T>& bank, Arena& arena, const BoardStandin& d, double fs) noexcept {
   if (d.modes <= 0 || d.segments <= 0 || d.modes > d.mode_capacity) return Status::not_ready;
   if (const Status s = bank.init(arena, d.modes, d.ports(), fs); s != Status::ok) return s;
   for (int n = 0; n < d.modes; ++n) {

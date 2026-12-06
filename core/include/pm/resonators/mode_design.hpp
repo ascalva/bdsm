@@ -49,6 +49,43 @@ Status design_physical_mode(double mass_kg, double damping_kg_per_s, double stif
 /// Rigid-body mode (z1 = z2 = 1): a free mass, v+ = v + (T/m) u.
 Status design_rigid_body(double mass_kg, double fs, ModeCoeffs& out) noexcept;
 
+/// Bilinear design for synthetic, non-modal elements (ADR-0002 5.4, Q6(c)): the trapezoidal
+/// rule on m q'' + c q' + k q = u itself, so the target poles are the bilinear images
+/// z_i = (1 + s_i T/2) / (1 - s_i T/2) of the roots of m s^2 + c s + k and the update realizes
+/// mass_kg, damping_kg_per_s and stiffness_n_per_m exactly (up to rounding); the poles are
+/// frequency-warped instead. The discrete mobility at f is then the continuous one at the warped
+/// frequency (2/T) tan(pi f T) (discrete_mobility). In closed form, with D = m + c T/2 + k T^2/4:
+///   delta = c T / D,  c_q = k T / D,  y0 = T / D,
+/// each from positive terms, so delta is exactly 0 for c = 0 (a lossless element). Board,
+/// string and case modes keep pole matching (design_resonant_mode, design_physical_mode).
+/// invalid_argument unless mass > 0 and damping, stiffness >= 0, all finite, and fs > 0.
+Status design_bilinear_mode(double mass_kg, double damping_kg_per_s, double stiffness_n_per_m, double fs,
+                            ModeCoeffs& out) noexcept;
+
+/// The physical mass, damping and stiffness a delta-form update realizes, read back from its
+/// coefficients (c_q, delta, y0) alone: the trapezoidal rule on m s^2 + c s + k with
+///   D = T / y0,  k = c_q / y0,  m = D (2 - c_q T/2 - delta) / 2,  c = (2/T)(D - m - k T^2/4).
+/// For a bilinear design these are its targets; for pole matching they show its level error
+/// (ADR-0002 5.4: 0.50-0.93 of R for the warped high-band element).
+struct PhysicalMode {
+  double mass = 0.0;       ///< [kg]
+  double damping = 0.0;    ///< [kg/s]
+  double stiffness = 0.0;  ///< [N/m]
+};
+PhysicalMode realized_physical_mode(const ModeCoeffs& c, double fs) noexcept;
+
+/// Discrete mobility of a delta-form update at frequency f: the step-mean velocity
+/// (v_n + v_{n+1}) / 2 per unit effort held over the step, at z = exp(i 2 pi f T),
+///   Y_d(z) = y0 (z + 1)(z - 1) / (2 [(z - 1)(z - 1 + c_q T/2 + delta) + c_q (T/2)(z + 1)]),
+/// computed from the coefficients alone (the power-conjugate pair of the Cluster's ports).
+/// For any update it equals the continuous mobility of realized_physical_mode at the warped
+/// frequency (2/T) tan(pi f T). f in (0, fs/2).
+struct Mobility {
+  double re = 0.0;  ///< [m/(N s)]
+  double im = 0.0;
+};
+Mobility discrete_mobility(const ModeCoeffs& c, double fs, double freq_hz) noexcept;
+
 /// Discrete poles of the delta-form update with these coefficients (for tests):
 /// the roots of z^2 + a1 z + a2.
 struct PolePair {
