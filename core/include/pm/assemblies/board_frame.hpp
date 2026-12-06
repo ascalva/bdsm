@@ -32,31 +32,44 @@
 // The sign that matters physically is the cross admittance's against the tilt; flipping either
 // one alone is the same as flipping h_f. At a partial the two polarizations form a
 // near-degenerate pair coupled through the segment's 2 x 2 admittance Y (the high-band
-// elements in Y_vv and Y_hh, none in Y_vh). The push d = (-cos theta, sin theta) excites a mode
-// of the pair with eigenvector (x, y) in (v, h) by -x cos theta + y sin theta, so
+// elements in Y_vv and Y_hh, none in Y_vh). Its two modes are the roots w of
+//   det((w - w_n) I - i c Y(w)) = 0   (e^{i w t}; w_n = 2 pi f_n + i sigma_n the string's own,
+//                                      c = (T/L)(1 + B n^2)),
+// each with Y at its own complex frequency and an eigenvector (x, y) of Y(w) in (v, h). The
+// push d = (-cos theta, sin theta) excites a mode by -x cos theta + y sin theta, so
 //   |.|^2 = |x|^2 cos^2 theta + |y|^2 sin^2 theta - 2 Re(x conj y) sin theta cos theta:
 // a mode is louder for the tilt of the sign of -Re(x conj y), at every output alike. The
-// aftersound is the slower mode, the prompt the faster; the two eigenvectors are orthogonal
-// (e^T e' = 0), so the prompt is quieter for the aftersound's louder tilt and the aftersound's
-// level against the prompt moves the same way. With the complex
+// aftersound is the slower mode, the prompt the faster. Writing the vertical-like mode as
+// (1, eps_v) and the horizontal-like one as (-eps_h, 1), the aftersound's louder tilt has the
+// sign of Re(eps_h) where the horizontal-like mode is the slower, and of -Re(eps_v) where the
+// vertical-like one is. To first order (weak coupling) both modes see Y at f_n, w = w_n + i c
+// lambda, the eigenvectors are orthogonal (e^T e' = 0) and eps_v = eps_h = eps with
 //   eps = Y_vh / (lambda_v - Y_hh) ~ Y_vh / (Y_vv - Y_hh)   (lambda_v the vertical-like
 //                                                             eigenvalue; the second form to
-//                                                             first order)
-// the vertical-like mode is (1, eps) and the horizontal-like one (-eps, 1): the aftersound's
-// louder tilt has the sign of Re(eps) where the horizontal-like mode is the slower, and of
-// -Re(eps) where the vertical-like one is. The horizontal-like mode is the slower while |eps| is
-// small and Re(Y_vv - Y_hh) > 0, not always: with |eps| near 1 the pair is strongly mixed and
-// either can be (the default stand-in's MIDI 63: |eps| = 0.99, the vertical-like mode 7.8 s
-// against 4.2 s). ADR-0002 4.4's table calls the horizontal-like mode the aftersound on every
-// key; its T60 ratios below 1 are keys where that mode is the faster.
+//                                                             first order),
+// so the prompt is quieter for the aftersound's louder tilt (at the modes' own frequencies
+// nearly so: on the default stand-in it moves the other way by at most 0.06 dB, at MIDI 39 and
+// 62) and the aftersound's level against the prompt moves the aftersound's way.
+// The horizontal-like mode is the slower while |eps| is small and Re(Y_vv - Y_hh) > 0, not
+// always: with |eps| near 1 the pair is strongly mixed and either can be (the default
+// stand-in's MIDI 63: |eps| = 0.99, the vertical-like mode 7.9 s against 4.2 s; MIDI 74: 2.18 s
+// against 2.15 s, too close for a distinct aftersound). ADR-0002 4.4's table calls the
+// horizontal-like mode the aftersound on every key; its T60 ratios below 1 are keys where that
+// mode is the faster.
+// Y at f_n is not enough where Y moves fast near it, by a board mode within about its
+// bandwidth: the default stand-in's MIDI 35 has board mode 5 at 62.36 Hz (3.92 /s, 0.62 Hz above
+// f1 = 61.74 Hz), and Re(eps) is +0.0058 at f1 but Re(eps_h) -0.0052 at the horizontal-like
+// mode's own frequency, 0.07 Hz lower: the aftersound is 0.59 dB louder for -0.05 than for
+// +0.05 in the engine and in the pair at its own frequencies (to first order 0.62 dB quieter).
 // Re(eps) has the sign of Re Y_vh Re D + Im Y_vh Im D (D = Y_vv - Y_hh, first order): rho's,
 // rho = Re Y_vh / sqrt(Re Y_vv Re Y_hh) (the modal part), only while the resistive product
-// leads. On the default stand-in (one string at its f1, h_f = +-0.05; pair analysis) the
-// aftersound's louder tilt is against rho's sign on 11 of 88 keys, MIDI 40, 43, 64, 74, 75, 78,
-// 81, 83, 84, 104 and 105, by 0.002 dB (105) to 4.95 dB (43); the engine agrees where test_wire
-// measures it (40, 63, 75, 81, 83). ADR-0002 4.3's lumped pair (rho = +0.3: aftersound -66 dB,
-// rho = -0.3: -57 dB) reads the same way once its w, toward the cap, is turned into this
-// frame's (rho changes sign): there Re(eps) has rho's sign.
+// leads. On the default stand-in (one string, h_f = +-0.05; the pair at its own frequencies)
+// the aftersound's louder tilt is against rho's sign on 11 of 88 keys, MIDI 35, 40, 43, 64, 75,
+// 78, 81, 83, 84, 104 and 105, by 0.002 dB (105) to 4.95 dB (43). The engine agrees where
+// test_wire measures it (35, 40, 63, 75, 81 and 83, within 0.08 dB) and, in sign, on all 84
+// keys with a distinct aftersound (its hidden [wire-tilt-88]). ADR-0002 4.3's lumped pair
+// (rho = +0.3: aftersound -66 dB, rho = -0.3: -57 dB) reads the same way once its w, toward the
+// cap, is turned into this frame's (rho changes sign): there Re(eps) has rho's sign.
 //
 // Output. The far-field mics of a board description sit on either side (z > 0: under the board,
 // z < 0: over it); a baffled plate's field on the -z side is the +z side's with the opposite sign.
