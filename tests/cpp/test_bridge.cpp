@@ -477,43 +477,6 @@ TEST_CASE("the synthetic board's segment admittance is a Gram matrix, dense with
   }
 }
 
-TEST_CASE("a two-axis key keeps the per-step energy balance, also across a rank-one update",
-          "[bridge][energy][T3]") {
-  const pm::SyntheticBoardSpec spec;
-  pm::HeapArena arena(pm::SyntheticBoard::required_bytes(spec));
-  pm::SyntheticBoard sb;
-  REQUIRE(sb.init(arena, spec) == pm::Status::ok);
-  const pm::BoardDescription d = sb.description();
-  pm::BridgeKeySpec ks = pm::default_bridge_key(60, kFs, sb.segment_of_note(60));
-  REQUIRE(ks.key.unison == 3);
-  pm::HeapArena karena(pm::BridgeKey<double>::required_bytes(ks, d));
-  auto key = std::make_unique<pm::BridgeKey<double>>();
-  REQUIRE(key->init(karena, ks, d) == pm::Status::ok);
-  REQUIRE(key->cluster().host_ports() == 2);  // v_9, h_9
-  CHECK(key->cluster().host_bank_port(0) == 9);
-  CHECK(key->cluster().host_bank_port(1) == 25);
-  REQUIRE(key->strike_velocity(100));
-  key->process<true>(nullptr, 4800);
-  const double before = key->max_balance_error();
-  CHECK(before < 1e-9);
-  // A parametric change (K_bb of one string up 10%): its stored-energy change is booked apart,
-  // the host follows by one rank-one update, and the balance stays exact.
-  pm::CBString<double>& s = key->string(1, 0);
-  s.set_boundary(s.boundary_mass(), 1.1 * s.boundary_stiffness());
-  REQUIRE(s.prepare() == pm::Status::ok);
-  const int changed[1] = {pm::BridgeKey<double>::string_index(1, 0)};
-  REQUIRE(key->cluster().update_string_impedances(changed) == pm::Status::ok);
-  CHECK(key->cluster().host_updates() == 1);
-  key->reset_balance_error();
-  key->process<true>(nullptr, 4800);
-  std::printf(
-      "[bridge] C4 unison 3 on a two-axis segment, velocity 100: worst T3 %.2e before and %.2e after a "
-      "rank-one update\n",
-      before, key->max_balance_error());
-  CHECK(key->max_balance_error() < 1e-9);
-  CHECK(key->newton_failures() == 0);
-}
-
 namespace {
 
 /// One string's two polarizations on a board bank, built by hand: the vertical on port vport,

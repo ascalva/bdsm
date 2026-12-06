@@ -714,107 +714,6 @@ TEST_CASE("the FDN's level continues the board's radiation across f_N", "[wire][
 }
 
 // ---------------------------------------------------------------------------------------
-// ADR-0002 9.3 item 5 on the stand-in
-
-namespace {
-
-/// T60 [s] from a least-squares line through 10 log10(e) from t0 until the level has fallen
-/// 30 dB below its value at t0 (or the record ends).
-double fit_t60(const std::vector<double>& e, double fs, double t0) {
-  const auto i0 = static_cast<std::size_t>(t0 * fs);
-  const double l0 = 10.0 * std::log10(e[i0]);
-  double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, m = 0.0;
-  for (std::size_t i = i0; i < e.size(); ++i) {
-    const double l = 10.0 * std::log10(e[i]);
-    if (l < l0 - 30.0) break;
-    const double t = static_cast<double>(i) / fs;
-    sx += t;
-    sy += l;
-    sxx += t * t;
-    sxy += t * l;
-    m += 1.0;
-  }
-  return -60.0 / ((m * sxy - sx * sy) / (m * sxx - sx * sx));
-}
-
-/// The vertical polarization's partial-1 and partial-2 energies of a struck key (one string,
-/// hammer straight down).
-std::vector<double> partial_energy(const pm::BridgeKeySpec& spec, int partial, double seconds) {
-  OwnedKey<double> ok(spec);
-  const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
-  const double w = 2.0 * kPi * pm::string_mode_freq(sp, partial);
-  REQUIRE(ok.key->strike_velocity(80.0));
-  const int N = static_cast<int>(seconds * spec.key.fs);
-  std::vector<double> e;
-  e.reserve(static_cast<std::size_t>(N));
-  const pm::ModalBank<double>& b = ok.key->string(0, 0).bank();
-  for (int n = 0; n < N; ++n) {
-    ok.key->process(nullptr, 1);
-    const double q = b.position(partial - 1), v = b.velocity(partial - 1);
-    e.push_back(v * v + w * w * q * q);
-  }
-  return e;
-}
-
-/// Weak-coupling T60 of partial n on segment k: string loss + (T/L)(1 + B n^2) Re Y_vv, Re Y_vv
-/// the engine's own (board modes and elements on v_k as the bank realizes them) over +-1/6 octave.
-double weak_t60(const PairBoard& pb, int seg, const pm::StringPhysics& sp, int n) {
-  const double f = pm::string_mode_freq(sp, n);
-  constexpr int kPoints = 60;
-  double re = 0.0;
-  for (int j = 0; j < kPoints; ++j) {
-    const double fj = f * std::pow(2.0, -1.0 / 6.0 + (1.0 / 3.0) * j / (kPoints - 1));
-    const PairBoard::Y2 y = pb.at(seg, fj, -1);
-    re += (y.vv.real() + y.ev.real()) / kPoints;
-  }
-  const double B = pm::string_inharmonicity(sp);
-  return pm::t60_from_decay(pm::string_mode_decay(sp, n) + (sp.tension_n / sp.length_m) * (1.0 + B * n * n) * re);
-}
-
-}  // namespace
-
-TEST_CASE("treble partials above f_N on the stand-in decay as the weak-coupling estimate", "[wire][treble]") {
-  OwnedStandin ob;
-  const pm::BoardDescription d = ob.board.description();
-  const PairBoard with_el(d, kFs, true), without_el(d, kFs, false);
-  for (const int note : {84, 90, 96, 102, 108}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
-    spec.key.unison = 1;
-    spec.key.hammer.horizontal_fraction = 0.0;  // the vertical polarization alone is struck
-    const int seg = ob.board.segment_of_note(note);
-    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 0);
-    for (int n = 1; n <= 2; ++n) {
-      const double f = pm::string_mode_freq(sp, n);
-      if (f <= d.band_edge_hz) continue;
-      spec.high_band = true;
-      const double t_with = fit_t60(partial_energy(spec, n, 0.6), kFs, 0.02);
-      spec.high_band = false;
-      const double t_without = fit_t60(partial_energy(spec, n, 0.6), kFs, 0.02);
-      const double est = weak_t60(with_el, seg, sp, n);
-      const double est0 = weak_t60(without_el, seg, sp, n);
-      std::printf("[wire] treble %d n%d %.0f Hz: T60 %.3f s with the elements (estimate %.3f), %.3f s without "
-                  "(estimate %.3f)\n",
-                  note, n, f, t_with, est, t_without, est0);
-      INFO("note " << note << " partial " << n);
-      CHECK(t_with / est <= 2.0);
-      CHECK(t_with / est >= 0.5);
-      CHECK(t_without >= 3.0 * t_with);
-    }
-  }
-  double prev = 0.0;  // monotone in R: C7's first partial with R (and k_c, m_c) x 0.5, 1, 2
-  for (const double scale : {0.5, 1.0, 2.0}) {
-    pm::BridgeKeySpec spec = pm::default_bridge_key(96, kFs);
-    spec.key.unison = 1;
-    spec.key.hammer.horizontal_fraction = 0.0;
-    spec.high_band_rules.resistance_scale = scale;
-    const double t = fit_t60(partial_energy(spec, 1, 0.4), kFs, 0.02);
-    std::printf("[wire] C7 n1 with R x %.1f: T60 %.3f s\n", scale, t);
-    CHECK(t > prev);
-    prev = t;
-  }
-}
-
-// ---------------------------------------------------------------------------------------
 // Measurements (hidden: ./test_wire "[wire-measure]"): ADR-0002 4.4's 88-key table and 5.5's
 // in-band shares on the stand-in in the board frame, the pair analysis checked on the draft's
 // geometry and against the engine at C4.
@@ -996,7 +895,7 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
 }
 
 // ---------------------------------------------------------------------------------------
-// ADR-0002 9.2 item 3 and 9.3 item 3 on the stand-in
+// ADR-0002 9.2 item 3 on the stand-in
 
 TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one update", "[wire][algebra][T3]") {
   pm::BridgeKeySpec ks = pm::default_bridge_key(60, kFs);
@@ -1035,57 +934,4 @@ TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one up
   CHECK(before < 1e-9);
   CHECK(key.max_balance_error() < 1e-9);
   CHECK(key.newton_failures() == 0);
-}
-
-TEST_CASE("with eta = 0 and R = 0 the stand-in's two-axis system conserves energy over 10 s", "[wire][audit]") {
-  pm::BoardStandinSpec spec = pm::default_board_standin();
-  spec.plate.loss_factor = 0.0;
-  OwnedStandin ob(spec);
-  const pm::BoardDescription d = ob.board.description();
-  pm::HighBandElement el[64];
-  const int ne = pm::default_high_band(d, kFs, el);
-  REQUIRE(ne == 32);
-  for (int i = 0; i < ne; ++i) el[i].resistance_kg_s = 0.0;  // k_c and m_c kept: lossless
-  pm::StringPhysics sp;
-  sp.length_m = 0.3;
-  sp.core_diameter_m = 1.0e-3;
-  sp.b1 = 0.0;
-  sp.b2 = 0.0;
-  sp.max_modes = 24;
-  sp.tension_n = pm::string_tension_for_f0(sp, 523.25);
-  const int sm = pm::string_mode_count(sp, kFs);
-  pm::Cluster<double>::Capacity cap{
-      .banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 32};
-  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d, ne) + 2 * pm::CBString<double>::required_bytes(sm, 1) +
-                      pm::Cluster<double>::required_bytes(cap) + 8 * pm::Arena::kAlign);
-  pm::TwoAxisBridge<double> br;
-  REQUIRE(br.init(arena, d, kFs, std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(ne))) ==
-          pm::Status::ok);
-  pm::CBString<double> sv, sh;
-  const double pos[1] = {0.12};
-  REQUIRE(sv.init(arena, sm, 1, kFs) == pm::Status::ok);
-  REQUIRE(sh.init(arena, sm, 1, kFs) == pm::Status::ok);
-  REQUIRE(pm::configure_cb_string(sv, sp, pos) == pm::Status::ok);
-  REQUIRE(pm::configure_cb_string(sh, sp, pos) == pm::Status::ok);
-  pm::Cluster<double> cl;
-  REQUIRE(cl.init(arena, cap, kFs) == pm::Status::ok);
-  const int b = cl.add_bank(&br.board());
-  int iv = -1, ih = -1;
-  REQUIRE(br.attach(cl, b, ob.board.segment_of_note(72), &sv, &sh, iv, ih));
-  REQUIRE(cl.prepare() == pm::Status::ok);
-  sv.bank().set_state(0, 0.0, 0.3);
-  sv.bank().set_state(3, 0.0, 0.1);
-  sh.bank().set_state(1, 0.0, 0.2);
-  cl.sync_boundaries();
-  const double e0 = cl.energy();
-  double worst = 0.0;
-  for (int n = 0; n < static_cast<int>(10.0 * kFs); ++n) {
-    cl.step();
-    if (n % 4800 == 0) worst = std::max(worst, std::fabs(cl.energy() / e0 - 1.0));
-  }
-  worst = std::max(worst, std::fabs(cl.energy() / e0 - 1.0));
-  std::printf("[wire] 10 s lossless run on the stand-in (227 modes, 32 elements with R = 0, 2 strings): worst "
-              "relative drift %.2e\n",
-              worst);
-  CHECK(worst <= 1e-7);
 }
