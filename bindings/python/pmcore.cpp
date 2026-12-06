@@ -382,11 +382,11 @@ class PyBridgeKey {
 
   /// Render n samples: {"out" and "out1": the two output channels (mic 0 and mic 1 x
   /// mic_gain_per_pa, or the proxy x output_gain on both), "radiation0/1" and "fdn0/1" (each
-  /// mic's board radiation and calibrated FDN part [Pa], before mic_gain_per_pa), "vertical", "horizontal"
-  /// (the segment's velocities), "volume", "force"} as float32, plus "balance_error" (the combined audit) and
-  /// "high_band" (the elements' absorbed energy per step [J]) and "fdn_energy" (float64) with
-  /// audit, and with drive "drive": the high-passed FDN drive, n x elements float32 (element i
-  /// on column i).
+  /// mic's board radiation and calibrated FDN part [Pa], before mic_gain_per_pa), "vertical",
+  /// "horizontal" (the segment's velocities), "volume", "force"} as float32, plus
+  /// "balance_error" (the combined audit) and "high_band" (the elements' absorbed energy per
+  /// step [J]) and "fdn_energy" (float64) with audit, and with drive "drive": the high-passed
+  /// FDN drive, n x elements float32 (element i on column i).
   py::dict render(int n, bool audit, bool drive) {
     if (n < 0) throw std::invalid_argument("n must be >= 0");
     py::dict result;

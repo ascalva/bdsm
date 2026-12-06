@@ -354,9 +354,9 @@ TEST_CASE(
       odd += (pmode.i % 2 == 1 && pmode.j % 2 == 1) ? 1 : 0;
     }
     std::printf(
-        "[wire] stand-in description (f_N %.0f Hz, eta %.3f): %d modes, the highest %.2f Hz (%.2f mean "
-        "spacings "
-        "below f_N), %d odd-odd; volume weights against quadrature: worst %.2e of the plate's area\n",
+        "[wire] stand-in description (f_N %.0f Hz, eta %.3f): %d modes, the highest %.2f Hz\n"
+        "       (%.2f mean spacings below f_N), %d odd-odd; volume weights against quadrature: worst\n"
+        "       %.2e of the plate's area\n",
         d.band_edge_hz, d.loss_factor, d.modes, top, (d.band_edge_hz - top) * d.modal_density_per_hz, odd,
         worst);
     CHECK(above == 0);
@@ -840,16 +840,15 @@ TEST_CASE("the louder aftersound's tilt is Re eps's, key by key on the stand-in;
       reactive_leads +=
           (std::fabs(reactive) > std::fabs(resistive) && sign_of(reactive) == sign_of(re)) ? 1 : 0;
       std::printf(
-          "[wire] tilt rule, MIDI %3d (segment %2d, f1 %7.2f Hz): rho %+.3f, eps %+.4f%+.4fi; the tilt of "
-          "rho's "
-          "sign is %.2f dB quieter (level against the prompt), the aftersound %.2f dB\n",
+          "[wire] tilt rule, MIDI %3d (segment %2d, f1 %7.2f Hz): rho %+.3f, eps %+.4f%+.4fi; the tilt\n"
+          "       of rho's sign is %.2f dB quieter (level against the prompt), the aftersound %.2f dB\n",
           note, seg, plus.f_hz, e.rho, re, e.eps.imag(), std::fabs(level_gap), std::fabs(gap));
     }
   }
   std::printf(
-      "[wire] tilt rule on the stand-in: Re eps's sign the louder tilt on %d of 88 keys (formula to %.1e "
-      "dB); "
-      "rho's sign misses %zu keys, the tilt of rho's sign quieter there by %.3f to %.2f dB\n",
+      "[wire] tilt rule on the stand-in: Re eps's sign the louder tilt on %d of 88 keys (formula to\n"
+      "       %.1e dB); rho's sign misses %zu keys, the tilt of rho's sign quieter there by\n"
+      "       %.3f to %.2f dB\n",
       rule_holds, worst_formula, misses.size(), smallest_miss_db, largest_miss_db);
   CHECK(rule_holds == 88);
   CHECK(output_agrees == 88);
@@ -906,9 +905,8 @@ TEST_CASE("where rho's sign and Re eps's differ the engine's aftersound follows 
     const double measured = 10.0 * std::log10(late[0] / late[1]);
     const double predicted = 20.0 * std::log10(std::abs(pr[0].amp_after) / std::abs(pr[1].amp_after));
     std::printf(
-        "[wire] MIDI %d: rho %+.3f, Re eps %+.4f; aftersound h_f = +0.05 vs -0.05 (%.1f-%.1f s): engine "
-        "%+.2f dB, "
-        "pair analysis %+.2f dB\n",
+        "[wire] MIDI %d: rho %+.3f, Re eps %+.4f; aftersound h_f = +0.05 vs -0.05 (%.1f-%.1f s):\n"
+        "       engine %+.2f dB, pair analysis %+.2f dB\n",
         kk.note, rho, re_eps, kk.t0, kk.t1, measured, predicted);
     INFO("MIDI " << kk.note);
     CHECK(sign_of(rho) != sign_of(re_eps));
@@ -1604,8 +1602,8 @@ TEST_CASE("an fdn_calibration the level rule cannot use is refused, naming it", 
     }
   }
   std::printf(
-      "[wire] fdn_calibration: the top mode %.2f Hz, so band_octaves >= %.3e holds a mode below f_N %.0f "
-      "Hz\n",
+      "[wire] fdn_calibration: the top mode %.2f Hz, so band_octaves >= %.3e holds a mode below\n"
+      "       f_N %.0f Hz\n",
       top, narrowest, d.band_edge_hz);
 }
 
