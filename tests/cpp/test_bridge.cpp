@@ -226,7 +226,8 @@ TEST_CASE("host_min_pivot() is the smallest pivot of the loaded blocks: 1 with n
     REQUIRE(sb.init(arena, spec) == pm::Status::ok);
     const pm::BoardDescription d = sb.description();
     for (const int note : {60, 96}) {
-      const pm::BridgeKeySpec ks = pm::default_bridge_key(note, kFs, sb.segment_of_note(note));
+      pm::BridgeKeySpec ks = pm::default_bridge_key(note, kFs, sb.segment_of_note(note));
+      ks.output = pm::BridgeKeyOutput::volume_velocity;  // the synthetic board has no mics
       pm::HeapArena karena(pm::BridgeKey<double>::required_bytes(ks, d));
       auto key = std::make_unique<pm::BridgeKey<double>>();
       REQUIRE(key->init(karena, ks, d) == pm::Status::ok);

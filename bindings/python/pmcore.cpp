@@ -347,8 +347,13 @@ class PyBridgeKey {
       throw std::invalid_argument("board must be \"standin\" or \"synthetic\"");
     }
     const pm::BoardDescription& d = description_;
-    if (const char* field = pm::BridgeKey<T>::invalid_field(spec, d))
+    if (const char* field = pm::BridgeKey<T>::invalid_field(spec, d)) {
+      // "output" past the string check above: the mics on a board without mics.
+      if (std::string(field) == "output")
+        throw std::invalid_argument("BridgeKey: output \"mics\" needs a board with mics; board=\"" + board +
+                                    "\" has none (use output=\"volume\")");
       throw std::invalid_argument(std::string("BridgeKey: ") + field + " is out of range");
+    }
     arena_ = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec, d));
     key_ = std::make_unique<pm::BridgeKey<T>>();
     check(key_->init(*arena_, spec, d), "BridgeKey.init");
@@ -500,7 +505,8 @@ void bind_bridge_key(py::module_& m, const char* name) {
            py::arg("fdn") = true,
            "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
            "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. board: \"standin\"\n"
-           "or \"synthetic\" (the ADR draft's geometry). output: \"mics\" or \"volume\" (the proxy).\n"
+           "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
+           "proxy; the synthetic board needs it).\n"
            "fdn: the FDN tail the elements drive. Raises ValueError naming an out-of-range field,\n"
            "RuntimeError if init fails")
       .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))

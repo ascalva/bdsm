@@ -124,7 +124,7 @@ def test_high_band_elements_shorten_treble_partials() -> None:
     spec.hammer.horizontal_fraction = 0.0
     t60 = {}
     for scale, seconds in ((1.0, 0.6), (0.0, 2.0)):
-        key = pmcore.BridgeKey(spec, -1, 1.0, scale, board="synthetic")
+        key = pmcore.BridgeKey(spec, -1, 1.0, scale, board="synthetic", output="volume")
         assert key.high_band_elements == (32 if scale > 0.0 else 0)
         assert key.strike_velocity(80)
         x = key.render(int(seconds * FS))["vertical"].astype(np.float64)
@@ -234,3 +234,16 @@ def test_fdn_gain_is_built_with_the_gil() -> None:
     assert standin[0] == pytest.approx(rule[0], rel=1e-3)
     assert standin[1] == pytest.approx(rule[1], rel=1e-3)
     assert standin[1] / standin[0] == pytest.approx(rule[1] / rule[0], rel=1e-12)  # n_net cancels
+
+
+def test_a_board_without_mics_refuses_the_mics_output() -> None:
+    """The synthetic board has no mics: through the mics output (the default) its key rendered
+    exact zeros while the 32-line network ran. Such a key is refused, naming the output; the
+    volume proxy builds and sounds."""
+    spec = pmcore.default_bridge_key(60, FS)
+    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        with pytest.raises(ValueError, match="output"):
+            cls(spec, board="synthetic")
+        key = cls(spec, board="synthetic", output="volume")
+        assert key.strike_velocity(90)
+        assert np.max(np.abs(key.render(int(0.2 * FS))["out"])) > 0.0

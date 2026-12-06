@@ -16,10 +16,11 @@
 //
 // Output. Two virtual mics (BridgeKeyOutput::mics, the default): each hears the board's own
 // radiation (the description's far-field weights, TwoAxisBridge::radiate) plus the network's
-// tap calibrated against that radiation (high_band_mic_gain), times output_gain. The radiation
-// proxy of step A1 stays available (BridgeKeyOutput::volume_velocity): the board's volume
-// velocity, or the segment's vertical velocity on a board without volume weights, on both
-// channels.
+// tap calibrated against that radiation (high_band_mic_gain), times output_gain; it needs a
+// board with mics (a board without any, such as the synthetic one, is refused: both channels
+// would be silent). The radiation proxy of step A1 stays available
+// (BridgeKeyOutput::volume_velocity): the board's volume velocity, or the segment's vertical
+// velocity on a board without volume weights, on both channels.
 
 #include <cmath>
 #include <cstddef>
@@ -80,6 +81,8 @@ struct BridgeKeySpec {
   bool fdn = true;
   FdnTailParams fdn_params = bridge_key_fdn_defaults();
   HighBandCalibration fdn_calibration;
+  /// mics needs a board with mics (BoardDescription::mics >= 1); on a board without them use
+  /// volume_velocity.
   BridgeKeyOutput output = BridgeKeyOutput::mics;
 };
 
@@ -133,8 +136,8 @@ class BridgeKey {
   /// The first field init() refuses ("segment", "board", "high_band" when the elements are on
   /// and default_high_band refuses the description or the rules, "fdn" when the network is on
   /// and the description lacks n, eta or f_N, the elements are off, or fdn_params gives fewer
-  /// lines than elements or a network FdnTail refuses, "output", or StringKey's names for the
-  /// key's own fields), or nullptr.
+  /// lines than elements or a network FdnTail refuses, "output" when it is out of range or the
+  /// mics on a board without mics, or StringKey's names for the key's own fields), or nullptr.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
@@ -154,6 +157,8 @@ class BridgeKey {
     }
     if (spec.output != BridgeKeyOutput::mics && spec.output != BridgeKeyOutput::volume_velocity)
       return "output";
+    // The mics hear the board's far-field mics: with none, both channels would be silent.
+    if (spec.output == BridgeKeyOutput::mics && board.mics < 1) return "output";
     return nullptr;
   }
   /// On the default board stand-in (or `standin`).

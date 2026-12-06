@@ -9,6 +9,7 @@
 #include <numbers>
 #include <random>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -719,6 +720,70 @@ TEST_CASE("the FDN's level continues the board's radiation across f_N", "[wire][
       CHECK(std::fabs(step) < 6.0);
     }
   }
+}
+
+namespace {
+
+/// The field invalid_field names, or "(none)".
+std::string field_name(const char* field) { return field != nullptr ? field : "(none)"; }
+
+/// Largest |sample| of both channels after a velocity-90 strike, over n samples.
+double strike_peak(pm::BridgeKey<double>& key, int n) {
+  REQUIRE(key.strike_velocity(90.0));
+  std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
+  key.process(o0.data(), o1.data(), n);
+  double peak = 0.0;
+  for (std::size_t i = 0; i < o0.size(); ++i)
+    peak = std::fmax(peak,
+                     std::fmax(std::fabs(static_cast<double>(o0[i])), std::fabs(static_cast<double>(o1[i]))));
+  return peak;
+}
+
+}  // namespace
+
+TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output]") {
+  // On a board without mics the mics output has nothing to hear: radiate() writes nothing and
+  // high_band_mic_gain is 0, so both channels were exact zeros while the 32-line network ran.
+  // Such a key is refused, naming "output"; the volume proxy still builds on it.
+  const pm::SyntheticBoardSpec sspec;
+  pm::HeapArena barena(pm::SyntheticBoard::required_bytes(sspec));
+  pm::SyntheticBoard sb;
+  REQUIRE(sb.init(barena, sspec) == pm::Status::ok);
+  OwnedStandin ob;
+  pm::BoardDescription bare = ob.board.description();  // the stand-in with its mics removed
+  bare.mics = 0;
+  bare.mic_accel = {};
+  bare.mic_vel = {};
+  const int n = static_cast<int>(0.2 * kFs);
+  for (const pm::BoardDescription& d : {sb.description(), bare}) {
+    REQUIRE(d.mics == 0);
+    REQUIRE(pm::invalid_board_field(d, kFs) == nullptr);
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    REQUIRE(spec.output == pm::BridgeKeyOutput::mics);  // the default
+    CHECK(field_name(pm::BridgeKey<double>::invalid_field(spec, d)) == "output");
+    CHECK(field_name(pm::BridgeKey<float>::invalid_field(spec, d)) == "output");
+    CHECK(pm::BridgeKey<double>::required_bytes(spec, d) == 0);
+    spec.output = pm::BridgeKeyOutput::volume_velocity;
+    REQUIRE(pm::BridgeKey<double>::invalid_field(spec, d) == nullptr);
+    const std::size_t bytes = pm::BridgeKey<double>::required_bytes(spec, d);
+    REQUIRE(bytes > 0);
+    {
+      pm::BridgeKeySpec mics = spec;
+      mics.output = pm::BridgeKeyOutput::mics;
+      pm::HeapArena arena(bytes);
+      auto key = std::make_unique<pm::BridgeKey<double>>();
+      CHECK(key->init(arena, mics, d) == pm::Status::invalid_argument);
+      CHECK_FALSE(key->ready());
+    }
+    OwnedKey<double> k(spec, d);
+    const double peak = strike_peak(*k.key, n);
+    std::printf("[wire] a board without mics (%d modes), volume proxy: peak %.3g\n", d.modes, peak);
+    CHECK(peak > 0.0);
+  }
+  // A board with mics: the mics output builds and sounds.
+  OwnedKey<double> k(pm::default_bridge_key(60, kFs));
+  REQUIRE(k.key->bridge().mics() == 2);
+  CHECK(strike_peak(*k.key, n) > 0.0);
 }
 
 // ---------------------------------------------------------------------------------------
