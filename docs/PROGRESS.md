@@ -1295,7 +1295,7 @@ heard at two virtual mics.
   - `update_string_impedances` rebuilds the effective admittance after each update
     ($O(P^2)$ at piano scale); A2 makes it incremental before dampers use it every tick.
   - The drive high-pass order is this step's choice; the ADR fixes only $f_N$ and the
-    20 dB rule. ADR 8.2's DESIGN.md text changes (L71, L224) are not applied yet.
+    20 dB rule. ADR 8.2's DESIGN.md text changes (L71, L224) are applied (2026-12-06).
   - A test aid's surviving mutant: `host_min_pivot` keeping only the last block's minimum;
     run the two-host case in both orders.
 - **Renders** (`artifacts/m3-a1/`, WAV and spectrogram PNG): `c4_u1_rocking`,
