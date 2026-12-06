@@ -1,0 +1,719 @@
+#pragma once
+// Cluster's sub-stepped path (ADR-0002 6.2-6.6; ADR-0001 section 1, "Sub-stepped components";
+// the data and the slow equation in substep.hpp). Included at the end of cluster.hpp.
+//
+// Per host step (Cluster::step):
+//   substep_begin   a group whose contact is live runs its fast side at the predicted flow
+//                   vhat = 2 vhat_prev - vhat_prev2 and loads R0^(K) of that run; any other
+//                   group loads the idle relation (contact forces zero, the collapsed map's
+//                   beta-flow functional, 2 multiply-adds per mode).
+//   host solve      free phase, host elimination, junctions and host-rate contacts (the one
+//                   joint Newton over them, ADR-0001 5.4 unchanged).
+//   substep_passes  at the solved flows: an idle group whose contact can close within the step
+//                   (a conservative bound, below) starts running; a running group is accepted
+//                   if every contact meets 5.4's joint tolerance at the superposed motion in
+//                   every sub-step, else it runs again from the solved flow with its last forces
+//                   as warm starts (at most P_max = 4 runs). After any run the host step is
+//                   solved again with the runs' contact forces frozen in R0^(K).
+//   apply           the host and the host-rate strings; each sub-stepped string's reaction
+//                   Z^(K) delta + R0^(K) loads its host row and its slow record advances.
+//   substep_commit  vhat = the boundary's step-mean flow: an idle group jumps and maps each mode
+//                   by A^K; a running group superposes the K-step response to vhat - vhat_run
+//                   (2 multiply-adds per mode, one compression offset per contact).
+//
+// The "can close within the step" predicate (ADR-0002 6.6, open until this step): within a
+// host step without contact force every mode's energy m v^2/2 + k q^2/2 is non-increasing, so a
+// string's modal flow at port i is at most W_i (sqrt(2 E) + sqrt(sum m c^2) |vhat - vhat_prev|)
+// in magnitude at every sub-step (Cauchy-Schwarz, then Minkowski for the jump), with E the modal
+// energy at the last node; its constraint-mode part is psi_i vhat exactly and a rigid hammer's
+// flow is constant. A contact whose compression bound d + T rate_bound stays below zero cannot
+// close, and its force is exactly zero in every sub-step. The bound is evaluated at every host
+// solve of the step, so a closure caused by another key's passes is not missed.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace pm {
+
+template <class T>
+Status Cluster<T>::substep_prepare() noexcept {
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    Cluster<T>& f = *g.fast_;
+    if (&f == this || !f.initialized_ || f.n_groups_ != 0) return Status::invalid_argument;
+    if (f.n_junctions_ != 0 || f.n_contacts_ > SubstepGroup<T>::kMaxContacts ||
+        f.n_banks_ > SubstepGroup<T>::kMaxBanks || g.n_str_ != f.n_strings_ || g.n_str_ < 1)
+      return Status::invalid_argument;
+    if (!(std::fabs(f.fs_ - g.K_ * fs_) <= 1e-9 * f.fs_)) return Status::invalid_argument;
+    for (int s = 0; s < f.n_strings_; ++s) {
+      const StringSlot& fs = f.strings_[static_cast<std::size_t>(s)];
+      if (fs.host >= 0 || fs.s->dashpot_port() >= 0 || fs.s->interior_ports() > SubstepString<T>::kMaxPorts)
+        return Status::invalid_argument;
+    }
+    if (Status st = f.prepare(); st != Status::ok) return st;
+    for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
+      const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
+      if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))
+        return Status::invalid_argument;
+    }
+    g.n_con_ = f.n_contacts_;
+    for (int c = 0; c < g.n_con_; ++c) {
+      SubstepContact& sc = g.con_[c];
+      sc.n_str = 0;
+      const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+      for (int t = 0; t < cs.count; ++t) {
+        const Term& tm = f.terms_[static_cast<std::size_t>(cs.first + t)];
+        const PortSlot& ps = f.ports_[static_cast<std::size_t>(tm.port)];
+        if (ps.kind != 1) continue;
+        int k = 0;
+        while (k < g.n_str_ && g.str_[k].fast != ps.owner) ++k;
+        if (k == g.n_str_ || sc.n_str >= SubstepContact::kMaxTerms) return Status::invalid_argument;
+        sc.str[sc.n_str] = k;
+        sc.port[sc.n_str] = ps.port;
+        sc.coeff[sc.n_str] = tm.coeff;
+        ++sc.n_str;
+      }
+    }
+    // The tables, in double from the stored coefficients (ADR-0002 6.6).
+    const int K = g.K_;
+    std::size_t off = 0;
+    std::size_t toff = 0;
+    for (int k = 0; k < g.n_str_; ++k) {
+      SubstepString<T>& st = g.str_[k];
+      const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+      const ModalBank<T>& b = str.bank_;
+      const int N = b.n_;
+      const int P = str.pi_;
+      const auto n = static_cast<std::size_t>(N);
+      if (off + n * static_cast<std::size_t>(10 + K) > g.block_.size() || toff + 2 * n > g.tblock_.size())
+        return Status::invalid_argument;  // more modes than init() was told
+      st.modes = N;
+      st.ports = P;
+      std::span<double>* const per_mode[] = {&st.c,  &st.aqq, &st.aqv, &st.avq, &st.avv,
+                                             &st.fa, &st.fb,  &st.rq,  &st.rv,  &st.vscr};
+      for (std::span<double>* a : per_mode) {
+        *a = g.block_.subspan(off, n);
+        off += n;
+      }
+      st.rho = g.block_.subspan(off, n * static_cast<std::size_t>(K));
+      off += n * static_cast<std::size_t>(K);
+      st.q0 = g.tblock_.subspan(toff, n);
+      st.v0 = g.tblock_.subspan(toff + n, n);
+      toff += 2 * n;
+      const double tau = b.T_;
+      const double h = static_cast<double>(b.half_T_);
+      double mc2 = 0.0;
+      double xr = 0.0;
+      double qd = 0.0;
+      double w2[SubstepString<T>::kMaxPorts] = {};
+      for (int t = 0; t < SubstepString<T>::kMaxPorts; ++t) {
+        st.R[t] = 0.0;
+        for (double& y : st.Y[t]) y = 0.0;
+      }
+      for (std::size_t i = 0; i < n; ++i) {
+        const double m = static_cast<double>(b.mass_[i]);
+        const double cn = static_cast<double>(b.w_[static_cast<std::size_t>(P)][i]) / m;
+        const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+        const ModeMap AK = mode_map_power(A, K);
+        st.c[i] = cn;
+        st.aqq[i] = AK.qq;
+        st.aqv[i] = AK.qv;
+        st.avq[i] = AK.vq;
+        st.avv[i] = AK.vv;
+        st.fa[i] = m * cn * (AK.vv - 1.0);
+        st.fb[i] = m * cn * AK.vq;
+        mc2 = fmadd(m * cn, cn, mc2);
+        xr = fmadd(m * cn * cn, 1.0 - AK.vv, xr);
+        // The response to a unit jump, sub-step by sub-step: displacement at each interior port,
+        // the audit's dissipation weights, and its state after K sub-steps.
+        const double dn = static_cast<double>(b.diss_[i]);  // tau times the mapped damping (the audit's)
+        double rq = 0.0;
+        double rv = -cn;
+        for (int j = 1; j <= K; ++j) {
+          const double rq1 = fmadd(A.qq, rq, A.qv * rv);
+          const double rv1 = fmadd(A.vq, rq, A.vv * rv);
+          const double rbar = 0.5 * (rv + rv1);
+          st.rho[static_cast<std::size_t>(j - 1) * n + i] = dn * rbar;
+          qd = fmadd(dn * rbar, rbar, qd);
+          rq = rq1;
+          rv = rv1;
+          for (int t = 0; t < P; ++t)
+            st.Y[t][j] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), rq, st.Y[t][j]);
+        }
+        st.rq[i] = rq;
+        st.rv[i] = rv;
+        for (int t = 0; t < P; ++t) {
+          const double w = static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]);
+          w2[t] = fmadd(w, w / m, w2[t]);
+          st.R[t] = fmadd(w, rv, st.R[t]);
+        }
+      }
+      for (int t = 0; t < P; ++t) {
+        st.W[t] = std::sqrt(w2[t]);
+        st.R[t] += str.psi(t);
+        for (int j = 1; j <= K; ++j) st.Y[t][j] = fmadd(str.psi(t), tau * j, st.Y[t][j]);
+      }
+      st.mc2 = mc2;
+      st.xr = xr;
+      st.qd = qd;
+      CBBoundary& sb = st.slow;
+      sb.T = T_;
+      sb.m_bb = str.bd_->m_bb;
+      sb.k_bb = str.bd_->k_bb;
+      sb.schur_mass = sb.m_bb - mc2;
+      sb.residual_mass = sb.schur_mass;
+      // Z^(K) = S / T + K_bb T / 4 + x_r / (2 T) >= S / T (ADR-0002 6.4).
+      sb.Z = fmadd(0.25 * sb.k_bb, T_, fmadd(0.5, xr, sb.schur_mass) / T_);
+      if (!(sb.schur_mass > CBString<T>::kSchurTolerance * sb.m_bb) || !(sb.Z > 0.0) || !std::isfinite(sb.Z))
+        return Status::unstable;
+    }
+  }
+  return Status::ok;
+}
+
+template <class T>
+void Cluster<T>::substep_sync(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+    st.vhat = st.vhat_prev = st.vrun = st.slow.v_b;
+    CBBoundary& fb = *str.bd_;  // the fast side's boundary: held at vhat
+    fb.u_b = 0.0;
+    fb.v_b = fb.v_b_now = st.vhat;
+    st.e_rel = str.bank_.energy();
+  }
+  g.runs_ = 0;
+  g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
+}
+
+template <class T>
+double Cluster<T>::substep_energy(const SubstepGroup<T>& g) const noexcept {
+  // H_s at the host node (ADR-0002 6.2): sum_n (m (v + c vhat)^2 + k q^2) / 2 + S v_b^2 / 2 +
+  // K_bb u_b^2 / 2 per string, with sum_n m (v + c vhat)^2 / 2 = sum_n m v^2 / 2 + vhat X +
+  // (sum m c^2) vhat^2 / 2; then the rigid bodies and the contacts' potentials.
+  const Cluster<T>& f = *g.fast_;
+  double e = 0.0;
+  for (int k = 0; k < g.n_str_; ++k) {
+    const SubstepString<T>& st = g.str_[k];
+    const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+    const CBBoundary& sb = st.slow;
+    const double vh = st.vhat;
+    e += str.bank_.energy() + vh * str.bank_.flow_end(str.pi_) + 0.5 * st.mc2 * vh * vh;
+    e = fmadd(0.5 * sb.schur_mass * sb.v_b, sb.v_b, fmadd(0.5 * sb.k_bb * sb.u_b, sb.u_b, e));
+  }
+  for (int b = 0; b < f.n_banks_; ++b) e += f.banks_[static_cast<std::size_t>(b)]->energy();
+  for (int c = 0; c < f.n_contacts_; ++c) {
+    const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    e += cs.law.potential(cs.d);
+  }
+  return e;
+}
+
+// R0^(K) = K_bb (u_b + T/2 v_b) + x / T - e + (x_r / T)(v_b - vref) (substep.hpp).
+template <class T>
+void Cluster<T>::substep_set_r0(SubstepString<T>& st, double x, double e,
+                                double vref) const noexcept PM_NONBLOCKING {
+  CBBoundary& sb = st.slow;
+  sb.R0 = fmadd(sb.k_bb, fmadd(0.5 * T_, sb.v_b, sb.u_b), fmadd(st.xr / T_, sb.v_b - vref, x / T_ - e));
+}
+
+template <class T>
+void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  const Cluster<T>& f = *g.fast_;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
+    double x = 0.0;  // the beta-flow change of the K free sub-steps held at vhat_prev (no jump)
+    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
+      x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
+    substep_set_r0(st, x, 0.0, st.vhat);
+  }
+}
+
+template <class T>
+void Cluster<T>::substep_flows(const SubstepGroup<T>& g, double* v) const noexcept PM_NONBLOCKING {
+  for (int k = 0; k < g.n_str_; ++k) {
+    const SubstepString<T>& st = g.str_[k];
+    const StringSlot& ss = strings_[static_cast<std::size_t>(st.outer)];
+    v[k] = ss.hidx >= 0 ? fmadd(0.5 * ss.w, delta_[static_cast<std::size_t>(ss.hidx)], st.slow.v_b)
+                        : st.slow.v_b;
+  }
+}
+
+template <class T>
+bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
+  const Cluster<T>& f = *g.fast_;
+  for (int c = 0; c < g.n_con_; ++c) {
+    const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    if (cs.d > 0.0 || cs.F_prev != 0.0) return true;
+    double rate = 0.0;  // an upper bound of the compression rate over the step
+    for (int t = 0; t < cs.count; ++t) {
+      const Term& tm = f.terms_[static_cast<std::size_t>(cs.first + t)];
+      const PortSlot& ps = f.ports_[static_cast<std::size_t>(tm.port)];
+      if (ps.kind == 0) {
+        rate = fmadd(tm.coeff, f.banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port), rate);
+        continue;
+      }
+      int k = 0;
+      while (g.str_[k].fast != ps.owner) ++k;
+      const SubstepString<T>& st = g.str_[k];
+      const double amp =
+          st.W[ps.port] * (std::sqrt(2.0 * st.e_rel) + std::sqrt(st.mc2) * std::fabs(v[k] - st.vhat));
+      const double psi = f.strings_[static_cast<std::size_t>(ps.owner)].s->psi(ps.port);
+      rate = fmadd(std::fabs(tm.coeff), amp, fmadd(tm.coeff * psi, v[k], rate));
+    }
+    if (fmadd(T_ * (1.0 + 1e-6), std::fmax(rate, 0.0), cs.d) >= 0.0) return true;
+  }
+  return false;
+}
+
+template <class T>
+bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
+  const Cluster<T>& f = *g.fast_;
+  double dv[SubstepGroup<T>::kMaxStrings];
+  for (int k = 0; k < g.n_str_; ++k) dv[k] = v[k] - g.str_[k].vrun;
+  if (g.fallback_) {  // committed once vhat has converged (ADR-0002 6.5 item 6): a Newton failure
+    for (int k = 0; k < g.n_str_; ++k)
+      if (!(std::fabs(dv[k]) <= 1e-12 * std::fmax(std::fabs(v[k]), std::fabs(g.str_[k].vrun)))) return false;
+    return true;
+  }
+  for (int c = 0; c < g.n_con_; ++c) {
+    const SubstepContact& sc = g.con_[c];
+    const ContactLaw& law = f.contacts_[static_cast<std::size_t>(c)].law;
+    double off0 = 0.0;
+    for (int i = 0; i < g.K_; ++i) {
+      double off1 = 0.0;
+      for (int t = 0; t < sc.n_str; ++t)
+        off1 = fmadd(sc.coeff[t] * dv[sc.str[t]], g.str_[sc.str[t]].Y[sc.port[t]][i + 1], off1);
+      const double d0 = sc.xs[i] + off0;  // the solve's predicted motion, superposed
+      const double d1 = sc.xe[i] + off1;
+      ContactLaw::Eval ev;
+      if (d0 > 0.0 || d1 > 0.0) {
+        ev = law.eval(d0, d1, f.T_);
+        ++law_evaluations_;
+      }
+      const double F = sc.F[i];
+      const double tol = fmadd(kContactRelTol, std::fmax(std::fabs(F), kContactTinyForce),
+                               8.0 * kContactEps * ev.dphi *
+                                   (std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1)));
+      if (!(std::fabs(F - ev.phi) <= tol)) return false;
+      off0 = off1;
+    }
+  }
+  return true;
+}
+
+template <class T>
+void Cluster<T>::substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  const Cluster<T>& f = *g.fast_;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+      st.q0[i] = b.q_[i];
+      st.v0[i] = b.v_[i];
+    }
+  }
+  for (int b = 0; b < f.n_banks_; ++b) {
+    g.bank_q0_[b] = static_cast<double>(f.banks_[static_cast<std::size_t>(b)]->q_[0]);
+    g.bank_v0_[b] = static_cast<double>(f.banks_[static_cast<std::size_t>(b)]->v_[0]);
+  }
+  for (int c = 0; c < g.n_con_; ++c) {
+    const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    g.con_[c].d0 = cs.d;
+    g.con_[c].F_prev = cs.F_prev;
+    g.con_[c].F_prev2 = cs.F_prev2;
+  }
+  g.fast_failures0_ = f.newton_failures_;
+  g.fast_time0_ = f.sample_time_;
+  g.fast_tick0_ = f.tick_;
+}
+
+template <class T>
+void Cluster<T>::substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+      b.q_[i] = st.q0[i];
+      b.v_[i] = st.v0[i];
+    }
+    b.touch();
+    b.recompute_flows();
+  }
+  for (int b = 0; b < f.n_banks_; ++b) {
+    ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
+    bank.q_[0] = static_cast<T>(g.bank_q0_[b]);
+    bank.v_[0] = static_cast<T>(g.bank_v0_[b]);
+    bank.touch();
+    bank.recompute_flows();
+  }
+  for (int c = 0; c < g.n_con_; ++c) {
+    ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    cs.d = g.con_[c].d0;
+    cs.F_prev = g.con_[c].F_prev;
+    cs.F_prev2 = g.con_[c].F_prev2;
+  }
+  f.newton_failures_ = g.fast_failures0_;
+  f.sample_time_ = g.fast_time0_;
+  f.tick_ = g.fast_tick0_;
+}
+
+// One run of the fast side over the host step, held at vrun[k] for group string k (ADR-0002
+// 6.5 item 2): the snapshot (first run) or its restore, the jump, K steps of the fast cluster
+// (its contacts by 5.4 at step tau; a rerun's warm starts are the previous run's forces), and
+// R0^(K) of the run with its contact forces frozen.
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  if (!g.snap_) {
+    substep_snapshot(g);
+    g.snap_ = true;
+  } else {
+    substep_restore(g);
+  }
+  const int K = g.K_;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+    ModalBank<T>& b = str.bank_;
+    st.vrun = vrun[k];
+    const double dv = vrun[k] - st.vhat;  // the jump keeps v_n + c_n vhat continuous
+    if (dv != 0.0) {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
+        b.v_[i] = static_cast<T>(fmadd(-st.c[i], dv, static_cast<double>(b.v_[i])));
+      b.touch();
+      b.recompute_flows();
+    }
+    CBBoundary& fb = *str.bd_;
+    fb.u_b = 0.0;
+    fb.v_b = fb.v_b_now = vrun[k];
+    st.flowb0 = b.flow_end(str.pi_);
+    st.eacc = 0.0;
+    st.drun = 0.0;
+    st.cross = 0.0;
+  }
+  for (int c = 0; c < g.n_con_; ++c) g.con_[c].d[0] = f.contacts_[static_cast<std::size_t>(c)].d;
+  g.bank_diss_ = 0.0;
+  g.gross_ = 0.0;
+  double warm[SubstepGroup<T>::kMaxContacts] = {};
+  for (int i = 0; i < K; ++i) {
+    if constexpr (Audit) {
+      for (int k = 0; k < g.n_str_; ++k) {
+        SubstepString<T>& st = g.str_[k];
+        const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
+        for (std::size_t n = 0; n < static_cast<std::size_t>(st.modes); ++n)
+          st.vscr[n] = static_cast<double>(b.v_[n]);
+      }
+    }
+    if (g.runs_ > 0) {
+      for (int c = 0; c < g.n_con_; ++c) warm[c] = g.warm_[i][c];
+      f.warm_override_ = warm;
+    }
+    f.template step<Audit>();
+    f.warm_override_ = nullptr;
+    for (int c = 0; c < g.n_con_; ++c) {
+      const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+      const double F = f.F_[static_cast<std::size_t>(c)];
+      g.con_[c].F[i] = F;
+      g.con_[c].d[i + 1] = cs.d;
+      g.con_[c].xs[i] = cs.state.start_compression;
+      g.con_[c].xe[i] = fmadd(-cs.state.half_T_b, F, cs.state.start_compression + cs.state.free_increment);
+    }
+    for (int k = 0; k < g.n_str_; ++k) {  // sum_i psi_i e_i of this sub-step (the solved efforts)
+      SubstepString<T>& st = g.str_[k];
+      const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+      const double* e = &f.str_eff_[static_cast<std::size_t>(st.fast) * kMaxBankPorts];
+      double a = 0.0;
+      for (int t = 0; t < st.ports; ++t) a = fmadd(str.psi(t), e[t], a);
+      st.eacc += a;
+      if constexpr (Audit) {
+        const ModalBank<T>& b = str.bank_;
+        st.drun += b.last_audit().dissipated;
+        const auto n = static_cast<std::size_t>(st.modes);
+        const double* rho = &st.rho[static_cast<std::size_t>(i) * n];
+        double x = st.cross;
+        for (std::size_t m = 0; m < n; ++m)
+          x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(b.v_[m])), x);
+        st.cross = x;
+      }
+    }
+    if constexpr (Audit) {
+      for (int b = 0; b < f.n_banks_; ++b)
+        g.bank_diss_ += f.banks_[static_cast<std::size_t>(b)]->last_audit().dissipated;
+      g.gross_ += f.audit_.gross_work;
+    }
+  }
+  for (int i = 0; i < K; ++i)
+    for (int c = 0; c < g.n_con_; ++c) g.warm_[i][c] = g.con_[c].F[i];
+  g.fallback_ = f.newton_failures_ != g.fast_failures0_;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+    substep_set_r0(st, str.bank_.flow_end(str.pi_) - st.flowb0, st.eacc / K, st.vrun);
+  }
+  ++g.runs_;
+  ++g.total_runs_;
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    const Cluster<T>& f = *g.fast_;
+    g.runs_ = 0;
+    g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
+    bool live = false;
+    for (int c = 0; c < g.n_con_; ++c) {
+      const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+      live = live || cs.d > 0.0 || cs.F_prev != 0.0;
+    }
+    if (live) {  // run at once at the extrapolated flow (the host solve then checks it)
+      g.active_ = true;
+      double v[SubstepGroup<T>::kMaxStrings];
+      for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
+      substep_run<Audit>(g, v);
+    } else {
+      substep_idle_relation(g);
+    }
+  }
+}
+
+template <class T>
+void Cluster<T>::recompute_r0h() noexcept PM_NONBLOCKING {
+  for (int a = 0; a < n_hport_; ++a) R0H_[static_cast<std::size_t>(a)] = 0.0;
+  for (int s = 0; s < n_strings_; ++s) add_free_reaction(strings_[static_cast<std::size_t>(s)]);
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+  int solves = 1;
+  double v[SubstepGroup<T>::kMaxStrings];
+  for (;;) {
+    host_deltas();  // the solved host motion: vhat = v_b + delta / 2 per sub-stepped string
+    bool ran = false;
+    for (int gi = 0; gi < n_groups_; ++gi) {
+      SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+      substep_flows(g, v);
+      if (!g.active_) {
+        if (substep_can_close(g, v)) {
+          g.active_ = true;
+          substep_run<Audit>(g, v);
+          ran = true;
+        }
+      } else if (substep_accepted(g, v)) {
+        g.accepted_ = true;
+      } else {
+        g.accepted_ = false;
+        if (g.runs_ < SubstepGroup<T>::kMaxPasses) {
+          substep_run<Audit>(g, v);
+          ran = true;
+        }
+      }
+    }
+    if (!ran) break;
+    // The host step again, with the runs' contact forces frozen in R0^(K); only the last solve's
+    // outcome counts for the host-rate contacts.
+    recompute_r0h();
+    newton_failures_ = failures0;
+    host_free_phase();
+    solve_phase();
+    ++solves;
+  }
+  deltas_fresh_ = true;  // apply_phase uses the last solve's deltas as formed above
+  last_solves_ = solves;
+  if (solves > max_solves_) max_solves_ = solves;
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  const int K = g.K_;
+  double dy[SubstepGroup<T>::kMaxStrings][SubstepString<T>::kMaxPorts] = {};
+  [[maybe_unused]] double diss = 0.0;
+  for (int k = 0; k < g.n_str_; ++k) {
+    SubstepString<T>& st = g.str_[k];
+    const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+    ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
+    const double dv = v[k] - st.vhat;
+    double e = 0.0;
+    [[maybe_unused]] double ej = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+      const double q = static_cast<double>(b.q_[i]);
+      const double vj = fmadd(-st.c[i], dv, static_cast<double>(b.v_[i]));  // the jump
+      const T q1 = static_cast<T>(fmadd(st.aqq[i], q, st.aqv[i] * vj));     // A^K
+      const T v1 = static_cast<T>(fmadd(st.avq[i], q, st.avv[i] * vj));
+      b.q_[i] = q1;
+      b.v_[i] = v1;
+      const double m = static_cast<double>(b.mass_[i]);
+      const double kk = static_cast<double>(b.stiff_[i]);
+      const double qn = static_cast<double>(q1);
+      const double vn = static_cast<double>(v1);
+      e = fmadd(m * vn, vn, fmadd(kk * qn, qn, e));
+      if constexpr (Audit) ej = fmadd(m * vj, vj, fmadd(kk * q, q, ej));
+      const double dq = qn - q;
+      for (int t = 0; t < st.ports; ++t)
+        dy[k][t] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), dq, dy[k][t]);
+    }
+    b.touch();
+    b.recompute_flows();
+    st.e_rel = 0.5 * e;
+    // Free modes dissipate exactly their energy decrease (ADR-0001 2.3).
+    if constexpr (Audit) diss += 0.5 * (ej - e);
+    for (int t = 0; t < st.ports; ++t) dy[k][t] = fmadd(str.psi(t), T_ * v[k], dy[k][t]);
+  }
+  for (int bi = 0; bi < f.n_banks_; ++bi) {  // the rigid bodies' K free sub-steps
+    ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(bi)];
+    for (int i = 0; i < K; ++i) {
+      bank.free_pass(nullptr);
+      bank.template apply<Audit>(nullptr);
+      if constexpr (Audit) diss += bank.last_audit().dissipated;
+    }
+  }
+  for (int c = 0; c < g.n_con_; ++c) {
+    ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    double dd = 0.0;
+    double rate1 = 0.0;
+    for (int t = 0; t < cs.count; ++t) {
+      const Term& tm = f.terms_[static_cast<std::size_t>(cs.first + t)];
+      const PortSlot& ps = f.ports_[static_cast<std::size_t>(tm.port)];
+      if (ps.kind == 0) {
+        const double vb = f.banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port);
+        dd = fmadd(tm.coeff, T_ * vb, dd);
+        rate1 = fmadd(tm.coeff, vb, rate1);
+        continue;
+      }
+      int k = 0;
+      while (g.str_[k].fast != ps.owner) ++k;
+      const CBString<T>& str = *f.strings_[static_cast<std::size_t>(ps.owner)].s;
+      dd = fmadd(tm.coeff, dy[k][ps.port], dd);
+      rate1 = fmadd(tm.coeff, fmadd(str.psi(ps.port), v[k], str.bank_.flow_end(ps.port)), rate1);
+    }
+    cs.d += dd;
+    cs.F_prev2 = cs.F_prev;
+    cs.F_prev = 0.0;
+    f.F_[static_cast<std::size_t>(c)] = 0.0;
+    cs.state.force = 0.0;
+    cs.state.compression = cs.d;
+    cs.state.rate = rate1;
+    cs.state.iterations = 0;
+    cs.state.active = false;
+    cs.state.converged = true;
+  }
+  f.sample_time_ += K;
+  f.tick_ = (f.tick_ + K) % kControlPeriod;
+  if constexpr (Audit) audit_.dissipated += diss;
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  const int K = g.K_;
+  double dv[SubstepGroup<T>::kMaxStrings];
+  [[maybe_unused]] double diss = 0.0;
+  for (int k = 0; k < g.n_str_; ++k) {  // the K-step response to vhat - vhat_run (ADR-0002 6.5 item 4)
+    SubstepString<T>& st = g.str_[k];
+    ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
+    dv[k] = v[k] - st.vrun;
+    if (dv[k] != 0.0) {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        b.q_[i] = static_cast<T>(fmadd(dv[k], st.rq[i], static_cast<double>(b.q_[i])));
+        b.v_[i] = static_cast<T>(fmadd(dv[k], st.rv[i], static_cast<double>(b.v_[i])));
+      }
+      b.touch();
+      b.recompute_flows();
+    }
+    st.e_rel = b.energy();
+    // The superposed trajectory's modal dissipation: the run's, the cross term and the response's.
+    if constexpr (Audit) diss += st.drun + fmadd(2.0 * dv[k], st.cross, dv[k] * dv[k] * st.qd);
+  }
+  [[maybe_unused]] double cdiss = 0.0;
+  [[maybe_unused]] double cact = 0.0;
+  [[maybe_unused]] double cmin = 0.0;
+  for (int c = 0; c < g.n_con_; ++c) {
+    const SubstepContact& sc = g.con_[c];
+    ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    double off = 0.0;
+    double roff = 0.0;
+    for (int t = 0; t < sc.n_str; ++t) {
+      const SubstepString<T>& st = g.str_[sc.str[t]];
+      off = fmadd(sc.coeff[t] * dv[sc.str[t]], st.Y[sc.port[t]][K], off);
+      roff = fmadd(sc.coeff[t] * dv[sc.str[t]], st.R[sc.port[t]], roff);
+    }
+    cs.d = sc.d[K] + off;
+    cs.state.compression = cs.d;
+    cs.state.rate += roff;
+    if constexpr (Audit) {  // the laws at the committed motion
+      double off0 = 0.0;
+      for (int i = 0; i < K; ++i) {
+        double off1 = 0.0;
+        for (int t = 0; t < sc.n_str; ++t)
+          off1 = fmadd(sc.coeff[t] * dv[sc.str[t]], g.str_[sc.str[t]].Y[sc.port[t]][i + 1], off1);
+        const double d0 = sc.d[i] + off0;
+        const double d1 = sc.d[i + 1] + off1;
+        ContactLaw::Eval ev;
+        if (d0 > 0.0 || d1 > 0.0) ev = cs.law.eval(d0, d1, f.T_);
+        cdiss = fmadd(ev.phi - ev.fe, d1 - d0, cdiss);
+        const double w = (sc.F[i] - ev.fe) * (d1 - d0);
+        cact += w;
+        cmin = (c == 0 && i == 0) ? w : std::fmin(cmin, w);
+        off0 = off1;
+      }
+    }
+  }
+  if constexpr (Audit) {
+    audit_.dissipated += diss + g.bank_diss_ + cdiss;
+    audit_.contact_dissipated += cdiss;
+    audit_.contact_actual_dissipated += cact;
+    audit_.contact_actual_dissipated_min =
+        n_contacts_ > 0 ? std::fmin(audit_.contact_actual_dissipated_min, cmin) : cmin;
+    audit_.gross_work += g.gross_;
+  }
+}
+
+template <class T>
+template <bool Audit>
+void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+  bool failed = false;
+  double v[SubstepGroup<T>::kMaxStrings];
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    Cluster<T>& f = *g.fast_;
+    for (int k = 0; k < g.n_str_; ++k) {  // the boundary's step-mean flow, as the host moved it
+      const SubstepString<T>& st = g.str_[k];
+      v[k] = 0.5 * (strings_[static_cast<std::size_t>(st.outer)].vb0 + st.slow.v_b);
+    }
+    if (g.active_) {
+      substep_active_commit<Audit>(g, v);
+      g.failed_ = !g.accepted_;
+      ++g.active_steps_;
+      if (g.runs_ > g.max_runs_) g.max_runs_ = g.runs_;
+      if (g.failed_ || g.fallback_) {
+        ++g.failures_;
+        failed = true;
+      }
+    } else {
+      substep_idle_commit<Audit>(g, v);
+      ++g.idle_steps_;
+    }
+    for (int k = 0; k < g.n_str_; ++k) {
+      SubstepString<T>& st = g.str_[k];
+      st.vhat_prev = st.vhat;
+      st.vhat = v[k];
+      CBBoundary& fb = *f.strings_[static_cast<std::size_t>(st.fast)].s->bd_;
+      fb.u_b = 0.0;
+      fb.v_b = fb.v_b_now = v[k];
+    }
+  }
+  if (failed && newton_failures_ == failures0) ++newton_failures_;  // once per step
+}
+
+}  // namespace pm

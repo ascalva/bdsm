@@ -60,6 +60,8 @@ struct BankStepAudit {
 
 template <class T>
 class StringLayout;
+template <class T>
+class Cluster;
 
 template <class T>
 class ModalBank {
@@ -660,6 +662,10 @@ class ModalBank {
   // StringLayout's run kernels write a string bank's audit and wake it, as apply() does.
   template <class U>
   friend class StringLayout;
+  // A Cluster's sub-stepped path (ADR-0002 6.6) maps, jumps, snapshots and superposes the state of
+  // its groups' banks in place (cluster_substep.hpp), then recomputes their flows.
+  template <class U>
+  friend class Cluster;
 
   // ---- fused kernels (mode_kernels.hpp): one pass over the modes for up to four ports ----
 

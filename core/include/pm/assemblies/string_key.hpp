@@ -42,6 +42,10 @@ struct HammerSpec {
   double v_min_mps = 0.5;          ///< hammer speed at MIDI velocity 0
   double v_max_mps = 6.0;          ///< hammer speed at MIDI velocity 127
   double catch_distance_m = 0.01;  ///< backcheck: a hammer this far below the string is caught
+  /// Contact width along the string [m] (ADR-0001 9.17, ADR-0002 B7): the hammer port's weights
+  /// are the mode shapes averaged over it (set_span_port), which multiplies mode n by
+  /// sinc(n pi b / 2L); 0 is a point contact. The span must lie inside every unison string.
+  double width_m = 0.0;
 
   [[nodiscard]] ContactLaw felt_law() const noexcept {
     return ContactLaw::from_reference(felt_force_1mm_n, 1e-3, felt_alpha, felt_lambda_s_m);
@@ -101,6 +105,13 @@ struct StringKeySpec {
   double output_gain = 1.0;       ///< board velocity [m/s] -> output
   bool attach_to_board = true;    ///< false: bridge end fixed (uncoupled string)
   double fs = 48000.0;
+  /// Sub-steps of the hammer contact per host step (ADR-0002 section 6): 0 keeps the key at the
+  /// host rate (ADR-0001's step); K >= 1 advances the hammer, the strings' modes (designed at
+  /// K fs, the host rate's mode set) and the contacts in K sub-steps, with each string's boundary
+  /// at the host rate (Cluster::add_substep_group). K = 1 is ADR-0001's step in the sub-stepped
+  /// variables (a test of the scheme); the selection table gives K per key (substep_count).
+  /// At most SubstepGroup::kMaxSubsteps, and only with attach_to_board.
+  int substeps = 0;
 };
 
 /// Per-sample telemetry buffers (each nullable, length n).
@@ -158,11 +169,17 @@ class StringKey {
     if (!std::isfinite(spec.polarization_detune_cents)) return "polarization_detune_cents";
     if (!inside_unit(spec.pickup_position)) return "pickup_position";
     if (!(std::fabs(spec.output_gain) <= StringKeySpec::kMaxOutputGain)) return "output_gain";
+    if (spec.substeps < 0 || spec.substeps > SubstepGroup<T>::kMaxSubsteps ||
+        (spec.substeps > 0 && !spec.attach_to_board))
+      return "substeps";
+    if (!(hs.width_m >= 0.0) || !std::isfinite(hs.width_m)) return "hammer.width_m";
     for (int i = 0; i < spec.unison; ++i) {
       if (!std::isfinite(spec.detune_cents[i])) return "detune_cents";
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = polarized(spec, i, pol);
         if (!string_physics_valid(sp) || string_mode_count(sp, spec.fs) < 1) return "strings";
+        const double h = 0.5 * hs.width_m / sp.length_m;  // the hammer's span (set_span_port)
+        if (!(hs.strike_position - h > 0.0) || !(hs.strike_position + h < 1.0)) return "hammer.width_m";
       }
     }
     return nullptr;
@@ -177,7 +194,10 @@ class StringKey {
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(string_mode_count(polarized(spec, i, pol), spec.fs), kInterior);
     b += Cluster<T>::required_bytes(capacity(spec));
-    return b + 4 * Arena::kAlign;
+    if (spec.substeps > 0)
+      b += Cluster<T>::required_bytes(fast_capacity(spec)) +
+           SubstepGroup<T>::required_bytes(total_modes(spec), spec.substeps);
+    return b + 6 * Arena::kAlign;
   }
 
   /// Build the key in the arena. Off the audio thread. An invalid spec (invalid_field)
@@ -202,43 +222,68 @@ class StringKey {
     board_.set_mode(0, bc);
     board_.set_weight(0, 0, 1.0);
     board_.prepare();
+    // The hammer, the strings' modes and the contacts run at the fast rate K fs when the key is
+    // sub-stepped (ADR-0002 6.2), at fs otherwise.
+    const int K = spec.substeps;
+    const double fs_fast = K > 0 ? K * fs : fs;
     // Hammer: rigid body.
-    if (Status s = hammer_.init(arena, 1, 1, fs); s != Status::ok) return s;
+    if (Status s = hammer_.init(arena, 1, 1, fs_fast); s != Status::ok) return s;
     ModeCoeffs hc;
-    if (const Status s = design_rigid_body(spec.hammer.mass_kg, fs, hc); s != Status::ok) return s;
+    if (const Status s = design_rigid_body(spec.hammer.mass_kg, fs_fast, hc); s != Status::ok) return s;
     hammer_.set_mode(0, hc);
     hammer_.set_weight(0, 0, 1.0);
     hammer_.prepare();
-    // Strings: vertical and horizontal polarization per unison string.
+    // Strings: vertical and horizontal polarization per unison string, the host rate's mode set.
     const double pos[kInterior] = {spec.hammer.strike_position, spec.pickup_position};
     for (int i = 0; i < spec.unison; ++i) {
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = polarized(spec, i, pol);
         CBString<T>& str = strings_[2 * i + pol];
-        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs); s != Status::ok) return s;
+        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
+          return s;
         if (Status s = configure_cb_string(str, sp, pos); s != Status::ok) return s;
+        if (spec.hammer.width_m > 0.0)
+          if (Status s = set_span_port(str, sp, 0, spec.hammer.strike_position, spec.hammer.width_m);
+              s != Status::ok)
+            return s;
       }
     }
     if (Status s = cluster_.init(arena, capacity(spec), fs); s != Status::ok) return s;
     ib_ = cluster_.add_bank(&board_);
-    ih_ = cluster_.add_bank(&hammer_);
     const int host = spec.attach_to_board ? ib_ : -1;
     const double wh = std::sqrt(spec.horizontal_admittance_factor);
-    const int ph = cluster_.bank_port(ih_, 0);
     const double theta = hammer_tilt_rad(spec.hammer.horizontal_fraction);
+    // The contacts live in the cluster of the hammer: the fast cluster of a sub-stepped key.
+    Cluster<T>& cc = K > 0 ? fast_ : cluster_;
+    if (K > 0) {
+      if (Status s = fast_.init(arena, fast_capacity(spec), fs_fast); s != Status::ok) return s;
+      if (Status s = group_.init(arena, &fast_, K, total_modes(spec)); s != Status::ok) return s;
+    }
+    ih_ = cc.add_bank(&hammer_);
+    const int ph = cc.bank_port(ih_, 0);
+    const int gi = K > 0 ? cluster_.add_substep_group(&group_) : -1;
     for (int i = 0; i < spec.unison; ++i) {
-      const int sv = cluster_.add_string(&strings_[2 * i], host, 0, 1.0);
-      const int sh = cluster_.add_string(&strings_[2 * i + 1], host, 0, wh);
-      const Term row[3] = {{ph, 1.0},
-                           {cluster_.string_port(sv, 0), -std::cos(theta)},
-                           {cluster_.string_port(sh, 0), -std::sin(theta)}};
+      int sv = -1;
+      int sh = -1;
+      if (K > 0) {  // unattached in the fast cluster; their boundaries on the board at the host rate
+        sv = fast_.add_string(&strings_[2 * i]);
+        sh = fast_.add_string(&strings_[2 * i + 1]);
+        if (cluster_.add_substep_string(gi, sv, host, 0, 1.0) < 0 ||
+            cluster_.add_substep_string(gi, sh, host, 0, wh) < 0)
+          return Status::out_of_memory;
+      } else {
+        sv = cluster_.add_string(&strings_[2 * i], host, 0, 1.0);
+        sh = cluster_.add_string(&strings_[2 * i + 1], host, 0, wh);
+      }
+      const Term row[3] = {
+          {ph, 1.0}, {cc.string_port(sv, 0), -std::cos(theta)}, {cc.string_port(sh, 0), -std::sin(theta)}};
       // The felt law was validated above, so only a full contact table fails here.
-      contacts_[i] = cluster_.add_contact(row, spec.hammer.felt_law());
+      contacts_[i] = cc.add_contact(row, spec.hammer.felt_law());
       if (contacts_[i] < 0) return Status::out_of_memory;
     }
-    if (Status s = cluster_.prepare(); s != Status::ok) return s;
+    if (Status s = cluster_.prepare(); s != Status::ok) return s;  // prepares the fast cluster too
     for (int i = 0; i < spec.unison; ++i)
-      cluster_.set_contact_compression(contacts_[i], -spec.hammer.catch_distance_m);
+      cc.set_contact_compression(contacts_[i], -spec.hammer.catch_distance_m);
     ready_ = true;
     return Status::ok;
   }
@@ -254,11 +299,11 @@ class StringKey {
     if (!ready_ || !positive_at_most(speed_mps, HammerSpec::kMaxSpeedMps)) return false;
     const double gap = 2.0 * speed_mps / spec_.fs;
     double dmax = -std::numeric_limits<double>::infinity();
-    for (int i = 0; i < spec_.unison; ++i)
-      dmax = std::fmax(dmax, cluster_.contact_state(contacts_[i]).compression);
+    Cluster<T>& cc = contact_cluster();
+    for (int i = 0; i < spec_.unison; ++i) dmax = std::fmax(dmax, cc.contact_state(contacts_[i]).compression);
     for (int i = 0; i < spec_.unison; ++i) {
-      const double d = cluster_.contact_state(contacts_[i]).compression;
-      cluster_.set_contact_compression(contacts_[i], d - dmax - gap);
+      const double d = cc.contact_state(contacts_[i]).compression;
+      cc.set_contact_compression(contacts_[i], d - dmax - gap);
     }
     hammer_.set_state(0, 0.0, speed_mps);
     caught_ = false;
@@ -311,7 +356,9 @@ class StringKey {
   [[nodiscard]] const StringKeySpec& spec() const noexcept { return spec_; }
   [[nodiscard]] double energy() const noexcept { return cluster_.energy(); }
   [[nodiscard]] std::uint64_t newton_failures() const noexcept { return cluster_.newton_failures(); }
-  [[nodiscard]] std::uint64_t newton_iterations() const noexcept { return cluster_.newton_iterations(); }
+  [[nodiscard]] std::uint64_t newton_iterations() const noexcept {
+    return cluster_.newton_iterations() + (spec_.substeps > 0 ? fast_.newton_iterations() : 0);
+  }
   [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
   /// Modes per polarization of unison string i; 0 when i is outside [0, spec().unison) or
   /// the key is not ready().
@@ -325,7 +372,13 @@ class StringKey {
   [[nodiscard]] const ModalBank<T>& hammer() const noexcept { return hammer_; }
   [[nodiscard]] const ModalBank<T>& board() const noexcept { return board_; }
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
-  /// Cluster contact of unison string i, or -1 when i is outside [0, spec().unison).
+  /// The cluster that holds the hammer and the contacts: cluster() at the host rate, the fast
+  /// cluster of a sub-stepped key (spec().substeps > 0; its group is cluster().substep_group(0)).
+  [[nodiscard]] const Cluster<T>& contact_cluster() const noexcept {
+    return spec_.substeps > 0 ? fast_ : cluster_;
+  }
+  [[nodiscard]] Cluster<T>& contact_cluster() noexcept { return spec_.substeps > 0 ? fast_ : cluster_; }
+  /// contact_cluster()'s contact of unison string i, or -1 when i is outside [0, spec().unison).
   [[nodiscard]] int contact_id(int unison_index) const noexcept {
     return in_unison(unison_index) ? contacts_[unison_index] : -1;
   }
@@ -360,14 +413,34 @@ class StringKey {
 
   static Cluster<T>::Capacity capacity(const StringKeySpec& spec) noexcept {
     typename Cluster<T>::Capacity cap;
-    cap.banks = 2;
+    const bool sub = spec.substeps > 0;  // the hammer and the contacts then live in the fast cluster
+    cap.banks = sub ? 1 : 2;
+    cap.strings = 2 * spec.unison;
+    cap.ports = sub ? 0 : 1 + 2 * spec.unison;
+    cap.junctions = 0;
+    cap.contacts = sub ? 0 : spec.unison;
+    cap.terms = sub ? 0 : 3 * spec.unison;
+    cap.host_ports = 1;
+    cap.substep_groups = sub ? 1 : 0;
+    return cap;
+  }
+  // The fast cluster of a sub-stepped key: the hammer, the strings unattached, the contacts.
+  static Cluster<T>::Capacity fast_capacity(const StringKeySpec& spec) noexcept {
+    typename Cluster<T>::Capacity cap;
+    cap.banks = 1;
     cap.strings = 2 * spec.unison;
     cap.ports = 1 + 2 * spec.unison;
     cap.junctions = 0;
     cap.contacts = spec.unison;
     cap.terms = 3 * spec.unison;
-    cap.host_ports = 1;
+    cap.host_ports = 0;
     return cap;
+  }
+  static int total_modes(const StringKeySpec& spec) noexcept {
+    int n = 0;
+    for (int i = 0; i < spec.unison; ++i)
+      for (int pol = 0; pol < 2; ++pol) n += string_mode_count(polarized(spec, i, pol), spec.fs);
+    return n;
   }
 
   // The backcheck: once every contact is open by more than catch_distance and the
@@ -377,7 +450,7 @@ class StringKey {
     const double v = hammer_.velocity(0);
     if (v >= 0.0) return;
     for (int i = 0; i < spec_.unison; ++i)
-      if (cluster_.contact_state(contacts_[i]).compression > -spec_.hammer.catch_distance_m) return;
+      if (contact_cluster().contact_state(contacts_[i]).compression > -spec_.hammer.catch_distance_m) return;
     dissipated = 0.5 * spec_.hammer.mass_kg * v * v;
     hammer_.set_state(0, 0.0, 0.0);
     caught_ = true;
@@ -388,7 +461,7 @@ class StringKey {
     double comp = -1e9;
     double iters = 0.0;
     for (int i = 0; i < spec_.unison; ++i) {
-      const ContactState& cs = cluster_.contact_state(contacts_[i]);
+      const ContactState& cs = contact_cluster().contact_state(contacts_[i]);
       force += cs.force;
       comp = std::fmax(comp, cs.compression);
       iters += cs.iterations;
@@ -414,6 +487,8 @@ class StringKey {
   ModalBank<T> hammer_;
   CBString<T> strings_[2 * kMaxUnison];
   Cluster<T> cluster_;
+  Cluster<T> fast_;  // a sub-stepped key's fast side (spec_.substeps > 0)
+  SubstepGroup<T> group_;
   int contacts_[kMaxUnison] = {-1, -1, -1};
   int ib_ = -1;
   int ih_ = -1;
