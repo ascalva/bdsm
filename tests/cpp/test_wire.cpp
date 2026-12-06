@@ -963,6 +963,149 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   CHECK(strike_peak(*k.key, n) > 0.0);
 }
 
+TEST_CASE("the mics output: an ff C4 peaks at about -6 dBFS; the proxy keeps output_gain", "[wire][output]") {
+  // The mics' pressure [Pa] went out through StringKey's output_gain (4.0, calibrated for M2's
+  // board velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics have their own placeholder
+  // gain now (BridgeKeySpec::mic_gain_per_pa, full scale per pascal), until step A5 calibrates
+  // the output level; the volume-velocity proxy keeps output_gain.
+  const int n = static_cast<int>(0.3 * kFs);  // the peak comes in the first 40 ms
+  auto ff_peak = [n](auto tag) {
+    using T = decltype(tag);
+    OwnedKey<T> k(pm::default_bridge_key(60, kFs));
+    REQUIRE(k.key->spec().key.unison == 3);
+    REQUIRE(k.key->strike_velocity(127));
+    std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
+    k.key->process(o0.data(), o1.data(), n);
+    double peak = 0.0;
+    for (std::size_t i = 0; i < o0.size(); ++i)
+      peak = std::fmax(
+          peak, std::fmax(std::fabs(static_cast<double>(o0[i])), std::fabs(static_cast<double>(o1[i]))));
+    return 20.0 * std::log10(peak);
+  };
+  const double dbfs = ff_peak(float{}), dbfs_d = ff_peak(double{});
+  std::printf("[wire] ff C4 (velocity 127, unison 3) through the mics: peak %+.2f dBFS (double key %+.2f)\n",
+              dbfs, dbfs_d);
+  CHECK(dbfs > -7.0);
+  CHECK(dbfs < -5.0);
+  CHECK(std::fabs(dbfs_d - dbfs) < 0.05);
+  // The proxy: output_gain times the volume velocity on both channels.
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  spec.output = pm::BridgeKeyOutput::volume_velocity;
+  OwnedKey<float> k(spec);
+  REQUIRE(k.key->strike_velocity(127));
+  std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n)),
+      vol(static_cast<std::size_t>(n));
+  pm::BridgeKeyTelemetry tel;
+  tel.volume = vol.data();
+  k.key->process(o0.data(), o1.data(), n, &tel);
+  double worst = 0.0, peak = 0.0;
+  for (std::size_t i = 0; i < o0.size(); ++i) {
+    const double want = spec.key.output_gain * static_cast<double>(vol[i]);
+    worst = std::fmax(worst, std::fabs(static_cast<double>(o0[i]) - want) / (std::fabs(want) + 1e-30));
+    peak = std::fmax(peak, std::fabs(want));
+    CHECK(o1[i] == o0[i]);
+  }
+  CHECK(spec.key.output_gain == 4.0);
+  CHECK(peak > 0.0);
+  CHECK(worst < 1e-6);
+}
+
+TEST_CASE("the proxy skips radiate() unless the mics' radiation is recorded; the recording stays exact",
+          "[wire][output]") {
+  // With output = volume_velocity the mics are not heard, so radiate() runs only on calls that
+  // record the radiation telemetry. It carries the previous step's velocities, so a call that
+  // records after calls that skipped it must start from the carry radiate() would have held:
+  // key B records on every other block, key A on every block, key C never; their outputs agree
+  // to the bit, and B's recordings are A's.
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  spec.output = pm::BridgeKeyOutput::volume_velocity;
+  OwnedKey<double> a(spec), b(spec), c(spec);
+  for (auto* k : {&a, &b, &c}) REQUIRE(k->key->strike_velocity(100));
+  constexpr int kBlock = 480, kBlocks = 6;
+  std::vector<float> ra[2], rb[2];
+  for (auto& v : ra) v.assign(kBlock, 0.0f);
+  for (auto& v : rb) v.assign(kBlock, 0.0f);
+  std::vector<float> oa(kBlock), ob(kBlock), oc(kBlock);
+  int compared = 0;
+  for (int blk = 0; blk < kBlocks; ++blk) {
+    pm::BridgeKeyTelemetry ta, tb;
+    ta.radiation[0] = ra[0].data();
+    ta.radiation[1] = ra[1].data();
+    const bool record = blk % 2 == 1;
+    if (record) {
+      tb.radiation[0] = rb[0].data();
+      tb.radiation[1] = rb[1].data();
+    }
+    a.key->process(oa.data(), kBlock, &ta);
+    b.key->process(ob.data(), kBlock, &tb);
+    c.key->process(oc.data(), kBlock);
+    INFO("block " << blk);
+    CHECK(ob == oa);
+    CHECK(oc == oa);
+    if (record) {
+      CHECK(rb[0] == ra[0]);
+      CHECK(rb[1] == ra[1]);
+      ++compared;
+    }
+  }
+  CHECK(compared == kBlocks / 2);
+  CHECK(*std::max_element(ra[0].begin(), ra[0].end()) > 0.0f);
+}
+
+TEST_CASE("each mic's channel is its own radiation plus its own FDN tap at the calibrated gain",
+          "[wire][output]") {
+  // The mics output's channel j is mic_gain_per_pa (p_j + y_j): p_j the board's radiation at
+  // mic j, y_j = fdn_gain(j) times the network's tap j. Sample by sample on C7 (one string),
+  // where the network carries about a third of mic 0's energy: each FDN part against its own
+  // tap, each channel against its own mic's parts (the telemetry's, before the gain), to 1e-10
+  // of the part's energy. The two parts differ by far more than that, so a channel that drops
+  // its FDN part, or takes the other mic's, fails.
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    pm::BridgeKeySpec spec = pm::default_bridge_key(96, kFs);
+    spec.key.unison = 1;
+    OwnedKey<T> k(spec);
+    pm::BridgeKey<T>& key = *k.key;
+    REQUIRE(key.tail().ready());
+    REQUIRE(key.strike_velocity(90));
+    const double g = spec.mic_gain_per_pa;
+    double resid[2] = {}, part[2] = {}, other = 0.0;
+    int tap_off = 0;
+    for (int s = 0; s < static_cast<int>(0.1 * kFs); ++s) {
+      float o[2] = {}, rad[2] = {}, fdn[2] = {};
+      pm::BridgeKeyTelemetry tel;
+      for (int j = 0; j < 2; ++j) {
+        tel.radiation[j] = &rad[j];
+        tel.fdn[j] = &fdn[j];
+      }
+      key.process(&o[0], &o[1], 1, &tel);
+      for (int j = 0; j < 2; ++j) {
+        tap_off += fdn[j] == static_cast<float>(key.fdn_gain(j) * key.tail().out(j)) ? 0 : 1;
+        const double e =
+            static_cast<double>(o[j]) - g * (static_cast<double>(rad[j]) + static_cast<double>(fdn[j]));
+        resid[j] += e * e;
+        const double y = g * static_cast<double>(fdn[j]);
+        part[j] += y * y;
+      }
+      const double d01 = g * (static_cast<double>(fdn[0]) - static_cast<double>(fdn[1]));
+      other += d01 * d01;
+    }
+    std::printf(
+        "[wire] mics output (%s, C7): channel residual %.1e / %.1e of each FDN part; the parts' "
+        "difference %.2f of their mean energy\n",
+        sizeof(T) == 4 ? "float" : "double", resid[0] / part[0], resid[1] / part[1],
+        other / (0.5 * (part[0] + part[1])));
+    CHECK(tap_off == 0);
+    CHECK(part[0] > 0.0);
+    CHECK(part[1] > 0.0);
+    CHECK(resid[0] < 1e-10 * part[0]);
+    CHECK(resid[1] < 1e-10 * part[1]);
+    CHECK(other > 1e-3 * (part[0] + part[1]));
+  };
+  run(double{});
+  run(float{});
+}
+
 namespace {
 
 /// What a key spec gets on board d: the field invalid_field names, required_bytes, and init's

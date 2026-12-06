@@ -303,12 +303,13 @@ py::dict board_dict(const pm::BoardStandinSpec& spec) {
 /// rocking scale s_r; the high-band elements of ADR-0002 section 5 (default_high_band) with
 /// every R (and k_c, m_c) scaled by high_band_scale, or none at 0; the FDN tail they drive
 /// (fdn=True); the output "mics" (the two virtual mics: board radiation plus the calibrated
-/// FDN) or "volume" (the volume-velocity proxy). Calls are serialized as PyStringKey's.
+/// FDN, times mic_gain_per_pa) or "volume" (the volume-velocity proxy, times the spec's
+/// output_gain). Calls are serialized as PyStringKey's.
 template <class T>
 class PyBridgeKey {
  public:
   PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale, double high_band_scale,
-              const std::string& board, const std::string& output, bool fdn) {
+              const std::string& board, const std::string& output, bool fdn, double mic_gain_per_pa) {
     validate_key_spec(key);
     if (!(rocking_scale >= 0.0) || !std::isfinite(rocking_scale))
       throw std::invalid_argument("rocking_scale must be finite and >= 0");
@@ -320,6 +321,7 @@ class PyBridgeKey {
     spec.high_band = high_band_scale > 0.0;
     if (spec.high_band) spec.high_band_rules.resistance_scale = high_band_scale;
     spec.fdn = fdn;
+    spec.mic_gain_per_pa = mic_gain_per_pa;
     if (output == "mics")
       spec.output = pm::BridgeKeyOutput::mics;
     else if (output == "volume")
@@ -378,10 +380,10 @@ class PyBridgeKey {
     return locked([midi_velocity](pm::BridgeKey<T>& k) { return k.strike_velocity(midi_velocity); });
   }
 
-  /// Render n samples: {"out" and "out1": the two output channels (mic 0 and mic 1, or the
-  /// proxy on both) x output_gain, "radiation0/1" and "fdn0/1" (each mic's board radiation and
-  /// calibrated FDN part [Pa], before output_gain), "vertical", "horizontal" (the segment's
-  /// velocities), "volume", "force"} as float32, plus "balance_error" (the combined audit) and
+  /// Render n samples: {"out" and "out1": the two output channels (mic 0 and mic 1 x
+  /// mic_gain_per_pa, or the proxy x output_gain on both), "radiation0/1" and "fdn0/1" (each
+  /// mic's board radiation and calibrated FDN part [Pa], before mic_gain_per_pa), "vertical", "horizontal"
+  /// (the segment's velocities), "volume", "force"} as float32, plus "balance_error" (the combined audit) and
   /// "high_band" (the elements' absorbed energy per step [J]) and "fdn_energy" (float64) with
   /// audit, and with drive "drive": the high-passed FDN drive, n x elements float32 (element i
   /// on column i).
@@ -474,6 +476,9 @@ class PyBridgeKey {
       return k.tail().ready() ? k.tail().network().length_spread() : 0.0;
     });
   }
+  [[nodiscard]] double mic_gain_per_pa() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.spec().mic_gain_per_pa; });
+  }
   [[nodiscard]] py::tuple fdn_gain() const {
     // Read under the lock (GIL released), build the Python tuple after, with the GIL held.
     const std::pair<double, double> g = locked(
@@ -515,17 +520,20 @@ void bind_bridge_key(py::module_& m, const char* name) {
       "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
       "row, rocking couples them; the high band rings through the FDN; two mics")
       .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&,
-                    bool>(),
+                    bool, double>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
            py::arg("high_band_scale") = 1.0, py::arg("board") = "standin", py::arg("output") = "mics",
-           py::arg("fdn") = true,
+           py::arg("fdn") = true, py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa,
            "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
            "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. board: \"standin\"\n"
            "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
            "proxy; the synthetic board needs it).\n"
            "fdn: the FDN tail the elements drive (its 32 delay lines need n fs of at least 2704\n"
-           "samples: the stand-in from about 16.7 kHz). Raises ValueError naming an out-of-range\n"
-           "field (\"fdn\" where the network refuses the board at fs), RuntimeError if init fails")
+           "samples: the stand-in from about 16.7 kHz). mic_gain_per_pa: the mics output's gain,\n"
+           "full scale per pascal (0.36: an ff C4 peaks near -6 dBFS; a placeholder until step A5\n"
+           "calibrates the output level); the volume proxy keeps spec.output_gain. Raises\n"
+           "ValueError naming an out-of-range field (\"fdn\" where the network refuses the board at\n"
+           "fs), RuntimeError if init fails")
       .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
       .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
       .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false,
@@ -540,7 +548,9 @@ void bind_bridge_key(py::module_& m, const char* name) {
       .def_property_readonly("fdn_length_spread", &PyBridgeKey<T>::fdn_length_spread,
                              "The spread the FDN's line lengths use (0 without the network): 0.5, or the\n"
                              "smallest wider one on the 0.01 grid with a set of lines for n fs")
-      .def_property_readonly("fdn_gain", &PyBridgeKey<T>::fdn_gain);
+      .def_property_readonly("fdn_gain", &PyBridgeKey<T>::fdn_gain)
+      .def_property_readonly("mic_gain_per_pa", &PyBridgeKey<T>::mic_gain_per_pa,
+                             "The mics output's gain, full scale per pascal at the mics");
 }
 
 }  // namespace

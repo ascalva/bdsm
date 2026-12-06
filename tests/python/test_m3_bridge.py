@@ -277,3 +277,40 @@ def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
         assert key.fdn_length_spread == 0.0
         assert key.strike_velocity(90)
         assert np.max(np.abs(key.render(int(0.2 * 16000.0))["out"])) > 0.0
+
+
+def test_the_mics_output_has_its_own_gain() -> None:
+    """The mics' pressure [Pa] went out through output_gain (4.0, M2's calibration for a board
+    velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics output has its own placeholder
+    gain, mic_gain_per_pa (full scale per pascal, until step A5 calibrates the output level): an
+    ff C4 (velocity 127, unison 3) peaks near -6 dBFS, and each channel is that gain times its
+    own mic's radiation plus its FDN part. The volume proxy keeps output_gain."""
+    spec = pmcore.default_bridge_key(60, FS)
+    n = int(0.3 * FS)
+    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        key = cls(spec)
+        g = key.mic_gain_per_pa
+        assert g == 0.36
+        assert key.strike_velocity(127)
+        r = key.render(n)
+        peak = max(float(np.max(np.abs(r["out"]))), float(np.max(np.abs(r["out1"]))))
+        dbfs = 20.0 * math.log10(peak)
+        print(f"\n{cls.__name__}: ff C4 through the mics peaks at {dbfs:+.2f} dBFS (gain {g}/Pa)")
+        assert -7.0 < dbfs < -5.0, dbfs
+        for ch, j in (("out", 0), ("out1", 1)):
+            want = g * (r[f"radiation{j}"].astype(np.float64) + r[f"fdn{j}"].astype(np.float64))
+            assert np.max(np.abs(r[ch] - want)) <= 1e-6 * peak
+        loud = cls(spec, mic_gain_per_pa=2.0 * g)
+        assert loud.strike_velocity(127)
+        twice = (2.0 * r["out"].astype(np.float64)).astype(np.float32)
+        assert np.array_equal(loud.render(n)["out"], twice)
+    proxy = pmcore.BridgeKey(spec, output="volume")
+    assert proxy.strike_velocity(127)
+    rv = proxy.render(int(0.1 * FS))
+    want = spec.output_gain * rv["volume"].astype(np.float64)
+    assert spec.output_gain == 4.0
+    assert np.max(np.abs(want)) > 0.0
+    assert np.max(np.abs(rv["out"] - want)) <= 1e-6 * np.max(np.abs(want))
+    for bad in (float("nan"), 2.0e6, -2.0e6):
+        with pytest.raises(ValueError, match="mic_gain_per_pa"):
+            pmcore.BridgeKey(spec, mic_gain_per_pa=bad)

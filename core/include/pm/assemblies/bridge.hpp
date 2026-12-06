@@ -516,6 +516,21 @@ class TwoAxisBridge {
   void reset_radiation() noexcept PM_NONBLOCKING {
     for (double& b : mic_carry_) b = 0.0;
   }
+  /// Set the carry radiate() would hold had it run on the step just taken: the same sum over
+  /// the current end-of-step velocities, to the bit. For a caller that skipped radiate() on
+  /// some samples and resumes it; O(mics N).
+  void prime_radiation() noexcept PM_NONBLOCKING {
+    const auto n = static_cast<std::size_t>(board_.modes());
+    for (int j = 0; j < mics_; ++j) {
+      const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
+      double b = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double v = board_.velocity(static_cast<int>(i));
+        b = fmadd(prev[i], v, b);
+      }
+      mic_carry_[j] = b;
+    }
+  }
 
   /// The description's high-band scalars: f_N, n and eta (0 where not given).
   [[nodiscard]] double band_edge_hz() const noexcept { return band_edge_hz_; }

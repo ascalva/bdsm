@@ -16,11 +16,14 @@
 //
 // Output. Two virtual mics (BridgeKeyOutput::mics, the default): each hears the board's own
 // radiation (the description's far-field weights, TwoAxisBridge::radiate) plus the network's
-// tap calibrated against that radiation (high_band_mic_gain), times output_gain; it needs a
-// board with mics (a board without any, such as the synthetic one, is refused: both channels
-// would be silent). The radiation proxy of step A1 stays available
-// (BridgeKeyOutput::volume_velocity): the board's volume velocity, or the segment's vertical
-// velocity on a board without volume weights, on both channels.
+// tap calibrated against that radiation (high_band_mic_gain), in pascals, times the mics' own
+// gain mic_gain_per_pa (full scale per pascal: a placeholder that puts an ff C4 near -6 dBFS
+// until step A5 calibrates the output level); it needs a board with mics (a board without any,
+// such as the synthetic one, is refused: both channels would be silent). The radiation proxy
+// of step A1 stays available (BridgeKeyOutput::volume_velocity): the board's volume velocity,
+// or the segment's vertical velocity on a board without volume weights, times
+// key.output_gain, on both channels; it runs radiate() only on calls that record the mics'
+// radiation.
 
 #include <cmath>
 #include <cstddef>
@@ -69,10 +72,18 @@ enum class BridgeKeyOutput : std::uint8_t {
   return p;
 }
 
+/// The mics output's gain [1/Pa], full scale per pascal at the mics: a placeholder, set so that
+/// an ff C4 (velocity 127, unison 3, the default stand-in and mics) peaks at about -6 dBFS (its
+/// 1.386 Pa peak times 0.36 is 0.499 full scale). Step A5 calibrates the output level. The
+/// volume-velocity proxy keeps StringKeySpec::output_gain (M2's calibration for a board
+/// velocity in m/s); the mics' pressure through that 4.0 put an ff C4 at +14.9 dBFS.
+inline constexpr double kBridgeKeyMicGainPerPa = 0.36;
+
 struct BridgeKeySpec {
   /// Strings, unison, detunes, hammer (its signed horizontal_fraction), pickup position,
-  /// output_gain and fs. Its lumped board, horizontal_admittance_factor and attach_to_board
-  /// are not used: the board is the TwoAxisBridge, and each polarization has weight 1.
+  /// output_gain (the volume-velocity proxy's) and fs. Its lumped board,
+  /// horizontal_admittance_factor and attach_to_board are not used: the board is the
+  /// TwoAxisBridge, and each polarization has weight 1.
   StringKeySpec key;
   /// The bridge segment k the strings land on; -1: the board's own segment for key.midi_note
   /// (BoardDescription::note_segment).
@@ -95,6 +106,9 @@ struct BridgeKeySpec {
   /// mics needs a board with mics (BoardDescription::mics >= 1); on a board without them use
   /// volume_velocity.
   BridgeKeyOutput output = BridgeKeyOutput::mics;
+  /// The mics output's gain [1/Pa] (kBridgeKeyMicGainPerPa, a placeholder until step A5),
+  /// |mic_gain_per_pa| <= StringKeySpec::kMaxOutputGain. key.output_gain scales the proxy only.
+  double mic_gain_per_pa = kBridgeKeyMicGainPerPa;
 };
 
 /// Per-sample telemetry (each nullable, length n).
@@ -111,7 +125,9 @@ struct BridgeKeyTelemetry {
   /// Collects the elements' high-passed drive (the FDN's input), one frame per sample.
   FdnDriveBuffer* drive = nullptr;
   /// Per mic j: the board's own radiation and the FDN's calibrated part [Pa], before
-  /// output_gain (the mics output is output_gain times their sum).
+  /// mic_gain_per_pa (the mics output is mic_gain_per_pa times their sum). With the
+  /// volume-velocity output, a call that records the radiation runs radiate(); one that does
+  /// not skips it.
   float* radiation[2] = {nullptr, nullptr};
   float* fdn[2] = {nullptr, nullptr};
   double* fdn_energy = nullptr;  ///< the FDN's stored energy after the step [J]
@@ -162,8 +178,9 @@ class BridgeKey {
   /// "fdn_calibration" when the network is on and invalid_high_band_calibration refuses
   /// fdn_calibration on the board (a level_scale out of [0, 1e6] or NaN, a band_octaves not
   /// finite and > 0, or a band without any of the board's modes), "output" when it is out of
-  /// range or the mics on a board without mics, or StringKey's names for the key's own fields),
-  /// or nullptr: then init() builds the key in an arena of required_bytes.
+  /// range or the mics on a board without mics, "mic_gain_per_pa" when its magnitude exceeds
+  /// StringKeySpec::kMaxOutputGain or it is NaN, or StringKey's names for the key's own
+  /// fields), or nullptr: then init() builds the key in an arena of required_bytes.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
@@ -188,6 +205,7 @@ class BridgeKey {
       return "output";
     // The mics hear the board's far-field mics: with none, both channels would be silent.
     if (spec.output == BridgeKeyOutput::mics && board.mics < 1) return "output";
+    if (!(std::fabs(spec.mic_gain_per_pa) <= StringKeySpec::kMaxOutputGain)) return "mic_gain_per_pa";
     return nullptr;
   }
   /// On the default board stand-in (or `standin`).
@@ -290,6 +308,16 @@ class BridgeKey {
     const int pv = board_.vertical_port(segment_);
     const int phz = board_.horizontal_port(segment_);
     const bool net = tail_.ready();
+    const bool mics = spec_.output == BridgeKeyOutput::mics;
+    // The mics' radiation (O(mics N) per sample) only where it is heard or recorded, and the
+    // proxy (O(N)) likewise. radiate() carries the previous step's velocities: after samples
+    // that skipped it, the carry is primed from the velocities before this call's first step,
+    // the sum radiate() would have carried, so the first pressure recorded is exact.
+    const bool want_radiation =
+        mics || (tel != nullptr && (tel->radiation[0] != nullptr || tel->radiation[1] != nullptr));
+    const bool want_volume = !mics || (tel != nullptr && tel->volume != nullptr);
+    if (want_radiation && !radiating_) board_.prime_radiation();
+    radiating_ = want_radiation;
     for (int k = 0; k < n; ++k) {
       [[maybe_unused]] double e0 = 0.0;
       if constexpr (Audit) e0 = cluster_.energy() + (net ? tail_.energy() : 0.0);
@@ -308,16 +336,13 @@ class BridgeKey {
       double caught = 0.0;
       catch_hammer(caught);
       double p[kMaxBoardMics] = {};
-      board_.radiate(p);
+      if (want_radiation) board_.radiate(p);
       double y[kMics] = {};
       for (int j = 0; j < kMics; ++j) y[j] = net ? fdn_gain_[j] * tail_.out(j) : 0.0;
-      // The proxy only where it is heard or recorded: O(N) per sample.
-      const bool want_volume =
-          spec_.output == BridgeKeyOutput::volume_velocity || (tel != nullptr && tel->volume != nullptr);
       const double vol = want_volume ? board_.volume_velocity() : 0.0;
-      if (spec_.output == BridgeKeyOutput::mics) {
-        if (out0 != nullptr) out0[k] = static_cast<float>(spec_.key.output_gain * (p[0] + y[0]));
-        if (out1 != nullptr) out1[k] = static_cast<float>(spec_.key.output_gain * (p[1] + y[1]));
+      if (mics) {
+        if (out0 != nullptr) out0[k] = static_cast<float>(spec_.mic_gain_per_pa * (p[0] + y[0]));
+        if (out1 != nullptr) out1[k] = static_cast<float>(spec_.mic_gain_per_pa * (p[1] + y[1]));
       } else {
         const double v = has_volume() ? vol : b.flow_end(pv);
         if (out0 != nullptr) out0[k] = static_cast<float>(spec_.key.output_gain * v);
@@ -407,6 +432,7 @@ class BridgeKey {
   Status build(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     ready_ = false;
     caught_ = false;
+    radiating_ = true;  // the board at rest: radiate()'s carry (0) is current
     max_balance_error_ = 0.0;
     prev_gross_ = 0.0;
     fdn_gain_[0] = fdn_gain_[1] = 0.0;
@@ -499,6 +525,7 @@ class BridgeKey {
   int ih_ = -1;
   bool ready_ = false;
   bool caught_ = false;
+  bool radiating_ = true;  ///< radiate() ran on the last step (its carry is current)
   double max_balance_error_ = 0.0;
   double prev_gross_ = 0.0;
 };
