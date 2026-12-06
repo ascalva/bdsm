@@ -59,24 +59,25 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 ### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — on `m3/dampers-cost`, waiting for review
 
 Branch `m3/dampers-cost` from c478d06: e15d8e2 (the probes), 8bdf4f3 (the three-port kernel),
-54adfc1 (the dashpot records), and this entry. Nothing is switched: the dashpot stays the damper,
-as ADR-0002 Q3 was accepted; the fallback and the hybrid exist in the benchmark only.
+54adfc1 (the dashpot records), 137a054 (the effort rows' clearing), and this entry. Nothing is
+switched: the dashpot stays the damper, as ADR-0002 Q3 was accepted; the fallback and the hybrid
+exist in the benchmark only.
 
 **The cost decision comes back to you (Q3), with new numbers.** Typical playing
 (`BM_DamperTypical`: the real piano strings, 468 strings and 18 600 modes, pedal up, 8 keys held,
 308 dashpots engaged, every string awake), µs per sample, min / median of 8 interleaved rounds
-against c478d06 (load 4.3-9.4 from other jobs); a 48 kHz core is 20.83 µs:
+against c478d06 (load 5.0-8.2 from other jobs); a 48 kHz core is 20.83 µs:
 
-| scene | c478d06 | now | now, share of a 48 kHz core (min) |
+| scene | c478d06 | now | now, share of a 48 kHz core (min / median) |
 | --- | --- | --- | --- |
-| dashpot | 36.56 / 37.44 | 22.56 / 23.32 | 108% |
-| per-mode loss fallback | 18.82 / 19.14 | 18.54 / 18.93 | 89% |
-| hybrid (dashpot below C4, per-mode loss from C4) | 31.59 / 32.09 | 20.94 / 21.40 | 101% |
-| dashpot, every damper lifted (pedal down) | 33.39 / 34.06 | 20.35 / 20.71 | 98% |
+| dashpot | 36.86 / 37.55 | 22.09 / 22.73 | 106% / 109% |
+| per-mode loss fallback | 18.82 / 18.90 | 18.29 / 18.68 | 88% / 90% |
+| hybrid (dashpot below C4, per-mode loss from C4) | 31.55 / 32.32 | 20.37 / 21.08 | 98% / 101% |
+| dashpot, every damper lifted (pedal down) | 33.38 / 34.43 | 19.93 / 20.51 | 96% / 98% |
 
-The dashpot now costs 4.0 µs (22%) more than the fallback, down from 17.7 µs (94%): the fallback
-fits a core with 11% to spare, the hybrid just does not, the dashpot is 8% over (12% at the
-median). Neither number includes the bridge's high-band elements, the FDN tail, case noise or the
+The dashpot now costs 3.8 µs (21%) more than the fallback, down from 18.0 µs (96%): the fallback
+fits a core with 12% to spare, the hybrid about fills it, the dashpot is 6% over (9% at the
+median). None of these includes the bridge's high-band elements, the FDN tail, case noise or the
 plugin, which the 70% budget (Q2) has to hold as well.
 
 - **What the cost was.** Not mainly the second pass over the modes: clang unrolls the lane loop
@@ -111,16 +112,22 @@ plugin, which the 70% budget (Q2) has to hold as well.
     string's terms, the solver efforts and its delta, which no other string's apply changes), so a
     kernel no longer waits on its string's effort. An engaged dashpot's terms went from about 9 to
     about 4 ns per string per sample.
+  - Found on the way, for every cluster (137a054): `apply_phase` cleared each string's interior
+    efforts with a loop that clang compiled to a call of `bzero` per string (`memset` and `bzero`
+    took 4% of a profile of the typical scene). `Cluster::clear_interior` writes the row's first
+    four slots inline (one 32-byte store; slots past the string's interior ports are never read)
+    and loops only past four: the dashpot scene reads 0.4 µs faster, the fallback 0.3 µs (18.55 →
+    18.29).
 - **Equivalence.** Same arithmetic, same lanes and order everywhere: a piano-scale check (the real
   strings in a layout on a two-axis board, dampers with hammer and damper ports, engagement
   changes at ticks and at note-on samples, hammer-port efforts; layout and per-bank paths, float
   and double, audited or not, flush-to-zero on and off) gives the same digest of every mode state,
-  port flow and boundary at c478d06 and at 54adfc1 (16 of 16). The two-port kernels compile to the
-  instructions they had.
-- **Tests** (ctest 300/300 in the dev preset, 298/298 in the double preset; pytest 530 passed and
-  2 skipped; the asan preset (address and undefined) passes test_dampers_layout, test_dampers,
-  test_dampers_rt, test_dampers_review_r3, test_string_layout, test_cluster and
-  test_host_updates with no sanitizer report; clang-format clean):
+  port flow and boundary at c478d06 as at 8bdf4f3, 54adfc1 and 137a054 (16 of 16 each). The
+  two-port kernels compile to the instructions they had.
+- **Tests** (at 137a054: ctest 300/300 in the dev preset, 298/298 in the double preset; pytest 530
+  passed and 2 skipped; the asan preset (address and undefined) passes test_dampers_layout,
+  test_dampers, test_dampers_rt, test_dampers_review_r3, test_string_layout, test_cluster and
+  test_host_updates with no sanitizer report; the pinned clang-format is clean):
   - `test_dampers_layout` (new): 158 piano strings (every third key, unisons, both polarizations,
     24 modes; damped, damper-only and undamped strings in four runs) on a board, 592 engaged-to-
     lifted and 586 lifted-to-engaged changes at ticks and at note-on samples, every damper lifted
@@ -138,39 +145,46 @@ plugin, which the 70% budget (Q2) has to hold as well.
     covers the layout run's new paths (0 allocations). The layout's own equivalence tests
     (`test_string_layout`: random and mixed scenes with one to four ports, non-finite efforts,
     asleep segments, flush-to-zero) now run the fused three-port pass and pass unchanged.
-- **Benchmarks** (release, M2 Pro, interleaved rounds; min / median, µs per sample unless stated;
-  c478d06 → 8bdf4f3 → 54adfc1, 8 rounds, load 4.3-9.4):
+- **Benchmarks** (release, M2 Pro, interleaved rounds; min / median, µs per sample unless stated).
+  Each step against the one before, 8 rounds each: c478d06 → 8bdf4f3 → 54adfc1 (load 4.3-9.4),
+  and 54adfc1 → 137a054 with c478d06 again (load 5.0-8.2):
 
-  | benchmark | c478d06 | three-port kernel | dashpot records |
-  | --- | --- | --- | --- |
-  | BM_DamperTypical/0 (dashpot) | 36.56 / 37.44 | 24.17 / 25.00 | 22.56 / 23.32 |
-  | BM_DamperTypical/1 (per-mode loss) | 18.82 / 19.14 | 18.62 / 19.17 | 18.54 / 18.93 |
-  | BM_DamperTypical/2 (all lifted) | 33.39 / 34.06 | 20.42 / 20.78 | 20.35 / 20.71 |
-  | BM_DamperTypical/3 (hybrid) | 31.59 / 32.09 | 21.74 / 22.44 | 20.94 / 21.40 |
-  | BM_DamperStrings/0 (no damper port) | 15.79 / 15.96 | 15.74 / 15.99 | 16.13 / 16.59 |
-  | BM_DamperStrings/1 (lifted) | 29.68 / 30.39 | 17.91 / 18.41 | 18.46 / 18.77 |
-  | BM_DamperStrings/2 (engaged) | 33.51 / 34.44 | 22.49 / 22.88 | 20.29 / 20.39 |
-  | BM_DamperRelease/0 (µs per event) | 22.51 / 23.08 | 22.23 / 23.04 | 23.09 / 23.46 |
-  | BM_PianoScaleCluster<float>/230/48 | 15.44 / 15.83 | 15.50 / 15.74 | 15.74 / 16.11 |
-  | BM_PianoScaleTwoAxis<float>/230/48/1500 | 15.82 / 16.14 | 15.84 / 16.08 | 16.15 / 16.32 |
-  | BM_StringKey/1/0 (µs per 48 samples) | 9.42 / 9.55 | 8.98 / 9.27 | 9.25 / 9.40 |
-  | BM_StringKey/3/0 (µs per 48 samples) | 23.18 / 23.45 | 21.60 / 22.02 | 21.75 / 21.96 |
+  | benchmark | c478d06 | three-port kernel | dashpot records | effort rows (now) |
+  | --- | --- | --- | --- | --- |
+  | BM_DamperTypical/0 (dashpot) | 36.56 / 37.44 | 24.17 / 25.00 | 22.56 / 23.32 | 22.09 / 22.73 |
+  | BM_DamperTypical/1 (per-mode loss) | 18.82 / 19.14 | 18.62 / 19.17 | 18.54 / 18.93 | 18.29 / 18.68 |
+  | BM_DamperTypical/2 (all lifted) | 33.39 / 34.06 | 20.42 / 20.78 | 20.35 / 20.71 | 19.93 / 20.51 |
+  | BM_DamperTypical/3 (hybrid) | 31.59 / 32.09 | 21.74 / 22.44 | 20.94 / 21.40 | 20.37 / 21.08 |
+  | BM_DamperStrings/0 (no damper port) | 15.79 / 15.96 | 15.74 / 15.99 | 16.13 / 16.59 | 16.12 / 16.39 |
+  | BM_DamperStrings/1 (lifted) | 29.68 / 30.39 | 17.91 / 18.41 | 18.46 / 18.77 | 17.52 / 17.87 |
+  | BM_DamperStrings/2 (engaged) | 33.51 / 34.44 | 22.49 / 22.88 | 20.29 / 20.39 | 19.72 / 20.44 |
+  | BM_DamperRelease/0 (µs per event) | 22.51 / 23.08 | 22.23 / 23.04 | 23.09 / 23.46 | 23.18 / 23.63 |
+  | BM_DamperRelease/1 (µs per event) | 131.1 / 133.7 | | 128.3 / 132.9 | 132.2 / 133.9 |
+  | BM_DamperRelease/2 (µs per event) | 45.15 / 46.38 | | 45.39 / 46.92 | 45.79 / 46.31 |
+  | BM_PianoScaleCluster<float>/230/48 | 15.44 / 15.83 | 15.50 / 15.74 | 15.74 / 16.11 | 15.46 / 15.77 |
+  | BM_PianoScaleTwoAxis<float>/230/48/1500 | 15.82 / 16.14 | 15.84 / 16.08 | 16.15 / 16.32 | 15.98 / 16.24 |
+  | BM_StringKey/1/0 (µs per 48 samples) | 9.42 / 9.55 | 8.98 / 9.27 | 9.25 / 9.40 | 9.07 / 9.22 |
+  | BM_StringKey/3/0 (µs per 48 samples) | 23.18 / 23.45 | 21.60 / 22.02 | 21.75 / 21.96 | 21.10 / 21.81 |
+  | BM_ModalBank<float>/96/3 (ns) | 74 / 76 | | 63 / 64 | 62 / 63 |
 
-  At the kernel commit (8 rounds against c478d06, load 6.7-9.1): BM_ModalBank<float>/96/3 77 / 80
-  → 64 / 68 ns, /96/4 71 / 73 → 71 / 74 ns, BM_DamperRelease/1 (fallback) 132.7 / 133.8 → 132.1 /
-  137.4 µs, /2 (hybrid) 46.4 / 46.6 → 46.8 / 48.2 µs per event. The runs without a dashpot read
-  1-2% slower after the records although they compile to the same instructions: the 8bdf4f3 build
-  with only an unused block of the records' size carved at the same place in the layout reads the
-  same (aligned builds, 10 rounds: BM_PianoScaleCluster 15.96 → 16.29 with the block, 16.29 at
-  54adfc1; BM_PianoScaleTwoAxis 16.37 → 16.69, 16.72; BM_DamperStrings/0 16.26 → 16.62, 16.66),
-  so it is where the arena puts the cluster's arrays after the layout.
+  In the last run c478d06 read 36.86 / 37.55 (dashpot), 18.82 / 18.90 (fallback), 33.38 / 34.43
+  (pedal down), 31.55 / 32.32 (hybrid), 15.69 / 15.83 (PianoScaleCluster), 15.88 / 16.30
+  (PianoScaleTwoAxis): the summary table above is that run. BM_ModalBank<float>/96/4 is unchanged
+  (71 / 73 → 71 / 74 ns at the kernel commit). Between the kernel commit and the records, the runs
+  without a dashpot read 1-2% slower although they compile to the same instructions: the 8bdf4f3
+  build with only an unused block of the records' size carved at the same place in the layout
+  reads the same (aligned builds, 10 rounds: BM_PianoScaleCluster 15.96 → 16.29 with the block,
+  16.29 at 54adfc1; BM_PianoScaleTwoAxis 16.37 → 16.69, 16.72; BM_DamperStrings/0 16.26 → 16.62,
+  16.66), so it is where the arena puts the cluster's arrays after the layout; the effort rows'
+  clearing then won it back. A pedal event (BM_DamperRelease/0) costs about 0.6 µs (3%) more than
+  at c478d06, 3.5% of a 32-sample tick.
 - **Open:**
-  - **The cost (your decision, Q3):** dashpot 22.6, per-mode loss 18.5, hybrid 20.9, pedal down
-    20.4 µs per sample (min), against 20.8 for a 48 kHz core. What is left of the gap: the third
-    port's per-mode work (one more weight column read and three more multiply-adds per mode, inherent
-    to a port; about 5 ns per damped string in `BM_DamperStrings`, so about 1.8 µs here), the
-    engaged dashpots' terms (about 4 ns each, 1.2 µs), and about 1 µs not attributed (the
-    three-port strings' bookkeeping outside the kernels, presumably).
+  - **The cost (your decision, Q3):** dashpot 22.1, per-mode loss 18.3, hybrid 20.4, pedal down
+    19.9 µs per sample (min), against 20.8 for a 48 kHz core. What is left of the gap (3.8 µs),
+    roughly, from `sample` profiles of the typical scene and the fallback's at 54adfc1: the damped
+    strings' free pass +1.9 µs (the engaged dashpots' free terms and the three-port hybrid terms),
+    the run's dashpot efforts 1.1 µs, the three-port kernels +0.6 µs (one more weight column and
+    three more multiply-adds per mode, inherent to a port), the rest small.
   - Not done: running a lifted damper's string without its damper port (a two-port kernel with
     four lanes, switched at ticks). The dynamics would stay exact (c = 0 adds exact zeros; the u sum
     differs at most in the sign of a zero, which no nonzero result sees), but the damper port's
