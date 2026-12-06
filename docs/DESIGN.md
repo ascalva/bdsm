@@ -68,12 +68,12 @@ One modal physics engine (`pm`) drives three instrument assemblies and an effect
 | --- | --- |
 | Synthesis method | Modal: every resonator is a bank of damped second-order modes. No waveguides or finite-difference grids in the core |
 | Interaction model | Ports exchange effort and flow (force and velocity, or pressure and volume flow). Every coupling is a junction solved each sample, with no unit delay inside a cluster |
-| Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive |
+| Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive. Synthetic, non-modal elements (the soundboard's high-band elements) use the bilinear design without pole matching: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6) |
 | Boundary coupling | Craig-Bampton: fixed-interface modes plus static constraint modes |
 | Nonlinear contacts | Hunt-Crossley law in discrete-gradient form, solved by Newton; energy quadratisation (SAV) only as a later optimization |
 | Runtime structure | JSON scene graph, compiled off the audio thread into a flat execution plan, swapped in atomically |
 | Languages | Core: C++20 with no dependencies and no JUCE. Tools: Python 3.12 through pybind11 |
-| Plugin framework | JUCE 8 through CMake: VST3, AU, Standalone. CLAP later |
+| Plugin framework | JUCE 9 through CMake (9.0.6 at M3), under its AGPLv3 option: VST3, AU, Standalone. CLAP later |
 | Precision | float32 in the audio path; double for coefficient math and tests |
 | Units | SI everywhere inside the core |
 
@@ -125,7 +125,7 @@ Each mode n of a resonator obeys the equation below, and a port's flow is the we
 
 **Discretization (fixed)**
 
-- Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact.
+- Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact. Synthetic, non-modal elements (the soundboard's high-band elements) are the one exception: they use the bilinear design without pole matching, so their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6).
 - Why: the bilinear transform keeps every port admittance positive-real. Passive parts joined by lossless or dissipative junctions cannot go unstable. Impulse-invariant and zero-order-hold modes lose that guarantee once interconnected.
 - Each mode exposes per step its free-response velocity and its instantaneous admittance y0\_n: the change in end-of-step velocity per unit effort applied during the step.
 
@@ -194,9 +194,9 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 ```
 
 - Loss per mode: sigma\_n = b1 + b2 omega\_n^2, fitted per note in calibration.
-- Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through a reduced bridge admittance (default factor 0.1) and decays slowly. Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
+- Two polarizations per string. Vertical couples to the bridge strongly and decays fast; horizontal couples through its own bridge degree of freedom on each segment (the bridge cap's motion in the board's plane, across the strings), which the bridge's rocking on the board ties to the board's modes, and decays slowly (ADR-0002, section 4). Hammer force goes 95% vertical, 5% horizontal (user control). Result: the double decay.
 - Unison detuning 0-3 cents (user control). With bridge coupling this gives beating and the two-stage decay.
-- Modes: everything below min(16 kHz, 0.45 fs), capped at 96 per polarization in the bass. Expect about 12k string modes in total.
+- Modes: everything below min(16 kHz, 0.45 fs), capped at 96 per polarization in the bass. Expect about 18.3k string modes in total (234 strings, two polarizations each).
 - Controls: **Tension** (pitch follows the formula; B falls as 1/T), **Stiffness** (B only, pitch held), length, material (steel, copper-wound, gut, nylon, fantasy), per-register scaling.
 - Later (M10): longitudinal modes for phantom partials in the bass.
 
@@ -219,9 +219,9 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 **Bridge and soundboard**
 
 - Each string's bridge end is a Craig-Bampton boundary port on the nearest of 16 segments across the treble and bass bridges. Strings on a segment share its velocity.
-- Per sample, the strings on each segment are eliminated analytically, leaving a 16 x 16 system. Its inverse is recomputed at control rate when tensions change (16^3 operations is trivial), so tension automation never needs a recompile.
+- Per sample, the strings on each segment are eliminated analytically, leaving a 32 x 32 system, two axes (vertical and horizontal) per segment; 35 with rim rows, which wait for the board-case coupling at M10. Its inverse is kept current by rank-one updates, one per changed row, when tensions or dampers change: at control rate, and at the note-on sample for a key's damper lift (ADR-0002, 3.7 and B5), so tension automation never needs a recompile.
 - Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep 200-300 modes up to about 1.5 kHz.
-- Above that the modes overlap: a feedback delay network tuned to the board's modal density and decay carries the high band, driven by the segment forces.
+- Above that the modes overlap. Each segment and axis has a high-band element that loads the bridge as the board's modes above the kept ones would (ADR-0002, section 5): a resistance in parallel with a spring, crossing over at the top of the modal band, plus a small mass that keeps it resistive up to 16 kHz. A feedback delay network carries the high band: its total delay is n fs (n the board's modal density per Hz), its loss follows the board's loss factor, and it is driven by the power the 32 elements absorb, high-passed at the top of the modal band, one line per element. It does not feed back into the bridge.
 - Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that interpolates neighboring tables.
 
 **Case and action noise**
@@ -279,7 +279,7 @@ Any assembly can use sidechain audio as its exciter with zero added latency. Wha
 
 - Input: 40 Hz high-pass, gain, soft limiter before injection.
 - Energy monitor: when total energy passes a ceiling, raise global damping briefly instead of clipping.
-- Output: safety limiter, transparent below -1 dBFS.
+- Output: safety limiter, transparent below -1 dBFS; above that each channel saturates smoothly toward a 0 dBFS ceiling, with no lookahead or latency. Built in M3, on every engine output (ADR-0002, question 9).
 - No FFT or lookahead anywhere in the audio path.
 - Bus setup per plugin target: see Plugin shell and hosts.
 
@@ -462,7 +462,7 @@ Parameters fall into three tiers by what a change costs. Most musically useful o
 | B: control | every 32 samples, coefficients interpolated per sample | tension, stiffness, strike and injection position, material morph, preparation position and mass, lid, damper engagement (the note-on lift lands on its sample) | recompute mode coefficients, port weights and small junction inverses inline |
 | C: topology | background recompile, atomic plan swap | adding or removing objects, mode counts, geometry tables, assembly changes, sample rate | compiler thread builds a new plan; unchanged components keep their state by stable ID; removed parts fade out over 20 ms |
 
-- Tier B stays allocation-free and uses vectorized approximations of sin, cos and exp. A big recompute, such as a global tension sweep over all 12k string modes, may be spread across several control periods. A change that still costs more than 10% of a block's budget moves to Tier C.
+- Tier B stays allocation-free and uses vectorized approximations of sin, cos and exp. A big recompute, such as a global tension sweep over all 18.3k string modes, may be spread across several control periods. A change that still costs more than 10% of a block's budget moves to Tier C.
 - The state store is keyed by stable component IDs and lives outside the plan.
 
 **Modulation matrix**
@@ -498,12 +498,12 @@ Four plugin targets share one core and one plugin template, so each keeps a stab
 | PM Winds | instrument | MIDI and MPE, sidechain | stereo |
 | PM Resonator FX | audio effect | stereo audio plus MIDI | stereo |
 
-- JUCE 8 through CMake (FetchContent or a pinned submodule). Formats: VST3, AU on macOS, Standalone. CLAP later through clap-juce-extensions, or native JUCE support if it exists by then. No AAX.
-- JUCE is dual-licensed (open-source copyleft or commercial): choose before distributing binaries.
+- JUCE 9 through CMake, pinned (9.0.6 at M3: FetchContent with a URL hash; `FETCHCONTENT_SOURCE_DIR_JUCE` for offline builds). Formats: VST3, AU on macOS, Standalone. CLAP later through clap-juce-extensions, or native JUCE support if it exists by then. No AAX.
+- JUCE is used under its AGPLv3 option. The project is AGPL-3.0-or-later (LICENSE), so plugin binaries are distributed under the AGPLv3 with their source.
 - The plugin layer only translates: host parameters and MIDI go into the core's control queue; core outputs go to buses. No DSP in plugin code.
 - Plugin state: JSON holding the scene, parameter values and preset metadata, schema-versioned with migrations.
 - Ableton Live: at M3 and M5, verify that Live routes sidechain audio into the instrument targets and MIDI into the FX target. If either fails, the other build covers resonator mode.
-- UI: JUCE generic editors until M11. Then a custom UI in JUCE 8's WebView (TypeScript with Canvas/SVG): a string view with drag-and-drop preparations, a kit view, a fingering view.
+- UI: JUCE generic editors until M11. Then a custom UI in JUCE's WebView (TypeScript with Canvas/SVG): a string view with drag-and-drop preparations, a kit view, a fingering view.
 
 ## Offline Python toolchain and data formats
 
@@ -526,7 +526,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 ## Performance budget and real-time rules
 
-The piano sets the budget: about 12k string modes plus 300 board and case modes, all coupled every sample. Targets are for 48 kHz and a 128-sample buffer on an Apple M-series or AVX2 desktop core; revise them after the M3 benchmarks.
+The piano sets the budget: about 18.3k string modes plus 300 board and case modes, all coupled every sample. Targets are for 48 kHz and a 128-sample buffer on an Apple M-series or AVX2 desktop core; revise them after the M3 benchmarks.
 
 | Scenario | Budget (share of one core) |
 | --- | --- |
@@ -575,7 +575,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T16 | Cymbal | ff: energy above 5 kHz peaks 10-100 ms after the strike; pp: no delayed peak |
 | T17 | Reed | clarinet bore, low register: even harmonics at least 10 dB below odd for harmonics 1-5; a clear oscillation threshold; pitch drift under 15 cents across playable pressure |
 | T18 | Plugin validation | pluginval strictness 8 in CI (10 before release); auval on macOS |
-| T19 | Performance | benchmarks within the budgets; CI flags regressions above 15% |
+| T19 | Performance | benchmarks within the budgets; regressions above 15% fail the strict benchmark job on the reference machine (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`); hosted CI reports them |
 | T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
 
 ## Milestones
@@ -588,7 +588,7 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
 | M3 Piano v0 | 88 keys with unisons, dampers and pedals, 16-segment bridge, analytic orthotropic board stand-in, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor) | T9, T18 and the piano part of T19 pass; tested in Live |
-| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning | T10 passes; tension automation in Live without clicks |
+| M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, piano-string tension modulation | T10 passes; tension automation in Live without clicks |
 | M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
 | M7 Percussion v0 | membranes, cavities, tension modulation, sticks, beaters and hands, snare wires, hi-hat, linear cymbal fallback, kit air, mic matrix, PM Kit target, GM map, MPE | T13, T14, T15 pass |
@@ -639,7 +639,7 @@ pm-engine/
 **CI (GitHub Actions)**
 
 - Build and test matrix: macOS universal, Windows MSVC, Linux clang and gcc, with ccache.
-- Jobs: ASan and UBSan tests, RealtimeSanitizer tests, double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner), golden-feature regression.
+- Jobs: ASan and UBSan tests, RealtimeSanitizer tests, double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner: the reference machine through `scripts/ci_local.sh` until a stable hosted runner exists; hosted runners report only), golden-feature regression.
 - Build artifacts: plugin binaries and renders of the reference scenes.
 
 ## Risks and research spikes
@@ -657,7 +657,7 @@ The biggest risk is a subtle error in the numerical core, so its energy audits g
 | Bass modal truncation | 96-mode cap on the lowest strings | perceptual checks; higher cap in HQ |
 | Calibration data | realism depends on fitting real instruments | permissively licensed recordings now, own recordings later |
 | Host quirks | Live sidechain into instruments, MIDI into effects | two builds; verify at M3 and M5 |
-| Licensing | JUCE terms, reference recordings | decide before any binary leaves the machine |
+| Licensing | JUCE terms (decided: the project is AGPL-3.0-or-later and uses JUCE under its AGPLv3 option), reference recordings | recordings: decide before any binary leaves the machine |
 
 ## References
 
