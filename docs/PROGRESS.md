@@ -37,7 +37,7 @@ makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.m
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
-FDN tail (I6). GitHub CI is green on
+FDN tail (I6) and the control-rate host update service (A2). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -55,7 +55,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### Host update service: commits that change G but not Z (A2 review fixes) — done on `m3/host-updates`, waiting for review
+### Host update service: commits that change G but not Z (A2 review fixes) — merged as c133816
 
 - **Defects** (from the A2 verification; one root cause):
   - A commit that changes a string's $G$ (and its interior $Y_0$) but not $Z_s$ left the junction
@@ -129,7 +129,15 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 - **Renders:** none. The per-sample arithmetic is unchanged; only commits that change $G$ but no
   $Z_H$, which no current client makes, behave differently.
 
-### Host update service (ADR-0002 step A2) — done on `m3/host-updates`, waiting for review
+### Host update service (ADR-0002 step A2) — merged as c133816
+
+Merge notes: the second review round's tests joined the suite as `test_host_updates_review`
+and `test_host_updates_rt` (41afa84). Open for step A3, from that round: a value staged for
+a string after its hook, before the update, silently drops the hook (A3 settles the
+semantics, since its dampers use both); `set_string_impedance` alone is not
+energy-consistent (a +50% $Z_s$ breaks T3 at $6.45\cdot10^{-8}$), so dampers go through the
+hook; and `BM_PedalLift` disables the 64-update refresh, while under the default rule a
+30-row pedal event at $H = 32$ refactors the block every third event (about 38 µs).
 
 - **Built** (`core/include/pm/junctions/cluster.hpp`, new `host_update.hpp`):
   - The service (3.7). `set_string_impedance(s, Z)` stages a new $Z_s$ (A3's dampers);

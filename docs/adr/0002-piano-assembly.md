@@ -1380,7 +1380,7 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 | G | This ADR approved | — | — | |
 | L | Contiguous layout merged; section 2 completed | — | — | done: merged as d423ea6 (head 5800b24) |
 | A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | done: merged as e06a798 on a synthetic board; wiring in I5 and I6 follows |
-| A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | |
+| A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | done: merged as c133816 |
 | A3 | Dampers in the cluster | A2, I2, Q3 | no | |
 | A4 | String sleep: rest model, gate, policies, active lists | A2, A3 | no | |
 | A5 | Piano builder: 88 keys, una corda, damper tables, segment assignment, case, active contact blocks and the per-key contact solve (B6), output | A1-A4, I5-I8, Q11 | no | |
