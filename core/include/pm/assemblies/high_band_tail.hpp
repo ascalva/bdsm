@@ -52,13 +52,15 @@ struct HighBandCalibration {
 /// realized modal density is network_density_per_hz [1/Hz]: sqrt(n_net <eps_j>) scaled by
 /// c.level_scale, in Pa per sqrt(W) of tap output. 0 when d has no such mic, no band edge or
 /// no mode in the band, or the arguments are out of range.
-[[nodiscard]] inline double high_band_mic_gain(const BoardDescription& d, int mic, double network_density_per_hz,
+[[nodiscard]] inline double high_band_mic_gain(const BoardDescription& d, int mic,
+                                               double network_density_per_hz,
                                                const HighBandCalibration& c = {}) noexcept {
   if (mic < 0 || mic >= d.mics || !(d.band_edge_hz > 0.0) || !(network_density_per_hz > 0.0) ||
       !(c.band_octaves > 0.0) || !(c.level_scale >= 0.0) || !std::isfinite(c.level_scale))
     return 0.0;
   const auto n = static_cast<std::size_t>(d.modes);
-  if (d.freq_hz.size() != n || d.mass_kg.size() != n || d.mic_accel.size() < (static_cast<std::size_t>(mic) + 1) * n ||
+  if (d.freq_hz.size() != n || d.mass_kg.size() != n ||
+      d.mic_accel.size() < (static_cast<std::size_t>(mic) + 1) * n ||
       d.mic_vel.size() < (static_cast<std::size_t>(mic) + 1) * n)
     return 0.0;
   const double lo = d.band_edge_hz * std::exp2(-c.band_octaves);

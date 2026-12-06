@@ -84,7 +84,8 @@ struct HammerPush {
 /// The high band's resistance R = 4 M / n (ADR-0002 5.1): the mean-value mobility of a board of
 /// mass M [kg] with n modes per Hz above its bank. The one formula the board descriptions and
 /// the bridge's defaults use, so their values agree to the bit.
-[[nodiscard]] inline double high_band_resistance_kg_s(double plate_mass_kg, double modal_density_per_hz) noexcept {
+[[nodiscard]] inline double high_band_resistance_kg_s(double plate_mass_kg,
+                                                      double modal_density_per_hz) noexcept {
   return 4.0 * plate_mass_kg / modal_density_per_hz;
 }
 

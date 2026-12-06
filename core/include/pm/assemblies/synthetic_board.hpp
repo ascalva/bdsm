@@ -106,7 +106,7 @@ class SyntheticBoard {
   std::span<int> mi_, mj_;
   double density_ = 0.0;
   int first_note_[SyntheticBoardSpec::kMaxSegments + 1] = {};  // segment k carries [first_k, first_k+1)
-  int note_segment_[kHighNote - kLowNote + 1] = {};             // the description's key map
+  int note_segment_[kHighNote - kLowNote + 1] = {};            // the description's key map
   double mass_kg_ = 0.0;
 };
 

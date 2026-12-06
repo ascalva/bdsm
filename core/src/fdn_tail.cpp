@@ -224,7 +224,6 @@ void store_section(const fdn::ShelfCoeffs& sc, T& b0, T& b1, T& p) noexcept {
   b1 = sub_down(q, b0);
 }
 
-
 }  // namespace
 
 namespace fdn {

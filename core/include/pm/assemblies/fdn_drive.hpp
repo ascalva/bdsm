@@ -18,7 +18,8 @@
 //   void end_drive_sample()             the sample is complete: consume or store it
 // all noexcept and real-time safe (the bridge calls them on the audio thread, so no virtual
 // call or allocation is needed: the caller is a template on the sink). FdnDriveBuffer is a
-// sink that records the drive (tests, and the bridge's own use until I6 lands).
+// sink that records the drive (tests, telemetry); HighBandTail (high_band_tail.hpp) is the FDN
+// tail as a sink, one line per channel. HighBandDrive below is the only high-pass on the path.
 
 #include <cmath>
 #include <concepts>
@@ -193,7 +194,8 @@ class HighBandDrive {
     const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
     double m = 1.0;
     for (const Biquad& b : sec_) {
-      const auto b0 = static_cast<double>(b.b0), b1 = static_cast<double>(b.b1), b2 = static_cast<double>(b.b2);
+      const auto b0 = static_cast<double>(b.b0), b1 = static_cast<double>(b.b1),
+                 b2 = static_cast<double>(b.b2);
       const auto a1 = static_cast<double>(b.a1), a2 = static_cast<double>(b.a2);
       const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
       const double dr = 1.0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);

@@ -18,8 +18,8 @@
 #include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/piano_tables.hpp"
-#include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/standin_board.hpp"
+#include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -447,7 +447,8 @@ class PyBridgeKey {
     return locked([](const pm::BridgeKey<T>& k) { return k.bridge().high_band_elements(); });
   }
   [[nodiscard]] int fdn_lines() const {
-    return locked([](const pm::BridgeKey<T>& k) { return k.tail().ready() ? k.tail().network().lines() : 0; });
+    return locked(
+        [](const pm::BridgeKey<T>& k) { return k.tail().ready() ? k.tail().network().lines() : 0; });
   }
   [[nodiscard]] double fdn_energy() const {
     return locked([](const pm::BridgeKey<T>& k) { return k.fdn_energy(); });
@@ -482,11 +483,13 @@ class PyBridgeKey {
 
 template <class T>
 void bind_bridge_key(py::module_& m, const char* name) {
-  py::class_<PyBridgeKey<T>>(m, name,
-                             "One piano key on a two-axis bridge segment of the board stand-in (or the\n"
-                             "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
-                             "row, rocking couples them; the high band rings through the FDN; two mics")
-      .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&, bool>(),
+  py::class_<PyBridgeKey<T>>(
+      m, name,
+      "One piano key on a two-axis bridge segment of the board stand-in (or the\n"
+      "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
+      "row, rocking couples them; the high band rings through the FDN; two mics")
+      .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&,
+                    bool>(),
            py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
            py::arg("high_band_scale") = 1.0, py::arg("board") = "standin", py::arg("output") = "mics",
            py::arg("fdn") = true,

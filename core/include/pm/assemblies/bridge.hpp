@@ -214,7 +214,8 @@ struct HighBandRules {
     if (kap > 0.0) ++count;
   }
   if (out.size() < static_cast<std::size_t>(count)) return 0;
-  const double rv = rules.resistance_scale * high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz);
+  const double rv =
+      rules.resistance_scale * high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz);
   int i = 0;
   for (int k = 0; k < K; ++k)
     out[static_cast<std::size_t>(i++)] = kelvin_voigt_element(k, BridgeAxis::vertical, rv, fc, fm, fs);
@@ -306,8 +307,9 @@ class TwoAxisBridge {
     std::size_t b = ModalBank<T>::required_bytes(d.modes, 2 * d.segments, elements) +
                     Arena::bytes_for<double>(static_cast<std::size_t>(d.modes)) + Arena::kAlign;
     if (d.mics > 0 && d.mics <= kMaxBoardMics)
-      b += 2 * Arena::bytes_for<double>(static_cast<std::size_t>(d.mics) * static_cast<std::size_t>(d.modes)) +
-           Arena::kAlign;
+      b +=
+          2 * Arena::bytes_for<double>(static_cast<std::size_t>(d.mics) * static_cast<std::size_t>(d.modes)) +
+          Arena::kAlign;
     if (elements > 0)
       b += Arena::bytes_for<HighBandElement>(static_cast<std::size_t>(elements)) +
            HighBandDrive<T>::required_bytes(elements);

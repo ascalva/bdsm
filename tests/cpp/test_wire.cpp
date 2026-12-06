@@ -55,8 +55,9 @@ struct OwnedKey {
 };
 
 /// Gauss-Legendre, 8 points on [-1, 1].
-constexpr double kGlX[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290, -0.1834346424956498,
-                            0.1834346424956498,  0.5255324099163290,  0.7966664774136267,  0.9602898564975363};
+constexpr double kGlX[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290,
+                            -0.1834346424956498, 0.1834346424956498,  0.5255324099163290,
+                            0.7966664774136267,  0.9602898564975363};
 constexpr double kGlW[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873, 0.3626837833783620,
                             0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
 
@@ -164,7 +165,8 @@ TEST_CASE("the stand-in through the bridge: its ports move as the cap does by Ki
     const double zeta = -g.lever_m;  // the strings' side of a board whose z points away from them
     double wv = 0.0, wh = 0.0, len = 0.0;
     for (int v = g.vertex_begin; v + 1 < g.vertex_begin + g.vertex_count; ++v) {
-      const double x0 = s.vertex_x_m[v], y0 = s.vertex_y_m[v], x1 = s.vertex_x_m[v + 1], y1 = s.vertex_y_m[v + 1];
+      const double x0 = s.vertex_x_m[v], y0 = s.vertex_y_m[v], x1 = s.vertex_x_m[v + 1],
+                   y1 = s.vertex_y_m[v + 1];
       const double piece = std::hypot(x1 - x0, y1 - y0);
       const int sub = std::max(1, static_cast<int>(std::ceil(piece / 0.01)));
       for (int p = 0; p < sub; ++p)
@@ -188,7 +190,8 @@ TEST_CASE("the stand-in through the bridge: its ports move as the cap does by Ki
     CHECK(std::fabs(ph - wh) <= 1e-7 * std::fabs(wh) + 1e-15);
     CHECK(ph * wh > 0.0);  // the sign: fails if the rocking's sign flips
   }
-  std::printf("[wire] stand-in ports against Kirchhoff kinematics of the cap: worst %.2e of %.2e\n", worst, scale);
+  std::printf("[wire] stand-in ports against Kirchhoff kinematics of the cap: worst %.2e of %.2e\n", worst,
+              scale);
   CHECK(worst <= 1e-7 * scale);
 }
 
@@ -254,8 +257,8 @@ TEST_CASE("a positive horizontal fraction pushes the string away from the board 
     const double vh = key.string(0, 1).flow_end(0);
     const double theta = pm::hammer_tilt_rad(hf);
     INFO("h_f " << hf << ": v " << vv << ", h " << vh);
-    CHECK(vv < 0.0);                   // away from the board, along -z
-    CHECK(vh * hf > 0.0);              // toward +h_k for h_f > 0
+    CHECK(vv < 0.0);       // away from the board, along -z
+    CHECK(vh * hf > 0.0);  // toward +h_k for h_f > 0
     CHECK(std::fabs(vh / -vv - std::tan(theta)) <= 1e-6 * std::fabs(std::tan(theta)));
     // The string's end moves with its port: its coordinates are the board frame's.
     const pm::ModalBank<double>& b = key.bridge().board();
@@ -328,10 +331,11 @@ TEST_CASE("the combined audit closes per step: the cluster, its 32 elements and 
       coupling += fa.coupling;
       absorbed += hb;
     }
-    std::printf("[wire] note %d unison %d: combined T3 %.2e; the FDN took %.1f%% of the elements' "
-                "absorbed energy (coupling %.2e of its input), holds %.3e J\n",
-                c.note, c.unison, key.max_balance_error(), 100.0 * input / absorbed, coupling / input,
-                key.fdn_energy());
+    std::printf(
+        "[wire] note %d unison %d: combined T3 %.2e; the FDN took %.1f%% of the elements' "
+        "absorbed energy (coupling %.2e of its input), holds %.3e J\n",
+        c.note, c.unison, key.max_balance_error(), 100.0 * input / absorbed, coupling / input,
+        key.fdn_energy());
     CHECK(key.max_balance_error() < 1e-9);
     CHECK(input > 0.0);
     CHECK(input < absorbed);
@@ -378,7 +382,8 @@ TEST_CASE("below f_N / 2 the FDN's drive is at least 20 dB below the elements' d
       }
     }
     const double db = 10.0 * std::log10(e_hp / e_raw);
-    std::printf("[wire] note %d: below f_N/2 the drive is %.1f dB under the elements' dissipation\n", note, db);
+    std::printf("[wire] note %d: below f_N/2 the drive is %.1f dB under the elements' dissipation\n", note,
+                db);
     CHECK(db <= -20.0);
   }
 }
@@ -450,15 +455,15 @@ struct PairBoard {
       for (int e = 0; e < ne; ++e) {
         el.push_back(buf[e]);
         pm::ModeCoeffs c;
-        REQUIRE(pm::design_bilinear_mode(buf[e].mass_kg, buf[e].resistance_kg_s, buf[e].stiffness_n_m, fs, c) ==
-                pm::Status::ok);
+        REQUIRE(pm::design_bilinear_mode(buf[e].mass_kg, buf[e].resistance_kg_s, buf[e].stiffness_n_m, fs,
+                                         c) == pm::Status::ok);
         ec.push_back(c);
       }
     }
   }
   struct Y2 {
     std::complex<double> vv, vh, hh, ev, eh;  // ev, eh: the elements' part on each axis
-    std::complex<double> av, ah;               // output transfer of a unit force on v_k and h_k
+    std::complex<double> av, ah;              // output transfer of a unit force on v_k and h_k
   };
   [[nodiscard]] Y2 at(int seg, double f, int output) const {
     Y2 y{};
@@ -580,10 +585,11 @@ TEST_CASE("the tilt's sign against the rocking's: the engine's aftersound follow
   }
   const double measured = 10.0 * std::log10(late[0] / late[1]);
   const double predicted = 20.0 * std::log10(std::abs(pr[0].amp_after) / std::abs(pr[1].amp_after));
-  std::printf("[wire] C4 on the stand-in: rho %+.3f (modal, f1 %.2f Hz); aftersound h_f = +0.05 vs -0.05: "
-              "engine %+.2f dB, pair analysis %+.2f dB; levels at the output (pair, volume velocity): "
-              "%.1f / %.1f dB\n",
-              pr[0].rho_modal, pr[0].f_hz, measured, predicted, pr[0].level_db, pr[1].level_db);
+  std::printf(
+      "[wire] C4 on the stand-in: rho %+.3f (modal, f1 %.2f Hz); aftersound h_f = +0.05 vs -0.05: "
+      "engine %+.2f dB, pair analysis %+.2f dB; levels at the output (pair, volume velocity): "
+      "%.1f / %.1f dB\n",
+      pr[0].rho_modal, pr[0].f_hz, measured, predicted, pr[0].level_db, pr[1].level_db);
   CHECK(measured * predicted > 0.0);
   CHECK(std::fabs(measured - predicted) < 1.5);
   CHECK(std::fabs(measured) > 1.0);
@@ -645,7 +651,8 @@ ContinuityRun continuity_run(const std::vector<int>& ports, double seconds) {
   auto tail = std::make_unique<pm::HighBandTail<double>>();
   REQUIRE(tail->init(arena, ne, kFs, p) == pm::Status::ok);
   ContinuityRun r;
-  for (int j = 0; j < 2; ++j) r.gain[j] = pm::high_band_mic_gain(d, j, tail->network().modal_density_per_hz());
+  for (int j = 0; j < 2; ++j)
+    r.gain[j] = pm::high_band_mic_gain(d, j, tail->network().modal_density_per_hz());
   std::mt19937_64 rng(7);
   std::normal_distribution<double> nd(0.0, 1.0);
   std::vector<double> eff(32, 0.0);
@@ -700,14 +707,15 @@ TEST_CASE("the FDN's level continues the board's radiation across f_N", "[wire][
       const std::vector<double> pb = band_powers(r.board[j], kFs, lo, hi);
       const std::vector<double> pf = band_powers(r.fdn[j], kFs, lo, hi);
       const std::vector<double> ps = band_powers(sum, kFs, lo, hi);
-      std::printf("[wire] continuity, %s, mic %d (gain %.4g Pa/sqrt(W)): third-octave levels [dB]\n", dr.name, j,
-                  r.gain[j]);
+      std::printf("[wire] continuity, %s, mic %d (gain %.4g Pa/sqrt(W)): third-octave levels [dB]\n", dr.name,
+                  j, r.gain[j]);
       for (std::size_t b = 0; b < lo.size(); ++b)
         std::printf("    %6.0f-%6.0f Hz: board %7.2f, FDN %7.2f, sum %7.2f\n", lo[b], hi[b],
                     10.0 * std::log10(pb[b]), 10.0 * std::log10(pf[b]), 10.0 * std::log10(ps[b]));
       const double step = 10.0 * std::log10(ps[3] / ps[2]);
       const double slope = 10.0 * std::log10(pb[2] / pb[1]);
-      std::printf("    step at f_N: %+.2f dB (the board's slope below: %+.2f dB per third-octave)\n", step, slope);
+      std::printf("    step at f_N: %+.2f dB (the board's slope below: %+.2f dB per third-octave)\n", step,
+                  slope);
       CHECK(std::fabs(step) < 6.0);
     }
   }
@@ -763,10 +771,11 @@ double median(std::vector<double> v) {
 }
 
 void print_table(const char* name, const KeyTable& t) {
-  std::printf("[wire-measure] %s: aftersound/prompt T60 %.2f-%.2f (median %.2f), %d keys below 1.5; level at "
-              "its start %.1f to %+.1f dB (median %.1f); overtakes above -40 / -60 dB: %d / %d keys\n",
-              name, t.ratio_min, t.ratio_max, median(t.ratio), t.below_15, t.level_min, t.level_max,
-              median(t.level), t.over_40, t.over_60);
+  std::printf(
+      "[wire-measure] %s: aftersound/prompt T60 %.2f-%.2f (median %.2f), %d keys below 1.5; level at "
+      "its start %.1f to %+.1f dB (median %.1f); overtakes above -40 / -60 dB: %d / %d keys\n",
+      name, t.ratio_min, t.ratio_max, median(t.ratio), t.below_15, t.level_min, t.level_max, median(t.level),
+      t.over_40, t.over_60);
 }
 
 /// A partial's stage: the envelope of x near f (complex demodulation, two 0.1 s boxcars),
@@ -778,7 +787,8 @@ Stage fit_stage(const std::vector<double>& x, double fs, double f, double t0, do
   const auto n = x.size();
   const auto M = static_cast<std::size_t>(0.1 * fs);
   std::vector<std::complex<double>> z(n), s1(n), s2(n);
-  for (std::size_t i = 0; i < n; ++i) z[i] = x[i] * std::polar(1.0, -2.0 * kPi * f * static_cast<double>(i) / fs);
+  for (std::size_t i = 0; i < n; ++i)
+    z[i] = x[i] * std::polar(1.0, -2.0 * kPi * f * static_cast<double>(i) / fs);
   auto box = [M](const std::vector<std::complex<double>>& in, std::vector<std::complex<double>>& out) {
     std::complex<double> acc = 0.0;
     for (std::size_t i = 0; i < in.size(); ++i) {
@@ -821,12 +831,14 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
     const pm::BridgeKeySpec c4 = pm::default_bridge_key(60, kFs);
     const PairResult r =
         pair_analysis(pb, sb.segment_of_note(60), pm::StringKey<double>::polarized(c4.key, 0, 0), 0.05, -1);
-    std::printf("[wire-measure] draft geometry, C4, h_f +0.05: prompt %.2f s, aftersound %.2f s, %.1f dB, rho %+.3f "
-                "(ADR-0002 4.4: 3.53 s, 10.27 s, -33.5 dB; the engine, step A1: 3.48 s, 10.27 s, -33.2 dB)\n",
-                r.t60_prompt, r.t60_after, r.level_db, r.rho_modal);
-    print_table("draft geometry, h_f +0.05, volume velocity (ADR-0002 4.4, 0.0 cent: 0.67-10.23, median 2.16, "
-                "18 keys; -60.1 to +14.6 dB, median -28.7; 27 / 43)",
-                key_table(pb, d, 0.05, -1));
+    std::printf(
+        "[wire-measure] draft geometry, C4, h_f +0.05: prompt %.2f s, aftersound %.2f s, %.1f dB, rho %+.3f "
+        "(ADR-0002 4.4: 3.53 s, 10.27 s, -33.5 dB; the engine, step A1: 3.48 s, 10.27 s, -33.2 dB)\n",
+        r.t60_prompt, r.t60_after, r.level_db, r.rho_modal);
+    print_table(
+        "draft geometry, h_f +0.05, volume velocity (ADR-0002 4.4, 0.0 cent: 0.67-10.23, median 2.16, "
+        "18 keys; -60.1 to +14.6 dB, median -28.7; 27 / 43)",
+        key_table(pb, d, 0.05, -1));
     print_table("draft geometry, h_f -0.05, volume velocity", key_table(pb, d, -0.05, -1));
   }
   // The stand-in.
@@ -843,11 +855,13 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
   int rho_pos = 0;
   for (const PairResult& r : rows) rho_pos += r.rho_modal > 0.0 ? 1 : 0;
   std::printf("[wire-measure] stand-in: rho at the key's own f1 positive on %d of 88 keys\n", rho_pos);
-  std::printf("[wire-measure] per key (stand-in, h_f +0.05, volume velocity): note f1 rho T60p T60a L_a share_v share_h\n");
+  std::printf(
+      "[wire-measure] per key (stand-in, h_f +0.05, volume velocity): note f1 rho T60p T60a L_a share_v "
+      "share_h\n");
   for (std::size_t i = 0; i < rows.size(); ++i)
-    std::printf("    %3d %8.2f %+6.3f %6.2f %6.2f %+6.1f %5.1f%% %5.1f%%\n", static_cast<int>(21 + i), rows[i].f_hz,
-                rows[i].rho_modal, rows[i].t60_prompt, rows[i].t60_after, rows[i].level_db, 100.0 * rows[i].share_v,
-                100.0 * rows[i].share_h);
+    std::printf("    %3d %8.2f %+6.3f %6.2f %6.2f %+6.1f %5.1f%% %5.1f%%\n", static_cast<int>(21 + i),
+                rows[i].f_hz, rows[i].rho_modal, rows[i].t60_prompt, rows[i].t60_after, rows[i].level_db,
+                100.0 * rows[i].share_v, 100.0 * rows[i].share_h);
   // ADR-0002 5.5's in-band shares over the keys with f1 < f_N.
   std::vector<double> sv, sh;
   double max_v = 0.0, max_h = 0.0;
@@ -858,11 +872,12 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
     max_v = std::max(max_v, r.share_v);
     max_h = std::max(max_h, r.share_h);
   }
-  std::printf("[wire-measure] in-band shares (f1 < f_N, %zu keys): C4 %.1f%% / %.1f%%, C6 %.1f%% / %.1f%%, median "
-              "%.1f%% / %.1f%%, max %.1f%% / %.1f%% (vertical / horizontal; I5's tables: C4 2.1 / 18.4, C6 54.4 / "
-              "35.8, median 3.9 / 20.0, max 59.7 / 76.7)\n",
-              sv.size(), 100.0 * rows[39].share_v, 100.0 * rows[39].share_h, 100.0 * rows[63].share_v,
-              100.0 * rows[63].share_h, 100.0 * median(sv), 100.0 * median(sh), 100.0 * max_v, 100.0 * max_h);
+  std::printf(
+      "[wire-measure] in-band shares (f1 < f_N, %zu keys): C4 %.1f%% / %.1f%%, C6 %.1f%% / %.1f%%, median "
+      "%.1f%% / %.1f%%, max %.1f%% / %.1f%% (vertical / horizontal; I5's tables: C4 2.1 / 18.4, C6 54.4 / "
+      "35.8, median 3.9 / 20.0, max 59.7 / 76.7)\n",
+      sv.size(), 100.0 * rows[39].share_v, 100.0 * rows[39].share_h, 100.0 * rows[63].share_v,
+      100.0 * rows[63].share_h, 100.0 * median(sv), 100.0 * median(sh), 100.0 * max_v, 100.0 * max_h);
   // The engine at C4, one string, both tilts: the stages at the volume velocity and mic 0.
   for (const double hf : {0.05, -0.05}) {
     pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
@@ -886,10 +901,11 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
       const Stage late = fit_stage(x, kFs, pr.f_hz, 10.0, 15.5);
       const double level = 20.0 * std::log10(late.amp0 / early.amp0);
       const PairResult& ref = which == 0 ? pr : pm0;
-      std::printf("[wire-measure] engine, stand-in C4, h_f %+.2f, %s: prompt %.2f s, aftersound %.2f s, %.1f dB "
-                  "(pair: %.2f s, %.2f s, %.1f dB)\n",
-                  hf, which == 0 ? "volume velocity" : "mic 0", early.t60, late.t60, level, ref.t60_prompt,
-                  ref.t60_after, ref.level_db);
+      std::printf(
+          "[wire-measure] engine, stand-in C4, h_f %+.2f, %s: prompt %.2f s, aftersound %.2f s, %.1f dB "
+          "(pair: %.2f s, %.2f s, %.1f dB)\n",
+          hf, which == 0 ? "volume velocity" : "mic 0", early.t60, late.t60, level, ref.t60_prompt,
+          ref.t60_after, ref.level_db);
     }
   }
 }
@@ -897,7 +913,8 @@ TEST_CASE("measurements: the 88-key table, the in-band shares, the pair against 
 // ---------------------------------------------------------------------------------------
 // ADR-0002 9.2 item 3 on the stand-in
 
-TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one update", "[wire][algebra][T3]") {
+TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one update",
+          "[wire][algebra][T3]") {
   pm::BridgeKeySpec ks = pm::default_bridge_key(60, kFs);
   REQUIRE(ks.key.unison == 3);
   OwnedKey<double> ok(ks);
@@ -929,8 +946,9 @@ TEST_CASE("the stand-in key: Y_H symmetric, pivots >= 1, T3 across a rank-one up
   CHECK(cl.host_min_pivot() >= 1.0);
   key.reset_balance_error();
   key.process<true>(nullptr, 4800);
-  std::printf("[wire] stand-in C4 unison 3: min pivot %.6f, worst T3 %.2e before and %.2e after a rank-one update\n",
-              cl.host_min_pivot(), before, key.max_balance_error());
+  std::printf(
+      "[wire] stand-in C4 unison 3: min pivot %.6f, worst T3 %.2e before and %.2e after a rank-one update\n",
+      cl.host_min_pivot(), before, key.max_balance_error());
   CHECK(before < 1e-9);
   CHECK(key.max_balance_error() < 1e-9);
   CHECK(key.newton_failures() == 0);

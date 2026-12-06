@@ -8,8 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <span>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -147,7 +147,8 @@ double measured_t60(pm::FdnTail<double>& fdn, double fc) {
   std::vector<double> e;
   for (int n = 0; n < off; ++n) {
     if (n % hop == 0) e.push_back(fdn.energy());
-    for (int i = 0; i < fdn.lines(); ++i) u[i] = bp[static_cast<std::size_t>(i)](0.0);  // the filters ring out
+    for (int i = 0; i < fdn.lines(); ++i)
+      u[i] = bp[static_cast<std::size_t>(i)](0.0);  // the filters ring out
     fdn.step(u, nullptr);
   }
   return t60_from_energy(e, hop, fs, -10.0, -60.0);
@@ -1218,9 +1219,9 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
   // The feedback's scale: 32 s^2 <= 1 exactly, and the next value up would exceed it.
   const float sf = pm::fdn::hadamard_scale<float>(32);
   const double sd = pm::fdn::hadamard_scale<double>(32);
-  CHECK(std::fma(32.0 * sf, static_cast<double>(sf), -1.0) <= 0.0);
+  CHECK(std::fma(32.0 * static_cast<double>(sf), static_cast<double>(sf), -1.0) <= 0.0);
   const float sf_up = std::nextafter(sf, 1.0f);
-  CHECK(std::fma(32.0 * sf_up, static_cast<double>(sf_up), -1.0) > 0.0);
+  CHECK(std::fma(32.0 * static_cast<double>(sf_up), static_cast<double>(sf_up), -1.0) > 0.0);
   CHECK(std::fma(32.0 * sd, sd, -1.0) <= 0.0);
   CHECK(std::fabs(sd * std::sqrt(32.0) - 1.0) < 1e-15);
   CHECK(pm::fdn::hadamard_scale<float>(16) == 0.25f);
@@ -1274,12 +1275,14 @@ TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][f
     for (int n = 2000; n < 200000; n += 1000) f.process(nullptr, nullptr, nullptr, 1000);
     const double passes = 200000.0 * 32.0 / f.total_delay();
     const double change = (f.energy() - e0) / e0;
-    std::printf("[fdn] 32 lines lossless (%s): relative change %.2e over 200k steps (%.0f passes, scale shortfall %.2e "
-                "per pass); worst step %.1f rounding units\n",
-                sizeof(T) == 4 ? "float" : "double", change, passes, f.feedback_loss(), worst);
+    std::printf(
+        "[fdn] 32 lines lossless (%s): relative change %.2e over 200k steps (%.0f passes, scale shortfall "
+        "%.2e "
+        "per pass); worst step %.1f rounding units\n",
+        sizeof(T) == 4 ? "float" : "double", change, passes, f.feedback_loss(), worst);
     INFO("relative change " << change << ", feedback loss " << f.feedback_loss() << " per pass, " << passes
                             << " passes; worst step residual " << worst << " rounding units");
-    CHECK(change <= 64.0 * std::numeric_limits<T>::epsilon());
+    CHECK(change <= 64.0 * static_cast<double>(std::numeric_limits<T>::epsilon()));
     CHECK(change >= -(passes * f.feedback_loss() + 1e-5));
     CHECK(worst <= 64.0);
   };
@@ -1339,7 +1342,8 @@ TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; dec
   std::vector<float> drive(static_cast<std::size_t>(frames) * 32);
   {
     TestDriver<float> drv(1500.0, 48000.0, 32);
-    for (int n = 0; n < frames; ++n) drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * 32);
+    for (int n = 0; n < frames; ++n)
+      drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * 32);
   }
   auto render = [&](int block, std::uint64_t seed) {
     pm::FdnTailParams q = p;
@@ -1348,8 +1352,8 @@ TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; dec
     std::vector<float> out(2 * static_cast<std::size_t>(frames));
     for (int at = 0; at < frames; at += block) {
       const int len = std::min(block, frames - at);
-      o.fdn->process(drive.data() + static_cast<std::ptrdiff_t>(at) * 32, out.data() + at, out.data() + frames + at,
-                     len);
+      o.fdn->process(drive.data() + static_cast<std::ptrdiff_t>(at) * 32, out.data() + at,
+                     out.data() + frames + at, len);
     }
     return out;
   };

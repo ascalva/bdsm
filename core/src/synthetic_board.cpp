@@ -99,10 +99,11 @@ std::size_t SyntheticBoard::required_bytes(const SyntheticBoardSpec& spec) noexc
   if (n == 0) return 0;
   const auto N = static_cast<std::size_t>(n);
   const auto KN = N * static_cast<std::size_t>(spec.segments);
-  const auto KS = static_cast<std::size_t>(spec.segments) * static_cast<std::size_t>(spec.samples_per_segment);
+  const auto KS =
+      static_cast<std::size_t>(spec.segments) * static_cast<std::size_t>(spec.samples_per_segment);
   return 4 * Arena::bytes_for<double>(N) + 2 * Arena::bytes_for<double>(KN) + 2 * Arena::bytes_for<int>(N) +
-         Arena::bytes_for<double>(static_cast<std::size_t>(spec.segments)) + 2 * Arena::bytes_for<double>(KS) +
-         Arena::kAlign;
+         Arena::bytes_for<double>(static_cast<std::size_t>(spec.segments)) +
+         2 * Arena::bytes_for<double>(KS) + Arena::kAlign;
 }
 
 bool SyntheticBoard::landing(int note, double& x_m, double& y_m) const noexcept {

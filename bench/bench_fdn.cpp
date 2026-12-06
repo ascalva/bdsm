@@ -58,7 +58,8 @@ void BM_FdnTail(benchmark::State& state) {
   pm::FdnTailParams p;
   p.lossless = state.range(1) != 0;
   p.lines = static_cast<int>(state.range(2));
-  if (p.lines == 32) {  // the bridge's network: the stand-in's n, BridgeKey's spread (bridge_key_fdn_defaults)
+  if (p.lines ==
+      32) {  // the bridge's network: the stand-in's n, BridgeKey's spread (bridge_key_fdn_defaults)
     p.board.modal_density_per_hz = 0.1617;
     p.length_spread = 0.5;
   }

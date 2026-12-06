@@ -596,7 +596,8 @@ void dark_mode_case(const char* name) {
   start(ref, std::sqrt(1.0 + w * w), 0.0);
   const double vertical = run_volume(ref, ref_board.br, n);
   std::printf(
-      "[bridge] %s: dark combination, peak volume velocity vs the vertical alone: shared row %.1f dB, two axes "
+      "[bridge] %s: dark combination, peak volume velocity vs the vertical alone: shared row %.1f dB, two "
+      "axes "
       "with rocking %.1f dB\n",
       name, 20.0 * std::log10(std::max(dark, 1e-300) / vertical), 20.0 * std::log10(lit / vertical));
   CHECK(dark <= 1e-10 * vertical);  // exactly dark up to rounding

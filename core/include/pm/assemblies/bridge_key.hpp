@@ -148,10 +148,12 @@ class BridgeKey {
     }
     if (spec.fdn && ne > 0) {
       if (!(board.loss_factor > 0.0) || !(board.modal_density_per_hz > 0.0) || !(board.band_edge_hz > 0.0) ||
-          !fdn::valid_line_count(spec.fdn_params.lines) || spec.fdn_params.lines < HighBandTail<T>::lines_for(ne))
+          !fdn::valid_line_count(spec.fdn_params.lines) ||
+          spec.fdn_params.lines < HighBandTail<T>::lines_for(ne))
         return "fdn";
     }
-    if (spec.output != BridgeKeyOutput::mics && spec.output != BridgeKeyOutput::volume_velocity) return "output";
+    if (spec.output != BridgeKeyOutput::mics && spec.output != BridgeKeyOutput::volume_velocity)
+      return "output";
     return nullptr;
   }
   /// On the default board stand-in (or `standin`).
@@ -241,7 +243,8 @@ class BridgeKey {
   /// (nullable). With Audit, each step's combined energy balance (the cluster and the FDN,
   /// the network's input booked as outside work) is tracked, normalized as StringKey's.
   template <bool Audit = false>
-  void process(float* out0, float* out1, int n, const BridgeKeyTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
+  void process(float* out0, float* out1, int n,
+               const BridgeKeyTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
     if (!ready_) {
       for (int k = 0; k < n; ++k) {
         if (out0 != nullptr) out0[k] = 0.0f;
@@ -293,10 +296,10 @@ class BridgeKey {
         const double outside = fa.input + fa.coupling;  // the network's input: outside work
         const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + outside - fa.dissipated);
         const double gross = au.gross_work + fa.gross;
-        const double denom = std::fmax(
-            std::fmax(std::fmax(e0, e1),
-                      std::fabs(au.ext_work) + au.dissipated + caught + std::fabs(outside) + fa.dissipated),
-            std::fmax(std::fmax(gross, prev_gross_), 1e-30));
+        const double denom =
+            std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught +
+                                                       std::fabs(outside) + fa.dissipated),
+                      std::fmax(std::fmax(gross, prev_gross_), 1e-30));
         prev_gross_ = gross;
         const double rel = std::fabs(err) / denom;
         max_balance_error_ = std::fmax(max_balance_error_, rel);

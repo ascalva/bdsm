@@ -353,15 +353,17 @@ struct PianoScaleWired {
     pm::StandinBoard sizing;
     if (sizing.init(probe, spec) != pm::Status::ok) return;
     const pm::BoardDescription d0 = sizing.description();
-    const std::size_t bytes = pm::StandinBoard::required_bytes(spec) + pm::TwoAxisBridge<T>::required_bytes(d0, 32) +
-                              pm::HighBandTail<T>::required_bytes(d0.modal_density_per_hz, kFs) +
-                              pm::Cluster<T>::required_bytes(cap) + pm::StringLayout<T>::required_bytes(lcap) + 8192;
+    const std::size_t bytes =
+        pm::StandinBoard::required_bytes(spec) + pm::TwoAxisBridge<T>::required_bytes(d0, 32) +
+        pm::HighBandTail<T>::required_bytes(d0.modal_density_per_hz, kFs) +
+        pm::Cluster<T>::required_bytes(cap) + pm::StringLayout<T>::required_bytes(lcap) + 8192;
     arena = std::make_unique<pm::HeapArena>(bytes);
     if (sb.init(*arena, spec) != pm::Status::ok) return;
     const pm::BoardDescription d = sb.description();
     pm::HighBandElement el[64];
     elements = pm::default_high_band(d, kFs, el);
-    if (br.init(*arena, d, kFs, std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
+    if (br.init(*arena, d, kFs,
+                std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
         pm::Status::ok)
       return;
     if (fdn) {
@@ -422,7 +424,10 @@ void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
   state.counters["board_modes"] = static_cast<double>(ps.br.board().modes());
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
-BENCHMARK(BM_PianoScaleTwoAxisWired<float>)->Args({230, 48, 0})->Args({230, 48, 1})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleTwoAxisWired<float>)
+    ->Args({230, 48, 0})
+    ->Args({230, 48, 1})
+    ->Unit(benchmark::kMicrosecond);
 
 // The output's board part alone (ADR-0002 B22): TwoAxisBridge::radiate on the stand-in's 227
 // modes for its two mics (arg 0), or the volume-velocity proxy (arg 1). One iteration = one sample.

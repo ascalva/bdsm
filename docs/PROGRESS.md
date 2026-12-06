@@ -55,6 +55,134 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — branch `m3/wire`, waiting for review
+
+A key now runs on the board stand-in, its high band rings through one 32-line FDN, and it is
+heard at two virtual mics.
+
+- **Built:**
+  - **One frame** (`core/include/pm/assemblies/board_frame.hpp`, stated once): $x$ along the
+    strings, $y$ from A0 toward C8, $\hat z = \hat x\times\hat y$ away from the strings;
+    vertical along $+\hat z$, horizontal along $\hat h_k = \hat z\times\hat s_k$; the cap at
+    $\zeta = -\ell$ moves by $+\ell\nabla w$; the hammer pushes the string along
+    $d = (-\cos\theta, +\sin\theta)$ in $(\hat z, \hat h_k)$, away from the board and toward
+    $+\hat h_k$ for $h_f > 0$. The contact row becomes $\{(p_H, 1), (v, +\cos\theta), (h, -\sin\theta)\}$:
+    A1's row pushed toward $+\hat z$, which on the stand-in meant striking toward the board,
+    the same as flipping $h_f$. The stand-in's generator, the synthetic board (now $+\ell$,
+    its $w$ along $+\hat z$) and the bridge take their signs from the header. On the synthetic
+    board the physics is unchanged (C4: 3.48 s / 10.27 s / −33.2 dB, M2 windows 3.48 / 6.69 s,
+    the same digits as at efb37e1; the dark-mode test's start state is written in coordinates,
+    so its two-axis level moved from −7.9 to −12.8 dB, still far above −80 dB).
+  - **The stand-in as the bridge's board** (`standin_board.hpp`, `StandinBoard`): views of its
+    port and mic weights, copies of the modes, volume integrals and $\kappa_{hb}$.
+    `BoardDescription` gains $\eta$, the key-to-segment map and the far-field mic weights.
+  - **One source of $R$**: `high_band_resistance_kg_s(M, n)` = $4M/n$, used by the stand-in and
+    `default_high_band`.
+  - **One network**: `FdnTail` takes 16 or 32 lines (`FdnTailParams::lines`; Hadamard 32 with
+    its scale rounded down so the stored matrix never gains energy, the shortfall booked as
+    dissipation); `HighBandTail` (`high_band_tail.hpp`) is the bridge's drive sink, element
+    $c$ on line $c$. **One high-pass**: the bridge's `HighBandDrive`; `FdnDriveHighpass` is
+    gone (its tests and benchmark moved), and `FdnTail::drive_energy` sums with `fmadd` like it.
+    32 lines need `length_spread` 0.5 (`bridge_key_fdn_defaults`): at 0.3 some totals (6326,
+    the draft board at 48 kHz) have no set of 32 primes; at 0.5 every total above 4114 samples does.
+  - **Combined audit** (`BridgeKey::process<true>`): the cluster books the elements' whole
+    $Tu^2$ as dissipated; the network's input and coupling are outside work.
+  - **Output**: `BridgeKey` hears the two mics (`BridgeKeyOutput::mics`, the default; the
+    volume-velocity proxy stays as `volume_velocity`): `TwoAxisBridge::radiate` gives the
+    board's far-field pressure from the step's mean modal acceleration and velocity, plus
+    $g_j$ times the FDN's tap $j$. **Calibration rule** (`high_band_mic_gain`): in a steady
+    diffuse state a unit-norm tap's mean square is $E/n_\text{net}$ ($n_\text{net}$ = total
+    delay / $f_s$), and mode $n$ radiates $\varepsilon_{jn} = ((\omega_n r_{a,jn})^2 + r_{v,jn}^2)/m_n$
+    per joule, so $g_j = \sqrt{n_\text{net}\langle\varepsilon_j\rangle}$ with the mean over the
+    bank's modes in $[f_N 2^{-1/3}, f_N]$: 2.28 and 2.45 Pa/$\sqrt{\text{W}}$.
+  - The stand-in is `BridgeKey`'s default board; `SyntheticBoard` stays where a test checks the
+    draft's numbers. Python: `BridgeKey(spec, board="standin"|"synthetic", output="mics"|"volume", fdn=True)`.
+- **Sign-dependent results on the stand-in, in this frame** (C4, one string, velocity 90; the
+  engine fits the stages at 0.05-1 s and 10-15.5 s; the pair analysis is the weak-coupling
+  2 × 2 model of `test_wire`: $Y$'s eigenvectors, the push $d$, the board's response). C4's
+  segment has $\rho = -0.503$ at $f_1$ (modal part). $h_f = +0.05$ (default): prompt 2.70 s,
+  aftersound 11.15 s, aftersound −33.1 dB at the volume velocity (pair: 2.54 s, 11.13 s,
+  −33.4 dB), −27.1 dB at mic 0 (pair −27.1). $h_f = -0.05$, the tilt of $\rho$'s sign:
+  −27.6 dB (pair −27.2), mic 0 −22.1 dB (pair −20.8). ADR 4.4: −33.5 dB, A1's engine −33.2 dB
+  (draft geometry). A tilt of $\rho$'s sign adds to the rocking's share of the aftersound
+  ($\sin\theta + \varepsilon\cos\theta$, board_frame.hpp); 4.3's lumped pair (+0.3: −66 dB,
+  −0.3: −57 dB) reads the same once its $w$ (toward the cap) is turned into this frame.
+- **ADR 4.4's 88-key table** (pair analysis; one string per key, both polarizations, rocking,
+  the elements, detune 0). Checked on the draft geometry against 4.4's eigen-analysis:
+  T60 ratio 0.83-25.43 (median 2.21) [0.67-10.23 (2.16)], 16 keys below 1.5 [18], level at its
+  start −60.7 to +14.0 dB (median −29.8) [−60.1 to +14.6 (−28.7)], overtakes above −40 / −60 dB
+  on 26 / 47 keys [27 / 43]; C4 3.20 s / 10.21 s / −34.3 dB [3.53 / 10.27 / −33.5]. On the
+  stand-in, volume velocity: ratio 0.54-23.34 (median 2.22), 14 keys below 1.5; $h_f = +0.05$:
+  −69.0 to +13.7 dB (median −32.1), 31 / 51 keys; $h_f = -0.05$: −81.7 to +15.4 dB (−33.6),
+  27 / 44. At mic 0 ($+0.05$): −60.6 to +9.9 dB (−33.1), 29 / 49; mic 1: −62.0 to +11.2 dB
+  (−32.6), 26 / 50. $\rho > 0$ at $f_1$ on 43 of 88 keys. Per-key rows: `[wire-measure]`.
+- **ADR 5.5's in-band shares** on the stand-in (the engine's discrete mobilities, ±1/6 octave,
+  70 keys with $f_1 < f_N$; vertical / horizontal): C4 2.7% / 22.2%, C6 52.0% / 45.5%, median
+  2.6% / 18.5%, max 62.6% / 75.2% [I5's tables: 2.1 / 18.4, 54.4 / 35.8, 3.9 / 20.0, 59.7 / 76.7].
+- **Tests** (ctest 257/257, pytest 530 passed and 2 skipped):
+  - Frame: the stand-in's and the synthetic board's ports against the cap's motion by
+    Kirchhoff kinematics (random modal states, central differences, Gauss-Legendre along the
+    polylines; worst 7.8e-16 of 8.2e-6, and the sign); $h_f = \pm0.3, \pm0.05$ push the
+    hammer-point velocities along $d$ ($\tan\theta$ to 1e-6), the strings' ends move with
+    their ports; C4's aftersound for $+0.05$ against $-0.05$: engine −6.08 dB, pair −6.10 dB.
+    Flipping the rocking's sign fails the first, the hammer's the other two.
+  - $R$: the stand-in's $R_v$ (378.8987 kg/s) and $R_h$ (267.4 / 912.6) equal
+    `default_high_band`'s to the bit at 44.1, 48 and 96 kHz.
+  - FDN, 32 lines (`[fdn32]`; the 16-line tests unchanged): lengths for every total
+    4200-20000 at spread 0.5; scale and taps; lossless drift −1.5e-13 (double), −2.85e-5
+    (float: 825 passes × the stored scale's 3.4e-8 shortfall, booked); per-step balance within
+    64 rounding units; input equal to the high-pass's energy to the bit; per-band decay within
+    10%; block size and seed.
+  - Combined T3 (double, 0.15 s): 1.6e-15 (C4 unison 3), 2.1e-15 (C7), 1.6e-15 (A1 unison 2);
+    float C4 6.0e-8; the network's input equals `HighBandDrive::last_energy` every step; it
+    takes 31% (C4), 90% (C7), 6% (A1) of the elements' absorbed energy, the coupling −1.2% to
+    −7.7% of its input. Stand-in C4 unison 3: smallest pivot 1.006, $Y_H$ symmetric, T3
+    1.3e-15 / 1.0e-15 before / after a rank-one update; 10 s lossless drift 1.6e-14.
+  - Drive below $f_N/2$ at engine level: 25.3, 25.8, 26.8, 30.1 dB under the elements'
+    dissipation (C2, C3, C4, C5; 9.3 item 4 asks 20).
+  - Output: broadband force noise on the bridge, third-octaves either side of $f_N$: step
+    −0.51 / −0.39 dB (mic 0 / 1, every vertical port), −0.53 / −0.81 dB (all 32 ports),
+    −3.69 / −3.14 dB (C4's segment alone); gated at 6 dB.
+  - ADR 9.2 on the stand-in: item 1 (Python, mics): C4 one string early 2.68 s, late 11.99 s
+    (mic 0; mic 1 2.94 / 9.41 s), unison 3 at 3 s −48.6 dB; item 2: zero rocking bit-identical
+    to a vertical-only bridge, the dark combination −296.2 dB on a shared row and −11.1 dB with
+    two axes; item 3 above; item 4 unchanged. ADR 9.3 on the stand-in: items 1-2 board-free or
+    I5's; item 3 above and the 10 s lossless run; item 4 above; item 5: treble T60s 1.01-1.10
+    times the weak-coupling estimate, 7.2-16.8 times shorter than without the elements,
+    monotone in $R$ (C7: 0.269 / 0.509 / 0.920 s at 0.5 / 1 / 2 R).
+  - Block-size invariance (blocks 1-512, both mics, bit-identical); T5 for the wired key
+    (strikes, process, audit, telemetry, drive capture).
+- **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds; the machine was shared,
+  ±0.5 µs between rounds), efb37e1 → `m3/wire`: `BM_PianoScaleTwoAxis<float>/230/48/1500`
+  16.37 → 16.60 µs and `…HighBand` 16.43 → 16.74 µs (same code path); the wired system,
+  `BM_PianoScaleTwoAxisWired<float>/230/48/1` (stand-in, 32 elements, the 32-line FDN, both
+  mics) 17.84 µs, 85.6% of a 48 kHz core (`/0`, without the FDN and mics: 17.40 µs);
+  `BM_FdnTail<float>/48000/0` 3421 → 3510 ns per 128 frames for 16 lines, 9845 ns for 32
+  (76.9 ns per frame); `BM_BoardRadiate` 467 ns (two mics), 205 ns (the proxy).
+- **Open:**
+  - The mics have no propagation delay $r/c$ (7.4-7.5 ms, 2 samples apart): common to the
+    board and the FDN, it changes no spectrum or decay; per-mic delays belong to A5's output.
+  - The FDN's level is matched at $f_N$ only (one gain per mic); above it the spectrum
+    follows the element's absorption and the network's decay, not the board's radiation
+    efficiency, which the stand-in could give from its analytic modes above $f_N$ (a fitted
+    tilt). One segment alone shows a −3 to −4 dB step (its own coupling's spread below $f_N$).
+  - The pair analysis is first order: on the draft geometry its C4 prompt is 9% short of the
+    eigen-analysis, and its largest T60 ratio (25 against 10) comes from keys whose
+    horizontal-like mode barely couples at $f_1$.
+  - Cost: the 32-line FDN costs 2.9 times the 16-line one, the radiation 2.3% of a core;
+    neither is vectorized for it yet (A5). Splitting the radiation's sums did not help.
+  - ADR-0002's text still carries the draft's numbers (182 modes, 377 kg/s, 4.2's and 4.4's
+    tables) and 5.7's "16 lines per axis"; amending it is yours. 9.2 item 2's M2 regression
+    stays untested (A1's open item), and 9.2 item 5 is T9 itself (A7).
+  - A1's PROGRESS quotes M2's windowed late T60 for C4 on the draft geometry as 5.67 s; the
+    Python test prints 6.69 s at efb37e1 and on this branch.
+- **Renders** (`artifacts/m3-wire/`, stereo WAV = mic 0 / mic 1 at −3 dBFS peak, spectrogram
+  PNG of mic 0, `numbers.txt`): `c4_u1_mics` (early 2.68 s, late 11.99 s; aftersound 11.15 s at
+  −25.9 dB), `c4_u3_mics` (−48.6 dB at 3 s); `c6_u1`, `c6_u3` and `c7_u1` with `_high_band` and
+  `_no_high_band` (C6 one string, partial 1 at 1046 Hz 1.04 / 2.11 s, partial 2 0.85 / 6.20 s;
+  C7 partial 1 0.494 / 4.78 s, partial 2 0.363 / 3.59 s; the FDN carries 8% (C6) and 34% (C7)
+  of mic 0's energy); `c7_u1_high_band_fdn_only` (the FDN's part alone).
+
 ### Two-axis bridge and high-band element (ADR-0002 step A1) — merged as e06a798
 
 - **Built:**
