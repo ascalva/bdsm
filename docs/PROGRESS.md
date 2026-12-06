@@ -52,6 +52,77 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### High-band FDN tail (ADR-0002 step I6) — done on `m3/fdn`, waiting for review
+
+The board's diffuse field above its modal bank as a standalone resonator (ADR-0002 5.5, 5.7,
+8.3 B21; tests 9.3 item 4). The bridge's high-band elements feed it at step A1.
+
+- **Code.** `pm::FdnTail<T>` and `pm::FdnDriveHighpass<T>`
+  (`core/include/pm/resonators/fdn_tail.hpp`, `core/src/fdn_tail.cpp`). Sixteen delay lines,
+  distinct primes around $nf_s/16$ whose sum is $nf_s$ to 2 samples (6326 at 48 kHz and
+  12654 at 96 kHz for the stand-in), 16 x 16 Hadamard feedback scaled by 1/4, one drive per
+  line, two orthogonal unit-norm microphone taps. Per line a gain and $K$ first-order shelf
+  sections fitted (projected Levenberg-Marquardt) to the per-pass target
+  $e^{-\pi\eta f m_i/f_s}$, i.e. $T_{60} = 3\ln 10/(\pi\eta f)$, over $2f_N/3$ to 16 kHz;
+  below the band the floor (default $f_N/4$) caps every line at its floor target at every
+  frequency, stored coefficients included. $K$ is the fewest sections meeting the 5%
+  tolerance (a parameter), else the best count found (`fdn::choose_sections`): 5, 5 and 8
+  for the stand-in at 44.1, 48 and 96 kHz (fit error 1.8%, 3.4%, 4.7%). The drive's
+  high-pass is fourth-order Butterworth at $f_N$ (−24 dB at $f_N/2$). Per step
+  $E^+ - E = T\|u\|^2 + 2T\,y\cdot u - D$ (`FdnAudit`); the input term equals
+  `drive_energy`, which the bridge will book, bit for bit. Design off the audio thread,
+  nothing allocated after `init`.
+- **Review fixes** (two rounds). `line_lengths` refuses a set more than 2 samples off the
+  total (2b438b7); `line_gain` stays finite at Nyquist (e72f659); the floor bounds every
+  line at every frequency, each stored section passing at most 1 at DC (c15de48);
+  `fit_loss`'s bounds never cross (a floor target below $e^{-50}$ gave `std::clamp` inverted
+  bounds, which hardened libc++ aborts on), and a count search whose errors are all
+  infinite still keeps a design (eta 1 with a 23 kHz floor gave NaN coefficients) (e5277fc);
+  the count rule is `fdn::choose_sections`, tested on its own (e11e8c0); the stored
+  sections' round-down is tested where $1 - p - b_0$ rounds (`fdn::store_shelf`, bf58302); a
+  test helper no longer reads indeterminate ints (ac5563b). The review's surviving mutants
+  F5, F7, F8 and F11 now fail tests.
+- **Tests.** `test_fdn_tail` (21 cases, plus the hidden `[fdn-measure]`): line lengths
+  (distinct primes; ok only within 2 samples, 0 refused and 0 wrong over every 7th board
+  total from 4000 to 20000 at 3 spreads and 4 seeds); the stand-in's delay, taps and
+  refusals; per-pass attenuation within the tolerance + 0.1% at 201 band frequencies, at
+  44.1, 48 and 96 kHz; the count rule on 13 error sequences, and 96 kHz, $n$ 0.1318,
+  $\eta$ 0.01 meeting 5% (K 8, 1.82%; one stall used to leave it at K 6, 5.8%) with the
+  stored network realizing the reported error to $10^{-4}$; no line above its floor
+  target from DC to Nyquist (7 boards, float and double); stored sections pass at most 1
+  at DC exactly (24 000 float sections where $q - b_0$ rounds in 3699, nearest would round
+  up in 1847; 240 000 more over the fit's range); a DC load with one section loses all but
+  $10^{-6}$ in 1 s; `line_gain` finite and non-increasing to Nyquist; `fit_loss` against
+  the reference fits (2.7%, 5.0%, 2.9%) and with floor targets below $e^{-50}$ or a band at
+  Nyquist; eta 1 with 5 and 23 kHz floors; lossless conservation (drift over 200k steps
+  $2.5\cdot10^{-16}$ double, $-8.5\cdot10^{-8}$ float); the per-step balance within 64
+  rounding units; input energy bit-exact; the drive high-pass; per-band decay within 10%;
+  block-size independence, bit for bit; seed determinism; coupling under 1% of the input
+  for broadband noise. `test_realtime` `[fdn]`: T5, nothing allocated. `ctest --preset dev`
+  186/186, pytest 301 passed (2 skipped); the asan (ASan and UBSan), rtsan and double jobs
+  of `scripts/ci_local.sh` 184/184 each, gcc (g++-16, `-Werror`) 186/186; clang-tidy
+  reports nothing on the lines changed in review.
+- **Measured** (`[fdn-measure]`, 48 kHz). $T_{60}$ / target 1.028, 1.016, 1.021, 1.017,
+  1.010, 0.990 at 1.5, 2, 3, 4, 6, 8 kHz; from about 10 kHz the decay is shorter than two
+  passes and the energy fit reads short (0.78 at 12 kHz), where the per-pass test holds
+  instead. Coupling over 2 s of high-passed noise −0.0001 of the input; tones on every line
+  do not average out (+0.21, −0.16, +0.054, +0.002 at 1.7, 2.5, 4.1, 7.3 kHz). On 108 boards
+  ($n$ 0.1056-0.1920, $\eta$ 0.01-0.03, 44.1/48/96 kHz, seeds 1-3): 6.81 sections on
+  average, no line above its floor target, DC loss 1-2.1 times the floor's.
+- **Benchmarks** (release, M2 Pro, median of 5 interleaved rounds). `BM_FdnTail<float>`
+  26.5 ns/frame at 48 kHz (0.13% of a core, 5 sections), 18.2 without loss filters, 31.8 at
+  96 kHz (8 sections, 0.31% of a core); `BM_FdnTail<double>` 38.0; `BM_FdnDriveHighpass`
+  6.5 ns/frame (16 lanes); `BM_FdnConfigure` 13.8 ms at 48 kHz, 28.9 ms at 96 kHz.
+- **Open.**
+  - Nine of the 108 boards miss the 5% tolerance, all at 96 kHz ($n$ 0.1056 at $\eta$ 0.01;
+    0.1664 and 0.1920 at 0.03, up to 13.9% with 12 sections): more sections or another
+    section form, if T9 or listening asks for it.
+  - A floor target below the smallest double (eta near 1, a floor near Nyquist) gives a
+    line that passes nothing and an infinite `fit_error()`.
+  - A sanitizer job with `_LIBCPP_HARDENING_MODE_DEBUG` would have caught the inverted
+    clamp; not added (a CI change, for review).
+  - Renders: none yet; the tail sounds from step A1, when the bridge drives it.
+
 ### Contiguous-mode layout (question 10) — done, merged as d423ea6
 
 `StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
