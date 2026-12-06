@@ -19,7 +19,7 @@
 // Run kernels. free_run and apply_run advance `count` consecutive segments that all have P
 // ports, one segment after another with no per-bank call: per segment the port rows, the mode
 // kernels over the padded slots (mode_kernels.hpp, the kernels ModalBank runs), and in
-// free_run the string's hybrid terms (CBString::hybrid_terms). With one or two ports (kFused)
+// free_run the string's hybrid terms (CBString::hybrid_terms). With one to three ports (kFused)
 // apply_run makes one fused pass that also precomputes the next free pass, so each sample
 // passes over those modes once. A Cluster calls them for every run of consecutive layout
 // strings it holds (Cluster::prepare() finds the runs).
@@ -100,11 +100,12 @@ class StringLayout {
   /// Strings with more interior ports use arena storage and the per-bank path.
   static constexpr int kMaxPorts = 4;
   /// Whether runs of P-port segments use the fused pass (kernels::step_modes: one pass over
-  /// the modes per sample, the next free pass precomputed): one or two ports. With three or
-  /// four the fused pass holds too many values for the vector registers and ran slower than the
-  /// two passes, so those runs make the free pass and the apply pass of the bank kernels.
+  /// the modes per sample, the next free pass precomputed): one to three ports, a damped
+  /// string's hammer, damper and beta ports included (mode_kernels.hpp says why three had run
+  /// slower than two passes before). Four ports make the free pass and the apply pass of the
+  /// bank kernels.
   template <int P>
-  static constexpr bool kFused = kernels::lanes_for<P>() == 8;
+  static constexpr bool kFused = P <= 3;
 
   struct Capacity {
     int strings = 0;        ///< segments (one per string, polarizations counted separately)
@@ -304,9 +305,9 @@ class StringLayout {
   /// The boundary itself is not advanced (the Cluster moves it onto the host's end-of-step
   /// velocity).
   ///
-  /// Without Audit and with one or two ports (kFused), one fused pass per segment
+  /// Without Audit and with one to three ports (kFused), one fused pass per segment
   /// (kernels::step_modes) also computes the next step's free sums, which the next free_run
-  /// takes if nothing touched the bank in between; with three or four ports the bank's apply
+  /// takes if nothing touched the bank in between; with four ports the bank's apply
   /// kernel runs on the padded segment, reading the dv this step's free_run stored. A segment
   /// whose efforts (or, fused, external efforts) are not all finite in T runs on its own modes
   /// instead ("Non-finite efforts" above).
@@ -367,7 +368,7 @@ class StringLayout {
                                                     flow_free_.data() + g * pw, fe, diss);
         fresh_[g] = 0;
       } else if constexpr (!kFused<P>) {
-        // Three or four ports: the bank's apply kernel on the padded segment, reading the dv
+        // Four ports: the bank's apply kernel on the padded segment, reading the dv
         // this step's free_run stored.
         const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
         double out[P];
@@ -550,7 +551,7 @@ class StringLayout {
                                           cq_.data() + off, y0_.data() + off, wp, e, h_[g], out);
   }
 
-  /// apply_run's two-pass kernel (three or four ports) for segment g with efforts e not all
+  /// apply_run's two-pass kernel (four ports) for segment g with efforts e not all
   /// finite.
   template <int P>
   PM_NOINLINE void apply_own_modes(std::size_t g, const T* const* wp, const T* e,
@@ -561,7 +562,7 @@ class StringLayout {
                                                   diss_.data() + off, wp, e, h_[g], out);
   }
 
-  /// apply_run's fused kernel (one or two ports) for segment g when its external efforts x or
+  /// apply_run's fused kernel (one to three ports) for segment g when its external efforts x or
   /// its efforts e are not all finite; out_next over the own modes equals the padded sums
   /// (each inert slot adds an exact zero; under flush-to-zero, up to the sign of zero), so
   /// the next free_run may take it.
