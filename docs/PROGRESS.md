@@ -55,6 +55,41 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Dampers: the test harness under -Wfunction-effects (A3 review fix) — on branch m3/dampers, waiting for review
+
+- **Defect** (from the A3 verification): `tests/cpp/test_dampers.cpp` did not compile with `-Werror`
+  under clang 20 or later. Its `MiniPiano` is a `ControlSink`, so its callbacks run inside
+  `ControlLayer::process` (PM_NONBLOCKING), but `render()` appended to two `std::vector`s (the
+  board's output per sample, c per tick) and `on_throw()` to a third (`lift_times`, never read).
+  `-Wfunction-effects` reported 6 diagnostics (`render` and `on_throw`, float and double, at
+  `control_layer.hpp` lines 173, 201 and 438), so every `-Werror` build of the tests stopped at this
+  file with `test_dampers_NOT_BUILT`: CI's rtsan job (clang 20, `-DPM_WERROR=ON`) and
+  `scripts/ci_local.sh` rtsan and apple. A3's runs (dev, double, asan) had no `-Werror` and printed
+  them as warnings. The core damper code was not at fault (test_dampers_rt passes under
+  RealtimeSanitizer).
+- **Fix** (6d97456, `test_dampers.cpp`): the three callbacks are PM_NONBLOCKING and write into
+  `Trace`s, storage sized up front ($2^{18}$ samples, 5.46 s at 48 kHz, and one entry per tick) and
+  written through a raw pointer, as `pmtest::Recorder` does; a write past the end sets a flag, and
+  `play()` requires that none was set. `lift_times` is gone.
+- **Regression guard** (6d97456, `tests/cpp/CMakeLists.txt`): every test in `tests/cpp` compiles with
+  `-Werror=function-effects` where the compiler has the flag, whatever `PM_WERROR` says, so a plain
+  dev build stops, as CI's rtsan job would, at a sink, hook or callback that a test hands to
+  PM_NONBLOCKING code and that is not nonblocking. Nothing changes for the core, the benchmarks, the
+  bindings or the plugin, nor for GCC, MSVC or clang before 20.
+- **Tests:** with the guard alone, at fd40de0, `cmake --build --preset dev` fails on the 6 errors and
+  `ctest --preset dev` reports `test_dampers_NOT_BUILT` (262 of 263 pass). With the fix: dev 273/273
+  and pytest 529 passed and 2 skipped; rtsan (Homebrew clang 23, `-DPM_WERROR=ON`, a fresh tree)
+  271/271; apple (the dev preset with `-DPM_WERROR=ON`, Apple clang 21, a fresh tree) 273/273; asan
+  (Homebrew clang 23, ASan + UBSan, T4 at 300 scenes, a fresh tree) 271/271 in 760 s; double
+  271/271. Each of these builds compiled all 22 test sources under the guard without a warning,
+  and Homebrew GCC 16 compiles `test_dampers.cpp` at -O2 with the project's warnings and `-Werror`
+  (a GCC tree gets no function-effects flag). test_dampers' numbers are unchanged: T3 at most
+  $6.8\cdot10^{-16}$ over 15 360 steps (1440 follow checks), ramps 100.27, 54.94 and 30.27 ms, T9
+  as in the entry below.
+- **Benchmarks:** none; no DSP change.
+- **Open:** the guard makes one warning an error in plain dev builds of the tests. Say if you would
+  rather keep `-Wfunction-effects` under `PM_WERROR` only (then revert the guard, keep the fix).
+
 ### Dampers in the cluster (ADR-0002 step A3) — on branch m3/dampers, waiting for review
 
 **The cost decision comes back to you (Q3).** The dashpot breaks the budget: on a typical-playing
