@@ -48,8 +48,8 @@
 //                                                             eigenvalue; the second form to
 //                                                             first order),
 // so the prompt is quieter for the aftersound's louder tilt (at the modes' own frequencies
-// nearly so: on the default stand-in it moves the other way by at most 0.06 dB, at MIDI 39 and
-// 62) and the aftersound's level against the prompt moves the aftersound's way.
+// nearly so: on the default stand-in the prompt is louder for it at MIDI 39 and 62, by at most
+// 0.06 dB) and the aftersound's level against the prompt moves the aftersound's way.
 // The horizontal-like mode is the slower while |eps| is small and Re(Y_vv - Y_hh) > 0, not
 // always: with |eps| near 1 the pair is strongly mixed and either can be (the default
 // stand-in's MIDI 63: |eps| = 0.99, the vertical-like mode 7.9 s against 4.2 s; MIDI 74: 2.18 s

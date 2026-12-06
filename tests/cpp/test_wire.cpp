@@ -591,12 +591,12 @@ namespace {
 /// One partial's two polarizations on segment k, coupled through the segment's 2 x 2
 /// admittance Y (the board's modes as the bank realizes them, plus the high-band elements)
 /// to first order: the coupled pair are Y's eigenvectors (complex symmetric, e^T e = 1), the
-/// prompt the vertical-like one, the aftersound the horizontal-like one (ADR-0002 4.4's labels:
-/// pair_modes below takes the slower as the aftersound, and each mode at its own frequency); each
-/// decays at
-/// b1 + b2 w^2 + (T/L)(1 + B n^2) Re lambda (ADR-0002 5.6 with Y's eigenvalue); the hammer's
-/// push d = (-cos theta, sin theta) (board_frame.hpp) gives each the amplitude e^T d, and the
-/// output hears mode m through the board's response to its bridge force e_m:
+/// prompt the vertical-like one, the aftersound the horizontal-like one (ADR-0002 4.4's
+/// labels; pair_modes below takes the slower as the aftersound, each mode at its own
+/// frequency); each decays at b1 + b2 w^2 + (T/L)(1 + B n^2) Re lambda (ADR-0002 5.6 with Y's
+/// eigenvalue); the hammer's push d = (-cos theta, sin theta) (board_frame.hpp) gives each the
+/// amplitude e^T d, and the output hears mode m through the board's response to its bridge
+/// force e_m:
 /// O_m = sum_n G_n y_n (w_v,n e_m,v + w_h,n e_m,h), G_n the volume integral (output -1) or mic
 /// j's far-field factor i w ra + rv (output j).
 struct PairResult {
@@ -1150,20 +1150,20 @@ TEST_CASE("the engine's aftersound is the pair's slower mode at its own frequenc
     const double predicted = a.tilt_gap_db(), weak = m.weak.aftersound().tilt_gap_db();
     // The bank mode nearest f1 and how far, in its half-power half-width sigma / 2 pi.
     const double f1 = pm::string_mode_freq(sp, 1);
-    std::size_t near = 0;
+    std::size_t nearest = 0;
     for (std::size_t k = 1; k < static_cast<std::size_t>(d.modes); ++k)
-      if (std::fabs(d.freq_hz[k] - f1) < std::fabs(d.freq_hz[near] - f1)) near = k;
-    const double widths = std::fabs(d.freq_hz[near] - f1) / (d.decay_per_s[near] / (2.0 * kPi));
+      if (std::fabs(d.freq_hz[k] - f1) < std::fabs(d.freq_hz[nearest] - f1)) nearest = k;
+    const double widths = std::fabs(d.freq_hz[nearest] - f1) / (d.decay_per_s[nearest] / (2.0 * kPi));
+    const std::complex<double> eps_a = m.own.vertical_slower() ? m.own.eps_v() : m.own.eps_h();
     std::printf(
         "[wire] MIDI %d (f1 %.3f Hz; board mode %zu at %.2f Hz, %.2f /s: %.2f half-widths away): rho %+.3f,\n"
         "       eps at f1 %+.4f%+.4fi, the aftersound %s-like at %+.3f Hz from f1 (T60 %.2f s, the prompt\n"
         "       %.2f s), its eps %+.4f%+.4fi; h_f = +0.05 vs -0.05 (%.1f-%.1f s): engine %+.2f dB (T60\n"
         "       %.2f / %.2f s), pair analysis %+.2f dB, the weak pair %+.2f dB\n",
-        note, f1, near, d.freq_hz[near], d.decay_per_s[near], widths, m.rho, m.eps.real(), m.eps.imag(),
-        m.own.vertical_slower() ? "vertical" : "horizontal", a.w.real() / (2.0 * kPi) - f1, a.t60(),
-        m.own.prompt().t60(), (m.own.vertical_slower() ? m.own.eps_v() : m.own.eps_h()).real(),
-        (m.own.vertical_slower() ? m.own.eps_v() : m.own.eps_h()).imag(), t0, t1, measured, plus.t60,
-        minus.t60, predicted, weak);
+        note, f1, nearest, d.freq_hz[nearest], d.decay_per_s[nearest], widths, m.rho, m.eps.real(),
+        m.eps.imag(), m.own.vertical_slower() ? "vertical" : "horizontal", a.w.real() / (2.0 * kPi) - f1,
+        a.t60(), m.own.prompt().t60(), eps_a.real(), eps_a.imag(), t0, t1, measured, plus.t60, minus.t60,
+        predicted, weak);
     INFO("MIDI " << note);
     CHECK(sign_of(measured) == sign_of(predicted));
     CHECK(std::fabs(measured) > 0.3);
