@@ -88,6 +88,9 @@ struct BridgeKeySpec {
   /// lengths for n fs at the spreads fdn_params allows among them).
   bool fdn = true;
   FdnTailParams fdn_params = bridge_key_fdn_defaults();
+  /// The level rule's calibration (high_band_mic_gain), with the network on: a level_scale in
+  /// [0, 1e6] and a band of band_octaves > 0 that holds at least one of the board's modes
+  /// (invalid_high_band_calibration).
   HighBandCalibration fdn_calibration;
   /// mics needs a board with mics (BoardDescription::mics >= 1); on a board without them use
   /// volume_velocity.
@@ -156,9 +159,11 @@ class BridgeKey {
   /// and the description lacks n, eta or f_N, or the network refuses network_params at the
   /// key's fs (HighBandTail::validate: fewer lines than elements, no set of line lengths for
   /// n fs at the spreads fdn_params allows, any other parameter FdnTail::configure refuses),
-  /// "output" when it is out of range or the mics on a board without mics, or StringKey's
-  /// names for the key's own fields), or nullptr: then init() builds the key in an arena of
-  /// required_bytes.
+  /// "fdn_calibration" when the network is on and invalid_high_band_calibration refuses
+  /// fdn_calibration on the board (a level_scale out of [0, 1e6] or NaN, a band_octaves not
+  /// finite and > 0, or a band without any of the board's modes), "output" when it is out of
+  /// range or the mics on a board without mics, or StringKey's names for the key's own fields),
+  /// or nullptr: then init() builds the key in an arena of required_bytes.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
@@ -176,6 +181,8 @@ class BridgeKey {
       // The network's own refusals, as HighBandTail::init and FdnTail::configure make them
       // (no arena, no loss fit; the line-length search runs).
       if (HighBandTail<T>::validate(ne, spec.key.fs, network_params(spec, board)) != Status::ok) return "fdn";
+      // A calibration the level rule can use: without one the network rang at gain 0 (or NaN).
+      if (invalid_high_band_calibration(spec.fdn_calibration, board) != nullptr) return "fdn_calibration";
     }
     if (spec.output != BridgeKeyOutput::mics && spec.output != BridgeKeyOutput::volume_velocity)
       return "output";

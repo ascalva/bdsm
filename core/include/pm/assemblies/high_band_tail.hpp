@@ -42,11 +42,37 @@ namespace pm {
 
 /// The FDN level rule's parameters (ADR-0002 B22).
 struct HighBandCalibration {
-  /// The modes in [f_N 2^-band_octaves, f_N] set the board's radiation per joule.
+  /// The largest level_scale: the bound StringKeySpec puts on |output_gain|.
+  static constexpr double kMaxLevelScale = 1.0e6;
+  /// The modes in [f_N 2^-band_octaves, f_N] set the board's radiation per joule: finite and
+  /// > 0, and the band must hold at least one of the board's modes. An empty band leaves the
+  /// rule without a reference (high_band_mic_gain is 0 there), so BridgeKey refuses it.
   double band_octaves = 1.0 / 3.0;
-  /// Multiplies the rule's gain (1: the rule).
+  /// Multiplies the rule's gain (1: the rule), in [0, kMaxLevelScale]. At 0 the network is
+  /// silent at the mics; it still runs and stays in the audit.
   double level_scale = 1.0;
 };
+
+/// Whether a mode at f_hz lies in the level rule's band [lo_hz, hi_hz].
+[[nodiscard]] inline bool in_calibration_band(double f_hz, double lo_hz, double hi_hz) noexcept {
+  return !(f_hz < lo_hz || f_hz > hi_hz);
+}
+
+/// The field of c the level rule cannot use on board d, or nullptr: "level_scale" unless it is
+/// in [0, HighBandCalibration::kMaxLevelScale] (NaN is not); "band_octaves" unless it is finite
+/// and > 0 and the band [f_N 2^-band_octaves, f_N] holds at least one of d's modes (none
+/// without a band edge).
+[[nodiscard]] inline const char* invalid_high_band_calibration(const HighBandCalibration& c,
+                                                               const BoardDescription& d) noexcept {
+  if (!(c.level_scale >= 0.0 && c.level_scale <= HighBandCalibration::kMaxLevelScale)) return "level_scale";
+  if (!(c.band_octaves > 0.0) || !std::isfinite(c.band_octaves) || !(d.band_edge_hz > 0.0))
+    return "band_octaves";
+  const double lo = d.band_edge_hz * std::exp2(-c.band_octaves);
+  const std::size_t n = d.modes > 0 ? static_cast<std::size_t>(d.modes) : 0;
+  for (std::size_t i = 0; i < n && i < d.freq_hz.size(); ++i)
+    if (in_calibration_band(d.freq_hz[i], lo, d.band_edge_hz)) return nullptr;
+  return "band_octaves";
+}
 
 /// The FDN's gain at mic `mic` of board d (calibration rule above), for a network whose
 /// realized modal density is network_density_per_hz [1/Hz]: sqrt(n_net <eps_j>) scaled by
@@ -68,7 +94,7 @@ struct HighBandCalibration {
   int count = 0;
   for (std::size_t i = 0; i < n; ++i) {
     const double f = d.freq_hz[i];
-    if (f < lo || f > d.band_edge_hz) continue;
+    if (!in_calibration_band(f, lo, d.band_edge_hz)) continue;
     const double w = 2.0 * 3.14159265358979323846 * f;
     const double ra = d.mic_accel[static_cast<std::size_t>(mic) * n + i];
     const double rv = d.mic_vel[static_cast<std::size_t>(mic) * n + i];

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <random>
@@ -1232,6 +1233,84 @@ TEST_CASE("the FDN's gain at each mic is the level rule's sqrt(n_net <eps_j>) ov
   }
   CHECK(pm::high_band_mic_gain(d, 2, n_net) == 0.0);  // no such mic
   CHECK(pm::high_band_mic_gain(d, 0, 0.0) == 0.0);
+}
+
+TEST_CASE("an fdn_calibration the level rule cannot use is refused, naming it", "[wire][output]") {
+  // level_scale of -1 or NaN, or band_octaves of 0, -1 or so small that [f_N 2^-b, f_N] holds
+  // no bank mode, passed invalid_field, and init built a key whose network rang at gain 0 (or
+  // NaN) at both mics. Now invalid_field names "fdn_calibration" wherever the network is built,
+  // required_bytes is 0 and init refuses; where the network is off the calibration is unused.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  double top = 0.0;  // the bank's highest mode: the narrowest band that holds one ends there
+  for (int m = 0; m < d.modes; ++m) top = std::fmax(top, d.freq_hz[static_cast<std::size_t>(m)]);
+  REQUIRE(top < d.band_edge_hz);
+  const double narrowest = std::log2(d.band_edge_hz / top);
+  const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+  struct Bad {
+    const char* what;
+    double level_scale, band_octaves;
+  };
+  const Bad bad[] = {{"level_scale -1", -1.0, 1.0 / 3.0},
+                     {"level_scale NaN", nan, 1.0 / 3.0},
+                     {"level_scale inf", inf, 1.0 / 3.0},
+                     {"level_scale 2e6", 2.0e6, 1.0 / 3.0},
+                     {"band_octaves 0", 1.0, 0.0},
+                     {"band_octaves -1", 1.0, -1.0},
+                     {"band_octaves NaN", 1.0, nan},
+                     {"band_octaves inf", 1.0, inf},
+                     {"band_octaves 1e-4 (no bank mode in the band)", 1.0, 1e-4},
+                     {"band_octaves just short of the top mode", 1.0, 0.99 * narrowest}};
+  auto refused = [&](auto tag, const pm::BridgeKeySpec& spec) {
+    using T = decltype(tag);
+    const KeyBuild b = build_key<T>(spec, d);
+    CHECK(b.field == "fdn_calibration");
+    CHECK(b.bytes == 0);
+    CHECK(b.status == pm::Status::invalid_argument);
+    CHECK_FALSE(b.ready);
+  };
+  for (const Bad& c : bad) {
+    INFO(c.what);
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    spec.fdn_calibration.level_scale = c.level_scale;
+    spec.fdn_calibration.band_octaves = c.band_octaves;
+    refused(double{}, spec);
+    refused(float{}, spec);
+    spec.output = pm::BridgeKeyOutput::volume_velocity;  // the network still runs and reports its gain
+    refused(double{}, spec);
+    // Without the network (or without the elements that drive it) the calibration is unused.
+    pm::BridgeKeySpec off = spec;
+    off.fdn = false;
+    CHECK(pm::BridgeKey<double>::invalid_field(off, d) == nullptr);
+    off = spec;
+    off.high_band = false;
+    CHECK(pm::BridgeKey<double>::invalid_field(off, d) == nullptr);
+  }
+  // At the limits: level_scale 0 (the network silent at the mics, still in the audit) and the
+  // bound 1e6; the narrowest band that holds the top mode; a band over the whole bank.
+  struct Good {
+    double level_scale, band_octaves;
+  };
+  for (const Good c :
+       {Good{0.0, 1.0 / 3.0}, Good{1.0e6, 1.0 / 3.0}, Good{1.0, 1.01 * narrowest}, Good{1.0, 20.0}}) {
+    INFO("level_scale " << c.level_scale << ", band_octaves " << c.band_octaves);
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    spec.fdn_calibration.level_scale = c.level_scale;
+    spec.fdn_calibration.band_octaves = c.band_octaves;
+    const KeyBuild b = build_key<double>(spec, d);
+    CHECK(b.field == "(none)");
+    CHECK(b.status == pm::Status::ok);
+    OwnedKey<double> k(spec, d);
+    for (int j = 0; j < 2; ++j) {
+      const double g = k.key->fdn_gain(j);
+      CHECK(std::isfinite(g));
+      CHECK((c.level_scale == 0.0 ? g == 0.0 : g > 0.0));
+    }
+  }
+  std::printf(
+      "[wire] fdn_calibration: the top mode %.2f Hz, so band_octaves >= %.3e holds a mode below f_N %.0f "
+      "Hz\n",
+      top, narrowest, d.band_edge_hz);
 }
 
 TEST_CASE("a joule in the network sounds at each mic like a joule in the board's top third-octave",
