@@ -1048,6 +1048,7 @@ class Cluster {
   // the last request; stage_string_update clears it); or committed at the current update.
   static constexpr std::uint8_t kStagedValue = 1;
   static constexpr std::uint8_t kStagedHook = 2;
+  static constexpr std::uint8_t kStagedBoth = 3;  // kStagedHook and kStagedValue
   static constexpr std::uint8_t kCommitted = 4;
   // Contact Schur validity (cvalid_): the whole row and column are stored up to date; the
   // diagonal is.
@@ -1322,7 +1323,11 @@ class Cluster {
   void stage(int s, std::uint8_t kind) noexcept PM_NONBLOCKING {
     std::uint8_t& k = pend_kind_[static_cast<std::size_t>(s)];
     if (k == 0) pend_list_[static_cast<std::size_t>(n_pend_++)] = s;
-    k = kind == kStagedValue ? static_cast<std::uint8_t>((k & kStagedHook) | kStagedValue) : kStagedHook;
+    k = kind == kStagedValue ? (has(k, kStagedHook) ? kStagedBoth : kStagedValue) : kStagedHook;
+  }
+  // Whether staging flags k hold flag f.
+  static constexpr bool has(std::uint8_t k, std::uint8_t f) noexcept {
+    return (static_cast<unsigned>(k) & static_cast<unsigned>(f)) != 0U;
   }
   // Drop every staged change (prepare(): each string's Z then comes from its own constants).
   void clear_staged() noexcept {
@@ -1408,9 +1413,9 @@ class Cluster {
       if constexpr (Audit) e0 = ss.s->energy();
       // The hook is never dropped (it runs whenever one was staged); Z is the value staged last
       // when the last request was set_string_impedance, else the string's Z after its hook.
-      if ((kind & kStagedHook) != 0 && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
-      const double z = (kind & kStagedValue) != 0 ? pend_z_[static_cast<std::size_t>(s)] : ss.s->Z();
-      if ((kind & kStagedHook) != 0) sync_dashpot(s);  // the hook may have engaged or lifted its dashpot
+      if (has(kind, kStagedHook) && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
+      const double z = has(kind, kStagedValue) ? pend_z_[static_cast<std::size_t>(s)] : ss.s->Z();
+      if (has(kind, kStagedHook)) sync_dashpot(s);  // the hook may have engaged or lifted its dashpot
       kind = kCommitted;
       n_committed_ = i + 1;
       if (!(z > 0.0) || !std::isfinite(z)) {  // drop the rest; the cluster is unprepared
