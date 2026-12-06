@@ -55,6 +55,111 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Review fix on `m3/wire`: the default key at 22.05 and 24 kHz, `invalid_field` against the network — branch `m3/wire`, waiting for review
+
+One confirmed defect in the wiring step below. `bridge_key_fdn_defaults()` asked for 32
+lines at spread 0.5, which has no set of 32 distinct primes summing to the stand-in's
+$n f_s$ below 25.4 kHz (nor at some rates up to 25.5 kHz), and `BridgeKey::invalid_field`
+never asked the network. At 22.05 and 24 kHz ($n f_s$ = 3566 and 3881 samples) the default
+spec passed `invalid_field`, `required_bytes` sized it and `init` returned `invalid_argument`
+from `FdnTail::configure`, so pmcore raised RuntimeError instead of ValueError. The same held
+for any `fdn_params` the network refuses (spread 0.95 at 48 kHz among them). It regressed on
+this branch: at efb37e1 the key had no network. The tests below failed first, then the fix.
+
+- **Fixed:**
+  - **The network says what it refuses** (`fdn_tail.hpp`, `fdn_tail.cpp`):
+    `FdnTail<T>::validate(p, fs)` runs `configure()`'s checks, its line-length search and
+    `fit_loss`'s argument test on every line, without an arena or the fit. `configure()` runs
+    the same function (`plan_network`), and `fit_loss` the same argument test, so they cannot
+    drift. `HighBandTail<T>::validate(channels, fs, p)` adds `init()`'s count and capacity
+    checks (one private function serves both).
+  - **`invalid_field` asks it** (`bridge_key.hpp`): with the network on it names `"fdn"`
+    wherever `HighBandTail::validate(ne, fs, network_params(spec, board))` refuses, so
+    `required_bytes` is 0 and `init` refuses before touching anything. `network_params` gives
+    `invalid_field` and `build` the same parameters.
+  - **The default builds wherever a set exists** (`FdnTailParams::max_length_spread`; its
+    default, 0, changes nothing): where `length_spread` has no set, the network takes the
+    first spread of `length_spread` + k·0.01 (capped at the max) that has one, and
+    `FdnTail::length_spread()` reports it. `bridge_key_fdn_defaults()` sets 0.9, the widest
+    `line_lengths` takes. Where 0.5 has a set the network is the one before, to the bit (32,
+    44.1, 48 and 96 kHz). On the stand-in 22.05 kHz takes 0.58 and 24 kHz 0.55. Over every
+    total 2704-4119 (seeds 1-3) the widest spread taken is 0.75, and above the first spread
+    with a set every wider one has one too.
+  - **pmcore**: the ValueError for `"fdn"` gives $f_s$ and $n f_s$ and says `fdn=False`
+    builds the key; `BridgeKey.fdn_length_spread` reports the spread.
+  - `bridge_key_fdn_defaults()`'s comment said 0.5 covers every total above 4114 (a sweep in
+    steps of 7). Checking every total from 2000 to 20000 shows 4119 still fails, so it now
+    says 4119.
+- **Tests** (ctest 264/264 with `-Werror`, pytest 533 passed and 2 skipped; the asan, rtsan
+  and double jobs 262/262, gcc 264/264 with `-Werror`, python-double 533 passed and 2
+  skipped; the T60 check below came after those runs and passed alone under each build):
+  - "the default key builds at 22.05 and 24 kHz; invalid_field names fdn where init refuses
+    it" (`[wire][fdn]`). As first written, with the API of fdc883e, 32 of its 191 assertions
+    failed there: at 22.05 and 24 kHz `invalid_field` named nothing and `init` refused; at
+    16 kHz and for six `fdn_params` the network refuses at 48 kHz (spread 0.95, 13 sections,
+    fit tolerance 0, floor at Nyquist, fit band upside down, `fit_lo_hz` 1e-320) it named
+    nothing and `init` refused. Now, float and double, `invalid_field` names nothing exactly
+    when `required_bytes` > 0 and `init` builds. The default key builds at 22.05, 24, 32, 44.1,
+    48 and 96 kHz, its 32 lines summing to $n f_s$ within 2 samples (3566, 3882, 5176, 7132,
+    7764, 15 526), at spreads 0.58, 0.55 and 0.5 from 32 kHz, the lengths equal to
+    `fdn::line_lengths` at those spreads. At 16 kHz and with the spread held at 0.5 at
+    22.05 kHz it names `"fdn"`, `required_bytes` is 0 and `init` refuses; at 16 kHz the key
+    builds with `fdn = false`. Each of the six parameters names `"fdn"`. At 22.05 kHz the
+    double key sounds (peak 2.66), its network holds 6.2e-6 J after 0.15 s, and the combined
+    audit closes to 1.27e-15.
+  - "FdnTail max_length_spread: the first spread of the 0.01 grid that has a set"
+    (`[fdn][fdn32]`): 32 lines at $n$ = 0.1617 and 22.05 kHz ($n f_s$ = 3565). Spread 0.5 has
+    no set; 0.58 is the grid's first. With a max of 0.9 both sample types take it, with
+    `line_lengths`' set (distinct, summing to 3565 within 2). With a max of 0.57, or none, the
+    network is refused, by `configure` and `validate` alike. A max below `length_spread`
+    tries `length_spread` alone. At 48 kHz a max of 0.9 changes nothing: the same lengths,
+    sections, fit error, line gains and taps. Spreads outside [0, 0.9] (NaN, −0.01, 0.91,
+    −0.1, 0.95) are refused, even where widening would find a set. The wider spread keeps
+    the board's decay: at 22.05 kHz the fit takes 2 sections (error 2.4%, tolerance 5%), and
+    the measured T60 is within −0.9% to +2.4% of $3\ln 10/(\pi\eta f)$ at 1.5, 2, 3, 4 and
+    6 kHz (checked within 10%, as at 48 kHz).
+  - "FdnTail::validate is configure()'s refusals, without an arena or the fit" (`[fdn]`):
+    172 parameter sets (22 refusals and variants at 16, 22.05 and 48 kHz, in float and
+    double, and 100 random sets around the limits). `validate` and `configure` agree on every
+    set (31 accepted, 141 refused). `validate` also refuses the rates `init` refuses.
+  - At 48 kHz the wiring's own numbers are those of the entry below, to the last printed
+    digit: the FDN gains 2.280695 and 2.453294 Pa/$\sqrt{\text{W}}$, the network against the
+    board per joule +0.006 and −0.028 dB, the stand-in C4 unison 3 at a smallest pivot of
+    1.006 and T3 1.26e-15 / 1.03e-15 across the rank-one update.
+  - Python `test_the_default_key_builds_at_22_and_24_khz_or_names_the_network`. Before the
+    fix: RuntimeError (`BridgeKey.init: invalid_argument`) at 22.05 kHz. Now `BridgeKey` and
+    `BridgeKeyD` build at 22.05, 24, 32 and 48 kHz (`fdn_length_spread` 0.58, 0.55, 0.5 and
+    0.5) and sound, and their networks hold energy. At 16 kHz the key raises ValueError
+    (`fdn is out of range ... n fs = 2588 samples; fdn=False builds the key without it`), and
+    `fdn=False` builds and sounds.
+- **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds, fdc883e → this fix): the
+  audio path is untouched. `BM_FdnConfigure/48000` 13.81 → 13.69 ms;
+  `BM_FdnTail<float>/48000/0/16` 3424 → 3431 ns and `/32` 9721 → 9714 ns per 128 frames;
+  `BM_PianoScaleTwoAxisWired<float>/230/48/1` 17.43 → 17.41 µs; `BM_BoardRadiate<float>/0`
+  467 → 466 ns. The check `invalid_field` adds costs 4-40 µs where 0.5 has a set (96, 48 kHz),
+  0.18-0.25 ms where the spread widens (24, 22.05 kHz) and 0.8 ms at 16 kHz (41 spreads
+  tried), against 12-128 ms for an `init`.
+- **Open:**
+  - No set of 32 distinct primes from 17 reaches a total below 2704 samples: the 32 primes
+    from 17 to 163 sum to 2706. Two totals above that have no set either, 2713 and 2719. So
+    the default key is refused (`"fdn"`) on the stand-in below about 16.72 kHz (16 kHz: 2588
+    samples), and at about 16.78 and 16.81 kHz, and builds there only with `fdn = false`. A
+    network at such rates needs lines shorter than `line_lengths`' 17 samples or fewer lines
+    than elements (ADR 5.7's one line per element). That is a design choice for you.
+  - A wider spread spreads the lines' first echoes wider (0.42-1.58 of the mean length at
+    22.05 kHz, against 0.5-1.5). The open echo-density measure of the sparse first pass
+    (below) applies here too.
+- **Renders** (`artifacts/m3-wire-spread/`, stereo WAV = mic 0 / mic 1 at −3 dBFS peak,
+  spectrogram PNG of mic 0, `numbers.txt`): the default key, one string, velocity 90, at
+  22.05 kHz (where it did not build before), 24 kHz and 48 kHz (unchanged to the bit from
+  32 kHz up). `c4_u1_22050`, `c4_u1_24000`, `c4_u1_48000`: partial 1 early T60 2.687, 2.687
+  and 2.685 s, late (3-6 s) 12.00, 12.00 and 11.99 s. `c7_u1_22050`, `c7_u1_24000`,
+  `c7_u1_48000`: partial 1 T60 0.505, 0.492 and 0.494 s, partial 2 0.385, 0.388 and 0.363 s.
+  The FDN part's share of mic 0's energy is 2.7%, 2.7% and 2.2% for C4, and 30.4%, 11.9% and
+  25.2% for C7. One string's narrow partials meet the network's overlapping modes (about
+  6 Hz apart, about 40 Hz wide at 2 kHz) wherever each set of line lengths puts them, so that
+  share moves by a few dB from one network to another.
+
 ### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — branch `m3/wire`, waiting for review
 
 Three confirmed defects in the wiring step below. Each got a test that failed first (for the
