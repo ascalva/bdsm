@@ -255,6 +255,9 @@ TEST_CASE("Case bank: deterministic generation, validation and sizing", "[case]"
   CHECK(bad([](pm::CaseBankSpec& s) { s.mic_count = pm::CaseBankSpec::kMaxMics + 1; }));
   CHECK(bad([](pm::CaseBankSpec& s) { s.mics[1] = {s.centre_dx_m, s.centre_dy_m, s.centre_z_m}; }));
   CHECK(bad([](pm::CaseBankSpec& s) { s.sound_speed_m_s = 0.0; }));
+  CHECK(bad([](pm::CaseBankSpec& s) { s.air_density_kg_m3 = 0.0; }));
+  CHECK(bad([](pm::CaseBankSpec& s) { s.max_order = 65; }));
+  CHECK(bad([](pm::CaseBankSpec& s) { s.mics[0].dx_m = std::nan(""); }));
 
   // Sizing: an arena one byte short fails; a description too small for the spec is refused.
   const std::size_t bytes = pm::case_bank_bytes(spec);

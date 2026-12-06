@@ -264,8 +264,8 @@ at plan time with a Python reference. Every value is a placeholder until M10.
     in flight, `process()` writes zeros and nothing else (10.5 ns per 64 samples).
   - Bindings (`bindings/python/case_noise.cpp`): `pmcore.case_bank()`, `pmcore.CaseNoise` and
     `CaseNoiseD`. `tools/pmtools/render/case_demo.py` renders the listening scene below.
-- **Tests:** `test_case_noise` (13 cases, 4148 assertions): the description (log steps,
-  $\eta$, decay, orders, shape and radiation bounds), determinism, validation of every field,
+- **Tests:** `test_case_noise` (13 cases, 4151 assertions): the description (log steps,
+  $\eta$, decay, orders, shape and radiation bounds), determinism, validation (a case per rule),
   sizing; `init_case_bank`'s weights, mic ports and symmetric $Y_0$; the sleep bound in free
   decay from worst-case states at $E_\text{sleep}$ (velocities aligned with mic 0, positions,
   alternating signs): every mic stays at or below −110 dBFS for 1 s (loudest −112.3, −111.0
@@ -286,7 +286,10 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   stealing with the books closed; and A5's hammer-return wiring done by hand on the M2 key:
   the energy its backcheck discards is exactly what `hammer_return` injects. T5 in
   `test_realtime` (a chord, its returns, pedals, steals, sleep and reset, audited and not).
-  `tests/python/test_case_noise.py` (5). ctest 199/199, pytest 317 passed + 2 skipped.
+  `tests/python/test_case_noise.py` (5). ctest 199/199, pytest 317 passed + 2 skipped. The
+  case tests and the case T5 also pass under the asan preset (ASan + UBSan), under
+  RealtimeSanitizer with Homebrew clang and `-Werror` (`-Wfunction-effects`; the CI rtsan
+  job's setup), and with GCC 16 and `-Werror` (the gcc job's).
 - **Benchmarks** (M2 Pro, release, median of 3; new, no existing benchmark touched):
   `BM_CaseBank<float>` 8.93 µs per 64 samples, 140 ns per sample, 0.67% of a core at 48 kHz
   while the case rings (64 modes, 12 ports; 12.6 µs with the first draft's 15 ports and
