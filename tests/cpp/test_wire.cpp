@@ -765,6 +765,159 @@ TEST_CASE("the tilt's sign against the rocking's: the engine's aftersound follow
   CHECK(std::fabs(measured) > 1.0);
 }
 
+namespace {
+
+/// The pair's mixing ratio at frequency f on segment k (board_frame.hpp): the prompt's
+/// eigenvector is (1, eps), the aftersound's (-eps, 1), with eps = Y_vh / (lambda_p - Y_hh)
+/// exactly (lambda_p the prompt's eigenvalue, as pair_analysis picks it) and Y_vh / (Y_vv - Y_hh)
+/// to first order; the elements are in Y_vv and Y_hh, not in Y_vh.
+struct PairEps {
+  std::complex<double> eps, eps_weak, y_vh, d_vh;  ///< d_vh = Y_vv - Y_hh
+  double rho = 0.0;                                ///< Re Y_vh / sqrt(Re Y_vv Re Y_hh), modal part
+};
+
+PairEps pair_eps(const PairBoard& pb, int seg, double f) {
+  const PairBoard::Y2 y = pb.at(seg, f, -1);
+  PairEps r;
+  r.rho = y.vh.real() / std::sqrt(y.vv.real() * y.hh.real());
+  const std::complex<double> yvv = y.vv + y.ev, yhh = y.hh + y.eh;
+  const std::complex<double> mean = 0.5 * (yvv + yhh), half = 0.5 * (yvv - yhh);
+  std::complex<double> disc = std::sqrt(half * half + y.vh * y.vh);
+  if ((std::conj(half) * disc).real() < 0.0) disc = -disc;  // as pair_analysis: lambda_p near Y_vv
+  r.eps = y.vh / (mean + disc - yhh);
+  r.eps_weak = y.vh / (yvv - yhh);
+  r.y_vh = y.vh;
+  r.d_vh = yvv - yhh;
+  return r;
+}
+
+int sign_of(double x) { return x > 0.0 ? 1 : (x < 0.0 ? -1 : 0); }
+
+}  // namespace
+
+TEST_CASE("the louder aftersound's tilt is Re eps's, key by key on the stand-in; rho's sign misses 12 keys",
+          "[wire][frame][sign]") {
+  // board_frame.hpp: the push d = (-cos theta, sin theta) gives the aftersound (-eps, 1) the
+  // amplitude sin theta + eps cos theta (up to a common factor), so |.|^2 = s^2 + 2 Re(eps) s c +
+  // |eps|^2 c^2 with s = sin|theta|, c = cos theta: the tilt of Re eps's sign is the louder one,
+  // and the prompt (1, eps), excited by cos theta - eps sin theta, the quieter, so the
+  // aftersound's level against the prompt moves the same way at every output. Re eps has the
+  // sign of Re Y_vh Re D + Im Y_vh Im D (D = Y_vv - Y_hh, weak coupling), rho's only while the
+  // resistive product leads. Every key of the stand-in (one string, at its own f1, h_f = +-0.05)
+  // in the pair analysis, which the engine follows (the C4 case above; the next case measures
+  // the engine where rho's sign and Re eps's differ).
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  const PairBoard pb(d, kFs);
+  const double th = pm::hammer_tilt_rad(0.05), s = std::sin(th), c = std::cos(th);
+  std::vector<int> misses;
+  int rule_holds = 0, weak_agrees = 0, d_resistive = 0, reactive_leads = 0, output_agrees = 0;
+  double worst_formula = 0.0, largest_miss_db = 0.0, smallest_miss_db = 1e300;
+  for (int note = 21; note <= 108; ++note) {
+    const pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+    const int seg = pm::board_segment_of_note(d, note);
+    const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+    const PairResult plus = pair_analysis(pb, seg, sp, 0.05, -1),
+                     minus = pair_analysis(pb, seg, sp, -0.05, -1);
+    // The aftersound's amplitude, +0.05 against -0.05 [dB], and its level against the prompt's.
+    const double gap = 20.0 * std::log10(std::abs(plus.amp_after) / std::abs(minus.amp_after));
+    const double level_gap = plus.level_db - minus.level_db;
+    const PairEps e = pair_eps(pb, seg, plus.f_hz);
+    const double re = e.eps.real(), e2 = std::norm(e.eps);
+    const double formula =
+        10.0 * std::log10((s * s + 2.0 * re * s * c + e2 * c * c) / (s * s - 2.0 * re * s * c + e2 * c * c));
+    worst_formula = std::fmax(worst_formula, std::fabs(gap - formula));
+    rule_holds += sign_of(gap) == sign_of(re) ? 1 : 0;
+    output_agrees += sign_of(level_gap) == sign_of(gap) ? 1 : 0;
+    weak_agrees += sign_of(e.eps_weak.real()) == sign_of(re) ? 1 : 0;
+    d_resistive += e.d_vh.real() > 0.0 ? 1 : 0;
+    if (sign_of(re) != sign_of(e.rho)) {
+      misses.push_back(note);
+      largest_miss_db = std::fmax(largest_miss_db, std::fabs(level_gap));
+      smallest_miss_db = std::fmin(smallest_miss_db, std::fabs(level_gap));
+      // Where they differ, the reactive product leads and has Re eps's sign.
+      const double resistive = e.y_vh.real() * e.d_vh.real(), reactive = e.y_vh.imag() * e.d_vh.imag();
+      reactive_leads +=
+          (std::fabs(reactive) > std::fabs(resistive) && sign_of(reactive) == sign_of(re)) ? 1 : 0;
+      std::printf(
+          "[wire] tilt rule, MIDI %3d (segment %2d, f1 %7.2f Hz): rho %+.3f, eps %+.4f%+.4fi; the tilt of "
+          "rho's "
+          "sign is %.2f dB quieter (level against the prompt), the aftersound %.2f dB\n",
+          note, seg, plus.f_hz, e.rho, re, e.eps.imag(), std::fabs(level_gap), std::fabs(gap));
+    }
+  }
+  std::printf(
+      "[wire] tilt rule on the stand-in: Re eps's sign the louder tilt on %d of 88 keys (formula to %.1e "
+      "dB); "
+      "rho's sign misses %zu keys, the tilt of rho's sign quieter there by %.3f to %.2f dB\n",
+      rule_holds, worst_formula, misses.size(), smallest_miss_db, largest_miss_db);
+  CHECK(rule_holds == 88);
+  CHECK(output_agrees == 88);
+  CHECK(weak_agrees == 88);
+  CHECK(d_resistive == 88);
+  CHECK(worst_formula < 1e-9);
+  CHECK(misses == std::vector<int>{40, 43, 63, 64, 74, 75, 78, 81, 83, 84, 104, 105});
+  CHECK(reactive_leads == static_cast<int>(misses.size()));
+}
+
+TEST_CASE("where rho's sign and Re eps's differ the engine's aftersound follows Re eps",
+          "[wire][frame][sign]") {
+  // Four keys of the stand-in where the rule of rho's sign fails (the case above), two of each
+  // sign of rho, two of them with |rho| above 0.4: one string, h_f = +-0.05, the aftersound
+  // measured as the C4 case does (the horizontal string's first-mode energy), over a window
+  // where the beat with the prompt has died out. The network is one-way, so the key runs
+  // without it; the proxy output, unheard here.
+  struct Key {
+    int note;
+    double t0, t1;  // the window [s]
+  };
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  const PairBoard pb(d, kFs);
+  for (const Key kk : {Key{40, 3.0, 3.5}, Key{75, 2.0, 2.5}, Key{81, 2.5, 3.0}, Key{83, 2.0, 2.5}}) {
+    double late[2] = {};
+    PairResult pr[2];
+    double rho = 0.0, re_eps = 0.0;
+    for (int t = 0; t < 2; ++t) {
+      const double hf = t == 0 ? 0.05 : -0.05;
+      pm::BridgeKeySpec spec = pm::default_bridge_key(kk.note, kFs);
+      spec.key.unison = 1;
+      spec.key.hammer.horizontal_fraction = hf;
+      spec.fdn = false;
+      spec.output = pm::BridgeKeyOutput::volume_velocity;
+      OwnedKey<double> ok(spec);
+      pm::BridgeKey<double>& key = *ok.key;
+      const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+      pr[t] = pair_analysis(pb, key.segment(), sp, hf, -1);
+      const PairEps e = pair_eps(pb, key.segment(), pr[t].f_hz);
+      rho = e.rho;
+      re_eps = e.eps.real();
+      const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
+      REQUIRE(key.strike_velocity(90));
+      key.process(nullptr, static_cast<int>(kk.t0 * kFs));
+      const int m = static_cast<int>((kk.t1 - kk.t0) * kFs);
+      double e_late = 0.0;
+      for (int k = 0; k < m; ++k) {
+        key.process(nullptr, 1);
+        e_late += first_mode_energy(key.string(0, 1), w1) / m;
+      }
+      late[t] = e_late;
+    }
+    const double measured = 10.0 * std::log10(late[0] / late[1]);
+    const double predicted = 20.0 * std::log10(std::abs(pr[0].amp_after) / std::abs(pr[1].amp_after));
+    std::printf(
+        "[wire] MIDI %d: rho %+.3f, Re eps %+.4f; aftersound h_f = +0.05 vs -0.05 (%.1f-%.1f s): engine "
+        "%+.2f dB, "
+        "pair analysis %+.2f dB\n",
+        kk.note, rho, re_eps, kk.t0, kk.t1, measured, predicted);
+    INFO("MIDI " << kk.note);
+    CHECK(sign_of(rho) != sign_of(re_eps));
+    CHECK(sign_of(measured) == sign_of(re_eps));
+    CHECK(std::fabs(measured) > 0.3);
+    CHECK(std::fabs(measured - predicted) < 1.5);
+  }
+}
+
 // ---------------------------------------------------------------------------------------
 // The output: the board's radiation and the FDN, continuous across f_N
 

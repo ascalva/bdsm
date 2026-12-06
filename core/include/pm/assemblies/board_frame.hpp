@@ -30,14 +30,25 @@
 // its row coefficient times F >= 0): {(hammer, 1), (v-port, +cos theta), (h-port, -sin theta)}.
 //
 // The sign that matters physically is the cross admittance's against the tilt; flipping either
-// one alone is the same as flipping h_f. With rho = Re Y_vh / sqrt(Re Y_vv Re Y_hh) in this
-// frame and the two polarizations' near-degenerate pair at a partial, the slow, horizontal-like
-// mode (the aftersound) has the eigenvector (-eps, 1) in (v, h), eps ~ Y_vh / (Y_vv - Y_hh),
-// whose sign is rho's. The push d = (-cos theta, sin theta) excites it by about
-// sin theta + eps cos theta: a tilt of rho's sign adds to the rocking's share, the other sign
-// cancels part of it. ADR-0002 4.3's lumped pair (rho = +0.3: aftersound -66 dB, rho = -0.3:
-// -57 dB) reads the same way once its w, toward the cap, is turned into this frame's (rho
-// changes sign).
+// one alone is the same as flipping h_f. At a partial the two polarizations form a
+// near-degenerate pair coupled through the segment's 2 x 2 admittance Y (the high-band
+// elements in Y_vv and Y_hh, none in Y_vh). Its eigenvectors in (v, h) are (1, eps) for the
+// prompt (vertical-like) and (-eps, 1) for the aftersound (horizontal-like), with the complex
+//   eps = Y_vh / (lambda_p - Y_hh) ~ Y_vh / (Y_vv - Y_hh)   (lambda_p the prompt's eigenvalue;
+//                                                             the second form to first order).
+// The push d = (-cos theta, sin theta) excites the aftersound by sin theta + eps cos theta and
+// the prompt by cos theta - eps sin theta (up to sign and a common factor), so the aftersound's
+// |.|^2 is sin^2 theta + 2 Re(eps) sin theta cos theta + |eps|^2 cos^2 theta: a tilt of the sign
+// of Re(eps) makes the aftersound louder and the prompt quieter, at every output alike.
+// Re(eps) has the sign of Re Y_vh Re D + Im Y_vh Im D (D = Y_vv - Y_hh, first order): rho's,
+// rho = Re Y_vh / sqrt(Re Y_vv Re Y_hh) (the modal part), only while the resistive product
+// leads. Where the reactive product is larger and of the other sign, the tilt of rho's sign is
+// the quieter one: on the default stand-in (Re D > 0 at every key's f1) on 12 of 88 keys, MIDI
+// 40, 43, 63, 64, 74, 75, 78, 81, 83, 84, 104 and 105, by 0.002 dB (105) to 5.1 dB (43) in the
+// aftersound's level against the prompt (pair analysis); the engine agrees where test_wire
+// measures it (40, 75, 81, 83). ADR-0002 4.3's lumped pair (rho = +0.3: aftersound -66 dB,
+// rho = -0.3: -57 dB) reads the same way once its w, toward the cap, is turned into this
+// frame's (rho changes sign): there Re(eps) has rho's sign.
 //
 // Output. The far-field mics of a board description sit on either side (z > 0: under the board,
 // z < 0: over it); a baffled plate's field on the -z side is the +z side's with the opposite sign.
