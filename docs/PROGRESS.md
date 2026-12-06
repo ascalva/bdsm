@@ -436,6 +436,10 @@ which steps A5 and A7 build and bind.
      channel at the same time applies to that release (the reader has already turned the
      note-on into a note-off at 64). Only mixed scripted and file prefixes reach this case.
 
+---
+
+## M0-M2 review checklist — done (PR #1 merged on 2026-12-01)
+
 1. Read [ADR-0001](adr/0001-numerical-core.md).
    - Read section 9 (23 questions) and the "amended during M1" notes.
    - Read the sections amended during and after the M2 review: 2.1, 2.3, 3.3, 3.4, 5.4, 7
