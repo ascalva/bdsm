@@ -421,7 +421,8 @@ TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sl
   for (int i = 0; i < 40; ++i) cn->key_bottom(30 + i, 0.5, i);  // more than the 24 slots: steals
   cn->process<true>(mics, kBlock, &tel);
   cn->reset();
-  cn->key_bottom(60, 0.4, 0);
+  cn->key_bottom(60, 0.4, 5);
+  cn->process(mics, 0);  // an empty block: the event moves to the next block's start
   cn->process(mics, kBlock);
   g_watch = false;
   CHECK(g_allocs.load() == 0);

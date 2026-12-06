@@ -343,6 +343,39 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   - DESIGN.md L597's M10 table list has no case table (spec map B20); adding one is a
     DESIGN.md change for you to decide.
 
+### Case noise fix: an empty block's events (ADR-0002 step I7) — done on `m3/case`, waiting for review
+
+- **Defect** (found in review): `CaseNoise::process(mics, n)` returned at once for n <= 0,
+  before the end-of-block carry-over that moves the events past a block to offset 0. A queued
+  event kept its offset into the next block: `key_bottom(60, 1.0, 5)`, `process(0)`,
+  `process(400)` sounded from sample 7 instead of 2, after that block's own offset-0 events
+  instead of before them, so the output depended on whether the stream held an empty block.
+  The header's timing rule (an offset >= n takes effect at the next block's start, before its
+  own events) and engine.hpp (a block of n = 0 applies its events at `sample_time()`) both ask
+  for the carry-over. The engine never renders an instrument with n = 0, so only a direct
+  caller could hit it: A5 forwarding an empty block, or the Python binding.
+- **Fix** (`case_noise.hpp`): n <= 0 moves every queued event to offset 0, in order, through
+  the same `carry_over()` as the end of a block; a negative n counts as 0, as in
+  `Engine::process`. The n > 0 path is unchanged, and so is `artifacts/m3-case/case_impacts.wav`
+  (its renderer never passes an empty block).
+- **Tests:** `test_case_noise` "a block of n = 0 applies its events at the next block's start,
+  before its own": key A at offset 9, an empty block (n = 0, then n = −3), key B at offset 0,
+  against A then B at offset 0 of one block, with 24 slots and with 1 slot (B steals A's slot,
+  so the order at one sample is heard: A then B and B then A differ). Before the fix 4 of its
+  26 assertions failed (the four output comparisons); after it all pass.
+  `test_case_noise.py::test_empty_block_applies_its_events_at_the_next_block_start` (the
+  review's reproduction, first sound at sample 2) failed before (796 of 800 samples differ)
+  and passes after. The case T5 in `test_realtime` now also runs an empty block with an event
+  queued. `test_case_noise` 14 cases, 4177 assertions; ctest 200/200, pytest 318 passed + 2
+  skipped; the asan preset (ASan + UBSan) 198/198, with `test_realtime` rerun after the T5
+  change; RealtimeSanitizer with Homebrew clang and `-Werror` 198/198; the double preset
+  198/198; `test_case_noise` and `test_realtime` with GCC 16 and `-Werror`.
+- **Benchmarks** (M2 Pro, release, interleaved A/B builds of `bench_case.cpp`, median of 5,
+  before → after): `BM_CaseBank<float>` 8.917 → 8.920 µs, `<double>` 12.10 → 12.06 µs;
+  `BM_CaseImpact<float>` 23.44 → 23.43 µs, `<double>` 27.06 → 26.50 µs;
+  `BM_CaseChord<float>` 250.3 → 248.6 µs; `BM_CaseIdle` 10.30 → 10.51 ns. Within noise.
+- **Open:** none. **Renders:** none new.
+
 ### Contiguous-mode layout (question 10) — done, merged as d423ea6
 
 `StringLayout<T>` (`core/include/pm/resonators/string_layout.hpp`) stores many
