@@ -1,0 +1,437 @@
+// ADR-0002 step A3 (dampers): review round 3's probes, kept in the suite because they catch
+// mutants the main tests missed.
+// Verification probes for ADR-0002 step A3 (bdd7ca2): what the suite
+// does not exercise.
+//   1. A layout run's unaudited step (the fused 2-port kernel for a string whose only interior
+//      port is its damper, the two-pass 3-port form for hammer + damper) against the per-bank
+//      path, bit for bit, while the commit hook engages and lifts the dashpots (RunSlot::engaged
+//      going 0 -> k -> 0). The suite compares runs only with fixed c and only audited
+//      (test_dampers [elimination]); MiniPiano and the block-size test use per-bank strings.
+//   2. The solver's prediction (phi + Yc e) right after an engagement change, with a
+//      spring-damper junction and with a Hunt-Crossley contact in compression on the damped
+//      string's hammer port: the junction factor and the contact Schur blocks must follow the new
+//      G' and Y'. T3 alone cannot see a stale block (the audit measures the actual motion).
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <random>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/dampers.hpp"
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_layout.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/denormal.hpp"
+
+#include "test_util.hpp"
+
+namespace {
+
+constexpr double kFs = 48000.0;
+
+struct Key {
+  pm::StringPhysics sp;
+  pm::DamperKeySpec dk;
+  double c_full = 0.0;
+};
+Key key(int note, int max_modes) {
+  Key k;
+  k.sp = pm::default_piano_key(note, kFs).strings[0];
+  k.sp.max_modes = max_modes;
+  k.dk = pm::default_piano_damper(note);
+  k.c_full = pm::damper_c_for_t60(k.sp, k.dk.position, k.dk.width_m, k.dk.t60_s);
+  return k;
+}
+
+void board_fill(pm::ModalBank<double>& b, int seed) {
+  std::mt19937 rng(static_cast<unsigned>(seed));
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int n = 0; n < b.modes(); ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+            pm::Status::ok);
+    b.set_mode(n, c);
+    for (int p = 0; p < b.ports(); ++p) b.set_weight(p, n, u(rng));
+  }
+  b.prepare();
+}
+
+enum class Link { none, spring, contact };
+
+/// Strings 0..1: hammer + damper ports (3 bank ports), strings 2..3: the damper port only (2 bank
+/// ports, the fused kernel in a run), each on its own board row; a hammer bank on each 3-port
+/// string's hammer port through `link`. use_layout: the strings are carved from one StringLayout
+/// in cluster order (two runs), else from their own arenas. The commit hook sets c = target[s].
+struct Rig {
+  static constexpr int kS = 4;
+  static constexpr int kNotes[kS] = {43, 55, 48, 60};
+  std::vector<Key> keys;
+  std::unique_ptr<pmtest::OwnedBank<double>> board;
+  std::vector<std::unique_ptr<pmtest::OwnedBank<double>>> hammers;
+  std::unique_ptr<pm::HeapArena> sarena;
+  pm::StringLayout<double> layout;
+  std::vector<std::unique_ptr<pm::CBString<double>>> lstr;
+  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> ostr;
+  std::unique_ptr<pmtest::OwnedCluster<double>> oc;
+  double target[kS] = {};
+
+  Rig(bool use_layout, Link link) {
+    board = std::make_unique<pmtest::OwnedBank<double>>(8, kS, kFs);
+    board_fill(board->bank, 3);
+    int modes_total = 0;
+    for (const int n : kNotes) {
+      keys.push_back(key(n, 24));
+      modes_total += pm::string_mode_count(keys.back().sp, kFs);
+    }
+    if (use_layout) {
+      const pm::StringLayout<double>::Capacity lc{kS, modes_total, 3};
+      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<double>::required_bytes(lc));
+      REQUIRE(layout.init(*sarena, lc) == pm::Status::ok);
+    }
+    const int nl = link == Link::none ? 0 : 2;
+    pm::Cluster<double>::Capacity cap{.banks = 1 + nl,
+                                      .strings = kS,
+                                      .ports = 2 * nl,
+                                      .junctions = link == Link::spring ? nl : 0,
+                                      .contacts = link == Link::contact ? nl : 0,
+                                      .terms = 2 * nl,
+                                      .host_ports = kS};
+    oc = std::make_unique<pmtest::OwnedCluster<double>>(cap, kFs);
+    pm::Cluster<double>& c = oc->cluster;
+    REQUIRE(c.add_bank(&board->bank) == 0);
+    for (int s = 0; s < kS; ++s) {
+      const Key& k = keys[static_cast<std::size_t>(s)];
+      const int modes = pm::string_mode_count(k.sp, kFs);
+      const bool hammer = s < 2;
+      const int interior = hammer ? 2 : 1;
+      pm::CBString<double>* str = nullptr;
+      if (use_layout) {
+        lstr.push_back(std::make_unique<pm::CBString<double>>());
+        str = lstr.back().get();
+        REQUIRE(str->init(layout, modes, interior, kFs) == pm::Status::ok);
+      } else {
+        ostr.push_back(std::make_unique<pmtest::OwnedString<double>>(modes, interior, kFs));
+        str = &ostr.back()->str;
+      }
+      const double pos[2] = {hammer ? 0.125 : k.dk.position, k.dk.position};
+      REQUIRE(pm::configure_cb_string(*str, k.sp,
+                                      std::span<const double>(pos, static_cast<std::size_t>(interior))) ==
+              pm::Status::ok);
+      REQUIRE(pm::configure_damper(*str, k.sp, interior - 1, k.dk, k.c_full) == pm::Status::ok);
+      target[s] = k.c_full;
+      // Strings 1-3 are prepared with their dampers lifted (a key held, or the pedal down, when
+      // the cluster is prepared again), so the second run starts with no engaged dashpot.
+      if (s > 0) {
+        REQUIRE(str->set_dashpot(0.0) == pm::Status::ok);
+        target[s] = 0.0;
+      }
+      REQUIRE(c.add_string(str, 0, s, s % 2 == 0 ? 1.0 : 0.7) == s);
+    }
+    for (int s = 0; s < nl; ++s) {
+      hammers.push_back(std::make_unique<pmtest::OwnedBank<double>>(1, 1, kFs));
+      pm::ModeCoeffs hc;
+      REQUIRE(pm::design_rigid_body(0.009, kFs, hc) == pm::Status::ok);
+      hammers.back()->bank.set_mode(0, hc);
+      hammers.back()->bank.set_weight(0, 0, 1.0);
+      hammers.back()->bank.prepare();
+      const int hb = c.add_bank(&hammers.back()->bank);
+      const pm::Term row[2] = {{c.bank_port(hb, 0), 1.0}, {c.string_port(s, 0), -1.0}};
+      if (link == Link::spring)
+        REQUIRE(c.add_spring_damper(row, 4.0e4, 1.5) == s);
+      else
+        REQUIRE(c.add_contact(row, pm::default_piano_key(kNotes[s], kFs).hammer.felt_law()) == s);
+    }
+    REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.string_runs() == (use_layout ? 2 : 0));
+    c.set_string_commit_hook(&Rig::hook, this);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    for (int n = 0; n < board->bank.modes(); ++n) board->bank.set_state(n, 1e-6 * u(rng), 0.02 * u(rng));
+    for (int s = 0; s < kS; ++s)
+      for (int n = 0; n < str(s).bank().modes(); ++n)
+        str(s).bank().set_state(n, 5e-6 * u(rng), 0.05 * u(rng));
+    c.sync_boundaries();
+    for (int s = 0; s < nl; ++s) {
+      if (link == Link::contact) {
+        c.set_contact_compression(s, -2e-5);
+        hammers[static_cast<std::size_t>(s)]->bank.set_state(0, 0.0, 3.0);  // toward the string
+      } else {
+        hammers[static_cast<std::size_t>(s)]->bank.set_state(0, 0.0, 0.5 * u(rng));
+      }
+    }
+  }
+  pm::Cluster<double>& cl() { return oc->cluster; }
+  pm::CBString<double>& str(int s) {
+    return lstr.empty() ? ostr[static_cast<std::size_t>(s)]->str : *lstr[static_cast<std::size_t>(s)];
+  }
+  static void hook(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<Rig*>(ctx);
+    (void)self->str(s).set_dashpot(self->target[s]);
+  }
+  /// The engagement script: at step k, which strings change c (and to what), staged for the next
+  /// tick; some steps apply at once (an event sample).
+  void script(int k) {
+    const int phase = k / 96;
+    if (k % 96 != 5) return;
+    for (int s = 0; s < kS; ++s) {
+      const double e = ((phase + s) % 3 == 0) ? 0.0 : ((phase + s) % 3 == 1 ? 1.0 : 0.37);
+      target[s] = e * keys[static_cast<std::size_t>(s)].c_full;
+      REQUIRE(cl().stage_string_update(s) == pm::Status::ok);
+    }
+    if (phase % 2 == 1) REQUIRE(cl().apply_host_updates() == pm::Status::ok);  // at once
+  }
+};
+
+}  // namespace
+
+TEST_CASE("Dampers review: a layout run's unaudited step equals the per-bank path across engagement changes",
+          "[dampers][A3][probe][layout]") {
+  pm::DenormalGuard guard;
+  for (const Link link : {Link::none, Link::spring}) {
+    Rig a(true, link), b(false, link);
+    int mismatches = 0, first = -1;
+    double worst = 0.0;
+    int engaged_runs_seen = 0;
+    for (int k = 0; k < 1500; ++k) {
+      a.script(k);
+      b.script(k);
+      const double e = 0.3 * std::sin(0.01 * k);
+      if (link != Link::none) {
+        a.cl().external_string_effort(0, 0, e);
+        b.cl().external_string_effort(0, 0, e);
+      }
+      a.cl().step<false>();
+      b.cl().step<false>();
+      for (int s = 0; s < Rig::kS; ++s) {
+        engaged_runs_seen += a.str(s).dashpot_engaged() ? 1 : 0;
+        for (int n = 0; n < a.str(s).bank().modes(); ++n) {
+          const double dv = std::fabs(a.str(s).bank().velocity(n) - b.str(s).bank().velocity(n));
+          const double dq = std::fabs(a.str(s).bank().position(n) - b.str(s).bank().position(n));
+          if (dv != 0.0 || dq != 0.0) {
+            ++mismatches;
+            if (first < 0) first = k;
+            worst = std::max(worst, dv / (std::fabs(b.str(s).bank().velocity(n)) + 1e-12));
+          }
+        }
+      }
+    }
+    std::printf(
+        "[probe layout] link %d: %d mode mismatches (first at step %d, worst rel %.3g); engaged-string-steps "
+        "%d\n",
+        static_cast<int>(link), mismatches, first, worst, engaged_runs_seen);
+    CHECK(engaged_runs_seen > 0);
+    CHECK(mismatches == 0);
+  }
+}
+
+TEST_CASE(
+    "Dampers review: the service's incremental refresh after engagement changes equals a full prepare()",
+    "[dampers][A3][probe][refresh]") {
+  // A: the commit hook through the host update service (at the tick, or at once). B: the same c
+  // set directly on the strings and the whole cluster re-prepared at the same sample (every host
+  // block, the junction factor and the contact matrices built from scratch). A stale junction
+  // factor or contact block in A shows as a difference; T3 alone would not see it.
+  pm::DenormalGuard guard;
+  for (const bool use_layout : {false, true}) {
+    for (const Link link : {Link::spring, Link::contact}) {
+      Rig a(use_layout, link), b(use_layout, link);
+      b.cl().set_string_commit_hook(nullptr, nullptr);
+      double worst = 0.0, worst_pred = 0.0, worst_t3 = 0.0, prev_gross = 0.0, min_diss = 0.0;
+      int contact_steps = 0, updates_in_contact = 0, updates = 0;
+      for (int k = 0; k < 1500; ++k) {
+        a.script(k);  // stages, or applies at once on odd phases
+        const bool applied_now = k % 96 == 5 && (k / 96) % 2 == 1;
+        const bool tick = a.cl().sample_time() % pm::kControlPeriod == 0 && a.cl().staged_strings() > 0;
+        if (applied_now || tick) {  // B takes the same c at the same sample, by a full prepare()
+          ++updates;
+          const bool in_contact = link == Link::contact && (a.cl().contact_state(0).force > 0.0 ||
+                                                            a.cl().contact_state(1).force > 0.0);
+          if (in_contact) ++updates_in_contact;
+          for (int s = 0; s < Rig::kS; ++s) REQUIRE(b.str(s).set_dashpot(a.target[s]) == pm::Status::ok);
+          REQUIRE(b.cl().prepare() == pm::Status::ok);
+        }
+        if (link == Link::spring) {
+          a.cl().external_string_effort(0, 0, 0.3 * std::sin(0.01 * k));
+          b.cl().external_string_effort(0, 0, 0.3 * std::sin(0.01 * k));
+        }
+        const double e0 = a.cl().energy();
+        a.cl().step<true>();
+        b.cl().step<true>();
+        const double e1 = a.cl().energy();
+        const pm::ClusterAudit& au = a.cl().last_audit();
+        worst_pred = std::max(worst_pred, au.prediction_error);
+        const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+        worst_t3 = std::max(worst_t3, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross, 1e-30}));
+        prev_gross = au.gross_work;
+        min_diss = std::min(min_diss, au.damper_dissipated);
+        if (link == Link::contact && a.cl().contact_state(0).force > 0.0) ++contact_steps;
+        for (int s = 0; s < Rig::kS; ++s) {
+          double sv = 1e-9;
+          for (int n = 0; n < b.str(s).bank().modes(); ++n)
+            sv = std::max(sv, std::fabs(b.str(s).bank().velocity(n)));
+          for (int n = 0; n < b.str(s).bank().modes(); ++n)
+            worst =
+                std::max(worst, std::fabs(a.str(s).bank().velocity(n) - b.str(s).bank().velocity(n)) / sv);
+        }
+        if (link == Link::contact && k % 200 == 199) {  // throw again, both
+          for (Rig* r : {&a, &b})
+            for (int s = 0; s < 2; ++s) {
+              r->cl().set_contact_compression(s, -2e-5);
+              r->hammers[static_cast<std::size_t>(s)]->bank.set_state(0, 0.0, 3.0);
+            }
+        }
+      }
+      std::printf(
+          "[probe refresh] layout %d link %d: service vs full prepare %.3g (relative); prediction %.3g; T3 "
+          "%.3g; "
+          "%d updates, %d in contact; %d contact steps\n",
+          use_layout ? 1 : 0, static_cast<int>(link), worst, worst_pred, worst_t3, updates,
+          updates_in_contact, contact_steps);
+      CHECK(worst < 1e-9);
+      CHECK(worst_pred < 1e-12);
+      CHECK(worst_t3 < 1e-13);
+      CHECK(min_diss >= 0.0);
+      if (link == Link::contact) CHECK(updates_in_contact > 0);
+    }
+  }
+}
+
+TEST_CASE("Dampers review: the placeholder table and damper_c_for_t60's contract are pinned",
+          "[dampers][A3][probe][table]") {
+  // The suite computes every expected c and T60 with these same functions, so a change of the
+  // table or of the c formula passes it. ADR-0002 Q3: position 0.12-0.14 L, width 0.015 m, T60 0.5 s
+  // at A0 to 0.1 s at F6 (geometric, dampers.hpp), no damper from F#6 (B14).
+  const pm::DamperKeySpec a0 = pm::default_piano_damper(21), f6 = pm::default_piano_damper(89);
+  CHECK(a0.has_damper);
+  CHECK(f6.has_damper);
+  CHECK_FALSE(pm::default_piano_damper(90).has_damper);
+  CHECK_FALSE(pm::default_piano_damper(108).has_damper);
+  CHECK(std::fabs(a0.position - 0.12) < 1e-15);
+  CHECK(std::fabs(f6.position - 0.14) < 1e-15);
+  CHECK(a0.width_m == 0.015);
+  CHECK(std::fabs(a0.t60_s - 0.5) < 1e-15);
+  CHECK(std::fabs(f6.t60_s - 0.1) < 1e-15);
+  const pm::DamperKeySpec c3 = pm::default_piano_damper(48);
+  CHECK(std::fabs(c3.t60_s - 0.5 * std::pow(0.2, 27.0 / 68.0)) < 1e-15);
+  CHECK(std::fabs(c3.position - (0.12 + 0.02 * 27.0 / 68.0)) < 1e-15);
+  // damper_c_for_t60: partial 1's per-mode decay sigma_1 + c w_1^2 / (2 m) equals ln(1000) / T60.
+  for (int note = 21; note <= 89; ++note) {
+    const pm::StringPhysics sp = pm::default_piano_key(note, kFs).strings[0];
+    const pm::DamperKeySpec dk = pm::default_piano_damper(note);
+    const double c = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+    const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
+    const double w1 = pm::span_averaged_weight(1, dk.position, 0.5 * dk.width_m / sp.length_m);
+    const double rate = pm::string_mode_decay(sp, 1) + c * w1 * w1 / (2.0 * m);
+    INFO("note " << note);
+    CHECK(std::fabs(rate * dk.t60_s / std::log(1000.0) - 1.0) < 1e-12);
+  }
+}
+
+TEST_CASE("Dampers review: CBString's own step (hybrid_free + apply) runs the dashpot as the cluster does",
+          "[dampers][A3][probe][standalone]") {
+  // The suite steps dashpots only through a Cluster (string_reaction_step + apply_modes);
+  // CBString::apply's own dashpot branch is never run.
+  const Key k = key(48, 24);
+  const int modes = pm::string_mode_count(k.sp, kFs);
+  pmtest::OwnedString<double> a(modes, 2, kFs), b(modes, 2, kFs);
+  const double pos[2] = {0.125, k.dk.position};
+  for (pm::CBString<double>* s : {&a.str, &b.str}) {
+    REQUIRE(pm::configure_cb_string(*s, k.sp, pos) == pm::Status::ok);
+    REQUIRE(pm::configure_damper(*s, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+  }
+  pmtest::OwnedCluster<double> oc(
+      pm::Cluster<double>::Capacity{.banks = 1, .strings = 1, .ports = 1, .host_ports = 1}, kFs);
+  REQUIRE(oc.cluster.add_string(&b.str) == 0);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  std::mt19937 rng(4);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int n = 0; n < modes; ++n) {
+    const double q = 1e-5 * u(rng), v = 0.05 * u(rng);
+    a.str.bank().set_state(n, q, v);
+    b.str.bank().set_state(n, q, v);
+  }
+  int diff = 0;
+  for (int step = 0; step < 400; ++step) {
+    const double e = 0.2 * std::sin(0.05 * step);
+    const double ext[3] = {e, 0.0, 0.0};
+    a.str.bank().free_pass(ext);
+    a.str.hybrid_free();
+    a.str.apply(nullptr, 0.0);  // fixed end: no host, delta = 0
+    oc.cluster.external_string_effort(0, 0, e);
+    oc.cluster.step();
+    for (int n = 0; n < modes; ++n)
+      if (a.str.bank().velocity(n) != b.str.bank().velocity(n)) ++diff;
+  }
+  CHECK(diff == 0);
+}
+
+TEST_CASE(
+    "Dampers review: set_span_port puts psi at the span's centre; add_string takes the damper's engagement",
+    "[dampers][A3][probe][config]") {
+  const Key k = key(60, 16);
+  pmtest::OwnedString<double> os(pm::string_mode_count(k.sp, kFs), 2, kFs);
+  const double pos[2] = {0.125, 0.3};  // port 1 first configured elsewhere
+  REQUIRE(pm::configure_cb_string(os.str, k.sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_damper(os.str, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+  CHECK(os.str.psi(1) == k.dk.position);
+  // A damper whose engagement was set before its string was added.
+  pmtest::OwnedCluster<double> oc(pm::Cluster<double>::Capacity{.banks = 1, .strings = 1, .host_ports = 1},
+                                  kFs);
+  REQUIRE(oc.cluster.add_string(&os.str) == 0);
+  pm::HeapArena arena(pm::DamperDriver<double>::required_bytes(1, 1));
+  pm::DamperDriver<double> drv;
+  REQUIRE(drv.init(arena, oc.cluster, 1, 1) == pm::Status::ok);
+  REQUIRE(drv.set_engagement(0, 0.25) == 0);
+  REQUIRE(drv.add_string(0, 0, &os.str, k.c_full) == pm::Status::ok);
+  CHECK(os.str.dashpot() == 0.25 * k.c_full);
+}
+
+TEST_CASE(
+    "Dampers review: over 32 staged strings, one with hook and value: every hook runs once, the value "
+    "decides its Z",
+    "[dampers][A3][probe][staging]") {
+  // order_staged reads the marks in string order above kSortedStaging (32): kStagedBoth must be
+  // read too. The suite stages at most two strings.
+  constexpr int kN = 40;
+  const Key k = key(72, 8);
+  const int modes = pm::string_mode_count(k.sp, kFs);
+  pmtest::OwnedBank<double> board(6, 2, kFs);
+  board_fill(board.bank, 5);
+  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> strs;
+  pmtest::OwnedCluster<double> oc(pm::Cluster<double>::Capacity{.banks = 1, .strings = kN, .host_ports = 2},
+                                  kFs);
+  REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
+  const double pos[2] = {0.125, k.dk.position};
+  for (int s = 0; s < kN; ++s) {
+    strs.push_back(std::make_unique<pmtest::OwnedString<double>>(modes, 2, kFs));
+    REQUIRE(pm::configure_cb_string(strs.back()->str, k.sp, pos) == pm::Status::ok);
+    REQUIRE(pm::configure_damper(strs.back()->str, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+    REQUIRE(oc.cluster.add_string(&strs.back()->str, 0, s % 2) == s);
+  }
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  struct Ctx {
+    std::vector<std::unique_ptr<pmtest::OwnedString<double>>>* strs;
+    int calls[kN] = {};
+  } ctx{&strs};
+  oc.cluster.set_string_commit_hook(
+      [](void* p, int s) noexcept PM_NONBLOCKING {
+        auto* c = static_cast<Ctx*>(p);
+        (void)(*c->strs)[static_cast<std::size_t>(s)]->str.set_dashpot(0.0);
+        ++c->calls[s];
+      },
+      &ctx);
+  const double z_value = 1.01 * strs[7]->str.Z();
+  for (int s = kN - 1; s >= 0; --s) REQUIRE(oc.cluster.stage_string_update(s) == pm::Status::ok);
+  REQUIRE(oc.cluster.set_string_impedance(7, z_value) == pm::Status::ok);  // hook, then value
+  REQUIRE(oc.cluster.apply_host_updates() == pm::Status::ok);
+  int wrong = 0;
+  for (int s = 0; s < kN; ++s) wrong += ctx.calls[s] == 1 ? 0 : 1;
+  CHECK(wrong == 0);
+  CHECK(strs[7]->str.dashpot() == 0.0);
+  CHECK(strs[7]->str.Z() == z_value);
+  CHECK(oc.cluster.staged_strings() == 0);
+}
