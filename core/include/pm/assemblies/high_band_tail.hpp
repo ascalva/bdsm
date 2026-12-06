@@ -109,15 +109,20 @@ class HighBandTail {
   /// for a small arena.
   Status init(Arena& arena, int channels, double fs, const FdnTailParams& p) noexcept {
     channels_ = 0;
-    const int need = lines_for(channels);
-    if (need == 0 || !fdn::valid_line_count(p.lines) || p.lines < need) return Status::invalid_argument;
-    const int cap = FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+    const int cap = capacity(channels, fs, p);
     if (cap <= 0) return Status::invalid_argument;
     if (const Status s = fdn_.init(arena, cap, fs); s != Status::ok) return s;
     if (const Status s = fdn_.configure(p); s != Status::ok) return s;
     channels_ = channels;
     clear();
     return Status::ok;
+  }
+
+  /// init()'s refusals without an arena or the loss fit (FdnTail::validate): invalid_argument
+  /// where init(arena, channels, fs, p) refuses whatever the arena, else ok (and init builds
+  /// the network in an arena of required_bytes(p.board.modal_density_per_hz, fs)).
+  [[nodiscard]] static Status validate(int channels, double fs, const FdnTailParams& p) noexcept {
+    return capacity(channels, fs, p) > 0 ? FdnTail<T>::validate(p, fs) : Status::invalid_argument;
   }
 
   // ---------------------------------------------------------------- FdnDriveSink
@@ -163,6 +168,14 @@ class HighBandTail {
   }
 
  private:
+  /// The delay capacity init() carves for `channels` channels at fs with p, or 0 for a bad
+  /// count (p.lines short of lines_for(channels)) or density.
+  static int capacity(int channels, double fs, const FdnTailParams& p) noexcept {
+    const int need = lines_for(channels);
+    if (need == 0 || !fdn::valid_line_count(p.lines) || p.lines < need) return 0;
+    return FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+  }
+
   FdnTail<T> fdn_;
   alignas(kCacheLine) T frame_[fdn::kMaxLines] = {};
   T out_[kMics] = {};

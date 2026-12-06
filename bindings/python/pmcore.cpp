@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -352,6 +353,16 @@ class PyBridgeKey {
       if (std::string(field) == "output")
         throw std::invalid_argument("BridgeKey: output \"mics\" needs a board with mics; board=\"" + board +
                                     "\" has none (use output=\"volume\")");
+      if (std::string(field) == "fdn") {
+        // From here the network's parameters are the defaults, so what it refuses is n fs: no set
+        // of 32 delay lines of distinct primes sums to it at any spread (below 2704 samples none).
+        char what[160];
+        std::snprintf(what, sizeof what,
+                      "the FDN tail refuses board=\"%s\" at fs %.0f Hz (n fs = %.0f samples)", board.c_str(),
+                      key.fs, d.modal_density_per_hz * key.fs);
+        throw std::invalid_argument(std::string("BridgeKey: fdn is out of range: ") + what +
+                                    "; fdn=False builds the key without it");
+      }
       throw std::invalid_argument(std::string("BridgeKey: ") + field + " is out of range");
     }
     arena_ = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec, d));
@@ -458,6 +469,11 @@ class PyBridgeKey {
   [[nodiscard]] double fdn_energy() const {
     return locked([](const pm::BridgeKey<T>& k) { return k.fdn_energy(); });
   }
+  [[nodiscard]] double fdn_length_spread() const {
+    return locked([](const pm::BridgeKey<T>& k) {
+      return k.tail().ready() ? k.tail().network().length_spread() : 0.0;
+    });
+  }
   [[nodiscard]] py::tuple fdn_gain() const {
     // Read under the lock (GIL released), build the Python tuple after, with the GIL held.
     const std::pair<double, double> g = locked(
@@ -507,8 +523,9 @@ void bind_bridge_key(py::module_& m, const char* name) {
            "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. board: \"standin\"\n"
            "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
            "proxy; the synthetic board needs it).\n"
-           "fdn: the FDN tail the elements drive. Raises ValueError naming an out-of-range field,\n"
-           "RuntimeError if init fails")
+           "fdn: the FDN tail the elements drive (its 32 delay lines need n fs of at least 2704\n"
+           "samples: the stand-in from about 16.7 kHz). Raises ValueError naming an out-of-range\n"
+           "field (\"fdn\" where the network refuses the board at fs), RuntimeError if init fails")
       .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
       .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
       .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false,
@@ -520,6 +537,9 @@ void bind_bridge_key(py::module_& m, const char* name) {
       .def_property_readonly("high_band_elements", &PyBridgeKey<T>::high_band_elements)
       .def_property_readonly("fdn_lines", &PyBridgeKey<T>::fdn_lines)
       .def_property_readonly("fdn_energy", &PyBridgeKey<T>::fdn_energy)
+      .def_property_readonly("fdn_length_spread", &PyBridgeKey<T>::fdn_length_spread,
+                             "The spread the FDN's line lengths use (0 without the network): 0.5, or the\n"
+                             "smallest wider one on the 0.01 grid with a set of lines for n fs")
       .def_property_readonly("fdn_gain", &PyBridgeKey<T>::fdn_gain);
 }
 

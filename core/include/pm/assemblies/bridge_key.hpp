@@ -53,13 +53,19 @@ enum class BridgeKeyOutput : std::uint8_t {
 };
 
 /// The FDN parameters a BridgeKey starts from: one line per element (32 lines), their lengths
-/// spread over n fs / 32 (1 +- 0.5). The primes near n fs / 32 are too few for +-0.3 at some
-/// totals (6326, the draft board at 48 kHz, among them); +-0.5 finds a set for every total
-/// above 4114 samples (swept 2000-20000 in steps of 7, seeds 1-3), n down to 0.094 at 44.1 kHz.
+/// spread over n fs / 32 (1 +- 0.5), or where 0.5 has no set, the smallest wider spread on the
+/// 0.01 grid that has one (max_length_spread 0.9; FdnTail::length_spread reports it). The
+/// primes near n fs / 32 are too few for +-0.3 at some totals (6326, the draft board at
+/// 48 kHz, among them); +-0.5 finds a set for every total above 4119 samples (every total
+/// 2000-20000, seeds 1-3): on the stand-in (n 0.1617 /Hz) from 25.5 kHz. Below, the spread
+/// widens: 0.58 at 22.05 kHz, 0.55 at 24 kHz, at most 0.75, down to a total of 2704 (16.7 kHz);
+/// the 32 primes from 17 to 163 sum to 2706, so fewer samples have no set (16 kHz: 2588), nor
+/// do 2713 and 2719, and the key is refused there ("fdn").
 [[nodiscard]] inline FdnTailParams bridge_key_fdn_defaults() noexcept {
   FdnTailParams p;
   p.lines = fdn::kMaxLines;
   p.length_spread = 0.5;
+  p.max_length_spread = fdn::kMaxLengthSpread;
   return p;
 }
 
@@ -76,8 +82,10 @@ struct BridgeKeySpec {
   bool high_band = true;
   HighBandRules high_band_rules;
   /// The FDN tail the elements drive (ADR-0002 5.7), with the elements on (none without them):
-  /// needs the description's n, eta and f_N, from which its board fields are taken.
-  /// fdn_params.lines must give every element a line (32 for 32 elements).
+  /// needs the description's n, eta and f_N, from which its board fields are taken
+  /// (network_params). fdn_params.lines must give every element a line (32 for 32 elements),
+  /// and the network must take the rest (FdnTail::validate at the key's fs: a set of line
+  /// lengths for n fs at the spreads fdn_params allows among them).
   bool fdn = true;
   FdnTailParams fdn_params = bridge_key_fdn_defaults();
   HighBandCalibration fdn_calibration;
@@ -133,11 +141,24 @@ class BridgeKey {
     return spec.segment >= 0 ? spec.segment : board_segment_of_note(d, spec.key.midi_note);
   }
 
+  /// The network's parameters on board d: spec.fdn_params with d's n, eta and f_N.
+  [[nodiscard]] static FdnTailParams network_params(const BridgeKeySpec& spec,
+                                                    const BoardDescription& d) noexcept {
+    FdnTailParams p = spec.fdn_params;
+    p.board.modal_density_per_hz = d.modal_density_per_hz;
+    p.board.loss_factor = d.loss_factor;
+    p.board.modal_cutoff_hz = d.band_edge_hz;
+    return p;
+  }
+
   /// The first field init() refuses ("segment", "board", "high_band" when the elements are on
   /// and default_high_band refuses the description or the rules, "fdn" when the network is on
-  /// and the description lacks n, eta or f_N, the elements are off, or fdn_params gives fewer
-  /// lines than elements or a network FdnTail refuses, "output" when it is out of range or the
-  /// mics on a board without mics, or StringKey's names for the key's own fields), or nullptr.
+  /// and the description lacks n, eta or f_N, or the network refuses network_params at the
+  /// key's fs (HighBandTail::validate: fewer lines than elements, no set of line lengths for
+  /// n fs at the spreads fdn_params allows, any other parameter FdnTail::configure refuses),
+  /// "output" when it is out of range or the mics on a board without mics, or StringKey's
+  /// names for the key's own fields), or nullptr: then init() builds the key in an arena of
+  /// required_bytes.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
@@ -150,10 +171,11 @@ class BridgeKey {
       if (ne == 0) return "high_band";
     }
     if (spec.fdn && ne > 0) {
-      if (!(board.loss_factor > 0.0) || !(board.modal_density_per_hz > 0.0) || !(board.band_edge_hz > 0.0) ||
-          !fdn::valid_line_count(spec.fdn_params.lines) ||
-          spec.fdn_params.lines < HighBandTail<T>::lines_for(ne))
+      if (!(board.loss_factor > 0.0) || !(board.modal_density_per_hz > 0.0) || !(board.band_edge_hz > 0.0))
         return "fdn";
+      // The network's own refusals, as HighBandTail::init and FdnTail::configure make them
+      // (no arena, no loss fit; the line-length search runs).
+      if (HighBandTail<T>::validate(ne, spec.key.fs, network_params(spec, board)) != Status::ok) return "fdn";
     }
     if (spec.output != BridgeKeyOutput::mics && spec.output != BridgeKeyOutput::volume_velocity)
       return "output";
@@ -393,11 +415,7 @@ class BridgeKey {
         s != Status::ok)
       return s;
     if (spec.fdn && ne > 0) {
-      FdnTailParams p = spec.fdn_params;
-      p.board.modal_density_per_hz = board.modal_density_per_hz;
-      p.board.loss_factor = board.loss_factor;
-      p.board.modal_cutoff_hz = board.band_edge_hz;
-      if (Status s = tail_.init(arena, ne, fs, p); s != Status::ok) return s;
+      if (Status s = tail_.init(arena, ne, fs, network_params(spec, board)); s != Status::ok) return s;
       for (int j = 0; j < kMics; ++j)
         fdn_gain_[j] =
             high_band_mic_gain(board, j, tail_.network().modal_density_per_hz(), spec.fdn_calibration);

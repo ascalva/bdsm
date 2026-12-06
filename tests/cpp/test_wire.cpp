@@ -794,6 +794,177 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   CHECK(strike_peak(*k.key, n) > 0.0);
 }
 
+namespace {
+
+/// What a key spec gets on board d: the field invalid_field names, required_bytes, and init's
+/// status in an arena with room for the key and its network whatever required_bytes says (so
+/// that init's own refusal shows, not the arena's); the network's lines and total delay.
+struct KeyBuild {
+  std::string field;
+  std::size_t bytes = 0;
+  pm::Status status = pm::Status::ok;
+  bool ready = false;
+  int lines = 0;
+  int total = 0;
+  double spread = 0.0;    ///< the spread its line lengths use
+  std::vector<int> lens;  ///< its line lengths
+};
+
+template <class T>
+KeyBuild build_key(const pm::BridgeKeySpec& spec, const pm::BoardDescription& d) {
+  KeyBuild b;
+  b.field = field_name(pm::BridgeKey<T>::invalid_field(spec, d));
+  b.bytes = pm::BridgeKey<T>::required_bytes(spec, d);
+  pm::BridgeKeySpec bare = spec;
+  bare.fdn = false;
+  const std::size_t room =
+      std::max(b.bytes, pm::BridgeKey<T>::required_bytes(bare, d) +
+                            pm::HighBandTail<T>::required_bytes(d.modal_density_per_hz, spec.key.fs) + 4096);
+  pm::HeapArena arena(room);
+  auto key = std::make_unique<pm::BridgeKey<T>>();
+  b.status = key->init(arena, spec, d);
+  b.ready = key->ready();
+  if (b.ready && key->tail().ready()) {
+    const pm::FdnTail<T>& net = key->tail().network();
+    b.lines = net.lines();
+    b.total = net.total_delay();
+    b.spread = net.length_spread();
+    for (int i = 0; i < b.lines; ++i) b.lens.push_back(net.line_length(i));
+  }
+  return b;
+}
+
+}  // namespace
+
+TEST_CASE("the default key builds at 22.05 and 24 kHz; invalid_field names fdn where init refuses it",
+          "[wire][fdn]") {
+  // bridge_key_fdn_defaults() asked for 32 lines at spread 0.5, which has a set of 32 distinct
+  // primes summing to n fs at no total below 4108 samples and at every total from 4120: on the
+  // stand-in (n 0.1617 /Hz) from about 25.5 kHz.
+  // At 22.05 and 24 kHz invalid_field passed the default spec, required_bytes sized it and init
+  // refused it (FdnTail::configure), so pmcore raised RuntimeError, not ValueError. The same
+  // held for any fdn_params FdnTail refuses. The contract: invalid_field names the field init
+  // refuses, or nullptr, and then required_bytes sizes the key and init builds it.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  auto contract = [&](const pm::BridgeKeySpec& spec, const char* what) {
+    const KeyBuild f = build_key<float>(spec, d);
+    const KeyBuild g = build_key<double>(spec, d);
+    std::printf(
+        "[wire] %s at %.0f Hz: invalid_field %s, required_bytes %zu, init %d; network %d lines, "
+        "total %d (n fs %.1f), spread %.2f\n",
+        what, spec.key.fs, f.field.c_str(), f.bytes, static_cast<int>(f.status), f.lines, f.total,
+        d.modal_density_per_hz * spec.key.fs, f.spread);
+    for (const KeyBuild& b : {f, g}) {
+      INFO(what << " at " << spec.key.fs << " Hz: invalid_field " << b.field << ", required_bytes " << b.bytes
+                << ", init " << static_cast<int>(b.status));
+      CHECK((b.field == "(none)") == (b.bytes > 0));
+      CHECK((b.field == "(none)") == (b.status == pm::Status::ok));
+      CHECK(b.ready == (b.status == pm::Status::ok));
+      CHECK((b.status == pm::Status::ok || b.status == pm::Status::invalid_argument));
+    }
+    CHECK(f.field == g.field);
+    CHECK(f.total == g.total);
+    CHECK(f.spread == g.spread);
+    CHECK(f.lens == g.lens);
+    return f;
+  };
+  // The default key at the usual rates: it builds, its 32-line network at n fs. Its lengths
+  // are fdn::line_lengths' at spread 0.5 where 0.5 has a set (from 25.5 kHz on the stand-in:
+  // the network as before), else at the first wider spread on the 0.01 grid that has one.
+  for (const double fs : {22050.0, 24000.0, 32000.0, 44100.0, 48000.0, 96000.0}) {
+    const KeyBuild b = contract(pm::default_bridge_key(60, fs), "the default key");
+    CHECK(b.field == "(none)");
+    CHECK(b.status == pm::Status::ok);
+    CHECK(b.lines == 32);
+    const int total = static_cast<int>(std::lround(d.modal_density_per_hz * fs));
+    CHECK(std::abs(b.total - total) <= pm::fdn::kLengthSlack);
+    double want = -1.0;
+    std::vector<int> m(32);
+    for (int k = 0; k <= 40 && want < 0.0; ++k) {
+      const double s =
+          k == 0 ? 0.5 : std::min(0.5 + k * pm::fdn::kLengthSpreadStep, pm::fdn::kMaxLengthSpread);
+      if (pm::fdn::line_lengths(total, s, 1, std::span<int>(m)) == pm::Status::ok) want = s;
+    }
+    INFO(fs << " Hz: spread " << b.spread << ", the grid's first " << want);
+    CHECK(b.spread == want);
+    CHECK(b.lens == m);
+    if (fs == 22050.0) CHECK(std::fabs(b.spread - 0.58) < 1e-12);
+    if (fs == 24000.0) CHECK(std::fabs(b.spread - 0.55) < 1e-12);
+    if (fs >= 32000.0) CHECK(b.spread == 0.5);
+  }
+  // 16 kHz: n fs = 2588 samples, below the 2704 that the 32 smallest primes from 17 reach to
+  // the slack (their sum is 2706), so no spread has a set: the key is refused naming "fdn",
+  // and builds without the network.
+  {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 16000.0);
+    CHECK(contract(spec, "the default key").field == "fdn");
+    spec.fdn = false;
+    const KeyBuild b = contract(spec, "the key without its network");
+    CHECK(b.status == pm::Status::ok);
+    CHECK(b.lines == 0);
+  }
+  // At 22.05 kHz with the spread held at 0.5 (max_length_spread 0): no set, named "fdn".
+  {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 22050.0);
+    spec.fdn_params.max_length_spread = 0.0;
+    CHECK(contract(spec, "spread 0.5 held").field == "fdn");
+  }
+  // Network parameters FdnTail refuses, at 48 kHz: each one names "fdn".
+  for (int c = 0; c < 6; ++c) {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+    pm::FdnTailParams& p = spec.fdn_params;
+    const char* what = "";
+    switch (c) {
+      case 0:
+        p.length_spread = 0.95;
+        what = "length_spread 0.95";
+        break;
+      case 1:
+        p.sections = pm::fdn::kMaxSections + 1;
+        what = "sections 13";
+        break;
+      case 2:
+        p.fit_tolerance = 0.0;
+        what = "fit_tolerance 0";
+        break;
+      case 3:
+        p.floor_hz = 0.5 * kFs;
+        what = "floor_hz at Nyquist";
+        break;
+      case 4:
+        p.fit_hi_hz = 500.0;
+        what = "fit_hi_hz below the band's low edge";
+        break;
+      default:
+        p.fit_lo_hz = 1e-320;  // w_lo = 2 pi f / fs rounds to 0: the fit refuses
+        what = "fit_lo_hz 1e-320";
+        break;
+    }
+    CHECK(contract(spec, what).field == "fdn");
+  }
+  // At 22.05 kHz the key rings through its network and keeps the combined audit.
+  {
+    const double fs = 22050.0;
+    OwnedKey<double> k(pm::default_bridge_key(60, fs));
+    REQUIRE(k.key->tail().ready());
+    REQUIRE(k.key->strike_velocity(90.0));
+    const int n = static_cast<int>(0.15 * fs);
+    std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
+    k.key->process<true>(o0.data(), o1.data(), n);
+    double peak = 0.0;
+    for (int i = 0; i < n; ++i)
+      peak = std::fmax(peak, std::fmax(std::fabs(static_cast<double>(o0[static_cast<std::size_t>(i)])),
+                                       std::fabs(static_cast<double>(o1[static_cast<std::size_t>(i)]))));
+    std::printf(
+        "[wire] the default key at 22.05 kHz: peak %.3g, worst combined balance %.2e, FDN energy %.3g J\n",
+        peak, k.key->max_balance_error(), k.key->fdn_energy());
+    CHECK(peak > 0.0);
+    CHECK(k.key->max_balance_error() < 1e-9);
+    CHECK(k.key->fdn_energy() > 0.0);
+  }
+}
+
 TEST_CASE("radiate() is the far field of the step's mean acceleration and velocity", "[wire][output]") {
   // ADR-0002 B22 (bridge.hpp): p_j = sum_n ra_jn (v+_n - v_n) fs + rv_jn (v+_n + v_n) / 2, v+ this
   // step's modal velocities and v the previous step's (0 after init or reset_radiation). The

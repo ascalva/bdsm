@@ -247,3 +247,33 @@ def test_a_board_without_mics_refuses_the_mics_output() -> None:
         key = cls(spec, board="synthetic", output="volume")
         assert key.strike_velocity(90)
         assert np.max(np.abs(key.render(int(0.2 * FS))["out"])) > 0.0
+
+
+def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
+    """The default key's network asked for 32 delay lines at spread 0.5, which has no set of
+    lengths for the stand-in's n fs below 25.5 kHz: at 22.05 and 24 kHz the spec passed
+    invalid_field and init refused it, so pmcore raised RuntimeError. Such a key builds, its
+    lengths at the first wider spread on the 0.01 grid that has a set (0.58, 0.55), and sounds;
+    from 32 kHz up the spread stays 0.5. At 16 kHz (n fs = 2588 samples, below the 2706 that
+    the 32 primes from 17 sum to) no spread has a set: the key is refused naming the network
+    (ValueError), and builds without it (fdn=False)."""
+    b = pmcore.board_standin(pmcore.default_board_standin())
+    for fs, spread in ((22050.0, 0.58), (24000.0, 0.55), (32000.0, 0.5), (48000.0, 0.5)):
+        for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+            key = cls(pmcore.default_bridge_key(60, fs))
+            assert key.fdn_lines == 32
+            assert key.fdn_length_spread == pytest.approx(spread, abs=1e-12)
+            assert key.strike_velocity(90)
+            out = key.render(int(0.2 * fs))["out"]
+            assert np.max(np.abs(out)) > 0.0
+            assert key.fdn_energy > 0.0
+    spec = pmcore.default_bridge_key(60, 16000.0)
+    assert round(b["modal_density_per_hz"] * 16000.0) == 2588
+    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        with pytest.raises(ValueError, match=r"fdn is out of range.*2588 samples.*fdn=False"):
+            cls(spec)
+        key = cls(spec, fdn=False)
+        assert key.fdn_lines == 0
+        assert key.fdn_length_spread == 0.0
+        assert key.strike_velocity(90)
+        assert np.max(np.abs(key.render(int(0.2 * 16000.0))["out"])) > 0.0
