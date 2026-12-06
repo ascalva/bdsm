@@ -32,12 +32,26 @@ STRIKE_AT_S = 0.01
 
 
 def take(
-    note: int, velocity: int, seconds: float, fs: int, hq: bool = False
+    note: int,
+    velocity: int,
+    seconds: float,
+    fs: int,
+    hq: bool = False,
+    substeps: int = 0,
+    hammer_width_m: float | None = None,
 ) -> tuple[np.ndarray, dict]:
+    """One strike of a single-string key. substeps: the hammer contact's sub-steps per sample
+    (ADR-0002 section 6; 0 the host rate). hammer_width_m: overrides the table's hammer width
+    (0: the point contact of M2)."""
+    assembly: dict = {"type": "string_key", "note": note, "unison": 1}
+    if substeps:
+        assembly["substeps"] = substeps
+    if hammer_width_m is not None:
+        assembly["hammer"] = {"width_m": hammer_width_m}
     scene = {
         "schema": "pm-scene/1",
         "name": f"note{note}_v{velocity}",
-        "assembly": {"type": "string_key", "note": note, "unison": 1},
+        "assembly": assembly,
         "events": [{"time_s": STRIKE_AT_S, "type": "strike", "velocity": velocity}],
         "render": {"duration_s": seconds, "channels": 1},
     }
@@ -59,14 +73,22 @@ def concatenate(takes: list[np.ndarray], fs: int, fade_s: float = 0.05) -> np.nd
 BANDS_HZ = (250, 500, 1000, 2000, 4000, 8000, 12000, 16000)
 
 
-def aliasing_comparison(note: int, velocity: int, fs: int, seconds: float = 0.5) -> dict:
+def aliasing_comparison(
+    note: int,
+    velocity: int,
+    fs: int,
+    seconds: float = 0.5,
+    substeps: int = 0,
+    hammer_width_m: float | None = None,
+) -> dict:
     """Render at fs and at 2 fs (decimated): how much does the contact discretization move
     the result? Band levels (Welch) are the meaningful measure; the waveform difference
-    also counts tiny coupled-frequency phase drift."""
+    also counts tiny coupled-frequency phase drift. substeps: the fs render's sub-steps
+    (ADR-0002 section 6; the 2 fs render stays at its own rate); hammer_width_m as take()."""
     from scipy import signal
 
-    x1, t1 = take(note, velocity, seconds, fs)
-    x2, t2 = take(note, velocity, seconds, fs, hq=True)
+    x1, t1 = take(note, velocity, seconds, fs, substeps=substeps, hammer_width_m=hammer_width_m)
+    x2, t2 = take(note, velocity, seconds, fs, hq=True, hammer_width_m=hammer_width_m)
     n = min(len(x1), len(x2))
     x1, x2 = x1[:n], x2[:n]
     f, p1 = signal.welch(x1, fs=fs, nperseg=4096)

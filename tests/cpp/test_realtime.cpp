@@ -24,6 +24,7 @@
 #include "pm/assemblies/case_bank.hpp"
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/control/control_layer.hpp"
@@ -412,6 +413,57 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   CHECK(peak_force[0] > 0.0f);  // both strikes reached the strings
   CHECK(peak_force[1] > 0.0f);
   CHECK(unwritten_blocks == 0);  // every tap was written on every sample of every block
+}
+
+// Sub-stepped keys (ADR-0002 section 6, step A6): idle maps, runs, reruns with warm starts,
+// superposition, restrikes in contact, the audit, and a chord of sub-stepped and host-rate keys
+// on one two-axis bridge whose passes re-solve the host-rate contacts.
+TEST_CASE("T5 no allocation in sub-stepped keys and chords", "[rt][T5][substep]") {
+  const double fs = 48000.0;
+  pm::StringKeySpec spec = pm::default_piano_key(96, fs);
+  spec.unison = 3;
+  spec.substeps = 4;
+  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  pm::KeyChordSpec cs;
+  cs.fs = fs;
+  cs.keys = 3;
+  const int notes[3] = {84, 96, 103};
+  for (int k = 0; k < 3; ++k) {
+    cs.key[k] = pm::default_piano_key(notes[k], fs);
+    cs.key[k].substeps = k == 0 ? 0 : 3;
+    cs.segment[k] = 14;  // one segment: the passes re-solve the host-rate key's contacts
+  }
+  pm::HeapArena chord_arena(pm::KeyChord<pm::sample_t>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<pm::sample_t>>();
+  REQUIRE(chord->init(chord_arena, cs) == pm::Status::ok);
+  float out[48];
+  float force[48];
+  const pm::KeyTelemetry tel{.force = force};
+  g_allocs = 0;
+  g_watch = true;
+  key->strike_velocity(127.0);
+  for (int b = 0; b < 400; ++b) {
+    if (b == 1) key->strike_velocity(90.0);  // a restrike in contact
+    if (b == 200) key->strike_velocity(127.0);
+    if (b % 2 == 0)
+      key->process<false>(out, 48, &tel);
+    else
+      key->process<true>(out, 48, &tel);
+  }
+  for (int k = 0; k < 3; ++k) chord->strike_velocity(k, 127.0);
+  for (int b = 0; b < 200; ++b) {
+    if (b % 2 == 0)
+      chord->process<false>(out, 48);
+    else
+      chord->process<true>(out, 48);
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(key->cluster().substep_group(0).runs() > 0);
+  CHECK(chord->group(1).runs() > 0);
+  CHECK(chord->cluster().substep_max_solves() > 1);
 }
 
 // The control layer on the audio thread's path (M3 I2): process() with every MIDI kind the

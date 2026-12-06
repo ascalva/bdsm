@@ -8,8 +8,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/rt/arena.hpp"
 
 namespace {
@@ -73,13 +76,20 @@ TEST_CASE("Sub-stepping: K = 1 renders ADR-0001's step", "[substep][identity]") 
   for (int unison : {1, 3}) {
     Key<double> a = make_key<double>(top_key(96, 48000.0, unison, 0));
     Key<double> b = make_key<double>(top_key(96, 48000.0, unison, 1));
-    const std::vector<float> ya = render(*a.key, 4800, 127.0);
-    const std::vector<float> yb = render(*b.key, 4800, 127.0);
+    REQUIRE(a.key->strike_velocity(127.0));
+    REQUIRE(b.key->strike_velocity(127.0));
     double worst = 0.0;
-    for (std::size_t k = 0; k < ya.size(); ++k)
-      worst = std::max(worst, std::fabs(static_cast<double>(ya[k]) - static_cast<double>(yb[k])));
-    INFO("unison " << unison << " worst " << worst << " of peak " << peak(ya));
-    CHECK(worst <= 1e-12 * peak(ya) + 1e-7 * peak(ya));  // float output: the cast's rounding
+    double pk = 0.0;
+    float out = 0.0f;
+    for (int n = 0; n < 4800; ++n) {  // the board's velocity in double, the output before its cast
+      a.key->process(&out, 1);
+      b.key->process(&out, 1);
+      const double va = a.key->board().flow_end(0);
+      pk = std::max(pk, std::fabs(va));
+      worst = std::max(worst, std::fabs(va - b.key->board().flow_end(0)));
+    }
+    INFO("unison " << unison << " worst " << worst << " of peak " << pk);
+    CHECK(worst <= 1e-12 * pk);
     CHECK(a.key->newton_failures() == 0);
     CHECK(b.key->newton_failures() == 0);
   }
@@ -102,6 +112,46 @@ TEST_CASE("Sub-stepping: per-step power balance, passes and failures (T3)", "[su
       }
     }
   }
+}
+
+// ADR-0002 9.4's T3 matrix on the M2 key: C6-C8, unison 1-3, velocities 10, 64 and 127, felt
+// lambda 0.1 and 1 s/m, K = 2, 5 and 8, at 44.1 and 96 kHz, the onset at four phases of the host
+// step (the throw's gap of two host samples plus 0, 1/4, 1/2 or 3/4 of one): per-step balance
+// below 1e-9, no failure, at most P_max runs.
+TEST_CASE("Sub-stepping: the T3 matrix", "[substep][energy][T3]") {
+  double worst = 0.0;
+  int max_runs = 0;
+  int configs = 0;
+  for (double fs : {44100.0, 96000.0})
+    for (int note : {84, 96, 108})
+      for (int unison : {1, 2, 3})
+        for (double velocity : {10.0, 64.0, 127.0})
+          for (double lambda : {0.1, 1.0})
+            for (int K : {2, 5, 8}) {
+              pm::StringKeySpec spec = top_key(note, fs, unison, K);
+              spec.hammer.felt_lambda_s_m = lambda;
+              Key<double> k = make_key<double>(spec);
+              REQUIRE(k.key->strike_velocity(velocity));
+              const double v = spec.hammer.speed_for_velocity(velocity);
+              const double phase = 0.25 * (configs % 4);
+              for (int i = 0; i < unison; ++i)  // the onset moved within the host step
+                k.key->contact_cluster().set_contact_compression(k.key->contact_id(i),
+                                                                 -(2.0 + phase) * v / fs);
+              std::vector<float> y(static_cast<std::size_t>(fs / 50));
+              k.key->process<true>(y.data(), static_cast<int>(y.size()));
+              const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+              INFO("fs " << fs << " note " << note << " unison " << unison << " velocity " << velocity
+                         << " lambda " << lambda << " K " << K << " balance " << k.key->max_balance_error());
+              CHECK(k.key->max_balance_error() < 1e-9);
+              CHECK(k.key->newton_failures() == 0);
+              CHECK(g.max_runs() <= pm::SubstepGroup<double>::kMaxPasses);
+              CHECK(g.active_steps() > 0);
+              worst = std::max(worst, k.key->max_balance_error());
+              max_runs = std::max(max_runs, g.max_runs());
+              ++configs;
+            }
+  INFO(configs << " configurations: worst balance " << worst << ", at most " << max_runs << " runs");
+  CHECK(configs == 324);
 }
 
 // The slow equation at the committed motion, every host step, idle or in contact (ADR-0002 6.2):
@@ -260,37 +310,183 @@ TEST_CASE("Sub-stepping: a capped inner solve is counted and stays passive", "[s
   CHECK(rise <= 1e-12);
 }
 
-// The contact pulse against the same key at the single rate K fs (ADR-0002 9.4): the force at each
-// host node (the last sub-step's) within 1e-4 of the peak.
+// The contact pulse against the same key at the single rate K fs (ADR-0002 9.4): the step-mean
+// force of each host step (the telemetry of a sub-stepped key) against the mean of the K samples
+// of the single-rate key within 1e-4 of the peak, and the contact's duration to a sub-step (6.8:
+// K = 2 reproduces the 96 kHz contact; PROGRESS "Contact aliasing": 1.094 ms).
 TEST_CASE("Sub-stepping: the contact pulse matches the single rate at K fs", "[substep][pulse]") {
   for (int K : {2, 4}) {
     pm::StringKeySpec fast = top_key(96, 48000.0 * K, 1, 0);
     pm::StringKeySpec sub = top_key(96, 48000.0, 1, K);
-    // The same strings (the host rate's mode set) and the same throw gap in time.
-    for (auto& s : fast.strings) s.max_freq_hz = sub.strings[0].max_freq_hz;
+    fast.hammer.width_m = sub.hammer.width_m = 0.0;  // M2's point contact
     Key<double> a = make_key<double>(fast);
     Key<double> b = make_key<double>(sub);
     REQUIRE(a.key->strike(6.0));
     REQUIRE(b.key->strike(6.0));
     a.key->contact_cluster().set_contact_compression(a.key->contact_id(0),
                                                      -2.0 * 6.0 / 48000.0);  // the host's gap
-
     std::vector<float> fa(static_cast<std::size_t>(240 * K)), fb(240);
     std::vector<float> ya(fa.size()), yb(fb.size());
     pm::KeyTelemetry ta;
     ta.force = fa.data();
-    pm::KeyTelemetry tb;
-    tb.force = fb.data();
     a.key->process(ya.data(), static_cast<int>(fa.size()), &ta);
-    b.key->process(yb.data(), static_cast<int>(fb.size()), &tb);
+    const pm::SubstepGroup<double>& g = b.key->cluster().substep_group(0);
+    pm::KeyTelemetry tb;
+    int on_substeps = 0;
+    for (std::size_t n = 0; n < fb.size(); ++n) {
+      tb.force = fb.data() + n;
+      b.key->process(yb.data() + n, 1, &tb);
+      on_substeps += g.contact_substeps(0);
+    }
+    int on_samples = 0;
+    for (float f : fa) on_samples += f != 0.0f ? 1 : 0;
     double pk = 0.0;
     double worst = 0.0;
     for (std::size_t n = 0; n < fb.size(); ++n) {
+      double mean = 0.0;
+      for (int j = 0; j < K; ++j)
+        mean += static_cast<double>(fa[n * static_cast<std::size_t>(K) + static_cast<std::size_t>(j)]);
+      mean /= K;
       pk = std::max(pk, static_cast<double>(fb[n]));
-      worst = std::max(worst, std::fabs(static_cast<double>(fb[n]) - static_cast<double>(fa[n * K + K - 1])));
+      worst = std::max(worst, std::fabs(static_cast<double>(fb[n]) - mean));
     }
-    INFO("K " << K << " peak " << pk << " worst " << worst);
+    INFO("K " << K << " peak " << pk << " worst " << worst << " contact " << on_substeps
+              << " sub-steps against " << on_samples << " samples at K fs");
     CHECK(pk > 50.0);
     CHECK(worst <= 1e-4 * pk);
+    CHECK(std::abs(on_substeps - on_samples) <= 1);
   }
+}
+
+// The selection table's rule (ADR-0002 6.7, 9.4 "Selection"): at every table rate and tolerance,
+// each key's K is the least whose stored e(K) is within e_tol (or K_max), and the rule's edges.
+TEST_CASE("Sub-stepping: the selection rule over the measured table", "[substep][selection]") {
+  for (int r = 0; r < pm::kSubstepTableRates; ++r) {
+    const double fs = pm::kSubstepTableRatesHz[r];
+    for (double tol : {0.25, 0.5, 1.0, 2.0}) {
+      for (int note = 21; note <= 108; ++note) {
+        const int K = pm::substep_count(note, fs, tol);
+        REQUIRE(K >= 1);
+        REQUIRE(K <= pm::kSubstepTableKMax);
+        const double e1 = pm::substep_error_db(note, fs, 1);
+        REQUIRE(!std::isnan(e1));  // every key is measured at K = 1
+        const double e = pm::substep_error_db(note, fs, K);
+        if (std::isnan(e)) {  // e(1) alone: below the floor
+          CHECK(e1 <= pm::kSubstepTableFloorDb);
+          CHECK(K == (e1 <= tol ? 1 : pm::kSubstepTableKMax));
+          continue;
+        }
+        if (K < pm::kSubstepTableKMax) CHECK(e <= tol);
+        for (int k = 1; k < K; ++k) CHECK(pm::substep_error_db(note, fs, k) > tol);
+      }
+    }
+  }
+  // At 48 kHz and 1 dB the top keys are sub-stepped (ADR-0002 6.7: A7 needed K = 5).
+  CHECK(pm::substep_count(105, 48000.0) >= 3);
+  CHECK(pm::substep_count(108, 48000.0) >= 2);
+  // Outside the table: the nearest rate's sub-step rate is kept.
+  CHECK(pm::substep_count(105, 24000.0) >= pm::substep_count(105, 48000.0));
+  CHECK(pm::substep_count(105, 192000.0) <= pm::substep_count(105, 96000.0));
+  CHECK(pm::substep_count(20, 48000.0) == 1);
+  CHECK(std::isnan(pm::substep_error_db(105, 22050.0, 1)));
+}
+
+// The M3 key on the two-axis bridge (stand-in board, high-band elements, FDN): sub-stepped at
+// K = 3 its combined balance (cluster and FDN) holds per step, with no failures, at 44.1-96 kHz.
+TEST_CASE("Sub-stepping: the two-axis bridge key", "[substep][bridge]") {
+  for (double fs : {44100.0, 96000.0}) {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(100, fs);
+    spec.key.substeps = 3;
+    pm::HeapArena arena(pm::BridgeKey<double>::required_bytes(spec));
+    auto key = std::make_unique<pm::BridgeKey<double>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    REQUIRE(key->strike_velocity(127.0));
+    std::vector<float> y(static_cast<std::size_t>(fs / 20));
+    key->process<true>(y.data(), static_cast<int>(y.size()));
+    const pm::SubstepGroup<double>& g = key->cluster().substep_group(0);
+    INFO("fs " << fs << " balance " << key->max_balance_error() << " runs " << g.runs() << " max runs "
+               << g.max_runs());
+    CHECK(key->max_balance_error() < 1e-9);
+    CHECK(key->newton_failures() == 0);
+    CHECK(g.active_steps() > 10);
+    CHECK(peak(y) > 0.0);
+  }
+}
+
+// Chords and clusters on one segment, host-rate keys in contact on the same segment, the
+// 32-row coupled host (ADR-0002 9.4, T3): every key struck ff at once, then restruck in contact.
+TEST_CASE("Sub-stepping: chords on one two-axis bridge", "[substep][chord]") {
+  struct Case {
+    int notes[6];
+    int substeps[6];
+    int segment;  // -1: each key on its own segment
+  };
+  const Case cases[] = {
+      {{96, 100, 103, 108, 0, 0}, {3, 3, 3, 4, 0, 0}, -1},   // a top-octave chord on its segments
+      {{96, 97, 98, 99, 100, 101}, {2, 3, 4, 5, 6, 8}, 14},  // a cluster on one segment, K = 2-8
+      {{84, 91, 96, 103, 0, 0}, {0, 0, 3, 4, 0, 0}, 13},     // host-rate keys in contact on the same segment
+  };
+  for (const Case& c : cases) {
+    pm::KeyChordSpec cs;
+    cs.fs = 48000.0;
+    while (cs.keys < 6 && c.notes[cs.keys] != 0) {
+      const int k = cs.keys++;
+      cs.key[k] = pm::default_piano_key(c.notes[k], cs.fs);
+      cs.key[k].substeps = c.substeps[k];
+      cs.segment[k] = c.segment;
+    }
+    auto chord = std::make_unique<pm::KeyChord<double>>();
+    pm::HeapArena arena(pm::KeyChord<double>::required_bytes(cs));
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    for (int k = 0; k < cs.keys; ++k) REQUIRE(chord->strike_velocity(k, 127.0));
+    std::vector<float> y(2400);
+    chord->process<true>(y.data(), 30);
+    for (int k = 0; k < cs.keys; ++k) REQUIRE(chord->strike(k, 50.0));  // restruck in contact
+    chord->process<true>(y.data() + 30, 2370);
+    int max_runs = 0;
+    for (int k = 0; k < cs.keys; ++k)
+      if (cs.key[k].substeps > 0) max_runs = std::max(max_runs, chord->group(k).max_runs());
+    INFO("keys " << cs.keys << " segment " << c.segment << " balance " << chord->max_balance_error()
+                 << " max runs " << max_runs << " max solves " << chord->cluster().substep_max_solves());
+    CHECK(chord->max_balance_error() < 1e-9);
+    CHECK(chord->newton_failures() == 0);
+    CHECK(max_runs <= pm::SubstepGroup<double>::kMaxPasses);
+    CHECK(max_runs >= 1);
+  }
+}
+
+// The audio path in float (BM_TopChordFF's chord): the ten top keys at the selection table's K
+// on one board, struck ff together every 24 ms while the strings ring, 30 times. Float rounding
+// moves the solved flow from run to run, so the passes are judged at the banks' precision
+// (substep_accepted): no failures, and the runs stay within P_max.
+TEST_CASE("Sub-stepping: a float chord of the top keys, restruck while ringing", "[substep][chord][float]") {
+  pm::KeyChordSpec cs;
+  cs.fs = 48000.0;
+  cs.keys = 10;
+  for (int k = 0; k < cs.keys; ++k) {
+    cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
+    const int K = pm::substep_count(108 - k, cs.fs);
+    cs.key[k].substeps = K >= 2 ? K : 0;
+  }
+  auto chord = std::make_unique<pm::KeyChord<float>>();
+  pm::HeapArena arena(pm::KeyChord<float>::required_bytes(cs));
+  REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+  std::vector<float> y(1152);
+  for (int it = 0; it < 30; ++it) {
+    for (int k = 0; k < cs.keys; ++k) REQUIRE(chord->strike_velocity(k, 127.0));
+    chord->process(y.data(), 1152);
+  }
+  std::uint64_t runs = 0;
+  std::uint64_t steps = 0;
+  int max_runs = 0;
+  for (int k = 0; k < cs.keys; ++k) {
+    runs += chord->group(k).runs();
+    steps += chord->group(k).active_steps();
+    max_runs = std::max(max_runs, chord->group(k).max_runs());
+  }
+  INFO("runs " << runs << " in " << steps << " active steps, max " << max_runs << " solves "
+               << chord->cluster().substep_max_solves());
+  CHECK(chord->newton_failures() == 0);
+  CHECK(max_runs <= pm::SubstepGroup<float>::kMaxPasses);
+  CHECK(runs < 3 * steps);
 }

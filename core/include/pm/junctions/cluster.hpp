@@ -2142,6 +2142,11 @@ class Cluster {
 
   static constexpr double kContactRelTol = 1e-9;   ///< DESIGN.md: relative tolerance 1e-9
   static constexpr double kContactWarmTol = 1e-3;  ///< warm-start residual that asks for a scalar solve
+  /// A sub-stepped group's run is accepted before its last run only if its superposed laws hold
+  /// to this relative tolerance (cluster_substep.hpp, substep_accepted): a run accepted at 5.4's
+  /// 1e-9 leaves force errors up to 1e-9 that a rerun from the solved flow polishes away (K = 1
+  /// then renders ADR-0001's step to 1e-12, ADR-0002 9.4); the last run is judged at 1e-9.
+  static constexpr double kSubstepRelTol = 1e-12;
   /// Iterations of a scalar solve (DESIGN.md: at most 6).
   static constexpr int kScalarIterations = 6;
   /// Further iterations for a missed scalar solve of a lone contact, which continues from

@@ -123,6 +123,10 @@ struct SubstepContact {
   /// the joint tolerance is judged at (ADR-0001 5.4), free of a float bank's rounding.
   double xs[kMaxSteps] = {};
   double xe[kMaxSteps] = {};
+  // Telemetry of the committed step (ADR-0002 6.8): the step-mean force and the sub-steps in
+  // contact (a nonzero force).
+  double mean_force = 0.0;
+  int on_substeps = 0;
   // Snapshot of the fast cluster's contact slot.
   double d0 = 0.0;
   double F_prev = 0.0;
@@ -211,6 +215,11 @@ class SubstepGroup {
   [[nodiscard]] std::uint64_t failures() const noexcept { return failures_; }
   /// The most runs one host step took.
   [[nodiscard]] int max_runs() const noexcept { return max_runs_; }
+  /// Contact c of the fast cluster over the last host step (ADR-0002 6.8's telemetry): its
+  /// step-mean force [N] and the sub-steps it was in contact (nonzero force), so a contact's
+  /// duration is known to a sub-step.
+  [[nodiscard]] double mean_force(int c) const noexcept { return con_[c].mean_force; }
+  [[nodiscard]] int contact_substeps(int c) const noexcept { return con_[c].on_substeps; }
 
  private:
   friend class Cluster<T>;

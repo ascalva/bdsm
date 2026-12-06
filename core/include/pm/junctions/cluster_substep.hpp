@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace pm {
 
@@ -279,6 +280,15 @@ bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) con
       if (!(std::fabs(dv[k]) <= 1e-12 * std::fmax(std::fabs(v[k]), std::fabs(g.str_[k].vrun)))) return false;
     return true;
   }
+  // Before the last run the superposed laws must hold to kSubstepRelTol (a rerun from the solved
+  // flow then polishes the forces, as 5.4's last Newton step does); the last run is judged by 5.4's
+  // joint tolerance, whose miss is the Newton failure of ADR-0002 6.5 item 6.
+  // In float the runs' beta flows carry float rounding, so the solved flow moves at that level from
+  // run to run and the superposition never shrinks below it: there the tolerance is 5.4's at every
+  // run, with the rounding term at the bank's precision (the compressions are known only to it).
+  constexpr bool exact = std::numeric_limits<T>::epsilon() <= kContactEps;
+  const double rel_tol = exact && g.runs_ < SubstepGroup<T>::kMaxPasses ? kSubstepRelTol : kContactRelTol;
+  const double eps = exact ? kContactEps : static_cast<double>(std::numeric_limits<T>::epsilon());
   for (int c = 0; c < g.n_con_; ++c) {
     const SubstepContact& sc = g.con_[c];
     const ContactLaw& law = f.contacts_[static_cast<std::size_t>(c)].law;
@@ -295,9 +305,9 @@ bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) con
         ++law_evaluations_;
       }
       const double F = sc.F[i];
-      const double tol = fmadd(kContactRelTol, std::fmax(std::fabs(F), kContactTinyForce),
-                               8.0 * kContactEps * ev.dphi *
-                                   (std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1)));
+      const double tol = fmadd(
+          rel_tol, std::fmax(std::fabs(F), kContactTinyForce),
+          8.0 * eps * ev.dphi * (std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1)));
       if (!(std::fabs(F - ev.phi) <= tol)) return false;
       off0 = off1;
     }
@@ -569,13 +579,12 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v) noexce
     if constexpr (Audit) diss += 0.5 * (ej - e);
     for (int t = 0; t < st.ports; ++t) dy[k][t] = fmadd(str.psi(t), T_ * v[k], dy[k][t]);
   }
-  for (int bi = 0; bi < f.n_banks_; ++bi) {  // the rigid bodies' K free sub-steps
+  // The rigid bodies' K free sub-steps in closed form (substep_prepare checked c_q = delta = 0):
+  // the velocity holds, so the flows do too, and q moves by T v; nothing is dissipated.
+  for (int bi = 0; bi < f.n_banks_; ++bi) {
     ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(bi)];
-    for (int i = 0; i < K; ++i) {
-      bank.free_pass(nullptr);
-      bank.template apply<Audit>(nullptr);
-      if constexpr (Audit) diss += bank.last_audit().dissipated;
-    }
+    bank.q_[0] = static_cast<T>(fmadd(T_, static_cast<double>(bank.v_[0]), static_cast<double>(bank.q_[0])));
+    bank.touch();
   }
   for (int c = 0; c < g.n_con_; ++c) {
     ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
@@ -600,6 +609,8 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v) noexce
     cs.F_prev2 = cs.F_prev;
     cs.F_prev = 0.0;
     f.F_[static_cast<std::size_t>(c)] = 0.0;
+    g.con_[c].mean_force = 0.0;
+    g.con_[c].on_substeps = 0;
     cs.state.force = 0.0;
     cs.state.compression = cs.d;
     cs.state.rate = rate1;
@@ -651,6 +662,14 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v) noex
     cs.d = sc.d[K] + off;
     cs.state.compression = cs.d;
     cs.state.rate += roff;
+    double fsum = 0.0;
+    int on = 0;
+    for (int i = 0; i < K; ++i) {
+      fsum += sc.F[i];
+      on += sc.F[i] != 0.0 ? 1 : 0;
+    }
+    g.con_[c].mean_force = fsum / K;
+    g.con_[c].on_substeps = on;
     if constexpr (Audit) {  // the laws at the committed motion
       double off0 = 0.0;
       for (int i = 0; i < K; ++i) {

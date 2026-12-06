@@ -109,6 +109,9 @@ struct PartsKey {
         pm::CBString<double>& str = strings[2 * i + pol];
         REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
         REQUIRE(pm::configure_cb_string(str, sp, pos) == pm::Status::ok);
+        if (s.hammer.width_m > 0.0)  // the hammer's width, as StringKey spans its port (ADR-0002 B7)
+          REQUIRE(pm::set_span_port(str, sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
+                  pm::Status::ok);
       }
     }
     const pm::Cluster<double>::Capacity cap{.banks = 2,

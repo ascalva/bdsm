@@ -116,7 +116,7 @@ struct StringKeySpec {
 
 /// Per-sample telemetry buffers (each nullable, length n).
 struct KeyTelemetry {
-  float* force = nullptr;            ///< total hammer force on the strings [N]
+  float* force = nullptr;            ///< total hammer force on the strings [N] (sub-stepped: the step mean)
   float* compression = nullptr;      ///< largest felt compression [m]
   float* hammer_velocity = nullptr;  ///< [m/s]
   float* iterations = nullptr;       ///< Newton iterations this sample (all contacts)
@@ -462,7 +462,8 @@ class StringKey {
     double iters = 0.0;
     for (int i = 0; i < spec_.unison; ++i) {
       const ContactState& cs = contact_cluster().contact_state(contacts_[i]);
-      force += cs.force;
+      force +=
+          spec_.substeps > 0 ? group_.mean_force(contacts_[i]) : cs.force;  // a step mean when sub-stepped
       comp = std::fmax(comp, cs.compression);
       iters += cs.iterations;
     }
@@ -487,8 +488,6 @@ class StringKey {
   ModalBank<T> hammer_;
   CBString<T> strings_[2 * kMaxUnison];
   Cluster<T> cluster_;
-  Cluster<T> fast_;  // a sub-stepped key's fast side (spec_.substeps > 0)
-  SubstepGroup<T> group_;
   int contacts_[kMaxUnison] = {-1, -1, -1};
   int ib_ = -1;
   int ih_ = -1;
@@ -496,6 +495,9 @@ class StringKey {
   bool caught_ = false;
   double max_balance_error_ = 0.0;
   double prev_gross_ = 0.0;
+  // A sub-stepped key's fast side (spec_.substeps > 0), last: the host-rate path's members stay together.
+  Cluster<T> fast_;
+  SubstepGroup<T> group_;
 };
 
 }  // namespace pm
