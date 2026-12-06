@@ -816,6 +816,37 @@ TEST_CASE("FdnTail configure: a loss factor too small to fit still gives a passi
   }
 }
 
+TEST_CASE("FdnTail configure: a line whose loss fit is refused makes the network refused", "[fdn]") {
+  // configure() checks its parameters, then fits every line with fdn::fit_loss, whose checks
+  // two such parameters fail only after rounding: the least subnormal loss factor makes
+  // c_i = eta m_i / 2 round to 0, and a subnormal fit_lo_hz makes w_lo = 2 pi f / fs round to
+  // 0. configure() ignored the refusal and stored the fits as they were, default ones (every
+  // pole and zero 0): NaN coefficients and energy, and fit_error() 0. It must refuse too.
+  auto run = [](auto tag, const char* what, const pm::FdnTailParams& p) {
+    using T = decltype(tag);
+    const double fs = 48000.0;
+    const int cap = pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs);
+    pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));
+    auto f = std::make_unique<pm::FdnTail<T>>();
+    REQUIRE(f->init(arena, cap, fs) == pm::Status::ok);
+    const pm::Status st = f->configure(p);
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << ", " << what << ": status " << static_cast<int>(st) << ", fit error " << f->fit_error()
+         << ", line 0 gain at DC " << f->line_gain(0, 0.0));
+    CHECK(st == pm::Status::invalid_argument);
+    CHECK(!f->configured());
+  };
+  pm::FdnTailParams eta;
+  eta.board.loss_factor = std::numeric_limits<double>::denorm_min();
+  pm::FdnTailParams lo;
+  lo.fit_lo_hz = 1e-320;
+  for (const auto& [what, p] :
+       {std::pair{"eta the least subnormal", eta}, std::pair{"fit_lo_hz 1e-320", lo}}) {
+    run(float{}, what, p);
+    run(double{}, what, p);
+  }
+}
+
 TEST_CASE("FdnTail conserves energy with orthogonal feedback and lossless filters", "[fdn]") {
   pm::FdnTailParams p;
   p.lossless = true;

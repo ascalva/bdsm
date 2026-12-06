@@ -277,7 +277,9 @@ class FdnTail {
 
   /// Design the network for p and clear its state: line lengths, loss filters, taps. Not
   /// for the audio thread (it fits the filters); allocates nothing. On failure the network
-  /// is unconfigured and processes silence. out_of_memory if n fs exceeds the capacity.
+  /// is unconfigured and processes silence. out_of_memory if n fs exceeds the capacity;
+  /// invalid_argument for a parameter out of range, or one that leaves a line's fit refused
+  /// once rounded (fdn::fit_loss: eta m_i / 2 or 2 pi fit_lo_hz / fs rounding to 0).
   Status configure(const FdnTailParams& p) noexcept;
 
   /// Zero every line and section state (energy 0). Bounded work, no allocation.

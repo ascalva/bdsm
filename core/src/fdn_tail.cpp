@@ -500,11 +500,17 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       c_max = std::max(c_max, c[i]);
     }
     // Fit every line with `sections` sections, warm-started from `warm` (the fits with one
-    // section fewer) so that adding a section never makes a line's fit worse.
+    // section fewer) so that adding a section never makes a line's fit worse. A fit refused
+    // leaves its LossFit as it was: the network is refused instead (parameters that pass the
+    // checks above but round to nothing: c_i = 0 for the least subnormal eta, w_lo = 0 for a
+    // subnormal fit_lo_hz).
+    bool refused = false;
     auto fit_all = [&](int sections, fdn::LossFit(&f)[kLines], const fdn::LossFit* warm) noexcept {
       double e = 0.0;
       for (int i = 0; i < kLines; ++i) {
-        (void)fdn::fit_loss(c[i], w_floor, w_lo, w_hi, sections, f[i], warm != nullptr ? &warm[i] : nullptr);
+        if (fdn::fit_loss(c[i], w_floor, w_lo, w_hi, sections, f[i], warm != nullptr ? &warm[i] : nullptr) !=
+            Status::ok)
+          refused = true;
         e = std::max(e, f[i].max_rel_error);
       }
       return e;
@@ -539,6 +545,7 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       if (!(err <= p.fit_tolerance))
         for (int i = 0; i < kLines; ++i) fits[i] = best[i];
     }
+    if (refused) return Status::invalid_argument;
   }
 
   floor_hz_ = floor_hz;
