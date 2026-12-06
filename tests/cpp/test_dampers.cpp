@@ -695,15 +695,50 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
 
 namespace {
 
+/// A trace that a sink's callback appends to inside ControlLayer::process (PM_NONBLOCKING): as in
+/// pmtest::Recorder, the storage is sized here and push() writes through a raw pointer, never
+/// allocating. A push past the capacity is dropped and sets overflow().
+template <class V>
+class Trace {
+ public:
+  explicit Trace(std::size_t capacity) : store_(capacity), data_(store_.data()), cap_(capacity) {}
+  Trace(const Trace&) = delete;
+  Trace& operator=(const Trace&) = delete;
+
+  void push(const V& v) noexcept PM_NONBLOCKING {
+    if (n_ < cap_) {
+      data_[n_++] = v;
+    } else {
+      overflow_ = true;
+    }
+  }
+  [[nodiscard]] std::size_t size() const noexcept { return n_; }
+  [[nodiscard]] bool overflow() const noexcept { return overflow_; }
+  [[nodiscard]] const V* begin() const noexcept { return data_; }
+  [[nodiscard]] const V* end() const noexcept { return data_ + n_; }
+  [[nodiscard]] std::vector<V> to_vector() const { return {begin(), end()}; }
+
+ private:
+  std::vector<V> store_;
+  V* data_;
+  std::size_t cap_;
+  std::size_t n_ = 0;
+  bool overflow_ = false;
+};
+
 /// A few piano keys on a small board, played through the control layer: each key one string
 /// (vertical) with a hammer port and its table damper, a hammer with a felt contact, the piano's
 /// ControlSpec and a DamperDriver. It is its own ControlSink: render steps the cluster, on_tick
 /// hands the frame to the driver, on_throw lifts the key's damper at once (B5) and throws the
-/// hammer. Checks are counted, not asserted, inside the noexcept callbacks.
+/// hammer. The callbacks run inside ControlLayer::process, so they are PM_NONBLOCKING: checks
+/// are counted, not asserted, and the per-sample and per-tick traces are Traces sized for
+/// kMaxSamples samples (play() requires that neither overflowed).
 template <class T>
 struct MiniPiano : pm::ControlSink {
   static constexpr int kRows = 3;
   static constexpr double kGap = 4e-4;
+  static constexpr std::size_t kMaxSamples = std::size_t{1} << 18;  // 5.46 s at kFs
+  static constexpr std::size_t kMaxTicks = kMaxSamples / static_cast<std::size_t>(pm::kControlPeriod) + 1;
   std::vector<int> notes;
   std::vector<KeyString> keys;
   std::unique_ptr<pmtest::OwnedBank<T>> board;
@@ -713,16 +748,15 @@ struct MiniPiano : pm::ControlSink {
   std::unique_ptr<pm::HeapArena> darena;
   pm::DamperDriver<T> drv;
   pm::ControlLayer ctl;
-  std::vector<double> out;  // board port 0 flow, per sample
+  Trace<double> out{kMaxSamples};  // board port 0 flow, per sample
   bool audit = false;
   double worst_t3 = 0.0, prev_gross = 0.0, min_damper = 0.0, damper_total = 0.0;
   int nonzero_parametric = 0, lift_energy_changed = 0, lift_not_lifted = 0, lifts = 0;
   int follow_checks = 0, follow_mismatch = 0, tick_updates = 0, tick_off_grid = 0;
-  std::vector<std::int64_t> lift_times;
   std::int64_t pending_tick = -1;
   pm::ControlFrame frame;
   // c of string 0 at each tick (after its commit), for the ramp tests
-  std::vector<std::pair<std::int64_t, double>> c_trace;
+  Trace<std::pair<std::int64_t, double>> c_trace{kMaxTicks};
 
   explicit MiniPiano(std::vector<int> ns, int max_modes = 20) : notes(std::move(ns)) {
     const int K = static_cast<int>(notes.size());
@@ -769,8 +803,9 @@ struct MiniPiano : pm::ControlSink {
   }
   pm::Cluster<T>& cl() { return oc->cluster; }
   pm::CBString<T>& str(int i) { return strings[static_cast<std::size_t>(i)]->str; }
+  [[nodiscard]] bool overflow() const noexcept { return out.overflow() || c_trace.overflow(); }
 
-  void render(int /*offset*/, int count) noexcept {
+  void render(int /*offset*/, int count) noexcept PM_NONBLOCKING {
     pm::Cluster<T>& c = cl();
     for (int i = 0; i < count; ++i) {
       const bool tick = c.sample_time() % pm::kControlPeriod == 0 && c.staged_strings() > 0;
@@ -800,18 +835,18 @@ struct MiniPiano : pm::ControlSink {
           if (str(k).dashpot() != frame.engagement[d] * keys[static_cast<std::size_t>(k)].c_full)
             ++follow_mismatch;
         }
-        c_trace.emplace_back(pending_tick, str(0).dashpot());
+        c_trace.push({pending_tick, str(0).dashpot()});
         pending_tick = -1;
       }
-      out.push_back(board->bank.flow_end(0));
+      out.push(board->bank.flow_end(0));
     }
   }
-  void on_tick(const pm::ControlFrame& f) noexcept {
+  void on_tick(const pm::ControlFrame& f) noexcept PM_NONBLOCKING {
     drv.on_tick(f);
     frame = f;
     pending_tick = f.time;
   }
-  void on_throw(const pm::HammerThrow& t) noexcept {
+  void on_throw(const pm::HammerThrow& t) noexcept PM_NONBLOCKING {
     for (int k = 0; k < static_cast<int>(notes.size()); ++k) {
       if (notes[static_cast<std::size_t>(k)] != t.key) continue;
       if (t.damper >= 0) {
@@ -821,10 +856,7 @@ struct MiniPiano : pm::ControlSink {
         if (cl().energy() != e0) ++lift_energy_changed;
         if (str(k).dashpot() != 0.0 || (lifting && cl().last_host_update().sample != t.time))
           ++lift_not_lifted;
-        if (lifting) {
-          ++lifts;
-          lift_times.push_back(t.time);
-        }
+        if (lifting) ++lifts;
       }
       cl().set_contact_compression(k, -kGap);
       hammers[static_cast<std::size_t>(k)]->bank.set_state(0, 0.0, t.speed_mps);
@@ -833,7 +865,8 @@ struct MiniPiano : pm::ControlSink {
 };
 
 /// Run a scripted stream (sorted by time) through mp's control layer to `total` samples in
-/// blocks whose sizes cycle through `sizes` (each event at its offset in its block).
+/// blocks whose sizes cycle through `sizes` (each event at its offset in its block). Requires
+/// that mp's traces held every sample and tick.
 template <class P>
 void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t total,
           const std::vector<int>& sizes) {
@@ -852,6 +885,7 @@ void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t tot
     }
     mp.ctl.process(block.data(), static_cast<int>(block.size()), static_cast<int>(n), mp);
   }
+  REQUIRE_FALSE(mp.overflow());
 }
 
 std::int64_t ms(double t) { return static_cast<std::int64_t>(std::llround(t * 1e-3 * kFs)); }
@@ -907,7 +941,7 @@ TEST_CASE("the output does not depend on how the host splits blocks", "[dampers]
     play(mp, performance(), ms(300), sizes);
     REQUIRE(mp.follow_mismatch == 0);
     REQUIRE(mp.tick_off_grid == 0);
-    outs.push_back(mp.out);
+    outs.push_back(mp.out.to_vector());
   }
   for (std::size_t i = 1; i < outs.size(); ++i) {
     INFO("split " << i);
