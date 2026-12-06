@@ -11,6 +11,11 @@
 //      spring-damper junction and with a Hunt-Crossley contact in compression on the damped
 //      string's hammer port: the junction factor and the contact Schur blocks must follow the new
 //      G' and Y'. T3 alone cannot see a stale block (the audit measures the actual motion).
+//   3. The last two cases failed on the merged A3 code (fixed in the cost follow-up):
+//      update_string_impedances staged a string's pre-hook Z as a value over a pending damper hook
+//      (T3 broke at the update), and DamperDriver skipped every later frame with the engagement of
+//      a staged change that Cluster::prepare() had dropped.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -433,5 +438,180 @@ TEST_CASE(
   CHECK(wrong == 0);
   CHECK(strs[7]->str.dashpot() == 0.0);
   CHECK(strs[7]->str.Z() == z_value);
+  CHECK(oc.cluster.staged_strings() == 0);
+}
+
+TEST_CASE(
+    "Dampers review: a damper hook staged before update_string_impedances keeps T3 (the hook-then-value "
+    "rule)",
+    "[dampers][A3][probe][compat]") {
+  // update_string_impedances stages each listed string's current Z as a value and applies every
+  // staged change. Under A3's rule a value staged after a hook replaces the Z the hook left, so a
+  // pending damper hook for the same string ends with the pre-hook Z beside the post-hook G' and Y'.
+  pm::DenormalGuard guard;
+  for (const int note : {21, 36, 48}) {
+    for (const bool compat : {false, true}) {
+      const Key k = key(note, 24);
+      const int modes = pm::string_mode_count(k.sp, kFs);
+      pmtest::OwnedBank<double> board(6, 1, kFs);
+      board_fill(board.bank, 2);
+      pmtest::OwnedString<double> os(modes, 2, kFs);
+      const double pos[2] = {0.125, k.dk.position};
+      REQUIRE(pm::configure_cb_string(os.str, k.sp, pos) == pm::Status::ok);
+      REQUIRE(pm::configure_damper(os.str, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+      pmtest::OwnedCluster<double> oc(
+          pm::Cluster<double>::Capacity{.banks = 1, .strings = 1, .host_ports = 1}, kFs);
+      REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
+      REQUIRE(oc.cluster.add_string(&os.str, 0, 0) == 0);
+      REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+      oc.cluster.set_string_commit_hook(
+          [](void* p, int) noexcept PM_NONBLOCKING {
+            (void)static_cast<pm::CBString<double>*>(p)->set_dashpot(0.0);
+          },
+          &os.str);
+      std::mt19937 rng(9);
+      std::uniform_real_distribution<double> u(-1.0, 1.0);
+      for (int n = 0; n < board.bank.modes(); ++n) board.bank.set_state(n, 1e-6 * u(rng), 0.02 * u(rng));
+      for (int n = 0; n < modes; ++n) os.str.bank().set_state(n, 5e-6 * u(rng), 0.05 * u(rng));
+      oc.cluster.sync_boundaries();
+      double worst = 0.0, prev_gross = 0.0, z_hook = 0.0;
+      for (int step = 0; step < 300; ++step) {
+        if (step == 40) {  // a pedal frame stages the lift; then the compat path at the same sample
+          REQUIRE(oc.cluster.stage_string_update(0) == pm::Status::ok);
+          if (compat) {
+            const int list[1] = {0};
+            REQUIRE(oc.cluster.update_string_impedances(list) == pm::Status::ok);
+          } else {
+            REQUIRE(oc.cluster.apply_host_updates() == pm::Status::ok);
+          }
+          z_hook = os.str.Z();
+        }
+        const double e0 = oc.cluster.energy();
+        oc.cluster.step<true>();
+        const double e1 = oc.cluster.energy();
+        const pm::ClusterAudit& au = oc.cluster.last_audit();
+        const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+        worst = std::max(worst, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross, 1e-30}));
+        prev_gross = au.gross_work;
+      }
+      // The string's own Z for c = 0, for comparison with the Z the update left.
+      pmtest::OwnedString<double> ref(modes, 2, kFs);
+      REQUIRE(pm::configure_cb_string(ref.str, k.sp, pos) == pm::Status::ok);
+      REQUIRE(pm::configure_damper(ref.str, k.sp, 1, k.dk, 0.0) == pm::Status::ok);
+      std::printf(
+          "[probe compat] note %d, %s: c after %.3g, Z left %.9g, own Z at c=0 %.9g (rel %.2g), T3 %.3g\n",
+          note, compat ? "hook + update_string_impedances" : "hook alone", os.str.dashpot(), z_hook,
+          ref.str.Z(), std::fabs(z_hook / ref.str.Z() - 1.0), worst);
+      CHECK(os.str.dashpot() == 0.0);
+      CHECK(worst < 1e-13);
+    }
+  }
+}
+
+TEST_CASE("Dampers review: the driver re-stages a damper whose staged change was dropped by prepare()",
+          "[dampers][A3][probe][driver]") {
+  // Cluster::prepare() drops every staged change (clear_staged), hooks included. DamperDriver::
+  // set_engagement returns early when a frame repeats the damper's engagement (e ==
+  // engagement_[d]), even if its strings never took it (applied_ != target_).
+  const Key k = key(48, 16);
+  pmtest::OwnedString<double> os(pm::string_mode_count(k.sp, kFs), 2, kFs);
+  const double pos[2] = {0.125, k.dk.position};
+  REQUIRE(pm::configure_cb_string(os.str, k.sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_damper(os.str, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(pm::Cluster<double>::Capacity{.banks = 1, .strings = 1, .host_ports = 1},
+                                  kFs);
+  REQUIRE(oc.cluster.add_string(&os.str) == 0);
+  pm::HeapArena arena(pm::DamperDriver<double>::required_bytes(1, 1));
+  pm::DamperDriver<double> drv;
+  REQUIRE(drv.init(arena, oc.cluster, 1, 1) == pm::Status::ok);
+  REQUIRE(drv.add_string(0, 0, &os.str, k.c_full) == pm::Status::ok);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  drv.attach();
+  REQUIRE(drv.set_engagement(0, 0.0) == 1);         // a frame lifts the damper: staged for the tick
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);  // e.g. a re-prepare before the tick
+  for (int n = 0; n < 4 * pm::kControlPeriod; ++n) {
+    if (n % pm::kControlPeriod == 0) (void)drv.set_engagement(0, 0.0);  // the next frames repeat it
+    oc.cluster.step();
+  }
+  std::printf("[probe driver] engagement %.2f, applied c %.4g, string c %.4g (c_full %.4g)\n",
+              drv.engagement(0), drv.applied(0), os.str.dashpot(), k.c_full);
+  CHECK(os.str.dashpot() == 0.0);
+}
+
+TEST_CASE(
+    "Dampers review: update_string_impedances after a hook and a value takes the string's Z after its hook",
+    "[dampers][A3][probe][compat]") {
+  // The last request decides Z: here update_string_impedances, which asks for the string's own Z. With
+  // a hook pending that is the Z the hook's constants give, not the value staged in between and not
+  // the Z from before the hook. Without a hook pending it stages the current Z, as before.
+  const Key k = key(48, 16);
+  const int modes = pm::string_mode_count(k.sp, kFs);
+  pmtest::OwnedBank<double> board(6, 1, kFs);
+  board_fill(board.bank, 2);
+  pmtest::OwnedString<double> os(modes, 2, kFs);
+  const double pos[2] = {0.125, k.dk.position};
+  REQUIRE(pm::configure_cb_string(os.str, k.sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_damper(os.str, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(pm::Cluster<double>::Capacity{.banks = 1, .strings = 1, .host_ports = 1},
+                                  kFs);
+  REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
+  REQUIRE(oc.cluster.add_string(&os.str, 0, 0) == 0);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  struct Ctx {
+    pm::CBString<double>* s;
+    int calls = 0;
+  } ctx{&os.str};
+  oc.cluster.set_string_commit_hook(
+      [](void* p, int) noexcept PM_NONBLOCKING {
+        auto* c = static_cast<Ctx*>(p);
+        (void)c->s->set_dashpot(0.0);
+        ++c->calls;
+      },
+      &ctx);
+  const double z_engaged = os.str.Z();
+  REQUIRE(oc.cluster.stage_string_update(0) == pm::Status::ok);
+  REQUIRE(oc.cluster.set_string_impedance(0, 1.5 * z_engaged) == pm::Status::ok);  // hook, then a value
+  const int list[1] = {0};
+  REQUIRE(oc.cluster.update_string_impedances(list) == pm::Status::ok);
+  pmtest::OwnedString<double> ref(modes, 2, kFs);
+  REQUIRE(pm::configure_cb_string(ref.str, k.sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_damper(ref.str, k.sp, 1, k.dk, 0.0) == pm::Status::ok);
+  CHECK(ctx.calls == 1);
+  CHECK(os.str.dashpot() == 0.0);
+  CHECK(os.str.Z() == ref.str.Z());
+  CHECK(os.str.Z() != z_engaged);
+  CHECK(oc.cluster.staged_strings() == 0);
+  // No hook pending: a value staged before is replaced by the string's current Z.
+  REQUIRE(oc.cluster.set_string_impedance(0, 2.0 * ref.str.Z()) == pm::Status::ok);
+  REQUIRE(oc.cluster.update_string_impedances(list) == pm::Status::ok);
+  CHECK(ctx.calls == 1);
+  CHECK(os.str.Z() == ref.str.Z());
+}
+
+TEST_CASE("Dampers review: the driver re-stages a damper whose staging the unprepared cluster refused",
+          "[dampers][A3][probe][driver]") {
+  const Key k = key(48, 16);
+  pmtest::OwnedString<double> os(pm::string_mode_count(k.sp, kFs), 2, kFs);
+  const double pos[2] = {0.125, k.dk.position};
+  REQUIRE(pm::configure_cb_string(os.str, k.sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_damper(os.str, k.sp, 1, k.dk, k.c_full) == pm::Status::ok);
+  pmtest::OwnedCluster<double> oc(pm::Cluster<double>::Capacity{.banks = 1, .strings = 1, .host_ports = 1},
+                                  kFs);
+  REQUIRE(oc.cluster.add_string(&os.str) == 0);
+  pm::HeapArena arena(pm::DamperDriver<double>::required_bytes(1, 1));
+  pm::DamperDriver<double> drv;
+  REQUIRE(drv.init(arena, oc.cluster, 1, 1) == pm::Status::ok);
+  REQUIRE(drv.add_string(0, 0, &os.str, k.c_full) == pm::Status::ok);
+  drv.attach();
+  CHECK(drv.set_engagement(0, 0.0) == 0);  // not prepared: stage_string_update refuses (not_ready)
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  CHECK(drv.set_engagement(0, 0.0) == 1);  // the same engagement again: staged now
+  for (int n = 0; n < 2 * pm::kControlPeriod; ++n) {
+    if (n % pm::kControlPeriod == 0) (void)drv.set_engagement(0, 0.0);
+    oc.cluster.step();
+  }
+  CHECK(os.str.dashpot() == 0.0);
+  CHECK(drv.applied(0) == 0.0);
+  CHECK(drv.set_engagement(0, 0.0) == 0);  // settled: an equal frame stages nothing
   CHECK(oc.cluster.staged_strings() == 0);
 }

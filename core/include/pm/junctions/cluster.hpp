@@ -591,16 +591,25 @@ class Cluster {
 
   /// Control rate (compatible form): the listed strings were re-prepared (CBString::prepare)
   /// after a change of their constants; stage each one's current Z (set_string_impedance) and
-  /// apply every staged change now (apply_host_updates). Returns not_ready unless prepared(),
-  /// invalid_argument (changing nothing) for an index out of range, otherwise as
-  /// apply_host_updates.
+  /// apply every staged change now (apply_host_updates). A listed string with a hook pending
+  /// (stage_string_update) is staged as a hook again instead: its hook runs first at the update
+  /// and its Z is then read from the string, so Z stays the one its hook's constants give (a
+  /// value staged here would be its Z from before the hook, beside the G and Y the hook set: a
+  /// boundary mass that T3 sees). Either way the string's own Z decides, and a value staged for
+  /// it earlier is dropped. Returns not_ready unless prepared(), invalid_argument (changing
+  /// nothing) for an index out of range, otherwise as apply_host_updates.
   Status update_string_impedances(std::span<const int> strings) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     for (const int s : strings)
       if (s < 0 || s >= n_strings_) return Status::invalid_argument;
-    for (const int s : strings)
+    for (const int s : strings) {
+      if (has(pend_kind_[static_cast<std::size_t>(s)], kStagedHook)) {
+        stage(s, kStagedHook);  // the hook's own Z, after it runs (drops a value staged after it)
+        continue;
+      }
       if (Status st = set_string_impedance(s, strings_[static_cast<std::size_t>(s)].s->Z()); st != Status::ok)
         return st;
+    }
     return apply_host_updates();
   }
 
