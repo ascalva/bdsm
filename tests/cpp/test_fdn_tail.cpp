@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <span>
@@ -1361,4 +1362,226 @@ TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; dec
   for (const int bs : {1, 7, 32, 128, 1000}) CHECK(render(bs, 1) == ref);
   CHECK(render(64, 1) == ref);
   CHECK(render(64, 2) != ref);
+}
+
+namespace {
+
+/// The status configure() returns for p on a network of capacity_for(n, fs) at fs (64 samples
+/// where that is 0: n not a density), its spread and lengths (empty unless configured).
+struct Configured {
+  pm::Status status = pm::Status::not_ready;
+  double spread = 0.0;
+  std::vector<int> lens;
+};
+
+template <class T>
+Configured configure_at(const pm::FdnTailParams& p, double fs) {
+  Configured c;
+  const int cap = std::max(pm::FdnTail<T>::capacity_for(p.board.modal_density_per_hz, fs), 64);
+  pm::HeapArena arena(pm::FdnTail<T>::required_bytes(cap));
+  auto f = std::make_unique<pm::FdnTail<T>>();
+  if (f->init(arena, cap, fs) != pm::Status::ok) return c;
+  c.status = f->configure(p);
+  if (f->configured()) {
+    c.spread = f->length_spread();
+    for (int i = 0; i < f->lines(); ++i) c.lens.push_back(f->line_length(i));
+  }
+  return c;
+}
+
+}  // namespace
+
+TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has a set", "[fdn][fdn32]") {
+  // 32 lines need spread 0.5 at the stand-in's density (bridge_key_fdn_defaults), which has no
+  // set for its n fs below about 4120 samples: 3565 at 22.05 kHz. With max_length_spread the
+  // network takes the first spread of 0.5, 0.5 + k 0.01 (capped at the max) that has one.
+  const double fs = 22050.0;
+  pm::FdnTailParams p = params32();
+  const int total = static_cast<int>(std::lround(p.board.modal_density_per_hz * fs));
+  REQUIRE(total == 3565);
+  auto grid = [](int k) { return std::min(0.5 + k * pm::fdn::kLengthSpreadStep, pm::fdn::kMaxLengthSpread); };
+  int first = -1;
+  std::vector<int> want(32);
+  for (int k = 0; k <= 40 && first < 0; ++k)
+    if (pm::fdn::line_lengths(total, grid(k), p.seed, std::span<int>(want)) == pm::Status::ok) first = k;
+  REQUIRE(first > 0);  // 0.5 itself has no set
+  std::printf("[fdn32] n fs = %d at 22.05 kHz: spread 0.5 has no set of 32 lines, %.2f the first that has\n",
+              total, grid(first));
+  p.max_length_spread = 0.9;
+  for (const auto& c : {configure_at<float>(p, fs), configure_at<double>(p, fs)}) {
+    CHECK(c.status == pm::Status::ok);
+    CHECK(c.spread == grid(first));
+    CHECK(c.lens == want);
+  }
+  CHECK(pm::FdnTail<float>::validate(p, fs) == pm::Status::ok);
+  int sum = 0;
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    sum += want[i];
+    for (std::size_t j = 0; j < i; ++j) CHECK(want[i] != want[j]);
+  }
+  CHECK(std::abs(sum - total) <= pm::fdn::kLengthSlack);
+  // A max at the grid point before the first: refused, as without one (max 0); at the first: ok.
+  for (const double max : {0.0, grid(first - 1), grid(first)}) {
+    p.max_length_spread = max;
+    const pm::Status want_status = max == grid(first) ? pm::Status::ok : pm::Status::invalid_argument;
+    INFO("max_length_spread " << max);
+    CHECK(configure_at<float>(p, fs).status == want_status);
+    CHECK(pm::FdnTail<float>::validate(p, fs) == want_status);
+    CHECK(pm::FdnTail<double>::validate(p, fs) == want_status);
+  }
+  // A max below length_spread tries length_spread alone.
+  p.length_spread = 0.52;
+  p.max_length_spread = 0.51;
+  CHECK(configure_at<float>(p, fs).status == pm::Status::invalid_argument);
+
+  // Where length_spread has a set (48 kHz) the max changes nothing: the same network.
+  {
+    pm::FdnTailParams q = params32();
+    OwnedFdn<float> a(q, 48000.0);
+    q.max_length_spread = 0.9;
+    OwnedFdn<float> b(q, 48000.0);
+    CHECK(a.fdn->length_spread() == 0.5);
+    CHECK(b.fdn->length_spread() == 0.5);
+    CHECK(a.fdn->total_delay() == b.fdn->total_delay());
+    CHECK(a.fdn->sections() == b.fdn->sections());
+    CHECK(a.fdn->fit_error() == b.fdn->fit_error());
+    for (int i = 0; i < 32; ++i) {
+      CHECK(a.fdn->line_length(i) == b.fdn->line_length(i));
+      for (const double f : {100.0, 1500.0, 6000.0, 16000.0})
+        CHECK(a.fdn->line_gain(i, f) == b.fdn->line_gain(i, f));
+      CHECK(a.fdn->mic_tap(0, i) == b.fdn->mic_tap(0, i));
+      CHECK(a.fdn->mic_tap(1, i) == b.fdn->mic_tap(1, i));
+    }
+    q.length_spread = 0.6;
+    q.max_length_spread = 0.5;  // below: 0.6 alone, which has a set
+    OwnedFdn<float> c(q, 48000.0);
+    CHECK(c.fdn->length_spread() == 0.6);
+  }
+  // Spreads out of [0, 0.9] are refused, also where widening would reach a set.
+  for (const auto& [spread, max] :
+       {std::pair{0.5, std::numeric_limits<double>::quiet_NaN()}, std::pair{0.5, -0.01}, std::pair{0.5, 0.91},
+        std::pair{-0.1, 0.9}, std::pair{0.95, 0.9},
+        std::pair{std::numeric_limits<double>::quiet_NaN(), 0.9}}) {
+    pm::FdnTailParams q = params32();
+    q.length_spread = spread;
+    q.max_length_spread = max;
+    INFO("length_spread " << spread << ", max_length_spread " << max);
+    CHECK(configure_at<float>(q, 48000.0).status == pm::Status::invalid_argument);
+    CHECK(pm::FdnTail<float>::validate(q, 48000.0) == pm::Status::invalid_argument);
+  }
+}
+
+TEST_CASE("FdnTail::validate is configure()'s refusals, without an arena or the fit", "[fdn]") {
+  // validate(p, fs) is ok exactly when configure(p) builds the network on a network initialized
+  // at fs with capacity_for(n, fs) samples: for each refusal configure() makes, and for random
+  // parameter sets around their limits, at three rates, in float and double.
+  auto agree = [](const pm::FdnTailParams& p, double fs, const char* what, bool both_types = true) {
+    const Configured f = configure_at<float>(p, fs);
+    const Configured d = both_types ? configure_at<double>(p, fs) : f;
+    const pm::Status vf = pm::FdnTail<float>::validate(p, fs);
+    const pm::Status vd = pm::FdnTail<double>::validate(p, fs);
+    INFO(what << " at " << fs << " Hz: configure " << static_cast<int>(f.status) << " / "
+              << static_cast<int>(d.status) << ", validate " << static_cast<int>(vf) << " / "
+              << static_cast<int>(vd));
+    CHECK((vf == pm::Status::ok || vf == pm::Status::invalid_argument));
+    CHECK(vf == vd);
+    CHECK((vf == pm::Status::ok) == (f.status == pm::Status::ok));
+    CHECK((vd == pm::Status::ok) == (d.status == pm::Status::ok));
+    CHECK((f.status == pm::Status::ok || f.status == pm::Status::invalid_argument));
+    return vf == pm::Status::ok;
+  };
+  int accepted = 0, refused = 0;
+  auto count = [&](bool ok) { ++(ok ? accepted : refused); };
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  for (const double fs : {16000.0, 22050.0, 48000.0}) {
+    count(agree(pm::FdnTailParams{}, fs, "the defaults"));
+    count(agree(params32(), fs, "32 lines at spread 0.5"));
+    // Each of configure()'s refusals, a few accepted variants, from the bridge's network.
+    struct Edit {
+      const char* what;
+      void (*apply)(pm::FdnTailParams&, double rate);
+    };
+    const Edit edits[] = {
+        {"n 0", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = 0.0; }},
+        {"n NaN", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = kNaN; }},
+        {"n inf", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = kInf; }},
+        {"n fs below 32 x 32", [](pm::FdnTailParams& p, double) { p.board.modal_density_per_hz = 0.02; }},
+        {"eta < 0", [](pm::FdnTailParams& p, double) { p.board.loss_factor = -0.01; }},
+        {"eta > 1", [](pm::FdnTailParams& p, double) { p.board.loss_factor = 1.5; }},
+        {"eta the least subnormal",
+         [](pm::FdnTailParams& p, double) {
+           p.board.loss_factor = std::numeric_limits<double>::denorm_min();
+         }},
+        {"eta 0 (lossless)", [](pm::FdnTailParams& p, double) { p.board.loss_factor = 0.0; }},
+        {"f_N 0", [](pm::FdnTailParams& p, double) { p.board.modal_cutoff_hz = 0.0; }},
+        {"f_N at Nyquist", [](pm::FdnTailParams& p, double rate) { p.board.modal_cutoff_hz = 0.5 * rate; }},
+        {"floor at Nyquist", [](pm::FdnTailParams& p, double rate) { p.floor_hz = 0.5 * rate; }},
+        {"fit_lo_hz 1e-320", [](pm::FdnTailParams& p, double) { p.fit_lo_hz = 1e-320; }},
+        {"fit_hi_hz below the band", [](pm::FdnTailParams& p, double) { p.fit_hi_hz = 900.0; }},
+        {"fit_tolerance 0", [](pm::FdnTailParams& p, double) { p.fit_tolerance = 0.0; }},
+        {"sections -1", [](pm::FdnTailParams& p, double) { p.sections = -1; }},
+        {"sections 13", [](pm::FdnTailParams& p, double) { p.sections = pm::fdn::kMaxSections + 1; }},
+        {"sections 2", [](pm::FdnTailParams& p, double) { p.sections = 2; }},
+        {"24 lines", [](pm::FdnTailParams& p, double) { p.lines = 24; }},
+        {"spread 0.5 held", [](pm::FdnTailParams& p, double) { p.max_length_spread = 0.0; }},
+        {"spread 0.3 held",
+         [](pm::FdnTailParams& p, double) {
+           p.length_spread = 0.3;
+           p.max_length_spread = 0.0;
+         }},
+        {"lossless, eta the least subnormal",
+         [](pm::FdnTailParams& p, double) {
+           p.lossless = true;
+           p.board.loss_factor = std::numeric_limits<double>::denorm_min();
+         }},
+        {"the draft board's n, spread 0.5 held",
+         [](pm::FdnTailParams& p, double) {
+           p.board.modal_density_per_hz = 0.1318;
+           p.max_length_spread = 0.0;
+         }},
+    };
+    for (const Edit& e : edits) {
+      pm::FdnTailParams p = params32();
+      p.max_length_spread = 0.9;
+      e.apply(p, fs);
+      count(agree(p, fs, e.what));
+    }
+  }
+  // Random parameter sets around the limits: each field its default with probability 0.6.
+  Noise rng{12345};
+  auto pick = [&](double def, std::initializer_list<double> others) {
+    if (rng.next() < 0.2) return def;  // next() is uniform in [-1, 1): 0.6 below 0.2
+    const auto i = static_cast<std::size_t>((rng.next() + 1.0) * 0.5 * static_cast<double>(others.size()));
+    return *(others.begin() + std::min(i, others.size() - 1));
+  };
+  for (int draw = 0; draw < 100; ++draw) {
+    const double fs = pick(48000.0, {16000.0, 22050.0, 24000.0, 96000.0});
+    pm::FdnTailParams p;
+    p.lines = static_cast<int>(pick(32.0, {16.0, 24.0}));
+    p.board.modal_density_per_hz = pick(0.1617, {0.03, 0.1318, 0.3, 0.0});
+    p.board.loss_factor = pick(0.02, {0.0, 0.2, 1.0, 1.01});
+    p.board.modal_cutoff_hz = pick(1500.0, {400.0, 5000.0, 0.499 * fs, 0.5 * fs});
+    p.floor_hz = pick(0.0, {100.0, 1500.0, 0.499 * fs, 0.5 * fs});
+    p.fit_lo_hz = pick(0.0, {300.0, 4000.0, 1e-320});
+    p.fit_hi_hz = pick(16000.0, {2500.0, 600.0, 0.5 * fs});
+    p.fit_tolerance = pick(0.05, {0.3, 0.0});
+    p.sections = static_cast<int>(pick(0.0, {1.0, 6.0, 12.0, 13.0, -1.0}));
+    p.length_spread = pick(0.5, {0.0, 0.3, 0.9, 0.91});
+    p.max_length_spread = pick(0.9, {0.0, 0.6, 0.91});
+    p.lossless = pick(0.0, {1.0}) != 0.0;
+    p.seed = static_cast<std::uint64_t>(pick(1.0, {2.0, 3.0}));
+    count(agree(p, fs, "a random set", false));
+  }
+  std::printf("[fdn] validate against configure: %d sets accepted, %d refused, all agreeing\n", accepted,
+              refused);
+  CHECK(accepted >= 20);
+  CHECK(refused >= 40);
+  // init()'s rate, which validate checks as well.
+  for (const double fs : {0.0, -48000.0, kNaN, 1e7}) {
+    CHECK(pm::FdnTail<float>::validate(params32(), fs) == pm::Status::invalid_argument);
+    pm::HeapArena arena(pm::FdnTail<float>::required_bytes(8000));
+    pm::FdnTail<float> f;
+    CHECK(f.init(arena, 8000, fs) == pm::Status::invalid_argument);
+  }
 }

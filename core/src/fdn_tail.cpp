@@ -224,6 +224,13 @@ void store_section(const fdn::ShelfCoeffs& sc, T& b0, T& b1, T& p) noexcept {
   b1 = sub_down(q, b0);
 }
 
+// The arguments fdn::fit_loss takes (it refuses the others); configure()'s plan checks every
+// line's with the same test before fitting.
+bool fit_arguments_valid(double c, double w_floor, double w_lo, double w_hi, int sections) noexcept {
+  return c > 0.0 && std::isfinite(c) && w_floor >= 0.0 && w_lo > 0.0 && w_hi > w_lo && w_hi < kPi &&
+         sections >= 1 && sections <= fdn::kMaxSections;
+}
+
 }  // namespace
 
 namespace fdn {
@@ -338,9 +345,7 @@ void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexc
 
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
                 const LossFit* warm) noexcept {
-  if (!(c > 0.0) || !std::isfinite(c) || !(w_floor >= 0.0) || !(w_lo > 0.0) || !(w_hi > w_lo) ||
-      !(w_hi < kPi) || sections < 1 || sections > kMaxSections)
-    return Status::invalid_argument;
+  if (!fit_arguments_valid(c, w_floor, w_lo, w_hi, sections)) return Status::invalid_argument;
   FitProblem P;
   P.sections = sections;
   // A band whose low edge lies above the poles' top corner (0.498 fs) holds them there.
@@ -463,53 +468,112 @@ void default_mic_taps(std::uint64_t seed, double (&taps)[kMics][kLines]) noexcep
 
 }  // namespace fdn
 
-template <class T>
-Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
-  configured_ = false;
-  if (!initialized_) return Status::not_ready;
+namespace {
+
+// What configure() fixes from its parameters before the loss fit.
+struct NetworkPlan {
+  int lines = 0;
+  int len[fdn::kMaxLines] = {};
+  double spread = 0.0;  // the spread the lengths use
+  double floor_hz = 0.0;
+  bool lossless = false;
+  // The fit's arguments (lossy only): floor and band in radians per sample, c_i = eta m_i / 2.
+  double w_floor = 0.0, w_lo = 0.0, w_hi = 0.0;
+  double c[fdn::kMaxLines] = {};
+  double c_max = 0.0;
+};
+
+// configure()'s checks of p at fs, in its order, and the line lengths: invalid_argument for a
+// parameter out of range, no set of lengths at the spreads p allows (length_spread, then
+// length_spread + k kLengthSpreadStep up to max_length_spread), or a line whose fit arguments
+// fdn::fit_loss refuses; out_of_memory where n fs or the lengths' sum exceeds `capacity`
+// samples. FdnTail::validate is this with the largest capacity.
+Status plan_network(const FdnTailParams& p, double fs, int capacity, NetworkPlan& out) noexcept {
   const BoardHighBand& bd = p.board;
-  const double nyq = 0.5 * fs_;
+  const double nyq = 0.5 * fs;
   if (!(bd.modal_density_per_hz > 0.0) || !std::isfinite(bd.modal_density_per_hz) ||
       !(bd.loss_factor >= 0.0) || !(bd.loss_factor <= 1.0) || !(bd.modal_cutoff_hz > 0.0) ||
       !(bd.modal_cutoff_hz < nyq))
     return Status::invalid_argument;
   const double floor_hz = p.floor_hz > 0.0 ? p.floor_hz : 0.25 * bd.modal_cutoff_hz;
   const double lo_hz = p.fit_lo_hz > 0.0 ? p.fit_lo_hz : bd.modal_cutoff_hz * (2.0 / 3.0);
-  const double hi_hz = std::min(p.fit_hi_hz, 0.35 * fs_);
+  const double hi_hz = std::min(p.fit_hi_hz, 0.35 * fs);
   if (!(floor_hz < nyq) || !(lo_hz > 0.0) || !(hi_hz > lo_hz) || !(p.fit_tolerance > 0.0) || p.sections < 0 ||
-      p.sections > kMaxSections)
+      p.sections > fdn::kMaxSections)
     return Status::invalid_argument;
   if (!fdn::valid_line_count(p.lines)) return Status::invalid_argument;
   const int L = p.lines;
-  const double total_d = std::round(bd.modal_density_per_hz * fs_);
+  const double total_d = std::round(bd.modal_density_per_hz * fs);
   if (!(total_d >= L * fdn::kMinMeanLength)) return Status::invalid_argument;
-  if (total_d > static_cast<double>(capacity_)) return Status::out_of_memory;
-  int lens[fdn::kMaxLines] = {};
-  const Status st = fdn::line_lengths(static_cast<int>(total_d), p.length_spread, p.seed,
-                                      std::span<int>(lens, static_cast<std::size_t>(L)));
+  if (total_d > static_cast<double>(capacity)) return Status::out_of_memory;
+  if (!(p.length_spread >= 0.0) || !(p.length_spread <= fdn::kMaxLengthSpread) ||
+      !(p.max_length_spread >= 0.0) || !(p.max_length_spread <= fdn::kMaxLengthSpread))
+    return Status::invalid_argument;
+  const auto total = static_cast<int>(total_d);
+  const std::span<int> lens(out.len, static_cast<std::size_t>(L));
+  double spread = p.length_spread;
+  Status st = fdn::line_lengths(total, spread, p.seed, lens);
+  for (int k = 1; st != Status::ok && spread < p.max_length_spread; ++k) {
+    spread = std::min(p.length_spread + k * fdn::kLengthSpreadStep, p.max_length_spread);
+    st = fdn::line_lengths(total, spread, p.seed, lens);
+  }
   if (st != Status::ok) return st;
   int sum = 0;
-  for (int i = 0; i < L; ++i) sum += lens[i];
-  if (sum > capacity_) return Status::out_of_memory;
+  for (int i = 0; i < L; ++i) sum += out.len[i];
+  if (sum > capacity) return Status::out_of_memory;
+  out.lines = L;
+  out.spread = spread;
+  out.floor_hz = floor_hz;
+  out.lossless = p.lossless || bd.loss_factor == 0.0;
+  if (!out.lossless) {
+    out.w_floor = 2.0 * kPi * floor_hz / fs;
+    out.w_lo = 2.0 * kPi * lo_hz / fs;
+    out.w_hi = 2.0 * kPi * hi_hz / fs;
+    out.c_max = 0.0;
+    for (int i = 0; i < L; ++i) {
+      out.c[i] = 0.5 * bd.loss_factor * out.len[i];
+      out.c_max = std::max(out.c_max, out.c[i]);
+      // Parameters that pass the checks above but round to nothing: c_i = 0 for the least
+      // subnormal eta, w_lo = 0 for a subnormal fit_lo_hz (any section count fit_loss takes).
+      if (!fit_arguments_valid(out.c[i], out.w_floor, out.w_lo, out.w_hi, 1)) return Status::invalid_argument;
+    }
+  }
+  return Status::ok;
+}
+
+}  // namespace
+
+template <class T>
+Status FdnTail<T>::validate(const FdnTailParams& p, double fs_hz) noexcept {
+  if (!(fs_hz > 0.0) || !(fs_hz < 1e7)) return Status::invalid_argument;  // init()'s rate
+  NetworkPlan plan;
+  return plan_network(p, fs_hz, std::numeric_limits<int>::max(), plan) == Status::ok
+             ? Status::ok
+             : Status::invalid_argument;
+}
+
+template <class T>
+Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
+  configured_ = false;
+  if (!initialized_) return Status::not_ready;
+  NetworkPlan plan;
+  if (const Status st = plan_network(p, fs_, capacity_, plan); st != Status::ok) return st;
+  const int L = plan.lines;
+  const int* const lens = plan.len;
 
   // Loss filters.
-  const bool lossless = p.lossless || bd.loss_factor == 0.0;
+  const bool lossless = plan.lossless;
   fdn::LossFit fits[fdn::kMaxLines];
   double err = 0.0;
   int K = 0;
   if (!lossless) {
-    const double w_floor = 2.0 * kPi * floor_hz / fs_;
-    const double w_lo = 2.0 * kPi * lo_hz / fs_, w_hi = 2.0 * kPi * hi_hz / fs_;
-    double c[fdn::kMaxLines] = {}, c_max = 0.0;
-    for (int i = 0; i < L; ++i) {
-      c[i] = 0.5 * bd.loss_factor * lens[i];
-      c_max = std::max(c_max, c[i]);
-    }
+    const double w_floor = plan.w_floor, w_lo = plan.w_lo, w_hi = plan.w_hi;
+    const double* const c = plan.c;
+    const double c_max = plan.c_max;
     // Fit every line with `sections` sections, warm-started from `warm` (the fits with one
     // section fewer) so that adding a section never makes a line's fit worse. A fit refused
-    // leaves its LossFit as it was: the network is refused instead (parameters that pass the
-    // checks above but round to nothing: c_i = 0 for the least subnormal eta, w_lo = 0 for a
-    // subnormal fit_lo_hz).
+    // leaves its LossFit as it was: the network is refused instead (plan_network has refused
+    // the arguments fit_loss refuses; this stays as the backstop).
     bool refused = false;
     auto fit_all = [&](int sections, fdn::LossFit(&f)[fdn::kMaxLines], const fdn::LossFit* warm) noexcept {
       double e = 0.0;
@@ -554,8 +618,9 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
     if (refused) return Status::invalid_argument;
   }
 
-  floor_hz_ = floor_hz;
-  eta_ = lossless ? 0.0 : bd.loss_factor;
+  floor_hz_ = plan.floor_hz;
+  spread_ = plan.spread;
+  eta_ = lossless ? 0.0 : p.board.loss_factor;
   total_ = 0;
   for (int i = 0; i < L; ++i) {
     len_[i] = lens[i];

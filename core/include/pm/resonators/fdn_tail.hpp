@@ -22,8 +22,11 @@
 //   mic_j = c_j . w     two taps; ||c_j|| = 1 by default, orthogonal, signs from the seed
 //
 // Delay. Line lengths are distinct primes spread around n fs / L whose sum is n fs to 2
-// samples, so the network's modal density is the board's asymptotic density n, whatever L; a
-// board whose n fs no such set reaches is refused (invalid_argument).
+// samples, so the network's modal density is the board's asymptotic density n, whatever L.
+// Where the spread asked for (length_spread) has no such set, max_length_spread lets the
+// network take the smallest wider spread on a 0.01 grid that has one (length_spread() reports
+// the spread used); a board whose n fs no allowed spread reaches is refused (invalid_argument).
+// validate() is configure()'s refusals without an arena or the loss fit.
 //
 // Loss. A field with loss factor eta decays at sigma(f) = pi eta f, T60 = 3 ln 10 / (pi eta
 // f) (the ADR's 2.2 / (eta f)). Line i of length m_i must then attenuate by
@@ -105,9 +108,15 @@ struct FdnTailParams {
   /// row no longer help (or at kMaxSections), the best count found (fdn::choose_sections);
   /// fit_error() reports it.
   int sections = 0;
-  double length_spread = 0.3;  ///< line lengths spread over n fs / L (1 +- spread)
-  std::uint64_t seed = 1;      ///< line-length jitter and order, microphone tap signs
-  bool lossless = false;       ///< unit loss filters (energy-conservation tests)
+  double length_spread = 0.3;  ///< line lengths spread over n fs / L (1 +- spread), in [0, 0.9]
+  /// The widest spread the lengths may take where length_spread has no set for n fs
+  /// (fdn::line_lengths): the network then takes the smallest spread length_spread + k 0.01
+  /// (k >= 1, the last capped at this value) that has one. In [0, 0.9]; at or below
+  /// length_spread (0, the default) only length_spread is tried. FdnTail::length_spread()
+  /// reports the spread used.
+  double max_length_spread = 0.0;
+  std::uint64_t seed = 1;  ///< line-length jitter and order, microphone tap signs
+  bool lossless = false;   ///< unit loss filters (energy-conservation tests)
   /// Delay lines L: 16 or 32 (the Hadamard sizes the network takes). The bridge's network has
   /// one line per high-band element, 32 for 16 segments on two axes (ADR-0002 5.7).
   int lines = 16;
@@ -132,8 +141,10 @@ inline constexpr int kMics = 2;
 /// A line count the network takes: 16 or 32.
 [[nodiscard]] constexpr bool valid_line_count(int lines) noexcept { return lines == 16 || lines == 32; }
 inline constexpr int kMaxSections = 12;
-inline constexpr int kMinMeanLength = 32;  ///< samples per line on average, at least
-inline constexpr int kLengthSlack = 2;     ///< line_lengths' sum is the total to this many samples
+inline constexpr int kMinMeanLength = 32;          ///< samples per line on average, at least
+inline constexpr int kLengthSlack = 2;             ///< line_lengths' sum is the total to this many samples
+inline constexpr double kMaxLengthSpread = 0.9;    ///< the widest spread line_lengths takes
+inline constexpr double kLengthSpreadStep = 0.01;  ///< the grid FdnTailParams::max_length_spread widens on
 
 /// One line's loss filter in the prewarped form the fit uses (W = tan(w/2)):
 /// ln|H(w)| = ln gain - 1/2 sum_k [ln(1 + W^2 / alpha_k^2) - ln(1 + W^2 / beta_k^2)].
@@ -166,11 +177,13 @@ void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexc
 /// Line lengths: L = out.size() distinct primes (L 16 or 32) around total / L (1 +- spread,
 /// jittered and ordered by the seed) whose sum is total to within kLengthSlack samples (an odd
 /// total is missed by at least 1: an even number of odd primes has an even sum).
-/// invalid_argument for another L, if total < L kMinMeanLength, spread outside [0, 0.9] or
-/// the search finds no such set among the primes of [0.8 (1 - spread), 1.2 (1 + spread) +
-/// 16 / mean] mean, mean = total / L; ok is never returned with a sum further off. (For
-/// L = 16, checked against an exhaustive search for totals 512-20000, spreads 0-0.9 and seeds
-/// 1-4: it refuses only where no such set exists.)
+/// invalid_argument for another L, if total < L kMinMeanLength, spread outside
+/// [0, kMaxLengthSpread] or the search finds no such set among the primes of
+/// [max(17, 0.8 (1 - spread) mean), 1.2 (1 + spread) mean + 16], mean = total / L; ok is never
+/// returned with a sum further off. (For L = 16, checked against an exhaustive search for
+/// totals 512-20000, spreads 0-0.9 and seeds 1-4: it refuses only where no such set exists.
+/// For L = 32 no spread has a set below a total of 2704: the 32 primes from 17 to 163 sum to
+/// 2706.)
 Status line_lengths(int total, double spread, std::uint64_t seed, std::span<int> out) noexcept;
 /// The 16-line set.
 inline Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLines]) noexcept {
@@ -325,9 +338,16 @@ class FdnTail {
   /// Design the network for p and clear its state: line lengths, loss filters, taps. Not
   /// for the audio thread (it fits the filters); allocates nothing. On failure the network
   /// is unconfigured and processes silence. out_of_memory if n fs exceeds the capacity;
-  /// invalid_argument for a parameter out of range, or one that leaves a line's fit refused
-  /// once rounded (fdn::fit_loss: eta m_i / 2 or 2 pi fit_lo_hz / fs rounding to 0).
+  /// invalid_argument for a parameter out of range, no set of line lengths for n fs at the
+  /// spreads p allows, or a parameter that leaves a line's fit refused once rounded
+  /// (fdn::fit_loss: eta m_i / 2 or 2 pi fit_lo_hz / fs rounding to 0).
   Status configure(const FdnTailParams& p) noexcept;
+
+  /// configure()'s refusals without an arena or the loss fit (plan time: it searches the line
+  /// lengths, no allocation): invalid_argument where init(arena, capacity, fs_hz) or
+  /// configure(p) refuses p, whatever the capacity; else ok, and a network initialized at
+  /// fs_hz with capacity_for(n, fs_hz) samples or more configures p.
+  static Status validate(const FdnTailParams& p, double fs_hz) noexcept;
 
   /// Zero every line and section state (energy 0). Bounded work, no allocation.
   void clear() noexcept PM_NONBLOCKING {
@@ -420,6 +440,9 @@ class FdnTail {
   [[nodiscard]] int capacity() const noexcept { return capacity_; }
   [[nodiscard]] int total_delay() const noexcept { return total_; }
   [[nodiscard]] int line_length(int i) const noexcept { return len_[i]; }
+  /// The spread the line lengths use: params().length_spread, or the wider one
+  /// max_length_spread let configure() take (0 unconfigured).
+  [[nodiscard]] double length_spread() const noexcept { return configured_ ? spread_ : 0.0; }
   [[nodiscard]] int sections() const noexcept { return sections_; }
   /// Realized modal density sum m_i / fs [1/Hz] (the loss filters add a little group delay).
   [[nodiscard]] double modal_density_per_hz() const noexcept { return static_cast<double>(total_) / fs_; }
@@ -566,6 +589,7 @@ class FdnTail {
   bool configured_ = false;
   FdnTailParams params_{};
   double floor_hz_ = 0.0;
+  double spread_ = 0.0;       ///< the spread the line lengths use
   double eta_ = 0.0;          ///< loss factor the filters realize (0 when lossless)
   T scale_ = T(0.25);         ///< the feedback's s (fdn::hadamard_scale)
   double matrix_loss_ = 0.0;  ///< 1 - L s^2 >= 0, exact for float s (0 for 16 lines)
