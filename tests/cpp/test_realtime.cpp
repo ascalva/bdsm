@@ -174,7 +174,8 @@ struct ToggleModes {
   static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
     auto* t = static_cast<ToggleModes*>(ctx);
     t->state[s] = 1 - t->state[s];
-    for (int n = 0; n < t->str[s]->bank().modes(); ++n) t->str[s]->bank().set_mode(n, t->sets[s][t->state[s]][n]);
+    for (int n = 0; n < t->str[s]->bank().modes(); ++n)
+      t->str[s]->bank().set_mode(n, t->sets[s][t->state[s]][n]);
     (void)t->str[s]->prepare();
   }
 };
@@ -219,8 +220,8 @@ TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
   for (int s = 0; s < 2; ++s)
     for (int n = 0; n < modes; ++n) {
       pm::ModeCoeffs& c0 = toggle->sets[s][0][n];
-      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n + 1), pm::string_mode_decay(sp, n + 1), m, fs, c0) ==
-              pm::Status::ok);
+      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n + 1), pm::string_mode_decay(sp, n + 1), m,
+                                       fs, c0) == pm::Status::ok);
       REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 0.5 * c0.mass, c0.stiffness, fs,
                                        toggle->sets[s][1][n]) == pm::Status::ok);
     }
@@ -246,7 +247,7 @@ TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
   for (int k = 0; k < 20000; ++k) {
     cl.set_host_update_method(paths[(k / 2000) % 4]);
     if (k % 2000 == 100) hammer.bank.set_state(0, 0.0, 2.0);  // a strike: the contact closes
-    if (k % 97 == 5) (void)cl.stage_string_update(k % 2);   // applied at the next tick
+    if (k % 97 == 5) (void)cl.stage_string_update(k % 2);     // applied at the next tick
     if (k % 211 == 7) (void)cl.set_string_impedance(1, s1.str.Z() * 1.25);
     if (k % 211 == 8) (void)cl.set_string_impedance(1, s1.str.Z() / 1.25);
     if (k % 1000 == 500) {  // a lift at an event sample
@@ -255,8 +256,10 @@ TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
       REQUIRE(cl.apply_host_updates<true>() == pm::Status::ok);
     }
     const std::int64_t before = cl.last_host_update().sample;
-    if (k % 1000 == 0) cl.step<true>();
-    else cl.step<false>();
+    if (k % 1000 == 0)
+      cl.step<true>();
+    else
+      cl.step<false>();
     updates += cl.last_host_update().sample != before ? 1 : 0;
   }
   g_watch = false;

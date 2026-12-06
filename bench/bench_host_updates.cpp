@@ -72,7 +72,9 @@ struct HostScale {
     const int pols = two_axis ? 2 : 1;
     pm::SyntheticBoardSpec spec;
     std::vector<int> mode_counts;
-    for (int i = 0; i < kStrings; ++i) mode_counts.push_back(std::min(modes_per_string, pm::string_mode_count(physics(i, modes_per_string), kHostFs)));
+    for (int i = 0; i < kStrings; ++i)
+      mode_counts.push_back(
+          std::min(modes_per_string, pm::string_mode_count(physics(i, modes_per_string), kHostFs)));
     const int board_modes = pm::SyntheticBoard::mode_count(spec);
     typename pm::Cluster<T>::Capacity cap{.banks = 1 + (contacts ? kKeys : 0),
                                           .strings = pols * kStrings,
@@ -83,7 +85,8 @@ struct HostScale {
                                           .host_ports = 32};
     typename pm::StringLayout<T>::Capacity lcap{pols * kStrings, 0, 2};
     for (const int m : mode_counts) lcap.modes += pols * m;
-    std::size_t bytes = pm::SyntheticBoard::required_bytes(spec) + pm::ModalBank<T>::required_bytes(board_modes, 32, 64) +
+    std::size_t bytes = pm::SyntheticBoard::required_bytes(spec) +
+                        pm::ModalBank<T>::required_bytes(board_modes, 32, 64) +
                         static_cast<std::size_t>(board_modes) * 8 + pm::Cluster<T>::required_bytes(cap) +
                         pm::StringLayout<T>::required_bytes(lcap) + 8192;
     if (contacts) bytes += static_cast<std::size_t>(kKeys) * (pm::ModalBank<T>::required_bytes(1, 1) + 64);
@@ -116,11 +119,13 @@ struct HostScale {
         (void)s->init(layout, mode_counts[static_cast<std::size_t>(i)], 1, kHostFs);
         const double pos[1] = {0.125};
         (void)pm::configure_cb_string(*s, sp, pos);
-        const int si = cluster.add_string(s.get(), b, pol == 0 ? br.vertical_port(k) : br.horizontal_port(k), 1.0);
+        const int si =
+            cluster.add_string(s.get(), b, pol == 0 ? br.vertical_port(k) : br.horizontal_port(k), 1.0);
         if (note < 90) damped.push_back(si);
         if (contacts && pol == 0) {
-          const pm::Term row[2] = {{cluster.bank_port(hammer_bank[static_cast<std::size_t>(note - 21)], 0), 1.0},
-                                   {cluster.string_port(si, 0), -1.0}};
+          const pm::Term row[2] = {
+              {cluster.bank_port(hammer_bank[static_cast<std::size_t>(note - 21)], 0), 1.0},
+              {cluster.string_port(si, 0), -1.0}};
           (void)cluster.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1));
         }
         strings.push_back(std::move(s));
@@ -268,11 +273,12 @@ void BM_HostKernelWoodbury(benchmark::State& state) {
   int i = 0;
   for (auto _ : state) {
     for (int t = 0; t < kk; ++t)
-      dz[static_cast<std::size_t>(t)] = 0.01 * hs.cluster.host_Z(rows[static_cast<std::size_t>(t)]) * ((i & 1) != 0 ? -1.0 : 1.0);
+      dz[static_cast<std::size_t>(t)] =
+          0.01 * hs.cluster.host_Z(rows[static_cast<std::size_t>(t)]) * ((i & 1) != 0 ? -1.0 : 1.0);
     double pivot = 1.0;
-    benchmark::DoNotOptimize(pm::host_woodbury_update(a.data(), n, n, rows.data(), dz.data(), kk, 1e-3, U.data(),
-                                                      V.data(), G.data(), L.data(), h.data(), c.data(), neg.data(),
-                                                      pivot));
+    benchmark::DoNotOptimize(pm::host_woodbury_update(a.data(), n, n, rows.data(), dz.data(), kk, 1e-3,
+                                                      U.data(), V.data(), G.data(), L.data(), h.data(),
+                                                      c.data(), neg.data(), pivot));
     benchmark::ClobberMemory();
     ++i;
   }
@@ -310,7 +316,8 @@ void BM_HostUpdateRows(benchmark::State& state) {
   int i = 0;
   for (auto _ : state) {
     const double f = (i & 1) != 0 ? 1.0 : 1.01;
-    for (int t = 0; t < k; ++t) (void)c.set_string_impedance(pick[static_cast<std::size_t>(t)], z0[static_cast<std::size_t>(t)] * f);
+    for (int t = 0; t < k; ++t)
+      (void)c.set_string_impedance(pick[static_cast<std::size_t>(t)], z0[static_cast<std::size_t>(t)] * f);
     benchmark::DoNotOptimize(c.apply_host_updates());
     ++i;
   }

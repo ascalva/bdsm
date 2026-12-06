@@ -45,16 +45,16 @@ enum class HostUpdateMethod : std::uint8_t {
 
 /// What the last host update (Cluster::apply_host_updates or a tick) did.
 struct HostUpdateReport {
-  std::int64_t sample = -1;   ///< sample_time() of the step it preceded (-1: never)
-  int strings = 0;            ///< staged strings committed
-  int rows = 0;               ///< host rows whose Z_H changed
-  int rank_one_rows = 0;      ///< rows updated by Sherman-Morrison
-  int woodbury_rows = 0;      ///< rows updated by Woodbury steps
-  int rebuilt_blocks = 0;     ///< host blocks refactored from scratch
-  bool topology_rebuild = false;  ///< a row changed class (loaded / Z = 0): build_hosts
+  std::int64_t sample = -1;           ///< sample_time() of the step it preceded (-1: never)
+  int strings = 0;                    ///< staged strings committed
+  int rows = 0;                       ///< host rows whose Z_H changed
+  int rank_one_rows = 0;              ///< rows updated by Sherman-Morrison
+  int woodbury_rows = 0;              ///< rows updated by Woodbury steps
+  int rebuilt_blocks = 0;             ///< host blocks refactored from scratch
+  bool topology_rebuild = false;      ///< a row changed class (loaded / Z = 0): build_hosts
   bool junctions_refactored = false;  ///< a junction touched a changed block or a committed string
-  int contact_rows = 0;       ///< contact Schur rows refreshed (the active ones)
-  int contact_diagonals = 0;  ///< contact Schur diagonals refreshed
+  int contact_rows = 0;               ///< contact Schur rows refreshed (the active ones)
+  int contact_diagonals = 0;          ///< contact Schur diagonals refreshed
   /// Smallest Sherman-Morrison denominator (or Woodbury pivot) taken (1 if none).
   double min_denominator = 1.0;
   /// Stored energy the commit changed, sum over committed strings of H_s after - H_s before
@@ -102,8 +102,8 @@ inline bool host_rank_one_update(double* PM_RESTRICT a, int ld, int n, int r, do
 /// to k host_rank_one_update calls in row order. False, changing nothing, if a pivot of the
 /// capacitance factor (a sequential denominator) is below min_den; min_pivot returns the
 /// smallest pivot reached.
-inline bool host_woodbury_update(double* PM_RESTRICT a, int ld, int n, const int* rows, const double* dz, int k,
-                                 double min_den, double* PM_RESTRICT U, double* PM_RESTRICT V,
+inline bool host_woodbury_update(double* PM_RESTRICT a, int ld, int n, const int* rows, const double* dz,
+                                 int k, double min_den, double* PM_RESTRICT U, double* PM_RESTRICT V,
                                  double* PM_RESTRICT G, double* PM_RESTRICT L, double* PM_RESTRICT h,
                                  double* PM_RESTRICT c, double* PM_RESTRICT neg,
                                  double& min_pivot) noexcept PM_NONBLOCKING {

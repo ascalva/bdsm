@@ -18,15 +18,10 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
-# Files that A2 (the host update service, merged as c133816) left unformatted, with their
-# violation counts at c8cc3ba; CI's lint step has failed on them since that merge (PROGRESS keeps
-# it open). A count may only fall, and a file leaves this table once it is clean.
-UNFORMATTED = {
-    "bench/bench_host_updates.cpp": 12,
-    "core/include/pm/junctions/host_update.hpp": 11,
-    "tests/cpp/test_host_updates.cpp": 34,
-    "tests/cpp/test_realtime.cpp": 6,
-}
+# Files allowed to stay unformatted, with their violation counts. A count may only fall, and a
+# file leaves this table once it is clean. Empty since 84321d1 formatted the four files A2's
+# merge (c133816) had left unformatted.
+UNFORMATTED: dict[str, int] = {}
 
 VIOLATION = re.compile(r"^(.+?):(\d+):\d+: error: code should be clang-formatted", re.MULTILINE)
 

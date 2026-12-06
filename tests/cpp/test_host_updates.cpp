@@ -36,7 +36,8 @@ void fill_board(pm::ModalBank<double>& b, int seed) {
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < b.modes(); ++n) {
     pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) == pm::Status::ok);
+    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, 0.05 + 0.01 * n, kFs, c) ==
+            pm::Status::ok);
     b.set_mode(n, c);
     for (int p = 0; p < b.ports(); ++p) b.set_weight(p, n, u(rng));
   }
@@ -63,12 +64,12 @@ struct LossDampers {
     for (int k = 0; k < s.bank().modes(); ++k) {
       const int n = k + 1;
       pm::ModeCoeffs c0, c1;
-      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n), pm::string_mode_decay(sp, n), m, kFs, c0) ==
-              pm::Status::ok);
+      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n), pm::string_mode_decay(sp, n), m, kFs,
+                                       c0) == pm::Status::ok);
       REQUIRE(s.bank().y0(k) == c0.y0);  // what configure_cb_string designed
       const double sn = std::sin(n * std::numbers::pi * kPosition);
-      REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 2.0 * c0.mass * kKappa * sn * sn, c0.stiffness, kFs,
-                                       c1) == pm::Status::ok);
+      REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 2.0 * c0.mass * kKappa * sn * sn, c0.stiffness,
+                                       kFs, c1) == pm::Status::ok);
       REQUIRE(c1.mass == c0.mass);
       REQUIRE(c1.stiffness == c0.stiffness);
       f.push_back(c0);
@@ -86,7 +87,8 @@ struct LossDampers {
     auto* self = static_cast<LossDampers*>(ctx);
     const auto i = static_cast<std::size_t>(s);
     pm::CBString<double>& st = *self->str.data()[i];
-    const pm::ModeCoeffs* c = self->target.data()[i] != 0 ? self->damped.data()[i].data() : self->free.data()[i].data();
+    const pm::ModeCoeffs* c =
+        self->target.data()[i] != 0 ? self->damped.data()[i].data() : self->free.data()[i].data();
     for (int k = 0; k < st.bank().modes(); ++k) st.bank().set_mode(k, c[k]);
     st.set_boundary(st.boundary_mass(), self->kbb0.data()[i] * self->kbb_scale.data()[i]);
     (void)st.prepare();
@@ -164,7 +166,8 @@ struct Rig {
       sp.max_modes = max_modes;
       sp.tension_n = pm::string_tension_for_f0(sp, 65.0 * std::pow(2.0, i / 16.0));
       phys.push_back(sp);
-      strings.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
+      strings.push_back(
+          std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 1, kFs));
       const double pos[1] = {0.12};
       REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
       REQUIRE(c.add_string(&strings.back()->str, 0, i % H, i % 5 == 4 ? 0.3 : 1.0) == i);
@@ -244,7 +247,8 @@ double audited_step(Cl& c, double& prev_gross) {
   const double e1 = c.energy();
   const pm::ClusterAudit& au = c.last_audit();
   const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
-  const double denom = std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+  const double denom =
+      std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
   prev_gross = au.gross_work;
   return std::fabs(err) / denom;
 }
@@ -283,9 +287,10 @@ TEST_CASE("host updates agree with a full rebuild after long random sequences", 
   bool sym = false;
   const double drift = my_distance(c, my, sym);
   bool zh_equal = true;
-  for (int a = 0; a < c.host_ports(); ++a) zh_equal = zh_equal && c.host_Z(a) == zh[static_cast<std::size_t>(a)];
-  std::printf("[host] %d row updates at H = 32 (ticks of 1-6 strings) against a rebuild: %.2e relative\n", updates,
-              drift);
+  for (int a = 0; a < c.host_ports(); ++a)
+    zh_equal = zh_equal && c.host_Z(a) == zh[static_cast<std::size_t>(a)];
+  std::printf("[host] %d row updates at H = 32 (ticks of 1-6 strings) against a rebuild: %.2e relative\n",
+              updates, drift);
   CHECK(drift <= 1e-13);
   CHECK(sym);
   CHECK(zh_equal);  // Z_H from the member lists is the rebuild's sum, bit for bit
@@ -293,14 +298,16 @@ TEST_CASE("host updates agree with a full rebuild after long random sequences", 
   // the ADR's e7 measured, then 10^4 toggles of one row, the worst case for accumulation; no
   // refresh in either.
   std::vector<int> on(static_cast<std::size_t>(rig.S), 0);
-  for (int s = 0; s < rig.S; ++s) REQUIRE(c.set_string_impedance(s, z0[static_cast<std::size_t>(s)]) == pm::Status::ok);
+  for (int s = 0; s < rig.S; ++s)
+    REQUIRE(c.set_string_impedance(s, z0[static_cast<std::size_t>(s)]) == pm::Status::ok);
   REQUIRE(c.apply_host_updates() == pm::Status::ok);
   REQUIRE(c.refresh_hosts() == pm::Status::ok);  // start from a clean factor
   for (int t = 0; t < 10000; ++t) {
     const int s = pick(rng);
     int& o = on[static_cast<std::size_t>(s)];
     o = 1 - o;
-    REQUIRE(c.set_string_impedance(s, z0[static_cast<std::size_t>(s)] * (o != 0 ? 3.0 : 1.0)) == pm::Status::ok);
+    REQUIRE(c.set_string_impedance(s, z0[static_cast<std::size_t>(s)] * (o != 0 ? 3.0 : 1.0)) ==
+            pm::Status::ok);
     REQUIRE(c.apply_host_updates() == pm::Status::ok);
     min_den = std::min(min_den, c.last_host_update().min_denominator);
   }
@@ -316,9 +323,10 @@ TEST_CASE("host updates agree with a full rebuild after long random sequences", 
   my = my_copy(c);
   REQUIRE(c.refresh_hosts() == pm::Status::ok);
   const double one_row = my_distance(c, my, sym);
-  std::printf("[host] 10^4 toggles against a rebuild: random strings %.2e, one row %.2e relative (smallest "
-              "denominator %.3f)\n",
-              toggles, one_row, min_den);
+  std::printf(
+      "[host] 10^4 toggles against a rebuild: random strings %.2e, one row %.2e relative (smallest "
+      "denominator %.3f)\n",
+      toggles, one_row, min_den);
   CHECK(toggles <= 3e-14);
   CHECK(one_row <= 1e-13);
   CHECK(sym);
@@ -356,8 +364,8 @@ TEST_CASE("Woodbury and the refactor agree with the rank-one path", "[host][A2][
       CHECK(sym);
     }
   }
-  std::printf("[host] H = 32, k = 1-32 rows per update: Woodbury %.2e and refactor %.2e from rank-one\n", worst_w,
-              worst_r);
+  std::printf("[host] H = 32, k = 1-32 rows per update: Woodbury %.2e and refactor %.2e from rank-one\n",
+              worst_w, worst_r);
   CHECK(worst_w <= 1e-13);
   CHECK(worst_r <= 1e-13);
   // Staging order within an update does not matter: the strings commit in string order.
@@ -373,7 +381,8 @@ TEST_CASE("Woodbury and the refactor agree with the rank-one path", "[host][A2][
   CHECK(same);
 }
 
-TEST_CASE("a host block refactors after 64 updates and below the smallest denominator", "[host][A2][refresh]") {
+TEST_CASE("a host block refactors after 64 updates and below the smallest denominator",
+          "[host][A2][refresh]") {
   Rig rig(16, 32, 0, false);
   Cl& c = rig.cl();
   const double z5 = rig.strings[5]->str.Z();
@@ -395,8 +404,9 @@ TEST_CASE("a host block refactors after 64 updates and below the smallest denomi
   // A tick of k rows that would pass 64 refactors instead of updating.
   for (int u = 0; u < 60; ++u) change(5, z5 * (1.0 + 0.01 * (u % 7)));
   CHECK(c.host_updates() == 60);
-  for (int s = 0; s < 8; ++s) REQUIRE(c.set_string_impedance(s, 1.5 * rig.strings[static_cast<std::size_t>(s)]->str.Z()) ==
-                                      pm::Status::ok);
+  for (int s = 0; s < 8; ++s)
+    REQUIRE(c.set_string_impedance(s, 1.5 * rig.strings[static_cast<std::size_t>(s)]->str.Z()) ==
+            pm::Status::ok);
   REQUIRE(c.apply_host_updates() == pm::Status::ok);
   CHECK(c.last_host_update().rows == 8);
   CHECK(c.last_host_update().rebuilt_blocks == 1);
@@ -408,7 +418,8 @@ TEST_CASE("a host block refactors after 64 updates and below the smallest denomi
   CHECK(c.last_host_update().rebuilt_blocks == 0);
   change(5, z5);
   const pm::HostUpdateReport rep = c.last_host_update();
-  std::printf("[host] Z 1e7 -> %.3f kg/s on one row: denominator %.2e, block refactored\n", z5, rep.min_denominator);
+  std::printf("[host] Z 1e7 -> %.3f kg/s on one row: denominator %.2e, block refactored\n", z5,
+              rep.min_denominator);
   CHECK(rep.min_denominator < Cl::kHostMinDenominator);
   CHECK(rep.rebuilt_blocks == 1);
   my = my_copy(c);
@@ -432,7 +443,8 @@ TEST_CASE("host row member lists equal a scan in string order", "[host][A2][memb
   fill_board(b0.bank, 3);
   fill_board(b1.bank, 4);
   pmtest::OwnedCluster<double> oc(
-      {.banks = 2, .strings = 40, .ports = 2, .junctions = 1, .contacts = 0, .terms = 2, .host_ports = 10}, kFs);
+      {.banks = 2, .strings = 40, .ports = 2, .junctions = 1, .contacts = 0, .terms = 2, .host_ports = 10},
+      kFs);
   Cl& c = oc.cluster;
   REQUIRE(c.add_bank(&b0.bank) == 0);
   REQUIRE(c.add_bank(&b1.bank) == 1);
@@ -570,7 +582,8 @@ TEST_CASE("T3 holds across host updates; a damper or a lift does no parametric w
     worst_p = std::max(worst_p, audited_step(c, prev_gross));
     param += std::fabs(c.last_audit().parametric_work);
   }
-  std::printf("[host] K_bb changes booked as parametric work: sum |W_p| %.3e J, worst T3 %.2e\n", param, worst_p);
+  std::printf("[host] K_bb changes booked as parametric work: sum |W_p| %.3e J, worst T3 %.2e\n", param,
+              worst_p);
   CHECK(param > 0.0);
   CHECK(worst_p < 1e-9);
 
@@ -614,11 +627,13 @@ TEST_CASE("the incremental contact refresh equals an eager one, bit for bit", "[
     b.cl().step();
     for (int p = 0; p < 9; ++p) same = same && a.cl().port_flow(p) == b.cl().port_flow(p);
     same = same && a.cl().energy() == b.cl().energy();
-    for (int ct = 0; ct < 6; ++ct) same = same && a.cl().contact_state(ct).force == b.cl().contact_state(ct).force;
+    for (int ct = 0; ct < 6; ++ct)
+      same = same && a.cl().contact_state(ct).force == b.cl().contact_state(ct).force;
   }
-  std::printf("[host] incremental against eager contact refresh%s: %s over 8000 steps (%d active rows "
-              "refreshed, %d stale rows seen)\n",
-              junction ? " with a junction" : "", same ? "identical" : "DIFFERENT", active, stale);
+  std::printf(
+      "[host] incremental against eager contact refresh%s: %s over 8000 steps (%d active rows "
+      "refreshed, %d stale rows seen)\n",
+      junction ? " with a junction" : "", same ? "identical" : "DIFFERENT", active, stale);
   CHECK(same);
   CHECK(stale > 0);
   CHECK(active > 0);
@@ -645,7 +660,8 @@ TEST_CASE("host updates land on ticks of the absolute sample counter, whatever t
         while (next < ev.size() && ev[next].t == n) apply_event(rig, ev[next++]);
         const std::int64_t before = c.last_host_update().sample;
         c.step();
-        if (samples != nullptr && c.last_host_update().sample != before) samples->push_back(c.last_host_update().sample);
+        if (samples != nullptr && c.last_host_update().sample != before)
+          samples->push_back(c.last_host_update().sample);
         out.push_back(rig.board->bank.flow_end(0));
         out.push_back(c.energy());
       }
@@ -662,14 +678,15 @@ TEST_CASE("host updates land on ticks of the absolute sample counter, whatever t
   std::vector<int> random_split;
   for (int i = 0; i < 64; ++i) random_split.push_back(len(rng));
   int identical = 0;
-  for (const std::vector<int>& blocks :
-       {std::vector<int>{7}, std::vector<int>{32}, std::vector<int>{128}, std::vector<int>{1024}, random_split}) {
+  for (const std::vector<int>& blocks : {std::vector<int>{7}, std::vector<int>{32}, std::vector<int>{128},
+                                         std::vector<int>{1024}, random_split}) {
     const std::vector<double> out = run(blocks, nullptr);
     identical += out == ref ? 1 : 0;
   }
-  std::printf("[host] block sizes 1, 7, 32, 128, 1024 and a random split: %d of 5 bit-identical to block size 1 "
-              "(%zu tick updates, the first at %lld)\n",
-              identical, ticks.size(), static_cast<long long>(ticks.empty() ? -1 : ticks.front()));
+  std::printf(
+      "[host] block sizes 1, 7, 32, 128, 1024 and a random split: %d of 5 bit-identical to block size 1 "
+      "(%zu tick updates, the first at %lld)\n",
+      identical, ticks.size(), static_cast<long long>(ticks.empty() ? -1 : ticks.front()));
   CHECK(identical == 5);
 }
 
