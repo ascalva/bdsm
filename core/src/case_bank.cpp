@@ -4,15 +4,16 @@
 
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 
 #include "pm/fp.hpp"
 
 namespace pm {
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kSqrt2 = 1.41421356237309504880;
-constexpr std::uint64_t kGolden = 0x9E3779B97F4A7C15ull;
+constexpr double kPi = std::numbers::pi;
+constexpr double kSqrt2 = std::numbers::sqrt2;
+constexpr std::uint64_t kGolden = 0x9E3779B97F4A7C15ULL;
 
 bool finite_positive(double v) noexcept { return std::isfinite(v) && v > 0.0; }
 
@@ -21,12 +22,12 @@ struct SplitMix64 {
   std::uint64_t state = 0;
   std::uint64_t next() noexcept {
     std::uint64_t z = (state += kGolden);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
+    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31U);
   }
   /// Uniform in [0, 1) with 53 random bits.
-  double uniform() noexcept { return static_cast<double>(next() >> 11) * 0x1.0p-53; }
+  double uniform() noexcept { return static_cast<double>(next() >> 11U) * 0x1.0p-53; }
 };
 
 double distance_to_mic(const CaseBankSpec& s, const VirtualMicSpec& m) noexcept {
@@ -105,7 +106,7 @@ Status case_bank_generate(const CaseBankSpec& s, CaseDescription& d) noexcept {
   d.keybed_ports = K;
   d.rail_ports = R;
   d.mics = s.mic_count;
-  for (int p = 0; p < CaseDescription::kMaxContactPorts; ++p) d.port_y[p] = 0.0;
+  for (double& y : d.port_y) y = 0.0;
   for (int i = 0; i < K; ++i) d.port_y[d.keybed_port(i)] = port_coordinate(i, K);
   for (int i = 0; i < R; ++i) d.port_y[d.rail_port(i)] = port_coordinate(i, R);
   for (int m = 0; m < CaseDescription::kMaxMics; ++m)
