@@ -296,6 +296,76 @@ TEST_CASE("the stand-in's high-band resistances are the bridge's defaults, to th
               s.resistance_kg_s, s.segment[0].r_h_kg_s, s.segment[s.segments - 1].r_h_kg_s);
 }
 
+namespace {
+
+/// int_0^L sin(i pi x / L) dx by Gauss-Legendre, 8 points on each half-wave.
+double half_wave_integral(int i, double L) {
+  const double h = L / i;
+  double s = 0.0;
+  for (int w = 0; w < i; ++w)
+    for (int q = 0; q < 8; ++q) {
+      const double x = h * (w + 0.5 * (kGlX[q] + 1.0));
+      s += 0.5 * h * kGlW[q] * std::sin(i * kPi * x / L);
+    }
+  return s;
+}
+
+/// A stand-in whose loss factor and modal cap are not FdnTailParams' board defaults (0.02 and
+/// 1500 Hz, which the default stand-in shares).
+pm::BoardStandinSpec standin_eta_035_fn_1200() {
+  pm::BoardStandinSpec s = pm::default_board_standin();
+  s.plate.loss_factor = 0.035;
+  s.plate.max_freq_hz = 1200.0;
+  return s;
+}
+
+}  // namespace
+
+TEST_CASE(
+    "the stand-in's description: its f_N, eta and n, every mode below f_N, the volume weights int phi dA",
+    "[wire][frame]") {
+  // StandinBoard copies the stand-in into the BoardDescription the bridge, the high band, the
+  // network and the volume proxy read: f_N is the plate's modal cap (every bank mode at or below
+  // it, the highest within a few mean spacings), eta and n are the stand-in's, and mode n's
+  // volume weight is int phi_n dA of its unit sin x sin shape, integrated here by quadrature (0
+  // for an even half-wave count on either axis).
+  for (const pm::BoardStandinSpec& spec : {pm::default_board_standin(), standin_eta_035_fn_1200()}) {
+    OwnedStandin ob(spec);
+    const pm::BoardStandin& s = ob.board.standin();
+    const pm::BoardDescription d = ob.board.description();
+    INFO("plate f_N " << spec.plate.max_freq_hz << " Hz, eta " << spec.plate.loss_factor);
+    CHECK(d.band_edge_hz == spec.plate.max_freq_hz);
+    CHECK(d.band_edge_hz == s.max_freq_hz);
+    CHECK(d.loss_factor == spec.plate.loss_factor);
+    CHECK(d.loss_factor == s.loss_factor);
+    CHECK(d.modal_density_per_hz == s.modal_density_per_hz);
+    REQUIRE(d.volume_m2.size() == static_cast<std::size_t>(d.modes));
+    const double a = s.length_x_m, b = s.width_y_m;
+    double top = 0.0, worst = 0.0;
+    int above = 0, odd = 0;
+    for (int m = 0; m < d.modes; ++m) {
+      const auto i = static_cast<std::size_t>(m);
+      const pm::PlateMode& pmode = s.mode[i];
+      top = std::fmax(top, d.freq_hz[i]);
+      above += d.freq_hz[i] > d.band_edge_hz ? 1 : 0;
+      const double v = half_wave_integral(pmode.i, a) * half_wave_integral(pmode.j, b);
+      worst = std::fmax(worst, std::fabs(d.volume_m2[i] - v) / (a * b));
+      odd += (pmode.i % 2 == 1 && pmode.j % 2 == 1) ? 1 : 0;
+    }
+    std::printf(
+        "[wire] stand-in description (f_N %.0f Hz, eta %.3f): %d modes, the highest %.2f Hz (%.2f mean "
+        "spacings "
+        "below f_N), %d odd-odd; volume weights against quadrature: worst %.2e of the plate's area\n",
+        d.band_edge_hz, d.loss_factor, d.modes, top, (d.band_edge_hz - top) * d.modal_density_per_hz, odd,
+        worst);
+    CHECK(above == 0);
+    CHECK((d.band_edge_hz - top) * d.modal_density_per_hz < 3.0);
+    CHECK(odd > 0);
+    CHECK(odd < d.modes);
+    CHECK(worst < 1e-12);
+  }
+}
+
 // ---------------------------------------------------------------------------------------
 // One network, the combined audit
 
@@ -351,6 +421,104 @@ TEST_CASE("the float key's combined audit", "[wire][audit]") {
   ok.key->process<true>(nullptr, static_cast<int>(0.1 * kFs));
   std::printf("[wire] float C4 unison 3: combined T3 %.2e\n", ok.key->max_balance_error());
   CHECK(ok.key->max_balance_error() < 1e-4);
+}
+
+TEST_CASE("the network takes one element per line: channel c on line c, an isometric injection",
+          "[wire][fdn]") {
+  // HighBandTail puts drive channel c on line c (high_band_tail.hpp). On an empty network a
+  // channel alone reaches the mics through its own line's taps, and the input is T times the
+  // drives' squares summed: two elements of one line pair (channels 2m and 2m + 1) driven with
+  // opposite drives put T (u^2 + u^2) into two lines, where one line for both would take nothing.
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    OwnedStandin ob;
+    const pm::BoardDescription d = ob.board.description();
+    const pm::FdnTailParams p = pm::BridgeKey<T>::network_params(pm::default_bridge_key(60, kFs), d);
+    pm::HeapArena arena(pm::HighBandTail<T>::required_bytes(d.modal_density_per_hz, kFs));
+    auto tail = std::make_unique<pm::HighBandTail<T>>();
+    REQUIRE(tail->init(arena, 32, kFs, p) == pm::Status::ok);
+    const pm::FdnTail<T>& net = tail->network();
+    REQUIRE(net.lines() == 32);
+    const double dt = 1.0 / kFs;
+    int wrong_tap = 0, wrong_input = 0;
+    for (int c = 0; c < 32; ++c) {
+      tail->clear();
+      tail->add_drive(c, 0.5);
+      tail->template step<true>();
+      wrong_input += tail->last_audit().input == dt * 0.25 ? 0 : 1;
+      for (int j = 0; j < 2; ++j) wrong_tap += tail->out(j) == 0.5 * net.mic_tap(j, c) ? 0 : 1;
+    }
+    for (int m = 0; m < 16; ++m) {
+      tail->clear();
+      tail->add_drive(2 * m, 0.5);
+      tail->add_drive(2 * m + 1, -0.5);
+      tail->template step<true>();
+      wrong_input += tail->last_audit().input == dt * 0.5 ? 0 : 1;
+    }
+    // Every channel at once, each its own drive: the input is the frame's energy in lane order.
+    tail->clear();
+    T frame[32];
+    for (int c = 0; c < 32; ++c) {
+      frame[c] = static_cast<T>(0.01 * (c + 1) * (c % 3 == 0 ? -1.0 : 1.0));
+      tail->add_drive(c, static_cast<double>(frame[c]));
+    }
+    tail->template step<true>();
+    CHECK(tail->last_audit().input == pm::FdnTail<T>::drive_energy(frame, 32, dt));
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    CHECK(wrong_input == 0);
+    CHECK(wrong_tap == 0);
+  };
+  run(double{});
+  run(float{});
+}
+
+TEST_CASE("the network takes the board's n, eta and f_N: a board whose eta and f_N are not the defaults",
+          "[wire][fdn]") {
+  // BridgeKey hands the description's n, eta and f_N to the network (network_params). The
+  // default stand-in's eta 0.02 and f_N 1500 Hz are also BoardHighBand's defaults, so a key
+  // that handed the network a default, or a wrong one, could build the same network there. On a
+  // stand-in with eta 0.035 and f_N 1200 Hz the key's network has the board's numbers: its
+  // parameters, its target decay T60(f) = 3 ln 10 / (pi eta f), each line's per-pass target and
+  // the fit to it; the drive's high-pass sits at the same f_N.
+  const pm::BoardStandinSpec bs = standin_eta_035_fn_1200();
+  const pm::BoardHighBand defaults;
+  REQUIRE(bs.plate.loss_factor != defaults.loss_factor);
+  REQUIRE(bs.plate.max_freq_hz != defaults.modal_cutoff_hz);
+  OwnedStandin ob(bs);
+  const pm::BoardDescription d = ob.board.description();
+  REQUIRE(d.loss_factor == 0.035);
+  REQUIRE(d.band_edge_hz == 1200.0);
+  const pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  auto run = [&](auto tag) {
+    using T = decltype(tag);
+    const pm::FdnTailParams p = pm::BridgeKey<T>::network_params(spec, d);
+    CHECK(p.board.modal_density_per_hz == d.modal_density_per_hz);
+    CHECK(p.board.loss_factor == d.loss_factor);
+    CHECK(p.board.modal_cutoff_hz == d.band_edge_hz);
+    OwnedKey<T> k(spec, d);
+    REQUIRE(k.key->tail().ready());
+    const pm::FdnTail<T>& net = k.key->tail().network();
+    CHECK(net.params().board.loss_factor == 0.035);
+    CHECK(net.params().board.modal_cutoff_hz == 1200.0);
+    CHECK(net.params().board.modal_density_per_hz == d.modal_density_per_hz);
+    CHECK(k.key->bridge().band_edge_hz() == 1200.0);
+    double worst_fit = 0.0;
+    for (const double f : {1000.0, 2000.0, 4000.0, 8000.0}) {
+      const double t60 = 3.0 * std::log(10.0) / (kPi * 0.035 * f);
+      CHECK(std::fabs(net.target_t60(f) / t60 - 1.0) < 1e-12);
+      for (int i = 0; i < net.lines(); ++i) {
+        const double target = std::exp(-kPi * 0.035 * f * net.line_length(i) / kFs);
+        CHECK(std::fabs(net.target_gain(i, f) / target - 1.0) < 1e-12);
+        worst_fit = std::fmax(worst_fit, std::fabs(std::log(net.line_gain(i, f)) / std::log(target) - 1.0));
+      }
+    }
+    std::printf(
+        "[wire] eta 0.035, f_N 1200 Hz (%s): the network's per-pass loss within %.1f%% of the board's\n",
+        sizeof(T) == 4 ? "float" : "double", 100.0 * worst_fit);
+    CHECK(worst_fit < 0.06);  // fit_tolerance 5% over the fit band [2 f_N / 3, 16 kHz]
+  };
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("below f_N / 2 the FDN's drive is at least 20 dB below the elements' dissipation (engine level)",

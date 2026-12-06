@@ -1314,6 +1314,55 @@ TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][f
   driven(float{});
 }
 
+TEST_CASE(
+    "FdnTail 32 lines: the stored scale's shortfall is booked; the lossless audit closes over 100k steps",
+    "[fdn][fdn32]") {
+  // The float network's stored scale s has 32 s^2 = 1 - 3.4e-8: each pass loses that share of
+  // the energy through the matrix, and the audit books it as dissipation (1 - L s^2) ||x||^2.
+  // Per step that is below the rounding the per-step check allows (64 units), so a lost booking
+  // shows only over many steps: lossless and undriven, the energy's fall must equal the booked
+  // dissipation, summed. Double's shortfall is a rounding unit or less; there too the sums agree.
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    pm::FdnTailParams p = params32();
+    p.lossless = true;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    Noise nz{3};
+    T u[32];
+    for (int n = 0; n < 4000; ++n) {
+      for (T& x : u) x = static_cast<T>(nz.next());
+      f.step(u, nullptr);
+    }
+    const double e0 = f.energy();
+    pm::FdnAudit au;
+    constexpr int kSteps = 100000;
+    for (int n = 0; n < kSteps; n += 1000) f.process_audited(nullptr, nullptr, nullptr, 1000, au);
+    const double fall = e0 - f.energy();
+    const double passes = static_cast<double>(kSteps) * 32.0 / f.total_delay();
+    const double residual = (f.energy() - e0) + au.dissipated;  // input and coupling are 0
+    std::printf(
+        "[fdn] 32 lines lossless (%s), %d steps (%.0f passes): the energy fell %.3e of itself, the booked "
+        "dissipation %.3e, residual %.2e (shortfall %.2e per pass)\n",
+        sizeof(T) == 4 ? "float" : "double", kSteps, passes, fall / e0, au.dissipated / e0, residual / e0,
+        f.feedback_loss());
+    CHECK(au.input == 0.0);
+    CHECK(au.coupling == 0.0);
+    if constexpr (sizeof(T) == 4) {
+      REQUIRE(f.feedback_loss() > 1e-8);
+      // The booked sum is the shortfall per pass times the passes, to a few percent (the energy
+      // per pass is not constant), and the energy's fall matches it to 5% of itself.
+      CHECK(au.dissipated / e0 > 0.8 * passes * f.feedback_loss());
+      CHECK(au.dissipated / e0 < 1.2 * passes * f.feedback_loss());
+      CHECK(std::fabs(residual) < 0.05 * au.dissipated);
+    } else {
+      CHECK(std::fabs(residual) < 1e-12 * e0);
+    }
+  };
+  run(float{});
+  run(double{});
+}
+
 TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; decay, blocks, seeds",
           "[fdn][fdn32]") {
   const pm::FdnTailParams p = params32();
