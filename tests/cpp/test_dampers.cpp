@@ -672,3 +672,297 @@ TEST_CASE("staging rules: a hook is never dropped, and the last request decides 
     CHECK(worst < 1e-14);
   }
 }
+
+// ------------------------------------------------------------------ the damper wiring
+
+namespace {
+
+/// A few piano keys on a small board, played through the control layer: each key one string
+/// (vertical) with a hammer port and its table damper, a hammer with a felt contact, the piano's
+/// ControlSpec and a DamperDriver. It is its own ControlSink: render steps the cluster, on_tick
+/// hands the frame to the driver, on_throw lifts the key's damper at once (B5) and throws the
+/// hammer. Checks are counted, not asserted, inside the noexcept callbacks.
+template <class T>
+struct MiniPiano : pm::ControlSink {
+  static constexpr int kRows = 3;
+  static constexpr double kGap = 4e-4;
+  std::vector<int> notes;
+  std::vector<KeyString> keys;
+  std::unique_ptr<pmtest::OwnedBank<T>> board;
+  std::vector<std::unique_ptr<pmtest::OwnedString<T>>> strings;
+  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> hammers;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  std::unique_ptr<pm::HeapArena> darena;
+  pm::DamperDriver<T> drv;
+  pm::ControlLayer ctl;
+  std::vector<double> out;  // board port 0 flow, per sample
+  bool audit = false;
+  double worst_t3 = 0.0, prev_gross = 0.0, min_damper = 0.0, damper_total = 0.0;
+  int nonzero_parametric = 0, lift_energy_changed = 0, lift_not_lifted = 0, lifts = 0;
+  int follow_checks = 0, follow_mismatch = 0, tick_updates = 0, tick_off_grid = 0;
+  std::vector<std::int64_t> lift_times;
+  std::int64_t pending_tick = -1;
+  pm::ControlFrame frame;
+  // c of string 0 at each tick (after its commit), for the ramp tests
+  std::vector<std::pair<std::int64_t, double>> c_trace;
+
+  explicit MiniPiano(std::vector<int> ns, int max_modes = 20) : notes(std::move(ns)) {
+    const int K = static_cast<int>(notes.size());
+    board = std::make_unique<pmtest::OwnedBank<T>>(10, kRows, kFs);
+    fill_board(board->bank, 9, 0.2);
+    typename pm::Cluster<T>::Capacity cap{.banks = 1 + K, .strings = K, .ports = 2 * K, .junctions = 0,
+                                          .contacts = K, .terms = 2 * K, .host_ports = kRows};
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, kFs);
+    pm::Cluster<T>& c = oc->cluster;
+    REQUIRE(c.add_bank(&board->bank) == 0);
+    darena = std::make_unique<pm::HeapArena>(pm::DamperDriver<T>::required_bytes(K, 69));
+    REQUIRE(drv.init(*darena, c, K, 69) == pm::Status::ok);
+    for (int i = 0; i < K; ++i) {
+      const int note = notes[static_cast<std::size_t>(i)];
+      keys.push_back(key_string(note, max_modes));
+      const KeyString& ks = keys.back();
+      strings.push_back(std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
+      configure_key_string(strings.back()->str, ks, ks.c_full);
+      REQUIRE(c.add_string(&strings.back()->str, 0, i % kRows, 1.0) == i);
+      if (ks.dk.has_damper) REQUIRE(drv.add_string(note - 21, i, &strings.back()->str, ks.c_full) == pm::Status::ok);
+    }
+    for (int i = 0; i < K; ++i) {
+      const pm::HammerSpec hs = pm::default_piano_key(notes[static_cast<std::size_t>(i)], kFs).hammer;
+      pm::ModeCoeffs hc;
+      REQUIRE(pm::design_rigid_body(hs.mass_kg, kFs, hc) == pm::Status::ok);
+      hammers.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, kFs));
+      hammers.back()->bank.set_mode(0, hc);
+      hammers.back()->bank.set_weight(0, 0, 1.0);
+      hammers.back()->bank.prepare();
+      const int hb = c.add_bank(&hammers.back()->bank);
+      const pm::Term row[2] = {{c.bank_port(hb, 0), 1.0}, {c.string_port(i, 0), -1.0}};
+      REQUIRE(c.add_contact(row, hs.felt_law()) == i);
+    }
+    REQUIRE(c.prepare() == pm::Status::ok);
+    for (int i = 0; i < K; ++i) c.set_contact_compression(i, -kGap);
+    drv.attach();
+    REQUIRE(ctl.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
+  }
+  pm::Cluster<T>& cl() { return oc->cluster; }
+  pm::CBString<T>& str(int i) { return strings[static_cast<std::size_t>(i)]->str; }
+
+  void render(int /*offset*/, int count) noexcept {
+    pm::Cluster<T>& c = cl();
+    for (int i = 0; i < count; ++i) {
+      const bool tick = c.sample_time() % pm::kControlPeriod == 0 && c.staged_strings() > 0;
+      if (audit) {
+        const double e0 = c.energy();
+        c.template step<true>();
+        const double e1 = c.energy();
+        const pm::ClusterAudit& au = c.last_audit();
+        const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+        worst_t3 = std::max(worst_t3, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross, 1e-30}));
+        prev_gross = au.gross_work;
+        if (au.parametric_work != 0.0) ++nonzero_parametric;
+        min_damper = std::min(min_damper, au.damper_dissipated);
+        damper_total += au.damper_dissipated;
+      } else {
+        c.template step<false>();
+      }
+      if (tick) {
+        ++tick_updates;
+        if (c.last_host_update().sample % pm::kControlPeriod != 0) ++tick_off_grid;
+      }
+      if (pending_tick >= 0 && c.sample_time() - 1 == pending_tick) {  // the tick's commit is in
+        for (int k = 0; k < static_cast<int>(notes.size()); ++k) {
+          const int d = notes[static_cast<std::size_t>(k)] - 21;
+          if (!keys[static_cast<std::size_t>(k)].dk.has_damper) continue;
+          ++follow_checks;
+          if (str(k).dashpot() != frame.engagement[d] * keys[static_cast<std::size_t>(k)].c_full) ++follow_mismatch;
+        }
+        c_trace.emplace_back(pending_tick, str(0).dashpot());
+        pending_tick = -1;
+      }
+      out.push_back(board->bank.flow_end(0));
+    }
+  }
+  void on_tick(const pm::ControlFrame& f) noexcept {
+    drv.on_tick(f);
+    frame = f;
+    pending_tick = f.time;
+  }
+  void on_throw(const pm::HammerThrow& t) noexcept {
+    for (int k = 0; k < static_cast<int>(notes.size()); ++k) {
+      if (notes[static_cast<std::size_t>(k)] != t.key) continue;
+      if (t.damper >= 0) {
+        const bool lifting = drv.engagement(t.damper) > 0.0;  // else lifted already (pedal, restrike)
+        const double e0 = cl().energy();
+        (void)drv.lift_now(t.damper);
+        if (cl().energy() != e0) ++lift_energy_changed;
+        if (str(k).dashpot() != 0.0 || (lifting && cl().last_host_update().sample != t.time)) ++lift_not_lifted;
+        if (lifting) {
+          ++lifts;
+          lift_times.push_back(t.time);
+        }
+      }
+      cl().set_contact_compression(k, -kGap);
+      hammers[static_cast<std::size_t>(k)]->bank.set_state(0, 0.0, t.speed_mps);
+    }
+  }
+};
+
+/// Run a scripted stream (sorted by time) through mp's control layer to `total` samples in
+/// blocks whose sizes cycle through `sizes` (each event at its offset in its block).
+template <class P>
+void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t total, const std::vector<int>& sizes) {
+  std::vector<pm::TimedMidi> block;
+  std::size_t next = 0, si = 0;
+  while (next < stream.size() && stream[next].time < mp.ctl.now()) ++next;  // played before
+  while (mp.ctl.now() < total) {
+    std::int64_t n = sizes[si++ % sizes.size()];
+    if (mp.ctl.now() + n > total) n = total - mp.ctl.now();
+    block.clear();
+    while (next < stream.size() && stream[next].time < mp.ctl.now() + n) {
+      pm::TimedMidi m = stream[next].msg;
+      m.offset = static_cast<std::int32_t>(stream[next].time - mp.ctl.now());
+      block.push_back(m);
+      ++next;
+    }
+    mp.ctl.process(block.data(), static_cast<int>(block.size()), static_cast<int>(n), mp);
+  }
+}
+
+std::int64_t ms(double t) { return static_cast<std::int64_t>(std::llround(t * 1e-3 * kFs)); }
+
+/// A scripted performance over keys 33, 48, 60 and 96 (no damper): strikes off the tick grid,
+/// releases at several release velocities, half-pedal sweeps, the sostenuto, a restrike.
+std::vector<pmtest::TimedEvent> performance() {
+  using pmtest::midi_at;
+  std::vector<pmtest::TimedEvent> s = {
+      midi_at(ms(5) + 3, 0x90, 48, 100),   midi_at(ms(20) + 17, 0x90, 60, 70),  midi_at(ms(41), 0xB0, 64, 30),
+      midi_at(ms(52) + 9, 0xB0, 64, 64),   midi_at(ms(60) + 1, 0x80, 48, 127),  midi_at(ms(75), 0xB0, 64, 90),
+      midi_at(ms(90) + 5, 0x90, 33, 90),   midi_at(ms(110), 0xB0, 66, 127),     midi_at(ms(120) + 11, 0x80, 33, 20),
+      midi_at(ms(130), 0xB0, 64, 0),       midi_at(ms(150) + 2, 0x90, 96, 110), midi_at(ms(165) + 7, 0x80, 60, 64),
+      midi_at(ms(180), 0xB0, 66, 0),       midi_at(ms(200) + 31, 0x90, 60, 120), midi_at(ms(215) + 4, 0x90, 60, 80),
+      midi_at(ms(230), 0x80, 60, 0),       midi_at(ms(240) + 13, 0x80, 96, 64), midi_at(ms(250), 0xB0, 64, 127),
+      midi_at(ms(262) + 6, 0xB0, 64, 0)};
+  std::sort(s.begin(), s.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+  return s;
+}
+
+}  // namespace
+
+TEST_CASE("the damper wiring follows the control layer and T3 closes across engagement changes",
+          "[dampers][A3][T3]") {
+  MiniPiano<double> mp({48, 60, 33, 96});
+  mp.audit = true;
+  play(mp, performance(), ms(320), {64});
+  std::printf("[T3] worst per-step balance %.3g over %zu steps; %d tick updates, %d lifts at note-on samples, "
+              "%d follow checks; damper dissipation %.4g J\n",
+              mp.worst_t3, mp.out.size(), mp.tick_updates, mp.lifts, mp.follow_checks, mp.damper_total);
+  CHECK(mp.worst_t3 < 1e-13);
+  CHECK(mp.nonzero_parametric == 0);  // an engagement change does no parametric work
+  CHECK(mp.min_damper >= 0.0);
+  CHECK(mp.damper_total > 0.0);
+  CHECK(mp.lifts >= 3);  // 48, 60 and 60 again; 33 under the pedal and the restrike were lifted already
+  CHECK(mp.lift_energy_changed == 0);
+  CHECK(mp.lift_not_lifted == 0);  // each lift at its note-on sample, before the throw
+  CHECK(mp.follow_checks > 0);
+  CHECK(mp.follow_mismatch == 0);  // c = engagement x c_full after every tick
+  CHECK(mp.tick_updates > 20);
+  CHECK(mp.tick_off_grid == 0);  // tick updates on the absolute counter's multiples of 32
+}
+
+TEST_CASE("the output does not depend on how the host splits blocks", "[dampers][A3][blocks]") {
+  std::vector<std::vector<double>> outs;
+  const std::vector<std::vector<int>> splits = {{1}, {7}, {32}, {128}, {1024}, {13, 64, 3, 250, 32, 1, 77}};
+  for (const auto& sizes : splits) {
+    MiniPiano<pm::sample_t> mp({48, 60, 33, 96});
+    play(mp, performance(), ms(300), sizes);
+    REQUIRE(mp.follow_mismatch == 0);
+    REQUIRE(mp.tick_off_grid == 0);
+    outs.push_back(mp.out);
+  }
+  for (std::size_t i = 1; i < outs.size(); ++i) {
+    INFO("split " << i);
+    REQUIRE(outs[i].size() == outs[0].size());
+    bool same = true;
+    for (std::size_t k = 0; k < outs[0].size(); ++k) same = same && outs[i][k] == outs[0][k];
+    CHECK(same);
+  }
+}
+
+TEST_CASE("the release-velocity ramp sets c per tick (B11)", "[dampers][A3][ramp]") {
+  for (const int rv : {0, 64, 127}) {
+    MiniPiano<double> mp({48});
+    const std::int64_t t_on = ms(10) + 5, t_off = ms(40) + 19;
+    play(mp, {pmtest::midi_at(t_on, 0x90, 48, 80), pmtest::midi_at(t_off, 0x80, 48, rv)}, ms(200), {48});
+    const double ramp = pm::ReleaseRamp{}.time_s(pm::velocity14(rv)) * kFs;
+    const double c_full = mp.keys[0].c_full;
+    std::int64_t first_full = -1;
+    double worst = 0.0;
+    for (const auto& [t, c] : mp.c_trace) {
+      if (t < t_on) {
+        CHECK(c == c_full);
+        continue;
+      }
+      if (t <= t_off) {
+        CHECK(c == 0.0);
+        continue;
+      }
+      const double want = c_full * pm::smoothstep(static_cast<double>(t - t_off) / ramp);
+      worst = std::max(worst, std::fabs(c - want) / c_full);
+      if (first_full < 0 && c == c_full) first_full = t;
+    }
+    const double ramp_ms = 1e3 * static_cast<double>(first_full - t_off) / kFs;
+    std::printf("[ramp] release velocity %3d: ramp %.1f ms, damper fully down after %.2f ms (first full tick); "
+                "c within %.2g of c_full smoothstep\n",
+                rv, 1e3 * ramp / kFs, ramp_ms, worst);
+    CHECK(worst < 1e-12);
+    CHECK(first_full >= t_off + static_cast<std::int64_t>(std::ceil(ramp)));
+    CHECK(first_full < t_off + static_cast<std::int64_t>(std::ceil(ramp)) + pm::kControlPeriod);
+    CHECK(mp.follow_mismatch == 0);
+  }
+}
+
+TEST_CASE("half-pedal and sostenuto set c as the control layer's engagement", "[dampers][A3][pedals]") {
+  SECTION("half-pedal: c = (1 - lift(p)) c_full, bite 0.5 and width 0.25") {
+    MiniPiano<double> mp({48, 60});
+    std::vector<pmtest::TimedEvent> ev;
+    const int values[] = {0, 40, 56, 64, 72, 88, 127};
+    for (int i = 0; i < 7; ++i) ev.push_back(pmtest::midi_at(ms(500.0 * i) + 1, 0xB0, 64, values[i]));
+    for (int i = 0; i < 7; ++i) {
+      play(mp, ev, ms(500.0 * i + 450.0), {256});  // 45 smoothing time constants: settled
+      const double lift = pm::LiftCurve{}.lift(values[i] / 127.0);
+      for (int k = 0; k < 2; ++k) {
+        const double want = (1.0 - lift) * mp.keys[static_cast<std::size_t>(k)].c_full;
+        CHECK(std::fabs(mp.str(k).dashpot() - want) <= 1e-14 * mp.keys[static_cast<std::size_t>(k)].c_full);
+      }
+    }
+    CHECK(mp.follow_mismatch == 0);
+  }
+  SECTION("mechanical sostenuto: it holds the damper of the key down at its press, not a later key's") {
+    MiniPiano<double> mp({48, 60});
+    const std::vector<pmtest::TimedEvent> ev = {
+        pmtest::midi_at(ms(10), 0x90, 48, 80),  pmtest::midi_at(ms(50), 0xB0, 66, 127),
+        pmtest::midi_at(ms(100), 0x80, 48, 64), pmtest::midi_at(ms(150), 0x90, 60, 80),
+        pmtest::midi_at(ms(200), 0x80, 60, 64), pmtest::midi_at(ms(400), 0xB0, 66, 0)};
+    play(mp, ev, ms(350), {64});
+    CHECK(mp.str(0).dashpot() == 0.0);              // held up by the sostenuto
+    CHECK(mp.str(1).dashpot() == mp.keys[1].c_full);  // released normally
+    play(mp, ev, ms(500), {64});
+    CHECK(mp.str(0).dashpot() == mp.keys[0].c_full);  // falls after the sostenuto's release ramp
+    CHECK(mp.follow_mismatch == 0);
+  }
+  SECTION("with the sustain down at the press: mechanical catches every damper, keys_down only a key's") {
+    for (const auto mode : {pm::SostenutoMode::mechanical, pm::SostenutoMode::keys_down}) {
+      MiniPiano<double> mp({48, 60});
+      pm::ControlParams p = mp.ctl.params();
+      p.sostenuto_mode = mode;
+      REQUIRE(mp.ctl.set_params(p));
+      play(mp,
+           {pmtest::midi_at(ms(10), 0xB0, 64, 127), pmtest::midi_at(ms(50), 0x90, 48, 80),
+            pmtest::midi_at(ms(100), 0xB0, 66, 127), pmtest::midi_at(ms(150), 0xB0, 64, 0),
+            pmtest::midi_at(ms(200), 0x80, 48, 64)},
+           ms(500), {64});
+      CHECK(mp.str(0).dashpot() == 0.0);  // key 48: caught either way
+      CHECK(mp.str(1).dashpot() == (mode == pm::SostenutoMode::mechanical ? 0.0 : mp.keys[1].c_full));
+      CHECK(mp.follow_mismatch == 0);
+    }
+  }
+}
