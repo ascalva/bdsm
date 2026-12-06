@@ -454,10 +454,15 @@ class PyBridgeKey {
     return locked([](const pm::BridgeKey<T>& k) { return k.fdn_energy(); });
   }
   [[nodiscard]] py::tuple fdn_gain() const {
-    return locked([](const pm::BridgeKey<T>& k) { return py::make_tuple(k.fdn_gain(0), k.fdn_gain(1)); });
+    // Read under the lock (GIL released), build the Python tuple after, with the GIL held.
+    const std::pair<double, double> g = locked(
+        [](const pm::BridgeKey<T>& k) { return std::pair<double, double>(k.fdn_gain(0), k.fdn_gain(1)); });
+    return py::make_tuple(g.first, g.second);
   }
 
  private:
+  /// Run f on the key under its lock with the GIL released: f must return plain C++ values,
+  /// never a Python object (creating one without the GIL crashes the interpreter).
   template <class F>
   auto locked(F&& f) {
     py::gil_scoped_release release;

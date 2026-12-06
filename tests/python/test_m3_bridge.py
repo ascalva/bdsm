@@ -15,7 +15,10 @@ the prompt's tail; the stages themselves are measured at 0.05-1.0 s and 10-16 s.
 
 from __future__ import annotations
 
+import ast
 import math
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -191,3 +194,43 @@ def test_two_stage_decay_on_the_standin_through_the_mics() -> None:
     level = 20.0 * math.log10(late.amplitude / early.amplitude)
     print(f"C4 unison 3 on the stand-in: output at 3 s {level:.1f} dB")
     assert level > -80.0, level
+
+
+def test_fdn_gain_is_built_with_the_gil() -> None:
+    """BridgeKey.fdn_gain built its tuple inside the key's lock, with the GIL released, and
+    crashed the interpreter. It is read in a child process, so a regression fails here instead
+    of taking the run down. Its values are the level rule's (high_band_mic_gain, ADR-0002 B22)
+    at the stand-in's two mics, computed here from the description's weights: g_j = sqrt(n_net
+    <eps_j>), <eps_j> the mean of ((2 pi f ra)^2 + rv^2) / m over the modes in [f_N 2^-1/3,
+    f_N]; the network's n_net is its realized total delay / fs, within 1e-3 of the board's n.
+    On a board without mics (the synthetic one) both are 0."""
+    code = (
+        "import pmcore\n"
+        "s = pmcore.default_bridge_key(60, 48000.0)\n"
+        "for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):\n"
+        "    print(repr(cls(s).fdn_gain))\n"
+        "    print(repr(cls(s, board='synthetic', output='volume').fdn_gain))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
+    gains = [ast.literal_eval(line) for line in proc.stdout.splitlines()]
+    assert len(gains) == 4, proc.stdout
+    for g in gains:
+        assert isinstance(g, tuple) and len(g) == 2 and all(isinstance(x, float) for x in g), g
+    standin, synthetic = gains[0], gains[1]
+    assert gains[2] == standin  # float and double keys: the same plan-time gains
+    assert gains[3] == synthetic == (0.0, 0.0)
+
+    b = pmcore.board_standin(pmcore.default_board_standin())
+    f, m = b["freq_hz"], b["mass_kg"]
+    fn, n = b["max_freq_hz"], b["modal_density_per_hz"]
+    band = (f >= fn * 2.0 ** (-1.0 / 3.0)) & (f <= fn)
+    eps = ((2.0 * math.pi * f * b["rad_accel"]) ** 2 + b["rad_vel"] ** 2) / m  # mics x N
+    rule = np.sqrt(n * eps[:, band].mean(axis=1))
+    print(f"\nfdn_gain {standin}, the rule with the board's n: ({rule[0]:.6g}, {rule[1]:.6g})")
+    assert np.count_nonzero(band) >= 10
+    assert standin[0] == pytest.approx(rule[0], rel=1e-3)
+    assert standin[1] == pytest.approx(rule[1], rel=1e-3)
+    assert standin[1] / standin[0] == pytest.approx(rule[1] / rule[0], rel=1e-12)  # n_net cancels
