@@ -11,7 +11,8 @@
 // double builds) and the fused kernels run over whole lane chunks without a scalar tail. Per
 // segment, the port quantities (flows, efforts, quiet thresholds) sit in rows of stride
 // ports(), Y0 in a block of ports()^2, the interior arrays (psi, G, ftilde) in rows of stride
-// max(ports() - 1, 1), and the boundary record (CBBoundary) in an array indexed by segment. A
+// max(ports() - 1, 1), and the boundary and dashpot records (CBBoundary, CBDashpot) in arrays
+// indexed by segment. A
 // string carved here (CBString::init(StringLayout&, ...)) is a view of this storage: its
 // ModalBank and CBString work exactly as an arena string's, so every per-bank API, the
 // per-bank Cluster path included, still applies to it.
@@ -19,7 +20,7 @@
 // Run kernels. free_run and apply_run advance `count` consecutive segments that all have P
 // ports, one segment after another with no per-bank call: per segment the port rows, the mode
 // kernels over the padded slots (mode_kernels.hpp, the kernels ModalBank runs), and in
-// free_run the string's hybrid terms (CBString::hybrid_terms). With one or two ports (kFused)
+// free_run the string's hybrid terms (CBString::hybrid_terms). With one to three ports (kFused)
 // apply_run makes one fused pass that also precomputes the next free pass, so each sample
 // passes over those modes once. A Cluster calls them for every run of consecutive layout
 // strings it holds (Cluster::prepare() finds the runs).
@@ -100,11 +101,12 @@ class StringLayout {
   /// Strings with more interior ports use arena storage and the per-bank path.
   static constexpr int kMaxPorts = 4;
   /// Whether runs of P-port segments use the fused pass (kernels::step_modes: one pass over
-  /// the modes per sample, the next free pass precomputed): one or two ports. With three or
-  /// four the fused pass holds too many values for the vector registers and ran slower than the
-  /// two passes, so those runs make the free pass and the apply pass of the bank kernels.
+  /// the modes per sample, the next free pass precomputed): one to three ports, a damped
+  /// string's hammer, damper and beta ports included (mode_kernels.hpp says why three had run
+  /// slower than two passes before). Four ports make the free pass and the apply pass of the
+  /// bank kernels.
   template <int P>
-  static constexpr bool kFused = kernels::lanes_for<P>() == 8;
+  static constexpr bool kFused = P <= 3;
 
   struct Capacity {
     int strings = 0;        ///< segments (one per string, polarizations counted separately)
@@ -162,6 +164,7 @@ class StringLayout {
     ports_ = arena.alloc<int>(S);
     h_ = arena.alloc<T>(S);
     bank_ = arena.alloc<ModalBank<T>*>(S);
+    dash_ = arena.alloc<CBDashpot>(S);
     if (arena.failed()) {
       reset_uninitialized();
       return Status::out_of_memory;
@@ -222,6 +225,11 @@ class StringLayout {
   /// segment first + i is done, done(i, its boundary record) runs (a Cluster adds R0 to its
   /// host there, in string order).
   ///
+  /// With Dash (a run in which a dashpot may be engaged), each segment whose dashpot is engaged
+  /// (CBString::dashpot_engaged, read from the layout's record) adds the dashpot's free terms
+  /// after its hybrid terms, as hybrid_free does (CBString::dashpot_free, on the layout's rows).
+  /// Without Dash no segment's dashpot record is read.
+  ///
   /// A segment whose last apply_run precomputed this pass (kFused, Audit false, no bank call
   /// since: its `fresh` flag) and that has no external effort now takes the precomputed free
   /// sums and does no mode work; otherwise the free kernel runs and stores dv (on the padded
@@ -232,7 +240,7 @@ class StringLayout {
   /// asleep (nullable, indexed by segment): the segments whose banks sleep, treated as
   /// ModalBank::free_pass treats a sleeping bank: no mode work and zero free flows, or woken
   /// by a nonzero effort, which clears the byte and runs the step from the state at rest.
-  template <int P, bool Full, class Done = NoCallback>
+  template <int P, bool Full, bool Dash = false, class Done = NoCallback>
   void free_run(int first, int count, const double* ext, std::size_t ext_stride, std::uint8_t* asleep,
                 Done&& done = Done{}) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
@@ -260,6 +268,7 @@ class StringLayout {
           for (int a = 0; a < P; ++a) ff[a] = 0.0;
           fresh_[g] = 0;
           CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
+          if constexpr (Dash) dashpot_terms<P>(g);
           done(i, bd_[g]);
           continue;
         }
@@ -290,6 +299,7 @@ class StringLayout {
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
       }
       CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
+      if constexpr (Dash) dashpot_terms<P>(g);
       done(i, bd_[g]);
     }
   }
@@ -304,9 +314,9 @@ class StringLayout {
   /// The boundary itself is not advanced (the Cluster moves it onto the host's end-of-step
   /// velocity).
   ///
-  /// Without Audit and with one or two ports (kFused), one fused pass per segment
+  /// Without Audit and with one to three ports (kFused), one fused pass per segment
   /// (kernels::step_modes) also computes the next step's free sums, which the next free_run
-  /// takes if nothing touched the bank in between; with three or four ports the bank's apply
+  /// takes if nothing touched the bank in between; with four ports the bank's apply
   /// kernel runs on the padded segment, reading the dv this step's free_run stored. A segment
   /// whose efforts (or, fused, external efforts) are not all finite in T runs on its own modes
   /// instead ("Non-finite efforts" above).
@@ -367,7 +377,7 @@ class StringLayout {
                                                     flow_free_.data() + g * pw, fe, diss);
         fresh_[g] = 0;
       } else if constexpr (!kFused<P>) {
-        // Three or four ports: the bank's apply kernel on the padded segment, reading the dv
+        // Four ports: the bank's apply kernel on the padded segment, reading the dv
         // this step's free_run stored.
         const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
         double out[P];
@@ -474,6 +484,7 @@ class StringLayout {
     s.template add<int>(S, 1, 2);  // modes, ports
     s.template add<T>(S);          // h
     s.template add<ModalBank<T>*>(S);
+    s.template add<CBDashpot>(S);
     return s;
   }
 
@@ -527,6 +538,23 @@ class StringLayout {
     if (bank_[g] != nullptr) bank_[g]->wake();
   }
 
+  /// Segment g's dashpot free terms if its dashpot is engaged, after its hybrid terms: what
+  /// CBString::hybrid_free adds, from the layout's rows (psi, ftilde, the start flows, the
+  /// bank's Y0 row of the dashpot's port, whose stride is the segment's port count P).
+  template <int P>
+  void dashpot_terms(std::size_t g) noexcept PM_NONBLOCKING {
+    if constexpr (P >= 2) {
+      CBDashpot& dp = dash_[g];
+      if (dp.port < 0 || !(dp.c > 0.0)) return;  // CBString::dashpot_engaged
+      const auto pw = static_cast<std::size_t>(pw_);
+      const auto iw = static_cast<std::size_t>(iw_);
+      const auto d = static_cast<std::size_t>(dp.port);
+      const double* const y_d = Y0_.data() + g * pw * pw + d * static_cast<std::size_t>(P);
+      CBString<T>::dashpot_free(bd_[g], dp, P - 1, psi_.data() + g * iw, y_d, flow_now_[g * pw + d],
+                                ftilde_.data() + g * iw);
+    }
+  }
+
   // ---- a step with a non-finite effort ("Non-finite efforts" above): the kernel on the
   // segment's own modes with the scalar tail, as the bank runs it (same function, same lanes),
   // so the padding never meets the effort. Out of line: a finite step never runs it.
@@ -550,7 +578,7 @@ class StringLayout {
                                           cq_.data() + off, y0_.data() + off, wp, e, h_[g], out);
   }
 
-  /// apply_run's two-pass kernel (three or four ports) for segment g with efforts e not all
+  /// apply_run's two-pass kernel (four ports) for segment g with efforts e not all
   /// finite.
   template <int P>
   PM_NOINLINE void apply_own_modes(std::size_t g, const T* const* wp, const T* e,
@@ -561,7 +589,7 @@ class StringLayout {
                                                   diss_.data() + off, wp, e, h_[g], out);
   }
 
-  /// apply_run's fused kernel (one or two ports) for segment g when its external efforts x or
+  /// apply_run's fused kernel (one to three ports) for segment g when its external efforts x or
   /// its efforts e are not all finite; out_next over the own modes equals the padded sums
   /// (each inert slot adds an exact zero; under flush-to-zero, up to the sign of zero), so
   /// the next free_run may take it.
@@ -602,6 +630,7 @@ class StringLayout {
     for (std::span<double>* d : doubles) *d = {};
     fresh_ = {};
     bd_ = {};
+    dash_ = {};
     offset_ = {};
     modes_ = {};
     ports_ = {};
@@ -626,6 +655,10 @@ class StringLayout {
   std::span<int> offset_, modes_, ports_;
   std::span<T> h_;
   std::span<ModalBank<T>*> bank_;
+  /// Per segment: the string's dashpot record (CBString::dash_ points here), so that a run's
+  /// dashpot terms read neighbouring records rather than every string object. Last, here and
+  /// in the arena, so that it moves none of the members the runs without a dashpot read.
+  std::span<CBDashpot> dash_;
 };
 
 template <class T>
@@ -654,6 +687,7 @@ Status CBString<T>::init(StringLayout<T>& layout, int modes, int interior_ports,
   for (double* row : {psi_.data(), G_.data(), ftilde_.data()})
     for (std::size_t i = 0; i < iw; ++i) row[i] = 0.0;
   bd_ = &layout.bd_[gu];
+  dash_ = &layout.dash_[gu];                           // no dashpot (finish_init)
   layout.h_[gu] = static_cast<T>(0.5 * bank_.step());  // the bank's own half step, rounded alike
   layout.bank_[gu] = &bank_;
   layout_ = &layout;

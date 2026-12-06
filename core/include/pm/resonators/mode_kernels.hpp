@@ -28,11 +28,30 @@
 // The kernels are free functions with restrict-qualified parameters: compilers honor restrict
 // reliably only on function parameters, and without it the stores to dv, q and v block
 // vectorization ("unsafe dependent memory operations").
+//
+// Four-lane chunks (three or four ports) keep their lane loop a loop under clang
+// (PM_LANES_AS_LOOP). clang unrolls a four-trip lane loop fully before its loop vectorizer runs,
+// and its SLP vectorizer rebuilt the unrolled chunk from two-lane pieces with lane shuffles:
+// about twice the instructions per mode in StringLayout's three-port runs, which is why the fused
+// pass had measured slower than two passes there. Kept a loop, each operation is one four-lane
+// vector. Eight lanes clang vectorizes well as they are (two vectors per operation), and the
+// hint would make it keep their partial sums in memory, so the eight-lane loops are left alone:
+// each kernel holds its chunk loop twice, identical but for the hint. The code was measured in
+// place: moving a mode's work into a helper function or a lambda changed what clang made of the
+// eight-lane loops (scalar or two-lane code), so the arithmetic stays written in the loops.
+// Unrolling and vectorizing change no rounding: the source decides each one.
 
 #include <cstddef>
 
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
+
+// Before a four-lane chunk's lane loop: keep it a loop (header comment).
+#if defined(__clang__)
+#define PM_LANES_AS_LOOP _Pragma("clang loop unroll(disable)")
+#else
+#define PM_LANES_AS_LOOP
+#endif
 
 namespace pm::kernels {
 
@@ -70,17 +89,34 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
   }
   T acc[P][L] = {};
   std::size_t i = 0;
-  for (; i + L <= N; i += L) {
-    for (int l = 0; l < L; ++l) {
-      const std::size_t k = i + static_cast<std::size_t>(l);
-      T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
-      if constexpr (HasE) {
-        T u = T(0);
-        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
-        d = fmadd(y0[k], u, d);
+  if constexpr (L == 4) {
+    for (; i + L <= N; i += L) {
+      PM_LANES_AS_LOOP
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        dv[k] = d;
+        for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], d, acc[a][l]);
       }
-      dv[k] = d;
-      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], d, acc[a][l]);
+    }
+  } else {
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        dv[k] = d;
+        for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], d, acc[a][l]);
+      }
     }
   }
   if constexpr (Tail) {
@@ -117,23 +153,47 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
   T acc[P][L] = {};
   double diss = 0.0;
   std::size_t i = 0;
-  for (; i + L <= N; i += L) {
-    for (int l = 0; l < L; ++l) {
-      const std::size_t k = i + static_cast<std::size_t>(l);
-      T d = dv[k];
-      if constexpr (HasE) {
-        T u = T(0);
-        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
-        d = fmadd(y0[k], u, d);
+  if constexpr (L == 4) {
+    for (; i + L <= N; i += L) {
+      PM_LANES_AS_LOOP
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = dv[k];
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        const T v0 = v[k];
+        const T v1 = v0 + d;
+        q[k] = fmadd(h, v0 + v1, q[k]);
+        v[k] = v1;
+        for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
+        if constexpr (Audit) {
+          const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+          diss = fmadd(static_cast<double>(dsp[k]) * vb, vb, diss);
+        }
       }
-      const T v0 = v[k];
-      const T v1 = v0 + d;
-      q[k] = fmadd(h, v0 + v1, q[k]);
-      v[k] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
-      if constexpr (Audit) {
-        const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
-        diss = fmadd(static_cast<double>(dsp[k]) * vb, vb, diss);
+    }
+  } else {
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = dv[k];
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        const T v0 = v[k];
+        const T v1 = v0 + d;
+        q[k] = fmadd(h, v0 + v1, q[k]);
+        v[k] = v1;
+        for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
+        if constexpr (Audit) {
+          const double vb = 0.5 * (static_cast<double>(v0) + static_cast<double>(v1));
+          diss = fmadd(static_cast<double>(dsp[k]) * vb, vb, diss);
+        }
       }
     }
   }
@@ -184,10 +244,10 @@ PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RE
 /// no external effort. Lanes and their order are free_modes' and apply_modes'. dv is not
 /// written. Without Tail, N must be a multiple of the lane count L (a padded StringLayout
 /// segment): the scalar tail is not compiled, and the partial sums can stay in registers.
-/// One or two ports only (eight lanes): with three or four, the fused pass holds too many
-/// values for the vector registers and ran slower than the two passes it replaces (the M2
-/// key's three-port strings, 9.8 -> 13.2 us per 48 samples), so StringLayout runs those as
-/// free_modes and apply_modes.
+/// One to three ports. Three (four lanes, six partial-sum vectors) had measured slower than the
+/// two passes it replaces (the M2 key's three-port strings, 9.8 -> 13.2 us per 48 samples) while
+/// clang unrolled its lanes (header comment); as a four-lane loop it reads each mode once where
+/// the two passes read it twice. Four ports keep the two passes (no string has four).
 template <class T, int P, bool HasX, bool HasE, bool Tail = true>
 PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT dk,
                                  const T* PM_RESTRICT cq, [[maybe_unused]] const T* PM_RESTRICT y0,
@@ -195,7 +255,7 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
                                  [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out_end,
                                  double* PM_RESTRICT out_next) noexcept PM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
-  static_assert(L == 8, "the fused pass serves one or two ports");
+  static_assert(P <= 3, "the fused pass serves one to three ports");
   const T* PM_RESTRICT w[P];
   T x[P];
   T e[P];
@@ -207,28 +267,56 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   T acc[P][L] = {};
   T nxt[P][L] = {};
   std::size_t i = 0;
-  for (; i + L <= N; i += L) {
-    for (int l = 0; l < L; ++l) {
-      const std::size_t k = i + static_cast<std::size_t>(l);
-      T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
-      if constexpr (HasX) {
-        T u = T(0);
-        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], x[a], u);
-        d = fmadd(y0[k], u, d);
+  if constexpr (L == 4) {
+    for (; i + L <= N; i += L) {
+      PM_LANES_AS_LOOP
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
+        if constexpr (HasX) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], x[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        const T v0 = v[k];
+        const T v1 = v0 + d;
+        const T q1 = fmadd(h, v0 + v1, q[k]);
+        q[k] = q1;
+        v[k] = v1;
+        for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
+        const T d1 = -fmadd(cq[k], fmadd(h, v1, q1), dk[k] * v1);
+        for (int a = 0; a < P; ++a) nxt[a][l] = fmadd(w[a][k], d1, nxt[a][l]);
       }
-      if constexpr (HasE) {
-        T u = T(0);
-        for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
-        d = fmadd(y0[k], u, d);
+    }
+  } else {
+    for (; i + L <= N; i += L) {
+      for (int l = 0; l < L; ++l) {
+        const std::size_t k = i + static_cast<std::size_t>(l);
+        T d = -fmadd(cq[k], fmadd(h, v[k], q[k]), dk[k] * v[k]);
+        if constexpr (HasX) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], x[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        if constexpr (HasE) {
+          T u = T(0);
+          for (int a = 0; a < P; ++a) u = fmadd(w[a][k], e[a], u);
+          d = fmadd(y0[k], u, d);
+        }
+        const T v0 = v[k];
+        const T v1 = v0 + d;
+        const T q1 = fmadd(h, v0 + v1, q[k]);
+        q[k] = q1;
+        v[k] = v1;
+        for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
+        const T d1 = -fmadd(cq[k], fmadd(h, v1, q1), dk[k] * v1);
+        for (int a = 0; a < P; ++a) nxt[a][l] = fmadd(w[a][k], d1, nxt[a][l]);
       }
-      const T v0 = v[k];
-      const T v1 = v0 + d;
-      const T q1 = fmadd(h, v0 + v1, q[k]);
-      q[k] = q1;
-      v[k] = v1;
-      for (int a = 0; a < P; ++a) acc[a][l] = fmadd(w[a][k], v1, acc[a][l]);
-      const T d1 = -fmadd(cq[k], fmadd(h, v1, q1), dk[k] * v1);
-      for (int a = 0; a < P; ++a) nxt[a][l] = fmadd(w[a][k], d1, nxt[a][l]);
     }
   }
   if constexpr (Tail) {

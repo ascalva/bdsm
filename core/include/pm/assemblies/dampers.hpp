@@ -99,7 +99,7 @@ class DamperDriver {
     const auto s = static_cast<std::size_t>(strings > 0 ? strings : 0);
     const auto d = static_cast<std::size_t>(dampers > 0 ? dampers : 0);
     return Arena::bytes_for<CBString<T>*>(s) + 3 * Arena::bytes_for<double>(s) + Arena::bytes_for<int>(s) +
-           Arena::bytes_for<int>(d) + Arena::bytes_for<double>(d);
+           Arena::bytes_for<int>(d) + Arena::bytes_for<double>(d) + Arena::bytes_for<std::uint8_t>(d);
   }
 
   /// Carve the tables for `strings` cluster strings (the cluster's string capacity, or more) and
@@ -117,6 +117,7 @@ class DamperDriver {
     next_ = arena.alloc<int>(s);
     first_ = arena.alloc<int>(d);
     engagement_ = arena.alloc<double>(d);
+    unsettled_ = arena.alloc<std::uint8_t>(d);
     if (arena.failed()) {
       reset();
       return Status::out_of_memory;
@@ -128,6 +129,7 @@ class DamperDriver {
     for (std::size_t i = 0; i < d; ++i) {
       first_[i] = -1;
       engagement_[i] = 1.0;
+      unsettled_[i] = 0;
     }
     cluster_ = &cluster;
     n_strings_ = strings;
@@ -165,29 +167,36 @@ class DamperDriver {
   /// differs from the driver's stages its strings' new c for the next control tick (the frame's
   /// own: a ControlLayer emits it before its sample is rendered). The comparison is with the
   /// driver's state, not ControlFrame::changed, so a lift_now between two equal frames is
-  /// undone. O(dampers + strings changed).
+  /// undone; and a damper whose strings have not all taken their c yet (a staged change the
+  /// cluster dropped: Cluster::prepare(), a failed update, staging refused while unprepared) stages
+  /// them again with the next frame. O(dampers + strings changed).
   void on_tick(const ControlFrame& f) noexcept PM_NONBLOCKING {
     const int n = f.num_dampers < n_dampers_ ? f.num_dampers : n_dampers_;
     for (int d = 0; d < n; ++d) (void)set_engagement(d, f.engagement[d]);
   }
 
   /// Stage damper d's engagement e (clamped into [0, 1]) for the next host update: c = e c_full
-  /// for each of its strings whose c changes. Returns the strings staged (0 if nothing changed or
-  /// d is out of range).
+  /// for each of its strings whose applied c differs from it. A damper last set to e runs again
+  /// only while one of its strings has not taken its c (the commit hook sets applied = target):
+  /// those are staged again (staging is idempotent: a hook staged twice runs once). Returns the
+  /// strings staged (0 if nothing changed or d is out of range).
   int set_engagement(int damper, double e) noexcept PM_NONBLOCKING {
     if (damper < 0 || damper >= n_dampers_ || !(e == e)) return 0;
     e = e < 0.0 ? 0.0 : (e > 1.0 ? 1.0 : e);
     const auto du = static_cast<std::size_t>(damper);
-    if (e == engagement_[du]) return 0;
+    if (e == engagement_[du] && unsettled_[du] == 0) return 0;
     engagement_[du] = e;
     int staged = 0;
+    bool unsettled = false;
     for (int s = first_[du]; s >= 0; s = next_[static_cast<std::size_t>(s)]) {
       const auto si = static_cast<std::size_t>(s);
       const double c = e * c_full_[si];
       target_[si] = c;  // a string staged before with another target keeps its stage
       if (c == applied_[si]) continue;
+      unsettled = true;  // until its commit: checked again with the next frame
       if (cluster_->stage_string_update(s) == Status::ok) ++staged;
     }
+    unsettled_[du] = unsettled ? 1 : 0;
     return staged;
   }
 
@@ -236,6 +245,7 @@ class DamperDriver {
     str_ = {};
     c_full_ = target_ = applied_ = engagement_ = {};
     next_ = first_ = {};
+    unsettled_ = {};
   }
 
   Cluster<T>* cluster_ = nullptr;
@@ -247,6 +257,8 @@ class DamperDriver {
   std::span<int> next_;
   std::span<int> first_;
   std::span<double> engagement_;
+  /// Per damper: 1 while one of its strings may not have taken its target c (set_engagement).
+  std::span<std::uint8_t> unsettled_;
 };
 
 }  // namespace pm

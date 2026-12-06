@@ -10,6 +10,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <random>
 #include <span>
@@ -743,6 +744,11 @@ struct MiniPiano : pm::ControlSink {
   std::vector<KeyString> keys;
   std::unique_ptr<pmtest::OwnedBank<T>> board;
   std::vector<std::unique_ptr<pmtest::OwnedString<T>>> strings;
+  // With use_layout the strings are carved from one StringLayout instead (one run of
+  // three-port strings: damped, lifted, and 96 without a damper).
+  std::unique_ptr<pm::HeapArena> larena;
+  pm::StringLayout<T> layout;
+  std::vector<std::unique_ptr<pm::CBString<T>>> lstrings;
   std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> hammers;
   std::unique_ptr<pmtest::OwnedCluster<T>> oc;
   std::unique_ptr<pm::HeapArena> darena;
@@ -758,10 +764,17 @@ struct MiniPiano : pm::ControlSink {
   // c of string 0 at each tick (after its commit), for the ramp tests
   Trace<std::pair<std::int64_t, double>> c_trace{kMaxTicks};
 
-  explicit MiniPiano(std::vector<int> ns, int max_modes = 20) : notes(std::move(ns)) {
+  explicit MiniPiano(std::vector<int> ns, int max_modes = 20, bool use_layout = false)
+      : notes(std::move(ns)) {
     const int K = static_cast<int>(notes.size());
     board = std::make_unique<pmtest::OwnedBank<T>>(10, kRows, kFs);
     fill_board(board->bank, 9, 0.2);
+    if (use_layout) {
+      typename pm::StringLayout<T>::Capacity lc{K, 0, 3};
+      for (const int note : notes) lc.modes += pm::string_mode_count(key_string(note, max_modes).sp, kFs);
+      larena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
+      REQUIRE(layout.init(*larena, lc) == pm::Status::ok);
+    }
     typename pm::Cluster<T>::Capacity cap{.banks = 1 + K,
                                           .strings = K,
                                           .ports = 2 * K,
@@ -778,11 +791,16 @@ struct MiniPiano : pm::ControlSink {
       const int note = notes[static_cast<std::size_t>(i)];
       keys.push_back(key_string(note, max_modes));
       const KeyString& ks = keys.back();
-      strings.push_back(std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
-      configure_key_string(strings.back()->str, ks, ks.c_full);
-      REQUIRE(c.add_string(&strings.back()->str, 0, i % kRows, 1.0) == i);
-      if (ks.dk.has_damper)
-        REQUIRE(drv.add_string(note - 21, i, &strings.back()->str, ks.c_full) == pm::Status::ok);
+      if (use_layout) {
+        lstrings.push_back(std::make_unique<pm::CBString<T>>());
+        REQUIRE(lstrings.back()->init(layout, pm::string_mode_count(ks.sp, kFs), 2, kFs) == pm::Status::ok);
+      } else {
+        strings.push_back(
+            std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
+      }
+      configure_key_string(str(i), ks, ks.c_full);
+      REQUIRE(c.add_string(&str(i), 0, i % kRows, 1.0) == i);
+      if (ks.dk.has_damper) REQUIRE(drv.add_string(note - 21, i, &str(i), ks.c_full) == pm::Status::ok);
     }
     for (int i = 0; i < K; ++i) {
       const pm::HammerSpec hs = pm::default_piano_key(notes[static_cast<std::size_t>(i)], kFs).hammer;
@@ -797,12 +815,16 @@ struct MiniPiano : pm::ControlSink {
       REQUIRE(c.add_contact(row, hs.felt_law()) == i);
     }
     REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.string_runs() == (use_layout ? 1 : 0));
     for (int i = 0; i < K; ++i) c.set_contact_compression(i, -kGap);
     drv.attach();
     REQUIRE(ctl.configure(pm::piano_control_spec(), kFs) == pm::Status::ok);
   }
   pm::Cluster<T>& cl() { return oc->cluster; }
-  pm::CBString<T>& str(int i) { return strings[static_cast<std::size_t>(i)]->str; }
+  pm::CBString<T>& str(int i) {
+    return lstrings.empty() ? strings[static_cast<std::size_t>(i)]->str
+                            : *lstrings[static_cast<std::size_t>(i)];
+  }
   [[nodiscard]] bool overflow() const noexcept { return out.overflow() || c_trace.overflow(); }
 
   void render(int /*offset*/, int count) noexcept PM_NONBLOCKING {
@@ -890,6 +912,9 @@ void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t tot
 
 std::int64_t ms(double t) { return static_cast<std::int64_t>(std::llround(t * 1e-3 * kFs)); }
 
+/// Bitwise equality (+0 and -0 differ).
+bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
 /// A scripted performance over keys 33, 48, 60 and 96 (no damper): strikes off the tick grid,
 /// releases at several release velocities, half-pedal sweeps, the sostenuto, a restrike.
 std::vector<pmtest::TimedEvent> performance() {
@@ -913,41 +938,50 @@ std::vector<pmtest::TimedEvent> performance() {
 
 TEST_CASE("the damper wiring follows the control layer and T3 closes across engagement changes",
           "[dampers][A3][T3]") {
-  MiniPiano<double> mp({48, 60, 33, 96});
-  mp.audit = true;
-  play(mp, performance(), ms(320), {64});
-  std::printf(
-      "[T3] worst per-step balance %.3g over %zu steps; %d tick updates, %d lifts at note-on samples, "
-      "%d follow checks; damper dissipation %.4g J\n",
-      mp.worst_t3, mp.out.size(), mp.tick_updates, mp.lifts, mp.follow_checks, mp.damper_total);
-  CHECK(mp.worst_t3 < 1e-13);
-  CHECK(mp.nonzero_parametric == 0);  // an engagement change does no parametric work
-  CHECK(mp.min_damper >= 0.0);
-  CHECK(mp.damper_total > 0.0);
-  CHECK(mp.lifts >= 3);  // 48, 60 and 60 again; 33 under the pedal and the restrike were lifted already
-  CHECK(mp.lift_energy_changed == 0);
-  CHECK(mp.lift_not_lifted == 0);  // each lift at its note-on sample, before the throw
-  CHECK(mp.follow_checks > 0);
-  CHECK(mp.follow_mismatch == 0);  // c = engagement x c_full after every tick
-  CHECK(mp.tick_updates > 20);
-  CHECK(mp.tick_off_grid == 0);  // tick updates on the absolute counter's multiples of 32
+  // Per-bank strings, and the same strings in one layout run (the fused three-port pass, the
+  // dashpot terms from the layout's records), where the strings change class (engaged, lifted)
+  // at ticks and at note-on samples.
+  for (const bool use_layout : {false, true}) {
+    MiniPiano<double> mp({48, 60, 33, 96}, 20, use_layout);
+    mp.audit = true;
+    play(mp, performance(), ms(320), {64});
+    std::printf(
+        "[T3] %s: worst per-step balance %.3g over %zu steps; %d tick updates, %d lifts at note-on samples, "
+        "%d follow checks; damper dissipation %.4g J\n",
+        use_layout ? "layout run" : "per-bank", mp.worst_t3, mp.out.size(), mp.tick_updates, mp.lifts,
+        mp.follow_checks, mp.damper_total);
+    CHECK(mp.worst_t3 < 1e-13);
+    CHECK(mp.nonzero_parametric == 0);  // an engagement change does no parametric work
+    CHECK(mp.min_damper >= 0.0);
+    CHECK(mp.damper_total > 0.0);
+    CHECK(mp.lifts >= 3);  // 48, 60 and 60 again; 33 under the pedal and the restrike were lifted already
+    CHECK(mp.lift_energy_changed == 0);
+    CHECK(mp.lift_not_lifted == 0);  // each lift at its note-on sample, before the throw
+    CHECK(mp.follow_checks > 0);
+    CHECK(mp.follow_mismatch == 0);  // c = engagement x c_full after every tick
+    CHECK(mp.tick_updates > 20);
+    CHECK(mp.tick_off_grid == 0);  // tick updates on the absolute counter's multiples of 32
+  }
 }
 
 TEST_CASE("the output does not depend on how the host splits blocks", "[dampers][A3][blocks]") {
+  // Per-bank strings and one layout run of the same strings: each bit-identical across splits,
+  // and the two bit-identical to each other.
   std::vector<std::vector<double>> outs;
   const std::vector<std::vector<int>> splits = {{1}, {7}, {32}, {128}, {1024}, {13, 64, 3, 250, 32, 1, 77}};
-  for (const auto& sizes : splits) {
-    MiniPiano<pm::sample_t> mp({48, 60, 33, 96});
-    play(mp, performance(), ms(300), sizes);
-    REQUIRE(mp.follow_mismatch == 0);
-    REQUIRE(mp.tick_off_grid == 0);
-    outs.push_back(mp.out.to_vector());
-  }
+  for (const bool use_layout : {false, true})
+    for (const auto& sizes : splits) {
+      MiniPiano<pm::sample_t> mp({48, 60, 33, 96}, 20, use_layout);
+      play(mp, performance(), ms(300), sizes);
+      REQUIRE(mp.follow_mismatch == 0);
+      REQUIRE(mp.tick_off_grid == 0);
+      outs.push_back(mp.out.to_vector());
+    }
   for (std::size_t i = 1; i < outs.size(); ++i) {
-    INFO("split " << i);
+    INFO("run " << i << " (layout from " << splits.size() << ")");
     REQUIRE(outs[i].size() == outs[0].size());
     bool same = true;
-    for (std::size_t k = 0; k < outs[0].size(); ++k) same = same && outs[i][k] == outs[0][k];
+    for (std::size_t k = 0; k < outs[0].size(); ++k) same = same && same_bits(outs[i][k], outs[0][k]);
     CHECK(same);
   }
 }
