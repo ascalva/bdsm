@@ -200,7 +200,9 @@ TEST_CASE("FdnTail line lengths: ok only within 2 samples of the total", "[fdn]"
   // samples is refused, never returned. Sixteen odd primes have an even sum, so
   // an odd total is missed by at least 1.
   auto lengths = [](int total, double spread, std::uint64_t seed, int& sum, bool& valid) {
-    int m[kL];
+    // A refusal may leave entries unwritten (total 512, spread 0: the window holds 7 primes),
+    // and sum and valid read all 16; the callers use them only where the status is ok.
+    int m[kL] = {};
     const pm::Status st = pm::fdn::line_lengths(total, spread, seed, m);
     sum = 0;
     valid = true;
