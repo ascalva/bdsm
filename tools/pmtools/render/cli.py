@@ -36,7 +36,15 @@ from pathlib import Path
 import numpy as np
 
 from .midi import MidiError, read_midi
-from .scene import FS_RANGE_HZ, SceneError, SceneEvent, frame_index, load_scene, scene_events
+from .scene import (
+    FS_RANGE_HZ,
+    NOTE_RANGE,
+    SceneError,
+    SceneEvent,
+    frame_index,
+    load_scene,
+    scene_events,
+)
 from .wav import write_wav
 
 # A strike at one of the last LATE_FRAMES frames cannot reach the strings before the end:
@@ -82,10 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--midi",
         type=Path,
         default=None,
-        help="Standard MIDI File with notes; the render lasts at least to its last event "
-        "plus the scene's tail_s. A string_key scene plays only its assembly.note: notes "
-        "for other keys are dropped and reported on stderr (scenes/string_key_c4_midi.json "
-        "is a C4 key with no scripted strike of its own)",
+        help="Standard MIDI File with notes and control changes; the render lasts at least "
+        "to its last event plus the scene's tail_s. A string_key scene plays only its "
+        "assembly.note: notes for other keys are dropped and reported on stderr "
+        "(scenes/string_key_c4_midi.json is a C4 key with no scripted strike of its own), "
+        "and it has no pedals, so control changes do nothing. A piano plays notes 21-108",
     )
     p.add_argument("--out", type=Path, required=True, help="output WAV path")
     p.add_argument(
@@ -143,6 +152,10 @@ def render_scene(
 
     midi = read_midi(midi_path) if midi_path is not None else None
     events = scene_events(scene, midi)
+    if scene["assembly"]["type"] != "piano":
+        # No pedals: a MIDI file's control changes do nothing here, and neither set the
+        # render's length nor count as late events, as before scene_events passed them on.
+        events = [e for e in events if e.kind != "control"]
     render_cfg = scene.get("render", {})
     tail_s = float(render_cfg.get("tail_s", 3.0))
     if duration_s is None:
@@ -183,11 +196,18 @@ def _warn_late_events(events: Sequence[SceneEvent], fs: int, duration_s: float) 
 def _warn_unplayed_notes(scene: dict, events: Sequence[SceneEvent]) -> None:
     """Report the strikes and note-ons for other keys than the scene's: a string_key scene
     plays only its assembly.note before M3, and pmrender --midi dropped every other note of
-    a file without a word."""
+    a file without a word. A piano ignores the notes outside its keys, 21-108 (B25)."""
     from . import engine
 
     dropped = engine.unplayed_notes(scene, events)
-    if dropped:
+    if dropped and scene["assembly"]["type"] == "piano":
+        notes = ", ".join(str(n) for n in sorted({e.note for e in dropped}))
+        print(
+            f"pmrender: warning: {len(dropped)} note(s) outside the keyboard are ignored "
+            f"(notes {notes}): a piano plays notes {NOTE_RANGE[0]}-{NOTE_RANGE[1]}",
+            file=sys.stderr,
+        )
+    elif dropped:
         notes = ", ".join(str(n) for n in sorted({e.note for e in dropped}))
         print(
             f"pmrender: warning: {len(dropped)} note(s) for keys other than note "

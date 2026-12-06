@@ -31,7 +31,9 @@ def test_packaged_schema_loads_and_is_a_valid_schema() -> None:
     jsonschema = pytest.importorskip("jsonschema")
     schema = S.load_schema()
     jsonschema.Draft202012Validator.check_schema(schema)
-    assert schema["properties"]["schema"]["const"] == S.SCHEMA_ID
+    # Versioned (pm-scene/1 and /2): the schema's ids are the hand validator's.
+    assert tuple(schema["properties"]["schema"]["enum"]) == S.SCHEMA_IDS
+    assert S.SCHEMA_ID == S.SCHEMA_IDS[-1]
 
 
 def test_schema_limits_match_the_hand_validation() -> None:

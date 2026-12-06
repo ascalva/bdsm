@@ -432,6 +432,91 @@ loop alignment in both builds it is 1089 -> 1084 ns, so code placement.
 **Next, after your review of ADR-0002:** the steps of its section 8.4: the two-axis
 segment system, the host-block rebuild service, dampers, sleep, then the piano builder.
 
+### Python side of the piano (ADR-0002 step I4) — done on `m3/scenes`, waiting for review
+
+Python only (`tools/pmtools`, `scenes/`, `tests/python`); nothing needs the engine's piano,
+which steps A5 and A7 build and bind.
+
+- **Scene versions.** `pm-scene/1` (silence, string_key) is frozen: its scenes validate and
+  render as before. `pm-scene/2` adds the piano assembly, `control` events and a `channel`
+  (0-15) on events. Control events need a piano; a piano's note events name their note and
+  take no strike or `speed_mps` (a hammer speed has no MIDI message). The schema's `schema`
+  property became an enum of the two versions, so `test_scene.py` checks that enum instead
+  of a const: the one edit to an existing test.
+- **Piano assembly** (`tools/pmtools/render/piano_scene.py`, `scenes/piano.json`): keys
+  (unison `"table"` or 1-3, string and hammer overrides, per-key overrides keyed by note),
+  touch, dampers (keys up to 89 damped by default, strength, release ramp), pedals (sustain
+  with bite, width and smoothing; sostenuto with mode, catch lift and release velocity; una
+  corda with felt factor; controllers other than 88 and 120-127), board (plate, bridges,
+  air), mics (1-4), case and FDN (ADR-0002 B20 and B21 placeholders), sleep. Every block is
+  optional. One table gives the schema fragment (a test holds the packaged schema to it,
+  descriptions aside), the hand validation and `piano_config()`, which fills in every
+  default and names the field of a cross-field error (segments over 16, margin, string
+  direction, Poisson product, case ranges). The defaults are tested against the core's:
+  `curves.hpp`, `control_spec.hpp`, `midi.hpp` and `piano_params.hpp` (read by regex) and
+  `BoardStandinSpec` through pmcore.
+- **MIDI on the render path** (B11, B24, B25). `read_midi` reports a note-on of velocity 0
+  as a release at 64 (it reported 0) and drops the CC88 prefix that note-on consumed without
+  effect, so its events decode as the file's own messages do. `scene_events` passes control
+  changes and channels through and keeps events at one time in the given order (scene
+  first, then file order); it sorted note-offs first, which moved a note-off past its CC88
+  prefix. `keyboard.py` mirrors the control layer's decoder and key state for reports and
+  tests: omni, notes outside 21-108 ignored and reported, restrikes, the first note-off
+  releases, 14-bit (release) velocities with CC88, CC120/121/122, CC123-127 releasing at 64;
+  `message()` gives the MIDI bytes the A7 renderer will push to the facade. string_key and
+  silence scenes ignore control events (filtered before the length and warnings, skipped
+  before the key advances). `pmrender` refuses a piano scene with exit 2 until A7.
+- **T19 files** (`tools/pmtools/render/t19.py`; `python -m pmtools.render.t19 --out DIR`):
+  integer ticks (1920/s) from a SplitMix64 stream, so a seed gives the same bytes anywhere.
+  *typical* 239 notes in 29.7 s (8.0/s) over 36-84, velocities 40-90, held 0.1-0.5 s, CC64
+  1.5 s down and 0.5 s up, release velocity 64; *dense* 190 ff notes (19.4/s) over 21-108
+  held 50-200 ms plus 10-note ff chords at 1, 3, 5, 7 and 9 s, CC64 down throughout. No key
+  is struck while down. Committed as `tests/python/data/t19_{typical,dense}.mid` (2260 and
+  1964 bytes); the tests regenerate them byte for byte.
+- **T9 helpers** (`tools/pmtools/analysis/t9.py`): key energy summed over strings at the
+  sample 200 ms after C4's contact onset; held half within 40 dB; damped half as amended by
+  question 4 (C3 at least 20 dB, its partial 2 at least 30 dB, below the held run's).
+- **Checks.** String_key and silence renders at 75ee2b0 and now are bit-identical in audio,
+  telemetry, length and stderr: a0, c4, c7, c4 and c4_midi with a MIDI file holding CCs,
+  CC88, velocity-0 note-ons and a trailing CC, c4_midi `--hq`, silence. 13 of 13 mutants
+  killed (the reader's 64 and prefix drop, the old sort, the string_key filter, prefix
+  consumption by velocity 0, by notes out of range and by CC121, restrikes, releases of keys
+  up, piano strikes, CC88 as a pedal, the margin check, velocity-0 notes counted as ignored).
+- **Review fixes.** (1) This entry had replaced the M0-M2 review checklist's separator and
+  heading; both are back, below it. (2) An override keyed `"60\n"` passed both validators
+  (in Python's `re`, which python-jsonschema uses, `$` also matches before a final newline;
+  in ECMA-262 it does not), and `piano_config`'s `int()` made it note 60, silently replacing
+  the `"60"` override. The note-key pattern now ends `$(?!\n)`, the key's end in both
+  dialects (node agrees: the 88 keys only); the hand check uses `re.fullmatch`; and
+  `KeyMap.resolve` reads only keys the check accepts, so no two keys give one note. New
+  tests: two bad scenes for both validators, the pattern against 1,529 texts, and 8 texts
+  `int()` reads as 60, refused by both validators, `piano_config` and an unchecked `resolve`.
+  Reverting the pattern fails 4 of them, reverting `resolve` 8.
+- **Tests:** pytest 517 passed, 2 skipped (312 at 75ee2b0; new: test_piano_scene 143,
+  test_scene_events 36, test_t9 18, test_t19 7, and test_scene's reference-scene check of
+  `scenes/piano.json`); ctest 185/185 (no C++ change).
+- **Benchmarks:** none: no DSP or core change.
+- **Renders:** none: no piano to render yet.
+- **Open questions:**
+  1. The case and FDN blocks name ADR-0002's placeholders before steps I6 and I7 merge.
+     Adding fields keeps pm-scene/2 scenes valid; renaming or removing one needs
+     pm-scene/3 or a migration, so A5 should settle them.
+  2. A piano scene cannot express T9's silent key-down (a damper lift without a throw);
+     T9 runs through pmcore (9.6). A scene event for it would be new in A7.
+  3. Events at one time now apply in the given order, as the facade applies a sample's
+     events in push order. A file that puts a repeated note's note-on before the previous
+     note-off at the same tick releases the new note at once, as a host sending the file in
+     order would; whether Live reorders such pairs is a check for A9.
+  4. `keyboard.py` repeats the C++ decoder's rules in Python. Once A7 binds the facade, a
+     differential test on random streams should compare the two.
+  5. A scripted CC88 pending when a MIDI file's velocity-0 note-on arrives on the same
+     channel at the same time applies to that release (the reader has already turned the
+     note-on into a note-off at 64). Only mixed scripted and file prefixes reach this case.
+  6. `json.loads` keeps the last of two equal names in an object, so a scene file naming
+     `"60"` twice under `overrides` (or any field twice, in either version) keeps the second
+     without a word. `load_scene` could refuse repeated names (`object_pairs_hook`); not
+     done here, as it changes pm-scene/1 too.
+
 ---
 
 ## M0-M2 review checklist — done (PR #1 merged on 2026-12-01)

@@ -70,6 +70,13 @@ notes for other keys, from `--midi` or scripted, are dropped and reported on std
 `string_key_c4_midi.json` is the C4 key without scripted events, for MIDI renders; the
 other `string_key_*` scenes strike their key at 10 ms, with or without `--midi`.
 
+Scenes are versioned by their `schema` field. `pm-scene/1` (silence and string_key) is
+frozen. `pm-scene/2` adds the piano assembly (`scenes/piano.json`, every block optional with
+the defaults the schema states), `control` events (pedals, CC88, CC120-127, any controller)
+and event channels; `--midi` passes a file's control changes through, which string_key
+scenes ignore (they have no pedals). A piano plays notes 21-108 and reports the others.
+`pmrender` renders a piano once the engine has one (ADR-0002 steps A5 and A7).
+
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
 (`--duration` sets an exact length; events too close to the end to sound are reported on
 stderr). Telemetry is sampled at the internal rate, 2x `--fs` with `--hq`; the `.npz`
