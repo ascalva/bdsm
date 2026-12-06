@@ -1420,6 +1420,22 @@ TEST_CASE("FdnTail max_length_spread: the first spread of the 0.01 grid that has
     for (std::size_t j = 0; j < i; ++j) CHECK(want[i] != want[j]);
   }
   CHECK(std::abs(sum - total) <= pm::fdn::kLengthSlack);
+  // The wider spread keeps the board's decay: T60 per band within 10% of 3 ln 10 / (pi eta f),
+  // as at 48 kHz, through the band the fit covers here (to 0.35 fs = 7.7 kHz).
+  {
+    OwnedFdn<double> o(p, fs);
+    REQUIRE(o.fdn->length_spread() == grid(first));
+    std::printf("[fdn32] the network at 22.05 kHz, spread %.2f: %d sections, fit error %.4f\n",
+                o.fdn->length_spread(), o.fdn->sections(), o.fdn->fit_error());
+    CHECK(o.fdn->fit_error() <= p.fit_tolerance);
+    for (const double fc : {1500.0, 2000.0, 3000.0, 4000.0, 6000.0}) {
+      const double t60 = measured_t60(*o.fdn, fc), target = o.fdn->target_t60(fc);
+      std::printf("[fdn32]   %.0f Hz: T60 %.4f s, target %.4f s (%+.1f%%)\n", fc, t60, target,
+                  100.0 * (t60 / target - 1.0));
+      INFO("fc " << fc << " T60 " << t60 << " target " << target);
+      CHECK(std::fabs(t60 / target - 1.0) <= 0.10);
+    }
+  }
   // A max at the grid point before the first: refused, as without one (max 0); at the first: ok.
   for (const double max : {0.0, grid(first - 1), grid(first)}) {
     p.max_length_spread = max;
