@@ -715,9 +715,17 @@ TEST_CASE("the FDN's level continues the board's radiation across f_N", "[wire][
                     10.0 * std::log10(pb[b]), 10.0 * std::log10(pf[b]), 10.0 * std::log10(ps[b]));
       const double step = 10.0 * std::log10(ps[3] / ps[2]);
       const double slope = 10.0 * std::log10(pb[2] / pb[1]);
-      std::printf("    step at f_N: %+.2f dB (the board's slope below: %+.2f dB per third-octave)\n", step,
-                  slope);
+      // The sum alone cannot pin the network's level: above f_N the board's modes still radiate
+      // (mass-controlled) about as loud as the network. So also, two-sided: the network's part
+      // just above f_N against the board's part just below (the residual, -1 to -2.5 dB here, is
+      // the high-pass and the element near f_N).
+      const double handover = 10.0 * std::log10(pf[3] / pb[2]);
+      std::printf(
+          "    step at f_N: %+.2f dB (the board's slope below: %+.2f dB per third-octave); the FDN "
+          "above against the board below: %+.2f dB\n",
+          step, slope, handover);
       CHECK(std::fabs(step) < 6.0);
+      CHECK(std::fabs(handover) < 4.0);
     }
   }
 }
@@ -784,6 +792,183 @@ TEST_CASE("a key heard through the mics needs a board with mics", "[wire][output
   OwnedKey<double> k(pm::default_bridge_key(60, kFs));
   REQUIRE(k.key->bridge().mics() == 2);
   CHECK(strike_peak(*k.key, n) > 0.0);
+}
+
+TEST_CASE("radiate() is the far field of the step's mean acceleration and velocity", "[wire][output]") {
+  // ADR-0002 B22 (bridge.hpp): p_j = sum_n ra_jn (v+_n - v_n) fs + rv_jn (v+_n + v_n) / 2, v+ this
+  // step's modal velocities and v the previous step's (0 after init or reset_radiation). The
+  // velocities are set by hand over steps that carry, and the pressure is summed here term by
+  // term from the description's weights.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  REQUIRE(d.mics == 2);
+  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
+  pm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs) == pm::Status::ok);
+  REQUIRE(br.mics() == 2);
+  const auto N = static_cast<std::size_t>(d.modes);
+  std::mt19937_64 rng(11);
+  std::normal_distribution<double> nd(0.0, 1e-3);
+  std::vector<double> prev(N, 0.0), now(N);  // at rest before the first step
+  double worst = 0.0, smallest_velocity_term = 1.0;
+  for (int step = 0; step < 6; ++step) {
+    if (step == 4) {  // forget the carry: this step starts from rest again
+      br.reset_radiation();
+      std::fill(prev.begin(), prev.end(), 0.0);
+    }
+    for (std::size_t m = 0; m < N; ++m) {
+      now[m] = nd(rng);
+      br.board().set_state(static_cast<int>(m), 0.0, now[m]);
+    }
+    double p[pm::kMaxBoardMics] = {};
+    br.radiate(p);
+    for (int j = 0; j < 2; ++j) {
+      double accel = 0.0, vel = 0.0, size = 0.0;
+      for (std::size_t m = 0; m < N; ++m) {
+        const std::size_t i = static_cast<std::size_t>(j) * N + m;
+        const double a = (now[m] - prev[m]) * kFs, v = 0.5 * (now[m] + prev[m]);
+        accel += d.mic_accel[i] * a;
+        vel += d.mic_vel[i] * v;
+        size += std::fabs(d.mic_accel[i] * a) + std::fabs(d.mic_vel[i] * v);
+      }
+      worst = std::fmax(worst, std::fabs(p[j] - (accel + vel)) / size);
+      smallest_velocity_term = std::fmin(smallest_velocity_term, std::fabs(vel) / size);
+    }
+    prev = now;
+  }
+  std::printf("[wire] radiate(): worst error %.2e of the terms' size; the velocity term >= %.2e of it\n",
+              worst, smallest_velocity_term);
+  CHECK(worst < 1e-12);
+  CHECK(smallest_velocity_term > 1e-9);  // far above the tolerance: a dropped or flipped term shows
+}
+
+namespace {
+
+/// The level rule's g_j = sqrt(n_net <eps_j>) on board d, computed here (ADR-0002 B22):
+/// eps_jn = ((2 pi f_n ra_jn)^2 + rv_jn^2) / m_n, mode n's mean-square pressure at mic j per
+/// joule; <.> the mean over the modes in [f_N 2^-octaves, f_N].
+double level_rule(const pm::BoardDescription& d, int mic, double octaves, double n_net) {
+  const auto N = static_cast<std::size_t>(d.modes);
+  const double lo = d.band_edge_hz * std::exp2(-octaves);
+  double sum = 0.0;
+  int count = 0;
+  for (std::size_t m = 0; m < N; ++m) {
+    const double f = d.freq_hz[m];
+    if (f < lo || f > d.band_edge_hz) continue;
+    const std::size_t i = static_cast<std::size_t>(mic) * N + m;
+    const double wa = 2.0 * kPi * f * d.mic_accel[i], rv = d.mic_vel[i];
+    sum += (wa * wa + rv * rv) / d.mass_kg[m];
+    ++count;
+  }
+  REQUIRE(count >= 10);
+  return std::sqrt(n_net * sum / count);
+}
+
+}  // namespace
+
+TEST_CASE("the FDN's gain at each mic is the level rule's sqrt(n_net <eps_j>) over the top third-octave",
+          "[wire][output]") {
+  // n_net is the network's realized total delay / fs; the band [f_N 2^-1/3, f_N] by default.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  OwnedKey<double> k(pm::default_bridge_key(60, kFs));
+  OwnedKey<float> kf(pm::default_bridge_key(60, kFs));
+  const pm::FdnTail<double>& net = k.key->tail().network();
+  const double n_net = net.modal_density_per_hz();
+  CHECK(n_net == static_cast<double>(net.total_delay()) / kFs);
+  CHECK(std::fabs(n_net / d.modal_density_per_hz - 1.0) < 1e-3);
+  // The calibration's parameters reach the key: level_scale multiplies, band_octaves picks the band.
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
+  spec.fdn_calibration.level_scale = 0.5;
+  spec.fdn_calibration.band_octaves = 1.0;
+  OwnedKey<double> ks(spec);
+  const double ks_net = ks.key->tail().network().modal_density_per_hz();
+  for (int j = 0; j < 2; ++j) {
+    const double g = level_rule(d, j, 1.0 / 3.0, n_net);
+    std::printf("[wire] mic %d: FDN gain %.6f Pa/sqrt(W), the rule %.6f\n", j, k.key->fdn_gain(j), g);
+    CHECK(std::fabs(k.key->fdn_gain(j) / g - 1.0) < 1e-12);
+    CHECK(std::fabs(pm::high_band_mic_gain(d, j, n_net) / g - 1.0) < 1e-12);
+    CHECK(kf.key->fdn_gain(j) == k.key->fdn_gain(j));
+    CHECK(std::fabs(ks.key->fdn_gain(j) / (0.5 * level_rule(d, j, 1.0, ks_net)) - 1.0) < 1e-12);
+  }
+  CHECK(pm::high_band_mic_gain(d, 2, n_net) == 0.0);  // no such mic
+  CHECK(pm::high_band_mic_gain(d, 0, 0.0) == 0.0);
+}
+
+TEST_CASE("a joule in the network sounds at each mic like a joule in the board's top third-octave",
+          "[wire][output]") {
+  // The level rule as physics, each side measured through the code that renders it, per joule.
+  // Board: each mode of [f_N 2^-1/3, f_N] rings alone on the bridge (no elements): radiate()'s
+  // mean square over the bank's mean stored energy, averaged over the band's modes. Network: the
+  // key's own 32-line FDN in a steady state, every line driven by white noise high-passed at
+  // f_N (as the bridge's drive is): the mean square of fdn_gain(j) times tap j (the key's FDN
+  // part at mic j) over the network's mean stored energy. The two agree within 0.5 dB: the
+  // rule's premise (a unit-norm tap's mean square is E / n_net) holds to about 0.05 dB, and the
+  // board side's discrete-time and damping terms stay below 0.1 dB.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  const auto N = static_cast<std::size_t>(d.modes);
+  pm::HeapArena arena(pm::TwoAxisBridge<double>::required_bytes(d));
+  pm::TwoAxisBridge<double> br;
+  REQUIRE(br.init(arena, d, kFs) == pm::Status::ok);
+  pm::ModalBank<double>& bank = br.board();
+  const double lo = d.band_edge_hz * std::exp2(-1.0 / 3.0);
+  constexpr int kRing = 512;  // at least 7 periods of the band's lowest mode
+  double board_eps[2] = {};
+  int count = 0;
+  for (std::size_t m = 0; m < N; ++m) {
+    if (d.freq_hz[m] < lo || d.freq_hz[m] > d.band_edge_hz) continue;
+    double p[pm::kMaxBoardMics] = {};
+    bank.set_state(static_cast<int>(m), 0.0, 1.0);
+    br.radiate(p);  // carries this state's velocities into the first step
+    double pp[2] = {}, e = 0.0;
+    for (int s = 0; s < kRing; ++s) {
+      bank.free_pass(nullptr);
+      bank.apply<false>(nullptr);
+      br.radiate(p);
+      for (int j = 0; j < 2; ++j) pp[j] += p[j] * p[j];
+      e += bank.energy();
+    }
+    for (int j = 0; j < 2; ++j) board_eps[j] += pp[j] / e;
+    ++count;
+    bank.set_state(static_cast<int>(m), 0.0, 0.0);
+  }
+  REQUIRE(count >= 10);
+  OwnedKey<double> key(pm::default_bridge_key(60, kFs));
+  pm::HighBandTail<double>& tail = key.key->tail();
+  REQUIRE(tail.drive_channels() == 32);
+  pm::HeapArena darena(pm::HighBandDrive<double>::required_bytes(32));
+  pm::HighBandDrive<double> hp;
+  REQUIRE(hp.init(darena, 32, d.band_edge_hz, kFs) == pm::Status::ok);
+  std::mt19937_64 rng(5);
+  std::normal_distribution<double> nd(0.0, 1.0);
+  double u[32] = {};
+  double yy[2] = {}, e = 0.0;
+  int ne = 0;
+  const int settle = static_cast<int>(0.5 * kFs), n = static_cast<int>(2.0 * kFs);
+  for (int s = 0; s < settle + n; ++s) {
+    for (double& x : u) x = nd(rng);
+    hp.push(std::span<const double>(u, 32), tail);
+    tail.step();
+    if (s < settle) continue;
+    for (int j = 0; j < 2; ++j) {
+      const double y = key.key->fdn_gain(j) * tail.out(j);
+      yy[j] += y * y;
+    }
+    if (s % 16 == 0) {
+      e += tail.energy();
+      ++ne;
+    }
+  }
+  for (int j = 0; j < 2; ++j) {
+    const double fdn = yy[j] / n / (e / ne), board = board_eps[j] / count;
+    const double db = 10.0 * std::log10(fdn / board);
+    std::printf(
+        "[wire] mic %d: per joule, the network %.4g Pa^2/J, the board's top third-octave (%d modes) "
+        "%.4g Pa^2/J: %+.3f dB\n",
+        j, fdn, count, board, db);
+    CHECK(std::fabs(db) < 0.5);
+  }
 }
 
 // ---------------------------------------------------------------------------------------
