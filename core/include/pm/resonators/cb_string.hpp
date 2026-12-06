@@ -426,7 +426,8 @@ class CBString {
     const double gG = dash_.g * dash_.G_d;
     bd.Z = fmadd(gG, dash_.G_d, z);
     for (int i = 0; i < pi_; ++i)
-      if (i != d) G_[static_cast<std::size_t>(i)] = fmadd(-gG, bank_.Y0(d, i), G_[static_cast<std::size_t>(i)]);
+      if (i != d)
+        G_[static_cast<std::size_t>(i)] = fmadd(-gG, bank_.Y0(d, i), G_[static_cast<std::size_t>(i)]);
   }
 
   /// Back to the string's own (zeroed) record, with nothing carved: the start of every init.

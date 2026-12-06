@@ -66,7 +66,8 @@ double damper_c_for_t60(const StringPhysics& s, double position, double width_m,
 template <class T>
 Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, const DamperKeySpec& spec,
                         double c_full_kg_s) noexcept {
-  if (!spec.has_damper || !(c_full_kg_s >= 0.0) || !std::isfinite(c_full_kg_s)) return Status::invalid_argument;
+  if (!spec.has_damper || !(c_full_kg_s >= 0.0) || !std::isfinite(c_full_kg_s))
+    return Status::invalid_argument;
   if (Status st = str.set_dashpot_port(port); st != Status::ok) return st;
   if (Status st = set_span_port(str, s, port, spec.position, spec.width_m); st != Status::ok) {
     (void)str.set_dashpot_port(-1);
@@ -143,7 +144,8 @@ class DamperDriver {
     if (damper < 0 || damper >= n_dampers_ || string < 0 || string >= n_strings_ || str == nullptr)
       return Status::invalid_argument;
     const auto si = static_cast<std::size_t>(string);
-    if (str_[si] != nullptr || str->dashpot_port() < 0 || !(c_full_kg_s >= 0.0) || !std::isfinite(c_full_kg_s))
+    if (str_[si] != nullptr || str->dashpot_port() < 0 || !(c_full_kg_s >= 0.0) ||
+        !std::isfinite(c_full_kg_s))
       return Status::invalid_argument;
     const double c = engagement_[static_cast<std::size_t>(damper)] * c_full_kg_s;
     if (Status st = str->set_dashpot(c); st != Status::ok) return st;

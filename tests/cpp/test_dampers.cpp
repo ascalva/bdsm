@@ -67,7 +67,8 @@ void fill_board(pm::ModalBank<T>& b, int seed, double mass = 0.05) {
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int n = 0; n < b.modes(); ++n) {
     pm::ModeCoeffs c;
-    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, mass + 0.01 * n, kFs, c) == pm::Status::ok);
+    REQUIRE(pm::design_resonant_mode(60.0 + 37.0 * n, 3.0 + 0.1 * n, mass + 0.01 * n, kFs, c) ==
+            pm::Status::ok);
     b.set_mode(n, c);
     for (int p = 0; p < b.ports(); ++p) b.set_weight(p, n, u(rng));
   }
@@ -135,7 +136,8 @@ struct ElimRig {
       REQUIRE(str.init(*sarena, modes, 2, kFs) == pm::Status::ok);
     }
     configure_key_string(str, ks, c_scale * ks.c_full);
-    Cl::Capacity cap{.banks = 2, .strings = 1, .ports = 2, .junctions = 1, .contacts = 0, .terms = 2, .host_ports = 2};
+    Cl::Capacity cap{
+        .banks = 2, .strings = 1, .ports = 2, .junctions = 1, .contacts = 0, .terms = 2, .host_ports = 2};
     oc = std::make_unique<pmtest::OwnedCluster<double>>(cap, kFs);
     Cl& c = oc->cluster;
     REQUIRE(c.add_bank(&board->bank) == 0);
@@ -183,11 +185,9 @@ struct Monolithic {
         g * (Y(0, 1)), g * (psi0 - Y(0, 2) / T), 0.0, 1.0 + g * (Yp + Y(0, 0))};
     // Column order above is (e_d, delta, R, lambda); the spring row's terms: f_q+ = Ff0 + Y00
     // lambda + Y01 e_d - Y02 delta / T + psi0 (vb + delta), f_p+ = ffp - Yp lambda.
-    std::vector<double> b = {
-        -0.5 * c * (F1 + Ff1 + 2.0 * psid * vb),
-        -(Ff2 - F2) / T - k_bb * (ub + 0.5 * T * vb) + psi0 * e_ext,
-        w * (ffh - fh),
-        kSpringK_ * x + g * ((fp - (F0 + psi0 * vb)) + (ffp - (Ff0 + psi0 * vb)))};
+    std::vector<double> b = {-0.5 * c * (F1 + Ff1 + 2.0 * psid * vb),
+                             -(Ff2 - F2) / T - k_bb * (ub + 0.5 * T * vb) + psi0 * e_ext, w * (ffh - fh),
+                             kSpringK_ * x + g * ((fp - (F0 + psi0 * vb)) + (ffp - (Ff0 + psi0 * vb)))};
     solve_dense(M, b);
     const double e_d = b[0], delta = b[1], R = b[2], lambda = b[3];
     const double es[3] = {lambda, e_d, -delta / T};
@@ -230,9 +230,16 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
         randomize(rig->hammer->bank, rng, 0.5);
       }
       a.cl().sync_boundaries();
-      Monolithic m{r.str.bank(), r.board->bank, r.hammer->bank,  r.str.dashpot(),
-                   ElimRig::kW,  r.str.boundary_mass(), r.str.boundary_stiffness(), r.str.psi(0),
-                   r.str.psi(1), 1.0 / kFs};
+      Monolithic m{r.str.bank(),
+                   r.board->bank,
+                   r.hammer->bank,
+                   r.str.dashpot(),
+                   ElimRig::kW,
+                   r.str.boundary_mass(),
+                   r.str.boundary_stiffness(),
+                   r.str.psi(0),
+                   r.str.psi(1),
+                   1.0 / kFs};
       m.ub = ElimRig::kW * r.board->bank.port_displacement(0);
       m.vb = ElimRig::kW * r.board->bank.flow_end(0);
       REQUIRE(a.str.dashpot() == m.c);
@@ -245,8 +252,9 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
         // error); steps 0-599 run it free (the trajectories' divergence).
         const bool sync = k >= 600;
         if (sync) {
-          for (auto [src, dst] : {std::pair{&a.str.bank(), &r.str.bank()}, std::pair{&a.board->bank, &r.board->bank},
-                                  std::pair{&a.hammer->bank, &r.hammer->bank}})
+          for (auto [src, dst] :
+               {std::pair{&a.str.bank(), &r.str.bank()}, std::pair{&a.board->bank, &r.board->bank},
+                std::pair{&a.hammer->bank, &r.hammer->bank}})
             for (int n = 0; n < src->modes(); ++n) dst->set_state(n, src->position(n), src->velocity(n));
           m.ub = a.str.u_b();
           m.vb = a.str.v_b();
@@ -259,7 +267,8 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
         const double e1 = a.cl().energy();
         const pm::ClusterAudit& au = a.cl().last_audit();
         const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
-        worst_balance = std::max(worst_balance, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross}));
+        worst_balance =
+            std::max(worst_balance, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross}));
         prev_gross = au.gross_work;
         diss += au.damper_dissipated;
         REQUIRE(au.damper_dissipated >= 0.0);
@@ -277,12 +286,14 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
         for (int n = 0; n < a.board->bank.modes(); ++n)
           d = std::max(d, rel_err(a.board->bank.velocity(n), r.board->bank.velocity(n), 0.02));
         d = std::max({d, rel_err(a.hammer->bank.velocity(0), r.hammer->bank.velocity(0), 0.5),
-                      rel_err(a.str.v_b(), m.vb, std::fabs(m.vb) + 1e-6), rel_err(a.str.u_b(), m.ub, std::fabs(m.ub) + 1e-9)});
+                      rel_err(a.str.v_b(), m.vb, std::fabs(m.vb) + 1e-6),
+                      rel_err(a.str.u_b(), m.ub, std::fabs(m.ub) + 1e-9)});
         (sync ? worst_step : worst) = std::max(sync ? worst_step : worst, d);
       }
-      std::printf("[elimination] c = %5.1f c_full (%.3f kg/s), layout %d: per step %.3g, over 600 free steps %.3g, "
-                  "T3 %.3g, damper dissipation %.4g J\n",
-                  c_scale, a.str.dashpot(), use_layout ? 1 : 0, worst_step, worst, worst_balance, diss);
+      std::printf(
+          "[elimination] c = %5.1f c_full (%.3f kg/s), layout %d: per step %.3g, over 600 free steps %.3g, "
+          "T3 %.3g, damper dissipation %.4g J\n",
+          c_scale, a.str.dashpot(), use_layout ? 1 : 0, worst_step, worst, worst_balance, diss);
       CHECK(worst_step < 1e-12);
       CHECK(worst < 1e-10);
       CHECK(worst_balance < 1e-13);
@@ -291,7 +302,8 @@ TEST_CASE("the dashpot's elimination equals a monolithic solve of the step", "[d
   }
 }
 
-TEST_CASE("the dashpot is passive: Z' >= Z, g >= 0, and a run books its dissipation", "[dampers][A3][passivity]") {
+TEST_CASE("the dashpot is passive: Z' >= Z, g >= 0, and a run books its dissipation",
+          "[dampers][A3][passivity]") {
   std::mt19937 rng(3);
   std::uniform_real_distribution<double> u(0.0, 1.0);
   for (int trial = 0; trial < 200; ++trial) {
@@ -363,7 +375,8 @@ Roots continuous_roots(double m, double c, const std::vector<double>& w, const s
   for (std::size_t n = 0; n < N; ++n) {
     A[n * n2 + N + n] = 1.0;
     A[(N + n) * n2 + n] = -kn[n] / m;
-    for (std::size_t j = 0; j < N; ++j) A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m;
+    for (std::size_t j = 0; j < N; ++j)
+      A[(N + n) * n2 + N + j] = -(c * w[n] * w[j] + (n == j ? cn[n] : 0.0)) / m;
   }
   Roots s;
   REQUIRE(pmtest::eigenvalues(A, static_cast<int>(n2), s));
@@ -488,14 +501,14 @@ std::vector<double> matmul(const std::vector<double>& a, const std::vector<doubl
 TEST_CASE("the eigen solver finds known eigenvalues", "[dampers][A3][eig]") {
   // A similarity transform of known 2 x 2 blocks and a real eigenvalue.
   const std::complex<double> want[] = {{-1.0, 3.0}, {-1.0, -3.0}, {-0.5, 20.0}, {-0.5, -20.0}, {2.0, 0.0}};
-  const std::vector<double> D = {-1, 3, 0, 0, 0, -3, -1, 0, 0, 0, 0, 0, -0.5, 20, 0,
-                                 0,  0, -20, -0.5, 0, 0, 0, 0, 0, 2};
+  const std::vector<double> D = {-1, 3, 0, 0, 0,   -3,   -1, 0, 0, 0, 0, 0, -0.5,
+                                 20, 0, 0, 0, -20, -0.5, 0,  0, 0, 0, 0, 2};
   std::mt19937 rng(2);
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   std::vector<double> P(25), Pi(25);
   for (double& p : P) p = u(rng);
   for (std::size_t i = 0; i < 5; ++i) P[i * 6] += 3.0;  // well conditioned
-  for (int j = 0; j < 5; ++j) {  // Pi = P^-1, column by column
+  for (int j = 0; j < 5; ++j) {                         // Pi = P^-1, column by column
     std::vector<double> col(5, 0.0);
     col[static_cast<std::size_t>(j)] = 1.0;
     solve_dense(P, col);
@@ -518,18 +531,21 @@ TEST_CASE("the table keys' damped decay against the exact complex eigenvalues", 
   // for their own loss and nothing undoes for the dashpot's. So the upper partials of the treble,
   // where c is small and the loss nearly diagonal, decay too slowly. The default damper scales its
   // weights by sqrt(1 + (T Omega_n / 2)^2) (warp_compensate_port), which undoes it.
-  std::printf("[decay] note  c[kg/s]  c/Z0  T60_1[s] | plain span weights n<=12: T60 err  cents | all partials: "
-              "T60 err  cents | per-mode loss n<=12: T60 err  cents | default (compensated) n<=12: T60 err  cents, "
-              "all: T60 err | modes, |z - z_trap|\n");
+  std::printf(
+      "[decay] note  c[kg/s]  c/Z0  T60_1[s] | plain span weights n<=12: T60 err  cents | all partials: "
+      "T60 err  cents | per-mode loss n<=12: T60 err  cents | default (compensated) n<=12: T60 err  cents, "
+      "all: T60 err | modes, |z - z_trap|\n");
   double worst12_cents = 0.0, worst_map = 0.0;
   for (const int note : {21, 24, 27, 30, 33, 36, 40, 43, 48, 52, 55, 60, 64, 67, 72, 76, 80, 84, 89}) {
     const DecayErrors e = damped_decay(note, 12, false);
     const DecayErrors x = damped_decay(note, 12, true);
-    std::printf("[decay] %4d  %7.3f  %4.2f  %7.3f | %8.3f %%  %6.3f | %8.3f %%  %6.3f | %7.1f %%  %6.1f | %7.3f %%  %6.3f, "
-                "%7.3f %% | %d, %.2g%s\n",
-                note, e.c, e.c_over_z0, e.t60_1, 100.0 * e.dash_t60, e.dash_cents, 100.0 * e.dash_t60_all,
-                e.dash_cents_all, 100.0 * e.diag_t60, e.diag_cents, 100.0 * x.dash_t60, x.dash_cents,
-                100.0 * x.dash_t60_all, e.modes, e.map_err, e.overdamped > 0 ? " (overdamped roots)" : "");
+    std::printf(
+        "[decay] %4d  %7.3f  %4.2f  %7.3f | %8.3f %%  %6.3f | %8.3f %%  %6.3f | %7.1f %%  %6.1f | %7.3f %%  "
+        "%6.3f, "
+        "%7.3f %% | %d, %.2g%s\n",
+        note, e.c, e.c_over_z0, e.t60_1, 100.0 * e.dash_t60, e.dash_cents, 100.0 * e.dash_t60_all,
+        e.dash_cents_all, 100.0 * e.diag_t60, e.diag_cents, 100.0 * x.dash_t60, x.dash_cents,
+        100.0 * x.dash_t60_all, e.modes, e.map_err, e.overdamped > 0 ? " (overdamped roots)" : "");
     worst12_cents = std::max({worst12_cents, e.dash_cents, x.dash_cents});
     worst_map = std::max({worst_map, e.map_err, x.map_err});
     // The default (compensated) damper: partials 1-12 within 0.25% in T60, every partial within
@@ -543,8 +559,8 @@ TEST_CASE("the table keys' damped decay against the exact complex eigenvalues", 
     // The plain span weights: as accurate below C3 (partials 1-12 within 1%), far off above.
     if (note < 48) CHECK(e.dash_t60 < 0.01);
   }
-  std::printf("[decay] worst pitch error of partials 1-12: %.3f cent; worst |z - z_trap| %.2g\n", worst12_cents,
-              worst_map);
+  std::printf("[decay] worst pitch error of partials 1-12: %.3f cent; worst |z - z_trap| %.2g\n",
+              worst12_cents, worst_map);
   CHECK(worst_map < 1e-9);
   CHECK(worst12_cents < 1.1);
 }
@@ -565,7 +581,8 @@ struct StageRig {
   StageRig() {
     board = std::make_unique<pmtest::OwnedBank<double>>(8, 2, kFs);
     fill_board(board->bank, 4);
-    oc = std::make_unique<pmtest::OwnedCluster<double>>(Cl::Capacity{.banks = 1, .strings = 2, .host_ports = 2}, kFs);
+    oc = std::make_unique<pmtest::OwnedCluster<double>>(
+        Cl::Capacity{.banks = 1, .strings = 2, .host_ports = 2}, kFs);
     REQUIRE(oc->cluster.add_bank(&board->bank) == 0);
     for (int s = 0; s < 2; ++s) {
       str.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
@@ -588,7 +605,8 @@ struct StageRig {
 
 }  // namespace
 
-TEST_CASE("staging rules: a hook is never dropped, and the last request decides Z", "[dampers][A3][staging]") {
+TEST_CASE("staging rules: a hook is never dropped, and the last request decides Z",
+          "[dampers][A3][staging]") {
   // A2 left "a value staged after a hook drops the hook" open; A3 settles it (Cluster::
   // set_string_impedance's comment). The damper's own Z at c = 0, for the values below.
   StageRig probe;
@@ -710,8 +728,13 @@ struct MiniPiano : pm::ControlSink {
     const int K = static_cast<int>(notes.size());
     board = std::make_unique<pmtest::OwnedBank<T>>(10, kRows, kFs);
     fill_board(board->bank, 9, 0.2);
-    typename pm::Cluster<T>::Capacity cap{.banks = 1 + K, .strings = K, .ports = 2 * K, .junctions = 0,
-                                          .contacts = K, .terms = 2 * K, .host_ports = kRows};
+    typename pm::Cluster<T>::Capacity cap{.banks = 1 + K,
+                                          .strings = K,
+                                          .ports = 2 * K,
+                                          .junctions = 0,
+                                          .contacts = K,
+                                          .terms = 2 * K,
+                                          .host_ports = kRows};
     oc = std::make_unique<pmtest::OwnedCluster<T>>(cap, kFs);
     pm::Cluster<T>& c = oc->cluster;
     REQUIRE(c.add_bank(&board->bank) == 0);
@@ -724,7 +747,8 @@ struct MiniPiano : pm::ControlSink {
       strings.push_back(std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(ks.sp, kFs), 2, kFs));
       configure_key_string(strings.back()->str, ks, ks.c_full);
       REQUIRE(c.add_string(&strings.back()->str, 0, i % kRows, 1.0) == i);
-      if (ks.dk.has_damper) REQUIRE(drv.add_string(note - 21, i, &strings.back()->str, ks.c_full) == pm::Status::ok);
+      if (ks.dk.has_damper)
+        REQUIRE(drv.add_string(note - 21, i, &strings.back()->str, ks.c_full) == pm::Status::ok);
     }
     for (int i = 0; i < K; ++i) {
       const pm::HammerSpec hs = pm::default_piano_key(notes[static_cast<std::size_t>(i)], kFs).hammer;
@@ -773,7 +797,8 @@ struct MiniPiano : pm::ControlSink {
           const int d = notes[static_cast<std::size_t>(k)] - 21;
           if (!keys[static_cast<std::size_t>(k)].dk.has_damper) continue;
           ++follow_checks;
-          if (str(k).dashpot() != frame.engagement[d] * keys[static_cast<std::size_t>(k)].c_full) ++follow_mismatch;
+          if (str(k).dashpot() != frame.engagement[d] * keys[static_cast<std::size_t>(k)].c_full)
+            ++follow_mismatch;
         }
         c_trace.emplace_back(pending_tick, str(0).dashpot());
         pending_tick = -1;
@@ -794,7 +819,8 @@ struct MiniPiano : pm::ControlSink {
         const double e0 = cl().energy();
         (void)drv.lift_now(t.damper);
         if (cl().energy() != e0) ++lift_energy_changed;
-        if (str(k).dashpot() != 0.0 || (lifting && cl().last_host_update().sample != t.time)) ++lift_not_lifted;
+        if (str(k).dashpot() != 0.0 || (lifting && cl().last_host_update().sample != t.time))
+          ++lift_not_lifted;
         if (lifting) {
           ++lifts;
           lift_times.push_back(t.time);
@@ -809,7 +835,8 @@ struct MiniPiano : pm::ControlSink {
 /// Run a scripted stream (sorted by time) through mp's control layer to `total` samples in
 /// blocks whose sizes cycle through `sizes` (each event at its offset in its block).
 template <class P>
-void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t total, const std::vector<int>& sizes) {
+void play(P& mp, const std::vector<pmtest::TimedEvent>& stream, std::int64_t total,
+          const std::vector<int>& sizes) {
   std::vector<pm::TimedMidi> block;
   std::size_t next = 0, si = 0;
   while (next < stream.size() && stream[next].time < mp.ctl.now()) ++next;  // played before
@@ -834,12 +861,15 @@ std::int64_t ms(double t) { return static_cast<std::int64_t>(std::llround(t * 1e
 std::vector<pmtest::TimedEvent> performance() {
   using pmtest::midi_at;
   std::vector<pmtest::TimedEvent> s = {
-      midi_at(ms(5) + 3, 0x90, 48, 100),   midi_at(ms(20) + 17, 0x90, 60, 70),  midi_at(ms(41), 0xB0, 64, 30),
-      midi_at(ms(52) + 9, 0xB0, 64, 64),   midi_at(ms(60) + 1, 0x80, 48, 127),  midi_at(ms(75), 0xB0, 64, 90),
-      midi_at(ms(90) + 5, 0x90, 33, 90),   midi_at(ms(110), 0xB0, 66, 127),     midi_at(ms(120) + 11, 0x80, 33, 20),
-      midi_at(ms(130), 0xB0, 64, 0),       midi_at(ms(150) + 2, 0x90, 96, 110), midi_at(ms(165) + 7, 0x80, 60, 64),
-      midi_at(ms(180), 0xB0, 66, 0),       midi_at(ms(200) + 31, 0x90, 60, 120), midi_at(ms(215) + 4, 0x90, 60, 80),
-      midi_at(ms(230), 0x80, 60, 0),       midi_at(ms(240) + 13, 0x80, 96, 64), midi_at(ms(250), 0xB0, 64, 127),
+      midi_at(ms(5) + 3, 0x90, 48, 100),   midi_at(ms(20) + 17, 0x90, 60, 70),
+      midi_at(ms(41), 0xB0, 64, 30),       midi_at(ms(52) + 9, 0xB0, 64, 64),
+      midi_at(ms(60) + 1, 0x80, 48, 127),  midi_at(ms(75), 0xB0, 64, 90),
+      midi_at(ms(90) + 5, 0x90, 33, 90),   midi_at(ms(110), 0xB0, 66, 127),
+      midi_at(ms(120) + 11, 0x80, 33, 20), midi_at(ms(130), 0xB0, 64, 0),
+      midi_at(ms(150) + 2, 0x90, 96, 110), midi_at(ms(165) + 7, 0x80, 60, 64),
+      midi_at(ms(180), 0xB0, 66, 0),       midi_at(ms(200) + 31, 0x90, 60, 120),
+      midi_at(ms(215) + 4, 0x90, 60, 80),  midi_at(ms(230), 0x80, 60, 0),
+      midi_at(ms(240) + 13, 0x80, 96, 64), midi_at(ms(250), 0xB0, 64, 127),
       midi_at(ms(262) + 6, 0xB0, 64, 0)};
   std::sort(s.begin(), s.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
   return s;
@@ -852,9 +882,10 @@ TEST_CASE("the damper wiring follows the control layer and T3 closes across enga
   MiniPiano<double> mp({48, 60, 33, 96});
   mp.audit = true;
   play(mp, performance(), ms(320), {64});
-  std::printf("[T3] worst per-step balance %.3g over %zu steps; %d tick updates, %d lifts at note-on samples, "
-              "%d follow checks; damper dissipation %.4g J\n",
-              mp.worst_t3, mp.out.size(), mp.tick_updates, mp.lifts, mp.follow_checks, mp.damper_total);
+  std::printf(
+      "[T3] worst per-step balance %.3g over %zu steps; %d tick updates, %d lifts at note-on samples, "
+      "%d follow checks; damper dissipation %.4g J\n",
+      mp.worst_t3, mp.out.size(), mp.tick_updates, mp.lifts, mp.follow_checks, mp.damper_total);
   CHECK(mp.worst_t3 < 1e-13);
   CHECK(mp.nonzero_parametric == 0);  // an engagement change does no parametric work
   CHECK(mp.min_damper >= 0.0);
@@ -910,9 +941,10 @@ TEST_CASE("the release-velocity ramp sets c per tick (B11)", "[dampers][A3][ramp
       if (first_full < 0 && c == c_full) first_full = t;
     }
     const double ramp_ms = 1e3 * static_cast<double>(first_full - t_off) / kFs;
-    std::printf("[ramp] release velocity %3d: ramp %.1f ms, damper fully down after %.2f ms (first full tick); "
-                "c within %.2g of c_full smoothstep\n",
-                rv, 1e3 * ramp / kFs, ramp_ms, worst);
+    std::printf(
+        "[ramp] release velocity %3d: ramp %.1f ms, damper fully down after %.2f ms (first full tick); "
+        "c within %.2g of c_full smoothstep\n",
+        rv, 1e3 * ramp / kFs, ramp_ms, worst);
     CHECK(worst < 1e-12);
     CHECK(first_full >= t_off + static_cast<std::int64_t>(std::ceil(ramp)));
     CHECK(first_full < t_off + static_cast<std::int64_t>(std::ceil(ramp)) + pm::kControlPeriod);
@@ -943,7 +975,7 @@ TEST_CASE("half-pedal and sostenuto set c as the control layer's engagement", "[
         pmtest::midi_at(ms(100), 0x80, 48, 64), pmtest::midi_at(ms(150), 0x90, 60, 80),
         pmtest::midi_at(ms(200), 0x80, 60, 64), pmtest::midi_at(ms(400), 0xB0, 66, 0)};
     play(mp, ev, ms(350), {64});
-    CHECK(mp.str(0).dashpot() == 0.0);              // held up by the sostenuto
+    CHECK(mp.str(0).dashpot() == 0.0);                // held up by the sostenuto
     CHECK(mp.str(1).dashpot() == mp.keys[1].c_full);  // released normally
     play(mp, ev, ms(500), {64});
     CHECK(mp.str(0).dashpot() == mp.keys[0].c_full);  // falls after the sostenuto's release ramp
@@ -988,11 +1020,13 @@ T9Energies t9_run(int velocity, bool c3_damped, double c3_t60 = 0.0) {
   pmtest::OwnedBank<S> board(1, 1, kFs);
   const pm::LumpedBoardSpec lb;
   pm::ModeCoeffs bc;
-  REQUIRE(pm::design_physical_mode(lb.mass_kg, lb.resistance_kg_s, lb.stiffness_n_m, kFs, bc) == pm::Status::ok);
+  REQUIRE(pm::design_physical_mode(lb.mass_kg, lb.resistance_kg_s, lb.stiffness_n_m, kFs, bc) ==
+          pm::Status::ok);
   board.bank.set_mode(0, bc);
   board.bank.set_weight(0, 0, 1.0);
   board.bank.prepare();
-  pmtest::OwnedString<S> c3(pm::string_mode_count(k3.sp, kFs), 2, kFs), c4(pm::string_mode_count(k4.sp, kFs), 2, kFs);
+  pmtest::OwnedString<S> c3(pm::string_mode_count(k3.sp, kFs), 2, kFs),
+      c4(pm::string_mode_count(k4.sp, kFs), 2, kFs);
   configure_key_string(c3.str, k3, c3_damped ? k3.c_full : 0.0);
   configure_key_string(c4.str, k4, 0.0);
   const pm::HammerSpec hs = pm::default_piano_key(60, kFs).hammer;
@@ -1003,7 +1037,8 @@ T9Energies t9_run(int velocity, bool c3_damped, double c3_t60 = 0.0) {
   hammer.bank.set_weight(0, 0, 1.0);
   hammer.bank.prepare();
   pmtest::OwnedCluster<S> oc(
-      typename pm::Cluster<S>::Capacity{.banks = 2, .strings = 2, .ports = 2, .contacts = 1, .terms = 2, .host_ports = 1},
+      typename pm::Cluster<S>::Capacity{
+          .banks = 2, .strings = 2, .ports = 2, .contacts = 1, .terms = 2, .host_ports = 1},
       kFs);
   pm::Cluster<S>& c = oc.cluster;
   REQUIRE(c.add_bank(&board.bank) == 0);
@@ -1048,10 +1083,11 @@ TEST_CASE("T9 preview on two strings: C3 held or damped, C4 struck", "[dampers][
       const double held_vs_c4 = db(held.c3 / held.c4);
       const double damped_vs_held = db(damped.c3 / held.c3);
       const double p2 = db(damped.c3_p2 / held.c3_p2);
-      std::printf("[T9] velocity %d (%s), C3 damper %s: held C3 %+.1f dB re C4; damped C3 %+.1f dB re held "
-                  "(criterion <= -20), partial 2 %+.1f dB (criterion <= -30); damped C3 %+.1f dB re C4\n",
-                  vel, sizeof(pm::sample_t) == 4 ? "float" : "double", t60 > 0.0 ? "T60 0.1 s" : "of the table",
-                  held_vs_c4, damped_vs_held, p2, db(damped.c3 / damped.c4));
+      std::printf(
+          "[T9] velocity %d (%s), C3 damper %s: held C3 %+.1f dB re C4; damped C3 %+.1f dB re held "
+          "(criterion <= -20), partial 2 %+.1f dB (criterion <= -30); damped C3 %+.1f dB re C4\n",
+          vel, sizeof(pm::sample_t) == 4 ? "float" : "double", t60 > 0.0 ? "T60 0.1 s" : "of the table",
+          held_vs_c4, damped_vs_held, p2, db(damped.c3 / damped.c4));
       CHECK(held_vs_c4 > -40.0);
       CHECK(damped_vs_held < -20.0);
       CHECK(p2 < (t60 > 0.0 ? -30.0 : -20.0));

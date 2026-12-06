@@ -1799,8 +1799,8 @@ class Cluster {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
     CBString<T>* str = ss.s;
-    CBString<T>::dashpot_free(*ss.bd, *ds.dash, ss.pi, str->psi_.data(), ds.yd, str->bank().flow_now(ds.dash->port),
-                              str->ftilde_.data());
+    CBString<T>::dashpot_free(*ss.bd, *ds.dash, ss.pi, str->psi_.data(), ds.yd,
+                              str->bank().flow_now(ds.dash->port), str->ftilde_.data());
   }
 
   // A string's free reaction loads its host port: R0H += w R0, in string order.
@@ -1881,9 +1881,11 @@ class Cluster {
   void run_apply(const RunSlot& r) noexcept PM_NONBLOCKING {
     const int s0 = r.first_string;
     if (r.engaged > 0)
-      run_apply_with<Audit>(r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<true>(s0 + i); });
+      run_apply_with<Audit>(
+          r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<true>(s0 + i); });
     else
-      run_apply_with<Audit>(r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<false>(s0 + i); });
+      run_apply_with<Audit>(
+          r, [this, s0](int i) noexcept PM_NONBLOCKING { return string_reaction_step<false>(s0 + i); });
   }
   template <bool Audit, class Delta>
   void run_apply_with(const RunSlot& r, Delta&& delta_of) noexcept PM_NONBLOCKING {

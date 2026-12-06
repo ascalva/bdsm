@@ -68,9 +68,14 @@ struct Piano : pm::ControlSink {
     }
     board.prepare();
     REQUIRE(layout.init(*arena, pm::StringLayout<T>::Capacity{3, 3 * 24, 3}) == pm::Status::ok);
-    REQUIRE(cluster.init(*arena, pm::Cluster<T>::Capacity{.banks = 1 + kKeys, .strings = kKeys, .ports = 2 * kKeys,
-                                                          .junctions = 0, .contacts = kKeys, .terms = 2 * kKeys,
-                                                          .host_ports = 2},
+    REQUIRE(cluster.init(*arena,
+                         pm::Cluster<T>::Capacity{.banks = 1 + kKeys,
+                                                  .strings = kKeys,
+                                                  .ports = 2 * kKeys,
+                                                  .junctions = 0,
+                                                  .contacts = kKeys,
+                                                  .terms = 2 * kKeys,
+                                                  .host_ports = 2},
                          kFs) == pm::Status::ok);
     REQUIRE(drv.init(*arena, cluster, kKeys, 69) == pm::Status::ok);
     REQUIRE(cluster.add_bank(&board) == 0);

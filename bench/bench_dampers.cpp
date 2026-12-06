@@ -19,13 +19,13 @@
 //     hook designs and sets each mode and re-prepares the string), v = 2 the hybrid (dashpot below
 //     C4). One iteration = one event.
 
-#include <benchmark/benchmark.h>
-
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <vector>
+
+#include <benchmark/benchmark.h>
 
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/piano_tables.hpp"
@@ -49,7 +49,8 @@ void make_board(pm::ModalBank<T>& board, int modes, int rows, bool two_axis) {
     (void)pm::design_resonant_mode(50.0 + 5.0 * n, 20.0, 2.0, kFs, c);
     board.set_mode(n, c);
     for (int s = 0; s < segments; ++s) board.set_weight(s, n, std::sin((n + 1) * 0.37 * (s + 1)));
-    for (int s = segments; s < rows; ++s) board.set_weight(s, n, std::sqrt(0.1) * std::sin((n + 1) * 0.53 * (s - segments + 1)));
+    for (int s = segments; s < rows; ++s)
+      board.set_weight(s, n, std::sqrt(0.1) * std::sin((n + 1) * 0.53 * (s - segments + 1)));
   }
   board.prepare();
 }
@@ -122,7 +123,8 @@ struct Scene {
       pm::DamperDriver<float>::commit(&self->drv, s);
   }
 
-  Scene(const std::vector<Spec>& specs, int rows, bool two_axis, int dashpot_below, double engagement_held = 0.0) {
+  Scene(const std::vector<Spec>& specs, int rows, bool two_axis, int dashpot_below,
+        double engagement_held = 0.0) {
     std::vector<const Spec*> order;
     auto with_port = [dashpot_below](const Spec& s) { return s.dk.has_damper && s.note < dashpot_below; };
     for (const Spec& s : specs)
@@ -137,12 +139,19 @@ struct Scene {
     std::size_t bytes = pm::ModalBank<float>::required_bytes(300, rows);
     for (const Spec* s : order) lc.modes += pm::string_mode_count(s->sp, kFs);
     bytes += pm::StringLayout<float>::required_bytes(lc);
-    pm::Cluster<float>::Capacity cap{.banks = 1, .strings = static_cast<int>(specs.size()), .ports = 1,
-                                     .junctions = 0, .contacts = 0, .terms = 1, .host_ports = rows};
-    bytes += pm::Cluster<float>::required_bytes(cap) + pm::DamperDriver<float>::required_bytes(cap.strings, 128);
+    pm::Cluster<float>::Capacity cap{.banks = 1,
+                                     .strings = static_cast<int>(specs.size()),
+                                     .ports = 1,
+                                     .junctions = 0,
+                                     .contacts = 0,
+                                     .terms = 1,
+                                     .host_ports = rows};
+    bytes +=
+        pm::Cluster<float>::required_bytes(cap) + pm::DamperDriver<float>::required_bytes(cap.strings, 128);
     arena = std::make_unique<pm::HeapArena>(bytes + 65536);
     ok = board.init(*arena, 300, rows, kFs) == pm::Status::ok && layout.init(*arena, lc) == pm::Status::ok &&
-         cluster.init(*arena, cap, kFs) == pm::Status::ok && drv.init(*arena, cluster, cap.strings, 128) == pm::Status::ok;
+         cluster.init(*arena, cap, kFs) == pm::Status::ok &&
+         drv.init(*arena, cluster, cap.strings, 128) == pm::Status::ok;
     if (!ok) return;
     make_board(board, 300, rows, two_axis);
     (void)cluster.add_bank(&board);
@@ -152,7 +161,8 @@ struct Scene {
       const bool port = with_port(*s);
       ok = ok && str->init(layout, m, port ? 2 : 1, kFs) == pm::Status::ok;
       const double pos[2] = {0.125, s->dk.position};
-      ok = ok && pm::configure_cb_string(*str, s->sp, std::span<const double>(pos, port ? 2 : 1)) == pm::Status::ok;
+      ok = ok &&
+           pm::configure_cb_string(*str, s->sp, std::span<const double>(pos, port ? 2 : 1)) == pm::Status::ok;
       const int idx = cluster.add_string(str.get(), 0, s->row, s->w);
       const double e = s->held ? engagement_held : 1.0;
       if (s->dk.has_damper) {
@@ -179,7 +189,8 @@ struct Scene {
     std::vector<double> w2;
     for (int n = 0; n < str.bank().modes(); ++n) {
       pm::ModeCoeffs c;
-      (void)pm::design_resonant_mode(pm::string_mode_freq(s.sp, n + 1), pm::string_mode_decay(s.sp, n + 1), m, kFs, c);
+      (void)pm::design_resonant_mode(pm::string_mode_freq(s.sp, n + 1), pm::string_mode_decay(s.sp, n + 1), m,
+                                     kFs, c);
       base.push_back(c);
       const double wn = pm::span_averaged_weight(n + 1, s.dk.position, h);
       const double x = 0.5 * std::sqrt(c.stiffness / c.mass) / kFs;
@@ -302,7 +313,7 @@ void BM_DamperRelease(benchmark::State& state) {
     up = !up;
     const double e = up ? 0.0 : 1.0;
     for (int d = 0; d < sc.drv.dampers(); ++d) (void)sc.drv.set_engagement(d, e);  // dashpot strings
-    for (const int s : sc.damped)  // per-mode loss strings
+    for (const int s : sc.damped)                                                  // per-mode loss strings
       if (sc.loss.str[static_cast<std::size_t>(s)] != nullptr) {
         sc.loss.target[static_cast<std::size_t>(s)] = e;
         (void)sc.cluster.stage_string_update(s);
@@ -315,7 +326,8 @@ void BM_DamperRelease(benchmark::State& state) {
   }
   state.counters["rows"] = static_cast<double>(sc.cluster.last_host_update().rows);
   state.counters["strings"] = static_cast<double>(sc.cluster.last_host_update().strings);
-  state.counters["refactor_share"] = static_cast<double>(refactors) / static_cast<double>(events > 0 ? events : 1);
+  state.counters["refactor_share"] =
+      static_cast<double>(refactors) / static_cast<double>(events > 0 ? events : 1);
 }
 BENCHMARK(BM_DamperRelease)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 

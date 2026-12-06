@@ -139,7 +139,8 @@ inline bool eigenvalues(std::vector<double> a, int n, std::vector<std::complex<d
             r /= s;
             if (m == l) break;
             const double u = std::fabs(A(m, m - 1)) * (std::fabs(q) + std::fabs(r));
-            const double v = std::fabs(p) * (std::fabs(A(m - 1, m - 1)) + std::fabs(z) + std::fabs(A(m + 1, m + 1)));
+            const double v =
+                std::fabs(p) * (std::fabs(A(m - 1, m - 1)) + std::fabs(z) + std::fabs(A(m + 1, m + 1)));
             if (u <= kEps * v) break;
           }
           for (int i = m + 2; i <= nn; ++i) {
