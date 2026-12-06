@@ -34,8 +34,8 @@ records the answers.
 
 **Status: ADR-0002 accepted on 2026-12-05** (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
-layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5) and
-the safety limiter (I8). GitHub CI is green on
+layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
+the safety limiter (I8) and the two-axis bridge with its high-band elements (A1). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -52,6 +52,73 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Two-axis bridge and high-band element (ADR-0002 step A1) — merged as e06a798
+
+- **Built:**
+  - Host block in the Cluster (4.5): rows [strings | $Z = 0$]; Cholesky of
+    $I + Z^{1/2} Y_{ss} Z^{1/2}$ with every pivot $\ge 1$ (`prepare()` refuses a non-passive
+    host); one matrix-vector product per sample ($M = I - MY\,Z$; same algebra, new rounding,
+    which the rewritten pin test holds); rank-one row updates at control rate, with a full
+    rebuild every 64 updates or when a denominator drops below $10^{-3}$.
+  - The two-axis bridge (`core/include/pm/assemblies/bridge.hpp`): `BoardDescription`, the
+    general board interface that the stand-in, and the FEM tables at M10, fill; ports
+    [$v$ | $h$] per segment; the signed hammer tilt `hammer_tilt_rad` (odd to the bit; M2
+    bit-identical for $h \ge 0$). A placeholder `SyntheticBoard` (the draft's 182 modes)
+    stands in until the board stand-in is wired in. At the merge the stand-in's own type was
+    renamed `pm::BoardStandin`, since both branches had defined `pm::BoardDescription`.
+  - The high band (5.2-5.6): Kelvin-Voigt elements as one-port elements in `ModalBank`
+    (bilinear design; $R$, $k_c$, $m_c$ realized to $4.4\cdot10^{-16}$), $R_v = 4M/n$,
+    $R_h = R_v/\kappa_{hb}$, $k_c = 2\pi f_N R$, $m_c$ sized at the warped 16 kHz. Their
+    absorbed power is booked every step (`element_dissipated`, `high_band_dissipated`), and
+    a drive high-passed at $f_N$ (fourth-order Butterworth) leaves through `FdnDriveSink`.
+    Python: `BridgeKey`, `BridgeKeyD`.
+- **Tests** (on the merge: ctest 202/202, pytest 318 passed and 2 skipped):
+  - Algebra: block factor against LU $1.6\cdot10^{-16}$ / $2.2\cdot10^{-16}$; 1000 rank-one
+    updates against a rebuild $2.5\cdot10^{-15}$ (9.2 asks $10^{-12}$); smallest pivot 1.002;
+    zero rocking weights give a vertical output bit-identical to a vertical-only bridge over
+    9600 steps.
+  - Energy: T3 per step $1.2\cdot10^{-15}$ (C4 unison 3, double), $1.3\cdot10^{-15}$ (C4) and
+    $2.0\cdot10^{-15}$ (C7) with the 32 elements; `high_band_dissipated` equals $T\sum u^2$ to
+    the bit; T4 float 993 scenes with 0 violations (hosts up to 32 ports, 3195 elements),
+    double 100 scenes at $3.9\cdot10^{-15}$.
+  - Element and drive: $R\,\mathrm{Re}\,Y_E \ge 0.525$ over 1.5-16 kHz; discrete mobility
+    equals the continuous one at the warped frequency to $4.0\cdot10^{-15}$; drive −3.01 dB at
+    $f_N$ and at most −20 dB below $f_N/2$.
+  - Double decay, C4, one string, velocity 90, board volume velocity: early $T_{60}$ 3.48 s,
+    late 10.27 s, aftersound −33.2 dB, against 4.4's eigenvalues 3.53 s / 10.27 s / −33.5 dB.
+    M2's windowed criterion holds by 3% (5.67 s against 5.5 s) because the two stages are
+    0.31 Hz apart, so the separated stages are also measured. Unison 3: every polarization
+    mode above −80 dB (−64.2 dB at 3 s). M2's dark combination on a shared row (−293.5 dB)
+    reaches −7.9 dB with two axes.
+  - Treble $T_{60}$ with the elements against the weak-coupling estimate: C7 partial 1
+    0.506 s (0.504), C8 partial 1 0.185 s (0.181), worst ratio 1.10 (2 allowed); without the
+    elements partials ring 8.6-13.6 times longer.
+- **Benchmarks** (M2 Pro, min / median): `BM_PianoScaleTwoAxis<float>/230/48/1500` 16.05 /
+  16.35 µs on the old host solve, 15.72 / 16.01 µs after (75.4% of a 48 kHz core), 16.10 /
+  16.39 µs with the 32 elements and the drive; `BM_HostRank1` 1.00 µs per row change;
+  `BM_HostRebuild32` 41.0 µs (4.5 measured 57-59 µs for LU); the elements alone 40-50 ns per
+  sample; `BM_HighBandDrive<float>/32` 38.8 / 40.6 ns; `BM_JunctionPrepare<float>/300`
+  2.452 / 2.491 -> 2.510 / 2.554 µs.
+- **Open:**
+  - Wire the board stand-in into `BoardDescription`, with its rocking sign and the hammer
+    tilt in one frame, and the FDN tail as the drive sink; then rerun 4.3's and 4.4's
+    sign-dependent results and the 88-key in-band shares (5.5).
+  - 4.6's 48 ports with a 64-bit quiet mask are not done: `ModalBank::kMaxPorts` stays 32,
+    enough while the rim rows wait for M10 (question 7).
+  - 9.2 item 2's M2 regression (horizontal at $\sqrt{0.1}$ reproducing 2.300 / 13.164 s) is
+    untested: `BoardDescription` takes only resonant modes.
+  - `update_string_impedances` rebuilds the effective admittance after each update
+    ($O(P^2)$ at piano scale); A2 makes it incremental before dampers use it every tick.
+  - The drive high-pass order is this step's choice; the ADR fixes only $f_N$ and the
+    20 dB rule. ADR 8.2's DESIGN.md text changes (L71, L224) are not applied yet.
+  - A test aid's surviving mutant: `host_min_pivot` keeping only the last block's minimum;
+    run the two-host case in both orders.
+- **Renders** (`artifacts/m3-a1/`, WAV and spectrogram PNG): `c4_u1_rocking`,
+  `c4_u1_no_rocking`, `c4_u3_rocking`; `c4_u1`, `c6_u3` and `c7_u1` with `_high_band` and
+  `_no_high_band` (board volume velocity); `c6_u3_bridge_v` and `c7_u1_bridge_v` with and
+  without the elements (bridge vertical velocity; C7 at 1 s: −58.2 dB with, −43.2 dB
+  without); `c7_u1_fdn_drive` (the 32 drive channels summed).
 
 ### Board stand-in (ADR-0002 step I5) — merged as 684b938
 
@@ -298,7 +365,7 @@ re-review was clean (11 of 11 mutants killed; asan, rtsan, gcc). Cost: BM_Contro
 - **Cost:** BM_EngineStub 0.70 / 5.56 / 43.5 us per 128-sample block with 0 / 10 / 88 keys
   (the stub only).
 
-### Floating-point rules: explicit fused multiply-adds — done on `m3/fma`, waiting for review
+### Floating-point rules: explicit fused multiply-adds — done, merged as 9447829
 
 The layout's five bit-identity tests (non-finite, asleep segment, random scenes, mixed scene,
 flush-to-zero) failed on GitHub's macos-15 runner (AppleClang 17, macos-universal, arm64) from

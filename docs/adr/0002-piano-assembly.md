@@ -1379,7 +1379,7 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 | I8 | Safety limiter in `core/output` | Q9 | yes | done: merged as adb5b74 |
 | G | This ADR approved | — | — | |
 | L | Contiguous layout merged; section 2 completed | — | — | done: merged as d423ea6 (head 5800b24) |
-| A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | |
+| A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | done: merged as e06a798 on a synthetic board; wiring in I5 and I6 follows |
 | A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | |
 | A3 | Dampers in the cluster | A2, I2, Q3 | no | |
 | A4 | String sleep: rest model, gate, policies, active lists | A2, A3 | no | |
