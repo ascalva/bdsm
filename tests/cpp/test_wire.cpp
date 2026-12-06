@@ -767,10 +767,11 @@ TEST_CASE("the tilt's sign against the rocking's: the engine's aftersound follow
 
 namespace {
 
-/// The pair's mixing ratio at frequency f on segment k (board_frame.hpp): the prompt's
-/// eigenvector is (1, eps), the aftersound's (-eps, 1), with eps = Y_vh / (lambda_p - Y_hh)
-/// exactly (lambda_p the prompt's eigenvalue, as pair_analysis picks it) and Y_vh / (Y_vv - Y_hh)
-/// to first order; the elements are in Y_vv and Y_hh, not in Y_vh.
+/// The pair's mixing ratio at frequency f on segment k (board_frame.hpp): the vertical-like
+/// mode's eigenvector is (1, eps), the horizontal-like one's (-eps, 1), with
+/// eps = Y_vh / (lambda_p - Y_hh) exactly (lambda_p the vertical-like eigenvalue, as
+/// pair_analysis picks it) and Y_vh / (Y_vv - Y_hh) to first order; the elements are in Y_vv and
+/// Y_hh, not in Y_vh.
 struct PairEps {
   std::complex<double> eps, eps_weak, y_vh, d_vh;  ///< d_vh = Y_vv - Y_hh
   double rho = 0.0;                                ///< Re Y_vh / sqrt(Re Y_vv Re Y_hh), modal part
@@ -793,79 +794,189 @@ PairEps pair_eps(const PairBoard& pb, int seg, double f) {
 
 int sign_of(double x) { return x > 0.0 ? 1 : (x < 0.0 ? -1 : 0); }
 
+/// One mode of the pair: its complex angular frequency w (e^{i w t}: decay Im w, frequency
+/// Re w / 2 pi) and its eigenvector (x, y) in (v, h), up to a complex factor.
+struct PairMode {
+  std::complex<double> w{}, x{}, y{};
+  [[nodiscard]] double t60() const { return pm::t60_from_decay(w.imag()); }
+  /// The push's amplitude on the mode, e^T d with d = (-cos theta, sin theta) (board_frame.hpp),
+  /// up to a factor common to every tilt.
+  [[nodiscard]] std::complex<double> amp(double hf) const {
+    const pm::HammerPush p = pm::hammer_push(hf);
+    return x * p.vertical + y * p.horizontal;
+  }
+  /// The mode at a tilt of +hf against -hf [dB].
+  [[nodiscard]] double tilt_gap_db(double hf = 0.05) const {
+    return 20.0 * std::log10(std::abs(amp(hf)) / std::abs(amp(-hf)));
+  }
+  /// -Re(x conj y): its sign is the louder tilt's for this mode (board_frame.hpp).
+  [[nodiscard]] double louder_tilt() const { return -(x * std::conj(y)).real(); }
+};
+
+/// The pair's two modes, labelled as pair_analysis labels them: the vertical-like one (its
+/// eigenvalue near Y_vv) and the horizontal-like one. The aftersound is the slower of the two,
+/// whichever it is; the prompt the faster.
+struct PairModes {
+  PairMode vertical, horizontal;
+  double rho = 0.0;
+  std::complex<double> eps;  ///< eps at f_n (PairEps::eps)
+  [[nodiscard]] bool vertical_slower() const { return vertical.w.imag() < horizontal.w.imag(); }
+  [[nodiscard]] const PairMode& aftersound() const { return vertical_slower() ? vertical : horizontal; }
+  [[nodiscard]] const PairMode& prompt() const { return vertical_slower() ? horizontal : vertical; }
+};
+
+/// The pair to first order: Y at the string's own f_n for both modes, w = w_n + i c lambda with
+/// w_n = 2 pi f_n + i sigma_n and c = (T/L)(1 + B n^2) (pair_analysis's decays), the
+/// eigenvectors (1, eps) and (-eps, 1).
+PairModes pair_modes(const PairBoard& pb, int seg, const pm::StringPhysics& sp) {
+  const int n = 1;
+  const double f = pm::string_mode_freq(sp, n);
+  const PairBoard::Y2 y = pb.at(seg, f, -1);
+  const std::complex<double> yvv = y.vv + y.ev, yhh = y.hh + y.eh;
+  const std::complex<double> mean = 0.5 * (yvv + yhh), half = 0.5 * (yvv - yhh);
+  std::complex<double> disc = std::sqrt(half * half + y.vh * y.vh);
+  if ((std::conj(half) * disc).real() < 0.0) disc = -disc;  // as pair_analysis: lambda_p near Y_vv
+  const std::complex<double> lp = mean + disc, la = mean - disc;
+  const double B = pm::string_inharmonicity(sp);
+  const double c = (sp.tension_n / sp.length_m) * (1.0 + B * n * n);
+  const std::complex<double> wn(2.0 * kPi * f, pm::string_mode_decay(sp, n)), i(0.0, 1.0);
+  PairModes m;
+  m.rho = y.vh.real() / std::sqrt(y.vv.real() * y.hh.real());
+  m.eps = y.vh / (lp - yhh);
+  m.vertical = {wn + i * c * lp, 1.0, m.eps};
+  m.horizontal = {wn + i * c * la, -m.eps, 1.0};
+  return m;
+}
+
+/// The engine's late sound on one stand-in key for a tilt h_f: one string, velocity 90, no
+/// network (it is one-way), the volume-velocity output (unheard); the horizontal string's
+/// first-mode energy over [t0, t1], its mean and its T60 (a line through its level).
+struct LateEnergy {
+  double mean = 0.0, t60 = 0.0;
+};
+LateEnergy engine_late(int note, double hf, double t0, double t1) {
+  pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+  spec.key.unison = 1;
+  spec.key.hammer.horizontal_fraction = hf;
+  spec.fdn = false;
+  spec.output = pm::BridgeKeyOutput::volume_velocity;
+  OwnedKey<double> ok(spec);
+  pm::BridgeKey<double>& key = *ok.key;
+  const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+  const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
+  REQUIRE(key.strike_velocity(90));
+  key.process(nullptr, static_cast<int>(t0 * kFs));
+  const int m = static_cast<int>((t1 - t0) * kFs);
+  LateEnergy r;
+  double st = 0, sl = 0, stt = 0, stl = 0;
+  for (int k = 0; k < m; ++k) {
+    key.process(nullptr, 1);
+    const double e = first_mode_energy(key.string(0, 1), w1);
+    r.mean += e / m;
+    const double t = k / kFs, l = 10.0 * std::log10(e);
+    st += t;
+    sl += l;
+    stt += t * t;
+    stl += t * l;
+  }
+  const double slope = (m * stl - st * sl) / (m * stt - st * st);  // dB/s
+  r.t60 = -60.0 / slope;
+  return r;
+}
+
 }  // namespace
 
-TEST_CASE("the louder aftersound's tilt is Re eps's, key by key on the stand-in; rho's sign misses 12 keys",
-          "[wire][frame][sign]") {
-  // board_frame.hpp: the push d = (-cos theta, sin theta) gives the aftersound (-eps, 1) the
-  // amplitude sin theta + eps cos theta (up to a common factor), so |.|^2 = s^2 + 2 Re(eps) s c +
-  // |eps|^2 c^2 with s = sin|theta|, c = cos theta: the tilt of Re eps's sign is the louder one,
-  // and the prompt (1, eps), excited by cos theta - eps sin theta, the quieter, so the
-  // aftersound's level against the prompt moves the same way at every output. Re eps has the
-  // sign of Re Y_vh Re D + Im Y_vh Im D (D = Y_vv - Y_hh, weak coupling), rho's only while the
-  // resistive product leads. Every key of the stand-in (one string, at its own f1, h_f = +-0.05)
-  // in the pair analysis, which the engine follows (the C4 case above; the next case measures
-  // the engine where rho's sign and Re eps's differ).
+TEST_CASE(
+    "the aftersound's louder tilt is the slower mode's, key by key on the stand-in; rho's sign misses 11",
+    "[wire][frame][sign]") {
+  // board_frame.hpp: the push d = (-cos theta, sin theta) gives a mode (x, y) in (v, h) the
+  // amplitude -x cos theta + y sin theta, so |.|^2 = |x|^2 c^2 + |y|^2 s^2 - 2 Re(x conj y) s c
+  // (s = sin theta, c = cos theta): the louder tilt has the sign of -Re(x conj y). The
+  // aftersound is the slower mode: the horizontal-like (-eps, 1), louder for Re eps's sign, where
+  // its eigenvalue has the smaller real part, the vertical-like (1, eps), louder for -Re eps's,
+  // where its eigenvalue does. The prompt (the other, its eigenvector orthogonal) is the quieter
+  // there, so the aftersound's level against the prompt moves the same way at every output. Every
+  // key of the stand-in (one string, at its own f1, h_f = +-0.05) in the pair analysis (the C4
+  // case above; the next cases measure the engine).
   OwnedStandin ob;
   const pm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   const double th = pm::hammer_tilt_rad(0.05), s = std::sin(th), c = std::cos(th);
-  std::vector<int> misses;
-  int rule_holds = 0, weak_agrees = 0, d_resistive = 0, reactive_leads = 0, output_agrees = 0;
-  double worst_formula = 0.0, largest_miss_db = 0.0, smallest_miss_db = 1e300;
+  std::vector<int> misses, vertical_slower, eps_rho_differ;
+  int rule_holds = 0, eps_rule_holds = 0, prompt_quieter = 0, output_agrees = 0;
+  int weak_agrees = 0, d_resistive = 0, reactive_leads = 0;
+  double worst_formula = 0.0, worst_t60 = 0.0;
   for (int note = 21; note <= 108; ++note) {
     const pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
     const int seg = pm::board_segment_of_note(d, note);
     const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
+    const PairModes m = pair_modes(pb, seg, sp);
+    const PairMode& a = m.aftersound();
+    const double gap = a.tilt_gap_db();
+    const double x2 = std::norm(a.x), y2 = std::norm(a.y), xy = (a.x * std::conj(a.y)).real();
+    const double formula = 10.0 * std::log10((x2 * c * c + y2 * s * s - 2.0 * xy * s * c) /
+                                             (x2 * c * c + y2 * s * s + 2.0 * xy * s * c));
+    worst_formula = std::fmax(worst_formula, std::fabs(gap - formula));
+    rule_holds += sign_of(gap) == sign_of(a.louder_tilt()) ? 1 : 0;
+    eps_rule_holds += sign_of(gap) == (m.vertical_slower() ? -1 : 1) * sign_of(m.eps.real()) ? 1 : 0;
+    prompt_quieter += sign_of(m.prompt().tilt_gap_db()) == -sign_of(gap) ? 1 : 0;
+    if (m.vertical_slower()) vertical_slower.push_back(note);
+    // The aftersound's level against the prompt at the output (pair_analysis: the horizontal-like
+    // mode's against the vertical-like one's), +0.05 against -0.05.
     const PairResult plus = pair_analysis(pb, seg, sp, 0.05, -1),
                      minus = pair_analysis(pb, seg, sp, -0.05, -1);
-    // The aftersound's amplitude, +0.05 against -0.05 [dB], and its level against the prompt's.
-    const double gap = 20.0 * std::log10(std::abs(plus.amp_after) / std::abs(minus.amp_after));
-    const double level_gap = plus.level_db - minus.level_db;
-    const PairEps e = pair_eps(pb, seg, plus.f_hz);
-    const double re = e.eps.real(), e2 = std::norm(e.eps);
-    const double formula =
-        10.0 * std::log10((s * s + 2.0 * re * s * c + e2 * c * c) / (s * s - 2.0 * re * s * c + e2 * c * c));
-    worst_formula = std::fmax(worst_formula, std::fabs(gap - formula));
-    rule_holds += sign_of(gap) == sign_of(re) ? 1 : 0;
+    const double level_gap = (m.vertical_slower() ? -1.0 : 1.0) * (plus.level_db - minus.level_db);
     output_agrees += sign_of(level_gap) == sign_of(gap) ? 1 : 0;
-    weak_agrees += sign_of(e.eps_weak.real()) == sign_of(re) ? 1 : 0;
+    worst_t60 = std::fmax(worst_t60, std::fabs(plus.t60_after - m.horizontal.t60()) +
+                                         std::fabs(plus.t60_prompt - m.vertical.t60()));
+    // Re eps to first order: the sign of Re Y_vh Re D + Im Y_vh Im D, rho's only while the
+    // resistive product leads.
+    const PairEps e = pair_eps(pb, seg, plus.f_hz);
+    weak_agrees += sign_of(e.eps_weak.real()) == sign_of(e.eps.real()) ? 1 : 0;
     d_resistive += e.d_vh.real() > 0.0 ? 1 : 0;
-    if (sign_of(re) != sign_of(e.rho)) {
-      misses.push_back(note);
-      largest_miss_db = std::fmax(largest_miss_db, std::fabs(level_gap));
-      smallest_miss_db = std::fmin(smallest_miss_db, std::fabs(level_gap));
-      // Where they differ, the reactive product leads and has Re eps's sign.
+    if (sign_of(e.eps.real()) != sign_of(e.rho)) {
+      eps_rho_differ.push_back(note);
       const double resistive = e.y_vh.real() * e.d_vh.real(), reactive = e.y_vh.imag() * e.d_vh.imag();
       reactive_leads +=
-          (std::fabs(reactive) > std::fabs(resistive) && sign_of(reactive) == sign_of(re)) ? 1 : 0;
+          (std::fabs(reactive) > std::fabs(resistive) && sign_of(reactive) == sign_of(e.eps.real())) ? 1 : 0;
+    }
+    if (sign_of(gap) != sign_of(m.rho)) {
+      misses.push_back(note);
       std::printf(
-          "[wire] tilt rule, MIDI %3d (segment %2d, f1 %7.2f Hz): rho %+.3f, eps %+.4f%+.4fi; the tilt\n"
-          "       of rho's sign is %.2f dB quieter (level against the prompt), the aftersound %.2f dB\n",
-          note, seg, plus.f_hz, e.rho, re, e.eps.imag(), std::fabs(level_gap), std::fabs(gap));
+          "[wire] tilt rule, MIDI %3d (segment %2d, f1 %7.2f Hz): rho %+.3f, eps %+.4f%+.4fi, the\n"
+          "       aftersound %s-like (T60 %.2f s, the prompt %.2f s): the tilt of rho's sign %.2f dB "
+          "quieter\n",
+          note, seg, plus.f_hz, m.rho, m.eps.real(), m.eps.imag(),
+          m.vertical_slower() ? "vertical" : "horizontal", a.t60(), m.prompt().t60(), std::fabs(gap));
     }
   }
   std::printf(
-      "[wire] tilt rule on the stand-in: Re eps's sign the louder tilt on %d of 88 keys (formula to\n"
-      "       %.1e dB); rho's sign misses %zu keys, the tilt of rho's sign quieter there by\n"
-      "       %.3f to %.2f dB\n",
-      rule_holds, worst_formula, misses.size(), smallest_miss_db, largest_miss_db);
-  CHECK(rule_holds == 88);
-  CHECK(output_agrees == 88);
-  CHECK(weak_agrees == 88);
-  CHECK(d_resistive == 88);
+      "[wire] tilt rule on the stand-in: the aftersound's louder tilt is -Re(x conj y)'s on %d of 88 keys\n"
+      "       (formula to %.1e dB), the vertical-like mode the slower on %zu; rho's sign misses %zu keys\n",
+      rule_holds, worst_formula, vertical_slower.size(), misses.size());
+  CHECK(worst_t60 < 1e-9);  // pair_modes' decays are pair_analysis's
   CHECK(worst_formula < 1e-9);
-  CHECK(misses == std::vector<int>{40, 43, 63, 64, 74, 75, 78, 81, 83, 84, 104, 105});
-  CHECK(reactive_leads == static_cast<int>(misses.size()));
+  CHECK(rule_holds == 88);
+  CHECK(eps_rule_holds == 88);
+  CHECK(prompt_quieter == 88);
+  CHECK(output_agrees == 88);
+  // Re D > 0 at every key does not make the horizontal-like mode the slower everywhere: with
+  // |eps| near 1 (MIDI 63: 0.99) either can be.
+  CHECK(d_resistive == 88);
+  CHECK(vertical_slower == std::vector<int>{63});
+  CHECK(misses == std::vector<int>{40, 43, 64, 74, 75, 78, 81, 83, 84, 104, 105});
+  CHECK(weak_agrees == 88);
+  CHECK(eps_rho_differ == std::vector<int>{40, 43, 63, 64, 74, 75, 78, 81, 83, 84, 104, 105});
+  CHECK(reactive_leads == static_cast<int>(eps_rho_differ.size()));
 }
 
-TEST_CASE("where rho's sign and Re eps's differ the engine's aftersound follows Re eps",
+TEST_CASE("where rho's sign misses the engine's aftersound follows the pair's slower mode",
           "[wire][frame][sign]") {
-  // Four keys of the stand-in where the rule of rho's sign fails (the case above), two of each
-  // sign of rho, two of them with |rho| above 0.4: one string, h_f = +-0.05, the aftersound
-  // measured as the C4 case does (the horizontal string's first-mode energy), over a window
-  // where the beat with the prompt has died out. The network is one-way, so the key runs
-  // without it; the proxy output, unheard here.
+  // Four keys of the stand-in where the tilt of rho's sign is the quieter (the case above), two
+  // of each sign of rho, two of them with |rho| above 0.4, each with the horizontal-like mode the
+  // slower: one string, h_f = +-0.05, the aftersound measured as the C4 case does (the
+  // horizontal string's first-mode energy), over a window where the beat with the prompt has
+  // died out.
   struct Key {
     int note;
     double t0, t1;  // the window [s]
@@ -874,46 +985,56 @@ TEST_CASE("where rho's sign and Re eps's differ the engine's aftersound follows 
   const pm::BoardDescription d = ob.board.description();
   const PairBoard pb(d, kFs);
   for (const Key kk : {Key{40, 3.0, 3.5}, Key{75, 2.0, 2.5}, Key{81, 2.5, 3.0}, Key{83, 2.0, 2.5}}) {
-    double late[2] = {};
-    PairResult pr[2];
-    double rho = 0.0, re_eps = 0.0;
-    for (int t = 0; t < 2; ++t) {
-      const double hf = t == 0 ? 0.05 : -0.05;
-      pm::BridgeKeySpec spec = pm::default_bridge_key(kk.note, kFs);
-      spec.key.unison = 1;
-      spec.key.hammer.horizontal_fraction = hf;
-      spec.fdn = false;
-      spec.output = pm::BridgeKeyOutput::volume_velocity;
-      OwnedKey<double> ok(spec);
-      pm::BridgeKey<double>& key = *ok.key;
-      const pm::StringPhysics sp = pm::StringKey<double>::polarized(spec.key, 0, 1);
-      pr[t] = pair_analysis(pb, key.segment(), sp, hf, -1);
-      const PairEps e = pair_eps(pb, key.segment(), pr[t].f_hz);
-      rho = e.rho;
-      re_eps = e.eps.real();
-      const double w1 = 2.0 * kPi * pm::string_mode_freq(sp, 1);
-      REQUIRE(key.strike_velocity(90));
-      key.process(nullptr, static_cast<int>(kk.t0 * kFs));
-      const int m = static_cast<int>((kk.t1 - kk.t0) * kFs);
-      double e_late = 0.0;
-      for (int k = 0; k < m; ++k) {
-        key.process(nullptr, 1);
-        e_late += first_mode_energy(key.string(0, 1), w1) / m;
-      }
-      late[t] = e_late;
-    }
-    const double measured = 10.0 * std::log10(late[0] / late[1]);
-    const double predicted = 20.0 * std::log10(std::abs(pr[0].amp_after) / std::abs(pr[1].amp_after));
+    const pm::BridgeKeySpec spec = pm::default_bridge_key(kk.note, kFs);
+    const PairModes m = pair_modes(pb, pm::board_segment_of_note(d, kk.note),
+                                   pm::StringKey<double>::polarized(spec.key, 0, 1));
+    const double measured = 10.0 * std::log10(engine_late(kk.note, 0.05, kk.t0, kk.t1).mean /
+                                              engine_late(kk.note, -0.05, kk.t0, kk.t1).mean);
+    const double predicted = m.aftersound().tilt_gap_db();
     std::printf(
         "[wire] MIDI %d: rho %+.3f, Re eps %+.4f; aftersound h_f = +0.05 vs -0.05 (%.1f-%.1f s):\n"
         "       engine %+.2f dB, pair analysis %+.2f dB\n",
-        kk.note, rho, re_eps, kk.t0, kk.t1, measured, predicted);
+        kk.note, m.rho, m.eps.real(), kk.t0, kk.t1, measured, predicted);
     INFO("MIDI " << kk.note);
-    CHECK(sign_of(rho) != sign_of(re_eps));
-    CHECK(sign_of(measured) == sign_of(re_eps));
+    CHECK_FALSE(m.vertical_slower());
+    CHECK(sign_of(m.rho) != sign_of(predicted));
+    CHECK(sign_of(measured) == sign_of(m.eps.real()));
+    CHECK(sign_of(measured) == sign_of(predicted));
     CHECK(std::fabs(measured) > 0.3);
     CHECK(std::fabs(measured - predicted) < 1.5);
   }
+}
+
+TEST_CASE("where the vertical-like mode is the slower the engine's aftersound is that mode (MIDI 63)",
+          "[wire][frame][sign]") {
+  // MIDI 63 on the stand-in: |eps| = 0.99 and the vertical-like mode decays slower (pair 7.78 s
+  // against 4.20 s) although Re(Y_vv - Y_hh) > 0, so the aftersound is (1, eps), louder for the
+  // tilt of -Re eps's sign (rho's here). The engine as the case above, late enough for the
+  // horizontal-like mode to have died out: the tilt gap and the T60 are the vertical-like mode's.
+  OwnedStandin ob;
+  const pm::BoardDescription d = ob.board.description();
+  const PairBoard pb(d, kFs);
+  const int note = 63;
+  const double t0 = 6.0, t1 = 6.5;
+  const pm::BridgeKeySpec spec = pm::default_bridge_key(note, kFs);
+  const PairModes m =
+      pair_modes(pb, pm::board_segment_of_note(d, note), pm::StringKey<double>::polarized(spec.key, 0, 1));
+  const LateEnergy plus = engine_late(note, 0.05, t0, t1), minus = engine_late(note, -0.05, t0, t1);
+  const double measured = 10.0 * std::log10(plus.mean / minus.mean);
+  const double predicted = m.aftersound().tilt_gap_db();
+  std::printf(
+      "[wire] MIDI %d: rho %+.3f, eps %+.4f%+.4fi; pair T60 vertical-like %.2f s, horizontal-like %.2f s;\n"
+      "       aftersound h_f = +0.05 vs -0.05 (%.1f-%.1f s): engine %+.2f dB (T60 %.2f / %.2f s),\n"
+      "       pair analysis %+.2f dB (the horizontal-like mode %+.2f dB)\n",
+      note, m.rho, m.eps.real(), m.eps.imag(), m.vertical.t60(), m.horizontal.t60(), t0, t1, measured,
+      plus.t60, minus.t60, predicted, m.horizontal.tilt_gap_db());
+  REQUIRE(m.vertical_slower());
+  CHECK(sign_of(predicted) == -sign_of(m.eps.real()));
+  CHECK(sign_of(predicted) == sign_of(m.rho));
+  CHECK(sign_of(measured) == sign_of(predicted));
+  CHECK(std::fabs(measured) > 0.3);
+  CHECK(std::fabs(measured - predicted) < 0.3);
+  for (const double t60 : {plus.t60, minus.t60}) CHECK(std::fabs(t60 / m.vertical.t60() - 1.0) < 0.15);
 }
 
 // ---------------------------------------------------------------------------------------
