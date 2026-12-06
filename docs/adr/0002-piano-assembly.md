@@ -1373,10 +1373,10 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 | I2 | Control layer: MIDI decoding, CC88 and touch curve, release velocity, pedal and damper map, una corda latch, absolute-sample scheduling, edge cases | — | yes | done: merged as 8dba018 |
 | I3 | CI `plugins` job: pluginval 8, auval, RTSan harness; the same job in `ci_local.sh` | I1 | yes | done with I1 (first GitHub run pending) |
 | I4 | Python: piano scene schema, `control` events, CC passthrough, velocity-0 note-on as release 64, synthetic T19 MIDI files, T9 helpers | — | yes | |
-| I5 | Board stand-in: modes, line-averaged weights, on-plate placeholder geometry, crown term, radiation weights, $R = 4M/n$; Python reference and C++ generator with tests | — | yes | |
+| I5 | Board stand-in: modes, line-averaged weights, on-plate placeholder geometry, crown term, radiation weights, $R = 4M/n$; Python reference and C++ generator with tests | — | yes | done: merged as 684b938 (227 modes below 1.5 kHz; recomputed tables in PROGRESS.md) |
 | I6 | FDN tail as a standalone resonator with energy tests and a benchmark | — | yes (not its drive) | |
 | I7 | Case bank and action impactors with T3 and T5, no rim coupling | — | yes | |
-| I8 | Safety limiter in `core/output` | Q9 | yes | |
+| I8 | Safety limiter in `core/output` | Q9 | yes | done: merged as adb5b74 |
 | G | This ADR approved | — | — | |
 | L | Contiguous layout merged; section 2 completed | — | — | done: merged as d423ea6 (head 5800b24) |
 | A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | |
@@ -1764,7 +1764,11 @@ approving this ADR.
 - The $\kappa_h$ table (4.2), the connection comparison (5.2), the crossover medians (5.3) and
   the in-band shares (5.5) were computed with the draft's geometry and 428 kg/s; they are
   recomputed on the corrected stand-in, whose mode count (182 below 1.5 kHz) must also be
-  brought into DESIGN.md's 200-300 (step I5).
+  brought into DESIGN.md's 200-300 (step I5). Done at step I5 (merged as 684b938): 227
+  modes on a 2.1 x 1.45 m plate, $R$ = 379 kg/s. The recomputed values are in PROGRESS.md
+  (board stand-in) and supersede the draft values in those four places and in 5.7 (total
+  delay 7763 samples at 48 kHz). The signs of $\rho$ behind 4.3 and 4.4 are rerun in the
+  stand-in's frame at step A1.
 - JUCE 9's API details (8.1) are checked at step I1.
 - Plugin identity (B30): placeholders, as you decided (1.3), marked as such in one CMake
   file. When you choose: product name, manufacturer name, the four-character AU manufacturer

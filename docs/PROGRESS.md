@@ -34,7 +34,8 @@ records the answers.
 
 **Status: ADR-0002 accepted on 2026-12-05** (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
-layer, the engine facade and PM Piano, and the floating-point rules. GitHub CI is green on
+layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5) and
+the safety limiter (I8). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -52,7 +53,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### Board stand-in (ADR-0002 step I5) — done on `m3/board`, waiting for review
+### Board stand-in (ADR-0002 step I5) — merged as 684b938
 
 The analytic orthotropic board (gaps B16-B18, B22; ADR-0002 4.2, 5.1, 5.3), generated in C++
 at plan time with a Python reference. Every value is a placeholder until M10.
@@ -141,7 +142,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   points first differ by 3 dB at a median 403 Hz (third-octave means). No renders yet (the
   board is not in a key).
 
-### Safety limiter (ADR-0002 step I8) — done on `m3/limiter`, waiting for review
+### Safety limiter (ADR-0002 step I8) — merged as adb5b74
 
 - **Built:** `pm::output::SafetyLimiter` (`core/include/pm/output/safety_limiter.hpp`;
   DESIGN.md L282-L283, ADR-0002 question 9 (a), spec map B22). `Engine::process()` runs it on
