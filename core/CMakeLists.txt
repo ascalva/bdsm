@@ -13,6 +13,7 @@ add_library(pm_core STATIC
   src/board_standin.cpp
   src/case_bank.cpp
   src/engine.cpp
+  src/fdn_tail.cpp
   src/mode_design.cpp
   src/orthotropic_plate.cpp
   src/piano_tables.cpp
