@@ -125,7 +125,7 @@ Each mode n of a resonator obeys the equation below, and a port's flow is the we
 
 **Discretization (fixed)**
 
-- Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact.
+- Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact. Synthetic, non-modal elements (the soundboard's high-band elements) are the one exception: they use the bilinear design without pole matching, so their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6).
 - Why: the bilinear transform keeps every port admittance positive-real. Passive parts joined by lossless or dissipative junctions cannot go unstable. Impulse-invariant and zero-order-hold modes lose that guarantee once interconnected.
 - Each mode exposes per step its free-response velocity and its instantaneous admittance y0\_n: the change in end-of-step velocity per unit effort applied during the step.
 
@@ -219,9 +219,9 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 **Bridge and soundboard**
 
 - Each string's bridge end is a Craig-Bampton boundary port on the nearest of 16 segments across the treble and bass bridges. Strings on a segment share its velocity.
-- Per sample, the strings on each segment are eliminated analytically, leaving a 32 x 32 system, two axes (vertical and horizontal) per segment; 35 with rim rows, which wait for the board-case coupling at M10. Its inverse is kept current at control rate by rank-one updates, one per changed row, when tensions or dampers change (ADR-0002, 3.7), so tension automation never needs a recompile.
+- Per sample, the strings on each segment are eliminated analytically, leaving a 32 x 32 system, two axes (vertical and horizontal) per segment; 35 with rim rows, which wait for the board-case coupling at M10. Its inverse is kept current by rank-one updates, one per changed row, when tensions or dampers change: at control rate, and at the note-on sample for a key's damper lift (ADR-0002, 3.7 and B5), so tension automation never needs a recompile.
 - Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep 200-300 modes up to about 1.5 kHz.
-- Above that the modes overlap. Each segment and axis has a high-band element, a resistance in parallel with a spring, crossing over at the top of the modal band, which loads the bridge as the board's modes above the kept ones would (ADR-0002, section 5). One 32-line feedback delay network carries the high band: its total delay is n fs (n the board's modal density per Hz), its loss follows the board's loss factor, and it is driven by the power the 32 elements absorb, high-passed at the top of the modal band, one line per element. It does not feed back into the bridge.
+- Above that the modes overlap. Each segment and axis has a high-band element that loads the bridge as the board's modes above the kept ones would (ADR-0002, section 5): a resistance in parallel with a spring, crossing over at the top of the modal band, plus a small mass that keeps it resistive up to 16 kHz. A feedback delay network carries the high band: its total delay is n fs (n the board's modal density per Hz), its loss follows the board's loss factor, and it is driven by the power the 32 elements absorb, high-passed at the top of the modal band, one line per element. It does not feed back into the bridge.
 - Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that interpolates neighboring tables.
 
 **Case and action noise**
@@ -498,7 +498,7 @@ Four plugin targets share one core and one plugin template, so each keeps a stab
 | PM Winds | instrument | MIDI and MPE, sidechain | stereo |
 | PM Resonator FX | audio effect | stereo audio plus MIDI | stereo |
 
-- JUCE 9 through CMake, pinned (9.0.6 at M3: FetchContent with a SHA-256 URL hash; `FETCHCONTENT_SOURCE_DIR_JUCE` for offline builds). Formats: VST3, AU on macOS, Standalone. CLAP later through clap-juce-extensions, or native JUCE support if it exists by then. No AAX.
+- JUCE 9 through CMake, pinned (9.0.6 at M3: FetchContent with a URL hash; `FETCHCONTENT_SOURCE_DIR_JUCE` for offline builds). Formats: VST3, AU on macOS, Standalone. CLAP later through clap-juce-extensions, or native JUCE support if it exists by then. No AAX.
 - JUCE is used under its AGPLv3 option. The project is AGPL-3.0-or-later (LICENSE), so plugin binaries are distributed under the AGPLv3 with their source.
 - The plugin layer only translates: host parameters and MIDI go into the core's control queue; core outputs go to buses. No DSP in plugin code.
 - Plugin state: JSON holding the scene, parameter values and preset metadata, schema-versioned with migrations.

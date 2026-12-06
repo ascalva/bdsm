@@ -2530,6 +2530,8 @@ below.
     that makes its scene converge would fail CI until a new failing scene is chosen.
     - **Decided:** the baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it;
       GitHub Actions only reports until a stable runner exists.
+    - DESIGN.md's T19 (L578) and CI benchmark job (L642) carry ADR-0002 7.3's text (applied
+      2026-12-06).
 19. **Limits chosen during the fixes.** Confirm these:
     - strike speeds up to 100 m/s (faster throws are refused), \|output_gain\| up to 1e6,
       fs up to 1e7 Hz
