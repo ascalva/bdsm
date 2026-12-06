@@ -19,6 +19,18 @@
 //
 // All solver math is double; banks run in T. Configuration and prepare() run off the
 // audio thread (or at control rate); step() never allocates.
+//
+// Control rate (ADR-0002 3.7, step A2): a string's port impedance Z_s (dampers, the note-on
+// lift, tension at M4) changes through the host update service. set_string_impedance and
+// stage_string_update stage a change; it is applied at the next control tick, the start of the
+// first step whose sample_time() is a multiple of kControlPeriod, or at once by
+// apply_host_updates (B5's lift at the note-on sample). An update recomputes each touched row's
+// Z_H from its member list in string order, updates M Y_H per changed row (host_update.hpp:
+// Sherman-Morrison, Woodbury or a refactor, by a deterministic cost model), and refreshes the
+// solver blocks once: the effective admittance is never stored (Yc evaluates an entry from
+// M Y_H on demand, ADR-0001 3.5), and the contact Schur complement is refreshed for the
+// diagonals and the active contacts' rows; any other entry is evaluated on demand until its
+// contact can close, when its row is refreshed (contact_b).
 
 #include <cmath>
 #include <cstddef>
@@ -33,6 +45,7 @@
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
 #include "pm/junctions/contact.hpp"
+#include "pm/junctions/host_update.hpp"
 #include "pm/la/dense.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
@@ -72,6 +85,12 @@ struct ClusterAudit {
   /// high band): the sum over banks, in bank order, of BankStepAudit::element_dissipated, each
   /// T sum_i u_i^2 over that bank's element drives.
   double high_band_dissipated = 0.0;
+  /// Stored energy a host update at the start of this step changed (ADR-0002 3.6): the sum over
+  /// the strings it committed of their energy after minus before the commit, so that
+  /// E(k+1) - E(k) = ext_work - dissipated + parametric_work. A change of Z_s alone (a damper, the
+  /// note-on lift) moves no stored-energy constant and touches no state (q, q_dot, u_b, v_b): it
+  /// books exactly 0. A commit hook that moves one (tension, K_bb) books its change here.
+  double parametric_work = 0.0;
 };
 
 /// Per-contact telemetry for the last step, written from the final forces.
@@ -257,7 +276,6 @@ class Cluster {
     bank_eff_ = arena.alloc<double>(B * kMaxBankPorts);
     str_ext_ = arena.alloc<double>(S * kMaxBankPorts);
     str_eff_ = arena.alloc<double>(S * kMaxBankPorts);
-    Yeff_ = arena.alloc<double>(P * P);
     A_ = arena.alloc<double>(J * J);
     W_ = arena.alloc<double>(C * J);
     K_ = arena.alloc<double>(C * J);
@@ -303,6 +321,17 @@ class Cluster {
     gport_ = arena.alloc<int>(P);
     scratch_ = arena.alloc<double>(mx * mx);
     iscratch_ = arena.alloc<int>(mx);
+    // Host update service: member lists, staged changes, touched rows, Woodbury scratch, contact
+    // row validity.
+    hmem_ = arena.alloc<int>(S);
+    hfirst_ = arena.alloc<int>(H + 1);
+    pend_z_ = arena.alloc<double>(S);
+    pend_kind_ = arena.alloc<std::uint8_t>(S);
+    pend_list_ = arena.alloc<int>(S);
+    row_dirty_ = arena.alloc<std::uint8_t>(H);
+    wb_ = arena.alloc<double>(5 * H * H + 4 * H);
+    wrow_ = arena.alloc<int>(H);
+    cvalid_ = arena.alloc<std::uint8_t>(C);
     if (arena.failed()) {
       reset_uninitialized();
       return Status::out_of_memory;
@@ -403,8 +432,9 @@ class Cluster {
     cs.state.compression = d_m;
   }
 
-  /// Recompute every control-rate matrix: host inverses, effective admittance,
-  /// junction factorization, contact Schur complement. Then put every string's boundary
+  /// Recompute every control-rate matrix: host inverses and member lists, junction
+  /// factorization, contact Schur complement (the effective admittance is evaluated on demand,
+  /// Yc), and drop staged host updates. Then put every string's boundary
   /// on its host port (sync_boundaries). Allocation-free. Until it succeeds, step() does
   /// nothing: a prepare() that fails leaves the cluster unprepared even if an earlier one
   /// succeeded. Returns Status::not_ready if the cluster is not initialized(), or if a
@@ -431,8 +461,8 @@ class Cluster {
     for (int s = 0; s < n_strings_; ++s) {
       if (Status st = strings_[static_cast<std::size_t>(s)].s->prepare(); st != Status::ok) return st;
     }
+    clear_staged();  // every string's Z now comes from its own prepare()
     if (Status st = build_hosts(); st != Status::ok) return st;
-    build_effective_admittance();
     build_gross_ports();
     if (Status st = factor_junctions(); st != Status::ok) return st;
     build_contact_matrices();
@@ -442,74 +472,122 @@ class Cluster {
     return Status::ok;
   }
 
-  /// Rank-one host updates update_string_impedances makes before it rebuilds the host blocks
-  /// instead (ADR-0002 3.7: a full refresh every 64 updates).
+  // ---------------------------------------------------------------- host updates (ADR-0002 3.7)
+
+  /// Updates (changed rows) a host block takes between full builds of its factor (ADR-0002 3.7:
+  /// a full refresh every 64 updates); a change that would pass them refactors the block.
   static constexpr int kHostRefreshUpdates = 64;
-  /// Smallest denominator 1 + dZ (M Y_H)_hh a rank-one update takes; below it the blocks are
-  /// rebuilt. It is >= 1 for an increase of Z, and >= Z'/Z for a decrease to Z' (since
-  /// 0 <= (M Y_H)_hh <= 1/Z_h on a loaded row).
+  /// Smallest denominator 1 + dZ (M Y_H)_hh (or Woodbury pivot, the same number) an update
+  /// takes; below it the block is refactored. It is >= 1 for an increase of Z, and >= Z'/Z for a
+  /// decrease to Z' (since 0 <= (M Y_H)_hh <= 1/Z_h on a loaded row).
   static constexpr double kHostMinDenominator = 1e-3;
 
-  /// Control rate (ADR-0002 3.7, 4.5): the boundary impedance Z of the listed strings changed;
-  /// each was re-prepared (CBString::prepare) after a change of its modes or boundary constants
-  /// (tension, a damper's loss, a note-on lift). Every host row they hang on recomputes
-  /// Z_H = sum w^2 Z from its strings in string order (so nothing drifts), and M Y_H follows by
-  /// one rank-one update per changed row, in increasing row order:
-  ///   (M Y_H)' = M Y_H - c u u^T,  u = (M Y_H)_{:h},  c = dZ_h / (1 + dZ_h (M Y_H)_hh)
-  /// (Sherman-Morrison on I + Y_H Z_H; computed on one triangle and mirrored, so M Y_H stays
-  /// symmetric to the bit). M = I - (M Y_H) Z_H follows with it. The host blocks are rebuilt
-  /// instead (as prepare() builds them) once kHostRefreshUpdates updates have accumulated since
-  /// the last build, or where a denominator falls below kHostMinDenominator. Then the effective
-  /// admittances, the junction factor and the contact matrices are rebuilt from the new blocks
-  /// and the strings' new constants, as prepare() does. A string on no host changes only those.
-  /// Topology (add_string, attachment weights, ports) needs prepare().
-  ///
-  /// Returns not_ready unless prepared(), invalid_argument (changing nothing) for an index out
-  /// of range; a failure of the rebuild or of the junction factor leaves the cluster unprepared,
-  /// as a failed prepare() does. Allocation-free; O(H^2) per changed row plus the rebuilds.
-  Status update_string_impedances(std::span<const int> strings) noexcept {
+  /// The commit hook of stage_string_update (set_string_commit_hook): at the host update it runs
+  /// for each string staged with stage_string_update, in string order, before the string's Z is
+  /// read. It changes the string's constants (modes, boundary constants) and re-prepares it
+  /// (CBString::prepare); it must not allocate.
+  using StringCommitFn = void (*)(void* ctx, int string) noexcept PM_NONBLOCKING;
+
+  /// Stage a new port impedance Z_s = z_kg_s (finite, > 0) for string s: at the next host update
+  /// (the next control tick, or apply_host_updates) it becomes the Z of the string's step
+  /// relation (its boundary record) and enters its host row. The caller makes the string's other
+  /// step constants match z at that same update (A3's dashpot changes Z_s with G and the
+  /// interior Y; a lone Z_s change would act as a boundary mass T dZ, which T3 sees). Z_s is no
+  /// stored-energy constant: the change does no parametric work (audit parametric_work).
+  /// Staging again before the update replaces the value. not_ready unless prepared();
+  /// invalid_argument, staging nothing, for a bad index or z. Real-time safe, O(1).
+  Status set_string_impedance(int s, double z_kg_s) noexcept PM_NONBLOCKING {
+    if (!prepared_) return Status::not_ready;
+    if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s)) return Status::invalid_argument;
+    stage(s, kStagedValue);
+    pend_z_[static_cast<std::size_t>(s)] = z_kg_s;
+    return Status::ok;
+  }
+
+  /// Stage a change of string s's constants: at the next host update the commit hook runs for s
+  /// (without a hook, nothing does), then its Z is read from the string. The stored-energy change
+  /// the hook makes is the update's parametric work (0 for a loss-only change such as a damper's;
+  /// tension moves it). Same errors as set_string_impedance.
+  Status stage_string_update(int s) noexcept PM_NONBLOCKING {
+    if (!prepared_) return Status::not_ready;
+    if (s < 0 || s >= n_strings_) return Status::invalid_argument;
+    stage(s, kStagedHook);
+    return Status::ok;
+  }
+
+  /// The commit hook of stage_string_update and its context (nullptr: none). Not reset by init.
+  void set_string_commit_hook(StringCommitFn fn, void* ctx) noexcept {
+    commit_fn_ = fn;
+    commit_ctx_ = ctx;
+  }
+
+  /// Strings staged and not yet committed.
+  [[nodiscard]] int staged_strings() const noexcept { return n_pend_; }
+
+  /// The host update service (ADR-0002 3.7), at once: every staged string is committed in string
+  /// order (the hook, then its Z into its boundary record); each touched host row recomputes Z_H
+  /// from its member list in string order; each host block with changed rows updates M Y_H by
+  /// host_update_method's path (k Sherman-Morrison updates, one Woodbury update or a refactor),
+  /// refactoring instead when the block would pass kHostRefreshUpdates updates or a denominator
+  /// falls below kHostMinDenominator (and building every block when a row changes class or a host
+  /// bank's table changed, as refresh_hosts does); M = I - (M Y_H) Z_H follows. Then, once: a
+  /// junction on a changed row or string refactors the junctions and the contact matrices;
+  /// otherwise the contacts on changed rows or strings refresh their Schur diagonal, and the
+  /// active ones (in contact, or with a force at the last step) their row; every other entry is
+  /// evaluated on demand until its contact can close (contact_b). Nothing O(ports^2) runs.
+  /// step() calls it at each control tick with strings staged; call it yourself for a change at
+  /// an event sample (B5: the note-on lift). With Audit, the commit's stored-energy change is
+  /// measured (last_host_update().parametric_work). Returns ok (also with nothing staged);
+  /// not_ready unless prepared(), keeping the staged strings; unstable for a hook that leaves a
+  /// string's Z not finite and positive, or for a refused refactor; the status of a failed
+  /// junction factor. A failure leaves the cluster unprepared, as a failed prepare() does.
+  /// Allocation-free.
+  template <bool Audit = false>
+  Status apply_host_updates() noexcept PM_NONBLOCKING {
+    if (!prepared_) return Status::not_ready;
+    if (n_pend_ == 0) return Status::ok;
+    HostUpdateReport rep;
+    rep.sample = sample_time_;
+    prepared_ = false;  // until the update completes
+    if (Status st = commit_staged<Audit>(rep); st != Status::ok) {
+      last_host_update_ = rep;
+      return st;
+    }
+    bool rebuild_all = false;
+    if (Status st = update_host_blocks(rep, rebuild_all); st != Status::ok) {
+      clear_committed();
+      last_host_update_ = rep;
+      return st;
+    }
+    Status st = refresh_solver_blocks(rep, rebuild_all);
+    clear_committed();
+    last_host_update_ = rep;
+    if (st != Status::ok) return st;
+    prepared_ = true;
+    return Status::ok;
+  }
+
+  /// Control rate (compatible form): the listed strings were re-prepared (CBString::prepare)
+  /// after a change of their constants; stage each one's current Z (set_string_impedance) and
+  /// apply every staged change now (apply_host_updates). Returns not_ready unless prepared(),
+  /// invalid_argument (changing nothing) for an index out of range, otherwise as
+  /// apply_host_updates.
+  Status update_string_impedances(std::span<const int> strings) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     for (const int s : strings)
       if (s < 0 || s >= n_strings_) return Status::invalid_argument;
-    int* touched = iscratch_.data();
-    for (int a = 0; a < n_hport_; ++a) touched[a] = 0;
-    for (const int s : strings) {
-      const int a = strings_[static_cast<std::size_t>(s)].hidx;
-      if (a >= 0) touched[a] = 1;
-    }
-    prepared_ = false;
-    bool rebuild = false;
-    for (int a = 0; a < n_hport_ && !rebuild; ++a) {
-      if (touched[a] == 0) continue;
-      double z = 0.0;
-      for (int s = 0; s < n_strings_; ++s) {
-        const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-        if (ss.hidx == a) z = fmadd(ss.w * ss.w, ss.s->Z(), z);
-      }
-      const double z0 = ZH_[static_cast<std::size_t>(a)];
-      if (z == z0) continue;
-      if (!(z > 0.0) || !(z0 > 0.0) || host_updates_ >= host_refresh_) {
-        rebuild = true;  // a row that would change class, or the refresh is due
-        break;
-      }
-      rebuild = !host_rank_one(a, z - z0);
-      if (!rebuild) ZH_[static_cast<std::size_t>(a)] = z;
-    }
-    if (rebuild)
-      if (Status st = build_hosts(); st != Status::ok) return st;
-    build_effective_admittance();
-    if (Status st = factor_junctions(); st != Status::ok) return st;
-    build_contact_matrices();
-    prepared_ = true;
-    return Status::ok;
+    for (const int s : strings)
+      if (Status st = set_string_impedance(s, strings_[static_cast<std::size_t>(s)].s->Z()); st != Status::ok)
+        return st;
+    return apply_host_updates();
   }
 
   /// Control rate: rebuild every host block from scratch (ADR-0002 3.7's full refresh): Z_H
   /// from the strings' current Z, Y_H from the host banks' current Y0 (a host bank whose modes
   /// or weights changed is prepared first, as prepare() does), M Y_H by the block factor; then
-  /// the effective admittances, the junction factor and the contact matrices. Strings are not
-  /// re-prepared and no boundary moves. update_string_impedances does this itself when its
-  /// refresh is due. Returns not_ready unless prepared(); a failure leaves the cluster
+  /// the junction factor and the contact matrices. Strings are not re-prepared, no boundary
+  /// moves, and staged strings stay staged. The service does this itself after a host bank's
+  /// table changed. Returns not_ready unless prepared(); a failure leaves the cluster
   /// unprepared. Allocation-free.
   Status refresh_hosts() noexcept {
     if (!prepared_) return Status::not_ready;
@@ -519,18 +597,28 @@ class Cluster {
       if (!bank->prepared()) bank->prepare();
     }
     if (Status st = build_hosts(); st != Status::ok) return st;
-    build_effective_admittance();
     if (Status st = factor_junctions(); st != Status::ok) return st;
     build_contact_matrices();
     prepared_ = true;
     return Status::ok;
   }
 
-  /// Testing aid: rebuild the host blocks after `updates` rank-one updates instead of
-  /// kHostRefreshUpdates (a value <= 0 restores it), to measure the drift of long update runs.
+  /// Testing aid: refactor a host block after `updates` updates instead of kHostRefreshUpdates
+  /// (a value <= 0 restores it), to measure the drift of long update runs.
   void set_host_refresh_updates(int updates) noexcept {
     host_refresh_ = updates > 0 ? updates : kHostRefreshUpdates;
   }
+  /// Testing aid: force the path of every host update (automatic: the cost model's choice).
+  /// A path's own refresh rules still apply (64 updates, small denominators, class changes).
+  void set_host_update_method(HostUpdateMethod m) noexcept { forced_method_ = m; }
+  /// What the last host update did.
+  [[nodiscard]] const HostUpdateReport& last_host_update() const noexcept { return last_host_update_; }
+  /// Absolute sample index of the next step: steps since init(), or since set_sample_time.
+  /// Control ticks fall where it is a multiple of kControlPeriod.
+  [[nodiscard]] std::int64_t sample_time() const noexcept { return sample_time_; }
+  /// Align the cluster's sample counter with an engine's absolute count (its next step's
+  /// index), so that host updates land on the engine's control ticks.
+  void set_sample_time(std::int64_t t) noexcept { sample_time_ = t; }
 
   /// Testing aid: with false, the next prepare() forms no string run, so every string takes
   /// the per-bank path, also one whose storage is a StringLayout's (default true). Both paths
@@ -577,9 +665,19 @@ class Cluster {
   }
 
   /// One sample. Does nothing (with Audit, leaves an all-zero audit) unless prepare()
-  /// has succeeded since the last configuration change.
+  /// has succeeded since the last configuration change. A step whose sample_time() is a
+  /// multiple of kControlPeriod first applies the staged host updates (apply_host_updates; with
+  /// Audit, the audit books their parametric work); if that fails, the cluster is unprepared and
+  /// the step does nothing. Every step advances sample_time().
   template <bool Audit = false>
   void step() noexcept PM_NONBLOCKING {
+    const std::int64_t t = sample_time_++;
+    if (prepared_ && n_pend_ > 0 && t % kControlPeriod == 0) {
+      (void)apply_host_updates<Audit>();
+      if constexpr (Audit) audit_.parametric_work = last_host_update_.parametric_work;
+    } else if constexpr (Audit) {
+      audit_.parametric_work = 0.0;
+    }
     if (!prepared_) {
       if constexpr (Audit) audit_ = ClusterAudit{};
       return;
@@ -645,11 +743,9 @@ class Cluster {
   }
   /// Solver-port flow at the end of the last step.
   [[nodiscard]] double port_flow(int p) const noexcept { return f_end_[static_cast<std::size_t>(p)]; }
-  /// Effective instantaneous admittance between two solver ports (after string elimination).
-  [[nodiscard]] double effective_admittance(int p, int q) const noexcept {
-    return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
-                 static_cast<std::size_t>(q)];
-  }
+  /// Effective instantaneous admittance between two solver ports (after string elimination),
+  /// evaluated from M Y_H on demand (Yc).
+  [[nodiscard]] double effective_admittance(int p, int q) const noexcept { return Yc(p, q); }
   /// Force the host exerted on string s's boundary during the last step (R-bar, step
   /// mean); the string pushed back with -R-bar, so the host port received -w R-bar. For
   /// an unattached string it is the force from the fixed support.
@@ -686,14 +782,30 @@ class Cluster {
   [[nodiscard]] int string_host_row(int s) const noexcept {
     return strings_[static_cast<std::size_t>(s)].hidx;
   }
-  /// Smallest pivot of the loaded blocks' Cholesky factors S = L L^T at the last full build
-  /// (prepare(), refresh_hosts(), or a refresh by update_string_impedances); 1 with no loaded
+  /// Smallest pivot of the loaded blocks' Cholesky factors S = L L^T at their last full build
+  /// (prepare(), refresh_hosts(), or a refactor by the host update service); 1 with no loaded
   /// rows. S >= I, so it is >= 1 up to rounding (ADR-0002 4.5). A build the pivot check refused
   /// reports the smallest pivot it reached (below 1); 0 before the first build and after one
   /// that failed otherwise (no factor).
   [[nodiscard]] double host_min_pivot() const noexcept { return host_min_pivot_; }
-  /// Rank-one host updates since the last full build (update_string_impedances).
-  [[nodiscard]] int host_updates() const noexcept { return host_updates_; }
+  /// Incremental host updates (changed rows) since each block's last full build, summed over
+  /// the host blocks.
+  [[nodiscard]] int host_updates() const noexcept {
+    int n = 0;
+    for (int h = 0; h < n_hosts_; ++h) n += hosts_[static_cast<std::size_t>(h)].updates;
+    return n;
+  }
+  /// The strings on host row a, in string order (its member list, built by prepare()).
+  [[nodiscard]] std::span<const int> host_row_members(int a) const noexcept {
+    const auto f = static_cast<std::size_t>(hfirst_[static_cast<std::size_t>(a)]);
+    const auto l = static_cast<std::size_t>(hfirst_[static_cast<std::size_t>(a) + 1]);
+    return std::span<const int>(hmem_.data() + f, l - f);
+  }
+  /// Whether contact c's Schur row is stored up to date (testing aid; contact_b evaluates a
+  /// stale entry on demand).
+  [[nodiscard]] bool contact_row_fresh(int c) const noexcept {
+    return (cvalid_[static_cast<std::size_t>(c)] & kRowValid) != 0;
+  }
   [[nodiscard]] HostRow host_row(int a) const noexcept {
     const auto i = static_cast<std::size_t>(a);
     return {rhs_h_[i], R0H_[i], ge_[i], delta0_[i], delta_[i]};
@@ -792,7 +904,6 @@ class Cluster {
     s.template add<int>(H);
     s.template add<double>(B, bp, 2);  // bank ext, bank efforts
     s.template add<double>(S, bp, 2);  // string ext, string efforts
-    s.template add<double>(P, P);      // Yeff
     s.template add<double>(J, J);      // A (factored)
     s.template add<double>(C, J, 2);   // W, K
     s.template add<double>(C, C);      // B
@@ -816,6 +927,21 @@ class Cluster {
     s.template add<int>(P);
     s.template add<double>(mx, mx);  // prepare scratch
     s.template add<int>(mx);
+    // Host update service: members and row offsets, staged Z, kind and list, touched rows, Woodbury
+    // scratch (U, V, G, L, h; c, neg, dz, rows), contact row validity.
+    s.template add<int>(S);
+    s.template add<int>(H + 1);
+    s.template add<double>(S);
+    s.template add<std::uint8_t>(S);
+    s.template add<int>(S);
+    s.template add<std::uint8_t>(H);
+    if (H > 0 && H > (size_max / 8 - 4) / (5 * H)) {  // 5 H^2 + 4 H must not wrap
+      s.ok = false;
+      return s;
+    }
+    s.template add<double>(5 * H * H + 4 * H);
+    s.template add<int>(H);
+    s.template add<std::uint8_t>(C);
     return s;
   }
 
@@ -873,7 +999,19 @@ class Cluster {
     // Rows [first, first + loaded) carry strings (Z_H > 0), the rest none (Z_H = 0: junction
     // ports, or strings of weight 0); each part in bank-port order (build_hosts).
     int loaded = 0;
+    int updates = 0;          // incremental updates (changed rows) since its factor was built
+    double min_pivot = 1.0;   // smallest pivot of its factor (1: no loaded rows)
+    bool changed = false;     // M Y_H changed at the current host update (apply_host_updates)
   };
+  // Staged host updates (pend_kind_): a value (set_string_impedance), the commit hook
+  // (stage_string_update), committed at the current update.
+  static constexpr std::uint8_t kStagedValue = 1;
+  static constexpr std::uint8_t kStagedHook = 2;
+  static constexpr std::uint8_t kCommitted = 3;
+  // Contact Schur validity (cvalid_): the whole row and column are stored up to date; the
+  // diagonal is.
+  static constexpr std::uint8_t kRowValid = 1;
+  static constexpr std::uint8_t kDiagValid = 2;
 
   int add_port(std::uint8_t kind, int owner, int port) noexcept {
     if (n_ports_ >= cap_.ports) return -1;
@@ -911,13 +1049,33 @@ class Cluster {
     return n_junctions_++;
   }
 
-  [[nodiscard]] double& Y(int p, int q) noexcept {
-    return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
-                 static_cast<std::size_t>(q)];
-  }
-  [[nodiscard]] double Yc(int p, int q) const noexcept {
-    return Yeff_[static_cast<std::size_t>(p) * static_cast<std::size_t>(cap_.ports) +
-                 static_cast<std::size_t>(q)];
+  // Effective admittance among solver ports (ADR-0001 3.5), evaluated on demand from M Y_H, the
+  // host rows and the strings' G: O(1) per entry and never stored, so a host update leaves
+  // nothing O(ports^2) to rebuild. Entry (p, q) is computed as entry (min, max), with the
+  // arithmetic the stored matrix of M2-A1 used, so it is symmetric to the bit.
+  [[nodiscard]] double Yc(int p, int q) const noexcept PM_NONBLOCKING {
+    const PortSlot& a = ports_[static_cast<std::size_t>(p < q ? p : q)];
+    const PortSlot& b = ports_[static_cast<std::size_t>(p < q ? q : p)];
+    double y = 0.0;
+    if (a.kind == 0 && b.kind == 0) {
+      if (a.hidx >= 0 && b.hidx >= 0) {
+        y = MY_[hh(a.hidx, b.hidx)];
+      } else if (a.owner == b.owner) {
+        y = banks_[static_cast<std::size_t>(a.owner)]->Y0(a.port, b.port);
+      }
+    } else if (a.kind == 1 && b.kind == 1) {
+      const StringSlot& sa = strings_[static_cast<std::size_t>(a.owner)];
+      const StringSlot& sb = strings_[static_cast<std::size_t>(b.owner)];
+      if (a.owner == b.owner) y = sa.s->bank().Y0(a.port, b.port);
+      if (sa.hidx >= 0 && sb.hidx >= 0)
+        y = fmadd(sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w, sb.s->G(b.port), y);
+    } else {
+      const PortSlot& sp = a.kind == 1 ? a : b;  // string port
+      const PortSlot& bp = a.kind == 1 ? b : a;  // bank port
+      const StringSlot& ss = strings_[static_cast<std::size_t>(sp.owner)];
+      if (ss.hidx >= 0 && bp.hidx >= 0) y = -ss.s->G(sp.port) * ss.w * MY_[hh(ss.hidx, bp.hidx)];
+    }
+    return y;
   }
   [[nodiscard]] std::size_t hh(int a, int b) const noexcept {
     return static_cast<std::size_t>(a) * static_cast<std::size_t>(cap_.host_ports) +
@@ -975,9 +1133,8 @@ class Cluster {
   // per-sample elimination uses it (host_free_phase) and how host_M reports it.
   static constexpr double kHostPivotSlack = 1e-12;  // relative to the largest diagonal of S
 
-  Status build_hosts() noexcept {
+  Status build_hosts() noexcept PM_NONBLOCKING {
     n_hosts_ = 0;
-    host_updates_ = 0;
     host_min_pivot_ = 0.0;  // no factor until the build succeeds (or a refused pivot: factor_host)
     int used = 0;
     for (int s = 0; s < n_strings_; ++s) strings_[static_cast<std::size_t>(s)].hidx = -1;
@@ -1027,6 +1184,7 @@ class Cluster {
       hosts_[static_cast<std::size_t>(n_hosts_++)] = hs;
     }
     n_hport_ = used;
+    build_members();
     for (int a = 0; a < n_hport_; ++a)
       for (int b2 = 0; b2 < n_hport_; ++b2) {
         YH_[hh(a, b2)] = 0.0;
@@ -1035,7 +1193,7 @@ class Cluster {
     double min_pivot = std::numeric_limits<double>::infinity();  // over every loaded block
     int loaded = 0;
     for (int h = 0; h < n_hosts_; ++h) {
-      const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
       const ModalBank<T>& bank = *banks_[static_cast<std::size_t>(hs.bank)];
       const int f = hs.first;
       for (int i = 0; i < hs.count; ++i)
@@ -1052,10 +1210,12 @@ class Cluster {
   // One host block's M Y_H from its Y_H and Z_H (see build_hosts); min_pivot takes the smallest
   // pivot of its factor. Scratch: scratch_ (the factor), hu_ (Z^1/2 of the loaded rows), rhs_h_
   // (one column).
-  Status factor_host(const HostSlot& hs, double& min_pivot) noexcept {
+  Status factor_host(HostSlot& hs, double& min_pivot) noexcept PM_NONBLOCKING {
     const int f = hs.first;
     const int n = hs.count;
     const int ns = hs.loaded;
+    hs.updates = 0;
+    hs.min_pivot = 1.0;
     if (ns > 0) {
       double* zr = hu_.data() + f;
       for (int i = 0; i < ns; ++i) zr[i] = std::sqrt(ZH_[static_cast<std::size_t>(f + i)]);
@@ -1067,10 +1227,14 @@ class Cluster {
           L[i * ns + j] = sij;
           if (i == j) max_diag = std::fmax(max_diag, sij);
         }
-      if (!la::cholesky_factor(L, ns)) return Status::unstable;  // a pivot at or below its floor
+      if (!la::cholesky_factor(L, ns)) {  // a pivot at or below its floor: no factor
+        hs.min_pivot = 0.0;
+        return Status::unstable;
+      }
       double block_min = std::numeric_limits<double>::infinity();
       for (int j = 0; j < ns; ++j) block_min = std::fmin(block_min, L[j * ns + j] * L[j * ns + j]);
       min_pivot = std::fmin(min_pivot, block_min);
+      hs.min_pivot = block_min;
       if (!(block_min >= 1.0 - kHostPivotSlack * max_diag)) {  // Y_H not PSD
         host_min_pivot_ = min_pivot;
         return Status::unstable;
@@ -1109,29 +1273,311 @@ class Cluster {
     return Status::ok;
   }
 
-  // Rank-one update of row a's host block for Z_a += dz (update_string_impedances). False,
-  // changing nothing, if the denominator is below kHostMinDenominator.
-  bool host_rank_one(int a, double dz) noexcept {
-    int h = 0;
-    while (h + 1 < n_hosts_ && hosts_[static_cast<std::size_t>(h + 1)].first <= a) ++h;
-    const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
-    const int f = hs.first;
-    const int n = hs.count;
-    double* u = hu_.data() + f;
-    for (int i = 0; i < n; ++i) u[i] = MY_[hh(a, f + i)];
-    const double den = fmadd(dz, u[a - f], 1.0);
-    if (!(den >= kHostMinDenominator)) return false;
-    const double c = dz / den;
-    for (int i = 0; i < n; ++i) {
-      const double ci = c * u[i];
-      for (int j = i; j < n; ++j) {
-        const double v = fmadd(-ci, u[j], MY_[hh(f + i, f + j)]);
-        MY_[hh(f + i, f + j)] = v;
-        MY_[hh(f + j, f + i)] = v;
-      }
+  // ---- host update service (ADR-0002 3.7, step A2)
+
+  // Staged strings are listed in request order (pend_list_) and marked (pend_kind_).
+  void stage(int s, std::uint8_t kind) noexcept PM_NONBLOCKING {
+    std::uint8_t& k = pend_kind_[static_cast<std::size_t>(s)];
+    if (k == 0) pend_list_[static_cast<std::size_t>(n_pend_++)] = s;
+    k = kind;
+  }
+  // Drop every staged change (prepare(): each string's Z then comes from its own constants).
+  void clear_staged() noexcept {
+    for (int s = 0; s < n_strings_; ++s) pend_kind_[static_cast<std::size_t>(s)] = 0;
+    n_pend_ = 0;
+    n_committed_ = 0;
+  }
+  // The end of an update: forget which strings it committed.
+  void clear_committed() noexcept PM_NONBLOCKING {
+    for (int i = 0; i < n_committed_; ++i) {
+      std::uint8_t& k = pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(i)])];
+      if (k == kCommitted) k = 0;
     }
-    ++host_updates_;
-    return true;
+    n_committed_ = 0;
+  }
+  // Put the staged list in string order: an insertion sort for a few strings (a note-on lift),
+  // else the marks read in string order (a pedal event touching most strings).
+  static constexpr int kSortedStaging = 32;
+  void order_staged() noexcept PM_NONBLOCKING {
+    int* const list = pend_list_.data();
+    const int n = n_pend_;
+    if (n <= kSortedStaging) {
+      for (int i = 1; i < n; ++i) {
+        const int v = list[i];
+        int j = i;
+        for (; j > 0 && list[j - 1] > v; --j) list[j] = list[j - 1];
+        list[j] = v;
+      }
+      return;
+    }
+    int m = 0;
+    for (int s = 0; s < n_strings_ && m < n; ++s) {
+      const std::uint8_t k = pend_kind_[static_cast<std::size_t>(s)];
+      if (k == kStagedValue || k == kStagedHook) list[m++] = s;
+    }
+  }
+
+  // Member lists: the strings of each host row in string order (a counting sort on hidx), so a
+  // row's Z_H is summed without scanning every string. Scratch: wrow_.
+  void build_members() noexcept PM_NONBLOCKING {
+    for (int a = 0; a <= n_hport_; ++a) hfirst_[static_cast<std::size_t>(a)] = 0;
+    for (int s = 0; s < n_strings_; ++s) {
+      const int a = strings_[static_cast<std::size_t>(s)].hidx;
+      if (a >= 0) ++hfirst_[static_cast<std::size_t>(a) + 1];
+    }
+    for (int a = 0; a < n_hport_; ++a)
+      hfirst_[static_cast<std::size_t>(a) + 1] += hfirst_[static_cast<std::size_t>(a)];
+    int* next = wrow_.data();
+    for (int a = 0; a < n_hport_; ++a) next[a] = hfirst_[static_cast<std::size_t>(a)];
+    for (int s = 0; s < n_strings_; ++s) {
+      const int a = strings_[static_cast<std::size_t>(s)].hidx;
+      if (a >= 0) hmem_[static_cast<std::size_t>(next[a]++)] = s;
+    }
+  }
+
+  // Z_H of row a from its member list, in string order: the sum build_hosts forms, bit for bit.
+  [[nodiscard]] double row_impedance(int a) const noexcept PM_NONBLOCKING {
+    double z = 0.0;
+    const int last = hfirst_[static_cast<std::size_t>(a) + 1];
+    for (int m = hfirst_[static_cast<std::size_t>(a)]; m < last; ++m) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(hmem_[static_cast<std::size_t>(m)])];
+      z = fmadd(ss.w * ss.w, ss.s->Z(), z);
+    }
+    return z;
+  }
+
+  // Commit the staged strings in string order: the hook (stage_string_update), then Z into the
+  // string's boundary record (which its step relation and its run read); mark their rows. With
+  // Audit, the stored-energy change of the commit (zero unless a hook moved a stored-energy
+  // constant: Z enters no stored energy).
+  template <bool Audit>
+  Status commit_staged(HostUpdateReport& rep) noexcept PM_NONBLOCKING {
+    for (int a = 0; a < n_hport_; ++a) row_dirty_[static_cast<std::size_t>(a)] = 0;
+    double work = 0.0;
+    order_staged();
+    const int n = n_pend_;
+    n_pend_ = 0;
+    for (int i = 0; i < n; ++i) {
+      const int s = pend_list_[static_cast<std::size_t>(i)];
+      std::uint8_t& kind = pend_kind_[static_cast<std::size_t>(s)];
+      StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      [[maybe_unused]] double e0 = 0.0;
+      if constexpr (Audit) e0 = ss.s->energy();
+      if (kind == kStagedHook && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
+      const double z = kind == kStagedValue ? pend_z_[static_cast<std::size_t>(s)] : ss.s->Z();
+      kind = kCommitted;
+      n_committed_ = i + 1;
+      if (!(z > 0.0) || !std::isfinite(z)) {  // drop the rest; the cluster is unprepared
+        for (int r = i + 1; r < n; ++r) pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(r)])] = 0;
+        return Status::unstable;
+      }
+      ss.s->bd_->Z = z;
+      if constexpr (Audit) work += ss.s->energy() - e0;
+      if (ss.hidx >= 0) row_dirty_[static_cast<std::size_t>(ss.hidx)] = 1;
+      ++rep.strings;
+    }
+    rep.parametric_work = work;
+    return Status::ok;
+  }
+
+  // The host blocks after a commit. Per block: the rows whose Z_H (from the member lists)
+  // changed, in increasing row order, take host_update_method's path, or a refactor when the
+  // block would pass host_refresh_ updates or a denominator falls below kHostMinDenominator.
+  // Every block is built (build_hosts) instead when a row changes class or a host bank's table
+  // changed (rebuild_all). Scratch: wb_ and wrow_.
+  Status update_host_blocks(HostUpdateReport& rep, bool& rebuild_all) noexcept PM_NONBLOCKING {
+    const auto H = static_cast<std::size_t>(cap_.host_ports);
+    double* const U = wb_.data();
+    double* const V = U + H * H;
+    double* const G = V + H * H;
+    double* const L = G + H * H;
+    double* const hv = L + H * H;
+    double* const cc = hv + H * H;
+    double* const neg = cc + H;
+    double* const dz = neg + H;
+    double* const zn = dz + H;
+    for (int h = 0; h < n_hosts_; ++h) {
+      HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      hs.changed = false;
+      if (!banks_[static_cast<std::size_t>(hs.bank)]->prepared()) rebuild_all = true;
+    }
+    for (int a = 0; a < n_hport_; ++a) {
+      if (row_dirty_[static_cast<std::size_t>(a)] == 0) continue;
+      const double z = row_impedance(a);
+      const double z0 = ZH_[static_cast<std::size_t>(a)];
+      if (z == z0) continue;
+      ++rep.rows;
+      if ((z > 0.0) != (z0 > 0.0)) rebuild_all = true;  // a row changes class: reorder the block
+    }
+    if (rebuild_all) {
+      for (int h = 0; h < n_hosts_; ++h) {
+        ModalBank<T>* bank = banks_[static_cast<std::size_t>(hosts_[static_cast<std::size_t>(h)].bank)];
+        if (!bank->prepared()) bank->prepare();
+      }
+      rep.topology_rebuild = true;
+      if (Status st = build_hosts(); st != Status::ok) return st;
+      for (int h = 0; h < n_hosts_; ++h) hosts_[static_cast<std::size_t>(h)].changed = true;
+      rep.rebuilt_blocks = n_hosts_;
+      return Status::ok;
+    }
+    const int ld = cap_.host_ports;
+    for (int h = 0; h < n_hosts_; ++h) {
+      HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      const int f = hs.first;
+      const int n = hs.count;
+      int k = 0;
+      for (int i = 0; i < n; ++i) {
+        const int a = f + i;
+        if (row_dirty_[static_cast<std::size_t>(a)] == 0) continue;
+        const double z = row_impedance(a);
+        const double z0 = ZH_[static_cast<std::size_t>(a)];
+        if (z == z0) continue;
+        wrow_[static_cast<std::size_t>(k)] = i;
+        dz[k] = z - z0;
+        zn[k] = z;
+        ++k;
+      }
+      if (k == 0) continue;
+      hs.changed = true;
+      HostUpdateMethod m =
+          forced_method_ != HostUpdateMethod::automatic ? forced_method_ : host_update_method(n, k);
+      if (hs.updates + k > host_refresh_) m = HostUpdateMethod::rebuild;
+      double* const blk = MY_.data() + hh(f, f);
+      bool done = false;
+      if (m == HostUpdateMethod::rank_one) {
+        done = true;
+        for (int t = 0; t < k && done; ++t) {
+          double den = 1.0;
+          done = host_rank_one_update(blk, ld, n, wrow_[static_cast<std::size_t>(t)], dz[t], kHostMinDenominator,
+                                      V, den);
+          rep.min_denominator = std::fmin(rep.min_denominator, den);
+        }
+        if (done) rep.rank_one_rows += k;
+      } else if (m == HostUpdateMethod::woodbury) {
+        double pivot = 1.0;
+        done = host_woodbury_update(blk, ld, n, wrow_.data(), dz, k, kHostMinDenominator, U, V, G, L, hv, cc, neg,
+                                    pivot);
+        rep.min_denominator = std::fmin(rep.min_denominator, pivot);
+        if (done) rep.woodbury_rows += k;
+      }
+      for (int t = 0; t < k; ++t) ZH_[static_cast<std::size_t>(f + wrow_[static_cast<std::size_t>(t)])] = zn[t];
+      if (done) {
+        hs.updates += k;
+        continue;
+      }
+      // The refresh: this block's factor from Y_H and the new Z_H (a failed incremental path
+      // may have half-updated M Y_H; the factor overwrites it).
+      double block_min = std::numeric_limits<double>::infinity();
+      const Status st = factor_host(hs, block_min);
+      ++rep.rebuilt_blocks;
+      update_min_pivot();
+      if (st != Status::ok) return st;
+    }
+    return Status::ok;
+  }
+
+  // host_min_pivot_ from the blocks' own minima (1 with no loaded rows).
+  void update_min_pivot() noexcept PM_NONBLOCKING {
+    double m = std::numeric_limits<double>::infinity();
+    int loaded = 0;
+    for (int h = 0; h < n_hosts_; ++h) {
+      const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      if (hs.loaded == 0) continue;
+      m = std::fmin(m, hs.min_pivot);
+      ++loaded;
+    }
+    host_min_pivot_ = loaded > 0 ? m : 1.0;
+  }
+
+  // Whether host row a's block changed at the current update.
+  [[nodiscard]] bool row_changed(int a) const noexcept PM_NONBLOCKING {
+    for (int h = 0; h < n_hosts_; ++h) {
+      const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
+      if (a >= hs.first && a < hs.first + hs.count) return hs.changed;
+    }
+    return false;
+  }
+  // Whether solver port p's effective admittance entries may have changed at the current
+  // update: a host row of a changed block, or an interior port of a committed string or of a
+  // string on a changed block (Yc reads M Y_H and the strings' G and Y0).
+  [[nodiscard]] bool port_affected(int p) const noexcept PM_NONBLOCKING {
+    const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
+    if (ps.kind == 0) return ps.hidx >= 0 && row_changed(ps.hidx);
+    if (pend_kind_[static_cast<std::size_t>(ps.owner)] == kCommitted) return true;
+    const StringSlot& ss = strings_[static_cast<std::size_t>(ps.owner)];
+    return ss.hidx >= 0 && row_changed(ss.hidx);
+  }
+
+  // The solver blocks after a host update, once. A junction on an affected port (or a full
+  // build) refactors the junctions and rebuilds every contact matrix. Otherwise W, K and A keep
+  // their values (no junction entry changed), and of the contact Schur complement B only the
+  // affected contacts' entries changed: their diagonals are refreshed, the active contacts' rows
+  // as well (in contact, a force at the last step, or active then), and the other affected rows
+  // are marked stale, so contact_b evaluates those entries on demand until solve_contacts
+  // refreshes a row whose contact can close. No step depends on which entries are stored: a
+  // stored entry and an evaluated one are the same number.
+  Status refresh_solver_blocks(HostUpdateReport& rep, bool rebuild_all) noexcept PM_NONBLOCKING {
+    bool junctions = rebuild_all;
+    for (int j = 0; j < n_junctions_ && !junctions; ++j) {
+      const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
+      for (int t = 0; t < js.count && !junctions; ++t)
+        junctions = port_affected(terms_[static_cast<std::size_t>(js.first + t)].port);
+    }
+    if (junctions) {
+      rep.junctions_refactored = true;
+      if (Status st = factor_junctions(); st != Status::ok) return st;
+      build_contact_matrices();
+      rep.contact_rows = n_contacts_;
+      rep.contact_diagonals = n_contacts_;
+      return Status::ok;
+    }
+    for (int c = 0; c < n_contacts_; ++c) {
+      const ContactSlot& cs = contacts_[static_cast<std::size_t>(c)];
+      bool affected = false;
+      for (int t = 0; t < cs.count && !affected; ++t)
+        affected = port_affected(terms_[static_cast<std::size_t>(cs.first + t)].port);
+      if (!affected) continue;
+      if (cs.state.active || cs.F_prev != 0.0 || cs.d > 0.0) {
+        refresh_contact_row(c);
+        ++rep.contact_rows;
+      } else {
+        std::uint8_t& v = cvalid_[static_cast<std::size_t>(c)];
+        if ((v & kRowValid) != 0) ++n_stale_rows_;
+        v = 0;
+        refresh_contact_diag(c);
+      }
+      ++rep.contact_diagonals;
+    }
+    return Status::ok;
+  }
+
+  // Contact Schur entry B(c, d) = C_c Yeff C_d^T - sum_j W_cj K_dj, the arithmetic
+  // build_contact_matrices uses for entry (c, d).
+  [[nodiscard]] double contact_b_eval(int c, int d) const noexcept PM_NONBLOCKING {
+    const ContactSlot& ci = contacts_[static_cast<std::size_t>(c)];
+    const ContactSlot& cd = contacts_[static_cast<std::size_t>(d)];
+    const auto J = static_cast<std::size_t>(n_junctions_);
+    double b = row_y_row(ci.first, ci.count, cd.first, cd.count);
+    for (std::size_t j = 0; j < J; ++j)
+      b = fmadd(-W_[static_cast<std::size_t>(c) * J + j], K_[static_cast<std::size_t>(d) * J + j], b);
+    return b;
+  }
+  // Store contact c's row and column of B up to date.
+  void refresh_contact_row(int c) noexcept PM_NONBLOCKING {
+    const auto C = static_cast<std::size_t>(n_contacts_);
+    const auto cu = static_cast<std::size_t>(c);
+    for (int d = 0; d < n_contacts_; ++d) {
+      const auto du = static_cast<std::size_t>(d);
+      Bc_[cu * C + du] = contact_b_eval(c, d);
+      if (d != c) Bc_[du * C + cu] = contact_b_eval(d, c);
+    }
+    if ((cvalid_[cu] & kRowValid) == 0) --n_stale_rows_;
+    cvalid_[cu] = kRowValid | kDiagValid;
+  }
+  void refresh_contact_diag(int c) noexcept PM_NONBLOCKING {
+    const auto cu = static_cast<std::size_t>(c);
+    Bc_[cu * static_cast<std::size_t>(n_contacts_) + cu] = contact_b_eval(c, c);
+    cvalid_[cu] = static_cast<std::uint8_t>(cvalid_[cu] | kDiagValid);
   }
 
   // String runs: maximal ranges of consecutive strings (in cluster order) whose storage is a
@@ -1183,39 +1629,6 @@ class Cluster {
     }
   }
 
-  // Effective admittance among solver ports (ADR-0001 section 3.5).
-  void build_effective_admittance() noexcept {
-    for (int p = 0; p < n_ports_; ++p)
-      for (int q = 0; q < n_ports_; ++q) Y(p, q) = 0.0;
-    for (int p = 0; p < n_ports_; ++p) {
-      const PortSlot& a = ports_[static_cast<std::size_t>(p)];
-      for (int q = p; q < n_ports_; ++q) {
-        const PortSlot& b = ports_[static_cast<std::size_t>(q)];
-        double y = 0.0;
-        if (a.kind == 0 && b.kind == 0) {
-          if (a.hidx >= 0 && b.hidx >= 0) {
-            y = MY_[hh(a.hidx, b.hidx)];
-          } else if (a.owner == b.owner) {
-            y = banks_[static_cast<std::size_t>(a.owner)]->Y0(a.port, b.port);
-          }
-        } else if (a.kind == 1 && b.kind == 1) {
-          const StringSlot& sa = strings_[static_cast<std::size_t>(a.owner)];
-          const StringSlot& sb = strings_[static_cast<std::size_t>(b.owner)];
-          if (a.owner == b.owner) y = sa.s->bank().Y0(a.port, b.port);
-          if (sa.hidx >= 0 && sb.hidx >= 0)
-            y = fmadd(sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w, sb.s->G(b.port), y);
-        } else {
-          const PortSlot& sp = a.kind == 1 ? a : b;  // string port
-          const PortSlot& bp = a.kind == 1 ? b : a;  // bank port
-          const StringSlot& ss = strings_[static_cast<std::size_t>(sp.owner)];
-          if (ss.hidx >= 0 && bp.hidx >= 0) y = -ss.s->G(sp.port) * ss.w * MY_[hh(ss.hidx, bp.hidx)];
-        }
-        Y(p, q) = y;
-        Y(q, p) = y;
-      }
-    }
-  }
-
   [[nodiscard]] double row_dot(int first, int count,
                                std::span<const double> v) const noexcept PM_NONBLOCKING {
     double s = 0.0;
@@ -1227,7 +1640,7 @@ class Cluster {
   }
 
   // C_a Yeff C_b^T for two constraint rows.
-  [[nodiscard]] double row_y_row(int fa, int ca, int fb, int cb) const noexcept {
+  [[nodiscard]] double row_y_row(int fa, int ca, int fb, int cb) const noexcept PM_NONBLOCKING {
     double s = 0.0;
     for (int i = 0; i < ca; ++i) {
       const Term& ti = terms_[static_cast<std::size_t>(fa) + static_cast<std::size_t>(i)];
@@ -1239,7 +1652,7 @@ class Cluster {
     return s;
   }
 
-  Status factor_junctions() noexcept {
+  Status factor_junctions() noexcept PM_NONBLOCKING {
     const int J = n_junctions_;
     for (int j = 0; j < J; ++j) {
       JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
@@ -1258,7 +1671,7 @@ class Cluster {
     return Status::ok;
   }
 
-  void build_contact_matrices() noexcept {
+  void build_contact_matrices() noexcept PM_NONBLOCKING {
     const int J = n_junctions_;
     const int C = n_contacts_;
     // W = C_C Y C_L^T (C x J); K = A^-1 C_L Y C_C^T (J x C, stored row-major as C x J transposed).
@@ -1288,6 +1701,8 @@ class Cluster {
         Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(C) + static_cast<std::size_t>(d)] = b;
       }
     }
+    for (int c = 0; c < C; ++c) cvalid_[static_cast<std::size_t>(c)] = kRowValid | kDiagValid;
+    n_stale_rows_ = 0;
   }
 
   // ---- step phases
@@ -1565,16 +1980,27 @@ class Cluster {
            damping_kg_s >= 0.0 && stiffness_n_m + damping_kg_s > 0.0;
   }
 
+  // B(c, d): the stored entry while it is up to date (contact c's or d's row is, or c's
+  // diagonal), else evaluated on demand (refresh_solver_blocks): the same number either way.
   [[nodiscard]] double contact_b(int c, int d) const noexcept PM_NONBLOCKING {
-    return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
-               static_cast<std::size_t>(d)];
+    if (n_stale_rows_ == 0)
+      return Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) + static_cast<std::size_t>(d)];
+    const std::uint8_t vc = cvalid_[static_cast<std::size_t>(c)];
+    const bool stored = c == d ? vc != 0 : ((vc | cvalid_[static_cast<std::size_t>(d)]) & kRowValid) != 0;
+    return stored ? Bc_[static_cast<std::size_t>(c) * static_cast<std::size_t>(n_contacts_) +
+                        static_cast<std::size_t>(d)]
+                  : contact_b_eval(c, d);
   }
 
   /// Free compression increment of contact c with every other contact's force in F held.
   [[nodiscard]] double contact_increment(int c, std::span<const double> F) const noexcept PM_NONBLOCKING {
     double ddf = ddf_[static_cast<std::size_t>(c)];
-    for (int d = 0; d < n_contacts_; ++d)
-      if (d != c) ddf = fmadd(-(0.5 * T_ * contact_b(c, d)), F[static_cast<std::size_t>(d)], ddf);
+    // A zero force adds nothing (up to the sign of a zero sum), and its entry is not read: the
+    // contacts that cannot close cost nothing here.
+    for (int d = 0; d < n_contacts_; ++d) {
+      const double Fd = F[static_cast<std::size_t>(d)];
+      if (d != c && Fd != 0.0) ddf = fmadd(-(0.5 * T_ * contact_b(c, d)), Fd, ddf);
+    }
     return ddf;
   }
 
@@ -1669,7 +2095,9 @@ class Cluster {
       double x = cs.d + ddf_[cu];
       double x_scale = std::fabs(cs.d) + std::fabs(ddf_[cu]);
       for (int d = 0; d < n_contacts_; ++d) {
-        const double dx = 0.5 * T_ * contact_b(c, d) * F[static_cast<std::size_t>(d)];
+        const double Fd = F[static_cast<std::size_t>(d)];
+        if (Fd == 0.0) continue;  // adds nothing (up to the sign of a zero x); entry not read
+        const double dx = 0.5 * T_ * contact_b(c, d) * Fd;
         x -= dx;
         x_scale += std::fabs(dx);
       }
@@ -2210,6 +2638,8 @@ class Cluster {
       const double extrap = (cs.F_prev > 0.0 && cs.F_prev2 > 0.0) ? fmadd(2.0, cs.F_prev, -cs.F_prev2) : 0.0;
       const bool can_close = cs.d > 0.0 || cs.d + ddf_[static_cast<std::size_t>(c)] > 0.0;
       any_can_close = any_can_close || can_close;
+      // A contact that can close gets its Schur row stored (stale since a host update).
+      if (can_close && (cvalid_[static_cast<std::size_t>(c)] & kRowValid) == 0) refresh_contact_row(c);
       F_[static_cast<std::size_t>(c)] = can_close ? std::fmax(extrap, 0.0) : 0.0;
       cs.state.warm_start = F_[static_cast<std::size_t>(c)];
     }
@@ -2447,8 +2877,12 @@ class Cluster {
     cap_ = Capacity{0, 0, 0, 0, 0, 0, 0};
     n_banks_ = n_strings_ = n_ports_ = n_junctions_ = n_contacts_ = n_terms_ = 0;
     n_hosts_ = n_hport_ = 0;
-    host_updates_ = 0;
     host_min_pivot_ = 0.0;
+    n_pend_ = 0;
+    n_committed_ = 0;
+    n_stale_rows_ = 0;
+    sample_time_ = 0;
+    last_host_update_ = HostUpdateReport{};
     n_runs_ = 0;
     string_ext_pending_ = false;
     tick_ = 0;
@@ -2466,14 +2900,17 @@ class Cluster {
     hosts_ = {};
     host_port_list_ = {};
     std::span<double>* const doubles[] = {
-        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &Yeff_,    &A_,      &W_,      &K_,     &Bc_,
+        &bank_ext_, &bank_eff_, &str_ext_, &str_eff_, &pend_z_,  &A_,      &W_,      &K_,     &Bc_,
         &hu_,       &YH_,       &MY_,      &ZH_,      &rhs_h_,   &R0H_,    &delta0_, &delta_, &ge_,
         &phi_,      &f_start_,  &f_end_,   &e_S_,     &lambda_,  &rhs_j_,  &frel_,   &F_,     &a_c_,
         &ddf_,      &cscr_,     &cg_,      &cg2_,     &cdphi_,   &cdphi2_, &cstep_,  &cjac_,  &fz_M_,
-        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_};
+        &fz_s_,     &fz_q_,     &fz_z_,    &fz_reg_,  &fb_best_, &fb_eff_, &scratch_, &wb_};
     for (std::span<double>* s : doubles) *s = {};
-    std::span<int>* const ints[] = {&cidx_, &cpiv_, &clive_, &fz_basic_, &fz_rigid_, &gport_, &iscratch_};
+    std::span<int>* const ints[] = {&cidx_,     &cpiv_,     &clive_, &fz_basic_, &fz_rigid_,
+                                    &gport_,    &iscratch_, &hmem_,  &hfirst_,   &wrow_, &pend_list_};
     for (std::span<int>* s : ints) *s = {};
+    std::span<std::uint8_t>* const bytes[] = {&pend_kind_, &row_dirty_, &cvalid_};
+    for (std::span<std::uint8_t>* s : bytes) *s = {};
   }
 
   Capacity cap_{0, 0, 0, 0, 0, 0, 0};  // zero until init succeeds: every add_* refuses
@@ -2481,8 +2918,17 @@ class Cluster {
   double T_ = 1.0 / 48000.0;
   int n_banks_ = 0, n_strings_ = 0, n_ports_ = 0, n_junctions_ = 0, n_contacts_ = 0, n_terms_ = 0;
   int n_hosts_ = 0, n_hport_ = 0;
-  int host_updates_ = 0;                    // rank-one host updates since the last full build (build_hosts)
   int host_refresh_ = kHostRefreshUpdates;  // set_host_refresh_updates (a testing aid: not reset by init)
+  // Host update service: staged strings, the absolute sample counter, the last update, the
+  // forced path (a testing aid) and the commit hook (neither reset by init).
+  int n_pend_ = 0;       // staged strings (pend_list_[0, n_pend_))
+  int n_committed_ = 0;  // strings the current update committed (pend_list_[0, n_committed_))
+  int n_stale_rows_ = 0;  // contacts whose stored Schur row is stale (contact_b's fast path at 0)
+  std::int64_t sample_time_ = 0;
+  HostUpdateReport last_host_update_;
+  HostUpdateMethod forced_method_ = HostUpdateMethod::automatic;
+  StringCommitFn commit_fn_ = nullptr;
+  void* commit_ctx_ = nullptr;
   double host_min_pivot_ = 0.0;             // smallest Cholesky pivot of the last full build (host_min_pivot)
   int n_runs_ = 0;
   int tick_ = 0;
@@ -2512,7 +2958,7 @@ class Cluster {
   std::span<HostSlot> hosts_;
   std::span<int> host_port_list_;
   std::span<double> bank_ext_, bank_eff_, str_ext_, str_eff_;
-  std::span<double> Yeff_, A_, W_, K_, Bc_, YH_, MY_;
+  std::span<double> A_, W_, K_, Bc_, YH_, MY_;
   // Host blocks: Z_H per row, scratch of one row (build_hosts, the rank-one updates), and the
   // per-sample vectors.
   std::span<double> ZH_, hu_, rhs_h_, R0H_, delta0_, delta_, ge_;
@@ -2531,6 +2977,13 @@ class Cluster {
   std::span<int> fz_basic_, fz_rigid_, gport_;
   std::span<double> scratch_;
   std::span<int> iscratch_;
+  // Host update service: the strings of each host row in string order (hmem_, rows at
+  // [hfirst_[a], hfirst_[a + 1])); per string the staged Z and kind; per row the touched flag;
+  // the Woodbury scratch (U, V, G, L, h: H^2 each; c, neg, dZ, new Z: H each) and its rows; per
+  // contact the validity of its stored Schur row and diagonal.
+  std::span<int> hmem_, hfirst_, wrow_, pend_list_;
+  std::span<double> pend_z_, wb_;
+  std::span<std::uint8_t> pend_kind_, row_dirty_, cvalid_;
 };
 
 }  // namespace pm

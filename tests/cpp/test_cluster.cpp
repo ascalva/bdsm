@@ -1111,6 +1111,8 @@ TEST_CASE("T3 balance holds through sleep and wake in a cluster", "[cluster][sle
 // returned ok, and prepare() wrote the effective admittance megabytes past it. And a solver port
 // stores its owner in 16 bits: a port on bank 32768 got owner -32768, which prepare() used as an
 // index. init now refuses both before it touches the arena, and required_bytes returns SIZE_MAX.
+// Since ADR-0002 step A2 the effective admittance is evaluated on demand, not stored, so prepare's
+// scratch (max(ports, ...)^2 doubles) is the one block quadratic in the ports.
 TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D0)", "[cluster][arena]") {
   using Cl = pm::Cluster<double>;
   constexpr std::size_t kSizeMax = std::numeric_limits<std::size_t>::max();
@@ -1122,11 +1124,11 @@ TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D
   CHECK(Cl::capacity_fits(small, kSize32));
   CHECK(Cl::required_bytes(small) < 64 * 1024);
   // Ports: 65536 and 65537 need 2^32 doubles or more, which a 32-bit size_t cannot count (a
-  // 64-bit one can); about 16 000 is the most it holds. On a 64-bit host, 1 518 500 250 ports
-  // need 8 (2^61 + 3.6e7) bytes for the effective admittance, which wrap past 2^64 to 291 MB, and
+  // 64-bit one can); about 23 000 is the most it holds. On a 64-bit host, 1 518 500 250 ports
+  // need 8 (2^61 + 3.6e7) bytes for prepare's scratch, which wrap past 2^64 to 291 MB, and
   // INT_MAX ports pass 2^64 bytes as well.
   constexpr int kWrapping64 = 1518500250;
-  for (const int ports : {65536, 65537, 16500, kWrapping64, std::numeric_limits<int>::max()}) {
+  for (const int ports : {65536, 65537, 23200, kWrapping64, std::numeric_limits<int>::max()}) {
     INFO(ports << " ports");
     Cl::Capacity cap = small;
     cap.ports = ports;
@@ -1136,13 +1138,13 @@ TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D
       CHECK(Cl::capacity_fits(cap) == counted);
       if (counted)
         CHECK(Cl::required_bytes(cap) >
-              16 * static_cast<std::size_t>(ports) * static_cast<std::size_t>(ports));
+              8 * static_cast<std::size_t>(ports) * static_cast<std::size_t>(ports));
       else
         CHECK(Cl::required_bytes(cap) == kSizeMax);
     }
   }
   Cl::Capacity many_ports = small;
-  many_ports.ports = 16000;
+  many_ports.ports = 23000;
   CHECK(Cl::capacity_fits(many_ports, kSize32));
   // Banks and strings: at most 32767 each (kMaxOwners).
   for (const bool strings : {false, true}) {
