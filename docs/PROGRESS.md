@@ -106,7 +106,10 @@ switched; the options are listed under Open.
     once; repeated values keep the last (`Cluster::set_string_impedance`'s comment).
   - Small additions: `ModalBank::Y0_row` and `ModalBank::stiffness`; `span_averaged_weight`.
 - **Tests** (`tests/cpp/test_dampers.cpp`, `test_dampers_rt.cpp`, `eig_util.hpp`; ctest 273/273 in
-  the dev preset, 271/271 (float and double give the same T9 preview) in the double preset; pytest 529 passed and 2 skipped):
+  the dev preset, 271/271 in the double preset (the same T9 preview in float and double); the asan
+  preset (address and undefined) passes test_dampers, test_dampers_rt, test_cluster,
+  test_host_updates, test_host_updates_review and test_string_layout; pytest 529 passed and 2
+  skipped; clang-format and clang-tidy (Homebrew LLVM) clean on the lines A3 changed):
   - The elimination against a monolithic solve: a C3 string (hammer and damper ports) on a board
     row, a hammer joined to its hammer port by a spring-damper, a known effort on the hammer port
     each step; the reference steps the same components by one dense solve of the step's coupling
