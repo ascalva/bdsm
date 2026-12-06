@@ -35,7 +35,8 @@ records the answers.
 **Status: ADR-0002 accepted on 2026-12-05** (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
-the safety limiter (I8) and the two-axis bridge with its high-band elements (A1). GitHub CI is green on
+the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
+Python piano scenes (I4) and the case bank with the action impactors (I7). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -279,7 +280,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
 - **Renders:** none. The stub's sines are not a piano; the ff chords of step A7 are the
   listening check.
 
-### Case bank and action impactors (ADR-0002 step I7) — done on `m3/case`, waiting for review
+### Case bank and action impactors (ADR-0002 step I7) — merged as bba6862
 
 - **Built** (B20; DESIGN.md L227-L230 and L447; no rim coupling, question 7):
   - `core/include/pm/assemblies/case_bank.hpp`, `core/src/case_bank.cpp`: a placeholder case
@@ -410,7 +411,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   - DESIGN.md L597's M10 table list has no case table (spec map B20); adding one is a
     DESIGN.md change for you to decide.
 
-### Case noise fix: an empty block's events (ADR-0002 step I7) — done on `m3/case`, waiting for review
+### Case noise fix: an empty block's events (ADR-0002 step I7) — merged as bba6862
 
 - **Defect** (found in review): `CaseNoise::process(mics, n)` returned at once for n <= 0,
   before the end-of-block carry-over that moves the events past a block to offset 0. A queued
@@ -596,7 +597,7 @@ loop alignment in both builds it is 1089 -> 1084 ns, so code placement.
 **Next, after your review of ADR-0002:** the steps of its section 8.4: the two-axis
 segment system, the host-block rebuild service, dampers, sleep, then the piano builder.
 
-### Python side of the piano (ADR-0002 step I4) — done on `m3/scenes`, waiting for review
+### Python side of the piano (ADR-0002 step I4) — merged as 85db871
 
 Python only (`tools/pmtools`, `scenes/`, `tests/python`); nothing needs the engine's piano,
 which steps A5 and A7 build and bind.
