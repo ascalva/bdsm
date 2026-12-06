@@ -824,4 +824,32 @@ void BM_StringKey(benchmark::State& state) {
   state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
 }
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
+
+// One wired key per block (ADR-0002 steps I5 + I6 into A1): C4 unison 3 on the board stand-in
+// (227 modes), its 32 high-band elements and the 32-line FDN tail, the hammer striking every
+// 0.5 s as BM_StringKey's. Arg: the output, 0 the two mics (the board's radiation plus the
+// calibrated FDN), 1 the volume-velocity proxy, both without telemetry.
+template <class T>
+void BM_BridgeKey(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  spec.output = state.range(0) == 0 ? pm::BridgeKeyOutput::mics : pm::BridgeKeyOutput::volume_velocity;
+  pm::HeapArena arena(pm::BridgeKey<T>::required_bytes(spec));
+  auto key = std::make_unique<pm::BridgeKey<T>>();
+  if (key->init(arena, spec) != pm::Status::ok) {
+    state.SkipWithError("the key did not build");
+    return;
+  }
+  float b0[48], b1[48];
+  int n = 0;
+  for (auto _ : state) {
+    if (n % 24000 == 0) key->strike_velocity(100);
+    key->process(b0, b1, 48);
+    n += 48;
+    benchmark::DoNotOptimize(b0[47] + b1[47]);
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
+  state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
+}
+BENCHMARK(BM_BridgeKey<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 }  // namespace
