@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <pybind11/numpy.h>
@@ -265,6 +266,12 @@ void bind_case(py::module_& m, const char* name) {
 void bind_case_noise(py::module_& m) {
   m.def("case_bank", &case_bank_dict, py::arg("seed") = pm::CaseBankSpec{}.seed,
         "The placeholder case description (ADR-0002 I7) as a dict of numpy arrays");
-  bind_case<pm::sample_t>(m, "CaseNoise");
-  bind_case<double>(m, "CaseNoiseD");
+  if constexpr (std::is_same_v<pm::sample_t, double>) {
+    // PM_DOUBLE build: pybind11 refuses to register one C++ type twice (as StringKey).
+    bind_case<double>(m, "CaseNoiseD");
+    m.attr("CaseNoise") = m.attr("CaseNoiseD");
+  } else {
+    bind_case<pm::sample_t>(m, "CaseNoise");
+    bind_case<double>(m, "CaseNoiseD");
+  }
 }
