@@ -52,7 +52,7 @@ struct HostUpdateReport {
   int woodbury_rows = 0;      ///< rows updated by Woodbury steps
   int rebuilt_blocks = 0;     ///< host blocks refactored from scratch
   bool topology_rebuild = false;  ///< a row changed class (loaded / Z = 0): build_hosts
-  bool junctions_refactored = false;  ///< a junction touched a changed row or string
+  bool junctions_refactored = false;  ///< a junction touched a changed block or a committed string
   int contact_rows = 0;       ///< contact Schur rows refreshed (the active ones)
   int contact_diagonals = 0;  ///< contact Schur diagonals refreshed
   /// Smallest Sherman-Morrison denominator (or Woodbury pivot) taken (1 if none).

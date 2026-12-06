@@ -17,12 +17,16 @@
 //     update_string_impedances, which both e9d7c69 and the service have, the strings re-prepared
 //     outside the timed part (PauseTiming costs about 0.2-0.5 us per iteration in both): the
 //     before/after comparison. The rest needs the service and is skipped at e9d7c69.
+//   BM_StrikeMove<float>/contacts: one string's strike point moves through the commit hook (its G
+//     and interior Y0 change, its Z does not), applied at once.
 //
 // One iteration = one update (or one pedal event).
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <numbers>
 #include <random>
 #include <span>
 #include <vector>
@@ -344,6 +348,70 @@ void BM_PedalLift(benchmark::State& state) {
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
 BENCHMARK(BM_PedalLift<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+
+// The commit hook of BM_StrikeMove: string s's interior port 0 moves to the other of two strike
+// points (its weights sin(n pi x), computed beforehand, and psi = x), then the string is
+// re-prepared (O(modes)).
+template <class T>
+struct StrikeHook {
+  static constexpr double kX[2] = {0.125, 0.135};
+  std::vector<pm::CBString<T>*> str;
+  std::vector<double> w;  // per string, at off[s]: its weights at kX[0], then at kX[1]
+  std::vector<std::size_t> off;
+  std::vector<int> next;  // the strike point each string moves to at its next commit
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<StrikeHook*>(ctx);
+    const auto i = static_cast<std::size_t>(s);
+    pm::CBString<T>& st = *self->str.data()[i];
+    const int m = st.bank().modes();
+    const int p = self->next.data()[i];
+    const double* wi =
+        self->w.data() + self->off.data()[i] + static_cast<std::size_t>(p) * static_cast<std::size_t>(m);
+    for (int k = 0; k < m; ++k) st.bank().set_weight(0, k, wi[k]);
+    st.set_psi(0, kX[p]);
+    (void)st.prepare();
+    self->next.data()[i] = 1 - p;
+  }
+};
+
+// A moved strike point (DESIGN.md Tier B) through the commit hook, applied at once: per iteration
+// one vertical string (stepping 37 notes) moves to its other strike point, so its G and interior
+// Y0 change and its Z does not. No host row changes; the solver entries of the string's block do
+// (the contacts' Schur entries; W and K with a junction on the block). The hook's re-prepare is
+// timed. Arg: contacts (HostScale's port capacity holds 159 of them: it registers a hammer port
+// per contact).
+template <class T>
+void BM_StrikeMove(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  HostScale<T> hs(32, state.range(0) != 0);
+  if (!hs.ok) {
+    state.SkipWithError("the host did not prepare");
+    return;
+  }
+  pm::Cluster<T>& c = hs.cluster;
+  c.set_host_refresh_updates(1 << 30);
+  StrikeHook<T> hook;
+  for (const auto& s : hs.strings) {
+    const int m = s->bank().modes();
+    hook.str.push_back(s.get());
+    hook.off.push_back(hook.w.size());
+    hook.next.push_back(1);
+    for (const double x : StrikeHook<T>::kX)
+      for (int k = 0; k < m; ++k) hook.w.push_back(std::sin((k + 1) * std::numbers::pi * x));
+  }
+  c.set_string_commit_hook(&StrikeHook<T>::commit, &hook);
+  const int vertical = static_cast<int>(hs.strings.size()) / 2;  // strings 2i: the vertical ones
+  int i = 0;
+  for (auto _ : state) {
+    (void)c.stage_string_update(2 * ((37 * i) % vertical));
+    benchmark::DoNotOptimize(c.apply_host_updates());
+    ++i;
+  }
+  state.counters["rows"] = c.last_host_update().rows;
+  state.counters["contact_diagonals"] = c.last_host_update().contact_diagonals;
+  if (!c.prepared()) state.SkipWithError("an update failed");
+}
+BENCHMARK(BM_StrikeMove<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
 #endif  // PM_BENCH_HOST_SERVICE
 

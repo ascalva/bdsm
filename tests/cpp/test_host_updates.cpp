@@ -2,8 +2,9 @@
 // strings' port impedances change (dampers, the note-on lift, later tension). The incremental
 // paths against a full rebuild over long random sequences, Woodbury and the refactor against
 // Sherman-Morrison, the refresh rules, member lists, T3 across updates (a damper does no
-// parametric work), the incremental contact refresh against an eager one, and the timing of
-// updates on the absolute sample counter whatever the block size.
+// parametric work), the incremental contact refresh against an eager one, the timing of
+// updates on the absolute sample counter whatever the block size, and a moved strike point (G
+// and Y0 change, Z does not) against prepare() and an eager refresh.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -93,6 +94,39 @@ struct LossDampers {
   }
 };
 
+/// A moved strike point (DESIGN.md Tier B), as a commit hook: string s's interior port 0 moves to
+/// x[s], its modal weights to sin(n pi x) and psi to x. G and the interior Y0 change; the boundary
+/// weights, M_bb, K_bb and the modes do not, so Z_s stays the same bit for bit and no host row
+/// changes. set() computes the weights outside the hook (std::sin is no nonblocking function).
+struct StrikePoints {
+  std::vector<pm::CBString<double>*> str;
+  std::vector<std::vector<double>> w;
+  std::vector<double> x;
+  int commits = 0;
+
+  void add(pm::CBString<double>& s) {
+    str.push_back(&s);
+    w.emplace_back(static_cast<std::size_t>(s.bank().modes()), 0.0);
+    x.push_back(0.0);
+  }
+  void set(int s, double xn) {
+    const auto i = static_cast<std::size_t>(s);
+    for (std::size_t k = 0; k < w[i].size(); ++k)
+      w[i][k] = std::sin(static_cast<double>(k + 1) * std::numbers::pi * xn);
+    x[i] = xn;
+  }
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<StrikePoints*>(ctx);
+    const auto i = static_cast<std::size_t>(s);
+    pm::CBString<double>& st = *self->str.data()[i];
+    const double* wi = self->w.data()[i].data();
+    for (int k = 0; k < st.bank().modes(); ++k) st.bank().set_weight(0, k, wi[k]);
+    st.set_psi(0, self->x.data()[i]);
+    (void)st.prepare();
+    ++self->commits;
+  }
+};
+
 /// A board host with H rows and S strings (string i on row i % H; every fifth string a
 /// horizontal-like weight 0.3), `keys` hammers each with a contact on strings 2k and 2k + 1,
 /// and optionally a plate joined to board row H - 1 by a spring-damper (a junction on a host
@@ -107,6 +141,7 @@ struct Rig {
   std::unique_ptr<pmtest::OwnedCluster<double>> oc;
   std::vector<int> hammer_bank;
   LossDampers dampers;
+  StrikePoints strikes;  // a second commit hook (use_strike_hook)
 
   Rig(int h, int s, int k, bool junc, int board_modes = 60, int max_modes = 16, int seed = 7)
       : H(h), S(s), keys(k), junction(junc) {
@@ -134,6 +169,7 @@ struct Rig {
       REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
       REQUIRE(c.add_string(&strings.back()->str, 0, i % H, i % 5 == 4 ? 0.3 : 1.0) == i);
       dampers.add(strings.back()->str, sp);
+      strikes.add(strings.back()->str);
     }
     pm::ModeCoeffs hc;
     REQUIRE(pm::design_rigid_body(0.008, kFs, hc) == pm::Status::ok);
@@ -174,6 +210,8 @@ struct Rig {
     dampers.target[static_cast<std::size_t>(s)] = engaged ? 1 : 0;
     REQUIRE(cl().stage_string_update(s) == pm::Status::ok);
   }
+  /// Make the strike-point move the commit hook instead of the dampers.
+  void use_strike_hook() { cl().set_string_commit_hook(&StrikePoints::commit, &strikes); }
 };
 
 /// max |M Y_H - ref| / max |ref| over the host rows, and whether M Y_H is symmetric to the bit.
@@ -492,7 +530,7 @@ TEST_CASE("T3 holds across host updates; a damper or a lift does no parametric w
   Cl& c = rig.cl();
   const std::vector<Event> ev = scene_events(rig.S, rig.keys, kSteps - 500, 21);
   double prev_gross = 0.0, worst = 0.0;
-  int updates = 0, active_rows = 0, stale_rows = 0, junction_refactors = 0;
+  int updates = 0, active_rows = 0, stale_rows = 0, junction_refactors = 0, same_z_updates = 0;
   std::size_t next = 0;
   for (int n = 0; n < kSteps; ++n) {
     while (next < ev.size() && ev[next].t == n) apply_event(rig, ev[next++]);
@@ -505,15 +543,21 @@ TEST_CASE("T3 holds across host updates; a damper or a lift does no parametric w
       CHECK(r.parametric_work == 0.0);  // Z_s, G and Y moved; no stored energy did
       CHECK(c.last_audit().parametric_work == 0.0);
       active_rows += r.contact_rows;
-      // the plate's junction sits on a board row: refactored iff a board row changed
-      junction_refactors += r.junctions_refactored == (r.rows > 0) ? 1 : 0;
+      // the plate's junction sits on a board row, and every update commits a board string,
+      // whose G and Y0 may change with its Z or without (so also where no row changed): the
+      // junction refactors at every update
+      junction_refactors += r.junctions_refactored ? 1 : 0;
+      same_z_updates += r.rows == 0 ? 1 : 0;
       for (int ct = 0; ct < 2 * rig.keys; ++ct) stale_rows += c.contact_row_fresh(ct) ? 0 : 1;
     }
   }
-  std::printf("[host] T3 over %d steps with %d tick updates (%d contact rows refreshed, %d left stale): worst %.2e\n",
-              kSteps, updates, active_rows, stale_rows, worst);
+  std::printf(
+      "[host] T3 over %d steps with %d tick updates (%d with no row changed; %d contact rows refreshed, %d "
+      "left stale): worst %.2e\n",
+      kSteps, updates, same_z_updates, active_rows, stale_rows, worst);
   CHECK(worst < 1e-9);
   CHECK(updates > 20);
+  CHECK(same_z_updates > 0);
   CHECK(junction_refactors == updates);
   CHECK(c.newton_failures() == 0);
   CHECK(rig.dampers.commits > 0);
@@ -627,4 +671,150 @@ TEST_CASE("host updates land on ticks of the absolute sample counter, whatever t
               "(%zu tick updates, the first at %lld)\n",
               identical, ticks.size(), static_cast<long long>(ticks.empty() ? -1 : ticks.front()));
   CHECK(identical == 5);
+}
+
+TEST_CASE("a moved strike point refreshes the solver blocks as prepare() does", "[host][A2][strike]") {
+  // A moved strike point changes string s's G and interior Y0 but not Z_s, so no host row
+  // changes. Yc's entries between s's ports and every port of its block carry G_s (ADR-0001 3.5),
+  // and with them the junction's W and K and the contacts' Schur entries: the update refreshes
+  // them as a change of Z would. Rig a moves the strike point through the service (the commit
+  // hook, or the caller's re-prepare and update_string_impedances), rig p through prepare(); then
+  // hammer s / 2 strikes, the moved string's contact closing first (string 5) or last (0 and 4;
+  // string 11 has none). The runs are identical bit for bit, and T3 holds. (A block whose Z_H
+  // stayed once counted as unchanged: with the junction on a board row, string 5 to x = 0.5 gave
+  // T3 5.3e-8 and a run leaving prepare()'s at step 4.)
+  const bool junction = GENERATE(false, true);
+  const int path = GENERATE(0, 1);  // 0: stage_string_update; 1: update_string_impedances
+  struct Move {
+    int s;
+    double x;
+  };
+  for (const Move mv : {Move{5, 0.5}, Move{0, 0.21}, Move{4, 0.37}, Move{11, 0.3}}) {
+    Rig a(6, 12, 3, junction), p(6, 12, 3, junction);
+    const int ports = 3 * a.keys + (junction ? 2 : 0);
+    const double z0 = a.strings[static_cast<std::size_t>(mv.s)]->str.Z();
+    for (Rig* r : {&a, &p}) {
+      r->use_strike_hook();
+      r->strikes.set(mv.s, mv.x);
+    }
+    if (path == 0) {
+      REQUIRE(a.cl().stage_string_update(mv.s) == pm::Status::ok);
+      REQUIRE(a.cl().apply_host_updates() == pm::Status::ok);
+    } else {
+      StrikePoints::commit(&a.strikes, mv.s);
+      const int one[1] = {mv.s};
+      REQUIRE(a.cl().update_string_impedances(one) == pm::Status::ok);
+    }
+    const pm::HostUpdateReport rep = a.cl().last_host_update();
+    CHECK(a.strikes.commits == 1);
+    CHECK(a.strings[static_cast<std::size_t>(mv.s)]->str.Z() == z0);
+    CHECK(rep.strings == 1);
+    CHECK(rep.rows == 0);  // no Z_H changed
+    StrikePoints::commit(&p.strikes, mv.s);
+    REQUIRE(p.cl().prepare() == pm::Status::ok);
+    const int k = std::min(mv.s / 2, a.keys - 1);
+    for (Rig* r : {&a, &p}) {
+      for (int ct = 0; ct < 2 * r->keys; ++ct)
+        r->cl().set_contact_compression(ct, ct % 2 == 0 ? -9e-4 : -4e-4);
+      r->strike(k, 4.0);
+    }
+    double ga = 0.0, gp = 0.0, wa = 0.0, wp = 0.0, df = 0.0;
+    int first = -1;
+    for (int n = 0; n < 4000; ++n) {
+      wa = std::max(wa, audited_step(a.cl(), ga));
+      wp = std::max(wp, audited_step(p.cl(), gp));
+      bool same = a.cl().energy() == p.cl().energy();
+      for (int q = 0; q < ports; ++q) same = same && a.cl().port_flow(q) == p.cl().port_flow(q);
+      for (int ct = 0; ct < 2 * a.keys; ++ct) {
+        const double fa = a.cl().contact_state(ct).force, fp = p.cl().contact_state(ct).force;
+        same = same && fa == fp;
+        df = std::max(df, std::fabs(fa - fp));
+      }
+      if (!same && first < 0) first = n;
+    }
+    std::printf(
+        "[host] strike point of string %d to %.2f (%s%s): first step differing from prepare() %d, "
+        "max |dF| %.2e N; T3 service %.2e, prepare %.2e (junctions refactored %d, contact rows %d, "
+        "diagonals %d)\n",
+        mv.s, mv.x, path == 0 ? "hook" : "update_string_impedances", junction ? ", junction" : "", first, df,
+        wa, wp, rep.junctions_refactored ? 1 : 0, rep.contact_rows, rep.contact_diagonals);
+    CHECK(first < 0);
+    CHECK(wa < 1e-9);
+    CHECK(wp < 1e-9);
+    CHECK(a.cl().newton_failures() == 0);
+  }
+}
+
+namespace {
+bool same_contact_state(const pm::ContactState& x, const pm::ContactState& y) {
+  return x.force == y.force && x.compression == y.compression && x.rate == y.rate &&
+         x.iterations == y.iterations && x.active == y.active && x.converged == y.converged &&
+         x.start_compression == y.start_compression && x.free_increment == y.free_increment &&
+         x.half_T_b == y.half_T_b && x.warm_start == y.warm_start;
+}
+}  // namespace
+
+TEST_CASE("the reported contact state after strike-point moves equals an eager refresh's",
+          "[host][A2][strike]") {
+  // The contact telemetry (ContactState: solve_contact(law, start_compression, free_increment,
+  // half_T_b, T, ...) reproduces the force) of an open contact reads its Schur entries with the
+  // contacts in contact. Random strike-point moves (G and Y0, not Z) or, as the control, Z changes
+  // over 9000 steps with strikes in between, on two identical rigs without a junction, applied
+  // between steps; after each, b stores every contact block (refresh_contact_blocks) while a
+  // leaves stale rows. Both report the same state at every step. (A move once left the rows of
+  // the block's other contacts marked up to date, so an open contact on the moved string read its
+  // entry with its in-contact neighbour stale: 1559 differing reports over this scene, the forces
+  // equal.)
+  const bool strike_points = GENERATE(true, false);
+  Rig a(6, 12, 3, false), b(6, 12, 3, false);
+  for (Rig* r : {&a, &b}) r->use_strike_hook();
+  std::mt19937 rng(9);
+  std::uniform_int_distribution<int> pick(0, 11);
+  std::uniform_real_distribution<double> f(0.5, 2.0);
+  int updates = 0, stale = 0, diffs_force = 0, diffs_state = 0, first_state = -1;
+  for (int n = 0; n < 9000; ++n) {
+    if (n % 700 == 13) {
+      const int s = pick(rng);
+      const double scale = f(rng);
+      for (Rig* r : {&a, &b}) {
+        if (strike_points) {
+          r->strikes.set(s, 0.08 + 0.15 * scale);
+          REQUIRE(r->cl().stage_string_update(s) == pm::Status::ok);
+        } else {
+          REQUIRE(r->cl().set_string_impedance(s, r->strings[static_cast<std::size_t>(s)]->str.Z() * scale) ==
+                  pm::Status::ok);
+        }
+        REQUIRE(r->cl().apply_host_updates() == pm::Status::ok);
+      }
+      b.cl().refresh_contact_blocks();
+      ++updates;
+      for (int ct = 0; ct < 6; ++ct) stale += a.cl().contact_row_fresh(ct) ? 0 : 1;
+    }
+    if (n % 1500 == 40) {
+      const int k = (n / 1500) % 3;
+      for (Rig* r : {&a, &b}) {
+        r->cl().set_contact_compression(2 * k, -9e-4);  // the first string's contact closes last
+        r->cl().set_contact_compression(2 * k + 1, -4e-4);
+        r->strike(k, 3.0);
+      }
+    }
+    a.cl().step();
+    b.cl().step();
+    for (int ct = 0; ct < 6; ++ct) {
+      diffs_force += a.cl().contact_state(ct).force != b.cl().contact_state(ct).force ? 1 : 0;
+      if (!same_contact_state(a.cl().contact_state(ct), b.cl().contact_state(ct))) {
+        ++diffs_state;
+        if (first_state < 0) first_state = n;
+      }
+    }
+  }
+  std::printf(
+      "[host] %s, incremental against eager contact refresh: %d updates (%d stale rows seen), force "
+      "differences %d, reported-state differences %d (first at step %d)\n",
+      strike_points ? "strike-point moves" : "Z changes", updates, stale, diffs_force, diffs_state,
+      first_state);
+  CHECK(updates == 13);
+  CHECK(stale > 0);
+  CHECK(diffs_force == 0);
+  CHECK(diffs_state == 0);
 }

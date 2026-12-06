@@ -27,10 +27,12 @@
 // apply_host_updates (B5's lift at the note-on sample). An update recomputes each touched row's
 // Z_H from its member list in string order, updates M Y_H per changed row (host_update.hpp:
 // Sherman-Morrison, Woodbury or a refactor, by a deterministic cost model), and refreshes the
-// solver blocks once: the effective admittance is never stored (Yc evaluates an entry from
-// M Y_H on demand, ADR-0001 3.5), and the contact Schur complement is refreshed for the
-// diagonals and the active contacts' rows; any other entry is evaluated on demand until its
-// contact can close, when its row is refreshed (contact_b).
+// solver blocks once for every host block with a committed string, whether or not a Z_H changed
+// (a committed string's G and interior Y0 enter Yc: a moved strike point changes them alone):
+// the effective admittance is never stored (Yc evaluates an entry from M Y_H on demand,
+// ADR-0001 3.5), and the contact Schur complement is refreshed for the diagonals and the active
+// contacts' rows; any other entry is evaluated on demand until its contact can close, when its
+// row is refreshed (contact_b).
 
 #include <cmath>
 #include <cstddef>
@@ -532,11 +534,13 @@ class Cluster {
   /// refactoring instead when the block would pass kHostRefreshUpdates updates or a denominator
   /// falls below kHostMinDenominator (and building every block when a row changes class or a host
   /// bank's table changed, as refresh_hosts does); M = I - (M Y_H) Z_H follows. Then, once: a
-  /// junction on a changed row or string refactors the junctions and rebuilds the contacts' W
-  /// and K (O(contacts x junctions)); the contacts whose Schur entries changed refresh their
-  /// diagonal, and the active ones (in contact, or with a force at the last step) their row;
-  /// every other entry is evaluated on demand until its contact can close (contact_b). Nothing
-  /// O(ports^2) or O(contacts^2) runs (refresh_solver_blocks).
+  /// junction on a changed block (one with a committed string: its G and interior Y0 may have
+  /// changed with or without its Z, and they enter its entries with every port of the block) or
+  /// on a committed string refactors the junctions and rebuilds the contacts' W and K
+  /// (O(contacts x junctions)); the contacts whose Schur entries changed refresh their diagonal,
+  /// and the active ones (in contact, or with a force at the last step) their row; every other
+  /// entry is evaluated on demand until its contact can close (contact_b). Nothing O(ports^2) or
+  /// O(contacts^2) runs (refresh_solver_blocks).
   /// step() calls it at each control tick with strings staged; call it yourself for a change at
   /// an event sample (B5: the note-on lift). With Audit, the commit's stored-energy change is
   /// measured (last_host_update().parametric_work). Returns ok (also with nothing staged);
@@ -1008,7 +1012,11 @@ class Cluster {
     int loaded = 0;
     int updates = 0;          // incremental updates (changed rows) since its factor was built
     double min_pivot = 1.0;   // smallest pivot of its factor (1: no loaded rows)
-    bool changed = false;     // M Y_H changed at the current host update (apply_host_updates)
+    // Yc's entries among the block's solver ports may have changed at the current host update
+    // (apply_host_updates): a string on one of its rows was committed (its G and interior Y0,
+    // which may change with its Z or alone, enter every entry between its ports and the
+    // block's), whether or not M Y_H changed; or every block was built.
+    bool changed = false;
   };
   // Staged host updates (pend_kind_): a value (set_string_impedance), the commit hook
   // (stage_string_update), committed at the current update.
@@ -1391,7 +1399,8 @@ class Cluster {
   // changed, in increasing row order, take host_update_method's path, or a refactor when the
   // block would pass host_refresh_ updates or a denominator falls below kHostMinDenominator.
   // Every block is built (build_hosts) instead when a row changes class or a host bank's table
-  // changed (rebuild_all). Scratch: wb_ and wrow_.
+  // changed (rebuild_all). A block with a committed string is marked changed for the solver
+  // blocks even where no Z_H changed (HostSlot::changed). Scratch: wb_ and wrow_.
   Status update_host_blocks(HostUpdateReport& rep, bool& rebuild_all) noexcept PM_NONBLOCKING {
     const auto H = static_cast<std::size_t>(cap_.host_ports);
     double* const U = wb_.data();
@@ -1433,9 +1442,11 @@ class Cluster {
       const int f = hs.first;
       const int n = hs.count;
       int k = 0;
+      bool committed = false;  // a string on one of the block's rows was committed
       for (int i = 0; i < n; ++i) {
         const int a = f + i;
         if (row_dirty_[static_cast<std::size_t>(a)] == 0) continue;
+        committed = true;
         const double z = row_impedance(a);
         const double z0 = ZH_[static_cast<std::size_t>(a)];
         if (z == z0) continue;
@@ -1444,8 +1455,12 @@ class Cluster {
         zn[k] = z;
         ++k;
       }
+      // A committed string may change the solver entries even where M Y_H stays: Yc's entries
+      // between its ports and every port of the block carry its G (and its own, its interior
+      // Y0), which a commit may change without Z_s (a moved strike point). So the junction
+      // factor, W, K and the block's contact Schur entries refresh as for a changed M Y_H.
+      hs.changed = committed;
       if (k == 0) continue;
-      hs.changed = true;
       HostUpdateMethod m =
           forced_method_ != HostUpdateMethod::automatic ? forced_method_ : host_update_method(n, k);
       if (hs.updates + k > host_refresh_) m = HostUpdateMethod::rebuild;
@@ -1496,7 +1511,7 @@ class Cluster {
     host_min_pivot_ = loaded > 0 ? m : 1.0;
   }
 
-  // Whether host row a's block changed at the current update.
+  // Whether host row a's block changed at the current update (HostSlot::changed).
   [[nodiscard]] bool row_changed(int a) const noexcept PM_NONBLOCKING {
     for (int h = 0; h < n_hosts_; ++h) {
       const HostSlot& hs = hosts_[static_cast<std::size_t>(h)];
@@ -1506,7 +1521,10 @@ class Cluster {
   }
   // Whether solver port p's effective admittance entries may have changed at the current
   // update: a host row of a changed block, or an interior port of a committed string or of a
-  // string on a changed block (Yc reads M Y_H and the strings' G and Y0).
+  // string on a changed block (Yc reads M Y_H and the strings' G and Y0). An entry Yc(p, q) that
+  // changed has both p and q affected: M Y_H changes only within a block, which is then changed;
+  // a committed string's G and Y0 enter only its entries with its block's ports (the block is
+  // then changed too) or, unattached, its entries with its own ports.
   [[nodiscard]] bool port_affected(int p) const noexcept PM_NONBLOCKING {
     const PortSlot& ps = ports_[static_cast<std::size_t>(p)];
     if (ps.kind == 0) return ps.hidx >= 0 && row_changed(ps.hidx);
@@ -1517,13 +1535,17 @@ class Cluster {
 
   // The solver blocks after a host update, once. A junction on an affected port (or a full
   // build) refactors the junctions and rebuilds W and K (O(contacts x junctions)); every
-  // contact's Schur entries then changed (through W K). Otherwise A, W and K keep their values
-  // (no junction entry changed), and only the affected contacts' Schur entries changed. Of
-  // those, the diagonals are refreshed, the active contacts' rows as well (in contact, a force
-  // at the last step, or active then), and the other rows are marked stale: contact_b evaluates
-  // their entries on demand until solve_contacts stores the row of a contact that can close.
-  // No step depends on which entries are stored: a stored entry and an evaluated one are the
-  // same number. Nothing here is O(contacts^2) unless every contact is active.
+  // contact's Schur entries then changed (through W K). Otherwise A, W and K keep their values:
+  // an entry of A or W that changed would hold a changed Yc(p, q) with q a junction port, which
+  // would be affected (port_affected: both ends of a changed entry are), and K follows A and W. Then
+  // only the affected contacts' Schur entries changed, and an entry B(c, d) only if c and d are
+  // both affected, so a contact that is not keeps its whole row up to date (contact_b reads it
+  // for the entries it shares with a stale row). Of the affected contacts, the diagonals are
+  // refreshed, the active contacts' rows as well (in contact, a force at the last step, or
+  // active then), and the other rows are marked stale: contact_b evaluates their entries on
+  // demand until solve_contacts stores the row of a contact that can close. No step depends on
+  // which entries are stored: a stored entry and an evaluated one are the same number. Nothing
+  // here is O(contacts^2) unless every contact is active.
   Status refresh_solver_blocks(HostUpdateReport& rep, bool rebuild_all) noexcept PM_NONBLOCKING {
     bool junctions = false;
     for (int j = 0; j < n_junctions_ && !junctions; ++j) {
