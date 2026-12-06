@@ -36,7 +36,8 @@ records the answers.
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
-Python piano scenes (I4) and the case bank with the action impactors (I7). GitHub CI is green on
+Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
+FDN tail (I6). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -444,7 +445,7 @@ at plan time with a Python reference. Every value is a placeholder until M10.
   `BM_CaseChord<float>` 250.3 → 248.6 µs; `BM_CaseIdle` 10.30 → 10.51 ns. Within noise.
 - **Open:** none. **Renders:** none new.
 
-### High-band FDN tail (ADR-0002 step I6) — done on `m3/fdn`, waiting for review
+### High-band FDN tail (ADR-0002 step I6) — merged as ea4be35
 
 The board's diffuse field above its modal bank as a standalone resonator (ADR-0002 5.5, 5.7,
 8.3 B21; tests 9.3 item 4). The bridge's high-band elements feed it at step A1.

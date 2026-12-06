@@ -1374,7 +1374,7 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 | I3 | CI `plugins` job: pluginval 8, auval, RTSan harness; the same job in `ci_local.sh` | I1 | yes | done with I1 (first GitHub run pending) |
 | I4 | Python: piano scene schema, `control` events, CC passthrough, velocity-0 note-on as release 64, synthetic T19 MIDI files, T9 helpers | — | yes | done: merged as 85db871 |
 | I5 | Board stand-in: modes, line-averaged weights, on-plate placeholder geometry, crown term, radiation weights, $R = 4M/n$; Python reference and C++ generator with tests | — | yes | done: merged as 684b938 (227 modes below 1.5 kHz; recomputed tables in PROGRESS.md) |
-| I6 | FDN tail as a standalone resonator with energy tests and a benchmark | — | yes (not its drive) | |
+| I6 | FDN tail as a standalone resonator with energy tests and a benchmark | — | yes (not its drive) | done: merged as ea4be35 (the bridge does not drive it yet) |
 | I7 | Case bank and action impactors with T3 and T5, no rim coupling | — | yes | done: merged as bba6862 |
 | I8 | Safety limiter in `core/output` | Q9 | yes | done: merged as adb5b74 |
 | G | This ADR approved | — | — | |
