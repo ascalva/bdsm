@@ -286,7 +286,7 @@ bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) con
   // In float the runs' beta flows carry float rounding, so the solved flow moves at that level from
   // run to run and the superposition never shrinks below it: there the tolerance is 5.4's at every
   // run, with the rounding term at the bank's precision (the compressions are known only to it).
-  constexpr bool exact = std::numeric_limits<T>::epsilon() <= kContactEps;
+  constexpr bool exact = static_cast<double>(std::numeric_limits<T>::epsilon()) <= kContactEps;
   const double rel_tol = exact && g.runs_ < SubstepGroup<T>::kMaxPasses ? kSubstepRelTol : kContactRelTol;
   const double eps = exact ? kContactEps : static_cast<double>(std::numeric_limits<T>::epsilon());
   for (int c = 0; c < g.n_con_; ++c) {
