@@ -1,10 +1,11 @@
-"""Two-axis bridge (ADR-0002 sections 4 and 5, step A1) on the engine.
+"""Two-axis bridge (ADR-0002 sections 4 and 5, steps A1 and its wiring) on the engine.
 
-A C4 key on the synthetic placeholder board (pm/assemblies/synthetic_board.hpp, the corrected
-stand-in of ADR-0002 4.4 with its high-band elements: one Kelvin-Voigt one-port per segment and
-axis, R_v = 4M/n = 377 kg/s, R_h = R_v / kappa_hb): each polarization on its own row of segment
-9, coupled by the rocking of the bridge on the board. The output is the board's volume velocity,
-a radiation proxy. Decays are measured with pmtools.analysis.
+BridgeKey's default board is the stand-in (pm/assemblies/standin_board.hpp, 227 modes, R_v =
+4M/n = 378.9 kg/s) with the FDN tail and two virtual mics. The tests that compare with ADR-0002
+4.4's and 5.6's numbers need the draft's geometry: they run on the synthetic board
+(pm/assemblies/synthetic_board.hpp, the corrected stand-in of ADR-0002 4.4: R_v = 377 kg/s, C4
+on segment 9) with the volume-velocity proxy as output, as step A1 measured them. Decays are
+measured with pmtools.analysis.
 
 ADR-0002 4.4's eigenvalues for this key on the corrected stand-in (with the high-band
 elements): prompt 3.53 s, aftersound 10.27 s, aftersound -33.5 dB at its start. The two stages
@@ -26,10 +27,18 @@ FS = 48000.0
 F1 = 261.6
 
 
-def _render(note: int, unison: int, rocking: float, seconds: float, velocity: int = 90) -> tuple:
+def _render(
+    note: int,
+    unison: int,
+    rocking: float,
+    seconds: float,
+    velocity: int = 90,
+    board: str = "synthetic",
+    output: str = "volume",
+) -> tuple:
     spec = pmcore.default_bridge_key(note, FS)
     spec.unison = unison
-    key = pmcore.BridgeKey(spec, -1, rocking)
+    key = pmcore.BridgeKey(spec, -1, rocking, board=board, output=output)
     assert key.strike_velocity(velocity)
     return key, key.render(int(seconds * FS))["out"].astype(np.float64)
 
@@ -112,7 +121,7 @@ def test_high_band_elements_shorten_treble_partials() -> None:
     spec.hammer.horizontal_fraction = 0.0
     t60 = {}
     for scale, seconds in ((1.0, 0.6), (0.0, 2.0)):
-        key = pmcore.BridgeKey(spec, -1, 1.0, scale)
+        key = pmcore.BridgeKey(spec, -1, 1.0, scale, board="synthetic")
         assert key.high_band_elements == (32 if scale > 0.0 else 0)
         assert key.strike_velocity(80)
         x = key.render(int(seconds * FS))["vertical"].astype(np.float64)
@@ -122,14 +131,20 @@ def test_high_band_elements_shorten_treble_partials() -> None:
     assert 0.5 * 0.49 < t60[1.0] < 2.0 * 0.49, t60
     with pytest.raises(ValueError):
         pmcore.BridgeKey(spec, -1, 1.0, -1.0)
+    with pytest.raises(ValueError):
+        pmcore.BridgeKey(spec, board="plate")
+    with pytest.raises(ValueError):
+        pmcore.BridgeKey(spec, output="pickup")
 
 
 def test_high_band_audit_and_drive_double() -> None:
-    """The double C7 key with its elements: per-step balance below 1e-9, the elements' absorbed
-    energy per step (high_band, >= 0), and the FDN drive (n x 32, high-passed at f_N) carrying
-    most of it (the C++ test: 87% over 0.5 s; the rest, below f_N, is heat)."""
+    """The double C7 key on the stand-in with its elements and the FDN: per-step combined
+    balance below 1e-9 (the cluster and the network, whose input is outside work), the
+    elements' absorbed energy per step (high_band, >= 0), and the FDN drive (n x 32,
+    high-passed at f_N) carrying most of it (the rest, below f_N, is heat)."""
     key = pmcore.BridgeKeyD(pmcore.default_bridge_key(96, FS))
     assert key.high_band_elements == 32
+    assert key.fdn_lines == 32
     assert key.strike_velocity(90)
     n = int(0.1 * FS)
     r = key.render(n, audit=True, drive=True)
@@ -143,3 +158,36 @@ def test_high_band_audit_and_drive_double() -> None:
     assert absorbed > 0.0
     assert 0.5 * absorbed < driven < absorbed
     assert np.max(np.abs(r["drive"][:, key.segment])) > 0.0  # the struck segment's vertical
+    assert np.all(r["fdn_energy"] >= 0.0)
+    assert r["fdn_energy"][-1] > 0.0  # the network rings
+
+
+def test_two_stage_decay_on_the_standin_through_the_mics() -> None:
+    """ADR-0002 9.2 item 1 on the stand-in, output = the two virtual mics plus the FDN path: C4
+    one string, detune 0, velocity 90, M2's windows: late T60 >= 1.5 x early T60, the late stage
+    far above the numerical floor; unison 3: the output at 3 s above -80 dB of the prompt."""
+    for mic in ("out", "out1"):
+        spec = pmcore.default_bridge_key(60, FS)
+        spec.unison = 1
+        key = pmcore.BridgeKey(spec)
+        assert key.board_modes == 227
+        assert key.strike_velocity(90)
+        x = key.render(int(6.0 * FS))[mic].astype(np.float64)
+        early = F.measure_partial(x, FS, F1, 30.0, t0=0.05, t1=1.0)
+        late = F.measure_partial(x, FS, F1, 30.0, t0=3.0, t1=6.0)
+        level = 20.0 * math.log10(late.amplitude / early.amplitude)
+        print(
+            f"\nC4 one string on the stand-in, {mic}: early T60 {early.t60_s:.2f} s, late "
+            f"{late.t60_s:.2f} s, late amplitude {level:.1f} dB"
+        )
+        assert late.t60_s >= 1.5 * early.t60_s, (early, late)
+        assert level > -80.0, level
+    spec = pmcore.default_bridge_key(60, FS)
+    key = pmcore.BridgeKey(spec)
+    assert key.strike_velocity(90)
+    x = key.render(int(6.0 * FS))["out"].astype(np.float64)
+    early = F.measure_partial(x, FS, F1, 30.0, t0=0.05, t1=1.0)
+    late = F.measure_partial(x, FS, F1, 30.0, t0=3.0, t1=6.0)
+    level = 20.0 * math.log10(late.amplitude / early.amplitude)
+    print(f"C4 unison 3 on the stand-in: output at 3 s {level:.1f} dB")
+    assert level > -80.0, level

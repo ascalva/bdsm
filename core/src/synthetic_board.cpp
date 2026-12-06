@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <numbers>
 
+#include "pm/assemblies/board_frame.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 
 namespace pm {
@@ -219,11 +220,13 @@ Status SyntheticBoard::init(Arena& arena, const SyntheticBoardSpec& spec) noexce
       }
       for (std::size_t m = 0; m < n; ++m) {
         wv_[row + m] /= S;
-        wh_[row + m] *= -lever / S;
+        // The board frame (board_frame.hpp): the cap at zeta = -l moves by +l grad w.
+        wh_[row + m] *= board_frame::kRockingSign * lever / S;
       }
     }
   }
   first_note_[k] = kHighNote + 1;
+  for (int note = kLowNote; note <= kHighNote; ++note) note_segment_[note - kLowNote] = segment_of_note(note);
   return Status::ok;
 }
 
@@ -242,6 +245,8 @@ BoardDescription SyntheticBoard::description() const noexcept {
     d.modal_density_per_hz = density_;
     d.band_edge_hz = spec_.fmax_hz;
     d.kappa_hb = kappa_;
+    d.loss_factor = spec_.loss_factor;
+    d.note_segment = std::span<const int>(note_segment_, static_cast<std::size_t>(kHighNote - kLowNote + 1));
   }
   return d;
 }

@@ -8,12 +8,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <span>
 #include <memory>
 #include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/fdn_drive.hpp"
 #include "pm/resonators/fdn_tail.hpp"
 #include "pm/rt/arena.hpp"
 
@@ -72,23 +74,29 @@ struct Bandpass4 {
 };
 
 // The bridge's drive as the test driver builds it: u = sqrt(R) vbar per segment, then the
-// fourth-order high-pass at f_N. R from ADR-0002 5.1 (the stand-in's 377 kg/s).
+// fourth-order high-pass at f_N, the bridge's own HighBandDrive (the one high-pass on the
+// path). R from ADR-0002 5.1 (the stand-in's 377 kg/s).
 template <class T>
 struct TestDriver {
-  pm::FdnDriveHighpass<T> hp;
+  pm::HeapArena arena{pm::HighBandDrive<T>::required_bytes(pm::fdn::kMaxLines)};
+  pm::HighBandDrive<T> hp;
   double sqrt_r = std::sqrt(377.0);
   Noise noise{12345};
-  TestDriver(double f_n, double fs) { REQUIRE(hp.configure(f_n, fs) == pm::Status::ok); }
-  // One frame from segment velocities [m/s]: u_hp (kL values).
+  int lines = kL;
+  TestDriver(double f_n, double fs, int line_count = kL) : lines(line_count) {
+    REQUIRE(hp.init(arena, lines, f_n, fs) == pm::Status::ok);
+  }
+  // One frame from segment velocities [m/s]: u_hp (lines values).
   void frame(const double* vbar, T* u_hp) {
-    T u[kL];
-    for (int i = 0; i < kL; ++i) u[i] = static_cast<T>(sqrt_r * vbar[i]);
-    hp.process(u, u_hp);
+    double u[pm::fdn::kMaxLines];
+    for (int i = 0; i < lines; ++i) u[i] = static_cast<double>(static_cast<T>(sqrt_r * vbar[i]));
+    pm::FrameDriveSink<T> sink{u_hp, lines};
+    hp.push(std::span<const double>(u, static_cast<std::size_t>(lines)), sink);
   }
   // Broadband segment velocities of rms about vrms.
   void noise_frame(double vrms, T* u_hp) {
-    double v[kL];
-    for (double& x : v) x = vrms * std::sqrt(3.0) * noise.next();
+    double v[pm::fdn::kMaxLines];
+    for (int i = 0; i < lines; ++i) v[i] = vrms * std::sqrt(3.0) * noise.next();
     frame(v, u_hp);
   }
 };
@@ -981,8 +989,9 @@ TEST_CASE("FdnTail input energy equals the high-passed drive's energy, bit-exact
 
 TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]") {
   for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    pm::FdnDriveHighpass<float> hp;
-    REQUIRE(hp.configure(1500.0, fs) == pm::Status::ok);
+    pm::HeapArena arena(pm::HighBandDrive<float>::required_bytes(kL));
+    pm::HighBandDrive<float> hp;
+    REQUIRE(hp.init(arena, kL, 1500.0, fs) == pm::Status::ok);
     for (int j = 1; j <= 100; ++j) {
       const double fr = 750.0 * j / 100.0;
       CHECK(20 * std::log10(hp.magnitude(fr)) <= -24.0 + 0.05);
@@ -1008,8 +1017,9 @@ TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]")
     }
     CHECK(10 * std::log10(out2 / in2) <= -20.0);
   }
-  pm::FdnDriveHighpass<double> bad;
-  CHECK(bad.configure(30000.0, 48000.0) == pm::Status::invalid_argument);
+  pm::HeapArena arena(pm::HighBandDrive<double>::required_bytes(kL));
+  pm::HighBandDrive<double> bad;
+  CHECK(bad.init(arena, kL, 30000.0, 48000.0) == pm::Status::invalid_argument);
 }
 
 TEST_CASE("FdnTail per-band decay matches T60 = 3 ln 10 / (pi eta f) within 10%", "[fdn]") {

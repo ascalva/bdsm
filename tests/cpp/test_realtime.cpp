@@ -22,6 +22,7 @@
 #include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/case_bank.hpp"
 #include "pm/assemblies/case_noise.hpp"
+#include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/control/control_layer.hpp"
@@ -438,51 +439,57 @@ TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sl
 // configure() is a design step, not audio-path code, but allocates nothing either.
 TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt][T5][fdn]") {
   const double fs = 48000.0;
-  pm::FdnTailParams p;
-  const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
-  pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap));
-  auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
-  REQUIRE(fdn->init(arena, cap, fs) == pm::Status::ok);
-  pm::FdnDriveHighpass<pm::sample_t> hp;
-  constexpr int kLines = pm::fdn::kLines, kBlock = 128;
-  std::vector<pm::sample_t> drive(static_cast<std::size_t>(kBlock) * kLines), out0(kBlock), out1(kBlock);
+  for (const int lines : {16, 32}) {
+    pm::FdnTailParams p;
+    p.lines = lines;
+    p.length_spread = lines == 32 ? 0.5 : 0.3;  // 32 primes near n fs / 32 need the wider spread
+    const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
+    pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap) +
+                        pm::HighBandDrive<pm::sample_t>::required_bytes(lines));
+    auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
+    REQUIRE(fdn->init(arena, cap, fs) == pm::Status::ok);
+    pm::HighBandDrive<pm::sample_t> hp;  // the bridge's high-pass, the one on the path
+    constexpr int kBlock = 128;
+    std::vector<pm::sample_t> drive(static_cast<std::size_t>(kBlock) * lines), out0(kBlock), out1(kBlock);
 
-  g_allocs = 0;
-  g_watch = true;
-  const pm::Status configured = fdn->configure(p);
-  const pm::Status hp_configured = hp.configure(p.board.modal_cutoff_hz, fs);
-  g_watch = false;
-  CHECK(g_allocs.load() == 0);
-  REQUIRE(configured == pm::Status::ok);
-  REQUIRE(hp_configured == pm::Status::ok);
+    g_allocs = 0;
+    g_watch = true;
+    const pm::Status configured = fdn->configure(p);
+    const pm::Status hp_configured = hp.init(arena, lines, p.board.modal_cutoff_hz, fs);
+    g_watch = false;
+    CHECK(g_allocs.load() == 0);
+    REQUIRE(configured == pm::Status::ok);
+    REQUIRE(hp_configured == pm::Status::ok);
+    CHECK(fdn->lines() == lines);
 
-  g_allocs = 0;
-  g_watch = true;
-  pm::FdnAudit audit;
-  double energy = 0.0;
-  for (int b = 0; b < 200; ++b) {
-    for (int n = 0; n < kBlock; ++n) {
-      pm::sample_t u[kLines];
-      for (int i = 0; i < kLines; ++i)
-        u[i] = static_cast<pm::sample_t>(1e-3 * std::sin(0.37 * (b * kBlock + n) + 1.3 * i));
-      hp.process(u, drive.data() + static_cast<std::ptrdiff_t>(n) * kLines);
+    g_allocs = 0;
+    g_watch = true;
+    pm::FdnAudit audit;
+    double energy = 0.0;
+    for (int b = 0; b < 200; ++b) {
+      for (int n = 0; n < kBlock; ++n) {
+        double u[pm::fdn::kMaxLines];
+        for (int i = 0; i < lines; ++i) u[i] = 1e-3 * std::sin(0.37 * (b * kBlock + n) + 1.3 * i);
+        pm::FrameDriveSink<pm::sample_t> sink{drive.data() + static_cast<std::ptrdiff_t>(n) * lines, lines};
+        hp.push(std::span<const double>(u, static_cast<std::size_t>(lines)), sink);
+      }
+      if (b % 4 == 0)
+        fdn->process_audited(drive.data(), out0.data(), out1.data(), kBlock, audit);
+      else if (b % 4 == 1)
+        fdn->process(nullptr, out0.data(), nullptr, kBlock);
+      else
+        fdn->process(drive.data(), out0.data(), out1.data(), kBlock);
+      pm::sample_t m[2];
+      fdn->step(drive.data(), m);
+      if (b % 50 == 0) energy += fdn->energy();
     }
-    if (b % 4 == 0)
-      fdn->process_audited(drive.data(), out0.data(), out1.data(), kBlock, audit);
-    else if (b % 4 == 1)
-      fdn->process(nullptr, out0.data(), nullptr, kBlock);
-    else
-      fdn->process(drive.data(), out0.data(), out1.data(), kBlock);
-    pm::sample_t m[2];
-    fdn->step(drive.data(), m);
-    if (b % 50 == 0) energy += fdn->energy();
+    fdn->clear();
+    hp.reset();
+    g_watch = false;
+    CHECK(g_allocs.load() == 0);
+    CHECK(audit.input > 0.0);
+    CHECK(energy > 0.0);
   }
-  fdn->clear();
-  hp.clear();
-  g_watch = false;
-  CHECK(g_allocs.load() == 0);
-  CHECK(audit.input > 0.0);
-  CHECK(energy > 0.0);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {

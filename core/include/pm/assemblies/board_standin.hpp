@@ -6,13 +6,13 @@
 // rocking weights, the high-band resistance per segment and axis, and the radiation weights
 // of two virtual mics. Every value is a placeholder until M10's FEM tables and calibration.
 //
-// Frame: x along the strings (agraffe to bridge), y across them from A0 toward C8, z = x cross
-// y the board normal. Vertical velocities (and the board's deflection w) are along z; the
-// horizontal axis of segment k is h_k = z cross s_k, s_k its mean string direction. In a grand
-// seen from the keyboard z points down, away from the lid: the hammers strike along -z, the
-// strings and the bridge caps are on the -z side of the board, and the default mics (z > 0)
-// sit under the board, where a baffled plate's field is the mirror of the field above with the
-// opposite sign (for M3, without a lid, only the output polarity depends on it).
+// Frame: the board frame of board_frame.hpp, stated there once: x along the strings (agraffe
+// to bridge), y across them from A0 toward C8, z = x cross y the board normal, pointing away
+// from the strings (down in a grand: the hammers push the strings along -z). Vertical
+// velocities and the deflection w are along +z; segment k's horizontal axis is h_k = z cross s_k.
+// The default mics (z > 0) sit under the board, where a baffled plate's field is the mirror of
+// the field above with the opposite sign (for M3, without a lid, only the output polarity
+// depends on it).
 //
 // Bridges (B16). Each key lands at the scale's point (x from its speaking length, y from its
 // key number) mapped linearly onto the plate margin_m inside the rim: the longest string at
@@ -25,11 +25,12 @@
 //   vertical  w_v(k, n) = (1/|G_k|) int_{G_k} phi_n ds                      (B17)
 //   rocking   w_h(k, n) = +(s_r l_k / |G_k|) int_{G_k} h_k . grad phi_n ds  (4.2)
 // G_k is the segment's polyline and l_k its bridge's lever arm (cap height + h / 2); the line
-// integrals are exact. The cap sits at normal coordinate zeta = -l_k (the strings' side), and
-// Kirchhoff kinematics moves a point at zeta in-plane by -zeta grad w, so the cap moves by
-// +l_k grad w. ADR-0002 4.2 writes -l_k grad w because its w is positive toward the cap.
+// integrals are exact. The cap sits at zeta = -l_k (the strings' side) and moves by +l_k grad w
+// (board_frame::kRockingSign). ADR-0002 4.2 writes -l_k grad w because its w points toward
+// the cap. standin_board.hpp turns a stand-in into the bridge's BoardDescription.
 //
-// High band (5.1, 5.3): R_v = 4 M / n on every segment, n the general orthotropic modal
+// High band (5.1, 5.3): R_v = 4 M / n (high_band_resistance_kg_s, the formula the bridge's
+// defaults use) on every segment, n the general orthotropic modal
 // density; R_h = R_v / kappa_hb with kappa_hb = s_r^2 l_k^2 k_h(f_N)^2 / 2, k_h the free
 // bending wavenumber along h_k at the modal cap f_N. The element (k_c, m_c, its design) is
 // the bridge's, not the board's.

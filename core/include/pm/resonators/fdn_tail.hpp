@@ -1,24 +1,29 @@
 #pragma once
-// FdnTail: the board's high band above its modal bank, a 16-line feedback delay network.
-// ADR-0002 5.5, 5.7 and 8.3 B21; DESIGN.md L224.
+// FdnTail: the board's high band above its modal bank, a feedback delay network of L = 16 or
+// 32 lines (FdnTailParams::lines). ADR-0002 5.5, 5.7 and 8.3 B21; DESIGN.md L224.
 //
 // Above f_N the board's modes overlap and the bank stops. The high-band element of each
 // bridge segment absorbs power R vbar^2 there (ADR-0002 5.5); this network carries that
 // energy as the diffuse field's reverberation and radiates it to two virtual microphones.
-// It is one-way: nothing flows back into the bridge.
+// It is one-way: nothing flows back into the bridge. The bridge drives one network: its 32
+// elements (16 segments x two axes, both driving the same board modes above f_N) one line
+// each, so L = 32 there (high_band_tail.hpp); 16 is the standalone default.
 //
-// Per sample, with o the 16 line outputs (the oldest samples), u the drive:
+// Per sample, with o the L line outputs (the oldest samples), u the drive:
 //
 //   x = L(o)            per-line loss filter: a gain g_i <= 1, then K first-order shelf
 //                       sections (DC gain 1, falling to alpha/beta at Nyquist)
-//   y = H x / 4         16 x 16 Sylvester Hadamard: orthogonal, ||y|| = ||x||
+//   y = s H x           L x L Sylvester Hadamard, s = 1/sqrt(L): 1/4 exactly for 16; for 32
+//                       the largest float (double) with 32 s^2 <= 1, so ||y|| <= ||x|| holds
+//                       for the stored scale and its shortfall (1 - L s^2) ||x||^2, at most a
+//                       few rounding units, is booked as dissipation
 //   w = y + u           one drive per line (an isometric injection)
 //   lines <- w          a value written now is read again m_i samples later
 //   mic_j = c_j . w     two taps; ||c_j|| = 1 by default, orthogonal, signs from the seed
 //
-// Delay. Line lengths are distinct primes spread around n fs / 16 whose sum is n fs to 2
-// samples, so the network's modal density is the board's asymptotic density n; a board
-// whose n fs no such set reaches is refused (invalid_argument).
+// Delay. Line lengths are distinct primes spread around n fs / L whose sum is n fs to 2
+// samples, so the network's modal density is the board's asymptotic density n, whatever L; a
+// board whose n fs no such set reaches is refused (invalid_argument).
 //
 // Loss. A field with loss factor eta decays at sigma(f) = pi eta f, T60 = 3 ln 10 / (pi eta
 // f) (the ADR's 2.2 / (eta f)). Line i of length m_i must then attenuate by
@@ -57,12 +62,15 @@
 // Each step, exactly in exact arithmetic,
 //
 //   E+ - E = T ||u||^2 + 2 T y . u - D,
-//   D = T sum_i [ (1 - g_i^2) o_i^2 + sum_k mu_ik (z_ik - (1 - b0_ik) x_ik)^2 ] >= 0,
+//   D = T sum_i [ (1 - g_i^2) o_i^2 + sum_k mu_ik (z_ik - (1 - b0_ik) x_ik)^2 ]
+//       + T (1 - L s^2) ||x||^2 >= 0,
 //
-// x_ik the input of section k. T ||u||^2 is the incident drive energy, the number the
-// bridge books (FdnTail::drive_energy, bit-exact). 2 T y . u is the drive's work against
-// the field already in the lines: it averages to zero for a broadband drive and is reported
-// on its own (FdnAudit::coupling).
+// x_ik the input of section k, x the vector entering the matrix. T ||u||^2 is the incident
+// drive energy, the number the bridge's high-pass books (FdnTail::drive_energy, bit-exact).
+// 2 T y . u is the drive's work against the field already in the lines: it averages to zero
+// for a broadband drive and is reported on its own (FdnAudit::coupling). Both are outside
+// work in a combined audit with the bridge: the bridge's cluster has already booked the
+// elements' whole absorbed energy as dissipated (the network is one-way).
 //
 // Memory: the delay lines come from an Arena sized at init (max_total_delay samples); every
 // other array is a fixed member. configure() designs the network (not on the audio thread,
@@ -97,9 +105,12 @@ struct FdnTailParams {
   /// row no longer help (or at kMaxSections), the best count found (fdn::choose_sections);
   /// fit_error() reports it.
   int sections = 0;
-  double length_spread = 0.3;  ///< line lengths spread over n fs / 16 (1 +- spread)
+  double length_spread = 0.3;  ///< line lengths spread over n fs / L (1 +- spread)
   std::uint64_t seed = 1;      ///< line-length jitter and order, microphone tap signs
   bool lossless = false;       ///< unit loss filters (energy-conservation tests)
+  /// Delay lines L: 16 or 32 (the Hadamard sizes the network takes). The bridge's network has
+  /// one line per high-band element, 32 for 16 segments on two axes (ADR-0002 5.7).
+  int lines = 16;
 };
 
 /// Energy terms over the steps of one process_audited call, added to the caller's totals [J].
@@ -114,8 +125,12 @@ struct FdnAudit {
 
 namespace fdn {
 
-inline constexpr int kLines = 16;
+inline constexpr int kLines = 16;     ///< the default line count
+inline constexpr int kMaxLines = 32;  ///< the most lines a network takes
 inline constexpr int kMics = 2;
+
+/// A line count the network takes: 16 or 32.
+[[nodiscard]] constexpr bool valid_line_count(int lines) noexcept { return lines == 16 || lines == 32; }
 inline constexpr int kMaxSections = 12;
 inline constexpr int kMinMeanLength = 32;  ///< samples per line on average, at least
 inline constexpr int kLengthSlack = 2;     ///< line_lengths' sum is the total to this many samples
@@ -148,14 +163,19 @@ ShelfCoeffs shelf_coeffs(double alpha, double beta) noexcept;
 void store_shelf(const ShelfCoeffs& sc, float& b0, float& b1, float& p) noexcept;
 void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexcept;
 
-/// Line lengths: distinct primes around total / 16 (1 +- spread, jittered and ordered by
-/// the seed) whose sum is total to within kLengthSlack samples (an odd total is missed by at
-/// least 1: sixteen odd primes have an even sum). invalid_argument if total < 16
-/// kMinMeanLength, spread outside [0, 0.9] or the search finds no such set among the primes
-/// of [0.8 (1 - spread), 1.2 (1 + spread) + 16 / mean] mean, mean = total / 16; ok is never
-/// returned with a sum further off. (Checked against an exhaustive search for totals
-/// 512-20000, spreads 0-0.9 and seeds 1-4: it refuses only where no such set exists.)
-Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLines]) noexcept;
+/// Line lengths: L = out.size() distinct primes (L 16 or 32) around total / L (1 +- spread,
+/// jittered and ordered by the seed) whose sum is total to within kLengthSlack samples (an odd
+/// total is missed by at least 1: an even number of odd primes has an even sum).
+/// invalid_argument for another L, if total < L kMinMeanLength, spread outside [0, 0.9] or
+/// the search finds no such set among the primes of [0.8 (1 - spread), 1.2 (1 + spread) +
+/// 16 / mean] mean, mean = total / L; ok is never returned with a sum further off. (For
+/// L = 16, checked against an exhaustive search for totals 512-20000, spreads 0-0.9 and seeds
+/// 1-4: it refuses only where no such set exists.)
+Status line_lengths(int total, double spread, std::uint64_t seed, std::span<int> out) noexcept;
+/// The 16-line set.
+inline Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLines]) noexcept {
+  return line_lengths(total, spread, seed, std::span<int>(out));
+}
 
 /// The per-pass target ln|H| = -c max(w, w_floor) (w in radians per sample).
 double loss_target(double c, double w_floor, double w) noexcept;
@@ -214,15 +234,36 @@ SectionChoice choose_sections(int k0, double tolerance, Fit&& fit, Keep&& keep) 
   }
 }
 
-/// Microphone tap j (0 or 1) of the default set: s_i H(r_j, i) / 4 with seeded signs s and
-/// two distinct Hadamard rows r_0, r_1, so the two taps are orthogonal with unit norm.
+/// Microphone tap j (0 or 1) of the default set for `lines` lines (16 or 32; taps[j][i] for
+/// i < lines): s_i H(r_j, i) / sqrt(lines) with seeded signs s and two distinct Hadamard rows
+/// r_0, r_1 (neither the all-ones row), so the two taps are orthogonal with unit norm. For 16
+/// lines the set the 16-line overload gives.
+void default_mic_taps(std::uint64_t seed, int lines, double (&taps)[kMics][kMaxLines]) noexcept;
+/// The 16-line set.
 void default_mic_taps(std::uint64_t seed, double (&taps)[kMics][kLines]) noexcept;
 
-/// 16-point fast Walsh-Hadamard transform in place (unnormalized: H v with entries +-1).
+/// The feedback's scale s for L lines: 1/4 for 16; for 32 the largest value of T with
+/// 32 s^2 <= 1 exactly (1/sqrt(32) rounded down where it rounds up), so the stored matrix
+/// s H never gains energy.
 template <class T>
-PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
-  for (int h = 1; h < kLines; h <<= 1) {
-    for (int i = 0; i < kLines; i += 2 * h) {
+[[nodiscard]] T hadamard_scale(int lines) noexcept {
+  if (lines == 16) return T(0.25);
+  T s = static_cast<T>(1.0 / std::sqrt(static_cast<double>(lines)));
+  // lines s^2 - 1 as one rounding of the exact value, whose sign it keeps.
+  const auto above = [lines](T x) {
+    const auto xd = static_cast<double>(x);
+    return std::fma(static_cast<double>(lines) * xd, xd, -1.0) > 0.0;
+  };
+  while (above(s)) s = std::nextafter(s, T(0));
+  return s;
+}
+
+/// Fast Walsh-Hadamard transform of n (a power of two) values in place (unnormalized: H v with
+/// entries +-1, Sylvester's order).
+template <class T>
+PM_ALWAYS_INLINE void fwht(T* v, int n) noexcept PM_NONBLOCKING {
+  for (int h = 1; h < n; h <<= 1) {
+    for (int i = 0; i < n; i += 2 * h) {
       for (int j = i; j < i + h; ++j) {
         const T a = v[j];
         const T b = v[j + h];
@@ -232,13 +273,19 @@ PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
     }
   }
 }
+/// The 16-point transform.
+template <class T>
+PM_ALWAYS_INLINE void fwht16(T* v) noexcept PM_NONBLOCKING {
+  fwht(v, kLines);
+}
 
 }  // namespace fdn
 
 template <class T>
 class FdnTail {
  public:
-  static constexpr int kLines = fdn::kLines;
+  static constexpr int kLines = fdn::kLines;  ///< the default line count (FdnTailParams::lines)
+  static constexpr int kMaxLines = fdn::kMaxLines;
   static constexpr int kMics = fdn::kMics;
   static constexpr int kMaxSections = fdn::kMaxSections;
 
@@ -286,22 +333,27 @@ class FdnTail {
   void clear() noexcept PM_NONBLOCKING {
     if (!initialized_) return;
     for (T& s : buf_) s = T(0);
-    for (int i = 0; i < kLines; ++i) pos_[i] = 0;
+    for (int i = 0; i < kMaxLines; ++i) pos_[i] = 0;
     for (int k = 0; k < kMaxSections; ++k)
-      for (int i = 0; i < kLines; ++i) z_[k][i] = T(0);
+      for (int i = 0; i < kMaxLines; ++i) z_[k][i] = T(0);
   }
 
-  /// One sample: u (kLines drives in sqrt(W), nullable for none), out (kMics, nullable).
+  /// One sample: u (lines() drives in sqrt(W), nullable for none), out (kMics, nullable).
   void step(const T* u, T* out) noexcept PM_NONBLOCKING {
     T m0 = T(0), m1 = T(0);
-    if (configured_) tick<false>(u, m0, m1, nullptr);
+    if (configured_) {
+      if (lines_ == fdn::kMaxLines)
+        tick<false, fdn::kMaxLines>(u, m0, m1, nullptr);
+      else
+        tick<false, fdn::kLines>(u, m0, m1, nullptr);
+    }
     if (out != nullptr) {
       out[0] = m0;
       out[1] = m1;
     }
   }
 
-  /// `frames` samples. drive: frames x kLines, interleaved by frame (nullable for none);
+  /// `frames` samples. drive: frames x lines(), interleaved by frame (nullable for none);
   /// out0, out1: one value per frame each (nullable). Bit-identical to `frames` step() calls.
   void process(const T* drive, T* out0, T* out1, int frames) noexcept PM_NONBLOCKING {
     run<false>(drive, out0, out1, frames, nullptr);
@@ -313,16 +365,21 @@ class FdnTail {
     run<true>(drive, out0, out1, frames, &audit);
   }
 
-  /// T ||u||^2 for one frame of kLines drives, summed in lane order in double. The bridge
-  /// books its high-passed drive with this function, so its number and the network's
-  /// FdnAudit::input agree to the bit.
-  static double drive_energy(const T* u, double dt) noexcept PM_NONBLOCKING {
+  /// T ||u||^2 for one frame of `lines` drives, summed in lane order in double as
+  /// s = fmadd(u_i, u_i, s), then times T: the sum HighBandDrive::last_energy and ModalBank's
+  /// element audit use, so the bridge's booked number and the network's FdnAudit::input agree
+  /// to the bit.
+  static double drive_energy(const T* u, int lines, double dt) noexcept PM_NONBLOCKING {
     double s = 0.0;
-    for (int i = 0; i < kLines; ++i) {
+    for (int i = 0; i < lines; ++i) {
       const double v = static_cast<double>(u[i]);
-      s += v * v;
+      s = fmadd(v, v, s);
     }
     return dt * s;
+  }
+  /// For a 16-line frame.
+  static double drive_energy(const T* u, double dt) noexcept PM_NONBLOCKING {
+    return drive_energy(u, kLines, dt);
   }
 
   /// Stored energy [J]: T (sum of squares over every line slot + section storages).
@@ -335,18 +392,24 @@ class FdnTail {
     }
     double sections = 0.0;
     for (int k = 0; k < sections_; ++k)
-      for (int i = 0; i < kLines; ++i) {
+      for (int i = 0; i < lines_; ++i) {
         const double z = static_cast<double>(z_[k][i]);
         sections += store_[k][i] * z * z;
       }
     return dt_ * (lines + sections);
   }
 
-  /// Replace microphone tap `mic` (kLines weights, applied to the line inputs w).
+  /// Replace microphone tap `mic` (lines() weights, applied to the line inputs w).
   void set_mic_taps(int mic, const double* taps) noexcept {
     if (mic < 0 || mic >= kMics || taps == nullptr) return;
-    for (int i = 0; i < kLines; ++i) mic_[mic][i] = static_cast<T>(taps[i]);
+    for (int i = 0; i < lines_; ++i) mic_[mic][i] = static_cast<T>(taps[i]);
   }
+  /// The network's line count L (FdnTailParams::lines once configured).
+  [[nodiscard]] int lines() const noexcept { return lines_; }
+  /// The feedback's stored scale s (fdn::hadamard_scale) and the energy share 1 - L s^2 it
+  /// loses per pass (0 for 16 lines), which the audit books as dissipation.
+  [[nodiscard]] double feedback_scale() const noexcept { return static_cast<double>(scale_); }
+  [[nodiscard]] double feedback_loss() const noexcept { return matrix_loss_; }
   [[nodiscard]] double mic_tap(int mic, int line) const noexcept {
     return static_cast<double>(mic_[mic][line]);
   }
@@ -379,35 +442,42 @@ class FdnTail {
  private:
   template <bool kAudit>
   void run(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept PM_NONBLOCKING {
+    if (lines_ == fdn::kMaxLines)
+      run_lines<kAudit, fdn::kMaxLines>(drive, out0, out1, frames, au);
+    else
+      run_lines<kAudit, fdn::kLines>(drive, out0, out1, frames, au);
+  }
+
+  template <bool kAudit, int L>
+  void run_lines(const T* drive, T* out0, T* out1, int frames, FdnAudit* au) noexcept PM_NONBLOCKING {
     for (int n = 0; n < frames; ++n) {
       T m0 = T(0), m1 = T(0);
       if (configured_)
-        tick<kAudit>(drive != nullptr ? drive + static_cast<std::ptrdiff_t>(n) * kLines : nullptr, m0, m1,
-                     au);
+        tick<kAudit, L>(drive != nullptr ? drive + static_cast<std::ptrdiff_t>(n) * L : nullptr, m0, m1, au);
       if (out0 != nullptr) out0[n] = m0;
       if (out1 != nullptr) out1[n] = m1;
     }
   }
 
-  template <bool kAudit>
+  template <bool kAudit, int L>
   PM_ALWAYS_INLINE void tick(const T* PM_RESTRICT u, T& m0, T& m1, FdnAudit* au) noexcept PM_NONBLOCKING {
-    alignas(kCacheLine) T x[kLines];
+    alignas(kCacheLine) T x[L];
     T* PM_RESTRICT buf = buf_.data();
-    for (int i = 0; i < kLines; ++i) x[i] = buf[off_[i] + pos_[i]];
+    for (int i = 0; i < L; ++i) x[i] = buf[off_[i] + pos_[i]];
 
     double diss = 0.0, gross = 0.0;
     if constexpr (kAudit) {
-      for (int i = 0; i < kLines; ++i) {
+      for (int i = 0; i < L; ++i) {
         const double o = static_cast<double>(x[i]);
         const double g = static_cast<double>(gain_[i]);
         diss += (1.0 - g * g) * (o * o);
         gross += o * o;
       }
     }
-    for (int i = 0; i < kLines; ++i) x[i] *= gain_[i];
+    for (int i = 0; i < L; ++i) x[i] *= gain_[i];
     for (int k = 0; k < sections_; ++k) {
       if constexpr (kAudit) {
-        for (int i = 0; i < kLines; ++i) {
+        for (int i = 0; i < L; ++i) {
           const double xi = static_cast<double>(x[i]);
           const double zi = static_cast<double>(z_[k][i]);
           const double d = zi - dc_[k][i] * xi;
@@ -415,27 +485,38 @@ class FdnTail {
           gross += xi * xi + store_[k][i] * zi * zi;
         }
       }
-      for (int i = 0; i < kLines; ++i) {
+      for (int i = 0; i < L; ++i) {
         const T y = fmadd(b0_[k][i], x[i], z_[k][i]);
         z_[k][i] = fmadd(p_[k][i], y, b1_[k][i] * x[i]);
         x[i] = y;
       }
       if constexpr (kAudit) {
-        for (int i = 0; i < kLines; ++i) {
+        for (int i = 0; i < L; ++i) {
           const double zi = static_cast<double>(z_[k][i]);
           gross += store_[k][i] * zi * zi;
         }
       }
     }
 
-    fdn::fwht16(x);
-    for (int i = 0; i < kLines; ++i) x[i] *= T(0.25);
+    if constexpr (kAudit) {
+      if (matrix_loss_ > 0.0) {  // the stored scale's shortfall from 1/sqrt(L)
+        double x2 = 0.0;
+        for (int i = 0; i < L; ++i) {
+          const double xi = static_cast<double>(x[i]);
+          x2 += xi * xi;
+        }
+        diss += matrix_loss_ * x2;
+      }
+    }
+    fdn::fwht(x, L);
+    const T s = scale_;
+    for (int i = 0; i < L; ++i) x[i] *= s;
 
     if constexpr (kAudit) {
       double in = 0.0, coup = 0.0;
       if (u != nullptr) {
-        in = drive_energy(u, dt_);
-        for (int i = 0; i < kLines; ++i) {
+        in = drive_energy(u, L, dt_);
+        for (int i = 0; i < L; ++i) {
           const double ui = static_cast<double>(u[i]);
           const double yi = static_cast<double>(x[i]);
           coup += yi * ui;
@@ -449,13 +530,13 @@ class FdnTail {
     }
 
     if (u != nullptr)
-      for (int i = 0; i < kLines; ++i) x[i] += u[i];
-    for (int i = 0; i < kLines; ++i) buf[off_[i] + pos_[i]] = x[i];
-    for (int i = 0; i < kLines; ++i) pos_[i] = pos_[i] + 1 == len_[i] ? 0 : pos_[i] + 1;
+      for (int i = 0; i < L; ++i) x[i] += u[i];
+    for (int i = 0; i < L; ++i) buf[off_[i] + pos_[i]] = x[i];
+    for (int i = 0; i < L; ++i) pos_[i] = pos_[i] + 1 == len_[i] ? 0 : pos_[i] + 1;
 
     // Taps in four interleaved partial sums (short dependency chains), then a fixed tree.
     T a0[4] = {T(0), T(0), T(0), T(0)}, a1[4] = {T(0), T(0), T(0), T(0)};
-    for (int i = 0; i < kLines; i += 4)
+    for (int i = 0; i < L; i += 4)
       for (int j = 0; j < 4; ++j) {
         a0[j] = fmadd(mic_[0][i + j], x[i + j], a0[j]);
         a1[j] = fmadd(mic_[1][i + j], x[i + j], a1[j]);
@@ -465,7 +546,7 @@ class FdnTail {
 
     if constexpr (kAudit) {
       double w2 = 0.0;
-      for (int i = 0; i < kLines; ++i) {
+      for (int i = 0; i < L; ++i) {
         const double wi = static_cast<double>(x[i]);
         w2 += wi * wi;
       }
@@ -477,6 +558,7 @@ class FdnTail {
   int capacity_ = 0;
   int total_ = 0;
   int sections_ = 0;
+  int lines_ = fdn::kLines;
   double fs_ = 0.0;
   double dt_ = 0.0;
   double fit_error_ = 0.0;
@@ -484,76 +566,31 @@ class FdnTail {
   bool configured_ = false;
   FdnTailParams params_{};
   double floor_hz_ = 0.0;
-  double eta_ = 0.0;  ///< loss factor the filters realize (0 when lossless)
+  double eta_ = 0.0;          ///< loss factor the filters realize (0 when lossless)
+  T scale_ = T(0.25);         ///< the feedback's s (fdn::hadamard_scale)
+  double matrix_loss_ = 0.0;  ///< 1 - L s^2 >= 0, exact for float s (0 for 16 lines)
 
-  alignas(kCacheLine) int len_[kLines] = {};
-  alignas(kCacheLine) int off_[kLines] = {};
-  alignas(kCacheLine) int pos_[kLines] = {};
-  alignas(kCacheLine) T gain_[kLines] = {};
-  alignas(kCacheLine) T b0_[kMaxSections][kLines] = {};
-  alignas(kCacheLine) T b1_[kMaxSections][kLines] = {};
-  alignas(kCacheLine) T p_[kMaxSections][kLines] = {};
-  alignas(kCacheLine) T z_[kMaxSections][kLines] = {};
-  alignas(kCacheLine) T mic_[kMics][kLines] = {};
+  alignas(kCacheLine) int len_[kMaxLines] = {};
+  alignas(kCacheLine) int off_[kMaxLines] = {};
+  alignas(kCacheLine) int pos_[kMaxLines] = {};
+  alignas(kCacheLine) T gain_[kMaxLines] = {};
+  alignas(kCacheLine) T b0_[kMaxSections][kMaxLines] = {};
+  alignas(kCacheLine) T b1_[kMaxSections][kMaxLines] = {};
+  alignas(kCacheLine) T p_[kMaxSections][kMaxLines] = {};
+  alignas(kCacheLine) T z_[kMaxSections][kMaxLines] = {};
+  alignas(kCacheLine) T mic_[kMics][kMaxLines] = {};
   // From the stored coefficients, in double: the section's storage weight P, its
   // dissipation weight mu and the DC state ratio 1 - b0 (energy and audit only).
-  double store_[kMaxSections][kLines] = {};
-  double mu_[kMaxSections][kLines] = {};
-  double dc_[kMaxSections][kLines] = {};
+  double store_[kMaxSections][kMaxLines] = {};
+  double mu_[kMaxSections][kMaxLines] = {};
+  double dc_[kMaxSections][kMaxLines] = {};
 };
 
-/// The drive's high-pass at f_N (ADR-0002 5.5, Q6(e)): a fourth-order Butterworth high-pass
-/// per lane (two biquads, transposed direct form II, bilinear with the corner prewarped),
-/// on kLanes drives at once. -24 dB at f_N / 2, -48 dB at f_N / 4. The bridge books the
-/// whole T u^2 of its elements as dissipation and feeds the network this filter's output;
-/// the in-band part leaves as heat.
-template <class T>
-class FdnDriveHighpass {
- public:
-  static constexpr int kLanes = fdn::kLines;
-
-  /// invalid_argument unless 0 < cutoff_hz < fs_hz / 2. Clears the state.
-  Status configure(double cutoff_hz, double fs_hz) noexcept;
-
-  void clear() noexcept PM_NONBLOCKING {
-    for (int s = 0; s < 2; ++s)
-      for (int i = 0; i < kLanes; ++i) {
-        z1_[s][i] = T(0);
-        z2_[s][i] = T(0);
-      }
-  }
-
-  /// One frame: kLanes inputs to kLanes outputs (may alias).
-  void process(const T* in, T* out) noexcept PM_NONBLOCKING {
-    alignas(kCacheLine) T x[kLanes];
-    for (int i = 0; i < kLanes; ++i) x[i] = in[i];
-    for (int s = 0; s < 2; ++s) {
-      const T b0 = c_[s][0], b1 = c_[s][1], b2 = c_[s][2], a1 = c_[s][3], a2 = c_[s][4];
-      for (int i = 0; i < kLanes; ++i) {
-        const T y = fmadd(b0, x[i], z1_[s][i]);
-        z1_[s][i] = fmadd(b1, x[i], fmadd(-a1, y, z2_[s][i]));
-        z2_[s][i] = fmadd(b2, x[i], -a2 * y);
-        x[i] = y;
-      }
-    }
-    for (int i = 0; i < kLanes; ++i) out[i] = x[i];
-  }
-
-  /// |H(e^{jw})| at f_hz from the stored coefficients.
-  [[nodiscard]] double magnitude(double f_hz) const noexcept;
-  [[nodiscard]] bool configured() const noexcept { return configured_; }
-
- private:
-  T c_[2][5] = {};  ///< per section: b0, b1, b2, a1, a2 (a0 = 1)
-  alignas(kCacheLine) T z1_[2][kLanes] = {};
-  alignas(kCacheLine) T z2_[2][kLanes] = {};
-  double fs_ = 0.0;
-  bool configured_ = false;
-};
+// The drive's high-pass at f_N (ADR-0002 5.5, Q6(e)) is the bridge's HighBandDrive
+// (assemblies/fdn_drive.hpp): one fourth-order Butterworth per element channel, whose output
+// this network takes as its drive. There is no second high-pass on the network's side.
 
 extern template class FdnTail<float>;
 extern template class FdnTail<double>;
-extern template class FdnDriveHighpass<float>;
-extern template class FdnDriveHighpass<double>;
 
 }  // namespace pm

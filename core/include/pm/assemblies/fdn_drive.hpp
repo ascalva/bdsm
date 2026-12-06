@@ -102,6 +102,36 @@ struct NullDriveSink {
 };
 static_assert(FdnDriveSink<NullDriveSink>);
 
+/// A sink that writes one sample's drives into a caller's array (channel c at out[c]): the
+/// frame a standalone FdnTail takes.
+template <class T>
+struct FrameDriveSink {
+  T* out = nullptr;
+  int channels = 0;
+  [[nodiscard]] int drive_channels() const noexcept { return channels; }
+  void add_drive(int channel, double value) noexcept PM_NONBLOCKING {
+    if (channel >= 0 && channel < channels) out[channel] = static_cast<T>(value);
+  }
+  void end_drive_sample() noexcept PM_NONBLOCKING {}
+};
+
+/// A sink that hands every drive to two sinks (the network and a recorder): the high-pass
+/// runs once per sample whatever listens to it.
+template <FdnDriveSink A, FdnDriveSink B>
+struct TeeDriveSink {
+  A* first = nullptr;
+  B* second = nullptr;
+  [[nodiscard]] int drive_channels() const noexcept { return first->drive_channels(); }
+  void add_drive(int channel, double value) noexcept PM_NONBLOCKING {
+    first->add_drive(channel, value);
+    second->add_drive(channel, value);
+  }
+  void end_drive_sample() noexcept PM_NONBLOCKING {
+    first->end_drive_sample();
+    second->end_drive_sample();
+  }
+};
+
 /// The high-pass between the elements' drives and the FDN (ADR-0002 5.5, Q6(e)): per channel a
 /// 4th-order Butterworth high-pass at f_N (two bilinear biquads, prewarped; -3 dB at f_N,
 /// -24 dB at f_N/2 and below by 24 dB per octave, within 0.02 dB of unity from 2 f_N), so the
@@ -157,6 +187,21 @@ class HighBandDrive {
   [[nodiscard]] int channels() const noexcept { return channels_; }
   [[nodiscard]] double cutoff_hz() const noexcept { return cutoff_hz_; }
 
+  /// |H(e^{jw})| at f_hz from the stored coefficients (in double).
+  [[nodiscard]] double magnitude(double f_hz) const noexcept {
+    const double w = 2.0 * std::numbers::pi * f_hz * T_;
+    const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
+    double m = 1.0;
+    for (const Biquad& b : sec_) {
+      const auto b0 = static_cast<double>(b.b0), b1 = static_cast<double>(b.b1), b2 = static_cast<double>(b.b2);
+      const auto a1 = static_cast<double>(b.a1), a2 = static_cast<double>(b.a2);
+      const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+      const double dr = 1.0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+      m *= std::sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
+    }
+    return m;
+  }
+
   /// Zero every channel's filter memory and the energy count.
   void reset() noexcept PM_NONBLOCKING {
     for (T& x : state_) x = T(0);
@@ -189,8 +234,9 @@ class HighBandDrive {
     sink.end_drive_sample();
   }
 
-  /// T sum_i y_i^2 of the last push (in channel order, fused as ModalBank's audit sums): the
-  /// energy handed to the FDN in that sample [J].
+  /// T sum_i y_i^2 of the last push (in channel order, fused as ModalBank's audit sums and
+  /// FdnTail::drive_energy): the energy handed to the FDN in that sample [J], equal to the
+  /// network's FdnAudit::input to the bit.
   [[nodiscard]] double last_energy() const noexcept { return last_energy_; }
 
  private:
