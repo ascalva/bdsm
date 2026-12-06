@@ -124,4 +124,50 @@ Status configure_cb_string(CBString<T>& str, const StringPhysics& s,
   return str.prepare();
 }
 
+/// Mode shape sin(n pi x) averaged over the span [x - h, x + h] (fractions of L, h = half the
+/// span): sin(n pi x) sin(n pi h) / (n pi h), or sin(n pi x) for h = 0.
+inline double span_averaged_weight(int n, double x, double h) noexcept {
+  const double a = n * std::numbers::pi;
+  if (!(h > 0.0)) return std::sin(a * x);
+  return std::sin(a * x) * std::sin(a * h) / (a * h);
+}
+
+/// Put interior port `port` of a configured string on a contact of width_m [m] centred at
+/// `position` (a fraction of L), such as a damper felt (ADR-0002 Q3): its modal weights become
+/// the mode shapes averaged over the span (span_averaged_weight) and psi the span's mean of x / L,
+/// which is `position`. Then prepare(). invalid_argument, changing nothing, for a port out of
+/// range, or unless the span lies inside the string (0 < position - h, position + h < 1, h =
+/// width_m / (2 L)) with width_m >= 0 finite.
+template <class T>
+Status set_span_port(CBString<T>& str, const StringPhysics& s, int port, double position,
+                     double width_m) noexcept {
+  if (port < 0 || port >= str.interior_ports() || !std::isfinite(position) || !(width_m >= 0.0) ||
+      !std::isfinite(width_m))
+    return Status::invalid_argument;
+  const double h = 0.5 * width_m / s.length_m;
+  if (!(position - h > 0.0) || !(position + h < 1.0)) return Status::invalid_argument;
+  ModalBank<T>& bank = str.bank();
+  for (int k = 0; k < bank.modes(); ++k) bank.set_weight(port, k, span_averaged_weight(k + 1, position, h));
+  str.set_psi(port, position);
+  return str.prepare();
+}
+
+/// Scale the weights of a loss element's port (a dashpot: CBString's) for the trapezoidal rule:
+/// w_n *= sqrt(1 + (T Omega_n / 2)^2), Omega_n the mode's mapped frequency sqrt(stiffness / mass).
+/// The pole-matched modes are exact alone, but a loss coupled through a port moves a pole at
+/// mapped frequency Omega in z as if scaled by 1 / (1 + (T Omega / 2)^2); the factor undoes that
+/// for the diagonal of the loss, as the per-mode loss's Delta Sigma_n (1 + (T Omega_n / 2)^2) does
+/// (ADR-0002 Q3). Damped T60 errors of the placeholder damper table against the exact damped string
+/// fall from up to 187% (partials 1-12 of the top octave) to at most 0.21% (1.13% over every
+/// partial; test_dampers.cpp, [decay]). The port's flow then is no physical velocity: use it for a
+/// loss element only. Call prepare() afterwards (the string's prepare() for a CBString).
+template <class T>
+void warp_compensate_port(ModalBank<T>& bank, int port) noexcept {
+  const double half_T = 0.5 * bank.step();
+  for (int n = 0; n < bank.modes(); ++n) {
+    const double x = half_T * std::sqrt(bank.stiffness(n) / bank.mass(n));
+    bank.set_weight(port, n, bank.weight(port, n) * std::sqrt(fmadd(x, x, 1.0)));
+  }
+}
+
 }  // namespace pm

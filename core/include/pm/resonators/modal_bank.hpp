@@ -524,6 +524,10 @@ class ModalBank {
   [[nodiscard]] double Y0(int p, int q) const noexcept {
     return Y0_[static_cast<std::size_t>(p) * static_cast<std::size_t>(p_) + static_cast<std::size_t>(q)];
   }
+  /// Row p of Y0 (ports() entries): Y0_row(p)[q] == Y0(p, q).
+  [[nodiscard]] const double* Y0_row(int p) const noexcept {
+    return Y0_.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(p_);
+  }
   [[nodiscard]] double weight(int p, int n) const noexcept {
     return static_cast<double>(w_[static_cast<std::size_t>(p)][static_cast<std::size_t>(n)]);
   }
@@ -532,6 +536,10 @@ class ModalBank {
   }
   [[nodiscard]] double mass(int n) const noexcept {
     return static_cast<double>(mass_[static_cast<std::size_t>(n)]);
+  }
+  /// Mapped stiffness m Omega^2 of mode n [N/m] (ModeCoeffs::stiffness, as stored).
+  [[nodiscard]] double stiffness(int n) const noexcept {
+    return static_cast<double>(stiff_[static_cast<std::size_t>(n)]);
   }
   /// Whole port rows (ports() entries each): flow_now, flow_free, flow_end and the external
   /// efforts of the current step.
