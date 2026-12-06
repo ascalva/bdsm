@@ -53,6 +53,80 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Host update service: commits that change G but not Z (A2 review fixes) — done on `m3/host-updates`, waiting for review
+
+- **Defects** (from the A2 verification; one root cause):
+  - A commit that changes a string's $G$ (and its interior $Y_0$) but not $Z_s$ left the junction
+    coupling stale. The service marked a host block changed only when one of its rows' $Z_H$
+    changed, and beyond that counted only the committed string's own ports as affected. But Yc's
+    entries between a string's ports and every port of its block are
+    $G_s w\,(\mathcal MY_H)\,w' G_{s'}$ (ADR-0001 3.5), so a new $G_s$ changes all of them. A moved
+    strike point (DESIGN.md Tier B: the interior weights and $\psi$) does exactly this, through
+    the commit hook or through `update_string_impedances`. With a junction on the block, the
+    moved string's contacts kept stale $W_c$ and $K_c$, which the solve reads every sample: T3
+    failed and the run left prepare()'s. A regression: at e9d7c69, `update_string_impedances`
+    rebuilt the effective admittance, the junction factor and every contact matrix.
+  - Without a junction, the same commit left the rows of the block's other contacts marked up to
+    date, so `contact_b` returned a stale stored entry between an open contact on the moved
+    string and an in-contact neighbour. The forces were unaffected (a contact's row is stored
+    once it can close), but the open contact's reported `ContactState` (`free_increment`,
+    `active`, documented to reproduce the force through `solve_contact`) differed from an eager
+    refresh's.
+- **Fix** (5a45260; `cluster.hpp`, `update_host_blocks`): a host block with a committed string is
+  marked changed for the solver blocks whether or not a $Z_H$ changed. Every port of the block is
+  then affected, which restores the invariant `refresh_solver_blocks` and `contact_b` rely on (now
+  stated in their comments): both ports of an entry Yc(p, q) that changed are affected. A junction
+  on the block refactors and $W$, $K$ are rebuilt; the block's contacts refresh their diagonals,
+  the active ones their rows, and the other rows go stale. The dampers, the lift and tension
+  change $Z_s$, so their blocks were marked anyway and their cost is unchanged. The cost falls on
+  commits that change no $Z_H$: a strike-point move now refreshes what a damper move refreshes,
+  and so does a commit that changes nothing (a damper staged to the state it has; 23 of the T3
+  test's 48 updates).
+- **Tests** (`tests/cpp/test_host_updates.cpp`, `[strike]`; ctest 212/212 in the dev preset,
+  pytest 318 passed and 2 skipped; the double preset 210/210, rtsan 210/210 and asan 210/210
+  with Homebrew LLVM, T4 at 300 scenes as the preset runs it):
+  - "a moved strike point refreshes the solver blocks as prepare() does": strings 5 to
+    $x = 0.5$, 0 to 0.21, 4 to 0.37 (with contacts) and 11 to 0.3 (none; on the junction's row),
+    each through the hook and through `update_string_impedances`, with and without the plate's
+    spring-damper on board row 5. $Z_s$ stays the same bit for bit and no row changes; then
+    hammer $s/2$ strikes at 4 m/s, the moved string's contact closing first or last. At ba3b61e,
+    with the junction: T3 $5.26\cdot10^{-8}$, $5.63\cdot10^{-11}$ and $2.41\cdot10^{-12}$, the run
+    leaving prepare()'s at step 4, 10 and 10 (max $|\Delta F|$ $2.3\cdot10^{-4}$ N). Now all 16
+    runs equal prepare()'s bit for bit over 4000 steps, T3 $\le 9.4\cdot10^{-16}$.
+  - "the reported contact state after strike-point moves equals an eager refresh's": 13 random
+    moves over 9000 steps with strikes in between, no junction, every field of `ContactState`
+    against `refresh_contact_blocks` after each update: 1559 differing reports at ba3b61e (the
+    first at step 46; the forces equal), 0 now; the Z-change control 0 at both.
+  - The T3 test now expects the junction to refactor at every update (each commits a board
+    string); 23 of its 48 updates change no row.
+  - The verifier's adversarial tests (not committed) pass: `update_string_impedances` against
+    prepare() T3 $7.56\cdot10^{-16}$ both, no differing step; its five G-only variants
+    $\le 1.0\cdot10^{-15}$; reported-state differences 0; its host-table and layout-run checks
+    unchanged.
+- **Benchmarks** (`bench/bench_host_updates.cpp`, M2 Pro, Release; before = ba3b61e with the same
+  benchmark file, interleaved, min / median of 10): the new `BM_StrikeMove<float>/contacts` moves
+  one vertical string's strike point through the hook (the string's re-prepare timed), applied at
+  once: with the contacts 0.72 / 0.75 → 2.82 / 2.84 µs (the 159 contacts on the board's block
+  refresh their diagonals; before, only the moved string's did), without 0.217 / 0.225 → 0.216 /
+  0.220 µs. Unchanged within noise: `BM_HostUpdateCompat<float>/1` 3.50 / 3.62 → 3.48 / 3.49 µs
+  and `/0` 0.785 / 0.804 → 0.776 / 0.787 µs; `BM_PedalLift<float>/1` 9.70 / 10.10 → 9.73 /
+  9.99 µs and `/0` 6.92 / 7.21 → 6.92 / 7.14 µs; `BM_PedalLiftCompat<float>/1` 10.79 / 11.03 →
+  10.78 / 10.98 µs; `BM_HostUpdateRows<float>/32/1/1` 0.198 / 0.207 → 0.197 / 0.199 µs; per
+  sample, `BM_StringKey/1/0` 9.56 / 9.80 → 9.50 / 9.88 µs.
+- **Open:**
+  - A commit that changes $G$ but no $Z_H$ could keep the diagonals of the block's other
+    contacts: only their entries with the moved string's contacts change, so marking their rows
+    stale would do (near the 0.72 µs measured before the fix, instead of 2.8 µs, per
+    strike-point move at piano scale). Not done: the refresh runs once per update however many
+    strings it commits (strike position is Tier B, so an automated offset moves every key at a
+    tick), 2.8 µs is 0.4% of a 32-sample tick at 48 kHz, and one rule for every commit is
+    simpler to verify.
+  - `HostScale` in `bench_host_updates.cpp` registers a hammer port per contact, so its 318-port
+    capacity holds 159 contacts, not the 230 its comment and the A2 entry below state; the A2
+    numbers "with the contacts" are for 159 contacts.
+- **Renders:** none. The per-sample arithmetic is unchanged; only commits that change $G$ but no
+  $Z_H$, which no current client makes, behave differently.
+
 ### Host update service (ADR-0002 step A2) — done on `m3/host-updates`, waiting for review
 
 - **Built** (`core/include/pm/junctions/cluster.hpp`, new `host_update.hpp`):
