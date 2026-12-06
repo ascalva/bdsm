@@ -55,6 +55,44 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — on branch m3/dampers, waiting for review
+
+- **Defect** (from the A3 verification): A3's new `RunSlot::engaged` in `cluster.hpp` moved the
+  trailing-comment alignment of the unchanged line above it, `RunSlot::ports`: the pinned
+  clang-format (the 23.1.5 wheel of pyproject's dev group, `AlignTrailingComments`) wants
+  `int ports = 1;    //`. CI's lint step runs that wheel with `--dry-run --Werror` on every tracked
+  C++ file, whole, so it failed on that line (`cluster.hpp:1004` at 9ac79ac). A3 had checked only
+  the lines it changed; Homebrew clang-format 23.1.6 flags the same line. The step was red before
+  A3 too: A2's merge (c133816) left 87 violations, 24 in `cluster.hpp` and 63 in four files A3
+  does not touch (Open); at efb37e1, just before that merge, it was clean. At 9ac79ac it reports
+  88. The CI status table (at 328099d, M0-M2) and the M3 status line (green at ae2c25d) predate A2.
+- **Fix** (c9f37f6, `cluster.hpp`): the file formatted whole with the pinned wheel, which clears
+  A3's line and A2's 24 (lines over 110 columns broken, trailing comments and two pointer tables
+  aligned). Whitespace only: with spaces, tabs and newlines removed the file is byte-identical to
+  9ac79ac's, and `bench/bench_dampers.cpp` compiled with the dev preset's flags (-O2 -g -DNDEBUG)
+  against either header gives a byte-identical `__text` section.
+- **Regression guard** (c9f37f6, `tests/python/test_clang_format.py`): pytest runs CI's check, the
+  same wheel (`clang_format.get_executable`) with `--dry-run --Werror` on the files
+  `git ls-files '*.cpp' '*.hpp'` lists, whole, in 0.7 s. It fails on any violation outside a table
+  of A2's four files with their counts at c8cc3ba; a count may only fall, and a file that is clean
+  must leave the table.
+- **Tests:** the guard alone, at 9ac79ac, fails on `cluster.hpp` lines 517, 1004 (A3's), 1038, ...,
+  3060 (25 violations). With the fix it passes; with only `RunSlot::ports`' old alignment put back
+  it fails on line 1005 alone; a lowered count, a clean file left in the table and a listed file
+  dropped from it each fail. dev ctest 273/273; pytest 530 passed and 2 skipped; double 271/271;
+  rtsan (Homebrew clang 23.1.6, `-DPM_WERROR=ON`, no warning) 271/271; asan (Homebrew clang
+  23.1.6, ASan + UBSan, T4 at 300 scenes) 271/271 in 725 s. ruff check and ruff format --check
+  pass. CI's clang-format step now reports 63 violations, all in the table's four files.
+- **Benchmarks:** none; no DSP change (the object code above is unchanged).
+- **Open:**
+  - CI's lint job stays red on A2's 63 violations: `test_host_updates.cpp` 34,
+    `bench_host_updates.cpp` 12, `host_update.hpp` 11, `test_realtime.cpp` 6. Formatting them is
+    whitespace only (`uv run --only-group dev clang-format -i` on the four, then delete the test's
+    table); say if you want it on this branch. m3/wire edits `test_realtime.cpp` too;
+    `git merge-file` merges its version with the formatted one without a conflict.
+  - The guard runs CI's lint check in `uv run pytest`, which CLAUDE.md runs before every commit.
+    Say if you would rather keep it in CI's lint job only (then delete the test).
+
 ### Dampers: the test harness under -Wfunction-effects (A3 review fix) — on branch m3/dampers, waiting for review
 
 - **Defect** (from the A3 verification): `tests/cpp/test_dampers.cpp` did not compile with `-Werror`
