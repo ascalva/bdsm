@@ -551,9 +551,10 @@ class FdnDriveHighpass {
   bool configured_ = false;
 };
 
-extern template class FdnTail<float>;
-extern template class FdnTail<double>;
-extern template class FdnDriveHighpass<float>;
-extern template class FdnDriveHighpass<double>;
+// No `extern template` declarations here: with them, clang emits these classes' inline
+// members as available_externally in every including file, EliminateAvailableExternally turns
+// them into declarations that keep the sanitize_realtime attribute, and LLVM 20's
+// RealtimeSanitizerPass then crashes on a declaration (CI's rtsan jobs, clang-20, since
+// efb37e1). fdn_tail.cpp still instantiates FdnTail and FdnDriveHighpass for float and double.
 
 }  // namespace pm
