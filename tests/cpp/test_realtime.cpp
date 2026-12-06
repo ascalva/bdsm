@@ -20,6 +20,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/case_bank.hpp"
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
@@ -490,6 +491,46 @@ TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt]
     CHECK(audit.input > 0.0);
     CHECK(energy > 0.0);
   }
+}
+
+TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FDN, mics, audit",
+          "[rt][T5][wire]") {
+  const double fs = 48000.0;
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+  pm::HeapArena arena(pm::BridgeKey<pm::sample_t>::required_bytes(spec) +
+                      pm::FdnDriveBuffer::required_bytes(32, 64));
+  auto key = std::make_unique<pm::BridgeKey<pm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  REQUIRE(key->tail().ready());
+  pm::FdnDriveBuffer buf;
+  REQUIRE(buf.init(arena, 32, 64) == pm::Status::ok);
+  constexpr int kBlock = 64;
+  std::vector<float> l(kBlock), r(kBlock), rad0(kBlock), fdn1(kBlock), vol(kBlock);
+  std::vector<double> bal(kBlock), energy(kBlock);
+  pm::BridgeKeyTelemetry tel;
+  tel.drive = &buf;
+  tel.radiation[0] = rad0.data();
+  tel.fdn[1] = fdn1.data();
+  tel.volume = vol.data();
+  tel.balance_error = bal.data();
+  tel.fdn_energy = energy.data();
+
+  g_allocs = 0;
+  g_watch = true;
+  bool struck = key->strike_velocity(100.0);
+  for (int b = 0; b < 40; ++b) {
+    buf.rewind();
+    if (b % 3 == 0)
+      key->process<true>(l.data(), r.data(), kBlock, &tel);
+    else
+      key->process(l.data(), r.data(), kBlock, b % 2 == 0 ? &tel : nullptr);
+    if (b == 20) struck = struck && key->strike_velocity(60.0);
+  }
+  key->process(l.data(), kBlock);
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(struck);
+  CHECK(key->fdn_energy() > 0.0);
 }
 
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {

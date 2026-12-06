@@ -87,11 +87,23 @@ class SyntheticBoard {
   [[nodiscard]] double mass_kg() const noexcept { return mass_kg_; }
   /// The general orthotropic modal density n [1/Hz] (ADR-0002 5.1): R_v = 4 M / n.
   [[nodiscard]] double modal_density_per_hz() const noexcept { return density_; }
+  /// Mode n's half-wave counts (i along x, j along y): phi_n = sin(i pi x / a) sin(j pi y / b).
+  [[nodiscard]] int mode_i(int n) const noexcept { return mi_[static_cast<std::size_t>(n)]; }
+  [[nodiscard]] int mode_j(int n) const noexcept { return mj_[static_cast<std::size_t>(n)]; }
+  /// Sample point q (0 <= q < samples_per_segment) of segment k's arc, where the line averages
+  /// are taken [m].
+  [[nodiscard]] double sample_x(int k, int q) const noexcept {
+    return sx_[static_cast<std::size_t>(k * spec_.samples_per_segment + q)];
+  }
+  [[nodiscard]] double sample_y(int k, int q) const noexcept {
+    return sy_[static_cast<std::size_t>(k * spec_.samples_per_segment + q)];
+  }
 
  private:
   SyntheticBoardSpec spec_;
   int modes_ = 0;
-  std::span<double> freq_, decay_, mass_, wv_, wh_, vol_, kappa_;
+  std::span<double> freq_, decay_, mass_, wv_, wh_, vol_, kappa_, sx_, sy_;
+  std::span<int> mi_, mj_;
   double density_ = 0.0;
   int first_note_[SyntheticBoardSpec::kMaxSegments + 1] = {};  // segment k carries [first_k, first_k+1)
   int note_segment_[kHighNote - kLowNote + 1] = {};             // the description's key map

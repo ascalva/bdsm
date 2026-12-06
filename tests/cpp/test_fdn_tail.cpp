@@ -131,15 +131,15 @@ double measured_t60(pm::FdnTail<double>& fdn, double fc) {
   fdn.clear();
   const double fs = fdn.fs();
   int m_max = 0;
-  for (int i = 0; i < kL; ++i) m_max = std::max(m_max, fdn.line_length(i));
+  for (int i = 0; i < fdn.lines(); ++i) m_max = std::max(m_max, fdn.line_length(i));
   const double t60 = fdn.target_t60(fc);
   const int on = std::max(static_cast<int>(4 * t60 * fs), 8 * m_max);
   std::vector<Bandpass4> bp;
-  for (int i = 0; i < kL; ++i) bp.emplace_back(fc, 8.0, fs);
+  for (int i = 0; i < fdn.lines(); ++i) bp.emplace_back(fc, 8.0, fs);
   Noise nz{0xfdu + static_cast<std::uint64_t>(fc)};
-  double u[kL];
+  double u[pm::fdn::kMaxLines] = {};
   for (int n = 0; n < on; ++n) {
-    for (int i = 0; i < kL; ++i) u[i] = bp[static_cast<std::size_t>(i)](nz.next());
+    for (int i = 0; i < fdn.lines(); ++i) u[i] = bp[static_cast<std::size_t>(i)](nz.next());
     fdn.step(u, nullptr);
   }
   const int hop = 4;
@@ -147,7 +147,7 @@ double measured_t60(pm::FdnTail<double>& fdn, double fc) {
   std::vector<double> e;
   for (int n = 0; n < off; ++n) {
     if (n % hop == 0) e.push_back(fdn.energy());
-    for (int i = 0; i < kL; ++i) u[i] = bp[static_cast<std::size_t>(i)](0.0);  // the filters ring out
+    for (int i = 0; i < fdn.lines(); ++i) u[i] = bp[static_cast<std::size_t>(i)](0.0);  // the filters ring out
     fdn.step(u, nullptr);
   }
   return t60_from_energy(e, hop, fs, -10.0, -60.0);
@@ -1171,4 +1171,190 @@ TEST_CASE("FdnTail measurements", "[.][fdn-measure]") {
     }
     std::printf("1 s of a %.0f Hz tone on every line: coupling / input %+.4f\n", ft, au.coupling / au.input);
   }
+}
+
+// ---------------------------------------------------------------------------------------
+// 32 lines: the bridge's network, one line per high-band element (ADR-0002 5.7)
+
+namespace {
+
+/// The bridge's network: 32 lines on the stand-in's density (n 0.1617) with BridgeKey's spread.
+pm::FdnTailParams params32() {
+  pm::FdnTailParams p;
+  p.lines = 32;
+  p.length_spread = 0.5;
+  p.board.modal_density_per_hz = 0.1617;
+  return p;
+}
+
+}  // namespace
+
+TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, the scale", "[fdn][fdn32]") {
+  // Every total from 4200 to 20000 (step 37) at spread 0.5 and seeds 1-3 has a set within 2
+  // samples; 16 and 32 are the only counts.
+  int refused = 0, wrong = 0, tried = 0;
+  for (int total = 4200; total <= 20000; total += 37)
+    for (std::uint64_t seed = 1; seed <= 3; ++seed) {
+      int m[32] = {};
+      ++tried;
+      if (pm::fdn::line_lengths(total, 0.5, seed, std::span<int>(m, 32)) != pm::Status::ok) {
+        ++refused;
+        continue;
+      }
+      int sum = 0;
+      for (int i = 0; i < 32; ++i) {
+        sum += m[i];
+        for (int j = 0; j < i; ++j) wrong += m[i] == m[j] ? 1 : 0;
+      }
+      wrong += std::abs(sum - total) > pm::fdn::kLengthSlack ? 1 : 0;
+    }
+  INFO(tried << " sets tried");
+  CHECK(refused == 0);
+  CHECK(wrong == 0);
+  int m24[24] = {};
+  CHECK(pm::fdn::line_lengths(7763, 0.5, 1, std::span<int>(m24, 24)) == pm::Status::invalid_argument);
+  int m32[32] = {};
+  CHECK(pm::fdn::line_lengths(32 * 31, 0.5, 1, std::span<int>(m32, 32)) == pm::Status::invalid_argument);
+  // The feedback's scale: 32 s^2 <= 1 exactly, and the next value up would exceed it.
+  const float sf = pm::fdn::hadamard_scale<float>(32);
+  const double sd = pm::fdn::hadamard_scale<double>(32);
+  CHECK(std::fma(32.0 * sf, static_cast<double>(sf), -1.0) <= 0.0);
+  const float sf_up = std::nextafter(sf, 1.0f);
+  CHECK(std::fma(32.0 * sf_up, static_cast<double>(sf_up), -1.0) > 0.0);
+  CHECK(std::fma(32.0 * sd, sd, -1.0) <= 0.0);
+  CHECK(std::fabs(sd * std::sqrt(32.0) - 1.0) < 1e-15);
+  CHECK(pm::fdn::hadamard_scale<float>(16) == 0.25f);
+  // The default taps: orthogonal and of unit norm on 32 lines.
+  double taps[2][32];
+  pm::fdn::default_mic_taps(5, 32, taps);
+  double n0 = 0, n1 = 0, dot = 0;
+  for (int i = 0; i < 32; ++i) {
+    n0 += taps[0][i] * taps[0][i];
+    n1 += taps[1][i] * taps[1][i];
+    dot += taps[0][i] * taps[1][i];
+  }
+  CHECK(std::fabs(n0 - 1.0) < 1e-15);
+  CHECK(std::fabs(n1 - 1.0) < 1e-15);
+  CHECK(std::fabs(dot) < 1e-15);
+  // The stand-in's network at 44.1, 48 and 96 kHz.
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    OwnedFdn<float> o(params32(), fs);
+    CHECK(o.fdn->lines() == 32);
+    CHECK(std::abs(o.fdn->total_delay() - static_cast<int>(std::lround(0.1617 * fs))) <= 2);
+    CHECK(o.fdn->feedback_loss() >= 0.0);
+    CHECK(o.fdn->feedback_loss() < 1e-6);
+  }
+}
+
+TEST_CASE("FdnTail 32 lines: lossless energy and the per-step balance", "[fdn][fdn32]") {
+  // Lossless: the stored energy changes per step only by rounding and the stored scale's
+  // shortfall (1 - 32 s^2 per pass, booked as dissipation): over 200k steps it can only fall,
+  // by at most that per pass. Driven and lossy: every audited step closes to 64 rounding units.
+  auto lossless = [](auto tag) {
+    using T = decltype(tag);
+    pm::FdnTailParams p = params32();
+    p.lossless = true;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    Noise nz{7};
+    T u[32];
+    for (int n = 0; n < 4000; ++n) {
+      for (T& x : u) x = static_cast<T>(nz.next());
+      f.step(u, nullptr);
+    }
+    const double e0 = f.energy();
+    double worst = 0.0;
+    for (int n = 0; n < 2000; ++n) {
+      const double before = f.energy();
+      pm::FdnAudit au;
+      f.process_audited(nullptr, nullptr, nullptr, 1, au);
+      CHECK(au.dissipated >= 0.0);
+      worst = std::max(worst, rounding_units<T>((f.energy() - before) + au.dissipated, au.gross, before));
+    }
+    for (int n = 2000; n < 200000; n += 1000) f.process(nullptr, nullptr, nullptr, 1000);
+    const double passes = 200000.0 * 32.0 / f.total_delay();
+    const double change = (f.energy() - e0) / e0;
+    std::printf("[fdn] 32 lines lossless (%s): relative change %.2e over 200k steps (%.0f passes, scale shortfall %.2e "
+                "per pass); worst step %.1f rounding units\n",
+                sizeof(T) == 4 ? "float" : "double", change, passes, f.feedback_loss(), worst);
+    INFO("relative change " << change << ", feedback loss " << f.feedback_loss() << " per pass, " << passes
+                            << " passes; worst step residual " << worst << " rounding units");
+    CHECK(change <= 64.0 * std::numeric_limits<T>::epsilon());
+    CHECK(change >= -(passes * f.feedback_loss() + 1e-5));
+    CHECK(worst <= 64.0);
+  };
+  lossless(double{});
+  lossless(float{});
+  auto driven = [](auto tag) {
+    using T = decltype(tag);
+    const pm::FdnTailParams p = params32();
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0, 32);
+    T u[32];
+    double worst = 0.0;
+    for (int n = 0; n < 30000; ++n) {
+      const bool on = n < 20000;
+      if (on) drv.noise_frame(1e-3, u);
+      const double before = f.energy();
+      pm::FdnAudit au;
+      f.process_audited(on ? u : nullptr, nullptr, nullptr, 1, au);
+      const double resid = (f.energy() - before) - (au.input + au.coupling - au.dissipated);
+      worst = std::max(worst, rounding_units<T>(resid, au.gross, before));
+      CHECK(au.dissipated >= 0.0);
+    }
+    INFO("worst residual " << worst << " rounding units");
+    CHECK(worst <= 64.0);
+  };
+  driven(double{});
+  driven(float{});
+}
+
+TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; decay, blocks, seeds",
+          "[fdn][fdn32]") {
+  const pm::FdnTailParams p = params32();
+  {
+    OwnedFdn<float> o(p, 48000.0);
+    TestDriver<float> drv(p.board.modal_cutoff_hz, 48000.0, 32);
+    double booked = 0.0;
+    pm::FdnAudit au;
+    for (int n = 0; n < 4096; ++n) {
+      float u[32];
+      drv.noise_frame(2e-3, u);
+      booked += drv.hp.last_energy();  // the bridge's number for this frame
+      CHECK(pm::FdnTail<float>::drive_energy(u, 32, 1.0 / 48000.0) == drv.hp.last_energy());
+      o.fdn->process_audited(u, nullptr, nullptr, 1, au);
+    }
+    CHECK(au.input == booked);
+  }
+  {
+    OwnedFdn<double> o(p, 48000.0);
+    for (const double fc : {1500.0, 2000.0, 3000.0, 4000.0, 6000.0}) {
+      const double t60 = measured_t60(*o.fdn, fc), want = o.fdn->target_t60(fc);
+      INFO("fc " << fc << " T60 " << t60 << " target " << want);
+      CHECK(std::fabs(t60 / want - 1.0) <= 0.10);
+    }
+  }
+  const int frames = 4096;
+  std::vector<float> drive(static_cast<std::size_t>(frames) * 32);
+  {
+    TestDriver<float> drv(1500.0, 48000.0, 32);
+    for (int n = 0; n < frames; ++n) drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * 32);
+  }
+  auto render = [&](int block, std::uint64_t seed) {
+    pm::FdnTailParams q = p;
+    q.seed = seed;
+    OwnedFdn<float> o(q, 48000.0);
+    std::vector<float> out(2 * static_cast<std::size_t>(frames));
+    for (int at = 0; at < frames; at += block) {
+      const int len = std::min(block, frames - at);
+      o.fdn->process(drive.data() + static_cast<std::ptrdiff_t>(at) * 32, out.data() + at, out.data() + frames + at,
+                     len);
+    }
+    return out;
+  };
+  const std::vector<float> ref = render(frames, 1);
+  for (const int bs : {1, 7, 32, 128, 1000}) CHECK(render(bs, 1) == ref);
+  CHECK(render(64, 1) == ref);
+  CHECK(render(64, 2) != ref);
 }

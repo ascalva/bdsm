@@ -17,6 +17,7 @@
 #include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/la/dense.hpp"
@@ -576,6 +577,19 @@ struct Board {
   }
 };
 
+/// The board stand-in (BridgeKey's default board) with rocking scale s_r, as Board.
+struct StandinTestBoard {
+  pm::HeapArena arena{1 << 23};
+  pm::StandinBoard sb;
+  pm::TwoAxisBridge<double> br;
+  explicit StandinTestBoard(double rocking) {
+    pm::BoardStandinSpec spec = pm::default_board_standin();
+    spec.bridges.rocking_scale = rocking;
+    REQUIRE(sb.init(arena, spec) == pm::Status::ok);
+    REQUIRE(br.init(arena, sb.description(), kFs) == pm::Status::ok);
+  }
+};
+
 /// Largest |volume velocity| over n steps.
 double run_volume(HandKey& hk, const pm::TwoAxisBridge<double>& br, int n) {
   double peak = 0.0;
@@ -588,8 +602,10 @@ double run_volume(HandKey& hk, const pm::TwoAxisBridge<double>& br, int n) {
 
 }  // namespace
 
-TEST_CASE("rocking leaves no exact dark mode: the horizontal polarization reaches the board",
-          "[bridge][dark]") {
+namespace {
+
+template <class B>
+void dark_mode_case(const char* name) {
   // One C4 string, detune 0, no strike: both polarizations start in their fundamental, in M2's
   // dark combination -w y_v + y_h (w = sqrt 0.1): on one shared row it exerts no net force.
   pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
@@ -602,33 +618,33 @@ TEST_CASE("rocking leaves no exact dark mode: the horizontal polarization reache
     hk.cl.sync_boundaries();
   };
   const int n = static_cast<int>(0.2 * kFs);
-  Board shared_board(0.0);  // M2's shared degree of freedom: both polarizations on v_k
+  B shared_board(0.0);  // M2's shared degree of freedom: both polarizations on v_k
   const int k = shared_board.sb.segment_of_note(60);
   HandKey shared(shared_board.br.board(), k, k, w, ks);
   start(shared, -w, 1.0);
   const double dark = run_volume(shared, shared_board.br, n);
-  Board rock_board(1.0);  // two axes with rocking
+  B rock_board(1.0);  // two axes with rocking
   HandKey two_axis(rock_board.br.board(), rock_board.br.vertical_port(k), rock_board.br.horizontal_port(k),
                    1.0, ks);
   start(two_axis, -w, 1.0);
   const double lit = run_volume(two_axis, rock_board.br, n);
-  Board ref_board(1.0);  // the vertical alone, the same energy
+  B ref_board(1.0);  // the vertical alone, the same energy
   HandKey ref(ref_board.br.board(), ref_board.br.vertical_port(k), ref_board.br.horizontal_port(k), 1.0, ks);
   start(ref, std::sqrt(1.0 + w * w), 0.0);
   const double vertical = run_volume(ref, ref_board.br, n);
   std::printf(
-      "[bridge] dark combination, peak volume velocity vs the vertical alone: shared row %.1f dB, two axes "
+      "[bridge] %s: dark combination, peak volume velocity vs the vertical alone: shared row %.1f dB, two axes "
       "with rocking %.1f dB\n",
-      20.0 * std::log10(std::max(dark, 1e-300) / vertical), 20.0 * std::log10(lit / vertical));
+      name, 20.0 * std::log10(std::max(dark, 1e-300) / vertical), 20.0 * std::log10(lit / vertical));
   CHECK(dark <= 1e-10 * vertical);  // exactly dark up to rounding
   CHECK(lit >= 1e-4 * vertical);    // above -80 dB: no dark mode
 }
 
-TEST_CASE("with zero rocking weights the vertical output is bit-identical to a vertical-only bridge",
-          "[bridge][regression]") {
+template <class B>
+void bit_identity_case() {
   pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
   ks.polarization_detune_cents = 0.0;
-  Board two(0.0);  // 32 ports, horizontal rows with zero weights
+  B two(0.0);  // 32 ports, horizontal rows with zero weights
   const int k = two.sb.segment_of_note(60);
   const pm::BoardDescription d = two.sb.description();
   // A vertical-only bank: the same modes and vertical weights on 16 ports.
@@ -654,6 +670,20 @@ TEST_CASE("with zero rocking weights the vertical output is bit-identical to a v
   }
   CHECK(differ == 0);
   CHECK(two.br.board().flow_end(two.br.horizontal_port(k)) == 0.0);
+}
+
+}  // namespace
+
+TEST_CASE("rocking leaves no exact dark mode: the horizontal polarization reaches the board",
+          "[bridge][dark]") {
+  dark_mode_case<Board>("draft geometry");
+  dark_mode_case<StandinTestBoard>("stand-in");
+}
+
+TEST_CASE("with zero rocking weights the vertical output is bit-identical to a vertical-only bridge",
+          "[bridge][regression]") {
+  SECTION("the draft geometry") { bit_identity_case<Board>(); }
+  SECTION("the stand-in") { bit_identity_case<StandinTestBoard>(); }
 }
 
 TEST_CASE("the FDN drive buffer is a drive sink: channels by element, frames by sample", "[bridge][fdn]") {
