@@ -343,6 +343,7 @@ BAD = {
         "events", [{"time_s": 0, "type": "note_on", "velocity": 9}]
     ),
     "piano note_off without note": _with("events", [{"time_s": 0, "type": "note_off"}]),
+    "piano speed_mps": _with("events", [{**ON, "speed_mps": 2.0}]),
     "control without controller": _with("events", [{"time_s": 0, "type": "control", "value": 1}]),
     "control without value": _with("events", [{"time_s": 0, "type": "control", "controller": 64}]),
     "control with a note": _with("events", [{**CC, "note": 60}]),

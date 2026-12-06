@@ -255,6 +255,8 @@ def validate_scene_basic(scene: Any) -> None:
                     _fail(path, f"only a control event takes '{name}'")
             if piano and "note" not in ev:
                 _fail(path, "a piano's note event needs 'note'")
+            if piano and "speed_mps" in ev:
+                _fail(path, "a piano takes no speed_mps: a hammer speed has no MIDI message")
 
     if "render" in top:
         render = _object(

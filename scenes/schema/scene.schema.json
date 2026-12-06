@@ -729,11 +729,14 @@
         "required": ["assembly"]
       },
       "then": {
-        "description": "A piano plays MIDI: note_on, note_off and control events, each note event with its note (no strike: a hammer speed has no MIDI message).",
+        "description": "A piano plays MIDI: note_on, note_off and control events, each note event with its note. A hammer speed has no MIDI message: no strike, no speed_mps.",
         "properties": {
           "events": {
             "items": {
-              "properties": { "type": { "enum": ["note_on", "note_off", "control"] } },
+              "properties": {
+                "type": { "enum": ["note_on", "note_off", "control"] },
+                "speed_mps": false
+              },
               "if": {
                 "properties": { "type": { "enum": ["note_on", "note_off"] } },
                 "required": ["type"]
