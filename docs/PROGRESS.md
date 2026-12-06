@@ -56,14 +56,20 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — on `m3/dampers-cost`, waiting for review
+### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as cb5d1b6
+
+Update at the merge: the user decided on 2026-12-06 (before this entry was merged) that the
+physical dampers stay whatever they cost; the cost decision below is closed, the fallback and
+hybrid numbers are kept only as the record of that comparison, and a follow-up removes their
+benchmark code. The verifier re-measured on a quieter machine: 21.69 / 21.98 µs per sample
+(104-106% of a 48 kHz core) for the typical scene.
 
 Branch `m3/dampers-cost` from c478d06: e15d8e2 (the probes), 8bdf4f3 (the three-port kernel),
 54adfc1 (the dashpot records), 137a054 (the effort rows' clearing), and this entry. Nothing is
 switched: the dashpot stays the damper, as ADR-0002 Q3 was accepted; the fallback and the hybrid
 exist in the benchmark only.
 
-**The cost decision comes back to you (Q3), with new numbers.** Typical playing
+**The cost decision that came back to the user (Q3), now closed (see above).** Typical playing
 (`BM_DamperTypical`: the real piano strings, 468 strings and 18 600 modes, pedal up, 8 keys held,
 308 dashpots engaged, every string awake), µs per sample, min / median of 8 interleaved rounds
 against c478d06 (load 5.0-8.2 from other jobs); a 48 kHz core is 20.83 µs:
