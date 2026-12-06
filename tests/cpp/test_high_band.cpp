@@ -17,6 +17,7 @@
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/fp.hpp"
@@ -52,11 +53,22 @@ double drive_energy(const pm::ModalBank<double>& b) {
   return b.step() * s;
 }
 
-struct OwnedBoard {
+/// The ADR draft's synthetic board, for the tests that check the draft's numbers.
+struct OwnedSyntheticBoard {
   std::unique_ptr<pm::HeapArena> arena;
   pm::SyntheticBoard board;
-  explicit OwnedBoard(const pm::SyntheticBoardSpec& spec = {}) {
+  explicit OwnedSyntheticBoard(const pm::SyntheticBoardSpec& spec = {}) {
     arena = std::make_unique<pm::HeapArena>(pm::SyntheticBoard::required_bytes(spec));
+    REQUIRE(board.init(*arena, spec) == pm::Status::ok);
+  }
+};
+
+/// The board stand-in, BridgeKey's default board.
+struct OwnedBoard {
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::StandinBoard board;
+  explicit OwnedBoard(const pm::BoardStandinSpec& spec = pm::default_board_standin()) {
+    arena = std::make_unique<pm::HeapArena>(pm::StandinBoard::required_bytes(spec));
     REQUIRE(board.init(*arena, spec) == pm::Status::ok);
   }
 };
@@ -269,7 +281,7 @@ TEST_CASE("an element in a bank has the designed discrete mobility, measured in 
 TEST_CASE("the board gives R = 4M/n, which predicts its mode count above f_N; the default elements",
           "[high_band][board]") {
   pm::SyntheticBoardSpec spec;
-  OwnedBoard ob(spec);
+  OwnedSyntheticBoard ob(spec);
   const pm::BoardDescription d = ob.board.description();
   REQUIRE(pm::invalid_board_field(d, 48000.0) == nullptr);
   const double R = 4.0 * d.plate_mass_kg / d.modal_density_per_hz;
@@ -317,7 +329,7 @@ TEST_CASE("the board gives R = 4M/n, which predicts its mode count above f_N; th
   // No rocking: no horizontal elements (R_h would be infinite).
   pm::SyntheticBoardSpec flat = spec;
   flat.rocking_scale = 0.0;
-  OwnedBoard ob0(flat);
+  OwnedSyntheticBoard ob0(flat);
   CHECK(pm::default_high_band(ob0.board.description(), 48000.0, el2) == 16);
   // Refusals: a description without the high-band fields, a short output.
   pm::BoardDescription bare = d;
@@ -384,8 +396,8 @@ TEST_CASE(
 
 TEST_CASE("with eta = 0 and R = 0 the two-axis system conserves energy over 10 s", "[high_band][audit]") {
   constexpr double fs = 48000.0;
-  pm::SyntheticBoardSpec spec;
-  spec.loss_factor = 0.0;
+  pm::BoardStandinSpec spec = pm::default_board_standin();
+  spec.plate.loss_factor = 0.0;
   OwnedBoard ob(spec);
   const pm::BoardDescription d = ob.board.description();
   pm::HighBandElement el[64];

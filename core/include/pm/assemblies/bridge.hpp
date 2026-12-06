@@ -5,19 +5,25 @@
 // direction). The board bank numbers its ports [v_0 .. v_{K-1} | h_0 .. h_{K-1}]; the Cluster
 // orders a host's loaded rows by bank port, so its segment system is [v | h] (ADR-0002 4.5).
 //
+// Every sign follows the board frame of board_frame.hpp (x along the strings, y from A0 toward
+// C8, z = x cross y away from the strings; vertical along +z, horizontal along h_k = z x s_k).
+//
 // Both axes reach the same board modes (4.2): w_v,kn is mode n's shape averaged along segment
-// k's bridge line, and w_h,kn = -(s_r l_k / |Gamma_k|) int h_k . grad phi_n ds its slope across
-// the segment times the lever arm l_k of the cap above the mid-surface (rocking). The segment
-// admittance Y_H = W diag(y0) W^T (the bank's Y0) is then a Gram matrix, so the bridge is
-// passive for any weights, and the cross term Y_vh needs no parameter of its own.
+// k's bridge line, and w_h,kn = +(s_r l_k / |Gamma_k|) int h_k . grad phi_n ds its slope across
+// the segment times the lever arm l_k of the cap (at zeta = -l_k, on the strings' side: it
+// moves by +l_k grad w, rocking). The segment admittance Y_H = W diag(y0) W^T (the bank's Y0)
+// is then a Gram matrix, so the bridge is passive for any weights, and the cross term Y_vh
+// needs no parameter of its own.
 //
 // Each string polarization is its own Craig-Bampton string on its own row with weight 1
 // (4.3): vertical on v_k, horizontal on h_k. horizontal_admittance_factor is retired here (the
-// horizontal level comes from l_k and s_r); M2's StringKey keeps it as a legacy assembly.
+// horizontal level comes from l_k and s_r); M2's StringKey keeps it as a legacy assembly. The
+// hammer pushes the strings away from the board, tilted toward +h_k for h_f > 0 (hammer_row).
 //
-// A BoardDescription is what step I5's stand-in fills (modes, masses, segment weights for both
-// axes, and the high band's M, n, f_N and kappa_hb); synthetic_board.hpp makes a placeholder
-// until it lands.
+// A BoardDescription is what the board stand-in (standin_board.hpp, the default) and at M10 the
+// FEM tables fill (modes, masses, segment weights for both axes, the high band's M, n, f_N and
+// kappa_hb, the far-field mic weights); synthetic_board.hpp keeps the ADR draft's geometry for
+// the tests that need it.
 //
 // High band (ADR-0002 section 5): the bank stops at f_N, and the unresolved modes above it are a
 // series Kelvin-Voigt element per segment and axis (HighBandElement: R in parallel with k_c, plus
@@ -33,6 +39,7 @@
 #include <numbers>
 #include <span>
 
+#include "pm/assemblies/board_frame.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
@@ -43,18 +50,6 @@
 #include "pm/rt/arena.hpp"
 
 namespace pm {
-
-/// The hammer's tilt [rad] from the board normal in the segment frame, for a signed horizontal
-/// fraction h in [-1, 1] (ADR-0002 4.3, amending ADR-0001 9.4):
-///   theta = sign(h) atan2(|h|, 1 - |h|),
-/// odd to the bit: hammer_tilt_rad(-h) == -hammer_tilt_rad(h) for every h, the zeros included.
-/// For h >= 0 it is M2's atan2(h, 1 - h) exactly (+0.05: 3.01 degrees); M2's map was not odd
-/// (-0.05 gave -2.73 degrees). The contact row is {(hammer, 1), (vertical polarization,
-/// -cos theta), (horizontal polarization, -sin theta)}: the force splits as (cos, sin) F.
-[[nodiscard]] inline double hammer_tilt_rad(double horizontal_fraction) noexcept {
-  const double a = std::fabs(horizontal_fraction);
-  return std::copysign(std::atan2(a, 1.0 - a), horizontal_fraction);
-}
 
 /// A board for the two-axis bridge (ADR-0002 4.1-4.2, 8.3 B16-B17): what the board stand-in
 /// (step I5), and at M10 the FEM tables, fill. Non-owning views; the producer keeps the storage
@@ -69,9 +64,10 @@ struct BoardDescription {
   std::span<const double> freq_hz;
   std::span<const double> decay_per_s;
   std::span<const double> mass_kg;
-  /// Segment weights, K x N, row-major ([k N + n]), dimensionless:
+  /// Segment weights, K x N, row-major ([k N + n]), dimensionless, in the board frame
+  /// (board_frame.hpp: phi_n the deflection along +z, the cap at zeta = -l_k):
   ///   vertical   w_v,kn = (1/|Gamma_k|) int_Gamma_k phi_n ds  (line average, B17)
-  ///   horizontal w_h,kn = -(s_r l_k/|Gamma_k|) int_Gamma_k h_k . grad phi_n ds  (rocking, 4.2)
+  ///   horizontal w_h,kn = +(s_r l_k/|Gamma_k|) int_Gamma_k h_k . grad phi_n ds  (rocking, 4.2)
   std::span<const double> w_vertical;
   std::span<const double> w_horizontal;
   /// Optional (empty: none): volume velocity per unit modal velocity, int phi_n dA [m^2], N
@@ -91,7 +87,34 @@ struct BoardDescription {
   double modal_density_per_hz = 0.0;
   double band_edge_hz = 0.0;
   std::span<const double> kappa_hb;
+  /// Optional (0: not given): the board's loss factor eta, the high-band FDN's decay
+  /// T60(f) = 3 ln 10 / (pi eta f) (ADR-0002 5.7).
+  double loss_factor = 0.0;
+  /// Optional (empty: none): the segment of each key A0..C8 (88 entries, -1 for none).
+  std::span<const int> note_segment;
+  /// Optional (0: none): far-field virtual mics (ADR-0002 B22), at most kMaxBoardMics, each
+  /// with N weights (mics x N, row-major [j N + n]): mic j hears
+  ///   p_j = sum_n mic_accel[j N + n] a_n + mic_vel[j N + n] v_n   [Pa]
+  /// with a_n, v_n mode n's acceleration and velocity (board_standin.hpp's radiation weights).
+  int mics = 0;
+  std::span<const double> mic_accel;
+  std::span<const double> mic_vel;
 };
+
+/// Most far-field mics a BoardDescription carries.
+inline constexpr int kMaxBoardMics = 4;
+/// Keys a BoardDescription's note_segment covers: A0 (MIDI 21) to C8 (108).
+inline constexpr int kBoardDescriptionLowNote = 21;
+inline constexpr int kBoardDescriptionKeys = 88;
+
+/// The segment of MIDI note `note` on board d, or -1 (no map, or a note outside A0..C8).
+[[nodiscard]] inline int board_segment_of_note(const BoardDescription& d, int note) noexcept {
+  const int i = note - kBoardDescriptionLowNote;
+  if (d.note_segment.size() != static_cast<std::size_t>(kBoardDescriptionKeys) || i < 0 ||
+      i >= kBoardDescriptionKeys)
+    return -1;
+  return d.note_segment[static_cast<std::size_t>(i)];
+}
 
 /// The axes of a bridge segment (ADR-0002 4.1): the board bank's port of segment k on axis a
 /// is a K + k.
@@ -191,7 +214,8 @@ struct HighBandRules {
     if (kap > 0.0) ++count;
   }
   if (out.size() < static_cast<std::size_t>(count)) return 0;
-  const double rv = rules.resistance_scale * 4.0 * d.plate_mass_kg / d.modal_density_per_hz;
+  const double rv =
+      rules.resistance_scale * high_band_resistance_kg_s(d.plate_mass_kg, d.modal_density_per_hz);
   int i = 0;
   for (int k = 0; k < K; ++k)
     out[static_cast<std::size_t>(i++)] = kelvin_voigt_element(k, BridgeAxis::vertical, rv, fc, fm, fs);
@@ -239,6 +263,20 @@ struct HighBandRules {
     for (const double kap : d.kappa_hb)
       if (!(kap >= 0.0) || !std::isfinite(kap)) return "kappa_hb";
   }
+  if (!(d.loss_factor >= 0.0) || !(d.loss_factor <= 1.0)) return "loss_factor";
+  if (!d.note_segment.empty()) {
+    if (d.note_segment.size() != static_cast<std::size_t>(kBoardDescriptionKeys)) return "note_segment";
+    for (const int k : d.note_segment)
+      if (k < -1 || k >= d.segments) return "note_segment";
+  }
+  if (d.mics < 0 || d.mics > kMaxBoardMics) return "mics";
+  const std::size_t mn = static_cast<std::size_t>(d.mics) * n;
+  if (d.mic_accel.size() != mn) return "mic_accel";
+  if (d.mic_vel.size() != mn) return "mic_vel";
+  for (std::size_t i = 0; i < mn; ++i) {
+    if (!std::isfinite(d.mic_accel[i])) return "mic_accel";
+    if (!std::isfinite(d.mic_vel[i])) return "mic_vel";
+  }
   return nullptr;
 }
 
@@ -268,6 +306,10 @@ class TwoAxisBridge {
     if (elements < 0 || elements > kMaxElements) return 0;
     std::size_t b = ModalBank<T>::required_bytes(d.modes, 2 * d.segments, elements) +
                     Arena::bytes_for<double>(static_cast<std::size_t>(d.modes)) + Arena::kAlign;
+    if (d.mics > 0 && d.mics <= kMaxBoardMics)
+      b +=
+          2 * Arena::bytes_for<double>(static_cast<std::size_t>(d.mics) * static_cast<std::size_t>(d.modes)) +
+          Arena::kAlign;
     if (elements > 0)
       b += Arena::bytes_for<HighBandElement>(static_cast<std::size_t>(elements)) +
            HighBandDrive<T>::required_bytes(elements);
@@ -294,12 +336,31 @@ class TwoAxisBridge {
     if (Status s = board_.init(arena, d.modes, 2 * K, fs, E); s != Status::ok) return s;
     volume_ = {};
     elements_ = {};
+    mic_now_ = mic_prev_ = {};
+    mics_ = 0;
     if (!d.volume_m2.empty()) {
       volume_ = arena.alloc<double>(static_cast<std::size_t>(d.modes));
       if (arena.failed()) return Status::out_of_memory;
       for (int n = 0; n < d.modes; ++n)
         volume_[static_cast<std::size_t>(n)] = d.volume_m2[static_cast<std::size_t>(n)];
     }
+    if (d.mics > 0) {
+      // p = sum_n ra_n a_n + rv_n v_n over a step, centred at its midpoint: a_n = (v+ - v) / T,
+      // v_n = (v+ + v) / 2, so p = sum_n (ra_n / T + rv_n / 2) v+ - (ra_n / T - rv_n / 2) v.
+      const std::size_t mn = static_cast<std::size_t>(d.mics) * static_cast<std::size_t>(d.modes);
+      mic_now_ = arena.alloc<double>(mn);
+      mic_prev_ = arena.alloc<double>(mn);
+      if (arena.failed()) return Status::out_of_memory;
+      for (std::size_t i = 0; i < mn; ++i) {
+        mic_now_[i] = d.mic_accel[i] * fs + 0.5 * d.mic_vel[i];
+        mic_prev_[i] = d.mic_accel[i] * fs - 0.5 * d.mic_vel[i];
+      }
+      mics_ = d.mics;
+    }
+    for (double& b : mic_carry_) b = 0.0;
+    band_edge_hz_ = d.band_edge_hz;
+    modal_density_ = d.modal_density_per_hz;
+    loss_factor_ = d.loss_factor;
     for (int n = 0; n < d.modes; ++n) {
       const auto i = static_cast<std::size_t>(n);
       ModeCoeffs c;
@@ -406,15 +467,17 @@ class TwoAxisBridge {
     return sv >= 0 && sh >= 0;
   }
 
-  /// The hammer's contact row on one string (ADR-0002 4.3): (hammer_port, 1),
-  /// (vertical_string_port, -cos theta), (horizontal_string_port, -sin theta), with theta =
-  /// hammer_tilt_rad(horizontal_fraction). The ports are cluster solver ports.
+  /// The hammer's contact row on one string (ADR-0002 4.3) in the board frame: the hammer
+  /// pushes the string along d = hammer_push(h_f) = (-cos theta, +sin theta) in (z, h_k), away
+  /// from the board and toward +h_k for h_f > 0, and a contact's force on each port is minus its
+  /// coefficient times F >= 0, so the row is (hammer_port, 1), (vertical_string_port,
+  /// +cos theta), (horizontal_string_port, -sin theta). The ports are cluster solver ports.
   static void hammer_row(int hammer_port, int vertical_string_port, int horizontal_string_port,
                          double horizontal_fraction, Term out[3]) noexcept {
-    const double theta = hammer_tilt_rad(horizontal_fraction);
+    const HammerPush d = hammer_push(horizontal_fraction);
     out[0] = {hammer_port, 1.0};
-    out[1] = {vertical_string_port, -std::cos(theta)};
-    out[2] = {horizontal_string_port, -std::sin(theta)};
+    out[1] = {vertical_string_port, -d.vertical};
+    out[2] = {horizontal_string_port, -d.horizontal};
   }
 
   /// The board's volume velocity sum_n V_n v_n [m^3/s] from its end-of-step mode velocities
@@ -426,13 +489,68 @@ class TwoAxisBridge {
     return u;
   }
 
+  /// Far-field mics of the description (0: none).
+  [[nodiscard]] int mics() const noexcept { return mics_; }
+  /// The board's radiation at every mic for the step just taken [Pa] (ADR-0002 B22): p_j =
+  /// sum_n ra_jn a_n + rv_jn v_n with the step's mean acceleration (v+ - v) / T and mean
+  /// velocity (v+ + v) / 2, so the pressure is centred at the step's midpoint, like the
+  /// trapezoidal step's own mean flows. Call it once per sample, every sample, after the
+  /// cluster's step: it carries the previous end-of-step velocities' sum. Writes mics() values;
+  /// O(mics N), accumulated in double.
+  void radiate(double* p) noexcept PM_NONBLOCKING {
+    const auto n = static_cast<std::size_t>(board_.modes());
+    for (int j = 0; j < mics_; ++j) {
+      const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
+      const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
+      double a = 0.0, b = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double v = board_.velocity(static_cast<int>(i));
+        a = fmadd(now[i], v, a);
+        b = fmadd(prev[i], v, b);
+      }
+      p[j] = a - mic_carry_[j];
+      mic_carry_[j] = b;
+    }
+  }
+  /// Forget the previous velocities radiate() carries (with the board's state cleared).
+  void reset_radiation() noexcept PM_NONBLOCKING {
+    for (double& b : mic_carry_) b = 0.0;
+  }
+  /// Set the carry radiate() would hold had it run on the step just taken: the same sum over
+  /// the current end-of-step velocities, to the bit. For a caller that skipped radiate() on
+  /// some samples and resumes it; O(mics N).
+  void prime_radiation() noexcept PM_NONBLOCKING {
+    const auto n = static_cast<std::size_t>(board_.modes());
+    for (int j = 0; j < mics_; ++j) {
+      const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
+      double b = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double v = board_.velocity(static_cast<int>(i));
+        b = fmadd(prev[i], v, b);
+      }
+      mic_carry_[j] = b;
+    }
+  }
+
+  /// The description's high-band scalars: f_N, n and eta (0 where not given).
+  [[nodiscard]] double band_edge_hz() const noexcept { return band_edge_hz_; }
+  [[nodiscard]] double modal_density_per_hz() const noexcept { return modal_density_; }
+  [[nodiscard]] double loss_factor() const noexcept { return loss_factor_; }
+
  private:
   ModalBank<T> board_;
   HighBandDrive<T> drive_;
   std::span<double> volume_;
   std::span<HighBandElement> elements_;
+  std::span<double> mic_now_;   // [mics][N]: ra / T + rv / 2 on the end-of-step velocities
+  std::span<double> mic_prev_;  // [mics][N]: ra / T - rv / 2 on the previous ones
+  double mic_carry_[kMaxBoardMics] = {};
   double fs_ = 48000.0;
+  double band_edge_hz_ = 0.0;
+  double modal_density_ = 0.0;
+  double loss_factor_ = 0.0;
   int segments_ = 0;
+  int mics_ = 0;
   bool ready_ = false;
 };
 

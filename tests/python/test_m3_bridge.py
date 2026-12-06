@@ -1,10 +1,11 @@
-"""Two-axis bridge (ADR-0002 sections 4 and 5, step A1) on the engine.
+"""Two-axis bridge (ADR-0002 sections 4 and 5, steps A1 and its wiring) on the engine.
 
-A C4 key on the synthetic placeholder board (pm/assemblies/synthetic_board.hpp, the corrected
-stand-in of ADR-0002 4.4 with its high-band elements: one Kelvin-Voigt one-port per segment and
-axis, R_v = 4M/n = 377 kg/s, R_h = R_v / kappa_hb): each polarization on its own row of segment
-9, coupled by the rocking of the bridge on the board. The output is the board's volume velocity,
-a radiation proxy. Decays are measured with pmtools.analysis.
+BridgeKey's default board is the stand-in (pm/assemblies/standin_board.hpp, 227 modes, R_v =
+4M/n = 378.9 kg/s) with the FDN tail and two virtual mics. The tests that compare with ADR-0002
+4.4's and 5.6's numbers need the draft's geometry: they run on the synthetic board
+(pm/assemblies/synthetic_board.hpp, the corrected stand-in of ADR-0002 4.4: R_v = 377 kg/s, C4
+on segment 9) with the volume-velocity proxy as output, as step A1 measured them. Decays are
+measured with pmtools.analysis.
 
 ADR-0002 4.4's eigenvalues for this key on the corrected stand-in (with the high-band
 elements): prompt 3.53 s, aftersound 10.27 s, aftersound -33.5 dB at its start. The two stages
@@ -14,7 +15,10 @@ the prompt's tail; the stages themselves are measured at 0.05-1.0 s and 10-16 s.
 
 from __future__ import annotations
 
+import ast
 import math
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -26,10 +30,18 @@ FS = 48000.0
 F1 = 261.6
 
 
-def _render(note: int, unison: int, rocking: float, seconds: float, velocity: int = 90) -> tuple:
+def _render(
+    note: int,
+    unison: int,
+    rocking: float,
+    seconds: float,
+    velocity: int = 90,
+    board: str = "synthetic",
+    output: str = "volume",
+) -> tuple:
     spec = pmcore.default_bridge_key(note, FS)
     spec.unison = unison
-    key = pmcore.BridgeKey(spec, -1, rocking)
+    key = pmcore.BridgeKey(spec, -1, rocking, board=board, output=output)
     assert key.strike_velocity(velocity)
     return key, key.render(int(seconds * FS))["out"].astype(np.float64)
 
@@ -112,7 +124,7 @@ def test_high_band_elements_shorten_treble_partials() -> None:
     spec.hammer.horizontal_fraction = 0.0
     t60 = {}
     for scale, seconds in ((1.0, 0.6), (0.0, 2.0)):
-        key = pmcore.BridgeKey(spec, -1, 1.0, scale)
+        key = pmcore.BridgeKey(spec, -1, 1.0, scale, board="synthetic", output="volume")
         assert key.high_band_elements == (32 if scale > 0.0 else 0)
         assert key.strike_velocity(80)
         x = key.render(int(seconds * FS))["vertical"].astype(np.float64)
@@ -122,14 +134,20 @@ def test_high_band_elements_shorten_treble_partials() -> None:
     assert 0.5 * 0.49 < t60[1.0] < 2.0 * 0.49, t60
     with pytest.raises(ValueError):
         pmcore.BridgeKey(spec, -1, 1.0, -1.0)
+    with pytest.raises(ValueError):
+        pmcore.BridgeKey(spec, board="plate")
+    with pytest.raises(ValueError):
+        pmcore.BridgeKey(spec, output="pickup")
 
 
 def test_high_band_audit_and_drive_double() -> None:
-    """The double C7 key with its elements: per-step balance below 1e-9, the elements' absorbed
-    energy per step (high_band, >= 0), and the FDN drive (n x 32, high-passed at f_N) carrying
-    most of it (the C++ test: 87% over 0.5 s; the rest, below f_N, is heat)."""
+    """The double C7 key on the stand-in with its elements and the FDN: per-step combined
+    balance below 1e-9 (the cluster and the network, whose input is outside work), the
+    elements' absorbed energy per step (high_band, >= 0), and the FDN drive (n x 32,
+    high-passed at f_N) carrying most of it (the rest, below f_N, is heat)."""
     key = pmcore.BridgeKeyD(pmcore.default_bridge_key(96, FS))
     assert key.high_band_elements == 32
+    assert key.fdn_lines == 32
     assert key.strike_velocity(90)
     n = int(0.1 * FS)
     r = key.render(n, audit=True, drive=True)
@@ -143,3 +161,156 @@ def test_high_band_audit_and_drive_double() -> None:
     assert absorbed > 0.0
     assert 0.5 * absorbed < driven < absorbed
     assert np.max(np.abs(r["drive"][:, key.segment])) > 0.0  # the struck segment's vertical
+    assert np.all(r["fdn_energy"] >= 0.0)
+    assert r["fdn_energy"][-1] > 0.0  # the network rings
+
+
+def test_two_stage_decay_on_the_standin_through_the_mics() -> None:
+    """ADR-0002 9.2 item 1 on the stand-in, output = the two virtual mics plus the FDN path: C4
+    one string, detune 0, velocity 90, M2's windows: late T60 >= 1.5 x early T60, the late stage
+    far above the numerical floor; unison 3: the output at 3 s above -80 dB of the prompt."""
+    for mic in ("out", "out1"):
+        spec = pmcore.default_bridge_key(60, FS)
+        spec.unison = 1
+        key = pmcore.BridgeKey(spec)
+        assert key.board_modes == 227
+        assert key.strike_velocity(90)
+        x = key.render(int(6.0 * FS))[mic].astype(np.float64)
+        early = F.measure_partial(x, FS, F1, 30.0, t0=0.05, t1=1.0)
+        late = F.measure_partial(x, FS, F1, 30.0, t0=3.0, t1=6.0)
+        level = 20.0 * math.log10(late.amplitude / early.amplitude)
+        print(
+            f"\nC4 one string on the stand-in, {mic}: early T60 {early.t60_s:.2f} s, late "
+            f"{late.t60_s:.2f} s, late amplitude {level:.1f} dB"
+        )
+        assert late.t60_s >= 1.5 * early.t60_s, (early, late)
+        assert level > -80.0, level
+    spec = pmcore.default_bridge_key(60, FS)
+    key = pmcore.BridgeKey(spec)
+    assert key.strike_velocity(90)
+    x = key.render(int(6.0 * FS))["out"].astype(np.float64)
+    early = F.measure_partial(x, FS, F1, 30.0, t0=0.05, t1=1.0)
+    late = F.measure_partial(x, FS, F1, 30.0, t0=3.0, t1=6.0)
+    level = 20.0 * math.log10(late.amplitude / early.amplitude)
+    print(f"C4 unison 3 on the stand-in: output at 3 s {level:.1f} dB")
+    assert level > -80.0, level
+
+
+def test_fdn_gain_is_built_with_the_gil() -> None:
+    """BridgeKey.fdn_gain built its tuple inside the key's lock, with the GIL released, and
+    crashed the interpreter. It is read in a child process, so a regression fails here instead
+    of taking the run down. Its values are the level rule's (high_band_mic_gain, ADR-0002 B22)
+    at the stand-in's two mics, computed here from the description's weights: g_j = sqrt(n_net
+    <eps_j>), <eps_j> the mean of ((2 pi f ra)^2 + rv^2) / m over the modes in [f_N 2^-1/3,
+    f_N]; the network's n_net is its realized total delay / fs, within 1e-3 of the board's n.
+    On a board without mics (the synthetic one) both are 0."""
+    code = (
+        "import pmcore\n"
+        "s = pmcore.default_bridge_key(60, 48000.0)\n"
+        "for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):\n"
+        "    print(repr(cls(s).fdn_gain))\n"
+        "    print(repr(cls(s, board='synthetic', output='volume').fdn_gain))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
+    gains = [ast.literal_eval(line) for line in proc.stdout.splitlines()]
+    assert len(gains) == 4, proc.stdout
+    for g in gains:
+        assert isinstance(g, tuple) and len(g) == 2 and all(isinstance(x, float) for x in g), g
+    standin, synthetic = gains[0], gains[1]
+    assert gains[2] == standin  # float and double keys: the same plan-time gains
+    assert gains[3] == synthetic == (0.0, 0.0)
+
+    b = pmcore.board_standin(pmcore.default_board_standin())
+    f, m = b["freq_hz"], b["mass_kg"]
+    fn, n = b["max_freq_hz"], b["modal_density_per_hz"]
+    band = (f >= fn * 2.0 ** (-1.0 / 3.0)) & (f <= fn)
+    eps = ((2.0 * math.pi * f * b["rad_accel"]) ** 2 + b["rad_vel"] ** 2) / m  # mics x N
+    rule = np.sqrt(n * eps[:, band].mean(axis=1))
+    print(f"\nfdn_gain {standin}, the rule with the board's n: ({rule[0]:.6g}, {rule[1]:.6g})")
+    assert np.count_nonzero(band) >= 10
+    assert standin[0] == pytest.approx(rule[0], rel=1e-3)
+    assert standin[1] == pytest.approx(rule[1], rel=1e-3)
+    assert standin[1] / standin[0] == pytest.approx(rule[1] / rule[0], rel=1e-12)  # n_net cancels
+
+
+def test_a_board_without_mics_refuses_the_mics_output() -> None:
+    """The synthetic board has no mics: through the mics output (the default) its key rendered
+    exact zeros while the 32-line network ran. Such a key is refused, naming the output; the
+    volume proxy builds and sounds."""
+    spec = pmcore.default_bridge_key(60, FS)
+    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        with pytest.raises(ValueError, match="output"):
+            cls(spec, board="synthetic")
+        key = cls(spec, board="synthetic", output="volume")
+        assert key.strike_velocity(90)
+        assert np.max(np.abs(key.render(int(0.2 * FS))["out"])) > 0.0
+
+
+def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
+    """The default key's network asked for 32 delay lines at spread 0.5, which has no set of
+    lengths for the stand-in's n fs below 25.5 kHz: at 22.05 and 24 kHz the spec passed
+    invalid_field and init refused it, so pmcore raised RuntimeError. Such a key builds, its
+    lengths at the first wider spread on the 0.01 grid that has a set (0.58, 0.55), and sounds;
+    from 32 kHz up the spread stays 0.5. At 16 kHz (n fs = 2588 samples, below the 2706 that
+    the 32 primes from 17 sum to) no spread has a set: the key is refused naming the network
+    (ValueError), and builds without it (fdn=False)."""
+    b = pmcore.board_standin(pmcore.default_board_standin())
+    for fs, spread in ((22050.0, 0.58), (24000.0, 0.55), (32000.0, 0.5), (48000.0, 0.5)):
+        for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+            key = cls(pmcore.default_bridge_key(60, fs))
+            assert key.fdn_lines == 32
+            assert key.fdn_length_spread == pytest.approx(spread, abs=1e-12)
+            assert key.strike_velocity(90)
+            out = key.render(int(0.2 * fs))["out"]
+            assert np.max(np.abs(out)) > 0.0
+            assert key.fdn_energy > 0.0
+    spec = pmcore.default_bridge_key(60, 16000.0)
+    assert round(b["modal_density_per_hz"] * 16000.0) == 2588
+    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        with pytest.raises(ValueError, match=r"fdn is out of range.*2588 samples.*fdn=False"):
+            cls(spec)
+        key = cls(spec, fdn=False)
+        assert key.fdn_lines == 0
+        assert key.fdn_length_spread == 0.0
+        assert key.strike_velocity(90)
+        assert np.max(np.abs(key.render(int(0.2 * 16000.0))["out"])) > 0.0
+
+
+def test_the_mics_output_has_its_own_gain() -> None:
+    """The mics' pressure [Pa] went out through output_gain (4.0, M2's calibration for a board
+    velocity in m/s): an ff C4 peaked at +14.9 dBFS. The mics output has its own placeholder
+    gain, mic_gain_per_pa (full scale per pascal, until step A5 calibrates the output level): an
+    ff C4 (velocity 127, unison 3) peaks near -6 dBFS, and each channel is that gain times its
+    own mic's radiation plus its FDN part. The volume proxy keeps output_gain."""
+    spec = pmcore.default_bridge_key(60, FS)
+    n = int(0.3 * FS)
+    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        key = cls(spec)
+        g = key.mic_gain_per_pa
+        assert g == 0.36
+        assert key.strike_velocity(127)
+        r = key.render(n)
+        peak = max(float(np.max(np.abs(r["out"]))), float(np.max(np.abs(r["out1"]))))
+        dbfs = 20.0 * math.log10(peak)
+        print(f"\n{cls.__name__}: ff C4 through the mics peaks at {dbfs:+.2f} dBFS (gain {g}/Pa)")
+        assert -7.0 < dbfs < -5.0, dbfs
+        for ch, j in (("out", 0), ("out1", 1)):
+            want = g * (r[f"radiation{j}"].astype(np.float64) + r[f"fdn{j}"].astype(np.float64))
+            assert np.max(np.abs(r[ch] - want)) <= 1e-6 * peak
+        loud = cls(spec, mic_gain_per_pa=2.0 * g)
+        assert loud.strike_velocity(127)
+        twice = (2.0 * r["out"].astype(np.float64)).astype(np.float32)
+        assert np.array_equal(loud.render(n)["out"], twice)
+    proxy = pmcore.BridgeKey(spec, output="volume")
+    assert proxy.strike_velocity(127)
+    rv = proxy.render(int(0.1 * FS))
+    want = spec.output_gain * rv["volume"].astype(np.float64)
+    assert spec.output_gain == 4.0
+    assert np.max(np.abs(want)) > 0.0
+    assert np.max(np.abs(rv["out"] - want)) <= 1e-6 * np.max(np.abs(want))
+    for bad in (float("nan"), 2.0e6, -2.0e6):
+        with pytest.raises(ValueError, match="mic_gain_per_pa"):
+            pmcore.BridgeKey(spec, mic_gain_per_pa=bad)

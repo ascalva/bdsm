@@ -47,10 +47,10 @@ bool used(const int* v, int count, int x) noexcept {
 // Up to kNear primes past `from` in direction dir (+1 or -1) within [lo, hi] that no line of
 // v holds, nearest first; returns how many.
 constexpr int kNear = 3;
-int free_primes(const int* v, int from, int dir, int lo, int hi, int (&c)[kNear]) noexcept {
+int free_primes(const int* v, int count, int from, int dir, int lo, int hi, int (&c)[kNear]) noexcept {
   int n = 0;
   for (int x = from + dir; n < kNear && x >= lo && x <= hi; x += dir)
-    if (is_prime(x) && !used(v, fdn::kLines, x)) c[n++] = x;
+    if (is_prime(x) && !used(v, count, x)) c[n++] = x;
   return n;
 }
 
@@ -224,39 +224,36 @@ void store_section(const fdn::ShelfCoeffs& sc, T& b0, T& b1, T& p) noexcept {
   b1 = sub_down(q, b0);
 }
 
-// Butterworth high-pass biquad (bilinear, corner prewarped), normalized to a0 = 1.
-void highpass_biquad(double fc, double fs, double q, double (&c)[5]) noexcept {
-  const double w0 = 2.0 * kPi * fc / fs;
-  const double cw = std::cos(w0), alpha = std::sin(w0) / (2.0 * q);
-  const double a0 = 1.0 + alpha;
-  c[0] = 0.5 * (1.0 + cw) / a0;
-  c[1] = -(1.0 + cw) / a0;
-  c[2] = c[0];
-  c[3] = -2.0 * cw / a0;
-  c[4] = (1.0 - alpha) / a0;
+// The arguments fdn::fit_loss takes (it refuses the others); configure()'s plan checks every
+// line's with the same test before fitting.
+bool fit_arguments_valid(double c, double w_floor, double w_lo, double w_hi, int sections) noexcept {
+  return c > 0.0 && std::isfinite(c) && w_floor >= 0.0 && w_lo > 0.0 && w_hi > w_lo && w_hi < kPi &&
+         sections >= 1 && sections <= fdn::kMaxSections;
 }
 
 }  // namespace
 
 namespace fdn {
 
-Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLines]) noexcept {
-  if (total < kLines * kMinMeanLength || !(spread >= 0.0) || !(spread <= 0.9))
+Status line_lengths(int total, double spread, std::uint64_t seed, std::span<int> out_span) noexcept {
+  const int L = static_cast<int>(out_span.size());
+  if (!valid_line_count(L) || total < L * kMinMeanLength || !(spread >= 0.0) || !(spread <= 0.9))
     return Status::invalid_argument;
+  int* const out = out_span.data();
   SplitMix64 rng{seed};
-  const double mean = static_cast<double>(total) / kLines;
-  double t[kLines];
-  for (int i = 0; i < kLines; ++i) {
-    const double frac = (i + 0.5) / kLines;
-    t[i] = mean * (1.0 + spread * (2.0 * frac - 1.0)) + mean * spread / kLines * (rng.uniform() - 0.5);
+  const double mean = static_cast<double>(total) / L;
+  double t[kMaxLines];
+  for (int i = 0; i < L; ++i) {
+    const double frac = (i + 0.5) / L;
+    t[i] = mean * (1.0 + spread * (2.0 * frac - 1.0)) + mean * spread / L * (rng.uniform() - 0.5);
   }
-  for (int i = kLines - 1; i > 0; --i) {
+  for (int i = L - 1; i > 0; --i) {
     const int j = static_cast<int>(rng.next() % static_cast<std::uint64_t>(i + 1));
     std::swap(t[i], t[j]);
   }
   const int lo = std::max(17, static_cast<int>(std::floor(0.8 * mean * (1.0 - spread))));
   const int hi = static_cast<int>(std::ceil(1.2 * mean * (1.0 + spread))) + 16;
-  for (int i = 0; i < kLines; ++i) {
+  for (int i = 0; i < L; ++i) {
     const int base = static_cast<int>(std::lround(t[i]));
     int pick = 0;
     for (int dist = 0; pick == 0 && dist <= hi; ++dist) {
@@ -270,7 +267,7 @@ Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLi
     out[i] = pick;
   }
   int sum = 0;
-  for (const int m : out) sum += m;
+  for (int i = 0; i < L; ++i) sum += out[i];
   int miss = total - sum;
   // Close the miss: each round moves one line to its next free prime toward the total, the
   // move that leaves the smallest miss. Where no such move shrinks it (every line's next
@@ -279,9 +276,9 @@ Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLi
   // even number (odd primes), so an odd total ends at best 1 off.
   for (int it = 0; it < 256 && miss != 0; ++it) {
     int best = -1, best_len = 0, best_abs = std::abs(miss);
-    for (int i = 0; i < kLines; ++i) {
+    for (int i = 0; i < L; ++i) {
       int c[kNear];
-      if (free_primes(out, out[i], miss > 0 ? 1 : -1, lo, hi, c) == 0) continue;
+      if (free_primes(out, L, out[i], miss > 0 ? 1 : -1, lo, hi, c) == 0) continue;
       const int a2 = std::abs(miss - (c[0] - out[i]));
       if (a2 < best_abs) {
         best = i;
@@ -294,15 +291,15 @@ Status line_lengths(int total, double spread, std::uint64_t seed, int (&out)[kLi
       out[best] = best_len;
       continue;
     }
-    int up[kLines][kNear], down[kLines][kNear], n_up[kLines], n_down[kLines];
-    for (int i = 0; i < kLines; ++i) {
-      n_up[i] = free_primes(out, out[i], 1, lo, hi, up[i]);
-      n_down[i] = free_primes(out, out[i], -1, lo, hi, down[i]);
+    int up[kMaxLines][kNear], down[kMaxLines][kNear], n_up[kMaxLines], n_down[kMaxLines];
+    for (int i = 0; i < L; ++i) {
+      n_up[i] = free_primes(out, L, out[i], 1, lo, hi, up[i]);
+      n_down[i] = free_primes(out, L, out[i], -1, lo, hi, down[i]);
     }
     int bi = -1, bj = -1, bi_len = 0, bj_len = 0;
-    for (int i = 0; i < kLines; ++i)
+    for (int i = 0; i < L; ++i)
       for (int a = 0; a < n_up[i]; ++a)
-        for (int j = 0; j < kLines; ++j)
+        for (int j = 0; j < L; ++j)
           for (int b = 0; b < n_down[j]; ++b) {
             if (j == i || up[i][a] == down[j][b]) continue;
             const int a2 = std::abs(miss - (up[i][a] - out[i]) - (down[j][b] - out[j]));
@@ -348,9 +345,7 @@ void store_shelf(const ShelfCoeffs& sc, double& b0, double& b1, double& p) noexc
 
 Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections, LossFit& out,
                 const LossFit* warm) noexcept {
-  if (!(c > 0.0) || !std::isfinite(c) || !(w_floor >= 0.0) || !(w_lo > 0.0) || !(w_hi > w_lo) ||
-      !(w_hi < kPi) || sections < 1 || sections > kMaxSections)
-    return Status::invalid_argument;
+  if (!fit_arguments_valid(c, w_floor, w_lo, w_hi, sections)) return Status::invalid_argument;
   FitProblem P;
   P.sections = sections;
   // A band whose low edge lies above the poles' top corner (0.498 fs) holds them there.
@@ -445,69 +440,144 @@ Status fit_loss(double c, double w_floor, double w_lo, double w_hi, int sections
   return Status::ok;
 }
 
-void default_mic_taps(std::uint64_t seed, double (&taps)[kMics][kLines]) noexcept {
+void default_mic_taps(std::uint64_t seed, int lines, double (&taps)[kMics][kMaxLines]) noexcept {
+  // Rows 1..L-1 of H (row 0, all ones, would hear only the lines' sum); for 16 lines the
+  // draws of the original 16-line set.
+  const int L = lines == kMaxLines ? kMaxLines : kLines;
+  const auto rows = static_cast<unsigned>(L - 1);
+  const double a = L == kLines ? 0.25 : 1.0 / std::sqrt(static_cast<double>(L));
   SplitMix64 rng{seed ^ 0x6d69632d74617073ULL};
-  const unsigned r0 = 1u + static_cast<unsigned>(rng.next() % 15u);
-  unsigned r1 = 1u + static_cast<unsigned>(rng.next() % 14u);
+  const unsigned r0 = 1u + static_cast<unsigned>(rng.next() % rows);
+  unsigned r1 = 1u + static_cast<unsigned>(rng.next() % (rows - 1u));
   if (r1 >= r0) ++r1;
-  for (int i = 0; i < kLines; ++i) {
+  for (int i = 0; i < kMaxLines; ++i) taps[0][i] = taps[1][i] = 0.0;
+  for (int i = 0; i < L; ++i) {
     const double s = (rng.next() >> 63) != 0 ? -1.0 : 1.0;
     const auto ui = static_cast<unsigned>(i);
-    taps[0][i] = s * ((std::popcount(r0 & ui) & 1) != 0 ? -0.25 : 0.25);
-    taps[1][i] = s * ((std::popcount(r1 & ui) & 1) != 0 ? -0.25 : 0.25);
+    taps[0][i] = s * ((std::popcount(r0 & ui) & 1) != 0 ? -a : a);
+    taps[1][i] = s * ((std::popcount(r1 & ui) & 1) != 0 ? -a : a);
   }
+}
+
+void default_mic_taps(std::uint64_t seed, double (&taps)[kMics][kLines]) noexcept {
+  double t[kMics][kMaxLines];
+  default_mic_taps(seed, kLines, t);
+  for (int j = 0; j < kMics; ++j)
+    for (int i = 0; i < kLines; ++i) taps[j][i] = t[j][i];
 }
 
 }  // namespace fdn
 
-template <class T>
-Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
-  configured_ = false;
-  if (!initialized_) return Status::not_ready;
+namespace {
+
+// What configure() fixes from its parameters before the loss fit.
+struct NetworkPlan {
+  int lines = 0;
+  int len[fdn::kMaxLines] = {};
+  double spread = 0.0;  // the spread the lengths use
+  double floor_hz = 0.0;
+  bool lossless = false;
+  // The fit's arguments (lossy only): floor and band in radians per sample, c_i = eta m_i / 2.
+  double w_floor = 0.0, w_lo = 0.0, w_hi = 0.0;
+  double c[fdn::kMaxLines] = {};
+  double c_max = 0.0;
+};
+
+// configure()'s checks of p at fs, in its order, and the line lengths: invalid_argument for a
+// parameter out of range, no set of lengths at the spreads p allows (length_spread, then
+// length_spread + k kLengthSpreadStep up to max_length_spread), or a line whose fit arguments
+// fdn::fit_loss refuses; out_of_memory where n fs or the lengths' sum exceeds `capacity`
+// samples. FdnTail::validate is this with the largest capacity.
+Status plan_network(const FdnTailParams& p, double fs, int capacity, NetworkPlan& out) noexcept {
   const BoardHighBand& bd = p.board;
-  const double nyq = 0.5 * fs_;
+  const double nyq = 0.5 * fs;
   if (!(bd.modal_density_per_hz > 0.0) || !std::isfinite(bd.modal_density_per_hz) ||
       !(bd.loss_factor >= 0.0) || !(bd.loss_factor <= 1.0) || !(bd.modal_cutoff_hz > 0.0) ||
       !(bd.modal_cutoff_hz < nyq))
     return Status::invalid_argument;
   const double floor_hz = p.floor_hz > 0.0 ? p.floor_hz : 0.25 * bd.modal_cutoff_hz;
   const double lo_hz = p.fit_lo_hz > 0.0 ? p.fit_lo_hz : bd.modal_cutoff_hz * (2.0 / 3.0);
-  const double hi_hz = std::min(p.fit_hi_hz, 0.35 * fs_);
+  const double hi_hz = std::min(p.fit_hi_hz, 0.35 * fs);
   if (!(floor_hz < nyq) || !(lo_hz > 0.0) || !(hi_hz > lo_hz) || !(p.fit_tolerance > 0.0) || p.sections < 0 ||
-      p.sections > kMaxSections)
+      p.sections > fdn::kMaxSections)
     return Status::invalid_argument;
-  const double total_d = std::round(bd.modal_density_per_hz * fs_);
-  if (!(total_d >= kLines * fdn::kMinMeanLength)) return Status::invalid_argument;
-  if (total_d > static_cast<double>(capacity_)) return Status::out_of_memory;
-  int lens[kLines];
-  const Status st = fdn::line_lengths(static_cast<int>(total_d), p.length_spread, p.seed, lens);
+  if (!fdn::valid_line_count(p.lines)) return Status::invalid_argument;
+  const int L = p.lines;
+  const double total_d = std::round(bd.modal_density_per_hz * fs);
+  if (!(total_d >= L * fdn::kMinMeanLength)) return Status::invalid_argument;
+  if (total_d > static_cast<double>(capacity)) return Status::out_of_memory;
+  if (!(p.length_spread >= 0.0) || !(p.length_spread <= fdn::kMaxLengthSpread) ||
+      !(p.max_length_spread >= 0.0) || !(p.max_length_spread <= fdn::kMaxLengthSpread))
+    return Status::invalid_argument;
+  const auto total = static_cast<int>(total_d);
+  const std::span<int> lens(out.len, static_cast<std::size_t>(L));
+  double spread = p.length_spread;
+  Status st = fdn::line_lengths(total, spread, p.seed, lens);
+  for (int k = 1; st != Status::ok && spread < p.max_length_spread; ++k) {
+    spread = std::min(p.length_spread + k * fdn::kLengthSpreadStep, p.max_length_spread);
+    st = fdn::line_lengths(total, spread, p.seed, lens);
+  }
   if (st != Status::ok) return st;
   int sum = 0;
-  for (const int m : lens) sum += m;
-  if (sum > capacity_) return Status::out_of_memory;
+  for (int i = 0; i < L; ++i) sum += out.len[i];
+  if (sum > capacity) return Status::out_of_memory;
+  out.lines = L;
+  out.spread = spread;
+  out.floor_hz = floor_hz;
+  out.lossless = p.lossless || bd.loss_factor == 0.0;
+  if (!out.lossless) {
+    out.w_floor = 2.0 * kPi * floor_hz / fs;
+    out.w_lo = 2.0 * kPi * lo_hz / fs;
+    out.w_hi = 2.0 * kPi * hi_hz / fs;
+    out.c_max = 0.0;
+    for (int i = 0; i < L; ++i) {
+      out.c[i] = 0.5 * bd.loss_factor * out.len[i];
+      out.c_max = std::max(out.c_max, out.c[i]);
+      // Parameters that pass the checks above but round to nothing: c_i = 0 for the least
+      // subnormal eta, w_lo = 0 for a subnormal fit_lo_hz (any section count fit_loss takes).
+      if (!fit_arguments_valid(out.c[i], out.w_floor, out.w_lo, out.w_hi, 1)) return Status::invalid_argument;
+    }
+  }
+  return Status::ok;
+}
+
+}  // namespace
+
+template <class T>
+Status FdnTail<T>::validate(const FdnTailParams& p, double fs_hz) noexcept {
+  if (!(fs_hz > 0.0) || !(fs_hz < 1e7)) return Status::invalid_argument;  // init()'s rate
+  NetworkPlan plan;
+  return plan_network(p, fs_hz, std::numeric_limits<int>::max(), plan) == Status::ok
+             ? Status::ok
+             : Status::invalid_argument;
+}
+
+template <class T>
+Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
+  configured_ = false;
+  if (!initialized_) return Status::not_ready;
+  NetworkPlan plan;
+  if (const Status st = plan_network(p, fs_, capacity_, plan); st != Status::ok) return st;
+  const int L = plan.lines;
+  const int* const lens = plan.len;
 
   // Loss filters.
-  const bool lossless = p.lossless || bd.loss_factor == 0.0;
-  fdn::LossFit fits[kLines];
+  const bool lossless = plan.lossless;
+  fdn::LossFit fits[fdn::kMaxLines];
   double err = 0.0;
   int K = 0;
   if (!lossless) {
-    const double w_floor = 2.0 * kPi * floor_hz / fs_;
-    const double w_lo = 2.0 * kPi * lo_hz / fs_, w_hi = 2.0 * kPi * hi_hz / fs_;
-    double c[kLines], c_max = 0.0;
-    for (int i = 0; i < kLines; ++i) {
-      c[i] = 0.5 * bd.loss_factor * lens[i];
-      c_max = std::max(c_max, c[i]);
-    }
+    const double w_floor = plan.w_floor, w_lo = plan.w_lo, w_hi = plan.w_hi;
+    const double* const c = plan.c;
+    const double c_max = plan.c_max;
     // Fit every line with `sections` sections, warm-started from `warm` (the fits with one
     // section fewer) so that adding a section never makes a line's fit worse. A fit refused
-    // leaves its LossFit as it was: the network is refused instead (parameters that pass the
-    // checks above but round to nothing: c_i = 0 for the least subnormal eta, w_lo = 0 for a
-    // subnormal fit_lo_hz).
+    // leaves its LossFit as it was: the network is refused instead (plan_network has refused
+    // the arguments fit_loss refuses; this stays as the backstop).
     bool refused = false;
-    auto fit_all = [&](int sections, fdn::LossFit(&f)[kLines], const fdn::LossFit* warm) noexcept {
+    auto fit_all = [&](int sections, fdn::LossFit(&f)[fdn::kMaxLines], const fdn::LossFit* warm) noexcept {
       double e = 0.0;
-      for (int i = 0; i < kLines; ++i) {
+      for (int i = 0; i < L; ++i) {
         if (fdn::fit_loss(c[i], w_floor, w_lo, w_hi, sections, f[i], warm != nullptr ? &warm[i] : nullptr) !=
             Status::ok)
           refused = true;
@@ -529,29 +599,30 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
       // has the rule). Each count starts from the fits of the one before; `best` holds the
       // design of the best count so far (the first count's whatever its error: an infinite
       // one, from a gain that underflows to 0, must not leave it unset).
-      fdn::LossFit prev[kLines], best[kLines];
+      fdn::LossFit prev[fdn::kMaxLines], best[fdn::kMaxLines];
       const fdn::SectionChoice choice = fdn::choose_sections(
           k0, p.fit_tolerance,
           [&](int k) noexcept {
             if (k > k0)
-              for (int i = 0; i < kLines; ++i) prev[i] = fits[i];
+              for (int i = 0; i < L; ++i) prev[i] = fits[i];
             return fit_all(k, fits, k > k0 ? prev : nullptr);
           },
           [&]() noexcept {
-            for (int i = 0; i < kLines; ++i) best[i] = fits[i];
+            for (int i = 0; i < L; ++i) best[i] = fits[i];
           });
       K = choice.sections;
       err = choice.error;
       if (!(err <= p.fit_tolerance))
-        for (int i = 0; i < kLines; ++i) fits[i] = best[i];
+        for (int i = 0; i < L; ++i) fits[i] = best[i];
     }
     if (refused) return Status::invalid_argument;
   }
 
-  floor_hz_ = floor_hz;
-  eta_ = lossless ? 0.0 : bd.loss_factor;
+  floor_hz_ = plan.floor_hz;
+  spread_ = plan.spread;
+  eta_ = lossless ? 0.0 : p.board.loss_factor;
   total_ = 0;
-  for (int i = 0; i < kLines; ++i) {
+  for (int i = 0; i < L; ++i) {
     len_[i] = lens[i];
     off_[i] = total_;
     total_ += lens[i];
@@ -577,8 +648,15 @@ Status FdnTail<T>::configure(const FdnTailParams& p) noexcept {
   }
   sections_ = K;
   fit_error_ = err;
-  double taps[kMics][kLines];
-  fdn::default_mic_taps(p.seed, taps);
+  lines_ = L;
+  scale_ = fdn::hadamard_scale<T>(L);
+  {
+    // 1 - L s^2 as one rounding of the exact value (exact for a float s): >= 0.
+    const auto sd = static_cast<double>(scale_);
+    matrix_loss_ = -std::fma(static_cast<double>(L) * sd, sd, -1.0);
+  }
+  double taps[kMics][fdn::kMaxLines] = {};
+  fdn::default_mic_taps(p.seed, L, taps);
   for (int j = 0; j < kMics; ++j) set_mic_taps(j, taps[j]);
   params_ = p;
   configured_ = true;
@@ -613,42 +691,7 @@ double FdnTail<T>::target_t60(double f_hz) const noexcept {
                     : std::numeric_limits<double>::infinity();
 }
 
-template <class T>
-Status FdnDriveHighpass<T>::configure(double cutoff_hz, double fs_hz) noexcept {
-  configured_ = false;
-  if (!(fs_hz > 0.0) || !(cutoff_hz > 0.0) || !(cutoff_hz < 0.5 * fs_hz)) return Status::invalid_argument;
-  // Fourth-order Butterworth: Q = 1 / (2 cos(pi/8)) and 1 / (2 cos(3 pi/8)).
-  const double q[2] = {0.54119610014619698, 1.3065629648763766};
-  for (int s = 0; s < 2; ++s) {
-    double c[5];
-    highpass_biquad(cutoff_hz, fs_hz, q[s], c);
-    for (int j = 0; j < 5; ++j) c_[s][j] = static_cast<T>(c[j]);
-  }
-  fs_ = fs_hz;
-  configured_ = true;
-  clear();
-  return Status::ok;
-}
-
-template <class T>
-double FdnDriveHighpass<T>::magnitude(double f_hz) const noexcept {
-  const double w = 2.0 * kPi * f_hz / fs_;
-  const double c1 = std::cos(w), s1 = std::sin(w), c2 = std::cos(2.0 * w), s2 = std::sin(2.0 * w);
-  double m = 1.0;
-  for (int s = 0; s < 2; ++s) {
-    const double b0 = static_cast<double>(c_[s][0]), b1 = static_cast<double>(c_[s][1]);
-    const double b2 = static_cast<double>(c_[s][2]), a1 = static_cast<double>(c_[s][3]);
-    const double a2 = static_cast<double>(c_[s][4]);
-    const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
-    const double dr = 1.0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
-    m *= std::sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
-  }
-  return m;
-}
-
 template class FdnTail<float>;
 template class FdnTail<double>;
-template class FdnDriveHighpass<float>;
-template class FdnDriveHighpass<double>;
 
 }  // namespace pm

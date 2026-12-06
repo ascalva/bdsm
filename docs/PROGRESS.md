@@ -489,6 +489,607 @@ hook; and `BM_PedalLift` disables the 64-update refresh, while under the default
 - **Renders:** none; no audible change (the per-sample arithmetic gives the same numbers, up
   to the sign of a zero sum, and the test above pins the contact refresh bit for bit).
 
+### Review fixes on `m3/wire` (round 4, second pass): the tilt rule at MIDI 63 and 35 — branch `m3/wire`, waiting for review
+
+The verification of the round-4 fixes found the corrected tilt rule wrong on two keys of the
+stand-in. Each finding got a test that failed first, then the fix. No engine code changed:
+`board_frame.hpp`'s comment and `test_wire`'s pair analysis (so no benchmark).
+
+- **Corrected: the aftersound is the slower mode** (MIDI 63; 86f8952). The round-4 rule took
+  the aftersound to be the horizontal-like eigenvector $(-\varepsilon, 1)$ on every key. At 63
+  ($\varepsilon = 0.915 + 0.388i$, $|\varepsilon| = 0.99$) the vertical-like mode is the slower,
+  7.9 s against 4.2 s, although $\mathrm{Re}(Y_{vv} - Y_{hh}) > 0$. So the aftersound there is
+  $(1, \varepsilon)$, excited by $\cos\theta - \varepsilon\sin\theta$, and its louder tilt is
+  $-\mathrm{Re}\,\varepsilon$'s, which is $\rho$'s sign. Engine: −0.86 dB for $+0.05$ against
+  $-0.05$ at 6.0-6.5 s, T60 8.0 s (pair −0.85 dB, 7.89 s). The +0.87 dB (F) in the round-4
+  table is the faster mode's. The rule now covers any mode $(x, y)$ in $(v, h)$: it is louder for
+  the tilt of the sign of $-\mathrm{Re}(x\bar y)$. For the aftersound that is
+  $\mathrm{Re}\,\varepsilon_h$'s sign where the horizontal-like mode $(-\varepsilon_h, 1)$ is the
+  slower, and $-\mathrm{Re}\,\varepsilon_v$'s where the vertical-like one $(1, \varepsilon_v)$ is.
+- **Corrected: each mode at its own frequency** (MIDI 35; 3edf3bd). The pair analysis put $Y$ at
+  $f_1$ for both modes (first order). At 35 board mode 5 sits at 62.36 Hz (3.92 /s), 0.62 Hz
+  above $f_1$ = 61.735 Hz, so $Y$ changes fast near $f_1$. There the first-order
+  $\mathrm{Re}\,\varepsilon = +0.0058$ gives +0.62 dB, but the engine's aftersound is −0.59 dB
+  (−0.592, −0.591 and −0.591 dB at 6, 10 and 15.5 s), at T60 17.9 s (the horizontal-like
+  mode's). That resolves the round-4 open item. At 63 the engine goes −0.860, −0.850 and
+  −0.849 dB at the same times, T60 7.90 s. The pair's modes are the roots of
+  $\det((\omega - \omega_n)I - i c\,Y(\omega)) = 0$, with $Y$ at each mode's own complex
+  frequency ($c = (T/L)(1 + Bn^2)$, $\omega_n = 2\pi f_n + i\sigma_n$; `test_wire`'s `pair_modes`
+  solves it by Newton from the first-order roots). The horizontal-like mode then sits 0.072 Hz
+  below $f_1$ with $\varepsilon_h = -0.0052 - 0.0722i$, and the pair gives −0.59 dB. The change
+  also moves 74: the vertical-like mode is the slower there, 2.18 s against 2.15 s (first
+  order: 1.96 against 2.22), too close for a distinct aftersound. The review's two-pole fit
+  of the engine found the same two modes (−0.52 dB at 2.18 s, +0.59 dB at 2.15 s).
+
+  The 11 keys where the aftersound's louder tilt is against $\rho$'s sign (pair at its own
+  frequencies; one string at $f_1$, $h_f = \pm0.05$; the aftersound and the gaps for $+0.05$
+  against $-0.05$; engine: `test_wire` (T) or the hidden `[wire-tilt-88]` (M)). Against the
+  round-4 list, 35 is in and 63 and 74 are out:
+
+  | MIDI | $f_1$ [Hz] | $\rho$ | T60: aftersound (prompt) | its $\varepsilon_h$ | pair [dB] | engine [dB] | first order [dB] |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | 35 | 61.74 | +0.845 | 17.84 s (4.12 s) | −0.0052 − 0.0722i | −0.59 | −0.59 (T), −0.63 (M) | +0.62 |
+  | 40 | 82.41 | −0.425 | 13.61 s (3.73 s) | +0.0179 + 0.0902i | +1.47 | +1.39 (T), +1.44 (M) | +0.59 |
+  | 43 | 98.00 | −0.024 | 17.75 s (15.31 s) | +0.1849 + 0.0285i | +4.95 | +3.74 (M, window at 20 s) | +4.95 |
+  | 64 | 329.63 | −0.391 | 4.82 s (3.28 s) | +0.1255 + 0.1431i | +3.06 | +3.08 (M) | +3.12 |
+  | 75 | 622.25 | −0.026 | 3.00 s (1.13 s) | +0.1956 − 0.2312i | +1.92 | +1.92 (T), +1.93 (M) | +1.99 |
+  | 78 | 739.99 | −0.153 | 1.20 s (1.09 s) | +0.3212 − 0.1820i | +2.16 | +0.31 (M, see below) | +1.98 |
+  | 81 | 880.00 | +0.411 | 2.12 s (1.51 s) | −0.2013 + 0.5281i | −0.57 | −0.60 (T), −0.57 (M) | −0.45 |
+  | 83 | 987.77 | +0.072 | 2.32 s (1.24 s) | −0.0177 + 0.0277i | −4.60 | −4.62 (T), −4.60 (M) | −3.70 |
+  | 84 | 1046.50 | +0.200 | 1.75 s (1.08 s) | −0.0129 + 0.0840i | −1.19 | −1.23 (M) | −0.45 |
+  | 104 | 3322.44 | +0.001 | 0.55 s (0.25 s) | −0.000015 − 0.00074i | −0.005 | −0.004 (M) | −0.005 |
+  | 105 | 3520.00 | +0.003 | 0.51 s (0.23 s) | −0.0000066 − 0.00069i | −0.002 | −0.001 (M) | −0.002 |
+
+  The aftersound is the horizontal-like mode on all 11. The first-order pair gives the
+  aftersound's louder tilt right on every key but 35 and 74, though not its size: on these 11
+  it is up to 0.9 dB off (40, 83).
+- **Tests** (ctest 275/275 with `-DPM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
+  rtsan and double jobs 273/273 each, rtsan with `-Werror`; clang-format clean):
+  - Written first, against the documented rule. MIDI 63 in the engine case failed (sign
+    −1 == 1, and 1.71 dB from the pair against a 1.5 dB tolerance), and the rule's premise
+    (the horizontal-like mode the slower) held on 87 of 88 keys. After the first fix, MIDI 35 in
+    the engine case for the slower mode, predicted to first order, failed: sign −1 == 1
+    (engine −0.59 dB, pair +0.62), 1.21 < 0.3.
+  - "the aftersound's louder tilt is the slower mode's at its own frequency; rho's sign misses
+    11 keys" (`[wire][frame][sign]`, all 88 keys, replacing round 4's "Re eps's" case):
+    - `mobility_at`, `discrete_mobility`'s closed form at a complex frequency, matches it on
+      the real axis to $< 10^{-12}$, and Newton converges on 88 keys to two distinct roots.
+    - The gap is the closed form to 1.1e-14 dB. The louder tilt is $-\mathrm{Re}(x\bar y)$'s on
+      88 keys, and the $\varepsilon$ form of the rule holds on 88.
+    - The aftersound's level against the prompt moves its way on 88 keys. The prompt itself
+      moves the same way at 39 and 62, by at most 0.059 dB (its eigenvector is not orthogonal
+      at its own frequency).
+    - The vertical-like mode is the slower at 63 and 74, and $\rho$'s sign misses exactly the
+      11 keys above.
+    - The first-order pair's rule is exact and its prompt quieter on all 88 keys, and its T60s
+      are `pair_analysis`'s. It gets the aftersound's louder tilt wrong at 35 and 74 only, and
+      $\mathrm{Re}\,\varepsilon$ changes sign between $f_1$ and the mode's own frequency at 35
+      only.
+    - To first order, $\mathrm{Re}\,\varepsilon$ and $\rho$ differ on the round-4 12 keys, and
+      the reactive product leads on each.
+  - "where rho's sign misses the engine's aftersound follows the pair at its own frequency"
+    (round 4's "where rho's sign and Re eps's differ ..."): 40, 75, 81 and 83 within 0.25 dB
+    (1.5 before; the first-order pair was 0.92 dB off at 83).
+  - "the engine's aftersound is the pair's slower mode at its own frequency (MIDI 63 and 35)":
+    −0.86 / −0.59 dB against −0.85 / −0.59 (within 0.1 dB), the late T60 within 5% of the
+    slower mode's (8.02 and 8.00 s against 7.89; 17.87 and 17.90 against 17.84). At 63 the
+    vertical-like mode is the slower in both forms. At 35 board mode 5 is 1.01 half-widths
+    from $f_1$, $\mathrm{Re}\,\varepsilon$ changes sign, and the first order has the wrong
+    sign. It takes 2.5 s in dev and 443 s under asan (the case before it 2.2 s and 383 s).
+  - Hidden, "measurements: the aftersound's tilt on all 88 keys, the engine against the pair at
+    its own frequency" (`./test_wire "[wire-tilt-88]"`, 99 s in dev). It runs every key as the
+    engine cases do, with the window where the aftersound should lead the prompt by 45 dB
+    (from 1 s to at most 20 s). 21, 22, 23 and 74 have no distinct aftersound (T60s within 5%).
+    On the other 84 keys the engine's sign is the pair's on all 84, and within 0.25 dB on 76.
+    The 8 others are 7 keys whose window stopped at 20 s with the prompt not yet down (24, 25,
+    36, 43, 44, 54, 55) and 78, whose window at 9.4 s finds its horizontal string held by
+    something slower than either mode (T60 3.55 s against the pair's 1.20 s). The review's
+    two-pole fit of 78's engine gave +2.155 dB at 1.20 s, the pair's.
+- **Benchmarks:** none. No code on the audio path changed.
+- **Open:**
+  - The C4 frame case ("the tilt's sign against the rocking's") and the hidden ADR-0002 4.4
+    table still use the first-order pair, as 4.4 does (at C4 −6.10 dB against −6.08 at the
+    modes' own frequencies; the engine −6.08).
+  - On 21-23 and 74 the two modes decay within 5% of each other, so there is no single
+    aftersound for a tilt to favor; their beat sets the late sound.
+- **Renders:** unchanged (no engine change); the round-4 renders stand.
+
+### Review fixes on `m3/wire` (round 4): the tilt rule, the output path's tests, `fdn_calibration`, the mics' level — branch `m3/wire`, waiting for review
+
+Four findings of the third review round. Each got a test that failed first (for the second,
+the mutants that stand for its regressions), then the fix.
+
+- **Corrected: the tilt rule** (`board_frame.hpp`; the wiring entry below said the same).
+  **Corrected again in the second pass above:** the aftersound is the slower mode, which at
+  MIDI 63 is the vertical-like one, and each mode is taken at its own frequency, which changes
+  35 and 74. This bullet's table and counts are this round's first-order analysis with the
+  horizontal-like mode as the aftersound; its engine numbers for 63 and 74 are the faster
+  mode's.
+  "A tilt of $\rho$'s sign makes the aftersound louder" came from the weak-coupling pair: the
+  aftersound's eigenvector is $(-\varepsilon, 1)$ in $(v, h)$, the prompt's $(1, \varepsilon)$,
+  and the push $d = (-\cos\theta, \sin\theta)$ excites the aftersound by
+  $\sin\theta + \varepsilon\cos\theta$. But
+  $\varepsilon = Y_{vh}/(\lambda_p - Y_{hh}) \approx Y_{vh}/(Y_{vv} - Y_{hh})$ is complex (the
+  elements in $Y_{vv}$ and $Y_{hh}$), and
+  $|\sin\theta + \varepsilon\cos\theta|^2 = \sin^2\theta + 2\,\mathrm{Re}\,\varepsilon\sin\theta\cos\theta + |\varepsilon|^2\cos^2\theta$:
+  **the louder tilt is the one of $\mathrm{Re}\,\varepsilon$'s sign**, exactly in the pair
+  model, and the prompt ($\cos\theta - \varepsilon\sin\theta$) is the quieter there, so the
+  aftersound's level against the prompt moves the same way at every output. To first order
+  $\mathrm{Re}\,\varepsilon$ has the sign of
+  $\mathrm{Re}\,Y_{vh}\,\mathrm{Re}\,D + \mathrm{Im}\,Y_{vh}\,\mathrm{Im}\,D$
+  ($D = Y_{vv} - Y_{hh}$): $\rho$'s ($\mathrm{Re}\,Y_{vh}$'s) only while the resistive product
+  leads. On the stand-in $\mathrm{Re}\,D > 0$ at every key's $f_1$, and on 12 of 88 keys the
+  reactive product is larger and of the other sign, so the tilt of $\rho$'s sign is the quieter
+  one there (one string at its $f_1$, $h_f = \pm0.05$; "quieter by": the aftersound itself /
+  its level against the prompt, pair analysis; engine: the aftersound for $+0.05$ against
+  $-0.05$, measured by `test_wire` (T) or by a two-pole fit of the strings' first-mode
+  amplitudes outside the suite (F)):
+
+  | MIDI | $f_1$ [Hz] | $\rho$ | $\varepsilon$ | quieter by [dB] | engine [dB] |
+  | --- | --- | --- | --- | --- | --- |
+  | 40 | 82.41 | −0.425 | +0.0071 + 0.0906i | 0.59 / 0.60 | +1.39 (T) |
+  | 43 | 98.00 | −0.024 | +0.1843 + 0.0303i | 4.95 / 5.12 | +4.95 (F) |
+  | 63 | 311.13 | −0.710 | +0.9146 + 0.3881i | 0.85 / 1.68 | +0.87 (F) |
+  | 64 | 329.63 | −0.391 | +0.1203 + 0.1397i | 3.12 / 3.23 | +3.04 (F; at 5-6 s +3.11) |
+  | 74 | 587.33 | −0.053 | +0.4532 + 0.7318i | 0.56 / 0.97 | +0.60 (F) |
+  | 75 | 622.25 | −0.026 | +0.1803 − 0.2212i | 1.99 / 2.16 | +1.92 (T) |
+  | 78 | 739.99 | −0.153 | +0.3198 − 0.2132i | 1.98 / 2.27 | +2.11 (F) |
+  | 81 | 880.00 | +0.411 | −0.1582 + 0.5435i | 0.45 / 0.59 | −0.60 (T) |
+  | 83 | 987.77 | +0.072 | −0.0145 + 0.0285i | 3.70 / 3.72 | −4.62 (T) |
+  | 84 | 1046.50 | +0.200 | −0.0044 + 0.0777i | 0.45 / 0.46 | −1.15 (F; late window −1.22) |
+  | 104 | 3322.44 | +0.001 | −0.00001 − 0.0007i | 0.005 / 0.005 | ±0.01, unresolved |
+  | 105 | 3520.00 | +0.003 | −0.00001 − 0.0007i | 0.002 / 0.002 | ±0.01, unresolved |
+
+  The weak-coupling $\varepsilon$ gives the exact one's sign of $\mathrm{Re}\,\varepsilon$ on all
+  88 keys, though not its size where the pair is strongly mixed (MIDI 63: $0.020 + 1.280i$
+  against $0.915 + 0.388i$). ADR-0002 4.3's lumped pair reads the same way in this frame: there
+  $\mathrm{Re}\,\varepsilon$ has $\rho$'s sign.
+- **Tests for ten mutants that passed every test** (the review's list; rerun here on 6547a85:
+  all ten survived). A key drives only its own segment's two elements ($k$ and $16 + k$, never
+  one line pair), so the combined audit's input check could not see two elements per line; the
+  stand-in's $\eta = 0.02$ and $f_N = 1500$ Hz are also `BoardHighBand`'s defaults. Each now
+  fails a new test (mutation runs on an exported tree: each mutant built, the five test
+  binaries run):
+
+  | Mutant | Killed by | What fails |
+  | --- | --- | --- |
+  | `out_no_fdn` (mic 0 without its FDN part) | each mic's channel is its own radiation plus its own FDN tap | mic 0's residual 1.0 of its FDN part's energy (now 4.2e-15) |
+  | `out_mic_swap` (mic 1 hears tap 0) | the same | mic 1's residual 0.15 of its part (now 2.9e-15) |
+  | `two_per_line` (`frame_[channel / 2]`) | the network takes one element per line | channels $2m$, $2m + 1$ with opposite drives put in 0, not $2Tu^2$; the 32 channels reach the wrong taps |
+  | `net_eta_x2`, `net_eta_default` | the network takes the board's $n$, $\eta$ and $f_N$ | $\eta$ 0.07 / 0.02 instead of 0.035: the target T60 0.5 / 1.75 times the board's |
+  | `net_cutoff_x2`, `net_fn_default` | the same | $f_N$ 2400 / 1500 Hz instead of 1200 Hz |
+  | `standin_fn_scaled` ($f_N$ × 0.9) | the stand-in's description (and the network's) | $f_N$ 1350 Hz with 24 bank modes above it |
+  | `standin_volume_even` | the stand-in's description | volume weights off by 0.20 of the plate's area (now 1.8e-15) |
+  | `matrix_loss_unbooked` | FdnTail 32 lines: the stored scale's shortfall is booked | over 100k lossless steps the energy falls 1.425e-5 of itself; booked 0 (now 1.419e-5) |
+
+  The new tests also kill the fixes' own regressions: the mics through `output_gain` again
+  (ff C4 +14.79 dBFS), the radiation skip without its priming (the recordings differ), the
+  calibration's check removed.
+- **Fixed: `fdn_calibration` is validated** (`high_band_tail.hpp`, `bridge_key.hpp`).
+  `invalid_high_band_calibration` states what the level rule needs: `level_scale` in
+  $[0, 10^6]$ (NaN is not; at 0 the network is silent at the mics and still runs in the audit)
+  and `band_octaves` finite and $> 0$ with at least one of the board's modes in
+  $[f_N 2^{-b}, f_N]$. An empty band leaves the rule without a reference (`high_band_mic_gain`
+  is 0 there), so it is refused like the rest: `BridgeKey::invalid_field` names
+  `"fdn_calibration"` wherever the network is built, `required_bytes` is 0 and `init`
+  refuses; with the network off the calibration is unused, as before. `high_band_mic_gain`
+  picks its band with the same test, its gains unchanged to the bit.
+- **Fixed: the mics' level** (`bridge_key.hpp`, pmcore). The mics' pressure [Pa] went out
+  through `StringKeySpec::output_gain` (4.0, M2's calibration for a board velocity in m/s): an
+  ff C4 (velocity 127, unison 3) peaked at +14.88 dBFS, C4 unison 3 at velocity 90 at
+  +8.6 dBFS. The mics output has its own placeholder gain, `BridgeKeySpec::mic_gain_per_pa` =
+  `kBridgeKeyMicGainPerPa` = 0.36 full scale per pascal: the ff C4 now peaks at −6.04 dBFS (its
+  peak pressure is 1.386 Pa, 32 ms after the strike). **Step A5 calibrates the output level**;
+  0.36 is a placeholder until then. At ff every key alone stays below full scale (median
+  −6.0 dBFS; the loudest F1 at −0.77, C7 −8.2); chords go over, which A5's calibration and the
+  safety limiter (I8) are for. The volume-velocity proxy keeps `output_gain`, unchanged to the
+  bit. `invalid_field` names `"mic_gain_per_pa"` beyond $10^6$ or NaN. pmcore:
+  `BridgeKey(..., mic_gain_per_pa=0.36)` and the `mic_gain_per_pa` property.
+- **The proxy skips `radiate()`** unless the call records the mics' radiation. `radiate()`
+  carries the previous step's velocities, so after skipped samples
+  `TwoAxisBridge::prime_radiation()` sets the carry `radiate()` would have held (the same sum
+  over the same velocities, to the bit) before the first recorded step. The mics output is
+  unchanged.
+- **Tests** (ctest 274/274 with `-DPM_WERROR=ON`, pytest 534 passed and 2 skipped; the asan,
+  rtsan and double jobs 272/272, gcc 274/274, rtsan and gcc with `-Werror`; clang-format and
+  ruff clean, no new clang-tidy warning. The engine case below takes 2.6 s in dev and 381 s
+  under asan):
+  - "the louder aftersound's tilt is Re eps's, key by key on the stand-in; rho's sign misses
+    12 keys" (`[wire][frame][sign]`, pair analysis, all 88 keys; replaced in the second pass
+    above, as is the next case): the gap between the tilts is
+    $10\log_{10}\frac{s^2 + 2\,\mathrm{Re}\,\varepsilon\,sc + |\varepsilon|^2c^2}{s^2 - 2\,\mathrm{Re}\,\varepsilon\,sc + |\varepsilon|^2c^2}$
+    to 7.1e-15 dB; the louder tilt is $\mathrm{Re}\,\varepsilon$'s on 88 of 88 keys and the
+    level against the prompt moves the same way; the weak-coupling $\varepsilon$ has the same
+    sign of its real part everywhere; $\mathrm{Re}\,D > 0$ everywhere; $\rho$'s sign misses
+    exactly the 12 keys above, on each of which the reactive product leads. Written first with
+    the rule as documented ($\rho$'s sign), it failed: 76 of 88.
+  - "where rho's sign and Re eps's differ the engine's aftersound follows Re eps": the engine
+    (one string; the horizontal string's first-mode energy in a late window, as the C4 case
+    measures it) on MIDI 40, 75, 81 and 83, two keys of each sign of $\rho$: the T rows above,
+    each of $\mathrm{Re}\,\varepsilon$'s sign, within 1.5 dB of the pair (40: +1.39 against
+    +0.59, 83: −4.62 against −3.70).
+  - "an fdn_calibration the level rule cannot use is refused, naming it": `level_scale` −1,
+    NaN, inf, 2e6; `band_octaves` 0, −1, NaN, inf, 1e-4 and 0.99 of the narrowest band that
+    holds the top mode (1496.40 Hz: $b \ge 3.47\cdot10^{-3}$), float and double, mics and proxy.
+    Before the fix 120 of its assertions failed (`invalid_field` named nothing,
+    `required_bytes` 204 992 for the double key, `init` ok); now 170 pass, and `level_scale`
+    0 and $10^6$, the narrowest band and a 20-octave one build with finite gains.
+  - "the mics output: an ff C4 peaks at about −6 dBFS; the proxy keeps output_gain": before
+    +14.88 dBFS, now −6.04 (float and double); the proxy is `output_gain` (4.0) times the
+    volume velocity.
+  - "the proxy skips radiate() unless the mics' radiation is recorded; the recording stays
+    exact": a proxy key recording every other block against one recording every block and one
+    never, bit for bit, outputs and recordings.
+  - "each mic's channel is its own radiation plus its own FDN tap at the calibrated gain" (C7,
+    where the network carries 34% of mic 0's energy): each FDN part is `fdn_gain(j)` times tap
+    $j$ to the bit, each channel `mic_gain_per_pa` times its own mic's parts to 4.2e-15 /
+    2.9e-15 of the part's energy; the two parts differ by 0.18 of their mean energy.
+  - "the network takes one element per line": each of the 32 channels alone, on an empty
+    network, reaches the mics through its own line's taps and puts in $T u^2$; the 16 pairs
+    $(2m, 2m + 1)$ with opposite drives put in $2Tu^2$; all 32 channels together put in the
+    frame's energy in lane order, float and double.
+  - "the network takes the board's n, eta and f_N" (a stand-in with $\eta$ 0.035 and $f_N$
+    1200 Hz): `network_params`, the key's network, its target T60 and each line's per-pass
+    target carry the board's numbers to 1e-12; the realized loss filters within 2.0% of the
+    board's per-pass loss; the drive's high-pass at 1200 Hz.
+  - "the stand-in's description": $f_N$, $\eta$ and $n$ are the stand-in's; every bank mode at
+    or below $f_N$, the highest 0.58 (0.24 at $f_N$ 1200 Hz) mean spacings below it; each
+    volume weight is its unit $\sin x\sin y$ shape's integral by Gauss-Legendre quadrature to
+    1.8e-15 of the plate's area (0 for an even half-wave count), on both stand-ins.
+  - "FdnTail 32 lines: the stored scale's shortfall is booked; the lossless audit closes over
+    100k steps" (`[fdn][fdn32]`): float, 412 passes: the energy fell 1.425e-5 of itself, the
+    booked dissipation 1.419e-5, residual −5.8e-8; double: the sums agree to 3.0e-15.
+  - Python `test_the_mics_output_has_its_own_gain`: −6.04 dBFS for `BridgeKey` and
+    `BridgeKeyD`, each channel the gain times its mic's radiation plus its FDN part, twice the
+    gain twice the output to the bit, the proxy `output_gain` times the volume, ValueError for
+    NaN and ±2e6.
+- **Benchmarks** (M2 Pro, release, medians of 6 interleaved rounds, 493930b → this fix; one
+  iteration = 48 frames): `BM_BridgeKey<float>/1` (the proxy, new in 493930b) 117.34 →
+  94.47 µs (−19.5%: `radiate()` no longer runs); `/0` (the mics) 106.54 → 106.20 µs;
+  `BM_PianoScaleTwoAxisWired<float>/230/48/1` (no code on its path changed) 17.40 → 17.61 µs,
+  within the ±0.5 µs between rounds; `BM_BoardRadiate<float>/0` 471.8 → 464.2 ns (3 rounds).
+- **Open:**
+  - The pair analysis is first order: where $\mathrm{Re}\,\varepsilon$ is small the engine can
+    disagree with it. MIDI 35 ($\rho = +0.845$, $\mathrm{Re}\,\varepsilon = +0.006$): the pair
+    gives +0.62 dB for $+0.05$ against $-0.05$, the engine's late window −0.9 dB (a two-pole fit
+    +0.3 dB, with a 31% residual): unresolved. Resolved in the second pass above: the engine's
+    −0.59 dB is steady from 6 to 16 s, and the pair with each mode at its own frequency gives
+    −0.59 dB.
+  - The mics' level is a placeholder until A5, with the per-mic delays and the output stage.
+  - Of the earlier review's two `fdn_tail.hpp` mutants, the matrix loss's booking is killed
+    above; the scale's rounding (no rounding down) is equivalent at 16 and 32 lines: the
+    nearest float and double to $1/\sqrt{32}$ already have $32 s^2 \le 1$, so no test can see it.
+- **Renders** (`artifacts/m3-wire/`, re-rendered at the engine's own level: float32 WAV, not
+  normalized, stereo = mic 0 / mic 1; spectrogram PNG of mic 0; `numbers.txt` with each
+  render's peak in dBFS; the previous renders were normalized to −3 dBFS): `c4_u3_ff`
+  (velocity 127) −6.0 dBFS; at velocity 90 `c4_u1_mics` −14.5, `c4_u3_mics` −12.3,
+  `c6_u1_high_band` −24.1, `c6_u1_no_high_band` −25.6, `c6_u3_high_band` −15.3,
+  `c6_u3_no_high_band` −15.6, `c7_u1_high_band` −24.6, `c7_u1_no_high_band` −26.8 dBFS and
+  `c7_u1_high_band_fdn_only` (the FDN's part of mic 0 at the output's gain) −35.6 dBFS. Their
+  decays, the aftersound and the FDN's shares are the previous renders', to the printed digit.
+
+### Review fix on `m3/wire`: the default key at 22.05 and 24 kHz, `invalid_field` against the network — branch `m3/wire`, waiting for review
+
+One confirmed defect in the wiring step below. `bridge_key_fdn_defaults()` asked for 32
+lines at spread 0.5, which has no set of 32 distinct primes summing to the stand-in's
+$n f_s$ below 25.4 kHz (nor at some rates up to 25.5 kHz), and `BridgeKey::invalid_field`
+never asked the network. At 22.05 and 24 kHz ($n f_s$ = 3566 and 3881 samples) the default
+spec passed `invalid_field`, `required_bytes` sized it and `init` returned `invalid_argument`
+from `FdnTail::configure`, so pmcore raised RuntimeError instead of ValueError. The same held
+for any `fdn_params` the network refuses (spread 0.95 at 48 kHz among them). It regressed on
+this branch: at efb37e1 the key had no network. The tests below failed first, then the fix.
+
+- **Fixed:**
+  - **The network says what it refuses** (`fdn_tail.hpp`, `fdn_tail.cpp`):
+    `FdnTail<T>::validate(p, fs)` runs `configure()`'s checks, its line-length search and
+    `fit_loss`'s argument test on every line, without an arena or the fit. `configure()` runs
+    the same function (`plan_network`), and `fit_loss` the same argument test, so they cannot
+    drift. `HighBandTail<T>::validate(channels, fs, p)` adds `init()`'s count and capacity
+    checks (one private function serves both).
+  - **`invalid_field` asks it** (`bridge_key.hpp`): with the network on it names `"fdn"`
+    wherever `HighBandTail::validate(ne, fs, network_params(spec, board))` refuses, so
+    `required_bytes` is 0 and `init` refuses before touching anything. `network_params` gives
+    `invalid_field` and `build` the same parameters.
+  - **The default builds wherever a set exists** (`FdnTailParams::max_length_spread`; its
+    default, 0, changes nothing): where `length_spread` has no set, the network takes the
+    first spread of `length_spread` + k·0.01 (capped at the max) that has one, and
+    `FdnTail::length_spread()` reports it. `bridge_key_fdn_defaults()` sets 0.9, the widest
+    `line_lengths` takes. Where 0.5 has a set the network is the one before, to the bit (32,
+    44.1, 48 and 96 kHz). On the stand-in 22.05 kHz takes 0.58 and 24 kHz 0.55. Over every
+    total 2704-4119 (seeds 1-3) the widest spread taken is 0.75, and above the first spread
+    with a set every wider one has one too.
+  - **pmcore**: the ValueError for `"fdn"` gives $f_s$ and $n f_s$ and says `fdn=False`
+    builds the key; `BridgeKey.fdn_length_spread` reports the spread.
+  - `bridge_key_fdn_defaults()`'s comment said 0.5 covers every total above 4114 (a sweep in
+    steps of 7). Checking every total from 2000 to 20000 shows 4119 still fails, so it now
+    says 4119.
+- **Tests** (ctest 264/264 with `-Werror`, pytest 533 passed and 2 skipped; the asan, rtsan
+  and double jobs 262/262, gcc 264/264 with `-Werror`, python-double 533 passed and 2
+  skipped; the T60 check below came after those runs and passed alone under each build):
+  - "the default key builds at 22.05 and 24 kHz; invalid_field names fdn where init refuses
+    it" (`[wire][fdn]`). As first written, with the API of fdc883e, 32 of its 191 assertions
+    failed there: at 22.05 and 24 kHz `invalid_field` named nothing and `init` refused; at
+    16 kHz and for six `fdn_params` the network refuses at 48 kHz (spread 0.95, 13 sections,
+    fit tolerance 0, floor at Nyquist, fit band upside down, `fit_lo_hz` 1e-320) it named
+    nothing and `init` refused. Now, float and double, `invalid_field` names nothing exactly
+    when `required_bytes` > 0 and `init` builds. The default key builds at 22.05, 24, 32, 44.1,
+    48 and 96 kHz, its 32 lines summing to $n f_s$ within 2 samples (3566, 3882, 5176, 7132,
+    7764, 15 526), at spreads 0.58, 0.55 and 0.5 from 32 kHz, the lengths equal to
+    `fdn::line_lengths` at those spreads. At 16 kHz and with the spread held at 0.5 at
+    22.05 kHz it names `"fdn"`, `required_bytes` is 0 and `init` refuses; at 16 kHz the key
+    builds with `fdn = false`. Each of the six parameters names `"fdn"`. At 22.05 kHz the
+    double key sounds (peak 2.66), its network holds 6.2e-6 J after 0.15 s, and the combined
+    audit closes to 1.27e-15.
+  - "FdnTail max_length_spread: the first spread of the 0.01 grid that has a set"
+    (`[fdn][fdn32]`): 32 lines at $n$ = 0.1617 and 22.05 kHz ($n f_s$ = 3565). Spread 0.5 has
+    no set; 0.58 is the grid's first. With a max of 0.9 both sample types take it, with
+    `line_lengths`' set (distinct, summing to 3565 within 2). With a max of 0.57, or none, the
+    network is refused, by `configure` and `validate` alike. A max below `length_spread`
+    tries `length_spread` alone. At 48 kHz a max of 0.9 changes nothing: the same lengths,
+    sections, fit error, line gains and taps. Spreads outside [0, 0.9] (NaN, −0.01, 0.91,
+    −0.1, 0.95) are refused, even where widening would find a set. The wider spread keeps
+    the board's decay: at 22.05 kHz the fit takes 2 sections (error 2.4%, tolerance 5%), and
+    the measured T60 is within −0.9% to +2.4% of $3\ln 10/(\pi\eta f)$ at 1.5, 2, 3, 4 and
+    6 kHz (checked within 10%, as at 48 kHz).
+  - "FdnTail::validate is configure()'s refusals, without an arena or the fit" (`[fdn]`):
+    172 parameter sets (22 refusals and variants at 16, 22.05 and 48 kHz, in float and
+    double, and 100 random sets around the limits). `validate` and `configure` agree on every
+    set (31 accepted, 141 refused). `validate` also refuses the rates `init` refuses.
+  - At 48 kHz the wiring's own numbers are those of the entry below, to the last printed
+    digit: the FDN gains 2.280695 and 2.453294 Pa/$\sqrt{\text{W}}$, the network against the
+    board per joule +0.006 and −0.028 dB, the stand-in C4 unison 3 at a smallest pivot of
+    1.006 and T3 1.26e-15 / 1.03e-15 across the rank-one update.
+  - Python `test_the_default_key_builds_at_22_and_24_khz_or_names_the_network`. Before the
+    fix: RuntimeError (`BridgeKey.init: invalid_argument`) at 22.05 kHz. Now `BridgeKey` and
+    `BridgeKeyD` build at 22.05, 24, 32 and 48 kHz (`fdn_length_spread` 0.58, 0.55, 0.5 and
+    0.5) and sound, and their networks hold energy. At 16 kHz the key raises ValueError
+    (`fdn is out of range ... n fs = 2588 samples; fdn=False builds the key without it`), and
+    `fdn=False` builds and sounds.
+- **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds, fdc883e → this fix): the
+  audio path is untouched. `BM_FdnConfigure/48000` 13.81 → 13.69 ms;
+  `BM_FdnTail<float>/48000/0/16` 3424 → 3431 ns and `/32` 9721 → 9714 ns per 128 frames;
+  `BM_PianoScaleTwoAxisWired<float>/230/48/1` 17.43 → 17.41 µs; `BM_BoardRadiate<float>/0`
+  467 → 466 ns. The check `invalid_field` adds costs 4-40 µs where 0.5 has a set (96, 48 kHz),
+  0.18-0.25 ms where the spread widens (24, 22.05 kHz) and 0.8 ms at 16 kHz (41 spreads
+  tried), against 12-128 ms for an `init`.
+- **Open:**
+  - No set of 32 distinct primes from 17 reaches a total below 2704 samples: the 32 primes
+    from 17 to 163 sum to 2706. Two totals above that have no set either, 2713 and 2719. So
+    the default key is refused (`"fdn"`) on the stand-in below about 16.72 kHz (16 kHz: 2588
+    samples), and at about 16.78 and 16.81 kHz, and builds there only with `fdn = false`. A
+    network at such rates needs lines shorter than `line_lengths`' 17 samples or fewer lines
+    than elements (ADR 5.7's one line per element). That is a design choice for you.
+  - A wider spread spreads the lines' first echoes wider (0.42-1.58 of the mean length at
+    22.05 kHz, against 0.5-1.5). The open echo-density measure of the sparse first pass
+    (below) applies here too.
+- **Renders** (`artifacts/m3-wire-spread/`, stereo WAV = mic 0 / mic 1 at −3 dBFS peak,
+  spectrogram PNG of mic 0, `numbers.txt`): the default key, one string, velocity 90, at
+  22.05 kHz (where it did not build before), 24 kHz and 48 kHz (unchanged to the bit from
+  32 kHz up). `c4_u1_22050`, `c4_u1_24000`, `c4_u1_48000`: partial 1 early T60 2.687, 2.687
+  and 2.685 s, late (3-6 s) 12.00, 12.00 and 11.99 s. `c7_u1_22050`, `c7_u1_24000`,
+  `c7_u1_48000`: partial 1 T60 0.505, 0.492 and 0.494 s, partial 2 0.385, 0.388 and 0.363 s.
+  The FDN part's share of mic 0's energy is 2.7%, 2.7% and 2.2% for C4, and 30.4%, 11.9% and
+  25.2% for C7. One string's narrow partials meet the network's overlapping modes (about
+  6 Hz apart, about 40 Hz wide at 2 kHz) wherever each set of line lengths puts them, so that
+  share moves by a few dB from one network to another.
+
+### Review fixes on `m3/wire`: `fdn_gain` and the GIL, the mics on a board without mics, the output path's tests — branch `m3/wire`, waiting for review
+
+Three confirmed defects in the wiring step below. Each got a test that failed first (for the
+third, on the mutants that stand for its regressions), then the fix.
+
+- **Fixed:**
+  - **`BridgeKey.fdn_gain` crashed Python** (`bindings/python/pmcore.cpp`): the property built
+    its tuple inside `locked()`, which releases the GIL, so reading it segfaulted for
+    `BridgeKey` and `BridgeKeyD` on either board. The locked lambda now returns a
+    `std::pair<double, double>`; the tuple is built after, with the GIL held, and `locked()`
+    says its functor must return plain C++ values.
+  - **A board without mics rendered silence** (`BridgeKey::invalid_field`): on a description
+    with `mics == 0` (the synthetic board) the default output, the two mics, heard nothing:
+    both channels were exact zeros while the 32-line FDN ran. `invalid_field` now names
+    `"output"` for the mics on such a board, so `required_bytes` is 0 and `init` refuses; the
+    volume proxy still builds there. pmcore's ValueError says to pass `output="volume"`. The
+    two tests that built a synthetic-board key with the default output read only the segment's
+    velocities; they now ask for the proxy.
+  - **No test pinned the output path's level**: seven mutants of `radiate()` and
+    `high_band_mic_gain` passed every `[wire]` case. Above $f_N$ the board's own
+    (mass-controlled) radiation is about as loud as the network, so the summed spectrum stays
+    within the continuity test's 6 dB whatever the network's level. Three new `[wire][output]`
+    cases and a two-sided check now pin it. No engine code changed for this one.
+- **Tests** (ctest 261/261 with `-DPM_WERROR=ON`, pytest 532 passed and 2 skipped; the asan,
+  rtsan and double jobs 259/259, gcc 261/261, rtsan and gcc with `-Werror`):
+  - `test_fdn_gain_is_built_with_the_gil` reads the property in a child process. Before the
+    fix the child died with SIGSEGV (−11). Now it gives (2.280695, 2.453294) Pa/$\sqrt{\text{W}}$
+    against (2.28052, 2.45311) computed in Python from `board_standin()`'s weights with the
+    board's $n$ ($n_\text{net}/n$ = 1.00015), their ratio to 1e-12, and (0, 0) on the
+    synthetic board.
+  - "a key heard through the mics needs a board with mics" (C++) and
+    `test_a_board_without_mics_refuses_the_mics_output`: on the synthetic board and on the
+    stand-in's description with its mics removed, `invalid_field` (float and double) names
+    `"output"` (before: none), `required_bytes` is 0 (before: 169 984) and `init` refuses
+    (before: ok); the volume proxy sounds (peaks 0.0273 and 0.0168); Python raises (before: it
+    did not).
+  - "radiate() is the far field of the step's mean acceleration and velocity":
+    $p_j = \sum_n r_{a,jn}(v^+_n - v_n)f_s + r_{v,jn}(v^+_n + v_n)/2$ from modal velocities set
+    by hand, over steps that carry and one after `reset_radiation()`: worst error 7.0e-16 of
+    the terms' size.
+  - "the FDN's gain at each mic is the level rule's ...": `fdn_gain(j)` and
+    `high_band_mic_gain` equal $\sqrt{n_\text{net}\langle\varepsilon_j\rangle}$ computed in
+    the test to 1e-12, with $n_\text{net}$ = total delay / $f_s$ within 1e-3 of the board's
+    $n$; the float key's gains equal the double key's; `fdn_calibration` (level scale 0.5,
+    one octave) reaches the key.
+  - "a joule in the network sounds at each mic like a joule in the board's top
+    third-octave": each of the band's 51 modes rings alone, and `radiate()`'s mean square per
+    joule of the bank's energy is averaged over them; the key's own network, driven to a
+    steady state by white noise high-passed at $f_N$, gives the mean square of $g_j$ times its
+    tap $j$ per joule of its stored energy. They differ by +0.006 dB (mic 0) and −0.028 dB
+    (mic 1), checked within 0.5 dB (gcc's random numbers: +0.063 and −0.040 dB).
+  - The continuity test also checks, two-sided within 4 dB, the network's part just above
+    $f_N$ against the board's part just below: −0.80 to −2.40 dB over its three drives and two
+    mics (gcc: −0.95 to −2.84 dB).
+  - Mutation check (an exported tree; each mutant built and each `[wire][output]` case run
+    alone). Before these tests all seven survived `[wire]`:
+
+    | Mutant | Killed by |
+    | --- | --- |
+    | `radiate()` without its carry (pressure $\propto f_s r_a v$) | radiate (error 0.23), per joule (−12.1 / −13.8 dB), continuity (−14.2 to −16.7 dB) |
+    | the $r_v$ term's sign flipped | radiate (0.021) |
+    | the $r_v$ term dropped | radiate (0.011), per joule (+3.6 / +1.8 dB) |
+    | $g_j \times 2$ | gain, per joule (+6.0 dB), continuity (+3.6 to +5.2 dB) |
+    | $g_j / 2$ | gain, per joule (−6.0 dB), continuity (−6.8 to −8.4 dB) |
+    | $g_j$ without $n_\text{net}$ | gain, per joule (+7.9 dB), continuity (+5.5 to +7.1 dB) |
+    | the band one octave wide | gain, per joule (−1.1 / −1.7 dB) |
+- **Benchmarks:** none of the three is a DSP change (the bindings, a plan-time check, tests):
+  `process()`, `radiate()` and the network are untouched, and no benchmark builds a
+  `BridgeKey`.
+- **Open:**
+  - With one mic (the stand-in allows 1 to 4) the mics output's channel 1 stays silent;
+    `process(out, n)` is the mono path. Refusing that, or putting mic 0 on both channels, is a
+    choice for A5's output.
+  - With `output = volume_velocity` the network still runs every sample: its energy is in the
+    combined audit and the telemetry, not in the output.
+  - Of the review's other surviving mutants, the network's $n \times 0.8$ in `BridgeKey` is now
+    killed by the gain case ($n_\text{net}$ against $n$). Its $\eta \times 2$ and modal cutoff
+    $\times 2$ still pass every `[wire][output]` case: they change the decay, not the level per
+    joule. A check of the T60 the mics hear above $f_N$ would cover them. The two in
+    `fdn_tail.hpp` (the scale's rounding, the matrix loss's booking) were not rerun.
+- **Renders:** none; the sound did not change.
+
+### Stand-in and FDN wired into the two-axis bridge (ADR-0002 steps I5 + I6 into A1) — branch `m3/wire`, waiting for review
+
+A key now runs on the board stand-in, its high band rings through one 32-line FDN, and it is
+heard at two virtual mics.
+
+- **Built:**
+  - **One frame** (`core/include/pm/assemblies/board_frame.hpp`, stated once): $x$ along the
+    strings, $y$ from A0 toward C8, $\hat z = \hat x\times\hat y$ away from the strings;
+    vertical along $+\hat z$, horizontal along $\hat h_k = \hat z\times\hat s_k$; the cap at
+    $\zeta = -\ell$ moves by $+\ell\nabla w$; the hammer pushes the string along
+    $d = (-\cos\theta, +\sin\theta)$ in $(\hat z, \hat h_k)$, away from the board and toward
+    $+\hat h_k$ for $h_f > 0$. The contact row becomes $\{(p_H, 1), (v, +\cos\theta), (h, -\sin\theta)\}$:
+    A1's row pushed toward $+\hat z$, which on the stand-in meant striking toward the board,
+    the same as flipping $h_f$. The stand-in's generator, the synthetic board (now $+\ell$,
+    its $w$ along $+\hat z$) and the bridge take their signs from the header. On the synthetic
+    board the physics is unchanged (C4: 3.48 s / 10.27 s / −33.2 dB, M2 windows 3.48 / 6.69 s,
+    the same digits as at efb37e1; the dark-mode test's start state is written in coordinates,
+    so its two-axis level moved from −7.9 to −12.8 dB, still far above −80 dB).
+  - **The stand-in as the bridge's board** (`standin_board.hpp`, `StandinBoard`): views of its
+    port and mic weights, copies of the modes, volume integrals and $\kappa_{hb}$.
+    `BoardDescription` gains $\eta$, the key-to-segment map and the far-field mic weights.
+  - **One source of $R$**: `high_band_resistance_kg_s(M, n)` = $4M/n$, used by the stand-in and
+    `default_high_band`.
+  - **One network**: `FdnTail` takes 16 or 32 lines (`FdnTailParams::lines`; Hadamard 32 with
+    its scale rounded down so the stored matrix never gains energy, the shortfall booked as
+    dissipation); `HighBandTail` (`high_band_tail.hpp`) is the bridge's drive sink, element
+    $c$ on line $c$. **One high-pass**: the bridge's `HighBandDrive`; `FdnDriveHighpass` is
+    gone (its tests and benchmark moved), and `FdnTail::drive_energy` sums with `fmadd` like it.
+    32 lines need `length_spread` 0.5 (`bridge_key_fdn_defaults`): at 0.3 some totals (6326,
+    the draft board at 48 kHz) have no set of 32 primes; at 0.5 every total above 4114 samples does.
+  - **Combined audit** (`BridgeKey::process<true>`): the cluster books the elements' whole
+    $Tu^2$ as dissipated; the network's input and coupling are outside work.
+  - **Output**: `BridgeKey` hears the two mics (`BridgeKeyOutput::mics`, the default; the
+    volume-velocity proxy stays as `volume_velocity`): `TwoAxisBridge::radiate` gives the
+    board's far-field pressure from the step's mean modal acceleration and velocity, plus
+    $g_j$ times the FDN's tap $j$. **Calibration rule** (`high_band_mic_gain`): in a steady
+    diffuse state a unit-norm tap's mean square is $E/n_\text{net}$ ($n_\text{net}$ = total
+    delay / $f_s$), and mode $n$ radiates $\varepsilon_{jn} = ((\omega_n r_{a,jn})^2 + r_{v,jn}^2)/m_n$
+    per joule, so $g_j = \sqrt{n_\text{net}\langle\varepsilon_j\rangle}$ with the mean over the
+    bank's modes in $[f_N 2^{-1/3}, f_N]$: 2.28 and 2.45 Pa/$\sqrt{\text{W}}$.
+  - The stand-in is `BridgeKey`'s default board; `SyntheticBoard` stays where a test checks the
+    draft's numbers. Python: `BridgeKey(spec, board="standin"|"synthetic", output="mics"|"volume", fdn=True)`.
+- **Sign-dependent results on the stand-in, in this frame** (C4, one string, velocity 90; the
+  engine fits the stages at 0.05-1 s and 10-15.5 s; the pair analysis is the weak-coupling
+  2 × 2 model of `test_wire`: $Y$'s eigenvectors, the push $d$, the board's response). C4's
+  segment has $\rho = -0.503$ at $f_1$ (modal part). $h_f = +0.05$ (default): prompt 2.70 s,
+  aftersound 11.15 s, aftersound −33.1 dB at the volume velocity (pair: 2.54 s, 11.13 s,
+  −33.4 dB), −27.1 dB at mic 0 (pair −27.1). $h_f = -0.05$, the tilt of $\rho$'s sign:
+  −27.6 dB (pair −27.2), mic 0 −22.1 dB (pair −20.8). ADR 4.4: −33.5 dB, A1's engine −33.2 dB
+  (draft geometry). The aftersound is louder for the tilt of the sign of $-\mathrm{Re}(x\bar y)$,
+  $(x, y)$ its eigenvector (board_frame.hpp): $\mathrm{Re}\,\varepsilon$'s where it is the
+  horizontal-like mode ($\sin\theta + \varepsilon\cos\theta$); at C4 that is $\rho$'s sign, but
+  not on every key (corrected in the round-4 entries above: this entry first said $\rho$'s
+  sign, which fails on 11 of 88 keys); 4.3's lumped pair (+0.3: −66 dB, −0.3: −57 dB) reads the
+  same once its $w$ (toward the cap) is turned into this frame.
+- **ADR 4.4's 88-key table** (pair analysis; one string per key, both polarizations, rocking,
+  the elements, detune 0). Checked on the draft geometry against 4.4's eigen-analysis:
+  T60 ratio 0.83-25.43 (median 2.21) [0.67-10.23 (2.16)], 16 keys below 1.5 [18], level at its
+  start −60.7 to +14.0 dB (median −29.8) [−60.1 to +14.6 (−28.7)], overtakes above −40 / −60 dB
+  on 26 / 47 keys [27 / 43]; C4 3.20 s / 10.21 s / −34.3 dB [3.53 / 10.27 / −33.5]. On the
+  stand-in, volume velocity: ratio 0.54-23.34 (median 2.22), 14 keys below 1.5; $h_f = +0.05$:
+  −69.0 to +13.7 dB (median −32.1), 31 / 51 keys; $h_f = -0.05$: −81.7 to +15.4 dB (−33.6),
+  27 / 44. At mic 0 ($+0.05$): −60.6 to +9.9 dB (−33.1), 29 / 49; mic 1: −62.0 to +11.2 dB
+  (−32.6), 26 / 50. $\rho > 0$ at $f_1$ on 43 of 88 keys. Per-key rows: `[wire-measure]`.
+- **ADR 5.5's in-band shares** on the stand-in (the engine's discrete mobilities, ±1/6 octave,
+  70 keys with $f_1 < f_N$; vertical / horizontal): C4 2.7% / 22.2%, C6 52.0% / 45.5%, median
+  2.6% / 18.5%, max 62.6% / 75.2% [I5's tables: 2.1 / 18.4, 54.4 / 35.8, 3.9 / 20.0, 59.7 / 76.7].
+- **Tests** (ctest 257/257, pytest 530 passed and 2 skipped):
+  - Frame: the stand-in's and the synthetic board's ports against the cap's motion by
+    Kirchhoff kinematics (random modal states, central differences, Gauss-Legendre along the
+    polylines; worst 7.8e-16 of 8.2e-6, and the sign); $h_f = \pm0.3, \pm0.05$ push the
+    hammer-point velocities along $d$ ($\tan\theta$ to 1e-6), the strings' ends move with
+    their ports; C4's aftersound for $+0.05$ against $-0.05$: engine −6.08 dB, pair −6.10 dB.
+    Flipping the rocking's sign fails the first, the hammer's the other two.
+  - $R$: the stand-in's $R_v$ (378.8987 kg/s) and $R_h$ (267.4 / 912.6) equal
+    `default_high_band`'s to the bit at 44.1, 48 and 96 kHz.
+  - FDN, 32 lines (`[fdn32]`; the 16-line tests unchanged): lengths for every total
+    4200-20000 at spread 0.5; scale and taps; lossless drift −1.5e-13 (double), −2.85e-5
+    (float: 825 passes × the stored scale's 3.4e-8 shortfall, booked); per-step balance within
+    64 rounding units; input equal to the high-pass's energy to the bit; per-band decay within
+    10%; block size and seed.
+  - Combined T3 (double, 0.15 s): 1.6e-15 (C4 unison 3), 2.1e-15 (C7), 1.6e-15 (A1 unison 2);
+    float C4 6.0e-8; the network's input equals `HighBandDrive::last_energy` every step; it
+    takes 31% (C4), 90% (C7), 6% (A1) of the elements' absorbed energy, the coupling −1.2% to
+    −7.7% of its input. Stand-in C4 unison 3: smallest pivot 1.006, $Y_H$ symmetric, T3
+    1.3e-15 / 1.0e-15 before / after a rank-one update; 10 s lossless drift 1.6e-14.
+  - Drive below $f_N/2$ at engine level: 25.3, 25.8, 26.8, 30.1 dB under the elements'
+    dissipation (C2, C3, C4, C5; 9.3 item 4 asks 20).
+  - Output: broadband force noise on the bridge, third-octaves either side of $f_N$: step
+    −0.51 / −0.39 dB (mic 0 / 1, every vertical port), −0.53 / −0.81 dB (all 32 ports),
+    −3.69 / −3.14 dB (C4's segment alone); gated at 6 dB.
+  - ADR 9.2 on the stand-in: item 1 (Python, mics): C4 one string early 2.68 s, late 11.99 s
+    (mic 0; mic 1 2.94 / 9.41 s), unison 3 at 3 s −48.6 dB; item 2: zero rocking bit-identical
+    to a vertical-only bridge, the dark combination −296.2 dB on a shared row and −11.1 dB with
+    two axes; item 3 above; item 4 unchanged. ADR 9.3 on the stand-in: items 1-2 board-free or
+    I5's; item 3 above and the 10 s lossless run; item 4 above; item 5: treble T60s 1.01-1.10
+    times the weak-coupling estimate, 7.2-16.8 times shorter than without the elements,
+    monotone in $R$ (C7: 0.269 / 0.509 / 0.920 s at 0.5 / 1 / 2 R).
+  - Block-size invariance (blocks 1-512, both mics, bit-identical); T5 for the wired key
+    (strikes, process, audit, telemetry, drive capture).
+- **Benchmarks** (M2 Pro, release, medians of 3 interleaved rounds; the machine was shared,
+  ±0.5 µs between rounds), efb37e1 → `m3/wire`: `BM_PianoScaleTwoAxis<float>/230/48/1500`
+  16.37 → 16.60 µs and `…HighBand` 16.43 → 16.74 µs (same code path); the wired system,
+  `BM_PianoScaleTwoAxisWired<float>/230/48/1` (stand-in, 32 elements, the 32-line FDN, both
+  mics) 17.84 µs, 85.6% of a 48 kHz core (`/0`, without the FDN and mics: 17.40 µs);
+  `BM_FdnTail<float>/48000/0` 3421 → 3510 ns per 128 frames for 16 lines, 9845 ns for 32
+  (76.9 ns per frame); `BM_BoardRadiate` 467 ns (two mics), 205 ns (the proxy).
+- **Open:**
+  - The mics have no propagation delay $r/c$ (7.4-7.5 ms, 2 samples apart): common to the
+    board and the FDN, it changes no spectrum or decay; per-mic delays belong to A5's output.
+  - The FDN's level is matched at $f_N$ only (one gain per mic); above it the spectrum
+    follows the element's absorption and the network's decay, not the board's radiation
+    efficiency, which the stand-in could give from its analytic modes above $f_N$ (a fitted
+    tilt). One segment alone shows a −3 to −4 dB step (its own coupling's spread below $f_N$).
+  - The pair analysis is first order: on the draft geometry its C4 prompt is 9% short of the
+    eigen-analysis, and its largest T60 ratio (25 against 10) comes from keys whose
+    horizontal-like mode barely couples at $f_1$.
+  - Cost: the 32-line FDN costs 2.9 times the 16-line one, the radiation 2.3% of a core;
+    neither is vectorized for it yet (A5). Splitting the radiation's sums did not help.
+  - I6's sparse first pass is not measured: one line per element gives 32 first echoes, 3-8 ms
+    after the drive, where 16 lines gave 16; a struck key's drive lasts the whole note, which
+    smears them. An echo-density measure, and an allpass per line if it is audible, are left
+    for listening.
+  - ADR-0002's text still carries the draft's numbers (182 modes, 377 kg/s, 4.2's and 4.4's
+    tables) and 5.7's "16 lines per axis"; amending it is yours. 9.2 item 2's M2 regression
+    stays untested (A1's open item), and 9.2 item 5 is T9 itself (A7).
+  - A1's PROGRESS quotes M2's windowed late T60 for C4 on the draft geometry as 5.67 s; the
+    Python test prints 6.69 s at efb37e1 and on this branch.
+- **Renders** (`artifacts/m3-wire/`, stereo WAV = mic 0 / mic 1 at −3 dBFS peak, spectrogram
+  PNG of mic 0, `numbers.txt`): `c4_u1_mics` (early 2.68 s, late 11.99 s; aftersound 11.15 s at
+  −25.9 dB), `c4_u3_mics` (−48.6 dB at 3 s); `c6_u1`, `c6_u3` and `c7_u1` with `_high_band` and
+  `_no_high_band` (C6 one string, partial 1 at 1046 Hz 1.04 / 2.11 s, partial 2 0.85 / 6.20 s;
+  C7 partial 1 0.494 / 4.78 s, partial 2 0.363 / 3.59 s; the FDN carries 8% (C6) and 34% (C7)
+  of mic 0's energy); `c7_u1_high_band_fdn_only` (the FDN's part alone).
+
 ### Two-axis bridge and high-band element (ADR-0002 step A1) — merged as e06a798
 
 - **Built:**

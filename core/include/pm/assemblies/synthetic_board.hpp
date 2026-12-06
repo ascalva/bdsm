@@ -1,7 +1,8 @@
 #pragma once
-// A placeholder board for the two-axis bridge until step I5's stand-in lands (ADR-0002 8.4).
-// It follows the corrected stand-in behind ADR-0002 4.4 (artifacts/m3-design/adr0002-final/a1,
-// on bridge-hb/standin.py):
+// The ADR draft's board for the two-axis bridge: the geometry of ADR-0002 4.4's eigen-analysis
+// (artifacts/m3-design/adr0002-final/a1, on bridge-hb/standin.py), kept for the tests that need
+// that geometry. The board stand-in (standin_board.hpp) is BridgeKey's default board. In the board
+// frame of board_frame.hpp:
 //
 // - a simply supported orthotropic plate a x b = 1.9 x 1.3 m, grain and strings along x,
 //   E_L 11 GPa, E_R 0.8 GPa, G_LR 0.7 GPa, nu_LR 0.37, rho 430 kg/m^3, h 9 mm, ribs smeared
@@ -10,8 +11,11 @@
 // - landing points of the placeholder scale mapped 0.15 m inside the rim: x linear in the
 //   string length (piano_tables.hpp), y linear in the note;
 // - 16 equal-arc segments, 6 on the bass bridge (A0..F#2) and 10 on the treble bridge
-//   (G2..C8), each sampled at 9 points along its arc: w_v = the mean of phi, w_h = -l_k s_r
-//   times the mean of d phi / d y (strings along x, so h_k = z x s_k = y);
+//   (G2..C8), each sampled at 9 points along its arc: w_v = the mean of phi (the deflection
+//   along +z, away from the strings), w_h = +l_k s_r times the mean of d phi / d y (strings
+//   along x, so h_k = z x s_k = y; the cap at zeta = -l_k moves by +l_k grad w). Before the
+//   frame was fixed this board measured w toward the cap (w_h = -l_k s_r ...) and the hammer
+//   pushed along +w: the same physics, every vertical sign flipped;
 // - lever arms l_k = bridge height + h/2: 29.5 mm treble, 54.5 mm bass, s_r = 1 (secondary
 //   technician sources: placeholders, ADR-0002 4.2);
 // - volume weights int phi dA = (a b / (pi^2 i j)) (1 - (-1)^i) (1 - (-1)^j);
@@ -20,7 +24,7 @@
 //   kappa_hb = s_r^2 l_k^2 k_y(f_N)^2 / 2 with k_y^4 = rho h omega_N^2 / D_y (0.417 treble,
 //   1.424 bass: R_h = 904 and 265 kg/s).
 //
-// Every number here is a placeholder, recalibrated by I5 and at M10.
+// Every number here is a placeholder; the stand-in (I5) recalibrated them, M10 replaces both.
 
 #include <cstddef>
 
@@ -83,13 +87,26 @@ class SyntheticBoard {
   [[nodiscard]] double mass_kg() const noexcept { return mass_kg_; }
   /// The general orthotropic modal density n [1/Hz] (ADR-0002 5.1): R_v = 4 M / n.
   [[nodiscard]] double modal_density_per_hz() const noexcept { return density_; }
+  /// Mode n's half-wave counts (i along x, j along y): phi_n = sin(i pi x / a) sin(j pi y / b).
+  [[nodiscard]] int mode_i(int n) const noexcept { return mi_[static_cast<std::size_t>(n)]; }
+  [[nodiscard]] int mode_j(int n) const noexcept { return mj_[static_cast<std::size_t>(n)]; }
+  /// Sample point q (0 <= q < samples_per_segment) of segment k's arc, where the line averages
+  /// are taken [m].
+  [[nodiscard]] double sample_x(int k, int q) const noexcept {
+    return sx_[static_cast<std::size_t>(k * spec_.samples_per_segment + q)];
+  }
+  [[nodiscard]] double sample_y(int k, int q) const noexcept {
+    return sy_[static_cast<std::size_t>(k * spec_.samples_per_segment + q)];
+  }
 
  private:
   SyntheticBoardSpec spec_;
   int modes_ = 0;
-  std::span<double> freq_, decay_, mass_, wv_, wh_, vol_, kappa_;
+  std::span<double> freq_, decay_, mass_, wv_, wh_, vol_, kappa_, sx_, sy_;
+  std::span<int> mi_, mj_;
   double density_ = 0.0;
   int first_note_[SyntheticBoardSpec::kMaxSegments + 1] = {};  // segment k carries [first_k, first_k+1)
+  int note_segment_[kHighNote - kLowNote + 1] = {};            // the description's key map
   double mass_kg_ = 0.0;
 };
 

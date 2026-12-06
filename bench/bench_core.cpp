@@ -16,7 +16,10 @@
 #include <benchmark/benchmark.h>
 
 #include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/high_band_tail.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/contact.hpp"
@@ -312,6 +315,154 @@ BENCHMARK(BM_PianoScaleTwoAxis<float>)
     ->Args({230, 96, 1500})
     ->Unit(benchmark::kMicrosecond);
 BENCHMARK(BM_PianoScaleTwoAxisHighBand<float>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
+
+// The wired two-axis bridge at piano scale (ADR-0002 steps I5 + A1 + I6): the board stand-in
+// (pm/assemblies/standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
+// elements and their drive's high-pass on every sample, 230 strings x 2 polarizations as in
+// BM_PianoScaleTwoAxis. Arg 2: 0 drops the drive into a sink (BM_PianoScaleTwoAxisHighBand on
+// the stand-in); 1 runs BridgeKey's output path as well: the 32-line FDN tail (one line per
+// element) and both mics' radiation from the 227 modes. One iteration = one sample.
+template <class T>
+struct PianoScaleWired {
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::StandinBoard sb;
+  pm::TwoAxisBridge<T> br;
+  pm::HighBandTail<T> tail;
+  pm::StringLayout<T> layout;
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  pm::Cluster<T> cluster;
+  bool ok = false;
+  int elements = 0;
+
+  PianoScaleWired(int n_strings, int modes_per_string, bool fdn) {
+    const pm::BoardStandinSpec spec = pm::default_board_standin();
+    std::vector<int> mode_counts;
+    for (int i = 0; i < n_strings; ++i)
+      mode_counts.push_back(std::min(
+          modes_per_string, pm::string_mode_count(PianoScale<T>::physics(i, modes_per_string), kFs)));
+    typename pm::Cluster<T>::Capacity cap{.banks = 1,
+                                          .strings = 2 * n_strings,
+                                          .ports = 1,
+                                          .junctions = 0,
+                                          .contacts = 0,
+                                          .terms = 1,
+                                          .host_ports = 32};
+    typename pm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
+    for (const int m : mode_counts) lcap.modes += 2 * m;
+    pm::HeapArena probe(pm::StandinBoard::required_bytes(spec));
+    pm::StandinBoard sizing;
+    if (sizing.init(probe, spec) != pm::Status::ok) return;
+    const pm::BoardDescription d0 = sizing.description();
+    const std::size_t bytes =
+        pm::StandinBoard::required_bytes(spec) + pm::TwoAxisBridge<T>::required_bytes(d0, 32) +
+        pm::HighBandTail<T>::required_bytes(d0.modal_density_per_hz, kFs) +
+        pm::Cluster<T>::required_bytes(cap) + pm::StringLayout<T>::required_bytes(lcap) + 8192;
+    arena = std::make_unique<pm::HeapArena>(bytes);
+    if (sb.init(*arena, spec) != pm::Status::ok) return;
+    const pm::BoardDescription d = sb.description();
+    pm::HighBandElement el[64];
+    elements = pm::default_high_band(d, kFs, el);
+    if (br.init(*arena, d, kFs,
+                std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
+        pm::Status::ok)
+      return;
+    if (fdn) {
+      pm::FdnTailParams p = pm::bridge_key_fdn_defaults();
+      p.board.modal_density_per_hz = d.modal_density_per_hz;
+      p.board.loss_factor = d.loss_factor;
+      p.board.modal_cutoff_hz = d.band_edge_hz;
+      if (tail.init(*arena, elements, kFs, p) != pm::Status::ok) return;
+    }
+    (void)layout.init(*arena, lcap);
+    (void)cluster.init(*arena, cap, kFs);
+    const int b = cluster.add_bank(&br.board());
+    for (int i = 0; i < n_strings; ++i) {
+      const pm::StringPhysics sp = PianoScale<T>::physics(i, modes_per_string);
+      const int k = sb.segment_of_note(21 + (88 * i) / n_strings);
+      for (int pol = 0; pol < 2; ++pol) {
+        auto s = std::make_unique<pm::CBString<T>>();
+        (void)s->init(layout, mode_counts[static_cast<std::size_t>(i)], 1, kFs);
+        const double pos[1] = {0.125};
+        (void)pm::configure_cb_string(*s, sp, pos);
+        (void)cluster.add_string(s.get(), b, pol == 0 ? br.vertical_port(k) : br.horizontal_port(k), 1.0);
+        strings.push_back(std::move(s));
+      }
+    }
+    ok = cluster.prepare() == pm::Status::ok && cluster.host_ports() == 32 && cluster.string_runs() == 1 &&
+         elements == 32;
+    for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
+  }
+};
+
+template <class T>
+void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const bool fdn = state.range(2) != 0;
+  PianoScaleWired<T> ps(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)), fdn);
+  if (!ps.ok || (fdn && !ps.tail.ready())) {
+    state.SkipWithError("the wired two-axis cluster did not build");
+    return;
+  }
+  std::int64_t modes = ps.br.board().modes();
+  for (auto& s : ps.strings) modes += s->bank().modes();
+  pm::NullDriveSink sink{ps.elements};
+  double p[pm::kMaxBoardMics] = {};
+  for (auto _ : state) {
+    ps.cluster.template step<false>();
+    if (fdn) {
+      ps.br.drive_fdn(ps.tail);
+      ps.tail.template step<false>();
+      ps.br.radiate(p);
+      benchmark::DoNotOptimize(p[0] + ps.tail.out(0));
+    } else {
+      ps.br.drive_fdn(sink);
+    }
+    benchmark::DoNotOptimize(ps.br.board().flow_end(0));
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * modes);
+  state.counters["modes"] = static_cast<double>(modes);
+  state.counters["board_modes"] = static_cast<double>(ps.br.board().modes());
+  state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
+}
+BENCHMARK(BM_PianoScaleTwoAxisWired<float>)
+    ->Args({230, 48, 0})
+    ->Args({230, 48, 1})
+    ->Unit(benchmark::kMicrosecond);
+
+// The output's board part alone (ADR-0002 B22): TwoAxisBridge::radiate on the stand-in's 227
+// modes for its two mics (arg 0), or the volume-velocity proxy (arg 1). One iteration = one sample.
+template <class T>
+void BM_BoardRadiate(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const pm::BoardStandinSpec spec = pm::default_board_standin();
+  pm::HeapArena barena(pm::StandinBoard::required_bytes(spec));
+  pm::StandinBoard sb;
+  if (sb.init(barena, spec) != pm::Status::ok) {
+    state.SkipWithError("the stand-in did not build");
+    return;
+  }
+  const pm::BoardDescription d = sb.description();
+  pm::HeapArena arena(pm::TwoAxisBridge<T>::required_bytes(d));
+  pm::TwoAxisBridge<T> br;
+  if (br.init(arena, d, kFs) != pm::Status::ok) {
+    state.SkipWithError("the bridge did not build");
+    return;
+  }
+  for (int n = 0; n < d.modes; ++n) br.board().set_state(n, 0.0, 1e-4 * std::sin(0.37 * n));
+  double p[pm::kMaxBoardMics] = {};
+  const bool volume = state.range(0) != 0;
+  for (auto _ : state) {
+    if (volume) {
+      p[0] = br.volume_velocity();
+    } else {
+      br.radiate(p);
+    }
+    benchmark::DoNotOptimize(p[0] + p[1]);
+  }
+  state.counters["mics"] = br.mics();
+  state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
+}
+BENCHMARK(BM_BoardRadiate<float>)->Arg(0)->Arg(1)->Unit(benchmark::kNanosecond);
 
 // The board bank alone, with and without its 32 high-band elements (ADR-0002 5.7: a sparse list
 // of one-port modes, estimated at 0.05 us per sample, against 0.19-0.21 us as dense board
@@ -673,4 +824,32 @@ void BM_StringKey(benchmark::State& state) {
   state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
 }
 BENCHMARK(BM_StringKey)->Args({1, 0})->Args({3, 0})->Args({1, 40});
+
+// One wired key per block (ADR-0002 steps I5 + I6 into A1): C4 unison 3 on the board stand-in
+// (227 modes), its 32 high-band elements and the 32-line FDN tail, the hammer striking every
+// 0.5 s as BM_StringKey's. Arg: the output, 0 the two mics (the board's radiation plus the
+// calibrated FDN), 1 the volume-velocity proxy, both without telemetry.
+template <class T>
+void BM_BridgeKey(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  spec.output = state.range(0) == 0 ? pm::BridgeKeyOutput::mics : pm::BridgeKeyOutput::volume_velocity;
+  pm::HeapArena arena(pm::BridgeKey<T>::required_bytes(spec));
+  auto key = std::make_unique<pm::BridgeKey<T>>();
+  if (key->init(arena, spec) != pm::Status::ok) {
+    state.SkipWithError("the key did not build");
+    return;
+  }
+  float b0[48], b1[48];
+  int n = 0;
+  for (auto _ : state) {
+    if (n % 24000 == 0) key->strike_velocity(100);
+    key->process(b0, b1, 48);
+    n += 48;
+    benchmark::DoNotOptimize(b0[47] + b1[47]);
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
+  state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
+}
+BENCHMARK(BM_BridgeKey<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 }  // namespace

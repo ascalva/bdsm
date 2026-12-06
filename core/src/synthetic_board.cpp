@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <numbers>
 
+#include "pm/assemblies/board_frame.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 
 namespace pm {
@@ -98,8 +99,11 @@ std::size_t SyntheticBoard::required_bytes(const SyntheticBoardSpec& spec) noexc
   if (n == 0) return 0;
   const auto N = static_cast<std::size_t>(n);
   const auto KN = N * static_cast<std::size_t>(spec.segments);
+  const auto KS =
+      static_cast<std::size_t>(spec.segments) * static_cast<std::size_t>(spec.samples_per_segment);
   return 4 * Arena::bytes_for<double>(N) + 2 * Arena::bytes_for<double>(KN) + 2 * Arena::bytes_for<int>(N) +
-         Arena::bytes_for<double>(static_cast<std::size_t>(spec.segments)) + Arena::kAlign;
+         Arena::bytes_for<double>(static_cast<std::size_t>(spec.segments)) +
+         2 * Arena::bytes_for<double>(KS) + Arena::kAlign;
 }
 
 bool SyntheticBoard::landing(int note, double& x_m, double& y_m) const noexcept {
@@ -134,7 +138,12 @@ Status SyntheticBoard::init(Arena& arena, const SyntheticBoardSpec& spec) noexce
   kappa_ = arena.alloc<double>(static_cast<std::size_t>(K));
   std::span<int> mi = arena.alloc<int>(n);
   std::span<int> mj = arena.alloc<int>(n);
+  const std::size_t ks = static_cast<std::size_t>(K) * static_cast<std::size_t>(spec.samples_per_segment);
+  sx_ = arena.alloc<double>(ks);
+  sy_ = arena.alloc<double>(ks);
   if (arena.failed()) return Status::out_of_memory;
+  mi_ = mi;
+  mj_ = mj;
   const Plate p = plate_of(spec);
   mass_kg_ = p.rh * spec.a_m * spec.b_m;
   density_ = modal_density(spec, p);
@@ -210,6 +219,8 @@ Status SyntheticBoard::init(Arena& arena, const SyntheticBoardSpec& spec) noexce
       for (int q = 0; q < S; ++q) {
         double x = 0.0, y = 0.0;
         at(lo + (q + 0.5) / S * (hi - lo), x, y);
+        sx_[static_cast<std::size_t>(k * S + q)] = x;
+        sy_[static_cast<std::size_t>(k * S + q)] = y;
         for (std::size_t m = 0; m < n; ++m) {
           const double kx = mi[m] * kPi / spec.a_m;
           const double ky = mj[m] * kPi / spec.b_m;
@@ -219,11 +230,13 @@ Status SyntheticBoard::init(Arena& arena, const SyntheticBoardSpec& spec) noexce
       }
       for (std::size_t m = 0; m < n; ++m) {
         wv_[row + m] /= S;
-        wh_[row + m] *= -lever / S;
+        // The board frame (board_frame.hpp): the cap at zeta = -l moves by +l grad w.
+        wh_[row + m] *= board_frame::kRockingSign * lever / S;
       }
     }
   }
   first_note_[k] = kHighNote + 1;
+  for (int note = kLowNote; note <= kHighNote; ++note) note_segment_[note - kLowNote] = segment_of_note(note);
   return Status::ok;
 }
 
@@ -242,6 +255,8 @@ BoardDescription SyntheticBoard::description() const noexcept {
     d.modal_density_per_hz = density_;
     d.band_edge_hz = spec_.fmax_hz;
     d.kappa_hb = kappa_;
+    d.loss_factor = spec_.loss_factor;
+    d.note_segment = std::span<const int>(note_segment_, static_cast<std::size_t>(kHighNote - kLowNote + 1));
   }
   return d;
 }

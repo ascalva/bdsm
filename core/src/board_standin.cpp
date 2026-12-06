@@ -5,6 +5,7 @@
 #include <limits>
 #include <numbers>
 
+#include "pm/assemblies/board_frame.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 
 // Plan-time and control-rate code, not the audio path. The arithmetic mirrors
@@ -295,7 +296,7 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardStandin& d) noe
   d.max_freq_hz = p.max_freq_hz;
   d.loss_factor = p.loss_factor;
   d.modal_density_per_hz = plate_modal_density(p);
-  d.resistance_kg_s = 4.0 * rig.mass_kg / d.modal_density_per_hz;
+  d.resistance_kg_s = high_band_resistance_kg_s(rig.mass_kg, d.modal_density_per_hz);
 
   landing_points(spec, d.landing_x_m, d.landing_y_m);
 
@@ -387,8 +388,9 @@ Status board_standin_generate(const BoardStandinSpec& spec, BoardStandin& d) noe
                          wh);
         total += ln;
       }
-      // The cap sits on the strings' side, at zeta = -l along z: it moves by +l grad w.
-      const double lever_scale = br.rocking_scale * rg.lever;
+      // The board frame (board_frame.hpp): the cap sits on the strings' side, at zeta = -l
+      // along z, and moves by +l grad w.
+      const double lever_scale = board_frame::kRockingSign * br.rocking_scale * rg.lever;
       for (int n = 0; n < count; ++n) {
         wv[n] = wv[n] / total;
         wh[n] = lever_scale * wh[n] / total;
