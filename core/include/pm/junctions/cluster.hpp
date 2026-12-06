@@ -608,6 +608,11 @@ class Cluster {
   void set_host_refresh_updates(int updates) noexcept {
     host_refresh_ = updates > 0 ? updates : kHostRefreshUpdates;
   }
+  /// Testing aid: store every contact block from the current M Y_H, as prepare() does (the eager
+  /// refresh the service's incremental one is compared with). Requires prepared().
+  void refresh_contact_blocks() noexcept {
+    if (prepared_) build_contact_matrices();
+  }
   /// Testing aid: force the path of every host update (automatic: the cost model's choice).
   /// A path's own refresh rules still apply (64 updates, small denominators, class changes).
   void set_host_update_method(HostUpdateMethod m) noexcept { forced_method_ = m; }
@@ -671,13 +676,13 @@ class Cluster {
   /// the step does nothing. Every step advances sample_time().
   template <bool Audit = false>
   void step() noexcept PM_NONBLOCKING {
-    const std::int64_t t = sample_time_++;
-    if (prepared_ && n_pend_ > 0 && t % kControlPeriod == 0) {
-      (void)apply_host_updates<Audit>();
+    if (prepared_ && n_pend_ > 0 && sample_time_ % kControlPeriod == 0) {
+      (void)apply_host_updates<Audit>();  // reports this step's sample_time()
       if constexpr (Audit) audit_.parametric_work = last_host_update_.parametric_work;
     } else if constexpr (Audit) {
       audit_.parametric_work = 0.0;
     }
+    ++sample_time_;
     if (!prepared_) {
       if constexpr (Audit) audit_ = ClusterAudit{};
       return;
