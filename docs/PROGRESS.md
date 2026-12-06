@@ -37,8 +37,8 @@ makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.m
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
-FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
-for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
+FDN tail (I6), the control-rate host update service (A2), the dampers (A3; physical dampers
+everywhere, decided 2026-12-06, being made faster) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
 all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -135,7 +135,9 @@ Merge notes. The three review rounds' probes joined the suite as `test_dampers_r
 to `_r3` (0794a3c). Round 3's last two probes fail on the merged code and go to a follow-up
 with the cost work: a value that `update_string_impedances` stages overrides a damper hook
 pending for the same string, and `DamperDriver` does not re-stage a change that
-`prepare()` dropped. Waiting for the user: the cost decision below (question 3). The warping
+`prepare()` dropped. Decided by the user on 2026-12-06: physical dampers on every damped key, whatever they cost
+(accuracy and flexibility, no idealized assumption); the fallback comparison is dropped and the
+work goes into making the dashpot faster. DESIGN.md's damper, tier and T9 text now say so. The warping
 compensation stays on by default: the user confirmed it on 2026-12-06. CI: the lint job is clean again (70b1435) and the
 rtsan jobs' clang-20 crash, from `extern template` in fdn_tail.hpp, is removed (21fd6de).
 

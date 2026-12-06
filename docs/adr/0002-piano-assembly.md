@@ -1381,7 +1381,7 @@ the embedded build green and benchmarks before and after any DSP change (CLAUDE.
 | L | Contiguous layout merged; section 2 completed | — | — | done: merged as d423ea6 (head 5800b24) |
 | A1 | Two-axis segment system ($H$ = 32 or 35, block factor), high-band elements feeding I6 | G, L, I5, I6 | no | done: merged as e06a798 on a synthetic board, wired to the stand-in and the FDN as 1b1c45e |
 | A2 | Control-rate host-block update service (3.7): dampers, note-on lifts, later M4 tension | A1 | no | done: merged as c133816 |
-| A3 | Dampers in the cluster | A2, I2, Q3 | no | done: merged as 1c1b5e9; the dashpot's measured cost (36.1 µs per sample on the typical scene against 18.5 for the per-mode loss) is back with the user (Q3) |
+| A3 | Dampers in the cluster | A2, I2, Q3 | no | done: merged as 1c1b5e9; physical dampers everywhere (decided 2026-12-06), being made faster (36.1 µs per sample on the typical scene at merge) |
 | A4 | String sleep: rest model, gate, policies, active lists | A2, A3 | no | |
 | A5 | Piano builder: 88 keys, una corda, damper tables, segment assignment, case, active contact blocks and the per-key contact solve (B6), output | A1-A4, I5-I8, Q11 | no | |
 | A6 | Top-octave sub-stepping and its selection table | A1 (interfaces), Q12; joins A5 | no | |
@@ -1790,7 +1790,7 @@ everything not listed there.
 | --- | --- |
 | 1 | As proposed: strings sleep at absolute rest (3.3); ADR-0001 §8 item 1 is amended (1.4) |
 | 2 | As proposed: (a) the strict gate is the default; (b) `sleep_tolerance_db`, off, for experiments once an error measure is designed; (c) the piano budgets are revised after step A8 measures the assembled piano, and until then the piano part of T19 reports against them and gates regressions |
-| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6) |
+| 3 | As proposed: the dashpot damper, Tier B per control tick with the lift at the note-on sample, and the placeholder table and pedal defaults. Its cost is measured at step A3; if it breaks the budget, the per-mode loss from C4 up (where its error is under 6%) with the dashpot in the bass comes back to the user. Addendum (2026-12-06, your answer): the damper port's span-averaged weights are warp-compensated by default, $\sqrt{1 + (T\Omega_n/2)^2}$ per mode, which brings partials 1-12 within 0.21% in $T_{60}$ (plain span weights: up to 187% at C6). Decision (2026-12-06, your answer): physical dampers on every damped key whatever they cost, for accuracy and flexibility, with no idealized assumption; the per-mode loss and the per-register mix are withdrawn, and the work goes into making the dashpot faster. DESIGN.md L213-216, L461 and T9 (question 4) amended |
 | 4 | As proposed, after an explanation: T9's damped half becomes "with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's" (amends DESIGN.md L568); the thresholds are re-measured with the damper of Q3 at step A7 |
 | 5 | As proposed: the rocking model, detune 0.0, signed hammer tilt |
 | 6 | As proposed: (a)-(e), every value a parameter |

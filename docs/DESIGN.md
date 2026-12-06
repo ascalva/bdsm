@@ -210,10 +210,10 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 
 **Dampers and pedals**
 
-- A damper is point damping at x\_d: extra per-mode loss delta\_sigma\_n = kappa\_d w\_n(x\_d)^2, ramped in over 30-100 ms on key release (release velocity sets the ramp). Modes with a node at x\_d ring on briefly, as on a real piano.
+- A damper is a physical felt dashpot on the string (ADR-0002, question 3): e\_d = -c f\_d on an interior port whose weights are the string's mode shapes averaged over the felt's span, folded into the string's relation, so engaging it changes the string's coupling to the bridge as a real felt does. The port's weights are compensated for the bilinear rule's frequency warping, so every partial keeps its physical decay. Its strength c comes from the damper table; engagement ramps in over 30-100 ms on key release (release velocity sets the ramp) and changes at control ticks, and the lift at note-on lands on the note-on sample. Modes with a node near the felt ring on briefly, as on a real piano. Physical dampers on every damped key, whatever they cost (decided 2026-12-06): no per-mode-loss approximation.
 - No dampers above about F6 (top 19 keys); per-model table.
-- Sustain (CC64) is continuous: half-pedal scales kappa\_d with an adjustable bite point.
-- Sostenuto (CC66) holds up the dampers of keys down when it is pressed.
+- Sustain (CC64) is continuous: half-pedal scales the dampers' engagement with an adjustable bite point and width.
+- Sostenuto (CC66) catches every damper lifted at least halfway when it is pressed, as a real sostenuto rod does; holding only the dampers of keys down is an option.
 - Later: the short burst of damper-felt contact noise when all dampers lift.
 
 **Bridge and soundboard**
@@ -458,8 +458,8 @@ Parameters fall into three tiers by what a change costs. Most musically useful o
 
 | Tier | Update rate | Examples | Mechanism |
 | --- | --- | --- | --- |
-| A: audio | every sample, smoothed | gains, injection level, mic mix, damping amounts | one-pole smoothing, 5-20 ms |
-| B: control | every 32 samples, coefficients interpolated per sample | tension, stiffness, strike and injection position, material morph, preparation position and mass, lid | recompute mode coefficients, port weights and small junction inverses inline |
+| A: audio | every sample, smoothed | gains, injection level, mic mix | one-pole smoothing, 5-20 ms |
+| B: control | every 32 samples, coefficients interpolated per sample | tension, stiffness, strike and injection position, material morph, preparation position and mass, lid, damper engagement (the note-on lift lands on its sample) | recompute mode coefficients, port weights and small junction inverses inline |
 | C: topology | background recompile, atomic plan swap | adding or removing objects, mode counts, geometry tables, assembly changes, sample rate | compiler thread builds a new plan; unchanged components keep their state by stable ID; removed parts fade out over 20 ms |
 
 - Tier B stays allocation-free and uses vectorized approximations of sin, cos and exp. A big recompute, such as a global tension sweep over all 12k string modes, may be spread across several control periods. A change that still costs more than 10% of a block's budget moves to Tier C.
@@ -565,7 +565,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T6 | String partials | uncoupled string: partials within 0.5 cent of n f0 sqrt(1 + B n^2) for n up to 20 |
 | T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
 | T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
-| T9 | Sympathetic resonance | C3 held silently, C4 struck ff: C3 string energy within 40 dB of C4's at 200 ms; with C3 damped, more than 80 dB below |
+| T9 | Sympathetic resonance | C3 held silently, C4 struck ff: C3 string energy within 40 dB of C4's at 200 ms; with C3 damped, at least 20 dB below the held-C3 run, and C3's partial 2 at least 30 dB below the held run's (ADR-0002, question 4) |
 | T10 | Tension sweep | plus or minus 1 octave over 2 s: pitch within 1 cent of the stiff-string formula; click detector finds nothing |
 | T11 | Resonator mode | white noise in, C, E and G dampers up: those strings' partials at least 20 dB above the damped strings' |
 | T12 | Preparation | rubber at x = 1/3: partials 3, 6, 9 at least 20 dB below unprepared; bolt: no contact events below the threshold velocity, events above it |
