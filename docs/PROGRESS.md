@@ -56,18 +56,152 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — for review
+
+Branch `m3/dampers-cleanup` from d86da9d: 4f43a83 (the fallback and the hybrid out of the
+benchmarks), f6bc718 (round 4's probes in the suite), 81eb38c (finding a: one source for the
+step's dashpot), f0b77cc (finding b: the driver's blocked strings), 3008c1b (findings c and d: the
+layout comparison reaches subnormals and a four-port layout), 352b5a2 (finding e: an asleep
+segment's dashpot terms), 393d17b (the scaled scenes shortened to 600 steps, two comments), and
+this entry. No case of round 4's probes fails at d86da9d. The dashpot's arithmetic is unchanged:
+the round-3 verifier's digest probe (every mode state, port flow and boundary of damped-string
+scenes, layout and per-bank paths, float and double, flush-to-zero on and off) gives 192 of 192
+strict digests equal to d86da9d's at 81eb38c.
+
+- **The decision's cleanup** (4f43a83). The per-mode-loss fallback and the per-register hybrid
+  existed only in `bench/bench_dampers.cpp`, for the cost comparison: `LossFallback`, the scene's
+  `dashpot_below` split, `BM_DamperTypical/1` and `/3`, `BM_DamperRelease/1` and `/2`. All removed;
+  the scene's damped strings all take the dashpot and the `DamperDriver` owns the commit hook.
+  `BM_DamperTypical/0` (pedal up) and `/2` (pedal down) and `BM_DamperRelease/0` keep their numbers
+  and scenes, so the tables below stay comparable. Kept, because something else uses them: the
+  per-mode loss in test_dampers' [decay] case, Q3's accuracy reference (the dashpot's T60 and pitch
+  errors must stay below it on every key; computed from its formula, nothing built); the per-mode
+  loss dampers of test_host_updates, test_host_updates_review, test_host_updates_rt and
+  test_realtime, which are A2's stimuli for the commit path (modes redesigned in the hook), not the
+  fallback; and the per-mode loss's warping factor that `warp_compensate_port`'s comment derives
+  the compensation from.
+- **Round 4's probes** (f6bc718): the verifier's probe file for 67c6fc9 passes at d86da9d in all
+  four cases (no defect), and is in the suite as `test_dampers_review_r4` ([dampers][A3][probe]):
+  three-port damped strings in a layout of port capacity 4 (the damper's Y0 row read with the
+  segment's stride P), four-port damped strings in a run, a damper on interior port 0 ahead of the
+  hammer port, and a per-bank string with four interior ports and a junction on port 3 (T3 over
+  400 audited steps). Mutants M2 (stride ports()), M25 (the interior count one short) and M7
+  (clear_interior not clearing slot 3) each fail it.
+- **Finding (a), one source for the step's dashpot** (81eb38c). A run's free terms decided on the
+  record's live c (`StringLayout::dashpot_terms` checked `dp.c > 0`; the per-bank path's
+  `hybrid_free` read c too), while the effort and the audit followed the cluster's view synced at
+  commits, so a c set outside the commit hook ran the free terms without the effort (a direct
+  engagement corrected the hammer port's ftilde, which a junction there reads, with no effort to
+  match) or the reverse. Now one int decides: `Cluster`'s `StringSlot::dash_port`, the dashpot's
+  port while it is engaged and -1 otherwise, set only by `sync_dashpot` at `prepare()` and at each
+  commit of the string. The free terms (a run's, through `free_run`'s new `dash_of`; the per-bank
+  path's, `CBString::hybrid_free_with`), the effort, the audit and the run's gate all read it, and
+  the port comes from it, so a port removed outside a `prepare()` no longer sends the effort to
+  `e_int[-1]` or the audit to `psi(-1)`. `free_run` reads no record's c or port;
+  `CBString::dashpot_free` and `dashpot_effort` take the port from their caller;
+  `Cluster::string_dashpot_engaged(s)` reports the view. Two shapes measured first and dropped:
+  the terms in `free_run`'s per-segment callback (2-3% slower on `BM_DamperStrings/2`), and the
+  port in a 24-byte `DashSlot` (it would move every array the cluster carves after it);
+  `dash_port` uses `StringSlot`'s padding. Tests ([one-source]): a dashpot engaged outside the hook
+  runs neither term until its commit, bit for bit as a twin that never set it, in arenas, in a
+  layout with the runs off and in a run, float and double (d86da9d's behaviour, restored as
+  mutants, fails it: 500 of 600 steps differ); one lifted and then unported outside the hook keeps
+  both terms on the synced port, with zero terms and zero damper dissipation, until `prepare()`.
+  The free terms or the effort reading the record instead (per bank, in a run) fail them.
+- **Finding (b), commits that cannot succeed** (f0b77cc). The driver staged a damper's unsettled
+  strings again with every frame, so a commit that could never succeed (no dashpot port, the port
+  removed after `add_string`, a bank that is not prepared) cost a host update at every control
+  tick: 41 commits, 40 of them failed, over 40 ticks of equal frames. Now such a string is blocked:
+  not staged (it is checked again with each frame, O(1), and staged with the first frame after it
+  can take its c), reported (`DamperDriver::blocked(string)`, `blocked_strings()`), and a commit
+  that still fails at its tick (the string changed between frame and tick) is counted
+  (`failed_commits()`) and not repeated. Tests ([driver]): the port removed: 1 commit (the other
+  string's) over the 40 ticks, the last host update at the lift's tick, then the port back and the
+  string committed; an unprepared bank: blocked for 30 ticks with no host update, lifted after its
+  `prepare()`; a commit failing at its tick: counted once, not repeated over 20 ticks.
+- **Finding (c), flush-to-zero that flushed nothing** (3008c1b). Measured: at the scene's own scale
+  no subnormal arises in test_dampers_layout's 3200 steps, in float or double, and its arena strings
+  under flush-to-zero equal their IEEE twin bit for bit, so the case compared nothing flush-to-zero
+  changes (the old entry's "not even a sign of zero" held trivially). It cannot at that scale: from
+  its states to float's subnormal range is about 640 dB, more than a second of decay at the table's
+  strongest damper, against the 67 ms it runs. The comparison now also runs the scene scaled down
+  (states and efforts times 1e-30 and 1e-39 in float, 1e-300 and 1e-309 in double; linear, so the
+  same scene; its first 600 steps, with some 230 and 120 engagement changes, since subnormal
+  arithmetic is slow on some x86 CPUs): with IEEE subnormals (new case, [subnormal]) subnormals are
+  present at every step and the three storages agree bit for bit; under flush-to-zero an arena twin
+  with IEEE subnormals steps beside them, and flush-to-zero changes the result from step 0 at every
+  scaled scale while the storages agree up to the sign of a zero. The allowance is used: with
+  subnormal starting states they differ only in a zero's sign on 1 step (float, 1e-39) and on all
+  600 (double, 1e-309); the other scales agree bit for bit. A new case pins the allowance itself:
+  +0.0 against -0.0 passes; a zero against a subnormal, two NaNs or a one-ulp change does not.
+- **Finding (d), a layout whose ports() is not the strings' P** (f6bc718 and 3008c1b): round 4's
+  probe case 1, and test_dampers_layout's comparison in a layout of port capacity 4, whose snapshot
+  now includes each interior port's ftilde (the dashpot's correction there reaches this scene's step
+  through no solver port). M2 fails both.
+- **Finding (e), the asleep branch** (352b5a2): unreachable from a cluster until string sleep
+  (A4), so a new case drives `free_run<3, false, true>` with an asleep mask: four damped strings in a
+  layout (two dashpots engaged), two asleep, every boundary moving, against twins in arenas running
+  `ModalBank::free_pass` and `CBString::hybrid_free`: R0, each ftilde, the free flows and the
+  record's f0 and s equal bit for bit, and an asleep engaged string's s is not zero. M24 (the asleep
+  branch without the dashpot terms) fails it; A4 only has to pass the mask.
+- **Mutants** (applied one at a time, with each test object rebuilt: building several targets in
+  one call, as round 4's runner did, once relinked a test with the previous mutant's object, so its
+  results were rechecked here): killed: M2, M7, M24, M25, the free terms or the effort reading the
+  record (finding a), the driver without the block, with a block on the port alone, and without
+  the failure count (finding b). Surviving, all equivalent: M18 (a run's engaged count that only
+  rises: a gate left open, behind which each string decides), M16 (`kFused<P>` for P <= 2 only: the
+  two-pass form of the same arithmetic) and M12 (`finish_init` not resetting the dashpot record:
+  every record already starts as `CBDashpot{}`, from `Arena::alloc` or `reset_storage`; a test
+  comment said the arena zeroes them, now corrected).
+- **Tests** (at 393d17b): ctest 344/344 in the dev preset and 342/342 in the double preset; pytest
+  535 passed and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint
+  job's command) reports nothing on the changed lines. With `scripts/ci_local.sh`'s settings on the
+  12 damper, layout, cluster and host-update test executables: asan (address and undefined, Homebrew
+  clang) and rtsan (Homebrew clang, `-DPM_WERROR=ON`) pass with no report, and GCC 16 builds the
+  whole tree with `-DPM_WERROR=ON` and passes them. test_dampers_layout takes 2.0 s in the dev
+  preset (0.4 s before) and 198 s under asan.
+- **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
+  min / median, µs per sample, per event for `BM_DamperRelease`; each commit's own runs are in its
+  message). A 48 kHz core is 20.83 µs: the typical scene now reads 21.56 / 22.03 (103.5% / 105.8%).
+
+  | benchmark | d86da9d | 393d17b |
+  | --- | --- | --- |
+  | BM_DamperTypical/0 (pedal up, 308 dashpots engaged) | 21.99 / 22.58 | 21.56 / 22.03 |
+  | BM_DamperTypical/2 (pedal down) | 19.76 / 20.04 | 19.87 / 20.15 |
+  | BM_DamperStrings/0 (no damper port) | 15.83 / 16.01 | 15.82 / 16.05 |
+  | BM_DamperStrings/1 (lifted) | 17.51 / 17.89 | 17.45 / 17.76 |
+  | BM_DamperStrings/2 (engaged) | 19.67 / 20.18 | 19.70 / 20.19 |
+  | BM_PianoScaleCluster<float>/230/48 | 15.34 / 15.59 | 15.34 / 15.69 |
+  | BM_PianoScaleTwoAxis<float>/230/48/1500 | 15.79 / 16.12 | 15.79 / 16.11 |
+  | BM_DamperRelease/0 (µs per pedal event) | 23.08 / 23.69 | 23.23 / 23.72 |
+
+  The scenes are unchanged within the noise but the typical one, which read 1-2% faster in each of
+  this branch's runs (81eb38c's and f0b77cc's messages have the others). The driver's check of a
+  string before staging it costs a pedal event at most about 0.5 µs (f0b77cc's run; 0.15 µs at the
+  minimum here), under 0.1% of a 32-sample tick.
+- **Open:**
+  - The driver compares a frame with the c it last applied, not with the string's c: a dashpot
+    reset outside the driver (`set_dashpot_port`, a re-init) while its damper is settled is noticed
+    only at that damper's next change of engagement (finding b's recovery covers a blocked string,
+    whose damper stays unsettled). A resync call, if wanted, is small.
+  - `DamperDriver::add_string(damper, string, str, c)` trusts that `str` is the cluster's string
+    `string`; a mismatch would make the hook for one string set another's dashpot, outside that
+    string's commit (finding a then keeps the step consistent, but the dashpot waits for its own
+    commit). The cluster has no accessor to check it with.
+- **Renders:** none (no audio change).
+
 ### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as cb5d1b6
 
 Update at the merge: the user decided on 2026-12-06 (before this entry was merged) that the
 physical dampers stay whatever they cost; the cost decision below is closed, the fallback and
 hybrid numbers are kept only as the record of that comparison, and a follow-up removes their
-benchmark code. The verifier re-measured on a quieter machine: 21.69 / 21.98 µs per sample
-(104-106% of a 48 kHz core) for the typical scene.
+benchmark code (done: 4f43a83, above). The verifier re-measured on a quieter machine: 21.69 /
+21.98 µs per sample (104-106% of a 48 kHz core) for the typical scene.
 
 Branch `m3/dampers-cost` from c478d06: e15d8e2 (the probes), 8bdf4f3 (the three-port kernel),
 54adfc1 (the dashpot records), 137a054 (the effort rows' clearing), and this entry. Nothing is
 switched: the dashpot stays the damper, as ADR-0002 Q3 was accepted; the fallback and the hybrid
-exist in the benchmark only.
+existed in the benchmark only (removed by 4f43a83).
 
 **The cost decision that came back to the user (Q3), now closed (see above).** Typical playing
 (`BM_DamperTypical`: the real piano strings, 468 strings and 18 600 modes, pedal up, 8 keys held,
@@ -141,9 +275,11 @@ plugin, which the 70% budget (Q2) has to hold as well.
     between unaudited ones: strings in arenas, in a layout with the runs off, and in a layout with
     the runs on, bit-identical in every mode state, port flow, boundary state, R0 and audit sum over
     3200 steps, float and double; the same under flush-to-zero (no difference, not even a sign of
-    zero). A layout string's dashpot record lives in the layout, neighbouring records are adjacent,
-    and an init resets it. Two mutants fail it (the engaged check skipping c <= 0.5; the efforts'
-    pre-pass skipping a run's last string; the first also fails round 3's layout probe).
+    zero; but nothing was flushed at that scale: round 4's finding (c), above, which scales the
+    scene down to reach subnormals). A layout string's dashpot record lives in the layout,
+    neighbouring records are adjacent, and an init resets it. Two mutants fail it (the engaged check
+    skipping c <= 0.5; the efforts' pre-pass skipping a run's last string; the first also fails
+    round 3's layout probe).
   - `test_dampers`: T3 across engagement changes (6.8e-16 over 15 360 audited steps, 244 tick
     updates, 3 lifts at note-on samples) and block-size invariance (blocks of 1, 7, 32, 128, 1024
     and a mixed split) now also on one layout run of MiniPiano's strings (damped, lifted, and 96
