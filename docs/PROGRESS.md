@@ -34,8 +34,8 @@ records the answers.
 
 **Status: ADR-0003 accepted on 2026-12-07, and DESIGN.md amended with its text** (its 9.4,
 every row but the budget table's, whose text is still to be written, and L523's, which waits
-for your choice; the other four precision rows' wording waits for your OK; see the entry
-below). ADR-0002
+for your choice; the other four precision rows' wording waits for your OK, including whether
+L77 and L633, as applied, make the Cortex-M7 build double too; see the entry below). ADR-0002
 was accepted on 2026-12-05 (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
@@ -72,10 +72,11 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
 
 - **The precision decision** (open question 23) is recorded in the ADR: the gate's reference
   for double results is the double-double build; 2.1's float rows apply only to the
-  non-default float configuration; its float-measured times scale by its section 3's factors
-  until P1 re-measures them in double; the SIMD layer targets double first, and P5 writes the
-  string kernels for double from the start. Its 9.4 gained rows for DESIGN.md's float lines,
-  written after your answer to question 12 (below).
+  non-default float configuration and to any target that keeps float (the embedded build's
+  precision is a per-target choice, the precision report's 6); its float-measured times scale
+  by its section 3's factors until P1 re-measures them in double; the SIMD layer targets
+  double first, and P5 writes the string kernels for double from the start. Its 9.4 gained
+  rows for DESIGN.md's float lines, written after your answer to question 12 (below).
 - **DESIGN.md amended** in the acceptance commit with the rows 9.4 held when you accepted it:
   L224 (the full board's design is in ADR-0004), L525 (determinism), L541 and L542 (the
   per-block wake and park), L544 (the SIMD layer), L545 (flush-to-zero on every thread running
@@ -84,7 +85,14 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
 - **Waiting for you** (ADR-0003 9.4 and 13):
   - the five precision rows, written after your answer to question 12, so not part of the ADR
     you accepted. L77, L543, L633 and L724 restate your decision (L724 copies CLAUDE.md's
-    rule) and went into DESIGN.md with the acceptance; their wording waits for your OK.
+    rule) and went into DESIGN.md with the acceptance; their wording waits for your OK. As
+    applied, L77 and L633 name no exception for the embedded build, so they make the
+    Cortex-M7 build double too, which your decision did not name: the precision report left
+    that target's precision a per-target choice and did not measure it (its 6), and the
+    firmware smoke instantiates `StringKey<float>` at fbf823b and on `m3/double`, whose own
+    entry (0c49039) leaves the target's precision open. Your OK either confirms the M7 in
+    double, as the two lines read, or keeps its precision a per-target choice, with that
+    qualifier added to L77 and L633 (ADR-0003 13). L543 and L724 need no change either way.
     L523 (the `.pmt` tables' arrays) went in as "arrays in the audio path's precision" and
     came out again: that ties a file format and its content hashes to the build, which your
     decision did not settle, so DESIGN.md keeps "float32 arrays" until you choose among
@@ -102,6 +110,13 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
   line in ADR-0003 1.4 marked as yours to apply; L542's "adds" described exactly; the switch to
   double named as `m3/double`'s work, landing before P1, and no longer described as done; P5's
   added wait for A6 dropped, back to the order you approved (G3, alongside P3-P4).
+- **The acceptance checked again:** a second check (of 02493d1) raised one issue (minor),
+  fixed (ADR-0003 section 14). The acceptance had limited 2.1's float rows to the non-default
+  float configuration, dropping what the ADR you accepted said since the joint review's fourth
+  round: that the embedded build's precision is a per-target choice. That wording is back
+  (2.1 and its Reference row, 6.2, risk 20, 15.2-15.3 item 8), L77's and L633's reach to the
+  Cortex-M7 is put to you (above), and section 14's record of the acceptance names what the
+  two checks found it did beyond your decision.
 - **Next:** the switch to double on `m3/double` (the default build and presets in double, the
   float configuration kept compiling and tested as a non-default option, the benchmark baseline
   re-measured in double), landing before P1; A6's integration and review, then P1 (the
