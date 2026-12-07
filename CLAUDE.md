@@ -12,7 +12,8 @@ docs/adr/NNNN-title.md that I approve.
 ## Core rules (core/)
 - C++20, no dependencies, no JUCE, no exceptions or RTTI, no allocation after plan compile.
 - Audio path: no locks, syscalls, logging or I/O. Mark process functions [[clang::nonblocking]].
-- SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients.
+- SI units with suffixes (freq_hz, mass_kg). double in the audio path and for coefficients
+  (decided 2026-12-07; it replaces "float in the audio path", and ADR-0003 carries the DESIGN.md text).
 - Store mode state as physical (q, q_dot), never as direct-form filter memories.
 - No unit delays inside a cluster.
 - Every resonator, exciter and junction: energy or power reporting, unit tests, a benchmark.
