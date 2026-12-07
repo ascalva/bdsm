@@ -37,12 +37,14 @@
 // side steps it as any cluster steps a string's dashpot: e_d = -g (s + sum_{j != d} Y_dj e_j),
 // g = (c/2) / (1 + c Y_dd / 2) at tau, with s = 2 psi_d vhat + a . x, a_n = w_dn (A_vq, 1 + A_vv)
 // and the one-sub-step map A_n (mode_step_map). The fast cluster runs it on the group's committed
-// record of the dashpot (SubstepString::dash), which takes the string's c only at its commits
-// (Cluster::stage_string_update) and prepare(), as the tables below do; the fast cluster's
-// admittance entries (its contact matrices) and the fast string's G' (its reaction) come from that
-// record too, so a c set outside the commit hook reaches nothing of the step before the string's
-// own commit, another string's commit included. With beta_n = w_dn y0_n (h, 1) the K sub-steps of
-// an idle step are
+// record of the dashpot (SubstepString::dash), which takes the string's c only at its commits (the
+// host cluster's stage_string_update or update_string_impedances) and the host's prepare(), as the
+// tables below do; the fast cluster's admittance entries (its contact matrices) and the fast
+// string's G' (its reaction) come from that record too, so a c set outside the commit hook reaches
+// nothing of the step before the string's own commit, another string's commit included. The fast
+// cluster's own prepare() and update service refuse (Cluster::add_substep_group): run there, they
+// would point the string's step back at its own record. With beta_n = w_dn y0_n (h, 1) the K
+// sub-steps of an idle step are
 //   x_K = A^K x_jumped + sum_j U_j e_j,   U_j = A^(K-1-j) beta,
 //   e_j = -g (2 psi_d vhat + p_j + sum_{i<j} ell_(j-1-i) e_i),   p_j = Phi_j . x_jumped,
 // Phi_j = (A^T)^j a, ell_m = a . A^m beta: the collapsed map plus a rank-K correction through the

@@ -428,6 +428,11 @@ class StringKey {
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
   /// The cluster that holds the hammer and the contacts: cluster() at the host rate, the fast
   /// cluster of a sub-stepped key (spec().substeps > 0; its group is cluster().substep_group(0)).
+  /// A fast cluster is cluster()'s (Cluster::add_substep_group): init() prepares it through
+  /// cluster(), whose host update service commits the strings (the key's damper()), so the fast
+  /// cluster's own prepare(), set_string_impedance, stage_string_update and
+  /// update_string_impedances refuse (invalid_argument, changing nothing). Use it for the contacts:
+  /// their states, laws and telemetry.
   [[nodiscard]] const Cluster<T>& contact_cluster() const noexcept {
     return spec_.substeps > 0 ? fast_ : cluster_;
   }

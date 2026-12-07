@@ -15,7 +15,9 @@
 //   - the DamperDriver's commits, lifts, blocking and update_string_impedances on sub-stepped strings;
 //   - one source for the step's dashpot: a change made outside the commit hook reaches neither the
 //     fast side (its terms, its contact matrices, its strings' reactions) nor the tables until the
-//     string's own commit, another string's commit included (the group's committed record).
+//     string's own commit, another string's commit included (the group's committed record); the
+//     fast cluster's own prepare() and host update service refuse (also through
+//     StringKey::contact_cluster()), so that no commit but the host's reaches it.
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -491,6 +493,8 @@ namespace {
 /// warp_at_host: the felt's weights compensated with the host step T instead of the strings' own
 /// (the sub-step's), a wrong choice the decay test measures. use_layout: the strings stored in one
 /// StringLayout (consecutive segments, as a piano's may be), which a cluster may run as a string run.
+/// pickup_ports: a solver port on each string's pickup port as well (pport; in no contact), so that a
+/// string has two solver ports and the cluster's admittance has entries between them.
 template <class T>
 struct Rig {
   pm::StringKeySpec spec;
@@ -507,12 +511,13 @@ struct Rig {
   pm::DamperDriver<T> drv;
   int outer[6] = {-1, -1, -1, -1, -1, -1};
   int sport[6] = {-1, -1, -1, -1, -1, -1};  // the solver port on string k's hammer port (cc())
+  int pport[6] = {-1, -1, -1, -1, -1, -1};  // ... on its pickup port (cc(); pickup_ports)
   int con[3] = {-1, -1, -1};
   double c_full[6] = {};
   double prev_gross = 0.0;
 
   explicit Rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
-               bool use_layout = false)
+               bool use_layout = false, bool pickup_ports = false)
       : spec(s), with_hammer(hammer_on) {
     const int K = s.substeps;
     const double fs = s.fs;
@@ -524,7 +529,8 @@ struct Rig {
     typename pm::Cluster<T>::Capacity hc;
     hc.banks = K > 0 ? 1 : 2;
     hc.strings = ns;
-    hc.ports = K > 0 ? 0 : 1 + ns;
+    const int sports = pickup_ports ? 2 * ns : ns;  // the strings' solver ports
+    hc.ports = K > 0 ? 0 : 1 + sports;
     hc.junctions = 0;
     hc.contacts = K > 0 ? 0 : s.unison;
     hc.terms = K > 0 ? 0 : 3 * s.unison;
@@ -533,7 +539,7 @@ struct Rig {
     typename pm::Cluster<T>::Capacity fc;
     fc.banks = 1;
     fc.strings = ns;
-    fc.ports = 1 + ns;
+    fc.ports = 1 + sports;
     fc.junctions = 0;
     fc.contacts = s.unison;
     fc.terms = 3 * s.unison;
@@ -615,9 +621,17 @@ struct Rig {
       }
       REQUIRE(outer[2 * i] >= 0);
       REQUIRE(outer[2 * i + 1] >= 0);
+      if (with_hammer) {
+        sport[2 * i] = c.string_port(sv, 0);
+        sport[2 * i + 1] = c.string_port(sh, 0);
+      }
+      if (pickup_ports) {
+        pport[2 * i] = c.string_port(sv, 1);
+        pport[2 * i + 1] = c.string_port(sh, 1);
+        REQUIRE(pport[2 * i] >= 0);
+        REQUIRE(pport[2 * i + 1] >= 0);
+      }
       if (!with_hammer) continue;
-      sport[2 * i] = c.string_port(sv, 0);
-      sport[2 * i + 1] = c.string_port(sh, 0);
       const pm::Term row[3] = {
           {ph, 1.0}, {sport[2 * i], -std::cos(theta)}, {sport[2 * i + 1], -std::sin(theta)}};
       con[i] = c.add_contact(row, s.hammer.felt_law());
@@ -701,8 +715,8 @@ struct Rig {
 
 template <class T>
 std::unique_ptr<Rig<T>> make_rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
-                                 bool use_layout = false) {
-  return std::make_unique<Rig<T>>(s, hammer_on, warp_at_host, use_layout);
+                                 bool use_layout = false, bool pickup_ports = false) {
+  return std::make_unique<Rig<T>>(s, hammer_on, warp_at_host, use_layout, pickup_ports);
 }
 
 bool same(const std::vector<double>& a, const std::vector<double>& b) {
@@ -1559,21 +1573,25 @@ TEST_CASE("Damped sub-stepping: a dashpot moved outside prepare() and engaged ru
   CHECK(x->group.active_steps() > 20);
 }
 
-// The committed view's values: the fast cluster's admittance entries (Yc, here the driving point at
-// each string's hammer port) and the fast strings' G' rows (their reactions') equal the strings' own,
-// bit for bit, while every change of c goes through the hook: after prepare(), a lift and every
-// commit of a ramp back (K = 1 and 2). A c set outside the hook leaves both on the committed record,
-// also across another string's commit, until the string's own commit (here a value commit:
+// The committed view's values: the fast cluster's admittance entries (Yc: with a solver port on each
+// string's pickup port as well, the driving points at the hammer and pickup ports and the entry
+// between them, Y0_ij - g Y0_di Y0_dj) and the fast strings' G' rows (their reactions') equal the
+// strings' own, bit for bit, while every change of c goes through the hook: after prepare(), a lift
+// and every commit of a ramp back (K = 1 and 2). A c set outside the hook leaves them on the committed
+// record, also across another string's commit, until the string's own commit (here a value commit:
 // update_string_impedances), which takes the string's.
 TEST_CASE("Damped sub-stepping: the fast cluster's admittance and G' follow the committed record",
           "[substep][dampers][one-source]") {
   for (const int K : {1, 2}) {
-    auto r = make_rig<double>(damped_spec(60, 3, K));
+    auto r = make_rig<double>(damped_spec(60, 3, K), true, false, false, true);
     int checked = 0;
     auto own = [&r, &checked](const char* when) {
       for (int k = 0; k < r->strings(); ++k) {
         INFO(when << ", string " << k);
         CHECK(r->fast.effective_admittance(r->sport[k], r->sport[k]) == r->str[k].Y(0, 0));
+        CHECK(r->fast.effective_admittance(r->sport[k], r->pport[k]) == r->str[k].Y(0, 1));
+        CHECK(r->fast.effective_admittance(r->pport[k], r->sport[k]) == r->str[k].Y(0, 1));
+        CHECK(r->fast.effective_admittance(r->pport[k], r->pport[k]) == r->str[k].Y(1, 1));
         for (int t = 0; t < 3; ++t) CHECK(r->group.string(k).G[t] == r->str[k].G(t));
         ++checked;
       }
@@ -1590,22 +1608,28 @@ TEST_CASE("Damped sub-stepping: the fast cluster's admittance and G' follow the 
     CHECK(checked == 6 * (2 + 20));
     // Outside the hook: string 0 at half.
     const double y0 = r->str[0].Y(0, 0);
+    const double y01 = r->str[0].Y(0, 1);
     double g0[3];
     for (int t = 0; t < 3; ++t) g0[t] = r->str[0].G(t);
     REQUIRE(r->str[0].set_dashpot(0.5 * r->c_full[0]) == pm::Status::ok);
     CHECK(r->str[0].Y(0, 0) != y0);
+    CHECK(r->str[0].Y(0, 1) != y01);
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
+    CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) == y01);
     for (int t = 0; t < 3; ++t) CHECK(r->group.string(0).G[t] == g0[t]);
     REQUIRE(r->host.stage_string_update(r->outer[2]) == pm::Status::ok);  // another string's commit
     REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
+    CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) == y01);
     for (int t = 0; t < 3; ++t) CHECK(r->group.string(0).G[t] == g0[t]);
     for (int n = 0; n < 64; ++n) r->step<false>();
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
+    CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) == y01);
     const int list[1] = {r->outer[0]};
     REQUIRE(r->host.update_string_impedances(list) == pm::Status::ok);  // its own commit
     own("string 0's value commit");
     CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) != y0);
+    CHECK(r->fast.effective_admittance(r->sport[0], r->pport[0]) != y01);
   }
 }
 
@@ -1629,4 +1653,117 @@ TEST_CASE("Damped sub-stepping: one source holds for fast strings in a StringLay
   INFO(t.differ << " steps differ, balance " << t.balance);
   CHECK(t.differ == 0);
   CHECK(t.balance < 1e-11);
+}
+
+// A group's fast cluster is its host's (Cluster::add_substep_group): the host's prepare() prepares it
+// and the host's update service commits its strings. Its own prepare() and update service refuse
+// (invalid_argument, changing nothing). Before, they ran the per-string path, which points a damped
+// fast string's step back at the string's own dashpot record (sync_dashpot; prepare() also resets its
+// G row to the string's own), while the group's audit, idle map and tables keep reading the committed
+// record, which the fast cluster then no longer writes. Twins over 600 audited steps (the strike at
+// 90): at step 93, in contact, x calls each entry point on its fast cluster (c unchanged, or string
+// 0's c halved outside the hook first); at step 95 both commit string 2 through the host. Each call is
+// refused, the fast cluster stays prepared, x's states and audits are y's bit for bit, and T3 holds.
+TEST_CASE("Damped sub-stepping: a group's fast cluster refuses its own prepare() and host updates",
+          "[substep][dampers][one-source]") {
+  auto refused = [](bool halve) {
+    return [halve](auto& r) {
+      if (halve) REQUIRE(r.str[0].set_dashpot(0.5 * r.c_full[0]) == pm::Status::ok);
+      const int f0 = r.group.string(0).fast;
+      const int list[2] = {f0, r.group.string(1).fast};
+      CHECK(r.fast.update_string_impedances(list) == pm::Status::invalid_argument);
+      CHECK(r.fast.update_string_impedances({}) == pm::Status::invalid_argument);  // whatever the list
+      CHECK(r.fast.set_string_impedance(f0, r.str[0].Z()) == pm::Status::invalid_argument);
+      CHECK(r.fast.stage_string_update(f0) == pm::Status::invalid_argument);
+      CHECK(r.fast.staged_strings() == 0);
+      CHECK(r.fast.apply_host_updates() == pm::Status::ok);  // nothing staged: no commit
+      CHECK(r.fast.prepare() == pm::Status::invalid_argument);
+      CHECK(r.fast.prepared());
+    };
+  };
+  double worst = 0.0;
+  for (const int note : {43, 60}) {
+    for (const int K : {2, 4}) {
+      for (const bool halve : {false, true}) {
+        const TwinRun t = twins_other_commit<double>(note, K, false, 93, 95, refused(halve));
+        INFO("note " << note << " K " << K << (halve ? ", c halved outside the hook: " : ": ") << t.differ
+                     << " steps differ, balance " << t.balance);
+        CHECK(t.differ == 0);
+        CHECK(t.balance < 1e-11);
+        worst = std::max(worst, t.balance);
+      }
+    }
+  }
+  INFO("worst balance " << worst);
+  CHECK(worst < 1e-11);
+  CHECK(twins_other_commit<float>(60, 2, false, 93, 95, refused(true)).differ == 0);
+  // The host's prepare() prepares the fast cluster again, which then refuses its own again.
+  auto r = make_rig<double>(damped_spec(60, 3, 2));
+  for (int n = 0; n < 100; ++n) r->step<false>();
+  REQUIRE(r->host.prepare() == pm::Status::ok);
+  CHECK(r->fast.prepared());
+  CHECK(r->fast.prepare() == pm::Status::invalid_argument);
+  CHECK(r->fast.prepared());
+}
+
+// The same through the public API: a sub-stepped StringKey's contact_cluster() is its fast cluster.
+// Damped and undamped (C4, K = 2, unison 3; the strike at 90, the calls at 93, in contact): each call
+// is refused, the key's states, output and audits are a twin key's bit for bit, and T3 holds. At the
+// host rate contact_cluster() is the key's own cluster, which takes a value commit.
+TEST_CASE("Damped sub-stepping: StringKey's contact_cluster() refuses its own prepare() and host updates",
+          "[substep][dampers][one-source]") {
+  auto snapshot = [](const pm::StringKey<double>& k, float out) {
+    std::vector<double> x;
+    for (int i = 0; i < k.spec().unison; ++i)
+      for (int p = 0; p < 2; ++p) {
+        const pm::ModalBank<double>& b = k.string(i, p).bank();
+        for (int n = 0; n < b.modes(); ++n) {
+          x.push_back(b.position(n));
+          x.push_back(b.velocity(n));
+        }
+      }
+    x.push_back(k.board().position(0));
+    x.push_back(k.board().velocity(0));
+    x.push_back(k.hammer().position(0));
+    x.push_back(k.hammer().velocity(0));
+    x.push_back(static_cast<double>(out));
+    for (const double a : audit_of(k.cluster().last_audit())) x.push_back(a);
+    return x;
+  };
+  for (const bool damped : {true, false}) {
+    pm::StringKeySpec s = damped_spec(60, 3, 2);
+    s.damper.has_damper = damped;
+    Key<double> x = make_key<double>(s);
+    Key<double> y = make_key<double>(s);
+    int differ = 0;
+    for (int n = 0; n < 600; ++n) {
+      if (n == 90) {
+        REQUIRE(x.key->strike_velocity(110.0));
+        REQUIRE(y.key->strike_velocity(110.0));
+      }
+      if (n == 93) {
+        pm::Cluster<double>& f = x.key->contact_cluster();
+        const int list[2] = {0, 1};
+        CHECK(f.update_string_impedances(list) == pm::Status::invalid_argument);
+        CHECK(f.set_string_impedance(0, x.key->string(0, 0).Z()) == pm::Status::invalid_argument);
+        CHECK(f.stage_string_update(0) == pm::Status::invalid_argument);
+        CHECK(f.prepare() == pm::Status::invalid_argument);
+        CHECK(f.prepared());
+      }
+      float ox = 0.0f;
+      float oy = 0.0f;
+      x.key->process<true>(&ox, 1);
+      y.key->process<true>(&oy, 1);
+      differ += same(snapshot(*x.key, ox), snapshot(*y.key, oy)) ? 0 : 1;
+    }
+    INFO((damped ? "damped" : "undamped")
+         << ": " << differ << " steps differ, balance " << x.key->max_balance_error());
+    CHECK(differ == 0);
+    CHECK(x.key->max_balance_error() < 1e-11);
+    CHECK(x.key->cluster().substep_group(0).active_steps() > 20);
+  }
+  Key<double> h = make_key<double>(damped_spec(60, 3, 0));
+  const int list[2] = {0, 1};
+  CHECK(h.key->contact_cluster().update_string_impedances(list) == pm::Status::ok);
+  CHECK(h.key->cluster().last_host_update().strings == 2);
 }

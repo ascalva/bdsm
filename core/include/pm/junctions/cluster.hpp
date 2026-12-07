@@ -421,6 +421,15 @@ class Cluster {
   /// group's committed records, which take a string's dashpot at its commits). A string's damper
   /// changes through this cluster's host update service, as any string's: stage_string_update,
   /// whose commit hook sets the fast string's c (a DamperDriver's), and the commit takes it.
+  /// From this cluster's prepare() (once it has prepared the fast cluster) until the fast cluster's
+  /// init(), the fast cluster is this cluster's: this cluster's prepare() prepares it, its step steps
+  /// it, and its host update service commits the fast strings (by this cluster's string index). The
+  /// fast cluster's own prepare() and update service (set_string_impedance, stage_string_update,
+  /// update_string_impedances) refuse, invalid_argument, changing nothing: run there, they would
+  /// point a fast string's step back at the string's own dashpot record (prepare() its G row and
+  /// boundary as well), which the group's tables, idle map and audit do not follow. A configuration
+  /// change of the fast cluster is one of this cluster's: call this cluster's prepare() before its
+  /// next step.
   /// Returns the group's index, or -1 if full, null or not initialized.
   int add_substep_group(SubstepGroup<T>* g) noexcept {
     if (n_groups_ >= cap_.substep_groups || g == nullptr || !g->initialized()) return -1;
@@ -497,13 +506,16 @@ class Cluster {
   /// succeeded. Returns Status::not_ready if the cluster is not initialized(), or if a
   /// bank or string is no longer initialized() (re-initialized after it was added, and
   /// that init failed). Re-initializing a component is a change the cluster does not see:
-  /// call prepare() before the next step.
+  /// call prepare() before the next step. On a sub-stepped group's fast cluster it returns
+  /// Status::invalid_argument and changes nothing, prepared() included: the host cluster's
+  /// prepare() prepares it (add_substep_group).
   ///
   /// Sleep rule (ADR-0001 section 8): a bank may sleep only if it hosts no string and
   /// has no rigid-junction port; Craig-Bampton string banks never sleep. prepare()
   /// returns Status::invalid_argument if a bank outside the rule has sleep enabled, and
   /// locks sleep on every bank outside it (ModalBank::set_sleep then refuses).
   Status prepare() noexcept {
+    if (committed_dash_) return Status::invalid_argument;  // a group's fast cluster: its host prepares it
     prepared_ = false;
     if (!initialized_) return Status::not_ready;
     for (int b = 0; b < n_banks_; ++b)
@@ -565,11 +577,13 @@ class Cluster {
   /// value; a value staged after stage_string_update keeps the hook, which runs first at the
   /// update, and then z replaces the Z the hook left; stage_string_update after a value drops
   /// the value (Z then comes from the string after its hook). not_ready unless prepared();
-  /// invalid_argument, staging nothing, for a bad index or z, and for a sub-stepped string
+  /// invalid_argument, staging nothing, for a bad index or z, for a sub-stepped string
   /// (add_substep_string), whose Z is its group's Z^(K): stage_string_update or
-  /// update_string_impedances commit it. Real-time safe, O(1).
+  /// update_string_impedances commit it, and on a sub-stepped group's fast cluster, whose strings
+  /// its host commits (add_substep_group). Real-time safe, O(1).
   Status set_string_impedance(int s, double z_kg_s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
+    if (committed_dash_) return Status::invalid_argument;  // a group's fast cluster: its host commits
     if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s) ||
         strings_[static_cast<std::size_t>(s)].sub >= 0)  // a sub-stepped string's Z is its group's
       return Status::invalid_argument;
@@ -587,9 +601,11 @@ class Cluster {
   /// c (a damper; the group's other tables are prepare()'s), and its commit takes the dashpot into
   /// the fast cluster's step and recomputes the group's c-dependent tables and Z^(K), which enters
   /// its host row as any string's Z does (substep.hpp). not_ready unless prepared();
-  /// invalid_argument, staging nothing, for a bad index. Real-time safe, O(1).
+  /// invalid_argument, staging nothing, for a bad index and on a sub-stepped group's fast cluster,
+  /// whose strings its host commits (add_substep_group). Real-time safe, O(1).
   Status stage_string_update(int s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
+    if (committed_dash_) return Status::invalid_argument;  // a group's fast cluster: its host commits
     if (s < 0 || s >= n_strings_) return Status::invalid_argument;
     stage(s, kStagedHook);
     return Status::ok;
@@ -668,9 +684,11 @@ class Cluster {
   /// committed as a value would be, its hook not run: the commit takes its dashpot as it then is
   /// and its Z^(K) from the group's tables (stage_string_update; set_string_impedance refuses
   /// it). Returns not_ready unless prepared(), invalid_argument (changing nothing) for an index
-  /// out of range, otherwise as apply_host_updates.
+  /// out of range and on a sub-stepped group's fast cluster, whose strings its host commits
+  /// (add_substep_group), otherwise as apply_host_updates.
   Status update_string_impedances(std::span<const int> strings) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
+    if (committed_dash_) return Status::invalid_argument;  // a group's fast cluster: its host commits
     for (const int s : strings)
       if (s < 0 || s >= n_strings_) return Status::invalid_argument;
     for (const int s : strings) {
@@ -1130,8 +1148,9 @@ class Cluster {
     // A sub-stepped group's fast cluster is the exception (committed_dash_): there dash_port and
     // the DashSlot come from the group's committed record (sync_dashpot_record), and so do the
     // string's Y' in Yc (string_y) and its G' (the G row below: the record's), so that nothing of
-    // its step reads the string's own dashpot until the string's commit or prepare(); its Z'
-    // enters nothing (the fast strings are unattached: delta = 0).
+    // its step reads the string's own dashpot until the string's commit or prepare() (the host
+    // cluster's: the fast cluster's own refuse); its Z' enters nothing (the fast strings are
+    // unattached: delta = 0).
     // (In the slot's padding after hidx: no array moves.)
     int dash_port = -1;
     double reaction = 0.0;
@@ -3365,7 +3384,9 @@ class Cluster {
   bool string_ext_pending_ = false;  // external_string_effort since the last step
   // A sub-stepped group's fast cluster (set by the host cluster's substep_prepare; init clears
   // it): its strings' dashpots are the group's committed records (sync_dashpot_record), which its
-  // admittance entries (string_y) and its strings' reactions (StringSlot::G) read too.
+  // admittance entries (string_y) and its strings' reactions (StringSlot::G) read too. Its own
+  // prepare() and host update service refuse (their per-string path would undo that view): the host
+  // prepares it and commits its strings (add_substep_group).
   bool committed_dash_ = false;
   std::uint64_t newton_failures_ = 0;
   std::uint64_t newton_iterations_ = 0;

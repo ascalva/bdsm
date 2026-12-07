@@ -227,9 +227,10 @@ class CBString {
   /// A sub-stepped string (Cluster::add_substep_string) is the exception: its group's fast cluster
   /// reads its dashpot only from the group's committed record (SubstepString::dash: the terms'
   /// coefficients, the Y' of its admittance entries, the G' of its reaction), which takes c at the
-  /// string's own commit or prepare(), so a change made outside the hook reaches nothing of the step
-  /// before then, whatever else commits. invalid_argument, changing nothing, without a dashpot port
-  /// or for a bad c; not_ready unless the bank is prepared.
+  /// string's own commit or prepare() (the host cluster's: the fast cluster's own refuse), so a
+  /// change made outside the hook reaches nothing of the step before then, whatever else commits.
+  /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless the
+  /// bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
