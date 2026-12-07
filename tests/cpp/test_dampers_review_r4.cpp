@@ -36,6 +36,11 @@
 //       control tick. Now such a string is blocked: not staged, reported (blocked,
 //       blocked_strings), staged again once it can take its c; a commit failing at its tick is
 //       counted (failed_commits) and not repeated.
+// The verification of (a)'s fix found one more path: a commit staged as a value
+// (set_string_impedance, or update_string_impedances, A2's compatible form for strings whose
+// constants changed) took the string's Z', G' and Y' but not its dashpot, which only a hook commit
+// synced. Now every commit does: a dashpot changed outside the hook and committed as a value runs
+// as the hook's would, bit for bit, and T3 holds across the commit.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -460,6 +465,118 @@ TEST_CASE("Dampers review: a dashpot lifted or unported outside the hook keeps b
   for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
     lifted_outside_the_hook<float>(storage);
     lifted_outside_the_hook<double>(storage);
+  }
+}
+
+// ------------------------------------------------------------------ finding (a): value commits
+
+namespace {
+
+template <class T>
+void value_commit_after_outside_change(Storage storage, int s, bool compat) {
+  // The verification of finding (a)'s fix: x changes string s's dashpot outside the commit hook at
+  // step 100 (CBString::set_dashpot: string 1, lifted at prepare(), engaged at c_full; string 0,
+  // engaged at prepare(), lifted) and commits the string at once as a value: through
+  // update_string_impedances({s}), A2's compatible form for strings whose constants changed (it
+  // stages their current Z), or through set_string_impedance(s, its Z) and apply_host_updates. y
+  // makes the same change in the commit hook (stage_string_update, apply_host_updates). Either
+  // commit takes the string's Z' into its record and its G' and Y' into the solver blocks, and so
+  // must take its dashpot: x and y agree bit for bit at every step, and x's view of the dashpot
+  // follows the string from the commit on. Before the fix only a hook commit synced the view: x
+  // stepped an engaged string's eliminated Z', G' and Y' with neither dashpot term (T3 2.4e-7 in
+  // the next case), and kept a lifted one's terms running, as exact zeros, with the view engaged.
+  SplitRig<T> x(storage), y(storage);
+  const double c = s == 1 ? x.c_full[1] : 0.0;
+  FreeTermsTrace trace;
+  int differing = 0, split = 0, ran_count = 0;
+  for (int k = 0; k < 600; ++k) {
+    if (k == 100) {
+      REQUIRE(x.str(s).set_dashpot(c) == pm::Status::ok);
+      if (compat) {
+        const int list[1] = {s};
+        REQUIRE(x.cl().update_string_impedances(list) == pm::Status::ok);
+      } else {
+        REQUIRE(x.cl().set_string_impedance(s, x.str(s).Z()) == pm::Status::ok);
+        REQUIRE(x.cl().apply_host_updates() == pm::Status::ok);
+      }
+      CHECK(x.cl().last_host_update().strings == 1);
+      CHECK(x.cl().string_dashpot_engaged(s) == x.str(s).dashpot_engaged());
+      y.target[s] = c;
+      REQUIRE(y.cl().stage_string_update(s) == pm::Status::ok);
+      REQUIRE(y.cl().apply_host_updates() == pm::Status::ok);
+    }
+    x.step(k);
+    y.step(k);
+    differing += same(x.snapshot(), y.snapshot()) ? 0 : 1;
+    const bool ran = trace.ran(x.str(s).dashpot_state());
+    split += ran != x.cl().string_dashpot_engaged(s) ? 1 : 0;
+    ran_count += ran ? 1 : 0;
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", storage " << static_cast<int>(storage) << ", string " << s
+       << (compat ? ", update_string_impedances: " : ", set_string_impedance: ") << differing
+       << " steps differ from the hook's twin, " << split << " steps with string " << s
+       << "'s free terms against the cluster's engagement, " << ran_count << " steps with its free terms");
+  CHECK(x.cl().string_dashpot_engaged(s) == (s == 1));
+  CHECK(differing == 0);
+  CHECK(split == 0);
+  CHECK(ran_count == (s == 1 ? 500 : 100));  // from the commit on (string 1), until it (string 0)
+}
+
+/// T3 over 300 audited steps of ProbeRig's six strings on the board (arenas, the per-bank path,
+/// or one layout run). At step 40 string 2's dashpot (lifted at prepare()) is engaged and string
+/// 0's lifted, outside the commit hook, and both strings are committed at once through
+/// update_string_impedances: their Z' enters the board's host rows, their G' and Y' the solver
+/// blocks, and their dashpots the step.
+double t3_value_commit(bool use_layout) {
+  ProbeRig<double> r(use_layout, 2, 3);
+  pm::Cluster<double>& c = r.oc->cluster;
+  double worst = 0.0, prev_gross = 0.0;
+  for (int k = 0; k < 300; ++k) {
+    if (k == 40) {
+      const int note = r.notes[2];
+      const pm::StringPhysics sp = phys(note);
+      const pm::DamperKeySpec dk = pm::default_piano_damper(note);
+      REQUIRE(r.str(2).set_dashpot(pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s)) ==
+              pm::Status::ok);
+      REQUIRE(r.str(0).set_dashpot(0.0) == pm::Status::ok);
+      const int list[2] = {0, 2};
+      REQUIRE(c.update_string_impedances(list) == pm::Status::ok);
+      CHECK(c.last_host_update().strings == 2);
+      CHECK(c.string_dashpot_engaged(2));
+      CHECK_FALSE(c.string_dashpot_engaged(0));
+    }
+    const int t = k % 200;
+    if (t < 20) c.external_string_effort(k / 200 % 6, r.hammer_port(), 0.5 * std::sin(0.2 * t));
+    const double e0 = c.energy();
+    c.step<true>();
+    const double e1 = c.energy();
+    const pm::ClusterAudit& au = c.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+    worst = std::max(worst, std::fabs(err) / std::max({e0, e1, au.gross_work, prev_gross, 1e-30}));
+    prev_gross = au.gross_work;
+  }
+  return worst;
+}
+
+}  // namespace
+
+TEST_CASE("Dampers review: a value commit takes a dashpot changed outside the hook, as a hook commit does",
+          "[dampers][A3][probe][one-source]") {
+  for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs})
+    for (const int s : {1, 0})
+      for (const bool compat : {true, false}) {
+        value_commit_after_outside_change<float>(storage, s, compat);
+        value_commit_after_outside_change<double>(storage, s, compat);
+      }
+}
+
+TEST_CASE("Dampers review: T3 holds across a value commit of dashpots changed outside the hook",
+          "[dampers][A3][probe][one-source][T3]") {
+  for (const bool use_layout : {false, true}) {
+    const double worst = t3_value_commit(use_layout);
+    INFO((use_layout ? "a layout run" : "arenas") << ": T3 over 300 audited steps " << worst);
+    CHECK(worst < 1e-12);
   }
 }
 

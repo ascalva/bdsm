@@ -504,8 +504,9 @@ class Cluster {
   /// (the next control tick, or apply_host_updates) it becomes the Z of the string's step
   /// relation (its boundary record) and enters its host row. The caller makes the string's other
   /// step constants match z at that same update (A3's dashpot changes Z_s with G and the
-  /// interior Y; a lone Z_s change would act as a boundary mass T dZ, which T3 sees). Z_s is no
-  /// stored-energy constant: the change does no parametric work (audit parametric_work).
+  /// interior Y; a lone Z_s change would act as a boundary mass T dZ, which T3 sees); the update
+  /// takes the string's dashpot as it then is (string_dashpot_engaged), as every commit does. Z_s
+  /// is no stored-energy constant: the change does no parametric work (audit parametric_work).
   /// Staging rules for one string before an update (ADR-0002 step A3 settled them): the request
   /// made last decides Z, and a staged hook is never dropped. A value staged again replaces the
   /// value; a value staged after stage_string_update keeps the hook, which runs first at the
@@ -556,7 +557,8 @@ class Cluster {
   /// (O(contacts x junctions)); the contacts whose Schur entries changed refresh their diagonal,
   /// and the active ones (in contact, or with a force at the last step) their row; every other
   /// entry is evaluated on demand until its contact can close (contact_b). Nothing O(ports^2) or
-  /// O(contacts^2) runs (refresh_solver_blocks).
+  /// O(contacts^2) runs (refresh_solver_blocks). Each commit also takes the string's dashpot into
+  /// the step as the string now has it (string_dashpot_engaged), a value's as well as a hook's.
   /// step() calls it at each control tick with strings staged; call it yourself for a change at
   /// an event sample (B5: the note-on lift). With Audit, the commit's stored-energy change is
   /// measured (last_host_update().parametric_work). Returns ok (also with nothing staged);
@@ -668,9 +670,9 @@ class Cluster {
   [[nodiscard]] int string_runs() const noexcept { return n_runs_; }
   [[nodiscard]] int string_run(int s) const noexcept { return strings_[static_cast<std::size_t>(s)].run; }
   /// Whether the step runs string s's dashpot (its free terms, its effort and its audit alike):
-  /// its engagement as of the last prepare() or host update that committed the string. A change
-  /// of c made outside the commit hook (CBString::set_dashpot) shows here at the string's next
-  /// commit.
+  /// its engagement as of the last prepare() or host update that committed the string (through
+  /// its hook or as a value). A change of c made outside the commit hook (CBString::set_dashpot)
+  /// shows here at the string's next commit, update_string_impedances' included.
   [[nodiscard]] bool string_dashpot_engaged(int s) const noexcept {
     return strings_[static_cast<std::size_t>(s)].dash_port >= 0;
   }
@@ -999,10 +1001,10 @@ class Cluster {
     // for whether the dashpot runs and where (its free terms, a run's and the per-bank path's,
     // its effort, the audit, and the run's gate RunSlot::engaged). The port while the dashpot is
     // engaged (CBString: c > 0), else -1; set by prepare() and by each host update that commits
-    // the string (sync_dashpot, with the DashSlot), the points at which the cluster takes a
-    // string's new constants. A c or a port changed outside the commit hook is seen by the step
-    // at the string's next commit or prepare(), by its free terms and its effort at once: they
-    // cannot disagree. (In the slot's padding after hidx: no array moves.)
+    // the string, through its hook or as a value (sync_dashpot, with the DashSlot), the points at
+    // which the cluster takes a string's new constants. A c or a port changed outside the commit
+    // hook is seen by the step at the string's next commit or prepare(), by its free terms and its
+    // effort at once: they cannot disagree. (In the slot's padding after hidx: no array moves.)
     int dash_port = -1;
     double reaction = 0.0;
     double vb0 = 0.0;  // boundary velocity at the start of the step
@@ -1422,9 +1424,10 @@ class Cluster {
   }
 
   // Commit the staged strings in string order: the hook (stage_string_update), then Z into the
-  // string's boundary record (which its step relation and its run read); mark their rows. With
-  // Audit, the stored-energy change of the commit (zero unless a hook moved a stored-energy
-  // constant: Z enters no stored energy).
+  // string's boundary record (which its step relation and its run read) and its dashpot into the
+  // step's view (sync_dashpot, at every commit); mark their rows. With Audit, the stored-energy
+  // change of the commit (zero unless a hook moved a stored-energy constant: Z enters no stored
+  // energy).
   template <bool Audit>
   Status commit_staged(HostUpdateReport& rep) noexcept PM_NONBLOCKING {
     for (int a = 0; a < n_hport_; ++a) row_dirty_[static_cast<std::size_t>(a)] = 0;
@@ -1442,7 +1445,10 @@ class Cluster {
       // when the last request was set_string_impedance, else the string's Z after its hook.
       if (has(kind, kStagedHook) && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
       const double z = has(kind, kStagedValue) ? pend_z_[static_cast<std::size_t>(s)] : ss.s->Z();
-      if (has(kind, kStagedHook)) sync_dashpot(s);  // the hook may have engaged or lifted its dashpot
+      // The dashpot as the string now has it, at every commit: the hook may have engaged or
+      // lifted it, and a value commits a string whose c may have changed outside the hook
+      // (update_string_impedances: the commit takes its Z', G' and Y', so its dashpot too).
+      sync_dashpot(s);
       kind = kCommitted;
       n_committed_ = i + 1;
       if (!(z > 0.0) || !std::isfinite(z)) {  // drop the rest; the cluster is unprepared
