@@ -14,8 +14,10 @@ on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in pr
 
 Branch `milestone/m3`, from `main` at f66ec78. DESIGN.md scope: 88 keys with unisons,
 dampers and pedals, a 16-segment bridge, an analytic orthotropic board stand-in, case noise,
-MIDI, and the PM Piano plugin (VST3, AU, Standalone, generic editor). Done when T9, T18 and
-the piano part of T19 pass and the plugin is tested in Live.
+MIDI, the PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step,
+the SIMD layer (scalar and NEON), and worker pools for the plugin and the renderer. Done when
+T9, T18 and the piano part of T19 pass, T21 passes, and the plugin is tested in Live (ADR-0003
+9.4, Q2; ADR-0004, approved 2026-12-07, amends the bridge and board when it is applied).
 
 **Decisions from the M0-M2 review (2026-12-01).** ADR-0001 is accepted, and its section 10
 records the answers.
@@ -32,7 +34,11 @@ records the answers.
 | 20, licenses | AGPL-3.0-or-later everywhere (`LICENSE`); JUCE under its AGPLv3 option |
 | Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
-**Status: ADR-0002 accepted on 2026-12-05** (its section 11 has the answers; question 4
+**Status: ADR-0003 accepted on 2026-12-07, and DESIGN.md amended with its text** (its 9.4,
+every row but the budget table's, whose text is still to be written, and L523's, which waits
+for your choice; the other four precision rows' wording waits for your OK, including whether
+L77 and L633, as applied, make the Cortex-M7 build double too; see the entry below). ADR-0002
+was accepted on 2026-12-05 (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
@@ -42,14 +48,85 @@ everywhere, decided 2026-12-06, made faster and cleaned up in fc9d172) and the w
 stand-in and the FDN into the bridge (1b1c45e). Decided 2026-12-06: the board's full modal set up
 to the top of the audio band replaces the high-band elements and the FDN (ADR-0002 question 6),
 and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were
-answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy; its
-last question, and the board's own ADR-0004, are in review. A4 and A5 wait for ADR-0003; A6
-(top-octave sub-stepping, `m3/substep`) is in its last follow-up. GitHub CI is green on all 18
-jobs at 8750c36's parent d86da9d.
+answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy, and
+its question 12 the same day ("and i accept q12"), which accepted it. Decided 2026-12-07: the
+whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch
+is `m3/double`'s work, in progress). The board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
+after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
+follow-up. GitHub CI is green on all 18 jobs at 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
 parameter, so a tighter one later is a data change.
+
+### ADR-0003 (accepted 2026-12-07): the parallel engine
+
+[docs/adr/0003-parallel-engine.md](adr/0003-parallel-engine.md): what "exact" means across
+thread counts and SIMD paths (Level 0, bit-identical, the default; a Level 1 change only with
+your approval and through the accuracy gate), the row-partitioned parallel step and its job
+protocol, the worker pools in the plugin and the renderer, the SIMD layer, budgets as a
+deadline share plus a CPU total, the M3 order of work (A6 first, then P1-P6 beside A4-A9) and
+the physics roadmap's 13 requirements on the executor. Questions 1-11 were answered on
+2026-12-07 ("as long as we are not sacrificing accuracy I'm fine"), question 12 the same day
+("and i accept q12"), which accepted the ADR, with the accuracy gate's measurement rule of its
+2.1. Its evidence is in `artifacts/m3-parallel/` (gitignored). Branch `adr/0003`, with
+`milestone/m3` merged in at fbf823b.
+
+- **The precision decision** (open question 23) is recorded in the ADR: the gate's reference
+  for double results is the double-double build, or compensated sums for a change that only
+  re-associates sums (2.1, 7.3); 2.1's float rows apply only to the
+  non-default float configuration and to any target that keeps float (the embedded build's
+  precision is a per-target choice, the precision report's 6); its float-measured times scale
+  by its section 3's factors until P1 re-measures them in double; the SIMD layer targets
+  double first, and P5 writes the string kernels for double from the start. Its 9.4 gained
+  rows for DESIGN.md's float lines, written after your answer to question 12 (below).
+- **DESIGN.md amended** in the acceptance commit with the rows 9.4 held when you accepted it:
+  L224 (the full board's design is in ADR-0004), L525 (determinism), L541 and L542 (the
+  per-block wake and park), L544 (the SIMD layer), L545 (flush-to-zero on every thread running
+  audio work), L546 (threading), L564 (T5), a new T21, L590 (M3), L598 (M11) and L642 (a
+  ThreadSanitizer job) (line numbers as at bd14aaf).
+- **Waiting for you** (ADR-0003 9.4 and 13):
+  - the five precision rows, written after your answer to question 12, so not part of the ADR
+    you accepted. L77, L543, L633 and L724 restate your decision (L724 copies CLAUDE.md's
+    rule) and went into DESIGN.md with the acceptance; their wording waits for your OK. As
+    applied, L77 and L633 name no exception for the embedded build, so they make the
+    Cortex-M7 build double too, which your decision did not name: the precision report left
+    that target's precision a per-target choice and did not measure it (its 6), and the
+    firmware smoke instantiates `StringKey<float>` at fbf823b and on `m3/double`, whose own
+    entry (0c49039) leaves the target's precision open. Your OK either confirms the M7 in
+    double, as the two lines read, or keeps its precision a per-target choice, with that
+    qualifier added to L77 and L633 (ADR-0003 13). L543 and L724 need no change either way.
+    L523 (the `.pmt` tables' arrays) went in as "arrays in the audio path's precision" and
+    came out again: that ties a file format and its content hashes to the build, which your
+    decision did not settle, so DESIGN.md keeps "float32 arrays" until you choose among
+    "float64 arrays" (proposed), "float32 arrays" and the audio path's precision;
+  - the L529-536 row's text: it gives the budgets' form (two numbers per scenario, values from
+    step A8) but no text for the table, so it was not applied; until A8 the piano part of T19
+    reports against today's shares (ADR-0002 Q2(c)).
+- **CLAUDE.md** stays as fbf823b set it: the audio-path text you approved with Q3 (ADR-0003
+  9.4) is yours to apply. DESIGN.md L723, the brief's copy of that rule, is in no 9.4 row.
+  Until you apply it, CLAUDE.md's "Audio path" line and L723 say "no ... syscalls" without the
+  per-block wake that DESIGN.md L541 now allows.
+- **The acceptance checked:** a check of the acceptance commit (2cdbcc4) raised six issues
+  (1 major, 5 minor), all fixed (ADR-0003 section 14): L523's text taken out of DESIGN.md
+  again; the precision rows' wording marked as waiting for your OK; CLAUDE.md's "Audio path"
+  line in ADR-0003 1.4 marked as yours to apply; L542's "adds" described exactly; the switch to
+  double named as `m3/double`'s work, landing before P1, and no longer described as done; P5's
+  added wait for A6 dropped, back to the order you approved (G3, alongside P3-P4).
+- **The acceptance checked again:** a second check (of 02493d1) raised one issue (minor),
+  fixed (ADR-0003 section 14). The acceptance had limited 2.1's float rows to the non-default
+  float configuration, dropping what the ADR you accepted said since the joint review's fourth
+  round: that the embedded build's precision is a per-target choice. That wording is back
+  (2.1 and its Reference row, 6.2, risk 20, 15.2-15.3 item 8), L77's and L633's reach to the
+  Cortex-M7 is put to you (above), and section 14's record of the acceptance names what the
+  two checks found it did beyond your decision.
+- **Next:** the switch to double on `m3/double` (the default build and presets in double, the
+  float configuration kept compiling and tested as a non-default option, the benchmark baseline
+  re-measured in double), landing before P1; A6's integration and review, then P1 (the
+  exactness and measurement harness, in double) and P2 (ADR-0003 9.1). ADR-0004, the full
+  modal board, stays in review with its own questions.
+- Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
+  no benchmark.
 
 ### ADR-0002 (accepted 2026-12-05): the M3 design
 
