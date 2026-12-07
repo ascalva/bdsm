@@ -82,7 +82,7 @@ a test reference until the modal path passes its tests, the working set reported
 and the glue line computed with the board's membrane. You approved it on 2026-12-07, "approve
 adr-0004": all ten questions as recommended. Its evidence is in
 `artifacts/m3-parallel/full-board/` (gitignored). Branch `adr/0004`, with `milestone/m3`
-merged in at ab035f8.
+merged in at ab035f8; merged into `milestone/m3` as 4951334.
 
 - **The precision decision** (open question 23) is recorded as decided: the ADR's costs,
   measured in float, scale by the precision report's and ADR-0003 section 3's factors until P1
@@ -114,7 +114,8 @@ merged in at ab035f8.
   lines, not 745; and section 12 and 13.13 now say that the physics roadmap's revision 13 also
   records the precision decision.
 - Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
-  no benchmark.
+  no benchmark. On the merged tree (4951334, double since 80610cb): ctest 350/350, pytest 536
+  passed and 2 skipped.
 
 ### ADR-0003 (accepted 2026-12-07): the parallel engine
 
