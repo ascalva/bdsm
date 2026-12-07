@@ -21,6 +21,16 @@
 // dashpot's Y0 row and its interior count only feed the ftilde corrections of the other interior
 // ports, which reach the result only through a solver port there. They compare layout runs with
 // arena strings (the per-bank path), bit for bit.
+//
+// Round 4's findings, fixed after d86da9d, and their tests:
+//   (a) The step's dashpot had two sources: a run's free terms read the dashpot record's c
+//       (StringLayout::dashpot_terms, and the per-bank path's hybrid_free too), its effort the
+//       cluster's view synced at commits (Cluster::dashpot_effort), so a c set outside the commit
+//       hook ran one without the other. Now one int, the cluster's StringSlot::dash_port, decides
+//       for the free terms, the effort, the audit and the run's gate, and names the port. A
+//       dashpot engaged outside the hook runs neither term until its commit (bit for bit as a twin
+//       that never set it, in arenas, in a layout with the runs off, and in a run); one lifted or
+//       unported outside the hook keeps both on the synced port, with zero terms, until prepare().
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -240,4 +250,209 @@ TEST_CASE("Dampers review: a per-bank string with four interior ports and a junc
   }
   INFO("T3 over 400 audited steps: " << worst);
   CHECK(worst < 1e-12);
+}
+
+// ------------------------------------------------------------------ finding (a): one source
+
+namespace {
+
+enum class Storage { arena, layout_per_bank, layout_runs };
+
+/// Round 4's finding (a). Three damped strings (hammer and damper ports) in their own arenas or in
+/// one StringLayout (with the runs off: the per-bank path; on: one run), unattached, so that their
+/// Z' and G' load no host and only the dashpot's terms and the solver move their modes. A grounded
+/// spring-damper on each hammer port (the dashpot's ftilde corrections reach the solver there).
+/// String 0's dashpot is engaged at prepare(), which opens a run's dashpot gate; strings 1 and 2
+/// are lifted. The commit hook sets string s's dashpot to target[s].
+template <class T>
+struct SplitRig {
+  static constexpr int kS = 3;
+  static constexpr int kNotes[kS] = {36, 43, 50};
+  std::unique_ptr<pm::HeapArena> larena;
+  pm::StringLayout<T> layout;
+  std::vector<std::unique_ptr<pm::CBString<T>>> lstr;
+  std::vector<std::unique_ptr<pmtest::OwnedString<T>>> ostr;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  double c_full[kS] = {};
+  double target[kS] = {};
+
+  explicit SplitRig(Storage storage) {
+    if (storage != Storage::arena) {
+      typename pm::StringLayout<T>::Capacity lc{kS, 0, 3};
+      for (const int note : kNotes) lc.modes += pm::string_mode_count(phys(note), kFs);
+      larena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
+      REQUIRE(layout.init(*larena, lc) == pm::Status::ok);
+    }
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(
+        typename pm::Cluster<T>::Capacity{.banks = 0, .strings = kS, .host_ports = 0}, kFs);
+    pm::Cluster<T>& c = oc->cluster;
+    for (int s = 0; s < kS; ++s) {
+      const pm::StringPhysics sp = phys(kNotes[s]);
+      const pm::DamperKeySpec dk = pm::default_piano_damper(kNotes[s]);
+      const int modes = pm::string_mode_count(sp, kFs);
+      if (storage == Storage::arena) {
+        ostr.push_back(std::make_unique<pmtest::OwnedString<T>>(modes, 2, kFs));
+      } else {
+        lstr.push_back(std::make_unique<pm::CBString<T>>());
+        REQUIRE(lstr.back()->init(layout, modes, 2, kFs) == pm::Status::ok);
+      }
+      const double pos[2] = {0.125, dk.position};
+      REQUIRE(pm::configure_cb_string(str(s), sp, pos) == pm::Status::ok);
+      c_full[s] = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+      target[s] = s == 0 ? c_full[s] : 0.0;
+      REQUIRE(pm::configure_damper(str(s), sp, 1, dk, target[s]) == pm::Status::ok);
+      REQUIRE(c.add_string(&str(s)) == s);
+    }
+    for (int s = 0; s < kS; ++s) {
+      const pm::Term row[1] = {{c.string_port(s, 0), 1.0}};
+      REQUIRE(c.add_spring_damper(row, 2500.0 + 700.0 * s, 0.3) == s);
+    }
+    c.set_string_runs(storage == Storage::layout_runs);
+    REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.string_runs() == (storage == Storage::layout_runs ? 1 : 0));
+    c.set_string_commit_hook(&SplitRig::hook, this);
+    for (int s = 0; s < kS; ++s)
+      for (int n = 0; n < str(s).bank().modes(); ++n)
+        str(s).bank().set_state(n, 1e-6 * std::sin(0.9 * n + s), 1e-2 * std::cos(1.1 * n + 0.4 * s));
+  }
+  pm::Cluster<T>& cl() { return oc->cluster; }
+  pm::CBString<T>& str(int s) {
+    return lstr.empty() ? ostr[static_cast<std::size_t>(s)]->str : *lstr[static_cast<std::size_t>(s)];
+  }
+  static void hook(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<SplitRig*>(ctx);
+    (void)self->str(s).set_dashpot(self->target[s]);
+  }
+  /// Sample k: hammer-port pulses, then the step (audited every seventh).
+  void step(int k) {
+    const int t = k % 150;
+    if (t < 12) cl().external_string_effort(k / 150 % kS, 0, 0.4 * std::sin(0.3 * t));
+    if (k % 7 == 3)
+      cl().template step<true>();
+    else
+      cl().template step<false>();
+  }
+  /// Every mode's state, every port's end flow, each R0, and the audit's dissipation.
+  std::vector<double> snapshot() {
+    std::vector<double> v;
+    for (int s = 0; s < kS; ++s) {
+      const pm::ModalBank<T>& b = str(s).bank();
+      for (int n = 0; n < b.modes(); ++n) {
+        v.push_back(static_cast<double>(b.position(n)));
+        v.push_back(static_cast<double>(b.velocity(n)));
+      }
+      for (int a = 0; a < b.ports(); ++a) v.push_back(b.flow_end(a));
+      v.push_back(str(s).R0());
+    }
+    v.push_back(cl().last_audit().dissipated);
+    v.push_back(cl().last_audit().damper_dissipated);
+    return v;
+  }
+};
+
+bool same(const std::vector<double>& a, const std::vector<double>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+}
+
+/// Whether a dashpot's free terms ran in the last step: they write the record's f0 and s.
+struct FreeTermsTrace {
+  double f0 = 0.0, s = 0.0;
+  bool ran(const pm::CBDashpot& dp) {
+    const bool changed =
+        std::memcmp(&dp.f0, &f0, sizeof(double)) != 0 || std::memcmp(&dp.s, &s, sizeof(double)) != 0;
+    f0 = dp.f0;
+    s = dp.s;
+    return changed;
+  }
+};
+
+template <class T>
+void engaged_outside_the_hook(Storage storage) {
+  // x engages string 1's dashpot outside the commit hook at step 100 (CBString::set_dashpot on a
+  // string of a prepared cluster: its Z', G' and g change at once, which the cluster takes at the
+  // string's next commit); y does not. Both stage the same engagement through the hook at step
+  // 200, committed at the tick of step 224. With one view of the dashpot, x's step runs neither
+  // the free terms nor the effort of string 1 until that commit, so x and y agree bit for bit at
+  // every step (the string is unattached: Z' and G' reach nothing). Before the fix x's free terms
+  // read the record's c and ran from step 100 while its effort waited for the commit: they
+  // corrected the hammer port's ftilde, which its spring-damper read (in a run, whose gate string
+  // 0 holds open, and on the per-bank path, whose hybrid_free read c as well).
+  SplitRig<T> x(storage), y(storage);
+  FreeTermsTrace trace;
+  int differing = 0, split = 0, ran_count = 0;
+  for (int k = 0; k < 600; ++k) {
+    if (k == 100) {
+      REQUIRE(x.str(1).set_dashpot(x.c_full[1]) == pm::Status::ok);
+      CHECK(x.str(1).dashpot_engaged());
+      CHECK_FALSE(x.cl().string_dashpot_engaged(1));
+    }
+    if (k == 200) {
+      for (SplitRig<T>* r : {&x, &y}) {
+        r->target[1] = r->c_full[1];
+        REQUIRE(r->cl().stage_string_update(1) == pm::Status::ok);
+      }
+    }
+    x.step(k);
+    y.step(k);
+    differing += same(x.snapshot(), y.snapshot()) ? 0 : 1;
+    const bool ran = trace.ran(x.str(1).dashpot_state());
+    split += ran != x.cl().string_dashpot_engaged(1) ? 1 : 0;
+    ran_count += ran ? 1 : 0;
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", storage " << static_cast<int>(storage) << ": " << differing << " steps differ from the twin, "
+       << split << " steps with string 1's free terms against the cluster's engagement, " << ran_count
+       << " steps with its free terms");
+  CHECK(x.cl().string_dashpot_engaged(1));
+  CHECK(differing == 0);
+  CHECK(split == 0);
+  CHECK(ran_count == 600 - 224);  // from the commit's tick on, every step
+}
+
+template <class T>
+void lifted_outside_the_hook(Storage storage) {
+  // The reverse: string 0's dashpot lifted outside the hook at step 100 (c = 0, so g = 0) and its
+  // port removed outside a prepare() at step 300 (set_dashpot_port(-1), a configuration change
+  // that needs one). The cluster's view keeps the dashpot engaged on port 1 until prepare(): its
+  // free terms and its effort keep running together, with g = 0 (exact zeros), and never on the
+  // record's port -1 (before the fix the effort wrote e_int[-1], outside the string's effort row,
+  // and the audit read psi(-1)). After the prepare() at step 450 neither runs.
+  SplitRig<T> x(storage);
+  FreeTermsTrace trace;
+  int split = 0, ran_count = 0;
+  for (int k = 0; k < 600; ++k) {
+    if (k == 100) REQUIRE(x.str(0).set_dashpot(0.0) == pm::Status::ok);
+    if (k == 300) REQUIRE(x.str(0).set_dashpot_port(-1) == pm::Status::ok);
+    if (k == 450) REQUIRE(x.cl().prepare() == pm::Status::ok);
+    x.step(k);
+    const bool ran = trace.ran(x.str(0).dashpot_state());
+    split += ran != x.cl().string_dashpot_engaged(0) ? 1 : 0;
+    ran_count += ran ? 1 : 0;
+    if (k >= 100 && k % 7 == 3) CHECK(x.cl().last_audit().damper_dissipated == 0.0);  // c = 0 from step 100
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", storage " << static_cast<int>(storage) << ": " << split
+       << " steps with string 0's free terms against the cluster's engagement, " << ran_count
+       << " steps with its free terms");
+  CHECK_FALSE(x.cl().string_dashpot_engaged(0));
+  CHECK(split == 0);
+  CHECK(ran_count == 450);
+}
+
+}  // namespace
+
+TEST_CASE("Dampers review: a dashpot engaged outside the commit hook runs neither term until its commit",
+          "[dampers][A3][probe][one-source]") {
+  for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
+    engaged_outside_the_hook<float>(storage);
+    engaged_outside_the_hook<double>(storage);
+  }
+}
+
+TEST_CASE("Dampers review: a dashpot lifted or unported outside the hook keeps both terms on the synced port",
+          "[dampers][A3][probe][one-source]") {
+  for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
+    lifted_outside_the_hook<float>(storage);
+    lifted_outside_the_hook<double>(storage);
+  }
 }
