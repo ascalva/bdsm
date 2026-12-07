@@ -65,13 +65,15 @@ layout comparison reaches subnormals and a four-port layout), 352b5a2 (finding e
 segment's dashpot terms), 393d17b (the scaled scenes shortened to 600 steps, two comments), this
 entry (bea088b), a626849 (the verification's finding: a value commit takes the dashpot too), this
 entry's update (5ea0b2d), f3cfcb2 (the second verification's three surviving mutants killed),
-0a80790 (the out-of-hook cases and the hook's one owner, documented exactly), and this entry's
-second update. No case of round 4's probes fails at d86da9d. The dashpot's arithmetic is
-unchanged: the round-3 verifier's digest probe (every mode state, port flow and boundary of
-damped-string scenes, layout and per-bank paths, float and double, flush-to-zero on and off) gives
-192 of 192 strict digests equal to d86da9d's at 81eb38c, and the verification's (the full piano
-scene driven by a `DamperDriver`, the three storages, float and double, flush-to-zero on and off)
-120 of 120 equal to d86da9d's and bea088b's at a626849.
+0a80790 (the out-of-hook cases and the hook's one owner, documented exactly), this entry's second
+update (0b60078), c222e49 (the third verification's test gap: the moved-and-engaged case checks
+every dashpot term), 838a2c0 (what reads the record's port, and every update that takes a string's
+live constants, documented), and this entry's third update. No case of round 4's probes fails at
+d86da9d. The dashpot's arithmetic is unchanged: the round-3 verifier's digest probe (every mode
+state, port flow and boundary of damped-string scenes, layout and per-bank paths, float and double,
+flush-to-zero on and off) gives 192 of 192 strict digests equal to d86da9d's at 81eb38c, and the
+verification's (the full piano scene driven by a `DamperDriver`, the three storages, float and
+double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at a626849.
 
 - **The decision's cleanup** (4f43a83). The per-mode-loss fallback and the per-register hybrid
   existed only in `bench/bench_dampers.cpp`, for the cost comparison: `LossFallback`, the scene's
@@ -206,6 +208,48 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
     verifier's probe, `commits()`, `failed_commits()` and `blocked_strings()` all 0). The driver's
     and the cluster's docs now say that this is outside the driver's contract and that two clients
     need a dispatcher.
+- **The third verification's findings** (c222e49, 838a2c0). The verification of 0b60078 found the
+  branch clean (every CI job green, the three mutants killed) but for a test gap and two doc
+  statements, all about uses outside the contract (a port moved outside `prepare()`, a c set
+  outside the hook).
+  - Tests (c222e49). The moved-and-engaged case, the only one in which the record's port (0) and
+    the view's (1) differ while g > 0, checked the audit alone, against the record the step wrote,
+    so the free terms and the effort could read the record's port and pass: the verifier's V2c
+    (the cluster's effort sum skipping the record's port) and V4 (`CBString::dashpot_free` taking
+    it) passed all 14 cases and the whole dev suite, and V2e (the same skip inside
+    `CBString::dashpot_effort`) all 14 cases, though each differs from 0b60078 at every step after
+    the move. The case now checks every step bit for bit from public values: the free terms on
+    port 1 (f0 is port 1's start flow, s = f0 + ftilde_1, and ftilde_0 is corrected with Y0's row
+    1) and the effort there, seen in string 0's reaction (`reaction_of` with the live Z', R0 and G',
+    the spring-damper's effort e_0, and e_1 = -g (s - G_d delta + Y0(1, 0) e_0), written out rather
+    than computed by `CBString::dashpot_effort`). The f0 and ftilde_0 checks go beyond the
+    verifier's two. Each mutant below, applied alone to a sandbox copy of 0b60078 (the test object
+    deleted, rebuilt and its hash checked), passes all 14 cases of 0b60078's file and its whole
+    suite (347/347, benchmarks off), and fails the new case at 200 of 300 steps (every step after
+    the move) in all six configurations (arenas, a layout with the runs off, a run; float, double),
+    at the checks of the term it changes: the effort check for V2c, V2e and the effort's Y0 row
+    taken at the record's port (V7); the s and ftilde_0 checks for V4; the f0 check for the free
+    terms' start flow taken there (V5), the ftilde_0 check for their Y0 row (V6).
+    `SPLIT_effort_record_port` (killed by the moved case) now fails the effort check too;
+    `V_SS_audit_record_port` and `V_DRV_block_after_settled` stay killed; `SPLIT_effort_record_c`
+    passes both files (equivalent).
+  - Docs (838a2c0). `StringSlot::dash_port`'s comment said that no step reads the record's port;
+    the string's live Y' does whenever g > 0 (`CBString::Y`), and a step reads it through `Yc`: an
+    audited step's prediction error, a contact entry evaluated on demand, the contact freeze. A
+    probe: string 1 engaged outside the hook, with no update, differs from its twin in the
+    prediction error at 29 of the 29 audited steps after the change and in no mode state, end flow,
+    R0 or audited dissipation. The comment now says that no dashpot term (the free terms, the
+    effort, the audit's dissipation, the run's gate) reads the record's port, and that the string's
+    live Y' does, like its other live constants. And `CBString::set_dashpot`'s doc and the open
+    item below listed the updates that take a string's live constants too narrowly (another
+    string's commit on its host row or block, `refresh_hosts()`): any update that refactors the
+    junctions takes every string's live G' and Y', and a junction on a committed string's port
+    refactors them, anywhere in the cluster. The verifier's probe, rerun (SplitRig: unattached
+    strings, no host bank; the three storages, float and double): string 1 engaged outside the
+    hook, then string 2 committed through its hook (its c unchanged; no host row or block updated,
+    the junctions refactored), differs from the twin without the commit at 200 of 300 steps, every
+    step after it; the commit alone changes none, and string 1's view stays lifted. The doc of
+    `set_dashpot`, the comment of `StringSlot::dash_port` and the open item now list every path.
 - **Mutants** (applied one at a time, with each test object rebuilt: building several targets in
   one call, as round 4's runner did, once relinked a test with the previous mutant's object, so its
   results were rechecked here): killed: M2, M7, M24, M25, the free terms or the effort reading the
@@ -222,7 +266,10 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
   only the cases aimed at it (the audit's two: the moved port's and the guarded unported one), and
   with the source restored and rebuilt all 14 cases pass. The verifier's `SPLIT_effort_record_c`
   (the effort skipped while the record's c is 0) survives them too, equivalent in effect: the
-  effort it skips is a zero (g = 0), and only that zero's sign differs.
+  effort it skips is a zero (g = 0), and only that zero's sign differs. The verification at
+  0b60078 left three more surviving, none equivalent: the effort's sum skipping the record's port,
+  in the cluster (V2c) or in its kernel (V2e), and `CBString::dashpot_free` taking it (V4).
+  c222e49's checks kill them, and three variants of the same kind (V5-V7; above).
 - **Tests** (at 393d17b): ctest 344/344 in the dev preset and 342/342 in the double preset; pytest
   535 passed and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint
   job's command) reports nothing on the changed lines. With `scripts/ci_local.sh`'s settings on the
@@ -236,7 +283,10 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
   clang-format is clean. At 0a80790: ctest 349/349 in the dev preset and 347/347 in the double
   preset; asan and rtsan (the same settings) pass the 12 damper, layout, cluster and host-update
   test executables with no report (test_dampers_layout 207 s under asan); pytest 535 passed and 2
-  skipped; the pinned clang-format is clean.
+  skipped; the pinned clang-format is clean. At 838a2c0: ctest 349/349 in the dev preset and
+  347/347 in the double preset; test_dampers_review_r4 builds with GCC 16 and with Homebrew clang's
+  rtsan, both `-DPM_WERROR=ON`, and passes there and under asan (address and undefined) with no
+  report; pytest 535 passed and 2 skipped; the pinned clang-format is clean.
 - **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
   min / median, µs per sample, per event for `BM_DamperRelease`; each commit's own runs are in its
   message). A 48 kHz core is 20.83 µs: the typical scene now reads 21.56 / 22.03 (103.5% / 105.8%).
@@ -286,21 +336,26 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
   - A c set outside the commit hook (`CBString::set_dashpot` on a string of a prepared cluster, the
     misuse its doc warns of) reaches the step in parts, not only at the string's commit. Whether
     the dashpot's terms run waits for the string's next commit, in any form, or `prepare()` (the
-    view); nothing else does. Its own step takes its Z' and G', and the terms their coefficients, at
-    once; any host update that recomputes its host row or the junctions without committing it takes
-    its current Z', G' and Y': a commit of another string on the same host row (`row_impedance`
-    sums every member's current Z, and a junction refactor, which a junction on the changed block
-    causes, takes every string's current G' and Y'), `refresh_hosts()`, or a rebuild of every
-    block. The second verification's probe (two strings on one host row, T3 over the 260 steps
-    after the change, in arenas and in a run): an engagement followed by the other string's commit
-    gives 3.68e-7, by `refresh_hosts()` 3.72e-7, by nothing 2.93e-8, against 4.65e-16 with the
-    string itself committed, through the hook or as a value; a lift is consistent after the
-    other string's commit or the refresh (4.12e-16, 4.62e-16: the view's terms run with zero
-    coefficients), not without them (3.59e-7). The first verification's probe gave 2.44e-7 for
-    an engagement and `refresh_hosts()`. The `DamperDriver` changes c only in its hook:
-    unaffected. Syncing every string's view at each host update and refresh (O(strings) per
-    update) would close the update paths, if wanted; a c set with no update at all stays
-    inconsistent until the string's commit, as `set_dashpot`'s doc says.
+    view); nothing else does. At once, its own step takes its Z' and G', the terms their
+    coefficients, and every effective admittance a step evaluates its Y' (an audited step's
+    prediction error, a contact entry evaluated on demand). Any update that recomputes something
+    from its constants, committing it or not, takes its current Z', G' and Y': one that recomputes
+    its host row (a commit of any string on that row: `row_impedance` sums every member's current
+    Z; `refresh_hosts()`; a rebuild of every block), refactors the junctions (a junction on a
+    committed string's port or on a changed block, anywhere in the cluster, or `refresh_hosts()`:
+    the junction factor and the contacts' W and K read every string's current G' and Y'), or
+    refreshes a contact's entries. The second verification's probe (two strings on one host row,
+    T3 over the 260 steps after the change, in arenas and in a run): an engagement followed by
+    the other string's commit gives 3.68e-7, by `refresh_hosts()` 3.72e-7, by nothing 2.93e-8,
+    against 4.65e-16 with the string itself committed, through the hook or as a value; a lift is
+    consistent after the other string's commit or the refresh (4.12e-16, 4.62e-16: the view's
+    terms run with zero coefficients), not without them (3.59e-7). The first verification's
+    probe gave 2.44e-7 for an engagement and `refresh_hosts()`; the third's, a commit that shares
+    no host row or block and refactors the junctions: 200 of 300 steps differ from the twin
+    without it (above). The `DamperDriver` changes c only in its hook: unaffected. Syncing every
+    string's view at each host update and refresh (O(strings) per update) would close the update
+    paths, if wanted; a c set with no update at all stays inconsistent until the string's commit,
+    as `set_dashpot`'s doc says.
   - The commit hook has one owner. A second client's hook installed after `DamperDriver::attach()`
     (`Cluster::set_string_commit_hook` replaces it), or the hook cleared, voids the driver's bounds
     unnoticed: its commits never run, so each frame stages its changed strings again and each
