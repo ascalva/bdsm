@@ -196,7 +196,8 @@ class KeyChord {
   [[nodiscard]] Cluster<T>& cluster() noexcept { return cluster_; }
   [[nodiscard]] const TwoAxisBridge<T>& bridge() const noexcept { return board_; }
   /// The cluster of key k's hammer and contacts (its fast cluster when sub-stepped, which is
-  /// cluster()'s: its own prepare() and host update service refuse; Cluster::add_substep_group).
+  /// cluster()'s: its configuration calls, prepare() and host update service refuse, its known
+  /// efforts act in every sub-step; Cluster::add_substep_group).
   [[nodiscard]] Cluster<T>& contact_cluster(int k) noexcept {
     return spec_.key[k].substeps > 0 ? fast_[k] : cluster_;
   }

@@ -57,6 +57,26 @@
 // response per mode, Y, R and the audit's weights, O(N K)) at the first run after it. Without an
 // engaged dashpot (no port, or c = 0) every table is the per-mode one above, bit for bit.
 //
+// Between host steps (cluster_substep.hpp has the how):
+//   - A fast string's modes are held relative to its held flow vhat (its own boundary record's
+//     v_b): v_n + c_n vhat is the modes' velocity. A state set on its bank directly (set_state,
+//     clear()) is that state at the next step, without sync_boundaries(): the group re-reads the
+//     state the predicate's energy and the idle path's cached sums come from whenever the bank's
+//     edit count moved since the group last looked (ModalBank::edits_: changes through its
+//     setters; its step functions and the group's own maps change no count).
+//   - sync_boundaries() puts each slow record on its host and moves the held flow by the record's
+//     change of v_b, carrying the modes with the boundary as a host-rate string's are; a call with
+//     nothing changed changes nothing.
+//   - A known effort (external_string_effort on the host or the fast cluster, external_bank_effort
+//     on the fast cluster's rigid bodies) acts in every sub-step of the next host step: the group
+//     runs its fast side then (the idle map takes no effort), its psi_i e_i enter the slow
+//     equation's sum and its work the audit (the runs' plus the superposition's e dv Y_i(K)).
+//   - A commit whose hook changes more than c (a retune: the modes, weights, psi, M_bb, K_bb) is
+//     found against what the string's tables were built from (the bank's coefficient count, psi and
+//     the slow record's constants), and its tables are rebuilt as prepare() builds them.
+//   - From the host's prepare() until the host's init(), the group and its fast cluster are the
+//     host's: their configuration calls refuse (Cluster::add_substep_group).
+//
 // SubstepGroup only holds data: the caller (a key assembly) builds the fast cluster, carves the
 // group from an arena with init(), registers it with Cluster::add_substep_group and attaches its
 // strings with Cluster::add_substep_string, before the host cluster's prepare().
@@ -167,6 +187,18 @@ struct SubstepString {
   /// dashpot, Y_beta,i / tau - psi_i (prepare()). Last, after the fields every step reads.
   double G[kMaxPorts] = {};
   double G0[kMaxPorts] = {};
+  // What the group last saw of its fast string (cluster_substep.hpp), after the fields above: the
+  // bank's edit count at prepare() or the group's last look (a state set on the bank since then is
+  // taken at the next step's start: Cluster::substep_look), and what the tables were built from,
+  // the bank's coefficient count and psi (M_bb and K_bb: the slow record's), which each commit
+  // compares with the string's (a retune rebuilds them: Cluster::substep_retune).
+  std::uint32_t edits = 0;
+  std::uint32_t coeffs = 0;
+  double psi[kMaxPorts] = {};
+  /// The known efforts on its interior ports for the current host step (Cluster's
+  /// external_string_effort, on the host or the fast cluster), which every sub-step takes; read
+  /// only while the group's SubstepGroup::ext_ is set.
+  double ext[kMaxPorts] = {};
 };
 
 /// One contact of a group's fast cluster: its run (force per sub-step, node compressions),
@@ -236,8 +268,11 @@ class SubstepGroup {
   /// strings unattached, its contacts added); `dashpot_modes` of them on strings with a dashpot
   /// port (a damper: configure_damper). The host cluster's prepare() checks the rest.
   /// invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps] or dashpot_modes
-  /// outside [0, total_modes]; out_of_memory.
+  /// outside [0, total_modes]; out_of_memory. A group a host cluster holds (from the host's
+  /// prepare() until the host's init(): Cluster::add_substep_group) refuses, invalid_argument,
+  /// changing nothing: the host keeps stepping it.
   Status init(Arena& arena, Cluster<T>* fast, int substeps, int total_modes, int dashpot_modes = 0) noexcept {
+    if (held_) return Status::invalid_argument;
     fast_ = nullptr;
     K_ = 1;
     total_modes_ = n_str_ = n_con_ = 0;
@@ -247,7 +282,7 @@ class SubstepGroup {
     for (SubstepContact& c : con_) c = SubstepContact{};
     runs_ = max_runs_ = 0;
     active_ = snap_ = accepted_ = failed_ = fallback_ = false;
-    explicit_ = contacts_stale_ = false;
+    explicit_ = contacts_stale_ = ext_ = false;
     engaged_ = 0;
     idle_steps_ = active_steps_ = total_runs_ = failures_ = commits_ = 0;
     if (fast == nullptr || substeps < 1 || substeps > kMaxSubsteps || total_modes < 1 || dashpot_modes < 0 ||
@@ -341,6 +376,8 @@ class SubstepGroup {
   bool failed_ = false;    // still missing after P_max runs
   bool fallback_ = false;  // the last run's inner solve missed or fell back
   bool explicit_ = false;  // set_explicit_reference
+  bool ext_ = false;       // known efforts this step (SubstepString::ext, bank_ext_): the fast side runs
+  bool held_ = false;      // a host cluster holds the group (its prepare() until its init()): init() refuses
   int engaged_ = 0;        // strings whose dashpot runs (SubstepString::engaged): the predicate's term
   // A commit of the current host update changed a committed record's Y' at the hammer port: the
   // fast cluster's contact matrices are rebuilt once, after the update's commits
@@ -348,9 +385,13 @@ class SubstepGroup {
   bool contacts_stale_ = false;
   // Warm starts for a rerun: the previous run's force per contact and sub-step.
   double warm_[kMaxSubsteps][kMaxContacts] = {};
-  // Audit of the last run: the fast banks' dissipation and the fast cluster's gross work.
+  // Audit of the last run: the fast banks' dissipation, the fast cluster's gross work and the
+  // known efforts' work (ext_).
   double bank_diss_ = 0.0;
   double gross_ = 0.0;
+  double extw_ = 0.0;
+  // The known efforts on the fast cluster's rigid bodies for the current host step (ext_).
+  double bank_ext_[kMaxBanks][ModalBank<T>::kMaxPorts] = {};
   std::uint64_t idle_steps_ = 0;
   std::uint64_t active_steps_ = 0;
   std::uint64_t total_runs_ = 0;

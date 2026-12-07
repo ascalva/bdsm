@@ -424,7 +424,8 @@ class BridgeKey {
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
   /// The cluster of the hammer and the contacts: cluster() at the host rate, the fast cluster of
   /// a sub-stepped key (spec().key.substeps > 0; its group is cluster().substep_group(0)), which
-  /// is cluster()'s: its own prepare() and host update service refuse (Cluster::add_substep_group).
+  /// is cluster()'s: its configuration calls, prepare() and host update service refuse, its known
+  /// efforts act in every sub-step (Cluster::add_substep_group).
   [[nodiscard]] Cluster<T>& contact_cluster() noexcept { return spec_.key.substeps > 0 ? fast_ : cluster_; }
   [[nodiscard]] const Cluster<T>& contact_cluster() const noexcept {
     return spec_.key.substeps > 0 ? fast_ : cluster_;

@@ -430,9 +430,10 @@ class StringKey {
   /// cluster of a sub-stepped key (spec().substeps > 0; its group is cluster().substep_group(0)).
   /// A fast cluster is cluster()'s (Cluster::add_substep_group): init() prepares it through
   /// cluster(), whose host update service commits the strings (the key's damper()), so the fast
-  /// cluster's own prepare(), set_string_impedance, stage_string_update and
-  /// update_string_impedances refuse (invalid_argument, changing nothing). Use it for the contacts:
-  /// their states, laws and telemetry.
+  /// cluster's configuration calls (init(), the add_ calls, set_string_runs), its own prepare(),
+  /// set_string_impedance, stage_string_update and update_string_impedances refuse, changing
+  /// nothing, until this key's next init(). Use it for the contacts: their states, laws and
+  /// telemetry, and for known efforts on the hammer (every sub-step of the next host step).
   [[nodiscard]] const Cluster<T>& contact_cluster() const noexcept {
     return spec_.substeps > 0 ? fast_ : cluster_;
   }

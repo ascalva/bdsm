@@ -230,14 +230,16 @@ class ModalBank {
     stiff_[i] = static_cast<T>(c.stiffness);
     diss_[i] = static_cast<T>(c.damping * T_);
     prepared_ = false;
-    touch();
+    ++coeffs_;
+    edit();
   }
 
   /// Mode shape of mode n at port p (dimensionless for points; kg for Craig-Bampton beta ports).
   void set_weight(int port, int n, double w) noexcept {
     w_[static_cast<std::size_t>(port)][static_cast<std::size_t>(n)] = static_cast<T>(w);
     prepared_ = false;
-    touch();
+    ++coeffs_;
+    edit();
   }
 
   /// Configure one-port element i (0 <= i < elements()) on `port` with coefficients c (for
@@ -261,7 +263,8 @@ class ModalBank {
     estiff_[k] = static_cast<T>(c.stiffness);
     egain_[k] = std::sqrt(c.damping);
     prepared_ = false;
-    touch();
+    ++coeffs_;
+    edit();
     return Status::ok;
   }
 
@@ -269,7 +272,7 @@ class ModalBank {
   /// nothing on a bank that is not initialized() (prepared() stays false).
   void prepare() noexcept {
     if (!initialized()) return;
-    touch();
+    edit();
     const auto P = static_cast<std::size_t>(p_);
     const auto N = static_cast<std::size_t>(n_);
     for (std::size_t a = 0; a < P; ++a) {
@@ -609,7 +612,7 @@ class ModalBank {
     eq_[static_cast<std::size_t>(i)] = static_cast<T>(q);
     ev_[static_cast<std::size_t>(i)] = static_cast<T>(v);
     asleep_ = false;
-    touch();
+    edit();
     recompute_flows();
   }
 
@@ -637,12 +640,14 @@ class ModalBank {
   /// safe (no allocation, O(N P)): StringKey calls it on the audio thread to throw and to
   /// catch the hammer. On a bank that hosts Craig-Bampton strings, call
   /// Cluster::sync_boundaries() afterwards, or the next step snaps the strings'
-  /// boundaries to the new host motion with energy no audit reports.
+  /// boundaries to the new host motion with energy no audit reports. The bank of a
+  /// sub-stepped string (Cluster::add_substep_string) needs no call: its group takes the
+  /// state at the next host step, relative to the string's held flow (edits_).
   void set_state(int n, double q, double v) noexcept PM_NONBLOCKING {
     q_[static_cast<std::size_t>(n)] = static_cast<T>(q);
     v_[static_cast<std::size_t>(n)] = static_cast<T>(v);
     asleep_ = false;
-    touch();
+    edit();
     recompute_flows();
   }
 
@@ -654,7 +659,7 @@ class ModalBank {
       eq_[k] = ev_[k] = edv_[k] = T(0);
       eu_[k] = 0.0;
     }
-    touch();
+    edit();
     recompute_flows();
   }
 
@@ -941,6 +946,12 @@ class ModalBank {
   void touch() noexcept PM_NONBLOCKING {
     if (fresh_ != nullptr) *fresh_ = 0;
   }
+  /// A change made through one of the bank's setters (state, coefficients, weights, prepare(),
+  /// init()): touch() and count it (edits_). The step functions (free_pass, apply) only touch().
+  void edit() noexcept PM_NONBLOCKING {
+    ++edits_;
+    touch();
+  }
 
   // ---- init helpers
 
@@ -996,6 +1007,8 @@ class ModalBank {
     eport_ = {};
     audit_ = BankStepAudit{};
     fresh_ = nullptr;
+    ++edits_;  // a new bank: neither count restarts, so no value taken before an init recurs
+    ++coeffs_;
     quiet_override_ = 0;
     asleep_ = false;
     sleep_locked_ = false;
@@ -1039,12 +1052,23 @@ class ModalBank {
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
   // one-port elements (ADR-0002 5.3): state, coefficients, drive gain sqrt(c), last drive, port
   int ne_ = 0;
+  std::uint32_t coeffs_ = 0;  ///< the coefficient change count (edits_, below)
   std::span<T> eq_, ev_, edv_, edk_, ecq_, ey0_, emass_, estiff_;
   std::span<double> egain_, eu_;
   std::span<int> eport_;
   BankStepAudit audit_;
   std::uint8_t* fresh_ = nullptr;  ///< Storage::fresh: cleared on every change (touch)
   bool prepared_ = false;
+  // Change counts, never reset (an init counts as a change of both), so that a reader can tell
+  // whether the bank was changed from outside its steps since it last looked (Cluster's
+  // sub-stepped groups: cluster_substep.hpp): edits_, every change through the bank's setters
+  // (set_state, set_element_state, clear() and so go_to_sleep(), set_mode, set_weight,
+  // set_element, prepare(), init()), not its step functions (free_pass and apply, which the
+  // per-sample path calls, change no count); coeffs_, every change of the coefficients or weights
+  // (set_mode, set_weight, set_element). Unsigned, so they wrap: a reader compares for equality
+  // between two looks, which 2^32 changes would have to separate. (In the padding after prepared_
+  // and after ne_: the bank's size and layout stay.)
+  std::uint32_t edits_ = 0;
   // sleep and wake (ADR-0001 section 8)
   std::span<double> quiet_;           ///< per-port quiet thresholds
   std::uint32_t quiet_override_ = 0;  ///< bit p: port p's threshold was set explicitly

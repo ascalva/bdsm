@@ -1,0 +1,1528 @@
+// A sub-stepped group at its contract's edges (ADR-0002 6.2-6.6, the damper's step on it, ADR-0002
+// Q3; substep.hpp and cluster_substep.hpp): what a client may do between host steps and at a commit,
+// each checked against the exact computation it must equal.
+//   - A state set directly on a fast string's bank (ModalBank::set_state, clear()) between host
+//     steps, without sync_boundaries(): the next step takes it, damped (the idle path's cached sums)
+//     and undamped (the predicate's energy), against the explicit fast-rate reference and T3, and no
+//     closure is missed after it.
+//   - sync_boundaries(): with nothing changed it changes nothing of the step (the K = 1 key stays the
+//     host-rate key); after a host's state was set directly it carries the fast modes as a host-rate
+//     string's are carried (K = 1 against the host rate), and T3 holds.
+//   - Known efforts (external_string_effort on the host or the fast cluster, external_bank_effort on
+//     the fast cluster's hammer): every sub-step of the host step, in the slow equation, audited; the
+//     K = 1 identity against the host-rate key, T3 and the explicit reference.
+//   - A group's fast cluster takes no configuration call while its host holds it (every add_ call,
+//     set_string_runs, set_spring_damper, init(), the group's init()); the host's init() releases it,
+//     and a former fast cluster runs on its own as a fresh cluster does.
+//   - A commit whose hook retunes a sub-stepped string (its modes and K_bb): the group's tables are
+//     rebuilt exactly as prepare() builds them; the K = 1 identity, T3 with its parametric work, the
+//     explicit reference, a value commit of a retune made outside the hook; a hook that leaves the
+//     string unprepared fails the update.
+//   - The fused idle pass at P = 1, 2 and 4 interior ports, the dashpot on each port; a group
+//     committed to mixed engagement before a scene that needs the predicate's dashpot term; the
+//     damper fields of StringKey::invalid_field and the refusals of KeyChord and BridgeKey.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/dampers.hpp"
+#include "pm/assemblies/key_chord.hpp"
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/string_key.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_modes.hpp"
+
+#include "test_util.hpp"
+
+namespace {
+
+constexpr double kFs = 48000.0;
+
+/// The table's damper of `note`, or F6's where the table has none (F#6 up).
+pm::DamperKeySpec damper_of(int note) {
+  pm::DamperKeySpec d = pm::default_piano_damper(note);
+  return d.has_damper ? d : pm::default_piano_damper(89);
+}
+
+/// The shape of a rig's strings: P interior ports, the hammer's contact on port hp (-1: no
+/// hammer) and the damper's felt on port dp (-1: no damper), at the host rate (K = 0) or sub-stepped.
+struct Shape {
+  int note = 60;
+  int unison = 3;
+  int K = 2;
+  int P = 3;
+  int hp = 0;
+  int dp = 2;
+  double felt = 0.0;        ///< the felt's position (0: the table's)
+  bool free_board = false;  ///< a heavy free board (1e9 kg, no spring, no loss) instead of the key's
+  bool spare = false;       ///< the fast cluster with room for one more of each part (refusal tests)
+};
+
+/// StringKey's key built from the Cluster API with every part at hand (the tests set states, give
+/// efforts, install hooks and call the fast cluster): a lumped board, a rigid hammer with a felt
+/// contact per unison string (hp >= 0), the strings (P interior ports: the hammer's at its strike
+/// point, the felt at the damper's position, the others at 0.31, 0.53, 0.71, 0.87 L) at the host
+/// rate or sub-stepped, and with a damper a DamperDriver on the host cluster's commit hook. No
+/// backcheck.
+template <class T>
+struct Rig {
+  pm::StringKeySpec spec;
+  Shape sh;
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::ModalBank<T> board;
+  pm::ModalBank<T> hammer;
+  pm::CBString<T> str[6];
+  pm::Cluster<T> host;
+  pm::Cluster<T> fast;
+  pm::SubstepGroup<T> group;
+  pm::DamperDriver<T> drv;
+  int outer[6] = {-1, -1, -1, -1, -1, -1};
+  int con[3] = {-1, -1, -1};
+  double c_full[6] = {};
+  double pos[4] = {0.31, 0.53, 0.71, 0.87};
+  double prev_gross = 0.0;
+
+  explicit Rig(const Shape& s) : sh(s) {
+    spec = pm::default_piano_key(s.note, kFs);
+    spec.unison = s.unison;
+    spec.substeps = s.K;
+    spec.damper = damper_of(s.note);
+    if (s.felt > 0.0) spec.damper.position = s.felt;
+    if (s.free_board) {
+      spec.board.mass_kg = 1e9;
+      spec.board.resistance_kg_s = 1e-9;
+      spec.board.stiffness_n_m = 1e-9;
+    }
+    const int K = s.K;
+    const double fsf = K > 0 ? K * kFs : kFs;
+    const int ns = 2 * s.unison;
+    const bool hammer_on = s.hp >= 0;
+    const bool damped = s.dp >= 0;
+    int total = 0;
+    for (int k = 0; k < ns; ++k) total += pm::string_mode_count(polar(k), kFs);
+    typename pm::Cluster<T>::Capacity hc;
+    hc.banks = K > 0 ? 1 : 2;
+    hc.strings = ns;
+    hc.ports = K > 0 ? 0 : 1 + ns;
+    hc.junctions = 0;
+    hc.contacts = K > 0 ? 0 : s.unison;
+    hc.terms = K > 0 ? 0 : 3 * s.unison;
+    hc.host_ports = 1;
+    hc.substep_groups = K > 0 ? 1 : 0;
+    std::size_t bytes = 2 * pm::ModalBank<T>::required_bytes(1, 1) + pm::Cluster<T>::required_bytes(hc) +
+                        pm::DamperDriver<T>::required_bytes(ns, 1) + 32 * pm::Arena::kAlign;
+    for (int k = 0; k < ns; ++k)
+      bytes += pm::CBString<T>::required_bytes(pm::string_mode_count(polar(k), kFs), s.P);
+    if (K > 0)
+      bytes += pm::Cluster<T>::required_bytes(fast_capacity()) +
+               pm::SubstepGroup<T>::required_bytes(total, K, damped ? total : 0);
+    arena = std::make_unique<pm::HeapArena>(bytes);
+    pm::ModeCoeffs bc;
+    REQUIRE(board.init(*arena, 1, 1, kFs) == pm::Status::ok);
+    REQUIRE(pm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s, spec.board.stiffness_n_m,
+                                     kFs, bc) == pm::Status::ok);
+    board.set_mode(0, bc);
+    board.set_weight(0, 0, 1.0);
+    board.prepare();
+    pm::ModeCoeffs hmc;
+    REQUIRE(hammer.init(*arena, 1, 1, fsf) == pm::Status::ok);
+    REQUIRE(pm::design_rigid_body(spec.hammer.mass_kg, fsf, hmc) == pm::Status::ok);
+    hammer.set_mode(0, hmc);
+    hammer.set_weight(0, 0, 1.0);
+    hammer.prepare();
+    if (hammer_on) pos[s.hp] = spec.hammer.strike_position;
+    if (damped) pos[s.dp] = spec.damper.position;
+    for (int k = 0; k < ns; ++k) {
+      const pm::StringPhysics sp = polar(k);
+      REQUIRE(str[k].init(*arena, pm::string_mode_count(sp, kFs), s.P, fsf) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(
+                  str[k], sp, std::span<const double>(pos, static_cast<std::size_t>(s.P))) == pm::Status::ok);
+      if (!damped) continue;
+      c_full[k] = pm::damper_c_for_t60(sp, spec.damper.position, spec.damper.width_m, spec.damper.t60_s);
+      REQUIRE(pm::configure_damper(str[k], sp, s.dp, spec.damper, c_full[k]) == pm::Status::ok);
+    }
+    REQUIRE(host.init(*arena, hc, kFs) == pm::Status::ok);
+    REQUIRE(host.add_bank(&board) == 0);
+    if (K > 0) {
+      REQUIRE(fast.init(*arena, fast_capacity(), fsf) == pm::Status::ok);
+      REQUIRE(group.init(*arena, &fast, K, total, damped ? total : 0) == pm::Status::ok);
+    }
+    pm::Cluster<T>& c = cc();
+    const int ph = hammer_on ? c.bank_port(c.add_bank(&hammer), 0) : -1;
+    const int gi = K > 0 ? host.add_substep_group(&group) : -1;
+    const double wh = std::sqrt(spec.horizontal_admittance_factor);
+    const double theta = pm::hammer_tilt_rad(spec.hammer.horizontal_fraction);
+    for (int i = 0; i < s.unison; ++i) {
+      int sv = -1;
+      int sh2 = -1;
+      if (K > 0) {
+        sv = fast.add_string(&str[2 * i]);
+        sh2 = fast.add_string(&str[2 * i + 1]);
+        outer[2 * i] = host.add_substep_string(gi, sv, 0, 0, 1.0);
+        outer[2 * i + 1] = host.add_substep_string(gi, sh2, 0, 0, wh);
+      } else {
+        sv = outer[2 * i] = host.add_string(&str[2 * i], 0, 0, 1.0);
+        sh2 = outer[2 * i + 1] = host.add_string(&str[2 * i + 1], 0, 0, wh);
+      }
+      REQUIRE(outer[2 * i] >= 0);
+      REQUIRE(outer[2 * i + 1] >= 0);
+      if (!hammer_on) continue;
+      const pm::Term row[3] = {{ph, 1.0},
+                               {c.string_port(sv, s.hp), -std::cos(theta)},
+                               {c.string_port(sh2, s.hp), -std::sin(theta)}};
+      con[i] = c.add_contact(row, spec.hammer.felt_law());
+      REQUIRE(con[i] >= 0);
+    }
+    if (damped) {
+      REQUIRE(drv.init(*arena, host, ns, 1) == pm::Status::ok);
+      for (int k = 0; k < ns; ++k) REQUIRE(drv.add_string(0, outer[k], &str[k], c_full[k]) == pm::Status::ok);
+      drv.attach();
+    }
+    REQUIRE(host.prepare() == pm::Status::ok);
+    if (hammer_on)
+      for (int i = 0; i < s.unison; ++i) c.set_contact_compression(con[i], -spec.hammer.catch_distance_m);
+  }
+
+  [[nodiscard]] pm::StringPhysics polar(int k) const {
+    return pm::StringKey<T>::polarized(spec, k / 2, k % 2);
+  }
+  [[nodiscard]] typename pm::Cluster<T>::Capacity fast_capacity() const {
+    const int x = sh.spare ? 1 : 0;
+    typename pm::Cluster<T>::Capacity fc;
+    fc.banks = 1 + x;
+    fc.strings = 2 * sh.unison + x;
+    fc.ports = 1 + 2 * sh.unison + 2 * x;
+    fc.junctions = x;
+    fc.contacts = sh.unison + x;
+    fc.terms = 3 * sh.unison + 4 * x;
+    fc.host_ports = 0;
+    fc.substep_groups = x;
+    return fc;
+  }
+  [[nodiscard]] int strings() const { return 2 * sh.unison; }
+  /// The cluster of the hammer and the contacts, the hammer's bank there and string k's index there.
+  pm::Cluster<T>& cc() { return sh.K > 0 ? fast : host; }
+  [[nodiscard]] int hammer_bank() const { return sh.K > 0 ? 0 : 1; }
+  [[nodiscard]] int cc_string(int k) const { return sh.K > 0 ? k : outer[k]; }
+
+  /// Replace the driver's commit hook with one that sets each committed string's dashpot to
+  /// target[k] (string k of the rig: per-string commits the one damper cannot make).
+  double target[6] = {};
+  void use_targets() {
+    for (int k = 0; k < strings(); ++k) target[k] = str[k].dashpot();
+    host.set_string_commit_hook(&Rig::commit, this);
+  }
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<Rig*>(ctx);
+    for (int k = 0; k < self->strings(); ++k)
+      if (self->outer[k] == s) (void)self->str[k].set_dashpot(self->target[k]);
+  }
+
+  /// StringKey::strike: the nearest string two host samples of travel above the hammer.
+  void strike(double speed) {
+    const double gap = 2.0 * speed / kFs;
+    double dmax = -1e300;
+    for (int i = 0; i < sh.unison; ++i) dmax = std::max(dmax, cc().contact_state(con[i]).compression);
+    for (int i = 0; i < sh.unison; ++i)
+      cc().set_contact_compression(con[i], cc().contact_state(con[i]).compression - dmax - gap);
+    hammer.set_state(0, 0.0, speed);
+  }
+
+  /// One host step; with Audit its balance error (StringKey::process's measure).
+  template <bool Audit>
+  double step() {
+    double e0 = 0.0;
+    if constexpr (Audit) e0 = host.energy();
+    host.template step<Audit>();
+    if constexpr (Audit) {
+      const double e1 = host.energy();
+      const pm::ClusterAudit& au = host.last_audit();
+      const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+      const double den =
+          std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+      prev_gross = au.gross_work;
+      return std::fabs(err) / den;
+    }
+    return 0.0;
+  }
+
+  /// Every state the step moves: the strings' modes (and sub-stepped, their host-rate records and
+  /// held flows), the board, the hammer and the contacts' compressions.
+  [[nodiscard]] std::vector<double> snapshot() {
+    std::vector<double> x;
+    for (int k = 0; k < strings(); ++k) {
+      const pm::ModalBank<T>& b = str[k].bank();
+      for (int n = 0; n < b.modes(); ++n) {
+        x.push_back(b.position(n));
+        x.push_back(b.velocity(n));
+      }
+    }
+    if (sh.K > 0)
+      for (int k = 0; k < group.strings(); ++k) {
+        x.push_back(group.string(k).slow.u_b);
+        x.push_back(group.string(k).slow.v_b);
+        x.push_back(group.string(k).vhat);
+      }
+    x.push_back(board.position(0));
+    x.push_back(board.velocity(0));
+    x.push_back(hammer.position(0));
+    x.push_back(hammer.velocity(0));
+    for (int i = 0; i < sh.unison && sh.hp >= 0; ++i) x.push_back(cc().contact_state(con[i]).compression);
+    return x;
+  }
+};
+
+template <class T>
+std::unique_ptr<Rig<T>> make_rig(const Shape& s) {
+  return std::make_unique<Rig<T>>(s);
+}
+
+bool same(const std::vector<double>& a, const std::vector<double>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+}
+
+/// Every field of a step's audit, for twins compared bit for bit.
+std::vector<double> audit_of(const pm::ClusterAudit& a) {
+  return {a.dissipated,
+          a.ext_work,
+          a.constraint_work,
+          a.contact_dissipated,
+          a.contact_actual_dissipated,
+          a.contact_actual_dissipated_min,
+          a.gross_work,
+          a.prediction_error,
+          a.high_band_dissipated,
+          a.damper_dissipated,
+          a.parametric_work};
+}
+
+/// Key a against key r (the explicit fast-rate reference, or the host-rate key) in lockstep: the
+/// largest difference of the board's velocity, of the strings' energy-weighted states (sqrt(k) q,
+/// sqrt(m) v; only between two sub-stepped keys, whose modes share their frame) and of the contacts'
+/// compressions, each over the run's peak of r's.
+struct Agreement {
+  double pb = 0.0, db = 0.0;  // the board
+  double px = 0.0, dx = 0.0;  // the strings' states
+  double pd = 0.0, dd = 0.0;  // the compressions
+  void add(Rig<double>& a, Rig<double>& r, bool states) {
+    const double vb = a.board.flow_end(0);
+    const double vr = r.board.flow_end(0);
+    pb = std::max(pb, std::fabs(vr));
+    db = std::max(db, std::fabs(vb - vr));
+    for (int i = 0; i < a.sh.unison && a.sh.hp >= 0; ++i) {
+      const double d = a.cc().contact_state(a.con[i]).compression;
+      const double d2 = r.cc().contact_state(r.con[i]).compression;
+      pd = std::max(pd, std::fabs(d2));
+      dd = std::max(dd, std::fabs(d - d2));
+    }
+    if (!states) return;
+    for (int k = 0; k < a.strings(); ++k) {
+      const pm::ModalBank<double>& ba = a.str[k].bank();
+      const pm::ModalBank<double>& br = r.str[k].bank();
+      for (int n = 0; n < ba.modes(); ++n) {
+        const double sk = std::sqrt(ba.stiffness(n));
+        const double sm = std::sqrt(ba.mass(n));
+        px = std::max({px, std::fabs(br.position(n)) * sk, std::fabs(br.velocity(n)) * sm});
+        dx = std::max({dx, std::fabs(ba.position(n) - br.position(n)) * sk,
+                       std::fabs(ba.velocity(n) - br.velocity(n)) * sm});
+      }
+    }
+  }
+  [[nodiscard]] double board() const { return pb > 0.0 ? db / pb : db; }
+  [[nodiscard]] double state() const { return px > 0.0 ? dx / px : dx; }
+  [[nodiscard]] double gap() const { return pd > 0.0 ? dd / pd : dd; }
+};
+
+}  // namespace
+
+// ------------------------------------------------------------------ a state set directly
+
+// A fast string's modes set directly between host steps (ModalBank::set_state on one mode, or clear()
+// of the bank: a silenced string), with no sync_boundaries(): the next step takes the state as it
+// now is. Damped (dampers down: the idle path's next sums were cached by the last idle commit) and
+// undamped (A6's per-mode path), in lockstep with the explicit fast-rate reference (every step K
+// explicit sub-steps from the bank's state), the same change made to both: G2, C4, F6; K = 2 and 4;
+// unison 3; the strike at 40, the dampers down from 600, the change at 1200 (ringing, idle). The
+// default agrees with the reference to rounding, T3 holds at every step after the change, and the
+// change mattered (the states differ from a twin without it). Before the group took the bank's
+// edit count, the damped default stepped the cached sums of the state before the change: the
+// board 4.5e-3 (G2), 4.7e-3 (C4) and 6.1e-4 (F6) of its peak from the reference after a set_state,
+// 2.6e-2, 8.8e-2 and 0.20 after a clear(), and T3 up to 2.6e-5.
+TEST_CASE("Sub-stepping contract: a fast bank's state set directly is the next step's state",
+          "[substep][contract][direct]") {
+  double worst_board = 0.0;
+  double worst_state = 0.0;
+  double worst_balance = 0.0;
+  int configs = 0;
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 60, 89}) {
+      for (const int K : {2, 4}) {
+        for (const int how : {0, 1}) {  // set_state of one mode, clear() of the bank
+          Shape s;
+          s.note = note;
+          s.K = K;
+          s.dp = damped ? 2 : -1;
+          auto a = make_rig<double>(s);
+          auto r = make_rig<double>(s);
+          auto u = make_rig<double>(s);  // no change: the change matters
+          r->group.set_explicit_reference(true);
+          Agreement ag;
+          double balance = 0.0;
+          bool differs = false;
+          for (int n = 0; n < 2400; ++n) {
+            for (Rig<double>* x : {a.get(), r.get(), u.get()}) {
+              if (n == 40) {
+                if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+                x->strike(4.0);
+              }
+              if (damped && n == 600) (void)x->drv.set_engagement(0, 1.0);
+              if (n == 1200 && x != u.get()) {
+                pm::ModalBank<double>& b = x->str[2].bank();
+                if (how == 0)
+                  b.set_state(2, 2.0 * b.position(2), -b.velocity(2) + 1e-3);
+                else
+                  b.clear();
+              }
+            }
+            const double e = a->step<true>();
+            (void)r->step<false>();
+            (void)u->step<false>();
+            if (n >= 1200) {
+              balance = std::max(balance, e);
+              ag.add(*a, *r, true);
+              differs = differs || !same(a->snapshot(), u->snapshot());
+            }
+          }
+          INFO((damped ? "damped" : "undamped")
+               << " note " << note << " K " << K << (how == 0 ? " set_state" : " clear()") << ": board "
+               << ag.board() << ", states " << ag.state() << ", compressions " << ag.gap() << ", balance "
+               << balance);
+          CHECK(ag.board() <= 1e-11);
+          CHECK(ag.state() <= 1e-11);
+          CHECK(balance < 1e-11);
+          CHECK(differs);
+          CHECK(a->host.newton_failures() == 0);
+          CHECK(a->group.idle_steps() > 1000);
+          worst_board = std::max(worst_board, ag.board());
+          worst_state = std::max(worst_state, ag.state());
+          worst_balance = std::max(worst_balance, balance);
+          ++configs;
+        }
+      }
+    }
+  }
+  INFO(configs << " configurations: worst board " << worst_board << ", states " << worst_state << ", balance "
+               << worst_balance);
+  CHECK(configs == 24);
+}
+
+// The predicate's energy (SubstepString::e_rel) after a direct change: a hammer resting 1e-9 m below
+// strings at rest (e_rel = 0), then string 0's first mode given a velocity toward the hammer with no
+// sync. The "can close" bound must use the string's energy after the change, or an idle step ends
+// with the contact closed: the felt's potential stored with no work booked. C4 and C7, damped and
+// not, K = 2. No idle step ends closed, and the run agrees with the explicit reference. Before the
+// group took the bank's edit count, each scene ended one idle step closed (a missed closure;
+// pre-existing in A6: e_rel was refreshed only by sync_boundaries()), T3 up to 2.4e-8.
+TEST_CASE("Sub-stepping contract: no closure is missed after a state set directly",
+          "[substep][contract][direct][predicate]") {
+  int scenes = 0;
+  for (const bool damped : {true, false}) {
+    for (const int note : {60, 96}) {
+      for (const double v0 : {-1e-2, -1e-1}) {
+        Shape s;
+        s.note = note;
+        s.unison = 1;
+        s.dp = damped ? 2 : -1;
+        auto a = make_rig<double>(s);
+        auto r = make_rig<double>(s);
+        r->group.set_explicit_reference(true);
+        for (Rig<double>* x : {a.get(), r.get()}) {
+          x->cc().set_contact_compression(x->con[0], -1e-9);
+          x->hammer.set_state(0, x->hammer.position(0), 0.0);
+        }
+        Agreement ag;
+        int missed = 0;
+        double balance = 0.0;
+        for (int n = 0; n < 60; ++n) {
+          if (n == 10)
+            for (Rig<double>* x : {a.get(), r.get()}) x->str[0].bank().set_state(0, 0.0, v0);
+          balance = std::max(balance, a->step<true>());
+          (void)r->step<false>();
+          ag.add(*a, *r, true);
+          if (!a->group.last_active() && a->cc().contact_state(a->con[0]).compression > 0.0) ++missed;
+        }
+        INFO((damped ? "damped" : "undamped")
+             << " note " << note << " v0 " << v0 << ": " << missed << " idle steps ended closed; board "
+             << ag.board() << ", gap " << ag.gap() << ", balance " << balance);
+        CHECK(missed == 0);
+        CHECK(ag.board() <= 1e-11);
+        CHECK(ag.gap() <= 1e-11);
+        CHECK(balance < 1e-11);
+        CHECK(a->group.active_steps() > 0);
+        ++scenes;
+      }
+    }
+  }
+  CHECK(scenes == 8);
+}
+
+// ------------------------------------------------------------------ sync_boundaries()
+
+// sync_boundaries() with nothing changed: the K = 1 key stays ADR-0001's host-rate key (both synced at
+// the same step, in contact and while ringing; damped and undamped; G2, C4, C7 (undamped), unison 1
+// and 3), and a K = 2 key keeps its held flows, its energy and its cached sums through the call.
+// Before the carry, the sync set the fast side's held flow to the boundary's end velocity without
+// moving the modes, a change of H_s no audit booked: the K = 1 key left the host-rate key by 7.3e-5
+// to 7.6e-5 (G2), 5.4e-5 to 2.1e-4 (C4) and 1.5e-4 (C7) of the board's peak.
+TEST_CASE("Sub-stepping contract: sync_boundaries() with nothing changed changes nothing",
+          "[substep][contract][sync]") {
+  double worst = 0.0;
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 60, 96}) {
+      if (damped && note == 96) continue;
+      for (const int unison : {1, 3}) {
+        Shape s;
+        s.note = note;
+        s.unison = unison;
+        s.dp = damped ? 2 : -1;
+        Shape s0 = s;
+        s0.K = 0;
+        s.K = 1;
+        auto h = make_rig<double>(s0);
+        auto o = make_rig<double>(s);
+        Agreement before;
+        Agreement after;
+        for (int n = 0; n < 2000; ++n) {
+          for (Rig<double>* x : {h.get(), o.get()}) {
+            if (n == 20) {
+              if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+              x->strike(4.0);
+            }
+            if (n == 23 || n == 1000) x->host.sync_boundaries();  // in contact, and ringing
+          }
+          (void)h->step<false>();
+          (void)o->step<false>();
+          (n < 23 ? before : after).add(*o, *h, false);
+        }
+        INFO((damped ? "damped" : "undamped")
+             << " note " << note << " unison " << unison << ": K = 1 against the host rate, before the syncs "
+             << before.board() << ", after " << after.board() << " of the board's peak");
+        CHECK(after.board() <= 1e-12);
+        worst = std::max(worst, after.board());
+      }
+    }
+  }
+  INFO("worst " << worst);
+  // A sub-stepped key's held flows, energy and cached sums through the call (K = 2, dampers down,
+  // ringing: the idle path caches its next sums).
+  Shape s;
+  s.K = 2;
+  auto r = make_rig<double>(s);
+  REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+  r->strike(4.0);
+  for (int n = 0; n < 600; ++n) r->step<false>();
+  (void)r->drv.set_engagement(0, 1.0);
+  for (int n = 0; n < 200; ++n) r->step<false>();
+  REQUIRE_FALSE(r->group.last_active());
+  std::vector<pm::SubstepString<double>> held;
+  for (int k = 0; k < r->strings(); ++k) held.push_back(r->group.string(k));
+  r->host.sync_boundaries();
+  for (int k = 0; k < r->strings(); ++k) {
+    const pm::SubstepString<double>& st = r->group.string(k);
+    CHECK(st.vhat == held[static_cast<std::size_t>(k)].vhat);
+    CHECK(st.vhat_prev == held[static_cast<std::size_t>(k)].vhat_prev);
+    CHECK(st.e_rel == held[static_cast<std::size_t>(k)].e_rel);
+    CHECK(st.cached);
+    CHECK(st.slow.v_b == held[static_cast<std::size_t>(k)].slow.v_b);
+    CHECK(r->str[k].v_b() == st.vhat);  // the fast string's own record: held at vhat
+  }
+}
+
+// sync_boundaries() after a host's state was set directly (the board's velocity and displacement
+// moved: ModalBank::set_state on the host), on a ringing key: a host-rate string keeps its modes'
+// relative state and its boundary snaps to the host (its modes are carried with it); the sub-stepped
+// string's fast side follows the change of its record's v_b, so the K = 1 key stays the host-rate
+// key, and T3 holds from the first step after the change on (K = 1, 2, 4). Damped and undamped, C4
+// and G2, unison 3. Before the carry the fast side's held flow was set to the boundary's velocity and
+// the modes were not carried: the K = 1 key departed at the change, by 2.1e-4 (G2) and 9.2e-6 (C4) of
+// the board's peak.
+TEST_CASE("Sub-stepping contract: sync_boundaries() after a host moved directly carries the fast modes",
+          "[substep][contract][sync]") {
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 60}) {
+      Shape s;
+      s.note = note;
+      s.dp = damped ? 2 : -1;
+      Shape s0 = s;
+      s0.K = 0;
+      s.K = 1;
+      auto h = make_rig<double>(s0);
+      auto o = make_rig<double>(s);
+      Agreement after;
+      for (int n = 0; n < 1600; ++n) {
+        for (Rig<double>* x : {h.get(), o.get()}) {
+          if (n == 20) {
+            if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+            x->strike(4.0);
+          }
+          if (n == 800) {
+            x->board.set_state(0, x->board.position(0) + 2e-7, x->board.velocity(0) - 3e-4);
+            x->host.sync_boundaries();
+          }
+        }
+        (void)h->step<false>();
+        (void)o->step<false>();
+        if (n >= 800) after.add(*o, *h, false);
+      }
+      INFO((damped ? "damped" : "undamped")
+           << " note " << note << ": K = 1 against the host rate after the change " << after.board()
+           << " of the board's peak");
+      CHECK(after.board() <= 1e-12);
+      for (const int K : {1, 2, 4}) {
+        s.K = K;
+        auto k = make_rig<double>(s);
+        double balance = 0.0;
+        for (int n = 0; n < 1200; ++n) {
+          if (n == 20) {
+            if (damped) REQUIRE(k->drv.lift_now(0) == pm::Status::ok);
+            k->strike(4.0);
+          }
+          if (n == 600 || n == 25) {  // ringing, and in contact
+            k->board.set_state(0, k->board.position(0) + 2e-7, k->board.velocity(0) - 3e-4);
+            k->host.sync_boundaries();
+          }
+          balance = std::max(balance, k->step<true>());
+        }
+        INFO("K " << K << ": balance " << balance);
+        CHECK(balance < 1e-11);
+        CHECK(k->host.newton_failures() == 0);
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ known efforts
+
+namespace {
+
+/// The efforts of the scene: a pulse on string 0's pickup port (port 1) in contact and after it, a
+/// sustained sinusoid on string 1's hammer port (port 0) given to the cluster of the contacts (the
+/// fast cluster of a sub-stepped key), a pulse on the damper's port of string 0 (damped keys), and
+/// a push of the hammer during the contact (its bank on the cluster of the contacts).
+template <class T>
+void give_efforts(Rig<T>& x, int n, bool through_fast) {
+  if ((n >= 42 && n < 46) || (n >= 300 && n < 305))
+    x.host.external_string_effort(x.outer[0], 1, 0.05 * (n % 3 == 0 ? -1.0 : 1.0));
+  if (n >= 400 && n < 500) {
+    const double e = 0.02 * std::sin(2.0 * pmtest::kPi * 700.0 * n / kFs);
+    if (through_fast)
+      x.cc().external_string_effort(x.cc_string(1), 0, e);
+    else
+      x.host.external_string_effort(x.outer[1], 0, e);
+  }
+  if (x.sh.dp >= 0 && n >= 600 && n < 603) x.host.external_string_effort(x.outer[0], x.sh.dp, 0.03);
+  if (n >= 43 && n < 47) x.cc().external_bank_effort(x.hammer_bank(), 0, -2.0);
+}
+
+}  // namespace
+
+// A known effort on a sub-stepped string (external_string_effort, through the host's index or on the
+// fast cluster) acts in every sub-step of the next host step, as on a host-rate string over its step:
+// the K = 1 key with the same efforts is the host-rate key (G2, C4, F6; unison 1 and 3; damped and
+// not; a strike at 40, efforts in contact and while ringing, a push of the hammer through the fast
+// cluster), within 1e-12 of the board's peak. Before, the host dropped an effort on a sub-stepped
+// string (its group never read it) and the fast cluster applied its own in one sub-step of the next
+// run, out of the slow equation and the audit: the K = 1 key departed at the first effort, by 2.6e-3
+// to 9.0e-3 of the board's peak.
+TEST_CASE("Sub-stepping contract: known efforts on a sub-stepped key are the host-rate key's at K = 1",
+          "[substep][contract][efforts]") {
+  double worst = 0.0;
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 60, 89}) {
+      for (const int unison : {1, 3}) {
+        Shape s;
+        s.note = note;
+        s.unison = unison;
+        s.dp = damped ? 2 : -1;
+        Shape s0 = s;
+        s0.K = 0;
+        s.K = 1;
+        auto h = make_rig<double>(s0);
+        auto o = make_rig<double>(s);
+        Agreement ag;
+        for (int n = 0; n < 1200; ++n) {
+          for (Rig<double>* x : {h.get(), o.get()}) {
+            if (n == 40) {
+              if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+              x->strike(4.0);
+            }
+            give_efforts(*x, n, true);
+          }
+          (void)h->step<false>();
+          (void)o->step<false>();
+          ag.add(*o, *h, false);
+        }
+        INFO((damped ? "damped" : "undamped")
+             << " note " << note << " unison " << unison << ": K = 1 against the host rate " << ag.board()
+             << " of the board's peak, compressions " << ag.gap());
+        CHECK(ag.board() <= 1e-12);
+        CHECK(ag.gap() <= 1e-12);
+        CHECK(o->host.newton_failures() == 0);
+        worst = std::max(worst, ag.board());
+      }
+    }
+  }
+  INFO("worst " << worst);
+  CHECK(worst > 0.0);
+}
+
+// The same efforts at K = 2 and 4: the group runs its fast side at every step with an effort (the
+// idle map takes none), T3 holds with the efforts' work booked (ext_work: the runs' and the
+// superposition's), the explicit reference agrees, and an effort given through the host and one
+// given to the fast cluster are the same effort, bit for bit. Before, no step ran for an effort, T3
+// reached 1.1e-3 (G2) and the reference 5.7e-4 of the board's peak.
+TEST_CASE("Sub-stepping contract: known efforts are audited and agree with explicit sub-steps",
+          "[substep][contract][efforts]") {
+  double worst_balance = 0.0;
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 60, 89}) {
+      for (const int K : {2, 4}) {
+        Shape s;
+        s.note = note;
+        s.K = K;
+        s.dp = damped ? 2 : -1;
+        auto a = make_rig<double>(s);
+        auto r = make_rig<double>(s);
+        auto f = make_rig<double>(s);  // the string efforts through the host only
+        r->group.set_explicit_reference(true);
+        Agreement ag;
+        double balance = 0.0;
+        double ext = 0.0;
+        int forced = 0;
+        int differ = 0;
+        for (int n = 0; n < 1200; ++n) {
+          for (Rig<double>* x : {a.get(), r.get(), f.get()}) {
+            if (n == 40) {
+              if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+              x->strike(4.0);
+            }
+            give_efforts(*x, n, x != f.get());
+          }
+          const bool effort = n >= 400 && n < 500;
+          balance = std::max(balance, a->step<true>());
+          ext += std::fabs(a->host.last_audit().ext_work);
+          (void)r->step<false>();
+          (void)f->step<true>();
+          ag.add(*a, *r, true);
+          forced += effort && a->group.last_active() ? 1 : 0;
+          differ += same(a->snapshot(), f->snapshot()) &&
+                            same(audit_of(a->host.last_audit()), audit_of(f->host.last_audit()))
+                        ? 0
+                        : 1;
+        }
+        INFO((damped ? "damped" : "undamped")
+             << " note " << note << " K " << K << ": balance " << balance << ", reference board "
+             << ag.board() << " states " << ag.state() << " gap " << ag.gap() << "; " << forced
+             << " steps ran for an effort, " << differ << " steps differ between the entry points");
+        CHECK(balance < 1e-11);
+        CHECK(ext > 0.0);
+        CHECK(ag.board() <= 1e-11);
+        CHECK(ag.state() <= 1e-11);
+        CHECK(ag.gap() <= 1e-11);
+        CHECK(forced == 100);
+        CHECK(differ == 0);
+        CHECK(a->host.newton_failures() == 0);
+        worst_balance = std::max(worst_balance, balance);
+      }
+    }
+  }
+  INFO("worst balance " << worst_balance);
+}
+
+// ------------------------------------------------------------------ the fast cluster is its host's
+
+// A group's fast cluster takes no configuration call while its host holds it: every add_ call (a
+// bank, a string, ports, junctions, a contact, a group) returns -1, set_string_runs and
+// set_spring_damper invalid_argument, and the fast cluster stays prepared; so do prepare() and the
+// update service (test_substep_dampers). The fast cluster has room for one more of each part, so
+// each call would have succeeded but for its refusal. Twins over 600 audited steps (the calls at step
+// 93, in contact; G2 and C4, K = 2 and 4): the twin that made them is the other's bit for bit, and T3
+// holds.
+// Before, each left the fast cluster unprepared while the host kept stepping the group: its runs did
+// nothing while the idle map ran, every step after differed and T3 reached 9.6e-8 to 3.3e-5.
+TEST_CASE("Sub-stepping contract: a group's fast cluster refuses its configuration calls",
+          "[substep][contract][owned]") {
+  for (const int note : {43, 60}) {
+    for (const int K : {2, 4}) {
+      Shape s;
+      s.note = note;
+      s.K = K;
+      s.spare = true;
+      auto x = make_rig<double>(s);
+      auto y = make_rig<double>(s);
+      // Parts for the calls: a bank and a string, initialized.
+      pm::HeapArena extra(pm::ModalBank<double>::required_bytes(1, 1) +
+                          pm::CBString<double>::required_bytes(4, 2) + 4 * pm::Arena::kAlign);
+      pm::ModalBank<double> bank;
+      pm::CBString<double> str;
+      REQUIRE(bank.init(extra, 1, 1, K * kFs) == pm::Status::ok);
+      REQUIRE(str.init(extra, 4, 2, K * kFs) == pm::Status::ok);
+      int differ = 0;
+      double balance = 0.0;
+      for (int n = 0; n < 600; ++n) {
+        if (n == 90) {
+          x->strike(4.0);
+          y->strike(4.0);
+        }
+        if (n == 93) {
+          pm::Cluster<double>& f = x->fast;
+          const pm::Term row[2] = {{0, 1.0}, {1, -1.0}};
+          CHECK(f.add_bank(&bank) == -1);
+          CHECK(f.add_string(&str) == -1);
+          CHECK(f.bank_port(0, 0) == -1);
+          CHECK(f.string_port(0, 0) == -1);
+          CHECK(f.add_rigid(row) == -1);
+          CHECK(f.add_spring_damper(row, 1e3, 1.0) == -1);
+          CHECK(f.add_contact(row, x->spec.hammer.felt_law()) == -1);
+          CHECK(f.add_substep_group(&x->group) == -1);
+          CHECK(f.add_substep_string(0, 0, 0, 0) == -1);
+          CHECK(f.set_spring_damper(0, 1e3, 1.0) == pm::Status::invalid_argument);
+          CHECK(f.set_string_runs(true) == pm::Status::invalid_argument);
+          CHECK(f.set_string_runs(false) == pm::Status::invalid_argument);
+          CHECK(f.prepare() == pm::Status::invalid_argument);
+          CHECK(f.prepared());
+          CHECK(f.owned_by_host());
+        }
+        balance = std::max(balance, x->step<true>());
+        (void)y->step<true>();
+        differ += same(x->snapshot(), y->snapshot()) &&
+                          same(audit_of(x->host.last_audit()), audit_of(y->host.last_audit()))
+                      ? 0
+                      : 1;
+      }
+      INFO("note " << note << " K " << K << ": " << differ << " steps differ, balance " << balance);
+      CHECK(differ == 0);
+      CHECK(balance < 1e-11);
+      CHECK(x->group.active_steps() > 20);
+    }
+  }
+}
+
+// init(): on a group's fast cluster, and on the group, while the host holds them, invalid_argument,
+// changing nothing (the host keeps stepping them, bit for bit as a twin's); the host's init()
+// releases both, and from then the former fast cluster's init() runs: rebuilt on its own as a
+// host-rate damped key (a board, a hammer, two damped strings, a contact), it runs bit for bit as the
+// same key on a fresh Cluster, struck and with T3, and its update service takes commits. Before, the
+// fast cluster's init() re-carved it while the host kept stepping its group on the old contact count
+// (out of range of the new storage: 207 of 300 steps differed here), and a held group's init() let
+// the host step it on a cleared table.
+TEST_CASE("Sub-stepping contract: the host's init() releases its fast cluster, which then runs on its own",
+          "[substep][contract][owned]") {
+  Shape s;
+  s.K = 2;
+  auto x = make_rig<double>(s);
+  auto y = make_rig<double>(s);
+  pm::HeapArena spare(std::size_t{1} << 22);
+  int differ = 0;
+  for (int n = 0; n < 300; ++n) {
+    if (n == 90) {
+      x->strike(4.0);
+      y->strike(4.0);
+    }
+    if (n == 93) {
+      CHECK(x->fast.init(spare, x->fast_capacity(), 2 * kFs) == pm::Status::invalid_argument);
+      CHECK(spare.used() == 0);
+      CHECK(x->fast.initialized());
+      CHECK(x->fast.prepared());
+      CHECK(x->group.init(spare, &x->fast, 2, 10) == pm::Status::invalid_argument);
+      CHECK(spare.used() == 0);
+      CHECK(x->group.initialized());
+    }
+    x->step<false>();
+    y->step<false>();
+    differ += same(x->snapshot(), y->snapshot()) ? 0 : 1;
+  }
+  CHECK(differ == 0);
+  // The host's init() releases them.
+  typename pm::Cluster<double>::Capacity hc;
+  hc.banks = 1;
+  hc.strings = 1;
+  hc.ports = 0;
+  hc.junctions = 0;
+  hc.contacts = 0;
+  hc.terms = 0;
+  hc.host_ports = 1;
+  REQUIRE(x->host.init(spare, hc, kFs) == pm::Status::ok);
+  CHECK_FALSE(x->fast.owned_by_host());
+  CHECK(x->group.init(spare, &x->fast, 2, 10) == pm::Status::ok);
+  // The former fast cluster on its own, beside a fresh cluster built alike.
+  auto build = [](pm::Cluster<double>& c, pm::Arena& arena, pm::ModalBank<double>& board,
+                  pm::ModalBank<double>& ham, pm::CBString<double>* sp, pm::DamperDriver<double>& drv) {
+    const pm::StringKeySpec ks = pm::default_piano_key(60, kFs);
+    const pm::DamperKeySpec dk = damper_of(60);
+    pm::ModeCoeffs mc;
+    REQUIRE(board.init(arena, 1, 1, kFs) == pm::Status::ok);
+    REQUIRE(pm::design_physical_mode(ks.board.mass_kg, ks.board.resistance_kg_s, ks.board.stiffness_n_m, kFs,
+                                     mc) == pm::Status::ok);
+    board.set_mode(0, mc);
+    board.set_weight(0, 0, 1.0);
+    board.prepare();
+    REQUIRE(ham.init(arena, 1, 1, kFs) == pm::Status::ok);
+    REQUIRE(pm::design_rigid_body(ks.hammer.mass_kg, kFs, mc) == pm::Status::ok);
+    ham.set_mode(0, mc);
+    ham.set_weight(0, 0, 1.0);
+    ham.prepare();
+    typename pm::Cluster<double>::Capacity cap;
+    cap.banks = 2;
+    cap.strings = 2;
+    cap.ports = 3;
+    cap.junctions = 0;
+    cap.contacts = 1;
+    cap.terms = 3;
+    cap.host_ports = 1;
+    REQUIRE(c.init(arena, cap, kFs) == pm::Status::ok);
+    REQUIRE(c.add_bank(&board) == 0);
+    const int ph = c.bank_port(c.add_bank(&ham), 0);
+    const double pos[3] = {ks.hammer.strike_position, ks.pickup_position, dk.position};
+    int sport[2] = {-1, -1};
+    REQUIRE(drv.init(arena, c, 2, 1) == pm::Status::ok);
+    for (int k = 0; k < 2; ++k) {
+      const pm::StringPhysics phys = pm::StringKey<double>::polarized(ks, 0, k);
+      REQUIRE(sp[k].init(arena, pm::string_mode_count(phys, kFs), 3, kFs) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(sp[k], phys, std::span<const double>(pos, 3)) == pm::Status::ok);
+      const double cf = pm::damper_c_for_t60(phys, dk.position, dk.width_m, dk.t60_s);
+      REQUIRE(pm::configure_damper(sp[k], phys, 2, dk, cf) == pm::Status::ok);
+      const int si = c.add_string(&sp[k], 0, 0, k == 0 ? 1.0 : std::sqrt(ks.horizontal_admittance_factor));
+      REQUIRE(si == k);
+      sport[k] = c.string_port(si, 0);
+      REQUIRE(drv.add_string(0, si, &sp[k], cf) == pm::Status::ok);
+    }
+    drv.attach();
+    const double theta = pm::hammer_tilt_rad(ks.hammer.horizontal_fraction);
+    const pm::Term row[3] = {{ph, 1.0}, {sport[0], -std::cos(theta)}, {sport[1], -std::sin(theta)}};
+    REQUIRE(c.add_contact(row, ks.hammer.felt_law()) == 0);
+    REQUIRE(c.prepare() == pm::Status::ok);
+    c.set_contact_compression(0, -1e-3);
+    ham.set_state(0, 0.0, 3.0);
+  };
+  pm::HeapArena ra(std::size_t{1} << 22);
+  pm::HeapArena rb(std::size_t{1} << 22);
+  pm::ModalBank<double> board_a, board_b, ham_a, ham_b;
+  pm::CBString<double> str_a[2], str_b[2];
+  pm::DamperDriver<double> drv_a, drv_b;
+  pm::Cluster<double> fresh;
+  build(x->fast, ra, board_a, ham_a, str_a, drv_a);
+  build(fresh, rb, board_b, ham_b, str_b, drv_b);
+  CHECK_FALSE(x->fast.owned_by_host());
+  differ = 0;
+  double balance = 0.0;
+  double prev = 0.0;
+  for (int n = 0; n < 1500; ++n) {
+    if (n == 900) {  // the dampers move through the former fast cluster's own update service
+      CHECK(drv_a.set_engagement(0, 0.5) == 2);
+      CHECK(drv_b.set_engagement(0, 0.5) == 2);
+    }
+    const double e0 = x->fast.energy();
+    x->fast.step<true>();
+    fresh.step<true>();
+    const double e1 = x->fast.energy();
+    const pm::ClusterAudit& au = x->fast.last_audit();
+    const double den = std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev, 1e-30});
+    prev = au.gross_work;
+    balance =
+        std::max(balance, std::fabs((e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work)) / den);
+    std::vector<double> sa;
+    std::vector<double> sb;
+    for (int k = 0; k < 2; ++k)
+      for (int m = 0; m < str_a[k].bank().modes(); ++m) {
+        sa.push_back(str_a[k].bank().position(m));
+        sa.push_back(str_a[k].bank().velocity(m));
+        sb.push_back(str_b[k].bank().position(m));
+        sb.push_back(str_b[k].bank().velocity(m));
+      }
+    sa.push_back(x->fast.contact_state(0).compression);
+    sb.push_back(fresh.contact_state(0).compression);
+    differ += same(sa, sb) && same(audit_of(x->fast.last_audit()), audit_of(fresh.last_audit())) ? 0 : 1;
+  }
+  INFO(differ << " steps differ; balance " << balance);
+  CHECK(differ == 0);
+  CHECK(balance < 1e-11);
+  CHECK(drv_a.commits() == 2);
+  CHECK(x->fast.string_dashpot_engaged(0));
+}
+
+// ------------------------------------------------------------------ a commit that retunes
+
+namespace {
+
+/// What a retune changes (each one the commit must find): the tension (the modes and K_bb = T / L:
+/// M4's tension changes), the modes alone, K_bb alone, the hammer's port moved (its weights and psi),
+/// psi alone (the pickup port's), or the hammer port's weights alone (psi kept: the bank's
+/// coefficient count is then the only sign of the change).
+enum class Kind { tension, modes, kbb, port, psi, weights };
+
+/// A retune as a commit hook: each string's constants changed as `kind` says, for its tension times
+/// `ratio` (the modes designed again at its bank's rate) or its port moved by (ratio - 1) L; the
+/// string is re-prepared (as every hook leaves it) and keeps its dashpot's c. The coefficients and
+/// weights are computed outside the hook (the design functions and std::sin are no nonblocking
+/// functions).
+template <class T>
+struct Retune {
+  Rig<T>* rig = nullptr;
+  Kind kind = Kind::tension;
+  double x0 = 0.0;  // the moved port's position (Kind::port, Kind::psi, Kind::weights)
+  std::vector<std::vector<pm::ModeCoeffs>> modes;
+  std::vector<std::vector<double>> weights;
+  std::vector<double> kbb;
+  int commits = 0;
+
+  Retune(Rig<T>& r, double ratio, Kind k = Kind::tension) : rig(&r), kind(k) {
+    x0 = r.pos[kind == Kind::port || kind == Kind::weights ? 0 : 1] + (ratio - 1.0);
+    for (int s = 0; s < r.strings(); ++s) {
+      pm::StringPhysics sp = r.polar(s);
+      sp.tension_n *= ratio;
+      const pm::ModalBank<T>& b = r.str[s].bank();
+      const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
+      std::vector<pm::ModeCoeffs> c(static_cast<std::size_t>(b.modes()));
+      std::vector<double> w(static_cast<std::size_t>(b.modes()));
+      for (int n = 0; n < b.modes(); ++n) {
+        REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n + 1), pm::string_mode_decay(sp, n + 1), m,
+                                         b.fs(), c[static_cast<std::size_t>(n)]) == pm::Status::ok);
+        w[static_cast<std::size_t>(n)] = std::sin((n + 1) * pmtest::kPi * x0);
+      }
+      modes.push_back(c);
+      weights.push_back(w);
+      kbb.push_back(sp.tension_n / sp.length_m);
+    }
+  }
+  /// Retune rig string k (in the hook, or outside it).
+  void apply(int k) noexcept PM_NONBLOCKING {
+    pm::CBString<T>& s = rig->str[k];
+    const pm::ModeCoeffs* c = modes.data()[static_cast<std::size_t>(k)].data();
+    const double* w = weights.data()[static_cast<std::size_t>(k)].data();
+    if (kind == Kind::tension || kind == Kind::modes)
+      for (int n = 0; n < s.bank().modes(); ++n) s.bank().set_mode(n, c[n]);
+    if (kind == Kind::tension || kind == Kind::kbb)
+      s.set_boundary(s.boundary_mass(), kbb.data()[static_cast<std::size_t>(k)]);
+    if (kind == Kind::port || kind == Kind::weights)
+      for (int n = 0; n < s.bank().modes(); ++n) s.bank().set_weight(0, n, w[n]);
+    if (kind == Kind::port) s.set_psi(0, x0);
+    if (kind == Kind::psi) s.set_psi(1, x0);
+    (void)s.prepare();
+  }
+  /// The hook: retunes the committed string.
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<Retune*>(ctx);
+    for (int k = 0; k < self->rig->strings(); ++k)
+      if (self->rig->outer[k] == s) self->apply(k);
+    ++self->commits;
+  }
+  /// Stage every string's retune for the next host update (and the hook for it).
+  void stage() {
+    rig->host.set_string_commit_hook(&Retune::commit, this);
+    for (int k = 0; k < rig->strings(); ++k)
+      REQUIRE(rig->host.stage_string_update(rig->outer[k]) == pm::Status::ok);
+  }
+};
+
+}  // namespace
+
+// A commit whose hook retunes the strings (their modes and K_bb, 1% more tension: M4's tension
+// changes): the group's tables of each string are rebuilt from its new constants at the commit, as
+// prepare() builds them. The K = 1 key retuned at a control tick, while ringing and in contact,
+// stays the host-rate key retuned alike (G2, C4, F6; unison 1 and 3; damped and not) within 1e-12 of
+// the board's peak, and T3 holds across the commits with their parametric work (the retune changes
+// the strings' stored energy). Before, the commit took the retuned string's Z^(K) from the
+// prepare()-time tables (the old modes' A^K and x_r) while the fast cluster ran the new modes: the
+// K = 1 key departed at the retune, by 0.16 to 0.60 of the board's peak, and T3 reached 1.1e-9.
+TEST_CASE("Sub-stepping contract: a retune at a commit is the host-rate key's at K = 1",
+          "[substep][contract][retune]") {
+  double worst = 0.0;
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 60, 89}) {
+      for (const int unison : {1, 3}) {
+        for (const int at : {64, 320}) {  // in contact, and ringing
+          Shape s;
+          s.note = note;
+          s.unison = unison;
+          s.dp = damped ? 2 : -1;
+          Shape s0 = s;
+          s0.K = 0;
+          s.K = 1;
+          auto h = make_rig<double>(s0);
+          auto o = make_rig<double>(s);
+          Retune<double> rh(*h, 1.01);
+          Retune<double> ro(*o, 1.01);
+          Agreement ag;
+          double balance = 0.0;
+          for (int n = 0; n < 1200; ++n) {
+            if (n == 60) {
+              for (Rig<double>* x : {h.get(), o.get()}) {
+                if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+                x->strike(4.0);
+              }
+            }
+            if (n == at) {  // staged at a tick: the step's own update commits it
+              rh.stage();
+              ro.stage();
+            }
+            (void)h->step<false>();
+            balance = std::max(balance, o->step<true>());
+            ag.add(*o, *h, false);
+          }
+          INFO((damped ? "damped" : "undamped")
+               << " note " << note << " unison " << unison << ", retuned at " << at
+               << ": K = 1 against the host rate " << ag.board() << " of the peak, "
+               << "compressions " << ag.gap() << ", balance " << balance);
+          CHECK(ro.commits == 2 * unison);
+          CHECK(rh.commits == 2 * unison);
+          CHECK(ag.board() <= 1e-12);
+          CHECK(balance < 1e-11);
+          CHECK(o->host.newton_failures() == 0);
+          worst = std::max(worst, ag.board());
+        }
+      }
+    }
+  }
+  INFO("worst " << worst);
+}
+
+// The rebuilt tables are prepare()'s, bit for bit: a K = 2 key retuned at a commit, against a twin
+// that retunes its strings outside any commit and is prepared again (its group's tables then come
+// from prepare(), which keeps the held flows and puts each fast record on its string's), for each
+// constant a retune can change alone (the modes, K_bb, a port's weights with its psi, psi, a port's
+// weights alone) and the tension (the modes and K_bb); a value commit (update_string_impedances) of a
+// retune made outside the hook rebuilds them as the hook's commit does, bit for bit in every state
+// and audit after. With the retune at K = 2 and 4 the key agrees with the explicit reference retuned
+// alike, and T3 holds. Before, every kind of retune left the commit on the tables of the old
+// constants, and the key left the reference retuned alike by 0.18 of the board's peak (T3 4.9e-10).
+TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the hook or a value commit",
+          "[substep][contract][retune]") {
+  for (const bool damped : {true, false}) {
+    for (const Kind kind : {Kind::tension, Kind::modes, Kind::kbb, Kind::port, Kind::psi, Kind::weights}) {
+      Shape s;
+      s.note = 60;
+      s.dp = damped ? 2 : -1;
+      s.K = 2;
+      auto x = make_rig<double>(s);
+      auto y = make_rig<double>(s);
+      auto v = make_rig<double>(s);
+      const double ratio = kind == Kind::port || kind == Kind::psi || kind == Kind::weights ? 1.02 : 1.01;
+      Retune<double> rx(*x, ratio, kind);
+      Retune<double> ry(*y, ratio, kind);
+      Retune<double> rv(*v, ratio, kind);
+      for (auto* r : {x.get(), y.get(), v.get()}) {
+        if (damped) REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+        r->strike(4.0);
+        for (int n = 0; n < 300; ++n) r->step<false>();
+      }
+      rx.stage();
+      REQUIRE(x->host.apply_host_updates() == pm::Status::ok);
+      std::vector<double> held(static_cast<std::size_t>(y->strings()));
+      for (int k = 0; k < y->strings(); ++k) {
+        ry.apply(k);
+        held[static_cast<std::size_t>(k)] = y->group.string(k).vhat;
+      }
+      REQUIRE(y->host.prepare() == pm::Status::ok);
+      std::vector<int> list;
+      for (int k = 0; k < v->strings(); ++k) {
+        rv.apply(k);
+        list.push_back(v->outer[k]);
+      }
+      REQUIRE(v->host.update_string_impedances(list) == pm::Status::ok);
+      CHECK(rx.commits == x->strings());
+      CHECK(rv.commits == 0);  // a value commit runs no hook
+      for (int k = 0; k < x->strings(); ++k) {
+        const pm::SubstepString<double>& a = x->group.string(k);
+        const pm::SubstepString<double>& b = y->group.string(k);
+        const pm::SubstepString<double>& c = v->group.string(k);
+        INFO((damped ? "damped" : "undamped") << ", retune " << static_cast<int>(kind) << ", string " << k);
+        CHECK(b.vhat == held[static_cast<std::size_t>(k)]);  // prepare() keeps the held flow
+        CHECK(y->str[k].v_b() == b.vhat);                    // and the fast record on it
+        for (std::size_t i = 0; i < static_cast<std::size_t>(a.modes); ++i) {
+          CHECK(a.c[i] == b.c[i]);
+          CHECK(a.aqq[i] == b.aqq[i]);
+          CHECK(a.aqv[i] == b.aqv[i]);
+          CHECK(a.avq[i] == b.avq[i]);
+          CHECK(a.avv[i] == b.avv[i]);
+          CHECK(a.fa[i] == b.fa[i]);
+          CHECK(a.fb[i] == b.fb[i]);
+          CHECK(a.avv[i] == c.avv[i]);
+          CHECK(a.fa[i] == c.fa[i]);
+        }
+        CHECK(a.mc2 == b.mc2);
+        CHECK(a.xr0 == b.xr0);
+        CHECK(a.xr == b.xr);
+        CHECK(a.slow.Z == b.slow.Z);
+        CHECK(a.slow.k_bb == b.slow.k_bb);
+        CHECK(a.slow.schur_mass == b.slow.schur_mass);
+        CHECK(a.slow.Z == c.slow.Z);
+        for (int t = 0; t < a.ports; ++t) {
+          CHECK(a.W[t] == b.W[t]);
+          CHECK(a.psi[t] == b.psi[t]);
+        }
+        if (damped) {
+          CHECK(a.psid == b.psid);
+          CHECK(a.ydd == b.ydd);
+          CHECK(a.dterm == b.dterm);
+          for (int j = 0; j < 2; ++j) {
+            CHECK(a.ell[j] == b.ell[j]);
+            CHECK(a.pij[j] == b.pij[j]);
+            CHECK(a.ku[j] == b.ku[j]);
+            CHECK(a.er[j] == b.er[j]);
+          }
+          for (std::size_t i = 0; i < 2 * static_cast<std::size_t>(a.modes); ++i) {
+            CHECK(a.phq[i] == b.phq[i]);
+            CHECK(a.phv[i] == b.phv[i]);
+            CHECK(a.uq[i] == b.uq[i]);
+            CHECK(a.uv[i] == b.uv[i]);
+          }
+          for (int t = 0; t < a.ports; ++t) {
+            CHECK(a.G0[t] == b.G0[t]);
+            CHECK(a.G[t] == b.G[t]);
+          }
+        }
+        CHECK(a.e_rel == b.e_rel);
+      }
+      for (int c = 0; c < s.unison; ++c) {
+        const pm::SubstepContact& ca = x->group.run_contact(c);
+        const pm::SubstepContact& cb = y->group.run_contact(c);
+        for (int t = 0; t < ca.n_str; ++t) {
+          CHECK(ca.w_abs[t] == cb.w_abs[t]);
+          CHECK(ca.w_jump[t] == cb.w_jump[t]);
+          CHECK(ca.c_psi[t] == cb.c_psi[t]);
+        }
+      }
+      int differ = 0;
+      double balance = 0.0;
+      for (int n = 0; n < 600; ++n) {
+        balance = std::max(balance, x->step<true>());
+        (void)v->step<true>();
+        differ += same(x->snapshot(), v->snapshot()) &&
+                          same(audit_of(x->host.last_audit()), audit_of(v->host.last_audit()))
+                      ? 0
+                      : 1;
+      }
+      INFO((damped ? "damped" : "undamped")
+           << ", retune " << static_cast<int>(kind) << ": the value commit differs at " << differ
+           << " steps; balance " << balance);
+      CHECK(differ == 0);
+      CHECK(balance < 1e-11);
+    }
+  }
+  // The explicit reference retuned alike, at K = 2 and 4.
+  for (const int K : {2, 4}) {
+    Shape s;
+    s.note = 60;
+    s.K = K;
+    auto a = make_rig<double>(s);
+    auto r = make_rig<double>(s);
+    r->group.set_explicit_reference(true);
+    Retune<double> ra(*a, 0.995);
+    Retune<double> rr(*r, 0.995);
+    Agreement ag;
+    double balance = 0.0;
+    for (int n = 0; n < 1200; ++n) {
+      if (n == 60)
+        for (auto* x : {a.get(), r.get()}) {
+          REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+          x->strike(4.0);
+        }
+      if (n == 64 || n == 640) {
+        ra.stage();
+        rr.stage();
+      }
+      balance = std::max(balance, a->step<true>());
+      (void)r->step<false>();
+      ag.add(*a, *r, true);
+    }
+    INFO("K " << K << ": reference board " << ag.board() << ", states " << ag.state() << ", balance "
+              << balance);
+    CHECK(ag.board() <= 1e-11);
+    CHECK(ag.state() <= 1e-11);
+    CHECK(balance < 1e-11);
+  }
+}
+
+// A hook that changes the modes and leaves the string unprepared (its bank's Y0 stale): the commit
+// cannot rebuild the group's tables from it, so the update fails as a failed update does (unstable,
+// the cluster unprepared and its step a no-op) until prepare(), which takes the string as it is.
+TEST_CASE("Sub-stepping contract: a retuning hook that leaves the string unprepared fails the update",
+          "[substep][contract][retune]") {
+  Shape s;
+  s.unison = 1;
+  auto r = make_rig<double>(s);
+  struct Half {
+    Rig<double>* rig;
+    pm::ModeCoeffs c;
+    static void commit(void* ctx, int) noexcept PM_NONBLOCKING {
+      auto* self = static_cast<Half*>(ctx);
+      self->rig->str[0].bank().set_mode(0, self->c);  // not re-prepared
+    }
+  };
+  Half half{r.get(), {}};
+  const pm::StringPhysics sp = r->polar(0);
+  REQUIRE(pm::design_resonant_mode(1.01 * pm::string_mode_freq(sp, 1), pm::string_mode_decay(sp, 1),
+                                   0.5 * pm::string_mu(sp) * sp.length_m, r->str[0].bank().fs(),
+                                   half.c) == pm::Status::ok);
+  for (int n = 0; n < 100; ++n) r->step<false>();
+  r->host.set_string_commit_hook(&Half::commit, &half);
+  REQUIRE(r->host.stage_string_update(r->outer[0]) == pm::Status::ok);
+  CHECK(r->host.apply_host_updates() == pm::Status::unstable);
+  CHECK_FALSE(r->host.prepared());
+  REQUIRE(r->host.prepare() == pm::Status::ok);
+  double balance = 0.0;
+  for (int n = 0; n < 200; ++n) balance = std::max(balance, r->step<true>());
+  CHECK(balance < 1e-11);
+}
+
+// ------------------------------------------------------------------ the fused pass's shapes
+
+// The fused idle pass (cluster_substep.hpp: fused_idle, dispatched on the interior ports P and K) at
+// the shapes StringKey does not build: P = 1, 2 and 4 interior ports, the dashpot on each port, the
+// hammer's contact on another port (or none), K = 2 (its efforts' loop unrolled) and 5 (at run time).
+// In lockstep with the explicit reference (the dampers lifted, then engaged at 0.6 and ramped to
+// full, the board driven, a strike where there is a hammer), within 1e-11 of the peaks, and T3. A P = 2
+// string taken as P = 1 (mutant N16b) or a P = 4 one as P = 3 (N16c) drops the last port's
+// displacement change, which the contact on it reads: the reference then departs by 2.9e-7.
+TEST_CASE("Sub-stepping contract: the fused idle pass at 1, 2 and 4 ports, the dashpot on each",
+          "[substep][contract][ports]") {
+  int shapes = 0;
+  double worst = 0.0;
+  for (const int P : {1, 2, 4}) {
+    for (int dp = 0; dp < P; ++dp) {
+      for (int hp = -1; hp < P; ++hp) {
+        if (hp == dp) continue;
+        for (const int K : {2, 5}) {
+          for (const int unison : {1, 3}) {
+            if (unison == 3 && (hp < 0 || K != 2 || hp != P - 1)) continue;
+            Shape s;
+            s.note = (P + dp + K) % 2 == 0 ? 60 : 84;
+            s.unison = unison;
+            s.K = K;
+            s.P = P;
+            s.hp = hp;
+            s.dp = dp;
+            auto a = make_rig<double>(s);
+            auto r = make_rig<double>(s);
+            r->group.set_explicit_reference(true);
+            Agreement ag;
+            double balance = 0.0;
+            for (int n = 0; n < 1500; ++n) {
+              for (Rig<double>* x : {a.get(), r.get()}) {
+                if (n == 40 && hp >= 0) {
+                  if (unison == 3) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+                  x->strike(4.0);
+                }
+                if (n == 47) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+                if (n == 49) {
+                  (void)x->drv.set_engagement(0, 0.6);
+                  REQUIRE(x->host.apply_host_updates() == pm::Status::ok);
+                }
+                if (n >= 300 && n % pm::kControlPeriod == 0)
+                  (void)x->drv.set_engagement(0, std::min(1.0, (n - 300) / 600.0));
+                x->host.external_bank_effort(0, 0, 0.05 * std::sin(2.0 * pmtest::kPi * 210.0 * n / kFs));
+              }
+              balance = std::max(balance, a->step<true>());
+              (void)r->step<false>();
+              ag.add(*a, *r, true);
+            }
+            INFO("P " << P << " damper on " << dp << " hammer on " << hp << " K " << K << " unison " << unison
+                      << ": board " << ag.board() << ", states " << ag.state() << ", compressions "
+                      << ag.gap() << ", balance " << balance);
+            CHECK(ag.board() <= 1e-11);
+            CHECK(ag.state() <= 1e-11);
+            CHECK(ag.gap() <= 1e-11);
+            CHECK(balance < 1e-11);
+            CHECK(a->group.idle_steps() > 500);
+            CHECK(a->host.newton_failures() == 0);
+            worst = std::max({worst, ag.board(), ag.state()});
+            ++shapes;
+          }
+        }
+      }
+    }
+  }
+  INFO(shapes << " shapes, worst " << worst);
+  CHECK(shapes == 46);
+}
+
+// ------------------------------------------------------------------ mixed engagement
+
+namespace {
+
+/// The "can close" bound of contact c at the group's committed flows (as test_substep_dampers'),
+/// with or without the dashpot's term.
+double rate_bound(const pm::SubstepGroup<double>& g, int c, bool dash_term) {
+  const pm::SubstepContact& sc = g.run_contact(c);
+  double rate = sc.rate0;
+  for (int t = 0; t < sc.n_str; ++t) {
+    const pm::SubstepString<double>& st = g.string(sc.str[t]);
+    rate = pm::fmadd(sc.w_jump[t], std::fabs(st.vhat - st.vhat_prev), pm::fmadd(sc.c_psi[t], st.vhat, rate));
+    if (dash_term && st.engaged) rate = pm::fmadd(sc.w_abs[t] * st.dterm, std::fabs(st.vhat), rate);
+  }
+  return rate;
+}
+
+}  // namespace
+
+// The predicate's dashpot term with a group committed to mixed engagement: the horizontal string
+// lifted and committed last, the vertical one engaged. The scene that needs the term
+// (test_substep_dampers: strings at rest on a heavy free board moving at -1 mm/s toward the hammer,
+// the felt away from the hammer's span) then needs it for the vertical string alone: an idle step's
+// compression change exceeds T times the bound without the term. With the hammer placed between the
+// two, the group runs (closable) and no idle step ends closed. A count of the engaged strings taken
+// from the last commit alone (mutant N6: 0 here) drops the term and the idle step ends closed.
+TEST_CASE("Sub-stepping contract: the predicate's dashpot term with mixed engagement",
+          "[substep][contract][predicate]") {
+  const double T = 1.0 / kFs;
+  int scenes = 0;
+  for (const int note : {60, 84}) {
+    for (const double pos : {0.2, 0.3, 0.6, 0.7, 0.87}) {
+      auto build = [note, pos] {
+        Shape s;
+        s.note = note;
+        s.unison = 1;
+        s.felt = pos;
+        s.free_board = true;
+        auto r = make_rig<double>(s);
+        r->use_targets();  // string 1 (horizontal) lifted, committed alone: the group's last commit
+        r->target[1] = 0.0;
+        REQUIRE(r->host.stage_string_update(r->outer[1]) == pm::Status::ok);
+        REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+        REQUIRE(r->group.dashpot_engaged(0));
+        REQUIRE_FALSE(r->group.dashpot_engaged(1));
+        r->board.set_state(0, 0.0, -1e-3);
+        r->host.sync_boundaries();
+        return r;
+      };
+      // An idle step with the hammer far below: the true compression change, and T times the bound
+      // with and without the term (the step's own: the flows are constant).
+      auto dry = build();
+      dry->cc().set_contact_compression(dry->con[0], -1e-3);
+      (void)dry->step<false>();
+      REQUIRE_FALSE(dry->group.last_active());
+      const double dd = dry->cc().contact_state(dry->con[0]).compression + 1e-3;
+      const double without = T * (1.0 + 1e-6) * std::max(rate_bound(dry->group, 0, false), 0.0);
+      const double with = T * (1.0 + 1e-6) * std::max(rate_bound(dry->group, 0, true), 0.0);
+      INFO("note " << note << ", felt at " << pos << " L: change " << dd
+                   << " m, T x the bound without the term " << without << " m, with it " << with << " m");
+      CHECK(dd <= with);
+      if (!(dd > without)) continue;
+      ++scenes;
+      auto r = build();
+      r->cc().set_contact_compression(r->con[0], -0.5 * (dd + without));
+      double worst = r->step<true>();
+      CHECK(r->group.last_active());  // closable: the group ran
+      CHECK(r->group.contact_substeps(0) > 0);
+      for (int n = 0; n < 48; ++n) {
+        worst = std::max(worst, r->step<true>());
+        CHECK_FALSE((!r->group.last_active() && r->cc().contact_state(r->con[0]).compression > 0.0));
+      }
+      INFO("balance " << worst);
+      CHECK(worst < 1e-11);
+      CHECK(r->host.newton_failures() == 0);
+    }
+  }
+  INFO(scenes << " scenes where the change exceeds the bound without the term");
+  CHECK(scenes == 8);  // C4 at every felt position, C6 from 0.6 L
+}
+
+// ------------------------------------------------------------------ the damper's fields
+
+// StringKey::invalid_field names "damper" for a key whose damper the step cannot take: a felt
+// outside the string (position not in (0, 1)), a width that is negative or not finite, a T60 that is
+// not finite and positive, or a felt whose span crosses an end of a string (position -+ half the
+// width over the string's length); without a damper its fields are not read. KeyChord and BridgeKey
+// take no damper (StringKey's alone does; the piano's are A5's): "damper".
+TEST_CASE("Sub-stepping contract: the damper's fields of invalid_field and the assemblies that take none",
+          "[substep][contract][validation]") {
+  auto field = [](const pm::StringKeySpec& s) {
+    const char* f = pm::StringKey<double>::invalid_field(s);
+    return std::string(f != nullptr ? f : "(valid)");
+  };
+  const pm::StringKeySpec base = [] {
+    pm::StringKeySpec s = pm::default_piano_key(60, kFs);
+    s.damper = pm::default_piano_damper(60);
+    return s;
+  }();
+  REQUIRE(field(base) == "(valid)");
+  const double L = pm::StringKey<double>::polarized(base, 0, 0).length_m;
+  struct Case {
+    const char* what;
+    void (*set)(pm::DamperKeySpec&, double);
+  };
+  const Case cases[] = {
+      {"position 0", [](pm::DamperKeySpec& d, double) { d.position = 0.0; }},
+      {"position 1", [](pm::DamperKeySpec& d, double) { d.position = 1.0; }},
+      {"position -0.1", [](pm::DamperKeySpec& d, double) { d.position = -0.1; }},
+      {"position NaN", [](pm::DamperKeySpec& d, double) { d.position = std::nan(""); }},
+      {"width -1 mm", [](pm::DamperKeySpec& d, double) { d.width_m = -1e-3; }},
+      {"width inf",
+       [](pm::DamperKeySpec& d, double) { d.width_m = std::numeric_limits<double>::infinity(); }},
+      {"width NaN", [](pm::DamperKeySpec& d, double) { d.width_m = std::nan(""); }},
+      {"t60 0", [](pm::DamperKeySpec& d, double) { d.t60_s = 0.0; }},
+      {"t60 -1", [](pm::DamperKeySpec& d, double) { d.t60_s = -1.0; }},
+      {"t60 NaN", [](pm::DamperKeySpec& d, double) { d.t60_s = std::nan(""); }},
+      {"t60 inf", [](pm::DamperKeySpec& d, double) { d.t60_s = std::numeric_limits<double>::infinity(); }},
+      {"the span over the far end",
+       [](pm::DamperKeySpec& d, double len) {
+         d.position = 0.99;
+         d.width_m = 0.03 * len;
+       }},
+      {"the span over the near end",
+       [](pm::DamperKeySpec& d, double len) {
+         d.position = 0.01;
+         d.width_m = 0.03 * len;
+       }},
+  };
+  for (const Case& c : cases) {
+    pm::StringKeySpec s = base;
+    c.set(s.damper, L);
+    INFO(c.what);
+    CHECK(field(s) == "damper");
+    CHECK(pm::StringKey<double>::required_bytes(s) == 0);
+    pm::HeapArena arena(std::size_t{1} << 20);
+    auto key = std::make_unique<pm::StringKey<double>>();
+    CHECK(key->init(arena, s) == pm::Status::invalid_argument);
+    CHECK(arena.used() == 0);
+    s.damper.has_damper = false;  // without a damper its fields are not read
+    CHECK(field(s) == "(valid)");
+  }
+  // The span exactly inside both ends is valid.
+  pm::StringKeySpec edge = base;
+  edge.damper.position = 0.5;
+  edge.damper.width_m = 0.9 * L;
+  CHECK(field(edge) == "(valid)");
+  // KeyChord and BridgeKey refuse a key with a damper.
+  pm::HeapArena barena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
+  pm::StandinBoard sb;
+  REQUIRE(sb.init(barena, pm::default_board_standin()) == pm::Status::ok);
+  pm::KeyChordSpec chord;
+  chord.keys = 2;
+  chord.key[0] = pm::default_piano_key(60, kFs);
+  chord.key[1] = pm::default_piano_key(64, kFs);
+  REQUIRE(pm::KeyChord<double>::invalid_field(chord, sb.description()) == nullptr);
+  chord.key[1].damper = pm::default_piano_damper(64);
+  const char* cf = pm::KeyChord<double>::invalid_field(chord, sb.description());
+  REQUIRE(cf != nullptr);
+  CHECK(std::string(cf) == "damper");
+  CHECK(pm::KeyChord<double>::required_bytes(chord, sb.description()) == 0);
+  pm::BridgeKeySpec bk;
+  bk.key = pm::default_piano_key(60, kFs);
+  REQUIRE(pm::BridgeKey<double>::invalid_field(bk, sb.description()) == nullptr);
+  bk.key.damper = pm::default_piano_damper(60);
+  const char* bf = pm::BridgeKey<double>::invalid_field(bk, sb.description());
+  REQUIRE(bf != nullptr);
+  CHECK(std::string(bf) == "damper");
+}

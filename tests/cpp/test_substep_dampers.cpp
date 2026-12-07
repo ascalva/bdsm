@@ -755,7 +755,10 @@ struct Decay {
 /// hammer) on a near-rigid board, its host-step map from unit states through the group's own idle
 /// path (the collapsed coupled map), its eigenvalues against the exact continuous damped string's
 /// (the span weights, c_full) and against K explicit sub-steps' (the trapezoidal rule at tau on the
-/// mapped modes plus the dashpot on the port's weights, z = z_tau^K).
+/// mapped modes plus the dashpot on the port's weights, z = z_tau^K). Each state is set relative to
+/// the board at rest: a fast string's modes are held relative to its held flow vhat, which the
+/// board's reset carries (Cluster::sync_boundaries), so a velocity v relative to the boundary at
+/// rest is stored as v - c_n vhat.
 Decay substep_decay(int note, int K, bool warp_at_host) {
   pm::StringKeySpec s = damped_spec(note, 1, K);
   s.board.mass_kg = 1.0e6;  // near-rigid: the boundary stays at rest within 1e-9 of the motion
@@ -787,14 +790,19 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
   const auto n2 = 2 * Nu;
   std::vector<double> A(n2 * n2);
   for (std::size_t j = 0; j < n2; ++j) {
-    for (int k = 0; k < r.strings(); ++k)
-      for (int n = 0; n < r.str[k].bank().modes(); ++n) r.str[k].bank().set_state(n, 0.0, 0.0);
-    for (int n = 0; n < N; ++n) {
-      const auto nu = static_cast<std::size_t>(n);
-      b.set_state(n, j == nu ? 1.0 : 0.0, j == Nu + nu ? 1.0 : 0.0);
-    }
     r.board.set_state(0, 0.0, 0.0);
     r.host.sync_boundaries();
+    for (int k = 0; k < r.strings(); ++k) {
+      const pm::SubstepString<double>& st = r.group.string(k);
+      REQUIRE(st.fast == k);
+      pm::ModalBank<double>& bk = r.str[k].bank();
+      for (int n = 0; n < bk.modes(); ++n) {
+        const auto nu = static_cast<std::size_t>(n);
+        const double q = k == 0 && j == nu ? 1.0 : 0.0;
+        const double v = k == 0 && j == Nu + nu ? 1.0 : 0.0;
+        bk.set_state(n, q, pm::fmadd(-st.c[nu], st.vhat, v));
+      }
+    }
     r.host.step();
     REQUIRE(r.group.last_runs() == 0);  // the idle path
     for (std::size_t n = 0; n < Nu; ++n) {
