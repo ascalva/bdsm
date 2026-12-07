@@ -12,7 +12,8 @@
 // with delta = v_b+ - v_b.
 //
 // Storage: init(Arena&, ...) carves the bank and the interior arrays from an arena, and the
-// boundary constants and state (CBBoundary) live in the string. init(StringLayout&, ...)
+// boundary constants and state (CBBoundary) and the dashpot record (CBDashpot) live in the
+// string. init(StringLayout&, ...)
 // (string_layout.hpp) puts all of them in a StringLayout's contiguous store instead, where a
 // Cluster advances many strings with one pass per phase; every function below works on
 // either. The per-step arithmetic (hybrid_terms, reaction_of, beta_effort, advance) is one set
@@ -198,8 +199,8 @@ class CBString {
   /// initialized() and -1 <= d < interior_ports().
   Status set_dashpot_port(int d) noexcept {
     if (!initialized() || d < -1 || d >= pi_) return Status::invalid_argument;
-    dash_ = CBDashpot{};
-    dash_.port = d;
+    *dash_ = CBDashpot{};
+    dash_->port = d;
     return Status::ok;
   }
 
@@ -210,28 +211,28 @@ class CBString {
   /// row and solver blocks at the same update (ADR-0002 3.7). invalid_argument, changing
   /// nothing, without a dashpot port or for a bad c; not_ready unless the bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
-    if (dash_.port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
+    if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
-    dash_.c = c_kg_s;
+    dash_->c = c_kg_s;
     eliminate_dashpot();
     return Status::ok;
   }
 
-  [[nodiscard]] int dashpot_port() const noexcept { return dash_.port; }
+  [[nodiscard]] int dashpot_port() const noexcept { return dash_->port; }
   /// The dashpot's coefficient c [kg/s] and its gain g = (c/2) / (1 + c Y_dd / 2).
-  [[nodiscard]] double dashpot() const noexcept { return dash_.c; }
-  [[nodiscard]] double dashpot_gain() const noexcept { return dash_.g; }
+  [[nodiscard]] double dashpot() const noexcept { return dash_->c; }
+  [[nodiscard]] double dashpot_gain() const noexcept { return dash_->g; }
   /// A dashpot with c > 0: the per-step terms run (they are skipped while c = 0).
-  [[nodiscard]] bool dashpot_engaged() const noexcept { return dash_.port >= 0 && dash_.c > 0.0; }
+  [[nodiscard]] bool dashpot_engaged() const noexcept { return dash_->port >= 0 && dash_->c > 0.0; }
   /// The dashpot's state of the current step (its start flow f0 and s = f_d + ftilde_d).
-  [[nodiscard]] const CBDashpot& dashpot_state() const noexcept { return dash_; }
+  [[nodiscard]] const CBDashpot& dashpot_state() const noexcept { return *dash_; }
 
   /// Interior admittance of the hybrid relation, Y_ij' = Y0_ij - g Y0_id Y0_dj with the dashpot
   /// engaged, the bank's Y0_ij otherwise (i, j interior ports other than the dashpot's).
   [[nodiscard]] double Y(int i, int j) const noexcept {
     const double y = bank_.Y0(i, j);
-    if (!(dash_.g > 0.0)) return y;
-    return fmadd(-dash_.g * bank_.Y0(i, dash_.port), bank_.Y0(dash_.port, j), y);
+    if (!(dash_->g > 0.0)) return y;
+    return fmadd(-dash_->g * bank_.Y0(i, dash_->port), bank_.Y0(dash_->port, j), y);
   }
 
   // ---------------------------------------------------------------- per-step arithmetic
@@ -315,7 +316,7 @@ class CBString {
     hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
                  bank_.flow_now_row().data(), ftilde_.data());
     if (dashpot_engaged())
-      dashpot_free(*bd_, dash_, pi_, psi_.data(), bank_.Y0_row(dash_.port), bank_.flow_now(dash_.port),
+      dashpot_free(*bd_, *dash_, pi_, psi_.data(), bank_.Y0_row(dash_->port), bank_.flow_now(dash_->port),
                    ftilde_.data());
   }
 
@@ -327,7 +328,7 @@ class CBString {
     if (dashpot_engaged()) {
       double e[ModalBank<T>::kMaxPorts];
       for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
-      e[dash_.port] = dashpot_effort(dash_, pi_, bank_.Y0_row(dash_.port), e, delta);
+      e[dash_->port] = dashpot_effort(*dash_, pi_, bank_.Y0_row(dash_->port), e, delta);
       apply_modes<Audit>(e, delta);
     } else {
       apply_modes<Audit>(interior_efforts, delta);
@@ -412,19 +413,19 @@ class CBString {
     const double z = fmadd(0.25 * bd.k_bb, bd.T, bd.residual_mass / bd.T);
     for (int i = 0; i < pi_; ++i) G_[static_cast<std::size_t>(i)] = bank_.Y0(b, i) / bd.T - psi(i);
     bd.Z = z;
-    const int d = dash_.port;
+    const int d = dash_->port;
     if (d < 0) return;
     const auto du = static_cast<std::size_t>(d);
-    dash_.G_d = G_[du];
+    dash_->G_d = G_[du];
     G_[du] = 0.0;
-    if (!(dash_.c > 0.0)) {
-      dash_.g = 0.0;
+    if (!(dash_->c > 0.0)) {
+      dash_->g = 0.0;
       return;
     }
-    const double hc = 0.5 * dash_.c;
-    dash_.g = hc / fmadd(hc, bank_.Y0(d, d), 1.0);
-    const double gG = dash_.g * dash_.G_d;
-    bd.Z = fmadd(gG, dash_.G_d, z);
+    const double hc = 0.5 * dash_->c;
+    dash_->g = hc / fmadd(hc, bank_.Y0(d, d), 1.0);
+    const double gG = dash_->g * dash_->G_d;
+    bd.Z = fmadd(gG, dash_->G_d, z);
     for (int i = 0; i < pi_; ++i)
       if (i != d)
         G_[static_cast<std::size_t>(i)] = fmadd(-gG, bank_.Y0(d, i), G_[static_cast<std::size_t>(i)]);
@@ -433,7 +434,8 @@ class CBString {
   /// Back to the string's own (zeroed) record, with nothing carved: the start of every init.
   void reset_storage() noexcept {
     initialized_ = false;
-    dash_ = CBDashpot{};
+    own_dash_ = CBDashpot{};
+    dash_ = &own_dash_;
     pi_ = 0;
     psi_ = {};
     G_ = {};
@@ -445,10 +447,11 @@ class CBString {
   }
 
   /// The last step of both inits, once the bank and the interior arrays are in place: the
-  /// boundary constants zeroed, the step set and the boundary at rest.
+  /// boundary constants zeroed, the step set and the boundary at rest; no dashpot.
   void finish_init(int interior_ports, double fs_hz) noexcept {
     *bd_ = CBBoundary{};
     bd_->T = 1.0 / fs_hz;
+    *dash_ = CBDashpot{};
     pi_ = interior_ports;  // initialized from here on
     initialized_ = true;
   }
@@ -461,7 +464,10 @@ class CBString {
   StringLayout<T>* layout_ = nullptr;
   int segment_ = -1;
   std::span<double> psi_, G_, ftilde_;
-  CBDashpot dash_;
+  CBDashpot own_dash_;
+  /// own_dash_, or the dashpot record of a StringLayout segment (contiguous, so that a run's
+  /// dashpot terms read neighbouring records instead of every string object).
+  CBDashpot* dash_ = &own_dash_;
 };
 
 }  // namespace pm

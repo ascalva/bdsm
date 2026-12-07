@@ -38,8 +38,11 @@ layer, the engine facade and PM Piano, the floating-point rules, the board stand
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; physical dampers
-everywhere, decided 2026-12-06, being made faster) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
-all 18 jobs at ae2c25d. Next: the piano itself, in the order of ADR-0002 section 8.4.
+everywhere, decided 2026-12-06, being made faster) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). Decided 2026-12-06:
+the board's full modal set up to the top of the audio band replaces the high-band elements and
+the FDN (ADR-0002 question 6), and multi-core and SIMD work comes forward from M11 (ADR-0003,
+being drafted); A4 and A5 wait for ADR-0003. GitHub CI is green on all 18 jobs at 8750c36's
+parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -55,6 +58,150 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as cb5d1b6
+
+Update at the merge: the user decided on 2026-12-06 (before this entry was merged) that the
+physical dampers stay whatever they cost; the cost decision below is closed, the fallback and
+hybrid numbers are kept only as the record of that comparison, and a follow-up removes their
+benchmark code. The verifier re-measured on a quieter machine: 21.69 / 21.98 µs per sample
+(104-106% of a 48 kHz core) for the typical scene.
+
+Branch `m3/dampers-cost` from c478d06: e15d8e2 (the probes), 8bdf4f3 (the three-port kernel),
+54adfc1 (the dashpot records), 137a054 (the effort rows' clearing), and this entry. Nothing is
+switched: the dashpot stays the damper, as ADR-0002 Q3 was accepted; the fallback and the hybrid
+exist in the benchmark only.
+
+**The cost decision that came back to the user (Q3), now closed (see above).** Typical playing
+(`BM_DamperTypical`: the real piano strings, 468 strings and 18 600 modes, pedal up, 8 keys held,
+308 dashpots engaged, every string awake), µs per sample, min / median of 8 interleaved rounds
+against c478d06 (load 5.0-8.2 from other jobs); a 48 kHz core is 20.83 µs:
+
+| scene | c478d06 | now | now, share of a 48 kHz core (min / median) |
+| --- | --- | --- | --- |
+| dashpot | 36.86 / 37.55 | 22.09 / 22.73 | 106% / 109% |
+| per-mode loss fallback | 18.82 / 18.90 | 18.29 / 18.68 | 88% / 90% |
+| hybrid (dashpot below C4, per-mode loss from C4) | 31.55 / 32.32 | 20.37 / 21.08 | 98% / 101% |
+| dashpot, every damper lifted (pedal down) | 33.38 / 34.43 | 19.93 / 20.51 | 96% / 98% |
+
+The dashpot now costs 3.8 µs (21%) more than the fallback, down from 18.0 µs (96%): the fallback
+fits a core with 12% to spare, the hybrid about fills it, the dashpot is 6% over (9% at the
+median). None of these includes the bridge's high-band elements, the FDN tail, case noise or the
+plugin, which the 70% budget (Q2) has to hold as well.
+
+- **What the cost was.** Not mainly the second pass over the modes: clang unrolls the lane loop
+  of a four-lane chunk (three or four ports) fully before its loop vectorizer runs, and its SLP
+  vectorizer then rebuilt the chunk from two-lane pieces with lane shuffles (`free_run<3>` had no
+  four-lane vector operation; the eight-lane loops of one or two ports were not affected). The
+  same had made the fused three-port pass measure slower than two passes when the layout was built.
+- **Built:**
+  - Round 3's two probes, now in `test_dampers_review_r3` with two more cases (e15d8e2):
+    `Cluster::update_string_impedances` staged each listed string's current Z as a value, so a
+    damper hook pending for that string ended with its pre-hook Z beside its post-hook G' and Y'
+    (T3 1.4e-11 to 1.5e-10 after the update at notes 21, 36, 48). A listed string with a hook
+    pending is now staged as a hook again: its Z is read after the hook (T3 6e-16), and a value
+    staged in between is dropped (the last request asks for the string's own Z). And
+    `DamperDriver` stayed silent for every frame repeating the engagement of a staged change that
+    the cluster dropped (`prepare()`, a failed update, staging refused while unprepared): a damper
+    is now unsettled until each of its strings has taken its c (the hook sets applied = target),
+    and an equal frame stages the others again (staging is idempotent).
+  - A fused one-pass kernel for three-port strings (8bdf4f3): four-lane chunks keep their lane
+    loop a loop under clang (`PM_LANES_AS_LOOP` in `mode_kernels.hpp`, a loop pragma; no effect on
+    other compilers), so each operation is one four-lane vector, and `StringLayout::kFused<P>` is
+    P <= 3. The eight-lane loops are left as they were (the hint would keep their partial sums in
+    memory), so each kernel holds its chunk loop twice, identical but for the hint; the arithmetic
+    stays written in the loops, because moving it into a helper or a lambda changed what clang
+    made of the eight-lane loops. ModalBank's three- and four-port kernels (the per-bank path)
+    vectorize the same way now.
+  - The dashpot's per-string terms from contiguous records (54adfc1): `CBString` holds its
+    `CBDashpot` by pointer, its own or its StringLayout segment's (`StringLayout::dash_`, carved
+    last); `StringLayout::free_run<P, Full, Dash>` adds an engaged dashpot's free terms after the
+    hybrid terms from the layout's rows (the same `CBString::dashpot_free` on the same values);
+    `Cluster::run_apply` computes a run's dashpot efforts before its apply loop (each reads only its
+    string's terms, the solver efforts and its delta, which no other string's apply changes), so a
+    kernel no longer waits on its string's effort. An engaged dashpot's terms went from about 9 to
+    about 4 ns per string per sample.
+  - Found on the way, for every cluster (137a054): `apply_phase` cleared each string's interior
+    efforts with a loop that clang compiled to a call of `bzero` per string (`memset` and `bzero`
+    took 4% of a profile of the typical scene). `Cluster::clear_interior` writes the row's first
+    four slots inline (one 32-byte store; slots past the string's interior ports are never read)
+    and loops only past four: the dashpot scene reads 0.4 µs faster, the fallback 0.3 µs (18.55 →
+    18.29).
+- **Equivalence.** Same arithmetic, same lanes and order everywhere: a piano-scale check (the real
+  strings in a layout on a two-axis board, dampers with hammer and damper ports, engagement
+  changes at ticks and at note-on samples, hammer-port efforts; layout and per-bank paths, float
+  and double, audited or not, flush-to-zero on and off) gives the same digest of every mode state,
+  port flow and boundary at c478d06 as at 8bdf4f3, 54adfc1 and 137a054 (16 of 16 each). The
+  two-port kernels compile to the instructions they had.
+- **Tests** (at 137a054: ctest 300/300 in the dev preset, 298/298 in the double preset; pytest 530
+  passed and 2 skipped; the asan preset (address and undefined) passes test_dampers_layout,
+  test_dampers, test_dampers_rt, test_dampers_review_r3, test_string_layout, test_cluster and
+  test_host_updates with no sanitizer report; the pinned clang-format is clean):
+  - `test_dampers_layout` (new): 158 piano strings (every third key, unisons, both polarizations,
+    24 modes; damped, damper-only and undamped strings in four runs) on a board, 592 engaged-to-
+    lifted and 586 lifted-to-engaged changes at ticks and at note-on samples, every damper lifted
+    for 800 samples (runs with no engaged dashpot), hammer efforts off the tick grid, audited steps
+    between unaudited ones: strings in arenas, in a layout with the runs off, and in a layout with
+    the runs on, bit-identical in every mode state, port flow, boundary state, R0 and audit sum over
+    3200 steps, float and double; the same under flush-to-zero (no difference, not even a sign of
+    zero). A layout string's dashpot record lives in the layout, neighbouring records are adjacent,
+    and an init resets it. Two mutants fail it (the engaged check skipping c <= 0.5; the efforts'
+    pre-pass skipping a run's last string; the first also fails round 3's layout probe).
+  - `test_dampers`: T3 across engagement changes (6.8e-16 over 15 360 audited steps, 244 tick
+    updates, 3 lifts at note-on samples) and block-size invariance (blocks of 1, 7, 32, 128, 1024
+    and a mixed split) now also on one layout run of MiniPiano's strings (damped, lifted, and 96
+    without a damper, all three-port), bit-identical to the per-bank strings. T5 (`test_dampers_rt`)
+    covers the layout run's new paths (0 allocations). The layout's own equivalence tests
+    (`test_string_layout`: random and mixed scenes with one to four ports, non-finite efforts,
+    asleep segments, flush-to-zero) now run the fused three-port pass and pass unchanged.
+- **Benchmarks** (release, M2 Pro, interleaved rounds; min / median, µs per sample unless stated).
+  Each step against the one before, 8 rounds each: c478d06 → 8bdf4f3 → 54adfc1 (load 4.3-9.4),
+  and 54adfc1 → 137a054 with c478d06 again (load 5.0-8.2):
+
+  | benchmark | c478d06 | three-port kernel | dashpot records | effort rows (now) |
+  | --- | --- | --- | --- | --- |
+  | BM_DamperTypical/0 (dashpot) | 36.56 / 37.44 | 24.17 / 25.00 | 22.56 / 23.32 | 22.09 / 22.73 |
+  | BM_DamperTypical/1 (per-mode loss) | 18.82 / 19.14 | 18.62 / 19.17 | 18.54 / 18.93 | 18.29 / 18.68 |
+  | BM_DamperTypical/2 (all lifted) | 33.39 / 34.06 | 20.42 / 20.78 | 20.35 / 20.71 | 19.93 / 20.51 |
+  | BM_DamperTypical/3 (hybrid) | 31.59 / 32.09 | 21.74 / 22.44 | 20.94 / 21.40 | 20.37 / 21.08 |
+  | BM_DamperStrings/0 (no damper port) | 15.79 / 15.96 | 15.74 / 15.99 | 16.13 / 16.59 | 16.12 / 16.39 |
+  | BM_DamperStrings/1 (lifted) | 29.68 / 30.39 | 17.91 / 18.41 | 18.46 / 18.77 | 17.52 / 17.87 |
+  | BM_DamperStrings/2 (engaged) | 33.51 / 34.44 | 22.49 / 22.88 | 20.29 / 20.39 | 19.72 / 20.44 |
+  | BM_DamperRelease/0 (µs per event) | 22.51 / 23.08 | 22.23 / 23.04 | 23.09 / 23.46 | 23.18 / 23.63 |
+  | BM_DamperRelease/1 (µs per event) | 131.1 / 133.7 | | 128.3 / 132.9 | 132.2 / 133.9 |
+  | BM_DamperRelease/2 (µs per event) | 45.15 / 46.38 | | 45.39 / 46.92 | 45.79 / 46.31 |
+  | BM_PianoScaleCluster<float>/230/48 | 15.44 / 15.83 | 15.50 / 15.74 | 15.74 / 16.11 | 15.46 / 15.77 |
+  | BM_PianoScaleTwoAxis<float>/230/48/1500 | 15.82 / 16.14 | 15.84 / 16.08 | 16.15 / 16.32 | 15.98 / 16.24 |
+  | BM_StringKey/1/0 (µs per 48 samples) | 9.42 / 9.55 | 8.98 / 9.27 | 9.25 / 9.40 | 9.07 / 9.22 |
+  | BM_StringKey/3/0 (µs per 48 samples) | 23.18 / 23.45 | 21.60 / 22.02 | 21.75 / 21.96 | 21.10 / 21.81 |
+  | BM_ModalBank<float>/96/3 (ns) | 74 / 76 | | 63 / 64 | 62 / 63 |
+
+  In the last run c478d06 read 36.86 / 37.55 (dashpot), 18.82 / 18.90 (fallback), 33.38 / 34.43
+  (pedal down), 31.55 / 32.32 (hybrid), 15.69 / 15.83 (PianoScaleCluster), 15.88 / 16.30
+  (PianoScaleTwoAxis): the summary table above is that run. BM_ModalBank<float>/96/4 is unchanged
+  (71 / 73 → 71 / 74 ns at the kernel commit). Between the kernel commit and the records, the runs
+  without a dashpot read 1-2% slower although they compile to the same instructions: the 8bdf4f3
+  build with only an unused block of the records' size carved at the same place in the layout
+  reads the same (aligned builds, 10 rounds: BM_PianoScaleCluster 15.96 → 16.29 with the block,
+  16.29 at 54adfc1; BM_PianoScaleTwoAxis 16.37 → 16.69, 16.72; BM_DamperStrings/0 16.26 → 16.62,
+  16.66), so it is where the arena puts the cluster's arrays after the layout; the effort rows'
+  clearing then won it back. A pedal event (BM_DamperRelease/0) costs about 0.6 µs (3%) more than
+  at c478d06, 3.5% of a 32-sample tick.
+- **Open:**
+  - **The cost (your decision, Q3):** dashpot 22.1, per-mode loss 18.3, hybrid 20.4, pedal down
+    19.9 µs per sample (min), against 20.8 for a 48 kHz core. What is left of the gap (3.8 µs),
+    roughly, from `sample` profiles of the typical scene and the fallback's at 54adfc1: the damped
+    strings' free pass +1.9 µs (the engaged dashpots' free terms and the three-port hybrid terms),
+    the run's dashpot efforts 1.1 µs, the three-port kernels +0.6 µs (one more weight column and
+    three more multiply-adds per mode, inherent to a port), the rest small.
+  - Not done: running a lifted damper's string without its damper port (a two-port kernel with
+    four lanes, switched at ticks). The dynamics would stay exact (c = 0 adds exact zeros; the u sum
+    differs at most in the sign of a zero, which no nonzero result sees), but the damper port's
+    flows would go stale in runs while lifted (the per-bank path keeps them, the equivalence tests
+    read them), and the re-engaging tick would recompute them with a dot product in the kernel's
+    lane order. Estimated gain: a lifted damped string would cost what a two-port string does,
+    about 0.2 µs pedal up (46 lifted strings) and 1.5 µs pedal down (354).
+- **Renders:** none (no audio changes: the digests are c478d06's).
 
 ### Dampers: cluster.hpp clang-format clean, whole file (A3 review fix) — merged as 1c1b5e9
 
@@ -1151,7 +1298,7 @@ heard at two virtual mics.
   - `update_string_impedances` rebuilds the effective admittance after each update
     ($O(P^2)$ at piano scale); A2 makes it incremental before dampers use it every tick.
   - The drive high-pass order is this step's choice; the ADR fixes only $f_N$ and the
-    20 dB rule. ADR 8.2's DESIGN.md text changes (L71, L224) are not applied yet.
+    20 dB rule. ADR 8.2's DESIGN.md text changes (L71, L224) are applied (2026-12-06).
   - A test aid's surviving mutant: `host_min_pivot` keeping only the last block's minimum;
     run the two-host case in both orders.
 - **Renders** (`artifacts/m3-a1/`, WAV and spectrogram PNG): `c4_u1_rocking`,
@@ -2386,6 +2533,8 @@ below.
     that makes its scene converge would fail CI until a new failing scene is chosen.
     - **Decided:** the baseline comes from the M2 Pro and `scripts/ci_local.sh` enforces it;
       GitHub Actions only reports until a stable runner exists.
+    - DESIGN.md's T19 (L578) and CI benchmark job (L642) carry ADR-0002 7.3's text (applied
+      2026-12-06).
 19. **Limits chosen during the fixes.** Confirm these:
     - strike speeds up to 100 m/s (faster throws are refused), \|output_gain\| up to 1e6,
       fs up to 1e7 Hz
@@ -2409,6 +2558,33 @@ below.
     embeddable anywhere. Choose before the repository goes public.
     - **Decided:** the AGPLv3 everywhere (core, tools and plugins), as AGPL-3.0-or-later.
       The text is in LICENSE, from gnu.org (34 523 bytes).
+21. **The engine as an instrument-physics toolkit (noted 2026-12-06; ADR later).** The core is
+    generic under the piano (modal resonators, effort-flow ports, exact junction solves, energy
+    audits), so it can become a general instrument-physics engine and simulation tool: the core
+    in C++, instruments built and studied from Python. Missing today: a generic construction
+    API in pmcore (resonators from geometry or mode tables, any coupling between ports,
+    exciters, dampers and mics; validate, compile, run, inspect) and a graph format beyond the
+    fixed scene types, which M4's plan compiler was meant to provide. The user asked to note it
+    and write the ADR (a stated toolkit goal and the Python construction API) once the piano
+    works, not before.
+22. **The most accurate model and real time (decided 2026-12-06).** The physics roadmap
+    (artifacts/physics-roadmap/, its question 8; under review) estimates that the most accurate
+    body planned for M10 does not run in real time on the M2 Pro. That body is a
+    finite-element board with ports at the strings' landing points, at about 39-78 µs per
+    sample on 4 participants for the board alone, against a 20.8 µs period.
+    - **Decided:** compute offline whatever does not change while playing, and simulate live
+      whatever reacts to the player. Build the whole system first; once it is complete,
+      measurements and listening show what to optimize and which parts are optional because
+      they change the sound least, and those choices are made then, not before.
+    - **Performance stays a priority** (the user, the same day). The live, reactive parts are
+      built to run in real time. The optimization work (the parallel engine, SIMD, kernels,
+      exact algebraic reductions) goes on alongside the physics; it is never deferred. The
+      accurate model is not simplified to fit. A part that doesn't fit yet renders offline
+      (pmrender) while that work continues.
+    - In practice: the body's and the air's tables (finite elements, boundary elements, the
+      radiation transfers to each mic) are computed offline. The strings, hammers, dampers,
+      contacts and pedals run live, and so does the body's coupling at the bridge, because the
+      strings feel the board as they play.
 
 ---
 
