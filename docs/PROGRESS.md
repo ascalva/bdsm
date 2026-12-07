@@ -50,8 +50,9 @@ to the top of the audio band replaces the high-band elements and the FDN (ADR-00
 and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were
 answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy, and
 its question 12 the same day ("and i accept q12"), which accepted it. Decided 2026-12-07: the
-whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch
-is `m3/double`'s work, in progress). The board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
+whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch,
+`m3/double`, merged as 80610cb, and its benchmark baseline in double waits for a quiet machine,
+before P1). The board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
 follow-up. Decided 2026-12-07: Windows goes to the backlog (open question 24). GitHub CI was
 green on every job at 0306050. From bd14aaf to ab035f8 only its two Windows jobs failed (open
@@ -140,7 +141,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### The audio path in double: the switch (open question 23) — ready for review
+### The audio path in double: the switch (open question 23) — merged as 80610cb
 
 Branch `m3/double` from fbf823b: d79230c (the benchmarks on `pm::sample_t`), 41713ad (double
 the default, `PM_FLOAT` the float configuration), 6ded160 (pmcore's float and double classes,
@@ -148,10 +149,15 @@ pmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comm
 entry (0c49039); then the verification's findings on 0c49039: a79051e (T4's checks follow the
 count, not the type), 8bb3aa1 (the tests that hard-coded float run in double too), 96f5187
 (BM_ContactFallback's fallback shares, measured again) and this entry's update. Open question
-23 decided the whole audio path in double. DESIGN.md's float lines (L77, L523, L543, L633, L724)
-change through ADR-0003; this branch touches neither DESIGN.md nor the ADRs. Every core class
-was already a template on its sample type, so the default build is now the double instantiation
-that the old `double` preset built: no core code changed.
+23 decided the whole audio path in double. This branch touches neither DESIGN.md nor the ADRs:
+ADR-0003, accepted and merged as ab035f8 with the OKs of 160c4df, carries DESIGN.md's precision
+lines (L77, L523, L543, L634 and L726, which repeats CLAUDE.md's rule). Every core class was
+already a template on its sample type, so the default build is now the double instantiation that
+the old `double` preset built: no core code changed.
+
+Merged into `milestone/m3` as 80610cb. Its code is c938620's, since `milestone/m3` had changed
+only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest 536 passed and
+2 skipped; pmcore reports double.
 
 - **Build** (41713ad). `pm::sample_t` is double unless the CMake option `PM_FLOAT` is ON
   (`core/include/pm/config.hpp`; the option defines `PM_FLOAT=1` on `pm_core`). `PM_DOUBLE` is
@@ -327,31 +333,29 @@ suite running beside them, load 12-42):
 **What is left**
 
 - The string kernels written for double (explicit float64x2; the study's x1.69-1.72 on the
-  typical scene instead of a plain recompile's x2.06-2.10), in ADR-0003's SIMD layer, after A6
-  merges.
-- DESIGN.md's float lines, through ADR-0003.
-- The double benchmark baseline, on a quiet machine (above).
-- GitHub Actions has not run the branch (not pushed). Its renamed jobs are `float` and
-  `python-float`; if branch protection requires checks by name, `double-audits` and
-  `python-double` there become those.
+  typical scene instead of a plain recompile's x2.06-2.10), in ADR-0003's P5 (the SIMD layer,
+  double first; its 9.1 puts P5 after G3, alongside P3-P4).
+- The double benchmark baseline, on a quiet machine (above), before P1 (ADR-0003 13).
+- GitHub Actions runs the switch from the push of 80610cb. `main` has no branch protection (the
+  verification read GitHub's API), so the renamed jobs, `float` and `python-float`, replace no
+  required check.
 - The Cortex-M7 firmware smoke still instantiates `StringKey<float>` explicitly: the embedded
   target's precision is a per-target choice that the study left open (its section 6), not
   decided here. Its core builds with `sample_t` double now, which nothing in the firmware uses.
-- A6 (`m3/substep`, being integrated) is not on this branch. Its float-tolerance options are
-  moot for the default build (open question 23) and apply to the float configuration only.
+- A6 (`m3/substep`, in its final fixes) is not on this branch. Its float-tolerance options are
+  moot for the default build (open question 23) and apply to the float configuration only. When
+  it merges, its float-hard-coded benchmarks move to `pm::sample_t` and its tests run in double.
 - From the verification of 0c49039, not defects and not settled here:
   - The hosted sanitizers job (ubuntu-24.04, x86-64 without FMA, Debug ASan) now spends its T4
     time on 300 double scenes: 837-929 s here under load, against about 8 minutes for the whole
     T4 when the 300 were float. Its 60-minute timeout probably holds; GitHub has not timed it.
-  - windows-msvc (/W4 /WX) has never compiled the double instantiations of the tests on
-    `pm::sample_t`, nor 8bb3aa1's double twins (the old double preset ran on Linux clang only);
-    clang's `-Wimplicit-float-conversion` here is a proxy, and an MSVC-only warning such as
-    C4244 cannot be ruled out locally. CI's linux-gcc uses g++-14 (g++-16 here).
-  - The edge stays float, a question for ADR-0003: PM Piano offers hosts no double-precision
-    processing (the facade's I/O is float), the keys and the case write float outputs, and
-    pmrender rounds the double key's output to float32 before its float64 post-processing
-    (`--hq` decimation): about -150 dB, far below float against double's -98 dB. Whether "the
-    whole path in double" covers these buffers could be said there.
+  - windows-msvc had never compiled the double instantiations of the tests on `pm::sample_t`.
+    Moot since open question 24: Windows went to the backlog, with the C4244 that had failed
+    that job since bd14aaf. CI's linux-gcc uses g++-14 (g++-16 here).
+  - The edge stays float: PM Piano offers hosts no double-precision processing (the facade's
+    I/O is float), the keys and the case write float outputs, and pmrender rounds the double
+    key's output to float32 before its float64 post-processing (`--hq` decimation): about
+    -150 dB, far below float against double's -98 dB. Asked as open question 25.
   - The double kernels' cliff: ModalBank<pm::sample_t>/96/3 and /96/4 cost x3.3-3.8 in double
     against x1.7 for /96/2 (the study's spilled partial sums), /4096/2 x3.0: the double kernels
     of ADR-0003's SIMD layer should look there first.
@@ -3239,6 +3243,10 @@ below.
       hash per table in every build, the float configuration reading the same files, and no
       float32 values reaching the double path's coupling weights. The DESIGN.md lines named
       above carry ADR-0003 9.4's text as approved.
+    - **Status:** ADR-0003 carries the DESIGN.md text (ab035f8, 160c4df), and the switch merged
+      as 80610cb. Still to come: the benchmark baseline in double, on a quiet machine before P1,
+      and the string kernels written for double (ADR-0003's P5). Open question 25 asks whether
+      the output buffers are part of the path.
 
 24. **Windows (decided 2026-12-07).** The user: "forget about windows builds, i will never be
     running this from windows (it can be in the backlog for maybe future work)".
@@ -3261,6 +3269,19 @@ below.
     - The backlog item, if Windows comes back: the two jobs as ci.yml had them at 80610cb, the
       C4244 above, a first MSVC build of the double instantiations, and ADR-0003's Windows
       items.
+
+25. **The audio path's edge (asked 2026-12-07).** Since the switch (80610cb) the engine
+    computes in double, but its outputs are float: the keys and the case write float buffers,
+    pmcore returns float32 arrays, pmrender rounds a key's output to float32 before its float64
+    `--hq` decimation, and the facade, the safety limiter and PM Piano's I/O are float (PM Piano
+    offers hosts no double-precision processing). The difference is about -150 dB.
+    - Proposal: the outputs are part of the path. The keys', the case's and the mics' outputs
+      in double, pmcore's arrays float64, pmrender in float64 until it writes the file, the
+      limiter in double; one rounding where the audio leaves the engine (a host's float buffer,
+      or the file's sample format); and PM Piano accepts double buffers from hosts that offer
+      them. It lands with the steps that build those parts: A5's piano writes double outputs
+      from the start, A7 moves the keys' and the case's outputs with pmcore and pmrender, and
+      A9 the facade and the plugin.
 
 ---
 
