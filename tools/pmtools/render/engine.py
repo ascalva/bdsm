@@ -147,6 +147,15 @@ def unplayed_notes(scene: dict, events: Iterable[SceneEvent]) -> list[SceneEvent
     ]
 
 
+def key_class(pmcore: Any, precision: str | None) -> Any:
+    """The pmcore key class for a string_key scene's precision: StringKeyF for "float",
+    StringKeyD for "double", and without one pmcore's audio-path key (StringKey: double, or
+    float when pmcore is the float configuration)."""
+    if precision is None:
+        return pmcore.StringKey
+    return {"float": pmcore.StringKeyF, "double": pmcore.StringKeyD}[precision]
+
+
 TELEMETRY_CHANNELS = (
     "force",
     "compression",
@@ -166,7 +175,7 @@ def _render_string_key(
 
     assembly = scene["assembly"]
     spec = build_string_key_spec(assembly, fs)
-    key_cls = pmcore.StringKeyD if assembly.get("precision") == "double" else pmcore.StringKey
+    key_cls = key_class(pmcore, assembly.get("precision"))
     try:
         key = key_cls(spec)
     except (ValueError, RuntimeError) as e:  # a field out of range, or init failed

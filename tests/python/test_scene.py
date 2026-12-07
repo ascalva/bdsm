@@ -72,7 +72,7 @@ def test_unison_default_is_the_one_the_engine_uses() -> None:
     assert spec.unison == S.UNISON_DEFAULT
 
 
-@pytest.mark.parametrize("key_cls", ["StringKey", "StringKeyD"])
+@pytest.mark.parametrize("key_cls", ["StringKeyF", "StringKeyD"])
 def test_strike_speed_limit_is_the_one_the_key_takes(key_cls: str) -> None:
     """SPEED_MAX_MPS (and the schema's maximum) is HammerSpec::kMaxSpeedMps: a scene strike
     the validators pass is one the key takes."""

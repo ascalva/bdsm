@@ -20,7 +20,7 @@ import pytest
 import pmcore
 
 FS = 48000.0
-KEYS = (pmcore.StringKey, pmcore.StringKeyD)
+KEYS = (pmcore.StringKeyF, pmcore.StringKeyD)
 
 
 def c4_spec(unison: int = 1):
@@ -82,7 +82,7 @@ def test_huge_unison_is_rejected_before_any_read(unison: int) -> None:
         "import pmcore\n"
         "s = pmcore.default_piano_key(60, 48000.0)\n"
         f"s.unison = {unison}\n"
-        "for cls in (pmcore.StringKey, pmcore.StringKeyD):\n"
+        "for cls in (pmcore.StringKeyF, pmcore.StringKeyD):\n"
         "    try:\n"
         "        cls(s)\n"
         "    except ValueError as e:\n"

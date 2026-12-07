@@ -207,7 +207,7 @@ def test_fdn_gain_is_built_with_the_gil() -> None:
     code = (
         "import pmcore\n"
         "s = pmcore.default_bridge_key(60, 48000.0)\n"
-        "for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):\n"
+        "for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):\n"
         "    print(repr(cls(s).fdn_gain))\n"
         "    print(repr(cls(s, board='synthetic', output='volume').fdn_gain))\n"
     )
@@ -241,7 +241,7 @@ def test_a_board_without_mics_refuses_the_mics_output() -> None:
     exact zeros while the 32-line network ran. Such a key is refused, naming the output; the
     volume proxy builds and sounds."""
     spec = pmcore.default_bridge_key(60, FS)
-    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+    for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
         with pytest.raises(ValueError, match="output"):
             cls(spec, board="synthetic")
         key = cls(spec, board="synthetic", output="volume")
@@ -259,7 +259,7 @@ def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
     (ValueError), and builds without it (fdn=False)."""
     b = pmcore.board_standin(pmcore.default_board_standin())
     for fs, spread in ((22050.0, 0.58), (24000.0, 0.55), (32000.0, 0.5), (48000.0, 0.5)):
-        for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+        for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
             key = cls(pmcore.default_bridge_key(60, fs))
             assert key.fdn_lines == 32
             assert key.fdn_length_spread == pytest.approx(spread, abs=1e-12)
@@ -269,7 +269,7 @@ def test_the_default_key_builds_at_22_and_24_khz_or_names_the_network() -> None:
             assert key.fdn_energy > 0.0
     spec = pmcore.default_bridge_key(60, 16000.0)
     assert round(b["modal_density_per_hz"] * 16000.0) == 2588
-    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+    for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
         with pytest.raises(ValueError, match=r"fdn is out of range.*2588 samples.*fdn=False"):
             cls(spec)
         key = cls(spec, fdn=False)
@@ -287,7 +287,7 @@ def test_the_mics_output_has_its_own_gain() -> None:
     own mic's radiation plus its FDN part. The volume proxy keeps output_gain."""
     spec = pmcore.default_bridge_key(60, FS)
     n = int(0.3 * FS)
-    for cls in (pmcore.BridgeKey, pmcore.BridgeKeyD):
+    for cls in (pmcore.BridgeKeyF, pmcore.BridgeKeyD):
         key = cls(spec)
         g = key.mic_gain_per_pa
         assert g == 0.36
