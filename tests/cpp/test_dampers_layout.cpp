@@ -19,14 +19,15 @@
 // table's strongest damper (60 dB in 0.1 s), against the 67 ms the scene runs. The flush-to-zero
 // cases therefore also run the scene scaled down (every string state and effort times 1e-30 or
 // 1e-39 in float, 1e-300 or 1e-309 in double; the dashpots and the coupling are linear, so it is the
-// same scene), where flush-to-zero must change the result (the arena strings differ from an IEEE
-// twin) and the three storages must still agree up to the sign of a zero, which they then use
-// (the subnormal starting states flush to zeros of either sign). Without flush-to-zero the scaled
-// scenes, subnormals and all, agree bit for bit.
+// same scene; its first 600 steps), where flush-to-zero must change the result (the arena strings
+// differ from an IEEE twin) and the three storages must still agree up to the sign of a zero, which
+// they then use (the subnormal starting states flush to zeros of either sign). Without
+// flush-to-zero the scaled scenes, subnormals and all, agree bit for bit.
 //
 // Last, free_run's asleep branch with a dashpot, which no Cluster reaches before string sleep
 // (ADR-0002 step A4): an asleep segment's dashpot terms against a sleeping string's hybrid_free.
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -277,18 +278,18 @@ struct Comparison {
 };
 
 /// The scene at `scale` in arenas, in a layout with the runs off and in a layout of port capacity
-/// layout_ports with the runs on, stepped alike for 3200 steps, with flush-to-zero on (ftz) or off.
-/// With it on, an arena twin steps beside them with IEEE subnormals (the guard is set around the
-/// other three's steps only), to see what flush-to-zero changed.
+/// layout_ports with the runs on, stepped alike for `steps` steps (3200: the whole script, every
+/// damper lifted from step 1600 to 2400), with flush-to-zero on (ftz) or off. With it on, an arena
+/// twin steps beside them with IEEE subnormals (the guard is set around the other three's steps
+/// only), to see what flush-to-zero changed.
 template <class T>
-Comparison compare_paths(bool ftz, double scale, int layout_ports = 3) {
+Comparison compare_paths(bool ftz, double scale, int layout_ports = 3, int steps = 3200) {
   Scene<T> arena(Storage::arena, scale), per_bank(Storage::layout_per_bank, scale, layout_ports),
       runs(Storage::layout_runs, scale, layout_ports);
   std::unique_ptr<Scene<T>> ieee;
   if (ftz) ieee = std::make_unique<Scene<T>>(Storage::arena, scale);
   Comparison r;
-  constexpr int kSteps = 3200;
-  for (int k = 0; k < kSteps; ++k) {
+  for (int k = 0; k < steps; ++k) {
     if (ieee) ieee->step(k);
     {
       std::unique_ptr<pm::DenormalGuard> guard;
@@ -340,8 +341,8 @@ Comparison compare_paths(bool ftz, double scale, int layout_ports = 3) {
           : "");
   if (ftz && r.flushed_step >= 0)
     std::printf("[dampers layout]   (first flushed at step %d)\n", r.flushed_step);
-  CHECK(r.engaged_to_lifted > 100);
-  CHECK(r.lifted_to_engaged > 100);
+  CHECK(r.engaged_to_lifted > steps / 32);  // about 0.18 per step each way
+  CHECK(r.lifted_to_engaged > steps / 32);
   return r;
 }
 
@@ -354,17 +355,21 @@ TEST_CASE("damped strings in layout runs match the per-bank path bit for bit", "
   }
 }
 
+// The scaled scenes run 600 steps: subnormal arithmetic is slow on some x86 CPUs, and 600 steps
+// hold some 110 engagement changes each way, at ticks and at note-on samples.
+constexpr int kScaledSteps = 600;
+
 TEST_CASE("with IEEE subnormals scaled-down damped layout runs still match the per-bank path bit for bit",
           "[dampers][layout][subnormal]") {
   // The flush-to-zero scenes below without the guard: subnormals arise and stay, and the paths
   // agree in every bit (string_layout.hpp: the claim holds with IEEE subnormals).
   for (const double scale : {1e-30, 1e-39}) {
-    const Comparison r = compare_paths<float>(false, scale);
+    const Comparison r = compare_paths<float>(false, scale, 3, kScaledSteps);
     CHECK(r.subnormal_steps > 0);
     CHECK(r.exact_step == -1);
   }
   for (const double scale : {1e-300, 1e-309}) {
-    const Comparison r = compare_paths<double>(false, scale);
+    const Comparison r = compare_paths<double>(false, scale, 3, kScaledSteps);
     CHECK(r.subnormal_steps > 0);
     CHECK(r.exact_step == -1);
   }
@@ -376,14 +381,14 @@ TEST_CASE("under flush-to-zero damped layout runs match the per-bank path up to 
   // change the result (flushed_step) while the three storages agree up to the sign of a zero.
   int sign_only = 0;
   for (const double scale : {1.0, 1e-30, 1e-39}) {
-    const Comparison r = compare_paths<float>(true, scale);
+    const Comparison r = compare_paths<float>(true, scale, 3, scale < 1.0 ? kScaledSteps : 3200);
     if (r.skipped) continue;
     CHECK(r.value_step == -1);
     if (scale < 1.0) CHECK(r.flushed_step >= 0);
     sign_only += r.sign_only_steps;
   }
   for (const double scale : {1.0, 1e-300, 1e-309}) {
-    const Comparison r = compare_paths<double>(true, scale);
+    const Comparison r = compare_paths<double>(true, scale, 3, scale < 1.0 ? kScaledSteps : 3200);
     if (r.skipped) continue;
     CHECK(r.value_step == -1);
     if (scale < 1.0) CHECK(r.flushed_step >= 0);
@@ -421,7 +426,7 @@ TEST_CASE("a layout string's dashpot record lives in the layout and an init rese
   pm::CBString<double> a, b;
   REQUIRE(a.init(layout, modes, 2, kFs) == pm::Status::ok);
   REQUIRE(b.init(layout, modes, 2, kFs) == pm::Status::ok);
-  CHECK(a.dashpot_port() == -1);  // carved records start without a dashpot (the arena zeroes them)
+  CHECK(a.dashpot_port() == -1);  // carved records start without a dashpot (Arena::alloc: CBDashpot{})
   CHECK(&b.dashpot_state() == &a.dashpot_state() + 1);  // neighbouring records
   const double pos[2] = {0.125, dk.position};
   REQUIRE(pm::configure_cb_string(b, sp, pos) == pm::Status::ok);

@@ -38,6 +38,7 @@
 //       counted (failed_commits) and not repeated.
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <span>
