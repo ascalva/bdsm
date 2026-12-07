@@ -543,7 +543,8 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
+                                     [[maybe_unused]] bool& booked) noexcept PM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   double dy[SubstepGroup<T>::kMaxStrings][SubstepString<T>::kMaxPorts] = {};
@@ -620,12 +621,20 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v) noexce
   }
   f.sample_time_ += K;
   f.tick_ = (f.tick_ + K) % kControlPeriod;
-  if constexpr (Audit) audit_.dissipated += diss;
+  if constexpr (Audit) {
+    audit_.dissipated += diss;
+    if (g.n_con_ > 0) {  // its contacts stay open: each does no work
+      audit_.contact_actual_dissipated_min =
+          booked ? std::fmin(audit_.contact_actual_dissipated_min, 0.0) : 0.0;
+      booked = true;
+    }
+  }
 }
 
 template <class T>
 template <bool Audit>
-void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v) noexcept PM_NONBLOCKING {
+void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
+                                       [[maybe_unused]] bool& booked) noexcept PM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   const int K = g.K_;
   double dv[SubstepGroup<T>::kMaxStrings];
@@ -692,8 +701,10 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v) noex
     audit_.dissipated += diss + g.bank_diss_ + cdiss;
     audit_.contact_dissipated += cdiss;
     audit_.contact_actual_dissipated += cact;
+    // The least over every contact of the step: the host-rate ones (apply_phase) and each group's.
     audit_.contact_actual_dissipated_min =
-        n_contacts_ > 0 ? std::fmin(audit_.contact_actual_dissipated_min, cmin) : cmin;
+        booked ? std::fmin(audit_.contact_actual_dissipated_min, cmin) : cmin;
+    booked = true;
     audit_.gross_work += g.gross_;
   }
 }
@@ -702,6 +713,7 @@ template <class T>
 template <bool Audit>
 void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING {
   bool failed = false;
+  bool booked = n_contacts_ > 0;  // apply_phase booked the host-rate contacts' least work
   double v[SubstepGroup<T>::kMaxStrings];
   for (int gi = 0; gi < n_groups_; ++gi) {
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
@@ -711,7 +723,7 @@ void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING
       v[k] = 0.5 * (strings_[static_cast<std::size_t>(st.outer)].vb0 + st.slow.v_b);
     }
     if (g.active_) {
-      substep_active_commit<Audit>(g, v);
+      substep_active_commit<Audit>(g, v, booked);
       g.failed_ = !g.accepted_;
       ++g.active_steps_;
       if (g.runs_ > g.max_runs_) g.max_runs_ = g.runs_;
@@ -720,7 +732,7 @@ void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING
         failed = true;
       }
     } else {
-      substep_idle_commit<Audit>(g, v);
+      substep_idle_commit<Audit>(g, v, booked);
       ++g.idle_steps_;
     }
     for (int k = 0; k < g.n_str_; ++k) {

@@ -78,7 +78,8 @@ struct ClusterAudit {
   /// applied force F: the passivity measure, valid whether or not the solve converged.
   double contact_actual_dissipated = 0.0;
   /// The smallest per-contact F (d+ - d) - (V(d+) - V(d)) of the step (0 without contacts):
-  /// >= 0 up to the solve's residual for passive contacts.
+  /// >= 0 up to the solve's residual for passive contacts. A sub-stepped group's contacts count
+  /// once per sub-step, an idle group's with 0 (they stay open).
   double contact_actual_dissipated_min = 0.0;
   double gross_work = 0.0;  ///< sum over ports of T |e| |f|: normalizes the balance error
   /// max |f_end - (phi + Yeff e)| / max(|f_end|, |phi|) over solver ports: the solve's
@@ -3271,10 +3272,11 @@ class Cluster {
                                       const double* v) const noexcept PM_NONBLOCKING;
   void substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   void substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
+  // booked: the audit's least contact work already holds a contact of this step (substep_commit).
   template <bool Audit>
-  void substep_idle_commit(SubstepGroup<T>& g, const double* v) noexcept PM_NONBLOCKING;
+  void substep_idle_commit(SubstepGroup<T>& g, const double* v, bool& booked) noexcept PM_NONBLOCKING;
   template <bool Audit>
-  void substep_active_commit(SubstepGroup<T>& g, const double* v) noexcept PM_NONBLOCKING;
+  void substep_active_commit(SubstepGroup<T>& g, const double* v, bool& booked) noexcept PM_NONBLOCKING;
   void recompute_r0h() noexcept PM_NONBLOCKING;
 };
 
