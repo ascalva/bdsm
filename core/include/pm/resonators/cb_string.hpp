@@ -199,8 +199,10 @@ class CBString {
   // ---------------------------------------------------------------- dashpot (header comment)
 
   /// Put the dashpot on interior port d (-1: none), with c = 0. Configuration: call prepare()
-  /// afterwards (a Cluster's prepare() does). invalid_argument, changing nothing, unless
-  /// initialized() and -1 <= d < interior_ports().
+  /// afterwards (a Cluster's prepare() does). A Cluster holding the string keeps its view of the
+  /// dashpot until that prepare() or the string's next commit (its StringSlot::dash_port): the
+  /// terms stay on the port it synced, now with the record's zero coefficients. invalid_argument,
+  /// changing nothing, unless initialized() and -1 <= d < interior_ports().
   Status set_dashpot_port(int d) noexcept {
     if (!initialized() || d < -1 || d >= pi_) return Status::invalid_argument;
     *dash_ = CBDashpot{};
@@ -212,8 +214,13 @@ class CBString {
   /// Y from the prepared constants (O(interior ports); the bank is not touched). On a string in
   /// a Cluster this is a change of its step constants: make it in the commit hook of
   /// Cluster::stage_string_update, so that the cluster reads the new Z and refreshes the host
-  /// row and solver blocks at the same update (ADR-0002 3.7). invalid_argument, changing
-  /// nothing, without a dashpot port or for a bad c; not_ready unless the bank is prepared.
+  /// row and solver blocks at the same update (ADR-0002 3.7). Made outside the hook, it reaches
+  /// the cluster in parts: the string's own step and the dashpot terms' coefficients at once, its
+  /// host row and solver blocks at the next update that recomputes them (another string's commit
+  /// on its host row or block, refresh_hosts()), and whether the terms run (an engagement or a
+  /// lift) at the string's next commit or prepare() (Cluster's StringSlot::dash_port); until then
+  /// the parts can disagree. invalid_argument, changing nothing, without a dashpot port or for a
+  /// bad c; not_ready unless the bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;

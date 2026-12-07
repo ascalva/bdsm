@@ -536,6 +536,9 @@ class Cluster {
   }
 
   /// The commit hook of stage_string_update and its context (nullptr: none). Not reset by init.
+  /// One per cluster: a call replaces the hook, and the commits of the client that installed the
+  /// one before stop running, unnoticed (a DamperDriver's attach() installs its own and relies on
+  /// keeping it). Two clients need a dispatcher.
   void set_string_commit_hook(StringCommitFn fn, void* ctx) noexcept {
     commit_fn_ = fn;
     commit_ctx_ = ctx;
@@ -558,7 +561,10 @@ class Cluster {
   /// and the active ones (in contact, or with a force at the last step) their row; every other
   /// entry is evaluated on demand until its contact can close (contact_b). Nothing O(ports^2) or
   /// O(contacts^2) runs (refresh_solver_blocks). Each commit also takes the string's dashpot into
-  /// the step as the string now has it (string_dashpot_engaged), a value's as well as a hook's.
+  /// the step as the string now has it (string_dashpot_engaged), a value's as well as a hook's. A
+  /// string the update does not commit keeps its dashpot view, though a host row the update
+  /// recomputes reads every member's current Z and a refactor every string's current G and Y
+  /// (StringSlot::dash_port).
   /// step() calls it at each control tick with strings staged; call it yourself for a change at
   /// an event sample (B5: the note-on lift). With Audit, the commit's stored-energy change is
   /// measured (last_host_update().parametric_work). Returns ok (also with nothing staged);
@@ -619,7 +625,10 @@ class Cluster {
   /// from the strings' current Z, Y_H from the host banks' current Y0 (a host bank whose modes
   /// or weights changed is prepared first, as prepare() does), M Y_H by the block factor; then
   /// the junction factor and the contact matrices. Strings are not re-prepared, no boundary
-  /// moves, and staged strings stay staged. The service does this itself after a host bank's
+  /// moves, and staged strings stay staged. No string is committed, so no dashpot view changes
+  /// (StringSlot::dash_port): the strings' current Z, G and Y enter the blocks, but a dashpot
+  /// engaged or lifted outside the commit hook still waits for the string's own commit
+  /// (update_string_impedances) or prepare(). The service does this itself after a host bank's
   /// table changed. Returns not_ready unless prepared(); a failure leaves the cluster
   /// unprepared. Allocation-free.
   Status refresh_hosts() noexcept {
@@ -999,12 +1008,19 @@ class Cluster {
     int hidx = -1;  // index into host_port_list_ (global), -1 if unattached
     // The port of the string's dashpot as the step sees it, -1 for none: the step's one source
     // for whether the dashpot runs and where (its free terms, a run's and the per-bank path's,
-    // its effort, the audit, and the run's gate RunSlot::engaged). The port while the dashpot is
-    // engaged (CBString: c > 0), else -1; set by prepare() and by each host update that commits
-    // the string, through its hook or as a value (sync_dashpot, with the DashSlot), the points at
-    // which the cluster takes a string's new constants. A c or a port changed outside the commit
-    // hook is seen by the step at the string's next commit or prepare(), by its free terms and its
-    // effort at once: they cannot disagree. (In the slot's padding after hidx: no array moves.)
+    // its effort, the audit, and the run's gate RunSlot::engaged); no step reads the record's
+    // port. The port while the dashpot is engaged (CBString: c > 0), else -1; set only by
+    // prepare() and by each host update that commits the string, through its hook or as a value
+    // (sync_dashpot, with the DashSlot). An engagement or a port changed outside the commit hook
+    // (CBString::set_dashpot asks for the hook) reaches the step only at the string's next commit
+    // or prepare(), its free terms, its effort and the audit at once: they cannot disagree.
+    // Nothing else of the string waits for that: the terms' coefficients (g, G_d, c) are the
+    // record's at every step, the string's own step reads its live Z' and G', and the cluster
+    // reads its live constants wherever it recomputes something from them, committed or not: Z'
+    // in a host row (row_impedance sums every member's, at a commit of any string on the row;
+    // build_hosts, at refresh_hosts() or any rebuild of every block), G' and Y' in an entry of the
+    // effective admittance (Yc: the junction factor and the contact matrices when rebuilt, a
+    // contact entry evaluated on demand). (In the slot's padding after hidx: no array moves.)
     int dash_port = -1;
     double reaction = 0.0;
     double vb0 = 0.0;  // boundary velocity at the start of the step

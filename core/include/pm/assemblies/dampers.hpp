@@ -83,7 +83,14 @@ Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, cons
 /// Drives the dashpots of a Cluster's strings from the control layer's damper engagement (see
 /// the header comment). Damper d acts on the strings added with add_string(d, ...); engagement e
 /// in [0, 1] (0 lifted, 1 resting) gives each of them c = e c_full. The driver owns the cluster's
-/// commit hook while attached.
+/// commit hook while attached, and its bounds hold only while the hook is its own: a change of
+/// engagement costs one host update, a string that cannot take its c none (blocked), and a
+/// commit failing at its tick that one (set_engagement). The cluster has one hook: another
+/// client's installed after attach() (Cluster::set_string_commit_hook replaces it), or the hook
+/// cleared, voids them unnoticed. The driver's commits then never run and its changed strings
+/// never settle: each frame stages them again and each control tick spends a host update on
+/// them, for as long as frames come, and neither commits(), failed_commits() nor blocked()
+/// shows it. That is outside the driver's contract: two clients of the hook need a dispatcher.
 ///
 /// Real time: init and add_string run off the audio thread; on_tick, set_engagement, lift_now
 /// and the hook are allocation-free and PM_NONBLOCKING.
@@ -163,7 +170,8 @@ class DamperDriver {
     return Status::ok;
   }
 
-  /// Install the commit hook on the cluster (it replaces any other hook).
+  /// Install the commit hook on the cluster (it replaces any other hook). It must stay the
+  /// cluster's hook while the driver runs (the class comment says what happens otherwise).
   void attach() noexcept { cluster_->set_string_commit_hook(&DamperDriver::commit, this); }
 
   /// Tier B (ADR-0002 Q3): take a control frame's engagements. Each damper whose engagement
@@ -181,8 +189,9 @@ class DamperDriver {
 
   /// Stage damper d's engagement e (clamped into [0, 1]) for the next host update: c = e c_full
   /// for each of its strings whose applied c differs from it. A damper last set to e runs again
-  /// only while one of its strings has not taken its c (the commit hook sets applied = target):
-  /// those are staged again (staging is idempotent: a hook staged twice runs once). A string whose
+  /// only while one of its strings has not taken its c (the driver's commit hook sets applied =
+  /// target; with another hook installed nothing does: the class comment): those are staged
+  /// again (staging is idempotent: a hook staged twice runs once). A string whose
   /// dashpot cannot take a c now (CBString::set_dashpot would refuse it: no dashpot port, the port
   /// removed after add_string, or a bank that is not prepared) is not staged, since its commit
   /// would fail at every tick and cost a host update each time: it stays unsettled and is

@@ -412,8 +412,9 @@ struct FreeTermsTrace {
 template <class T>
 void engaged_outside_the_hook(Storage storage) {
   // x engages string 1's dashpot outside the commit hook at step 100 (CBString::set_dashpot on a
-  // string of a prepared cluster: its Z', G' and g change at once, which the cluster takes at the
-  // string's next commit); y does not. Both stage the same engagement through the hook at step
+  // string of a prepared cluster: its Z', G' and g change at once, and the cluster reads them
+  // wherever it uses them, but its view of the dashpot only at the string's next commit:
+  // StringSlot::dash_port); y does not. Both stage the same engagement through the hook at step
   // 200, committed at the tick of step 224. With one view of the dashpot, x's step runs neither
   // the free terms nor the effort of string 1 until that commit, so x and y agree bit for bit at
   // every step (the string is unattached: Z' and G' reach nothing). Before the fix x's free terms
