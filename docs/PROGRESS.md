@@ -2575,9 +2575,12 @@ below.
     - **Decided:** compute offline whatever does not change while playing, and simulate live
       whatever reacts to the player. Build the whole system first; once it is complete,
       measurements and listening show what to optimize and which parts are optional because
-      they change the sound least, and those choices are made then, not before. Real time on
-      the M2 Pro is not a precondition for the accurate model; until it fits, the full model
-      renders offline (pmrender).
+      they change the sound least, and those choices are made then, not before.
+    - **Performance stays a priority** (the user, the same day). The live, reactive parts are
+      built to run in real time. The optimization work (the parallel engine, SIMD, kernels,
+      exact algebraic reductions) goes on alongside the physics; it is never deferred. The
+      accurate model is not simplified to fit. A part that doesn't fit yet renders offline
+      (pmrender) while that work continues.
     - In practice: the body's and the air's tables (finite elements, boundary elements, the
       radiation transfers to each mic) are computed offline. The strings, hammers, dampers,
       contacts and pedals run live, and so does the body's coupling at the bridge, because the
