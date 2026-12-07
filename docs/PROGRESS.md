@@ -99,6 +99,12 @@ merged in at ab035f8.
   describe 16 segments or today's board, L157, L185, L197, L529 (300 board and case modes) and
   L653, and L71 and L128, which name the soundboard's high-band elements as the synthetic
   elements (ADR-0005 proposes new text for both).
+- **The acceptance checked:** a check of the acceptance commit (6d13036) raised two issues
+  (both minor), both fixed (ADR-0004 13.14). The acceptance had reworded the bodies of Q1, Q3,
+  Q8 and Q10, though the ADR says each question keeps its text as asked; they read as you
+  approved them again (7892a90), and the answers carry what the rewording said. Its record of
+  the acceptance (13.13) now names risk 3 among the places it changed. DESIGN.md is unchanged:
+  the approved text applied to ab035f8's gives the amended file exactly.
 - Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
   no benchmark.
 
