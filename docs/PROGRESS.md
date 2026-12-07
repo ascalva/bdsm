@@ -62,6 +62,152 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### The audio path in double: the switch (open question 23) — ready for review
+
+Branch `m3/double` from fbf823b: d79230c (the benchmarks on `pm::sample_t`), 41713ad (double
+the default, `PM_FLOAT` the float configuration), 6ded160 (pmcore's float and double classes,
+pmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comments) and this
+entry. Open question 23 decided the whole audio path in double. DESIGN.md's float lines (L77,
+L523, L543, L633, L724) change through ADR-0003; this branch touches neither DESIGN.md nor the
+ADRs. Every core class was already a template on its sample type, so the default build is now
+the double instantiation that the old `double` preset built: no core code changed.
+
+- **Build** (41713ad). `pm::sample_t` is double unless the CMake option `PM_FLOAT` is ON
+  (`core/include/pm/config.hpp`; the option defines `PM_FLOAT=1` on `pm_core`). `PM_DOUBLE` is
+  gone. A tree configured before the switch keeps it in its cache, and CMake drops it there with
+  a status line, so the main checkout's `build/dev` reconfigures as double; an old command line
+  that passes `-DPM_DOUBLE=ON` builds double anyway (CMake warns that the variable is unused).
+  Presets: `dev`, `release` and every other preset build double; the `double` preset is now
+  `float` (`PM_FLOAT=ON`, benchmarks off as before). `pmcore.sample_type()` reports "double" by
+  default. README says so.
+- **CI** (41713ad). `.github/workflows/ci.yml`: `double-audits` became `float` (the float
+  preset's ctest) and `python-double` became `python-float` (pmcore with `PM_FLOAT` in
+  `build/venv-float`, checked to report "float", then `pytest -m "not slow"`); the `python` job
+  now checks that the default pmcore reports "double". `scripts/ci_local.sh`: the jobs `float`
+  and `python-float` replace `double` and `python-double`, in the default list too, and `python`
+  makes the same check. Every other job builds the default, double.
+- **Tests that assumed float** (41713ad).
+  - test_rt's sample-type case accepted either type; it requires double at compile time now
+    (float in the float configuration).
+  - T4 gave its full count to float, "the float audio path", and a tenth to double. The full
+    count (1000; 300 under ASan; 10 000 of each in fuzz-full, as before) now goes to the audio
+    path's type and a tenth to the other: double 1000 and float 100 by default, the reverse in
+    the float configuration. `PM_FUZZ_FLOAT_SCENES` joins `PM_FUZZ_DOUBLE_SCENES` as an
+    override, and the float case is "T4 stability fuzz, float".
+  - T1 ran double at 48 kHz only; it runs double at 44.1, 48 and 96 kHz, like float.
+  - No golden digests are committed (T20 is not built, and the suites compare runs with each
+    other, never with stored digests or renders), so none was re-baselined. No tolerance needed
+    a change: the old `double` preset already ran the whole suite in double.
+- **pmcore and pmrender** (6ded160). A double pmcore bound no float key, so a string_key
+  scene's `"precision": "float"` rendered in double through `StringKey`. Every build now binds
+  the float and the double classes, `StringKeyF`/`StringKeyD`, `BridgeKeyF`/`BridgeKeyD` and
+  `CaseNoiseF`/`CaseNoiseD`; `StringKey`, `BridgeKey` and `CaseNoise` are second names of the
+  audio path's (the D classes by default). pmrender maps "float" to `StringKeyF` and "double" to
+  `StringKeyD`; a scene without a precision renders in pmcore's type, as before. The piano
+  scene's precision defaults to "double" (it said "float"; `piano_scene.py` and both schema
+  copies). The Python tests that ran "the audio path and double" (`KEYS`, the bridge-key loops,
+  the strike-limit case) run float and double now, so the default pytest still covers float.
+  New checks: the F, D and plain classes in either build, a scene's precision picking its key
+  (float and double renders differ; the default equals the build's own type bit for bit), the
+  piano's default.
+- **Plugins**: no change. The engine facade's buffers are float, the hosts' format, so JUCE's
+  float buffers pass through `processBlock` to `Engine::process` as they are. StubPiano computes
+  in double (it always did) and rounds each output sample once, where it writes it; the limiter
+  works on those samples in place, its curve in double. Nothing is converted, allocated or
+  locked on the way; engine.hpp now says so, and an instrument on the core's banks (A5's piano)
+  writes its `sample_t` mics into the same buffers the same way.
+- **Benchmarks** (d79230c). The float-hard-coded benchmarks run on `pm::sample_t`: the study's
+  `bench_sample_t.diff`, and what it did not cover or predates (bench_dampers' scene, changed in
+  4f43a83; bench_host_updates; BM_FdnConfigure; BM_SimdDot). The `<double>` twins of BoardBank,
+  CaseBank, CaseImpact, ModalBank and FdnTail went, since with double the default they timed
+  `<pm::sample_t>` twice (124 benchmarks, from 131). Float stays explicit only at the host
+  boundary: BM_EngineStub and BM_SafetyLimiter (the facade's float buffers) and the keys' and the
+  case bank's float output buffers. check_counters.py follows the names; BM_ContactFallback in
+  double takes the fallback on 0.95 of its steps (1903 of each 2000-step episode; 1.0 in float),
+  above the check's 0.5. compare.py no longer compares two files whose contexts name different
+  sample types (pm_bench's `pm_sample_type`): the names say `pm::sample_t`, not the type.
+
+**Benchmarks: float default against double default** (release preset; before d79230c, after
+41713ad, the same 124 benchmarks; 8 interleaved rounds of the key ones at 1-minute load
+6.8-13.7, other workflows running; real time min / median, and the after/before ratio within
+each round, median [range]; `artifacts/m3-double/bench/`, with every benchmark over 4 rounds at
+load 5.9-42.5)
+
+| Benchmark | Float (before) | Double (after) | Ratio |
+| --- | --- | --- | --- |
+| BM_DamperTypical/0: the typical scene (88 keys, 468 strings with 18 300 modes, a 300-mode 32-row board), pedal up | 21.70 / 22.06 µs (the median: 106% of a core) | 45.77 / 47.22 µs (227%) | x2.14 [2.10-2.22] |
+| BM_DamperTypical/2: the same, pedal down | 19.57 / 20.29 µs | 43.24 / 45.85 µs | x2.25 [2.13-2.32] |
+| BM_DamperStrings/2: 460 strings, dashpots engaged | 19.37 / 20.31 µs | 38.83 / 40.48 µs | x1.97 [1.85-2.10] |
+| BM_PianoScaleCluster/230/48 | 15.35 / 15.81 µs | 26.52 / 27.30 µs | x1.75 [1.67-1.91] |
+| BM_PianoScaleTwoAxisWired/230/48/1 | 16.97 / 17.76 µs | 28.30 / 29.09 µs | x1.67 [1.57-1.79] |
+| BM_StringKey/3/0 (one 48-sample block) | 20.92 / 21.52 µs | 39.33 / 40.32 µs | x1.88 [1.78-2.03] |
+| BM_BridgeKey/0 (one 48-sample block) | 104.4 / 106.6 µs | 145.9 / 148.7 µs | x1.40 [1.36-1.49] |
+| BM_ModalBank/96/2 | 49.5 / 50.6 ns | 82.3 / 85.1 ns | x1.69 [1.28-1.84] |
+| BM_ModalBank/1024/2 | 409.6 / 422.8 ns | 744.1 / 769.3 ns | x1.83 [1.76-2.07] |
+| BM_JunctionCluster/16/300/48 | 1.653 / 1.699 µs | 2.360 / 2.431 µs | x1.43 [1.39-1.52] |
+| BM_CaseBank | 8.66 / 8.96 µs | 12.24 / 12.53 µs | x1.40 [1.35-1.57] |
+| BM_FdnTail/48000/0/32 | 9.58 / 9.89 µs | 8.93 / 9.27 µs | x0.95 [0.85-1.00] |
+| BM_ContactFallback | 25.12 / 25.63 µs | 24.92 / 25.72 µs | x1.01 [0.97-1.03] |
+| Paths the switch leaves alone: EngineStub/88, SafetyLimiter/1, ControlBlock/256, HostUpdateRows/32/32/2 | | | x1.00 each [0.95-1.13] |
+
+- The typical scene's x2.14 agrees with the precision study's plain recompile (x2.06-2.10 on its
+  harness). Over every benchmark (4 rounds) the ratios agree with these within a few percent.
+  The largest: the 3- and 4-port ModalBank kernels x3.5 and x3.8, and ModalBank/4096/2 x3.06.
+  Faster in double: the 32-line FDN at 48 kHz (x0.68-0.95) and the high-band drive (x0.86). The
+  string kernels written for double are what bring the typical scene to the study's
+  x1.69-1.72; they are not in this branch.
+- Float against double on the reference scenes (pmrender, `"precision"` set each way):
+  string_key_a0, c4 and c7 differ by 5.1e-6, 6.2e-6 and 2.3e-6 of the peak, RMS -98, -102 and
+  -98 dB relative to the signal.
+- **Baseline: not committed.** No `bench/baseline.json` existed before this branch (open question
+  18), and ADR-0002 7.2 has it made on a quiet machine with `--benchmark_repetitions=5`. This
+  machine was not quiet (load 5.9-42.5 from other workflows), so the gate stays as it was:
+  `scripts/ci_local.sh bench` compares nothing and passes with its warning. The numbers above
+  are the reference until a quiet run makes the double baseline.
+
+**Tests**
+
+| Test | Result |
+| --- | --- |
+| T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps |
+| T4, float, 100 scenes | 0 rejected, 0 non-finite, 0 violations, worst excess 1.3e-5 of the bound, 2.1 M active contact steps, banks up to 32 ports |
+| T1 at 44.1 / 48 / 96 kHz | double: worst 3.3e-9 / 4.3e-9 / 6.7e-9 cent, T60 error 3.1e-9 / 1.4e-9 / 1.2e-8 %; float: 5.1e-4 / 3.5e-4 / 4.9e-4 cent, 0.046 / 0.027 / 0.062 % (0.1 cent, 1%) |
+| ctest at d79230c (float default, the benchmarks moved) | 349/349 |
+| pytest at 41713ad (double, with fbf823b's bindings and Python tests) | 534 passed |
+
+Local CI, `scripts/ci_local.sh`'s commands with `-j 6` on every build and ctest, at 6ded160 (the
+C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-15):
+
+| Job | Result |
+| --- | --- |
+| apple (dev preset, double, -Werror) | pass: ctest 349/349 in 88 s, no warning |
+| gcc (Homebrew gcc 16, -Werror) | pass: ctest 349/349 |
+| asan (Homebrew clang 23, ASan + UBSan, Debug; T4 300 double and 30 float scenes) | pass: ctest 347/347 in 896 s, 837 of them in T4's double case |
+| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 and the double audio path's real-time cases included |
+| float (the float preset) | pass: ctest 347/347 |
+| python (default pmcore) | pass: sample type double; pytest 536 passed, 2 skipped (by design on Python 3.12); reference renders |
+| python-float (pmcore with `PM_FLOAT`) | pass: sample type float; pytest 536 passed, 2 skipped |
+| lint (clang-format, ruff, clang-tidy 23) | pass: the same 183 clang-tidy style warnings as at fbf823b (checks newer than CI's clang-tidy 18), 0 errors |
+| universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 349/349 (arm64); all 28 test binaries pass under Rosetta, where x86_64 has no FMA (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13); bench_counters passes on an x86_64 pm_bench too |
+| bench | pass, comparing nothing (no baseline: above) |
+| not run here | embedded-m7 (no arm-none-eabi-gcc), plugins and plugins-rtsan (no plugin file changed, and the plugin layer uses no `sample_t`), fuzz-full |
+
+**What is left**
+
+- The string kernels written for double (explicit float64x2; the study's x1.69-1.72 on the
+  typical scene instead of a plain recompile's x2.06-2.10), in ADR-0003's SIMD layer, after A6
+  merges.
+- DESIGN.md's float lines, through ADR-0003.
+- The double benchmark baseline, on a quiet machine (above).
+- GitHub Actions has not run the branch (not pushed). Its renamed jobs are `float` and
+  `python-float`; if branch protection requires checks by name, `double-audits` and
+  `python-double` there become those.
+- The Cortex-M7 firmware smoke still instantiates `StringKey<float>` explicitly: the embedded
+  target's precision is a per-target choice that the study left open (its section 6), not
+  decided here. Its core builds with `sample_t` double now, which nothing in the firmware uses.
+- A6 (`m3/substep`, being integrated) is not on this branch. Its float-tolerance options are
+  moot for the default build (open question 23) and apply to the float configuration only.
+
 ### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as fc9d172
 
 Branch `m3/dampers-cleanup` from d86da9d: 4f43a83 (the fallback and the hybrid out of the
