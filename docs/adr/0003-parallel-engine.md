@@ -669,10 +669,9 @@ scene with the full board, estimated by ADR-0004 from these: 34.8 µs single-thr
   measurement an ff strike of a sub-stepped C7 cost 77 µs more than at the host rate at
   $K = 2$ and 157 µs more at $K = 4$; the review fixes then made the float strike windows
   (the strike plus 192 samples) 8-55% dearer: 249 and 385 µs at $K$ = 2 and 4, medians.
-  `BM_TopChordFF`'s strike block,
-  single-threaded (6766919's measurement: Release, 5 interleaved rounds at load 4.0-8.8; the
-  mean over a run's strike blocks, and the median over the rounds of each round's slowest
-  block, wall-clock):
+  `BM_TopChordFF`'s strike block, single-threaded (6766919's measurement: Release, 5
+  interleaved rounds at load 4.0-8.8; the mean over a run's strike blocks, and the median over
+  the rounds of each round's slowest block, wall-clock):
 
   | Top keys struck ff | Mean block | Worst block | Share of the period: mean / worst |
   | --- | --- | --- | --- |
@@ -2773,8 +2772,8 @@ How to read the requirements:
 | # | Requirement | Size | M3 builds | Kept possible |
 | --- | --- | --- | --- | --- |
 | 1 | One bank split across participants, both exact ways | 3,433-9,265 board modes in M3, about 12,600 with in-plane modes; M10 up to about 22,800; on the path, L0's second completion count (one synchronization, 0.1-0.15 µs, plus its port phase's imbalance) or a Level-1 form's fold (0.55-0.8 µs single-threaded at 32 rows) | L0's split, written for any bank; the full board first | the Level-1 forms as ADR-0004 allows them, through the gate; other banks |
-| 2 | Host rows as a plan quantity | 32 rows; 468 per string, 702 from M8; elimination 26.6 µs serial and 9.1 µs at 4 at 468 rows | $H$ from the plan everywhere; $\delta_0$ by row owners | the tick updates split by rows (M3 with per-string ports); table rebuilds as multi-tick jobs |
-| 3 | Items that span rows | a key's contact over 2 rows, 2-6 per string; a string's 2-3 sets | items that declare their rows; folds after them | nonlinear strings' items (M4, M8) |
+| 2 | Host rows as a plan quantity | 32 rows; 468 with per-string ports, 702 from M8; elimination 26.6 µs serial and 9.1 µs at 4 at 468 rows | $H$ from the plan everywhere; $\delta_0$ by row owners | the tick updates split by rows (M3 with per-string ports); table rebuilds as multi-tick jobs |
+| 3 | Items that span rows | a key's contact over 2 rows, 2-6 with per-string ports; a string's 2-3 sets | items that declare their rows; folds after them | nonlinear strings' items (M4, M8) |
 | 4 | Per-string items, and mode ranges within one string | a loud bass row 29.7-138.2 µs; one A0 string 11.0-22.1 µs (the full longitudinal model) | claim units of several kinds; LPT per tick | mode-range items of one string (M4-M8) |
 | 5 | A variable number of passes per sample | 0.4-1.6 µs per sample at 32-48 rows; 1-19 µs at 468 | A6's passes as a general loop | tension modulation's and the nonlinear strings' passes |
 | 6 | Job kinds beyond the step | output heads 1.8-89% of a core per stereo pair; landing windows of 50-10,330 ticks; a per-string ramp tick 7.75 ms | trailing output units (the full board's mics); a kind in the job descriptor | multi-block and multi-tick units (unclaimed sub-units), tick jobs (5.2's claims) and their offline overrun; the lid's projection |
@@ -2984,7 +2983,7 @@ How to read the requirements:
   accumulation available per bank.
 - *Size:* FFTs of 64-512 points for the longitudinal model's condensed term, 256-16,384 for
   the convolution.
-- *DESIGN.md L283* says "No FFT or lookahead anywhere in the audio path". The roadmap's
+- *DESIGN.md L283:* "No FFT or lookahead anywhere in the audio path". The roadmap's
   proposed exception covers only the one-way output stage, from M10b (its Q3(b)). The
   condensed term's FFT would run inside the cluster's per-sample step, so it needs an
   exception of its own, a question for the ADR that designs that term (the nonlinear-core
