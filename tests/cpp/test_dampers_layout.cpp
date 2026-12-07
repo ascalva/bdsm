@@ -7,11 +7,26 @@
 // half engaged at control ticks and at note-on samples (lift_now), every damper lifted for a while
 // (no engaged dashpot in a run); hammer-port efforts off the tick grid; audited steps between
 // unaudited ones. Strings in their own arenas, in a layout with the runs off, and in a layout with
-// the runs on; float and double; and under flush-to-zero, where the paths agree up to the sign of
-// zero (string_layout.hpp).
+// the runs on; float and double; a layout of port capacity 4 as well (its port rows' stride is not
+// the three-port strings' P, by which the dashpot's Y0 row is read); and under flush-to-zero, where
+// the paths agree up to the sign of zero (string_layout.hpp).
+//
+// Flush-to-zero needs subnormals to flush. At the scene's own scale (states of 1e-6 m and 1e-2 m/s,
+// efforts of about 1 N, the table's dampers) none arises in its 3200 steps, in float or double: the
+// arena strings under flush-to-zero equal the same strings with IEEE subnormals bit for bit, so the
+// flush-to-zero case compared nothing that flush-to-zero changes. It cannot at that scale: from
+// those states to float's subnormal range is about 640 dB, more than a second of decay at the
+// table's strongest damper (60 dB in 0.1 s), against the 67 ms the scene runs. The flush-to-zero
+// cases therefore also run the scene scaled down (every string state and effort times 1e-30 or
+// 1e-39 in float, 1e-300 or 1e-309 in double; the dashpots and the coupling are linear, so it is the
+// same scene), where flush-to-zero must change the result (the arena strings differ from an IEEE
+// twin) and the three storages must still agree up to the sign of a zero, which they then use
+// (the subnormal starting states flush to zeros of either sign). Without flush-to-zero the scaled
+// scenes, subnormals and all, agree bit for bit.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -90,8 +105,9 @@ struct Scene {
   pm::DamperDriver<T> drv;
   int engaged_to_lifted = 0, lifted_to_engaged = 0;
   std::vector<double> last_c;
+  double scale = 1.0;  // of every string's initial state and of the hammer efforts
 
-  explicit Scene(Storage storage) {
+  explicit Scene(Storage storage, double scale_ = 1.0, int layout_ports = 3) : scale(scale_) {
     const int S = static_cast<int>(specs.size());
     board = std::make_unique<pmtest::OwnedBank<T>>(40, kRows, kFs);
     for (int n = 0; n < 40; ++n) {
@@ -102,7 +118,7 @@ struct Scene {
     }
     board->bank.prepare();
     if (storage != Storage::arena) {
-      typename pm::StringLayout<T>::Capacity lc{S, 0, 3};
+      typename pm::StringLayout<T>::Capacity lc{S, 0, layout_ports};
       for (const Spec& s : specs) lc.modes += pm::string_mode_count(s.sp, kFs);
       larena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
       REQUIRE(layout.init(*larena, lc) == pm::Status::ok);
@@ -141,7 +157,8 @@ struct Scene {
     // Every string ringing.
     for (int i = 0; i < S; ++i)
       for (int n = 0; n < str(i).bank().modes(); ++n)
-        str(i).bank().set_state(n, 1e-6 * std::sin(0.7 * n + i), 1e-2 * std::cos(1.3 * n + 0.5 * i));
+        str(i).bank().set_state(n, scale * 1e-6 * std::sin(0.7 * n + i),
+                                scale * 1e-2 * std::cos(1.3 * n + 0.5 * i));
     c.sync_boundaries();
     for (int i = 0; i < S; ++i) last_c.push_back(str(i).dashpot());
   }
@@ -167,7 +184,7 @@ struct Scene {
     for (int i = 0; i < static_cast<int>(specs.size()); i += 5) {
       if (specs[static_cast<std::size_t>(i)].kind == Kind::damper_only) continue;  // port 0 is the damper
       const int t = (k + 29 * i) % 300;
-      if (t < 25) c.external_string_effort(i, 0, 0.8 * std::sin(0.13 * t) * (1 + i % 4));
+      if (t < 25) c.external_string_effort(i, 0, scale * 0.8 * std::sin(0.13 * t) * (1 + i % 4));
     }
     if (k % 7 == 3)
       c.template step<true>();
@@ -182,7 +199,9 @@ struct Scene {
     }
   }
 
-  /// Every mode's state, every port's end flow and every boundary, then the audit's sums.
+  /// Every mode's state, every port's end flow and every boundary, the free hybrid terms (R0 and
+  /// each interior port's ftilde, which a dashpot's free terms correct: without a solver port on
+  /// the hammer port the step itself never reads that correction), then the audit's sums.
   std::vector<double> snapshot() {
     std::vector<double> v;
     for (int i = 0; i < static_cast<int>(specs.size()); ++i) {
@@ -195,6 +214,7 @@ struct Scene {
       v.push_back(str(i).u_b());
       v.push_back(str(i).v_b());
       v.push_back(str(i).R0());
+      for (int p = 0; p < str(i).interior_ports(); ++p) v.push_back(str(i).ftilde(p));
     }
     for (int n = 0; n < board->bank.modes(); ++n) v.push_back(static_cast<double>(board->bank.velocity(n)));
     const pm::ClusterAudit& au = cl().last_audit();
@@ -203,11 +223,33 @@ struct Scene {
     v.push_back(au.ext_work);
     return v;
   }
+
+  /// Subnormal values among the strings' mode states (in T) and port flows, boundaries and R0
+  /// (double), now.
+  [[nodiscard]] int subnormals() {
+    int n_sub = 0;
+    auto count_t = [&n_sub](T x) { n_sub += std::fpclassify(x) == FP_SUBNORMAL ? 1 : 0; };
+    auto count_d = [&n_sub](double x) { n_sub += std::fpclassify(x) == FP_SUBNORMAL ? 1 : 0; };
+    for (int i = 0; i < static_cast<int>(specs.size()); ++i) {
+      const pm::ModalBank<T>& b = str(i).bank();
+      for (int n = 0; n < b.modes(); ++n) {
+        count_t(b.position(n));
+        count_t(b.velocity(n));
+      }
+      for (int a = 0; a < b.ports(); ++a) count_d(b.flow_end(a));
+      count_d(str(i).u_b());
+      count_d(str(i).v_b());
+      count_d(str(i).R0());
+    }
+    return n_sub;
+  }
 };
 
 bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
 
-/// The first index where two snapshots differ (bitwise, or up to the sign of zero), or -1.
+/// The first index where two snapshots differ, or -1: in any bit, or with zero_sign beyond the
+/// sign of a zero (+0.0 and -0.0 agree; nothing else that differs in a bit does, not a zero and
+/// a subnormal, not two NaNs).
 long first_difference(const std::vector<double>& a, const std::vector<double>& b, bool zero_sign) {
   if (a.size() != b.size()) return 0;
   for (std::size_t i = 0; i < a.size(); ++i)
@@ -215,49 +257,153 @@ long first_difference(const std::vector<double>& a, const std::vector<double>& b
   return -1;
 }
 
+/// What compare_paths saw. Steps count from 0; -1: never.
+struct Comparison {
+  bool skipped = false;  // flush-to-zero asked for and not settable on this target
+  // The first step at which a layout path differs from the arena strings beyond the sign of a
+  // zero, with the path (1 runs off, 2 runs on) and the snapshot index.
+  int value_step = -1;
+  int value_variant = -1;
+  long value_index = -1;
+  int exact_step = -1;      // the first step at which one differs in any bit
+  int sign_only_steps = 0;  // steps at which one differs only in the sign of a zero
+  // Flush-to-zero only: the first step at which the arena strings differ from their IEEE twin.
+  int flushed_step = -1;
+  int subnormal_steps = 0;  // steps whose IEEE state (the twin, or the arena strings) holds a subnormal
+  int engaged_to_lifted = 0, lifted_to_engaged = 0;
+};
+
+/// The scene at `scale` in arenas, in a layout with the runs off and in a layout of port capacity
+/// layout_ports with the runs on, stepped alike for 3200 steps, with flush-to-zero on (ftz) or off.
+/// With it on, an arena twin steps beside them with IEEE subnormals (the guard is set around the
+/// other three's steps only), to see what flush-to-zero changed.
 template <class T>
-void compare_paths(bool ftz) {
-  std::unique_ptr<pm::DenormalGuard> guard;
-  if (ftz) guard = std::make_unique<pm::DenormalGuard>();
-  Scene<T> arena(Storage::arena), per_bank(Storage::layout_per_bank), runs(Storage::layout_runs);
-  int diff_step = -1, diff_ref = -1;
-  long diff_index = -1;
+Comparison compare_paths(bool ftz, double scale, int layout_ports = 3) {
+  Scene<T> arena(Storage::arena, scale), per_bank(Storage::layout_per_bank, scale, layout_ports),
+      runs(Storage::layout_runs, scale, layout_ports);
+  std::unique_ptr<Scene<T>> ieee;
+  if (ftz) ieee = std::make_unique<Scene<T>>(Storage::arena, scale);
+  Comparison r;
   constexpr int kSteps = 3200;
   for (int k = 0; k < kSteps; ++k) {
-    arena.step(k);
-    per_bank.step(k);
-    runs.step(k);
-    if (diff_step >= 0) continue;
-    const std::vector<double> ref = arena.snapshot();
-    const long d1 = first_difference(ref, per_bank.snapshot(), ftz);
-    const long d2 = first_difference(ref, runs.snapshot(), ftz);
-    if (d1 >= 0 || d2 >= 0) {
-      diff_step = k;
-      diff_ref = d1 >= 0 ? 1 : 2;
-      diff_index = d1 >= 0 ? d1 : d2;
+    if (ieee) ieee->step(k);
+    {
+      std::unique_ptr<pm::DenormalGuard> guard;
+      if (ftz) {
+        guard = std::make_unique<pm::DenormalGuard>();
+        if (!pm::DenormalGuard::active()) {
+          WARN("flush-to-zero cannot be set on this target: scenario skipped");
+          r.skipped = true;
+          return r;
+        }
+      }
+      arena.step(k);
+      per_bank.step(k);
+      runs.step(k);
     }
+    const std::vector<double> ref = arena.snapshot();
+    if (ieee) {
+      if (r.flushed_step < 0 && first_difference(ref, ieee->snapshot(), false) >= 0) r.flushed_step = k;
+      r.subnormal_steps += ieee->subnormals() > 0 ? 1 : 0;
+    } else {
+      r.subnormal_steps += arena.subnormals() > 0 ? 1 : 0;
+    }
+    bool sign_only = false;
+    for (int variant = 1; variant <= 2; ++variant) {
+      const std::vector<double> x = (variant == 1 ? per_bank : runs).snapshot();
+      const long bits = first_difference(ref, x, false);
+      const long values = first_difference(ref, x, true);
+      if (bits >= 0 && r.exact_step < 0) r.exact_step = k;
+      if (values >= 0 && r.value_step < 0) {
+        r.value_step = k;
+        r.value_variant = variant;
+        r.value_index = values;
+      }
+      sign_only = sign_only || (bits >= 0 && values < 0);
+    }
+    r.sign_only_steps += sign_only ? 1 : 0;
   }
+  r.engaged_to_lifted = runs.engaged_to_lifted;
+  r.lifted_to_engaged = runs.lifted_to_engaged;
   std::printf(
-      "[dampers layout] %s%s: %d steps, %zu strings; class changes %d engaged->lifted, %d lifted->engaged; "
-      "first difference at step %d (variant %d, index %ld)\n",
-      sizeof(T) == 4 ? "float" : "double", ftz ? ", flush-to-zero" : "", kSteps, runs.specs.size(),
-      runs.engaged_to_lifted, runs.lifted_to_engaged, diff_step, diff_ref, diff_index);
-  CHECK(runs.engaged_to_lifted > 100);
-  CHECK(runs.lifted_to_engaged > 100);
-  CHECK(diff_step == -1);
+      "[dampers layout] %s, scale %g, layout ports %d%s: %zu strings; class changes %d engaged->lifted, %d "
+      "lifted->engaged; %d steps with a subnormal (IEEE); first bitwise difference at step %d, beyond the "
+      "sign of zero at step %d (variant %d, index %ld); %d steps differing only in a zero's sign%s\n",
+      sizeof(T) == 4 ? "float" : "double", scale, layout_ports, ftz ? ", flush-to-zero" : "",
+      runs.specs.size(), r.engaged_to_lifted, r.lifted_to_engaged, r.subnormal_steps, r.exact_step,
+      r.value_step, r.value_variant, r.value_index, r.sign_only_steps,
+      ftz ? (r.flushed_step >= 0 ? "; flush-to-zero changed the arena strings from that step on"
+                                 : "; flush-to-zero changed nothing")
+          : "");
+  if (ftz && r.flushed_step >= 0)
+    std::printf("[dampers layout]   (first flushed at step %d)\n", r.flushed_step);
+  CHECK(r.engaged_to_lifted > 100);
+  CHECK(r.lifted_to_engaged > 100);
+  return r;
 }
 
 }  // namespace
 
 TEST_CASE("damped strings in layout runs match the per-bank path bit for bit", "[dampers][layout]") {
-  compare_paths<float>(false);
-  compare_paths<double>(false);
+  for (const int ports : {3, 4}) {
+    CHECK(compare_paths<float>(false, 1.0, ports).exact_step == -1);
+    CHECK(compare_paths<double>(false, 1.0, ports).exact_step == -1);
+  }
+}
+
+TEST_CASE("with IEEE subnormals scaled-down damped layout runs still match the per-bank path bit for bit",
+          "[dampers][layout][subnormal]") {
+  // The flush-to-zero scenes below without the guard: subnormals arise and stay, and the paths
+  // agree in every bit (string_layout.hpp: the claim holds with IEEE subnormals).
+  for (const double scale : {1e-30, 1e-39}) {
+    const Comparison r = compare_paths<float>(false, scale);
+    CHECK(r.subnormal_steps > 0);
+    CHECK(r.exact_step == -1);
+  }
+  for (const double scale : {1e-300, 1e-309}) {
+    const Comparison r = compare_paths<double>(false, scale);
+    CHECK(r.subnormal_steps > 0);
+    CHECK(r.exact_step == -1);
+  }
 }
 
 TEST_CASE("under flush-to-zero damped layout runs match the per-bank path up to the sign of zero",
           "[dampers][layout][ftz]") {
-  compare_paths<float>(true);
-  compare_paths<double>(true);
+  // At the scene's own scale nothing is flushed (see the header); scaled down, flush-to-zero must
+  // change the result (flushed_step) while the three storages agree up to the sign of a zero.
+  int sign_only = 0;
+  for (const double scale : {1.0, 1e-30, 1e-39}) {
+    const Comparison r = compare_paths<float>(true, scale);
+    if (r.skipped) continue;
+    CHECK(r.value_step == -1);
+    if (scale < 1.0) CHECK(r.flushed_step >= 0);
+    sign_only += r.sign_only_steps;
+  }
+  for (const double scale : {1.0, 1e-300, 1e-309}) {
+    const Comparison r = compare_paths<double>(true, scale);
+    if (r.skipped) continue;
+    CHECK(r.value_step == -1);
+    if (scale < 1.0) CHECK(r.flushed_step >= 0);
+    sign_only += r.sign_only_steps;
+  }
+  std::printf(
+      "[dampers layout] flush-to-zero: %d steps on which a layout path differed only in a zero's sign\n",
+      sign_only);
+}
+
+TEST_CASE("the comparison's sign-of-zero allowance accepts +0.0 against -0.0 and nothing else",
+          "[dampers][layout][ftz]") {
+  const double sub = std::numeric_limits<double>::denorm_min();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::vector<double> zero{0.0, 1.0}, neg_zero{-0.0, 1.0};
+  CHECK(first_difference(zero, neg_zero, true) == -1);
+  CHECK(first_difference(zero, neg_zero, false) == 0);
+  CHECK(first_difference(zero, std::vector<double>{sub, 1.0}, true) == 0);
+  CHECK(first_difference(neg_zero, std::vector<double>{-sub, 1.0}, true) == 0);
+  CHECK(first_difference(std::vector<double>{nan}, std::vector<double>{-nan}, true) == 0);
+  CHECK(first_difference(std::vector<double>{1.0, 0.0}, std::vector<double>{1.0, -0.0}, true) == -1);
+  CHECK(first_difference(std::vector<double>{1.0, 0.0}, std::vector<double>{std::nextafter(1.0, 2.0), 0.0},
+                         true) == 0);
 }
 
 TEST_CASE("a layout string's dashpot record lives in the layout and an init resets it", "[dampers][layout]") {
