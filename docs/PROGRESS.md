@@ -63,8 +63,10 @@ benchmarks), f6bc718 (round 4's probes in the suite), 81eb38c (finding a: one so
 step's dashpot), f0b77cc (finding b: the driver's blocked strings), 3008c1b (findings c and d: the
 layout comparison reaches subnormals and a four-port layout), 352b5a2 (finding e: an asleep
 segment's dashpot terms), 393d17b (the scaled scenes shortened to 600 steps, two comments), this
-entry (bea088b), a626849 (the verification's finding: a value commit takes the dashpot too), and
-this entry's update. No case of round 4's probes fails at d86da9d. The dashpot's arithmetic is
+entry (bea088b), a626849 (the verification's finding: a value commit takes the dashpot too), this
+entry's update (5ea0b2d), f3cfcb2 (the second verification's three surviving mutants killed),
+0a80790 (the out-of-hook cases and the hook's one owner, documented exactly), and this entry's
+second update. No case of round 4's probes fails at d86da9d. The dashpot's arithmetic is
 unchanged: the round-3 verifier's digest probe (every mode state, port flow and boundary of
 damped-string scenes, layout and per-bank paths, float and double, flush-to-zero on and off) gives
 192 of 192 strict digests equal to d86da9d's at 81eb38c, and the verification's (the full piano
@@ -167,6 +169,43 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
   strings on a board, two engaged and lifted that way by one `update_string_impedances` at step
   40: 6.5e-16 in arenas and in a run (5.2e-8 before). The `DamperDriver` commits through the hook
   and is unaffected.
+- **The second verification's leftovers** (f3cfcb2, 0a80790). The verification of 5ea0b2d found the
+  branch clean but for three surviving mutants that are not equivalent, and docs narrower than the
+  code.
+  - Tests (f3cfcb2: three new cases of test_dampers_review_r4 and one extended; the cluster cases
+    in arenas, a layout with the runs off and a run, float and double). A blocked string whose
+    damper returns to the c it last took has nothing pending and is no longer blocked: the driver
+    clearing the block only for unsettled strings left `blocked(0)` true and `blocked_strings()` 1.
+    A dashpot moved outside `prepare()` keeps its effort on the synced port: moved onto the hammer
+    port (its spring-damper's solver port), off the string, or re-set on its own port, the three
+    agree bit for bit over 400 steps, where an effort at the record's port (d86da9d's form) zeroes
+    the spring-damper's effort and differs at all 300 steps after the move. A dashpot moved and
+    engaged outside `prepare()` is audited on the synced port: the damper dissipation equals
+    `CBString::dashpot_dissipation(record, T, flow_end(1))` bit for bit at all 43 audited steps,
+    where the record's port's end flow differs at the 29 after the move. The unported case also
+    runs in a layout with a guard string ahead of string 0, outside the cluster, its flows NaN, so
+    an audit reading `flow_end(-1)` (the verifier's scenario) books a NaN. For a removed port the
+    effort's mutant writes `e_int[-1]`, a slot no step reads (the last of the previous string's
+    effort row, or of the last string's external-effort row): that form is equivalent in effect
+    (the twin with the port removed differs at 0 of 300 steps), and only a moved port shows it.
+  - Docs (0a80790): what reaches the step outside the commit hook. The view
+    (`StringSlot::dash_port`) is the only thing that waits for a string's commit or `prepare()`; its
+    comment called those "the points at which the cluster takes a string's new constants", true only
+    within the contract (every change of c in the hook). The terms' coefficients are the record's at
+    every step, the string's own step reads its live Z' and G', and the cluster reads its live
+    constants wherever it recomputes something from them, committed or not: a host row at any
+    member's commit (`row_impedance`) or at a rebuild of every block (`refresh_hosts()`, a row
+    changing class, a host bank's table changed), the junction factor and the contact matrices when
+    rebuilt, a contact entry evaluated on demand (`Yc`). The comments of `StringSlot::dash_port`,
+    `CBString::set_dashpot` and `set_dashpot_port`, and `Cluster::apply_host_updates` and
+    `refresh_hosts` say so now, and a test comment that had the cluster take a string's Z', G' and g
+    at its next commit is corrected. And the commit hook has one owner: `set_string_commit_hook`
+    replaces it, so a second client's hook installed after `DamperDriver::attach()`, or the hook
+    cleared, voids the driver's bounds unnoticed. Its commits never run: each frame stages its
+    changed strings again and each control tick spends a host update on them (40 of 40 ticks in the
+    verifier's probe, `commits()`, `failed_commits()` and `blocked_strings()` all 0). The driver's
+    and the cluster's docs now say that this is outside the driver's contract and that two clients
+    need a dispatcher.
 - **Mutants** (applied one at a time, with each test object rebuilt: building several targets in
   one call, as round 4's runner did, once relinked a test with the previous mutant's object, so its
   results were rechecked here): killed: M2, M7, M24, M25, the free terms or the effort reading the
@@ -175,7 +214,15 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
   rises: a gate left open, behind which each string decides), M16 (`kFused<P>` for P <= 2 only: the
   two-pass form of the same arithmetic) and M12 (`finish_init` not resetting the dashpot record:
   every record already starts as `CBDashpot{}`, from `Arena::alloc` or `reset_storage`; a test
-  comment said the arena zeroes them, now corrected).
+  comment said the arena zeroes them, now corrected). The verification at 5ea0b2d left three more
+  surviving, none equivalent, which f3cfcb2's cases kill (above): the driver clearing a block only
+  for unsettled strings (`V_DRV_block_after_settled`), the effort at the record's port
+  (`SPLIT_effort_record_port`) and the audit's end flow at the record's port
+  (`V_SS_audit_record_port`). Each, applied alone with the test object deleted and rebuilt, fails
+  only the cases aimed at it (the audit's two: the moved port's and the guarded unported one), and
+  with the source restored and rebuilt all 14 cases pass. The verifier's `SPLIT_effort_record_c`
+  (the effort skipped while the record's c is 0) survives them too, equivalent in effect: the
+  effort it skips is a zero (g = 0), and only that zero's sign differs.
 - **Tests** (at 393d17b): ctest 344/344 in the dev preset and 342/342 in the double preset; pytest
   535 passed and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint
   job's command) reports nothing on the changed lines. With `scripts/ci_local.sh`'s settings on the
@@ -186,7 +233,10 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
   344/344 in the double preset; asan and rtsan (the same settings) pass the whole suite, 344/344
   each, with no report; GCC 16 with `-DPM_WERROR=ON` builds and passes test_dampers_review_r4,
   test_dampers, test_cluster and test_host_updates; pytest 535 passed and 2 skipped; the pinned
-  clang-format is clean.
+  clang-format is clean. At 0a80790: ctest 349/349 in the dev preset and 347/347 in the double
+  preset; asan and rtsan (the same settings) pass the 12 damper, layout, cluster and host-update
+  test executables with no report (test_dampers_layout 207 s under asan); pytest 535 passed and 2
+  skipped; the pinned clang-format is clean.
 - **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
   min / median, µs per sample, per event for `BM_DamperRelease`; each commit's own runs are in its
   message). A 48 kHz core is 20.83 µs: the typical scene now reads 21.56 / 22.03 (103.5% / 105.8%).
@@ -230,15 +280,34 @@ scene driven by a `DamperDriver`, the three storages, float and double, flush-to
     whose damper stays unsettled). A resync call, if wanted, is small.
   - `DamperDriver::add_string(damper, string, str, c)` trusts that `str` is the cluster's string
     `string`; a mismatch would make the hook for one string set another's dashpot, outside that
-    string's commit (finding a then keeps the step consistent, but the dashpot waits for its own
-    commit). The cluster has no accessor to check it with.
-  - `Cluster::refresh_hosts()` takes every string's current Z into its host row and its G' and Y'
-    into the junction factor, but commits no string, so it leaves the dashpot view as it was: a c
-    set outside the hook and followed by `refresh_hosts()` alone steps as a value commit did before
-    a626849 (T3 2.44e-7 after the change, the verifier's probe with that path added). The
-    string's next commit, in any form, or `prepare()` syncs it, and `set_dashpot`'s doc asks for
-    the hook. Syncing every string there (O(strings), beside the block rebuild) is small, if
-    wanted.
+    string's commit: a c set outside the hook (the next item; finding a keeps its free terms and
+    effort together, and their engagement waits for the string's own commit). The cluster has no
+    accessor to check it with.
+  - A c set outside the commit hook (`CBString::set_dashpot` on a string of a prepared cluster, the
+    misuse its doc warns of) reaches the step in parts, not only at the string's commit. Whether
+    the dashpot's terms run waits for the string's next commit, in any form, or `prepare()` (the
+    view); nothing else does. Its own step takes its Z' and G', and the terms their coefficients, at
+    once; any host update that recomputes its host row or the junctions without committing it takes
+    its current Z', G' and Y': a commit of another string on the same host row (`row_impedance`
+    sums every member's current Z, and a junction refactor, which a junction on the changed block
+    causes, takes every string's current G' and Y'), `refresh_hosts()`, or a rebuild of every
+    block. The second verification's probe (two strings on one host row, T3 over the 260 steps
+    after the change, in arenas and in a run): an engagement followed by the other string's commit
+    gives 3.68e-7, by `refresh_hosts()` 3.72e-7, by nothing 2.93e-8, against 4.65e-16 with the
+    string itself committed, through the hook or as a value; a lift is consistent after the
+    other string's commit or the refresh (4.12e-16, 4.62e-16: the view's terms run with zero
+    coefficients), not without them (3.59e-7). The first verification's probe gave 2.44e-7 for
+    an engagement and `refresh_hosts()`. The `DamperDriver` changes c only in its hook:
+    unaffected. Syncing every string's view at each host update and refresh (O(strings) per
+    update) would close the update paths, if wanted; a c set with no update at all stays
+    inconsistent until the string's commit, as `set_dashpot`'s doc says.
+  - The commit hook has one owner. A second client's hook installed after `DamperDriver::attach()`
+    (`Cluster::set_string_commit_hook` replaces it), or the hook cleared, voids the driver's bounds
+    unnoticed: its commits never run, so each frame stages its changed strings again and each
+    control tick spends a host update on them, for as long as frames come (the second
+    verification's probe: 40 host updates over 40 ticks, with `commits()`, `failed_commits()` and
+    `blocked_strings()` all 0). Outside the driver's contract, and documented so now (0a80790); M4's
+    tension needs a dispatcher (above).
 - **Renders:** none (no audio change).
 
 ### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as cb5d1b6
