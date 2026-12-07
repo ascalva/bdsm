@@ -40,8 +40,8 @@ Python piano scenes (I4), the case bank with the action impactors (I7) and the h
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
 for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
 all 18 jobs at ae2c25d. Built on `m3/substep`, waiting for review: top-octave sub-stepping and its
-selection table (step A6; its worst-block cost comes back to you). Next: the piano itself, in the order
-of ADR-0002 section 8.4.
+selection table (step A6) with its review fixes; its worst-block cost and the float build's contact
+tolerance come back to you. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -57,6 +57,127 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Sub-stepping review fixes (A6): 5.4's tolerance in float, P_max host solves, the fast-thrown cluster, the audit's least contact work — branch `m3/substep`, waiting for review
+
+Four defects the A6 verification confirmed at 6358b7c, each reproduced first by a test that failed
+there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment text too.
+
+- **Defects:**
+  1. **Float runs were accepted outside 5.4's tolerance.** `substep_accepted` built 5.4's rounding
+     term from float's epsilon (8 eps_float Phi' x_scale) where ADR-0001 5.4, and every host-rate
+     contact, uses double's in every build; ADR-0002 6.5 item 5 accepts only by 5.4's tolerance.
+     At the acceptance's own motion 5900 of the suite's float chord's 8519 accepted contact steps
+     missed it (C4 at K = 2: 1888 of 2095; C7 at K = 2: 670 of 883; C8 at K = 4: 401 of 706), up
+     to 1.2e4 times the tolerance (1e6 for C4), and none counted. The A6 entry called this
+     departure "stricter"; its reason ("with double precision there, a float chord of the top ten
+     keys failed 9 steps in 400 strikes") came from also applying double's 1e-12 rule in float,
+     not from 5.4's rounding term.
+  2. **A Newton failure inside 9.4's T3 range:** six sub-stepped top keys (MIDI 108, 107, 105, 102,
+     100, 97 at K = 3, 5, 4, 2, 8, 2; unison 3) on segment 14, felt lambda 1 s/m, thrown at 27-77
+     m/s with uneven unison onsets: at one step two groups still missed after P_max runs, in 5 host
+     solves. Randomized clusters of those keys at 20-100 m/s: 3 failing steps in 160,000.
+  3. **P_max + 1 host solves.** A group whose contact was closable but not live when the step
+     started ran only after the first host solve (the predicate needed the solved flow), so its
+     P_max runs took P_max + 1 solves, against 6.10's worst case of P_max, which Q8's worst-block
+     risk rests on: C8 at 96 kHz thrown at 100 m/s; 540 of the 160,000 randomized cluster steps;
+     10 steps of a 960-configuration single-key sweep. It also caused (2): the late group's force
+     reached the host one solve after the others' runs, and they could not follow it in the runs
+     they had left.
+  4. **The audit's least contact work** (`ClusterAudit::contact_actual_dissipated_min`) kept only
+     the last running group's minimum when the host had no host-rate contact (a KeyChord of
+     sub-stepped keys), so a group's negative work was masked by any group committed after it.
+- **Fixes** (`junctions/cluster_substep.hpp`, `substep.hpp`, `cluster.hpp`; 1-3 in e492d81, 4 in
+  14009a5):
+  1. The rounding term is 5.4's, eps of double, in every build; float judges every run by 5.4's
+     tolerance, and double's 1e-12 rule while a rerun can follow stays double's. In float the
+     solved flow moves with the runs' rounding (each run's float state rounds differently), so a
+     contact can stay above the tolerance after its runs: that step counts as a Newton failure, as
+     6.5 item 6 says (Open, item 1). `SubstepGroup::run_contact(c)` and `SubstepString::vjudged`
+     expose a run's forces and predicted motion and the flow it was last judged at, so a test
+     recomputes the residual.
+  2. and 3. `substep_begin` evaluates the "can close within the step" predicate at the
+     extrapolated flow too, and a group whose contact can close runs before the first host solve,
+     with the live ones. A group the predicate first finds closable at a later host solve starts
+     there with the solves that are left: no run follows the P_max-th solve, where every group is
+     judged by 5.4's tolerance (double's 1e-12 rule applies only while a rerun can follow). A step
+     therefore takes at most P_max host solves and P_max runs per group. One exception remains: a
+     contact first found closable at the P_max-th solve still runs, since left idle it would store
+     its potential with no work booked, and the host is solved once more. It needs the last
+     solve's flow to cross the predicate's bound where the earlier solves' flows did not; no sweep
+     below reached it, and `substep_max_solves()` would show it. The predicate's flow-independent
+     part (the rigid bodies' flows and |coeff| W_i sqrt(2E) per string term) is computed once per
+     step and its per-term constants at prepare, so its second evaluation takes no square root.
+  4. The least is taken over every contact of the step: the host-rate ones, each running group's
+     sub-steps and an idle group's contacts with 0 (they stay open), in any order of the groups.
+- **Tests** (`test_substep_review`, 5 cases, each failing at 6358b7c; the fifth in d733702):
+
+| Test | 6358b7c | Now |
+| --- | --- | --- |
+| Runs accepted by 5.4's tolerance: the laws at the judged motion of every step not counted as a Newton failure (the suite's float chord; C4 and C7 at K = 2 and C8 at K = 4 in float, 20 strikes each; the chord and C8 in double) | 5900/8519, 1888/2095, 670/883 and 401/706 above it in float; none in double | none above it (worst 0.998 of the tolerance); the float chord counts 1 of 8519 steps as a Newton failure (at most 1 in 1000 allowed), double none |
+| A fast-thrown cluster on one segment (T3, defect 2) | 1 failure, 5 host solves | no failure, at most 4 runs and 4 host solves, balance 1.9e-15 |
+| Randomized fast-thrown clusters on one segment (that cluster struck ten times per run at 20-100 m/s, unison onsets over two host steps; 8 runs of 4000 steps at 48 and 96 kHz, in double) | 3 failing steps, 111 steps of P_max + 1 host solves | none and none, at most 4 runs and 4 solves, balance 6.9e-15 |
+| Host solves per step at most P_max (C8 at 96 kHz, K = 3, four 100 m/s throws at onset phases 0-3/4) | 5 | 4 (4 runs, no failure) |
+| The audit's least contact work over every group (MIDI 100 at K = 3 and 96 at K = 2, in both key orders) | the orders differ by 100% in the 19 steps where both run | equal |
+
+  The suite's float chord test (`test_substep`) now allows rare Newton failures, at most 1 in 1000
+  contact steps (measured 1 in 8519, at 2.61 runs per contact step; 1.90 before), and checks P_max
+  host solves. Sweeps in double, not in the suite: the verification's randomized six-key clusters
+  (40 runs of 4000 steps; the fifth case is a reduced form): 3 failing steps and 540 over P_max
+  before, none and none now, balance 8.1e-15; the 960-configuration single-key sweep (MIDI
+  84-108, unison 1 and 3, 0.6-100 m/s, lambda 0.1 and 1 s/m, K = 2-8, 44.1-96 kHz, four onset
+  phases): 10 steps over P_max before, none now, no failure, balance 9.9e-14. The verification's
+  probes (`test_substep_probes`, `test_substep_probes2`) pass, except the one that needs a failing
+  step in defect 2's cluster, which now has none.
+  Full suite: ctest dev 345/345; pytest 542 passed, 2 skipped. At e492d81 the double (342/342),
+  rtsan (Homebrew clang, -DPM_WERROR=ON, 342/342), asan (ASan + UBSan, 342/342 in 1174 s) and
+  gcc-16 (-DPM_WERROR=ON, 344/344) jobs pass; the fifth case passes in each of them too (22 s
+  under ASan).
+- **Benchmarks** (release, M2 Pro; 6358b7c against this branch, 5 interleaved rounds, min /
+  median):
+
+| Benchmark | 6358b7c | This branch |
+| --- | --- | --- |
+| BM_TopChordFF/n/1 (selected K, float), n = 1 | 420.1 / 422.6 µs | 448.8 / 456.8 µs |
+| ... n = 3 | 970.1 / 981.7 µs | 1145.7 / 1157.3 µs |
+| ... n = 5 | 1500.7 / 1507.8 µs (57% of the block) | 1780.4 / 1786.1 µs (67%) |
+| ... n = 8 | 2357.9 / 2409.9 µs (90%) | 2754.3 / 2858.1 µs (107%) |
+| ... n = 10 | 2912.7 / 2928.3 µs (110%) | 3459.4 / 3521.8 µs (132%) |
+| C7 sub-stepped, ff strike window (BM_SubsteppedKey/K/1), K = 1, 2, 3, 4, 8 (median) | 137.6, 201.5, 246.0, 283.9, 355.1 µs | 172.6, 248.7, 316.4, 384.8, 550.5 µs |
+| C7 sub-stepped, idle (BM_SubsteppedKey/K/0), K = 1-8 (median) | 17.87-17.97 µs | 18.02-18.44 µs |
+| Host rate: BM_StringKey/1/0, /3/0, BM_BridgeKey<float>/0, BM_PianoScaleCluster<float>/230/48, BM_TopChordFF/n/0 | | within noise (-2% to +1%) |
+
+  The float strike windows cost 8-55% more because the runs now reach 5.4's tolerance in float:
+  2.61 runs per contact step in the suite's float chord against 1.90 (2.59 with the tolerance
+  change alone: the predicate at the extrapolated flow and the solve cap add 0.7%). The idle path
+  pays the predicate's second evaluation, 0.3-3% after its flow-independent part was cached (5-7%
+  before). The worst block (A6's Open, item 1) grows by a fifth: ten top keys struck
+  ff in one block now take 132% of it.
+
+- **Open:**
+  1. **Float and 5.4's tolerance (for you).** With the ADR's rule the float build reaches 5.4's
+     1e-9 where it can and counts the rest as Newton failures (passive, the work checked as in
+     5.4). Contact steps counted: the suite's ff chord 1 of 8519; random-velocity chords of the top
+     ten keys 3 of 78,872 (selection K), 5 of 78,921 (K = 2-8 on one segment) and 5 of 154,424
+     (96 kHz); the randomized fast-thrown six-key clusters 14,838 of 86,665 (17%; double none),
+     with |F - Phi|/F up to 1.2e-4 at forces above 1 µN; the 960-configuration single-key sweep
+     34 failures. The solved flow's float noise sets the floor: about 1e-7 m/s in those clusters,
+     against 1e-13 m/s in double. Options: keep the ADR's rule (as built), or approve a float
+     rounding term. The old one (eps_float on the whole compression scale) has no failures and the
+     old cost, but accepts up to 1.2e4 times the tolerance (|F - Phi|/F up to 1.3e-5 in the
+     verification's runs). One on the superposed flow alone, 8 eps_float Phi' sum |coeff Y|
+     (|v| + |vrun| + |vhat|), with double's 1e-12 rule in float too, leaves 2 failing steps of the
+     160,000 cluster steps and none elsewhere, but accepts up to 43 times the tolerance in the
+     suite's chord and 5.7e5 times in the clusters (|F - Phi|/F 8.9e-4). The first run starts
+     from the extrapolated flow 2 vhat_n-1 - vhat_n-2, not 6.5 item 1's predictor (the exact
+     linear part plus the extrapolated contact remainder), a difference the A6 entry did not list;
+     a better first run would save runs in both builds.
+  2. The P_max + 1 exception of fix 3 (above): say if such a step should also count as a Newton
+     failure, which would make 9.4's zero-failure tests guard the bound too.
+- **Listen:** no new renders. Keys in double precision render a float32 output bit-identical to
+  6358b7c's (C7 at K = 2 struck ff and restruck, the top-ten chord, 9600 samples each); in float
+  the output moves by at most 2.8e-6 of the peak (C8 at K = 4; C7 2.4e-6, the chord 4.0e-7),
+  about -111 dB.
 
 ### Top-octave sub-stepping and its selection table (ADR-0002 step A6) — branch `m3/substep`, waiting for review
 
@@ -87,24 +208,26 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
     W_i (sqrt(2E) + sqrt(sum m c^2)|vhat - vhat_prev|), W_i = sqrt(sum_n w_in^2/m_n), and a contact
     whose bound d + T rate stays below zero cannot close; it is evaluated at every host solve, so
     a closure caused by another key's passes is not missed.
-  - Passes (6.5): a live group runs first at the extrapolated flow 2 vhat_n-1 - vhat_n-2; an idle
-    group whose bound fails runs at the solved flow (the exact linear part). After any run the host
+  - Passes (6.5): a group whose contact is live, or can close within the step at the extrapolated
+    flow 2 vhat_n-1 - vhat_n-2, runs first at that flow; an idle group whose bound fails only at a
+    host solve runs from the solved flow (the exact linear part) with the solves left (the review
+    fixes above; at first only a live group ran first). After any run the host
     step is solved again with the runs' forces frozen (host-rate contacts re-solved by their joint
     Newton). A run is accepted if every contact meets the tolerance at the superposed motion in
     every sub-step, else it runs again from the solved flow with its forces as warm starts, at most
-    4 runs; the state is then superposed onto the boundary's step-mean flow (per mode the K-step
-    response, per contact K compression offsets). A fallback run is committed once vhat has
-    converged to 1e-12 or after 4 runs, counted as a Newton failure.
-  - **Two departures from the ADR's letter, both stricter (for you to confirm).** (1) In double a
-    run is accepted before the last run only at 1e-12 of each force (the last run at 5.4's 1e-9):
+    4 runs and 4 host solves; the state is then superposed onto the boundary's step-mean flow (per
+    mode the K-step response, per contact K compression offsets). A fallback run is committed once
+    vhat has converged to 1e-12 or after its last run, counted as a Newton failure.
+  - **One departure from the ADR's letter, stricter (for you to confirm).** In double a run is
+    accepted while a rerun can follow only at 1e-12 of each force (the final run at 5.4's 1e-9):
     accepting at 1e-9 left force errors up to 1e-9 that a rerun polishes, so K = 1 rendered
     ADR-0001's step only to 2.6e-10 (9.4 asks 1e-12) and the balance reached 1.9e-9; now 2e-13 and
-    6.3e-14, for about 10% more runs (2.0-2.6 per contact step). (2) In float the runs' beta flows
-    carry float rounding, so the solved flow moves at that level from run to run and the
-    superposition never shrinks below it: every run is judged at 1e-9 with 5.4's rounding term at
-    float precision (with double precision there, a float chord of the top ten keys failed 9 steps
-    in 400 strikes; none now). The audit books the superposed trajectory's dissipation (the run's,
-    a cross term and the unit response's, 6.10) and the laws at the committed motion.
+    6.3e-14, for about 10% more runs (2.0-2.6 per contact step). In float every run is judged by
+    5.4's tolerance, as the ADR says. (Corrected by the review fixes above: this entry first listed
+    a second departure, a rounding term at float's epsilon, and called it stricter; it accepted up
+    to 1.2e4 times 5.4's tolerance, and its stated reason came from double's 1e-12 rule.) The audit
+    books the superposed trajectory's dissipation (the run's, a cross term and the unit
+    response's, 6.10) and the laws at the committed motion.
   - Keys: `StringKeySpec::substeps` (0 the host rate; K >= 1 sub-stepped; K = 1 is ADR-0001's step
     in other variables) for StringKey and BridgeKey; `KeyChord` (several keys, host-rate and
     sub-stepped, on one two-axis bridge with its high-band elements: the chord assembly until A5).
@@ -147,7 +270,7 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
 | Superposition, consistency | covered by the slow equation in contact (the superposed beta flow against the relation the host solved with) and the per-step balance; no separate frozen-force rerun |
 | T3 matrix | 324 configurations (C6, C7, C8; unison 1-3; velocity 10, 64, 127; lambda 0.1 and 1 s/m; K = 2, 5, 8; 44.1 and 96 kHz; onset at 0, 1/4, 1/2, 3/4 of a host step): worst balance 6.3e-14, no failure, at most 4 runs; with K = 2, 4, 8 at 48 kHz, 2.0-2.6 runs per contact step, at most 3 |
 | Restrikes, bursts | a burst of three strikes inside the contact and restrikes at 50 and 100 m/s, unison 1-3, K = 2 and 5 at 96 kHz: balance below 2e-14, no failure |
-| Chords | a top-octave chord on its segments, a cluster of six keys (K = 2-8) on one segment, host-rate keys in contact on the sub-stepped keys' segment, the 32-row two-axis host: balance at most 4.2e-15, no failure, at most 4 runs and 4 host solves; float: the ten top keys restruck while ringing (300 strikes), no failure, 1.9 runs per contact step; the BridgeKey (stand-in, FDN) at 44.1 and 96 kHz: 8.6e-15 |
+| Chords | a top-octave chord on its segments, a cluster of six keys (K = 2-8) on one segment, host-rate keys in contact on the sub-stepped keys' segment, the 32-row two-axis host: balance at most 4.2e-15, no failure, at most 4 runs and 4 host solves; float: the ten top keys restruck while ringing (300 strikes), no failure, 1.9 runs per contact step (after the review fixes: 1 Newton failure in 8519 contact steps, 2.6 runs per contact step); the BridgeKey (stand-in, FDN) at 44.1 and 96 kHz: 8.6e-15 |
 | Fallback | the fast cluster's scalar solve capped at one iteration: the failed steps are counted (group and cluster agree), the contacts' worst work is >= -1e-12 of the stored energy and the energy never rises |
 | Contact pulse | against the same key at K fs: the step-mean force within 2.0e-5 (K = 2) and 2.5e-5 (K = 4) of the 106.6 N peak (the ADR: 8.8e-5); the contact lasts 105 sub-steps at K = 2, the 96 kHz contact exactly (1.094 ms), and 212 at K = 4 |
 | Selection | at every table rate and e_tol 0.25-2 dB every key's K is the least with e(K) <= e_tol; the stored table matches a re-measurement (C7, C8 at 48 kHz) |
@@ -173,7 +296,7 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
   The host-rate keys are 1-4% slower (median): the per-string branches and the larger string
   slot; they take no sub-stepped work. An ff strike of a sub-stepped C7 costs 77 µs more at K = 2
   and 157 µs more at K = 4 (the ADR estimated 105-133 and 241-293 µs), at 2.2 runs per contact
-  step.
+  step. The review fixes above raise the float strike windows by 8-55% (their table).
 
   **BM_TopChordFF: the worst 128-sample block** (2.667 ms), the n top keys (C8 down) struck ff at
   its start on the stand-in board with its high-band elements (KeyChord, no FDN, no other keys):
@@ -194,8 +317,10 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
      rest of the piano (Q2: 88-99% typical) such a block overruns. Options: accept the
      overruns as rare (they need many simultaneous top-octave ff strikes); spread the cost
      (larger host blocks do not help: the cost is per contact step); a cheaper scheme for
-     simultaneous strikes (fewer runs: the 1e-12 acceptance in double costs about 10%; float is
-     already at 1e-9); or a lower K for chords (a data change: e_tol per load).
+     simultaneous strikes (fewer runs: the 1e-12 acceptance in double costs about 10%; in float,
+     5.4's tolerance costs a fifth of the block, the review fixes' Open item 1); or a lower K for
+     chords (a data change: e_tol per load). After the review fixes five keys take 67% of the
+     block, eight 107% and ten 132%.
   2. **The selection's size.** At 1 dB the M3 key sub-steps 48 keys at 48 kHz (the ADR's design
      model: 24); most at K = 2 for an 8-12 kHz band about 31 dB down. Keeping 1 dB is your
      decision as recorded; a wider tolerance, or bands within 30 dB of the loudest, would cut the

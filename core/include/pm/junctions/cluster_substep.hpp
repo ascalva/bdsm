@@ -28,8 +28,9 @@
 // in magnitude at every sub-step (Cauchy-Schwarz, then Minkowski for the jump), with E the modal
 // energy at the last node; its constraint-mode part is psi_i vhat exactly and a rigid hammer's
 // flow is constant. A contact whose compression bound d + T rate_bound stays below zero cannot
-// close, and its force is exactly zero in every sub-step. The bound is evaluated at every host
-// solve of the step, so a closure caused by another key's passes is not missed.
+// close, and its force is exactly zero in every sub-step. The bound is evaluated at the step's
+// start at the extrapolated flow (a group it finds closable runs before the first host solve) and
+// at every host solve of the step, so a closure caused by another key's passes is not missed.
 
 #include <cmath>
 #include <cstddef>
