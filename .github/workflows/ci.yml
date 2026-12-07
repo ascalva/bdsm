@@ -146,7 +146,10 @@ jobs:
       - run: cmake --build --preset rtsan
       - run: ctest --preset rtsan
 
-  double-audits:
+  # The float configuration (PM_FLOAT, the float preset): float in the audio path. Double is the
+  # default (decided 2026-12-07), so every other job builds double; this one keeps float compiling
+  # and passing the whole ctest suite.
+  float:
     runs-on: ubuntu-24.04
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -154,11 +157,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
-          key: double
+          key: float
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - run: CXX=clang++-18 cmake --preset double
-      - run: cmake --build --preset double
-      - run: ctest --preset double
+      - run: CXX=clang++-18 cmake --preset float
+      - run: cmake --build --preset float
+      - run: ctest --preset float
 
   embedded-m7:
     runs-on: ubuntu-24.04
@@ -189,6 +192,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - run: uv sync
+      - name: Check that pmcore is the default build (double)
+        run: uv run python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
       - run: uv run pytest -m "not slow"
       - name: Reference renders
         run: |
@@ -199,23 +204,24 @@ jobs:
           name: renders-${{ matrix.os }}
           path: artifacts/
 
-  # pmcore built with PM_DOUBLE, in its own environment and build tree, and the fast pytest
-  # suite against it. Linux only; the python job covers the float build on both OSes.
-  python-double:
+  # pmcore built as the float configuration (PM_FLOAT), in its own environment and build tree,
+  # and the fast pytest suite against it. Linux only; the python job covers the default (double)
+  # build on both OSes.
+  python-float:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      UV_PROJECT_ENVIRONMENT: build/venv-double
+      UV_PROJECT_ENVIRONMENT: build/venv-float
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Build pmcore with PM_DOUBLE
-        run: uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine
-      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE.
-      - name: Check that pmcore is the double build
-        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
+      - name: Build pmcore with PM_FLOAT
+        run: uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine
+      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT.
+      - name: Check that pmcore is the float build
+        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'float', t; print('pmcore sample type:', t)"
       - run: uv run --no-sync pytest -m "not slow"
 
   bench:

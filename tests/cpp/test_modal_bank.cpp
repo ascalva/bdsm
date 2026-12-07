@@ -265,12 +265,16 @@ static void run_t1(double fs) {
                 << " cent, worst T60 error " << 100.0 * worst_t60 << " %");
 }
 
-TEST_CASE("T1 modal bank accuracy, float audio path", "[mode][T1]") {
+// Both sample types at each rate: double is the audio path, float the float configuration's.
+TEST_CASE("T1 modal bank accuracy, float", "[mode][T1]") {
   const double fs = GENERATE(44100.0, 48000.0, 96000.0);
   run_t1<float>(fs);
 }
 
-TEST_CASE("T1 modal bank accuracy, double", "[mode][T1]") { run_t1<double>(48000.0); }
+TEST_CASE("T1 modal bank accuracy, double", "[mode][T1]") {
+  const double fs = GENERATE(44100.0, 48000.0, 96000.0);
+  run_t1<double>(fs);
+}
 
 TEST_CASE("port contract for 1 to 16 ports: flows match a reference, f+ = flow_free + Y0 e, Y0 PSD",
           "[mode][port]") {

@@ -6,12 +6,16 @@
 
 namespace pm {
 
-#if defined(PM_DOUBLE) && PM_DOUBLE
-inline constexpr bool kDoubleBuild = true;
-using sample_t = double;  ///< audio-path type in the PM_DOUBLE (energy-audit) build
-#else
+// The audio path is double (decided 2026-12-07: "the whole path in double"). PM_FLOAT=1, from
+// the CMake option PM_FLOAT, selects the non-default float configuration. Every core class is a
+// template on its sample type, so a configuration only chooses the instantiation sample_t
+// names; real_t below is double in both.
+#if defined(PM_FLOAT) && PM_FLOAT
 inline constexpr bool kDoubleBuild = false;
-using sample_t = float;  ///< audio-path type
+using sample_t = float;  ///< audio-path type in the float configuration (PM_FLOAT)
+#else
+inline constexpr bool kDoubleBuild = true;
+using sample_t = double;  ///< audio-path type
 #endif
 
 using real_t = double;  ///< coefficient math, junction and contact solves, audits
