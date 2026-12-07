@@ -33,7 +33,9 @@ records the answers.
 | Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
 **Status: ADR-0003 accepted on 2026-12-07, and DESIGN.md amended with its text** (its 9.4,
-every row but the budget table's, which waits for its wording; see the entry below). ADR-0002
+every row but the budget table's, whose text is still to be written, and L523's, which waits
+for your choice; the other four precision rows' wording waits for your OK; see the entry
+below). ADR-0002
 was accepted on 2026-12-05 (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
@@ -46,8 +48,8 @@ to the top of the audio band replaces the high-band elements and the FDN (ADR-00
 and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were
 answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy, and
 its question 12 the same day ("and i accept q12"), which accepted it. Decided 2026-12-07: the
-whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text). The
-board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
+whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch
+is `m3/double`'s work, in progress). The board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
 follow-up. GitHub CI is green on all 18 jobs at 8750c36's parent d86da9d.
 
@@ -72,20 +74,39 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
   for double results is the double-double build; 2.1's float rows apply only to the
   non-default float configuration; its float-measured times scale by its section 3's factors
   until P1 re-measures them in double; the SIMD layer targets double first, and P5 writes the
-  string kernels for double after A6. Its 9.4 gained the rows for DESIGN.md's float lines.
-- **DESIGN.md amended** in the acceptance commit with 9.4's texts: L224 (the full board's
-  design is in ADR-0004), L525 (determinism), L541 and L542 (the per-block wake and park),
-  L544 (the SIMD layer), L545 (flush-to-zero on every thread running audio work), L546
-  (threading), L564 (T5), a new T21, L590 (M3), L598 (M11), L642 (a ThreadSanitizer job), and
-  the float lines L77, L523, L543, L633 and L724 (line numbers as at bd14aaf). Not applied: the
-  L529-536 row, which gives the budgets' form (two numbers per scenario, values from step A8)
-  but no text for the table; that text comes back to you, and until A8 the piano part of T19
-  reports against today's shares (ADR-0002 Q2(c)).
+  string kernels for double from the start. Its 9.4 gained rows for DESIGN.md's float lines,
+  written after your answer to question 12 (below).
+- **DESIGN.md amended** in the acceptance commit with the rows 9.4 held when you accepted it:
+  L224 (the full board's design is in ADR-0004), L525 (determinism), L541 and L542 (the
+  per-block wake and park), L544 (the SIMD layer), L545 (flush-to-zero on every thread running
+  audio work), L546 (threading), L564 (T5), a new T21, L590 (M3), L598 (M11) and L642 (a
+  ThreadSanitizer job) (line numbers as at bd14aaf).
+- **Waiting for you** (ADR-0003 9.4 and 13):
+  - the five precision rows, written after your answer to question 12, so not part of the ADR
+    you accepted. L77, L543, L633 and L724 restate your decision (L724 copies CLAUDE.md's
+    rule) and went into DESIGN.md with the acceptance; their wording waits for your OK.
+    L523 (the `.pmt` tables' arrays) went in as "arrays in the audio path's precision" and
+    came out again: that ties a file format and its content hashes to the build, which your
+    decision did not settle, so DESIGN.md keeps "float32 arrays" until you choose among
+    "float64 arrays" (proposed), "float32 arrays" and the audio path's precision;
+  - the L529-536 row's text: it gives the budgets' form (two numbers per scenario, values from
+    step A8) but no text for the table, so it was not applied; until A8 the piano part of T19
+    reports against today's shares (ADR-0002 Q2(c)).
 - **CLAUDE.md** stays as fbf823b set it: the audio-path text you approved with Q3 (ADR-0003
   9.4) is yours to apply. DESIGN.md L723, the brief's copy of that rule, is in no 9.4 row.
-- **Next:** A6's integration and review, then P1 (the exactness and measurement harness, in
-  double) and P2 (ADR-0003 9.1). ADR-0004, the full modal board, stays in review with its own
-  questions.
+  Until you apply it, CLAUDE.md's "Audio path" line and L723 say "no ... syscalls" without the
+  per-block wake that DESIGN.md L541 now allows.
+- **The acceptance checked:** a check of the acceptance commit (2cdbcc4) raised six issues
+  (1 major, 5 minor), all fixed (ADR-0003 section 14): L523's text taken out of DESIGN.md
+  again; the precision rows' wording marked as waiting for your OK; CLAUDE.md's "Audio path"
+  line in ADR-0003 1.4 marked as yours to apply; L542's "adds" described exactly; the switch to
+  double named as `m3/double`'s work, landing before P1, and no longer described as done; P5's
+  added wait for A6 dropped, back to the order you approved (G3, alongside P3-P4).
+- **Next:** the switch to double on `m3/double` (the default build and presets in double, the
+  float configuration kept compiling and tested as a non-default option, the benchmark baseline
+  re-measured in double), landing before P1; A6's integration and review, then P1 (the
+  exactness and measurement harness, in double) and P2 (ADR-0003 9.1). ADR-0004, the full
+  modal board, stays in review with its own questions.
 - Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
   no benchmark.
 

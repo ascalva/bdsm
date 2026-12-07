@@ -36,9 +36,12 @@
   for carrying out your condition, but not the roadmap's Q16(b) (section 13). The same day you
   decided the audio path's precision, "the whole path in double" (PROGRESS.md open question
   23): this ADR records it (1.2, 2.1, section 3, 6, risk 20) and carries its DESIGN.md text
-  (9.4). At acceptance DESIGN.md took 9.4's texts, all but the budget table's, whose values
-  come from step A8 (9.4); CLAUDE.md's text for Q3 is yours to apply (9.4). Nothing here is
-  built.
+  (9.4), written after your answer to Q12, so its wording waits for your OK (13). At
+  acceptance DESIGN.md took 9.4's texts, all but the budget table's, whose values come from
+  step A8 (9.4). A check of the acceptance then found 6 issues here (1 major, 5 minor), all
+  fixed (section 14); the major one took L523's text out of DESIGN.md again, because it chose
+  the stored tables' precision, which your decision did not, so that line waits for your
+  choice (13). CLAUDE.md's text for Q3 is yours to apply (9.4). Nothing here is built.
 - Date: 2026-12-06; updated and accepted 2026-12-07
 - Scope: what "exact" means for results across thread counts and SIMD paths; the measured
   starting point and serial fraction; the exact parallel formulation of the per-sample loop
@@ -296,7 +299,8 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   inside rows as row ownership requires (31-34% across all strings; section 6). A thin
   in-house layer, no dependency.
 - **Precision (decided 2026-12-07: the audio path in double).** Every time in this ADR was
-  measured or estimated on the float build, the audio path's precision until then. The
+  measured or estimated on the float build, the audio path's precision until the switch to
+  double that your decision makes (`m3/double` is making it; it lands before P1, 13). The
   precision study (`artifacts/precision/precision-report.md`) answered your question of
   2026-12-07, "would switching to doubles help?", and recommended a double audio path with
   kernels written for double; you decided the same day, "the whole path in double"
@@ -306,7 +310,7 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   measured in double (the per-string board scene, whose working set in double sits at one
   cluster's L2, and A6's sub-stepped blocks); 2.1 gives what it changes in the accuracy gate
   (for double results, the double-double reference); 6.2 has the SIMD layer target double
-  first, with the string kernels written for double after A6 (P5). The decision changes
+  first, with the string kernels written for double from the start (P5). The decision changes
   sizes here and the gate's reference, not this ADR's standard or its schedules.
 - **What the physics ahead asks of the executor (section 15, Q12).** The physics roadmap
   lists 13 requirements: one bank split both exact ways; host rows as a plan quantity (468
@@ -369,12 +373,12 @@ ADR" means it needed no answer of its own and was settled when the ADR was accep
 | Text | Amendment | Section |
 | --- | --- | --- |
 | DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results, and a large bank by ranges of its modes and of its ports (the full board's L0, M3 work whatever Q12's answer, 4.4 item 3); the kit sentence leaves L546 (kit threading is decided in M7 under this ADR's standard; L146's cross-cluster rule is untouched). With Q12 (accepted), one string's work is split by ranges of its modes where it needs it | 9.4, Q2, Q12 |
-| DESIGN.md L541, L542; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block | 5.8, Q3 |
+| DESIGN.md L541, L542; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block. CLAUDE.md's matching text is yours to apply (9.4): the acceptance left CLAUDE.md unchanged, so until you apply it, its "Audio path" line and DESIGN.md L723, the brief's copy of it, still say "no ... syscalls" | 5.8, Q3 |
 | DESIGN.md L525, L545 | Determinism for any thread count and block size, "platform" defined; flush-to-zero on every thread that runs audio work | 2.6, 9.4 |
 | DESIGN.md L544 | The SIMD layer in M3, compile-time backends, pm::fmadd's fusing rule | 6.2, 9.4 |
 | DESIGN.md L529-536 | Budgets as a deadline share and a CPU total, values from step A8; 9.4's row gives the form, not the table's text, so the table is not rewritten yet (9.4). L537, the working-set row, is not amended here: ADR-0004 asks what it becomes (its Q7) | 8, Q4 |
 | DESIGN.md L564 (T5), new T21, L590 (M3), L598 (M11), L642 (CI) | Per-thread system-call criteria in T5; a thread-count invariance test; M3's scope and definition of done; M11's remainder; a ThreadSanitizer job | 7, 9.4 |
-| DESIGN.md L77, L523, L543, L633, L724 | The audio path in double, your decision of 2026-12-07 (PROGRESS.md open question 23): the settled precision, `.pmt` arrays in the audio path's precision, the layout, the conventions and the brief's copy of CLAUDE.md's rule; a float configuration kept compiling and tested as a non-default option | 2.1, 9.4 |
+| DESIGN.md L77, L543, L633, L724; L523 | The audio path in double, your decision of 2026-12-07 (PROGRESS.md open question 23): the settled precision, the layout, the conventions and the brief's copy of CLAUDE.md's rule, with a float configuration kept compiling and tested as a non-default option. These rows were written after your answer to Q12, so their wording waits for your OK (13). L523, the `.pmt` tables' stored arrays, keeps "float32 arrays" until you choose its text (13) | 2.1, 9.4, 13 |
 | ADR-0001 §6, §7 | The same schedule on 1 to P participants; audited sums and energy folded in plan order on one thread | 4.3, 7.1 |
 | ADR-0001 3.4 (Q7: once a quiet machine confirms the gain and the gate passes) | The board's row efforts from the row identity; the attachment balances to rounding, not by construction | 4.3, Q7 |
 | ADR-0001 5.4 (Q10: if A5's measurement chooses it and the gate passes) | A bordered linear step inside the same joint Newton. Q11 was answered as proposed: an idle contact's compression stays integrated, as 5.4 has it | 4.5 |
@@ -427,16 +431,16 @@ two emulated changes):
 | The joint Newton's linear step changed at rounding level (Q10, emulated) | double | $8.0\cdot10^{-14}$; $8.9\cdot10^{-14}$ | $4.6\cdot10^{-11}$ N; $5.3\cdot10^{-11}$ N | $5.9\cdot10^{-11}$; $2.7\cdot10^{-11}$ | +50 and +127 of 98 937 (chord); unchanged (top) | none |
 | The same | float | 0; 0 | $1.7\cdot10^{-12}$ N; $9.5\cdot10^{-12}$ N | $9.4\cdot10^{-14}$; $1.7\cdot10^{-13}$ | +50 and +127 (chord); unchanged (top) | none |
 
-The float rows are the float build's, the plugin's until your decision of 2026-12-07 (below)
-and now a non-default configuration: an order change inside the float string kernels moves the
-output by up to $10^{-5}$ of its peak over ten strikes, which is float rounding carried
-through the strings, the board and the contacts, not double rounding. A Level-1 change is
-made in the serial step as well, so serial and parallel stay bit-identical to each other at
-every thread count. The golden digests are re-baselined once, in a commit that gives the
-before and after numbers. Each needs your approval (Q7, Q8, Q10, Q11; answered on
-2026-12-07, section 13) and passes the accuracy gate below. It is not an approximation: the
-equations, the model and its parameters are unchanged, and the energy audits still hold to
-T3's $10^{-9}$.
+The float rows are the float build's, which the plugin runs until the switch to double that
+your decision of 2026-12-07 makes (below) lands, and which is a non-default configuration once
+it has: an order change inside the float string kernels moves the output by up to $10^{-5}$
+of its peak over ten strikes, which is float rounding carried through the strings, the board
+and the contacts, not double rounding. A Level-1 change is made in the serial step as well,
+so serial and parallel stay bit-identical to each other at every thread count. The golden
+digests are re-baselined once, in a commit that gives the before and after numbers. Each
+needs your approval (Q7, Q8, Q10, Q11; answered on 2026-12-07, section 13) and passes the
+accuracy gate below. It is not an approximation: the equations, the model and its parameters
+are unchanged, and the energy audits still hold to T3's $10^{-9}$.
 
 **Precision: decided on 2026-12-07, the audio path in double.** Your question of
 2026-12-07, "would switching to doubles help?", was answered by the precision study
@@ -449,8 +453,9 @@ below a conservative threshold. It found that no mixed option it measured keeps 
 accuracy, and recommended making the whole audio path double, the board's port weights
 included, with kernels written for double (its 1, 3 and 4). You decided the same day: "the
 whole path in double" (PROGRESS.md open question 23). The default build and presets become
-double, and the float configuration is kept compiling and tested as a non-default option. For
-this ADR: the gate's reference for double results, which the audio path now gives, is the
+double, and the float configuration is kept compiling and tested as a non-default option;
+that switch is `m3/double`'s work and lands before P1 (13). For this ADR: the gate's
+reference for double results, which the audio path gives once the switch lands, is the
 double-double build of the Reference row below, for every change (or compensated sums, for a
 change that only re-associates sums; the report's 5); the float rows of the table above
 apply only to the non-default float configuration, for which the double build stays the
@@ -637,10 +642,11 @@ newlib's, and CI only compiles it. Q9 asks whether to change the x86 rule.
 ## 3. Starting point (measured)
 
 **These are the float build's times (added 2026-12-07).** Every time in this ADR, measured or
-estimated, was taken on the float build, the audio path's precision until your decision of
-2026-12-07. The audio path is now double ("the whole path in double", 2.1; PROGRESS.md open
-question 23). Until P1 re-measures them in double, a time measured or estimated here in float
-scales by the factors below, which the precision study measured
+estimated, was taken on the float build, the audio path's precision until the switch to
+double that your decision of 2026-12-07 makes ("the whole path in double", 2.1; PROGRESS.md
+open question 23); `m3/double` is making it, and it lands before P1 (13). Until P1
+re-measures them in double, a time measured or estimated here in float scales by the
+factors below, which the precision study measured
 (`artifacts/precision/precision-report.md` 1 and 2.3): the middle column as a plain
 recompile, the last once P5 writes the string kernels for double (6.2):
 
@@ -1979,8 +1985,8 @@ use it).
 
 **Double first (your decision of 2026-12-07, 2.1).** The audio path is double, so the layer
 targets double first: its double types (NEON `f64x2`, AVX2 `f64x4`) and the kernels the
-audio path runs are written and measured first. P5 writes the string kernels for double after
-A6 merges (9.1), as the precision study recommends (its 4, item 2): its explicit `float64x2`
+audio path runs are written and measured first. P5 writes the string kernels for double from
+the start, as the precision study recommends (its 4, item 2): its explicit `float64x2`
 string step gives the double build's bits at ×1.69-1.70 of float on the typical scene,
 against ×2.06-2.10 as a plain recompile (6.1, section 3). The float types stay, under the same
 rules, for the float configuration kept compiling and tested as a non-default option.
@@ -2318,13 +2324,13 @@ any DSP change (CLAUDE.md).
 
 | Step | Work | Depends on | Level |
 | --- | --- | --- | --- |
-| G3 | Done (2026-12-07): this ADR accepted. Q1-Q11 were answered on 2026-12-07 and Q12 the same day ("and i accept q12"); DESIGN.md took 9.4's texts at acceptance | — | — |
+| G3 | Done (2026-12-07): this ADR accepted. Q1-Q11 were answered on 2026-12-07 and Q12 the same day ("and i accept q12"); DESIGN.md took 9.4's texts at acceptance, all but L529-536's; L523's came out again after the acceptance's check (section 14), and both wait for you (9.4, 13) | — | — |
 | A6 | Top-octave sub-stepping (built on `m3/substep`; as committed at 2401d3d without dampers on its sub-stepped keys): its integration, in progress, brings it up to `milestone/m3` (the dampers' speedup) and adds physical dampers on the sub-stepped keys (4.6); then your review and the merge | Q2 (approved) | — |
 | P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) | A6 | — |
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
 | P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
 | P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7) | P3 | 0 |
-| P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the Level-0 kernel changes of 6.3, each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double, after A6 (6.2); the full board's L0 kernels with ADR-0004 | G3; A6 for the string kernels; alongside P3-P4 | 0 |
+| P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the Level-0 kernel changes of 6.3, each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0 |
 | P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with a parking pool | P3 | 0 |
 | ADR-0004 | The full modal board, in ADR-0004's own steps once it is accepted: its L0 as items of P3's jobs (S1) and P4's events (S2), with P5's kernels; the elements and the FDN leave the board's path when its tests pass; its Level-1 forms only as ADR-0004 decides, each through the gate | P3, P4, P5 | 0 (L0) |
 | A4 | String sleep on the parallel step (4.7); extends T21 | P3 | — |
@@ -2338,6 +2344,12 @@ Critical path: A6 → P1 → P3 (after G3) → A4 → A5 → A7 → A8 and A9, w
 (ADR-0004) in before A8. P2, P4, P5 and P6 run alongside: P2 before A5, P6 before A7, P4
 before A8. S1 and S2 give identical results, so A4-A7 never wait for the quiet-machine choice
 between them. Cost is measured after P2, P3, P4 and A5, so a shortfall shows early.
+
+The switch to double that your decision of 2026-12-07 makes (PROGRESS.md open question 23:
+the default build and presets in double, the float configuration kept compiling and tested as
+a non-default option, the benchmark baseline re-measured in double) is not a step of this
+table: it is `m3/double`'s work, which does not wait for A6 and lands on `milestone/m3`
+before P1, whose measurements are in double (13).
 
 **Under your decisions of 2026-12-06 (PROGRESS.md open question 22).** The optimization work
 is never deferred: P2-P6 are M3 work, and so are the contact solve's speedups (4.5: the live
@@ -2391,21 +2403,33 @@ M11: it continues in the milestones between (open question 22).
 
 On 2026-12-07 you approved the texts that Q2 (L546, L590, L598, with T21 in M3's definition
 of done), Q3 (L541, L542) and Q4 (L529-536; its heading names L529-537, and L537 is ADR-0004
-Q7's) name, and your answer to Q12 the same day accepted the ADR and settled the rest. L546
-carries two clauses beyond the text Q2 approved: one on large banks, which the decided full
-board needs in M3 (4.4 item 3) and which was settled with the ADR, and Q12's own, on one
-string's modes. The last five rows (L77, L523, L543, L633, L724) carry your decision of
-2026-12-07 on the audio path's precision, "the whole path in double" (2.1): PROGRESS.md's
-open question 23 names these lines and sends their text here, and the rows were written after
-your answer to Q12. The lines are those of DESIGN.md at bd14aaf, the same at 0306050 and at
+Q7's) name, and your answer to Q12 the same day accepted the ADR and settled the other rows
+it held then. L546 carries two clauses beyond the text Q2 approved: one on large banks, which
+the decided full board needs in M3 (4.4 item 3) and which was settled with the ADR, and Q12's
+own, on one string's modes. The last five rows (L77, L523, L543, L633, L724) carry your
+decision of 2026-12-07 on the audio path's precision, "the whole path in double" (2.1):
+PROGRESS.md's open question 23 names these lines and sends their text here. They were written
+after your answer to Q12, so the ADR you accepted did not hold them, and their text waits for
+your OK (13). The lines are those of DESIGN.md at bd14aaf, the same at 0306050 and at
 fbf823b.
 
 At acceptance every row went into DESIGN.md in one commit, as written, except L529-536's.
-Where a row says "adds", its quoted words were inserted into the line where they continue it.
-The L529-536 row gives the budgets' form, two numbers per scenario, with values from step A8
-(Q4), but no text for the table, so the table keeps its shares of one core until that text is
-written for your approval; until A8 the piano part of T19 reports against those shares
-(ADR-0002 Q2(c)).
+Where a row says "adds", its quoted words were inserted into the line where they continue it;
+in L542 they also replace its "; CI runs RealtimeSanitizer.", which their own CI clause
+extends. The L529-536 row gives the budgets' form, two numbers per scenario, with values from
+step A8 (Q4), but no text for the table, so the table keeps its shares of one core until that
+text is written for your approval; until A8 the piano part of T19 reports against those
+shares (ADR-0002 Q2(c)).
+
+Of the five precision rows, L77, L543, L633 and L724 restate your decision (L724 in CLAUDE.md's
+own words) and stay in DESIGN.md as applied; if you change their wording, the change goes into
+DESIGN.md as you approve it. L523's row does not restate it. L523 is about stored inputs, not
+the audio path (the precision report's 5), and tying the tables' arrays to the build's
+precision is a choice about the file format that your decision did not make; it would also
+give a table a different format and content hash in the double build and in the float
+configuration, while scenes and presets reference tables by hash (L524). The acceptance's
+check (section 14) therefore took L523's text out of DESIGN.md again, and L523 keeps "float32
+arrays" until you choose (13).
 
 | Line | Before (bd14aaf) | After |
 | --- | --- | --- |
@@ -2423,7 +2447,7 @@ written for your approval; until A8 the piano part of T19 reports against those 
 | L598 (M11) | "SIMD backends, threading, HQ mode, ..." | "x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, Windows real-time work queues, CLAP host pools, HQ mode, ..." |
 | L642 (CI jobs) | — | adds "ThreadSanitizer tests of the parallel step (at most 4 threads)" |
 | L77 (Precision) | "float32 in the audio path; double for coefficient math and tests" | "double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option (decided 2026-12-07, ADR-0003)" |
-| L523 (mode tables) | "... physical units independent of sample rate; float32 arrays) ..." | "... physical units independent of sample rate; arrays in the audio path's precision) ..." (a float32 table that fed the board's coupling weights would bring into the double path the reduced precision 2.1 excludes; the precision report's 5) |
+| L523 (mode tables) | "... physical units independent of sample rate; float32 arrays) ..." | Your choice (13); until then L523 keeps its text. Proposed: "... physical units independent of sample rate; float64 arrays) ...", one format in every build, because a float32 table that fed the board's coupling weights would bring into the double path the reduced precision 2.1 excludes (the precision report's 5). (The acceptance commit applied "... arrays in the audio path's precision) ...", which ties a table's format and content hash to the build; the acceptance's check took it out again: section 14) |
 | L543 | "Struct-of-arrays layout, float32, contiguous mode coefficients; skip sleeping resonators." | "Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators." |
 | L633 (conventions) | "float in the audio path, double for coefficient math and tests, and a `PM_DOUBLE` build for energy audits." | "double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option." |
 | L724 | "SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients." (the brief's copy of CLAUDE.md's rule) | CLAUDE.md's rule as fbf823b set it, verbatim, so that the copy reads as the file does: the two lines below the table |
@@ -2440,7 +2464,8 @@ on 2026-12-07, so the matching text is yours to apply: "Audio path: no locks, sy
 logging or I/O, except the one per-block worker wake on the audio thread and the workers'
 one park per block, of ADR-0003." The acceptance commit leaves CLAUDE.md as fbf823b set it.
 DESIGN.md L723, the brief's copy of the "Audio path" line, is in no row above and keeps its
-text.
+text. Until you apply that text, CLAUDE.md's line and L723 say "no ... syscalls" without the
+per-block wake that L541 now allows.
 
 ---
 
@@ -2597,11 +2622,12 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
     and a cost not known here (4.6). What they cost in typical playing, where those keys sit
     damped, is measured when the integration reports, and again on the parallel step (P4).
 20. **Level 1 in float is not double rounding (resolved by your decision of 2026-12-07).** An
-    order change inside the float kernels moved the then plugin build's output by up to
-    $10^{-5}$ of its peak over ten strikes (2.1), float rounding carried through the strings,
-    the board and the contacts. You decided the audio path in double, "the whole path in
-    double" (2.1; PROGRESS.md open question 23), so that build no longer ships and the risk is
-    resolved for the audio path. What remains:
+    order change inside the float kernels moved the plugin build's output, float until the
+    switch to double lands, by up to $10^{-5}$ of its peak over ten strikes (2.1), float
+    rounding carried through the strings, the board and the contacts. You decided the audio
+    path in double, "the whole path in double" (2.1; PROGRESS.md open question 23), so once
+    the switch lands (`m3/double`, before P1; 13) the float build is no longer the one that
+    ships, and the risk is resolved for the audio path. What remains:
     - the float configuration, kept compiling and tested as a non-default option: 2.1's float
       rows describe it, and an approved Level-1 change re-baselines its digests too, after
       passing the gate against the double build;
@@ -2610,7 +2636,7 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
       checks the double-double build's own error first;
     - cost: every time in this ADR was measured or estimated in float and grows by section 3's
       factors (the typical scene 1.69-1.70 times single-threaded with the string kernels
-      written for double, P5 after A6; 2.06-2.10 as a plain recompile) until P1 re-measures it
+      written for double, P5; 2.06-2.10 as a plain recompile) until P1 re-measures it
       in double, except where section 3 says double was not measured: A6's sub-stepped blocks,
       for which a double build also takes 4-35% more runs per contact step, and the per-string
       board scene, whose double working set sits at one cluster's L2 and may cost up to the
@@ -2700,7 +2726,8 @@ these answers. The precision study (float, double and mixed builds) then reporte
 (`artifacts/precision/precision-report.md`): it recommended a double audio path with
 kernels written for double. You decided it on 2026-12-07: "the whole path in double"
 (PROGRESS.md open question 23). It is not one of this ADR's questions; 1.2, 2.1, section 3,
-6.2 and risk 20 say what it changes here, and 9.4 carries its DESIGN.md text.
+6.2 and risk 20 say what it changes here, and 9.4 carries its DESIGN.md text, whose wording
+waits for your OK (after the answers below).
 
 1. **The exactness standard (section 2).**
    - Proposal: every parallel schedule except S3, every active list and every SIMD change of
@@ -2979,17 +3006,47 @@ kernels written for double. You decided it on 2026-12-07: "the whole path in dou
 measurement rule for the accuracy gate. At acceptance DESIGN.md took the texts of 9.4 in one
 commit, every row but L529-536's, which gives the budgets' form and takes its values from
 step A8, with no text for the table: that text comes back to you for approval, and until A8
-the piano part of T19 reports against today's shares (9.4; ADR-0002 Q2(c)). CLAUDE.md's text
-for Q3 is yours to apply (9.4).
+the piano part of T19 reports against today's shares (9.4; ADR-0002 Q2(c)). L523's row went
+in with the others and came out again after the acceptance's check (section 14); it waits
+for your choice (below). CLAUDE.md's text for Q3 is yours to apply (9.4).
 
 **Decided outside this ADR's questions (2026-12-07): the audio path in double.** The
 precision study recommended it (2.1, section 3), and you decided "the whole path in double"
 (PROGRESS.md open question 23): the default build and presets become double, and the float
-configuration is kept compiling and tested as a non-default option. It changes the sizes
-section 3 gives and, for double results, the gate's reference (2.1); the SIMD layer targets
-double first, with the string kernels written for double in P5, after A6 (6.2). This ADR's
-standard and schedules do not change. 9.4 carries its DESIGN.md text (L77, L523, L543, L633,
-L724).
+configuration is kept compiling and tested as a non-default option. That switch is
+`m3/double`'s work, landing before P1 (below). It changes the sizes section 3 gives and, for
+double results, the gate's reference (2.1); the SIMD layer targets double first, with the
+string kernels written for double from the start, in P5 (6.2). This ADR's standard and
+schedules do not change. 9.4 carries its DESIGN.md text (L77, L523, L543, L633, L724), whose
+wording waits for your OK (below).
+
+**Waiting for your OK: 9.4's precision rows (2026-12-07).** 9.4's last five rows carry your
+decision into DESIGN.md. They were written after your answer to Q12, so the ADR you accepted
+did not hold them.
+
+- L77, L543, L633 and L724 restate the decision: double in the audio path and for
+  coefficient math and tests, with a float configuration kept compiling and tested as a
+  non-default option (L77, L633); a double struct-of-arrays layout (L543); and the brief's
+  copy of CLAUDE.md's rule as fbf823b set it (L724). They went into DESIGN.md with the
+  acceptance; their wording, in 9.4's rows, waits for your OK, and a change you make goes
+  into DESIGN.md as you approve it.
+- L523, the `.pmt` mode tables' arrays (float32 in DESIGN.md), is about stored inputs, not
+  the audio path (the precision report's 5), so your decision does not settle it. DESIGN.md
+  keeps "float32 arrays" until you choose:
+  - (a) "float64 arrays" (proposed): one format and one content hash per table in every
+    build, and no float32 values reaching the board's coupling weights in the double path,
+    which the precision report warns against once tables feed them (M10's FEM board); tables
+    take twice the bytes on disk, and the float configuration reads the same files;
+  - (b) "float32 arrays", as now: the double path widens a table when it loads it, so a table
+    that feeds the board's coupling weights brings float32's reduced precision into the double
+    path, which 2.1 excludes;
+  - (c) "arrays in the audio path's precision", the text the acceptance commit applied: a
+    table's format and content hash then differ between the double build and the float
+    configuration, while scenes and presets reference tables by hash (L524).
+
+  No code reads or writes `.pmt` yet, so nothing built waits for this choice.
+
+The budget table's text (L529-536) also comes back to you, with its values from A8 (9.4).
 
 **Unresolved, needing no decision from you** (each closed at the step named):
 
@@ -3013,8 +3070,9 @@ L724).
   its own record and review, before the merge (4.6).
 - The switch to double that PROGRESS.md's open question 23 describes: the default build and
   presets in double, the float configuration kept compiling and tested as a non-default
-  option, and the benchmark baseline re-measured in double, so that P1 re-measures this ADR's
-  float times in double (section 3) (P1).
+  option, and the benchmark baseline re-measured in double. It is `m3/double`'s work, in
+  progress, which does not wait for A6 and lands on `milestone/m3` before P1, so that P1
+  re-measures this ADR's float times in double (section 3; 9.1) (`m3/double`, before P1).
 - What double costs where section 3 did not measure it: the per-string board scene, whose
   working set in double (about 16.0-16.5 MiB at 48 kHz) sits at one cluster's 16 MiB L2 and
   may cost up to the beyond-L2 ×3.0-3.3 on one cluster (P1, on its quiet machine); and A6's
@@ -3248,15 +3306,35 @@ and 2 skipped.
 changed only CLAUDE.md's precision rule and PROGRESS.md (open question 23), so `core/`,
 `bench/` and DESIGN.md are bd14aaf's and every line cited here holds. Your answer to Q12,
 "and i accept q12", accepted the ADR, and you decided the audio path in double the same day.
-This revision ran nothing new, and it changes no proposal beyond what the precision decision
-requires. It records Q12's answer and the acceptance (header, 1.2, 1.3, 1.4, 2.1, 7.4's T21,
-9.1's G3, 9.4, 13, 15.4), with no open or pending wording left about either; records the
+This revision ran nothing new, and it was meant to change no proposal beyond what the
+precision decision requires; the check below found one change beyond it, P5's wait for A6,
+since dropped. It records Q12's answer and the acceptance (header, 1.2, 1.3, 1.4, 2.1, 7.4's
+T21, 9.1's G3, 9.4, 13, 15.4), with no open or pending wording left about either; records the
 precision decision (header, 1.2, 1.3 row 14, 1.4, 2.1, section 3, 3.4, 6.1-6.4, 6.7, 8, 9.1's
 P1 and P5, 10, risk 20, 13, 15.1, 15.2 row 8, requirement 8); adds 9.4's rows for DESIGN.md's
 float lines; and applies 9.4 to DESIGN.md in the same commit, every row but L529-536's, which
-gives no table text (9.4). CLAUDE.md is left as fbf823b set it: its text for Q3 is yours to
-apply.
+gives no table text (9.4; the check below took L523's out again). CLAUDE.md is left as
+fbf823b set it: its text for Q3 is yours to apply.
 Tests on the merged tree: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
+and 2 skipped.
+
+**The acceptance checked (2026-12-07).** A check of the acceptance commit (2cdbcc4) against
+the ADR you accepted (6d17f32), PROGRESS.md's open question 23, CLAUDE.md, the precision
+report and the code raised six issues (1 major, 5 minor); all are fixed here. It ran nothing
+new. It rebuilt DESIGN.md from fbf823b by applying 9.4's rows and found the result equal to
+2cdbcc4's, so the acceptance changed nothing else there, and the rows approved at 6d17f32
+went in word for word.
+
+| # | Severity | Issue | Fix | Where |
+| --- | --- | --- | --- | --- |
+| 1 | major | L523's new text, "arrays in the audio path's precision", made a decision nobody took. Its row was written after your answer to Q12; no source gives L523 a text (your "the whole path in double", open question 23, or the precision report, whose 5 reads L523 as stored inputs, not the audio path); and tying the tables' arrays to the build gives a table a different format and content hash in the double build and in the float configuration, while L524 has scenes and presets reference tables by hash | DESIGN.md L523 back to "float32 arrays" until you choose. 9.4's row and section 13 put the choice to you: (a) "float64 arrays" (proposed), (b) "float32 arrays" as now, (c) the audio path's precision | DESIGN.md L523; header, 1.4, 9.1 (G3), 9.4, 13; PROGRESS.md |
+| 2 | minor | The other four precision rows (L77, L543, L633, L724) went into DESIGN.md with text the ADR you accepted did not hold. They restate your decision (L724 copies CLAUDE.md word for word), but 9.4 said every row went in "as written" without saying that their wording still needed your OK, and PROGRESS.md listed them among 9.4's texts | 9.4, section 13 and PROGRESS.md list the five rows as waiting for your OK, beside the budget table's text; the four stay applied, and a change you make goes into DESIGN.md as you approve it | header, 1.4, 9.4, 13; PROGRESS.md |
+| 3 | minor | 1.4 listed CLAUDE.md's "Audio path" rule as amended, but its text is yours to apply (9.4, Q3, 13) and the acceptance left CLAUDE.md unchanged, so CLAUDE.md's line and DESIGN.md L723 still say "no ... syscalls", which L541 now qualifies; and G3 said DESIGN.md took 9.4's texts with no exception, though L529-536's was not applied | 1.4's row says CLAUDE.md's text is yours to apply and was unchanged at acceptance; G3 names the rows not applied; 9.4 notes the gap until you apply that text | 1.4, 9.1 (G3), 9.4 |
+| 4 | minor | 9.4 said a row's "adds" words were inserted where they continue the line; in L542 they also replace "; CI runs RealtimeSanitizer." | 9.4 says so | 9.4 |
+| 5 | minor | The switch to double (the default build and presets, the float configuration kept as a non-default option, the benchmark baseline re-measured) was filed under P1, whose row does not hold it, while `m3/double` makes it now without waiting for A6 (d79230c, 41713ad); and 2.1, section 3 and risk 20 described it as done, though at 2cdbcc4 `core/include/pm/config.hpp` still makes `sample_t` float unless `PM_DOUBLE` is set | The switch named as `m3/double`'s work, landing before P1 (9.1, 13, PROGRESS.md's Next); 1.2, 2.1, section 3 and risk 20 word it as decided: the float build the plugin's until the switch lands, non-default after it | 1.2, 2.1, 3, 9.1, risk 20, 13; PROGRESS.md |
+| 6 | minor | P5 gained "A6 for the string kernels", a change to the order Q2 approved ("G3, alongside P3-P4") that neither your decision nor open question 23 makes; 6.2 credited it to the precision study, whose 4, item 2, says "Write the kernels for double from the start"; and this section's record of the acceptance said it changed no proposal beyond what the precision decision requires | The dependency dropped: P5 on G3, alongside P3-P4, as approved, with the string kernels written for double from the start (6.2); the acceptance's record corrected | 1.2, 6.2, 9.1 (P5), risk 20, 13, 14; PROGRESS.md |
+
+Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
 
 ---
@@ -3698,8 +3776,8 @@ with Apple clang 21 (`-O3 -DNDEBUG -ffp-contract=off`) against exported trees of
 named in the header, the RealtimeSanitizer and ThreadSanitizer builds with Homebrew clang
 23.1.6; Python ran as `uv run python` or `python3`. The 2026-12-07 update ran nothing: its
 numbers are quoted from the files of the full board's row and section 15's, which ADR-0004's
-evidence and the roadmap's appendix describe; the joint review's rounds and the acceptance
-ran nothing either (their rows below, the acceptance's last).
+evidence and the roadmap's appendix describe; the joint review's rounds, the acceptance and
+its check ran nothing either (their rows below, the check's last).
 
 | Section | Files |
 | --- | --- |
@@ -3716,3 +3794,4 @@ ran nothing either (their rows below, the acceptance's last).
 | The fourth round's fixes, checked again (header, 1.2, 3, 6.7, 8, 10, 13, 14, 15) | `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` (revision 10: in 8.9 revision 11 changes only requirement 7's unit and its introduction's citation; 8.7 and 7.4 give the morph's convention as Q16(b)'s, pending); `full-board/bridge/cost/out/memory.txt` and `full-board/finish/out/derived.txt` 3. ("MB = 2^20 bytes") and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, the host matrix 1.67 MiB, with the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB", "12670 KiB = 13.0 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes) |
 | The fourth round's fixes, checked a third time (header, 3.1, 6.1, 6.7, 8, 10, 13 (Q12), 14, 15) | `simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `full-board/bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `joint-r3/jr3_numbers.txt` §3 (184 bytes per mode at 32 rows: 154 KiB per participant at 3,433 modes and 4 participants); ADR-0004 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); the roadmap's 8.9 in `artifacts/physics-roadmap/physics-roadmap_v6.md` (citing d53ed75), `physics-roadmap_pre-r4.md` (0d77ff0), `physics-roadmap_v8.md`, `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (adc4f93), `physics-roadmap_v11.md` (999a7db) and `physics-roadmap.md` (revision 12: this revision), each diffed against the one before |
 | The acceptance (header, 1.2, 1.3, 1.4, 2.1, 3, 3.4, 6.1-6.4, 6.7, 8, 9.1, 9.4, 10, risk 20, 13, 14, 15.2, 15.3 item 8, 15.4) | `artifacts/precision/precision-report.md` (1 and 2.3: the factors of section 3; 4, items 1, 2 and 5: the whole path in double, the kernels written for double, A6 in double; 5: what a double decision changes, the three-port kernel's 40 vector FP instructions per 4 modes and 1523 KiB per sample, strings across lanes not measured in double, each share about 382 KiB at 4 participants, and L523's tables); PROGRESS.md open question 23 at fbf823b (your decision, "the whole path in double", and the DESIGN.md lines it names); CLAUDE.md at fbf823b (the precision rule L724 copies); DESIGN.md at fbf823b, the same as at bd14aaf (every line 9.4 amends, checked before it was changed) |
+| The acceptance checked (header, 1.2, 1.4, 2.1, 3, 6.2, 9.1, 9.4, risk 20, 13, 14) | This ADR at 6d17f32, the text you accepted (9.1's P5 on "G3, alongside P3-P4"; no rows for L77, L523, L543, L633 or L724), against 2cdbcc4; DESIGN.md at fbf823b and at 2cdbcc4 (L523, L542); `artifacts/precision/precision-report.md` (4, item 2: "Write the kernels for double from the start"; 5: L523 is about stored inputs, not the audio path); PROGRESS.md open question 23 at fbf823b (the switch); `core/include/pm/config.hpp` and the top-level `CMakeLists.txt` at 2cdbcc4 (`sample_t` float unless `PM_DOUBLE`, which is off by default); `m3/double` at 6ded160 (d79230c and 41713ad: the switch, with double the default and `PM_FLOAT` selecting the float configuration); a search of `core/`, `bindings/`, `tools/`, `tests/`, `bench/`, `scripts/` and `plugin/` for `.pmt` (no code reads or writes it) |

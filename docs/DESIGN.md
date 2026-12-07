@@ -520,7 +520,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 **Formats**
 
-- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; arrays in the audio path's precision) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
+- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; float32 arrays) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
 - Scenes and presets: JSON validated by JSON Schema, referencing tables by hash.
 - Determinism: seeded RNG per instance; renders are bit-identical on the same platform (architecture, OS math library version, compiler and flags), for any thread count and any block size (ADR-0003).
 
