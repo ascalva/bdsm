@@ -38,11 +38,14 @@ layer, the engine facade and PM Piano, the floating-point rules, the board stand
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
 Python piano scenes (I4), the case bank with the action impactors (I7) and the high-band
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; physical dampers
-everywhere, decided 2026-12-06, being made faster) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). Decided 2026-12-06:
-the board's full modal set up to the top of the audio band replaces the high-band elements and
-the FDN (ADR-0002 question 6), and multi-core and SIMD work comes forward from M11 (ADR-0003,
-being drafted); A4 and A5 wait for ADR-0003. GitHub CI is green on all 18 jobs at 8750c36's
-parent d86da9d.
+everywhere, decided 2026-12-06, made faster and cleaned up in fc9d172) and the wiring of the
+stand-in and the FDN into the bridge (1b1c45e). Decided 2026-12-06: the board's full modal set up
+to the top of the audio band replaces the high-band elements and the FDN (ADR-0002 question 6),
+and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were
+answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy; its
+last question, and the board's own ADR-0004, are in review. A4 and A5 wait for ADR-0003; A6
+(top-octave sub-stepping, `m3/substep`) is in its last follow-up. GitHub CI is green on all 18
+jobs at 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -59,7 +62,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — for review
+### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as fc9d172
 
 Branch `m3/dampers-cleanup` from d86da9d: 4f43a83 (the fallback and the hybrid out of the
 benchmarks), f6bc718 (round 4's probes in the suite), 81eb38c (finding a: one source for the
