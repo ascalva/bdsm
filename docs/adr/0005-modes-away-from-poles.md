@@ -5,11 +5,13 @@
   12.1), after a second (11 issues, 3 major and 8 minor, two of the major ones one finding; all
   fixed, one of them in a different form than suggested, with evidence; 12.2), after a third (9
   minor issues, two pairs of them one finding each; all fixed, with new evidence where a figure
-  changed; 12.3) and after a fourth (9 minor issues; all fixed, one with a new closed-form check;
-  12.4). Nothing here is built. It changes the mode discretization, which CLAUDE.md
-  protects ("Ask before changing ... the mode discretization") and DESIGN.md L71 and L128 state, so
-  it needs your approval of its own. ADR-0004 Q8, which you approved on 2026-12-07, brings it into
-  M3 ahead of the board's membrane on exactly those terms. Section 11 lists what needs your answer
+  changed; 12.3), after a fourth (9 minor issues; all fixed, one with a new closed-form check;
+  12.4) and after a fifth (5 minor issues; all fixed, the derivation brought up to date with the
+  third and fourth reviews' evidence; 12.5). Nothing here is built. It changes the mode
+  discretization, which CLAUDE.md protects ("Ask before changing ... the mode discretization")
+  and DESIGN.md L71 and L128 state, so it needs your approval of its own. ADR-0004 Q8, which you
+  approved on 2026-12-07, brings it into M3 ahead of the board's membrane on exactly those
+  terms. Section 11 lists what needs your answer
   (Q1-Q7), each with a recommendation, with whether it changes the protected discretization and with
   which approved text it amends; approving the ADR accepts everything else. Under ADR-0003 2.1 it is
   neither a Level-0 nor a Level-1 change: it changes results by design, so each part lands on its
@@ -68,7 +70,7 @@
   the 2026-12-01 answer at L3061-3062), and `tests/cpp/test_string_key.cpp:900-953` is L909-962.
 - Evidence: in `artifacts/adr0005/` (gitignored, so local to the machine that ran it). Paths below
   are relative to it unless they start with `artifacts/`.
-  - `theory/`: the derivations (`derivation.txt`, sections 1-11) and Python prototypes (`py/`,
+  - `theory/`: the derivations (`derivation.txt`, sections 1-12) and Python prototypes (`py/`,
     `out/p0_verify.txt` to `out/p7_plan_time.txt`, `INDEX.txt`). The prototypes reproduce the
     engine's own coefficients through `pmcore` to 3.4·10⁻¹⁶ (`theory/out/p0_verify.txt` 1).
   - `engine/`: the engine side (`INDEX.txt`, `code_map.txt`, `text_changes.txt`,
@@ -98,7 +100,9 @@
   - `review4/`: the fourth review's check (`review4/INDEX.txt`): the $N_\text{dyn}$ test's
     reference for sub-stepped longitudinal modes, at the host's 4 fs and at 4 times the rate the
     modes are designed at, on the one-component keys and on every kept component
-    (`review4/out/u1_substep_reference.txt`).
+    (`review4/out/u1_substep_reference.txt`). `theory/derivation.txt` gained its section 12, the
+    third and fourth reviews' corrections from `review3/` and `review4/`, with a pointer at each
+    corrected place (added after the fifth review, 12.5).
   - From the physics roadmap: its strings study (`artifacts/physics-roadmap/strings/`,
     `convergence_dc.txt`, the nonlinear prototype with mass-corrected longitudinal modes) and
     `artifacts/physics-roadmap/roadmap/r1_sizing.txt` §5.
@@ -150,8 +154,9 @@ discrete mode's peak against the continuous mode's. "Exact" always says against 
 mode unless another reference is named. The anchors are **plain** (today's, the gain 1),
 **resonance** and **static**: gains only; the **bilinear design** is the synthetic role's design,
 not an anchor. The port springs are **MA**, **MA-R** and **MA-R+** (3.6); **hyb+** is the hybrid of
-section 10. "Qn" is question n of section 11 (Q1-Q7); ADR-0004's are written "ADR-0004 Qn", or Q9
-and Q10 alone, which this ADR does not have.
+section 10. "Qn" is question n of section 11 (Q1-Q7); ADR-0004's are written "ADR-0004 Qn", or Q8,
+Q9 and Q10 alone, which this ADR does not have. In a list of another ADR's parts ("ADR-0004 3.3
+and Q5's answer"), a question is that ADR's.
 
 ---
 
@@ -160,19 +165,19 @@ and Q10 alone, which this ADR does not have.
 ### 1.1 What is decided
 
 - **ADR-0004, accepted on 2026-12-07, all ten questions approved.** Six bear on this ADR:
-  - Q1: the explicit bridge, each string on its own port pair at its landing point (468 host
-    rows); today's 32 segment ports leave the board's path when it lands;
-  - Q5: every board mode to 0.45 fs at every rate, plus the omitted modes' residual compliance as
-    a trapezoidal spring on the ports (ADR-0004 3.3; not built yet: `core/` has no residual
-    compliance, at fbf823b or on the merged branch);
-  - Q6: the treble gate, C5, F#5, C6, C7 and C8, partials 1-3, each vertical-like mode within
-    ±5% of its predicted board-loss term;
-  - Q8: the glue line computed with the board's membrane in M3; it brings this ADR into M3
-    first, for its own approval. ADR-0004's records say that Q8's in-plane modes wait for this
+  - ADR-0004 Q1: the explicit bridge, each string on its own port pair at its landing point (468
+    host rows); today's 32 segment ports leave the board's path when it lands;
+  - ADR-0004 Q5: every board mode to 0.45 fs at every rate, plus the omitted modes' residual
+    compliance as a trapezoidal spring on the ports (ADR-0004 3.3; not built yet: `core/` has no
+    residual compliance, at fbf823b or on the merged branch);
+  - ADR-0004 Q6: the treble gate, C5, F#5, C6, C7 and C8, partials 1-3, each vertical-like mode
+    within ±5% of its predicted board-loss term;
+  - ADR-0004 Q8: the glue line computed with the board's membrane in M3; it brings this ADR into
+    M3 first, for its own approval. ADR-0004's records say that its in-plane modes wait for this
     ADR's static anchor; in ADR-0004's design they need Q2's spring instead (4.4);
-  - Q9: each string mode's boundary-coupling weight $M_{qb,n}$ times $x_{dn}/\sin x_{dn}$
-    (ADR-0004's $x_n/\sin x_n$, $x_n = \pi f_n/f_s$);
-  - Q10: each board mode's port weights divided by $\cos x_{dn}$ and its mic weights times
+  - ADR-0004 Q9: each string mode's boundary-coupling weight $M_{qb,n}$ times
+    $x_{dn}/\sin x_{dn}$ (ADR-0004's $x_n/\sin x_n$, $x_n = \pi f_n/f_s$);
+  - ADR-0004 Q10: each board mode's port weights divided by $\cos x_{dn}$ and its mic weights times
     $x_{dn}/\sin x_{dn}$ (acceleration) and divided by $\cos x_{dn}$ (velocity), as ADR-0004 writes
     them with $x_n = \pi f_n/f_s$, "on every table: the stand-in's, the bridge's coupled table and
     M10's FEM tables". ADR-0004 4.2 writes the dampers' factor as `warp_compensate_port`'s
@@ -343,19 +348,20 @@ it, are $\cos^2x$ of the physical values (0.75, 0.25 and 0.024 at the same point
 | DESIGN.md L123 | A static-anchored mode runs with $m'_n$, computed at plan time; the table keeps $m_n$ | Q1 |
 | DESIGN.md L523 | A `.pmt` table also stores each mode's role, one byte per mode; the arrays stay "float64 arrays", your choice of 2026-12-07 (ADR-0003 13; applied in 160c4df) | Q1 |
 | DESIGN.md's test table | A new row after T21 and ADR-0004's tests | Q7 |
-| ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), section 10 (L1532-1533), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1; Q6 for section 10's note and the second 2.3 note's sentences on heavily damped elements |
-| ADR-0002 5.4 (L831-833) | "for synthetic, non-modal elements only (Q6(c))" gains "and, from M6 on, for heavily damped (overdamped) physical elements (ADR-0005 Q6)"; "Board, string and case modes keep pole matching" gains their anchors | Q1, Q2, Q6 |
-| ADR-0002 1.2 (L74) | "heavily damped physical modes as in 2.3 (synthetic elements: Q6(c))" gains a note: from M6 on, overdamped physical elements take the bilinear design (ADR-0005 Q6) | Q6 |
+| ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), section 10 (L1532-1533), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1; Q6 for section 10's note, the header's mention of it and the second 2.3 note's sentences on heavily damped elements |
+| ADR-0002 5.4 (L831-833) | "for synthetic, non-modal elements only (Q6(c))" gains "and, from M6 on, for heavily damped physical elements with two real poles (amended by ADR-0005 Q6)"; "Board, string and case modes keep pole matching" gains their anchors | Q1, Q2, Q6 |
+| ADR-0002 1.2 (L74) | "heavily damped physical modes as in 2.3 (synthetic elements: Q6(c))" gains "(amended by ADR-0005 Q6: from M6 on, heavily damped physical elements with two real poles take the bilinear design)" | Q6 |
 | ADR-0003 7.3 (L2198-2200 and L2227-2229) | The golden digests and T20 also change through an approved discretization change, alone in its own commit, accepted by its own tests, never together with a Level-1 change | Q1 |
 | ADR-0004 4.2's factors for the board (L844-851) and Q10's answer (L3241-3242), by notes appended to them (Q10's text as asked stays, as ADR-0004 12 keeps every question's); 1.3's table (L294), Q10's proposal (L3211-3215) and 12's table (L2828) say what 4.2 says, so they keep their text and the two notes carry the amendment | The factor on port and mic-velocity weights is `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, $\Omega_n$ the pole design's mapped frequency; the written $1/\cos x_n$, $x_n = \pi f_n/f_s$, is its lossless limit. With loss the code's factor gives a peak conductance $\sigma T/\tanh\sigma T$ times the continuous one, and the written form misses that by more than the T2x row's 10⁻⁹ from 44-97 Hz up at loss factor 0.02 (3.3). The acceleration factor, ADR-0004's $x_n/\sin x_n$ ($x_{dn}/\sin x_{dn}$ here), stays as written | Q1 |
 | ADR-0004 3.3 and Q5's answer, by notes appended to them (Q5's text as asked stays); DESIGN.md L223 as ADR-0004's acceptance applied it (on `milestone/m3` since 4951334) | The residual spring also carries the kept modes' static correction, projected; its form, run-time cost and place in the step are unchanged | Q2 |
-| ADR-0004's records that Q8's in-plane modes wait for the core ADR's static anchor (the header, L32-34; the introduction, L167-169; 1.2, L249-253; 3's in-plane paragraph, L634-635; Q8's row in 12's table, L2826; Q8's answer, L3170-3173; "Waiting for you", L3348-3350), and PROGRESS.md's record of the same in ADR-0004's entry ("Waiting for you", L99-101) | A note appended to Q8's answer, to ADR-0004's "Waiting for you" and to PROGRESS.md's: in ADR-0004's design the in-plane modes enter the coupled table, whose static part at the landing points Q2's spring makes exact; no mode of that table takes the static anchor (4.4). The glue line's work still waits for this ADR's approval, as PROGRESS.md's status (L38-41) says | Q2 |
+| ADR-0004's records that Q8's in-plane modes, or its glue line, wait for the core ADR's static anchor or for this ADR's approval (the header, L32-34; the introduction, L167-169; 1.1, L221-223; 1.2, L249-253; 1.3's table, L292; 3.2, L634-635; Q8's row in 12's table, L2826; Q8's proposal, L3151-3157, and answer, L3170-3173; "Waiting for you", L3348-3350; 13.13's record of the acceptance, L3740-3743), and PROGRESS.md's record of the same in ADR-0004's entry ("Waiting for you", L99-101) | A note appended to Q8's answer, to ADR-0004's "Waiting for you" and to PROGRESS.md's: in ADR-0004's design the in-plane modes enter the coupled table, whose static part at the landing points Q2's spring makes exact; no mode of that table takes the static anchor (4.4); with this ADR accepted, the glue line's work follows 7.1, step 5, once ADR-0004 Q5's residual spring and ADR-0004 Q1's landing-point ports exist (step 4). ADR-0004's other records keep their text, and its two notes carry the amendment. PROGRESS.md's status paragraph (L38-41), in which the glue line waits for this ADR's approval, is rewritten at acceptance (8.5) | Q2 |
 | ADR-0004 risk 7 | A note appended: measured in ADR-0005 4.3 | — |
-| PROGRESS.md open question 9 (settled 2026-12-01) | Amended: heavily damped (overdamped) physical elements built from M6 on take the bilinear design (Q6); the M2 board keeps ADR-0001 2.3's design; every table is checked by mobility (section 6). The mass correction ADR-0001 2.3 reserved for its own ADR is this ADR's static anchor, for modes driven below resonance through an internal coupling (Q3, Q4), not for heavily damped elements | Q6, Q7 |
+| PROGRESS.md open question 9 (settled 2026-12-01) | A note: heavily damped physical elements with two real poles built from M6 on take the bilinear design (Q6); the M2 board keeps ADR-0001 2.3's design; every table is tested by mobility (section 6, Q7's tests). The mass-corrected design the question names is this ADR's static anchor, for modes driven far below resonance through an internal coupling, not for heavily damped elements (Q1, as in ADR-0001 2.3's note, 8.4) | Q1, Q6, Q7 |
 | The physics roadmap's 7.3 row for this ADR | Replaced by section 6 | Q7 |
 | Code comments that state the rule (`mode_design.hpp`, `modal_bank.hpp`, `warp_compensate_port` in `string_modes.hpp`) | With the machinery (8.5) | Q1 |
 
-Section 8 gives the exact text.
+Section 8 gives the exact text, the roadmap's row apart: section 6 and its DESIGN.md row (6.6)
+replace it.
 
 ---
 
@@ -555,7 +561,9 @@ So for a mode driven well below its resonance, the static anchor's error depends
 the drive is; plain and resonance carry their mode's full static error at any drive.
 
 **For a bank the single-mode bound does not carry over** (`review/out/r1_single_mode.txt` B,
-`r2_landing_bound.txt`, `r3_glueline_bound.txt`; `theory/derivation.txt` 10.1):
+`r2_landing_bound.txt`, `r3_glueline_bound.txt`; `review3/out/t2_transfer_bound.txt`;
+`theory/derivation.txt` 10.1, and 12.3 for the entry form below, which supersedes 10.1's signed
+spring term):
 
 - *Modes below the drive.* Their static-anchored ratio lies in $[u/\tan u, (\sin u/u)^2]$, below
   the interval of the modes above the drive (it tends to $u/\tan u$ for modes far below the
@@ -950,9 +958,9 @@ coordinate is forced by the transverse motion's strain and cancels all but $T_0/
 statically (1/210 to 1/476 on the 64 keys that keep a component, A0-C6; 1/137 at C8, which keeps
 none). An anchor whose static compliance ratio is $c$ leaves the residual strain
 $[1 - (1 - T_0/EA)c]/(T_0/EA) \approx 1 + (EA/T_0)(1 - c)$ of the exact: the mode's stiffness error
-is multiplied by about $EA/T_0$ (`theory/derivation.txt` 4.1). Static residual strain against the
-exact, 48 kHz (`theory/out/p2_longitudinal.txt` A for the first four rows;
-`review3/out/t1_longitudinal_keys.txt` A for the last, which reproduces p2's six keys to
+is multiplied by about $EA/T_0$ (`theory/derivation.txt` 4.1, with 12.1 for the 64 keys). Static
+residual strain against the exact, 48 kHz (`theory/out/p2_longitudinal.txt` A for the first four
+rows; `review3/out/t1_longitudinal_keys.txt` A for the last, which reproduces p2's six keys to
 1.4·10⁻¹⁵):
 
 | Key, component, frequency | $EA/T_0$ | plain | static | resonance |
@@ -970,14 +978,15 @@ C#3). At 44.1 kHz the last row's plain is ×52.0-310.8 and its resonance ×−27
 
 **The bridge's along-string force.** Statically the components cancel at a fixed end, so the
 longitudinal modes' force is their inertia term. A plain mode adds a spurious static force that
-dominates below 1 kHz; the static anchor removes it (`theory/derivation.txt` 4.2). The force at
-the bridge is $N(L) = \Delta T + N_\text{dyn}$: $\Delta T = (EA - T_0)s_0/2$ is the
-Kirchhoff-Carrier term, computed exactly from the transverse motion, the same sample for sample in
-every run and every reference; $N_\text{dyn} = \sum_k (-1)^kN_k$ is the longitudinal modes' own
-force, which the anchor sets. $N(L)$'s complex error is therefore $N_\text{dyn}$'s diluted by
-$|N(L)|/|N_\text{dyn}|$: 0.8, 2.9, 14.8 and 20.1 dB below 1 kHz at A0, C2, C3 and C4, 0.9 dB at C5
-and 80 dB at C6; 18.7 dB at C4 in 1-4 kHz; above 4 kHz nothing below C#5, and up to 21 dB at C6 in
-4-8 kHz (`review/out/r4_longitudinal_ndyn.txt`; C3, C5 and C6 in
+dominates below 1 kHz; the static anchor removes it (`theory/derivation.txt` 4.2; its figures over
+the 64 keys in 12.1). The force at the bridge is $N(L) = \Delta T + N_\text{dyn}$:
+$\Delta T = (EA - T_0)s_0/2$ is the Kirchhoff-Carrier term, computed exactly from the transverse
+motion, the same sample for sample in every run and every reference;
+$N_\text{dyn} = \sum_k (-1)^kN_k$ is the longitudinal modes' own force, which the anchor sets.
+$N(L)$'s complex error is therefore $N_\text{dyn}$'s diluted by $|N(L)|/|N_\text{dyn}|$: 0.8,
+2.9, 14.8 and 20.1 dB below 1 kHz at A0, C2, C3 and C4, 0.9 dB at C5 and 80 dB at C6; 18.7 dB at
+C4 in 1-4 kHz; above 4 kHz nothing below C#5, and up to 21 dB at C6 in 4-8 kHz
+(`review/out/r4_longitudinal_ndyn.txt`; C3, C5 and C6 in
 `review2/out/s2_longitudinal_keys_A.txt`, whose C4 rows reproduce r4's exactly). Time domain,
 one-way (a struck linear string's motion as the source), 0.2 s, complex error against the same
 anchor at 192 kHz, dB, 20-1000 Hz / 1-4 kHz, at 48 kHz, every key of p2's table
@@ -1033,7 +1042,8 @@ anchor at 192 kHz, dB, 20-1000 Hz / 1-4 kHz, at 48 kHz, every key of p2's table
 - **What remains is the inertia term, the passive limit (3.7).** With the static anchor each
   component's $N_k$ is $(x_k/\tan x_k)^2$ of its value to leading order (the displacement frame):
   4.7% low at C4's k=1, 18% at k=2 and 40% at k=3 at 48 kHz, 19-63% at each key's top component
-  (A0-C6). Over 20 Hz-16 kHz each component's worst error in $s_k \to N_k$ is 0.9999-1.0015 times
+  (A0-C6; each key's limits in `review2/out/s2_longitudinal_keys_B.txt`, `theory/derivation.txt`
+  12.1). Over 20 Hz-16 kHz each component's worst error in $s_k \to N_k$ is 0.9999-1.0015 times
   its limit $1 - (x_k/\tan x_k)^2$ (627 components of the 64 keys, 44.1-96 kHz;
   `review2/out/s3_components.txt`; p2's six keys in `review/out/r1_single_mode.txt` D and
   `theory/out/p2_longitudinal.txt` B). Each key's $N_\text{dyn}$ error is its components' limits
@@ -1306,7 +1316,8 @@ holds by construction, and the plan-time figures wait for ADR-0003 P1's quiet ma
 
 The roles are tested by mobility, not only by their poles (ADR-0001 2.3 and its section 10;
 PROGRESS open question 9), because the audit cannot see a wrong anchor (3.5). Thresholds come from
-`theory/derivation.txt` 8 and 9.5 as corrected in its section 10, and from `review/out/`,
+`theory/derivation.txt` 8 and 9.5 as corrected in its sections 10-12 (12.3's entry form with
+$|w_{in}w_{jn}|$ and $|C_{ij}|$ supersedes 10.1's signed spring term), and from `review/out/`,
 `review2/out/`, `review3/out/` and `review4/out/`.
 
 ### 6.1 Per mode (closed form, double)
@@ -1783,20 +1794,32 @@ adds no sentence of its own.
   - after Q8's answer (L3170-3173) and after "Waiting for you" (L3348-3350): "**Amended by
     ADR-0005 Q2:** in ADR-0004's design the in-plane modes enter the coupled table, whose static
     part at the landing points ADR-0005 Q2's spring makes exact; no mode of that table takes the
-    static anchor (ADR-0005 4.4). The glue line's work waits for ADR-0005's approval, as above." The
-    header (L32-34), the introduction (L167-169), 1.2 (L249-253), L634-635 and 12's table (L2826)
-    say what Q8's answer says, so they keep their text and the two notes carry the amendment;
+    static anchor (ADR-0005 4.4). With ADR-0005 accepted, the glue line's work follows ADR-0005
+    7.1: the coupled table with the membrane, generated with its complete flexibility, ADR-0004
+    Q10 and ADR-0005 Q2 on it (step 5), once ADR-0004 Q5's residual spring and ADR-0004 Q1's
+    landing-point ports exist (step 4)." The notes are applied at acceptance, so they say what
+    holds from then on; until then the glue line waits for this ADR's approval, as ADR-0004's
+    records say. The header (L32-34), the introduction (L167-169), 1.1 (L221-223), 1.2
+    (L249-253), 1.3's table (L292), 3.2 (L634-635), 12's table (L2826), Q8's proposal
+    (L3151-3157) and 13.13's record of the acceptance (L3740-3743) say what Q8's answer says, so
+    they keep their text and the two notes carry the amendment;
   - after risk 7 (L2711-2722): "Measured in ADR-0005 4.3.";
   - DESIGN.md L223 as ADR-0004's acceptance applied it (6d13036; on `milestone/m3` since
     4951334): "The omitted modes' residual compliance is added at every rate" becomes "The omitted
     modes' residual compliance, plus the kept modes' static correction projected to stay passive
     (ADR-0005), is added at every rate".
-- **PROGRESS.md's ADR-0004 entry (Q2)**: its "Waiting for you" (L99-101: "The glue line's in-plane
-  modes wait for its static anchor") gains the note on ADR-0004's Q8 answer above. The status
-  paragraph (L38-41: the glue line "waits for the core ADR, ADR-0005") reads correctly as it is.
-- **PROGRESS.md open question 9** (settled 2026-12-01) gains: "Amended by ADR-0005 Q6: heavily
-  damped physical elements with two real poles built from M6 on take the bilinear design; the M2
-  board keeps ADR-0001 2.3's design; every table is tested by mobility (ADR-0005 section 6)."
+- **PROGRESS.md's ADR-0004 entry (Q2)**: at acceptance its "Waiting for you" (L99-101: "The glue
+  line's in-plane modes wait for its static anchor") gains the note on ADR-0004's Q8 answer above.
+  The status paragraph (L38-41: the glue line "waits for the core ADR, ADR-0005, drafted on
+  `adr/0005` for your approval") is true until then; the acceptance rewrites it with this ADR's
+  answers, as ADR-0004's acceptance wrote it (6d13036), and the glue line then follows 7.1.
+- **PROGRESS.md open question 9** (settled 2026-12-01) gains: "Amended by ADR-0005: heavily
+  damped physical elements with two real poles built from M6 on take the bilinear design (ADR-0005
+  Q6); the M2 board keeps ADR-0001 2.3's design; every table is tested by mobility (ADR-0005
+  section 6). The mass-corrected design this question names is ADR-0005's static anchor, for
+  modes driven far below resonance through an internal coupling, not for heavily damped
+  elements." Q6's clause is the first sentence, which points to Q7's tests; Q1's the second, as
+  in ADR-0001 2.3's note (8.4).
 - **Code comments** that state the rule (with the machinery, step 1): `mode_design.hpp:27-29`
   ("modal mass m", "mapped stiffness m Omega^2 (energy uses this)") and `:52-60`
   (`design_bilinear_mode`: "Bilinear design for synthetic, non-modal elements (ADR-0002 5.4,
@@ -2232,7 +2255,7 @@ as 2ce746d, with no conflict (ctest 350/350; pytest 536 passed, 2 skipped). New 
 | 4 | minor | The bank bound's spring term, $(\tan u/u - 1)\,\omega C$, can fall below the true bound for a transfer entry with $C_{ij} < 0$; the evidence covered driving points only | Confirmed and measured. The entry form, $\sum_n b_n\,|w_{in}w_{jn}|\,|y_{c,n}| + (\tan u/u - 1)\,\omega\,|C_{ij}|$, checked on all 3828 transfer pairs of the 88 landing points and all 190 of the 20 glue-line elements at 44.1, 48 and 96 kHz: worst ratio 0.897 and 0.924 (the driving points reproduce 0.867 and 0.897). About half the pairs have $C_{ij} < 0$, and with $C_{ij}$ signed the bound fails a correct bank on 5 glue-line pairs at 44.1 kHz, up to 1.99 times | 3.4, 6.2, 6.6, Q7; `review3/out/t2_transfer_bound.txt` |
 | 5 | minor | The header and 8.5 described `milestone/m3` at c86c946, though 4951334 (ADR-0004) and ac776bb had landed before the fix; open question 9 had moved to L3156; the fixer's merge questions were overtaken | Confirmed. `milestone/m3` at ac776bb is merged into the branch (2ce746d), which answers both merge questions, and the ADR describes it so: ADR-0004 as merged in 4951334 (its file 144e7c8's; DESIGN.md L221-L223, L515, L537 and L591), ac776bb's L599 and L642 touching no cited line, every cited line checked on the merged branch; open question 9 at L3156, its answer at L3061-3062 | Header, 1.1, 1.4, 4.7, 7.1, 8, 8.5, Q6 |
 | 6 | minor | Four uses of "exact" or "1.000" without their reference or beyond the evidence; $\omega$, the drive's frequency, written for the mode's in the static gain | Confirmed. Rigid bodies: exact relative to a trapezoidal mass ($u/\tan u$, 0.907 at 8 kHz). The cavity's uniform-pressure mode: exact in compliance, its mobility carrying $\tan u/u$ (1.103 at 8 kHz). The static anchor on heavily damped elements: exact at DC (the felt-like element 0.998 at 1 kHz, 0.981 at 3 kHz), also in 4.7 and Q6. The felt-like element under the bilinear design: 1.000 to 3 kHz, 0.999 at 10 kHz, also in Q6. $\omega_n$ and $\Omega_n$ in 1.2, 3.2 and 3.3's table; ADR-0001 2.2's note defines its $\omega$ | 1.2, 3.2, 3.3, 4.1, 4.6, 4.7, 8.4, 10 (row M), Q6 |
-| 7 | minor | As 5, with section 8's preamble and 12.2's row 4; PROGRESS.md's ADR-0004 entry says "The glue line's in-plane modes wait for its static anchor", which no amendment covered | As 5: "not yet on `milestone/m3`" dropped, L223 and ADR-0004's notes target `milestone/m3`, section 8's lines are the merged branch's, 12.2's row 4 carries a correction. PROGRESS.md's "Waiting for you" (L99-101; from ADR-0004's acceptance, 6d13036) joins 1.4's Q8-records row and 8.5 with ADR-0004's note; its status paragraph (L38-41) reads correctly as it is | Header, 1.4, 8, 8.5, 12.2 |
+| 7 | minor | As 5, with section 8's preamble and 12.2's row 4; PROGRESS.md's ADR-0004 entry says "The glue line's in-plane modes wait for its static anchor", which no amendment covered | As 5: "not yet on `milestone/m3`" dropped, L223 and ADR-0004's notes target `milestone/m3`, section 8's lines are the merged branch's, 12.2's row 4 carries a correction. PROGRESS.md's "Waiting for you" (L99-101; from ADR-0004's acceptance, 6d13036) joins 1.4's Q8-records row and 8.5 with ADR-0004's note; its status paragraph (L38-41) reads correctly as it is. Corrected in review 5 (12.5, issue 2): it reads correctly until acceptance, which rewrites it, and the note no longer says the glue line waits for an approval it is applied with | Header, 1.4, 8, 8.5, 12.2 |
 | 8 | minor | As 2, with 1.1 leaving out ADR-0004's $x_n = \pi f_n/f_s$ and 7.1 landing Q10 "as ADR-0004 words it"; the acceleration factor had two arguments, ADR-0004's damped $\pi f_d/f_s$ (the code's `sh`) and the notation's undamped $\omega_nT/2$ | As 2. The acceleration factor takes one argument, ADR-0004's: $x_{dn} = \omega_{dn}T/2 = \pi f_{dn}/f_s$, defined in the notation and used in 1.1, 3.3, 4.2, 5.2, L128's resonance bullet and ADR-0001 2.2's note. It differs from $x_n/\sin x_n$ by at most 3.9·10⁻⁵ at loss factor 0.02 (3.9·10⁻³ at 0.2), at the cap | Notation, 1.1, 3.3, 4.2, 5.2, 7.1, 8.2, 8.4; `review3/out/t1_longitudinal_keys.txt` C |
 | 9 | minor | Q3 and risk 5 left the treble's longitudinal error to an audibility bound and did not name the accurate remedy, sub-stepping, which ADR-0002 6.10 already provides | Confirmed: the limit is $(x/\tan x)^2$ at the design rate, and only that rate reduces it. Sub-stepped longitudinal modes, ADR-0002 6.10's components designed at $Kf_s$ with the host's mode set, are named as the accurate route for the nonlinear-core ADR to weigh and measure first: C#5-C6 from 18-57% to 3.7-12.6% at $K = 2$ and 1.0-3.3% at $K = 3$ against the same 192 kHz reference at 48 kHz (21-66%, 4.4-15.0% and 1.2-4.0% at 44.1 kHz). The audibility bound is the fallback, which comes back to you. Completed in review 4 (12.4, issue 1): the same runs against the continuous components, 19-59%, 4.9-16% and 2.2-7.3%, stand beside these, the reference being itself 1.2-4.1% off | 1.2, 1.3, 4.5, risk 5, Q3, unresolved; `review3/out/t1_longitudinal_keys.txt` B |
 
@@ -2263,6 +2286,31 @@ against `review/`, `review2/`, `review3/` and the merged branch.
 | 8 | minor | ADR-0004 1.3's table (L294) and 12's table (L2828) write the factor as $1/\cos x_n$ too, and neither 8.5 nor 1.4 accounted for them, as 8.5 does for Q8's restatements | Confirmed (with Q10's proposal, L3211-3215, the only places besides 4.2 that state it). 8.5 and 1.4 now say that 1.3's table, Q10's proposal and 12's table say what 4.2 says, keep their text, and the two notes carry the amendment | 1.4, 8.5 |
 | 9 | minor | Q1's and Q2's titles and 1.3 cells left out approved text they amend, against section 11's rule: ADR-0001's notes and ADR-0002 5.4's anchors sentence for Q1, that sentence for Q2 | Confirmed. Q1's title and 1.3 cell name ADR-0001 (accepted 2026-12-01: notes on its header, 2.2, 2.3, 3.2, 3.3 and question 10) and ADR-0002 5.4's anchors sentence (accepted 2026-12-05); Q2's name that sentence and the residual sentence ADR-0004 put in DESIGN.md L223, and its notes on ADR-0004 3.3 and Q5's answer ("a note" before); Q1's and Q2's proposals list the texts. 1.4's ADR-0001 and DESIGN.md L123 rows, 8.3 and 8.4 now give those texts to Q1, Q6's sentences apart, not to Q3, which adds no words to them; Q6's title and cell name its sentences of the 2.3 note | 1.3, 1.4, 8.3, 8.4, Q1, Q2, Q6 |
 
+### 12.5 Review 5 (2026-12-07)
+
+5 issues, all minor. Every one is fixed. Issue 1 takes the review's first option: the evidence is
+brought up to date. `theory/derivation.txt` gains its section 12, with a pointer at each place it
+corrects; besides the five places the review named (4.1, 4.2, 8.2, 8.4, 10.1) these are 4.3, 4.4,
+7.1, 7.2, 8.1, 10.2, 11.1 and 11.2, out of step in the same ways: six-key figures given as general,
+192 kHz for the 44.1 kHz reference, the treble's inertia error left to a bound, no reference for
+sub-stepped modes, or the factors' arguments. Section 6's preamble reads "sections 10-12", not "10
+and 12" as suggested, because section 11 corrected section 8 too. Issue 3's list also gains
+ADR-0004 1.1 (L221-223) and 13.13 (L3740-3743), which 13.13 itself counts among the places that
+name the core ADR the glue line waits for. Issue 2 takes the review's three changes, issues 4 and 5
+their first options; issue 4's check of every other 1.4 row against section 8 found two more
+paraphrases, now exact, and one row section 8 does not word. No new measurement: every figure added
+is one of `review2/`, `review3/` or `review4/` (the top components' inertia limits as
+`review2/out/s2_longitudinal_keys_B.txt` prints them per key: 19.2% (C#5) to 63.2% (G1) at 48 kHz,
+22.6-72.3% at 44.1 kHz, 4.92-17.7% at 96 kHz).
+
+| # | Severity | Finding | Resolution | Where |
+| --- | --- | --- | --- | --- |
+| 1 | minor | The fixes for review 3's issues 1 and 4 corrected the ADR but not `theory/derivation.txt`, which the ADR still cites there: its 4.1 and 4.2 gave p2's six keys' top-component figures as general (plain ×96-200, resonance −58 to −136, inertia 40-63%), its 10.1 the bank bound's signed spring term, and section 6's preamble took thresholds from 10's corrections and from `review3/out/`, two sources for that term | Confirmed: the file predates review 3's evidence and had no section 12. Section 12, "Corrections after reviews 3 and 4", gives the 64 keys' figures (top components 8.3-16.0 kHz, $EA/T_0$ 210-476, plain ×44-270, resonance ×−23 to ×−191, inertia 19-63% at 48 kHz; 12.1), the references at 4 fs (176.4 kHz at 44.1 kHz) and at $4Kf_s$ for sub-stepped components, sub-stepping being the treble's accurate route (12.2), the entry form with $\lvert w_{in}w_{jn}\rvert$ and $\lvert C_{ij}\rvert$ (0.897 and 0.924 on the transfer pairs; with $C_{ij}$ signed, 5 glue-line pairs fail at 44.1 kHz; 12.3), and the written factors' misses of 10⁻⁹ from 44-97 Hz up and the acceleration factor's argument (12.4). The INDEX files say so. In the ADR: "sections 1-12" and the evidence list's line for section 12; 3.4 and 4.5 cite 12 beside 10.1, 4.1 and 4.2; section 6's preamble reads "as corrected in its sections 10-12", 12.3's entry form superseding 10.1's signed term; the appendix | Header, 3.4, 4.5, 6, appendix; `theory/derivation.txt` 12 |
+| 2 | minor | The note for ADR-0004's Q8 answer, its "Waiting for you" and PROGRESS.md ended "The glue line's work waits for ADR-0005's approval", and 1.4 described it so, though the notes are applied only on approval; 8.5 called PROGRESS.md's status paragraph correct as it is, which holds only until then | Confirmed. The note now says what holds once applied: with ADR-0005 accepted, the glue line's work follows ADR-0005 7.1, step 5, once ADR-0004 Q5's residual spring and ADR-0004 Q1's landing-point ports exist (step 4). 8.5 says the notes are applied at acceptance and that until then the glue line waits, as ADR-0004's records say; PROGRESS.md's status paragraph is true until acceptance, which rewrites it as ADR-0004's acceptance wrote it (6d13036); 1.4's row says the same, and 12.3's row 7 carries the correction | 1.4, 8.5, 12.3 |
+| 3 | minor | The list of ADR-0004's records that Q8's in-plane modes wait for the core ADR's static anchor left out 1.3's table (L292) and Q8's proposal (L3151-3157) | Confirmed, and with them 1.1 (L221-223: "Q8's glue line also waits for ADR-0005") and 13.13's record of the acceptance (L3740-3743), which counts 1.1-1.3 among those places (its 4.2, L885-888, and the header's L59-62 name ADR-0005 without Q8's wait, so they stay out); L634-635 is named as 3.2, its section. 1.4's row and 8.5's list name all eleven | 1.4, 8.5 |
+| 4 | minor | 1.4 says section 8 gives the exact text, but its row for open question 9 had a sentence on the mass correction that 8.5's note lacks, and its row for ADR-0002 5.4 quoted the new clause in other words than 8.5 | Confirmed. (a) 8.5's note gains the sentence: the mass-corrected design the question names is the static anchor, for modes driven far below resonance through an internal coupling, not for heavily damped elements; it is Q1's, as in ADR-0001 2.3's note (8.4), so 1.4's row reads Q1, Q6, Q7 and 8.5 names each sentence's question. (b) 1.4 quotes 8.5's clause word for word. The other rows checked against section 8: ADR-0002 1.2's now quotes 8.5's note, and ADR-0001's names the header's mention of section 10's note as Q6's, as 8.4 does; the roadmap's row, which section 8 does not word, is named as section 6's under 1.4's sentence on the exact text | 1.4, 8.5 |
+| 5 | minor | 1.1 labelled ADR-0004's questions bare "Q1:", "Q5:", "Q6:" and "Q8:", against the notation, in a list whose "Q2's spring" and "Q1 amends" are this ADR's | Confirmed. Every bullet of the list is labelled "ADR-0004 Qn:", Q9 and Q10 too, so that "Q2's spring" and "Q1 amends" read as the notation defines them. The notation now lets Q8 stand alone, as Q9 and Q10 do, since this ADR has no Q8 (review 1 made its Q8, the hybrid, Q2's fallback), and says that a question in a list of another ADR's parts ("ADR-0004 3.3 and Q5's answer") is that ADR's, as 1.3, 1.4, 8.5 and Q2 already wrote them | Notation, 1.1 |
+
 ---
 
 ## Appendix: evidence by section
@@ -2275,8 +2323,8 @@ Paths relative to `artifacts/adr0005/` unless they start with `artifacts/`.
 | 2.3 | `theory/INDEX.txt`; `engine/INDEX.txt`; `theory/out/p0_verify.txt` |
 | 3.1 | `theory/derivation.txt` 1-2; `theory/out/p0_verify.txt` 2-3; `theory/out/p1_single_mode.txt` D, H |
 | 3.2 | `theory/derivation.txt` 3.1-3.2; `theory/out/p0_verify.txt` 5; `engine/out/test_mode_anchor.txt` [design], [forms]; `engine/code_map.txt` 1 |
-| 3.3 | `theory/derivation.txt` 3.2, 10.3; `theory/out/p1_single_mode.txt` A, B; `review/out/r1_single_mode.txt` A; `review2/out/s1_single_mode.txt` A; `review3/out/t1_longitudinal_keys.txt` C, D |
-| 3.4 | `theory/derivation.txt` 3.3, 10.1; `theory/out/p1_single_mode.txt` C-E; `review/out/r1_single_mode.txt` B, `r2_landing_bound.txt`, `r3_glueline_bound.txt`; `review2/out/s1_single_mode.txt` C; `review3/out/t2_transfer_bound.txt` |
+| 3.3 | `theory/derivation.txt` 3.2, 10.3, 11.1, 12.4; `theory/out/p1_single_mode.txt` A, B; `review/out/r1_single_mode.txt` A; `review2/out/s1_single_mode.txt` A; `review3/out/t1_longitudinal_keys.txt` C, D |
+| 3.4 | `theory/derivation.txt` 3.3, 10.1, 11.4, 12.3; `theory/out/p1_single_mode.txt` C-E; `review/out/r1_single_mode.txt` B, `r2_landing_bound.txt`, `r3_glueline_bound.txt`; `review2/out/s1_single_mode.txt` C; `review3/out/t2_transfer_bound.txt` |
 | 3.5 | `theory/derivation.txt` 6; `theory/out/p0_verify.txt` 4; `theory/out/p5_energy.txt` 1-3; `engine/out/test_mode_anchor.txt` [energy] |
 | 3.6 | `theory/derivation.txt` 5.1-5.5; `theory/out/p1_single_mode.txt` F; `theory/out/p3_inplane.txt` C; `theory/out/p3b_psd.txt`; `theory/out/p4_bending_tails.txt` B; `engine/out/static_correction.txt` |
 | 3.7 | `theory/derivation.txt` 5.3, 5.6, 10.5; `review/out/r1_single_mode.txt` C |
@@ -2284,14 +2332,14 @@ Paths relative to `artifacts/adr0005/` unless they start with `artifacts/`.
 | 4.2 | `theory/derivation.txt` 5.6, 7.1; `theory/out/p1_single_mode.txt` A; `engine/out/schur.txt` |
 | 4.3 | `theory/out/p4_bending_tails.txt` A-C and `.json`; `theory/derivation.txt` 7.3; `engine/out/static_correction.txt`; `review/out/r5_gate_partials.txt` |
 | 4.4 | `theory/out/p3_inplane.txt` A-D and `.json`; `theory/out/p3b_psd.txt`; `theory/out/p6_summary.txt` 1; `theory/derivation.txt` 7.4, 9.2, 9.4, 10.4 |
-| 4.5 | `theory/out/p2_longitudinal.txt` A-C; `theory/out/p6_summary.txt` 2; `theory/derivation.txt` 4, 10.2; `review/out/r4_longitudinal_ndyn.txt`, `r1_single_mode.txt` D; `review2/out/s2_longitudinal_keys_A.txt`, `_B.txt`, `s3_components.txt`; `review3/out/t1_longitudinal_keys.txt` A, B; `review4/out/u1_substep_reference.txt`; `artifacts/physics-roadmap/strings/convergence_dc.txt`; `engine/out/schur.txt`; `engine/migration.txt` 4; ADR-0002 6.2, 6.7, 6.10 |
+| 4.5 | `theory/out/p2_longitudinal.txt` A-C; `theory/out/p6_summary.txt` 2; `theory/derivation.txt` 4, 10.2, 11.2, 12.1, 12.2; `review/out/r4_longitudinal_ndyn.txt`, `r1_single_mode.txt` D; `review2/out/s2_longitudinal_keys_A.txt`, `_B.txt`, `s3_components.txt`; `review3/out/t1_longitudinal_keys.txt` A, B; `review4/out/u1_substep_reference.txt`; `artifacts/physics-roadmap/strings/convergence_dc.txt`; `engine/out/schur.txt`; `engine/migration.txt` 4; ADR-0002 6.2, 6.7, 6.10 |
 | 4.6 | `theory/derivation.txt` 1.3, 7.5 |
 | 4.7 | `theory/out/p1_single_mode.txt` G; `theory/derivation.txt` 7.7; `engine/out/test_mode_anchor.txt` [physical]; `review2/out/s1_single_mode.txt` B |
 | 5.1-5.3 | `engine/code_map.txt`; `engine/out/anchor_core.patch`; `engine/out/test_mode_anchor.txt`; `engine/out/cost.txt` |
 | 5.4 | `theory/derivation.txt` 5.7; `theory/out/p7_plan_time.txt`; ADR-0004 3.3, 6.8, 6.9 (the engine's estimate scales 6.8's $Y_H$ build) |
 | 5.5 | `engine/out/schur.txt`; `engine/builds/v-q9.ctest.log` |
 | 5.6 | `engine/out/cost.txt`; `theory/out/p7_plan_time.txt`; ADR-0004 6.8, 6.9 |
-| 6 | `theory/derivation.txt` 8, 9.3, 9.5, 10; `theory/out/p0_verify.txt`; `theory/out/p2_longitudinal.txt` B, C; `theory/out/p3_inplane.txt` B; `theory/out/p6_summary.txt`; `engine/out/test_mode_anchor.txt`; `engine/migration.txt` 2; `review/out/r1`-`r4`; `review2/out/s1`-`s3`; `review3/out/t1`, `t2`; `review4/out/u1_substep_reference.txt` |
+| 6 | `theory/derivation.txt` 8, 9.3, 9.5, 10-12; `theory/out/p0_verify.txt`; `theory/out/p2_longitudinal.txt` B, C; `theory/out/p3_inplane.txt` B; `theory/out/p6_summary.txt`; `engine/out/test_mode_anchor.txt`; `engine/migration.txt` 2; `review/out/r1`-`r4`; `review2/out/s1`-`s3`; `review3/out/t1`, `t2`; `review4/out/u1_substep_reference.txt` |
 | 7 | `engine/migration.txt`; `engine/out/variants.txt`; `engine/builds/*.ctest.log`; `engine/out/anchor_core.patch`, `anchor_tests.patch`; `bench/bench_board.cpp` and PROGRESS.md on the merged branch (no `bench/baseline.json`) |
 | 8 | `engine/text_changes.txt`; DESIGN.md, ADR-0001 to ADR-0004 and PROGRESS.md on the merged branch (`milestone/m3` at ac776bb, merged as 2ce746d; ADR-0004 as merged in 4951334, its file 144e7c8's) |
 | 9 | the sections each risk names; `engine/migration.txt` 4; `theory/derivation.txt` 1.3, 9.2 |
