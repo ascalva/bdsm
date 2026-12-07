@@ -52,6 +52,11 @@
 //     string fills in a layout. The removed port's effort would land in e_int[-1], a slot no step
 //     reads (the last of the previous string's row, or of the last string's external-effort row):
 //     nothing shows that write, and the cases do not try.
+// Its third pass found that the moved-and-engaged case checked the audit alone: the free terms on
+// the record's port (CBString::dashpot_free taking it) and the effort's sum skipping the record's
+// port (in the cluster or in the kernel) passed every case. The case now checks each dashpot term
+// on the synced port at every step: those mutants fail it at all 200 steps after the move, as do
+// the free terms' start flow or Y0 row and the effort's Y0 row taken at the record's port.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -397,6 +402,9 @@ bool same(const std::vector<double>& a, const std::vector<double>& b) {
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
 }
 
+/// Whether a and b are the same double, bit for bit.
+bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
 /// Whether a dashpot's free terms ran in the last step: they write the record's f0 and s.
 struct FreeTermsTrace {
   double f0 = 0.0, s = 0.0;
@@ -493,12 +501,12 @@ void moved_outside_prepare(Storage storage) {
   // String 0's dashpot moved outside a prepare() at step 100 (set_dashpot_port, which resets the
   // record to c = 0 on its new port): in x onto port 0, the hammer port, where its spring-damper's
   // solver port sits (a port prepare() refuses for a dashpot); in y off the string (-1); in z onto
-  // its own port 1 (the record's reset alone). The step reads no record's port: until the next
-  // prepare() or commit its free terms, its effort and the audit stay on the synced port 1, with
-  // the record's zero terms, so x, y and z agree bit for bit and the view stays engaged. An effort
-  // sent to the record's port would overwrite x's spring-damper effort on port 0 with a zero (the
-  // string would stop feeling it), and write y's one slot before the string's effort row (a slot
-  // no step reads: y would not show it).
+  // its own port 1 (the record's reset alone). No dashpot term reads the record's port: until the
+  // next prepare() or commit its free terms, its effort and the audit stay on the synced port 1,
+  // with the record's zero terms, so x, y and z agree bit for bit and the view stays engaged. An
+  // effort sent to the record's port would overwrite x's spring-damper effort on port 0 with a
+  // zero (the string would stop feeling it), and write y's one slot before the string's effort
+  // row (a slot no step reads: y would not show it).
   SplitRig<T> x(storage), y(storage), z(storage);
   int differing_x = 0, differing_y = 0;
   for (int k = 0; k < 400; ++k) {
@@ -528,13 +536,26 @@ template <class T>
 void moved_and_engaged_outside_prepare(Storage storage) {
   // String 0's dashpot moved onto port 0 and engaged there at c_full at step 100, outside a
   // prepare() and outside the commit hook (set_dashpot_port, then set_dashpot: the record holds
-  // port 0, c_full and port 0's g and G_d). The step keeps the dashpot on the synced port 1 with
-  // the record's coefficients: the free terms write the record's f0 there, the effort acts there,
-  // and the audit's damper dissipation is the record's T c fbar^2 with the end flow there too
-  // (CBString::dashpot_dissipation(record, T, flow_end(1))), at every audited step, bit for bit
-  // (string 0 is the only one engaged in the view). The end flow of the record's port would mix
-  // two ports' flows in fbar. Every value stays finite over the 200 steps after the move.
+  // port 0, c_full and port 0's g and G_d, and the string's live Z', G' and Y' are eliminated at
+  // port 0, so G'_0 = 0). Every dashpot term stays on the synced port 1, with the record's
+  // coefficients; the case checks each at every step, bit for bit, from public values (before
+  // the move the record's port is 1 too):
+  //   - the free terms: f0 is port 1's start flow, s = f0 + ftilde_1, and ftilde_0 is corrected
+  //     with Y0's row 1 (dashpot_free corrects every ftilde_i but the dashpot's own);
+  //   - the effort, seen in string 0's reaction (unattached: delta = 0): reaction_of with the live
+  //     Z', R0 and G' and the efforts e_0, the spring-damper's, and e_1 = -g (s - G_d delta +
+  //     Y0(1, 0) e_0), written out rather than computed by CBString::dashpot_effort, so that its
+  //     sum's skip index and Y0 row are checked too (after the move G'_0 = 0: e_0 reaches the
+  //     reaction through e_1 alone);
+  //   - the audit, at the steps SplitRig::step audits: the damper dissipation is the record's
+  //     T c fbar^2 with the end flow at port 1 (CBString::dashpot_dissipation(record, T,
+  //     flow_end(1)); string 0 is the only one engaged in the view).
+  // A dashpot term that reads the record's port (the free terms' port, start flow or Y0 row; the
+  // effort's slot, Y0 row or sum's skip index, in the cluster or in the kernel) fails its check
+  // at each of the 200 steps after the move; the audit's end flow there (which would mix two
+  // ports' flows in fbar) fails at each audited one. Every value stays finite.
   SplitRig<T> x(storage);
+  int f0_off = 0, s_off = 0, ftilde_off = 0, effort_off = 0;
   int audited = 0, mismatched = 0, zero = 0, not_finite = 0;
   for (int k = 0; k < 300; ++k) {
     if (k == 100) {
@@ -544,19 +565,38 @@ void moved_and_engaged_outside_prepare(Storage storage) {
     }
     x.step(k);
     for (const double v : x.snapshot()) not_finite += std::isfinite(v) ? 0 : 1;
+    const pm::CBString<T>& st = x.str(0);
+    const pm::CBDashpot& dp = st.dashpot_state();
+    f0_off += same_bits(dp.f0, st.flow_now(1)) ? 0 : 1;
+    s_off += same_bits(dp.s, dp.f0 + st.ftilde(1)) ? 0 : 1;
+    const double ftilde0 = pm::fmadd(-(dp.g * dp.s), st.bank().Y0(1, 0),
+                                     pm::fmadd(st.psi(0), st.v_b_start(), st.bank().flow_free(0)));
+    ftilde_off += same_bits(st.ftilde(0), ftilde0) ? 0 : 1;
+    double e[2] = {0.0 + -x.cl().junction_force(0), 0.0};
+    e[1] = -dp.g * pm::fmadd(st.bank().Y0(1, 0), e[0], pm::fmadd(-dp.G_d, 0.0, dp.s));
+    pm::CBBoundary bd{};
+    bd.Z = st.Z();
+    bd.R0 = st.R0();
+    const double G[2] = {st.G(0), st.G(1)};
+    effort_off +=
+        same_bits(x.cl().string_reaction(0), pm::CBString<T>::reaction_of(bd, 2, G, e, 0.0)) ? 0 : 1;
     if (k % 7 != 3) continue;  // the steps SplitRig::step audits
-    const double want =
-        pm::CBString<T>::dashpot_dissipation(x.str(0).dashpot_state(), 1.0 / kFs, x.str(0).flow_end(1));
     const double got = x.cl().last_audit().damper_dissipated;
     ++audited;
-    mismatched += std::memcmp(&got, &want, sizeof(double)) != 0 ? 1 : 0;
+    mismatched += same_bits(got, pm::CBString<T>::dashpot_dissipation(dp, 1.0 / kFs, st.flow_end(1))) ? 0 : 1;
     zero += got > 0.0 ? 0 : 1;
   }
   INFO((sizeof(T) == 4 ? "float" : "double")
-       << ", storage " << static_cast<int>(storage) << ": " << mismatched << " of " << audited
+       << ", storage " << static_cast<int>(storage) << ": steps of 300 off the synced port: f0 " << f0_off
+       << ", s " << s_off << ", ftilde_0 " << ftilde_off << ", the effort " << effort_off << "; "
+       << mismatched << " of " << audited
        << " audited steps book another damper dissipation than the synced port's, " << zero << " book none; "
        << not_finite << " values not finite");
   CHECK(x.cl().string_dashpot_engaged(0));
+  CHECK(f0_off == 0);
+  CHECK(s_off == 0);
+  CHECK(ftilde_off == 0);
+  CHECK(effort_off == 0);
   CHECK(audited == 43);
   CHECK(mismatched == 0);
   CHECK(zero == 0);
@@ -595,7 +635,7 @@ TEST_CASE("Dampers review: a dashpot moved outside prepare() keeps its effort on
   }
 }
 
-TEST_CASE("Dampers review: a dashpot moved and engaged outside prepare() is audited on the synced port",
+TEST_CASE("Dampers review: a dashpot moved and engaged outside prepare() keeps every term on the synced port",
           "[dampers][A3][probe][one-source]") {
   for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
     moved_and_engaged_outside_prepare<float>(storage);
