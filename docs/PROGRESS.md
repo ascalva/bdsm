@@ -60,7 +60,7 @@ whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md tex
 before P1). The board's own ADR-0004 was approved the same day ("approve adr-0004"), which
 accepted it. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
-follow-up. Decided 2026-12-07: Windows goes to the backlog (open question 24). GitHub CI was
+follow-up. Decided 2026-12-07: Windows is dropped (open question 24). GitHub CI was
 green on every job at 0306050. From bd14aaf to ab035f8 only its two Windows jobs failed (open
 question 24); three macOS jobs in those runs never started ("not acquired by Runner", GitHub's
 macOS capacity). CI has had no Windows job since open question 24.
@@ -410,7 +410,8 @@ suite running beside them, load 12-42):
   - The edge stays float: PM Piano offers hosts no double-precision processing (the facade's
     I/O is float), the keys and the case write float outputs, and pmrender rounds the double
     key's output to float32 before its float64 post-processing (`--hq` decimation): about
-    -150 dB, far below float against double's -98 dB. Asked as open question 25.
+    -150 dB, far below float against double's -98 dB. Decided as open question 25: the outputs
+    go double with A5, A7 and A9.
   - The double kernels' cliff: ModalBank<pm::sample_t>/96/3 and /96/4 cost x3.3-3.8 in double
     against x1.7 for /96/2 (the study's spilled partial sums), /4096/2 x3.0: the double kernels
     of ADR-0003's SIMD layer should look there first.
@@ -3300,8 +3301,8 @@ below.
       above carry ADR-0003 9.4's text as approved.
     - **Status:** ADR-0003 carries the DESIGN.md text (ab035f8, 160c4df), and the switch merged
       as 80610cb. Still to come: the benchmark baseline in double, on a quiet machine before P1,
-      and the string kernels written for double (ADR-0003's P5). Open question 25 asks whether
-      the output buffers are part of the path.
+      and the string kernels written for double (ADR-0003's P5). Open question 25 decided that
+      the output buffers are part of the path (with A5, A7 and A9).
 
 24. **Windows (decided 2026-12-07).** The user: "forget about windows builds, i will never be
     running this from windows (it can be in the backlog for maybe future work)".
@@ -3318,14 +3319,15 @@ below.
     - DESIGN.md names Windows in L588 (M0's CI matrix, as built), L599 (M11's "Windows real-time
       work queues") and L642 (the build and test matrix), and ADR-0003 plans Windows work: Q5's
       Windows default and its pool section (MMCSS, the real-time work queue, `avrt`), P6's
-      Windows MMCSS, the Windows wake call and risk 8. ADR-0006 (being drafted) records this
-      decision and amends them; until you approve it, L642 names a Windows job CI no longer
-      runs.
+      Windows MMCSS, the Windows wake call and risk 8. The user, the same day: "also just drop
+      windows, stop burning tokens on something that probably won't be built". So no ADR:
+      L642 and L599 lost Windows directly, L588 stays (it records what M0 built), and ADR-0003's
+      Windows items are dropped with the rest, its accepted text left as it was.
     - The backlog item, if Windows comes back: the two jobs as ci.yml had them at 80610cb, the
       C4244 above, a first MSVC build of the double instantiations, and ADR-0003's Windows
       items.
 
-25. **The audio path's edge (asked 2026-12-07).** Since the switch (80610cb) the engine
+25. **The audio path's edge (decided 2026-12-07).** Since the switch (80610cb) the engine
     computes in double, but its outputs are float: the keys and the case write float buffers,
     pmcore returns float32 arrays, pmrender rounds a key's output to float32 before its float64
     `--hq` decimation, and the facade, the safety limiter and PM Piano's I/O are float (PM Piano
@@ -3337,6 +3339,7 @@ below.
       them. It lands with the steps that build those parts: A5's piano writes double outputs
       from the start, A7 moves the keys' and the case's outputs with pmcore and pmrender, and
       A9 the facade and the plugin.
+    - **Decided:** the proposal. The user: "I’ll go with a, your recommendation".
 
 ---
 

@@ -596,7 +596,7 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
 | M9 Winds | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target | T17 passes |
 | M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; lid and mic radiation; calibration pipeline; phantom partials | calibrated piano meets the targets its ADR sets |
-| M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, Windows real-time work queues, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
+| M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
 ## Repo layout, conventions and CI
 
@@ -639,7 +639,7 @@ pm-engine/
 
 **CI (GitHub Actions)**
 
-- Build and test matrix: macOS universal, Windows MSVC, Linux clang and gcc, with ccache.
+- Build and test matrix: macOS universal, Linux clang and gcc, with ccache (Windows dropped on 2026-12-07, PROGRESS.md open question 24).
 - Jobs: ASan and UBSan tests, RealtimeSanitizer tests, ThreadSanitizer tests of the parallel step (at most 4 threads), double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner: the reference machine through `scripts/ci_local.sh` until a stable hosted runner exists; hosted runners report only), golden-feature regression.
 - Build artifacts: plugin binaries and renders of the reference scenes.
 
