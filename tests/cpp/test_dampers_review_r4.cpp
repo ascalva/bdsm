@@ -41,10 +41,22 @@
 // constants changed) took the string's Z', G' and Y' but not its dashpot, which only a hook commit
 // synced. Now every commit does: a dashpot changed outside the hook and committed as a value runs
 // as the hook's would, bit for bit, and T3 holds across the commit.
+// Its second pass left three mutants no case killed; these cases kill them:
+//   - The driver clearing a string's block only while the string is unsettled: a blocked string
+//     whose damper returns to the c it last took stayed reported as blocked, with nothing pending.
+//   - The effort, or the audit, taking the dashpot record's port instead of the synced one. They
+//     part only when a port changes outside a prepare(). Moved onto the hammer port, the effort
+//     would overwrite the spring-damper's there (the string differs from a twin re-set on its own
+//     port at every step); engaged there, the audit would mix two ports' flows in fbar; removed
+//     (-1), the audit would read the end flow just before the string's rows, which a NaN guard
+//     string fills in a layout. The removed port's effort would land in e_int[-1], a slot no step
+//     reads (the last of the previous string's row, or of the last string's external-effort row):
+//     nothing shows that write, and the cases do not try.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -274,25 +286,40 @@ enum class Storage { arena, layout_per_bank, layout_runs };
 /// Z' and G' load no host and only the dashpot's terms and the solver move their modes. A grounded
 /// spring-damper on each hammer port (the dashpot's ftilde corrections reach the solver there).
 /// String 0's dashpot is engaged at prepare(), which opens a run's dashpot gate; strings 1 and 2
-/// are lifted. The commit hook sets string s's dashpot to target[s].
+/// are lifted. The commit hook sets string s's dashpot to target[s]. With guard (a layout only),
+/// the layout's segment 0 holds a fourth string ahead of the cluster's three, outside the cluster,
+/// whose flows are not finite (a NaN velocity): its rows sit just before string 0's in the
+/// layout's stores, so a read of string 0's port -1 (its end flow, flow_end(-1)) meets a NaN.
 template <class T>
 struct SplitRig {
   static constexpr int kS = 3;
   static constexpr int kNotes[kS] = {36, 43, 50};
+  static constexpr int kGuardNote = 29;
   std::unique_ptr<pm::HeapArena> larena;
   pm::StringLayout<T> layout;
+  std::unique_ptr<pm::CBString<T>> guard;
   std::vector<std::unique_ptr<pm::CBString<T>>> lstr;
   std::vector<std::unique_ptr<pmtest::OwnedString<T>>> ostr;
   std::unique_ptr<pmtest::OwnedCluster<T>> oc;
   double c_full[kS] = {};
   double target[kS] = {};
 
-  explicit SplitRig(Storage storage) {
+  explicit SplitRig(Storage storage, bool with_guard = false) {
+    REQUIRE((storage != Storage::arena || !with_guard));
     if (storage != Storage::arena) {
-      typename pm::StringLayout<T>::Capacity lc{kS, 0, 3};
+      typename pm::StringLayout<T>::Capacity lc{kS + (with_guard ? 1 : 0), 0, 3};
       for (const int note : kNotes) lc.modes += pm::string_mode_count(phys(note), kFs);
+      if (with_guard) lc.modes += pm::string_mode_count(phys(kGuardNote), kFs);
       larena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
       REQUIRE(layout.init(*larena, lc) == pm::Status::ok);
+    }
+    if (with_guard) {
+      const pm::StringPhysics sp = phys(kGuardNote);
+      guard = std::make_unique<pm::CBString<T>>();
+      REQUIRE(guard->init(layout, pm::string_mode_count(sp, kFs), 2, kFs) == pm::Status::ok);
+      REQUIRE(guard->layout_segment() == 0);
+      const double pos[2] = {0.125, 0.13};
+      REQUIRE(pm::configure_cb_string(*guard, sp, pos) == pm::Status::ok);
     }
     oc = std::make_unique<pmtest::OwnedCluster<T>>(
         typename pm::Cluster<T>::Capacity{.banks = 0, .strings = kS, .host_ports = 0}, kFs);
@@ -325,6 +352,11 @@ struct SplitRig {
     for (int s = 0; s < kS; ++s)
       for (int n = 0; n < str(s).bank().modes(); ++n)
         str(s).bank().set_state(n, 1e-6 * std::sin(0.9 * n + s), 1e-2 * std::cos(1.1 * n + 0.4 * s));
+    if (guard) {
+      guard->bank().set_state(0, 0.0, std::numeric_limits<double>::quiet_NaN());  // every flow NaN
+      REQUIRE(std::isnan(guard->bank().flow_end(guard->beta_port())));
+      REQUIRE(str(0).layout_segment() == 1);
+    }
   }
   pm::Cluster<T>& cl() { return oc->cluster; }
   pm::CBString<T>& str(int s) {
@@ -421,16 +453,19 @@ void engaged_outside_the_hook(Storage storage) {
 }
 
 template <class T>
-void lifted_outside_the_hook(Storage storage) {
+void lifted_outside_the_hook(Storage storage, bool with_guard = false) {
   // The reverse: string 0's dashpot lifted outside the hook at step 100 (c = 0, so g = 0) and its
   // port removed outside a prepare() at step 300 (set_dashpot_port(-1), a configuration change
   // that needs one). The cluster's view keeps the dashpot engaged on port 1 until prepare(): its
   // free terms and its effort keep running together, with g = 0 (exact zeros), and never on the
   // record's port -1 (before the fix the effort wrote e_int[-1], outside the string's effort row,
-  // and the audit read psi(-1)). After the prepare() at step 450 neither runs.
-  SplitRig<T> x(storage);
+  // and the audit read flow_end(-1): psi(-1) and the bank's end flow before its row). After the
+  // prepare() at step 450 neither runs. With the guard string (SplitRig) the layout's rows just
+  // before string 0's hold NaN: an audit that read flow_end(-1) would book T 0 NaN^2, a NaN, and
+  // nothing of the cluster may turn non-finite.
+  SplitRig<T> x(storage, with_guard);
   FreeTermsTrace trace;
-  int split = 0, ran_count = 0;
+  int split = 0, ran_count = 0, not_finite = 0;
   for (int k = 0; k < 600; ++k) {
     if (k == 100) REQUIRE(x.str(0).set_dashpot(0.0) == pm::Status::ok);
     if (k == 300) REQUIRE(x.str(0).set_dashpot_port(-1) == pm::Status::ok);
@@ -439,15 +474,92 @@ void lifted_outside_the_hook(Storage storage) {
     const bool ran = trace.ran(x.str(0).dashpot_state());
     split += ran != x.cl().string_dashpot_engaged(0) ? 1 : 0;
     ran_count += ran ? 1 : 0;
+    for (const double v : x.snapshot()) not_finite += std::isfinite(v) ? 0 : 1;
     if (k >= 100 && k % 7 == 3) CHECK(x.cl().last_audit().damper_dissipated == 0.0);  // c = 0 from step 100
   }
   INFO((sizeof(T) == 4 ? "float" : "double")
-       << ", storage " << static_cast<int>(storage) << ": " << split
+       << ", storage " << static_cast<int>(storage) << (with_guard ? ", guard" : "") << ": " << split
        << " steps with string 0's free terms against the cluster's engagement, " << ran_count
-       << " steps with its free terms");
+       << " steps with its free terms, " << not_finite << " values not finite");
   CHECK_FALSE(x.cl().string_dashpot_engaged(0));
   CHECK(split == 0);
   CHECK(ran_count == 450);
+  CHECK(not_finite == 0);
+}
+
+template <class T>
+void moved_outside_prepare(Storage storage) {
+  // String 0's dashpot moved outside a prepare() at step 100 (set_dashpot_port, which resets the
+  // record to c = 0 on its new port): in x onto port 0, the hammer port, where its spring-damper's
+  // solver port sits (a port prepare() refuses for a dashpot); in y off the string (-1); in z onto
+  // its own port 1 (the record's reset alone). The step reads no record's port: until the next
+  // prepare() or commit its free terms, its effort and the audit stay on the synced port 1, with
+  // the record's zero terms, so x, y and z agree bit for bit and the view stays engaged. An effort
+  // sent to the record's port would overwrite x's spring-damper effort on port 0 with a zero (the
+  // string would stop feeling it), and write y's one slot before the string's effort row (a slot
+  // no step reads: y would not show it).
+  SplitRig<T> x(storage), y(storage), z(storage);
+  int differing_x = 0, differing_y = 0;
+  for (int k = 0; k < 400; ++k) {
+    if (k == 100) {
+      REQUIRE(x.str(0).set_dashpot_port(0) == pm::Status::ok);
+      REQUIRE(y.str(0).set_dashpot_port(-1) == pm::Status::ok);
+      REQUIRE(z.str(0).set_dashpot_port(1) == pm::Status::ok);
+    }
+    x.step(k);
+    y.step(k);
+    z.step(k);
+    const std::vector<double> zs = z.snapshot();
+    differing_x += same(x.snapshot(), zs) ? 0 : 1;
+    differing_y += same(y.snapshot(), zs) ? 0 : 1;
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", storage " << static_cast<int>(storage) << ": " << differing_x
+       << " steps of the dashpot moved onto the hammer port and " << differing_y
+       << " of the one removed differ from the twin re-set on its own port");
+  CHECK(x.cl().string_dashpot_engaged(0));
+  CHECK(y.cl().string_dashpot_engaged(0));
+  CHECK(differing_x == 0);
+  CHECK(differing_y == 0);
+}
+
+template <class T>
+void moved_and_engaged_outside_prepare(Storage storage) {
+  // String 0's dashpot moved onto port 0 and engaged there at c_full at step 100, outside a
+  // prepare() and outside the commit hook (set_dashpot_port, then set_dashpot: the record holds
+  // port 0, c_full and port 0's g and G_d). The step keeps the dashpot on the synced port 1 with
+  // the record's coefficients: the free terms write the record's f0 there, the effort acts there,
+  // and the audit's damper dissipation is the record's T c fbar^2 with the end flow there too
+  // (CBString::dashpot_dissipation(record, T, flow_end(1))), at every audited step, bit for bit
+  // (string 0 is the only one engaged in the view). The end flow of the record's port would mix
+  // two ports' flows in fbar. Every value stays finite over the 200 steps after the move.
+  SplitRig<T> x(storage);
+  int audited = 0, mismatched = 0, zero = 0, not_finite = 0;
+  for (int k = 0; k < 300; ++k) {
+    if (k == 100) {
+      REQUIRE(x.str(0).set_dashpot_port(0) == pm::Status::ok);
+      REQUIRE(x.str(0).set_dashpot(x.c_full[0]) == pm::Status::ok);
+      REQUIRE(x.str(0).dashpot_port() == 0);
+    }
+    x.step(k);
+    for (const double v : x.snapshot()) not_finite += std::isfinite(v) ? 0 : 1;
+    if (k % 7 != 3) continue;  // the steps SplitRig::step audits
+    const double want =
+        pm::CBString<T>::dashpot_dissipation(x.str(0).dashpot_state(), 1.0 / kFs, x.str(0).flow_end(1));
+    const double got = x.cl().last_audit().damper_dissipated;
+    ++audited;
+    mismatched += std::memcmp(&got, &want, sizeof(double)) != 0 ? 1 : 0;
+    zero += got > 0.0 ? 0 : 1;
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", storage " << static_cast<int>(storage) << ": " << mismatched << " of " << audited
+       << " audited steps book another damper dissipation than the synced port's, " << zero << " book none; "
+       << not_finite << " values not finite");
+  CHECK(x.cl().string_dashpot_engaged(0));
+  CHECK(audited == 43);
+  CHECK(mismatched == 0);
+  CHECK(zero == 0);
+  CHECK(not_finite == 0);
 }
 
 }  // namespace
@@ -465,6 +577,28 @@ TEST_CASE("Dampers review: a dashpot lifted or unported outside the hook keeps b
   for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
     lifted_outside_the_hook<float>(storage);
     lifted_outside_the_hook<double>(storage);
+  }
+  // In a layout, with the guard string ahead of string 0. (In an arena the slots before a string's
+  // rows are alignment padding, which no call sets, and c = 0 books 0 for any finite value there.)
+  for (const Storage storage : {Storage::layout_per_bank, Storage::layout_runs}) {
+    lifted_outside_the_hook<float>(storage, true);
+    lifted_outside_the_hook<double>(storage, true);
+  }
+}
+
+TEST_CASE("Dampers review: a dashpot moved outside prepare() keeps its effort on the synced port",
+          "[dampers][A3][probe][one-source]") {
+  for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
+    moved_outside_prepare<float>(storage);
+    moved_outside_prepare<double>(storage);
+  }
+}
+
+TEST_CASE("Dampers review: a dashpot moved and engaged outside prepare() is audited on the synced port",
+          "[dampers][A3][probe][one-source]") {
+  for (const Storage storage : {Storage::arena, Storage::layout_per_bank, Storage::layout_runs}) {
+    moved_and_engaged_outside_prepare<float>(storage);
+    moved_and_engaged_outside_prepare<double>(storage);
   }
 }
 
@@ -722,4 +856,28 @@ TEST_CASE("Dampers review: a commit that fails at its tick is counted and not re
   CHECK(r.drv.commits() == 1);
   CHECK(r.drv.failed_commits() == 1);
   CHECK(r.drv.blocked(0));
+}
+
+TEST_CASE("Dampers review: a blocked string whose damper returns to the c it last took is not blocked",
+          "[dampers][A3][probe][driver]") {
+  // String 0 is blocked by a lift it cannot take (its port removed), then its damper engages again
+  // before the port is back: the frame's c is the c the string last took, so the string is
+  // settled and nothing is pending. It is no longer reported as blocked, and nothing is staged or
+  // committed.
+  DriverRig r;
+  r.ticks(1, 1.0, 1.0);
+  REQUIRE(r.st(0).set_dashpot_port(-1) == pm::Status::ok);
+  REQUIRE(r.cl().prepare() == pm::Status::ok);
+  const std::int64_t before = r.cl().last_host_update().sample;
+  r.ticks(3, 0.0, 1.0);  // damper 0 lifts: string 0 cannot take c = 0
+  REQUIRE(r.drv.blocked(0));
+  REQUIRE(r.drv.blocked_strings() == 1);
+  r.ticks(3, 1.0, 1.0);  // and engages again: c_full, the c it last took
+  CHECK_FALSE(r.drv.blocked(0));
+  CHECK(r.drv.blocked_strings() == 0);
+  CHECK(r.drv.applied(0) == r.c_full[0]);
+  CHECK(r.drv.set_engagement(0, 1.0) == 0);  // settled: an equal frame does nothing
+  CHECK(r.cl().staged_strings() == 0);
+  CHECK(r.drv.commits() == 0);
+  CHECK(r.cl().last_host_update().sample == before);
 }
