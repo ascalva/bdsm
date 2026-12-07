@@ -117,9 +117,11 @@ decision of the review fixes, is measured for three options at the end of this e
 | A contact that a host solve's flow closes starts late and closes (below) | S49: no late start at host solves | no late start; 20 idle steps end with a closed contact | 39 late starts, 20 with contact force; no idle step ends closed |
 
   The late-start test also kills S02 (the predicate without its jump term: 14 idle steps end
-  closed). S01, S03, S05, S16, S19, S34, S40, S43 and S44 still survive these cases (the
-  verification's list: the predicate's margin and terms, the warm start, telemetry and audit
-  terms that are zero or only scale the balance's denominator here).
+  closed). The verification's other survivors still survive the suite and these cases: S01, S03
+  and S05 weaken the predicate (its 1e-6 margin, its psi term, its live-force check), S16, S34 and
+  S40 change the warm starts or the first run's flow, S19 the contact rate's telemetry, and S43 and
+  S44 the audit's gross work (the balance's denominator) and the hammer's dissipation (zero for a
+  rigid hammer). They were not part of this round (open).
 - **S49: a late start does close a contact.** A late start is a group that its "can close" bound
   leaves idle at the step's start (at the extrapolated flow) and that runs from a host solve, where
   the solved flow crosses the bound. In the suite's playing scenes late starts are rare and never
