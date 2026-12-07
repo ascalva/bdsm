@@ -20,6 +20,7 @@ import itertools
 import math
 import subprocess
 import sys
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -84,6 +85,19 @@ def _job(args: tuple[int, int, float]) -> tuple[int, int, list[float | None]]:
     return fs, note, measure_key(note, fs, floor_db)
 
 
+def measure(
+    rates: Iterable[int], notes: Iterable[int], floor_db: float = FLOOR_DB, jobs: int = 6
+) -> dict[int, dict[int, list[float | None]]]:
+    """e(K) rows ({rate: {note: [e(1) .. e(K_MAX)]}}) of the given keys and rates, measured as the
+    generated table is (measure_key), in `jobs` worker processes."""
+    work = [(fs, note, floor_db) for fs in rates for note in notes]
+    table: dict[int, dict[int, list[float | None]]] = {}
+    with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(work)))) as pool:
+        for fs, note, errors in pool.map(_job, work):
+            table.setdefault(fs, {})[note] = errors
+    return table
+
+
 def select(errors: list[float | None], e_tol_db: float, k_max: int = K_MAX) -> int:
     """The selection rule of pm::substep_count on one key's stored e(K)."""
     for k in range(1, k_max + 1):
@@ -129,13 +143,24 @@ def cpp_source(table: dict[int, dict[int, list[float | None]]], floor_db: float)
     return "\n".join(lines)
 
 
+def clang_format_command(path: Path, exe: str = "clang-format") -> list[str]:
+    """The command that formats `path` in place with the repository's style.
+
+    The style file is named explicitly: clang-format's default (-style=file) looks for a
+    .clang-format from the formatted file's directory upward, so a table written outside the
+    repository (--out in a scratch directory) took the fallback style instead of the repository's.
+    """
+    return [exe, f"--style=file:{REPO / '.clang-format'}", "-i", str(path)]
+
+
 def clang_format(path: Path) -> None:
     """Format the generated file with the pinned clang-format wheel, when it is installed."""
     try:
         import clang_format as cf
     except ImportError:
         return
-    subprocess.run([cf.get_executable("clang-format"), "-i", str(path)], check=True, cwd=REPO)
+    cmd = clang_format_command(path, cf.get_executable("clang-format"))
+    subprocess.run(cmd, check=True, cwd=REPO)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -153,10 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     lo, hi = (int(v) for v in args.notes.split("-"))
     table: dict[int, dict[int, list[float | None]]] = {fs: {} for fs in RATES}
     if not args.bootstrap:
-        jobs = [(fs, note, args.floor_db) for fs in rates for note in range(lo, hi + 1)]
-        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-            for fs, note, errors in pool.map(_job, jobs):
-                table[fs][note] = errors
+        table.update(measure(rates, range(lo, hi + 1), args.floor_db, args.jobs))
     args.out.write_text(cpp_source(table, args.floor_db))
     clang_format(args.out)
     for fs in rates:

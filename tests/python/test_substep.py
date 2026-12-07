@@ -5,6 +5,8 @@ scene field, and PROGRESS's contact-aliasing measurement (M2) reproduced and fix
 from __future__ import annotations
 
 import math
+import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -34,17 +36,48 @@ def test_select_matches_pmcore_at_every_key_and_rate() -> None:
                 )
 
 
-@pytest.mark.parametrize("note", [96, 108])
-def test_the_table_is_current(note: int) -> None:
-    """A re-measurement of e(1) and of the selected e(K) at 48 kHz equals the stored values: the
-    table was generated from today's key (regenerate it when the key tables change)."""
-    fs = 48000
-    k = pmcore.substep_count(note, float(fs))
-    ref = st.band_levels_db(st.render(note, fs, st.K_REF), fs)
-    for kk in sorted({1, k}):
-        e = st.band_error_db(st.band_levels_db(st.render(note, fs, kk), fs), ref)
-        assert e == pytest.approx(pmcore.substep_error_db(note, float(fs), kk), abs=0.01)
-    assert pmcore.substep_error_db(note, float(fs), k) <= 1.0
+TOP_OCTAVE = tuple(range(96, 109))  # C7-C8: sub-stepped at every table rate
+
+
+def test_the_table_is_current() -> None:
+    """A re-measurement of the top octave (C7-C8) at the four table rates, every stored e(K), by
+    the generator's own measurement, equals the stored table within 0.01 dB: the table was
+    generated from today's key and sub-stepping code (regenerate it when either changes).
+
+    The keys whose e(K) the sub-stepping code moves most. The table generated at 5a6d36c went
+    stale with the review fixes' float acceptance (e492d81): 7 rows moved by 0.010-0.031 dB, all
+    in the top octave (C8 at 88.2 kHz the most), which the earlier check of C7 and C8 at 48 kHz
+    (e(1) and the selected K) did not see. A pmcore built with PM_DOUBLE re-measures these rows
+    within 0.0005 dB. About 90 s of renders, run in parallel processes."""
+    measured = st.measure(st.RATES, TOP_OCTAVE, jobs=os.cpu_count() or 1)
+    worst = 0.0
+    for fs in st.RATES:
+        for note in TOP_OCTAVE:
+            stored = [pmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            got = measured[fs][note]
+            assert [e is None for e in got] == [math.isnan(e) for e in stored], (fs, note)
+            for k, (e, s) in enumerate(zip(got, stored, strict=True), start=1):
+                if e is not None:
+                    assert e == pytest.approx(s, abs=0.01), (fs, note, k)
+                    worst = max(worst, abs(e - s))
+    assert worst <= 0.01
+
+
+def test_the_generated_table_is_formatted_wherever_it_is_written(tmp_path: Path) -> None:
+    """The generator formats its output with the repository's .clang-format wherever --out puts
+    it: the stored table, written and formatted outside the repository, is byte-identical to the
+    tracked file. clang-format's default style lookup starts from the formatted file's directory,
+    so a table written to a scratch directory used to come out in the fallback style."""
+    pytest.importorskip("clang_format", reason="no clang-format wheel (dev group)")
+    table: dict[int, dict[int, list[float | None]]] = {}
+    for fs in st.RATES:
+        for note in st.NOTES:
+            row = [pmcore.substep_error_db(note, float(fs), k) for k in range(1, st.K_MAX + 1)]
+            table.setdefault(fs, {})[note] = [None if math.isnan(e) else e for e in row]
+    out = tmp_path / "substep_table_data.cpp"
+    out.write_text(st.cpp_source(table, st.FLOOR_DB))
+    st.clang_format(out)
+    assert out.read_text() == (st.REPO / "core/src/substep_table_data.cpp").read_text()
 
 
 def test_scene_substeps_reach_the_key() -> None:
