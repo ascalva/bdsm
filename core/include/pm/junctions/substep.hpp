@@ -95,6 +95,7 @@ struct SubstepString {
   double vhat = 0.0;         ///< held flow of the committed step
   double vhat_prev = 0.0;    ///< ... of the step before (the predictor's extrapolation)
   double vrun = 0.0;         ///< held flow of the current run
+  double vjudged = 0.0;      ///< the flow the run was last judged at (the latest host solve's vhat)
   double e_rel = 0.0;        ///< modal energy sum_n (m v^2 + k q^2) / 2 at the last node (predicate)
   double flowb0 = 0.0;       ///< beta flow just after the run's jump
   double eacc = 0.0;         ///< the run's sum over sub-steps of sum_i psi_i e_i
@@ -136,6 +137,13 @@ struct SubstepContact {
   int str[kMaxTerms] = {};
   int port[kMaxTerms] = {};
   double coeff[kMaxTerms] = {};
+  // The "can close within the step" bound (Cluster::substep_can_close) per string term: |coeff| W_i
+  // and |coeff| W_i sqrt(sum m c^2) of its string and port, and coeff psi_i (control-rate constants);
+  // and the step's part of the bound that does not depend on the held flow (substep_begin).
+  double w_abs[kMaxTerms] = {};
+  double w_jump[kMaxTerms] = {};
+  double c_psi[kMaxTerms] = {};
+  double rate0 = 0.0;
 };
 
 template <class T>
@@ -145,7 +153,8 @@ class SubstepGroup {
   static constexpr int kMaxStrings = 6;   ///< unison 3, two polarizations
   static constexpr int kMaxContacts = 3;  ///< one per unison string
   static constexpr int kMaxBanks = 2;     ///< rigid bodies on the fast side (a hammer)
-  /// P_max (ADR-0002 6.5): runs of the fast side per host step at most.
+  /// P_max (ADR-0002 6.5, 6.10): runs of the fast side per host step at most, and host solves of a
+  /// step with runs (Cluster::substep_passes).
   static constexpr int kMaxPasses = 4;
 
   SubstepGroup() noexcept = default;
@@ -220,6 +229,10 @@ class SubstepGroup {
   /// duration is known to a sub-step.
   [[nodiscard]] double mean_force(int c) const noexcept { return con_[c].mean_force; }
   [[nodiscard]] int contact_substeps(int c) const noexcept { return con_[c].on_substeps; }
+  /// Contact c's last run (telemetry and tests): its force per sub-step, its node compressions and
+  /// the motion its fast solve predicted, which the acceptance judges superposed onto
+  /// string(s).vjudged.
+  [[nodiscard]] const SubstepContact& run_contact(int c) const noexcept { return con_[c]; }
 
  private:
   friend class Cluster<T>;

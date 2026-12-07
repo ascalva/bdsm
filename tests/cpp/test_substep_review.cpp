@@ -1,8 +1,14 @@
 // Review fixes of step A6 (ADR-0002 section 6): the reproductions of the confirmed defects, kept
 // in the suite.
+//   - Float runs are accepted by ADR-0001 5.4's joint tolerance (the rounding term in double, as
+//     every host-rate contact meets it), at the motion the acceptance judged.
+//   - A fast-thrown cluster on one segment has no Newton failure (ADR-0002 9.4's T3 row).
+//   - A step takes at most P_max host solves (ADR-0002 6.10's worst case), also when a contact
+//     that is closable but not live starts the step.
 //   - The audit's least contact work is the least over every group's contacts.
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <initializer_list>
 #include <memory>
 
@@ -11,6 +17,7 @@
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/rt/arena.hpp"
 
 namespace {
@@ -43,7 +50,237 @@ pm::KeyChordSpec chord_spec(std::initializer_list<int> notes, std::initializer_l
   return cs;
 }
 
+// The six-key cluster of ADR-0002 9.4's T3 row ("50 and 100 m/s; chords and clusters on one
+// segment"): the top keys C8, B7, A7, F#7, E7 and C#7 at K = 3, 5, 4, 2, 8 and 2 on segment 14 of
+// the stand-in, felt lambda 1 s/m, thrown at 27-77 m/s with uneven unison onsets, in double.
+struct ClusterRun {
+  std::uint64_t failures = 0;
+  int failing_steps = 0;  // steps in which some group's step counted as a Newton failure
+  double balance = 0.0;
+  int max_runs = 0;
+  int max_solves = 0;
+};
+
+ClusterRun fast_cluster_run() {
+  pm::KeyChordSpec cs;
+  cs.fs = 48000.0;
+  const int notes[6] = {108, 107, 105, 102, 100, 97};
+  const int ks[6] = {3, 5, 4, 2, 8, 2};
+  const double speed[6] = {40.664980554142304, 66.349367802663608, 77.361210924610091,
+                           41.551921555603215, 27.409413970837171, 74.237830325085355};
+  const double off[6][3] = {{0.0019412947718732726, 0.0017265436415226185, 0.0019730242988013854},
+                            {0.00014096941751701945, 0.0015011065731560084, 0.00057941811989912931},
+                            {0.0019135616412143243, 0.0018612432017880048, 0.00049857946379257669},
+                            {0.00096319683769186318, 0.00084047936976314012, 0.000931649290385506},
+                            {0.0013429302539966711, 0.00020959134323583002, 0.0016779103557899946},
+                            {0.00029630422462774371, 0.0019553296704373602, 8.3564964733753172e-05}};
+  cs.keys = 6;
+  for (int k = 0; k < 6; ++k) {
+    cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+    cs.key[k].substeps = ks[k];
+    cs.key[k].hammer.felt_lambda_s_m = 1.0;
+    cs.segment[k] = 14;
+  }
+  Chord<double> c = make_chord<double>(cs);
+  for (int k = 0; k < 6; ++k) {
+    REQUIRE(cs.key[k].unison == 3);
+    REQUIRE(c.chord->strike(k, speed[k]));
+    for (int i = 0; i < 3; ++i) {  // uneven unison onsets: each string's gap widened
+      const double d = c.chord->contact_cluster(k).contact_state(c.chord->contact_id(k, i)).compression;
+      c.chord->contact_cluster(k).set_contact_compression(c.chord->contact_id(k, i), d - off[k][i]);
+    }
+  }
+  ClusterRun r;
+  float y = 0.0f;
+  for (int n = 0; n < 400; ++n) {
+    c.chord->process<true>(&y, 1);
+    bool failed = false;
+    for (int k = 0; k < 6; ++k) {
+      r.max_runs = std::max(r.max_runs, c.chord->group(k).last_runs());
+      failed = failed || c.chord->group(k).last_failed();
+    }
+    r.failing_steps += failed ? 1 : 0;
+  }
+  r.failures = c.chord->newton_failures();
+  r.balance = c.chord->max_balance_error();
+  r.max_solves = c.chord->cluster().substep_max_solves();
+  return r;
+}
+
+// The laws of a step's runs at the motion the acceptance judged (the run's predicted motion
+// superposed onto the latest host solve's vhat), against ADR-0001 5.4's joint tolerance: 1e-9 of
+// the force (DESIGN.md) plus the rounding term 8 eps Phi' x_scale with eps of double, the
+// tolerance every host-rate contact meets in every build. A step that misses it must count as a
+// Newton failure (ADR-0002 6.5 item 6); those are counted apart.
+struct Residuals {
+  long steps = 0;      // active group steps not counted as Newton failures
+  long misses = 0;     // ... whose laws miss 5.4's joint tolerance in some contact and sub-step
+  long failed = 0;     // active group steps counted as Newton failures
+  double worst = 0.0;  // the worst |F - Phi| / tolerance of the steps not counted
+};
+
+template <class T>
+void judge(const pm::SubstepGroup<T>& g, Residuals& r) {
+  if (!g.last_active()) return;
+  if (g.last_failed()) {
+    ++r.failed;
+    return;
+  }
+  const pm::Cluster<T>& f = *g.fast();
+  const double tau = 1.0 / f.fs();
+  bool miss = false;
+  for (int c = 0; c < f.contacts(); ++c) {
+    const pm::SubstepContact& sc = g.run_contact(c);
+    double off0 = 0.0;
+    for (int i = 0; i < g.substeps(); ++i) {
+      double off1 = 0.0;  // the superposition's compression offset after sub-step i
+      for (int t = 0; t < sc.n_str; ++t) {
+        const pm::SubstepString<T>& st = g.string(sc.str[t]);
+        off1 = pm::fmadd(sc.coeff[t] * (st.vjudged - st.vrun), st.Y[sc.port[t]][i + 1], off1);
+      }
+      const double d0 = sc.xs[i] + off0;
+      const double d1 = sc.xe[i] + off1;
+      pm::ContactLaw::Eval ev;
+      if (d0 > 0.0 || d1 > 0.0) ev = f.contact_law(c).eval(d0, d1, tau);
+      const double x_scale = std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1);
+      const double tol = pm::fmadd(1e-9, std::fmax(std::fabs(sc.F[i]), pm::kContactTinyForce),
+                                   8.0 * pm::kContactEps * ev.dphi * x_scale);
+      const double res = std::fabs(sc.F[i] - ev.phi);
+      if (!(res <= tol)) miss = true;
+      r.worst = std::max(r.worst, res / tol);
+      off0 = off1;
+    }
+  }
+  ++r.steps;
+  r.misses += miss ? 1 : 0;
+}
+
+// The suite's float chord (BM_TopChordFF's): the ten top keys at the selection table's K on one
+// board, struck ff together every 24 ms while the strings ring, 30 times.
+template <class T>
+Residuals top_chord_residuals() {
+  pm::KeyChordSpec cs;
+  cs.fs = 48000.0;
+  cs.keys = 10;
+  for (int k = 0; k < cs.keys; ++k) {
+    cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
+    const int K = pm::substep_count(108 - k, cs.fs);
+    cs.key[k].substeps = K >= 2 ? K : 0;
+  }
+  Chord<T> c = make_chord<T>(cs);
+  Residuals r;
+  float y = 0.0f;
+  for (int it = 0; it < 30; ++it) {
+    for (int k = 0; k < cs.keys; ++k) REQUIRE(c.chord->strike_velocity(k, 127.0));
+    for (int n = 0; n < 1152; ++n) {
+      c.chord->process(&y, 1);
+      for (int k = 0; k < cs.keys; ++k)
+        if (cs.key[k].substeps > 0) judge(c.chord->group(k), r);
+    }
+  }
+  return r;
+}
+
+// One key struck 20 times while it rings, from velocity 127 down by 5.
+template <class T>
+Residuals key_residuals(int note, int K) {
+  pm::StringKeySpec s = pm::default_piano_key(note, 48000.0);
+  s.substeps = K;
+  pm::HeapArena arena(pm::StringKey<T>::required_bytes(s));
+  auto key = std::make_unique<pm::StringKey<T>>();
+  REQUIRE(key->init(arena, s) == pm::Status::ok);
+  Residuals r;
+  float y = 0.0f;
+  for (int it = 0; it < 20; ++it) {
+    REQUIRE(key->strike_velocity(127.0 - 5.0 * it));
+    for (int n = 0; n < 1200; ++n) {
+      key->process(&y, 1);
+      judge(key->cluster().substep_group(0), r);
+    }
+  }
+  return r;
+}
+
 }  // namespace
+
+// ADR-0002 6.5 item 5 accepts a run only by ADR-0001 5.4's joint tolerance. In float the rounding
+// term used to be built from float's epsilon, which accepted law residuals up to about 1e4 times
+// 5.4's tolerance (|F - Phi| / F up to 1.3e-5) without counting a Newton failure. In float the
+// solved flow moves by the runs' float rounding from run to run, so a contact can end its runs above
+// 5.4's tolerance: that step counts as a Newton failure, which must stay rare (double: none).
+TEST_CASE("Sub-stepping review: runs are accepted by ADR-0001 5.4's joint tolerance",
+          "[substep][review][float]") {
+  struct Case {
+    const char* what;
+    bool is_float;
+    Residuals r;
+  };
+  const Case cases[] = {
+      {"float chord of the top ten keys", true, top_chord_residuals<float>()},
+      {"double chord of the top ten keys", false, top_chord_residuals<double>()},
+      {"float C4 at K = 2", true, key_residuals<float>(60, 2)},
+      {"float C7 at K = 2", true, key_residuals<float>(96, 2)},
+      {"float C8 at K = 4", true, key_residuals<float>(108, 4)},
+      {"double C8 at K = 4", false, key_residuals<double>(108, 4)},
+  };
+  for (const Case& c : cases) {
+    INFO(c.what << ": " << c.r.misses << " of " << c.r.steps
+                << " accepted contact steps miss 5.4's tolerance; worst residual / tolerance " << c.r.worst
+                << "; " << c.r.failed << " counted as Newton failures");
+    CHECK(c.r.steps > 100);
+    CHECK(c.r.misses == 0);
+    CHECK(c.r.worst <= 1.0);
+    if (c.is_float)
+      CHECK(c.r.failed * 1000 <= c.r.steps);
+    else
+      CHECK(c.r.failed == 0);
+  }
+}
+
+// ADR-0002 9.4, T3: zero failures, balance below 1e-9 and at most P_max runs for "50 and 100 m/s;
+// chords and clusters on one segment". The step that failed took five host solves: two groups
+// still missed after P_max runs, because the cluster's first group to close started one solve late.
+TEST_CASE("Sub-stepping review: a fast-thrown cluster on one segment (T3)", "[substep][review]") {
+  const ClusterRun r = fast_cluster_run();
+  INFO("failures " << r.failures << " in " << r.failing_steps << " steps, balance " << r.balance
+                   << ", max runs " << r.max_runs << ", max host solves " << r.max_solves);
+  CHECK(r.failures == 0);
+  CHECK(r.balance < 1e-9);
+  CHECK(r.max_runs <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(r.max_solves <= pm::SubstepGroup<double>::kMaxPasses);
+}
+
+// ADR-0002 6.10: "The new worst case per host sample, in a cluster where a sub-stepped component
+// runs passes, becomes P_max host solves". A contact that is closable but not live when the step
+// starts used to start running only after the step's first host solve, so its P_max runs took
+// P_max + 1 solves. C8 (MIDI 108) at 96 kHz, one string, K = 3, felt with lambda = 1 s/m, four
+// 100 m/s throws (ADR-0002 9.4's T3 range) with the onset at four phases of a host step.
+TEST_CASE("Sub-stepping review: host solves per step at most P_max", "[substep][review]") {
+  pm::StringKeySpec s = pm::default_piano_key(108, 96000.0);
+  s.unison = 1;
+  s.substeps = 3;
+  s.hammer.felt_lambda_s_m = 1.0;
+  pm::HeapArena arena(pm::StringKey<double>::required_bytes(s));
+  auto key = std::make_unique<pm::StringKey<double>>();
+  REQUIRE(key->init(arena, s) == pm::Status::ok);
+  float y = 0.0f;
+  int worst = 0;
+  int worst_runs = 0;
+  for (int ph = 0; ph < 4; ++ph) {  // four throws, the onset at 0, 1/4, 1/2, 3/4 of a host step
+    REQUIRE(key->strike(100.0));
+    key->contact_cluster().set_contact_compression(key->contact_id(0), -(2.0 + 0.25 * ph) * 100.0 / 96000.0);
+    for (int n = 0; n < 480; ++n) {
+      key->process(&y, 1);
+      worst = std::max(worst, key->cluster().substep_last_solves());
+      worst_runs = std::max(worst_runs, key->cluster().substep_group(0).last_runs());
+    }
+  }
+  INFO("most host solves in one step " << worst << ", most runs " << worst_runs << ", failures "
+                                       << key->newton_failures());
+  CHECK(worst <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(worst_runs <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(key->newton_failures() == 0);
+}
 
 // ClusterAudit::contact_actual_dissipated_min is the least per-sub-step contact work of the step
 // over every contact. With two sub-stepped keys and no host-rate contact it must not depend on the

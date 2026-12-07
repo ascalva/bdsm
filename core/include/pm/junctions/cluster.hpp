@@ -805,7 +805,8 @@ class Cluster {
   [[nodiscard]] const SubstepGroup<T>& substep_group(int g) const noexcept {
     return *groups_[static_cast<std::size_t>(g)];
   }
-  /// Host solves the last step took (1 without passes; ADR-0002 6.5) and the most of any step.
+  /// Host solves the last step took (1 without passes; ADR-0002 6.5) and the most of any step: at
+  /// most P_max (6.10), one more only if a contact is first found closable at the last solve.
   [[nodiscard]] int substep_last_solves() const noexcept { return last_solves_; }
   [[nodiscard]] int substep_max_solves() const noexcept { return max_solves_; }
   /// String s is a sub-stepped string (add_substep_string).
@@ -3266,10 +3267,12 @@ class Cluster {
   void substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   void substep_set_r0(SubstepString<T>& st, double x, double e, double vref) const noexcept PM_NONBLOCKING;
   void substep_flows(const SubstepGroup<T>& g, double* v) const noexcept PM_NONBLOCKING;
+  void substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLOCKING;
   [[nodiscard]] bool substep_can_close(const SubstepGroup<T>& g,
                                        const double* v) const noexcept PM_NONBLOCKING;
-  [[nodiscard]] bool substep_accepted(const SubstepGroup<T>& g,
-                                      const double* v) const noexcept PM_NONBLOCKING;
+  // final_run: no rerun can follow (P_max runs, or the last host solve).
+  [[nodiscard]] bool substep_accepted(const SubstepGroup<T>& g, const double* v,
+                                      bool final_run) const noexcept PM_NONBLOCKING;
   void substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   void substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   // booked: the audit's least contact work already holds a contact of this step (substep_commit).

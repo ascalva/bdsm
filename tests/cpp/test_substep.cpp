@@ -456,9 +456,11 @@ TEST_CASE("Sub-stepping: chords on one two-axis bridge", "[substep][chord]") {
 }
 
 // The audio path in float (BM_TopChordFF's chord): the ten top keys at the selection table's K
-// on one board, struck ff together every 24 ms while the strings ring, 30 times. Float rounding
-// moves the solved flow from run to run, so the passes are judged at the banks' precision
-// (substep_accepted): no failures, and the runs stay within P_max.
+// on one board, struck ff together every 24 ms while the strings ring, 30 times. The passes are
+// judged by ADR-0001 5.4's tolerance as in double, but float rounding moves the solved flow from run
+// to run (each run's float state rounds differently), so a contact can end its runs above it; that
+// step counts as a Newton failure, at most one in 1000 contact steps. The runs and host solves stay
+// within P_max.
 TEST_CASE("Sub-stepping: a float chord of the top keys, restruck while ringing", "[substep][chord][float]") {
   pm::KeyChordSpec cs;
   cs.fs = 48000.0;
@@ -485,8 +487,9 @@ TEST_CASE("Sub-stepping: a float chord of the top keys, restruck while ringing",
     max_runs = std::max(max_runs, chord->group(k).max_runs());
   }
   INFO("runs " << runs << " in " << steps << " active steps, max " << max_runs << " solves "
-               << chord->cluster().substep_max_solves());
-  CHECK(chord->newton_failures() == 0);
+               << chord->cluster().substep_max_solves() << ", newton failures " << chord->newton_failures());
+  CHECK(chord->newton_failures() * 1000 <= steps);
   CHECK(max_runs <= pm::SubstepGroup<float>::kMaxPasses);
+  CHECK(chord->cluster().substep_max_solves() <= pm::SubstepGroup<float>::kMaxPasses);
   CHECK(runs < 3 * steps);
 }

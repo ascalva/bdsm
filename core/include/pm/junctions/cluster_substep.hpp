@@ -3,18 +3,19 @@
 // the data and the slow equation in substep.hpp). Included at the end of cluster.hpp.
 //
 // Per host step (Cluster::step):
-//   substep_begin   a group whose contact is live runs its fast side at the predicted flow
-//                   vhat = 2 vhat_prev - vhat_prev2 and loads R0^(K) of that run; any other
-//                   group loads the idle relation (contact forces zero, the collapsed map's
-//                   beta-flow functional, 2 multiply-adds per mode).
+//   substep_begin   a group whose contact is live, or can close within the step at the predicted
+//                   flow vhat = 2 vhat_prev - vhat_prev2 (the bound below), runs its fast side at
+//                   that flow and loads R0^(K) of that run; any other group loads the idle
+//                   relation (contact forces zero, the collapsed map's beta-flow functional, 2
+//                   multiply-adds per mode).
 //   host solve      free phase, host elimination, junctions and host-rate contacts (the one
 //                   joint Newton over them, ADR-0001 5.4 unchanged).
 //   substep_passes  at the solved flows: an idle group whose contact can close within the step
-//                   (a conservative bound, below) starts running; a running group is accepted
-//                   if every contact meets 5.4's joint tolerance at the superposed motion in
-//                   every sub-step, else it runs again from the solved flow with its last forces
-//                   as warm starts (at most P_max = 4 runs). After any run the host step is
-//                   solved again with the runs' contact forces frozen in R0^(K).
+//                   starts running; a running group is accepted if every contact meets 5.4's
+//                   joint tolerance at the superposed motion in every sub-step, else it runs
+//                   again from the solved flow with its last forces as warm starts. After any
+//                   run the host step is solved again with the runs' contact forces frozen in
+//                   R0^(K): at most P_max = 4 runs per group and P_max host solves per step.
 //   apply           the host and the host-rate strings; each sub-stepped string's reaction
 //                   Z^(K) delta + R0^(K) loads its host row and its slow record advances.
 //   substep_commit  vhat = the boundary's step-mean flow: an idle group jumps and maps each mode
@@ -169,6 +170,15 @@ Status Cluster<T>::substep_prepare() noexcept {
       if (!(sb.schur_mass > CBString<T>::kSchurTolerance * sb.m_bb) || !(sb.Z > 0.0) || !std::isfinite(sb.Z))
         return Status::unstable;
     }
+    for (int c = 0; c < g.n_con_; ++c) {  // the predicate's constants per string term
+      SubstepContact& sc = g.con_[c];
+      for (int t = 0; t < sc.n_str; ++t) {
+        const SubstepString<T>& st = g.str_[sc.str[t]];
+        sc.w_abs[t] = std::fabs(sc.coeff[t]) * st.W[sc.port[t]];
+        sc.w_jump[t] = sc.w_abs[t] * std::sqrt(st.mc2);
+        sc.c_psi[t] = sc.coeff[t] * f.strings_[static_cast<std::size_t>(st.fast)].s->psi(sc.port[t]);
+      }
+    }
   }
   return Status::ok;
 }
@@ -243,27 +253,39 @@ void Cluster<T>::substep_flows(const SubstepGroup<T>& g, double* v) const noexce
   }
 }
 
+// The part of each contact's rate bound that holds for the whole step whatever the held flow: the
+// rigid bodies' flows (constant without force) and |coeff| W_i sqrt(2 E) per string term.
+template <class T>
+void Cluster<T>::substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLOCKING {
+  const Cluster<T>& f = *g.fast_;
+  double s2e[SubstepGroup<T>::kMaxStrings];
+  for (int k = 0; k < g.n_str_; ++k) s2e[k] = std::sqrt(2.0 * g.str_[k].e_rel);
+  for (int c = 0; c < g.n_con_; ++c) {
+    SubstepContact& sc = g.con_[c];
+    const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+    double rate = 0.0;
+    for (int t = 0; t < cs.count; ++t) {
+      const Term& tm = f.terms_[static_cast<std::size_t>(cs.first + t)];
+      const PortSlot& ps = f.ports_[static_cast<std::size_t>(tm.port)];
+      if (ps.kind == 0)
+        rate = fmadd(tm.coeff, f.banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port), rate);
+    }
+    for (int t = 0; t < sc.n_str; ++t) rate = fmadd(sc.w_abs[t], s2e[sc.str[t]], rate);
+    sc.rate0 = rate;
+  }
+}
+
 template <class T>
 bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   for (int c = 0; c < g.n_con_; ++c) {
     const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
     if (cs.d > 0.0 || cs.F_prev != 0.0) return true;
-    double rate = 0.0;  // an upper bound of the compression rate over the step
-    for (int t = 0; t < cs.count; ++t) {
-      const Term& tm = f.terms_[static_cast<std::size_t>(cs.first + t)];
-      const PortSlot& ps = f.ports_[static_cast<std::size_t>(tm.port)];
-      if (ps.kind == 0) {
-        rate = fmadd(tm.coeff, f.banks_[static_cast<std::size_t>(ps.owner)]->flow_end(ps.port), rate);
-        continue;
-      }
-      int k = 0;
-      while (g.str_[k].fast != ps.owner) ++k;
-      const SubstepString<T>& st = g.str_[k];
-      const double amp =
-          st.W[ps.port] * (std::sqrt(2.0 * st.e_rel) + std::sqrt(st.mc2) * std::fabs(v[k] - st.vhat));
-      const double psi = f.strings_[static_cast<std::size_t>(ps.owner)].s->psi(ps.port);
-      rate = fmadd(std::fabs(tm.coeff), amp, fmadd(tm.coeff * psi, v[k], rate));
+    const SubstepContact& sc = g.con_[c];
+    double rate = sc.rate0;  // an upper bound of the compression rate over the step
+    for (int t = 0; t < sc.n_str; ++t) {
+      const int k = sc.str[t];
+      rate = fmadd(sc.w_jump[t], std::fabs(v[k] - g.str_[k].vhat), fmadd(sc.c_psi[t], v[k], rate));
     }
     if (fmadd(T_ * (1.0 + 1e-6), std::fmax(rate, 0.0), cs.d) >= 0.0) return true;
   }
@@ -271,7 +293,8 @@ bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) co
 }
 
 template <class T>
-bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
+bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v,
+                                  bool final_run) const noexcept PM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
   double dv[SubstepGroup<T>::kMaxStrings];
   for (int k = 0; k < g.n_str_; ++k) dv[k] = v[k] - g.str_[k].vrun;
@@ -280,15 +303,16 @@ bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) con
       if (!(std::fabs(dv[k]) <= 1e-12 * std::fmax(std::fabs(v[k]), std::fabs(g.str_[k].vrun)))) return false;
     return true;
   }
-  // Before the last run the superposed laws must hold to kSubstepRelTol (a rerun from the solved
-  // flow then polishes the forces, as 5.4's last Newton step does); the last run is judged by 5.4's
-  // joint tolerance, whose miss is the Newton failure of ADR-0002 6.5 item 6.
-  // In float the runs' beta flows carry float rounding, so the solved flow moves at that level from
-  // run to run and the superposition never shrinks below it: there the tolerance is 5.4's at every
-  // run, with the rounding term at the bank's precision (the compressions are known only to it).
+  // While a rerun can follow, the superposed laws must hold to kSubstepRelTol (a rerun from the
+  // solved flow then polishes the forces, as 5.4's last Newton step does); the final run is judged
+  // by 5.4's joint tolerance, whose miss is the Newton failure of ADR-0002 6.5 item 6. The rounding
+  // term is 5.4's, with eps of double, in every build: the motion judged is the fast solve's
+  // prediction (xs, xe) superposed in double, as a host-rate contact's is. In float each run's
+  // state rounds differently, so the solved flow moves at that level from run to run and the
+  // superposition does not shrink below it: there every run is judged by 5.4's tolerance, and a
+  // contact that stays above it after its runs counts as a Newton failure (rare; PROGRESS.md).
   constexpr bool exact = static_cast<double>(std::numeric_limits<T>::epsilon()) <= kContactEps;
-  const double rel_tol = exact && g.runs_ < SubstepGroup<T>::kMaxPasses ? kSubstepRelTol : kContactRelTol;
-  const double eps = exact ? kContactEps : static_cast<double>(std::numeric_limits<T>::epsilon());
+  const double rel_tol = exact && !final_run ? kSubstepRelTol : kContactRelTol;
   for (int c = 0; c < g.n_con_; ++c) {
     const SubstepContact& sc = g.con_[c];
     const ContactLaw& law = f.contacts_[static_cast<std::size_t>(c)].law;
@@ -305,9 +329,9 @@ bool Cluster<T>::substep_accepted(const SubstepGroup<T>& g, const double* v) con
         ++law_evaluations_;
       }
       const double F = sc.F[i];
-      const double tol = fmadd(
-          rel_tol, std::fmax(std::fabs(F), kContactTinyForce),
-          8.0 * eps * ev.dphi * (std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1)));
+      const double tol = fmadd(rel_tol, std::fmax(std::fabs(F), kContactTinyForce),
+                               8.0 * kContactEps * ev.dphi *
+                                   (std::fabs(d0) + std::fabs(d1 - d0) + std::fabs(off0) + std::fabs(off1)));
       if (!(std::fabs(F - ev.phi) <= tol)) return false;
       off0 = off1;
     }
@@ -470,23 +494,22 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
   ++g.total_runs_;
 }
 
+// A group whose contact is live, or can close within the step at the predicted flow, runs at once
+// at that flow, so that its P_max runs fit in P_max host solves (ADR-0002 6.10); the host solve then
+// checks it. Any other group loads the idle relation; the predicate is evaluated again at every
+// host solve, where a group it finds closable starts with the solves that are left.
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
   for (int gi = 0; gi < n_groups_; ++gi) {
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
-    const Cluster<T>& f = *g.fast_;
     g.runs_ = 0;
     g.active_ = g.snap_ = g.accepted_ = g.failed_ = g.fallback_ = false;
-    bool live = false;
-    for (int c = 0; c < g.n_con_; ++c) {
-      const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
-      live = live || cs.d > 0.0 || cs.F_prev != 0.0;
-    }
-    if (live) {  // run at once at the extrapolated flow (the host solve then checks it)
+    double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat_prev - vhat_prev2
+    for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
+    substep_bound_base(g);
+    if (substep_can_close(g, v)) {  // true for a live contact
       g.active_ = true;
-      double v[SubstepGroup<T>::kMaxStrings];
-      for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
       substep_run<Audit>(g, v);
     } else {
       substep_idle_relation(g);
@@ -500,13 +523,21 @@ void Cluster<T>::recompute_r0h() noexcept PM_NONBLOCKING {
   for (int s = 0; s < n_strings_; ++s) add_free_reaction(strings_[static_cast<std::size_t>(s)]);
 }
 
+// The passes (ADR-0002 6.5), at most P_max host solves in all (6.10): a run may follow a solve only
+// while solves are left, so every group is judged at the last solve by 5.4's tolerance and a group
+// that started late has as many runs as solves were left. A contact first found closable at the
+// last solve still runs, and the host is solved once more (P_max + 1 solves): leaving it idle would
+// store its potential with no work booked. It needs the solved flow at the last solve to cross the
+// predicate's bound, which the earlier solves' flows did not; substep_max_solves() reports it.
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING {
+  constexpr int kMaxPasses = SubstepGroup<T>::kMaxPasses;
   int solves = 1;
   double v[SubstepGroup<T>::kMaxStrings];
   for (;;) {
     host_deltas();  // the solved host motion: vhat = v_b + delta / 2 per sub-stepped string
+    const bool last_solve = solves >= kMaxPasses;
     bool ran = false;
     for (int gi = 0; gi < n_groups_; ++gi) {
       SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
@@ -517,11 +548,15 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
           substep_run<Audit>(g, v);
           ran = true;
         }
-      } else if (substep_accepted(g, v)) {
+        continue;
+      }
+      for (int k = 0; k < g.n_str_; ++k) g.str_[k].vjudged = v[k];
+      const bool final_run = last_solve || g.runs_ >= kMaxPasses;  // no rerun can follow
+      if (substep_accepted(g, v, final_run)) {
         g.accepted_ = true;
       } else {
         g.accepted_ = false;
-        if (g.runs_ < SubstepGroup<T>::kMaxPasses) {
+        if (!final_run) {
           substep_run<Audit>(g, v);
           ran = true;
         }
