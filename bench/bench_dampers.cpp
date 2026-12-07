@@ -26,6 +26,7 @@
 
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_layout.hpp"
@@ -35,6 +36,7 @@
 namespace {
 
 constexpr double kFs = 48000.0;
+using S = pm::sample_t;  // the audio path's sample type
 
 /// A board bank with `rows` ports (the first half vertical rows, the rest horizontal ones with
 /// placeholder admittances, as bench_core's two-axis proxy).
@@ -70,11 +72,11 @@ struct Spec {
 /// c_full, every other damped string's at c_full.
 struct Scene {
   std::unique_ptr<pm::HeapArena> arena;
-  pm::ModalBank<float> board;
-  pm::StringLayout<float> layout;
-  std::vector<std::unique_ptr<pm::CBString<float>>> strings;
-  pm::Cluster<float> cluster;
-  pm::DamperDriver<float> drv;
+  pm::ModalBank<S> board;
+  pm::StringLayout<S> layout;
+  std::vector<std::unique_ptr<pm::CBString<S>>> strings;
+  pm::Cluster<S> cluster;
+  pm::DamperDriver<S> drv;
   bool ok = true;
 
   Scene(const std::vector<Spec>& specs, int rows, bool two_axis, double engagement_held = 0.0) {
@@ -83,19 +85,18 @@ struct Scene {
       if (s.dk.has_damper) order.push_back(&s);
     for (const Spec& s : specs)
       if (!s.dk.has_damper) order.push_back(&s);
-    pm::StringLayout<float>::Capacity lc{static_cast<int>(specs.size()), 0, 3};
-    std::size_t bytes = pm::ModalBank<float>::required_bytes(300, rows);
+    pm::StringLayout<S>::Capacity lc{static_cast<int>(specs.size()), 0, 3};
+    std::size_t bytes = pm::ModalBank<S>::required_bytes(300, rows);
     for (const Spec* s : order) lc.modes += pm::string_mode_count(s->sp, kFs);
-    bytes += pm::StringLayout<float>::required_bytes(lc);
-    pm::Cluster<float>::Capacity cap{.banks = 1,
-                                     .strings = static_cast<int>(specs.size()),
-                                     .ports = 1,
-                                     .junctions = 0,
-                                     .contacts = 0,
-                                     .terms = 1,
-                                     .host_ports = rows};
-    bytes +=
-        pm::Cluster<float>::required_bytes(cap) + pm::DamperDriver<float>::required_bytes(cap.strings, 128);
+    bytes += pm::StringLayout<S>::required_bytes(lc);
+    pm::Cluster<S>::Capacity cap{.banks = 1,
+                                 .strings = static_cast<int>(specs.size()),
+                                 .ports = 1,
+                                 .junctions = 0,
+                                 .contacts = 0,
+                                 .terms = 1,
+                                 .host_ports = rows};
+    bytes += pm::Cluster<S>::required_bytes(cap) + pm::DamperDriver<S>::required_bytes(cap.strings, 128);
     arena = std::make_unique<pm::HeapArena>(bytes + 65536);
     ok = board.init(*arena, 300, rows, kFs) == pm::Status::ok && layout.init(*arena, lc) == pm::Status::ok &&
          cluster.init(*arena, cap, kFs) == pm::Status::ok &&
@@ -104,7 +105,7 @@ struct Scene {
     make_board(board, 300, rows, two_axis);
     (void)cluster.add_bank(&board);
     for (const Spec* s : order) {
-      auto str = std::make_unique<pm::CBString<float>>();
+      auto str = std::make_unique<pm::CBString<S>>();
       const int m = pm::string_mode_count(s->sp, kFs);
       const bool port = s->dk.has_damper;
       ok = ok && str->init(layout, m, port ? 2 : 1, kFs) == pm::Status::ok;

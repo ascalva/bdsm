@@ -650,19 +650,18 @@ PYBIND11_MODULE(pmcore, m) {
   m.def("hammer_tilt_rad", &pm::hammer_tilt_rad, py::arg("horizontal_fraction"),
         "The hammer's tilt sign(h) atan2(|h|, 1 - |h|) [rad] (ADR-0002 4.3)");
 
-  if constexpr (std::is_same_v<pm::sample_t, double>) {
-    // PM_DOUBLE build: the audio-path key is the double key. pybind11 refuses to register
-    // one C++ type twice, so register it once and alias the second name.
-    bind_key<double>(m, "StringKeyD");
-    m.attr("StringKey") = m.attr("StringKeyD");
-    bind_bridge_key<double>(m, "BridgeKeyD");
-    m.attr("BridgeKey") = m.attr("BridgeKeyD");
-  } else {
-    bind_key<pm::sample_t>(m, "StringKey");
-    bind_key<double>(m, "StringKeyD");
-    bind_bridge_key<pm::sample_t>(m, "BridgeKey");
-    bind_bridge_key<double>(m, "BridgeKeyD");
-  }
+  // Every build has the float and the double keys, StringKeyF and StringKeyD (BridgeKeyF and
+  // BridgeKeyD). StringKey and BridgeKey are the audio path's (pm::sample_t): the double ones,
+  // or the float ones in the float configuration (PM_FLOAT). pybind11 registers a C++ type
+  // once, so each is a second name of one class, not a class of its own.
+  bind_key<float>(m, "StringKeyF");
+  bind_key<double>(m, "StringKeyD");
+  bind_bridge_key<float>(m, "BridgeKeyF");
+  bind_bridge_key<double>(m, "BridgeKeyD");
+  static_assert(std::is_same_v<pm::sample_t, float> || std::is_same_v<pm::sample_t, double>);
+  constexpr bool kDouble = std::is_same_v<pm::sample_t, double>;
+  m.attr("StringKey") = m.attr(kDouble ? "StringKeyD" : "StringKeyF");
+  m.attr("BridgeKey") = m.attr(kDouble ? "BridgeKeyD" : "BridgeKeyF");
 
   m.def(
       "design_resonant_mode",

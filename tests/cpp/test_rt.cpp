@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -14,8 +15,16 @@
 
 TEST_CASE("version and sample type are reported", "[rt]") {
   REQUIRE(std::strlen(pm::version()) > 0);
-  REQUIRE((std::strcmp(pm::sample_type_name(), "float") == 0 ||
-           std::strcmp(pm::sample_type_name(), "double") == 0));
+  // The audio path is double unless this is the float configuration (PM_FLOAT).
+#if defined(PM_FLOAT) && PM_FLOAT
+  STATIC_REQUIRE(std::is_same_v<pm::sample_t, float>);
+  STATIC_REQUIRE_FALSE(pm::kDoubleBuild);
+  CHECK(std::strcmp(pm::sample_type_name(), "float") == 0);
+#else
+  STATIC_REQUIRE(std::is_same_v<pm::sample_t, double>);
+  STATIC_REQUIRE(pm::kDoubleBuild);
+  CHECK(std::strcmp(pm::sample_type_name(), "double") == 0);
+#endif
 }
 
 TEST_CASE("arena hands out zeroed, aligned blocks and reports overflow", "[rt]") {

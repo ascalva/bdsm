@@ -501,8 +501,8 @@ TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regenerati
 TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sleep, audit",
           "[rt][T5][case]") {
   const pm::CaseNoiseSpec spec;
-  pm::HeapArena arena(pm::CaseNoise<float>::required_bytes(spec));
-  auto cn = std::make_unique<pm::CaseNoise<float>>();
+  pm::HeapArena arena(pm::CaseNoise<pm::sample_t>::required_bytes(spec));
+  auto cn = std::make_unique<pm::CaseNoise<pm::sample_t>>();
   REQUIRE(cn->init(arena, spec) == pm::Status::ok);
   constexpr int kBlock = 64;
   std::vector<float> m0(kBlock), m1(kBlock), force(kBlock);
