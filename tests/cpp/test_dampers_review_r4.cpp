@@ -226,6 +226,7 @@ TEST_CASE("Dampers review: three-port damped strings in a layout of port capacit
   CHECK(first_difference<float>(2, 4, 600) == -1);
   CHECK(first_difference<double>(2, 4, 600) == -1);
   CHECK(first_difference<float>(2, 3, 600) == -1);
+  CHECK(first_difference<double>(2, 3, 600) == -1);
 }
 
 TEST_CASE("Dampers review: four-port damped strings (damper on port 2) in a run match the per-bank path",

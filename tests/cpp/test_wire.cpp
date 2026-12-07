@@ -561,25 +561,31 @@ TEST_CASE("below f_N / 2 the FDN's drive is at least 20 dB below the elements' d
 TEST_CASE("the key's output is independent of the block size", "[wire][block]") {
   pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
   const int n = static_cast<int>(0.25 * kFs);
-  std::vector<float> ref0(static_cast<std::size_t>(n)), ref1(static_cast<std::size_t>(n));
-  {
-    OwnedKey<float> ok(spec);
-    REQUIRE(ok.key->strike_velocity(90));
-    ok.key->process(ref0.data(), ref1.data(), n);
-  }
-  CHECK(*std::max_element(ref0.begin(), ref0.end()) > 0.0f);
-  for (const int block : {1, 7, 64, 480, 512}) {
-    OwnedKey<float> ok(spec);
-    REQUIRE(ok.key->strike_velocity(90));
-    std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
-    for (int at = 0; at < n; at += block) {
-      const int m = std::min(block, n - at);
-      ok.key->process(o0.data() + at, o1.data() + at, m);
+  auto run = [&](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    std::vector<float> ref0(static_cast<std::size_t>(n)), ref1(static_cast<std::size_t>(n));
+    {
+      OwnedKey<T> ok(spec);
+      REQUIRE(ok.key->strike_velocity(90));
+      ok.key->process(ref0.data(), ref1.data(), n);
     }
-    INFO("block " << block);
-    CHECK(o0 == ref0);
-    CHECK(o1 == ref1);
-  }
+    CHECK(*std::max_element(ref0.begin(), ref0.end()) > 0.0f);
+    for (const int block : {1, 7, 64, 480, 512}) {
+      OwnedKey<T> ok(spec);
+      REQUIRE(ok.key->strike_velocity(90));
+      std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n));
+      for (int at = 0; at < n; at += block) {
+        const int m = std::min(block, n - at);
+        ok.key->process(o0.data() + at, o1.data() + at, m);
+      }
+      INFO("block " << block);
+      CHECK(o0 == ref0);
+      CHECK(o1 == ref1);
+    }
+  };
+  run(double{});
+  run(float{});
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1474,23 +1480,29 @@ TEST_CASE("the mics output: an ff C4 peaks at about -6 dBFS; the proxy keeps out
   // The proxy: output_gain times the volume velocity on both channels.
   pm::BridgeKeySpec spec = pm::default_bridge_key(60, kFs);
   spec.output = pm::BridgeKeyOutput::volume_velocity;
-  OwnedKey<float> k(spec);
-  REQUIRE(k.key->strike_velocity(127));
-  std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n)),
-      vol(static_cast<std::size_t>(n));
-  pm::BridgeKeyTelemetry tel;
-  tel.volume = vol.data();
-  k.key->process(o0.data(), o1.data(), n, &tel);
-  double worst = 0.0, peak = 0.0;
-  for (std::size_t i = 0; i < o0.size(); ++i) {
-    const double want = spec.key.output_gain * static_cast<double>(vol[i]);
-    worst = std::fmax(worst, std::fabs(static_cast<double>(o0[i]) - want) / (std::fabs(want) + 1e-30));
-    peak = std::fmax(peak, std::fabs(want));
-    CHECK(o1[i] == o0[i]);
-  }
   CHECK(spec.key.output_gain == 4.0);
-  CHECK(peak > 0.0);
-  CHECK(worst < 1e-6);
+  auto proxy = [&](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    OwnedKey<T> k(spec);
+    REQUIRE(k.key->strike_velocity(127));
+    std::vector<float> o0(static_cast<std::size_t>(n)), o1(static_cast<std::size_t>(n)),
+        vol(static_cast<std::size_t>(n));
+    pm::BridgeKeyTelemetry tel;
+    tel.volume = vol.data();
+    k.key->process(o0.data(), o1.data(), n, &tel);
+    double worst = 0.0, peak = 0.0;
+    for (std::size_t i = 0; i < o0.size(); ++i) {
+      const double want = spec.key.output_gain * static_cast<double>(vol[i]);
+      worst = std::fmax(worst, std::fabs(static_cast<double>(o0[i]) - want) / (std::fabs(want) + 1e-30));
+      peak = std::fmax(peak, std::fabs(want));
+      CHECK(o1[i] == o0[i]);
+    }
+    CHECK(peak > 0.0);
+    CHECK(worst < 1e-6);
+  };
+  proxy(double{});
+  proxy(float{});
 }
 
 TEST_CASE("the proxy skips radiate() unless the mics' radiation is recorded; the recording stays exact",

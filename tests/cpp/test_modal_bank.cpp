@@ -378,42 +378,48 @@ struct OwnedStorage {
 TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short storage is refused",
           "[mode][arena]") {
   const double fs = 48000.0;
-  for (const int p : {1, 3, 6}) {
-    INFO(p << " ports");
-    const int n = 13;
-    pmtest::OwnedBank<float> arena_bank(n, p, fs);
-    OwnedStorage<float> st(n, p, 3);
-    pm::ModalBank<float> bound;
-    REQUIRE(bound.init(st.s, n, p, fs) == pm::Status::ok);
-    CHECK(st.fresh == 0);  // init touched it
-    // init zeroed the storage it uses (an arena hands it out zeroed) and left the rest alone.
-    CHECK(st.s.q[static_cast<std::size_t>(n - 1)] == 0.0f);
-    CHECK(std::isnan(st.s.q[static_cast<std::size_t>(n)]));
-    configure_test_bank(arena_bank.bank, fs);
-    configure_test_bank(bound, fs);
-    for (pm::ModalBank<float>* b : {&arena_bank.bank, &bound}) b->set_state(3, 1e-5, -2e-3);
-    double ext[16] = {}, e[16] = {};
-    bool same = true;
-    for (int k = 0; k < 2000; ++k) {
-      ext[0] = k == 10 ? 0.5 : 0.0;
-      e[p - 1] = 1e-3 * std::sin(0.01 * k);
-      st.fresh = 1;
-      for (pm::ModalBank<float>* b : {&arena_bank.bank, &bound}) {
-        b->free_pass(ext);
-        if (k % 3 == 0)
-          b->apply<true>(e);
-        else
-          b->apply<false>(e);
+  auto run = [fs](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    for (const int p : {1, 3, 6}) {
+      INFO(p << " ports");
+      const int n = 13;
+      pmtest::OwnedBank<T> arena_bank(n, p, fs);
+      OwnedStorage<T> st(n, p, 3);
+      pm::ModalBank<T> bound;
+      REQUIRE(bound.init(st.s, n, p, fs) == pm::Status::ok);
+      CHECK(st.fresh == 0);  // init touched it
+      // init zeroed the storage it uses (an arena hands it out zeroed) and left the rest alone.
+      CHECK(st.s.q[static_cast<std::size_t>(n - 1)] == T{0});
+      CHECK(std::isnan(st.s.q[static_cast<std::size_t>(n)]));
+      configure_test_bank(arena_bank.bank, fs);
+      configure_test_bank(bound, fs);
+      for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) b->set_state(3, 1e-5, -2e-3);
+      double ext[16] = {}, e[16] = {};
+      bool same = true;
+      for (int k = 0; k < 2000; ++k) {
+        ext[0] = k == 10 ? 0.5 : 0.0;
+        e[p - 1] = 1e-3 * std::sin(0.01 * k);
+        st.fresh = 1;
+        for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
+          b->free_pass(ext);
+          if (k % 3 == 0)
+            b->template apply<true>(e);
+          else
+            b->template apply<false>(e);
+        }
+        same = same && st.fresh == 0;  // every step through the bank touches it
+        for (int m = 0; m < n; ++m)
+          same = same && arena_bank.bank.position(m) == bound.position(m) &&
+                 arena_bank.bank.velocity(m) == bound.velocity(m);
+        for (int a = 0; a < p; ++a) same = same && arena_bank.bank.flow_end(a) == bound.flow_end(a);
+        same = same && arena_bank.bank.last_audit().dissipated == bound.last_audit().dissipated;
       }
-      same = same && st.fresh == 0;  // every step through the bank touches it
-      for (int m = 0; m < n; ++m)
-        same = same && arena_bank.bank.position(m) == bound.position(m) &&
-               arena_bank.bank.velocity(m) == bound.velocity(m);
-      for (int a = 0; a < p; ++a) same = same && arena_bank.bank.flow_end(a) == bound.flow_end(a);
-      same = same && arena_bank.bank.last_audit().dissipated == bound.last_audit().dissipated;
+      CHECK(same);
     }
-    CHECK(same);
-  }
+  };
+  run(double{});
+  run(float{});
   // A span shorter than the bank needs: refused, nothing touched, the bank uninitialized.
   OwnedStorage<double> st(8, 2, 0);
   st.s.w[1] = st.s.w[1].first(7);
@@ -437,37 +443,43 @@ TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short sto
 // quiet ticks, and at most one control period plus the tick phase later.
 TEST_CASE("sleep only after at least 50 ms of observed quiet, within one control period", "[mode][sleep]") {
   const double fs = GENERATE(44100.0, 48000.0, 96000.0);
-  pmtest::OwnedBank<float> ob(4, 1, fs);
-  configure_sleep_bank(ob.bank, fs, 40.0);
-  const double e_sleep = 1e-12;
-  REQUIRE(ob.bank.set_sleep(e_sleep) == pm::Status::ok);
-  const int hold_samples = ob.bank.sleep_hold_ticks() * pm::kControlPeriod;
-  CHECK(hold_samples >= 0.050 * fs);                      // the hold follows the bank's own fs
-  CHECK(hold_samples < 0.050 * fs + pm::kControlPeriod);  // and is no longer than needed
-  ob.bank.set_state(0, 0.0, 0.1);
-  int below_at = -1;
-  const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, e_sleep);
-  REQUIRE(below_at > 0);
-  REQUIRE(asleep_at > below_at);
-  // The first tick that saw the energy below the threshold.
-  const int first_quiet_tick = (below_at / pm::kControlPeriod + 1) * pm::kControlPeriod - 1;
-  CHECK(asleep_at - first_quiet_tick == hold_samples);
-  const double held_s = (asleep_at - below_at) / fs;
-  INFO("fs " << fs << ": slept " << 1e3 * held_s << " ms after the energy fell below the threshold");
-  CHECK(held_s >= 0.050);
-  CHECK(asleep_at - below_at < hold_samples + pm::kControlPeriod);
-  if (fs == 48000.0) CHECK(held_s < 0.050 + pm::kControlPeriod / fs);  // 50 ms is 75 periods here
-  CHECK(ob.bank.last_audit().discarded > 0.0);
-  CHECK(ob.bank.last_audit().discarded < e_sleep);
-  // Asleep: zero flows and energy, Y0 unchanged.
-  const double y00 = ob.bank.Y0(0, 0);
-  ob.bank.free_pass(nullptr);
-  CHECK(ob.bank.flow_free(0) == 0.0);
-  ob.bank.apply(nullptr);
-  CHECK(ob.bank.flow_end(0) == 0.0);
-  CHECK(ob.bank.energy() == 0.0);
-  CHECK(ob.bank.Y0(0, 0) == y00);
-  CHECK(ob.bank.asleep());
+  auto run = [fs](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    pmtest::OwnedBank<T> ob(4, 1, fs);
+    configure_sleep_bank(ob.bank, fs, 40.0);
+    const double e_sleep = 1e-12;
+    REQUIRE(ob.bank.set_sleep(e_sleep) == pm::Status::ok);
+    const int hold_samples = ob.bank.sleep_hold_ticks() * pm::kControlPeriod;
+    CHECK(hold_samples >= 0.050 * fs);                      // the hold follows the bank's own fs
+    CHECK(hold_samples < 0.050 * fs + pm::kControlPeriod);  // and is no longer than needed
+    ob.bank.set_state(0, 0.0, 0.1);
+    int below_at = -1;
+    const int asleep_at = run_until_asleep(ob.bank, static_cast<int>(2.0 * fs), below_at, e_sleep);
+    REQUIRE(below_at > 0);
+    REQUIRE(asleep_at > below_at);
+    // The first tick that saw the energy below the threshold.
+    const int first_quiet_tick = (below_at / pm::kControlPeriod + 1) * pm::kControlPeriod - 1;
+    CHECK(asleep_at - first_quiet_tick == hold_samples);
+    const double held_s = (asleep_at - below_at) / fs;
+    INFO("fs " << fs << ": slept " << 1e3 * held_s << " ms after the energy fell below the threshold");
+    CHECK(held_s >= 0.050);
+    CHECK(asleep_at - below_at < hold_samples + pm::kControlPeriod);
+    if (fs == 48000.0) CHECK(held_s < 0.050 + pm::kControlPeriod / fs);  // 50 ms is 75 periods here
+    CHECK(ob.bank.last_audit().discarded > 0.0);
+    CHECK(ob.bank.last_audit().discarded < e_sleep);
+    // Asleep: zero flows and energy, Y0 unchanged.
+    const double y00 = ob.bank.Y0(0, 0);
+    ob.bank.free_pass(nullptr);
+    CHECK(ob.bank.flow_free(0) == 0.0);
+    ob.bank.apply(nullptr);
+    CHECK(ob.bank.flow_end(0) == 0.0);
+    CHECK(ob.bank.energy() == 0.0);
+    CHECK(ob.bank.Y0(0, 0) == y00);
+    CHECK(ob.bank.asleep());
+  };
+  run(double{});
+  run(float{});
 }
 
 // ADR-0001 section 8: any nonzero effort wakes a sleeping bank, which integrates it from

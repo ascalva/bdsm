@@ -666,22 +666,28 @@ TEST_CASE("CaseNoise: block-size invariance", "[case]") {
                          {2047, kRelease, 2, 0.3},
                          {3000, kKey, 100, 1.1}};
   const int n = 6000;
-  OwnedCase<float> ref(spec);
-  REQUIRE(ref.status == pm::Status::ok);
-  const Rendered a = render<float>(*ref.cn, evs, n, n);
-  CHECK(peak(a.mic[0]) > 0.0);
-  for (int block : {1, 7, 32, 33, 64, 480}) {
-    OwnedCase<float> oc(spec);
-    const Rendered b = render<float>(*oc.cn, evs, n, block);
-    INFO("block " << block);
-    CHECK(b.mic[0] == a.mic[0]);
-    CHECK(b.mic[1] == a.mic[1]);
-    CHECK(b.force == a.force);
-  }
-  // The audited path renders the same samples.
-  OwnedCase<float> au(spec);
-  const Rendered c = render<float, true>(*au.cn, evs, n, 37);
-  CHECK(c.mic[0] == a.mic[0]);
+  auto run = [&](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    OwnedCase<T> ref(spec);
+    REQUIRE(ref.status == pm::Status::ok);
+    const Rendered a = render<T>(*ref.cn, evs, n, n);
+    CHECK(peak(a.mic[0]) > 0.0);
+    for (int block : {1, 7, 32, 33, 64, 480}) {
+      OwnedCase<T> oc(spec);
+      const Rendered b = render<T>(*oc.cn, evs, n, block);
+      INFO("block " << block);
+      CHECK(b.mic[0] == a.mic[0]);
+      CHECK(b.mic[1] == a.mic[1]);
+      CHECK(b.force == a.force);
+    }
+    // The audited path renders the same samples.
+    OwnedCase<T> au(spec);
+    const Rendered c = render<T, true>(*au.cn, evs, n, 37);
+    CHECK(c.mic[0] == a.mic[0]);
+  };
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("CaseNoise: the case sleeps under the -110 dBFS bound and wakes exactly (B23)", "[case][sleep]") {
