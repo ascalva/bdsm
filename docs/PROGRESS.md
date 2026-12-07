@@ -53,7 +53,10 @@ its question 12 the same day ("and i accept q12"), which accepted it. Decided 20
 whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch
 is `m3/double`'s work, in progress). The board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
-follow-up. GitHub CI is green on all 18 jobs at 8750c36's parent d86da9d.
+follow-up. Decided 2026-12-07: Windows goes to the backlog (open question 24). GitHub CI was
+green on every job at 0306050. From bd14aaf to ab035f8 only its two Windows jobs failed (open
+question 24); three macOS jobs in those runs never started ("not acquired by Runner", GitHub's
+macOS capacity). CI has had no Windows job since open question 24.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -3236,6 +3239,28 @@ below.
       hash per table in every build, the float configuration reading the same files, and no
       float32 values reaching the double path's coupling weights. The DESIGN.md lines named
       above carry ADR-0003 9.4's text as approved.
+
+24. **Windows (decided 2026-12-07).** The user: "forget about windows builds, i will never be
+    running this from windows (it can be in the backlog for maybe future work)".
+    - **Decided:** Windows leaves the project's scope for the backlog. CI dropped its two
+      Windows jobs, `build-test (windows-msvc)` and `plugins (windows)`, with this entry
+      (`.github/workflows/ci.yml`; `scripts/ci_local.sh` never ran them). Both had failed in
+      every hosted run since bd14aaf (bd14aaf, fbf823b and ab035f8): MSVC's C4244 under `/WX`
+      at `tests/cpp/test_dampers_layout.cpp:240-241`, a double passed to the float
+      instantiation's `T`, in a test from the dampers' cleanup (fc9d172). It stays unfixed, as
+      asked. Ninja stopped there, so MSVC has never compiled the double instantiations of the
+      tests on `pm::sample_t` either.
+    - Kept as they are, untested: the MSVC branches in CMake and in the code, and
+      `scripts/pluginval.sh`'s Windows download.
+    - DESIGN.md names Windows in L588 (M0's CI matrix, as built), L599 (M11's "Windows real-time
+      work queues") and L642 (the build and test matrix), and ADR-0003 plans Windows work: Q5's
+      Windows default and its pool section (MMCSS, the real-time work queue, `avrt`), P6's
+      Windows MMCSS, the Windows wake call and risk 8. ADR-0006 (being drafted) records this
+      decision and amends them; until you approve it, L642 names a Windows job CI no longer
+      runs.
+    - The backlog item, if Windows comes back: the two jobs as ci.yml had them at 80610cb, the
+      C4244 above, a first MSVC build of the double instantiations, and ADR-0003's Windows
+      items.
 
 ---
 

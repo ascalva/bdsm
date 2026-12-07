@@ -62,9 +62,6 @@ jobs:
         include:
           - { name: macos-universal, os: macos-15, preset: macos-universal }
           - { name: macos-x86_64, os: macos-15-intel, preset: release }
-          # Ninja + cl from the MSVC developer environment: works with whichever Visual Studio
-          # the image ships (windows-2025 no longer has VS 2022) and stays single-config.
-          - { name: windows-msvc, os: windows-2025, preset: dev, cxx: cl }
           - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
           - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
@@ -73,27 +70,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
-        if: runner.os != 'Windows'
         with:
           key: ${{ matrix.name }}
-      - name: MSVC developer environment (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: x64
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Install ninja (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja
-      - name: Install ninja (Windows)
-        if: runner.os == 'Windows'
-        run: command -v ninja || choco install ninja -y --no-progress
       - name: Configure
         run: |
-          # No ccache with MSVC: RelWithDebInfo's /Zi is not cacheable.
-          if [ "${{ runner.os }}" = "Windows" ]; then unset CMAKE_CXX_COMPILER_LAUNCHER; export CC=cl; fi
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
       - name: Build
@@ -270,7 +256,6 @@ jobs:
         include:
           - { name: macos, os: macos-15 }
           - { name: linux, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14 }
-          - { name: windows, os: windows-2025, cc: cl, cxx: cl }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -280,14 +265,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
-        if: runner.os != 'Windows'
         with:
           key: plugins-${{ matrix.name }}
-      - name: MSVC developer environment (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: x64
       # JUCE's Linux packages for the modules the plugins use (docs/Linux Dependencies.md in
       # JUCE 9.0.6), without WebKit or curl (JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0), and Xvfb so
       # pluginval's editor tests have a display.
@@ -301,13 +280,8 @@ jobs:
       - name: Install ninja (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja
-      - name: Install ninja (Windows)
-        if: runner.os == 'Windows'
-        run: command -v ninja || choco install ninja -y --no-progress
       - name: Configure
         run: |
-          # No ccache with MSVC: RelWithDebInfo's /Zi is not cacheable.
-          if [ "${{ runner.os }}" = "Windows" ]; then unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER; fi
           if [ -n "${{ matrix.cc }}" ]; then export CC="${{ matrix.cc }}" CXX="${{ matrix.cxx }}"; fi
           cmake --preset plugins -DPM_WERROR=ON
       - name: Build

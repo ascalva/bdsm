@@ -9,7 +9,7 @@
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
-#   apple      build-test dev entries (linux-clang, linux-gcc, windows-msvc): dev preset, -Werror
+#   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects)
