@@ -31,6 +31,11 @@
 //       dashpot engaged outside the hook runs neither term until its commit (bit for bit as a twin
 //       that never set it, in arenas, in a layout with the runs off, and in a run); one lifted or
 //       unported outside the hook keeps both on the synced port, with zero terms, until prepare().
+//   (b) DamperDriver staged a damper's unsettled strings again with every frame, so a commit that
+//       could never succeed (no dashpot port, an unprepared bank) cost a host update at every
+//       control tick. Now such a string is blocked: not staged, reported (blocked,
+//       blocked_strings), staged again once it can take its c; a commit failing at its tick is
+//       counted (failed_commits) and not repeated.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -455,4 +460,148 @@ TEST_CASE("Dampers review: a dashpot lifted or unported outside the hook keeps b
     lifted_outside_the_hook<float>(storage);
     lifted_outside_the_hook<double>(storage);
   }
+}
+
+// ------------------------------------------------------------------ finding (b): commits that fail
+
+namespace {
+
+/// Round 4's finding (b): two damped strings (C3 and C4, dampers 0 and 1) on a board, driven by
+/// a DamperDriver, both dampers engaged at prepare(), ringing. ticks() sends the same frame at
+/// each of k control ticks and steps a tick's samples after each: the frame's staged strings
+/// are committed at the tick's first sample, one host update per tick with anything staged.
+struct DriverRig {
+  std::unique_ptr<pmtest::OwnedBank<double>> board;
+  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> str;
+  std::unique_ptr<pmtest::OwnedCluster<double>> oc;
+  std::unique_ptr<pm::HeapArena> darena;
+  pm::DamperDriver<double> drv;
+  double c_full[2] = {};
+
+  DriverRig() {
+    board = std::make_unique<pmtest::OwnedBank<double>>(16, kRows, kFs);
+    fill_board(board->bank);
+    oc = std::make_unique<pmtest::OwnedCluster<double>>(
+        pm::Cluster<double>::Capacity{.banks = 1, .strings = 2, .host_ports = kRows}, kFs);
+    pm::Cluster<double>& c = oc->cluster;
+    REQUIRE(c.add_bank(&board->bank) == 0);
+    darena = std::make_unique<pm::HeapArena>(pm::DamperDriver<double>::required_bytes(2, 2));
+    REQUIRE(drv.init(*darena, c, 2, 2) == pm::Status::ok);
+    for (int s = 0; s < 2; ++s) {
+      const int note = 48 + 12 * s;
+      const pm::StringPhysics sp = phys(note);
+      const pm::DamperKeySpec dk = pm::default_piano_damper(note);
+      str.push_back(std::make_unique<pmtest::OwnedString<double>>(pm::string_mode_count(sp, kFs), 2, kFs));
+      pm::CBString<double>& st = str.back()->str;
+      const double pos[2] = {0.125, dk.position};
+      REQUIRE(pm::configure_cb_string(st, sp, pos) == pm::Status::ok);
+      c_full[s] = pm::damper_c_for_t60(sp, dk.position, dk.width_m, dk.t60_s);
+      REQUIRE(pm::configure_damper(st, sp, 1, dk, c_full[s]) == pm::Status::ok);
+      REQUIRE(c.add_string(&st, 0, s, 1.0) == s);
+      REQUIRE(drv.add_string(s, s, &st, c_full[s]) == pm::Status::ok);
+    }
+    REQUIRE(c.prepare() == pm::Status::ok);
+    drv.attach();
+    for (int s = 0; s < 2; ++s)
+      for (int n = 0; n < st(s).bank().modes(); ++n)
+        st(s).bank().set_state(n, 1e-6 * std::sin(0.7 * n + s), 1e-2 * std::cos(1.3 * n));
+    c.sync_boundaries();
+  }
+  pm::CBString<double>& st(int s) { return str[static_cast<std::size_t>(s)]->str; }
+  pm::Cluster<double>& cl() { return oc->cluster; }
+  void ticks(int k, double e0, double e1) {
+    for (int t = 0; t < k; ++t) {
+      REQUIRE(cl().sample_time() % pm::kControlPeriod == 0);
+      (void)drv.set_engagement(0, e0);
+      (void)drv.set_engagement(1, e1);
+      for (int n = 0; n < pm::kControlPeriod; ++n) cl().step();
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("Dampers review: a string whose dashpot port was removed costs no host update per tick",
+          "[dampers][A3][probe][driver]") {
+  // Before the fix the driver staged a damper's unsettled strings again with every frame, and the
+  // commit of a string without a dashpot port failed at every tick: one host update per control
+  // tick, for as long as the frames came (41 commits over these 40 ticks, the last update at the
+  // last tick). Now such a string is blocked, reported and not staged.
+  DriverRig r;
+  r.ticks(2, 1.0, 1.0);  // settled: nothing staged
+  CHECK(r.drv.commits() == 0);
+  // String 0's dashpot port removed after add_string (prepared, as a configuration change must
+  // be): its set_dashpot refuses every c.
+  REQUIRE(r.st(0).set_dashpot_port(-1) == pm::Status::ok);
+  REQUIRE(r.cl().prepare() == pm::Status::ok);
+  const std::int64_t first = r.cl().sample_time();
+  r.ticks(40, 0.0, 0.0);  // both dampers lift, then 39 equal frames
+  INFO("commits " << r.drv.commits() << ", last host update at sample " << r.cl().last_host_update().sample
+                  << " (the lift's tick: " << first << ")");
+  CHECK(r.drv.commits() == 1);  // string 1's lift, once
+  CHECK(r.cl().last_host_update().sample == first);
+  CHECK(r.drv.failed_commits() == 0);
+  CHECK(r.drv.blocked(0));
+  CHECK_FALSE(r.drv.blocked(1));
+  CHECK(r.drv.blocked_strings() == 1);
+  CHECK(r.st(1).dashpot() == 0.0);
+  CHECK(r.drv.applied(0) == r.c_full[0]);  // what string 0 last took
+  // The port back (prepared again; its c is 0 now): the next frame stages it, the tick commits it.
+  REQUIRE(r.st(0).set_dashpot_port(1) == pm::Status::ok);
+  REQUIRE(r.cl().prepare() == pm::Status::ok);
+  r.ticks(1, 0.0, 0.0);
+  CHECK_FALSE(r.drv.blocked(0));
+  CHECK(r.drv.blocked_strings() == 0);
+  CHECK(r.drv.applied(0) == 0.0);
+  CHECK(r.drv.commits() == 2);
+  r.ticks(1, 1.0, 1.0);  // and both engage again
+  CHECK(r.st(0).dashpot() == r.c_full[0]);
+  CHECK(r.st(1).dashpot() == r.c_full[1]);
+  CHECK(r.cl().string_dashpot_engaged(0));
+  CHECK(r.drv.commits() == 4);
+  CHECK(r.drv.failed_commits() == 0);
+}
+
+TEST_CASE("Dampers review: a string whose bank is not prepared is blocked until it is",
+          "[dampers][A3][probe][driver]") {
+  DriverRig r;
+  r.ticks(1, 1.0, 1.0);
+  // String 1's bank changed after prepare() (here a weight set to its own value: prepared() is
+  // false until the next prepare, and set_dashpot refuses with not_ready).
+  pm::ModalBank<double>& b = r.st(1).bank();
+  b.set_weight(0, 0, b.weight(0, 0));
+  REQUIRE_FALSE(b.prepared());
+  const std::int64_t before = r.cl().last_host_update().sample;
+  r.ticks(30, 1.0, 0.0);  // damper 1 lifts, then 29 equal frames
+  CHECK(r.drv.commits() == 0);
+  CHECK(r.cl().last_host_update().sample == before);
+  CHECK(r.drv.blocked(1));
+  CHECK(r.drv.blocked_strings() == 1);
+  CHECK(r.st(1).dashpot() == r.c_full[1]);
+  // Prepared again: the next frame stages the lift.
+  REQUIRE(r.st(1).prepare() == pm::Status::ok);
+  r.ticks(1, 1.0, 0.0);
+  CHECK_FALSE(r.drv.blocked(1));
+  CHECK(r.drv.commits() == 1);
+  CHECK(r.st(1).dashpot() == 0.0);
+  CHECK_FALSE(r.cl().string_dashpot_engaged(1));
+}
+
+TEST_CASE("Dampers review: a commit that fails at its tick is counted and not repeated",
+          "[dampers][A3][probe][driver]") {
+  // The string could take its c at the frame and not at the tick (its port removed in between):
+  // the hook's set_dashpot fails once, failed_commits counts it, and from the next frame on the
+  // string is blocked instead of staged.
+  DriverRig r;
+  r.ticks(1, 1.0, 1.0);
+  REQUIRE(r.drv.set_engagement(0, 0.0) == 1);  // staged for the next tick
+  REQUIRE(r.st(0).set_dashpot_port(-1) == pm::Status::ok);
+  for (int n = 0; n < pm::kControlPeriod; ++n) r.cl().step();  // the tick: the commit fails
+  CHECK(r.drv.commits() == 1);
+  CHECK(r.drv.failed_commits() == 1);
+  CHECK_FALSE(r.cl().string_dashpot_engaged(0));  // the commit synced the cluster's view
+  r.ticks(20, 0.0, 1.0);
+  CHECK(r.drv.commits() == 1);
+  CHECK(r.drv.failed_commits() == 1);
+  CHECK(r.drv.blocked(0));
 }
