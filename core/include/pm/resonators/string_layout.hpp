@@ -216,6 +216,10 @@ class StringLayout {
   struct NoCallback {
     void operator()(int, const CBBoundary&) const noexcept PM_NONBLOCKING {}
   };
+  /// The default dashpot choice of free_run: no segment's dashpot runs.
+  struct NoDashpot {
+    int operator()(int) const noexcept PM_NONBLOCKING { return -1; }
+  };
 
   /// Free pass of the segments [first, first + count), each with P ports (P - 1 interior
   /// ports, beta last), then each string's free hybrid terms: what ModalBank::free_pass and
@@ -225,10 +229,14 @@ class StringLayout {
   /// segment first + i is done, done(i, its boundary record) runs (a Cluster adds R0 to its
   /// host there, in string order).
   ///
-  /// With Dash (a run in which a dashpot may be engaged), each segment whose dashpot is engaged
-  /// (CBString::dashpot_engaged, read from the layout's record) adds the dashpot's free terms
-  /// after its hybrid terms, as hybrid_free does (CBString::dashpot_free, on the layout's rows).
-  /// Without Dash no segment's dashpot record is read.
+  /// With Dash, dash_of(i) names the port of the dashpot of segment first + i whose free terms
+  /// the caller's step runs, or -1 for none, and free_run adds those terms after the segment's
+  /// hybrid terms, asleep or not, as hybrid_free does for an engaged dashpot (CBString::
+  /// dashpot_free, on the layout's rows and the segment's dashpot record). free_run never reads
+  /// a record's c or port to decide: whether a dashpot runs is the caller's one decision, for
+  /// its free terms here and for its effort before apply_run (a Cluster: StringSlot::dash_port,
+  /// so that a change of c outside the commit hook cannot run one without the other). Without
+  /// Dash, dash_of is not called and no dashpot record is read.
   ///
   /// A segment whose last apply_run precomputed this pass (kFused, Audit false, no bank call
   /// since: its `fresh` flag) and that has no external effort now takes the precomputed free
@@ -240,10 +248,11 @@ class StringLayout {
   /// asleep (nullable, indexed by segment): the segments whose banks sleep, treated as
   /// ModalBank::free_pass treats a sleeping bank: no mode work and zero free flows, or woken
   /// by a nonzero effort, which clears the byte and runs the step from the state at rest.
-  template <int P, bool Full, bool Dash = false, class Done = NoCallback>
+  template <int P, bool Full, bool Dash = false, class Done = NoCallback, class DashOf = NoDashpot>
   void free_run(int first, int count, const double* ext, std::size_t ext_stride, std::uint8_t* asleep,
-                Done&& done = Done{}) noexcept PM_NONBLOCKING {
+                Done&& done = Done{}, DashOf&& dash_of = DashOf{}) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    static_assert(!Dash || P >= 2, "a dashpot is on an interior port");
     constexpr int PI = P - 1;  // interior ports; beta is port PI
     const auto pw = static_cast<std::size_t>(pw_);
     const auto iw = static_cast<std::size_t>(iw_);
@@ -268,7 +277,10 @@ class StringLayout {
           for (int a = 0; a < P; ++a) ff[a] = 0.0;
           fresh_[g] = 0;
           CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
-          if constexpr (Dash) dashpot_terms<P>(g);
+          if constexpr (Dash) {
+            const int d = dash_of(i);
+            if (d >= 0) dashpot_terms<P>(g, d);
+          }
           done(i, bd_[g]);
           continue;
         }
@@ -299,7 +311,10 @@ class StringLayout {
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
       }
       CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
-      if constexpr (Dash) dashpot_terms<P>(g);
+      if constexpr (Dash) {
+        const int d = dash_of(i);
+        if (d >= 0) dashpot_terms<P>(g, d);
+      }
       done(i, bd_[g]);
     }
   }
@@ -538,21 +553,19 @@ class StringLayout {
     if (bank_[g] != nullptr) bank_[g]->wake();
   }
 
-  /// Segment g's dashpot free terms if its dashpot is engaged, after its hybrid terms: what
-  /// CBString::hybrid_free adds, from the layout's rows (psi, ftilde, the start flows, the
-  /// bank's Y0 row of the dashpot's port, whose stride is the segment's port count P).
+  /// The free terms of segment g's dashpot on port d (0 <= d < P - 1, the port free_run's caller
+  /// names), after the segment's hybrid terms: what CBString::hybrid_free adds for an engaged
+  /// dashpot (CBString::dashpot_free), from the layout's rows (psi, ftilde, the start flow at d,
+  /// and the bank's Y0 row d, whose stride is the segment's port count P, as the bank's:
+  /// ModalBank::Y0_row) and the segment's dashpot record, whose c and port it does not read.
   template <int P>
-  void dashpot_terms(std::size_t g) noexcept PM_NONBLOCKING {
-    if constexpr (P >= 2) {
-      CBDashpot& dp = dash_[g];
-      if (dp.port < 0 || !(dp.c > 0.0)) return;  // CBString::dashpot_engaged
-      const auto pw = static_cast<std::size_t>(pw_);
-      const auto iw = static_cast<std::size_t>(iw_);
-      const auto d = static_cast<std::size_t>(dp.port);
-      const double* const y_d = Y0_.data() + g * pw * pw + d * static_cast<std::size_t>(P);
-      CBString<T>::dashpot_free(bd_[g], dp, P - 1, psi_.data() + g * iw, y_d, flow_now_[g * pw + d],
-                                ftilde_.data() + g * iw);
-    }
+  void dashpot_terms(std::size_t g, int d) noexcept PM_NONBLOCKING {
+    const auto pw = static_cast<std::size_t>(pw_);
+    const auto iw = static_cast<std::size_t>(iw_);
+    const auto du = static_cast<std::size_t>(d);
+    const double* const y_d = Y0_.data() + g * pw * pw + du * static_cast<std::size_t>(P);
+    CBString<T>::dashpot_free(bd_[g], dash_[g], d, P - 1, psi_.data() + g * iw, y_d, flow_now_[g * pw + du],
+                              ftilde_.data() + g * iw);
   }
 
   // ---- a step with a non-finite effort ("Non-finite efforts" above): the kernel on the
