@@ -2567,6 +2567,21 @@ below.
     fixed scene types, which M4's plan compiler was meant to provide. The user asked to note it
     and write the ADR (a stated toolkit goal and the Python construction API) once the piano
     works, not before.
+22. **The most accurate model and real time (decided 2026-12-06).** The physics roadmap
+    (artifacts/physics-roadmap/, its question 8; under review) estimates that the most accurate
+    body planned for M10 does not run in real time on the M2 Pro. That body is a
+    finite-element board with ports at the strings' landing points, at about 39-78 µs per
+    sample on 4 participants for the board alone, against a 20.8 µs period.
+    - **Decided:** compute offline whatever does not change while playing, and simulate live
+      whatever reacts to the player. Build the whole system first; once it is complete,
+      measurements and listening show what to optimize and which parts are optional because
+      they change the sound least, and those choices are made then, not before. Real time on
+      the M2 Pro is not a precondition for the accurate model; until it fits, the full model
+      renders offline (pmrender).
+    - In practice: the body's and the air's tables (finite elements, boundary elements, the
+      radiation transfers to each mic) are computed offline. The strings, hammers, dampers,
+      contacts and pedals run live, and so does the body's coupling at the bridge, because the
+      strings feel the board as they play.
 
 ---
 
