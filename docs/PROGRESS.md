@@ -40,8 +40,9 @@ Python piano scenes (I4), the case bank with the action impactors (I7) and the h
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
 for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
 all 18 jobs at ae2c25d. Built on `m3/substep`, waiting for review: top-octave sub-stepping and its
-selection table (step A6) with its review fixes and the verification's two test fixes; its worst-block
-cost and the float build's contact tolerance come back to you. Next: the piano itself, in the order of ADR-0002 section 8.4.
+selection table (step A6) with its review fixes and two rounds of verification fixes (tests, the
+regenerated table, docs); its worst-block cost and the float build's contact tolerance (three options,
+measured) come back to you. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -57,6 +58,125 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Sub-stepping verification fixes, round 2 (A6): the table regenerated, 9.4's missing rows, six surviving mutants — branch `m3/substep`, waiting for review
+
+The fourth verification (at fff2e18) re-derived the code from ADR-0002 section 6 and found gaps in
+tests, data and docs only: a stale selection table, three rows of 9.4 without a test, six mutants
+the suite let survive, and four smaller items. No DSP change on this branch (the table's selection
+at 1 dB is unchanged); ADR-0001 and ADR-0002 are unchanged. Float's contact tolerance, the open
+decision of the review fixes, is measured for three options at the end of this entry.
+
+- **The selection table** (3db8953). A fresh measurement from the shipped code moved 7 of 352 rows
+  by more than 0.01 dB (0.010-0.031 dB, all in the top octave: G7, G#7, A7 at 48 kHz, B7 and C8 at
+  88.2 and 96 kHz): the review fixes' float acceptance (e492d81) changed the sub-stepped renders, the
+  K = 16 references included. Regenerated (`uv run python -m pmtools.analysis.substep_table`, 1 min
+  40 s with 6 jobs); it equals the verification's own regeneration row for row. At e_tol 1 dB no
+  key's K changes at any rate; at 0.5 dB A7 at 48 kHz takes K = 5 (the stale table: 6; e(5) =
+  0.4999 dB). `test_the_table_is_current` now re-measures the top octave (C7-C8) at all four rates,
+  every stored e(K) (468 renders, about 90 s of CPU, 15 s on 12 cores), within 0.01 dB: it fails on
+  the stale table (G7 at 48 kHz, e(1) 7.084 against 7.095 dB) and passes now; the old check (C7 and
+  C8 at 48 kHz) passed on both. A pmcore built with PM_DOUBLE re-measures these rows within 0.0005 dB.
+- **The generator's clang-format call.** It ran clang-format's default style lookup, which starts
+  from the output file's directory: a table written outside the repository (`--out` in a scratch
+  directory) came out in the fallback style. It now names the repository's `.clang-format`; a test
+  writes the stored table to a temporary directory through the generator and compares it byte for
+  byte with the tracked file (it fails with the old call).
+- **9.4's rows without a test** (218a499):
+  - *Collapsed map* (`test_substep`): one string of G2, C4, C7 and C8 at 48 kHz, K = 2, 4, 8, on a
+    near-rigid board, idle after an ff strike, in float32, against the same key at the host rate.
+    T1: each mode's decay rate (two 50 ms energy windows 0.5 s apart) within 1% of the design's and
+    of the host-rate string's; T6: partials n <= 20 (unwrapped phase over 0.55 s) within 0.1 cent of
+    the design's and 0.002 cent of the host-rate string's. Measured: 339 modes, 135 partials; decay
+    rates within 4.4e-5, frequencies within 0.001 cent of the design and 8.4e-5 cent of the host
+    rate's (the ADR's estimate, with A_n^K in double: sigma within 0.28%).
+  - *Real time* (`test_realtime`): zero allocations and 6.10's law-evaluation bound per host step,
+    part by part: each group's fast cluster at most runs K B(C_g) (5.4's bound B: 29 for one contact,
+    139 C + 448 for more), at most P_max runs; the host cluster at most solves (B(C_h) + sum K_g C_g),
+    its host-rate contacts and the acceptance checks, at most P_max solves; the step within P_max
+    (B(C_h) + sum K_g (B(C_g) + C_g)). Six sub-stepped and two host-rate keys on one segment with a
+    throw, restrike in contact or sudden release every 7 steps (48, 96 kHz), and the ten top keys
+    struck ff every 24 ms: float 19,520 steps, 3385 with P_max solves, 5436 group steps with P_max
+    runs, at most 1317 evaluations in a step (1.3% of the worst case), no part over its bound, no
+    allocation; the double preset 4748, 9692 and 1432, no breach.
+  - *T19 dense: not built.* It plays all 88 keys with the sustain pedal down, 20 ff notes/s across
+    the keyboard and 10-note ff chords: it needs the piano builder (A5: 88 keys, dampers, pedals,
+    una corda, the case) and T19's scenario runner and budgets (A8). KeyChord, this step's chord
+    assembly, holds at most 16 keys and has no dampers or pedal. BM_TopChordFF measures the
+    sub-stepped part of a dense block (its ff chords on the top octave); T19 dense comes with A8.
+- **The surviving mutants** (5cfb2b3), each shown to fail with its mutant applied (the dev build
+  rebuilt per mutant) and to pass on the branch:
+
+| Test (`test_substep_review`, [verify]) | Mutant | With the mutant | Branch |
+| --- | --- | --- | --- |
+| Contact compressions follow the hammer and string geometry (C7, C8; unison 1, 3; K = 2, 3, 5, 8; 48, 96 kHz; strikes, a restrike in contact, idle after the catch: 153,472 contact steps) | S06: the idle path without psi T vhat | drift 1.9e-4 of the largest compression | 2.4e-14 (bound 1e-12) |
+| same | S07: the idle path moves the hammer by T/2 v | 0.50 | 2.4e-14 |
+| same | S42: a rerun's restore keeps the hammer's position | 2.4 | 2.4e-14 |
+| A fallback step is committed once vhat has converged (6.5 item 6; C7, K = 4, fast scalar solves capped at one iteration) | S28: the fallback flag ignored | 33 failing steps, none committed before P_max runs | 30 of 33 committed early, each at vhat - vrun within 6.5e-13 |
+| One Newton failure per step across the passes' host solves (C7 at K = 4 and G6 at the host rate on one segment, G6's scalar solve capped) | S37: no failure-count reset before a re-solve | 3 failures counted in one step | 1 (525 failing steps with several solves) |
+| A contact that a host solve's flow closes starts late and closes (below) | S49: no late start at host solves | no late start; 20 idle steps end with a closed contact | 39 late starts, 20 with contact force; no idle step ends closed |
+
+  The late-start test also kills S02 (the predicate without its jump term: 14 idle steps end
+  closed). S01, S03, S05, S16, S19, S34, S40, S43 and S44 still survive these cases (the
+  verification's list: the predicate's margin and terms, the warm start, telemetry and audit
+  terms that are zero or only scale the balance's denominator here).
+- **S49: a late start does close a contact.** A late start is a group that its "can close" bound
+  leaves idle at the step's start (at the extrapolated flow) and that runs from a host solve, where
+  the solved flow crosses the bound. In the suite's playing scenes late starts are rare and never
+  close: 89 in 192,000 group steps of the restrike-and-release scenes (8 keys on one segment, a
+  throw, restrike or release every 7 steps), none with contact force; none in 2.1 million group
+  steps of random top-ten chords. They close when a hammer rests within about 1e-10 m of strings
+  that rest too and another key on the same segment strikes: until that key's contact the board is
+  still, so the extrapolated flow is 0 and the bound is the gap; at its onset the solved flow moves
+  the resting string's contact point by about kappa T delta v within the step. In a sweep of 1728
+  such scenes (the resting key C7, E7, A7 or C8 at K = 2 or 4; the struck key G6, C#7 or G7 at the
+  host rate or K = 3, thrown at 6, 30 or 100 m/s; gaps 1e-12 to 1e-7 m; 48 and 96 kHz) 362 late
+  starts had contact force in the step and 354 ended it closed: a 100 m/s throw closed gaps up to
+  1e-8 m, 30 m/s up to 1e-9 m, an ff throw (6 m/s) 1e-12 m and a few of 1e-11 m. With S49 all 354
+  ended the step closed on the idle path. The test runs 24 of these scenes; it
+  identifies a late start by the bound at the step's start, recomputed from the step's rate0 and the
+  recorded flows, compression and force (a helper that mirrors `substep_can_close`). A hammer at
+  rest that close to a string does not occur in playing (it rests at the catch distance, and a slow
+  hammer's own flow already makes the bound closable at the step's start), so the late start is
+  rarely needed, but without it such a closure would store the felt's potential with no work booked.
+- **Docs and benchmarks.**
+  - *"No failure" in float* (the A6 entry's Chords row): since the review fixes the suite's float
+    chord counts 1 Newton failure in 8519 contact steps at 2.6 runs per contact step; the row is
+    corrected, and BM_TopChordFF's failures counter (1-3 per run at n = 3 and 10) counts such steps.
+  - *The band figures depend on the spectral estimator.* The A6 entry's contact-aliasing figures and
+    the table's e(K) are Welch band levels (4096-point Hann segments, 50% overlap, over 0.5 s). One
+    Hann-windowed periodogram over the whole render weights the attack near zero and the later
+    decay more, and gives larger errors in the 8-16 kHz bands (C7, one string, point hammer):
+
+| Comparison | Welch | Whole-record periodogram |
+| --- | --- | --- |
+| 48 kHz against the 96 kHz render: 2-4, 4-8, 8-12, 12-16 kHz | +2.28, -1.50, +8.20, -5.50 dB | +2.26, -1.22, +9.19, -4.92 dB |
+| K = 2 against the 96 kHz render, worst band | 0.57 dB (8-12 kHz) | 1.18 dB (8-12 kHz) |
+| Against 192 kHz, worst band: 48 kHz; K = 2, 4, 8; the 96 kHz render | 9.93; 2.31, 0.70, 0.78; 1.74 dB | 11.56; 3.54, 1.51, 1.57; 2.36 dB |
+| The table at 48 kHz, top octave: K at 1 dB / 0.5 dB | as stored | the same except C8 (K = 3 at 1 dB: e(3) = 0.93 dB against Welch's 1.05) and E7 (K = 5 at 0.5 dB) |
+
+    The order of the options is the same with both: K = 4 beats the 96 kHz render against 192 kHz.
+    The table is defined with Welch (the generator's `band_levels_db`); another estimator would be a
+    new table, not a correction.
+  - *BM_TopChordFF's worst block* (6766919): its time was the mean over a run's strike blocks,
+    labelled the worst block. It now reports, beside the mean, the slowest block (wall-clock and
+    CPU time) and the most fast-side runs in one block (Release, M2 Pro, 5 interleaved rounds
+    against fff2e18, load average 4.0-8.8; the means are within noise of fff2e18's):
+
+| n top keys struck ff, selected K | Mean block | Worst block (wall / CPU, median of the rounds) | Runs in the worst block |
+| --- | --- | --- | --- |
+| 1 | 459.0 µs (17%) | 551 / 541 µs (21%) | 59 |
+| 3 | 1167.8 µs (44%) | 1265 / 1265 µs (47%) | 202 |
+| 5 | 1833.9 µs (69%) | 1978 / 1977 µs (74%) | 339 |
+| 8 | 2855.6 µs (107%) | 3039 / 3040 µs (114%) | 573 |
+| 10 | 3593.0 µs (135%) | 3838 / 3841 µs (144%) | 750 |
+
+    The slowest block is 5-18% above the mean (the first strike on still strings, or a strike with
+    more runs: 703-753 runs per block at n = 10). Under load a block can also land on a slower
+    core: a scratch run at load 10 had one block of 9.4 ms CPU time among 300 at n = 10.
+- **Tests:** ctest dev 354/354; double preset 352/352; pytest 542 passed, 2 skipped (the currency
+  test takes 15 s). Each new C++ case passes in both builds.
+- **Listen:** no renders (tests, data and docs).
 
 ### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — branch `m3/substep`, waiting for review
 
@@ -335,11 +455,11 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
 | Superposition, consistency | covered by the slow equation in contact (the superposed beta flow against the relation the host solved with) and the per-step balance; no separate frozen-force rerun |
 | T3 matrix | 324 configurations (C6, C7, C8; unison 1-3; velocity 10, 64, 127; lambda 0.1 and 1 s/m; K = 2, 5, 8; 44.1 and 96 kHz; onset at 0, 1/4, 1/2, 3/4 of a host step): worst balance 6.3e-14, no failure, at most 4 runs; with K = 2, 4, 8 at 48 kHz, 2.0-2.6 runs per contact step, at most 3 |
 | Restrikes, bursts | a burst of three strikes inside the contact and restrikes at 50 and 100 m/s, unison 1-3, K = 2 and 5 at 96 kHz: balance below 2e-14, no failure |
-| Chords | a top-octave chord on its segments, a cluster of six keys (K = 2-8) on one segment, host-rate keys in contact on the sub-stepped keys' segment, the 32-row two-axis host: balance at most 4.2e-15, no failure, at most 4 runs and 4 host solves; float: the ten top keys restruck while ringing (300 strikes), no failure, 1.9 runs per contact step (after the review fixes: 1 Newton failure in 8519 contact steps, 2.6 runs per contact step); the BridgeKey (stand-in, FDN) at 44.1 and 96 kHz: 8.6e-15 |
+| Chords | a top-octave chord on its segments, a cluster of six keys (K = 2-8) on one segment, host-rate keys in contact on the sub-stepped keys' segment, the 32-row two-axis host: balance at most 4.2e-15, no failure, at most 4 runs and 4 host solves; float: the ten top keys restruck while ringing (300 strikes): since the review fixes 1 Newton failure in 8519 contact steps at 2.6 runs per contact step (this row first read "no failure, 1.9 runs per contact step": float runs were then accepted by a rounding term up to 1.2e4 times 5.4's tolerance), and BM_TopChordFF's failures counter counts such steps; the BridgeKey (stand-in, FDN) at 44.1 and 96 kHz: 8.6e-15 |
 | Fallback | the fast cluster's scalar solve capped at one iteration: the failed steps are counted (group and cluster agree), the contacts' worst work is >= -1e-12 of the stored energy and the energy never rises |
 | Contact pulse | against the same key at K fs: the step-mean force within 2.0e-5 (K = 2) and 2.5e-5 (K = 4) of the 106.6 N peak (the ADR: 8.8e-5); the contact lasts 105 sub-steps at K = 2, the 96 kHz contact exactly (1.094 ms), and 212 at K = 4 |
-| Selection | at every table rate and e_tol 0.25-2 dB every key's K is the least with e(K) <= e_tol; the stored table matches a re-measurement (C7, C8 at 48 kHz) |
-| Contact aliasing | PROGRESS's M2 numbers reproduced with the point hammer (C7: +2.29 / +8.20 / -5.49 dB, contact 1.083 ms) and fixed: with K = 2 every band within 0.58 dB of the 96 kHz render; against 192 kHz, 9.93 dB at 48 kHz, 2.31 dB at K = 2, 0.70 dB at K = 4, 0.78 dB at K = 8, and the 96 kHz render 1.74 dB (the ADR's design measured 9.90, 2.28, 0.68, 0.75 and 1.70) |
+| Selection | at every table rate and e_tol 0.25-2 dB every key's K is the least with e(K) <= e_tol; the stored table matched a re-measurement of C7 and C8 at 48 kHz, too few keys to see that the review fixes left 7 top-octave rows stale (0.010-0.031 dB): regenerated at 3db8953, whose test re-measures the top octave at the four rates (round 2 above) |
+| Contact aliasing | PROGRESS's M2 numbers reproduced with the point hammer (C7: +2.29 / +8.20 / -5.49 dB, contact 1.083 ms) and fixed: with K = 2 every band within 0.58 dB of the 96 kHz render; against 192 kHz, 9.93 dB at 48 kHz, 2.31 dB at K = 2, 0.70 dB at K = 4, 0.78 dB at K = 8, and the 96 kHz render 1.74 dB (the ADR's design measured 9.90, 2.28, 0.68, 0.75 and 1.70). Band levels from Welch spectra (4096-point Hann segments, 50% overlap); one Hann-windowed periodogram over the whole render gives larger errors in the top bands (round 2 above) |
 | Idle path | no run and one host solve per step before the strike and once the hammer is caught |
 | Block sizes | blocks of 1, 13, 64 and 512 with strikes inside blocks: identical output |
 | Real time (T5) | no allocation: sub-stepped keys (idle, runs, reruns, restrikes in contact, audit) and a chord with passes |
@@ -363,8 +483,10 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
   and 157 µs more at K = 4 (the ADR estimated 105-133 and 241-293 µs), at 2.2 runs per contact
   step. The review fixes above raise the float strike windows by 8-55% (their table).
 
-  **BM_TopChordFF: the worst 128-sample block** (2.667 ms), the n top keys (C8 down) struck ff at
-  its start on the stand-in board with its high-band elements (KeyChord, no FDN, no other keys):
+  **BM_TopChordFF: the strike block** (2.667 ms; each figure is the mean over a run's alike strike
+  blocks, not a per-block maximum: the maxima are in round 2 above), the n top keys (C8 down)
+  struck ff at its start on the stand-in board with its high-band elements (KeyChord, no FDN, no
+  other keys):
 
 | n | Host rate | Selected K | Added | Share of the block |
 | --- | --- | --- | --- | --- |
@@ -403,7 +525,9 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
      step-mean force, solved per pass with the case on the host. Not built; sub-stepped keys keep
      the backcheck.
   5. Not built from 9.4: a frozen-force rerun comparison for the superposition (covered above),
-     T4 fuzz with random sub-stepped components, and the sleep tests (A4).
+     T4 fuzz with random sub-stepped components, the sleep tests (A4) and the T19 dense benchmark
+     (A8, on A5's piano). This list first left out the collapsed-map and real-time rows, which had
+     no test either; they have tests since 218a499 (round 2 above).
   6. Sub-stepped strings take no external string effort (pickup injection) and no host update
      (`set_string_impedance` refuses them); their Z^(K) changes only through a re-prepare.
 
