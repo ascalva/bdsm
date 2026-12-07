@@ -218,9 +218,9 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 
 **Bridge and soundboard**
 
-- Each string's bridge end is a Craig-Bampton boundary port on the nearest of 16 segments across the treble and bass bridges. Strings on a segment share its velocity.
-- Per sample, the strings on each segment are eliminated analytically, leaving a 32 x 32 system, two axes (vertical and horizontal) per segment; 35 with rim rows, which wait for the board-case coupling at M10. Its inverse is kept current by rank-one updates, one per changed row, when tensions or dampers change: at control rate, and at the note-on sample for a key's damper lift (ADR-0002, 3.7 and B5), so tension automation never needs a recompile.
-- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the bridge segments and radiating to the mics (decided 2026-12-06).
+- Each string's bridge end is a boundary port at its own landing point on the bridge, with two axes: vertical, and horizontal along the string's $\hat h$. The bridge is part of the board's modal body (an explicit beam on the stand-in; a meshed body in the FEM board at M10), so each port's weights are the body's motion at the string's cap point (ADR-0004). Each string's coupling to its port is compensated for the bilinear rule's frequency warping, as the dampers' ports are, so every partial keeps its physical loss to the bridge and its physical pull from it.
+- Per sample the host system has two rows per string (468 for 234 strings, plus rim rows at M10). Its inverse is kept current when tensions or dampers change, at control rate and at the note-on sample for a key's damper lift (ADR-0002, 3.7 and B5), with each update split across the participants by rows (ADR-0003), so tension automation never needs a recompile.
+- Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the strings at their landing points and radiating to the mics (decided 2026-12-06). Board modes are Mindlin (thick-plate) modes until the FEM tables (M10) replace them. The omitted modes' residual compliance is added at every rate; the mics' weights come from the near-field Rayleigh integral at the mic positions (ADR-0004). Port and mic weights are compensated for the bilinear rule's frequency warping.
 - Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0004.
 - Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that interpolates neighboring tables.
 
@@ -512,7 +512,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 **Tools**
 
 - Environment: uv, Python 3.12, scikit-build-core with pybind11 for the `pmcore` module.
-- `tools/fem`: scikit-fem modal analysis of plates, membranes, bars and shells (Kirchhoff plates with Morley or Argyris elements). Writes frequencies, damping, mode shapes sampled on port grids, and radiation weights.
+- `tools/fem`: scikit-fem modal analysis of plates, membranes, bars and shells (the piano board: Reissner-Mindlin shells with orthotropic transverse shear and rotary inertia that keep their membrane degrees of freedom, ribs and the bridge as bodies; ADR-0004). Writes frequencies, damping, mode shapes sampled on port grids (for the piano board, at each string's cap point), and radiation weights.
 - `tools/impedance`: transfer-matrix bores with tone holes and radiation; vector fitting (scikit-rf or in-house) with passivity enforcement.
 - `tools/calibrate`: partial tracking on reference recordings, fitting f0, B, per-partial decay and two-stage decay per note. Use permissively licensed sources (for example the Salamander Grand Piano, CC-BY) or your own recordings.
 - `tools/render`: `pmrender scene.json --midi in.mid --out out.wav --fs 48000 [--hq]`, plus spectrogram and partial plots.
@@ -534,7 +534,7 @@ The piano sets the budget: about 18.3k string modes plus 300 board and case mode
 | Piano, pedal down, dense ff | 70% |
 | Kit, full | 40% |
 | Winds, 8 voices | 15% |
-| Per-sample working set | 1 MB or less (fits in L2) |
+| Per-sample working set | reported per scene and rate (ADR-0003); it sets how many participants and clusters a scene needs; it is not a limit on the model |
 
 **Rules**
 
@@ -588,7 +588,7 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `pmrender` writes a silent WAV; ADR-0001 merged |
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
-| M3 Piano v0 | 88 keys with unisons, dampers and pedals, 16-segment bridge, analytic orthotropic board stand-in, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
+| M3 Piano v0 | 88 keys with unisons, dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in, the strings coupled at their landing points, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
 | M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, piano-string tension modulation | T10 passes; tension automation in Live without clicks |
 | M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |

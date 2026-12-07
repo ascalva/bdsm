@@ -1,12 +1,12 @@
 # ADR-0004: The full modal board (M3)
 
-- Status: proposed on 2026-12-07, and revised the same day after a joint review with ADR-0003
-  and the physics roadmap (10 issues here, all fixed; 13.7), after that review's second round
-  (9 issues here, all fixed; 13.8), after its third (8 issues here, 2 major and 6 minor, all
-  fixed; 13.9) and after its fourth (4 issues here, all minor, two of them one issue; all
-  fixed; 13.10). The third round's revision also corrects the board kernel's bandwidth
-  mechanism (6.10: at 48 kHz on one cluster it is not bound by bandwidth) and records the
-  precision study's report, whose recommendation, a double audio path, waits for your decision
+- Status: accepted (2026-12-07). Proposed on 2026-12-07, and revised the same day after a joint
+  review with ADR-0003 and the physics roadmap (10 issues here, all fixed; 13.7), after that
+  review's second round (9 issues here, all fixed; 13.8), after its third (8 issues here, 2
+  major and 6 minor, all fixed; 13.9) and after its fourth (4 issues here, all minor, two of
+  them one issue; all fixed; 13.10). The third round's revision also corrects the board
+  kernel's bandwidth mechanism (6.10: at 48 kHz on one cluster it is not bound by bandwidth)
+  and records the precision study's report, whose recommendation was a double audio path
   (1.4); the fourth's adds that in double the per-string scene's working set sits at one
   cluster's L2, where the double kernel's factors, measured on the kernel alone, may not hold
   (1.4, 6.10). A second check of the fourth round's fixes found 2 more here (both minor), both
@@ -14,10 +14,19 @@
   Q3), and working sets and the L2 are given in MiB, weights and bandwidths in decimal MB and
   GB/s. A third check of those fixes found 1 more here (minor), fixed (13.12): the strings'
   stream (765 KiB), the participants' shares and the L1 (128 KiB) are binary sizes, now in KiB,
-  KB being decimal here, as in 3's and 6.7's tables. Nothing here is built. It carries out
-  ADR-0002 question 6 as you decided it on 2026-12-06 and depends on ADR-0003 (proposed).
-  Section 12 lists what needs your answer (Q1-Q10); approving the ADR accepts everything else.
-- Date: 2026-12-07
+  KB being decimal here, as in 3's and 6.7's tables. Then, on 2026-12-07, you approved it,
+  "approve adr-0004": every question, Q1-Q10, as recommended, which accepted the ADR and
+  everything it does not ask (section 12; 1.3). The same day you accepted ADR-0003, on which
+  this ADR depends (its Q12), and decided the audio path's precision, "the whole path in
+  double" (PROGRESS.md open question 23; ADR-0003 carries its DESIGN.md text); this ADR
+  records that decision (1.1, 1.4, 5.3, Q3). At acceptance DESIGN.md took section 12's text on
+  top of ADR-0003's (`milestone/m3` at ab035f8): L221-L223, L515, L537 and the M3 row (L590 here,
+  L591 there), whose ADR-0003 scope and T21 stay; L224 already read as section 12 words it
+  (13.13). Q8's glue line waits for the core ADR's static anchor, now drafted as ADR-0005
+  (branch `adr/0005`, proposed), which needs your approval of its own before that work starts
+  (Q8). Nothing here is built. It carries out ADR-0002 question 6 as you decided it on
+  2026-12-06.
+- Date: 2026-12-07; accepted 2026-12-07
 - Scope: the board's modes up to 0.45 fs (plate theory, counts, truncation, wet modes); the
   bridge and the ports through which the strings load the board; the bilinear rule's warping
   at the board's and the strings' sides of that junction; the mics' weights; the board's
@@ -35,24 +44,28 @@
   the ports, the plate theory, the mics, the warping at the string-board junction) and rests
   on physics evidence; ADR-0003 is the parallel engine every model runs on. Apart, each is
   reviewed and answered on its own:
-  ADR-0003 can be accepted once its own remaining question (its new question 12, the physics
-  roadmap's requirements) is answered, without waiting for this ADR. This ADR depends on
-  ADR-0003: the board's work items, schedules and synchronizations are ADR-0003's (its 4.2 and
-  4.3), its arithmetic follows ADR-0003 2.1's levels and the accuracy gate of your answer to
-  ADR-0003 Q1, and its costs use ADR-0003's scenes, model and measurement protocol (its 3.5 and
-  P1). The ADRs the physics roadmap proposes are named here by topic (the air ADR, the
-  output-path ADR, the strings ADR, the core ADR on modes driven away from their poles), not by
-  number.
+  ADR-0003 was accepted when its own remaining question (its question 12, the physics
+  roadmap's requirements) was answered on 2026-12-07, without waiting for this ADR. This ADR
+  depends on ADR-0003: the board's work items, schedules and synchronizations are ADR-0003's
+  (its 4.2 and 4.3), its arithmetic follows ADR-0003 2.1's levels and the accuracy gate of your
+  answer to ADR-0003 Q1, and its costs use ADR-0003's scenes, model and measurement protocol
+  (its 3.5 and P1). The ADRs the physics roadmap proposes are named here by topic (the air
+  ADR, the output-path ADR, the strings ADR, the core ADR on modes driven away from their
+  poles), not by number; the core ADR is now drafted as ADR-0005 (branch `adr/0005`,
+  proposed), and Q8's answer names it so.
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time rules",
-  "Tools", "Milestones"), ADR-0001 and ADR-0002 as accepted, and ADR-0003 as proposed, with your
-  answers of 2026-12-07 to its questions 1-11. References to ADR-0003 are to branch `adr/0003`
-  at 6d17f32, which records those answers, the accuracy gate (its 2.1, with its measurement
-  rule as revised in the joint review's second round and its reference as revised in the
-  third) and its new section 15 and question 12 (its requirement 9 as revised in the fourth
-  round and in that round's second check, its requirement 7's working sets in MiB and the
-  strings' stream in KiB);
-  its sections 1-15 keep the numbers they had at 0d77ff0, and sections 1-14 those they had at
-  44f3603.
+  "Tools", "Milestones"), ADR-0001 and ADR-0002 as accepted, and ADR-0003 as accepted on
+  2026-12-07, with your answers to its questions 1-12. References to ADR-0003 are to its text
+  as merged into `milestone/m3` at ab035f8, which records those answers, the accuracy gate (its
+  2.1, with its measurement rule, accepted with it, and its reference: for double results the
+  double-double build, or compensated sums for a change that only re-associates sums), the
+  precision decision (its 2.1 and section 3), its section 15 (the physics roadmap's
+  requirements: its requirement 9 as revised in the joint review's fourth round and in that
+  round's second check, its requirement 7's working sets in MiB and the strings' stream in
+  KiB) and its DESIGN.md text (its 9.4, applied there). Its sections keep the numbers they had
+  at 6d17f32, which this ADR cited before the acceptance (and 0d77ff0 and 44f3603 before
+  that), two of them retitled (1.4 and 15.4), and every section cited here was read again at
+  ab035f8.
 - Base: branch `adr/0004` from `milestone/m3` at 0306050. The studies used d86da9d (the first
   draft) and 90f2b07 (the revision and both bridge studies); `core/`, `bench/`, `bindings/` and
   `tools/` are identical in d86da9d, 90f2b07 and 0306050 (`git diff`; the commits between them
@@ -60,7 +73,13 @@
   reference below was checked against 0306050, and again against `milestone/m3` at bd14aaf,
   which merged the dampers' cleanup (fc9d172) while this ADR was written: DESIGN.md is unchanged
   there, and every line and identifier cited still holds. Each program ran in a scratch export
-  (`git archive`); nothing in the repository changed.
+  (`git archive`); nothing in the repository changed. For the acceptance `milestone/m3` was
+  merged in at ab035f8, with no conflict: from bd14aaf to ab035f8 only CLAUDE.md, DESIGN.md,
+  PROGRESS.md and ADR-0003 changed (ADR-0003 accepted with its DESIGN.md text, and the
+  precision decision), so every identifier cited holds. DESIGN.md's lines are cited as at
+  0306050 and bd14aaf, before section 12's text; at ab035f8, before it too, every one reads the
+  same except L224, which already names ADR-0004 (ADR-0003 9.4), and the M3 row, L590 here,
+  which is L591 there (ADR-0003's T21 above it).
 - Evidence: in `artifacts/m3-parallel/full-board/` (gitignored, so local to the machine that
   ran it), cited by subfolder:
   - `study/`: the first draft's study (`src/`, `py/`, `out/`, renders at the top level);
@@ -130,13 +149,16 @@
   roadmap then found 10 issues here (4 major, 6 minor), all fixed (13.7); its second round 9
   (1 major, 8 minor; 13.8), its third 8 (2 major, 6 minor; 13.9) and its fourth 4 (all minor,
   two of them one issue; 13.10), all fixed; a second check of the fourth round's fixes 2 (both
-  minor; 13.11), both fixed.
+  minor; 13.11), both fixed, and a third check 1 (minor; 13.12), fixed. 13.13 records the
+  acceptance.
 
 Nothing here changes the port or junction contract or a contact law. Three things change how
 the model is discretized or computed, so they are questions, as CLAUDE.md asks: the warping
 compensation of the board's port and mic weights (Q10) and of the strings' coupling weights
 (Q9), which change how the string-board junction is discretized, and the board's Level-1 forms
-(Q3), which change how its sums are computed.
+(Q3), which change how its sums are computed. You approved all three on 2026-12-07. The core
+ADR's static anchor, which Q8 needs, changes the mode discretization too; it is ADR-0005's to
+ask (drafted on branch `adr/0005`), not this ADR's.
 
 Notation: ADR-0001's, ADR-0002's and ADR-0003's. $H$ is the number of host rows: 32 today (16
 segments × 2 axes), 176 with one port pair per key and 468 with one per string. $R$ = 378.9 kg/s
@@ -155,9 +177,9 @@ question n of section 12; ADR-0003's questions are written "ADR-0003 Qn".
   up to the top of the audio band" replaces the 32 high-band elements and the FDN, for
   accuracy, with no statistical stand-in; DESIGN.md L223-L224 say so, L223 writing the band's
   top as 0.45 fs. At 44.1 and 48 kHz that is 19.8 and 21.6 kHz, the top of the audio band; at
-  96 kHz it is 43.2 kHz, above it, so whether every mode to 0.45 fs is kept there is Q5's
-  question, not part of the decision. This ADR asks how to carry the replacement out, never
-  whether.
+  96 kHz it is 43.2 kHz, above it, so whether every mode to 0.45 fs is kept there was Q5's
+  question, not part of the decision (approved: it is). This ADR asked how to carry the
+  replacement out, never whether.
 - **Accuracy first** (your standing rule). The physically accurate model whatever it costs,
   then the effort goes into making it fast. Where every option idealizes, this ADR names what
   each idealizes and recommends the most accurate; no choice is put as accuracy against cost.
@@ -177,17 +199,26 @@ question n of section 12; ADR-0003's questions are written "ADR-0003 Qn".
   included. A change that fails does not land and comes back to you.
 - **The warping compensation** (your approval of 2026-12-06) covers the dampers only (DESIGN.md
   L213; PROGRESS.md). Carrying it to the board's port and mic weights (Q10) and to the strings'
-  coupling weights (Q9) is proposed here, each on its own.
-- **Double precision.** Your question of 2026-12-07, whether switching to double would help, is
-  answered by the precision study (`artifacts/precision/precision-report.md`): it recommends a
-  double audio path, the board's port weights included, with kernels written for double. Your
-  decision is pending, and this ADR does not take it; 1.4 says what double would multiply its
-  costs by, and 5.3 what it changes in the accuracy gate.
+  coupling weights (Q9) was asked here, each on its own, and you approved both on 2026-12-07.
+- **Double precision** (your decision of 2026-12-07, PROGRESS.md open question 23). Your
+  question of that day, whether switching to double would help, was answered by the precision
+  study (`artifacts/precision/precision-report.md`): it recommended a double audio path, the
+  board's port weights included, with kernels written for double. You decided it the same day:
+  "the whole path in double". ADR-0003 carries the DESIGN.md text. The audio path is double;
+  this ADR's costs, measured in the float build, scale by the precision report's and ADR-0003
+  section 3's factors until ADR-0003's P1 re-measures them in double (1.4); and for double
+  results the accuracy gate's reference is the double-double build, or compensated sums for a
+  change that only re-associates sums, as ADR-0003 2.1 says (5.3). It changed none of this
+  ADR's questions.
+- **Your approval** (2026-12-07): "approve adr-0004", Q1-Q10 as recommended (1.3; section 12
+  records each answer). With it everything 1.2 proposes is decided; Q8's glue line also waits
+  for ADR-0005, the core ADR, which needs your approval of its own (Q8).
 
-### 1.2 What this ADR proposes
+### 1.2 What this ADR proposes (approved 2026-12-07)
 
-On the stand-in, measured in the engine where it could run and by reference computations
-elsewhere (sections 3-7):
+Every question below was approved on 2026-12-07 as recommended (1.3, section 12). On the
+stand-in, measured in the engine where it could run and by reference computations elsewhere
+(sections 3-7):
 
 - **The modes (Q2, Q5).** Up to 0.45 fs the stand-in (a Kirchhoff plate) has 3150, 3433 and
   6898 modes at 44.1, 48 and 96 kHz; 3496-3545 at 48 kHz with an explicit bridge. Kirchhoff holds
@@ -207,10 +238,11 @@ elsewhere (sections 3-7):
   250-500 Hz, so 16 segments, which give their 3-33 strings one velocity, fail there; a unison's
   strings move together. Q1 proposes the explicit bridge with one port pair per string (468 host
   rows) in M3; Q8 computes the glue line with the board's membrane instead of bracketing it.
-  The membrane's in-plane modes hold the bridge's foot quasi-statically, so approving Q8 for M3
+  The membrane's in-plane modes hold the bridge's foot quasi-statically, so Q8, approved for M3,
   brings the physics roadmap's core ADR (modes driven away from their poles, its static anchor)
-  into M3 before them; that ADR changes the protected mode discretization and needs its own
-  approval (Q8).
+  into M3 before them: that ADR is ADR-0005, now drafted on branch `adr/0005`; it changes the
+  protected mode discretization and needs your approval of its own before the glue line's work
+  (Q8).
 - **Warping (Q10, Q9).** Pole-matched modes keep $\cos^2x$ of their continuous conductance at
   resonance: 0.70, 0.75 and 0.93 at 8 kHz and 0.18, 0.25 and 0.75 at 16 kHz at 44.1, 48 and
   96 kHz (measured), so without compensation the treble rings longer and depends on the rate
@@ -235,20 +267,23 @@ elsewhere (sections 3-7):
 - **Not here.** The closed lid's design goes to the air ADR and the output path's final form to
   the output-path ADR, both proposed by the physics roadmap (section 9, Q4).
 
-### 1.3 Decisions for you
+### 1.3 Decisions for you (answered 2026-12-07)
 
-| Q | What it asks | Recommendation |
-| --- | --- | --- |
-| Q1 | The explicit bridge in the M3 stand-in, each string on its own port pair at its landing point (468 rows), the horizontal port the cap's own motion | Approve |
-| Q2 | Mindlin (thick-plate) modes for the stand-in's full set in M3 | Approve |
-| Q3 | L0 first; then A, B, B' and O one at a time where their measured gain holds, each landing only if it passes the accuracy gate | Approve |
-| Q4 | Near-field mic weights at plan time | Approve |
-| Q5 | Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance | Approve |
-| Q6 | The old path kept only as a test reference until the modal path passes T3, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables | Approve |
-| Q7 | DESIGN.md L537's working set reported per scene and rate, not a limit on the model | Approve |
-| Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported. It brings the core ADR's static anchor into M3 first, for its own approval | Approve |
-| Q9 | The strings' coupling weights scaled by $x_n/\sin x_n$ | Approve |
-| Q10 | The board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity) | Approve |
+You answered on 2026-12-07, "approve adr-0004": every question approved as recommended. Section
+12 records each answer beside the question as asked.
+
+| Q | What it asks | Recommendation | Answer (2026-12-07) |
+| --- | --- | --- | --- |
+| Q1 | The explicit bridge in the M3 stand-in, each string on its own port pair at its landing point (468 rows), the horizontal port the cap's own motion | Approve | Approved |
+| Q2 | Mindlin (thick-plate) modes for the stand-in's full set in M3 | Approve | Approved |
+| Q3 | L0 first; then A, B, B' and O one at a time where their measured gain holds, each landing only if it passes the accuracy gate | Approve | Approved |
+| Q4 | Near-field mic weights at plan time | Approve | Approved |
+| Q5 | Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance | Approve | Approved |
+| Q6 | The old path kept only as a test reference until the modal path passes T3, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables | Approve | Approved |
+| Q7 | DESIGN.md L537's working set reported per scene and rate, not a limit on the model | Approve | Approved; L537 amended at acceptance |
+| Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported. It brings the core ADR's static anchor into M3 first, for its own approval | Approve | Approved. The core ADR is ADR-0005, drafted on branch `adr/0005` (proposed); the glue line's work waits for your approval of it |
+| Q9 | The strings' coupling weights scaled by $x_n/\sin x_n$ | Approve | Approved |
+| Q10 | The board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity) | Approve | Approved |
 
 Settled by your decisions, not asked: the replacement itself, the elements and the FDN leaving
 the board's path, and offline rendering of what does not fit in real time yet while its
@@ -259,8 +294,10 @@ optimization goes on.
 Per sample at 48 kHz, the board alone and ADR-0003's typical scene (which has no output path);
 L0 first, then the Level-1 forms. Measured on a loaded machine (load 7.9-30) unless labelled an
 estimate; every multi-participant number waits for ADR-0003 P1's quiet machine. Every time is
-the float build's (the last bullet says what double would change). Sources: 6.2, 6.3 and 6.5
-at 32 rows, 6.10 at 468, `adr0004/out/derived_adr0004.txt` (1.) for L0 at 468.
+the float build's, measured before your decision of 2026-12-07 for a double audio path; the
+last bullet gives the factors by which they scale until P1 re-measures them in double.
+Sources: 6.2, 6.3 and 6.5 at 32 rows, 6.10 at 468, `adr0004/out/derived_adr0004.txt` (1.) for
+L0 at 468.
 
 | Per sample, 48 kHz | L0 (Level 0): 1 / 4 participants | Level-1 forms: 1 / 4 participants |
 | --- | --- | --- |
@@ -286,12 +323,15 @@ at 32 rows, 6.10 at 468, `adr0004/out/derived_adr0004.txt` (1.) for L0 at 468.
   (the 8700-mode proxy scaled to 9264 modes); at 96 kHz per string, with every mode to 0.45 fs
   (Q5; 6898 modes on the Kirchhoff count), up to about 216 µs with L0 (an estimate) and 84.0 (O)
   and 108.2 µs (A) at 4 participants (8.1-10.4 periods of 10.42 µs) (6.6, 6.10).
-- **Precision: the study has reported; your decision is pending.** Every cost in this ADR is the
-  float build's, today's audio path. The precision study
-  (`artifacts/precision/precision-report.md`) recommends a double audio path with kernels written
-  for double. On this ADR's per-string board kernel it timed A only, a Level-1 form, and the
-  kernel alone, with a string-like stream at most: double costs 2.05-2.13 times float's time on
-  4 participants at 48 kHz (2.05-2.08 with L1-sized sub-blocks; 2.10 with the string-like
+- **Precision: decided, the whole path in double** (your decision of 2026-12-07, PROGRESS.md
+  open question 23; ADR-0003 carries the DESIGN.md text). Every cost in this ADR was measured in
+  the float build, the audio path before that decision; until ADR-0003's P1 re-measures them in
+  double, they scale by the precision report's factors, below, and by ADR-0003 section 3's. The
+  precision study (`artifacts/precision/precision-report.md`) had recommended a double audio
+  path with kernels written for double. On this ADR's per-string board kernel it timed A only,
+  a Level-1 form, and the kernel alone, with a string-like stream at most: double costs
+  2.05-2.13 times float's time on 4 participants at 48 kHz (2.05-2.08 with L1-sized
+  sub-blocks; 2.10 with the string-like
   stream, without the host matrix) and 1.59-1.89 times on 8, depending on the sub-block sizing
   (1.59-1.62 sized for float's bytes, 1.87-1.89 L1-sized; neither is tuned for double); where
   double's weights (26-33 MB per string at 96 kHz or with the 8700-mode proxy) leave one
@@ -313,30 +353,31 @@ at 32 rows, 6.10 at 468, `adr0004/out/derived_adr0004.txt` (1.) for L0 at 468.
   the typical scene at 4 participants goes from 56% of the period to 102% on 32 rows (88% with
   those string kernels) and from 314% to 607% per string (593%; the kernel's time added to the
   rest of the scene's, so with the caveat above). The decision changes these
-  sizes and, for double results, the accuracy gate's reference (5.3); it changes no question
-  here.
+  sizes and, for double results, the accuracy gate's reference: the double-double build, or
+  compensated sums for a change that only re-associates sums (ADR-0003 2.1; 5.3). It changed
+  no question here.
 
-### 1.5 What this ADR amends, if approved
+### 1.5 What this ADR amends (applied at acceptance)
 
-| Text | Amendment | Question |
-| --- | --- | --- |
-| DESIGN.md L221, L222 | Each string on its own port pair at its landing point on an explicit bridge; 468 host rows, their updates split by rows; with Q9 the strings' coupling compensated | Q1, Q9 |
-| DESIGN.md L223 | Coupled "to the strings at their landing points"; Mindlin modes; compensated port and mic weights; the residual compliance; near-field mic weights | Q1, Q2, Q4, Q5, Q10 |
-| DESIGN.md L224 | "the design and its cost are in ADR-0003" becomes "in ADR-0004" | — |
-| DESIGN.md L515, L537, L590 | The FEM board's elements; the working set as a reported number; M3's bridge | Q1, Q2, Q7, Q8 |
-| ADR-0003's notation and its 4.8, only if ADR-0003 Q12 is answered "amend later" | $H$ a plan quantity; at large $H$ the tick's host updates split by rows (Level 0), longer than their tick only offline | Q1 |
+| Text | Amendment | Question | At acceptance (2026-12-07) |
+| --- | --- | --- | --- |
+| DESIGN.md L221, L222 | Each string on its own port pair at its landing point on an explicit bridge; 468 host rows, their updates split by rows; with Q9 the strings' coupling compensated | Q1, Q9 | Applied |
+| DESIGN.md L223 | Coupled "to the strings at their landing points"; Mindlin modes; compensated port and mic weights; the residual compliance; near-field mic weights | Q1, Q2, Q4, Q5, Q10 | Applied |
+| DESIGN.md L224 | "the design and its cost are in ADR-0003" becomes "in ADR-0004" | — | Already in DESIGN.md: ADR-0003's acceptance applied the same text (its 9.4) |
+| DESIGN.md L515, L537, L590 | The FEM board's elements; the working set as a reported number; M3's bridge | Q1, Q2, Q7, Q8 | Applied; L590 is L591 at ab035f8, and the M3 row keeps ADR-0003's scope and T21 (section 12) |
+| ADR-0003's notation and its 4.8, only if ADR-0003 Q12 is answered "amend later" | $H$ a plan quantity; at large $H$ the tick's host updates split by rows (Level 0), longer than their tick only offline | Q1 | Lapsed: ADR-0003 Q12 was accepted, so ADR-0003 makes both changes itself |
 
 ADR-0003's text: per-string ports (Q1) need two changes there, $H$ a plan quantity (its
 notation) and the tick's host updates split by rows at large $H$ (its 4.8). ADR-0003's Q12 makes
-both (its 1.4, last row, and 15.4). If you accept ADR-0003 Q12, this ADR amends no ADR-0003
-text, and Q1 makes those changes M3 work. If you answer ADR-0003 Q12 the other way ("keep this
-ADR to M3's needs and amend it later"), approving Q1 makes that amendment in M3: ADR-0003's
-notation and its 4.8 change as ADR-0003 1.4's last row words them. ADR-0003 section 8 already
+both (its 1.4, last row, and 15.4). You accepted ADR-0003 Q12 on 2026-12-07, so this ADR amends
+no ADR-0003 text, and Q1, approved, makes those changes M3 work; the route for the other answer
+("keep this ADR to M3's needs and amend it later"), in which approving Q1 would have made that
+amendment, no longer applies (ADR-0003 1.4, last row). ADR-0003 section 8 already
 leaves DESIGN.md L537 to Q7. L533's values come from A8 (ADR-0003 section 8, its Q4 as
 approved), with 6.5's and 6.10's numbers as inputs, and L590's "tested in Live" is read as
 ADR-0003 9.2's A9 reads it (6.5).
 
-Section 12 gives the DESIGN.md text.
+Section 12 gives the DESIGN.md text, which DESIGN.md took at acceptance (13.13).
 
 ---
 
@@ -359,10 +400,10 @@ Section 12 gives the DESIGN.md text.
   the board's real spatial coupling". (c9e796e's message cites "L222, L224"; at 0306050 the two
   amended lines are L223 and L224.) At 44.1 and 48 kHz, 0.45 fs (19.8 and 21.6 kHz) is the top
   of the audio band; at 96 kHz it is 43.2 kHz, so keeping every mode to 0.45 fs there goes
-  beyond the decision's words and is asked (Q5). This ADR designs that replacement; its
-  questions ask only how to carry it out, never whether. ADR-0002 section 11 and DESIGN.md L224
-  send the design to ADR-0003; it is here instead (the header says why), and L224's pointer
-  changes with it (1.5).
+  beyond the decision's words and was asked (Q5, approved). This ADR designs that replacement;
+  its questions asked only how to carry it out, never whether. ADR-0002 section 11 and
+  DESIGN.md L224 sent the design to ADR-0003; it is here instead (the header says why), and
+  L224's pointer now names this ADR (ADR-0003's acceptance applied it; 1.5).
 - **Your decision on the accurate model and real time (2026-12-06; PROGRESS open question 22,
   c3819db and 0306050).** Whatever does not change while playing is computed offline (the
   body's tables); whatever reacts to the player runs live, the body's coupling at the bridge
@@ -385,12 +426,14 @@ Section 12 gives the DESIGN.md text.
     results, compensated sums only for a change that only re-associates sums: ADR-0003 2.1 and
     7.3, and 5.3 here) on the scenes that exercise it, contact scenes included. A change that
     fails does not land and comes back to you. Nothing may depend on the thread count or on
-    timing.
+    timing. Since your decision of 2026-12-07 the audio path is double, so the reference for
+    its results is the double-double build, or compensated sums for a change that only
+    re-associates sums.
   - Your approval of 2026-12-06 of the warping compensation (port weights scaled to undo the
     bilinear rule's loss of conductance) covers the dampers' ports only (DESIGN.md L213;
     PROGRESS.md, "The warping compensation (above): confirmed by the user on 2026-12-06"). This
-    ADR proposes the same rule for the board's port and mic weights (Q10) and for the strings'
-    coupling weights (Q9); each needs its own yes (4.2).
+    ADR asked the same rule for the board's port and mic weights (Q10) and for the strings'
+    coupling weights (Q9), each needing its own yes (4.2); you gave both on 2026-12-07.
 - **Your note (2026-12-06).** With the lid closed the sound bounces inside, which makes many
   quickly decaying reflections. Section 9 gives the lid's options; its design belongs to the air
   ADR.
@@ -535,7 +578,7 @@ branches (one dominated by $\psi_y$, one by $\psi_x$).
   larger basis gives the same medians within 1%, `fix2/out/mindlin_summary125.txt`).
 - **Both theories are idealizations of a board** (smeared ribs, simple supports, the stand-in's
   geometry, the bridge as 4.6 models it). Mindlin removes one of them, the thin-plate
-  kinematics. Q2 asks whether the stand-in's full set uses Mindlin modes in M3; 6.6 and
+  kinematics. Q2, approved, makes the stand-in's full set Mindlin modes in M3; 6.6 and
   6.10 give the cost.
 
 ### 3.2 Counts and the bounds for M10
@@ -580,7 +623,8 @@ Shortest flexural wavelength among the modes just below each cap (`mindlin_rev.t
   board's crown couples them too). Weyl's count
   with the stand-in's own moduli and density, ribs left out, gives about 2800 below 19.845 kHz,
   3400 below 21.6 kHz and 13 500 below 43.2 kHz (an estimate; `finish/out/derived.txt`, 4.).
-  Q8 asks when they join the table.
+  Q8, approved, brings them into the table in M3, after the core ADR's static anchor
+  (ADR-0005, which needs your approval of its own).
 
 **What the bounds mean for M10's FEM tables.**
 
@@ -664,7 +708,7 @@ Cents, truncated board's error / error left with the static residual:
   beyond the basis in closed form, at the landing points and along the glue line; the bridge is
   coupled statically to that, and the kept coupled modes are subtracted. The same holds with
   Mindlin's basis (1.1-1.25 times the cap).
-- Q5 proposes every mode to 0.45 fs at every rate, 96 kHz included, plus this residual at
+- Q5, approved: every mode to 0.45 fs at every rate, 96 kHz included, plus this residual at
   every rate.
 
 ### 3.4 Air loading and radiation damping (wet modes)
@@ -790,8 +834,8 @@ averaged over each third-octave 0.746, 0.625, 0.462 and 0.246 (`study/out/admit/
 
 **The board's side (Q10).** Your approval of 2026-12-06 covers the dampers' ports (DESIGN.md
 L213; `warp_compensate_port` in `string_modes.hpp` scales a port's weights by
-$\sqrt{1 + (T\Omega_n/2)^2} = 1/\cos x_n$). Q10 proposes the same rule for the board, at plan
-time:
+$\sqrt{1 + (T\Omega_n/2)^2} = 1/\cos x_n$). Q10, approved on 2026-12-07, applies the same rule to
+the board, at plan time:
 
 - port weights $w_{pn}/\cos x_n$, with $x_n = \pi f_n/f_s$;
 - mic weights: the acceleration weight times $x_n/\sin x_n$ and the velocity weight times
@@ -831,19 +875,20 @@ derived):
   frequency: 8 times too stiff against 1.84 times too compliant at 20 kHz, 1.4 against 1.16 at
   10 kHz. Their effect on low partials' pitch is unmeasured (risk 7). The physics roadmap
   proposes a core ADR on modes driven away from their poles: an exactness anchor per mode role,
-  this compensation at resonance and a static (mass) correction below it. That ADR is not
-  written; Q10 asks only the resonance anchor for the board, on which the treble's decay and the
-  mics' level depend.
+  this compensation at resonance and a static (mass) correction below it. That ADR is now
+  drafted as ADR-0005 (branch `adr/0005`, proposed), for your approval; Q10 asked only the
+  resonance anchor for the board, on which the treble's decay and the mics' level depend.
 - **Cost:** nothing at run time (the weights' values change, not their number); at plan time
   0.061-0.137 ms at 44.1-96 kHz (minima, 6.8). Passivity holds for any weights (4.5).
 - Every render and table of this ADR from fullc on uses the compensated board weights, the
-  bridge studies' engine renders included (`bridge/physics/src/mk.cpp`); if Q10 is declined,
-  the treble numbers of 4.3 and 4.6 move by the factors above. The bridge studies' weak-coupling
-  predictions (`bridge/physics/py/t60.py`) applied the compensated weights to the continuous
-  mobility, which counts the compensation twice: a compensated discrete mode already has the
-  continuous mode's conductance at its resonance (measured above), so those predictions
-  overstated each mode's conductance by $1/\cos^2x_n$, 2.5 times at 13.5 kHz at 48 kHz. 4.6 uses
-  predictions recomputed with the tables' own weights (`fix2/`).
+  bridge studies' engine renders included (`bridge/physics/src/mk.cpp`). Q10 was approved, so
+  they stand; without it the treble numbers of 4.3 and 4.6 would move by the factors above.
+  The bridge studies' weak-coupling predictions (`bridge/physics/py/t60.py`) applied the
+  compensated weights to the continuous mobility, which counts the compensation twice: a
+  compensated discrete mode already has the continuous mode's conductance at its resonance
+  (measured above), so those predictions overstated each mode's conductance by
+  $1/\cos^2x_n$, 2.5 times at 13.5 kHz at 48 kHz. 4.6 uses predictions recomputed with the
+  tables' own weights (`fix2/`).
 
 **The strings' side of the coupling (Q9; found answering the third check).** The board's
 compensation makes the board's conductance right (the compensated discrete board reproduces the
@@ -902,11 +947,13 @@ The string's own coupling is warped the same way and is not compensated:
   44.1, 48 and 96 kHz: its Schur complement falls from 0.006-0.17 of $M_{bb}$ to 0.005-0.16
   (`fix3/out/string_comp_schur.txt`), and with every string mode kept to 0.45 fs and no
   96-mode cap it stays at 0.0010-0.0735 of $M_{bb}$ for all 88 keys at 44.1-96 kHz
-  (`check4/out/schur_cap.txt`). It changes the strings' discretization, so it is asked: Q9.
+  (`check4/out/schur_cap.txt`). It changes the strings' discretization, so it was asked, as Q9,
+  and approved on 2026-12-07.
 - *Two proposals, not one.* Q9 and Q10 each remove their own factor: the board's $\cos^2x$ at
   its modes' resonances and the strings' $(\sin x/x)^2$ at their partials. The continuous board
   loss needs both (derived; Q10 alone is every render here, both together are C8's compensated
-  renders, Q9 alone was not rendered). Your approval for the dampers covers neither.
+  renders, Q9 alone was not rendered). Your approval for the dampers covered neither; you
+  approved both on 2026-12-07.
 
 ### 4.3 Treble partials, both axes, both references (data)
 
@@ -1601,7 +1648,7 @@ in real time with per-string ports offline; that is not carried. Its other real-
 optimization work that starts now: per key at 8 participants on a quiet machine, and the faster
 forms and exact pieces of sections 5 and 7.
 
-**Recommendation (Q1), and when.**
+**Recommendation (Q1, approved 2026-12-07), and when.**
 
 - **Now, in the M3 stand-in.** The physics study's model becomes the stand-in's table generator
   in `tools/pmtools/fem` (`py/bp_model.py` and `py/coupled.py`, about 770 lines, numpy and scipy
@@ -1624,7 +1671,8 @@ forms and exact pieces of sections 5 and 7.
   follows the normal's rotation and its twist the slope, and the port weights come from the
   table either way, which settles the revision's open question on the Mindlin rocking weight.
 - **At M10** the FEM board, with the bridge meshed as a body, replaces the generator. Both
-  timings end in the same model; Q1 decides what M3 builds, measures and optimizes against.
+  timings end in the same model; Q1, approved, decided what M3 builds, measures and optimizes
+  against: the explicit bridge with per-string ports, now.
 
 **What M10's FEM tables need** (the physics study's item 5):
 
@@ -1647,9 +1695,10 @@ forms and exact pieces of sections 5 and 7.
 - The along-string axis (ADR-0002 4.1's third direction, M10) would add a third row per string,
   702 in all; not measured.
 
-**DESIGN.md.** L221 and L222 describe the 16 segments and their 32-row system; L223 couples the
-modes "to the bridge segments"; L515 names Kirchhoff elements; L590 names a "16-segment bridge".
-Section 12 gives their text (the check's issue 18).
+**DESIGN.md.** L221 and L222 described the 16 segments and their 32-row system; L223 coupled the
+modes "to the bridge segments"; L515 named Kirchhoff elements; L590 (L591 at ab035f8) named a
+"16-segment bridge". Section 12 gives their text (the check's issue 18), which DESIGN.md took at
+acceptance.
 
 
 ---
@@ -1680,7 +1729,7 @@ nonzero rows in row order, groups of four, so rows with zero effort change the b
   canonical summation order: ADR-0003 2.2's "plan-fixed split ... combined in chunk order", which
   re-associates and is Level 1. The mic part is ADR-0003 Q8(b)'s kind (the radiation in partial
   sums); the port-flow part is a Level-1 change of its own, which no ADR-0003 question covers:
-  Q3 asks it.
+  Q3 asked it, and you approved it on 2026-12-07, through the accuracy gate.
 - **B (Level 1).** As A, with one projection: the next free flow $W(v^+ + dv')$ from the state
   (no recursion), and this step's end flow from the port contract,
   $f_\text{end} = f_\text{free} + Y_0e$ ($H\times H$, double, the bank's own $Y_0$). The end
@@ -1807,10 +1856,10 @@ faster forms are Level 1, of two kinds:
 - **kind 2, B, B' and O:** also flows taken from the port contract's identities instead of the
   modal sums (ADR-0003 Q7's kind: the attachment balances to rounding, not by construction).
 
-Q3 proposes L0 first, then the Level-1 forms one at a time, each only where its measured gain
-over the form in place holds on ADR-0003 P1's quiet machine at the approved port count, made in
-the serial step too, with the golden digests re-baselined once, and each landing only if it
-passes the accuracy gate. A form that fails does not land and comes back to you.
+Q3, approved on 2026-12-07: L0 first, then the Level-1 forms one at a time, each only where its
+measured gain over the form in place holds on ADR-0003 P1's quiet machine at the approved port
+count, made in the serial step too, with the golden digests re-baselined once, and each landing
+only if it passes the accuracy gate. A form that fails does not land and comes back to you.
 
 **What the gate measures, form by form.** The gate is ADR-0003 2.1's, unchanged, and this
 section only adds to it. From 2.1: its quantities (the outputs, which are the mics' signals, the
@@ -1824,15 +1873,17 @@ to land, and no more counted Newton failures or fallbacks); and its rule for ite
 contact scenes the whole run is judged, every sample after an iteration count or branch first
 differs from the reference's included; those samples, with their number and size, the counts
 themselves and runs restarted from the reference's state are reported beside the judgement as
-evidence, not judged). How the gate measures is ADR-0003's proposal for carrying out your
-condition, settled when ADR-0003 is accepted (its 2.1 and Q12). Its reference is the double
-build for the float build (the plugin's) and the double-double test build for the double build,
-in which every function the step evaluates per sample runs in double-double, the contact law
+evidence, not judged). How the gate measures is ADR-0003's rule for carrying out your
+condition, settled when you accepted ADR-0003 on 2026-12-07 (its 2.1 and Q12). Its reference is
+the double-double test build for the double build, the audio path's since your decision of
+2026-12-07 (the default build once `m3/double`'s switch lands, before P1; ADR-0003 2.1), in
+which every function the step evaluates per sample runs in double-double, the contact law
 included (an in-house `pow` with its `exp` and `log`, square roots, and the law's series branch
 with a threshold or order whose truncation stays below double-double rounding); before the
 first gate runs, ADR-0003's P1 measures that reference's own error on the contact scenes
-(ADR-0003 2.1, 7.3). Compensated sums may stand in for double-double only where a change only
-re-associates sums:
+(ADR-0003 2.1, 7.3). For float results (the non-default float configuration, and any target
+that keeps float) the double build stays the reference (ADR-0003 2.1). Compensated sums may
+stand in for double-double only where a change only re-associates sums:
 A's. B, B' and O take flows from the port contract's identities, not from re-associated sums, so
 their double-build reference is the double-double build (ADR-0003 2.1, 7.3). Each form also adds
 quantities of its own:
@@ -1867,28 +1918,30 @@ with L0 (its mics on a trailing participant), 5.0 µs with A and 4.4 µs with B,
 468 rows up to about 108 µs with L0 (an estimate), 53.8 µs with A, 45.1 with B', 49.4 with O and
 about 54-56 with B (an estimate). With kind 1 alone, A is the only faster form at 468 rows.
 
-**Precision.** Your question of 2026-12-07, whether switching to double would help, is
-answered by the precision study (`artifacts/precision/precision-report.md`): it recommends a
-double audio path, the board's port weights included, with kernels written for double. Your
-decision is pending; it changes no physics and none of this section's forms or kinds. If you
-choose double, every form's gate runs against the double-double reference above, or
+**Precision: decided, the whole path in double.** Your question of 2026-12-07, whether
+switching to double would help, was answered by the precision study
+(`artifacts/precision/precision-report.md`): it recommended a double audio path, the board's
+port weights included, with kernels written for double, and you decided it the same day, "the
+whole path in double" (PROGRESS.md open question 23). It changes no physics and none of this
+section's forms or kinds: every form's gate runs against the double-double reference above, or
 compensated sums for A, whose change only re-associates sums (ADR-0003 2.1, 7.3), and 1.4
-gives what double multiplies the costs by. The study also measured float32 port weights in a double
-build (its option 3) and recommends against them: they are reduced precision, which ADR-0003
-2.1 excludes, as section 11 excludes half-precision weights.
+gives the factors by which the float-measured costs scale until P1 re-measures them in double.
+The study also measured float32 port weights in a double build (its option 3) and recommended
+against them: they are reduced precision, which ADR-0003 2.1 excludes, as section 11 excludes
+half-precision weights.
 
 ---
 
 ## 6. Cost
 
 6.1-6.9 measure the forms at today's 32 ports, as the revision built them; 6.10 gives
-the cost study's measurements at landing-point ports, the port model Q1 recommends. µs per
+the cost study's measurements at landing-point ports, the port model Q1 approved. µs per
 sample, min / median of the round means, rounds interleaved, the 1-minute load as printed in each
 file. "Worst block": the longest 128-sample block of a round, the wake included; the tables give
 the median over rounds and its share of the block period. "CPU": the process's user and system
 time over the round's wall time (`getrusage`), spinning included, in cores. Every time is the
-float build's; 1.4's last bullet gives what double, which the precision study recommends and
-you have not decided, would multiply them by.
+float build's; with the audio path in double since your decision of 2026-12-07, they scale by
+the factors of 1.4's last bullet until P1 re-measures them in double.
 
 ### 6.1 The engine's own classes, single-threaded
 
@@ -2080,7 +2133,8 @@ no output path: A's and B's increments include the mics, L0's does not. At today
   as Live's offline bounce, which must null against each other, and are reported with their
   shortfall. With per-string ports the piano's reactive parts are built to run live; it plays
   live once the optimization work, which goes on now and is never deferred, brings it under
-  the period, and until then it renders offline (your decision of 2026-12-06). L537 is Q7.
+  the period, and until then it renders offline (your decision of 2026-12-06). L537 is Q7's,
+  approved: a reported number.
 
 ### 6.6 Mindlin counts and 96 kHz
 
@@ -2374,8 +2428,8 @@ L0's rows replace A's board time by twice it, `adr0004/out/derived_adr0004.txt`,
   $N$ > $H$); a low rank in $W$ (its exact rank is $\min(N, H)$); skipping the rows of strings
   at rest or damped (every string's boundary rides on the board, so every row is live while the
   board moves; sleep keeps all host rows). Reduced precision is excluded (ADR-0003 2.1); the
-  precision study recommends more precision, a double audio path, which waits for your decision
-  (5.3; 1.4 gives its cost).
+  precision study recommended more precision, a double audio path, which you decided on
+  2026-12-07 (5.3; 1.4 gives its cost).
 
 
 ---
@@ -2466,10 +2520,9 @@ Where they sit in ADR-0003's schedules (ADR-0003 4.3):
   (1.4, 6.7).
 - **ADR-0003's text.** $H$ as a plan quantity (ADR-0003's notation) and the tick's host
   updates split by rows at large $H$ (its 4.8) are ADR-0003's own changes under its Q12 (its
-  1.4, last row, and 15.4). If you accept ADR-0003 Q12, this ADR amends no ADR-0003 text and
-  Q1 makes those changes M3 work. If you answer ADR-0003 Q12 "amend later", approving Q1 makes
-  that amendment in M3, as ADR-0003 1.4's last row words it (1.5). ADR-0003 section 8 already
-  leaves DESIGN.md L537 to Q7.
+  1.4, last row, and 15.4), which you accepted on 2026-12-07: this ADR amends no ADR-0003 text,
+  and Q1, approved, makes those changes M3 work (1.5). ADR-0003 section 8 already leaves
+  DESIGN.md L537 to Q7.
 
 **Order of work.** P3 (S1, the executor) carries the fork-join form, P4 (S2) the events, P5
 (SIMD) the NEON kernels, with AVX2 versions checked bit-identical in CI. The core step that makes
@@ -2521,10 +2574,10 @@ re-baseline, and each landing only after it passes the accuracy gate (5.3).
   - the omitted modes' residual compliance (Q5);
   - near-field mic weights (Q4);
   - plan-time generation and its control-rate consequences (6.8);
-  - DESIGN.md L221, L222, L223, L224, L515, L537 and L590 (section 12's text); the numbers of
-    6.5 and 6.10 as inputs to A8's budget values and to A9's offline checks (ADR-0003 section
-    8 and 9.2). No ADR-0003 text if ADR-0003 Q12 is accepted; otherwise Q1 amends ADR-0003's
-    notation and its 4.8 (1.5, section 7).
+  - DESIGN.md L221, L222, L223, L515, L537 and L590 (L591 at ab035f8), which took section 12's
+    text at acceptance, and L224, which had it already (ADR-0003 9.4); the numbers of 6.5 and
+    6.10 as inputs to A8's budget values and to A9's offline checks (ADR-0003 section 8 and
+    9.2). No ADR-0003 text: ADR-0003 Q12 was accepted (1.5, section 7).
 
 
 ---
@@ -2588,10 +2641,11 @@ whether the lid uses it is the air ADR's question.
 
 ## 10. Risks
 
-1. **The stand-in's high band is not a piano's.** A Kirchhoff plate (Q2), smeared ribs (the bays
-   take over at about 0.8-2 kHz), a placeholder bridge (4.6: its sizes, wood and pins placeholders,
-   its glue line bracketed, its cross-section rigid, its foot a line where Mindlin's top-band
-   wavelengths are about the foot's width), simple supports, dry modes (3.4: sharp by 20-75 cents
+1. **The stand-in's high band is not a piano's.** A Kirchhoff plate until Q2's Mindlin modes
+   land, smeared ribs (the bays take over at about 0.8-2 kHz), a placeholder bridge (4.6: its
+   sizes, wood and pins placeholders, its glue line bracketed, its cross-section rigid, its foot
+   a line where Mindlin's top-band wavelengths are about the foot's width), simple supports,
+   dry modes (3.4: sharp by 20-75 cents
    in octave medians from 63 Hz to 2 kHz, 241 for the lowest mode; above coincidence the stand-in's
    computed radiation comes from its smeared ribs, and its in-air loss of 0.02 already includes
    radiation, so its high modes' decays stand). The strings' own cap, below min(16 kHz, 0.45 fs)
@@ -2611,8 +2665,8 @@ whether the lid uses it is the air ADR's question.
    the Kirchhoff count at 44.1-48 kHz and 5.0 times at 96 kHz; the bare plate, M10's upper
    bound, 5.3-5.7 and 10.8 times. Measured at 48 kHz on 4 participants with 32 ports: the board
    alone takes 48-69% of the period with the smeared count and 101-128% with the bare one
-   (6.6). The membrane's in-plane modes would add about 3400 more at 48 kHz (estimate;
-   Q8).
+   (6.6). The membrane's in-plane modes, which Q8 brings in, add about 3400 more at 48 kHz
+   (an estimate).
 4. **96 kHz.** The board alone, Kirchhoff count, takes 77-115% of the period on 4 participants
    at 32 ports (6.2; L0 115%) and per string up to about 21 times the period with L0 (an
    estimate) and 8-10 times with A or O (6.10); with Mindlin, 4-5 times
@@ -2630,11 +2684,12 @@ whether the lid uses it is the air ADR's question.
    Level-1 forms' one pass, more than one cluster's L2 delivers (262-272 GB/s), while the
    measured kernels, bound there by their arithmetic rather than by bandwidth, moved
    121-144 GB/s on 4 participants; and a pedal ramp's host update takes 7.75 ms per 0.667 ms
-   tick even split by rows (6.10). All of these are the float build's; a double audio path,
-   which the precision study recommends and you have not decided, would multiply A's per-string
-   board kernel time by 2.05-2.13 at 4 participants, measured on the kernel alone; the whole
-   double scene, whose working set sits at one cluster's L2, may cost more, up to the beyond-L2
-   3.0-3.3 times (not measured; L0 was not timed in double either; 1.4). Under your decision of
+   tick even split by rows (6.10). All of these are the float build's; the double audio path you
+   decided on 2026-12-07 multiplies A's per-string board kernel time by 2.05-2.13 at 4
+   participants, measured on the kernel alone; the whole double scene, whose working set sits at
+   one cluster's L2, may cost more, up to the beyond-L2 3.0-3.3 times (not measured; L0 was not
+   timed in double either; 1.4). Until ADR-0003's P1 re-measures them in double, they scale by
+   these factors. Under your decision of
    2026-12-06 the full model renders offline while the optimization work goes on, now and never
    deferred; the reactive parts, the coupling at the bridge included, are built to run live.
    Until that work brings M3's scenes under the period, M3's "tested in Live" (DESIGN.md L590)
@@ -2723,9 +2778,9 @@ whether the lid uses it is the air ADR's question.
 | The bridge as an Euler-Bernoulli beam | 1.3-10.8 times too stiff from 2 to 21.6 kHz for a 25 mm maple section | 4.6 |
 | A lighter port model in real time, per-string ports offline (the cost study's suggestion) | Your decision of 2026-12-06: the accurate model is not simplified to fit; its reactive parts are built to run live, and it renders offline while the optimization work on it goes on, never deferred, until that work makes it fit | §2, 4.6 |
 | Truncation at 0.45 fs without the residual | The same approximation at every rate, less accurate than with it: pitch rate-dependent by up to 0.21 cents at a bare-board landing point | 3.3 |
-| A cap below 0.45 fs at 96 kHz (for example near the top of the audio band) | Q5's reasons: it drops modes the engine can carry, and truncation is the same approximation at every rate, so a lower cap leaves more of its error (at a bare-board landing point up to 0.33 cents with modes to 21.6 kHz against 0.15 with modes to 43.2 kHz; 0.019 and 0.002 with the residual). Your decision names the top of the audio band; whether 96 kHz keeps every mode to 0.45 fs is Q5's question | 3.3, Q5 |
+| A cap below 0.45 fs at 96 kHz (for example near the top of the audio band) | Q5's reasons: it drops modes the engine can carry, and truncation is the same approximation at every rate, so a lower cap leaves more of its error (at a bare-board landing point up to 0.33 cents with modes to 21.6 kHz against 0.15 with modes to 43.2 kHz; 0.019 and 0.002 with the residual). Your decision names the top of the audio band; whether 96 kHz keeps every mode to 0.45 fs was Q5's question, approved: it does | 3.3, Q5 |
 | A higher $f_N$ with a statistical band above | Excluded by your decision | §2 |
-| Kirchhoff modes for the full set until M10 | An idealization the stand-in can drop now: Q2 | 3.1 |
+| Kirchhoff modes for the full set until M10 | An idealization the stand-in can drop now: Q2, approved, drops it | 3.1 |
 | Far-field mic weights | An idealization (Fraunhofer at 2.5 m): 1.3-18.4 dB low above 2.5 kHz, energy-weighted | 4.4 |
 | The first draft's A (float mic weights and sums) | Reduced precision, excluded by ADR-0003 2.1 | §5 |
 | A super-block count set by the participant count | Results would depend on the thread count (ADR-0003 2.1, 2.3) | §5 |
@@ -2738,14 +2793,36 @@ whether the lid uses it is the air ADR's question.
 
 ## 12. Questions for you
 
-Each needs a yes, a no, or another choice; each proposal is the recommendation. Everything not
-listed here is settled by approving this ADR. The replacement itself is decided (your decision of
-2026-12-06 on ADR-0002 Q6; DESIGN.md L223-L224): each question asks only how to carry it out.
-Settled by your decisions, not asked: the elements and the FDN leave the board's path, and
-whatever does not fit in real time yet renders offline while its optimization goes on, never
-deferred, with the reactive parts built to run live (PROGRESS open question 22). Not settled by
-your approval of the dampers' warping compensation, and asked: the board's (Q10) and the
-strings' (Q9).
+Q1-Q10 were answered on 2026-12-07; the answers follow, and each question below keeps its text
+as asked, with its answer added. Each needed a yes, a no, or another choice; each proposal was
+the recommendation. Everything not listed here was settled by approving this ADR. The
+replacement itself is decided (your decision of 2026-12-06 on ADR-0002 Q6; DESIGN.md
+L223-L224): each question asked only how to carry it out. Settled by your decisions, not asked:
+the elements and the FDN leave the board's path, and whatever does not fit in real time yet
+renders offline while its optimization goes on, never deferred, with the reactive parts built
+to run live (PROGRESS open question 22). Not settled by your approval of the dampers' warping
+compensation, and asked: the board's (Q10) and the strings' (Q9).
+
+**Your answer (2026-12-07).** "approve adr-0004": every question approved as recommended, and
+with them the ADR. Recorded as:
+
+| Q | Answer (2026-12-07) |
+| --- | --- |
+| 1 | Approved: the explicit bridge in the M3 stand-in, each string on its own port pair at its landing point (468 host rows), the horizontal port the cap's own motion, the port count a plan quantity in the core. ADR-0003 Q12 was accepted the same day, so this amends no ADR-0003 text |
+| 2 | Approved: Mindlin (thick-plate) modes for the stand-in's full set in M3, in Q1's generator |
+| 3 | Approved: L0 first; then A, B, B' and O one at a time where their measured gain holds on ADR-0003 P1's quiet machine, each made in the serial step too and landing only if it passes the accuracy gate (5.3). With the audio path in double, the gate's reference is the double-double build, or compensated sums for A, whose change only re-associates sums |
+| 4 | Approved: near-field mic weights, computed at plan time per rate and cached per rate and material |
+| 5 | Approved: every mode to 0.45 fs at every rate, 96 kHz included, plus the omitted modes' residual compliance at every rate |
+| 6 | Approved: the old path kept only as a test reference until the modal path passes T3 on the bridge's table, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables |
+| 7 | Approved: DESIGN.md L537's working set reported per scene and rate, not a limit on the model; L537 took Q7's text at acceptance |
+| 8 | Approved: the glue line computed with the board's membrane in M3; until then both bounds' tables rendered and reported. Its static anchor is the core ADR's, now drafted as ADR-0005 (branch `adr/0005`, proposed); that ADR changes the protected mode discretization, so it needs your approval of its own, and the glue line's work waits for it |
+| 9 | Approved: the strings' coupling weights scaled by $x_n/\sin x_n$ at plan time |
+| 10 | Approved: the board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity), on every table |
+
+The same day you decided the audio path's precision, "the whole path in double" (PROGRESS.md
+open question 23). It is not one of this ADR's questions and changed none of them; 1.1, 1.4,
+5.3 and Q3 say what it changes here: the gate's reference for double results, and the factors
+by which the float-measured costs scale until ADR-0003's P1 re-measures them in double.
 
 1. **The bridge and its ports.**
    - Proposal: in M3 the stand-in carries an explicit bridge, a Timoshenko maple beam glued
@@ -2758,10 +2835,10 @@ strings' (Q9).
      renders offline in pmrender while the work of sections 5-7 goes on, never deferred. At M10
      the FEM board, with the bridge meshed as a body, replaces the generator.
    - What it needs in ADR-0003: $H$ a plan quantity (ADR-0003's notation) and the tick's host
-     updates split by rows at large $H$ (its 4.8). ADR-0003's Q12 makes both. If you accept
-     ADR-0003 Q12, approving Q1 amends no ADR-0003 text. If you answer ADR-0003 Q12 "keep this
-     ADR to M3's needs and amend it later", approving Q1 makes that amendment in M3: ADR-0003's
-     notation and its 4.8 change as ADR-0003 1.4's last row words them (1.5).
+     updates split by rows at large $H$ (its 4.8). ADR-0003's Q12 makes both, and you accepted
+     it on 2026-12-07, so approving Q1 amended no ADR-0003 text; the route for its other answer
+     ("keep this ADR to M3's needs and amend it later"), in which approving Q1 would have made
+     that amendment in M3, no longer applies (ADR-0003 1.4, last row; 1.5).
    - Decision: approve (recommended), or say what to change (its scope or timing). The idealized
      port models are in section 11 with their reasons.
    - Why it matters: without a bridge the stand-in puts 2-5 (bound A) to 3-6 (bound B) times the
@@ -2800,6 +2877,8 @@ strings' (Q9).
      scenes rendered as Live's offline bounce, which must null against pmrender, and reported
      with their shortfall; T19's values come from A8 (ADR-0003 section 8), with these numbers as
      inputs.
+   - **Answer (2026-12-07):** approved ("approve adr-0004"). DESIGN.md L221, L222, L223, L515
+     and the M3 row took its text at acceptance.
 
 2. **Plate theory for the stand-in's full set in M3.**
    - Proposal: Mindlin (thick-plate) modes: the Navier 3×3 eigenproblem per $(i, j)$, ribs smeared
@@ -2843,6 +2922,7 @@ strings' (Q9).
      GB; not built), Craig-Bampton with the glue line as the interface, as Q8 needs, or a machine
      with about 128 GB (6.8). The analytic Mindlin modes alone would take roughly 7-9 ms at 48 kHz
      and 25-30 ms at 96 kHz, the bank rebuild roughly as much again (estimates, 6.8).
+   - **Answer (2026-12-07):** approved. DESIGN.md L223 and L515 took its text at acceptance.
 
 3. **The board's arithmetic (ADR-0003 2.1, Q1, Q7, Q8).**
    - Proposal: build L0 first: Level 0 (ADR-0003 4.4 item 3's split), bit-identical to today's
@@ -2864,11 +2944,12 @@ strings' (Q9).
      and no more counted Newton failures or fallbacks); and its rule for iterations (the samples
      whose iteration counts or branches differ from the reference's, the counts and runs restarted
      from the reference's state reported beside the whole-run judgement, not judged). That
-     measurement rule is ADR-0003's proposal for carrying out your condition, settled with ADR-0003
-     Q12. Its reference is the double build for the float build's results and the double-double
-     build for the double build's, in which every function the step evaluates per sample runs in
-     double-double, the contact law included, and whose own error ADR-0003's P1 measures on the
-     contact scenes before the first gate (ADR-0003 2.1, 7.3); compensated sums stand in only for
+     measurement rule is ADR-0003's rule for carrying out your condition, settled when you
+     accepted ADR-0003 Q12 on 2026-12-07. Its reference is the double build for the float
+     build's results and the double-double build for the double build's, in which every
+     function the step evaluates per sample runs in double-double, the contact law included,
+     and whose own error ADR-0003's P1 measures on the contact scenes before the first gate
+     (ADR-0003 2.1, 7.3); compensated sums stand in only for
      A, whose change only re-associates sums; B, B' and O always use double-double. Its scenes
      include 5.1's closed-loop C7 unison-3 key with contacts and its wired cluster, ADR-0003's
      contact scenes (the 8-key chord with dampers and detuned strings, the top ten keys struck ff),
@@ -2890,11 +2971,12 @@ strings' (Q9).
      (thread-count invariant), not today's; a refactor of the host block at ticks, or a switch of
      the tick updates from the engine's rank-one path to Woodbury, if ever proposed, would be a
      Level-1 change of its own and come back to you under the same gate (6.10). Your question of
-     2026-12-07, whether double precision would help, is answered by the precision study, which
-     recommends a double audio path; your decision is pending, and this question does not
-     depend on it: in a double build each form's gate runs against the double-double
-     reference, or compensated sums for A, whose change only re-associates sums (5.3; ADR-0003
-     2.1, 7.3), and double multiplies the costs below as 1.4 says.
+     2026-12-07, whether double precision would help, was answered by the precision study, which
+     recommended a double audio path, and you decided it the same day ("the whole path in
+     double"); this question did not depend on it: in the double build each form's gate runs
+     against the double-double reference, or compensated sums for A, whose change only
+     re-associates sums (5.3; ADR-0003 2.1, 7.3), and the costs below scale as 1.4 says until
+     ADR-0003's P1 re-measures them in double.
    - Cost at 32 rows on the Kirchhoff count, the board alone at 4 participants (medians; minima in
      6.2): L0 6.0 µs per sample (29% of the period), its mics on a trailing participant (8.3-13.8
      µs of that participant's time per sample); A 5.0 µs (24%) and B 4.4 µs (21%), mics included.
@@ -2910,6 +2992,9 @@ strings' (Q9).
      about 108 µs (an estimate, 5.2); A 53.8 µs (kind 1); B' 45.1 and O 49.4 µs (kind 2; O's pass
      can overlap the next sample's solve); 5.1's B about 54-56 µs with its $Y_0e$ product (an
      estimate, 5.2). With kind 1 alone, A is the only faster form at 468 rows.
+   - **Answer (2026-12-07):** approved as proposed, both kinds: L0 first, then A, B, B' and O
+     one at a time, each through the accuracy gate. In the double build the gate's reference is
+     the double-double build, or compensated sums for A (5.3).
 
 4. **The mics' weights.**
    - Proposal: per-mode mic weights from the near-field Rayleigh integral at each mic and mode of
@@ -2924,6 +3009,7 @@ strings' (Q9).
      direction). The far-field weights are a Fraunhofer idealization at 2.5 m; energy-weighted
      over every mode they are within 0.6 dB up to 2.5 kHz but 1.3-3.0 dB low at 2.5-5 kHz and
      4.4-18.4 dB low at 5-21.6 kHz (4.4). The near field is the more accurate.
+   - **Answer (2026-12-07):** approved. DESIGN.md L223 took its text at acceptance.
 
 5. **Range and truncation.**
    - Proposal: every mode up to 0.45 fs at every rate, 96 kHz included (no lower cap), plus the
@@ -2961,6 +3047,8 @@ strings' (Q9).
      for them fits this machine (about 10-17 GB); the Mindlin one needs Q2's solver,
      Craig-Bampton or a larger machine (estimates, 6.8). With the strings' 16 kHz cap, 63-84% of
      the 96 kHz modes lie above every string partial (section 3).
+   - **Answer (2026-12-07):** approved: every mode to 0.45 fs at every rate, 96 kHz included,
+     with the residual compliance. DESIGN.md L223 took its text at acceptance.
 
 6. **What goes, and when.**
    - Proposal: the elements and the FDN leave the board's path when the modal path lands; their
@@ -3013,6 +3101,7 @@ strings' (Q9).
      or holding the removal for the 96 kHz gate); or remove the code at once.
    - Why it matters: the old path is the only A/B reference until the tests pass; keeping it
      longer costs nothing at run time.
+   - **Answer (2026-12-07):** approved, with the gate and the tolerances as proposed.
 
 7. **The working-set row (DESIGN.md L537).**
    - Proposal: replace "Per-sample working set: 1 MB or less (fits in L2)" by "Per-sample working
@@ -3028,6 +3117,10 @@ strings' (Q9).
      revision's proposal, "it must fit in the L2 of the participants' cluster", would be broken
      by Q1 and Q2 together. The typical-playing budget (L533) takes A8's values (ADR-0003
      section 8, under its Q4 as approved), with 6.5's numbers as inputs.
+   - **Answer (2026-12-07):** approved. DESIGN.md L537 took its text at acceptance, as the
+     budget table's row: "Per-sample working set" keeps its first cell, and the second reads
+     "reported per scene and rate (ADR-0003); it sets how many participants and clusters a scene
+     needs; it is not a limit on the model".
 
 8. **The glue line.**
    - Proposal: the board's membrane (in-plane) degrees of freedom join Q1's generator in M3, so
@@ -3049,8 +3142,9 @@ strings' (Q9).
      mode's static stiffness is $(\tan x/x)^2$ times the continuous one (×1.22 at 8 kHz and ×2.74
      at 16 kHz at 48 kHz; derived, as in the roadmap's section 6), and proposes the core ADR on
      modes driven away from their poles, with a static (mass) correction, before such modes
-     enter a table. If Q8 brings them into M3, that ADR comes first; it changes the mode
-     discretization, so it needs your approval of its own.
+     enter a table. Q8 brings them into M3, so that ADR comes first: it is now drafted as
+     ADR-0005 (branch `adr/0005`, proposed); it changes the mode discretization, so it needs
+     your approval of its own.
    - Its cost (estimates): offline, the membrane's Ritz functions to twice the cap, about 1.3·10⁴
      (its own modes, Weyl's count) to 2.2·10⁴ (each in-plane component expanded to the shear
      wavenumber, the check's count); the physics study's notes said about 3·10⁴ without a
@@ -3063,6 +3157,10 @@ strings' (Q9).
      the table: about 3400 at 48 kHz by Weyl's count (ribs left out; `finish/out/derived.txt`,
      4.), about doubling the Kirchhoff count (×1.4 with Mindlin's) and with it the per-string
      board's work and weights.
+   - **Answer (2026-12-07):** approved: the membrane in M3, both bounds' tables rendered and
+     reported until it lands. Its static anchor is the core ADR's, now drafted as ADR-0005
+     (branch `adr/0005`, proposed), which needs your approval of its own; the glue line's work
+     waits for it. DESIGN.md L515 took the membrane for M10's FEM board at acceptance.
 
 9. **The strings' side of the string-board coupling.**
    - Proposal: at plan time each Craig-Bampton string mode's boundary-coupling weight $M_{qb,n}$
@@ -3097,6 +3195,7 @@ strings' (Q9).
      (0.0010-0.0735; `check4/out/schur_cap.txt`). In the core: `configure_cb_string` (or a
      sibling of `warp_compensate_port` for the beta port) and its tests; Q6's gate then runs
      against the continuous prediction too.
+   - **Answer (2026-12-07):** approved. DESIGN.md L221 took its sentence at acceptance.
 
 10. **The board's side of the string-board coupling: its port and mic weights.**
     - Proposal: at plan time each board mode's port weights are scaled by $1/\cos x_n$ and its
@@ -3121,16 +3220,19 @@ strings' (Q9).
       compliant there (1.46 at 16 kHz and 1.84 at 20 kHz at 48 kHz, 2.05 at the cap at every
       rate), where a plain one is $(x/\tan x)^2$ times as compliant, too stiff (0.37, 0.12 and
       0.05), the larger error at every frequency; their effect on low partials' pitch is
-      unmeasured (risk 7). The physics roadmap's proposed core ADR would add a static correction
-      for those tails; Q10 asks only the resonance anchor, on which the treble's decay and the
-      mics' level depend. No physics is idealized either way: the compensation is the accurate
-      choice at the modes' resonances.
+      unmeasured (risk 7). The physics roadmap's core ADR, now drafted as ADR-0005 (proposed),
+      would add a static correction for those tails; Q10 asks only the resonance anchor, on
+      which the treble's decay and the mics' level depend. No physics is idealized either way:
+      the compensation is the accurate choice at the modes' resonances.
     - Its cost: none at run time (the weights' values change, not their number); at plan time
       0.061-0.137 ms at 44.1-96 kHz (minima, 6.8). Passivity holds for any weights
-      (4.5). Every render and table of this ADR from fullc on already uses it; if you decline it,
-      4.3's and 4.6's treble numbers move by the factors of 4.2's table.
+      (4.5). Every render and table of this ADR from fullc on already uses it; declined, 4.3's
+      and 4.6's treble numbers would have moved by the factors of 4.2's table.
+    - **Answer (2026-12-07):** approved, on every table. DESIGN.md L223 took its sentence at
+      acceptance.
 
-DESIGN.md text if you approve (the lines at 0306050 and bd14aaf):
+DESIGN.md text, approved with the questions on 2026-12-07 (the lines at 0306050 and bd14aaf; at
+ab035f8 L590 is L591):
 
 - L221 (Q1): "Each string's bridge end is a boundary port at its own landing point on the
   bridge, with two axes: vertical, and horizontal along the string's $\hat h$. The bridge is
@@ -3162,6 +3264,27 @@ DESIGN.md text if you approve (the lines at 0306050 and bd14aaf):
   every M3 scene is over the period (6.10), so A9 checks them offline, as Live's offline bounce
   nulling against pmrender, and reports their shortfall (6.5).
 
+**Applied at acceptance (2026-12-07)**, in one commit, on top of the text ADR-0003's
+acceptance had put into DESIGN.md (`milestone/m3` at ab035f8), each target checked there first:
+
+- L221, L222 and L515: their targets read as at 0306050; applied as written, L221 with Q9's
+  sentence appended.
+- L223: "each coupled to the bridge segments" read as at 0306050; replaced by "each coupled to
+  the strings at their landing points" (Q1), and the line gained the sentences for Q2, Q4 and
+  Q5, then Q10's, at its end.
+- L224: already read "the design and its cost are in ADR-0004": ADR-0003's acceptance applied
+  the same text (its 9.4, whose row said it lapses if this ADR's text came first). Nothing to
+  apply.
+- L537: the budget table's row keeps its first cell, "Per-sample working set", and its second,
+  "1 MB or less (fits in L2)", becomes Q7's text: "reported per scene and rate (ADR-0003); it
+  sets how many participants and clusters a scene needs; it is not a limit on the model".
+- L590, the M3 row, is L591 at ab035f8, where ADR-0003's acceptance extended it: its scope ends
+  with "the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin
+  and the renderer", and its definition of done reads "T9, T18 and the piano part of T19 pass;
+  T21 passes; tested in Live". "16-segment bridge, analytic orthotropic board stand-in" still
+  stood there word for word and is replaced as written; ADR-0003's additions and "tested in
+  Live" stay.
+
 **Unresolved, needing no decision from you** (each closed at the step named):
 
 - Every timing here again on ADR-0003 P1's quiet machine, with the tails at 6-8 participants;
@@ -3186,10 +3309,11 @@ DESIGN.md text if you approve (the lines at 0306050 and bd14aaf):
   their boundary coupling does (4.2, Q9).
 - Folding the residual term into the host's product (6.9); cache sharing between the host
   matrix and the board's weights measured in place.
-- If you choose double: the whole per-string scene timed in double (ADR-0003 P1, on its quiet
-  machine). Its working set at 48 kHz, about 16.0-16.5 MiB, sits at one cluster's 16 MiB L2,
-  so it may cost up to the beyond-L2 3.0-3.3 times float's on one cluster rather than the
-  kernel's 2.05-2.13 (1.4); L0's two passes in double with it.
+- In double, the audio path since your decision of 2026-12-07: the whole per-string scene timed
+  in double (ADR-0003 P1, on its quiet machine). Its working set at 48 kHz, about
+  16.0-16.5 MiB, sits at one cluster's 16 MiB L2, so it may cost up to the beyond-L2 3.0-3.3
+  times float's on one cluster rather than the kernel's 2.05-2.13 (1.4); L0's two passes in
+  double with it.
 - The bridge's section, wood and pins from a real instrument; the unison spacing (4 mm, an
   estimate); the front pin's offset, side bearing, notching and the cap's local compliance; the
   foot's width (a solid bridge at M10).
@@ -3211,13 +3335,19 @@ DESIGN.md text if you approve (the lines at 0306050 and bd14aaf):
   air ADR records that answer and decides M10's wet tables.
 - The near-field tables' plan time with a vectorized quadrature (P5).
 
+**Waiting for you, outside this ADR's questions:** ADR-0005, the core ADR on modes driven away
+from their poles, drafted on branch `adr/0005` (proposed). Q8's in-plane modes wait for its
+static anchor; its content is yours to approve there, not here (Q8's answer).
+
 Closed: the physics roadmap's numbers. Its fix round 3 quoted earlier numbers of this design;
 its revision 5 (2026-12-07; now `artifacts/physics-roadmap/physics-roadmap_v5.md`) took this
-ADR's, and its revisions 6 to 12 (`physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`,
+ADR's, and its revisions 6 to 13 (`physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`,
 `physics-roadmap_v8.md`, `physics-roadmap_v9.md`, `physics-roadmap_v10.md`,
-`physics-roadmap_v11.md` and `physics-roadmap.md`, all 2026-12-07; revisions 9 to 12 changed no
-number this ADR quotes, revision 11 only the unit of the working sets, now MiB as here, and
-revision 12 that of the strings' stream and the L1, now KiB as here) keep them: today's
+`physics-roadmap_v11.md`, `physics-roadmap_pre-accept.md` and `physics-roadmap.md`, all
+2026-12-07; revisions 9 to 13 changed no number this ADR quotes, revision 11 only the unit of
+the working sets, now MiB as here, revision 12 that of the strings' stream and the L1, now KiB
+as here, and revision 13 only records the acceptance of ADR-0003 and of this ADR, and ADR-0005's
+draft) keep them: today's
 segments at 0.71-0.96 and the bare board's landing points at 0.32-0.41 of the
 bridge's predictions, per key 0.96-1.04 (B) and 0.93-1.07 (A) with weak modes within about ±4 dB
 (its 4.1, 13), 34 763 Mindlin modes at 96 kHz (34 641 only as the cost runs' count), and
@@ -3244,8 +3374,9 @@ issue 11 not) was answered in the fifth version (`adr0003_full_board_section.md`
 ADR was made from), with new runs in `fix3/`. A fourth independent check of the fifth version
 (round 4, `check4/FINAL_CHECK.json`: 4 minor; every earlier issue resolved, the framing
 compliant) is answered in this ADR (13.4). 13.6 lists what else changed when the section became
-this ADR, 13.7 the joint review of this ADR with ADR-0003 and the physics roadmap, and 13.8 and
-13.9 that review's second and third rounds. In the
+this ADR, 13.7 the joint review of this ADR with ADR-0003 and the physics roadmap, 13.8 and
+13.9 that review's second and third rounds, 13.10 its fourth, 13.11 and 13.12 two checks of
+the fourth round's fixes, and 13.13 the acceptance. In the
 Where columns of 13.1-13.4, §1 stands for the section's old summary (15.2), which section 1
 replaces; each statement it carried is also in the other places named.
 
@@ -3404,6 +3535,7 @@ ADR-0003):
 - **Also.** Q8 notes the roadmap's static anchor for the membrane's in-plane modes; Q6's gate
   adds renders at 44.1 kHz and says the removal does not wait for 96 kHz; the precision study
   you asked about on 2026-12-07 is mentioned as pending where precision is discussed (5.3, Q3).
+  (Decided since, on 2026-12-07: the audio path in double; 13.13.)
 - **Checked against `milestone/m3` at 0306050, and again at bd14aaf** (the dampers' cleanup,
   fc9d172, changed none of them): DESIGN.md L199, L213, L221-L225, L234, L515,
   L533, L537 and L590; PROGRESS.md's open question 22 and its record of the dampers' warping
@@ -3496,7 +3628,8 @@ Also in this revision, beyond the review's issues:
 - **Precision.** The precision study has reported (`artifacts/precision/precision-report.md`)
   and recommends a double audio path; your decision is pending. 1.1, 5.3, 6.10 and Q3 say so;
   1.4 says once what double would multiply this ADR's float costs by, measured on A's kernel
-  only (L0 was not timed in double), with pointers from section 6 and risks 5 and 9.
+  only (L0 was not timed in double), with pointers from section 6 and risks 5 and 9. (Decided
+  since, on 2026-12-07: the audio path in double; 13.13.)
 - **The round's note.** The header's Reviews bullet and this section's introduction now name
   13.8 and 13.9.
 - ADR-0003 is cited at adc4f93, and the roadmap as revision 8 (then `physics-roadmap.md`, now
@@ -3544,9 +3677,9 @@ both minor, and both are fixed. Nothing new was measured: the fixes re-read ADR-
 Also brought in line: the header cites ADR-0003 at 999a7db (its fixes for the same check:
 requirement 9 leaves the morph's state convention to the roadmap's Q16(b), and requirement 7
 gives the working sets in MiB), and section 12's closed item cites the roadmap's revision 11
-(`physics-roadmap.md`; revision 10 is `physics-roadmap_v10.md`), which changed no number this
-ADR quotes. Tests at this revision: `ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and
-2 skipped.
+(then `physics-roadmap.md`, now `physics-roadmap_v11.md`; revision 10 is
+`physics-roadmap_v10.md`), which changed no number this ADR quotes. Tests at this revision:
+`ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and 2 skipped.
 
 ### 13.12 The fourth round's fixes, checked a third time (2026-12-07)
 
@@ -3564,11 +3697,46 @@ concerns this ADR, and it is fixed. Nothing new was measured: the fix re-reads
 
 Also brought in line: the header cites ADR-0003 at 6d17f32 (its fixes for the same check: the
 same units, and its 15.1's account of which roadmap revisions re-cited it), and section 12's
-closed item cites the roadmap's revision 12 (`physics-roadmap.md`; revision 11 is
-`physics-roadmap_v11.md`), which changed no number this ADR quotes; the appendix's rows for
+closed item cites the roadmap's revision 12 (then `physics-roadmap.md`, now
+`physics-roadmap_pre-accept.md`; revision 11 is `physics-roadmap_v11.md`), which changed no
+number this ADR quotes; the appendix's rows for
 13.10 and 13.11 point to `physics-roadmap_v10.md` and `physics-roadmap_v11.md`, where revisions
 10 and 11 now are. Tests at this revision:
 `ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and 2 skipped.
+
+### 13.13 The acceptance (2026-12-07)
+
+On 2026-12-07 you approved this ADR, "approve adr-0004": Q1-Q10 as recommended (section 12).
+`milestone/m3` was merged in at ab035f8, with no conflict, since this branch had changed only
+this file: ADR-0003 accepted with its DESIGN.md text, the precision decision of PROGRESS.md open
+question 23 and the dampers' cleanup came in, and from bd14aaf to ab035f8 nothing but CLAUDE.md,
+DESIGN.md, PROGRESS.md and ADR-0003 changed, so every identifier cited holds. Nothing new was
+run or measured, and no number changed. This revision:
+
+- records the acceptance and the ten answers, with your words and the date (header, 1.1, 1.2,
+  1.3, section 12 with each question's answer), and drops the pending and conditional wording
+  they settle (1.1, 1.5, 2, 3.1-3.3, 4.2, 4.6, 5.1, 5.3, 6, 6.5, 6.10, 7, 8, risks 1 and 5,
+  section 11, Q1, Q3, Q8, Q10 and the open items; 13.6 and 13.9, records of earlier rounds,
+  gain a note that the precision decision has since been made);
+- records the precision decision, "the whole path in double", as decided: the float-measured
+  costs scale by the precision report's and ADR-0003 section 3's factors until P1 re-measures
+  them in double, and the gate's reference for double results is the double-double build, or
+  compensated sums for a change that only re-associates sums, as ADR-0003 2.1 says (header,
+  1.1, 1.4, 2, 5.3, 6, 6.10, risk 5, Q3);
+- names the core ADR, whose static anchor Q8's glue line waits for, as ADR-0005, drafted on
+  branch `adr/0005` (proposed) and needing your approval of its own (header, the paragraph
+  after it, 1.1-1.3, 3.2, 4.2, Q8, Q10, section 12's item waiting for you);
+- cites ADR-0003 as accepted, at ab035f8, its sections as merged (header); 1.5's row for the
+  "amend later" route lapses, ADR-0003 Q12 being accepted (1.5, 7, 8, Q1);
+- cites the physics roadmap's revision 12 at `physics-roadmap_pre-accept.md` and its revision
+  13, which records the two acceptances and ADR-0005's draft and changes no number this ADR
+  quotes, at `physics-roadmap.md` (section 12, 13.11, 13.12, appendix);
+- applies section 12's DESIGN.md text in the same commit, on top of ADR-0003's: L221-L223,
+  L515, L537 and the M3 row, L591 at ab035f8, composed with ADR-0003's scope and T21; L224
+  already read as section 12 words it (section 12 says how each target was checked).
+
+Tests on the merged tree: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
+and 2 skipped.
 
 ---
 
@@ -3604,10 +3772,11 @@ when their steps are built.
 | §6 | `study/out/cost/engine_48000.txt`, `engine_44_96.txt`, `check/cost/engine_48000.txt`; `revise/src/rev.cpp` (`cost`, `radiate`, `resid`, `gen`), `run_cost.sh`, `run_rest.sh`; `revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_44100.txt`, `cost_96000.txt`, `cost_mindlin_*.txt`, `radiate.txt`, `resid.txt`, `gen.txt`; `bridge/cost/src/bc_host.cpp`, `py/memory.py`, `scenes.py`, `ticks.py`; `bridge/cost/out/tables.txt`, `ticks.txt`, `memory.txt`, `scenes.txt`, `raw/`; `finish/out/derived.txt` (3., 5.-8., 10.); `fix2/out/derived2.txt` (6.-9.); `fix2/INDEX.txt` (the 1.25x Mindlin run); `check3/out/derived3.txt` (3., 4.), `mcount96.txt`; `bridge/physics/py/bp_model.py` (the generator's quadrature, for 6.8's rank bound); L0's rows and scenes at 176 and 468 rows and the Mindlin-count scenes: `adr0004/out/derived_adr0004.txt` (1.); the Level-1 forms' traffic on 4 and 8 participants: `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
 | §7 | the files of §5 and §6; `bridge/cost/out/raw/checks/host_bit_identity.txt`, `ticks.txt` |
 | §9 | `artifacts/physics-roadmap/acoustics/a4_cavity.txt`, `a5_lid_floor_geometry.txt`, `a7_costs_room.txt` (the first estimates), `RESEARCH_RESULT.json`; the roadmap's recomputations: `artifacts/physics-roadmap/fix-r1/f6_numbers.txt` §1 (the cavity's modes), `fix-r2/g4_costs.txt` §1, §4 and §8 (the coupled board and cavity, the per-path weights), `fix-r1/f4_output_path.txt` §1 (the transfers at 40 inputs), `fix-r3/h1_ports.txt` §6 (at 468 inputs) |
-| §12 | the files of §§3-7; for Q6 `fix3/out/gate.txt`, `fit_bias.txt`, `check4/out/bias_bw.txt`, `gate_bw.txt`; for Q9 `fix3/out/boardloss_all.txt`, `gate.txt`, `string_comp_schur.txt`, `check4/out/schur_cap.txt`, `derived4.txt` (3.); for Q5 `check4/out/derived4.txt` (3., 4.); for Q10 `adr0004/out/derived_adr0004.txt` (2.); `check4/FINAL_CHECK.json` for section 13.4; the physics roadmap for the closed item on it (revision 5, `artifacts/physics-roadmap/physics-roadmap_v5.md`: its 4.1, 7, 8.8 and 13, `fix-r4/i1_scenes.txt`; revisions 6 to 10, `physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`, `physics-roadmap_v8.md`, `physics-roadmap_v9.md` and `physics-roadmap.md`), and its Q2 and Q5(d) for 3.4's and section 3's open items; DESIGN.md L199, L213, L221-L225, L515, L537, L590 and PROGRESS.md (open question 22; the dampers' warping compensation) read at 0306050 and bd14aaf |
+| §12 | the files of §§3-7; for Q6 `fix3/out/gate.txt`, `fit_bias.txt`, `check4/out/bias_bw.txt`, `gate_bw.txt`; for Q9 `fix3/out/boardloss_all.txt`, `gate.txt`, `string_comp_schur.txt`, `check4/out/schur_cap.txt`, `derived4.txt` (3.); for Q5 `check4/out/derived4.txt` (3., 4.); for Q10 `adr0004/out/derived_adr0004.txt` (2.); `check4/FINAL_CHECK.json` for section 13.4; the physics roadmap for the closed item on it (revision 5, `artifacts/physics-roadmap/physics-roadmap_v5.md`: its 4.1, 7, 8.8 and 13, `fix-r4/i1_scenes.txt`; revisions 6 to 13, `physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`, `physics-roadmap_v8.md`, `physics-roadmap_v9.md`, `physics-roadmap_v10.md`, `physics-roadmap_v11.md`, `physics-roadmap_pre-accept.md` and `physics-roadmap.md`), and its Q2 and Q5(d) for 3.4's and section 3's open items; DESIGN.md L199, L213, L221-L225, L515, L537, L590 and PROGRESS.md (open question 22; the dampers' warping compensation) read at 0306050 and bd14aaf, and DESIGN.md again at ab035f8 (L590 there L591) |
 | §13.7 | ADR-0003 at d53ed75 (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 (now `physics-roadmap_v5.md`) |
 | §13.8 | ADR-0003 at 0d77ff0 (2.1, 1.4, Q12 and 15.4); the physics roadmap's revisions 5 to 7 and the files of §§3 and 9 above; `finish/out/derived.txt` (8.); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
 | §13.9 | `artifacts/m3-parallel/JOINT_REVIEW_R3.json`; `artifacts/m3-parallel/joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§1 the strings' top kept modes on every key; §2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `artifacts/physics-roadmap/strings/scripts/piano_keys.py` (the key table); `artifacts/physics-roadmap/physics-roadmap_pre-r4.md` (revision 7: 3.2 and Q2, the wet stand-in's loss); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1; `artifacts/precision/precision-report.md` (1, 2.3, 3 and 5), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt`, `check2/out/board/board_tables.txt`; `bridge/cost/out/memory.txt`, `tables.txt`; `revise/out/cost_main_48000.txt`, `cost_mindlin_*.txt`; `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`); ADR-0003 at adc4f93 (2.1, 3, 7.3) |
 | §13.10 | `artifacts/m3-parallel/JOINT_REVIEW_R4.json`; `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double: per string 16.04 MiB on the bare stand-in and 16.45 with bound A's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants by sub-block sizing; `board_runs_stream.txt`, with the string-like stream); `bridge/cost/out/memory.txt` (the host matrix, 1.67 MiB, double in both builds); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (revision 10; 3.2, 4.1, 7, 8.8, 13, Q2, Q5(d)); ADR-0003 at 84ca03a (6.1, 6.7; its requirement 9) |
 | §13.11 | ADR-0003 2.1 and 7.3 at 999a7db (the gate's references: compensated sums for a change that only re-associates sums); `bridge/cost/out/memory.txt` and `finish/out/derived.txt` 3. ("MB = 2^20 bytes"; the host matrix 1.67 MiB at 468 rows) and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, with the host and the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes); `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` |
-| §13.12 | `artifacts/m3-parallel/simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3 (at 32 rows, 154 and 416 KiB per participant at 4 participants, 3,433 and 9,265 modes); 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); ADR-0003 at 6d17f32; `artifacts/physics-roadmap/physics-roadmap.md` (revision 12) against `physics-roadmap_v11.md` |
+| §13.12 | `artifacts/m3-parallel/simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3 (at 32 rows, 154 and 416 KiB per participant at 4 participants, 3,433 and 9,265 modes); 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); ADR-0003 at 6d17f32; `artifacts/physics-roadmap/physics-roadmap.md` (revision 12, now `physics-roadmap_pre-accept.md`) against `physics-roadmap_v11.md` |
+| §13.13 | `milestone/m3` at ab035f8: DESIGN.md L221-L224, L515, L537 and L591 (the M3 row with ADR-0003's scope and T21), ADR-0003 (1.4, 2.1, section 3, 9.4, 13 and 15.4 as accepted), PROGRESS.md (open question 23); `git diff --stat bd14aaf ab035f8` (CLAUDE.md, DESIGN.md, PROGRESS.md and ADR-0003 only); branch `adr/0005` at fb2d1b4 (ADR-0005's header: proposed, the core ADR); `artifacts/physics-roadmap/physics-roadmap_pre-accept.md` (revision 12) against `physics-roadmap.md` (revision 13) |

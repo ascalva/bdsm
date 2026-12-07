@@ -13,11 +13,12 @@ on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in pr
 ## M3 Piano v0 — in progress
 
 Branch `milestone/m3`, from `main` at f66ec78. DESIGN.md scope: 88 keys with unisons,
-dampers and pedals, a 16-segment bridge, an analytic orthotropic board stand-in, case noise,
-MIDI, the PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step,
-the SIMD layer (scalar and NEON), and worker pools for the plugin and the renderer. Done when
-T9, T18 and the piano part of T19 pass, T21 passes, and the plugin is tested in Live (ADR-0003
-9.4, Q2; ADR-0004, approved 2026-12-07, amends the bridge and board when it is applied).
+dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in with the
+strings coupled at their landing points, case noise, MIDI, the PM Piano plugin (VST3, AU,
+Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), and
+worker pools for the plugin and the renderer. Done when T9, T18 and the piano part of T19
+pass, T21 passes, and the plugin is tested in Live (ADR-0003 9.4, Q2; ADR-0004, approved on
+2026-12-07, whose section 12 amended DESIGN.md's M3 row the same day, Q1).
 
 **Decisions from the M0-M2 review (2026-12-01).** ADR-0001 is accepted, and its section 10
 records the answers.
@@ -34,10 +35,14 @@ records the answers.
 | 20, licenses | AGPL-3.0-or-later everywhere (`LICENSE`); JUCE under its AGPLv3 option |
 | Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
-**Status: ADR-0003 accepted on 2026-12-07, and DESIGN.md amended with its text** (its 9.4,
+**Status: ADR-0004 approved on 2026-12-07, and DESIGN.md amended with its text** (its section
+12: L221-L223, L515, L537 and the M3 row; L224 already had it; see the entry below), all ten
+questions as recommended; the glue line it puts in M3 waits for the core ADR, ADR-0005,
+drafted on `adr/0005` for your approval. **ADR-0003 accepted on 2026-12-07, and DESIGN.md
+amended with its text** (its 9.4,
 every row but the budget table's, whose text is still to be written, and L523's, which waits
 for your choice; the other four precision rows' wording waits for your OK, including whether
-L77 and L633, as applied, make the Cortex-M7 build double too; see the entry below). ADR-0002
+L77 and L633, as applied, make the Cortex-M7 build double too; see its entry). ADR-0002
 was accepted on 2026-12-05 (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
@@ -51,13 +56,51 @@ and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's quest
 answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy, and
 its question 12 the same day ("and i accept q12"), which accepted it. Decided 2026-12-07: the
 whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch
-is `m3/double`'s work, in progress). The board's own ADR-0004 is in review. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
+is `m3/double`'s work, in progress). The board's own ADR-0004 was approved the same day
+("approve adr-0004"), which accepted it. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
 follow-up. GitHub CI is green on all 18 jobs at 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
 parameter, so a tighter one later is a data change.
+
+### ADR-0004 (accepted 2026-12-07): the full modal board
+
+[docs/adr/0004-full-modal-board.md](adr/0004-full-modal-board.md): how the board's full modal
+set up to 0.45 fs replaces the high-band elements and the FDN (your decision of 2026-12-06 on
+ADR-0002 question 6). On the stand-in in M3: an explicit bridge with each string on its own
+port pair at its landing point (468 host rows), Mindlin modes, every mode to 0.45 fs at every
+rate with the omitted modes' residual compliance, near-field mic weights, the warping
+compensation of the board's port and mic weights and of the strings' coupling weights, L0
+first and the Level-1 forms one at a time through the accuracy gate, the old high band kept as
+a test reference until the modal path passes its tests, the working set reported per scene,
+and the glue line computed with the board's membrane. You approved it on 2026-12-07, "approve
+adr-0004": all ten questions as recommended. Its evidence is in
+`artifacts/m3-parallel/full-board/` (gitignored). Branch `adr/0004`, with `milestone/m3`
+merged in at ab035f8.
+
+- **The precision decision** (open question 23) is recorded as decided: the ADR's costs,
+  measured in float, scale by the precision report's and ADR-0003 section 3's factors until P1
+  re-measures them in double; for double results the accuracy gate's reference is the
+  double-double build, or compensated sums for a change that only re-associates sums (ADR-0003
+  2.1).
+- **DESIGN.md amended** in the acceptance commit with the ADR's section 12, on top of
+  ADR-0003's text: L221 and L222 (each string on its own port pair; two host rows per string,
+  updates split by rows), L223 (coupled to the strings at their landing points, Mindlin modes,
+  the residual compliance, near-field and warp-compensated weights), L515 (the FEM board's
+  Mindlin shells with their membrane), L537 (the working set reported, not a limit) and the M3
+  row (L591: the explicit bridge, with ADR-0003's scope and T21 kept). L224 already named
+  ADR-0004.
+- **Waiting for you:** ADR-0005, the core ADR on modes driven away from their poles, drafted on
+  `adr/0005`. The glue line's in-plane modes wait for its static anchor, which changes the
+  protected mode discretization.
+- **Not amended** (no approved text yet): DESIGN.md lines outside the ADR's text that still
+  describe 16 segments or today's board, L157, L185, L197, L529 (300 board and case modes) and
+  L653, and L71 and L128, which name the soundboard's high-band elements as the synthetic
+  elements (ADR-0005 proposes new text for both).
+- Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
+  no benchmark.
 
 ### ADR-0003 (accepted 2026-12-07): the parallel engine
 
@@ -124,7 +167,8 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
   float configuration kept compiling and tested as a non-default option, the benchmark baseline
   re-measured in double), landing before P1; A6's integration and review, then P1 (the
   exactness and measurement harness, in double) and P2 (ADR-0003 9.1). ADR-0004, the full
-  modal board, stays in review with its own questions.
+  modal board, stays in review with its own questions (approved since, on 2026-12-07: its
+  entry above).
 - Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
   no benchmark.
 
