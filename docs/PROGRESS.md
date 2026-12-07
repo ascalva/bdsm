@@ -46,9 +46,11 @@ answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured 
 last question, and the board's own ADR-0004, are in review. A4 and A5 wait for ADR-0003; A6
 (top-octave sub-stepping, `m3/substep`) is in its last follow-up: it took the dampers' cleanup
 (merge 325591e) and now steps a physical damper on a sub-stepped key exactly (the collapsed coupled
-map), waiting for review with an ADR-0002 text amendment for your approval; its verification's one
+map), waiting for review with an ADR-0002 text amendment for your approval. Its first verification's
 defect (another string's commit took a c set outside the hook into the fast contact matrices) is
-fixed, and the five mutants it left alive are killed. GitHub CI is green on all 18 jobs at
+fixed and the five mutants it left alive are killed; its second's (a commit or prepare() made on
+the fast cluster itself pointed a damped string's step back at its own dashpot record) is fixed by
+refusing them there, and the test gap it found is closed. GitHub CI is green on all 18 jobs at
 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -65,6 +67,129 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Dampers on sub-stepped keys, verification fixes, round 2: a group's fast cluster refuses its own prepare() and host updates — branch `m3/substep`, waiting for review
+
+The verification of 190e727 and 37ba868 (all four CI jobs passed; Level 0 against ecac3f4 held
+over 176 configurations; 13 of its 17 new mutants killed, of the 4 survivors one a test gap and
+three equivalent) confirmed one defect and listed one plausible item. This round fixes the defect
+and takes the item. No protected contract changes: the port and junction contract, the mode
+discretization and the contact laws are untouched; no dependency; the step's code is unchanged and
+in-contract output is bit for bit the previous commit's (Level 0 below), so there are no new
+renders. The work is 3a28d3b (the fix, its tests and the documentation) and this entry.
+
+- **The defect** (confirmed; reproduced by the new tests before the fix). A group's fast cluster
+  ran its own control-rate entry points on the ordinary per-string path. Its host update service
+  (set_string_impedance, stage_string_update with apply_host_updates, update_string_impedances)
+  commits a string through sync_dashpot, and its prepare() through build_runs, which also resets
+  the string's G row to its own (and sync_boundaries the fast boundaries). Either points a damped
+  fast string's step back at the string's own dashpot record, while the group's run audit (the
+  record's f0 and c), idle map, tables and Z^(K) keep reading the committed record, which the fast
+  cluster then no longer writes: one source and T3 break. The calls are public
+  (StringKey::contact_cluster(), BridgeKey::contact_cluster() and KeyChord::contact_cluster(k)
+  return the fast cluster, and a client that builds one holds it), each returned ok, and nothing in
+  the tree makes them. Measured before the fix with this commit's tests (twins over 600 audited
+  steps, the strike at step 90, the calls at 93 in contact, string 2 committed through the host at
+  95):
+  - every entry point called, c unchanged: 153 steps differed and T3 reached 7.3e-3 (G2, K = 2 and
+    4), 96 steps and 4.6e-3 (C4);
+  - string 0's c halved outside the hook first: 507 steps, T3 5.0e-3 (G2) and 3.1e-3 (C4);
+  - through StringKey::contact_cluster() (C4, K = 2, unison 3): 96 steps, T3 7.0e-3 (the
+    verification: 2.3e-3 from update_string_impedances alone, 7.0e-3 from prepare() alone);
+  - an undamped sub-stepped key: harmless, bit for bit as its twin. The defect came with 48ba0f9.
+- **The fix: a group's fast cluster is its host's.** From the host's prepare(), once it has
+  prepared the fast cluster (Cluster::committed_dash_, which init() clears), until the fast
+  cluster's init():
+  - its prepare() returns invalid_argument before it clears prepared(), so the fast cluster stays
+    prepared and the host keeps stepping it. The host's substep_prepare clears the flag before its
+    own call, so the host's prepare() still prepares it, and sets it again after;
+  - its set_string_impedance, stage_string_update and update_string_impedances return
+    invalid_argument, staging nothing (update_string_impedances whatever its list, an empty one
+    included). Nothing can be staged on a fast cluster any more (its prepare() dropped what was
+    staged before), so its apply_host_updates, and its own control tick inside a run, have nothing
+    to commit;
+  - the rule holds for every group, undamped as well: one rule, and no caller in the tree;
+  - documented at Cluster::add_substep_group (with: a configuration change of the fast cluster is
+    one of the host's, so call the host's prepare() before its next step), at prepare() and the
+    three refusing entry points, at the three contact_cluster() accessors, in CBString::set_dashpot
+    and in substep.hpp's header;
+  - why refusals and not the verification's alternative (the fast cluster's commit path keeping the
+    committed view): prepare() cannot be kept safe that way (it also resets the G rows and the fast
+    boundaries), and a commit on an unattached fast string has nothing to commit; a refusal tells
+    the caller so.
+- **The fast cluster's other public entry points, probed** (twins as above; G2 and C4, K = 2 and
+  4, string 0's c halved outside the hook first): refresh_hosts(), sync_boundaries(),
+  refresh_contact_blocks(), set_contact_law with the same law, set_sample_time, and
+  apply_host_updates with nothing staged run bit for bit as the twin's (T3 at most 2.2e-15).
+  set_string_runs, a testing aid and a configuration change, leaves the fast cluster unprepared:
+  its step does nothing while the host keeps running the group's passes, 507 steps differed and T3
+  reached 3.3e-8 to 5.6e-8 (through StringKey, C4: 4.4e-8 damped, 2.6e-9 undamped, so A6's own).
+  It is the documented misuse of any configuration change without prepare(), now documented for a
+  fast cluster too; open item 1 below.
+- **The plausible item, taken:** string_y's cross-port term. Mutant F1 (Y0_dj Y0_dj for
+  Y0_di Y0_dj) survived because no topology put two solver ports on a damped fast string. The test
+  rig can now add a solver port on each string's pickup port (`Rig`, pickup_ports), and the
+  committed view's test checks the entry between the hammer and pickup ports (both orders) and the
+  pickup's driving point against CBString::Y, bit for bit, after prepare(), a lift and every commit
+  of a ramp, and their committed values across a c set outside the hook, another string's commit
+  and 64 steps, until the string's own commit takes the new ones. F1 is killed.
+- **Tests** (`test_substep_dampers`: 21 cases to 23, 652,956 assertions; "before" is 37ba868 with
+  these tests):
+
+| Test | Result |
+| --- | --- |
+| A group's fast cluster refuses its own prepare() and host updates (twins over 600 audited steps; G2, C4; K = 2, 4; c unchanged or string 0's halved outside the hook first; float) | every call refused, the fast cluster still prepared; states and every audit field bit for bit as the twin's (before: 96-153 steps differed, 507 with the halved c); T3 at most 2.2e-15 (before: up to 7.3e-3). The host's prepare() prepares the fast cluster again, which refuses its own again after it |
+| StringKey::contact_cluster() (C4, K = 2, unison 3; damped and undamped) | each call refused; the strings', board's and hammer's states, the output and every audit field bit for bit as a twin key's (before, damped: 96 steps differed); T3 1.6e-15 damped (before: 7.0e-3) and 1.1e-15 undamped. At the host rate contact_cluster() is the key's own cluster, which takes a value commit |
+| The committed view's values, now with pickup ports (C4, K = 1, 2) | the entries between the hammer and pickup ports and the pickup's driving point equal CBString::Y bit for bit after prepare(), a lift and 20 commits of a ramp; they keep their committed values across a c set outside the hook, another string's commit and 64 steps; the string's value commit takes the new ones |
+
+- **Mutants** (each alone, test_substep_dampers rebuilt and run; all 7 killed): prepare() not
+  refused (2 cases fail); refused after it clears prepared() (2); set_string_impedance not refused
+  (2); stage_string_update not refused (2); update_string_impedances not refused (1: with a list,
+  set_string_impedance's refusal catches it, so the empty list's check kills it); substep_prepare
+  keeping the flag across its own prepare() (2: the host's prepare() then fails, the driver's
+  blocking test too); F1 (1).
+- **Level 0** (37ba868 against this commit, the verification's digest probe built alike: outputs,
+  energies, every audit field, balance, Newton failures and the final states): 176 configurations
+  identical, undamped G2, C4, C6, C7 and C8 (unison 1, 3; the host rate and K = 1, 2, 4; two
+  scenes) and DamperDriver-driven damped G2, C4, C6 and F6 (unison 1, 3; the host rate and K = 1, 2,
+  4; three scenes: lifts on and off the tick grid, a restrike in contact, ramps, half pedal), float
+  and double.
+- **Benchmarks** (release, M2 Pro; 37ba868 against this commit, 5 interleaved rounds at load 5-7;
+  min / median):
+
+  | Benchmark | 37ba868 | This commit |
+  | --- | --- | --- |
+  | A key's commit of its 6 strings at the host rate (BM_DampedSubsteppedKey/note/0/3, a lift; /0/4, engaged; ns): G2, C4, C6, F6 | lift 183 / 197, 183 / 191, 188 / 190, 185 / 190; engaged 223 / 231, 224 / 232, 224 / 232, 223 / 232 | lift 191 / 194, 189 / 189, 189 / 191, 191 / 192; engaged 224 / 231, 224 / 231, 230 / 231, 225 / 231 |
+  | ... at K = 2 (/2/3, /2/4) | lift 329 / 334, 321 / 332, 325 / 333, 321 / 333; engaged 356 / 365, 357 / 366, 357 / 366, 353 / 367 | lift 324 / 326, 317 / 325, 316 / 320, 314 / 319; engaged 352 / 356, 352 / 359, 352 / 365, 353 / 366 |
+  | Damped key at K = 2, idle down (/2/0) and lifted (/2/1), ns per key-step: G2; C4 | 1884 / 1909, 3517 / 3582; 1061 / 1074, 1801 / 1856 | 1916 / 1944, 3434 / 3462; 1057 / 1064, 1789 / 1836 |
+  | BM_DamperRelease/0; BM_PedalLift<float>/0; BM_PedalLiftCompat<float>/0, /1 (µs per event) | 23.79 / 24.08; 7.72 / 7.92; 9.10 / 9.27, 11.89 / 12.25 | 23.35 / 24.09; 7.72 / 7.89; 9.27 / 9.33, 12.11 / 12.35 |
+  | BM_HostUpdateCompat<float>/0, /1; BM_HostUpdateRows<float>/32/1/1; BM_StrikeMove<float>/0 (µs) | 0.793 / 0.801, 3.88 / 3.96; 0.203 / 0.210; 0.226 / 0.236 | 0.804 / 0.822, 3.83 / 3.85; 0.205 / 0.211; 0.225 / 0.233 |
+  | BM_StringKey/1/0, /3/0; BM_SubsteppedKey/2/0 (µs per 48 samples) | 9.23 / 9.34, 21.57 / 21.97; 18.19 / 19.04 | 8.99 / 9.06, 21.28 / 21.90; 18.26 / 18.96 |
+
+  Every median is within -4.4% to +2.5% of 37ba868's and every minimum within -2.7% to +4.1%, the
+  noise of these rounds (a first set of 5 rounds at load 17-37 gave minimums within -3.6% to
+  +2.2%): the change adds one test of a flag to three control-rate calls (the DamperDriver stages
+  through stage_string_update at each tick) and nothing to the step.
+- **Commands** (on 3a28d3b): ctest 402/402 in the dev preset and 400/400 in the double preset; pytest
+  542 passed and 2 skipped; the pinned clang-format 23.1.5 is clean on the changed files; clang-tidy
+  (Homebrew LLVM, the lint job's all-headers unit) reports nothing on the changed lines. Other jobs
+  loaded the machine (load up to 37), so the sanitizer and GCC jobs ran the touched test executables
+  instead of the whole suites: asan (address and undefined) passes test_substep_dampers,
+  test_substep, test_substep_review, test_string_key, test_realtime, test_dampers,
+  test_dampers_review_r4 and test_host_updates; Homebrew clang's rtsan builds every target with
+  `-DPM_WERROR=ON` and passes test_substep_dampers, test_realtime, test_substep, test_dampers_rt and
+  test_string_key; GCC 16 builds every target with `-DPM_WERROR=ON`, no warning, and passes the
+  asan list.
+- **Open:**
+  1. A configuration change of a fast cluster (any of its add_ calls, or set_string_runs) without
+     the host's prepare() leaves the fast cluster unprepared: its step does nothing while the host
+     keeps running the group (T3 up to 5.6e-8, above). Documented, as for any component
+     re-initialized under a cluster; making it unreachable needs the host's step to check each
+     group's fast cluster (one load per group per step, on the audio path) or a fast cluster that
+     tells its host. Your call whether it is worth it.
+  2. The previous entry's open items stand: A6's undamped idle path (your Level 1 decision),
+     SubstepGroup's 14.9 KB, and a dashpot changed outside the hook on a host-rate string reaching
+     its cluster in parts.
 
 ### Dampers on sub-stepped keys, verification fixes: one source through another string's commit — branch `m3/substep`, waiting for review
 
@@ -102,7 +227,8 @@ the benchmark's modes) and this entry.
 - **The fix: the committed view on the fast cluster.** Nothing of a group's fast side now reads a
   fast string's own dashpot record; every dashpot-dependent constant comes from the group's
   committed record (SubstepString::dash), which takes the string's c only at its own commit or
-  prepare():
+  prepare() (not so through the fast cluster's own prepare() and host update service, which ran
+  the per-string path: fixed in round 2 above, which refuses them):
   - Admittance entries: a fast cluster (Cluster::committed_dash_, set by the host's
     substep_prepare once the fast cluster's own prepare() has built its matrices; init clears it)
     forms a string's entries from its DashSlot, Y0_ij - g Y0_di Y0_dj with the committed record's g
