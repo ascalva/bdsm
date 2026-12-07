@@ -41,13 +41,15 @@ FAMILIES = {
 FS = 48000.0
 UNIT_S = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0}
 REL_TOL = 1e-6
-# Measured fallback_share of BM_ContactFallback, runs of 0.3-0.5 s (several 2000-step
-# episodes), in float: 1.0 with Apple clang 21 (arm64, dev preset), g++-16 (dev) and Homebrew
-# clang 23 (Debug, ASan and UBSan); 0.996 without FMA (x86_64 under Rosetta: 1992 failed steps
-# in each episode). In double, the default audio path since 2026-12-07: 0.95 with Apple clang 21,
-# g++-16 and on x86_64 under Rosetta (1903 failed steps in each episode). The floor sits 0.45
-# below the lowest of these and still says the benchmark times the fallback: the scene with a
-# 10 mg body, which the joint Newton solves, gives 0.004.
+# Measured fallback_share of BM_ContactFallback (2026-12-07). Every 2000-step episode fails as
+# many steps: in double, the default audio path, 1903 (0.9515) with Apple clang 21 (arm64, dev
+# and release), g++-16 (arm64, dev) and on x86_64 without FMA (release, under Rosetta); in float
+# (PM_FLOAT), 1899 (0.9495) with Apple clang 21 and g++-16 on arm64 and 1491 (0.7455) on x86_64
+# without FMA. An episode's first steps fail less often (in double 4 of the first 100; in
+# float on x86_64 12 of the first 300), so this check's 50 ms runs (about one episode) read a
+# little lower: 0.92-0.95 in double, 0.93 in float on arm64 and 0.67 on x86_64. The floor sits
+# below all of these and still says the benchmark times the fallback: the scene with a 10 mg
+# body, which the joint Newton solves, gives 0.004.
 FALLBACK_SHARE_MIN = 0.5
 
 
