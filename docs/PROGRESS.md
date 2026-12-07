@@ -62,11 +62,14 @@ Branch `m3/dampers-cleanup` from d86da9d: 4f43a83 (the fallback and the hybrid o
 benchmarks), f6bc718 (round 4's probes in the suite), 81eb38c (finding a: one source for the
 step's dashpot), f0b77cc (finding b: the driver's blocked strings), 3008c1b (findings c and d: the
 layout comparison reaches subnormals and a four-port layout), 352b5a2 (finding e: an asleep
-segment's dashpot terms), 393d17b (the scaled scenes shortened to 600 steps, two comments), and
-this entry. No case of round 4's probes fails at d86da9d. The dashpot's arithmetic is unchanged:
-the round-3 verifier's digest probe (every mode state, port flow and boundary of damped-string
-scenes, layout and per-bank paths, float and double, flush-to-zero on and off) gives 192 of 192
-strict digests equal to d86da9d's at 81eb38c.
+segment's dashpot terms), 393d17b (the scaled scenes shortened to 600 steps, two comments), this
+entry (bea088b), a626849 (the verification's finding: a value commit takes the dashpot too), and
+this entry's update. No case of round 4's probes fails at d86da9d. The dashpot's arithmetic is
+unchanged: the round-3 verifier's digest probe (every mode state, port flow and boundary of
+damped-string scenes, layout and per-bank paths, float and double, flush-to-zero on and off) gives
+192 of 192 strict digests equal to d86da9d's at 81eb38c, and the verification's (the full piano
+scene driven by a `DamperDriver`, the three storages, float and double, flush-to-zero on and off)
+120 of 120 equal to d86da9d's and bea088b's at a626849.
 
 - **The decision's cleanup** (4f43a83). The per-mode-loss fallback and the per-register hybrid
   existed only in `bench/bench_dampers.cpp`, for the cost comparison: `LossFallback`, the scene's
@@ -94,20 +97,20 @@ strict digests equal to d86da9d's at 81eb38c.
   engagement corrected the hammer port's ftilde, which a junction there reads, with no effort to
   match) or the reverse. Now one int decides: `Cluster`'s `StringSlot::dash_port`, the dashpot's
   port while it is engaged and -1 otherwise, set only by `sync_dashpot` at `prepare()` and at each
-  commit of the string. The free terms (a run's, through `free_run`'s new `dash_of`; the per-bank
-  path's, `CBString::hybrid_free_with`), the effort, the audit and the run's gate all read it, and
-  the port comes from it, so a port removed outside a `prepare()` no longer sends the effort to
-  `e_int[-1]` or the audit to `psi(-1)`. `free_run` reads no record's c or port;
-  `CBString::dashpot_free` and `dashpot_effort` take the port from their caller;
-  `Cluster::string_dashpot_engaged(s)` reports the view. Two shapes measured first and dropped:
-  the terms in `free_run`'s per-segment callback (2-3% slower on `BM_DamperStrings/2`), and the
-  port in a 24-byte `DashSlot` (it would move every array the cluster carves after it);
+  commit of the string (a hook's only, until a626849: below). The free terms (a run's, through
+  `free_run`'s new `dash_of`; the per-bank path's, `CBString::hybrid_free_with`), the effort, the
+  audit and the run's gate all read it, and the port comes from it, so a port removed outside a
+  `prepare()` no longer sends the effort to `e_int[-1]` or the audit to `psi(-1)`. `free_run` reads
+  no record's c or port; `CBString::dashpot_free` and `dashpot_effort` take the port from their
+  caller; `Cluster::string_dashpot_engaged(s)` reports the view. Two shapes measured first and
+  dropped: the terms in `free_run`'s per-segment callback (2-3% slower on `BM_DamperStrings/2`), and
+  the port in a 24-byte `DashSlot` (it would move every array the cluster carves after it);
   `dash_port` uses `StringSlot`'s padding. Tests ([one-source]): a dashpot engaged outside the hook
   runs neither term until its commit, bit for bit as a twin that never set it, in arenas, in a
-  layout with the runs off and in a run, float and double (d86da9d's behaviour, restored as
-  mutants, fails it: 500 of 600 steps differ); one lifted and then unported outside the hook keeps
-  both terms on the synced port, with zero terms and zero damper dissipation, until `prepare()`.
-  The free terms or the effort reading the record instead (per bank, in a run) fail them.
+  layout with the runs off and in a run, float and double (d86da9d's behaviour, restored as mutants,
+  fails it: 500 of 600 steps differ); one lifted and then unported outside the hook keeps both terms
+  on the synced port, with zero terms and zero damper dissipation, until `prepare()`. The free terms
+  or the effort reading the record instead (per bank, in a run) fail them.
 - **Finding (b), commits that cannot succeed** (f0b77cc). The driver staged a damper's unsettled
   strings again with every frame, so a commit that could never succeed (no dashpot port, the port
   removed after `add_string`, a bank that is not prepared) cost a host update at every control
@@ -144,6 +147,26 @@ strict digests equal to d86da9d's at 81eb38c.
   `ModalBank::free_pass` and `CBString::hybrid_free`: R0, each ftilde, the free flows and the
   record's f0 and s equal bit for bit, and an asleep engaged string's s is not zero. M24 (the asleep
   branch without the dashpot terms) fails it; A4 only has to pass the mask.
+- **The verification's finding: value commits** (a626849). Finding (a)'s view was synced only at a
+  hook's commit (`if (has(kind, kStagedHook)) sync_dashpot(s)`), though its comments said at every
+  commit. A commit staged as a value (`set_string_impedance`, or `update_string_impedances`, A2's
+  compatible form for strings whose constants changed) takes the string's Z' into its record and
+  host row and its G' and Y' into the solver blocks, but kept the view of the last `prepare()` or
+  hook commit. A dashpot engaged outside the hook (`CBString::set_dashpot`) and committed that way
+  stepped with neither term: the verifier's probe gives T3 2.44e-7 after the change, in arenas and
+  in a run, against 4.22e-16 through the hook (pre-existing in kind: 3.21e-5 in arenas at
+  d86da9d). A lifted one kept both terms, as exact zeros, with `string_dashpot_engaged` true. Now
+  `commit_staged` syncs every committed string; the probe gives 4.22e-16 on the value paths
+  (3.7e-16 lifting), and `set_dashpot` with no commit at all (the misuse its doc warns of) is
+  unchanged. Tests ([one-source], two new cases in test_dampers_review_r4): a dashpot engaged
+  (string 1) or lifted (string 0) outside the hook and committed at once as a value, by either
+  form, runs as its twin committed through the hook, bit for bit over 600 steps, in arenas, a
+  layout with the runs off and a run, float and double, its free terms and the view following the
+  string from the commit (before the fix 500 of 600 steps differ and no free term runs for the
+  engagement, and the lifted string's terms run all 600 steps); T3 over 300 audited steps of six
+  strings on a board, two engaged and lifted that way by one `update_string_impedances` at step
+  40: 6.5e-16 in arenas and in a run (5.2e-8 before). The `DamperDriver` commits through the hook
+  and is unaffected.
 - **Mutants** (applied one at a time, with each test object rebuilt: building several targets in
   one call, as round 4's runner did, once relinked a test with the previous mutant's object, so its
   results were rechecked here): killed: M2, M7, M24, M25, the free terms or the effort reading the
@@ -159,7 +182,11 @@ strict digests equal to d86da9d's at 81eb38c.
   12 damper, layout, cluster and host-update test executables: asan (address and undefined, Homebrew
   clang) and rtsan (Homebrew clang, `-DPM_WERROR=ON`) pass with no report, and GCC 16 builds the
   whole tree with `-DPM_WERROR=ON` and passes them. test_dampers_layout takes 2.0 s in the dev
-  preset (0.4 s before) and 198 s under asan.
+  preset (0.4 s before) and 198 s under asan. At a626849: ctest 346/346 in the dev preset and
+  344/344 in the double preset; asan and rtsan (the same settings) pass the whole suite, 344/344
+  each, with no report; GCC 16 with `-DPM_WERROR=ON` builds and passes test_dampers_review_r4,
+  test_dampers, test_cluster and test_host_updates; pytest 535 passed and 2 skipped; the pinned
+  clang-format is clean.
 - **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
   min / median, µs per sample, per event for `BM_DamperRelease`; each commit's own runs are in its
   message). A 48 kHz core is 20.83 µs: the typical scene now reads 21.56 / 22.03 (103.5% / 105.8%).
@@ -179,6 +206,23 @@ strict digests equal to d86da9d's at 81eb38c.
   this branch's runs (81eb38c's and f0b77cc's messages have the others). The driver's check of a
   string before staging it costs a pedal event at most about 0.5 µs (f0b77cc's run; 0.15 µs at the
   minimum here), under 0.1% of a 32-sample tick.
+
+  a626849 against bea088b (10 interleaved rounds, load 3.3-6.3, then 20 rounds of the commit paths
+  alone, load 4.8-11.0; min / median, µs per update in the table): the scenes above and the hook
+  commits are unchanged within the noise (`BM_DamperTypical/0` 21.35 / 24.00 → 21.41 / 22.05,
+  `BM_DamperRelease/0` 23.13 / 24.16 → 22.91 / 23.47; all rows are in a626849's message). A value
+  commit now reads the string's dashpot record, about 1.5-2 ns per string: nothing measurable on
+  one string, 0.3-0.7 µs on a pedal event of 362 strings committed as values, about 0.1% of a
+  32-sample tick.
+
+  | benchmark | bea088b | a626849 | 20 rounds: bea088b | a626849 |
+  | --- | --- | --- | --- | --- |
+  | BM_HostUpdateCompat<float>/0 (one string, compatible form) | 0.788 / 0.808 | 0.786 / 0.803 | 0.773 / 0.833 | 0.785 / 0.827 |
+  | BM_HostUpdateRows<float>/32/1/1 (one string, a value) | 0.201 / 0.214 | 0.198 / 0.212 | 0.205 / 0.225 | 0.204 / 0.229 |
+  | BM_PedalLift<float>/0 (362 strings as values) | 7.10 / 7.62 | 7.43 / 7.98 | 6.93 / 7.43 | 7.55 / 8.02 |
+  | BM_PedalLift<float>/1 (the same, 230 contacts) | 10.02 / 10.69 | 10.56 / 11.13 | 9.89 / 10.58 | 10.59 / 11.20 |
+  | BM_PedalLiftCompat<float>/0 (362, compatible form) | 8.26 / 8.61 | 9.00 / 9.17 | 8.29 / 8.58 | 8.88 / 9.12 |
+  | BM_StrikeMove<float>/0 (one hook commit) | 0.220 / 0.232 | 0.218 / 0.226 | | |
 - **Open:**
   - The driver compares a frame with the c it last applied, not with the string's c: a dashpot
     reset outside the driver (`set_dashpot_port`, a re-init) while its damper is settled is noticed
@@ -188,6 +232,13 @@ strict digests equal to d86da9d's at 81eb38c.
     `string`; a mismatch would make the hook for one string set another's dashpot, outside that
     string's commit (finding a then keeps the step consistent, but the dashpot waits for its own
     commit). The cluster has no accessor to check it with.
+  - `Cluster::refresh_hosts()` takes every string's current Z into its host row and its G' and Y'
+    into the junction factor, but commits no string, so it leaves the dashpot view as it was: a c
+    set outside the hook and followed by `refresh_hosts()` alone steps as a value commit did before
+    a626849 (T3 2.44e-7 after the change, the verifier's probe with that path added). The
+    string's next commit, in any form, or `prepare()` syncs it, and `set_dashpot`'s doc asks for
+    the hook. Syncing every string there (O(strings), beside the block rebuild) is small, if
+    wanted.
 - **Renders:** none (no audio change).
 
 ### Dampers: the dashpot's cost, and round 3's two failing probes (A3 follow-up) — merged as cb5d1b6
