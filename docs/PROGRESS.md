@@ -40,8 +40,8 @@ Python piano scenes (I4), the case bank with the action impactors (I7) and the h
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
 for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
 all 18 jobs at ae2c25d. Built on `m3/substep`, waiting for review: top-octave sub-stepping and its
-selection table (step A6) with its review fixes; its worst-block cost and the float build's contact
-tolerance come back to you. Next: the piano itself, in the order of ADR-0002 section 8.4.
+selection table (step A6) with its review fixes and the verification's two test fixes; its worst-block
+cost and the float build's contact tolerance come back to you. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -57,6 +57,71 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — branch `m3/substep`, waiting for review
+
+The verification of the A6 review fixes (at 9208e5a) confirmed two gaps in their tests. The code
+was right, so both fixes are tests: three new cases in `test_substep_review` (6b989f5, e53304b),
+each shown to fail with the defect's mutants and to pass on the branch. No DSP change, so no
+benchmark; ADR-0001 and ADR-0002 are unchanged.
+
+- **Defects:**
+  1. **Fix 3's solve cap had no test.** e492d81's fix of P_max + 1 host solves has two parts: the
+     predicate at the extrapolated flow in `substep_begin`, and the cap in `substep_passes`
+     (`final_run = last_solve || runs >= P_max`: no run follows the P_max-th solve). With the cap
+     reverted alone, or the last solve moved to P_max + 1, the whole suite passed while float steps
+     took up to 6 host solves. The suite counted host solves in double, or with every key thrown at
+     once, where no group reaches the P_max-th solve with runs to spare. Float does reach it: a group
+     that started at a host solve, or whose flow the later solves moved, can still miss 5.4's
+     tolerance there. Q8's worst block rests on the cap.
+  2. **Fix 4's test only compared two key orders,** so a booking that both orders share passed: the
+     groups' largest least work in place of their least, an idle group's open contacts left out, or
+     the first group overwriting the host-rate contacts' least. Each can hide a contact's negative
+     work. No test checked the value itself, and none combined host-rate contacts with groups.
+- **Tests** (`test_substep_review`, now 8 cases):
+  1. *The solve cap in float, randomized clusters* and *... restrikes and releases*, in float at
+     48 and 96 kHz, 8 runs of 4000 steps each. The first is the review's randomized six-key
+     cluster (seed 11). The second has the six sub-stepped keys and two at the host rate (MIDI 93,
+     91) on segment 14, with a random throw, restrike in contact or sudden release every 7 steps
+     (seed 3). Every step is checked against a bound that holds whatever the rounding. Each solve
+     past the P_max-th follows the first run of a different group, which then runs once (fix 3's
+     exception), so solves - P_max is at most the number of groups with one run. Each scene must
+     also reach the cap: a P_max-th solve that leaves a group with runs to spare unaccepted.
+  2. *The audit's least contact work is the least over every contact* recomputes
+     `contact_actual_dissipated_min` every step. Each group's least per-sub-step work comes from its
+     last run at the committed motion (0 for an idle group), and each host-rate contact's from its
+     states before and after the step. The keys are E7, C7 and G7 at K = 3, 2 and 4 with G6 at the
+     host rate, then the same without G6 (900 steps each). Each source must decide the least in some
+     step: a running group below another (4 steps with G6, 13 without), an idle group's 0 with every
+     other least positive (40, 81), and the host-rate contacts below every group (9).
+
+| The code | Solve cap, clusters | Solve cap, restrikes | Least work, with G6 | Least work, without G6 |
+| --- | --- | --- | --- | --- |
+| 9208e5a | pass: 69 steps held at the cap, no breach, at most 4 solves | pass: 75 held, no breach, at most 4 | pass: worst \|audit - least\| / scale 0 | pass: 0 |
+| `final_run = runs >= P_max` (the cap reverted) | fail: 45 breaches; 54 steps over P_max, at most 6 solves; none held | fail: 37; 78 over, at most 6 | pass | pass |
+| `last_solve = solves >= P_max + 1` | fail: 45; 54 over, at most 5 | fail: 36; 77 over, at most 5 | pass | pass |
+| `fmax` in place of `fmin` over the groups | pass | pass | fail: 1 | fail: 1 |
+| an idle group not booked as 0 | pass | pass | fail: 1 | fail: 1 |
+| `booked = false` (the first group overwrites the host-rate least) | pass | pass | fail: 0.071 | pass |
+| fix 4 reverted (`fmin` only with host-rate contacts) | pass | pass | pass | fail: 1 (the order test fails too) |
+
+  The bound holds whatever the rounding, so of the solve-cap checks only "the scene reaches the
+  cap" depends on the platform. Built for x86_64 and run under Rosetta, the float scenes took other
+  paths (1004 and 1424 failing steps against 1048 and 1364 on arm64), held 63 and 85 steps at the
+  cap, breached nothing and took at most 4 solves. The least-work scenes, in double, counted the
+  same on both.
+  Full suite: ctest dev 348/348; pytest 542 passed, 2 skipped. At e53304b the double (346/346),
+  rtsan (Homebrew clang, -DPM_WERROR=ON, 346/346), gcc-16 (-DPM_WERROR=ON, 348/348) and asan
+  (ASan + UBSan, 346/346 in 926 s) jobs pass; under ASan the solve-cap cases take 21 and 38 s.
+- **Open:**
+  1. The bound the solve-cap tests check allows fix 3's exception, a contact first found closable
+     at the P_max-th solve, and also a chain of them. A group first found closable at the solve the
+     exception adds runs too, since `substep_passes` starts a closable group at any solve. So "one
+     more" in `substep_last_solves()`'s comment holds per new group: each solve past P_max needs a
+     different group's first run. The verification's bisection probe reached the exception in float
+     (5 host solves at 2 of 3 constructed edge cases). The review entry's Open item 2 still applies:
+     should such a step also count as a Newton failure?
+- **Listen:** no renders (tests only).
 
 ### Sub-stepping review fixes (A6): 5.4's tolerance in float, P_max host solves, the fast-thrown cluster, the audit's least contact work — branch `m3/substep`, waiting for review
 
