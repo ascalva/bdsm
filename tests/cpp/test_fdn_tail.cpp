@@ -329,11 +329,13 @@ TEST_CASE("FdnTail configure: the stand-in's delay, taps and refusals", "[fdn]")
 TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss factor", "[fdn]") {
   // Line i must pass exp(-pi eta f m_i / fs) per pass (every pole near f then sits at the
   // radius of decay rate pi eta f). Checked from the stored coefficients on a dense grid.
-  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+  auto run = [](auto tag, double fs) {
+    using T = decltype(tag);
     pm::FdnTailParams p;
-    OwnedFdn<float> o(p, fs);
+    OwnedFdn<T> o(p, fs);
     const auto& f = *o.fdn;
-    INFO("fs " << fs << " sections " << f.sections() << " fit error " << f.fit_error());
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << ", fs " << fs << " sections " << f.sections() << " fit error " << f.fit_error());
     CHECK(f.fit_error() <= p.fit_tolerance);
     const double lo = p.board.modal_cutoff_hz * 2.0 / 3.0, hi = std::min(p.fit_hi_hz, 0.35 * fs);
     for (int i = 0; i < kL; ++i) {
@@ -347,6 +349,10 @@ TEST_CASE("FdnTail loss filters: per-pass attenuation follows the constant loss 
       for (int j = 0; j <= 100; ++j) CHECK(f.line_gain(i, 0.5 * fs * j / 100.0) <= 1.0);
       CHECK(f.line_gain(i, 0.0) < 1.0);
     }
+  };
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    run(double{}, fs);
+    run(float{}, fs);
   }
   // A tighter tolerance buys sections; the error follows it (kept a parameter, as the
   // user asked for the sub-stepping tolerance).
@@ -968,31 +974,39 @@ TEST_CASE("FdnTail energy balance per step: input, coupling, dissipation", "[fdn
   run(float{});
 }
 TEST_CASE("FdnTail input energy equals the high-passed drive's energy, bit-exact", "[fdn]") {
-  pm::FdnTailParams p;
-  OwnedFdn<float> o(p, 48000.0);
-  auto& f = *o.fdn;
-  TestDriver<float> drv(p.board.modal_cutoff_hz, 48000.0);
-  const double dt = 1.0 / 48000.0;
-  constexpr int kBlock = 256;
-  std::vector<float> drive(static_cast<std::size_t>(kBlock) * kL);
-  double booked = 0.0;  // what the bridge books, frame by frame
-  pm::FdnAudit au;
-  for (int b = 0; b < 8; ++b) {
-    for (int n = 0; n < kBlock; ++n) {
-      float* frame = drive.data() + static_cast<std::ptrdiff_t>(n) * kL;
-      drv.noise_frame(2e-3, frame);
-      booked += pm::FdnTail<float>::drive_energy(frame, dt);
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    pm::FdnTailParams p;
+    OwnedFdn<T> o(p, 48000.0);
+    auto& f = *o.fdn;
+    TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0);
+    const double dt = 1.0 / 48000.0;
+    constexpr int kBlock = 256;
+    std::vector<T> drive(static_cast<std::size_t>(kBlock) * kL);
+    double booked = 0.0;  // what the bridge books, frame by frame
+    pm::FdnAudit au;
+    for (int b = 0; b < 8; ++b) {
+      for (int n = 0; n < kBlock; ++n) {
+        T* frame = drive.data() + static_cast<std::ptrdiff_t>(n) * kL;
+        drv.noise_frame(2e-3, frame);
+        booked += pm::FdnTail<T>::drive_energy(frame, dt);
+      }
+      f.process_audited(drive.data(), nullptr, nullptr, kBlock, au);
+      CHECK(au.input == booked);
     }
-    f.process_audited(drive.data(), nullptr, nullptr, kBlock, au);
-    CHECK(au.input == booked);
-  }
-  CHECK(booked > 0.0);
+    CHECK(booked > 0.0);
+  };
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]") {
-  for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    pm::HeapArena arena(pm::HighBandDrive<float>::required_bytes(kL));
-    pm::HighBandDrive<float> hp;
+  auto run = [](auto tag, double fs) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double") << " at " << fs << " Hz");
+    pm::HeapArena arena(pm::HighBandDrive<T>::required_bytes(kL));
+    pm::HighBandDrive<T> hp;
     REQUIRE(hp.init(arena, kL, 1500.0, fs) == pm::Status::ok);
     for (int j = 1; j <= 100; ++j) {
       const double fr = 750.0 * j / 100.0;
@@ -1001,14 +1015,14 @@ TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]")
     CHECK(std::fabs(20 * std::log10(hp.magnitude(1500.0)) + 3.0103) < 0.01);  // Butterworth corner
     for (const double fr : {3000.0, 6000.0, 12000.0})
       CHECK(std::fabs(20 * std::log10(hp.magnitude(fr))) < 0.2);
-    // In the time domain: a sine at f_N / 2 through the float filter, 16 lanes.
-    TestDriver<float> drv(1500.0, fs);
+    // In the time domain: a sine at f_N / 2 through the filter, 16 lanes.
+    TestDriver<T> drv(1500.0, fs);
     double in2 = 0, out2 = 0;
     const int n_settle = static_cast<int>(0.05 * fs), n_run = static_cast<int>(0.2 * fs);
     for (int n = 0; n < n_settle + n_run; ++n) {
       double v[kL];
       for (int i = 0; i < kL; ++i) v[i] = 1e-3 * std::sin(2 * kPi * 750.0 * n / fs + i);
-      float uhp[kL];
+      T uhp[kL];
       drv.frame(v, uhp);
       if (n >= n_settle)
         for (int i = 0; i < kL; ++i) {
@@ -1018,6 +1032,10 @@ TEST_CASE("FdnTail drive high-pass: at least 20 dB down below f_N / 2", "[fdn]")
         }
     }
     CHECK(10 * std::log10(out2 / in2) <= -20.0);
+  };
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    run(double{}, fs);
+    run(float{}, fs);
   }
   pm::HeapArena arena(pm::HighBandDrive<double>::required_bytes(kL));
   pm::HighBandDrive<double> bad;
@@ -1038,63 +1056,75 @@ TEST_CASE("FdnTail per-band decay matches T60 = 3 ln 10 / (pi eta f) within 10%"
 }
 
 TEST_CASE("FdnTail output is independent of the block size", "[fdn]") {
-  pm::FdnTailParams p;
-  const int frames = 4096;
-  std::vector<float> drive(static_cast<std::size_t>(frames) * kL);
-  {
-    TestDriver<float> drv(1500.0, 48000.0);
-    for (int n = 0; n < frames; ++n)
-      drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * kL);
-  }
-  auto render = [&](const std::vector<int>& blocks, bool audited, bool by_step) {
-    OwnedFdn<float> o(p, 48000.0);
-    std::vector<float> out(2 * static_cast<std::size_t>(frames));
-    int at = 0;
-    std::size_t bi = 0;
-    while (at < frames) {
-      const int len = std::min(blocks[bi++ % blocks.size()], frames - at);
-      const float* d = drive.data() + static_cast<std::ptrdiff_t>(at) * kL;
-      if (by_step) {
-        for (int n = 0; n < len; ++n) {
-          float m[2];
-          o.fdn->step(d + static_cast<std::ptrdiff_t>(n) * kL, m);
-          out[static_cast<std::size_t>(at + n)] = m[0];
-          out[static_cast<std::size_t>(frames + at + n)] = m[1];
-        }
-      } else if (audited) {
-        pm::FdnAudit au;
-        o.fdn->process_audited(d, out.data() + at, out.data() + frames + at, len, au);
-      } else {
-        o.fdn->process(d, out.data() + at, out.data() + frames + at, len);
-      }
-      at += len;
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    pm::FdnTailParams p;
+    const int frames = 4096;
+    std::vector<T> drive(static_cast<std::size_t>(frames) * kL);
+    {
+      TestDriver<T> drv(1500.0, 48000.0);
+      for (int n = 0; n < frames; ++n)
+        drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * kL);
     }
-    return out;
+    auto render = [&](const std::vector<int>& blocks, bool audited, bool by_step) {
+      OwnedFdn<T> o(p, 48000.0);
+      std::vector<T> out(2 * static_cast<std::size_t>(frames));
+      int at = 0;
+      std::size_t bi = 0;
+      while (at < frames) {
+        const int len = std::min(blocks[bi++ % blocks.size()], frames - at);
+        const T* d = drive.data() + static_cast<std::ptrdiff_t>(at) * kL;
+        if (by_step) {
+          for (int n = 0; n < len; ++n) {
+            T m[2];
+            o.fdn->step(d + static_cast<std::ptrdiff_t>(n) * kL, m);
+            out[static_cast<std::size_t>(at + n)] = m[0];
+            out[static_cast<std::size_t>(frames + at + n)] = m[1];
+          }
+        } else if (audited) {
+          pm::FdnAudit au;
+          o.fdn->process_audited(d, out.data() + at, out.data() + frames + at, len, au);
+        } else {
+          o.fdn->process(d, out.data() + at, out.data() + frames + at, len);
+        }
+        at += len;
+      }
+      return out;
+    };
+    const std::vector<T> ref = render({frames}, false, false);
+    double level = 0;
+    for (const T v : ref) level = std::max(level, static_cast<double>(std::fabs(v)));
+    CHECK(level > 0.0);
+    for (const int bs : {1, 7, 32, 128, 1024}) CHECK(render({bs}, false, false) == ref);
+    CHECK(render({3, 250, 1, 77, 1024, 5}, false, false) == ref);
+    CHECK(render({64}, true, false) == ref);  // the audit changes nothing
+    CHECK(render({1}, false, true) == ref);   // step() is process() of one frame
   };
-  const std::vector<float> ref = render({frames}, false, false);
-  double level = 0;
-  for (const float v : ref) level = std::max(level, static_cast<double>(std::fabs(v)));
-  CHECK(level > 0.0);
-  for (const int bs : {1, 7, 32, 128, 1024}) CHECK(render({bs}, false, false) == ref);
-  CHECK(render({3, 250, 1, 77, 1024, 5}, false, false) == ref);
-  CHECK(render({64}, true, false) == ref);  // the audit changes nothing
-  CHECK(render({1}, false, true) == ref);   // step() is process() of one frame
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("FdnTail is deterministic for a seed", "[fdn]") {
-  auto render = [](std::uint64_t seed) {
-    pm::FdnTailParams p;
-    p.seed = seed;
-    OwnedFdn<float> o(p, 48000.0);
-    std::vector<float> out(8192);
-    float u[kL] = {};
-    for (int i = 0; i < kL; ++i) u[i] = (i % 3 == 0) ? 1.0f : -0.5f;
-    o.fdn->step(u, nullptr);
-    o.fdn->process(nullptr, out.data(), nullptr, 8192);
-    return out;
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    auto render = [](std::uint64_t seed) {
+      pm::FdnTailParams p;
+      p.seed = seed;
+      OwnedFdn<T> o(p, 48000.0);
+      std::vector<T> out(8192);
+      T u[kL] = {};
+      for (int i = 0; i < kL; ++i) u[i] = (i % 3 == 0) ? T(1) : T(-0.5);
+      o.fdn->step(u, nullptr);
+      o.fdn->process(nullptr, out.data(), nullptr, 8192);
+      return out;
+    };
+    CHECK(render(3) == render(3));
+    CHECK(render(3) != render(4));
   };
-  CHECK(render(3) == render(3));
-  CHECK(render(3) != render(4));
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("FdnTail coupling term averages out for a broadband drive", "[fdn]") {
@@ -1239,12 +1269,18 @@ TEST_CASE("FdnTail 32 lines: distinct primes summing to n fs, refused counts, th
   CHECK(std::fabs(n1 - 1.0) < 1e-15);
   CHECK(std::fabs(dot) < 1e-15);
   // The stand-in's network at 44.1, 48 and 96 kHz.
-  for (const double fs : {44100.0, 48000.0, 96000.0}) {
-    OwnedFdn<float> o(params32(), fs);
+  auto network = [](auto tag, double fs) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double") << " at " << fs << " Hz");
+    OwnedFdn<T> o(params32(), fs);
     CHECK(o.fdn->lines() == 32);
     CHECK(std::abs(o.fdn->total_delay() - static_cast<int>(std::lround(0.1617 * fs))) <= 2);
     CHECK(o.fdn->feedback_loss() >= 0.0);
     CHECK(o.fdn->feedback_loss() < 1e-6);
+  };
+  for (const double fs : {44100.0, 48000.0, 96000.0}) {
+    network(double{}, fs);
+    network(float{}, fs);
   }
 }
 
@@ -1366,20 +1402,24 @@ TEST_CASE(
 TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; decay, blocks, seeds",
           "[fdn][fdn32]") {
   const pm::FdnTailParams p = params32();
-  {
-    OwnedFdn<float> o(p, 48000.0);
-    TestDriver<float> drv(p.board.modal_cutoff_hz, 48000.0, 32);
+  auto input = [&p](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    OwnedFdn<T> o(p, 48000.0);
+    TestDriver<T> drv(p.board.modal_cutoff_hz, 48000.0, 32);
     double booked = 0.0;
     pm::FdnAudit au;
     for (int n = 0; n < 4096; ++n) {
-      float u[32];
+      T u[32];
       drv.noise_frame(2e-3, u);
       booked += drv.hp.last_energy();  // the bridge's number for this frame
-      CHECK(pm::FdnTail<float>::drive_energy(u, 32, 1.0 / 48000.0) == drv.hp.last_energy());
+      CHECK(pm::FdnTail<T>::drive_energy(u, 32, 1.0 / 48000.0) == drv.hp.last_energy());
       o.fdn->process_audited(u, nullptr, nullptr, 1, au);
     }
     CHECK(au.input == booked);
-  }
+  };
+  input(double{});
+  input(float{});
   {
     OwnedFdn<double> o(p, 48000.0);
     for (const double fc : {1500.0, 2000.0, 3000.0, 4000.0, 6000.0}) {
@@ -1388,29 +1428,35 @@ TEST_CASE("FdnTail 32 lines: the input is the high-pass's energy to the bit; dec
       CHECK(std::fabs(t60 / want - 1.0) <= 0.10);
     }
   }
-  const int frames = 4096;
-  std::vector<float> drive(static_cast<std::size_t>(frames) * 32);
-  {
-    TestDriver<float> drv(1500.0, 48000.0, 32);
-    for (int n = 0; n < frames; ++n)
-      drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * 32);
-  }
-  auto render = [&](int block, std::uint64_t seed) {
-    pm::FdnTailParams q = p;
-    q.seed = seed;
-    OwnedFdn<float> o(q, 48000.0);
-    std::vector<float> out(2 * static_cast<std::size_t>(frames));
-    for (int at = 0; at < frames; at += block) {
-      const int len = std::min(block, frames - at);
-      o.fdn->process(drive.data() + static_cast<std::ptrdiff_t>(at) * 32, out.data() + at,
-                     out.data() + frames + at, len);
+  auto blocks_and_seeds = [&p](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    const int frames = 4096;
+    std::vector<T> drive(static_cast<std::size_t>(frames) * 32);
+    {
+      TestDriver<T> drv(1500.0, 48000.0, 32);
+      for (int n = 0; n < frames; ++n)
+        drv.noise_frame(1e-3, drive.data() + static_cast<std::ptrdiff_t>(n) * 32);
     }
-    return out;
+    auto render = [&](int block, std::uint64_t seed) {
+      pm::FdnTailParams q = p;
+      q.seed = seed;
+      OwnedFdn<T> o(q, 48000.0);
+      std::vector<T> out(2 * static_cast<std::size_t>(frames));
+      for (int at = 0; at < frames; at += block) {
+        const int len = std::min(block, frames - at);
+        o.fdn->process(drive.data() + static_cast<std::ptrdiff_t>(at) * 32, out.data() + at,
+                       out.data() + frames + at, len);
+      }
+      return out;
+    };
+    const std::vector<T> ref = render(frames, 1);
+    for (const int bs : {1, 7, 32, 128, 1000}) CHECK(render(bs, 1) == ref);
+    CHECK(render(64, 1) == ref);
+    CHECK(render(64, 2) != ref);
   };
-  const std::vector<float> ref = render(frames, 1);
-  for (const int bs : {1, 7, 32, 128, 1000}) CHECK(render(bs, 1) == ref);
-  CHECK(render(64, 1) == ref);
-  CHECK(render(64, 2) != ref);
+  blocks_and_seeds(double{});
+  blocks_and_seeds(float{});
 }
 
 namespace {

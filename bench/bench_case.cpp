@@ -15,6 +15,7 @@
 #include <benchmark/benchmark.h>
 
 #include "pm/assemblies/case_noise.hpp"
+#include "pm/config.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
@@ -58,8 +59,7 @@ void BM_CaseBank(benchmark::State& state) {
   state.counters["ports"] = static_cast<double>(cn.bank().ports());
   state.counters["core_share_48k"] = core_share(state, 64.0, 48000.0);
 }
-BENCHMARK(BM_CaseBank<float>);
-BENCHMARK(BM_CaseBank<double>);
+BENCHMARK(BM_CaseBank<pm::sample_t>);
 
 template <class T>
 void run_impacts(benchmark::State& state, int keys) {
@@ -94,20 +94,19 @@ template <class T>
 void BM_CaseImpact(benchmark::State& state) {
   run_impacts<T>(state, 1);
 }
-BENCHMARK(BM_CaseImpact<float>)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_CaseImpact<double>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_CaseImpact<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 template <class T>
 void BM_CaseChord(benchmark::State& state) {
   run_impacts<T>(state, 10);
 }
-BENCHMARK(BM_CaseChord<float>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_CaseChord<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 void BM_CaseIdle(benchmark::State& state) {
   pm::DenormalGuard guard;
   const pm::CaseNoiseSpec spec;
-  pm::HeapArena arena(pm::CaseNoise<float>::required_bytes(spec));
-  pm::CaseNoise<float> cn;
+  pm::HeapArena arena(pm::CaseNoise<pm::sample_t>::required_bytes(spec));
+  pm::CaseNoise<pm::sample_t> cn;
   if (cn.init(arena, spec) != pm::Status::ok) {
     state.SkipWithError("CaseNoise::init failed");
     return;

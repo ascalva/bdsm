@@ -7,10 +7,10 @@
 //   E_k - E_0 - W_k - sum_{j<=k, impulse} min(|r_j|, cap S_j)
 //       <= tol (E_0 + max(W_k, 0)) + 100 eps sum_{j<=k} G_j,
 //
-// with tol = 1e-2, eps = FLT_EPSILON, cap = 100 eps on the float audio path and tol = 1e-9,
-// eps = DBL_EPSILON, cap = tol in double. G_j is step j's gross port work: rounding acts on
-// the efforts and flows every solve handles, so it grows with sum G, while a structural
-// energy source grows with the stored energy and fails the bound (ADR-0001 section 7).
+// with tol = 1e-2, eps = FLT_EPSILON, cap = 100 eps in float and tol = 1e-9, eps = DBL_EPSILON,
+// cap = tol in double. G_j is step j's gross port work: rounding acts on the efforts and flows
+// every solve handles, so it grows with sum G, while a structural energy source grows with the
+// stored energy and fails the bound (ADR-0001 section 7).
 // r_j = dE_j - (W_j - D_j) is the audit's residual on the (about ten) steps that carry an
 // impulse, and S_j that step's energy scale: the input work's own rounding, up to cap S_j, is
 // not counted as excess. (The float cap was tol, 1% of S_j, until external work booked at 98%
@@ -22,10 +22,14 @@
 // Newton non-convergences are reported, not failed: the random contacts span regimes far
 // stiffer and faster than any instrument. T3 (the hammer) requires zero non-convergences.
 //
-// PM_FUZZ_SCENES sets the float scene count (default 1000; the fuzz-full ctest entry runs
-// 10000). The double run takes a tenth of it, or all of it from 10000 scenes up (so
-// fuzz-full runs the double energy criterion on all of its scenes); PM_FUZZ_DOUBLE_SCENES
-// overrides the double count.
+// PM_FUZZ_SCENES sets the scene count of the audio path's sample type, pm::sample_t: double, or
+// float in the float configuration (default 1000; the fuzz-full ctest entry runs 10000). The
+// other type's run takes a tenth of it, or all of it from 10000 scenes up (so fuzz-full runs
+// both types, and the double energy criterion, on all of its scenes). PM_FUZZ_FLOAT_SCENES and
+// PM_FUZZ_DOUBLE_SCENES override the float and the double count. Any count from 1 up is a valid
+// run: both types make the same checks on their counts (check_t4), the ones that confirm what
+// the fuzz reached from 50 scenes run up; the T4_fuzz_quick ctest entry runs 10 (1 in the
+// tenth's type).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -34,10 +38,12 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -65,9 +71,13 @@ int env_count(const char* name, int fallback) {
 
 int scene_count() { return env_count("PM_FUZZ_SCENES", 1000); }
 
-int double_scene_count() {
+/// T4's scene count for sample type T (see the file comment).
+template <class T>
+int scene_count_for() {
   const int n = scene_count();
-  return env_count("PM_FUZZ_DOUBLE_SCENES", n >= 10000 ? n : std::max(1, n / 10));
+  const int other = n >= 10000 ? n : std::max(1, n / 10);
+  return env_count(std::is_same_v<T, float> ? "PM_FUZZ_FLOAT_SCENES" : "PM_FUZZ_DOUBLE_SCENES",
+                   std::is_same_v<T, pm::sample_t> ? n : other);
 }
 
 /// T4's energy bound for sample type T: tolerance on E0 + W+, and the rounding unit on sum G.
@@ -415,10 +425,28 @@ FuzzStats fuzz(int scenes, std::uint64_t seed0, double duration_s) {
   return st;
 }
 
+/// The checks both T4 cases make, of n scenes: whichever type gets the full count and whichever
+/// the tenth depends on the configuration, so no check here depends on the type. At most a
+/// fifth of the topologies may be refused (none in a run of fewer than five), and from 50 scenes
+/// run up the fuzz must have reached the generic kernels, the wide banks and the one-port
+/// elements.
+void check_t4(const FuzzStats& st, int n) {
+  CHECK(st.nonfinite == 0);
+  CHECK(st.energy_violations == 0);
+  CHECK(st.negative_dissipation_steps == 0);
+  CHECK(st.bad_contact_states == 0);
+  CHECK(st.rejected <= n / 5);
+  if (st.scenes >= 50) {
+    CHECK(st.max_bank_ports > 4);                 // the generic kernels (P > 4) ran
+    CHECK(st.max_bank_ports > kCommonFuzzPorts);  // and wide banks
+    CHECK(st.banks_with_elements > 0);
+  }
+}
+
 }  // namespace
 
-TEST_CASE("T4 stability fuzz, float audio path", "[fuzz][T4]") {
-  const int n = scene_count();
+TEST_CASE("T4 stability fuzz, float", "[fuzz][T4]") {
+  const int n = scene_count_for<float>();
   const FuzzStats st = fuzz<float>(n, 0x5eed0000ULL, 1.0);
   WARN("T4 float: " << st.scenes << " scenes run, " << st.rejected << " rejected topologies, " << st.nonfinite
                     << " non-finite, " << st.energy_violations << " energy violations, worst energy excess "
@@ -426,18 +454,11 @@ TEST_CASE("T4 stability fuzz, float audio path", "[fuzz][T4]") {
                     << st.contact_steps << " active contact steps, " << st.newton_failures
                     << " Newton failures, up to " << st.max_bank_ports << " ports per bank, " << st.elements
                     << " one-port elements on " << st.banks_with_elements << " banks");
-  CHECK(st.nonfinite == 0);
-  CHECK(st.energy_violations == 0);
-  CHECK(st.negative_dissipation_steps == 0);
-  CHECK(st.bad_contact_states == 0);
-  CHECK(st.rejected < n / 5);
-  if (st.scenes >= 50) CHECK(st.max_bank_ports > 4);                 // the generic kernels (P > 4) ran
-  if (st.scenes >= 50) CHECK(st.max_bank_ports > kCommonFuzzPorts);  // and wide banks
-  if (st.scenes >= 50) CHECK(st.banks_with_elements > 0);
+  check_t4(st, n);
 }
 
 TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity", "[fuzz][T4]") {
-  const int n = double_scene_count();
+  const int n = scene_count_for<double>();
   const FuzzStats st = fuzz<double>(n, 0xd0b1e000ULL, 1.0);
   WARN("T4 double: " << st.scenes << " scenes, " << st.rejected << " rejected, worst energy excess "
                      << st.worst_energy_ratio << " of the bound (seed " << st.worst_energy_seed
@@ -446,15 +467,12 @@ TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity
                      << st.worst_passivity << " (seed " << st.worst_passivity_seed << "), "
                      << st.unconverged_steps << " steps with an unconverged contact, " << st.newton_failures
                      << " Newton failures, " << st.contact_steps
-                     << " active contact steps, worst dissipation " << st.worst_dissipation << ", "
-                     << st.elements << " one-port elements on " << st.banks_with_elements << " banks");
-  CHECK(st.nonfinite == 0);
-  CHECK(st.energy_violations == 0);
-  CHECK(st.negative_dissipation_steps == 0);
-  CHECK(st.bad_contact_states == 0);
+                     << " active contact steps, worst dissipation " << st.worst_dissipation << ", up to "
+                     << st.max_bank_ports << " ports per bank, " << st.elements << " one-port elements on "
+                     << st.banks_with_elements << " banks");
+  check_t4(st, n);
   CHECK(st.worst_balance_error < 1e-9);
   CHECK(st.passivity_violations == 0);
-  CHECK(st.rejected < n / 5 + 1);
 }
 
 // Debug helper (hidden): PM_FUZZ_SEED=<n> [PM_FUZZ_DOUBLE=1] test_fuzz "[.debug]"

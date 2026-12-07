@@ -13,9 +13,12 @@ on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in pr
 ## M3 Piano v0 — in progress
 
 Branch `milestone/m3`, from `main` at f66ec78. DESIGN.md scope: 88 keys with unisons,
-dampers and pedals, a 16-segment bridge, an analytic orthotropic board stand-in, case noise,
-MIDI, and the PM Piano plugin (VST3, AU, Standalone, generic editor). Done when T9, T18 and
-the piano part of T19 pass and the plugin is tested in Live.
+dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in with the
+strings coupled at their landing points, case noise, MIDI, the PM Piano plugin (VST3, AU,
+Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), and
+worker pools for the plugin and the renderer. Done when T9, T18 and the piano part of T19
+pass, T21 passes, and the plugin is tested in Live (ADR-0003 9.4, Q2; ADR-0004, approved on
+2026-12-07, whose section 12 amended DESIGN.md's M3 row the same day, Q1).
 
 **Decisions from the M0-M2 review (2026-12-01).** ADR-0001 is accepted, and its section 10
 records the answers.
@@ -32,7 +35,15 @@ records the answers.
 | 20, licenses | AGPL-3.0-or-later everywhere (`LICENSE`); JUCE under its AGPLv3 option |
 | Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
-**Status: ADR-0002 accepted on 2026-12-05** (its section 11 has the answers; question 4
+**Status: ADR-0004 approved on 2026-12-07, and DESIGN.md amended with its text** (its section
+12: L221-L223, L515, L537 and the M3 row; L224 already had it; see the entry below), all ten
+questions as recommended; the glue line it puts in M3 waits for the core ADR, ADR-0005,
+drafted on `adr/0005` for your approval. **ADR-0003 accepted on 2026-12-07, and DESIGN.md
+amended with its text** (its 9.4, every row but the budget table's, whose text is still to be
+written; the five precision rows and CLAUDE.md's "Audio path" text settled with your OK of
+2026-12-07, the Cortex-M7's precision chosen when it is measured and L523 "float64 arrays"; see
+its entry). ADR-0002
+was accepted on 2026-12-05 (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
 the safety limiter (I8), the two-axis bridge with its high-band elements (A1), the
@@ -42,14 +53,137 @@ everywhere, decided 2026-12-06, made faster and cleaned up in fc9d172) and the w
 stand-in and the FDN into the bridge (1b1c45e). Decided 2026-12-06: the board's full modal set up
 to the top of the audio band replaces the high-band elements and the FDN (ADR-0002 question 6),
 and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were
-answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy; its
-last question, and the board's own ADR-0004, are in review. A4 and A5 wait for ADR-0003; A6
-(top-octave sub-stepping, `m3/substep`) is in its last follow-up. GitHub CI is green on all 18
-jobs at 8750c36's parent d86da9d.
+answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy, and
+its question 12 the same day ("and i accept q12"), which accepted it. Decided 2026-12-07: the
+whole audio path in double (open question 23; ADR-0003 carries its DESIGN.md text; the switch,
+`m3/double`, merged as 80610cb, and its benchmark baseline in double waits for a quiet machine,
+before P1). The board's own ADR-0004 was approved the same day ("approve adr-0004"), which
+accepted it. A4 and A5 now follow ADR-0003's order of work (its 9.1: A4
+after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) is in its last
+follow-up. Decided 2026-12-07: Windows is dropped (open question 24). GitHub CI was
+green on every job at 0306050. From bd14aaf to ab035f8 only its two Windows jobs failed (open
+question 24); three macOS jobs in those runs never started ("not acquired by Runner", GitHub's
+macOS capacity). CI has had no Windows job since open question 24.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
 parameter, so a tighter one later is a data change.
+
+### ADR-0004 (accepted 2026-12-07): the full modal board
+
+[docs/adr/0004-full-modal-board.md](adr/0004-full-modal-board.md): how the board's full modal
+set up to 0.45 fs replaces the high-band elements and the FDN (your decision of 2026-12-06 on
+ADR-0002 question 6). On the stand-in in M3: an explicit bridge with each string on its own
+port pair at its landing point (468 host rows), Mindlin modes, every mode to 0.45 fs at every
+rate with the omitted modes' residual compliance, near-field mic weights, the warping
+compensation of the board's port and mic weights and of the strings' coupling weights, L0
+first and the Level-1 forms one at a time through the accuracy gate, the old high band kept as
+a test reference until the modal path passes its tests, the working set reported per scene,
+and the glue line computed with the board's membrane. You approved it on 2026-12-07, "approve
+adr-0004": all ten questions as recommended. Its evidence is in
+`artifacts/m3-parallel/full-board/` (gitignored). Branch `adr/0004`, with `milestone/m3`
+merged in at ab035f8; merged into `milestone/m3` as 4951334.
+
+- **The precision decision** (open question 23) is recorded as decided: the ADR's costs,
+  measured in float, scale by the precision report's and ADR-0003 section 3's factors until P1
+  re-measures them in double; for double results the accuracy gate's reference is the
+  double-double build, or compensated sums for a change that only re-associates sums (ADR-0003
+  2.1).
+- **DESIGN.md amended** in the acceptance commit with the ADR's section 12, on top of
+  ADR-0003's text: L221 and L222 (each string on its own port pair; two host rows per string,
+  updates split by rows), L223 (coupled to the strings at their landing points, Mindlin modes,
+  the residual compliance, near-field and warp-compensated weights), L515 (the FEM board's
+  Mindlin shells with their membrane), L537 (the working set reported, not a limit) and the M3
+  row (L591: the explicit bridge, with ADR-0003's scope and T21 kept). L224 already named
+  ADR-0004.
+- **Waiting for you:** ADR-0005, the core ADR on modes driven away from their poles, drafted on
+  `adr/0005`. The glue line's in-plane modes wait for its static anchor, which changes the
+  protected mode discretization.
+- **Not amended** (no approved text yet): DESIGN.md lines outside the ADR's text that still
+  describe 16 segments or today's board, L157, L185, L197, L529 (300 board and case modes) and
+  L653, and L71 and L128, which name the soundboard's high-band elements as the synthetic
+  elements (ADR-0005 proposes new text for both).
+- **The acceptance checked:** a check of the acceptance commit (6d13036) raised two issues
+  (both minor), both fixed (ADR-0004 13.14). The acceptance had reworded the bodies of Q1, Q3,
+  Q8 and Q10, though the ADR says each question keeps its text as asked; they read as you
+  approved them again (7892a90), and the answers carry what the rewording said. Its record of
+  the acceptance (13.13) now names risk 3 among the places it changed. DESIGN.md is unchanged:
+  the approved text applied to ab035f8's gives the amended file exactly. A second check (of
+  5e06274) raised three more (all minor), all fixed (ADR-0004 13.15): Q3's answer now points to
+  its own costs, which come before it, where it said "below"; 13.14 now says DESIGN.md has 744
+  lines, not 745; and section 12 and 13.13 now say that the physics roadmap's revision 13 also
+  records the precision decision.
+- Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
+  no benchmark. On the merged tree (4951334, double since 80610cb): ctest 350/350, pytest 536
+  passed and 2 skipped.
+
+### ADR-0003 (accepted 2026-12-07): the parallel engine
+
+[docs/adr/0003-parallel-engine.md](adr/0003-parallel-engine.md): what "exact" means across
+thread counts and SIMD paths (Level 0, bit-identical, the default; a Level 1 change only with
+your approval and through the accuracy gate), the row-partitioned parallel step and its job
+protocol, the worker pools in the plugin and the renderer, the SIMD layer, budgets as a
+deadline share plus a CPU total, the M3 order of work (A6 first, then P1-P6 beside A4-A9) and
+the physics roadmap's 13 requirements on the executor. Questions 1-11 were answered on
+2026-12-07 ("as long as we are not sacrificing accuracy I'm fine"), question 12 the same day
+("and i accept q12"), which accepted the ADR, with the accuracy gate's measurement rule of its
+2.1. Its evidence is in `artifacts/m3-parallel/` (gitignored). Branch `adr/0003`, with
+`milestone/m3` merged in at fbf823b.
+
+- **The precision decision** (open question 23) is recorded in the ADR: the gate's reference
+  for double results is the double-double build, or compensated sums for a change that only
+  re-associates sums (2.1, 7.3); 2.1's float rows apply only to the
+  non-default float configuration and to any target that keeps float (the embedded build's
+  precision is a per-target choice, the precision report's 6); its float-measured times scale
+  by its section 3's factors until P1 re-measures them in double; the SIMD layer targets
+  double first, and P5 writes the string kernels for double from the start. Its 9.4 gained
+  rows for DESIGN.md's float lines, written after your answer to question 12 (below).
+- **DESIGN.md amended** in the acceptance commit with the rows 9.4 held when you accepted it:
+  L224 (the full board's design is in ADR-0004), L525 (determinism), L541 and L542 (the
+  per-block wake and park), L544 (the SIMD layer), L545 (flush-to-zero on every thread running
+  audio work), L546 (threading), L564 (T5), a new T21, L590 (M3), L598 (M11) and L642 (a
+  ThreadSanitizer job) (line numbers as at bd14aaf).
+- **Settled with your OK of 2026-12-07** (ADR-0003 9.4 and 13): "doubles could be nice for
+  consistency, but I'm also ok with per target until measured, and float64 is a goos
+  consistent format everywhere, I'll take your recommendations".
+  - the five precision rows, written after your answer to question 12, so not part of the ADR
+    you accepted. L77, L543, L633 and L724 restate your decision (L724 copies CLAUDE.md's
+    rule) and stay as they went into DESIGN.md with the acceptance, L77 and L633 with one
+    clause added. As first applied, those two named no exception for the embedded build, so
+    they made the Cortex-M7 build double too, which your decision did not name (the precision
+    report left that target's precision a per-target choice and did not measure it, its 6).
+    Both now keep it a per-target choice: "the Cortex-M7 build's precision is chosen for that
+    target when it is measured, double preferred for consistency". L523 (the `.pmt` tables'
+    arrays) reads "float64 arrays": one format and one content hash per table in every build.
+    (Line numbers as at bd14aaf: in DESIGN.md as amended, L633 is L634 and L723 is L724.)
+  - **CLAUDE.md**'s "Audio path" line takes the text you approved with Q3 (ADR-0003 9.4), and
+    so does DESIGN.md L723, the brief's copy of that rule: "no locks, syscalls, logging or
+    I/O, except the one per-block worker wake on the audio thread and the workers' one park per
+    block, of ADR-0003". Both now allow the per-block wake that DESIGN.md L541 allows.
+- **Waiting for you** (ADR-0003 9.4 and 13): the L529-536 row's text. It gives the budgets'
+  form (two numbers per scenario, values from step A8) but no text for the table, so it was
+  not applied; until A8 the piano part of T19 reports against today's shares (ADR-0002 Q2(c)).
+- **The acceptance checked:** a check of the acceptance commit (2cdbcc4) raised six issues
+  (1 major, 5 minor), all fixed (ADR-0003 section 14): L523's text taken out of DESIGN.md
+  again; the precision rows' wording marked as waiting for your OK; CLAUDE.md's "Audio path"
+  line in ADR-0003 1.4 marked as yours to apply; L542's "adds" described exactly; the switch to
+  double named as `m3/double`'s work, landing before P1, and no longer described as done; P5's
+  added wait for A6 dropped, back to the order you approved (G3, alongside P3-P4).
+- **The acceptance checked again:** a second check (of 02493d1) raised one issue (minor),
+  fixed (ADR-0003 section 14). The acceptance had limited 2.1's float rows to the non-default
+  float configuration, dropping what the ADR you accepted said since the joint review's fourth
+  round: that the embedded build's precision is a per-target choice. That wording is back
+  (2.1 and its Reference row, 6.2, risk 20, 15.2-15.3 item 8), L77's and L633's reach to the
+  Cortex-M7 was put to you (settled above), and section 14's record of the acceptance names
+  what the two checks found it did beyond your decision.
+- **Next:** the switch to double on `m3/double` (the default build and presets in double, the
+  float configuration kept compiling and tested as a non-default option, the benchmark baseline
+  re-measured in double), landing before P1; A6's integration and review, then P1 (the
+  exactness and measurement harness, in double) and P2 (ADR-0003 9.1). ADR-0004, the full
+  modal board, stays in review with its own questions (approved since, on 2026-12-07: its
+  entry above).
+- Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
+  no benchmark.
 
 ### ADR-0002 (accepted 2026-12-05): the M3 design
 
@@ -61,6 +195,228 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### The audio path in double: the switch (open question 23) — merged as 80610cb
+
+Branch `m3/double` from fbf823b: d79230c (the benchmarks on `pm::sample_t`), 41713ad (double
+the default, `PM_FLOAT` the float configuration), 6ded160 (pmcore's float and double classes,
+pmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comments) and this
+entry (0c49039); then the verification's findings on 0c49039: a79051e (T4's checks follow the
+count, not the type), 8bb3aa1 (the tests that hard-coded float run in double too), 96f5187
+(BM_ContactFallback's fallback shares, measured again) and this entry's update. Open question
+23 decided the whole audio path in double. This branch touches neither DESIGN.md nor the ADRs:
+ADR-0003, accepted and merged as ab035f8 with the OKs of 160c4df, carries DESIGN.md's precision
+lines (L77, L523, L543, L634 and L726, which repeats CLAUDE.md's rule). Every core class was
+already a template on its sample type, so the default build is now the double instantiation that
+the old `double` preset built: no core code changed.
+
+Merged into `milestone/m3` as 80610cb. Its code is c938620's, since `milestone/m3` had changed
+only docs since fbf823b. On the merged tree: ctest (dev, double) 350/350; pytest 536 passed and
+2 skipped; pmcore reports double.
+
+- **Build** (41713ad). `pm::sample_t` is double unless the CMake option `PM_FLOAT` is ON
+  (`core/include/pm/config.hpp`; the option defines `PM_FLOAT=1` on `pm_core`). `PM_DOUBLE` is
+  gone. A tree configured before the switch keeps it in its cache, and CMake drops it there with
+  a status line, so the main checkout's `build/dev` reconfigures as double; an old command line
+  that passes `-DPM_DOUBLE=ON` builds double anyway (CMake warns that the variable is unused).
+  Presets: `dev`, `release` and every other preset build double; the `double` preset is now
+  `float` (`PM_FLOAT=ON`, benchmarks off as before). `pmcore.sample_type()` reports "double" by
+  default. README says so.
+- **CI** (41713ad). `.github/workflows/ci.yml`: `double-audits` became `float` (the float
+  preset's ctest) and `python-double` became `python-float` (pmcore with `PM_FLOAT` in
+  `build/venv-float`, checked to report "float", then `pytest -m "not slow"`); the `python` job
+  now checks that the default pmcore reports "double". `scripts/ci_local.sh`: the jobs `float`
+  and `python-float` replace `double` and `python-double`, in the default list too, and `python`
+  makes the same check. Every other job builds the default, double.
+- **Tests that assumed float** (41713ad, a79051e, 8bb3aa1).
+  - test_rt's sample-type case accepted either type; it requires double at compile time now
+    (float in the float configuration).
+  - T4 gave its full count to float, "the float audio path", and a tenth to double. The full
+    count (1000; 300 under ASan; 10 000 of each in fuzz-full, as before) now goes to the audio
+    path's type and a tenth to the other: double 1000 and float 100 by default, the reverse in
+    the float configuration. `PM_FUZZ_FLOAT_SCENES` joins `PM_FUZZ_DOUBLE_SCENES` as an
+    override, and the float case is "T4 stability fuzz, float".
+  - T4's checks followed the type, not the count (the verification's first two findings). The
+    float case's `rejected < n / 5`, written for 1000 scenes, failed `0 < 0` for any
+    `PM_FUZZ_SCENES` from 1 to 49 once float had the tenth (4 scenes or fewer); and the coverage
+    checks (banks of more than 4 ports, the generic kernels; of more than 16, the wide banks;
+    one-port elements) ran only in the float case, so under the asan preset's 300 scenes they
+    ran nowhere: float had 30, and double, the audio path, never had them. Since a79051e both
+    cases make the same checks (`check_t4`: at most a fifth of the topologies refused,
+    `rejected <= n / 5`; the coverage checks from 50 scenes run up), and the ctest entry
+    `T4_fuzz_quick` runs T4 with `PM_FUZZ_SCENES=10` (double 10 scenes, float 1), which failed at
+    0c49039.
+  - T1 ran double at 48 kHz only; it runs double at 44.1, 48 and 96 kHz, like float.
+  - Tests that hard-coded float (8bb3aa1; the verification's third finding). 41713ad moved none
+    of them off float (d79230c had moved the benchmarks), so they went on checking only the
+    float configuration's type. The verification named five, and an audit of every float-only
+    instantiation in tests/cpp found the rest. Each runs double now, beside float (T5's case
+    noise on `pm::sample_t`, like every other T5 case): T5's case noise; the block-size
+    invariance of BridgeKey (tested nowhere in double before), FdnTail (16 lines, and the 32-line
+    case's blocks and seeds) and CaseNoise; the 50 ms sleep hold at 44.1, 48 and 96 kHz; the A0
+    and C4 rendered-pitch bands of the board's flattening; the StringLayout's segment alignment
+    (64 bytes in double), a string whose bank left its layout, and the asleep mask's frozen
+    segment; a bank on caller storage, bit for bit with an arena bank; the FDN's input energy to
+    the bit (16 and 32 lines), its determinism for a seed, its drive high-pass, its loss filters'
+    per-pass attenuation and the 32-line network at three rates; the volume-velocity proxy's
+    gain; a damper probe's control case. The random-scene comparison of the run kernels with the
+    per-bank path gave float 120 scenes and double 40; like T4 and T1 it gives the audio path's
+    type the 120. Float-only on purpose: the checks of float's own rounding, each beside a double
+    twin (T1's and T4's float cases, the float key's combined audit, the float case bank's books,
+    the float port contract), and type-independent ones (spec validation, mode counts, arena
+    sizes and refusals, configure's design and refusals, sleep settings, the layout's capacity
+    arithmetic).
+  - No golden digests are committed (T20 is not built, and the suites compare runs with each
+    other, never with stored digests or renders), so none was re-baselined. No tolerance needed
+    a change: the old `double` preset already ran every test on `pm::sample_t` in double, and
+    the tests 8bb3aa1 moved pass in double as written. (This entry said the old preset ran the
+    whole suite in double; the tests that hard-coded float stayed float there.)
+- **pmcore and pmrender** (6ded160). A double pmcore bound no float key, so a string_key
+  scene's `"precision": "float"` rendered in double through `StringKey`. Every build now binds
+  the float and the double classes, `StringKeyF`/`StringKeyD`, `BridgeKeyF`/`BridgeKeyD` and
+  `CaseNoiseF`/`CaseNoiseD`; `StringKey`, `BridgeKey` and `CaseNoise` are second names of the
+  audio path's (the D classes by default). pmrender maps "float" to `StringKeyF` and "double" to
+  `StringKeyD`; a scene without a precision renders in pmcore's type, as before. The piano
+  scene's precision defaults to "double" (it said "float"; `piano_scene.py` and both schema
+  copies). The Python tests that ran "the audio path and double" (`KEYS`, the bridge-key loops,
+  the strike-limit case) run float and double now, so the default pytest still covers float.
+  New checks: the F, D and plain classes in either build, a scene's precision picking its key
+  (float and double renders differ; the default equals the build's own type bit for bit), the
+  piano's default.
+- **Plugins**: no change. The engine facade's buffers are float, the hosts' format, so JUCE's
+  float buffers pass through `processBlock` to `Engine::process` as they are. StubPiano computes
+  in double (it always did) and rounds each output sample once, where it writes it; the limiter
+  works on those samples in place, its curve in double. Nothing is converted, allocated or
+  locked on the way; engine.hpp now says so, and an instrument on the core's banks (A5's piano)
+  writes its `sample_t` mics into the same buffers the same way.
+- **Benchmarks** (d79230c). The float-hard-coded benchmarks run on `pm::sample_t`: the study's
+  `bench_sample_t.diff`, and what it did not cover or predates (bench_dampers' scene, changed in
+  4f43a83; bench_host_updates; BM_FdnConfigure; BM_SimdDot). The `<double>` twins of BoardBank,
+  CaseBank, CaseImpact, ModalBank and FdnTail went, since with double the default they timed
+  `<pm::sample_t>` twice (124 benchmarks, from 131). Float stays explicit only at the host
+  boundary: BM_EngineStub and BM_SafetyLimiter (the facade's float buffers) and the keys' and the
+  case bank's float output buffers. check_counters.py follows the names. BM_ContactFallback
+  takes the fallback on 1903 of each 2000-step episode in double (0.9515; Apple clang 21 and
+  g++-16 on arm64, and x86_64 without FMA), and in float on 1899 (0.9495) on arm64 and 1491
+  (0.7455) on x86_64 without FMA: all above the check's 0.5 (96f5187). This entry and 41713ad's
+  message said 1.0 in float, and check_counters.py's note 1.0 and 0.996 without FMA: figures
+  already stale at d79230c, the float default. compare.py no longer compares two files whose
+  contexts name different sample types (pm_bench's `pm_sample_type`): the names say
+  `pm::sample_t`, not the type.
+
+**Benchmarks: float default against double default** (release preset; before d79230c, after
+41713ad, the same 124 benchmarks; 8 interleaved rounds of the key ones at 1-minute load
+6.8-13.7, other workflows running; real time min / median, and the after/before ratio within
+each round, median [range]; `artifacts/m3-double/bench/`, with every benchmark over 4 rounds at
+load 5.9-42.5)
+
+| Benchmark | Float (before) | Double (after) | Ratio |
+| --- | --- | --- | --- |
+| BM_DamperTypical/0: the typical scene (88 keys, 468 strings with 18 300 modes, a 300-mode 32-row board), pedal up | 21.70 / 22.06 µs (the median: 106% of a core) | 45.77 / 47.22 µs (227%) | x2.14 [2.10-2.22] |
+| BM_DamperTypical/2: the same, pedal down | 19.57 / 20.29 µs | 43.24 / 45.85 µs | x2.25 [2.13-2.32] |
+| BM_DamperStrings/2: 460 strings, dashpots engaged | 19.37 / 20.31 µs | 38.83 / 40.48 µs | x1.97 [1.85-2.10] |
+| BM_PianoScaleCluster/230/48 | 15.35 / 15.81 µs | 26.52 / 27.30 µs | x1.75 [1.67-1.91] |
+| BM_PianoScaleTwoAxisWired/230/48/1 | 16.97 / 17.76 µs | 28.30 / 29.09 µs | x1.67 [1.57-1.79] |
+| BM_StringKey/3/0 (one 48-sample block) | 20.92 / 21.52 µs | 39.33 / 40.32 µs | x1.88 [1.78-2.03] |
+| BM_BridgeKey/0 (one 48-sample block) | 104.4 / 106.6 µs | 145.9 / 148.7 µs | x1.40 [1.36-1.49] |
+| BM_ModalBank/96/2 | 49.5 / 50.6 ns | 82.3 / 85.1 ns | x1.69 [1.28-1.84] |
+| BM_ModalBank/1024/2 | 409.6 / 422.8 ns | 744.1 / 769.3 ns | x1.83 [1.76-2.07] |
+| BM_JunctionCluster/16/300/48 | 1.653 / 1.699 µs | 2.360 / 2.431 µs | x1.43 [1.39-1.52] |
+| BM_CaseBank | 8.66 / 8.96 µs | 12.24 / 12.53 µs | x1.40 [1.35-1.57] |
+| BM_FdnTail/48000/0/32 | 9.58 / 9.89 µs | 8.93 / 9.27 µs | x0.95 [0.85-1.00] |
+| BM_ContactFallback | 25.12 / 25.63 µs | 24.92 / 25.72 µs | x1.01 [0.97-1.03] |
+| Paths the switch leaves alone: EngineStub/88, SafetyLimiter/1, ControlBlock/256, HostUpdateRows/32/32/2 | | | x1.00 each [0.95-1.13] |
+
+- The typical scene's x2.14 agrees with the precision study's plain recompile (x2.06-2.10 on its
+  harness). Over every benchmark (4 rounds) the ratios agree with these within a few percent.
+  The largest: the 3- and 4-port ModalBank kernels x3.5 and x3.8, and ModalBank/4096/2 x3.06.
+  Faster in double: the 32-line FDN at 48 kHz (x0.68-0.95) and the high-band drive (x0.86). The
+  string kernels written for double are what bring the typical scene to the study's
+  x1.69-1.72; they are not in this branch.
+- Float against double on the reference scenes (pmrender, `"precision"` set each way):
+  string_key_a0, c4 and c7 differ by 5.1e-6, 6.2e-6 and 2.3e-6 of the peak, RMS -98, -102 and
+  -98 dB relative to the signal.
+- **Baseline: not committed.** No `bench/baseline.json` existed before this branch (open question
+  18), and ADR-0002 7.2 has it made on a quiet machine with `--benchmark_repetitions=5`. This
+  machine was not quiet (load 5.9-42.5 from other workflows), so the gate stays as it was:
+  `scripts/ci_local.sh bench` compares nothing and passes with its warning. The numbers above
+  are the reference until a quiet run makes the double baseline.
+
+**Tests**
+
+| Test | Result |
+| --- | --- |
+| T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps; since a79051e the coverage checks too (banks up to 32 ports, 3212 one-port elements on 1284 banks): 10 assertions, 7 before |
+| T4, float, 100 scenes | 0 rejected, 0 non-finite, 0 violations, worst excess 1.3e-5 of the bound, 2.1 M active contact steps, banks up to 32 ports |
+| T4 at short counts (`PM_FUZZ_SCENES`; `T4_fuzz_quick` runs 10) | 1, 10, 20, 40, 49 and 50 pass (a79051e); at 0c49039 all but 50 failed the float case's `0 < 0`. At 300, the asan preset's count, the double case makes the coverage checks: 298 scenes, banks up to 32 ports, 924 one-port elements on 367 banks |
+| The tests moved off float (8bb3aa1), double and float | pass as written, e.g. block-size invariance bit for bit: the key 46 assertions (23 before), FdnTail 56 (28), CaseNoise 42 (21), the 32-line case 8255 (4131); random scenes: double 120 scenes, 13 646 assertions (40, 4515 before) |
+| T1 at 44.1 / 48 / 96 kHz | double: worst 3.3e-9 / 4.3e-9 / 6.7e-9 cent, T60 error 3.1e-9 / 1.4e-9 / 1.2e-8 %; float: 5.1e-4 / 3.5e-4 / 4.9e-4 cent, 0.046 / 0.027 / 0.062 % (0.1 cent, 1%) |
+| ctest at d79230c (float default, the benchmarks moved) | 349/349 |
+| pytest at 41713ad (double, with fbf823b's bindings and Python tests) | 534 passed |
+
+Local CI, `scripts/ci_local.sh`'s commands with `-j 6` on every build and ctest, at 6ded160 (the
+C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-15):
+
+| Job | Result |
+| --- | --- |
+| apple (dev preset, double, -Werror) | pass: ctest 349/349 in 88 s, no warning |
+| gcc (Homebrew gcc 16, -Werror) | pass: ctest 349/349 |
+| asan (Homebrew clang 23, ASan + UBSan, Debug; T4 300 double and 30 float scenes) | pass: ctest 347/347 in 896 s, 837 of them in T4's double case |
+| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 included (its case noise ran `CaseNoise<float>` until 8bb3aa1; `-Wfunction-effects` and the RTSan runtime covered `CaseNoise<double>` through test_case_noise) |
+| float (the float preset) | pass: ctest 347/347 |
+| python (default pmcore) | pass: sample type double; pytest 536 passed, 2 skipped (by design on Python 3.12); reference renders |
+| python-float (pmcore with `PM_FLOAT`) | pass: sample type float; pytest 536 passed, 2 skipped |
+| lint (clang-format, ruff, clang-tidy 23) | pass: the same 183 clang-tidy style warnings as at fbf823b (checks newer than CI's clang-tidy 18), 0 errors |
+| universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 349/349 (arm64); all 28 test binaries pass under Rosetta, where x86_64 has no FMA (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13); bench_counters passes on an x86_64 pm_bench too |
+| bench | pass, comparing nothing (no baseline: above) |
+| not run here | embedded-m7 (no arm-none-eabi-gcc), plugins and plugins-rtsan (no plugin file changed, and the plugin layer uses no `sample_t`), fuzz-full |
+
+After the verification's fixes, at 96f5187 (the commands above, `-j 6`; another workflow's ASan
+suite running beside them, load 12-42):
+
+| Job | Result |
+| --- | --- |
+| apple (dev preset, -Werror) and float (the float preset), before each of a79051e, 8bb3aa1 and 96f5187 | pass: ctest 350/350 and 348/348 (`T4_fuzz_quick` is the new entry), no compiler warning |
+| gcc (Homebrew gcc 16, -Werror, -Wshadow) | pass: ctest 350/350 |
+| asan (Homebrew clang 23, ASan + UBSan, Debug) | pass: ctest 348/348 in 1265 s; T4's double case 298 scenes with the coverage checks (10 assertions, 7 before) in 1262 s under the load, `T4_fuzz_quick` 26 s, T5's case noise in double |
+| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 348/348, T5's case noise in double |
+| universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 350/350 (arm64); all 28 test binaries under Rosetta, without FMA, the moved tests' double halves included (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13) |
+| python (default pmcore) | pass: pytest 536 passed, 2 skipped, before each commit (no Python or binding change) |
+| lint | clang-format and ruff pass; clang-tidy not rerun (it reads core/src only, unchanged) |
+| not run here | python-float (no Python or binding change), embedded-m7, plugins, plugins-rtsan, fuzz-full, as above |
+
+**What is left**
+
+- The string kernels written for double (explicit float64x2; the study's x1.69-1.72 on the
+  typical scene instead of a plain recompile's x2.06-2.10), in ADR-0003's P5 (the SIMD layer,
+  double first; its 9.1 puts P5 after G3, alongside P3-P4).
+- The double benchmark baseline, on a quiet machine (above), before P1 (ADR-0003 13).
+- GitHub Actions runs the switch from the push of 80610cb. `main` has no branch protection (the
+  verification read GitHub's API), so the renamed jobs, `float` and `python-float`, replace no
+  required check.
+- The Cortex-M7 firmware smoke still instantiates `StringKey<float>` explicitly: the embedded
+  target's precision is a per-target choice that the study left open (its section 6), not
+  decided here. Its core builds with `sample_t` double now, which nothing in the firmware uses.
+- A6 (`m3/substep`, in its final fixes) is not on this branch. Its float-tolerance options are
+  moot for the default build (open question 23) and apply to the float configuration only. When
+  it merges, its float-hard-coded benchmarks move to `pm::sample_t` and its tests run in double.
+- From the verification of 0c49039, not defects and not settled here:
+  - The hosted sanitizers job (ubuntu-24.04, x86-64 without FMA, Debug ASan) now spends its T4
+    time on 300 double scenes: 837-929 s here under load, against about 8 minutes for the whole
+    T4 when the 300 were float. Its 60-minute timeout probably holds; GitHub has not timed it.
+  - windows-msvc had never compiled the double instantiations of the tests on `pm::sample_t`.
+    Moot since open question 24: Windows went to the backlog, with the C4244 that had failed
+    that job since bd14aaf. CI's linux-gcc uses g++-14 (g++-16 here).
+  - The edge stays float: PM Piano offers hosts no double-precision processing (the facade's
+    I/O is float), the keys and the case write float outputs, and pmrender rounds the double
+    key's output to float32 before its float64 post-processing (`--hq` decimation): about
+    -150 dB, far below float against double's -98 dB. Decided as open question 25: the outputs
+    go double with A5, A7 and A9.
+  - The double kernels' cliff: ModalBank<pm::sample_t>/96/3 and /96/4 cost x3.3-3.8 in double
+    against x1.7 for /96/2 (the study's spilled partial sums), /4096/2 x3.0: the double kernels
+    of ADR-0003's SIMD layer should look there first.
+  - The fuzz trace helper (`PM_FUZZ_SEED`, hidden) still traces float unless `PM_FUZZ_DOUBLE`
+    is set.
 
 ### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as fc9d172
 
@@ -2934,6 +3290,56 @@ below.
       compiling and tested as a non-default option. The benchmark baseline is re-measured in
       double, and the string kernels are written for double in ADR-0003's SIMD layer. A6's
       float-tolerance options are moot: in double its contacts converge with no failures.
+    - **Decided (2026-12-07): the Cortex-M7 and the `.pmt` tables** (ADR-0003 9.4 and 13).
+      The user: "doubles could be nice for consistency, but I'm also ok with per target until
+      measured, and float64 is a goos consistent format everywhere, I'll take your
+      recommendations". The Cortex-M7 build's precision is chosen for that target when it is
+      measured (open question 17), double preferred for consistency; DESIGN.md L77 and L633
+      say so. The `.pmt` mode tables store float64 arrays (L523): one format and one content
+      hash per table in every build, the float configuration reading the same files, and no
+      float32 values reaching the double path's coupling weights. The DESIGN.md lines named
+      above carry ADR-0003 9.4's text as approved.
+    - **Status:** ADR-0003 carries the DESIGN.md text (ab035f8, 160c4df), and the switch merged
+      as 80610cb. Still to come: the benchmark baseline in double, on a quiet machine before P1,
+      and the string kernels written for double (ADR-0003's P5). Open question 25 decided that
+      the output buffers are part of the path (with A5, A7 and A9).
+
+24. **Windows (decided 2026-12-07).** The user: "forget about windows builds, i will never be
+    running this from windows (it can be in the backlog for maybe future work)".
+    - **Decided:** Windows leaves the project's scope for the backlog. CI dropped its two
+      Windows jobs, `build-test (windows-msvc)` and `plugins (windows)`, with this entry
+      (`.github/workflows/ci.yml`; `scripts/ci_local.sh` never ran them). Both had failed in
+      every hosted run since bd14aaf (bd14aaf, fbf823b and ab035f8): MSVC's C4244 under `/WX`
+      at `tests/cpp/test_dampers_layout.cpp:240-241`, a double passed to the float
+      instantiation's `T`, in a test from the dampers' cleanup (fc9d172). It stays unfixed, as
+      asked. Ninja stopped there, so MSVC has never compiled the double instantiations of the
+      tests on `pm::sample_t` either.
+    - Kept as they are, untested: the MSVC branches in CMake and in the code, and
+      `scripts/pluginval.sh`'s Windows download.
+    - DESIGN.md names Windows in L588 (M0's CI matrix, as built), L599 (M11's "Windows real-time
+      work queues") and L642 (the build and test matrix), and ADR-0003 plans Windows work: Q5's
+      Windows default and its pool section (MMCSS, the real-time work queue, `avrt`), P6's
+      Windows MMCSS, the Windows wake call and risk 8. The user, the same day: "also just drop
+      windows, stop burning tokens on something that probably won't be built". So no ADR:
+      L642 and L599 lost Windows directly, L588 stays (it records what M0 built), and ADR-0003's
+      Windows items are dropped with the rest, its accepted text left as it was.
+    - The backlog item, if Windows comes back: the two jobs as ci.yml had them at 80610cb, the
+      C4244 above, a first MSVC build of the double instantiations, and ADR-0003's Windows
+      items.
+
+25. **The audio path's edge (decided 2026-12-07).** Since the switch (80610cb) the engine
+    computes in double, but its outputs are float: the keys and the case write float buffers,
+    pmcore returns float32 arrays, pmrender rounds a key's output to float32 before its float64
+    `--hq` decimation, and the facade, the safety limiter and PM Piano's I/O are float (PM Piano
+    offers hosts no double-precision processing). The difference is about -150 dB.
+    - Proposal: the outputs are part of the path. The keys', the case's and the mics' outputs
+      in double, pmcore's arrays float64, pmrender in float64 until it writes the file, the
+      limiter in double; one rounding where the audio leaves the engine (a host's float buffer,
+      or the file's sample format); and PM Piano accepts double buffers from hosts that offer
+      them. It lands with the steps that build those parts: A5's piano writes double outputs
+      from the start, A7 moves the keys' and the case's outputs with pmcore and pmrender, and
+      A9 the facade and the plugin.
+    - **Decided:** the proposal. The user: "I’ll go with a, your recommendation".
 
 ---
 

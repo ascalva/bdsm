@@ -16,6 +16,7 @@
 #include <benchmark/benchmark.h>
 
 #include "pm/assemblies/fdn_drive.hpp"
+#include "pm/config.hpp"
 #include "pm/resonators/fdn_tail.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
@@ -85,21 +86,20 @@ void BM_FdnTail(benchmark::State& state) {
   state.counters["sections"] = fdn->sections();
   state.counters["total_delay"] = fdn->total_delay();
 }
-BENCHMARK(BM_FdnTail<float>)
+BENCHMARK(BM_FdnTail<pm::sample_t>)
     ->Args({48000, 0, 16})
     ->Args({48000, 1, 16})
     ->Args({96000, 0, 16})
     ->Args({48000, 0, 32})
     ->Args({48000, 1, 32})
     ->Args({96000, 0, 32});
-BENCHMARK(BM_FdnTail<double>)->Args({48000, 0, 16})->Args({48000, 0, 32});
 
 void BM_FdnConfigure(benchmark::State& state) {
   const auto fs = static_cast<double>(state.range(0));
   pm::FdnTailParams p;
-  const int cap = pm::FdnTail<float>::capacity_for(p.board.modal_density_per_hz, fs);
-  pm::HeapArena arena(pm::FdnTail<float>::required_bytes(cap));
-  auto fdn = std::make_unique<pm::FdnTail<float>>();
+  const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
+  pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap));
+  auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
   (void)fdn->init(arena, cap, fs);
   for (auto _ : state) benchmark::DoNotOptimize(fdn->configure(p));
 }

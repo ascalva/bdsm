@@ -31,11 +31,11 @@
       }
     },
     {
-      "name": "double",
+      "name": "float",
       "inherits": "dev",
-      "displayName": "Double-precision audio path (energy audits)",
+      "displayName": "Float configuration: float in the audio path (the default is double)",
       "cacheVariables": {
-        "PM_DOUBLE": "ON",
+        "PM_FLOAT": "ON",
         "PM_BUILD_BENCH": "OFF"
       }
     },
@@ -100,7 +100,7 @@
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "release", "configurePreset": "release", "configuration": "Release", "jobs": 8 },
-    { "name": "double", "configurePreset": "double", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "float", "configurePreset": "float", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
     { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
@@ -118,13 +118,13 @@
     },
     { "name": "dev", "inherits": "base-test", "configurePreset": "dev", "configuration": "RelWithDebInfo" },
     { "name": "release", "inherits": "base-test", "configurePreset": "release", "configuration": "Release" },
-    { "name": "double", "inherits": "base-test", "configurePreset": "double", "configuration": "RelWithDebInfo" },
+    { "name": "float", "inherits": "base-test", "configurePreset": "float", "configuration": "RelWithDebInfo" },
     {
       "name": "asan",
       "inherits": "base-test",
       "configurePreset": "asan",
       "configuration": "Debug",
-      "description": "T4 runs 300 scenes here: the full 1000 take about 25 minutes under Debug ASan",
+      "description": "T4 runs 300 scenes here, in double (the audio path), and 30 in float: about 14 minutes under Debug ASan; the full 1000 would take about three times that",
       "environment": { "PM_FUZZ_SCENES": "300" }
     },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },

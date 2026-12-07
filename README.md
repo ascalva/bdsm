@@ -15,8 +15,9 @@ ctest --preset dev
 uv sync && uv run pytest
 ```
 
-Other presets: `release`, `double` (double-precision audio path for energy audits),
-`asan`, `rtsan` (needs upstream clang 20 or newer, for example
+The audio path computes in double. Other presets: `release`, `float` (the float
+configuration, `PM_FLOAT`: float in the audio path, kept compiling and tested), `asan`,
+`rtsan` (needs upstream clang 20 or newer, for example
 `CXX=/opt/homebrew/opt/llvm/bin/clang++`), `macos-universal`, `embedded-m7`
 (needs `arm-none-eabi-gcc`), and `plugins` and `plugins-rtsan` (below).
 
