@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <numbers>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -13,6 +14,7 @@
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/substep_table.hpp"
+#include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 
 namespace {
@@ -234,6 +236,117 @@ TEST_CASE("Sub-stepping: the idle path runs nothing", "[substep][idle]") {
   CHECK(g.active_steps() == active);
   CHECK(cl.substep_last_solves() == 1);
   CHECK(k.key->newton_failures() == 0);
+}
+
+// The collapsed map in float32 (ADR-0002 9.4 "Collapsed map": T1 and T6 in float32, T60 within 1%,
+// partials equal to the host-rate string's). Idle, a sub-stepped string advances each mode by A_n^K
+// (computed in double from the sub-rate coefficients, stored in double, applied to the float state).
+// One string of G2, C4, C7 and C8 at 48 kHz, K = 2, 4 and 8, on a near-rigid board (each mode
+// decays alone), against the same key at the host rate, from 0.1 s after an ff strike: per mode,
+// the decay rate from its energy over two 50 ms windows 0.5 s apart, and for the first 20 partials
+// the frequency from the unwrapped phase of (sqrt(k) q, sqrt(m) v) over 0.55 s. T1: each decay rate
+// within 1% of the design's (string_mode_decay) and of the host-rate string's, and each frequency
+// within 0.1 cent of the design's (string_mode_freq; T6 asks 0.5 cent of n f0 sqrt(1 + B n^2));
+// "equal to the host-rate string's": within 0.002 cent (1.2e-6, a few float roundings). Measured:
+// decay rates within 4.4e-5, frequencies within 0.001 cent of the design and 0.0001 cent of the
+// host rate's (the ADR's estimate, A_n^K stored in double: sigma within 0.28%).
+TEST_CASE("Sub-stepping: the collapsed map in float32 keeps T1's decay and T6's partials",
+          "[substep][idle][T1][T6]") {
+  constexpr int kWindow = 2400;
+  constexpr int kGap = 24000;
+  constexpr int kTracked = 20;  // T6: partials n <= 20
+  double worst_decay = 0.0;     // |sigma / sigma_design - 1| and |sigma / sigma_host - 1|
+  double worst_cents = 0.0;     // |cents| against the design
+  double worst_equal = 0.0;     // |cents| against the host-rate string
+  int modes = 0;
+  int partials = 0;
+  for (int note : {43, 60, 96, 108}) {
+    for (int K : {2, 4, 8}) {
+      const double fs = 48000.0;
+      pm::StringKeySpec host = top_key(note, fs, 1, 0);
+      host.board.mass_kg = 1.0e6;  // near-rigid: each mode decays alone
+      host.board.stiffness_n_m = 1.0e12;
+      pm::StringKeySpec sub = host;
+      sub.substeps = K;
+      Key<float> a = make_key<float>(host);
+      Key<float> b = make_key<float>(sub);
+      REQUIRE(a.key->strike_velocity(100.0));
+      REQUIRE(b.key->strike_velocity(100.0));
+      std::vector<float> y(4800);
+      a.key->process(y.data(), 4800);  // the contact and the hammer's return
+      b.key->process(y.data(), 4800);
+      REQUIRE(b.key->cluster().substep_group(0).last_runs() == 0);  // idle: the collapsed map
+      const pm::ModalBank<float>* banks[2] = {&a.key->string(0, 0).bank(), &b.key->string(0, 0).bank()};
+      const int N = banks[0]->modes();
+      REQUIRE(banks[1]->modes() == N);
+      const int tracked = std::min(N, kTracked);
+      const auto u = static_cast<std::size_t>(N);
+      std::vector<double> e1[2] = {std::vector<double>(u), std::vector<double>(u)};
+      std::vector<double> e2[2] = {std::vector<double>(u), std::vector<double>(u)};
+      std::vector<double> phase[2] = {std::vector<double>(u), std::vector<double>(u)};
+      std::vector<double> turned[2] = {std::vector<double>(u), std::vector<double>(u)};
+      const auto phase_of = [](const pm::ModalBank<float>& bk, int i) {
+        return std::atan2(std::sqrt(bk.mass(i)) * bk.velocity(i),
+                          std::sqrt(bk.stiffness(i)) * bk.position(i));
+      };
+      for (int side = 0; side < 2; ++side)
+        for (int i = 0; i < tracked; ++i)
+          phase[side][static_cast<std::size_t>(i)] = phase_of(*banks[side], i);
+      for (int n = 0; n < kGap + kWindow; ++n) {
+        float out = 0.0f;
+        a.key->process(&out, 1);
+        b.key->process(&out, 1);
+        for (int side = 0; side < 2; ++side) {
+          const pm::ModalBank<float>& bk = *banks[side];
+          for (int i = 0; i < N; ++i) {
+            const auto iu = static_cast<std::size_t>(i);
+            const double v = bk.velocity(i);
+            const double q = bk.position(i);
+            const double e = 0.5 * (bk.mass(i) * v * v + bk.stiffness(i) * q * q);
+            if (n < kWindow) e1[side][iu] += e;
+            if (n >= kGap) e2[side][iu] += e;
+            if (i >= tracked) continue;
+            const double p = phase_of(bk, i);
+            double dp = p - phase[side][iu];  // below pi a step: every mode is under fs / 2
+            if (dp > std::numbers::pi) dp -= 2.0 * std::numbers::pi;
+            if (dp < -std::numbers::pi) dp += 2.0 * std::numbers::pi;
+            phase[side][iu] = p;
+            turned[side][iu] += dp;
+          }
+        }
+      }
+      const pm::StringPhysics sp = pm::StringKey<float>::polarized(host, 0, 0);
+      double e_max = 0.0;
+      for (int i = 0; i < N; ++i) e_max = std::max(e_max, e1[0][static_cast<std::size_t>(i)]);
+      for (int i = 0; i < N; ++i) {
+        const auto iu = static_cast<std::size_t>(i);
+        // Modes with a node at the strike point take almost no energy: too little to measure.
+        if (!(e1[0][iu] > 1e-10 * e_max && e1[1][iu] > 1e-10 * e_max)) continue;
+        const double sigma_host = std::log(e1[0][iu] / e2[0][iu]) * fs / (2.0 * kGap);
+        const double sigma_sub = std::log(e1[1][iu] / e2[1][iu]) * fs / (2.0 * kGap);
+        const double sigma_design = pm::string_mode_decay(sp, i + 1);
+        worst_decay = std::max({worst_decay, std::fabs(sigma_sub / sigma_design - 1.0),
+                                std::fabs(sigma_sub / sigma_host - 1.0)});
+        ++modes;
+        if (i >= tracked) continue;
+        const double span = (kGap + kWindow) / fs;
+        const double f_host = std::fabs(turned[0][iu]) / (2.0 * std::numbers::pi * span);
+        const double f_sub = std::fabs(turned[1][iu]) / (2.0 * std::numbers::pi * span);
+        worst_cents =
+            std::max(worst_cents, std::fabs(1200.0 * std::log2(f_sub / pm::string_mode_freq(sp, i + 1))));
+        worst_equal = std::max(worst_equal, std::fabs(1200.0 * std::log2(f_sub / f_host)));
+        ++partials;
+      }
+    }
+  }
+  INFO(modes << " modes, " << partials << " partials: worst decay-rate error " << worst_decay << ", worst "
+             << worst_cents << " cents from the design, " << worst_equal
+             << " cents from the host-rate string");
+  CHECK(modes > 300);
+  CHECK(partials > 120);
+  CHECK(worst_decay <= 0.01);
+  CHECK(worst_cents <= 0.1);
+  CHECK(worst_equal <= 0.002);
 }
 
 // Output independent of how the host splits blocks (ADR-0002 B24), with restrikes at block
