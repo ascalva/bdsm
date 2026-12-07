@@ -10,11 +10,24 @@
 // BM_TopChordFF<float>/n/sel: the worst block (ADR-0002 6.9, Q8): n keys of the top octave (C8
 //   down to D#7, unison 3) struck ff at the start of one 128-sample block of a KeyChord on the
 //   board stand-in (227 modes and the 32 high-band elements), timed from the strikes to the end
-//   of that block; between iterations the keys settle untimed (the hammers caught). sel 0: every
-//   key at the host rate (the cost before this step); sel 1: each key at the selection table's K
-//   (substep_count at 48 kHz, e_tol 1 dB). block_share = time / 2.667 ms, the block's share of
-//   one core in real time; n = 0 is the idle chord.
+//   of that block (manual time: the reported time is the mean over the timed blocks); between
+//   timed blocks the keys settle for 8 untimed blocks (the hammers caught) while the strings ring
+//   on, so the blocks are alike but not identical. sel 0: every key at the host rate (the cost
+//   before this step); sel 1: each key at the selection table's K (substep_count at 48 kHz, e_tol
+//   1 dB). Counters: block_share = the mean block's time / 2.667 ms, its share of one core in real
+//   time; worst_block_us and worst_block_share = the slowest timed block of the run in wall-clock
+//   time (a per-block maximum: preemption by other processes included); worst_block_cpu_us = the
+//   largest CPU time of one timed block (std::clock: the process's CPU time, so time the thread
+//   was not running is left out; on Windows std::clock is wall-clock time; both maxima grow under
+//   load, when the thread can land on a slower core); block_runs_max = the most fast-side runs
+//   (all keys) in one timed block, the worst block's work without the scheduler's noise;
+//   failures = the Newton failures counted over the whole run, timed and untimed blocks (float
+//   runs that miss ADR-0001 5.4's tolerance after P_max runs count there, PROGRESS.md). n = 0 is
+//   the idle chord.
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <memory>
 
 #include <benchmark/benchmark.h>
@@ -84,22 +97,44 @@ void BM_TopChordFF(benchmark::State& state) {
     return;
   }
   float block[kChordBlock];
+  constexpr double kBlockS = kChordBlock / 48000.0;
+  double sum_s = 0.0;
+  double worst_s = 0.0;
+  std::clock_t worst_cpu = 0;
+  std::uint64_t runs_max = 0;
+  const auto runs = [&chord, &cs]() {
+    std::uint64_t r = 0;
+    for (int k = 0; k < cs.keys; ++k)
+      if (cs.key[k].substeps > 0) r += chord->group(k).runs();
+    return r;
+  };
   for (auto _ : state) {
+    const std::uint64_t r0 = runs();
+    const std::clock_t c0 = std::clock();
+    const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; k < n; ++k) chord->strike_velocity(k, 127.0);
     chord->process(block, kChordBlock);
     benchmark::DoNotOptimize(block[kChordBlock - 1]);
-    state.PauseTiming();
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    worst_cpu = std::max(worst_cpu, std::clock() - c0);
+    runs_max = std::max(runs_max, runs() - r0);
+    state.SetIterationTime(s);
+    sum_s += s;
+    worst_s = std::max(worst_s, s);
     for (int b = 0; b < 8; ++b) chord->process(block, kChordBlock);  // the hammers return and are caught
-    state.ResumeTiming();
   }
-  state.counters["block_share"] =
-      benchmark::Counter(static_cast<double>(state.iterations()) * kChordBlock / 48000.0,
-                         benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+  const double blocks = static_cast<double>(state.iterations());
+  state.counters["block_share"] = blocks > 0.0 ? sum_s / blocks / kBlockS : 0.0;
+  state.counters["worst_block_us"] = worst_s * 1e6;
+  state.counters["worst_block_share"] = worst_s / kBlockS;
+  state.counters["worst_block_cpu_us"] = 1e6 * static_cast<double>(worst_cpu) / CLOCKS_PER_SEC;
+  state.counters["block_runs_max"] = static_cast<double>(runs_max);
   state.counters["failures"] = static_cast<double>(chord->newton_failures());
 }
 BENCHMARK(BM_TopChordFF)
     ->ArgsProduct({{0, 1, 2, 3, 5, 8, 10}, {0, 1}})
     ->Unit(benchmark::kMicrosecond)
+    ->UseManualTime()
     ->MinTime(0.2);
 
 }  // namespace
