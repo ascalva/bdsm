@@ -14,8 +14,10 @@ on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in pr
 
 Branch `milestone/m3`, from `main` at f66ec78. DESIGN.md scope: 88 keys with unisons,
 dampers and pedals, a 16-segment bridge, an analytic orthotropic board stand-in, case noise,
-MIDI, and the PM Piano plugin (VST3, AU, Standalone, generic editor). Done when T9, T18 and
-the piano part of T19 pass and the plugin is tested in Live.
+MIDI, the PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step,
+the SIMD layer (scalar and NEON), and worker pools for the plugin and the renderer. Done when
+T9, T18 and the piano part of T19 pass, T21 passes, and the plugin is tested in Live (ADR-0003
+9.4, Q2; ADR-0004, approved 2026-12-07, amends the bridge and board when it is applied).
 
 **Decisions from the M0-M2 review (2026-12-01).** ADR-0001 is accepted, and its section 10
 records the answers.
@@ -71,7 +73,8 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
 `milestone/m3` merged in at fbf823b.
 
 - **The precision decision** (open question 23) is recorded in the ADR: the gate's reference
-  for double results is the double-double build; 2.1's float rows apply only to the
+  for double results is the double-double build, or compensated sums for a change that only
+  re-associates sums (2.1, 7.3); 2.1's float rows apply only to the
   non-default float configuration and to any target that keeps float (the embedded build's
   precision is a per-target choice, the precision report's 6); its float-measured times scale
   by its section 3's factors until P1 re-measures them in double; the SIMD layer targets
