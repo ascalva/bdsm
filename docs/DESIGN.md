@@ -74,7 +74,7 @@ One modal physics engine (`pm`) drives three instrument assemblies and an effect
 | Runtime structure | JSON scene graph, compiled off the audio thread into a flat execution plan, swapped in atomically |
 | Languages | Core: C++20 with no dependencies and no JUCE. Tools: Python 3.12 through pybind11 |
 | Plugin framework | JUCE 9 through CMake (9.0.6 at M3), under its AGPLv3 option: VST3, AU, Standalone. CLAP later |
-| Precision | float32 in the audio path; double for coefficient math and tests |
+| Precision | double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option (decided 2026-12-07, ADR-0003) |
 | Units | SI everywhere inside the core |
 
 ## Engine architecture
@@ -221,7 +221,7 @@ f_n = n f_0 \sqrt{1 + B n^2}, \qquad f_0 = \frac{1}{2L}\sqrt{\frac{T}{\mu}}, \qq
 - Each string's bridge end is a Craig-Bampton boundary port on the nearest of 16 segments across the treble and bass bridges. Strings on a segment share its velocity.
 - Per sample, the strings on each segment are eliminated analytically, leaving a 32 x 32 system, two axes (vertical and horizontal) per segment; 35 with rim rows, which wait for the board-case coupling at M10. Its inverse is kept current by rank-one updates, one per changed row, when tensions or dampers change: at control rate, and at the note-on sample for a key's damper lift (ADR-0002, 3.7 and B5), so tension automation never needs a recompile.
 - Soundboard: orthotropic plate modes from the FEM tool. Spruce defaults: E along the grain about 11 GPa, across about 0.8 GPa, density about 430 kg/m^3, thickness about 9 mm, ribs across the grain, loss factor 0.01-0.03. Keep every mode up to the top of the audio band (0.45 fs; a few thousand at 48 kHz, as many as the board's modal density gives), each coupled to the bridge segments and radiating to the mics (decided 2026-12-06).
-- Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0003.
+- Above about 1.5 kHz the modes overlap (each mode's bandwidth exceeds the spacing to the next), but every one is still carried as a mode: the board's own modes, not a statistical stand-in, load the bridge and radiate, so the high band keeps the board's real spatial coupling. Decided 2026-12-06, replacing ADR-0002 question 6's high-band elements and feedback delay network; the design and its cost are in ADR-0004.
 - Wood type: precomputed tables per material (Sitka spruce, European spruce, maple, mahogany, aluminum, glass, carbon fiber) and a morph control that interpolates neighboring tables.
 
 **Case and action noise**
@@ -520,9 +520,9 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 **Formats**
 
-- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; float32 arrays) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
+- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; arrays in the audio path's precision) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
 - Scenes and presets: JSON validated by JSON Schema, referencing tables by hash.
-- Determinism: seeded RNG per instance; renders are bit-identical on the same platform and compiler.
+- Determinism: seeded RNG per instance; renders are bit-identical on the same platform (architecture, OS math library version, compiler and flags), for any thread count and any block size (ADR-0003).
 
 ## Performance budget and real-time rules
 
@@ -538,12 +538,12 @@ The piano sets the budget: about 18.3k string modes plus 300 board and case mode
 
 **Rules**
 
-- No allocation, locks, syscalls, logging or file I/O on the audio thread. All memory comes from an arena sized when the plan compiles.
-- Mark process functions `[[clang::nonblocking]]`; CI runs RealtimeSanitizer.
-- Struct-of-arrays layout, float32, contiguous mode coefficients; skip sleeping resonators.
-- SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends. No third-party SIMD dependency in the core.
-- Flush denormals to zero on every platform (MXCSR, FPCR, FPSCR).
-- Threading: the piano runs single-threaded, because its coupling is per sample. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes.
+- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
+- Mark process functions `[[clang::nonblocking]]` and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread.
+- Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators.
+- SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends, chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003). No third-party SIMD dependency in the core.
+- Flush denormals to zero on every platform and on every thread that runs audio work: participants load the audio thread's control register at each job and restore their own at its end.
+- Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread.
 - HQ mode: 2x internal rate for offline bounces and contact-heavy scenes.
 
 **Embedded (Cortex-M7, for example Daisy Seed at 480 MHz)**
@@ -561,7 +561,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T2 | Energy conservation | lossless network, no input: relative energy drift below 1e-7 over 10 s (double build) |
 | T3 | Energy balance with contacts | per-sample balance error below 1e-9 relative (double build); zero Newton non-convergences |
 | T4 | Stability fuzz | 10k random scenes, 1 s each: no NaN or Inf, energy bounded by input |
-| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean |
+| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean, workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker |
 | T6 | String partials | uncoupled string: partials within 0.5 cent of n f0 sqrt(1 + B n^2) for n up to 20 |
 | T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
 | T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
@@ -577,6 +577,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T18 | Plugin validation | pluginval strictness 8 in CI (10 before release); auval on macOS |
 | T19 | Performance | benchmarks within the budgets; regressions above 15% fail the strict benchmark job on the reference machine (`scripts/ci_local.sh bench` with `PM_BENCH_STRICT=1`); hosted CI reports them |
 | T20 | Golden renders | feature vectors of reference scenes stay within tolerance across commits |
+| T21 | Thread-count invariance | renders, final states, audits and the per-sample double intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends |
 
 ## Milestones
 
@@ -587,7 +588,7 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M0 Scaffold | repo, CMake presets, CI matrix (macOS arm64 and x86\_64, Windows MSVC, Linux clang and gcc), formatting and linting, sanitizer and RealtimeSanitizer jobs, Cortex-M7 compile job, uv environment, empty pybind11 module, render CLI skeleton, Catch2, pytest and Google Benchmark wired | all CI jobs green; `pmrender` writes a silent WAV; ADR-0001 merged |
 | M1 Modal core | ModalBank (pole-matched bilinear), Port (flow\_free, Y0, apply, energy), rigid and spring-damper junctions, Craig-Bampton boundary port, energy audit harness, sleep and wake | T1, T2, T4, T5 pass; modes per sample per core published in PROGRESS.md |
 | M2 Contact and first string | Hunt-Crossley contact (discrete gradient plus Newton), hammer exciter, stiff string with two polarizations, one bridge segment on a lumped board, telemetry taps, analysis tools | T3, T6, T7 pass, and T8 on a single string; velocity-ladder renders and spectrograms in artifacts/ |
-| M3 Piano v0 | 88 keys with unisons, dampers and pedals, 16-segment bridge, analytic orthotropic board stand-in, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor) | T9, T18 and the piano part of T19 pass; tested in Live |
+| M3 Piano v0 | 88 keys with unisons, dampers and pedals, 16-segment bridge, analytic orthotropic board stand-in, case noise, MIDI, PM Piano plugin (VST3, AU, Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer | T9, T18 and the piano part of T19 pass; T21 passes; tested in Live |
 | M4 Control | parameter tiers, control-rate recompute, plan compiler and swap, modulation matrix, host parameters, tuning, piano-string tension modulation | T10 passes; tension automation in Live without clicks |
 | M5 Resonator mode | piano injection modes, PM Resonator FX target, input conditioning and safety | T11 passes; Live sidechain and MIDI routing verified |
 | M6 Preparations | fixed, rattle, buzz, between-unison, damping patch | T12 passes |
@@ -595,7 +596,7 @@ Build bottom-up and stop for review after every milestone. The first Claude Code
 | M8 Cymbal spike | nonlinear modal core and high-frequency wash, compared blind against the fallback | T16 passes, or an ADR keeps the fallback |
 | M9 Winds | transfer-matrix bores and vector fitting, reed, lip and jet exciters, breath control, legato, voice pool, organ, brass spike, PM Winds target | T17 passes |
 | M10 Materials and calibration | FEM tables for soundboard, shells, cymbals and bars; lid and mic radiation; calibration pipeline; phantom partials | calibrated piano meets the targets its ADR sets |
-| M11 Ship | SIMD backends, threading, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
+| M11 Ship | x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, Windows real-time work queues, CLAP host pools, HQ mode, WebView UI, presets, code signing and notarization | budgets met; release checklist complete |
 
 ## Repo layout, conventions and CI
 
@@ -630,7 +631,7 @@ pm-engine/
 
 - C++20, clang-format with the repo config, clang-tidy, namespace `pm`.
 - SI units with suffixes in names: `freq_hz`, `tension_n`, `mass_kg`, `pos_m`.
-- float in the audio path, double for coefficient math and tests, and a `PM_DOUBLE` build for energy audits.
+- double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option.
 - No virtual calls or `std::function` in per-sample loops; dispatch is resolved when the plan compiles.
 - No exceptions or RTTI in the core; plan compilation returns status values.
 - Every resonator, exciter and junction ships with energy or power reporting, unit tests and a benchmark.
@@ -639,7 +640,7 @@ pm-engine/
 **CI (GitHub Actions)**
 
 - Build and test matrix: macOS universal, Windows MSVC, Linux clang and gcc, with ccache.
-- Jobs: ASan and UBSan tests, RealtimeSanitizer tests, double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner: the reference machine through `scripts/ci_local.sh` until a stable hosted runner exists; hosted runners report only), golden-feature regression.
+- Jobs: ASan and UBSan tests, RealtimeSanitizer tests, ThreadSanitizer tests of the parallel step (at most 4 threads), double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner: the reference machine through `scripts/ci_local.sh` until a stable hosted runner exists; hosted runners report only), golden-feature regression.
 - Build artifacts: plugin binaries and renders of the reference scenes.
 
 ## Risks and research spikes
@@ -721,7 +722,8 @@ docs/adr/NNNN-title.md that I approve.
 ## Core rules (core/)
 - C++20, no dependencies, no JUCE, no exceptions or RTTI, no allocation after plan compile.
 - Audio path: no locks, syscalls, logging or I/O. Mark process functions [[clang::nonblocking]].
-- SI units with suffixes (freq_hz, mass_kg). float in the audio path, double for coefficients.
+- SI units with suffixes (freq_hz, mass_kg). double in the audio path and for coefficients
+  (decided 2026-12-07; it replaces "float in the audio path", and ADR-0003 carries the DESIGN.md text).
 - Store mode state as physical (q, q_dot), never as direct-form filter memories.
 - No unit delays inside a cluster.
 - Every resonator, exciter and junction: energy or power reporting, unit tests, a benchmark.
