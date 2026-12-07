@@ -12,9 +12,11 @@
   (1.4, 6.10). A second check of the fourth round's fixes found 2 more here (both minor), both
   fixed (13.11): the gate's reference in a double build keeps compensated sums for A (5.3,
   Q3), and working sets and the L2 are given in MiB, weights and bandwidths in decimal MB and
-  GB/s. Nothing here is built. It carries out ADR-0002
-  question 6 as you decided it on 2026-12-06 and depends on ADR-0003 (proposed). Section 12
-  lists what needs your answer (Q1-Q10); approving the ADR accepts everything else.
+  GB/s. A third check of those fixes found 1 more here (minor), fixed (13.12): the strings'
+  stream (765 KiB), the participants' shares and the L1 (128 KiB) are binary sizes, now in KiB,
+  KB being decimal here, as in 3's and 6.7's tables. Nothing here is built. It carries out
+  ADR-0002 question 6 as you decided it on 2026-12-06 and depends on ADR-0003 (proposed).
+  Section 12 lists what needs your answer (Q1-Q10); approving the ADR accepts everything else.
 - Date: 2026-12-07
 - Scope: the board's modes up to 0.45 fs (plate theory, counts, truncation, wet modes); the
   bridge and the ports through which the strings load the board; the bilinear rule's warping
@@ -44,10 +46,11 @@
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time rules",
   "Tools", "Milestones"), ADR-0001 and ADR-0002 as accepted, and ADR-0003 as proposed, with your
   answers of 2026-12-07 to its questions 1-11. References to ADR-0003 are to branch `adr/0003`
-  at 999a7db, which records those answers, the accuracy gate (its 2.1, with its measurement
+  at 6d17f32, which records those answers, the accuracy gate (its 2.1, with its measurement
   rule as revised in the joint review's second round and its reference as revised in the
   third) and its new section 15 and question 12 (its requirement 9 as revised in the fourth
-  round and in that round's second check, its requirement 7's working sets in MiB);
+  round and in that round's second check, its requirement 7's working sets in MiB and the
+  strings' stream in KiB);
   its sections 1-15 keep the numbers they had at 0d77ff0, and sections 1-14 those they had at
   44f3603.
 - Base: branch `adr/0004` from `milestone/m3` at 0306050. The studies used d86da9d (the first
@@ -98,14 +101,19 @@
   cluster), 4 efficiency cores, 32 GB. Apple clang 21,
   `-O3 -DNDEBUG -ffp-contract=off -fno-exceptions -fno-rtti`. At 48 kHz a sample is 20.83 µs
   ("a period"), a 128-sample block 2.667 ms.
-- **Units.** A working set, each part of one and the L2 are in MiB (2^20 bytes), as the
-  evidence files count them ("MB = 2^20 bytes": `bridge/cost/out/memory.txt`,
-  `finish/out/derived.txt` 3., `artifacts/precision/cost/board/out/memory_fd.txt`); one
-  cluster's L2 is 16 MiB (16,777,216 bytes, `hw.perflevel0.l2cachesize`). Weights per sample,
-  the bytes the board streams per sample or per pass (6.7's first table), stored tables and
-  bandwidths are decimal, in MB, GB and GB/s (`finish/out/derived.txt` 8.;
-  `artifacts/precision/fix1/out/board/board_tables.txt`: "6335 KiB = 6.5 MB"). DESIGN.md
-  L537's "1 MB" is DESIGN's own text.
+- **Units.** Binary sizes are written KiB (2^10 bytes) and MiB (2^20 bytes); KB, MB and GB are
+  decimal. A working set and each part of one are binary, as the evidence files count them
+  ("MB = 2^20 bytes": `bridge/cost/out/memory.txt`, `finish/out/derived.txt` 3.,
+  `artifacts/precision/cost/board/out/memory_fd.txt`): in MiB, and in KiB for the strings'
+  stream, 765 KiB per sample in float (ADR-0003 6.1: 19,584 padded slots × 40 bytes = 783,360
+  bytes, `artifacts/m3-parallel/simd/results/padding.txt`, which prints it as "765 KB"; 0.75
+  MiB in the working sets), and for a participant's share (6.2, 6.6). The caches are binary
+  too: one cluster's L2 is 16 MiB (16,777,216 bytes, `hw.perflevel0.l2cachesize`) and a
+  performance core's L1 128 KiB (131,072 bytes, `hw.perflevel0.l1dcachesize`). Weights per
+  sample (3's table), the bytes the board streams per sample or per pass (6.7's first table),
+  the bytes copied per sample (7), stored tables and bandwidths are decimal, in KB, MB, GB and
+  GB/s (`finish/out/derived.txt` 8.; `artifacts/precision/fix1/out/board/board_tables.txt`:
+  "6335 KiB = 6.5 MB"). DESIGN.md L537's "1 MB" is DESIGN's own text.
 - **Load.** Other agents built and benchmarked throughout. The revision's runs saw a 1-minute
   load of 7.6 to 50, the cost study's 10.6 to 30 (its 32-port kernel ran 20-25% slower than the
   study's at load 4.4-6.8), the physics study's 7 to 38; `fix2/`, `fix3/` and `check4/` ran
@@ -1936,8 +1944,9 @@ Worst block (median over rounds, share of the 2667 µs block) and CPU (median):
   re-run), so double mics cost nothing net here (the draft's A also stored two extra copies per
   chunk).
 - **3 to 4 participants** is close to linear, 3-4% short of it (A 6.04 to 4.68, B 5.48 to
-  4.27 µs, minima). At 4 participants each one's weights (110 KB) fit its 128 KB L1, but its
-  whole share (about 158 KB with the state, coefficients and mic rows) does not: the draft's
+  4.27 µs, minima). At 4 participants each one's weights (about 107 KiB, a quarter of 3's
+  439 KB) fit its 128 KiB L1, but its whole share (about 154 KiB with the state, coefficients
+  and mic rows; `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3) does not: the draft's
   "better than linear" claim is withdrawn.
 - **Tails.** In several rounds at 4-8 participants one block took tens to hundreds of
   milliseconds (the largest 1.07 s, `L0c` at 8): a descheduled participant under the other
@@ -2000,7 +2009,7 @@ load 28-35, minima of 7 and 11 rounds); the study's engine table gives the same 
 
 ### 6.4 With the strings' memory traffic
 
-A string-like streaming kernel over 765 KB in total (the piano's string working set, ADR-0003
+A string-like streaming kernel over 765 KiB in total (the piano's string working set, ADR-0003
 6.1), split across the participants, runs as a second fork-join per sample. The stream alone and
 each board with the stream alternate within every round (`revise/out/cost_stream_48000.txt`,
 load 7.6-29, 3 rounds; the draft's runs were separate, at different loads):
@@ -2101,7 +2110,7 @@ frequencies spread below 0.45 fs). 32 ports; µs per sample, min / max of two ro
   at 8. A full Mindlin set to 0.45 fs at 96 kHz does not run in real time on this machine; it
   renders offline while the optimization work on it goes on, not deferred.
 - Where the time goes: the kernel streams about 184 bytes per mode per sample (6.7); at 9265
-  modes and more the per-participant shares leave the L1 (about 420 KB each at 4 participants),
+  modes and more the per-participant shares leave the L1 (about 416 KiB each at 4 participants),
   but, unlike the strings' kernel, which ADR-0003 6.1 found bound by the L2's bandwidth, the
   board's is not: A at 4 participants takes 1.37 ns per mode at 3433 modes, 1.15 at 9265 and
   1.09 at 19 436, moving 134-169 GB/s, 0.49-0.65 of the 262-272 GB/s one cluster's L2 delivers
@@ -2130,7 +2139,7 @@ streamed per sample (decimal: modes times 184 bytes):
 | What | Kirchhoff 44.1 kHz | Kirchhoff 48 kHz | Kirchhoff 96 kHz | Mindlin 44.1 kHz | Mindlin 48 kHz | bare 48 kHz | Mindlin 96 kHz | bare 96 kHz |
 | A, per sample | 580 KB | 632 KB | 1.27 MB | 1.48 MB | 1.70 MB | 3.58 MB | 6.37 MB | 13.7 MB |
 
-With the strings' 765 KB (ADR-0003 6.1, 48 kHz) the per-sample working set at 32 ports is about
+With the strings' 765 KiB (ADR-0003 6.1, 48 kHz) the per-sample working set at 32 ports is about
 1.4 MiB at 48 kHz with the Kirchhoff count, 2.5 MiB with Mindlin's smeared count and 4.3 MiB
 with the bare one; DESIGN.md L537 says "1 MB or less (fits in L2)". The M2 Pro's L2 is 16 MiB
 per 4-core cluster. At 96 kHz the strings' share also grows (not measured).
@@ -2250,7 +2259,7 @@ rows, the estimate of 5.2 (up to about twice A's time; `adr0004/out/derived_adr0
 | Board alone, O (end flows as B'; next free flow from $Y_b$) | 12.9 / 4.5 / 4.0 | 56.0 / 16.0 / 14.0 | 230.7 / 49.4 / 35.0 | the same |
 | Board alone, 5.1's B: B' plus one $H\times H$ product for $f_\text{free} + Y_0e$ (estimate: B' plus the host strips' time) | 6.2's kernel: 12.3 / 4.3 / 3.7 | 66.9 / 19.2 / 14.9 | 191.6 / 54.2-55.9 / 35.5-35.8 | the same; `check3/out/derived3.txt`, 4. |
 | A at 4: worst block, median over rounds (share of 2667 µs); in the fastest round; CPU | 1671 µs (63%); 694 µs (26%); 1.08 cores | 4214 µs (158%); 2652 µs (99%); 1.47 | 9356 µs (351%); 7335 µs (275%); 1.39 | the same |
-| A with the 765 KB string stream, at 4 (the stream alone 3.5) | 9.0 | 23.9 | 56.1 | the same |
+| A with the 765 KiB string stream, at 4 (the stream alone 3.5) | 9.0 | 23.9 | 56.1 | the same |
 | Host $\delta_0$: engine's column form / row strips / strips at 4 (p50) / at 8 (p50) | 0.19 / 0.09 / 0.12 / 0.46 | 4.74 / 3.55 / 0.88 / 1.62 | 32.9 / 26.6 / 9.1 / 5.8 | the same |
 | Host strips at 4 / at 8, mean per sample (minimum; median over rounds) | 0.19 (0.47) / 0.50 (3.43) | 0.93 (2.06) / 1.65 (5.36) | 10.8 (13.6) / 6.1 (9.7) | the same |
 | 96 kHz (6898 modes, period 10.42 µs): board alone at 4, L0 / A / O | 6.2's 11.9 / 9.3 / 8.0 | up to about 75 (estimate) / 37.3 / 27.2 | up to about 216 (estimate) / 108.2 / 84.0 | the same; `adr0004/out/derived_adr0004.txt`, 1. |
@@ -3012,7 +3021,7 @@ strings' (Q9).
      budget replacement and sends it here, so no ADR-0003 text changes with it.
    - Decision: approve (recommended), or say what to change (for example a limit kept as a target
      for the optimization work; under your decision of 2026-12-06 no limit simplifies the model).
-   - Why it matters: no form of the full board meets 1 MB: with the strings' 765 KB at 48 kHz it
+   - Why it matters: no form of the full board meets 1 MB: with the strings' 765 KiB at 48 kHz it
      is about 1.4 MiB at 32 ports, 9.1-9.2 MiB with per-string ports and 19.9 MiB with per-string
      ports and Mindlin's count, more than one cluster's 16 MiB L2; at 96 kHz 2.0 MiB at 32 ports
      and 15.5 MiB per string with the Kirchhoff count, 67 MiB per string with Mindlin's (6.7). The
@@ -3204,11 +3213,12 @@ DESIGN.md text if you approve (the lines at 0306050 and bd14aaf):
 
 Closed: the physics roadmap's numbers. Its fix round 3 quoted earlier numbers of this design;
 its revision 5 (2026-12-07; now `artifacts/physics-roadmap/physics-roadmap_v5.md`) took this
-ADR's, and its revisions 6 to 11 (`physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`,
-`physics-roadmap_v8.md`, `physics-roadmap_v9.md`, `physics-roadmap_v10.md` and
-`physics-roadmap.md`, all 2026-12-07; revisions 9 to 11 changed no number this ADR quotes,
-revision 11 only the unit of the working sets, now MiB as here) keep them: today's segments at
-0.71-0.96 and the bare board's landing points at 0.32-0.41 of the
+ADR's, and its revisions 6 to 12 (`physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md`,
+`physics-roadmap_v8.md`, `physics-roadmap_v9.md`, `physics-roadmap_v10.md`,
+`physics-roadmap_v11.md` and `physics-roadmap.md`, all 2026-12-07; revisions 9 to 12 changed no
+number this ADR quotes, revision 11 only the unit of the working sets, now MiB as here, and
+revision 12 that of the strings' stream and the L1, now KiB as here) keep them: today's
+segments at 0.71-0.96 and the bare board's landing points at 0.32-0.41 of the
 bridge's predictions, per key 0.96-1.04 (B) and 0.93-1.07 (A) with weak modes within about ±4 dB
 (its 4.1, 13), 34 763 Mindlin modes at 96 kHz (34 641 only as the cost runs' count), and
 per-string scenes with the residual term, L0's estimate and the in-plane modes (its 8.8,
@@ -3538,6 +3548,28 @@ gives the working sets in MiB), and section 12's closed item cites the roadmap's
 ADR quotes. Tests at this revision: `ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and
 2 skipped.
 
+### 13.12 The fourth round's fixes, checked a third time (2026-12-07)
+
+A third check read the fixes again: the physics roadmap's revision 11, this ADR at 9281e67,
+ADR-0003 and the precision report. It raised five issues (all minor; numbered below in the
+order it gave them; no file holds them, and the roadmap's section 13 records them all). One
+concerns this ADR, and it is fixed. Nothing new was measured: the fix re-reads
+`artifacts/m3-parallel/simd/results/padding.txt`, `bridge/cost/py/memory.py` and
+`artifacts/precision/cost/board/src/memory_fd.py`,
+`artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3 and `hw.perflevel0.l1dcachesize`.
+
+| # | Severity | Issue | Fix | Where |
+| --- | --- | --- | --- | --- |
+| 2 | minor (every document's) | The units bullet put each part of a working set in MiB, yet "KB" meant two units: the strings' 765 KB is 765 KiB (19,584 slots × 40 bytes = 783,360 bytes; the memory models count 765 × 1,024 bytes, 0.75 MiB) and the L1's 128 KB is 131,072 bytes, while 6.7's first table, labelled decimal, gives 580 and 632 KB two lines before "the strings' 765 KB", and 6.2's shares, 110 and 158 KB, are decimal beside a binary L1 (`jr3_numbers.txt` §3 gives the second as 154 KiB) | The units bullet: binary sizes in KiB and MiB, KB, MB and GB decimal; the strings' stream, a participant's share and the L1 in KiB, the weights (3's table), the bytes streamed (6.7's first table) and copied (7) in decimal KB. 6.2: each participant's weights about 107 KiB, a quarter of 3's 439 KB, and its whole share about 154 KiB, against a 128 KiB L1; 6.6: about 416 KiB each at 9,265 modes (`jr3_numbers.txt` §3), where it said "about 420 KB"; 6.4, 6.7, 6.10 and Q7: the strings' 765 KiB. No size changed | header, 6.2, 6.4, 6.6, 6.7, 6.10, 12 (Q7) |
+
+Also brought in line: the header cites ADR-0003 at 6d17f32 (its fixes for the same check: the
+same units, and its 15.1's account of which roadmap revisions re-cited it), and section 12's
+closed item cites the roadmap's revision 12 (`physics-roadmap.md`; revision 11 is
+`physics-roadmap_v11.md`), which changed no number this ADR quotes; the appendix's rows for
+13.10 and 13.11 point to `physics-roadmap_v10.md` and `physics-roadmap_v11.md`, where revisions
+10 and 11 now are. Tests at this revision:
+`ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and 2 skipped.
+
 ---
 
 ## Appendix: evidence by section
@@ -3576,5 +3608,6 @@ when their steps are built.
 | §13.7 | ADR-0003 at d53ed75 (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 (now `physics-roadmap_v5.md`) |
 | §13.8 | ADR-0003 at 0d77ff0 (2.1, 1.4, Q12 and 15.4); the physics roadmap's revisions 5 to 7 and the files of §§3 and 9 above; `finish/out/derived.txt` (8.); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
 | §13.9 | `artifacts/m3-parallel/JOINT_REVIEW_R3.json`; `artifacts/m3-parallel/joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§1 the strings' top kept modes on every key; §2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `artifacts/physics-roadmap/strings/scripts/piano_keys.py` (the key table); `artifacts/physics-roadmap/physics-roadmap_pre-r4.md` (revision 7: 3.2 and Q2, the wet stand-in's loss); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1; `artifacts/precision/precision-report.md` (1, 2.3, 3 and 5), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt`, `check2/out/board/board_tables.txt`; `bridge/cost/out/memory.txt`, `tables.txt`; `revise/out/cost_main_48000.txt`, `cost_mindlin_*.txt`; `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`); ADR-0003 at adc4f93 (2.1, 3, 7.3) |
-| §13.10 | `artifacts/m3-parallel/JOINT_REVIEW_R4.json`; `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double: per string 16.04 MiB on the bare stand-in and 16.45 with bound A's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants by sub-block sizing; `board_runs_stream.txt`, with the string-like stream); `bridge/cost/out/memory.txt` (the host matrix, 1.67 MiB, double in both builds); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` and `physics-roadmap.md` (3.2, 4.1, 7, 8.8, 13, Q2, Q5(d)); ADR-0003 at 84ca03a (6.1, 6.7; its requirement 9) |
-| §13.11 | ADR-0003 2.1 and 7.3 at 999a7db (the gate's references: compensated sums for a change that only re-associates sums); `bridge/cost/out/memory.txt` and `finish/out/derived.txt` 3. ("MB = 2^20 bytes"; the host matrix 1.67 MiB at 468 rows) and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, with the host and the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes); `artifacts/physics-roadmap/physics-roadmap.md` (revision 11) against `physics-roadmap_v10.md` |
+| §13.10 | `artifacts/m3-parallel/JOINT_REVIEW_R4.json`; `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double: per string 16.04 MiB on the bare stand-in and 16.45 with bound A's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants by sub-block sizing; `board_runs_stream.txt`, with the string-like stream); `bridge/cost/out/memory.txt` (the host matrix, 1.67 MiB, double in both builds); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (revision 10; 3.2, 4.1, 7, 8.8, 13, Q2, Q5(d)); ADR-0003 at 84ca03a (6.1, 6.7; its requirement 9) |
+| §13.11 | ADR-0003 2.1 and 7.3 at 999a7db (the gate's references: compensated sums for a change that only re-associates sums); `bridge/cost/out/memory.txt` and `finish/out/derived.txt` 3. ("MB = 2^20 bytes"; the host matrix 1.67 MiB at 468 rows) and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, with the host and the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes); `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` |
+| §13.12 | `artifacts/m3-parallel/simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3 (at 32 rows, 154 and 416 KiB per participant at 4 participants, 3,433 and 9,265 modes); 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); ADR-0003 at 6d17f32; `artifacts/physics-roadmap/physics-roadmap.md` (revision 12) against `physics-roadmap_v11.md` |
