@@ -56,7 +56,8 @@
 // the record's port (CBString::dashpot_free taking it) and the effort's sum skipping the record's
 // port (in the cluster or in the kernel) passed every case. The case now checks each dashpot term
 // on the synced port at every step: those mutants fail it at all 200 steps after the move, as do
-// the free terms' start flow or Y0 row and the effort's Y0 row taken at the record's port.
+// the free terms' bank start flow or Y0 row and the effort's Y0 row taken at the record's port
+// (not f0's psi_d: the strings are unattached, v_b = 0).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -550,10 +551,12 @@ void moved_and_engaged_outside_prepare(Storage storage) {
   //   - the audit, at the steps SplitRig::step audits: the damper dissipation is the record's
   //     T c fbar^2 with the end flow at port 1 (CBString::dashpot_dissipation(record, T,
   //     flow_end(1)); string 0 is the only one engaged in the view).
-  // A dashpot term that reads the record's port (the free terms' port, start flow or Y0 row; the
-  // effort's slot, Y0 row or sum's skip index, in the cluster or in the kernel) fails its check
-  // at each of the 200 steps after the move; the audit's end flow there (which would mix two
-  // ports' flows in fbar) fails at each audited one. Every value stays finite.
+  // A dashpot term that reads the record's port (the free terms' port, the bank's start flow
+  // there or Y0 row; the effort's slot, Y0 row or sum's skip index, in the cluster or in the
+  // kernel) fails its check at each of the 200 steps after the move; the audit's end flow there
+  // (which would mix two ports' flows in fbar) fails at each audited one. Every value stays
+  // finite. Not checked: f0's constraint-mode part psi_d v_b, zero on an unattached string, so a
+  // psi_d taken at the record's port passes.
   SplitRig<T> x(storage);
   int f0_off = 0, s_off = 0, ftilde_off = 0, effort_off = 0;
   int audited = 0, mismatched = 0, zero = 0, not_finite = 0;
