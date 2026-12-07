@@ -47,17 +47,21 @@
   (`artifacts/physics-roadmap/`, reviewed; not an ADR). ADRs the roadmap proposes for later
   are named here by topic (for example the air ADR), not by number; the roadmap lists them as
   proposals numbered from 0005.
-- Base: branch `adr/0003` from `milestone/m3` at 0bbec57, with `milestone/m3` at 0306050
-  merged in on 2026-12-07. The measurements used 0bbec57, `m3/dampers-cost` at 67c6fc9, and
-  their merge. During the work `milestone/m3` moved to d86da9d (cb5d1b6 merged
-  `m3/dampers-cost`), and later to 0306050, which changed only DESIGN.md, PROGRESS.md and one
-  row of ADR-0002's answer table. `core/` and `bench/` are byte-identical in the measured
-  merge, d86da9d and 0306050, so "today" below means that code. Every DESIGN.md line cited
-  here was checked at 0306050: none moved; L465 and L529 now count 18.3k string modes (they
-  said 12k), and L223-L224 carry the full board (decided 2026-12-06), whose design is
-  ADR-0004's. ADR-0002's step A6 (top-octave sub-stepping) is built on `m3/substep` (6358b7c,
-  from 2400ccf, before the dampers' speedup) and waits for your review; its numbers below are
-  from its PROGRESS.md entry on that branch.
+- Base: branch `adr/0003` from `milestone/m3` at 0bbec57, with `milestone/m3` merged in on
+  2026-12-07, at 0306050 and then at bd14aaf. The measurements used 0bbec57, `m3/dampers-cost`
+  at 67c6fc9, and their merge. During the work `milestone/m3` moved to d86da9d (cb5d1b6 merged
+  `m3/dampers-cost`), then to 0306050, which changed only DESIGN.md, PROGRESS.md and one row of
+  ADR-0002's answer table. `core/` and `bench/` are byte-identical in the measured merge,
+  d86da9d and 0306050, so "today" below means that code. At bd14aaf, fc9d172 merged the
+  dampers' cleanup: the same bits (192 of 192 and 120 of 120 strict digests equal to
+  d86da9d's), with the typical scene 1-2% faster (21.56 / 22.03 µs against d86da9d's 21.99 /
+  22.58, 10 interleaved rounds at load 3.5-4.3) and the other benchmarks the same within the
+  noise (PROGRESS.md). Every DESIGN.md line cited here was checked at bd14aaf, where DESIGN.md
+  is 0306050's: none moved; L465 and L529 now count 18.3k string modes (they said 12k), and
+  L223-L224 carry the full board (decided 2026-12-06), whose design is ADR-0004's.
+  ADR-0002's step A6 (top-octave sub-stepping) is built on `m3/substep` (6358b7c, from
+  2400ccf, before the dampers' speedup) and waits for your review; its numbers below are from
+  its PROGRESS.md entry on that branch.
 - Evidence: in `artifacts/m3-parallel/` (gitignored, so local to the machine that ran it),
   cited by subfolder: five studies, `profile/` (where the time goes, the serial fraction,
   Amdahl), `threads/` (a parallel prototype of today's cluster step, synchronization and
@@ -1609,9 +1613,9 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
 - **One exception on the audio thread (Q3, granted on 2026-12-07):** once per block, and
   only if a worker is parked, `begin_block()` wakes the parked workers with one call
   (`notify_all` on the pool's atomic word: `__ulock_wake` on macOS, `WakeByAddressAll` on
-  Windows, `FUTEX_WAKE` on Linux), outside the per-sample region. Cost with 3 workers: 0.8-3.8 µs per block at the
-  median depending on load, p99 5.8-12.5 µs and max 9.3-16.0 µs at load 2.6-3.0; 8.5-9.6 µs
-  with 7 (3.7).
+  Windows, `FUTEX_WAKE` on Linux), outside the per-sample region. Cost with 3 workers:
+  0.8-3.8 µs per block at the median depending on load, p99 5.8-12.5 µs and max 9.3-16.0 µs
+  at load 2.6-3.0; 8.5-9.6 µs with 7 (3.7).
 - **Per-thread criteria:** the audio thread makes at most one wake per block, outside the
   per-sample region; each worker makes at most one park per block, plus with VST3 on macOS
   the driver's interval start and finish; nothing inside a per-sample region on any thread.
@@ -1957,8 +1961,9 @@ with the Level-1 forms A and B that may follow it through the gate; its CPU over
 alone was +1.36 cores with L0 (plus 0.4-0.7 for `radiate` on its trailing participant),
 +0.98 with A and +0.88 with B (`full-board/revise/out/cost_stream_48000.txt`, load 7.6-29).
 Added to the typical scene's 1.8 cores today, that is about 2.7 cores (B) to 3.9 (L0 with
-`radiate`) in all, an estimate (`full-board/fix2/out/derived2.txt`, 8.). The typical scene's own worst block with the
-full board is A8's to measure; section 10 gives its estimated mean time.
+`radiate`) in all, an estimate (`full-board/fix2/out/derived2.txt`, 8.). The typical
+scene's own worst block with the full board is A8's to measure; section 10 gives its
+estimated mean time.
 
 **Under your decisions of 2026-12-06 (PROGRESS.md open question 22).** The budgets' values
 are targets for the optimization work, which is never deferred; they are never a reason to
@@ -2046,9 +2051,10 @@ M11: it continues in the milestones between (open question 22).
 
 ### 9.4 DESIGN.md text (replacements)
 
-You approved these texts with Q2, Q3 and Q4 on 2026-12-07; they go into DESIGN.md in one
-commit when the ADR is accepted, with Q12's clause in L546 if you accept Q12. The lines are
-those of DESIGN.md at 0306050.
+On 2026-12-07 you approved the texts that Q2 (L546, L590, L598, with T21 in M3's definition
+of done), Q3 (L541, L542) and Q4 (L529-537) name; the rest are settled when the ADR is
+accepted. All go into DESIGN.md in one commit at acceptance, with Q12's clause in L546 if you
+accept Q12. The lines are those of DESIGN.md at bd14aaf (the same as at 0306050).
 
 | Line | Today | Proposed |
 | --- | --- | --- |
@@ -2587,16 +2593,21 @@ interval.
 the full board's evidence and the physics roadmap's, both reviewed (header), and it changes
 no proposal of sections 2-9 except as your answers and the full board require.
 
-- `milestone/m3` at 0306050 merged in, with no conflict. Every DESIGN.md line cited here was
-  checked at 0306050: none moved; L465 and L529 count 18.3k string modes now, and L223-L224
-  carry the full board. The code this ADR names (`Cluster::step<false>`, `free_run`,
-  `hybrid_terms`, `free_pass`, `TwoAxisBridge::hammer_row`, `joint_residual`,
-  `contact_increment`, `column_update`, `host_free_phase`, `row_dot`, `kCacheLine`,
-  `DenormalGuard`, `PM_LANES_AS_LOOP`, `fp.hpp`'s comment on `fpv5-sp-d16`, the M7
-  toolchain's `-mfpu=fpv5-d16`, `engine.hpp`'s `render()`) is where it was: `core/` and
-  `bench/` are byte-identical to d86da9d. A6's symbols (`KeyChord`, `SubstepGroup`,
-  `add_substep_string`, `BM_TopChordFF`) are on `m3/substep`, not merged; A5's
-  `BM_PianoChordFF` and P1's `ReferenceCluster` do not exist yet.
+- `milestone/m3` merged in at 0306050 and then at bd14aaf, with no conflict. Every DESIGN.md
+  line cited here was checked: none moved; L465 and L529 count 18.3k string modes now, and
+  L223-L224 carry the full board. The code this ADR names (`Cluster::step<false>`,
+  `free_run`, `hybrid_terms`, `free_pass`, `TwoAxisBridge::hammer_row`, `joint_residual`,
+  `contact_increment`, `solve_contacts`, `joint_step`, `column_update`, `host_free_phase`,
+  `row_dot`, `apply_run`, `run_apply`, `apply_phase`, `kCacheLine`, `DenormalGuard`,
+  `PM_LANES_AS_LOOP`, `fp.hpp`'s comment on `fpv5-sp-d16`, the M7 toolchain's
+  `-mfpu=fpv5-d16`, `engine.hpp`'s `render()`, `BM_DamperTypical/0`, `BM_DamperRelease`) is
+  where it was. The dampers' cleanup at bd14aaf changed `cluster.hpp`, `cb_string.hpp`,
+  `string_layout.hpp`, `dampers.hpp` and `bench_dampers.cpp` with the same bits; the facts
+  4.4 quotes from them (`free_run` copies `flow_end` into `flow_now`, `hybrid_terms` sets
+  `v_b_now = v_b`, a bank's `free_pass` copies `flow_end` into `flow_now`) were re-read there
+  and hold. A6's symbols (`KeyChord`, `SubstepGroup`, `add_substep_string`, `BM_TopChordFF`)
+  are on `m3/substep`, not merged; A5's `BM_PianoChordFF` and P1's `ReferenceCluster` do not
+  exist yet.
 - Your answers to Q1-Q11 (section 13), with the accuracy gate written into 2.1 and 7.3-7.4,
   and the plan, the budgets and the amendments brought in line (1.3, 1.4, 8, 9).
 - Where the full board changes this ADR, with numbers, pointing to ADR-0004: 1.2, 3.1-3.5,
@@ -2604,8 +2615,9 @@ no proposal of sections 2-9 except as your answers and the full board require.
 - Your decisions of 2026-12-06 on the accurate model and real time (open question 22, and
   performance as a priority): 1.1, 5.7, 8, 9, 10.
 - Section 15 and Q12, from the physics roadmap.
-- Tests on the merged tree: `ctest --preset dev` 332 of 332 passed; `uv run pytest` 535
-  passed and 2 skipped.
+- Tests on the merged trees: with 0306050, `ctest --preset dev` 332 of 332 passed; with
+  bd14aaf (the dampers' cleanup adds its round-4 tests), 349 of 349; `uv run pytest` 535
+  passed and 2 skipped on both.
 
 ---
 
@@ -2854,8 +2866,8 @@ How to read the requirements:
   $V_\text{nl}$ in each nonlinear string's energy; the output convolution outside the
   cluster's audit, checked against the radiated power by a free-field test.
 - *M3 builds:* 7.1's audits folded on one thread in plan order. 2.2's audited row is written
-  down with the places where radiated energy (after each bank's dissipation) and $V_\text{nl}$
-  (in each string's energy) will enter.
+  down with the places where the new terms will enter: radiated energy as a term of its own
+  beside each bank's dissipation, and $V_\text{nl}$ inside each string's energy.
 - *Kept possible:* those terms (the air ADR, M4, M8).
 
 **10. Sleep.**
