@@ -1007,20 +1007,26 @@ class Cluster {
     double w = 1.0;
     int hidx = -1;  // index into host_port_list_ (global), -1 if unattached
     // The port of the string's dashpot as the step sees it, -1 for none: the step's one source
-    // for whether the dashpot runs and where (its free terms, a run's and the per-bank path's,
-    // its effort, the audit, and the run's gate RunSlot::engaged); no step reads the record's
-    // port. The port while the dashpot is engaged (CBString: c > 0), else -1; set only by
-    // prepare() and by each host update that commits the string, through its hook or as a value
-    // (sync_dashpot, with the DashSlot). An engagement or a port changed outside the commit hook
-    // (CBString::set_dashpot asks for the hook) reaches the step only at the string's next commit
-    // or prepare(), its free terms, its effort and the audit at once: they cannot disagree.
-    // Nothing else of the string waits for that: the terms' coefficients (g, G_d, c) are the
-    // record's at every step, the string's own step reads its live Z' and G', and the cluster
-    // reads its live constants wherever it recomputes something from them, committed or not: Z'
-    // in a host row (row_impedance sums every member's, at a commit of any string on the row;
-    // build_hosts, at refresh_hosts() or any rebuild of every block), G' and Y' in an entry of the
-    // effective admittance (Yc: the junction factor and the contact matrices when rebuilt, a
-    // contact entry evaluated on demand). (In the slot's padding after hidx: no array moves.)
+    // for whether the dashpot's terms run and where (its free terms, a run's and the per-bank
+    // path's, its effort, the audit's dissipation, and the run's gate RunSlot::engaged); no
+    // dashpot term reads the record's port. The string's live Y' does (CBString::Y, through Yc),
+    // like its other live constants (below). The port while the dashpot is engaged (CBString:
+    // c > 0), else -1; set only by prepare() and by each host update that commits the string,
+    // through its hook or as a value (sync_dashpot, with the DashSlot). An engagement or a port
+    // changed outside the commit hook (CBString::set_dashpot asks for the hook) reaches the terms
+    // only at the string's next commit or prepare(), the free terms, the effort and the audit at
+    // once: they cannot disagree. Nothing else of the string waits for that: the terms'
+    // coefficients (g, G_d, c) are the record's at every step, the step reads the string's live
+    // Z' and G' (its reaction, its solver efforts' load on its host row), and the cluster reads
+    // its live constants wherever it computes something from them, committed or not: Z' in a host
+    // row (row_impedance sums every member's, at a commit of any string on the row; build_hosts,
+    // at refresh_hosts() or any rebuild of every block), G' and Y' in an entry of the effective
+    // admittance (Yc): the junction factor and the contacts' W and K, refactored at any update
+    // with a junction on a committed string's port or on a changed block (one holding a committed
+    // string), anywhere in the cluster, and at refresh_hosts() or a rebuild; the contacts' Schur
+    // entries, refreshed with them or for a contact on such a port; a contact entry evaluated on
+    // demand within a step (contact_b, the contact freeze); an audited step's prediction error.
+    // (In the slot's padding after hidx: no array moves.)
     int dash_port = -1;
     double reaction = 0.0;
     double vb0 = 0.0;  // boundary velocity at the start of the step

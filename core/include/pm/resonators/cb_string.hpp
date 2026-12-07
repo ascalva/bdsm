@@ -215,12 +215,17 @@ class CBString {
   /// a Cluster this is a change of its step constants: make it in the commit hook of
   /// Cluster::stage_string_update, so that the cluster reads the new Z and refreshes the host
   /// row and solver blocks at the same update (ADR-0002 3.7). Made outside the hook, it reaches
-  /// the cluster in parts: the string's own step and the dashpot terms' coefficients at once, its
-  /// host row and solver blocks at the next update that recomputes them (another string's commit
-  /// on its host row or block, refresh_hosts()), and whether the terms run (an engagement or a
-  /// lift) at the string's next commit or prepare() (Cluster's StringSlot::dash_port); until then
-  /// the parts can disagree. invalid_argument, changing nothing, without a dashpot port or for a
-  /// bad c; not_ready unless the bank is prepared.
+  /// the cluster in parts. At once: the string's own step, the dashpot terms' coefficients, and
+  /// the effective admittances a step evaluates (contact entries evaluated on demand, an audited
+  /// step's prediction error). At the next update that recomputes them, whether or not it commits
+  /// the string: its host row (at a commit of any string on that row, refresh_hosts(), a rebuild
+  /// of every block), and its entries in the junction factor and the contact matrices (at
+  /// refresh_hosts(), and at any update that refactors the junctions, which a junction on a
+  /// committed string's port or on a changed block causes anywhere in the cluster, or refreshes a
+  /// contact's entries). Only at the string's next commit or prepare(): whether the terms run (an
+  /// engagement or a lift; Cluster's StringSlot::dash_port). Until then the parts can disagree.
+  /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless
+  /// the bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
