@@ -2,7 +2,8 @@
 // in the suite.
 //   - Float runs are accepted by ADR-0001 5.4's joint tolerance (the rounding term in double, as
 //     every host-rate contact meets it), at the motion the acceptance judged.
-//   - A fast-thrown cluster on one segment has no Newton failure (ADR-0002 9.4's T3 row).
+//   - A fast-thrown cluster on one segment has no Newton failure (ADR-0002 9.4's T3 row), also in
+//     randomized runs.
 //   - A step takes at most P_max host solves (ADR-0002 6.10's worst case), also when a contact
 //     that is closable but not live starts the step.
 //   - The audit's least contact work is the least over every group's contacts.
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <random>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -248,6 +250,66 @@ TEST_CASE("Sub-stepping review: a fast-thrown cluster on one segment (T3)", "[su
   CHECK(r.balance < 1e-9);
   CHECK(r.max_runs <= pm::SubstepGroup<double>::kMaxPasses);
   CHECK(r.max_solves <= pm::SubstepGroup<double>::kMaxPasses);
+}
+
+// The six-key cluster of the test above, struck ten times per run with random speeds of 20-100 m/s
+// and unison onsets spread over two host steps, in 8 runs of 4000 steps (48 and 96 kHz), in
+// double: no Newton failure, at most P_max host solves per step and P_max runs per group, balance
+// below 1e-9. At 6358b7c the same runs had 3 failing steps and 111 steps of P_max + 1 solves (a
+// reduced form of the verification's 160,000-step sweep: 3 and 540 there, none and none now).
+TEST_CASE("Sub-stepping review: randomized fast-thrown clusters on one segment", "[substep][review]") {
+  std::mt19937 rng(11);
+  const auto u = [&rng]() { return static_cast<double>(rng() >> 8) * 0x1.0p-24; };  // [0, 1), portable
+  std::uint64_t failures = 0;
+  int failing_steps = 0;
+  int max_solves = 0;
+  int over = 0;  // steps with more than P_max host solves
+  int max_runs = 0;
+  double balance = 0.0;
+  for (int trial = 0; trial < 8; ++trial) {
+    pm::KeyChordSpec cs;
+    cs.fs = trial % 2 != 0 ? 96000.0 : 48000.0;
+    const int notes[6] = {108, 107, 105, 102, 100, 97};
+    const int ks[6] = {3, 5, 4, 2, 8, 2};
+    cs.keys = 6;
+    for (int k = 0; k < 6; ++k) {
+      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k].substeps = ks[k];
+      cs.key[k].hammer.felt_lambda_s_m = 1.0;
+      cs.segment[k] = 14;
+    }
+    pm::HeapArena arena(pm::KeyChord<double>::required_bytes(cs));
+    auto chord = std::make_unique<pm::KeyChord<double>>();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    float y = 0.0f;
+    for (int n = 0; n < 4000; ++n) {
+      if (n % 400 == 0) {
+        for (int k = 0; k < 6; ++k) {
+          REQUIRE(chord->strike(k, 20.0 + 80.0 * u()));
+          for (int i = 0; i < cs.key[k].unison; ++i) {
+            const int id = chord->contact_id(k, i);
+            const double d = chord->contact_cluster(k).contact_state(id).compression;
+            chord->contact_cluster(k).set_contact_compression(id, d - 2.0 * u() * 50.0 / cs.fs);
+          }
+        }
+      }
+      const std::uint64_t f0 = chord->newton_failures();
+      chord->process<true>(&y, 1);
+      failing_steps += chord->newton_failures() != f0 ? 1 : 0;
+      const int solves = chord->cluster().substep_last_solves();
+      max_solves = std::max(max_solves, solves);
+      over += solves > pm::SubstepGroup<double>::kMaxPasses ? 1 : 0;
+      for (int k = 0; k < 6; ++k) max_runs = std::max(max_runs, chord->group(k).last_runs());
+    }
+    failures += chord->newton_failures();
+    balance = std::max(balance, chord->max_balance_error());
+  }
+  INFO("failures " << failures << " in " << failing_steps << " steps, most host solves " << max_solves << " ("
+                   << over << " steps over P_max), most runs " << max_runs << ", balance " << balance);
+  CHECK(failures == 0);
+  CHECK(max_solves <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(max_runs <= pm::SubstepGroup<double>::kMaxPasses);
+  CHECK(balance < 1e-9);
 }
 
 // ADR-0002 6.10: "The new worst case per host sample, in a cluster where a sub-stepped component
