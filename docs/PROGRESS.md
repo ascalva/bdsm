@@ -44,8 +44,10 @@ to the top of the audio band replaces the high-band elements and the FDN (ADR-00
 and multi-core and SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were
 answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured accuracy; its
 last question, and the board's own ADR-0004, are in review. A4 and A5 wait for ADR-0003; A6
-(top-octave sub-stepping, `m3/substep`) is in its last follow-up. GitHub CI is green on all 18
-jobs at 8750c36's parent d86da9d.
+(top-octave sub-stepping, `m3/substep`) is in its last follow-up: it took the dampers' cleanup
+(merge 325591e) and now steps a physical damper on a sub-stepped key exactly (the collapsed coupled
+map), waiting for review with an ADR-0002 text amendment for your approval. GitHub CI is green on
+all 18 jobs at 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -61,6 +63,219 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Dampers on sub-stepped keys: the collapsed coupled map (A6 with the physical-damper decision) — branch `m3/substep`, waiting for review
+
+`m3/substep` at 2401d3d took `milestone/m3` at bd14aaf (the dampers' cleanup) as 325591e: the code
+merged without a conflict, PROGRESS.md conflicted (both entry sets kept), and `cluster.hpp` was
+checked by meaning (no sub-stepped path read a dashpot from `CBString::hybrid_free()` or a record's
+c). Then 48ba0f9 (the engine, its tests and a benchmark) and this entry. A6 refused a dashpot
+port on a fast string, so a sub-stepped key could not take a physical damper; you decided on
+2026-12-06 that dampers are physical dashpots everywhere, whatever they cost. At 48 kHz the
+selection sub-steps 30 damped keys (G2 to F6), every one at K = 2, as at 44.1 kHz; 88.2 and 96 kHz
+sub-step none with a damper. Built as the design chose (its option b, the collapsed coupled map,
+as the fused lane-parallel pass). No protected contract changes: the dashpot is an interior effort
+of the component, which ADR-0001 section 1 as amended already covers; the mode discretization and
+the contact laws are untouched; no dependency. The ADR-0002 text that describes it comes to you
+(below).
+
+- **The scheme** (`substep.hpp`'s header has the formulas). An engaged dashpot on interior port d
+  of a fast string is e_d = -c fbar_d with fbar_d = psi_d vhat + sum_n w_dn vbar_n in each
+  sub-step; the slow equation's -sum_i psi_i <e_i> holds its psi_d <e_d>.
+  - *Hybrid relation:* its form stays; x_r is the coupled K-step unit response's (the jump and
+    2 psi_d held in each sub-step's s): x_r = sum m c^2 (1 - [A^K]_vv) + sum_j (kappa_j - tau
+    psi_d) e_r,j. Z^(K) >= S/T + K_bb T/4 still. At K = 1 it is ADR-0001's Z' = Z + g G_d^2.
+  - *Idle path (exact):* x_K = A^K x_jumped + sum_j U_j e_j, U_j = A^(K-1-j) beta, the K efforts
+    from e_j = -g (2 psi_d vhat + p_j + sum_{i<j} ell_(j-1-i) e_i), p_j = Phi_j . x_jumped: A6's
+    per-mode map plus a rank-K correction. Phi_j and U_j per mode and ell, pij, kappa per string
+    do not depend on c (prepare()); a commit recomputes e_r, x_r, the predicate's term and Z^(K),
+    O(K^2); the active path's tables (the coupled response per mode, Y, R, rho, qd; O(N K)) wait
+    for the first run after it. One pass over the modes (`substep_detail::fused_idle`) does the
+    jump, the map rounded once to T, the energy, the ports' displacement changes and the next
+    step's sums (fa . v + fb . q and the p_j), every sum on four lanes; the next idle relation reads
+    them. A lifted (c = 0) or undamped string keeps A6's per-mode path, bit for bit.
+  - *Runs:* the fast cluster steps the dashpot explicitly; the superposition and the acceptance use
+    the coupled Y, R and response.
+  - *Audit:* idle, dissipated += (E_jumped - E_end) - tau psi_d vhat sum_j e_j (the last term is
+    boundary work, carried by the slow equation) and damper_dissipated += tau c sum_j fbar_j^2,
+    fbar_j = s_j (1 - g Y_dd) / 2; in a run, the dashpot's dissipation as the fast cluster books it,
+    plus the superposition's cross and response terms.
+  - *"Can close" bound:* + |coeff| W_i sqrt(T c / 2) |psi_d vhat| per string term while engaged
+    (the dashpot feeds the modes at most T c (psi_d vhat)^2 / 4 per host step).
+  - *Warping compensation:* the sub-step's, as configure_damper on the fast bank already gives it
+    (`warp_compensate_port` reads the bank's step); c_full does not depend on the rate.
+- **Built:**
+  - `Cluster` (`cluster.hpp`, `cluster_substep.hpp`): `stage_string_update` takes a sub-stepped
+    string; its commit runs the hook (a DamperDriver's sets the fast string's c), then the group
+    takes the dashpot (`substep_dash_commit`): the fast cluster's view on the group's committed
+    record, the c-dependent tables, Z^(K) into the slow record and the host row through A2's
+    service; each group with a committed string rebuilds its fast contact matrices once per update
+    (the string's Y' at the hammer port changed). `set_string_impedance` still refuses a sub-stepped
+    string; `update_string_impedances` commits one as a value would be (its hook not run).
+    `string_dashpot_engaged` reports the group's view.
+  - One source for the step's dashpot (the design's robustness item): the fast cluster runs the
+    dashpot's terms on the group's committed record (`SubstepString::dash`) through its DashSlot,
+    which the per-bank free terms now read too (`CBString::hybrid_free_with(d, record)`; for a
+    host-rate string the record is the string's own, bit for bit as before), so a c set outside the
+    hook reaches neither the runs nor the tables until the string's commit. A group's fast cluster
+    forms no string runs (their kernels read the string's own record).
+  - `SubstepGroup`: `init` and `required_bytes` take `dashpot_modes` (4K doubles per mode of a
+    string with a dashpot port), `dashpot_engaged`, `commits`, and a testing aid,
+    `set_explicit_reference` (every host step K explicit sub-steps of the fast cluster from the
+    committed flow, no superposition).
+  - `StringKeySpec::damper`: StringKey takes the table's damper (a third interior port, the felt;
+    a DamperDriver on every string, `StringKey::damper()`), at the host rate or sub-stepped; off by
+    default (an undamped key is unchanged, its arena size too). `StringKey::substep_group()` reaches
+    the testing aid. BridgeKey and KeyChord refuse a damper ("damper": A5 wires the piano's).
+- **Where it departs from the design (for you):**
+  1. `update_string_impedances` commits a sub-stepped string without running its hook, as a value
+     commit does for a host-rate string, not "staged as a hook": a hook run there would let the
+     DamperDriver's override a c set outside it. A hook already pending runs, as for any string.
+  2. No base copies of A6's tables: a lift recomputes the per-mode response at the next run in
+     A6's arithmetic (bit for bit), and the coupled Y and R come from the per-mode response, not
+     from O(P K^2) sums of stored responses. +4K doubles per mode of a damped string instead of
+     2 + 5K: G2 (unison 3) at K = 2 takes 33 KB more arena, not 50 KB.
+  3. A dashpot port moved outside prepare() (`set_dashpot_port`, a configuration change) leaves the
+     group's dashpot lifted from the string's next commit until prepare(), whose tables follow the
+     new port; until that commit the committed record runs on.
+- **Tests** (`test_substep_dampers`, 14 cases; one case in `test_realtime`; the rest of the suite
+  unchanged): ctest 393/393 in the dev preset and 391/391 in the double preset; pytest 542 passed
+  and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint job's
+  command) reports nothing on the changed lines. GCC 16 with `-DPM_WERROR=ON` builds and passes
+  test_substep_dampers, test_substep, test_substep_review, test_realtime, test_dampers,
+  test_dampers_review_r4 and test_string_key; Homebrew clang's rtsan (`-DPM_WERROR=ON`)
+  test_substep_dampers, test_realtime, test_substep and test_dampers_rt; asan (address and
+  undefined) test_substep_dampers.
+
+| Test | Result |
+| --- | --- |
+| K = 1 identity (G2, C4, C6, F6; unison 1, 3; five scenes: a note lifted and released, the damper down through the strike, a 1 ms staccato whose ramp starts in contact, a soft strike, a restrike in contact with a lift off the tick grid and a half-pedal hold) | Z^(1) equals the host-rate string's Z' within 8.7e-14 at prepare and after every commit; the board within 4.3e-13 of its peak (gates 1e-12) |
+| T3 matrix (those notes and scenes, K = 2, 4, 8, unison 1 and 3: 120 configurations) | worst 1.1e-14 with a damper engaged or ramping, 7.3e-14 at the restrike in contact with the damper lifted (A6's path; its own matrix measured 6.3e-14); gate 1e-11; no Newton failure; damper dissipation >= 0 every step |
+| T3 at every phase of the contact (C4, F6; K = 2, 3; the strike at 11 offsets from the tick grid, ramps of 1-4 ticks up or a lift and ramp: 176 configurations, commits inside the contact) | worst 4.4e-15 |
+| Slow equation at the committed motion (C4, K = 1, 2, 4, the five scenes) | idle at most 2.2e-13 N of 21 N with the damper engaged, in contact 1.3e-13 N (gate 1e-12 of the scale) |
+| Agreement with the explicit fast-rate reference (G2, C4, F6; K = 2, 4, 8; unison 1, 3; the five scenes; lockstep) | double: the board within 6.4e-13 of its peak, the strings' states 1.2e-12, the contacts' compressions 2.2e-13 (gate 1e-11). Float against the double reference: the collapsed map 3.8e-7 to 2.5e-6, explicit float sub-steps 3.2e-7 to 4.2e-6 (gate: twice the explicit's) |
+| Damped decay of the host-step map from unit states (through the group's idle path, near-rigid board) against the exact damped string (G2, C4, C5, C6, F6) | K = 2: partials 1-12 within 0.039% in T60, every partial 0.22%, pitch 0.037 cent; K = 4: 0.0097%, 0.055%, 0.009 cent; K = 8: 0.0024%, 0.014%, 0.0023 cent (gates: the host rate's 0.25%, 1.5%, 0.7 cent over K^2). The map's poles equal K explicit sub-steps' within 7.4e-12. The compensation at the host T instead: 39% (C6) and 38% (F6) at K = 2 (the counterexample: > 20%) |
+| The bound's premise (G2, C4, F6; K = 2, 4; the board driven, strings at rest or ringing; 57,600 string steps) | an idle step's modal energy gain stays below T c (psi_d vhat)^2 / 4, reaching 99.7% of it: the bound is tight |
+| The bound at every sub-step (the explicit reference, its runs' compressions; 339,641 open sub-steps) | none above the bound; none above it without the dashpot's term either (the modes' sqrt(2E) term dominates, as in the prototype's 72 scenes) |
+| No missed closure (a hammer resting 1e-12 to 1e-8 m below damped strings, the board driven: 72 scenes) | no idle step ends closed; T3 below 1e-11; 52,355 active steps |
+| DamperDriver through the host cluster (C4, K = 1, 2, 4) | lift_now at a sample off the tick grid commits the 6 strings at once; after every tick of a release ramp through the contact each string's c is e c_full and the group's view follows; a lifted string's Z^(K) equals the undamped key's bit for bit; `set_string_impedance` refused |
+| Blocking (a fast string's port removed after add_string) | blocked, no host update spent on it over 40 ticks (40 updates for the other string), the committed record runs on; after prepare() the next frame commits it |
+| One source (twins over 600 steps: struck, damped, K = 2, unison 3; float and double) | a dashpot engaged, lifted or set to half outside the hook, or moved outside prepare(), changes nothing until the string's commit: bit for bit as the twin that never did |
+| A value commit (`update_string_impedances`) of a dashpot changed outside the hook | bit for bit as the twin committed through the hook, at half and at 0 |
+| T5 (`test_realtime` [substep]) | no allocation: K = 0, 2, 4, lifts, a restrike, ramps through the contact, half-pedal, audited and unaudited steps |
+
+- **Mutants** (each alone, the test object rebuilt; `test_substep_dampers`): A6's refusal of a
+  dashpot port restored (M0, the unfixed code; the new tests do not build against 325591e, whose API
+  they extend) fails all 14 cases; the runs on the string's live record (M1: the prototype's, no
+  committed record) fails the one-source case; Z^(K) kept at its old value across commits (M2) fails
+  the identity, T3, driver and slow-equation cases; no rebuild of the fast contact matrices (M3),
+  identity and T3; the active tables not recomputed after a commit (M4), identity, T3, slow equation
+  and reference; the idle audit without its boundary work (M5) or a run's without the dashpot (M6),
+  T3 and the closure scenes; the ports' displacement without psi T vhat (M8), the reference's
+  compressions; the uncoupled x_r (M9), five cases; the idle relation without kappa (M10), six; the
+  commit's efforts without the jump (M11), seven; the cache kept across a run (M12), six; qd without
+  the dashpot (M13), the closure scenes. M7, the bound without the dashpot's term, survives: no
+  scene found needs it (above).
+- **Level 0** (the merge commit 325591e against this branch, built alike, compared byte for byte:
+  3,466,432 bytes identical): undamped StringKeys (G2, C4, C6, C7, C8; the host rate and K = 1, 2,
+  4; unison 1, 3; float and double; strikes, a restrike and audited steps: output, balance and
+  energy) and host-rate damped strings driven by a DamperDriver through engagement changes and a
+  lift, per bank and in a layout run, float and double (the per-bank free terms' new record
+  argument).
+- **The prototype's figures reproduced**: T3 1.1e-14 (1.14e-14); the K = 1 identity 8.7e-14 and
+  4.3e-13 of the peak (8.7e-14 and 2.3e-13; this branch's scenes add a restrike); the reference
+  agreement 6.4e-13 board (3.8e-13); the decay tables (the same rows to the third digit); the idle
+  cost below.
+- **Benchmarks** (release, M2 Pro; 325591e, the merge, against this branch in 5 interleaved rounds, load
+  2.8-3.6, min / median; the new benchmark in 3 runs):
+
+  | Benchmark | 325591e | This branch |
+  | --- | --- | --- |
+  | C7 idle, undamped (BM_SubsteppedKey/K/0, µs per 48 samples): the host rate; K = 2, 4, 8 | 16.51 / 17.03; 17.96 / 18.51, 17.89 / 18.37, 17.98 / 18.63 | 16.22 / 16.30; 18.45 / 18.75, 18.10 / 18.26, 18.23 / 18.78 |
+  | C7 ff strike window (BM_SubsteppedKey/K/1, µs): K = 2, 4, 8 | 235.7 / 242.7, 365.3 / 366.3, 519.2 / 527.2 | 238.2 / 246.2, 363.6 / 366.2, 518.3 / 543.1 |
+  | BM_TopChordFF/n/1, the mean block (µs): n = 0, 5, 8, 10 | 203.3 / 205.8, 1741 / 1784, 2690 / 2776, 3392 / 3479 | 203.4 / 204.7, 1768 / 1779, 2722 / 2781, 3400 / 3469 |
+  | BM_StringKey/1/0, /3/0 (µs per 48 samples) | 9.02 / 9.36, 21.40 / 21.81 | 8.92 / 9.00, 21.11 / 21.97 |
+  | BM_PianoScaleCluster<float>/230/48 (µs per sample) | 15.27 / 15.66 | 15.23 / 15.83 |
+  | BM_DamperStrings/0, /1, /2 (µs per sample) | 15.99 / 16.51, 17.61 / 17.90, 19.80 / 19.87 | 15.83 / 16.46, 17.35 / 17.64, 19.73 / 20.28 |
+  | BM_DamperTypical/0, /2 (µs per sample) | 21.65 / 22.13, 19.82 / 20.22 | 21.67 / 22.31, 19.62 / 19.81 |
+  | BM_DamperRelease/0 (µs per event); 8 more rounds of it alone | 23.32 / 23.41; 23.50 / 24.05 | 23.90 / 24.27; 24.00 / 24.35 |
+  | BM_PedalLift<float>/0, BM_StrikeMove<float>/0, BM_HostUpdateRows<float>/32/1/1 (µs) | 7.67 / 7.95, 0.225 / 0.231, 0.203 / 0.211 | 7.75 / 7.81, 0.221 / 0.232, 0.203 / 0.211 |
+
+  Every existing benchmark is within -4% to +3% of the merge's at the median, the noise of these
+  rounds; a pedal event on 354 host-rate strings may cost about 0.3-0.5 µs more (1-2% in two runs:
+  one branch per committed string), 0.08% of a 32-sample tick.
+
+  The damped key (`BM_DampedSubsteppedKey<float>`, new; StringKey with the table's damper, unison
+  3: 6 strings with hammer, pickup and damper ports; ns per key-step, min / median):
+
+  | Key (modes per polarization) | Host rate, dampers down | K = 2, down: the collapsed coupled map | K = 4, down | K = 2, lifted: A6's per-mode path | Host rate, lifted |
+  | --- | --- | --- | --- | --- | --- |
+  | G2 (87) | 701 / 704 | 1854 / 1854 | 3003 / 3098 | 3405 / 3516 | 705 / 710 |
+  | C4 (44) | 488 / 489 | 1040 / 1089 | 1544 / 1551 | 1789 / 1846 | 465 / 466 |
+  | C6 (12) | 388 / 392 | 540 / 564 | 824 / 827 | 591 / 597 | 355 / 367 |
+  | F6 (9) | 402 / 415 | 523 / 534 | 786 / 819 | 489 / 491 | 375 / 387 |
+
+  The prototype measured the fused pass at 1865, 937, 574 and 483 ns (its strings had no pickup
+  port: P = 2 against StringKey's 3). An ff strike with the damper resting (strike and 192 samples,
+  ns per key-step): host rate 1255 / 1277 (G2), 1248 / 1297 (C4), 706 / 723 (C6), 662 / 665 (F6);
+  K = 2: 5052 / 5213, 4845 / 4851, 1817 / 1836, 1564 / 1615; K = 4: 8220 / 8230, 7071 / 7183,
+  3062 / 3063, 2621 / 2686. A host update committing the key's 6 strings: 183-185 ns at the host
+  rate, 314-322 ns at K = 2 (0.13 µs more per key for the group's tables, Z^(K) and the fast contact
+  matrices). Written first with the pass's arrays in a struct, clang left its loop scalar (it could
+  not rule out that the stores alias the tables): G2 at K = 2 cost 2742 ns; with every array a
+  restrict-qualified parameter, 1854 ns.
+
+- **A6's three documentation nits** (its last verification): round 2's recommendation now says
+  that at n = 8 only A's worst block fits (2613 µs, 98% of the block; B 114%, C 120%); round 2's
+  collapsed-map row and `test_substep`'s comment attribute the ADR's 0.28% to A_n^K stored in
+  float32 (stored in double, as built, 4.4e-5) and say that the K = 1 identity and the slow
+  equation guard the storage rule (checked: A_n^K rounded to float32 fails both, at 3.7e-7 of the
+  peak and 2.2e-7 N; the float32 collapsed-map test passes it); round 3's caption states the
+  1e-15 N floor of |F - Phi| / |F|.
+- **ADR-0002 text amendment, for your approval** (text only, no contract change; nothing in the
+  ADR file changed):
+  - 6.4: Gamma (x_r = -T Gamma) is the coupled K-step response of the string to a unit change of
+    vhat, the jump and, while an interior dashpot is engaged, its K efforts (which depend on vhat
+    through 2 psi_d vhat in each sub-step's s): x_r = X' - T E', X' = sum_n m_n c_n (c_n +
+    r_K,v,n), E' = psi_d <de_d/dvhat>. The per-mode formula is the case without a dashpot.
+  - 6.6: with an engaged dashpot the idle path is the collapsed coupled map above (A_n^K plus a
+    rank-K correction through the K efforts; the c-independent vectors at prepare, O(K^2) per
+    change of c with the host-row update, the active path's coupled tables O(N K) at its first run
+    after it), and the "can close" predicate adds sum_t |coeff_t| W_t sqrt(T c / 2) |psi_d vhat|.
+  - 6.8 (Dampers): replace "the idle path uses an N x N macro map ... or explicit sub-steps" with
+    the collapsed coupled map of 6.6, the N x N map in factored form (O(N K) per host step, O(K^2)
+    per change of c); runs step the dashpot in the fast cluster; at 48 kHz and 1 dB the M3 key
+    sub-steps 30 damped keys, G2 to F6, all at K = 2.
+  - A6's Open item 6: sub-stepped strings take hook commits through A2's service (6.6 already says
+    the tables follow damper changes at control rate).
+- **Open:**
+  1. **A6's undamped idle path (your decision, Level 1).** It is A6's serial scalar double path:
+     with dampers it is now the slower one. Lifted (pedal down, or a held key), a sub-stepped G2
+     costs 3405 / 3516 ns per key-step and C4 1789 / 1846, against 1854 and 1040 with the dampers
+     down (the fused pass) and 705 and 465 lifted at the host rate. The design measured
+     the same fused pass on the undamped path at 2-2.6 times faster, within 3.5e-13 of the
+     reference in double: a Level 1 change (it reorders A6's sums), not made here.
+  2. The bound's dashpot term is kept, though no scene found needs it (M7 survives): it is what
+     makes the predicate a bound with a dashpot engaged (an engaged dashpot can drive modes at rest;
+     the premise test shows its feed reaching 99.7% of T c (psi_d vhat)^2 / 4).
+  3. Out of contract, documented: a dashpot port moved outside prepare() and then engaged (c > 0)
+     before prepare() would leave the fast contact matrices with that dashpot's Y' (rebuilt at the
+     commit from the string's live Y') while the group keeps it lifted; prepare() makes them agree.
+  4. `SubstepGroup` grew from 8.8 to 14.5 KB (each string's K-sized dashpot tables, kMaxSteps
+     long); the undamped idle path measures within the noise of the merge's (above). Moving those
+     tables into the arena would shrink it back, if it matters.
+  5. StringKey's damper is for tests, benchmarks and renders; the piano's (A5) wires the table's
+     dampers on its own strings.
+- **Listen** (`artifacts/m3/substep-dampers/listen/`, WAV and spectrogram PNG each, one gain for
+  all): the M2 key with the table's damper at 48 kHz, lifted at the note-on and struck ff, released
+  after 0.6 s with a 54 ms ramp, then struck at velocity 80 with the damper resting:
+  `c4_host`, `c4_k2` (C4's selected K) and `c4_k2_ref` (the explicit reference: within 1.6e-6 of
+  the peak of `c4_k2`), `g2_host`, `g2_k2`, `c6_host`, `c6_k2`. The damped decay after the release
+  agrees with the host rate's (the board's level 350 ms after the release's start against 20 ms
+  after it, host rate and K = 2: G2 -48.2 and -48.0 dB, C4 -18.8 and -18.6 dB, C6 -32.5 and -31.8
+  dB; C4's partial near 4.1 kHz, about the 15th, whose node at 2/15 L lies under the felt at
+  0.1315 L, decays slowly in both); the sub-stepped renders differ from the host rate's by the
+  contact's resolution (A6's own difference), not by the dampers.
 
 ### Sub-stepping verification fixes, round 3 (A6): what option A accepts, per scene and force level — branch `m3/substep`, waiting for review
 
@@ -96,8 +311,9 @@ and ADR-0002 are unchanged.
 | ... selection K at 96 kHz | 97,282 of 154,424 | 1.5e6 (1.5e-3) | 1.7e5 (1.7e-4) | 2.2e4 (2.2e-5) | 1.9e4 (1.9e-5; 1.2 mN) |
 | Fast-thrown six-key clusters, 3180 N | 72,095 of 86,665 | 4.3e6 (4.4e-3) | 3.3e5 (3.3e-4) | 1.5e8 (0.72) | 6.5e6 (6.6e-3; 0.48 N) |
 
-  Each cell: the worst |F - Phi| over 5.4's tolerance and, in brackets, the worst |F - Phi| / |F|
-  (in the last column also the worst |F - Phi|).
+  Each cell: the worst |F - Phi| over 5.4's tolerance and, in brackets, the worst |F - Phi| /
+  max(|F|, 1e-15 N): the force has a floor of 1e-15 N, 5.4's tiny force (`kContactTinyForce`), as
+  in the tolerance's 1e-9 term (in the last column also the worst |F - Phi|).
   - In the chords and single keys most of the steps A accepts above the tolerance miss it at forces
     of at least 1% of the peak (5264 of the chord's 5780), by up to 2.4e4 times. The largest ratios
     are at contact onsets below 1e-10 N, the sub-steps in which the hammer reaches the string: in
@@ -152,7 +368,13 @@ decision of the review fixes, is measured for three options at the end of this e
     of the host-rate string's; T6: partials n <= 20 (unwrapped phase over 0.55 s) within 0.1 cent of
     the design's and 0.002 cent of the host-rate string's. Measured: 339 modes, 135 partials; decay
     rates within 4.4e-5, frequencies within 0.001 cent of the design and 8.4e-5 cent of the host
-    rate's (the ADR's estimate, with A_n^K in double: sigma within 0.28%).
+    rate's. (This read "the ADR's estimate, with A_n^K in double: sigma within 0.28%": the ADR's
+    0.28% is A_n^K stored in float32, on a 100 Hz mode with a 30 s T60, the reason 6.6 stores it in
+    double; stored in double, as built, the decay rates measure within 4.4e-5. This test's 1% gate
+    would pass float32 storage too: the K = 1 identity and the slow equation guard the storage rule.
+    A_n^K rounded to float32 in the map alone puts the K = 1 board 3.7e-7 of its peak off ADR-0001's
+    step (the gate: 1e-12) and the idle slow equation 2.2e-7 N off (1e-12 of 15.6 N); rounded
+    everywhere, 3.7e-7 and 2.8e-11 N in contact. Both fail, the float32 collapsed-map test passes.)
   - *Real time* (`test_realtime`): zero allocations and 6.10's law-evaluation bound per host step,
     part by part: each group's fast cluster at most runs K B(C_g) (5.4's bound B: 29 for one contact,
     139 C + 448 for more), at most P_max runs; the host cluster at most solves (B(C_h) + sum K_g C_g),
@@ -312,8 +534,11 @@ decision of the review fixes, is measured for three options at the end of this e
   "converged" means for those contacts: it accepts, and does not count, residuals up to 2.4e4 times
   5.4's tolerance at forces of at least 1% of the peak in the chords and single keys, 1.5e6 times at
   contact onsets below 1e-10 N, and 1.5e8 times (0.48 N) in the fast-thrown clusters (round 3;
-  this read "up to 1.2e4 times"). B keeps the contract and counts the failures. None of the three
-  brings the worst block under real time at n >= 8 (A6 entry, Open item 1, which stays separate).
+  this read "up to 1.2e4 times"). B keeps the contract and counts the failures. At n = 8 only A's
+  worst block fits in the block: 2613 µs, 98% of the 2.667 ms block, the only option inside it there
+  (B 3040 µs, 114%; C 3196 µs, 120%); at n = 10 none does (A 3208 µs, 120%). (This read "None of the
+  three brings the worst block under real time at n >= 8"; the A6 verification's last round found it.
+  The worst block stays a separate decision: A6 entry, Open item 1.)
 
 - **Listen:** no renders (tests, data and docs).
 
@@ -656,12 +881,14 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
      model: 24); most at K = 2 for an 8-12 kHz band about 31 dB down. Keeping 1 dB is your
      decision as recorded; a wider tolerance, or bands within 30 dB of the loudest, would cut the
      set to the top octave (a data change: regenerate with the tool).
-  3. **Dampers on sub-stepped keys.** A group refuses a string with a dashpot port: the dashpot
+  3. **Dampers on sub-stepped keys.** A group refused a string with a dashpot port: the dashpot
      couples the modes, so the per-mode collapsed map and the superposition do not apply (6.8).
      At 48 kHz the sub-stepped set includes damped keys (G2 to F6). Proposal: the per-mode loss
      for those keys (B9, which the cost work on `m3/dampers-cost` may bring from C4 up) fits the
      collapsed map, with A_n^K recomputed at control rate; the alternative is an N x N response
-     (18 modes per polarization at F6, but the 96-mode cap at G2). Needed by A5.
+     (18 modes per polarization at F6, but the 96-mode cap at G2). Needed by A5. Closed by the
+     entry "Dampers on sub-stepped keys" above: physical dashpots everywhere (decided 2026-12-06),
+     stepped exactly by the collapsed coupled map, the N x N response in factored form.
   4. **Q13, the interface that would come back for approval:** a sub-stepped key's hammer return
      onto the case would be a second multirate interface: the hammer (fast side) against a case
      bank port at the host rate, the case port's flow held at its step mean over the K sub-steps
@@ -673,7 +900,10 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
      (A8, on A5's piano). This list first left out the collapsed-map and real-time rows, which had
      no test either; they have tests since 218a499 (round 2 above).
   6. Sub-stepped strings take no external string effort (pickup injection) and no host update
-     (`set_string_impedance` refuses them); their Z^(K) changes only through a re-prepare.
+     (`set_string_impedance` refuses them); their Z^(K) changes only through a re-prepare. (Since
+     the dampers' integration they take commits through A2's service, `stage_string_update` and
+     `update_string_impedances`, whose commit recomputes the c-dependent tables and Z^(K); the
+     values stay refused.)
 
 - **Listen** (`artifacts/m3/substep/`, WAV and spectrogram PNG each; in this worktree): the M3
   key ff at 48 kHz at the host rate, at its selected K and at K = 16, for C7 (K = 2), A7 and C8

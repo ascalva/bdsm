@@ -249,7 +249,10 @@ TEST_CASE("Sub-stepping: the idle path runs nothing", "[substep][idle]") {
 // within 0.1 cent of the design's (string_mode_freq; T6 asks 0.5 cent of n f0 sqrt(1 + B n^2));
 // "equal to the host-rate string's": within 0.002 cent (1.2e-6, a few float roundings). Measured:
 // decay rates within 4.4e-5, frequencies within 0.001 cent of the design and 0.0001 cent of the
-// host rate's (the ADR's estimate, A_n^K stored in double: sigma within 0.28%).
+// host rate's. (ADR-0002 6.6's 0.28% is A_n^K stored in float32, on a 100 Hz mode with a 30 s T60,
+// the reason it is stored in double. This test's 1% gate would pass float32 storage too: the K = 1
+// identity and the slow equation guard the storage rule, failing at 3.7e-7 of the peak and 2.2e-7 N
+// with A_n^K rounded to float32.)
 TEST_CASE("Sub-stepping: the collapsed map in float32 keeps T1's decay and T6's partials",
           "[substep][idle][T1][T6]") {
   constexpr int kWindow = 2400;
