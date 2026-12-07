@@ -26,10 +26,13 @@
   (13.14): the acceptance had reworded the bodies of Q1, Q3, Q8 and Q10, though section 12 says
   each question keeps its text as asked; they read as you approved them again, and their answers
   say what was settled. 13.13's list of the places the acceptance changed now names risk 3, which
-  it had left out. Q8's glue line waits for the core ADR's static anchor, now drafted as ADR-0005
-  (branch `adr/0005`, proposed), which needs your approval of its own before that work starts
-  (Q8). Nothing here is built. It carries out ADR-0002 question 6 as you decided it on
-  2026-12-06.
+  it had left out. A second check of the acceptance found 3 more here (all minor), all fixed
+  (13.15): Q3's answer now points to its own costs, which come before it; 13.14 now says
+  DESIGN.md has 744 lines, not 745; and section 12 and 13.13 now say that the physics roadmap's
+  revision 13 also records the precision decision. Q8's glue line waits for the core ADR's
+  static anchor, now drafted as ADR-0005 (branch `adr/0005`, proposed), which needs your
+  approval of its own before that work starts (Q8). Nothing here is built. It carries out
+  ADR-0002 question 6 as you decided it on 2026-12-06.
 - Date: 2026-12-07; accepted 2026-12-07
 - Scope: the board's modes up to 0.45 fs (plate theory, counts, truncation, wet modes); the
   bridge and the ports through which the strings load the board; the bilinear rule's warping
@@ -154,7 +157,8 @@
   (1 major, 8 minor; 13.8), its third 8 (2 major, 6 minor; 13.9) and its fourth 4 (all minor,
   two of them one issue; 13.10), all fixed; a second check of the fourth round's fixes 2 (both
   minor; 13.11), both fixed, and a third check 1 (minor; 13.12), fixed. 13.13 records the
-  acceptance, and 13.14 its check: 2 issues (both minor), both fixed.
+  acceptance, 13.14 its check (2 issues, both minor, both fixed) and 13.15 a second check of it
+  (3 issues, all minor, all fixed).
 
 Nothing here changes the port or junction contract or a contact law. Three things change how
 the model is discretized or computed, so they are questions, as CLAUDE.md asks: the warping
@@ -3000,8 +3004,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      one at a time, each through the accuracy gate. In the double build the gate's reference is
      the double-double build, or compensated sums for A (5.3). Settled the same day: the gate's
      measurement rule, when you accepted ADR-0003 Q12; and the audio path's precision, "the
-     whole path in double", so the costs below, measured in float, scale as 1.4 says until
-     ADR-0003's P1 re-measures them in double.
+     whole path in double", so this question's costs, measured in float, scale as 1.4 says
+     until ADR-0003's P1 re-measures them in double.
 
 4. **The mics' weights.**
    - Proposal: per-mode mic weights from the near-field Rayleigh integral at each mic and mode of
@@ -3352,8 +3356,8 @@ ADR's, and its revisions 6 to 13 (`physics-roadmap_v6.md`, `physics-roadmap_pre-
 `physics-roadmap_v11.md`, `physics-roadmap_pre-accept.md` and `physics-roadmap.md`, all
 2026-12-07; revisions 9 to 13 changed no number this ADR quotes, revision 11 only the unit of
 the working sets, now MiB as here, revision 12 that of the strings' stream and the L1, now KiB
-as here, and revision 13 only records the acceptance of ADR-0003 and of this ADR, and ADR-0005's
-draft) keep them: today's
+as here, and revision 13 only records the acceptance of ADR-0003 and of this ADR, the precision
+decision, and ADR-0005's draft) keep them: today's
 segments at 0.71-0.96 and the bare board's landing points at 0.32-0.41 of the
 bridge's predictions, per key 0.96-1.04 (B) and 0.93-1.07 (A) with weak modes within about ±4 dB
 (its 4.1, 13), 34 763 Mindlin modes at 96 kHz (34 641 only as the cost runs' count), and
@@ -3382,7 +3386,7 @@ ADR was made from), with new runs in `fix3/`. A fourth independent check of the 
 compliant) is answered in this ADR (13.4). 13.6 lists what else changed when the section became
 this ADR, 13.7 the joint review of this ADR with ADR-0003 and the physics roadmap, 13.8 and
 13.9 that review's second and third rounds, 13.10 its fourth, 13.11 and 13.12 two checks of
-the fourth round's fixes, 13.13 the acceptance and 13.14 its check. In the
+the fourth round's fixes, 13.13 the acceptance and 13.14 and 13.15 two checks of it. In the
 Where columns of 13.1-13.4, §1 stands for the section's old summary (15.2), which section 1
 replaces; each statement it carried is also in the other places named.
 
@@ -3718,7 +3722,7 @@ this file: ADR-0003 accepted with its DESIGN.md text, the precision decision of 
 question 23 and the dampers' cleanup came in, and from bd14aaf to ab035f8 nothing but CLAUDE.md,
 DESIGN.md, PROGRESS.md and ADR-0003 changed, so every identifier cited holds. Nothing new was
 run or measured, and no number changed. This revision (the places named as they stand after
-its check, 13.14):
+its two checks, 13.14 and 13.15):
 
 - records the acceptance and the ten answers, with your words and the date (header, 1.1, 1.2,
   1.3, section 12 with each question's answer), and drops the pending and conditional wording
@@ -3741,8 +3745,9 @@ its check, 13.14):
   "amend later" route lapses, ADR-0003 Q12 being accepted (1.5, 7, 8, section 12's table, Q1's
   answer);
 - cites the physics roadmap's revision 12 at `physics-roadmap_pre-accept.md` and its revision
-  13, which records the two acceptances and ADR-0005's draft and changes no number this ADR
-  quotes, at `physics-roadmap.md` (section 12, 13.11, 13.12, appendix);
+  13, which records the two acceptances, the precision decision and ADR-0005's draft and
+  changes no number this ADR quotes, at `physics-roadmap.md` (section 12, 13.11, 13.12,
+  appendix);
 - applies section 12's DESIGN.md text in the same commit, on top of ADR-0003's: L221-L223,
   L515, L537 and the M3 row, L591 at ab035f8, composed with ADR-0003's scope and T21; L224
   already read as section 12 words it (section 12 says how each target was checked).
@@ -3755,18 +3760,47 @@ and 2 skipped.
 A check of the acceptance (6d13036) against the ADR you approved (7892a90), `milestone/m3` at
 ab035f8, PROGRESS.md and the physics roadmap raised two issues (both minor); both are fixed
 here. Nothing new was measured, and no number changed. Section 12's DESIGN.md text, with Q7's, applied to DESIGN.md
-at ab035f8 gives 6d13036's DESIGN.md exactly (745 lines; only L221-L223, L515, L537 and L591
+at ab035f8 gives 6d13036's DESIGN.md exactly (744 lines; only L221-L223, L515, L537 and L591
 differ from ab035f8's), so the text you approved went in word for word; DESIGN.md is
 unchanged here.
 
 | # | Severity | Issue | Fix | Where |
 | --- | --- | --- | --- | --- |
-| 1 | minor | The acceptance reworded the bodies of four questions you had approved, though section 12's introduction says each question keeps its text as asked, with its answer added, and 1.3 that section 12 records each answer beside the question as asked. Q1's "What it needs in ADR-0003" had its two routes on ADR-0003 Q12 ("If you accept ADR-0003 Q12, ..."; "If you answer ADR-0003 Q12 ...") replaced by the outcome ("you accepted it on 2026-12-07, so approving Q1 amended no ADR-0003 text"); Q3's measurement rule, "ADR-0003's proposal ..., settled with ADR-0003 Q12", became "ADR-0003's rule ..., settled when you accepted ADR-0003 Q12", and its "your decision is pending ... double multiplies the costs below as 1.4 says" became the decision, with the costs scaling until P1 re-measures them; Q8's "If Q8 brings them into M3, that ADR comes first" became "Q8 brings them into M3, so that ADR comes first: it is now drafted as ADR-0005"; Q10's "proposed core ADR" and "if you decline it, ... move" became "core ADR, now drafted as ADR-0005 (proposed)" and "declined, ... would have moved". 13.13 listed Q1, Q3, Q8 and Q10 among the places it changed, so the ADR contradicted itself, and the wording you approved stood only at 7892a90. No decision's substance changed | Each question's text put back word for word as at 7892a90, with only its answer added. The answers carry what the rewording said: Q1's now says that, with ADR-0003 Q12 accepted, approving Q1 amended no ADR-0003 text and the "amend later" route no longer applies (1.5); Q3's that the gate's measurement rule and the audio path's precision were settled the same day, the costs below scaling as 1.4 says until P1 re-measures them in double; Q8's answer, section 12's table and its item waiting for you already named ADR-0005, and Q10's answer settles its "if you decline it". The header and section 12's paragraph on the precision decision now name Q3's answer; 13.13 records the rewording and its reversal and names the answers in its lists | header, 12 (Q1, Q3, Q8, Q10, the paragraph after the table), 13.13 |
+| 1 | minor | The acceptance reworded the bodies of four questions you had approved, though section 12's introduction says each question keeps its text as asked, with its answer added, and 1.3 that section 12 records each answer beside the question as asked. Q1's "What it needs in ADR-0003" had its two routes on ADR-0003 Q12 ("If you accept ADR-0003 Q12, ..."; "If you answer ADR-0003 Q12 ...") replaced by the outcome ("you accepted it on 2026-12-07, so approving Q1 amended no ADR-0003 text"); Q3's measurement rule, "ADR-0003's proposal ..., settled with ADR-0003 Q12", became "ADR-0003's rule ..., settled when you accepted ADR-0003 Q12", and its "your decision is pending ... double multiplies the costs below as 1.4 says" became the decision, with the costs scaling until P1 re-measures them; Q8's "If Q8 brings them into M3, that ADR comes first" became "Q8 brings them into M3, so that ADR comes first: it is now drafted as ADR-0005"; Q10's "proposed core ADR" and "if you decline it, ... move" became "core ADR, now drafted as ADR-0005 (proposed)" and "declined, ... would have moved". 13.13 listed Q1, Q3, Q8 and Q10 among the places it changed, so the ADR contradicted itself, and the wording you approved stood only at 7892a90. No decision's substance changed | Each question's text put back word for word as at 7892a90, with only its answer added. The answers carry what the rewording said: Q1's now says that, with ADR-0003 Q12 accepted, approving Q1 amended no ADR-0003 text and the "amend later" route no longer applies (1.5); Q3's that the gate's measurement rule and the audio path's precision were settled the same day, Q3's costs scaling as 1.4 says until P1 re-measures them in double; Q8's answer, section 12's table and its item waiting for you already named ADR-0005, and Q10's answer settles its "if you decline it". The header and section 12's paragraph on the precision decision now name Q3's answer; 13.13 records the rewording and its reversal and names the answers in its lists | header, 12 (Q1, Q3, Q8, Q10, the paragraph after the table), 13.13 |
 | 2 | minor | 13.13 listed the places where the acceptance dropped pending wording as "... risks 1 and 5, ...", but the acceptance changed risk 3 too: "The membrane's in-plane modes would add about 3400 more at 48 kHz (estimate; Q8)" became "The membrane's in-plane modes, which Q8 brings in, add about 3400 more at 48 kHz (an estimate)" | "risks 1, 3 and 5". The acceptance's commit message has the same omission and stays as written | 13.13 |
 
 The physics roadmap's revision 13 reads this ADR at 6d13036; it quotes none of the text this
 check changed, and every section, question and risk number it cites is the same here, so it
 holds as written. PROGRESS.md's entry for this ADR records the check.
+
+Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed and
+2 skipped.
+
+### 13.15 The acceptance checked again (2026-12-07)
+
+A second check read the first check's fixes (5e06274) against the ADR you approved (7892a90),
+`milestone/m3` at ab035f8, PROGRESS.md and the physics roadmap. It raised three issues (all
+minor; numbered below in the order it gave them); all three are fixed here. It confirmed the
+rest: each question's body is as at 7892a90 with only its answer added; section 12's DESIGN.md
+text with Q7's, applied to ab035f8's file, gives the amended file exactly; and every row of 1.5
+is applied, already in place (L224) or lapsed (the "amend later" route). Nothing new was
+measured; the only number changed is 13.14's count of DESIGN.md's lines. DESIGN.md is
+unchanged here.
+
+| # | Severity | Issue | Fix | Where |
+| --- | --- | --- | --- | --- |
+| 1 | minor | Q3's answer said "so the costs below, measured in float, scale as 1.4 says", but the answer is Q3's last bullet: Q3's costs are in its two "Cost at ..." bullets, above it, and the text below it is Q4, whose only durations are plan-time ones, timed in double. The phrase came from the acceptance's rewording of Q3's "Why it matters" bullet (6d13036), where the costs did come next (the body as you approved it says "below" there, correctly); 13.14's fix moved it into the answer without changing its direction, and 13.14's table repeated it ("the costs below scaling as 1.4 says") | Q3's answer: "so this question's costs, measured in float, scale as 1.4 says until ADR-0003's P1 re-measures them in double"; 13.14's table, row 1: "Q3's costs scaling as 1.4 says". Q3's body keeps its "below" | 12 (Q3's answer), 13.14 |
+| 2 | minor | 13.14 and the appendix's §13.14 row said DESIGN.md has 745 lines. It has 744 at ab035f8, 6d13036 and 5e06274 (`wc -l` and awk's NR; the file ends with a newline); 745 is what splitting the file on newlines gives, since that counts the empty string after the last one. The comparison itself holds | "744 lines" in both places. 5e06274's commit message gives the same 745 and stays as written | 13.14, appendix |
+| 3 | minor | Section 12's closed item said the roadmap's "revision 13 only records the acceptance of ADR-0003 and of this ADR, and ADR-0005's draft". Revision 13 also records the precision decision: its own note names three decisions (ADR-0003 accepted, this ADR approved and "the whole path in double"), and it adds that one to its header (the revision note, the list of decisions, the caveats), its 8.6, its risk 15 and its section 12. Revision 12 (`physics-roadmap_pre-accept.md`) never says "the whole path in double" and still has the precision study's recommendation waiting for your decision. This ADR treats the decision apart from ADR-0003's acceptance (header, 13.13). 13.13's bullet on the roadmap, "which records the two acceptances and ADR-0005's draft", left it out too | Section 12: "revision 13 only records the acceptance of ADR-0003 and of this ADR, the precision decision, and ADR-0005's draft"; 13.13: "which records the two acceptances, the precision decision and ADR-0005's draft" | 12 (the closed item), 13.13 |
+
+Also brought in line: the header (its status and its reviews bullet) and section 13's
+introduction name this check, 13.13 names both checks as the ones its places stand after, and
+the appendix has a row for it.
+
+The physics roadmap quotes none of the text this check changed (no "costs below", no count of
+DESIGN.md's lines, no account of what this ADR says its revision 13 records), and every
+section, question and risk number it cites is the same here, so it holds as written and is
+unchanged. PROGRESS.md's entry for this ADR records the check.
 
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed and
 2 skipped.
@@ -3813,4 +3847,5 @@ when their steps are built.
 | §13.11 | ADR-0003 2.1 and 7.3 at 999a7db (the gate's references: compensated sums for a change that only re-associates sums); `bridge/cost/out/memory.txt` and `finish/out/derived.txt` 3. ("MB = 2^20 bytes"; the host matrix 1.67 MiB at 468 rows) and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, with the host and the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes); `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` |
 | §13.12 | `artifacts/m3-parallel/simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3 (at 32 rows, 154 and 416 KiB per participant at 4 participants, 3,433 and 9,265 modes); 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); ADR-0003 at 6d17f32; `artifacts/physics-roadmap/physics-roadmap.md` (revision 12, now `physics-roadmap_pre-accept.md`) against `physics-roadmap_v11.md` |
 | §13.13 | `milestone/m3` at ab035f8: DESIGN.md L221-L224, L515, L537 and L591 (the M3 row with ADR-0003's scope and T21), ADR-0003 (1.4, 2.1, section 3, 9.4, 13 and 15.4 as accepted), PROGRESS.md (open question 23); `git diff --stat bd14aaf ab035f8` (CLAUDE.md, DESIGN.md, PROGRESS.md and ADR-0003 only); branch `adr/0005` at fb2d1b4 (ADR-0005's header: proposed, the core ADR); `artifacts/physics-roadmap/physics-roadmap_pre-accept.md` (revision 12) against `physics-roadmap.md` (revision 13) |
-| §13.14 | This ADR at 7892a90, the text you approved (section 12: Q1-Q10 as asked; section 10's risk 3), against 6d13036 (`git diff`: the bodies of Q1, Q3, Q8 and Q10, and risk 3, changed there); DESIGN.md at ab035f8 with section 12's text and Q7's applied, against DESIGN.md at 6d13036 (equal, 745 lines; L221-L223, L515, L537 and L591 changed from ab035f8's); ADR-0003 at ab035f8 (1.4, last row) and this ADR's 1.5 (the "amend later" route); `artifacts/physics-roadmap/physics-roadmap.md` (revision 13: it reads this ADR at 6d13036 and quotes none of the text the check changed) |
+| §13.14 | This ADR at 7892a90, the text you approved (section 12: Q1-Q10 as asked; section 10's risk 3), against 6d13036 (`git diff`: the bodies of Q1, Q3, Q8 and Q10, and risk 3, changed there); DESIGN.md at ab035f8 with section 12's text and Q7's applied, against DESIGN.md at 6d13036 (equal, 744 lines; L221-L223, L515, L537 and L591 changed from ab035f8's); ADR-0003 at ab035f8 (1.4, last row) and this ADR's 1.5 (the "amend later" route); `artifacts/physics-roadmap/physics-roadmap.md` (revision 13: it reads this ADR at 6d13036 and quotes none of the text the check changed) |
+| §13.15 | This ADR at 5e06274 (Q3: its two "Cost at ..." bullets before its answer; Q4: plan-time durations only, scalar double C++) and at 6d13036 (Q3's "Why it matters" bullet: "the costs below scale as 1.4 says", its costs next); DESIGN.md at ab035f8, 6d13036 and 5e06274 (`wc -l` and awk's NR: 744 lines each, the last byte a newline); `artifacts/physics-roadmap/physics-roadmap.md` (revision 13: "the whole path in double" in its header's revision note, list of decisions and caveats, its 8.6, risk 15 and section 12, and its section 13's note naming three decisions) against `physics-roadmap_pre-accept.md` (revision 12: no "the whole path in double"; your decision on the precision study's recommendation pending in its header's list of decisions and caveats, its 8.6 and risk 15) |

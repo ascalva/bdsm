@@ -104,7 +104,11 @@ merged in at ab035f8.
   Q8 and Q10, though the ADR says each question keeps its text as asked; they read as you
   approved them again (7892a90), and the answers carry what the rewording said. Its record of
   the acceptance (13.13) now names risk 3 among the places it changed. DESIGN.md is unchanged:
-  the approved text applied to ab035f8's gives the amended file exactly.
+  the approved text applied to ab035f8's gives the amended file exactly. A second check (of
+  5e06274) raised three more (all minor), all fixed (ADR-0004 13.15): Q3's answer now points to
+  its own costs, which come before it, where it said "below"; 13.14 now says DESIGN.md has 744
+  lines, not 745; and section 12 and 13.13 now say that the physics roadmap's revision 13 also
+  records the precision decision.
 - Tests: `ctest --preset dev` 349/349, `uv run pytest` 535 passed and 2 skipped. Docs only, so
   no benchmark.
 
