@@ -1,8 +1,12 @@
 # ADR-0004: The full modal board (M3)
 
 - Status: proposed on 2026-12-07, and revised the same day after a joint review with ADR-0003
-  and the physics roadmap (10 issues here, all fixed; 13.7) and after that review's second
-  round (9 issues here, all fixed; 13.8). Nothing here is built. It carries out ADR-0002
+  and the physics roadmap (10 issues here, all fixed; 13.7), after that review's second round
+  (9 issues here, all fixed; 13.8) and after its third (8 issues here, 2 major and 6 minor, all
+  fixed; 13.9). The third round's revision also corrects the board kernel's bandwidth mechanism
+  (6.10: at 48 kHz on one cluster it is not bound by bandwidth) and records the precision
+  study's report, whose recommendation, a double audio path, waits for your decision (1.4).
+  Nothing here is built. It carries out ADR-0002
   question 6 as you decided it on 2026-12-06 and depends on ADR-0003 (proposed). Section 12
   lists what needs your answer (Q1-Q10); approving the ADR accepts everything else.
 - Date: 2026-12-07
@@ -34,9 +38,10 @@
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time rules",
   "Tools", "Milestones"), ADR-0001 and ADR-0002 as accepted, and ADR-0003 as proposed, with your
   answers of 2026-12-07 to its questions 1-11. References to ADR-0003 are to branch `adr/0003`
-  at 0d77ff0, which records those answers, the accuracy gate (its 2.1, with its measurement
-  rule as revised in the joint review's second round) and its new section 15 and question 12;
-  its sections 1-14 keep the numbers they had at 44f3603.
+  at adc4f93, which records those answers, the accuracy gate (its 2.1, with its measurement
+  rule as revised in the joint review's second round and its reference as revised in the
+  third) and its new section 15 and question 12; its sections 1-15 keep the numbers they had
+  at 0d77ff0, and sections 1-14 those they had at 44f3603.
 - Base: branch `adr/0004` from `milestone/m3` at 0306050. The studies used d86da9d (the first
   draft) and 90f2b07 (the revision and both bridge studies); `core/`, `bench/`, `bindings/` and
   `tools/` are identical in d86da9d, 90f2b07 and 0306050 (`git diff`; the commits between them
@@ -69,7 +74,12 @@
     `python3 -I` from the repository root; `out/derived_adr0004.txt`): L0 at 176 and 468 rows,
     the board's warping at 44.1, 48 and 96 kHz, bound A's C8 third partial.
   The air's effect on the board comes from the physics roadmap's acoustics research
-  (`artifacts/physics-roadmap/acoustics/`). Paths below are relative to
+  (`artifacts/physics-roadmap/acoustics/`). The joint review's third round derived its numbers
+  in `artifacts/m3-parallel/joint-r3/` (`jr3_numbers.txt`: the strings' top kept modes on
+  every key, `radiate` at Mindlin's counts, the board kernel's traffic against one cluster's
+  L2; nothing measured) and quotes the precision study (`artifacts/precision/`:
+  `precision-report.md`, `FINAL_CHECK.json`, `check2/out/l2bw.txt`, what one cluster's L2
+  delivers). Paths below are relative to
   `artifacts/m3-parallel/full-board/` unless they start with `artifacts/`. Every number is
   measured (where and how is stated), derived in the text or in the files named, or labelled an
   estimate. Anything taken from memory says so.
@@ -90,7 +100,8 @@
   evidence. Making the design a standalone ADR also corrected what 13.6 lists: the warping
   approval's scope, Level 1 under your accuracy gate, the offline-rendering wording, and the
   stale note on the physics roadmap. A joint review of this ADR with ADR-0003 and the physics
-  roadmap then found 10 issues here (4 major, 6 minor), all fixed (13.7).
+  roadmap then found 10 issues here (4 major, 6 minor), all fixed (13.7); its second round 9
+  (1 major, 8 minor; 13.8) and its third 8 (2 major, 6 minor; 13.9), all fixed.
 
 Nothing here changes the port or junction contract or a contact law. Three things change how
 the model is discretized or computed, so they are questions, as CLAUDE.md asks: the warping
@@ -139,8 +150,10 @@ question n of section 12; ADR-0003's questions are written "ADR-0003 Qn".
   L213; PROGRESS.md). Carrying it to the board's port and mic weights (Q10) and to the strings'
   coupling weights (Q9) is proposed here, each on its own.
 - **Double precision.** Your question of 2026-12-07, whether switching to double would help, is
-  the subject of a precision study (float, double and mixed) that is still running; this ADR does
-  not answer it.
+  answered by the precision study (`artifacts/precision/precision-report.md`): it recommends a
+  double audio path, the board's port weights included, with kernels written for double. Your
+  decision is pending, and this ADR does not take it; 1.4 says what double would multiply its
+  costs by, and 5.3 what it changes in the accuracy gate.
 
 ### 1.2 What this ADR proposes
 
@@ -154,7 +167,10 @@ elsewhere (sections 3-7):
   proposes Mindlin modes (8021, 9265 and 34 763 at the three rates). Q5 keeps every mode to
   0.45 fs at every rate, 96 kHz included (43.2 kHz there, above the audio band), plus the
   omitted modes' residual compliance, which cuts the cap's pitch error about tenfold (from up
-  to 0.36 cents at a bare-board landing point).
+  to 0.36 cents at a bare-board landing point). Q2 and Q5 together need a 96 kHz Mindlin table
+  (34 763 modes) whose dense solve needs about 75-109 GB, more than this 32 GB machine has:
+  carrying them out needs a solver that never forms the dense matrices (not built),
+  Craig-Bampton on the glue line, or a larger machine (6.8).
 - **The bridge and its ports (Q1, Q8).** An explicit Timoshenko maple bridge, not the board, sets
   what a treble string sees above about 1 kHz: 0.16-0.24 (glue-line bound B) to 0.21-0.34
   (bound A) of $1/R$ at the landing points from 1 to 20 kHz, 4.8-6.2 (B) or 3.1-4.7 (A) times
@@ -162,6 +178,10 @@ elsewhere (sections 3-7):
   250-500 Hz, so 16 segments, which give their 3-33 strings one velocity, fail there; a unison's
   strings move together. Q1 proposes the explicit bridge with one port pair per string (468 host
   rows) in M3; Q8 computes the glue line with the board's membrane instead of bracketing it.
+  The membrane's in-plane modes hold the bridge's foot quasi-statically, so approving Q8 for M3
+  brings the physics roadmap's core ADR (modes driven away from their poles, its static anchor)
+  into M3 before them; that ADR changes the protected mode discretization and needs its own
+  approval (Q8).
 - **Warping (Q10, Q9).** Pole-matched modes keep $\cos^2x$ of their continuous conductance at
   resonance: 0.70, 0.75 and 0.93 at 8 kHz and 0.18, 0.25 and 0.75 at 16 kHz at 44.1, 48 and
   96 kHz (measured), so without compensation the treble rings longer and depends on the rate
@@ -197,7 +217,7 @@ elsewhere (sections 3-7):
 | Q5 | Every mode to 0.45 fs at every rate, 96 kHz included, plus the residual compliance | Approve |
 | Q6 | The old path kept only as a test reference until the modal path passes T3, T5, T9 and the treble gate at 44.1 and 48 kHz; its removal does not wait for the 96 kHz tables | Approve |
 | Q7 | DESIGN.md L537's working set reported per scene and rate, not a limit on the model | Approve |
-| Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported | Approve |
+| Q8 | The glue line computed with the board's membrane in M3; until then both bounds rendered and reported. It brings the core ADR's static anchor into M3 first, for its own approval | Approve |
 | Q9 | The strings' coupling weights scaled by $x_n/\sin x_n$ | Approve |
 | Q10 | The board's port weights scaled by $1/\cos x_n$, its mic weights by $x_n/\sin x_n$ (acceleration) and $1/\cos x_n$ (velocity) | Approve |
 
@@ -209,30 +229,51 @@ optimization goes on.
 
 Per sample at 48 kHz, the board alone and ADR-0003's typical scene (which has no output path);
 L0 first, then the Level-1 forms. Measured on a loaded machine (load 7.9-30) unless labelled an
-estimate; every multi-participant number waits for ADR-0003 P1's quiet machine. Sources: 6.2,
-6.3 and 6.5 at 32 rows, 6.10 at 468, `adr0004/out/derived_adr0004.txt` (1.) for L0 at 468.
+estimate; every multi-participant number waits for ADR-0003 P1's quiet machine. Every time is
+the float build's (the last bullet says what double would change). Sources: 6.2, 6.3 and 6.5
+at 32 rows, 6.10 at 468, `adr0004/out/derived_adr0004.txt` (1.) for L0 at 468.
 
 | Per sample, 48 kHz | L0 (Level 0): 1 / 4 participants | Level-1 forms: 1 / 4 participants |
 | --- | --- | --- |
-| Board alone, 32 rows (today's segments), 3433 modes | 14.6 µs plus `radiate`'s 8.3 / 6.0 µs (29% of the period), `radiate` on a trailing participant | A 13.3 / 5.0 µs (24%); B 12.7 / 4.4 µs (21%); mics included |
-| Typical scene, 32 rows | about 43 µs with `radiate` (207%) / 14.1-14.8 µs (68-71%), `radiate` trailing | A 34.5 / 12.1-12.8 µs; B 33.6 / 11.6-12.3 µs (56-61%) |
+| Board alone, 32 rows (today's segments), 3433 modes; medians (6.2's minima: L0 13.5 / 5.9, A 13.3 / 4.7, B 12.3 / 4.3 µs) | 14.6 µs plus `radiate`'s 8.3 / 6.0 µs (29% of the period), `radiate` on a trailing participant | A 13.3 / 5.0 µs (24%); B 12.7 / 4.4 µs (21%); mics included |
+| Typical scene, 32 rows; at 4 participants 6.5's estimate on ADR-0003's S1 measurement (ADR-0003's S2 model gives 13.4-17.1 µs with L0, 64-82%, and 10.9-15.1 µs with A or B, 52-73%; its section 10) | about 43 µs with `radiate` (207%) / 14.1-14.8 µs (68-71%; S1), `radiate` trailing | A 34.5 / 12.1-12.8 µs; B 33.6 / 11.6-12.3 µs (56-61%; S1) |
 | Board alone, per string (468 rows), 3433 modes | not measured: up to about 396 / 108 µs (estimate, twice A's time) | A 197.8 / 53.8 µs; B' 165.0 / 45.1; O 230.7 / 49.4; B about 192 / 54-56 (estimate) |
 | Typical scene, per string | about 451 µs (21.6 periods) / 123-127 µs (5.9-6.1 periods), estimates | A and O 245-277 / 64.5-72.7 µs (3.1-3.5 periods; the host solve at its p50, 66.1-74.3 µs with its mean), estimates from measured parts |
 | The residual compliance (Q5), per string | 27-53 / 9-18 µs (11-22 with the host strips' mean) | the same |
 
 - No form runs the per-string piano in real time on the M2 Pro at 48 kHz. Its board's weights
-  are 6.5 MB per sample. L0 streams them twice per sample (5.2), about 13 MB and 620 GB/s, about
-  5 times what A's kernel moved on 4 participants (121 GB/s); the Level-1 forms stream them
-  once, 311 GB/s, against the 121 GB/s A moved on 4 participants and 171 GB/s on 8 (6.10). A
-  pedal ramp's host update takes 7.75 ms per 0.667 ms tick at 4 participants. Offline it renders
-  at about 22 times real time single-threaded with L0 (an estimate) and 12-13 times with A or O,
-  while the optimization work goes on, not deferred; the coupling at the bridge is built to run
-  live.
+  are 6.5 MB per sample: real time would need them at 311 GB/s for one pass and 620 GB/s for
+  L0's two (5.2), against the 262-272 GB/s one cluster's L2 delivers to 4 participants and
+  511-519 GB/s both clusters' deliver to 8 (`artifacts/precision/check2/out/l2bw.txt`). At
+  48 kHz on one cluster the measured kernel is not bound by that bandwidth: A moved 121-129 GB/s
+  on 4 participants, about half of it, so its time is its arithmetic and its synchronizations.
+  Bandwidth binds beyond one cluster's L2 (the 8700-mode proxy; in double also 96 kHz), and
+  L0's second pass is where it could bind first (6.10). A pedal ramp's host update takes
+  7.75 ms per 0.667 ms tick at 4 participants. Offline it renders at about 22 times real time
+  single-threaded with L0 (an estimate) and 12-13 times with A or O, while the optimization
+  work goes on, not deferred; the coupling at the bridge is built to run live.
 - The accurate counts cost more: with Mindlin's count per string the board alone takes, at 4
   participants, up to about 325 µs with L0 (an estimate) and about 147-198 µs with A, B' and O
-  (the 8700-mode proxy scaled to 9264 modes); at 96 kHz per string the Kirchhoff count takes up to
-  about 216 µs with L0 (an estimate) and 84.0 (O) and 108.2 µs (A) at 4 participants (8.1-10.4
-  periods of 10.42 µs) (6.6, 6.10).
+  (the 8700-mode proxy scaled to 9264 modes); at 96 kHz per string, with every mode to 0.45 fs
+  (Q5; 6898 modes on the Kirchhoff count), up to about 216 µs with L0 (an estimate) and 84.0 (O)
+  and 108.2 µs (A) at 4 participants (8.1-10.4 periods of 10.42 µs) (6.6, 6.10).
+- **Precision: the study has reported; your decision is pending.** Every cost in this ADR is the
+  float build's, today's audio path. The precision study
+  (`artifacts/precision/precision-report.md`) recommends a double audio path with kernels written
+  for double. On this ADR's per-string board kernel it timed A only, a Level-1 form: double costs
+  2.05-2.13 times float's time on 4 participants at 48 kHz (2.05-2.08 with L1-sized sub-blocks)
+  and 1.59-1.62 times on 8; where double's weights (26-33 MB per string at 96 kHz or with the
+  8700-mode proxy) leave one cluster's L2, 3.0-3.3 times on that cluster's 4 cores and 1.7-1.9
+  times on 8 participants (its 1 and 2.3). L0, the default, was not timed in double
+  (`artifacts/precision/FINAL_CHECK.json`, issue 1); it streams the weights twice per sample,
+  26 MB per string in double, at least about 95-99 µs of one cluster's L2 traffic per sample
+  (6.10). The rest of a scene grows as ADR-0003's section 3 gives (the typical scene 2.06-2.10
+  times as a recompile, 1.69-1.70 with string kernels written for double). By the study's own
+  estimates with A's board (its 2.3, composed on its own measurements, so not 6.5's figures),
+  the typical scene at 4 participants goes from 56% of the period to 102% on 32 rows (88% with
+  those string kernels) and from 314% to 607% per string (593%). The decision changes these
+  sizes and, for double results, the accuracy gate's reference (5.3); it changes no question
+  here.
 
 ### 1.5 What this ADR amends, if approved
 
@@ -376,11 +417,15 @@ Section 12 gives the DESIGN.md text.
   (39%); at 96 kHz 4362 of 6898 (63%) and about 29 000 of 34 763 (84%)
   (`check4/out/derived4.txt`, 4.). Those modes still matter through their stiffness-like tails
   below them, the residual (3.3), the strike's transient and the radiation, not through
-  resonance with partials; the 96 kHz Mindlin tables (6.8) are mostly for them. The kept top
-  modes are 15.0-15.7 kHz for MIDI 45-96 and 13.5 kHz for C8 (`fix3/out/string_comp_schur.txt`),
-  and 3.5-13.8 kHz on the 22 keys A0-F#2, where the 96-mode cap binds (the physics roadmap's
-  i2, `artifacts/physics-roadmap/fix-r4/i2_string_cap.py` on the strings study's key table:
-  A0's top kept mode 3.46 kHz, F#2's 13.82 kHz). Under your accuracy rule the accurate model
+  resonance with partials; the 96 kHz Mindlin tables (6.8) are mostly for them. On the strings
+  study's key table (`artifacts/physics-roadmap/strings/scripts/piano_keys.py`, the engine's
+  default table), the kept top modes are 3.5-13.8 kHz on the 22 keys A0-F#2, where the 96-mode
+  cap binds (the physics roadmap's i2, `artifacts/physics-roadmap/fix-r4/i2_string_cap.py`:
+  A0's top kept mode 3.46 kHz, F#2's 13.82 kHz), and 12.0-16.0 kHz on the 66 keys from G2 up,
+  where the 16 kHz cap binds: 15.8-15.9 kHz at G2 and G#2, 13.8-16.0 kHz for MIDI 45-96,
+  12.0-16.0 kHz for MIDI 97-107 and 13.5 kHz at C8 (every key:
+  `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §1; `fix3/out/string_comp_schur.txt`, which
+  this section cited before, samples eight keys). Under your accuracy rule the accurate model
   carries the strings' partials to 0.45 fs as well; that question belongs to the strings (the
   strings ADR the physics roadmap proposes), not to this ADR, and is listed open (section 12);
   the physics roadmap asks it now, for that ADR, as its Q5(d).
@@ -595,11 +640,19 @@ at the in-vacuo frequency where the two differ):
   (1,1) mode). A table computed in vacuum, as the stand-in is and M10's plan would be, leaves
   the board's resonances sharp by these amounts: every mode below about 1.8 kHz and most to
   2 kHz by 20-241 cents, 323 of the 3433 modes at 48 kHz, none above 2.41 kHz (f1).
-- **Radiation damping above coincidence.** Below it, radiation is 4-8% of each mode's loss
-  (octave medians, 125 Hz-1 kHz). Around and above it, 32-50%: $\eta_\text{rad}$ =
+- **Radiation damping, and why it is not added to the stand-in's loss.** On the baffled
+  stand-in the computed radiation is 4-8% of each mode's loss below coincidence (octave
+  medians, 125 Hz-1 kHz) and 32-50% around and above it: $\eta_\text{rad}$ =
   0.98 $\eta_\text{board}$ in the 2 kHz octave and 0.47 $\eta_\text{board}$ in the 4 kHz octave
-  (A1's first pass: 5-9%, and 1.05 in the 2 kHz octave). The full set's dry modes, like today's
-  FDN ($T_{60} = 2.2/(\eta f)$, $\eta$ = 0.02), decay 1.5-2 times too slowly there.
+  (A1's first pass: 5-9%, and 1.05 in the 2 kHz octave). Above coincidence that radiation comes
+  from the stand-in's smeared ribs: measured boards keep a loss factor of about 2% ± 1% in air
+  over several kHz, without strong systematic variation (the roadmap's 3.2 after Boutillon and
+  Ege). The stand-in's $\eta$ = 0.02 is such an in-air value, so it already includes radiation;
+  adding the computed radiation on top would count it twice (median $T_{60}$ ×0.51 in the 2 kHz
+  octave; the roadmap's 3.2, f1). So the dry modes' high-band decays are not too slow on this
+  reading. (This section's earlier text said that the full set's dry modes, like today's FDN,
+  decay 1.5-2 times too slowly above coincidence: that is the double-counting reading the
+  roadmap withdrew.)
 - **A diagonal table of wet modes** (each mode's added mass and radiation resistance at its own
   frequency) reproduces the full air model's bridge mobility within 2% (median third-octave
   Re Y), except near close low pairs.
@@ -607,10 +660,14 @@ at the in-vacuo frequency where the two differ):
   computed them to 5 kHz (776 modes); the full set needs them to 0.45 fs, by the same method
   (plan time or offline; not measured).
 - **What it changes here.** Nothing in the structure, the kernels, the arithmetic or the cost: a
-  wet table is a modal table. It changes numbers this ADR compares: above coincidence the
-  extra damping smooths the landing-point conductance (the band and at-partial values of 4.3
-  and 4.6 move closer) and shortens the board's own high-mode decays; below it, the board's
-  resonances move down. It changes none of this ADR's recommendations.
+  wet table is a modal table. Under the roadmap's Q2 each mode keeps its total in-air loss
+  factor of 0.02, and above coincidence that total stays unsplit until M10's ribbed model. So
+  a wet table moves the board's resonances down by each mode's added mass (20-241 cents for
+  323 of the 3433 modes, all below 2.41 kHz; under 15 cents from 2.5 kHz and under 1 cent
+  above 3 kHz) and, below coincidence, splits each mode's loss into its internal and radiated
+  parts for the audit. It does not change the high modes' decays; above about 3 kHz the band
+  and at-partial values of 4.3 and 4.6 stay as they are. It changes none of this ADR's
+  recommendations.
 - **Where it is asked.** The stand-in can be made wet now at no runtime cost. The physics
   roadmap asks about the wet stand-in now, ahead of the air ADR, as its Q2. It concerns data
   only, the coupled table's values: a yes changes those values, not this ADR's structure or
@@ -771,10 +828,13 @@ The string's own coupling is warped the same way and is not compensated:
   | at 48 kHz | 0.994 | 0.975 | 0.940 | 0.899 | 0.766 | 0.684 |
   | at 96 kHz | 0.998 | 0.994 | 0.985 | 0.974 | 0.937 | 0.912 |
 
-  The strings' kept top modes (section 3) are 15.0-15.7 kHz for MIDI 45-96 and 13.5 kHz for C8:
-  there $(\sin x/x)^2$ is 0.645-0.673 at 44.1 kHz, 0.69-0.72 at 48 kHz and 0.915-0.922 at
-  96 kHz, 33-36%, 28-31% and 8-9% low (`fix3/out/string_comp_schur.txt`;
-  `check4/out/derived4.txt`, 1.).
+  The strings' kept top modes (section 3) are 13.8-16.0 kHz for MIDI 45-96: there
+  $(\sin x/x)^2$ is 0.636-0.718 at 44.1 kHz, 0.684-0.757 at 48 kHz and 0.912-0.934 at 96 kHz,
+  28-36%, 24-32% and 7-9% low. Over every key from G2 up (12.0-16.0 kHz) it is 22-36%, 19-32%
+  and 5-9% low, and at C8 (13.5 kHz) 27%, 23% and 6% (every key:
+  `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §1; the eight keys of
+  `fix3/out/string_comp_schur.txt` and `check4/out/derived4.txt`, 1., agree where they
+  overlap).
 - *Exact check.* `fix3/py/dcmodel.py` solves the coupled string and table without the
   weak-coupling approximation, continuous and as the engine discretizes it (the prototype's
   roots mapped back). On C8's tables (bare board, B, A), each partial's two polarizations
@@ -1482,10 +1542,13 @@ trailing, 6.5) and 11-15 µs with A or O.
 
 **Real time, and your decision of 2026-12-06.** No landing-point model runs in real time on the
 M2 Pro at 48 kHz with the measured kernels. Per string the board's weights are about 6.5 MB per
-sample. L0 streams them twice (5.2), about 620 GB/s of weight traffic at 48 kHz, about 5 times
-what A's kernel moved on 4 participants; the Level-1 forms stream them once, about 311 GB/s,
-against the 121 GB/s A's kernel moved on 4 participants and 171 GB/s on 8
-(`finish/out/derived.txt`, 8.). Per key comes nearest: at 4 participants its board alone takes
+sample: in real time L0, which streams them twice (5.2), would need about 620 GB/s and the
+Level-1 forms, which stream them once, about 311 GB/s (`finish/out/derived.txt`, 8.), against
+the 262-272 GB/s one cluster's L2 delivers to 4 participants and 511-519 GB/s both clusters'
+deliver to 8 (`artifacts/precision/check2/out/l2bw.txt`). The measured kernels are not limited
+by that bandwidth at 48 kHz on one cluster: A's kernel moved the weights at 121-129 GB/s on 4
+participants and 171 GB/s on 8, so its time is its arithmetic and synchronizations; L0's
+second pass is where bandwidth could bind first (6.10). Per key comes nearest: at 4 participants its board alone takes
 up to about 40 µs with L0 (1.9 periods; an estimate) and 97% of the period with A, and the
 typical scene does not fit (2.3-2.5 periods with L0, 110-148% with the Level-1 forms). Your
 decision settles what follows: the accurate model is not simplified to fit; it renders offline
@@ -1632,10 +1695,13 @@ The cost study (`bridge/cost/`, 176 and 468 rows; its `src/bc_board.cpp`, `src/o
 - Today's serial step has no 468-row board to be bit-identical to: `ModalBank` stops at 32
   ports. Once the core makes the port count a plan quantity with `ModalBank`'s arithmetic, L0's
   split stays Level 0 against it at any row count. L0 is not built or measured at 468 rows. It
-  streams the weights from L2 twice per sample (phase 2 after the join, 6.2), where A reuses
-  each sub-block from L1; in this bandwidth-bound regime it may cost up to about twice A's time
-  (an estimate: up to about 396 µs single-threaded and 108 µs at 4 participants per string,
-  `adr0004/out/derived_adr0004.txt`, 1.).
+  streams the weights from L2 twice per sample (phase 2 after the join, 6.2), where A reads each
+  L1-sized sub-block once and uses it three times while it is in L1. Its second pass doubles
+  the weights' traffic, to about 13 MB per string per sample: at one cluster's 262-272 GB/s at
+  least about 48-50 µs, about A's whole time on 4 participants (6.10). So L0 may cost up to
+  about twice A's time (an estimate that allows the second pass as much time as A's whole pass,
+  not a measurement: up to about 396 µs single-threaded and 108 µs at 4 participants per
+  string, `adr0004/out/derived_adr0004.txt`, 1.).
 - The cost study ran three forms with a runtime port count, mic sums in double, G = 24
   plan-fixed super-blocks in L1-sized sub-blocks and the fold by port groups:
   - **A**, as above;
@@ -1719,8 +1785,13 @@ differs from the reference's included; those samples, with their number and size
 themselves and runs restarted from the reference's state are reported beside the judgement as
 evidence, not judged). How the gate measures is ADR-0003's proposal for carrying out your
 condition, settled when ADR-0003 is accepted (its 2.1 and Q12). Its reference is the double
-build for the float build (the plugin's) and the double-double test build for the double build.
-Compensated sums may stand in for double-double only where a change only re-associates sums:
+build for the float build (the plugin's) and the double-double test build for the double build,
+in which every function the step evaluates per sample runs in double-double, the contact law
+included (an in-house `pow` with its `exp` and `log`, square roots, and the law's series branch
+with a threshold or order whose truncation stays below double-double rounding); before the
+first gate runs, ADR-0003's P1 measures that reference's own error on the contact scenes
+(ADR-0003 2.1, 7.3). Compensated sums may stand in for double-double only where a change only
+re-associates sums:
 A's. B, B' and O take flows from the port contract's identities, not from re-associated sums, so
 their double-build reference is the double-double build (ADR-0003 2.1, 7.3). Each form also adds
 quantities of its own:
@@ -1750,13 +1821,19 @@ free flows. These are differences between forms, not errors against a reference;
 the more accurate is what the gate measures.
 
 The gain the gate guards (section 6): at 32 rows, the board alone at 4 participants takes 6.0 µs
-with L0 (its mics on a trailing participant), 5.0 µs with A and 4.4 µs with B, mics included; at
+with L0 (its mics on a trailing participant), 5.0 µs with A and 4.4 µs with B, mics included
+(medians; 6.2); at
 468 rows up to about 108 µs with L0 (an estimate), 53.8 µs with A, 45.1 with B', 49.4 with O and
 about 54-56 with B (an estimate). With kind 1 alone, A is the only faster form at 468 rows.
 
-**Precision.** Your question of 2026-12-07, whether switching to double would help, is the
-subject of a separate precision study (float, double and mixed) that is still running. Its
-answer comes back to you on its own; it may change this section and section 6, not the physics.
+**Precision.** Your question of 2026-12-07, whether switching to double would help, is
+answered by the precision study (`artifacts/precision/precision-report.md`): it recommends a
+double audio path, the board's port weights included, with kernels written for double. Your
+decision is pending; it changes no physics and none of this section's forms or kinds. If you
+choose double, every form's gate runs against the double-double reference above, and 1.4 gives
+what double multiplies the costs by. The study also measured float32 port weights in a double
+build (its option 3) and recommends against them: they are reduced precision, which ADR-0003
+2.1 excludes, as section 11 excludes half-precision weights.
 
 ---
 
@@ -1767,7 +1844,9 @@ the cost study's measurements at landing-point ports, the port model Q1 recommen
 sample, min / median of the round means, rounds interleaved, the 1-minute load as printed in each
 file. "Worst block": the longest 128-sample block of a round, the wake included; the tables give
 the median over rounds and its share of the block period. "CPU": the process's user and system
-time over the round's wall time (`getrusage`), spinning included, in cores.
+time over the round's wall time (`getrusage`), spinning included, in cores. Every time is the
+float build's; 1.4's last bullet gives what double, which the precision study recommends and
+you have not decided, would multiply them by.
 
 ### 6.1 The engine's own classes, single-threaded
 
@@ -1859,19 +1938,29 @@ load 28-35, minima of 7 and 11 rounds); the study's engine table gives the same 
 | 48 kHz (3433) | 8.3 µs (study); 13.8 µs here | 40%; 66% | 0.19-0.20 µs |
 | 96 kHz (6898) | 16.9 µs (study); 30.4 µs here | 162%; 292% | 0.43-0.45 µs |
 
-- With L0 the mics run on a participant that trails the cluster: 8.3-13.8 µs of its time per
-  sample at 48 kHz, about 0.4-0.7 of a core, off the critical path; the capture adds
-  0.1 µs at 4 participants (L0c against L0: 6.06 against 5.97 µs).
+- With L0 the mics run on a participant that trails the cluster: on the Kirchhoff count
+  8.3-13.8 µs of its time per sample at 48 kHz, about 0.4-0.7 of a core, off the critical path;
+  the capture adds 0.1 µs at 4 participants (L0c against L0: 6.06 against 5.97 µs).
 - Two serial chains of 3433 fused multiply-adds per mic, 4 cycles each, predict 8.6 µs at
   3.2 GHz (derived): `radiate` is latency-bound, and the study's 8.3 µs is that bound; this
   revision's 13.1-13.8 µs reflect the load.
-- At 96 kHz with every mode to 0.45 fs (Q5; 6898 modes) `radiate` alone exceeds the period
-  (162%): L0 needs two trailing participants there, one per mic, or ADR-0003 Q8(b)'s partial
-  sums. With a cap near the top of the audio band instead, about 3433 modes, it takes about
-  8.3 µs of the 10.42 µs period, one participant's work.
+- At 96 kHz with every mode to 0.45 fs (Q5; 6898 modes on the Kirchhoff count) `radiate`
+  alone exceeds the period (162%): L0 needs two trailing participants there, one per mic, or
+  ADR-0003 Q8(b)'s partial sums. With a cap near the top of the audio band instead, about 3433
+  modes on the Kirchhoff count, it takes about 8.3 µs of the 10.42 µs period, one participant's
+  work.
+- With Mindlin's count (Q2) these sizes grow, since `radiate`'s chains run over every mode: at
+  48 kHz (9265 modes) about 22.4 µs, more than the 20.83 µs period, so L0 needs two trailing
+  participants, one per mic (about 11.2 µs each), or ADR-0003 Q8(b)'s partial sums; at 96 kHz
+  even one participant per mic does not fit, about 22.4 µs against the 10.42 µs period with the
+  cap near the top of the audio band (9265 modes) and about 84 µs with every mode to 0.45 fs
+  (34 763), so there ADR-0003 Q8(b)'s partial sums are needed, their time at these counts not
+  measured (scaled linearly from 8.3 µs, as `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1
+  does; `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §2).
 - With A and B the mics are inside the kernel: 0.8-1.6 µs (6.2), no extra participant.
 - Single-threaded (offline renders), L0 and `radiate` together take about 23 µs per sample at
-  48 kHz (14.6 plus 8.3; 110% of the period), against A's 13.3 and B's 12.7.
+  48 kHz on the Kirchhoff count (L0's median of 14.6 plus `radiate`'s 8.3; 110% of the
+  period), against A's 13.3 and B's 12.7 (medians).
 - The mics do not depend on the port model: per-string ports leave this subsection unchanged,
   except that the coupled table's mode count (3496-3545) replaces 3433.
 
@@ -1978,8 +2067,13 @@ frequencies spread below 0.45 fs). 32 ports; µs per sample, min / max of two ro
   at 8. A full Mindlin set to 0.45 fs at 96 kHz does not run in real time on this machine; it
   renders offline while the optimization work on it goes on, not deferred.
 - Where the time goes: the kernel streams about 184 bytes per mode per sample (6.7); at 9265
-  modes and more the per-participant shares leave the L1 and the work is bound by the L2
-  bandwidth, as ADR-0003 6.1 found for the strings.
+  modes and more the per-participant shares leave the L1 (about 420 KB each at 4 participants),
+  but the work is not bound by the L2's bandwidth, as ADR-0003 6.1 found the strings' to be: A
+  at 4 participants takes 1.37 ns per mode at 3433 modes, 1.15 at 9265 and 1.09 at 19 436,
+  moving 134-169 GB/s, 0.49-0.65 of the 262-272 GB/s one cluster's L2 delivers to 4
+  participants (`artifacts/precision/check2/out/l2bw.txt`;
+  `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3). Its time follows its arithmetic and
+  synchronizations, as per string (6.10).
 - With per-string ports these costs scale with modes × ports. On the cost study's 8700-mode
   proxy (6.10) the board alone at 4 participants takes, with L0 (not measured), up to about
   305 µs, twice A's 152.7 µs (325 µs scaled to 9264 modes; estimates,
@@ -2165,13 +2259,33 @@ L0's rows replace A's board time by twice it, `adr0004/out/derived_adr0004.txt`,
 | the host downdate per sample during a pedal ramp, 4 participants | 0.14 (the whole tick's work: about 0.75, ADR-0003 3.3) | 0.14 | 22.7 | 242 |
 | typical, 8700-mode proxy, 1 / 4 participants | — | 59.4 / 17.6-21.3 (A) | 178.5 / 42.9-46.7 (O) | 614.5 / 167.8-171.5 (A) |
 
-- **Bandwidth bound.** Per string the board's float weights are 6.5 MB per sample. L0 streams
-  them twice per sample (5.2): about 13 MB and 620 GB/s at 48 kHz, about 5 times what A's
-  kernel moved on 4 participants. The Level-1 forms stream them once, 311 GB/s; A's kernel moved
-  121 GB/s on 4 participants and 171 GB/s on 8 (B' 144 and 218 GB/s,
-  `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` S5). Per key L0 needs about
-  232 GB/s and the Level-1 forms 116 GB/s, against 120 GB/s moved (`finish/out/derived.txt`,
-  8.).
+- **Bandwidth: where it binds, and where it does not.** Per string the board's float weights
+  are 6.5 MB per sample (`finish/out/derived.txt`, 8.). One cluster's L2 delivers 262-272 GB/s
+  to 4 participants and both clusters' 511-519 GB/s to 8, measured with this harness's own
+  fork-join pool and work interval (`artifacts/precision/check2/out/l2bw.txt`).
+  - *At 48 kHz on one cluster the kernel is not bound by bandwidth.* The weights fit one
+    cluster's 16 MB L2 with the host and the strings (9.0-9.2 MB, 6.7). A's kernel moved them
+    at 121 GB/s on 4 participants here (53.8 µs) and at 129 GB/s in the precision study
+    (50.4 µs, `artifacts/precision/check2/out/board/board_tables.txt`); B' and O at 144 and
+    131 GB/s (`artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` S5): about half
+    of what that L2 delivers. Their time follows their arithmetic and synchronizations more
+    than the weights' bytes (`artifacts/precision/FINAL_CHECK.json`, issue 2). On 8
+    participants A moved 171 GB/s and B' 218, 0.33-0.43 of both clusters' L2.
+  - *Beyond one cluster's L2 it binds.* On the 8700-mode proxy (18.8 MB with the host and the
+    strings, `memory.txt`) A took 2.84 times its Kirchhoff time on 4 participants for 2.53
+    times the modes, while at 96 kHz's Kirchhoff count, which still fits (15.5 MB), 2.01 times
+    for 2.01 times. In double the weights double (13 MB per string at 48 kHz); at 96 kHz or on
+    the proxy (26-33 MB) they leave one cluster's L2, and the precision study measured A at
+    3.0-3.3 times float's time on that cluster's 4 cores, moving 69-79 GB/s (1.4;
+    `artifacts/m3-parallel/joint-r3/jr3_numbers.txt` §3).
+  - *L0 is where it could bind first.* L0 streams the weights twice per sample (5.2): 13 MB per
+    string in float and 26 MB in double, at least about 48-50 and 95-99 µs of one cluster's L2
+    traffic per sample. It is not measured at 468 rows; 5.2's estimate, up to about twice A's
+    time, allows that second pass as much time as A's whole pass.
+  - *What real time would need.* At 48 kHz one pass needs 311 GB/s, more than one cluster's L2
+    delivers and about 60% of both clusters'; L0's two passes need 620 GB/s, more than both.
+    Per key the weights are 2.4 MB: one pass needs 116 GB/s and L0's two 232 GB/s, both within
+    one cluster's L2 rate; A moved 120 GB/s (`finish/out/derived.txt`, 8.).
 - **Exact pieces** (Level 0, verified bit-identical): the host's $\delta_0$ as register-blocked
   row strips equals the engine's column form, also split over 2, 3, 4 and 8 participants (0 of
   2000 samples differ at every H; `raw/checks/host_bit_identity.txt`); the tick downdates split
@@ -2203,8 +2317,9 @@ L0's rows replace A's board time by twice it, `adr0004/out/derived_adr0004.txt`,
 - **No exact gain** (the cost study): Woodbury in the modal direction (an $N\times N$ system,
   $N$ > $H$); a low rank in $W$ (its exact rank is $\min(N, H)$); skipping the rows of strings
   at rest or damped (every string's boundary rides on the board, so every row is live while the
-  board moves; sleep keeps all host rows). Reduced precision is excluded (ADR-0003 2.1; whether
-  more precision would help is the pending study of 5.3).
+  board moves; sleep keeps all host rows). Reduced precision is excluded (ADR-0003 2.1); the
+  precision study recommends more precision, a double audio path, which waits for your decision
+  (5.3; 1.4 gives its cost).
 
 
 ---
@@ -2417,16 +2532,16 @@ whether the lid uses it is the air ADR's question.
 ## 10. Risks
 
 1. **The stand-in's high band is not a piano's.** A Kirchhoff plate (Q2), smeared ribs (the bays
-   take over at about 0.8-2 kHz), a placeholder bridge (4.6: its sizes, wood and pins
-   placeholders, its glue line bracketed, its cross-section rigid, its foot a line where
-   Mindlin's top-band wavelengths are about the foot's width), simple supports, dry modes (3.4:
-   sharp by 20-75 cents in octave medians from 63 Hz to 2 kHz, 241 for the lowest mode; high
-   modes decaying 1.5-2 times too slowly above coincidence). The strings' own cap, below
-   min(16 kHz, 0.45 fs) and at most 96 modes per polarization (DESIGN.md L199), is an idealization
-   the top band depends on: no string partial reaches the board's modes above 16 kHz, 26% of the
-   Kirchhoff modes and 39% of Mindlin's at 48 kHz (section 3). Until M10's tables arrive,
-   everything above about 1-2 kHz in the modal board's sound tests the machinery, not the
-   instrument.
+   take over at about 0.8-2 kHz), a placeholder bridge (4.6: its sizes, wood and pins placeholders,
+   its glue line bracketed, its cross-section rigid, its foot a line where Mindlin's top-band
+   wavelengths are about the foot's width), simple supports, dry modes (3.4: sharp by 20-75 cents
+   in octave medians from 63 Hz to 2 kHz, 241 for the lowest mode; above coincidence the stand-in's
+   computed radiation comes from its smeared ribs, and its in-air loss of 0.02 already includes
+   radiation, so its high modes' decays stand). The strings' own cap, below min(16 kHz, 0.45 fs)
+   and at most 96 modes per polarization (DESIGN.md L199), is an idealization the top band depends
+   on: no string partial reaches the board's modes above 16 kHz, 26% of the Kirchhoff modes and 39%
+   of Mindlin's at 48 kHz (section 3). Until M10's tables arrive, everything above about 1-2 kHz in
+   the modal board's sound tests the machinery, not the instrument.
 2. **The treble above a few kilohertz is the least settled result.** On the stand-in the bridge
    sets it (0.16-0.34 of $1/R$ at the landing points). Measured bridge impedances agree up to
    about 2.5 kHz but fall above about 2.5-3 kHz, attributed both to the measurements and to
@@ -2453,11 +2568,14 @@ whether the lid uses it is the air ADR's question.
    deferred.
 5. **Real time.** Per-string ports do not run in real time on the M2 Pro at 48 kHz yet: the
    typical scene needs about 5.9-6.1 periods at 4 participants with L0 (an estimate) and 3.1-3.6
-   with A or O (the host solve at its p50 to its mean); the board's weight traffic, with L0,
-   which streams the weights twice per sample, is about 5 times what A's kernel achieved on 4
-   participants, and with the Level-1 forms' one pass 2.2-2.6 times what their kernels
-   achieved; and a pedal ramp's host update takes 7.75 ms per 0.667 ms tick even split by rows
-   (6.10). Under your decision of 2026-12-06 the full model renders offline while the
+   with A or O (the host solve at its p50 to its mean); real time would need the board's
+   weights at 620 GB/s with L0, which streams them twice per sample, and 311 GB/s with the
+   Level-1 forms' one pass, more than one cluster's L2 delivers (262-272 GB/s), while the
+   measured kernels, bound there by their arithmetic rather than by bandwidth, moved
+   121-144 GB/s on 4 participants; and a pedal ramp's host update takes 7.75 ms per 0.667 ms
+   tick even split by rows (6.10). All of these are the float build's; a double audio path,
+   which the precision study recommends and you have not decided, would multiply A's per-string
+   board time by 2.05-2.13 at 4 participants (L0 was not timed in double; 1.4). Under your decision of 2026-12-06 the full model renders offline while the
    optimization work goes on, now and never deferred; the reactive parts, the coupling at the
    bridge included, are built to run live. Until that work brings M3's scenes under the period,
    M3's "tested in Live" (DESIGN.md L590) checks them as Live's offline bounce against pmrender
@@ -2467,24 +2585,25 @@ whether the lid uses it is the air ADR's question.
    2.4-10 times with A, 2.7-19 times with B). Open: the cap's construction (pins, notching, side
    bearing, local compliance) and, under bound B, the bridge's axial-shear resonance that carries
    it above about 12 kHz.
-7. **Warping.** The board's compensation (Q10) is exact at each mode's resonance; far below it
-   a compensated high mode is $(x/\sin x)^2$ times too compliant, 1.26-2.05 from 12.5 kHz to the
-   cap at 48 kHz, where plain weights make it 0.59-0.05 times as compliant (derived). Its effect
-   on low partials' pitch is unmeasured (A7's T6 and two-stage tests). The strings' side of the
-   coupling is not compensated today: each partial's loss to the board is $(\sin x/x)^2$ of the
-   continuous value, so at 44.1-48 kHz the treble rings too long, increasingly with frequency (the
-   board-loss term 6-7% low at 6.6 kHz, 10-12% at 8.6 kHz, 23-27% at 13.5 kHz and 28-36% at the
-   strings' kept top modes, 15.0-15.7 kHz; 1.5-9% at 96 kHz), on every board, today's included
-   (derived and solved exactly; the engine's renders agree, 4.2, 4.6). Scaling the strings'
-   coupling weights removes it in the engine for the unmixed modes and keeps the strings' mass
-   matrices positive definite (Q9); whether the strings' other ports (the hammer's contact) need
-   the same is not examined.
+7. **Warping.** The board's compensation (Q10) is exact at each mode's resonance; far below it a
+   compensated high mode is $(x/\sin x)^2$ times too compliant, 1.26-2.05 from 12.5 kHz to the cap
+   at 48 kHz, where plain weights make it 0.59-0.05 times as compliant (derived). Its effect on low
+   partials' pitch is unmeasured (A7's T6 and two-stage tests). The strings' side of the coupling
+   is not compensated today: each partial's loss to the board is $(\sin x/x)^2$ of the continuous
+   value, so at 44.1-48 kHz the treble rings too long, increasingly with frequency (the board-loss
+   term 6-7% low at 6.6 kHz, 10-12% at 8.6 kHz, 23-27% at 13.5 kHz and 24-36% at the strings' kept
+   top modes for MIDI 45-96, 13.8-16.0 kHz (19-36% from G2 up, 12.0-16.0 kHz; 4.2); 1.5-9% at 96
+   kHz), on every board, today's included (derived and solved exactly; the engine's renders agree,
+   4.2, 4.6). Scaling the strings' coupling weights removes it in the engine for the unmixed modes
+   and keeps the strings' mass matrices positive definite (Q9); whether the strings' other ports
+   (the hammer's contact) need the same is not examined.
 8. **Radiation.** The far-field weights are low by 1.3-18.4 dB energy-weighted above 2.5 kHz at
    the mics' 2.5 m (4.4); near-field tables take 5.6-6.9 s of plan time at 44.1-48 kHz and
    36 s at 96 kHz (scalar double C++, load 30-31; 6.8).
 9. **Working set.** Over DESIGN.md L537's 1 MB at every rate with any form: 1.4 MB at 32 ports,
    9.1-9.2 MB per string, 19.9 MB per string with Mindlin's count, beyond one cluster's 16 MB L2
-   (6.7, Q7).
+   (6.7, Q7). These are float's; in double the weights, most of these bytes, double (13 MB per
+   string at 48 kHz; 1.4).
 10. **Measured on a loaded machine** (load 7.6-50). At 6 and 8 participants several rounds held a
     block of tens to hundreds of milliseconds (up to 1.07 s): a participant descheduled while
     other agents loaded the machine, ADR-0003's risk 3. The ratios between forms within a round
@@ -2643,21 +2762,25 @@ strings' (Q9).
    - Its cost: 8021, 9265 and 34 763 modes at 44.1, 48 and 96 kHz (2.5, 2.7 and 5.0 times the
      Kirchhoff count; 9264 with the bridge at 48 kHz). At 32 ports the board alone on 4
      participants takes 9.0-13.3 µs per sample at 44.1 kHz (40-59% of the period; L0 13.3) and
-     10.0-14.3 µs at 48 kHz (48-69%; L0 14.3); at 96 kHz 41-48 µs on 4 participants and 26-41 µs
-     on 8 (6.6). With Q1's per-string ports, by the cost study's 8700-mode proxy scaled to the
-     coupled count (×1.065; the proxy's own numbers in 6.10): the board alone with L0 up to about
-     325 µs at 4 participants and the typical scene about 340-344 µs (16.3-16.5 periods; 1264 µs
-     single-threaded); with the Level-1 forms the board about 147-198 µs (B', A, O) and the typical
-     scene about 178-216 µs (A, O; 8.5-10.4 periods; 651-711 µs single-threaded); all estimates
-     (`adr0004/out/derived_adr0004.txt`, 1.), with 19.9 MB of working set. Plan time: with Q1, the
-     generator's 3.5 min and 8.5 GB per board at 48 kHz on 1.1 times the cap (7.8 min and 12.3 GB
-     on 1.25 times), offline. At 96 kHz its dense solve would need about 75-109 GB and 1.5-2.7 h
-     (1.0-1.1 times the 43.2 kHz cap; estimates), beyond this machine's 32 GB: carrying out Q2 at
-     96 kHz includes a solver that never forms the dense matrices (shift-invert in frequency
-     windows, the bridge as a low-rank term: at most about 16 GB; not built), Craig-Bampton with
-     the glue line as the interface, as Q8 needs, or a machine with about 128 GB (6.8). The
-     analytic Mindlin modes alone would take roughly 7-9 ms at 48 kHz and 25-30 ms at 96 kHz, the
-     bank rebuild roughly as much again (estimates, 6.8).
+     10.0-14.3 µs at 48 kHz (48-69%; L0 14.3); at 96 kHz 41-48 µs on 4 participants and 26-41 µs on
+     8 (6.6). L0's mics, `radiate`, grow with the count: about 22.4 µs per sample at 48 kHz, more
+     than the period, so two trailing participants, one per mic, or ADR-0003 Q8(b)'s partial sums;
+     at 96 kHz about 22.4 µs (9265 modes, the cap near the top of the audio band) to 84 µs (34 763,
+     with Q5) against the 10.42 µs period, so ADR-0003 Q8(b)'s partial sums (6.3; scaled linearly
+     from 8.3 µs at 3433 modes). With Q1's per-string ports, by the cost study's 8700-mode proxy
+     scaled to the coupled count (×1.065; the proxy's own numbers in 6.10): the board alone with L0
+     up to about 325 µs at 4 participants and the typical scene about 340-344 µs (16.3-16.5
+     periods; 1264 µs single-threaded); with the Level-1 forms the board about 147-198 µs (B', A,
+     O) and the typical scene about 178-216 µs (A, O; 8.5-10.4 periods; 651-711 µs
+     single-threaded); all estimates (`adr0004/out/derived_adr0004.txt`, 1.), with 19.9 MB of
+     working set. Plan time: with Q1, the generator's 3.5 min and 8.5 GB per board at 48 kHz on 1.1
+     times the cap (7.8 min and 12.3 GB on 1.25 times), offline. At 96 kHz its dense solve would
+     need about 75-109 GB and 1.5-2.7 h (1.0-1.1 times the 43.2 kHz cap; estimates), beyond this
+     machine's 32 GB: carrying out Q2 at 96 kHz includes a solver that never forms the dense
+     matrices (shift-invert in frequency windows, the bridge as a low-rank term: at most about 16
+     GB; not built), Craig-Bampton with the glue line as the interface, as Q8 needs, or a machine
+     with about 128 GB (6.8). The analytic Mindlin modes alone would take roughly 7-9 ms at 48 kHz
+     and 25-30 ms at 96 kHz, the bank rebuild roughly as much again (estimates, 6.8).
 
 3. **The board's arithmetic (ADR-0003 2.1, Q1, Q7, Q8).**
    - Proposal: build L0 first: Level 0 (ADR-0003 4.4 item 3's split), bit-identical to today's
@@ -2672,24 +2795,25 @@ strings' (Q9).
      with the golden digests re-baselined once; each landing only if it passes the accuracy gate,
      and coming back to you if it fails.
    - What the gate measures (5.3): ADR-0003 2.1's gate as it stands, with its quantities (the
-     outputs, the board's end flows, the contact forces, the final state and T3's energy
-     balance), every one judged on every scene, contact scenes included; its measure (the largest
-     and the RMS difference from the reference per scene and quantity over the whole run, T3's
-     balance compared like the rest); its pass rule (over the whole run, no larger than the
-     replaced computation's, and no more counted Newton failures or fallbacks); and its rule for
-     iterations (the samples whose iteration counts or branches differ from the reference's, the
-     counts and runs restarted from the reference's state reported beside the whole-run
-     judgement, not judged). That measurement rule is ADR-0003's proposal for carrying out your
-     condition, settled with ADR-0003 Q12. Its reference is the double build for the float
-     build's results and the double-double build for the double build's, compensated sums
-     standing in only for A, whose change only re-associates sums; B, B' and O always use
-     double-double. Its scenes include 5.1's closed-loop C7 unison-3 key with contacts and its
-     wired cluster, ADR-0003's contact scenes (the 8-key chord with dampers and detuned strings,
-     the top ten keys struck ff), and the same at 468 rows once the core's port count is a plan
-     quantity. Each form adds its own quantities on top: A the board's free flows and modal
-     velocities; B and B' also the attachment's energy balance per sample and over the render,
-     which no longer holds by construction; O also its plan-time $Y_b$ against a double-double
-     $Y_b$.
+     outputs, the board's end flows, the contact forces, the final state and T3's energy balance),
+     every one judged on every scene, contact scenes included; its measure (the largest and the RMS
+     difference from the reference per scene and quantity over the whole run, T3's balance compared
+     like the rest); its pass rule (over the whole run, no larger than the replaced computation's,
+     and no more counted Newton failures or fallbacks); and its rule for iterations (the samples
+     whose iteration counts or branches differ from the reference's, the counts and runs restarted
+     from the reference's state reported beside the whole-run judgement, not judged). That
+     measurement rule is ADR-0003's proposal for carrying out your condition, settled with ADR-0003
+     Q12. Its reference is the double build for the float build's results and the double-double
+     build for the double build's, in which every function the step evaluates per sample runs in
+     double-double, the contact law included, and whose own error ADR-0003's P1 measures on the
+     contact scenes before the first gate (ADR-0003 2.1, 7.3); compensated sums stand in only for
+     A, whose change only re-associates sums; B, B' and O always use double-double. Its scenes
+     include 5.1's closed-loop C7 unison-3 key with contacts and its wired cluster, ADR-0003's
+     contact scenes (the 8-key chord with dampers and detuned strings, the top ten keys struck ff),
+     and the same at 468 rows once the core's port count is a plan quantity. Each form adds its own
+     quantities on top: A the board's free flows and modal velocities; B and B' also the
+     attachment's energy balance per sample and over the render, which no longer holds by
+     construction; O also its plan-time $Y_b$ against a double-double $Y_b$.
    - Decision: approve (recommended); or L0 only; or L0 and kind 1 (A) only.
    - Why it matters (sections 5 and 6): every form is thread-count invariant (engine hashes at
      1-8 participants at 32 rows; board hashes, 90 of 90 runs, at 32-468 rows). L0 is
@@ -2704,16 +2828,21 @@ strings' (Q9).
      (thread-count invariant), not today's; a refactor of the host block at ticks, or a switch of
      the tick updates from the engine's rank-one path to Woodbury, if ever proposed, would be a
      Level-1 change of its own and come back to you under the same gate (6.10). Your question of
-     2026-12-07, whether double precision would help, is a separate study (float, double and
-     mixed) still running; this question does not depend on its answer.
-   - Cost at 32 rows, the board alone at 4 participants: L0 6.0 µs per sample (29% of the
-     period), its mics on a trailing participant (8.3-13.8 µs of that participant's time per
-     sample); A 5.0 µs (24%) and B 4.4 µs (21%), mics included. With the strings' traffic the
-     board adds 7.1, 5.1 and 4.6 µs; its worst blocks are 53%, 44% and 42% of the block period;
-     its CPU +1.36 (plus 0.4-0.7 for `radiate`), +0.98 and +0.88 cores. Single-threaded: L0 with
-     `radiate` about 23 µs, A 13.3, B 12.7. At 96 kHz on 4 participants: 115%, 83% and 77% of the
-     period, and L0's `radiate` alone needs 162% of one participant (two participants, one per
-     mic, or ADR-0003 Q8(b)'s partial sums).
+     2026-12-07, whether double precision would help, is answered by the precision study, which
+     recommends a double audio path; your decision is pending, and this question does not
+     depend on it: in a double build each form's gate runs against the double-double reference
+     (5.3), and double multiplies the costs below as 1.4 says.
+   - Cost at 32 rows on the Kirchhoff count, the board alone at 4 participants (medians; minima in
+     6.2): L0 6.0 µs per sample (29% of the period), its mics on a trailing participant (8.3-13.8
+     µs of that participant's time per sample); A 5.0 µs (24%) and B 4.4 µs (21%), mics included.
+     With the strings' traffic the board adds 7.1, 5.1 and 4.6 µs; its worst blocks are 53%, 44%
+     and 42% of the block period; its CPU +1.36 (plus 0.4-0.7 for `radiate`), +0.98 and +0.88
+     cores. Single-threaded: L0 with `radiate` about 23 µs, A 13.3, B 12.7. At 96 kHz on 4
+     participants, with every mode to 0.45 fs (Q5; 6898 modes): 115%, 83% and 77% of the period,
+     and L0's `radiate` alone needs 162% of one participant (two participants, one per mic, or
+     ADR-0003 Q8(b)'s partial sums); with a cap near the top of the audio band instead, about 3433
+     modes, `radiate` takes about 8.3 µs of the 10.42 µs period, one participant's work (6.3). With
+     Mindlin's count `radiate` grows with the modes (Q2's cost, 6.3).
    - Cost at 468 rows (loaded machine), the board alone at 4 participants: L0 not measured, up to
      about 108 µs (an estimate, 5.2); A 53.8 µs (kind 1); B' 45.1 and O 49.4 µs (kind 2; O's pass
      can overlap the next sample's solve); 5.1's B about 54-56 µs with its $Y_0e$ product (an
@@ -2883,8 +3012,9 @@ strings' (Q9).
    - Decision: approve (recommended), or say what to change.
    - Why it matters (4.2, 4.6): in the engine each partial's loss to the board, and the board's
      pull on its pitch, are $(\sin x/x)^2$ of their physical values, on every board, today's
-     included: at 48 kHz 6% low at 6.6 kHz, 10% at 8.6 kHz, 23% at 13.5 kHz and 28-31% at the
-     strings' kept top modes (15.0-15.7 kHz); at 44.1 kHz 7-36%, at 96 kHz 1.5-9%. So the treble's
+     included: at 48 kHz 6% low at 6.6 kHz, 10% at 8.6 kHz, 23% at 13.5 kHz and 24-32% at the
+     strings' kept top modes for MIDI 45-96 (13.8-16.0 kHz; 19-32% from G2 up, 12.0-16.0 kHz);
+     at 44.1 kHz 7-36%, at 96 kHz 1.5-9%. So the treble's
      decay depends on the sample rate: C8's third partial rang 4% (B), 12% (A) and 19% (bare
      board) longer at 48 kHz than at 96 kHz, of which the strings' warp accounts for 4%, 5% and
      17%; the rest is the continuous predictions' own difference between the two runs' mode sets
@@ -3016,8 +3146,8 @@ DESIGN.md text if you approve (the lines at 0306050 and bd14aaf):
 
 Closed: the physics roadmap's numbers. Its fix round 3 quoted earlier numbers of this design;
 its revision 5 (2026-12-07; now `artifacts/physics-roadmap/physics-roadmap_v5.md`) took this
-ADR's, and its revisions 6 (`physics-roadmap_v6.md`) and 7 (`physics-roadmap.md`, 2026-12-07)
-keep them: today's segments at 0.71-0.96 and the bare board's landing points at 0.32-0.41 of the
+ADR's, and its revisions 6 to 8 (`physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md` and
+`physics-roadmap.md`, 2026-12-07) keep them: today's segments at 0.71-0.96 and the bare board's landing points at 0.32-0.41 of the
 bridge's predictions, per key 0.96-1.04 (B) and 0.93-1.07 (A) with weak modes within about ±4 dB
 (its 4.1, 13), 34 763 Mindlin modes at 96 kHz (34 641 only as the cost runs' count), and
 per-string scenes with the residual term, L0's estimate and the in-plane modes (its 8.8,
@@ -3043,7 +3173,8 @@ issue 11 not) was answered in the fifth version (`adr0003_full_board_section.md`
 ADR was made from), with new runs in `fix3/`. A fourth independent check of the fifth version
 (round 4, `check4/FINAL_CHECK.json`: 4 minor; every earlier issue resolved, the framing
 compliant) is answered in this ADR (13.4). 13.6 lists what else changed when the section became
-this ADR, and 13.7 the joint review of this ADR with ADR-0003 and the physics roadmap. In the
+this ADR, 13.7 the joint review of this ADR with ADR-0003 and the physics roadmap, and 13.8 and
+13.9 that review's second and third rounds. In the
 Where columns of 13.1-13.4, §1 stands for the section's old summary (15.2), which section 1
 replaces; each statement it carried is also in the other places named.
 
@@ -3244,7 +3375,7 @@ mode), and `finish/out/derived.txt` 8.
 
 | # | Severity | Issue | Fix | Where |
 | --- | --- | --- | --- | --- |
-| 1 | major | 5.3 and Q3 adopted ADR-0003 2.1's rule for iterations, which rested on a premise ADR-0003's own data contradict (rounding-level changes moved the contact forces by tolerance-sized amounts with every iteration count unchanged) and stopped judging a contact scene's whole run after its first count difference | Aligned with ADR-0003 2.1 as revised: every quantity judged over the whole run on every scene, contact scenes included; samples whose counts or branches differ, the counts and runs restarted from the reference's state reported beside the judgement, not judged; the measurement rule named as ADR-0003's proposal for carrying out your condition, settled with ADR-0003 Q12 | 5.3, Q3 |
+| 1 | major | 5.3 and Q3 adopted ADR-0003 2.1's rule for iterations, which rested on a premise ADR-0003's own data contradict (rounding-level changes moved the contact forces as much, up to about $10^{-10}$ relative over a run, with every iteration count unchanged; this parenthesis reworded in the third round, 13.9) and stopped judging a contact scene's whole run after its first count difference | Aligned with ADR-0003 2.1 as revised: every quantity judged over the whole run on every scene, contact scenes included; samples whose counts or branches differ, the counts and runs restarted from the reference's state reported beside the judgement, not judged; the measurement rule named as ADR-0003's proposal for carrying out your condition, settled with ADR-0003 Q12 | 5.3, Q3 |
 | 2 | minor | 5.3 said the final state is compared while the rule then in force stopped judging it after a contact scene's first count difference | Resolved with #1 | 5.3 |
 | 3-4 | minor (one issue, twice) | "This ADR amends no ADR-0003 text" held only if ADR-0003 Q12 is accepted; with Q12's other answer neither ADR said who makes the changes per-string ports need there | 1.5, section 7, section 8 and Q1 state the dependency: with ADR-0003 Q12 accepted nothing in ADR-0003 is amended; otherwise approving Q1 amends ADR-0003's notation and its 4.8 as ADR-0003 1.4's last row words them; 1.5's table gains that row | 1.5, 7, 8, Q1 |
 | 5 | minor | 3.4 and the open items said nobody asks about the wet stand-in now, while the physics roadmap asks it as its Q2 | 3.4 and the open item say that the roadmap's Q2 asks it now, ahead of the air ADR; it concerns data only, the coupled table's values, so a yes changes those values, not this ADR's structure or questions | 3.4, 12 |
@@ -3257,6 +3388,51 @@ Also brought in line: 4.6's per-key sentence gives L0 first (the board up to abo
 periods, the typical scene 2.3-2.5 periods); 6.3's 96 kHz `radiate` is labelled as Q5's full set,
 as ADR-0003 4.9 now labels it; the header cites ADR-0003 at 0d77ff0. Tests at this revision:
 `ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and 2 skipped.
+
+### 13.9 The joint review's third round (2026-12-07)
+
+The three documents were reviewed together a third time
+(`artifacts/m3-parallel/JOINT_REVIEW_R3.json`; its issue numbers below). Eight issues concerned
+this ADR (2 major, 6 minor), and all are fixed. Nothing new was measured: the fixes re-read the
+physics roadmap's 3.2 and Q2 (its revision 7, now `artifacts/physics-roadmap/physics-roadmap_pre-r4.md`),
+`artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1, `revise/out/cost_main_48000.txt`,
+`core/include/pm/junctions/contact.hpp` at bd14aaf and ADR-0003 at adc4f93;
+`artifacts/m3-parallel/joint-r3/jr3_numbers.txt` derives the rest from the files it names.
+
+| # | Severity | Issue | Fix | Where |
+| --- | --- | --- | --- | --- |
+| 8 | major | 3.4 and risk 1 said the dry stand-in's high modes decay 1.5-2 times too slowly above coincidence and that a wet table shortens them, while pointing to the roadmap's Q2, which withdrew that reading (0.02 is an in-air loss and already includes radiation; above coincidence the stand-in's computed radiation comes from its smeared ribs) and keeps each mode's total in-air loss at 0.02 | 3.4 follows the roadmap: the computed radiation above coincidence (32-50% of each mode's loss) comes from the smeared ribs; measured boards keep about 2% ± 1% in air; adding radiation on top of 0.02 would count it twice. Under the roadmap's Q2 a wet table moves the resonances by their added mass and splits the loss below coincidence for the audit; it changes no high mode's decay. The 1.5-2 times is named as the withdrawn double-counting reading | 3.4, risk 1 |
+| 9 | major | The double-double reference said nothing of the contact law (ADR-0003's issue 9: with libm's double `pow` and a series sized for double, its contact forces would not be higher precision) | 5.3 and Q3 say what ADR-0003 2.1 and 7.3 now say: every function evaluated per sample runs in double-double, the contact law included, and ADR-0003's P1 measures the reference's own error on the contact scenes before the first gate | 5.3, Q3 |
+| 1 | minor | The mics' trailing participant was sized on the Kirchhoff count only; with Mindlin's count `radiate` takes about 22.4 µs at 48 kHz, more than a period | 6.3 labels its sizes "on the Kirchhoff count" and adds the Mindlin case: at 48 kHz two trailing participants, one per mic, or ADR-0003 Q8(b)'s partial sums; at 96 kHz Q8(b)'s partial sums (about 22.4-84 µs against 10.42 µs). Q2's cost gives `radiate` too | 6.3, Q2 |
+| 2 | minor | The strings' kept top modes came from sampled keys (15.0-15.7 kHz for MIDI 45-96) | On every key of the strings study's table: 3.5-13.8 kHz on A0-F#2, 12.0-16.0 kHz from G2 up, 13.8-16.0 kHz for MIDI 45-96 (`jr3_numbers.txt` §1); the deficits at the top modes 24-32% at 48 kHz for MIDI 45-96 (28-36% at 44.1 kHz, 7-9% at 96 kHz), 19-32% from G2 up. Section 11's 6-36% already held | 3, 4.2, risk 7, Q9 |
+| 6 | minor | 1.4 gave medians and an S1-based estimate unlabelled, where 6.10 and the other documents quote minima and ADR-0003's S2 model | 1.4's board row is labelled medians, with 6.2's minima beside it; its typical-scene row is labelled S1, with ADR-0003's S2 range beside it; 5.3's and Q3's 32-row board figures are labelled medians | 1.4, 5.3, Q3 |
+| 10 | minor | 13.8 row 1 repeated "tolerance-sized", which ADR-0003's whole-run data do not show | The row says what the data show: up to about $10^{-10}$ relative over a run, as much with every count unchanged | 13.8 |
+| 12 | minor | Q3's 96 kHz cost and 1.4's last bullet gave the 6898-mode figures without saying they are Q5's full set | Both say "with every mode to 0.45 fs (Q5; 6898 modes)"; Q3 adds the alternative, `radiate` at about 8.3 µs with the cap near the top of the audio band, one participant | 1.4, Q3 |
+| 13 | minor | 1.2 and 1.3 left out that Q8 brings the core ADR into M3 first, and that Q2 with Q5 needs a 96 kHz Mindlin table beyond this machine | 1.2 and 1.3's Q8 row say that approving Q8 brings the core ADR's static anchor into M3 first, for its own approval; 1.2's modes bullet says the 96 kHz Mindlin table (34 763 modes, 75-109 GB dense) needs a solver not yet built, Craig-Bampton on the glue line, or a larger machine (6.8) | 1.2, 1.3 |
+
+Also in this revision, beyond the review's issues:
+
+- **Bandwidth.** 6.10's "Bandwidth bound", 5.2's "bandwidth-bound regime", 6.6's "bound by the L2
+  bandwidth", 1.4, 4.6 and risk 5 set real time's needs against what the kernels moved. The
+  precision study's last check measured what one cluster's L2 delivers to this harness's 4
+  participants, 262-272 GB/s (`artifacts/precision/check2/out/l2bw.txt`; its
+  `FINAL_CHECK.json`, issue 2): A moved 121-129 GB/s per string, about half of it, and at 32
+  rows 134-169 GB/s, its time per mode falling as the count grows. So at 48 kHz on one cluster
+  the kernel is not bound by bandwidth; bandwidth binds beyond one cluster's L2 (the 8700-mode
+  proxy, and in double also 96 kHz), and L0's second pass is where it could bind first. Those
+  places now say so; L0's estimate of up to about twice A's time stands, as an estimate that
+  allows its second pass as much time as A's whole pass.
+- **Precision.** The precision study has reported (`artifacts/precision/precision-report.md`)
+  and recommends a double audio path; your decision is pending. 1.1, 5.3, 6.10 and Q3 say so;
+  1.4 says once what double would multiply this ADR's float costs by, measured on A's kernel
+  only (L0 was not timed in double), with pointers from section 6 and risks 5 and 9.
+- **The round's note.** The header's Reviews bullet and this section's introduction now name
+  13.8 and 13.9.
+- ADR-0003 is cited at adc4f93, and the roadmap as revision 8 (`physics-roadmap.md`), whose
+  revision 7 is `physics-roadmap_pre-r4.md`.
+
+Tests at this revision: `ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and
+2 skipped.
 
 ---
 
@@ -3292,6 +3468,7 @@ when their steps are built.
 | §6 | `study/out/cost/engine_48000.txt`, `engine_44_96.txt`, `check/cost/engine_48000.txt`; `revise/src/rev.cpp` (`cost`, `radiate`, `resid`, `gen`), `run_cost.sh`, `run_rest.sh`; `revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_44100.txt`, `cost_96000.txt`, `cost_mindlin_*.txt`, `radiate.txt`, `resid.txt`, `gen.txt`; `bridge/cost/src/bc_host.cpp`, `py/memory.py`, `scenes.py`, `ticks.py`; `bridge/cost/out/tables.txt`, `ticks.txt`, `memory.txt`, `scenes.txt`, `raw/`; `finish/out/derived.txt` (3., 5.-8., 10.); `fix2/out/derived2.txt` (6.-9.); `fix2/INDEX.txt` (the 1.25x Mindlin run); `check3/out/derived3.txt` (3., 4.), `mcount96.txt`; `bridge/physics/py/bp_model.py` (the generator's quadrature, for 6.8's rank bound); L0's rows and scenes at 176 and 468 rows and the Mindlin-count scenes: `adr0004/out/derived_adr0004.txt` (1.); the Level-1 forms' traffic on 4 and 8 participants: `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
 | §7 | the files of §5 and §6; `bridge/cost/out/raw/checks/host_bit_identity.txt`, `ticks.txt` |
 | §9 | `artifacts/physics-roadmap/acoustics/a4_cavity.txt`, `a5_lid_floor_geometry.txt`, `a7_costs_room.txt` (the first estimates), `RESEARCH_RESULT.json`; the roadmap's recomputations: `artifacts/physics-roadmap/fix-r1/f6_numbers.txt` §1 (the cavity's modes), `fix-r2/g4_costs.txt` §1, §4 and §8 (the coupled board and cavity, the per-path weights), `fix-r1/f4_output_path.txt` §1 (the transfers at 40 inputs), `fix-r3/h1_ports.txt` §6 (at 468 inputs) |
-| §12 | the files of §§3-7; for Q6 `fix3/out/gate.txt`, `fit_bias.txt`, `check4/out/bias_bw.txt`, `gate_bw.txt`; for Q9 `fix3/out/boardloss_all.txt`, `gate.txt`, `string_comp_schur.txt`, `check4/out/schur_cap.txt`, `derived4.txt` (3.); for Q5 `check4/out/derived4.txt` (3., 4.); for Q10 `adr0004/out/derived_adr0004.txt` (2.); `check4/FINAL_CHECK.json` for section 13.4; the physics roadmap for the closed item on it (revision 5, `artifacts/physics-roadmap/physics-roadmap_v5.md`: its 4.1, 7, 8.8 and 13, `fix-r4/i1_scenes.txt`; revisions 6 and 7, `physics-roadmap_v6.md` and `physics-roadmap.md`), and its Q2 and Q5(d) for 3.4's and section 3's open items; DESIGN.md L199, L213, L221-L225, L515, L537, L590 and PROGRESS.md (open question 22; the dampers' warping compensation) read at 0306050 and bd14aaf |
+| §12 | the files of §§3-7; for Q6 `fix3/out/gate.txt`, `fit_bias.txt`, `check4/out/bias_bw.txt`, `gate_bw.txt`; for Q9 `fix3/out/boardloss_all.txt`, `gate.txt`, `string_comp_schur.txt`, `check4/out/schur_cap.txt`, `derived4.txt` (3.); for Q5 `check4/out/derived4.txt` (3., 4.); for Q10 `adr0004/out/derived_adr0004.txt` (2.); `check4/FINAL_CHECK.json` for section 13.4; the physics roadmap for the closed item on it (revision 5, `artifacts/physics-roadmap/physics-roadmap_v5.md`: its 4.1, 7, 8.8 and 13, `fix-r4/i1_scenes.txt`; revisions 6 to 8, `physics-roadmap_v6.md`, `physics-roadmap_pre-r4.md` and `physics-roadmap.md`), and its Q2 and Q5(d) for 3.4's and section 3's open items; DESIGN.md L199, L213, L221-L225, L515, L537, L590 and PROGRESS.md (open question 22; the dampers' warping compensation) read at 0306050 and bd14aaf |
 | §13.7 | ADR-0003 at d53ed75 (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 (now `physics-roadmap_v5.md`) |
 | §13.8 | ADR-0003 at 0d77ff0 (2.1, 1.4, Q12 and 15.4); the physics roadmap's revisions 5 to 7 and the files of §§3 and 9 above; `finish/out/derived.txt` (8.); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
+| §13.9 | `artifacts/m3-parallel/JOINT_REVIEW_R3.json`; `artifacts/m3-parallel/joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§1 the strings' top kept modes on every key; §2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `artifacts/physics-roadmap/strings/scripts/piano_keys.py` (the key table); `artifacts/physics-roadmap/physics-roadmap_pre-r4.md` (revision 7: 3.2 and Q2, the wet stand-in's loss); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1; `artifacts/precision/precision-report.md` (1, 2.3, 3 and 5), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt`, `check2/out/board/board_tables.txt`; `bridge/cost/out/memory.txt`, `tables.txt`; `revise/out/cost_main_48000.txt`, `cost_mindlin_*.txt`; `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`); ADR-0003 at adc4f93 (2.1, 3, 7.3) |
