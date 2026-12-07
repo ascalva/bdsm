@@ -50,14 +50,16 @@ class KeyChord {
   static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;
   static constexpr int kInterior = 2;  // hammer port, pickup port
 
-  /// The first invalid field ("keys", "fs", "segment", "high_band", "board" or a key's own field
-  /// name from StringKey::invalid_field), or nullptr.
+  /// The first invalid field ("keys", "fs", "segment", "high_band", "board", "damper" for a key
+  /// with a damper (StringKey's alone takes one), or a key's own field name from
+  /// StringKey::invalid_field), or nullptr.
   static const char* invalid_field(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     if (spec.keys < 1 || spec.keys > kMaxKeys) return "keys";
     if (invalid_board_field(board, spec.fs) != nullptr) return "board";
     for (int k = 0; k < spec.keys; ++k) {
       if (!(spec.key[k].fs == spec.fs)) return "fs";
       if (const char* f = StringKey<T>::invalid_field(spec.key[k])) return f;
+      if (spec.key[k].damper.has_damper) return "damper";  // StringKey's damper only (the piano's: A5)
       const int seg = segment_of(spec, k, board);
       if (seg < 0 || seg >= board.segments) return "segment";
     }

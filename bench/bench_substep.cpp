@@ -24,6 +24,17 @@
 //   failures = the Newton failures counted over the whole run, timed and untimed blocks (float
 //   runs that miss ADR-0001 5.4's tolerance after P_max runs count there, PROGRESS.md). n = 0 is
 //   the idle chord.
+// BM_DampedSubsteppedKey<float>/note/K/mode: the M2 key of `note` (the table's unison, 6 strings
+//   from G2 up) with the table's damper on every string (StringKeySpec::damper) at 48 kHz, at the
+//   host rate (K = 0) or sub-stepped (ADR-0002 Q3 on step A6: the collapsed coupled map).
+//   mode 0, idle with the dampers engaged: a note struck lifted, caught, then the dampers down;
+//     one iteration = one 48-sample block, ns_per_key_step = time / 48.
+//   mode 1, idle with the dampers lifted (the per-mode map, A6's path).
+//   mode 2, the strike window with the damper resting on the strings (the coupled runs): an ff
+//     throw and the next 192 samples; ns_per_key_step = time / 192.
+//   mode 3, a commit: one host update committing the key's 6 strings' c (staged by a frame, applied
+//     by the note-on lift at once: the hook, then for a sub-stepped string the group's c-dependent
+//     tables, Z^(K), its fast contact matrices once, and the host row); one iteration = one update.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -136,5 +147,49 @@ BENCHMARK(BM_TopChordFF)
     ->Unit(benchmark::kMicrosecond)
     ->UseManualTime()
     ->MinTime(0.2);
+
+void BM_DampedSubsteppedKey(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const int note = static_cast<int>(state.range(0));
+  const int mode = static_cast<int>(state.range(2));
+  pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+  spec.substeps = static_cast<int>(state.range(1));
+  spec.damper = pm::default_piano_damper(note);
+  pm::HeapArena arena(pm::StringKey<float>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<float>>();
+  if (!spec.damper.has_damper || key->init(arena, spec) != pm::Status::ok) {
+    state.SkipWithError("the key did not build");
+    return;
+  }
+  float block[48];
+  if (mode == 0 || mode == 1) {  // a note: lifted, struck, caught; then the dampers down (mode 0)
+    (void)key->damper().lift_now(0);
+    key->strike_velocity(100.0);
+    for (int b = 0; b < 50; ++b) key->process(block, 48);
+    if (mode == 0) (void)key->damper().set_engagement(0, 1.0);
+    for (int b = 0; b < 2; ++b) key->process(block, 48);
+    for (auto _ : state) {
+      key->process(block, 48);
+      benchmark::DoNotOptimize(block[47]);
+    }
+    state.counters["ns_per_key_step"] = per_sample(state, 48.0 * 1e-9);
+  } else if (mode == 2) {
+    for (auto _ : state) {
+      key->strike_velocity(127.0);
+      for (int b = 0; b < 4; ++b) key->process(block, 48);
+      benchmark::DoNotOptimize(block[47]);
+    }
+    state.counters["ns_per_key_step"] = per_sample(state, 192.0 * 1e-9);
+  } else {
+    int i = 0;
+    for (auto _ : state) {
+      (void)key->damper().set_engagement(0, 0.5 + 0.1 * (i++ % 4));  // stages the 6 strings
+      benchmark::DoNotOptimize(key->damper().lift_now(0));           // commits them at once
+    }
+  }
+}
+BENCHMARK(BM_DampedSubsteppedKey)
+    ->ArgsProduct({{43, 60, 84, 89}, {0, 2, 4}, {0, 1, 2, 3}})
+    ->Unit(benchmark::kNanosecond);
 
 }  // namespace

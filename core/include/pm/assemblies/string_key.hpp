@@ -13,6 +13,7 @@
 #include <limits>
 
 #include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/dampers.hpp"
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -112,6 +113,13 @@ struct StringKeySpec {
   /// variables (a test of the scheme); the selection table gives K per key (substep_count).
   /// At most SubstepGroup::kMaxSubsteps, and only with attach_to_board.
   int substeps = 0;
+  /// A damper on the key's strings (ADR-0002 Q3; dampers.hpp). With damper.has_damper every
+  /// string gets a third interior port, the felt (configure_damper with the spec's position, width
+  /// and T60: span weights, the warping compensation at the strings' step, the dashpot at c_full =
+  /// damper_c_for_t60), and the key's DamperDriver (one damper on every string, engaged at init)
+  /// commits its c through the host update service, sub-stepped or not (StringKey::damper()).
+  /// Off by default (the M2 key); default_piano_damper(note) gives the table's.
+  DamperKeySpec damper{.has_damper = false};
 };
 
 /// Per-sample telemetry buffers (each nullable, length n).
@@ -131,7 +139,8 @@ template <class T>
 class StringKey {
  public:
   static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;
-  static constexpr int kInterior = 2;  // hammer port, pickup port
+  static constexpr int kInterior = 2;    // hammer port, pickup port
+  static constexpr int kDamperPort = 2;  // the felt's port, with spec.damper.has_damper
 
   /// The first field of spec that init() rejects, as a short name ("unison", "fs",
   /// "hammer.felt", "strings", ...), or nullptr when spec is valid. Off the audio thread.
@@ -173,6 +182,10 @@ class StringKey {
         (spec.substeps > 0 && !spec.attach_to_board))
       return "substeps";
     if (!(hs.width_m >= 0.0) || !std::isfinite(hs.width_m)) return "hammer.width_m";
+    const DamperKeySpec& ds = spec.damper;
+    if (ds.has_damper && (!inside_unit(ds.position) || !(ds.width_m >= 0.0) || !std::isfinite(ds.width_m) ||
+                          !finite_positive(ds.t60_s)))
+      return "damper";
     for (int i = 0; i < spec.unison; ++i) {
       if (!std::isfinite(spec.detune_cents[i])) return "detune_cents";
       for (int pol = 0; pol < 2; ++pol) {
@@ -180,6 +193,8 @@ class StringKey {
         if (!string_physics_valid(sp) || string_mode_count(sp, spec.fs) < 1) return "strings";
         const double h = 0.5 * hs.width_m / sp.length_m;  // the hammer's span (set_span_port)
         if (!(hs.strike_position - h > 0.0) || !(hs.strike_position + h < 1.0)) return "hammer.width_m";
+        const double hd = 0.5 * ds.width_m / sp.length_m;  // the felt's span (configure_damper)
+        if (ds.has_damper && (!(ds.position - hd > 0.0) || !(ds.position + hd < 1.0))) return "damper";
       }
     }
     return nullptr;
@@ -192,11 +207,13 @@ class StringKey {
     std::size_t b = ModalBank<T>::required_bytes(1, 1) * 2;
     for (int i = 0; i < spec.unison; ++i)
       for (int pol = 0; pol < 2; ++pol)
-        b += CBString<T>::required_bytes(string_mode_count(polarized(spec, i, pol), spec.fs), kInterior);
+        b += CBString<T>::required_bytes(string_mode_count(polarized(spec, i, pol), spec.fs), interior(spec));
     b += Cluster<T>::required_bytes(capacity(spec));
+    const int damped_modes = spec.damper.has_damper ? total_modes(spec) : 0;
     if (spec.substeps > 0)
       b += Cluster<T>::required_bytes(fast_capacity(spec)) +
-           SubstepGroup<T>::required_bytes(total_modes(spec), spec.substeps);
+           SubstepGroup<T>::required_bytes(total_modes(spec), spec.substeps, damped_modes);
+    if (spec.damper.has_damper) b += DamperDriver<T>::required_bytes(2 * spec.unison, 1) + Arena::kAlign;
     return b + 6 * Arena::kAlign;
   }
 
@@ -233,19 +250,34 @@ class StringKey {
     hammer_.set_mode(0, hc);
     hammer_.set_weight(0, 0, 1.0);
     hammer_.prepare();
-    // Strings: vertical and horizontal polarization per unison string, the host rate's mode set.
-    const double pos[kInterior] = {spec.hammer.strike_position, spec.pickup_position};
+    // Strings: vertical and horizontal polarization per unison string, the host rate's mode set;
+    // with a damper, the felt's port last (its weights and dashpot at the strings' own step: a
+    // sub-stepped key's warping compensation is the sub-step's, configure_damper).
+    const bool damped = spec.damper.has_damper;
+    const int pi = interior(spec);
+    const double pos[kInterior + 1] = {spec.hammer.strike_position, spec.pickup_position,
+                                       spec.damper.position};
     for (int i = 0; i < spec.unison; ++i) {
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = polarized(spec, i, pol);
         CBString<T>& str = strings_[2 * i + pol];
-        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
+        if (Status s = str.init(arena, string_mode_count(sp, fs), pi, fs_fast); s != Status::ok) return s;
+        if (Status s =
+                configure_cb_string(str, sp, std::span<const double>(pos, static_cast<std::size_t>(pi)));
+            s != Status::ok)
           return s;
-        if (Status s = configure_cb_string(str, sp, pos); s != Status::ok) return s;
         if (spec.hammer.width_m > 0.0)
           if (Status s = set_span_port(str, sp, 0, spec.hammer.strike_position, spec.hammer.width_m);
               s != Status::ok)
             return s;
+        c_full_[2 * i + pol] = 0.0;
+        if (damped) {
+          c_full_[2 * i + pol] =
+              damper_c_for_t60(sp, spec.damper.position, spec.damper.width_m, spec.damper.t60_s);
+          if (Status s = configure_damper(str, sp, kDamperPort, spec.damper, c_full_[2 * i + pol]);
+              s != Status::ok)
+            return s;
+        }
       }
     }
     if (Status s = cluster_.init(arena, capacity(spec), fs); s != Status::ok) return s;
@@ -257,7 +289,9 @@ class StringKey {
     Cluster<T>& cc = K > 0 ? fast_ : cluster_;
     if (K > 0) {
       if (Status s = fast_.init(arena, fast_capacity(spec), fs_fast); s != Status::ok) return s;
-      if (Status s = group_.init(arena, &fast_, K, total_modes(spec)); s != Status::ok) return s;
+      if (Status s = group_.init(arena, &fast_, K, total_modes(spec), damped ? total_modes(spec) : 0);
+          s != Status::ok)
+        return s;
     }
     ih_ = cc.add_bank(&hammer_);
     const int ph = cc.bank_port(ih_, 0);
@@ -268,18 +302,32 @@ class StringKey {
       if (K > 0) {  // unattached in the fast cluster; their boundaries on the board at the host rate
         sv = fast_.add_string(&strings_[2 * i]);
         sh = fast_.add_string(&strings_[2 * i + 1]);
-        if (cluster_.add_substep_string(gi, sv, host, 0, 1.0) < 0 ||
-            cluster_.add_substep_string(gi, sh, host, 0, wh) < 0)
-          return Status::out_of_memory;
+        outer_[2 * i] = cluster_.add_substep_string(gi, sv, host, 0, 1.0);
+        outer_[2 * i + 1] = cluster_.add_substep_string(gi, sh, host, 0, wh);
+        if (outer_[2 * i] < 0 || outer_[2 * i + 1] < 0) return Status::out_of_memory;
       } else {
         sv = cluster_.add_string(&strings_[2 * i], host, 0, 1.0);
         sh = cluster_.add_string(&strings_[2 * i + 1], host, 0, wh);
+        outer_[2 * i] = sv;
+        outer_[2 * i + 1] = sh;
       }
       const Term row[3] = {
           {ph, 1.0}, {cc.string_port(sv, 0), -std::cos(theta)}, {cc.string_port(sh, 0), -std::sin(theta)}};
       // The felt law was validated above, so only a full contact table fails here.
       contacts_[i] = cc.add_contact(row, spec.hammer.felt_law());
       if (contacts_[i] < 0) return Status::out_of_memory;
+    }
+    // One damper on every string, through the host cluster's commit hook (without a damper, an
+    // empty driver and no hook: a key initialized again forgets the last one's).
+    if (Status s = driver_.init(arena, cluster_, damped ? 2 * spec.unison : 0, damped ? 1 : 0);
+        s != Status::ok)
+      return s;
+    cluster_.set_string_commit_hook(nullptr, nullptr);
+    if (damped) {
+      for (int s = 0; s < 2 * spec.unison; ++s)
+        if (Status st = driver_.add_string(0, outer_[s], &strings_[s], c_full_[s]); st != Status::ok)
+          return st;
+      driver_.attach();
     }
     if (Status s = cluster_.prepare(); s != Status::ok) return s;  // prepares the fast cluster too
     for (int i = 0; i < spec.unison; ++i)
@@ -337,7 +385,7 @@ class StringKey {
       if constexpr (Audit) {
         const double e1 = cluster_.energy();
         const ClusterAudit& au = cluster_.last_audit();
-        const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught);
+        const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + au.parametric_work);
         const double denom =
             std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught),
                       std::fmax(std::fmax(au.gross_work, prev_gross_), 1e-30));
@@ -371,6 +419,12 @@ class StringKey {
   }
   [[nodiscard]] const ModalBank<T>& hammer() const noexcept { return hammer_; }
   [[nodiscard]] const ModalBank<T>& board() const noexcept { return board_; }
+  /// The key's damper (spec().damper.has_damper; without one, a driver with no damper): damper 0
+  /// acts on every string, cluster string 2 i + polarization. set_engagement(0, e) stages c =
+  /// e c_full for the next control tick, lift_now(0) lifts it at once (B5, at a note-on sample,
+  /// before strike()); full(s) is string s's c_full. Audio thread, as DamperDriver says.
+  [[nodiscard]] DamperDriver<T>& damper() noexcept { return driver_; }
+  [[nodiscard]] const DamperDriver<T>& damper() const noexcept { return driver_; }
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
   /// The cluster that holds the hammer and the contacts: cluster() at the host rate, the fast
   /// cluster of a sub-stepped key (spec().substeps > 0; its group is cluster().substep_group(0)).
@@ -378,6 +432,9 @@ class StringKey {
     return spec_.substeps > 0 ? fast_ : cluster_;
   }
   [[nodiscard]] Cluster<T>& contact_cluster() noexcept { return spec_.substeps > 0 ? fast_ : cluster_; }
+  /// A sub-stepped key's group (spec().substeps > 0: cluster().substep_group(0)), for its testing
+  /// aids (SubstepGroup::set_explicit_reference).
+  [[nodiscard]] SubstepGroup<T>& substep_group() noexcept { return group_; }
   /// contact_cluster()'s contact of unison string i, or -1 when i is outside [0, spec().unison).
   [[nodiscard]] int contact_id(int unison_index) const noexcept {
     return in_unison(unison_index) ? contacts_[unison_index] : -1;
@@ -410,6 +467,10 @@ class StringKey {
   // spec_.unison <= kMaxUnison always holds; the explicit bound lets compilers prove the
   // array accesses in range (gcc -Warray-bounds).
   [[nodiscard]] bool in_unison(int i) const noexcept { return i >= 0 && i < kMaxUnison && i < spec_.unison; }
+  // Interior ports of each string: hammer and pickup, and the damper's felt with one.
+  static int interior(const StringKeySpec& spec) noexcept {
+    return spec.damper.has_damper ? kInterior + 1 : kInterior;
+  }
 
   static Cluster<T>::Capacity capacity(const StringKeySpec& spec) noexcept {
     typename Cluster<T>::Capacity cap;
@@ -498,6 +559,10 @@ class StringKey {
   // A sub-stepped key's fast side (spec_.substeps > 0), last: the host-rate path's members stay together.
   Cluster<T> fast_;
   SubstepGroup<T> group_;
+  // The damper (spec_.damper.has_damper): each string's cluster index and full coefficient.
+  DamperDriver<T> driver_;
+  int outer_[2 * kMaxUnison] = {-1, -1, -1, -1, -1, -1};
+  double c_full_[2 * kMaxUnison] = {};
 };
 
 }  // namespace pm

@@ -179,10 +179,12 @@ class BridgeKey {
   /// fdn_calibration on the board (a level_scale out of [0, 1e6] or NaN, a band_octaves not
   /// finite and > 0, or a band without any of the board's modes), "output" when it is out of
   /// range or the mics on a board without mics, "mic_gain_per_pa" when its magnitude exceeds
-  /// StringKeySpec::kMaxOutputGain or it is NaN, or StringKey's names for the key's own
-  /// fields), or nullptr: then init() builds the key in an arena of required_bytes.
+  /// StringKeySpec::kMaxOutputGain or it is NaN, "damper" for a key with a damper (StringKey's
+  /// alone takes one), or StringKey's names for the key's own fields), or nullptr: then init()
+  /// builds the key in an arena of required_bytes.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
+    if (spec.key.damper.has_damper) return "damper";  // StringKey's damper only (the piano's: A5)
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
     const int k = segment_of(spec, board);
     if (k < 0 || k >= board.segments) return "segment";

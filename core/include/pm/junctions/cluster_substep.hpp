@@ -31,6 +31,16 @@
 // close, and its force is exactly zero in every sub-step. The bound is evaluated at the step's
 // start at the extrapolated flow (a group it finds closable runs before the first host solve) and
 // at every host solve of the step, so a closure caused by another key's passes is not missed.
+// An engaged dashpot can feed the modes: its power into them, -c fbar (fbar - psi_d vhat), is at
+// most c (psi_d vhat)^2 / 4 (in the discrete energy identity as well), so over the step sqrt(2 E)
+// grows by at most sqrt(T c / 2) |psi_d vhat|, which the bound adds per string term.
+//
+// A string with an engaged dashpot (substep.hpp) takes the same steps with its coupled tables: the
+// idle relation adds the K dashpot efforts at the held flow (e_j, kappa_j and psi_d <e_d>); the
+// idle commit maps each mode by A^K plus sum_j U_j e_j with the efforts at the solved flow, in one
+// lane-parallel pass that also forms the next step's sums (fused_idle); a run steps the dashpot
+// in the fast cluster explicitly (its view and committed record), and the superposition and the
+// audit take the coupled unit response.
 
 #include <cmath>
 #include <cstddef>
@@ -38,6 +48,164 @@
 #include <limits>
 
 namespace pm {
+
+namespace substep_detail {
+
+/// What one pass over an engaged group string's modes on the idle path returns (fused_idle).
+struct IdleSums {
+  double e2 = 0.0;   ///< sum_n m v^2 + k q^2 of the mapped state (twice its energy)
+  double e2j = 0.0;  ///< ... of the jumped state (audited steps)
+  double x = 0.0;    ///< sum_n fa_n v_n + fb_n q_n of the mapped state: the next idle relation's
+  double dy[SubstepString<double>::kMaxPorts] = {};  ///< per interior port: sum_n w_n (q_K - q)
+  double p[SubstepString<double>::kMaxSteps] = {};   ///< per j < K: Phi_j . x_K, the next step's p_j
+};
+
+/// One engaged group string's state and tables for fused_idle (spans of its SubstepString and
+/// its fast bank; uq, uv, phq and phv hold K rows of n).
+template <class T>
+struct IdleRow {
+  std::size_t n = 0;
+  T* q = nullptr;
+  T* v = nullptr;
+  const T* mass = nullptr;
+  const T* stiff = nullptr;
+  const T* w[SubstepString<T>::kMaxPorts] = {};
+  const double *c = nullptr, *aqq = nullptr, *aqv = nullptr, *avq = nullptr, *avv = nullptr;
+  const double *fa = nullptr, *fb = nullptr, *uq = nullptr, *uv = nullptr, *phq = nullptr, *phv = nullptr;
+};
+
+// The per-mode work of fused_idle, mode k on lane l: written once for the chunk loop and the
+// tail, so that both do the same arithmetic.
+#define PM_SUBSTEP_IDLE_MODE(k, l)                                                              \
+  {                                                                                             \
+    const double q0 = static_cast<double>(q[k]);                                                \
+    const double vj = fmadd(-c[k], dv, static_cast<double>(v[k])); /* the jump */               \
+    double qk = fmadd(aqq[k], q0, aqv[k] * vj);                    /* A^K */                    \
+    double vk = fmadd(avq[k], q0, avv[k] * vj);                                                 \
+    for (int j = 0; j < kd; ++j) { /* + sum_j U_j e_j */                                        \
+      qk = fmadd(uq[static_cast<std::size_t>(j) * N + (k)], ed[j], qk);                         \
+      vk = fmadd(uv[static_cast<std::size_t>(j) * N + (k)], ed[j], vk);                         \
+    }                                                                                           \
+    const T q1 = static_cast<T>(qk);                                                            \
+    const T v1 = static_cast<T>(vk);                                                            \
+    q[k] = q1;                                                                                  \
+    v[k] = v1;                                                                                  \
+    const double qn = static_cast<double>(q1);                                                  \
+    const double vn = static_cast<double>(v1);                                                  \
+    const double m = static_cast<double>(mass[k]);                                              \
+    const double kk = static_cast<double>(stiff[k]);                                            \
+    ae[l] = fmadd(m * vn, vn, fmadd(kk * qn, qn, ae[l]));                                       \
+    if constexpr (Audit) aej[l] = fmadd(m * vj, vj, fmadd(kk * q0, q0, aej[l]));                \
+    const double dq = qn - q0;                                                                  \
+    for (int t = 0; t < P; ++t) ady[t][l] = fmadd(static_cast<double>(w[t][k]), dq, ady[t][l]); \
+    ax[l] = fmadd(fa[k], vn, fmadd(fb[k], qn, ax[l]));                                          \
+    for (int j = 0; j < kd; ++j)                                                                \
+      ap[j][l] = fmadd(phq[static_cast<std::size_t>(j) * N + (k)], qn,                          \
+                       fmadd(phv[static_cast<std::size_t>(j) * N + (k)], vn, ap[j][l]));        \
+  }
+
+// One pass over an engaged group string's modes on the idle path (Cluster::substep_idle_commit):
+// per mode the jump, x_K = A^K x_jumped + sum_j U_j e_j in double, rounded to T once and stored;
+// and from the stored state 2E (the predicate's), 2E of the jumped state (Audit), each interior
+// port's displacement change, and the next step's idle sums: fa . v + fb . q and p_j = Phi_j . x.
+// P interior ports and KD = K dashpot efforts (KD 0: K given at run time, at most kMaxSteps). Every
+// sum runs on four lanes (mode 4i + l on lane l), the lanes added pairwise at the end, so that the
+// loop vectorizes: the order of these sums is this pass's own (lifted and undamped strings keep
+// the per-mode path's arithmetic, Level 0; this path is Level 1 against explicit sub-steps). Every
+// array is a restrict-qualified parameter: with the pointers read from a struct, clang could not
+// rule out that the stores into q and v alias the tables and left the loop scalar (G2's idle damped
+// key 1.46 times slower per key-step).
+template <class T, int P, int KD, bool Audit>
+PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* PM_RESTRICT v,
+                                 const T* PM_RESTRICT mass, const T* PM_RESTRICT stiff,
+                                 const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
+                                 const double* PM_RESTRICT aqq, const double* PM_RESTRICT aqv,
+                                 const double* PM_RESTRICT avq, const double* PM_RESTRICT avv,
+                                 const double* PM_RESTRICT fa, const double* PM_RESTRICT fb,
+                                 const double* PM_RESTRICT uq, const double* PM_RESTRICT uv,
+                                 const double* PM_RESTRICT phq, const double* PM_RESTRICT phv, double dv,
+                                 const double* PM_RESTRICT e, IdleSums& out) noexcept PM_NONBLOCKING {
+  constexpr int L = 4;
+  constexpr int KM = KD > 0 ? KD : SubstepString<T>::kMaxSteps;
+  const int kd = KD > 0 ? KD : k_run;
+  const T* PM_RESTRICT w[P];
+  for (int t = 0; t < P; ++t) w[t] = wp[t];
+  double ed[KM];
+  for (int j = 0; j < kd; ++j) ed[j] = e[j];
+  double ae[L] = {};
+  double aej[L] = {};
+  double ax[L] = {};
+  double ady[P][L] = {};
+  double ap[KM][L] = {};
+  std::size_t i = 0;
+  for (; i + L <= N; i += L) {
+    PM_LANES_AS_LOOP
+    for (int l = 0; l < L; ++l) {
+      const std::size_t k = i + static_cast<std::size_t>(l);
+      PM_SUBSTEP_IDLE_MODE(k, l)
+    }
+  }
+  for (int l = 0; i < N; ++i, ++l) PM_SUBSTEP_IDLE_MODE(i, l)
+  auto lanes = [](const double* a) noexcept PM_NONBLOCKING { return (a[0] + a[1]) + (a[2] + a[3]); };
+  out.e2 = lanes(ae);
+  out.e2j = lanes(aej);
+  out.x = lanes(ax);
+  for (int t = 0; t < P; ++t) out.dy[t] = lanes(ady[t]);
+  for (int j = 0; j < kd; ++j) out.p[j] = lanes(ap[j]);
+}
+#undef PM_SUBSTEP_IDLE_MODE
+
+// fused_idle on a group string's row (the call keeps the parameters restrict-qualified).
+template <class T, int P, int KD, bool Audit>
+void fused_idle_row(const IdleRow<T>& r, int K, double dv, const double* e,
+                    IdleSums& out) noexcept PM_NONBLOCKING {
+  fused_idle<T, P, KD, Audit>(r.n, K, r.q, r.v, r.mass, r.stiff, r.w, r.c, r.aqq, r.aqv, r.avq, r.avv, r.fa,
+                              r.fb, r.uq, r.uv, r.phq, r.phv, dv, e, out);
+}
+// fused_idle for P interior ports and K sub-steps: K = 1-4 (the selection's damped keys: K = 2)
+// with the efforts' loops unrolled, larger K at run time.
+template <class T, int P, bool Audit>
+void fused_idle_k(int K, const IdleRow<T>& r, double dv, const double* e,
+                  IdleSums& out) noexcept PM_NONBLOCKING {
+  switch (K) {
+    case 1:
+      fused_idle_row<T, P, 1, Audit>(r, K, dv, e, out);
+      break;
+    case 2:
+      fused_idle_row<T, P, 2, Audit>(r, K, dv, e, out);
+      break;
+    case 3:
+      fused_idle_row<T, P, 3, Audit>(r, K, dv, e, out);
+      break;
+    case 4:
+      fused_idle_row<T, P, 4, Audit>(r, K, dv, e, out);
+      break;
+    default:
+      fused_idle_row<T, P, 0, Audit>(r, K, dv, e, out);
+      break;
+  }
+}
+
+template <class T, bool Audit>
+void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e,
+                   IdleSums& out) noexcept PM_NONBLOCKING {
+  switch (P) {
+    case 1:
+      fused_idle_k<T, 1, Audit>(K, r, dv, e, out);
+      break;
+    case 2:
+      fused_idle_k<T, 2, Audit>(K, r, dv, e, out);
+      break;
+    case 3:
+      fused_idle_k<T, 3, Audit>(K, r, dv, e, out);
+      break;
+    default:
+      fused_idle_k<T, 4, Audit>(K, r, dv, e, out);
+      break;
+  }
+}
+
+}  // namespace substep_detail
 
 template <class T>
 Status Cluster<T>::substep_prepare() noexcept {
@@ -51,9 +219,13 @@ Status Cluster<T>::substep_prepare() noexcept {
     if (!(std::fabs(f.fs_ - g.K_ * fs_) <= 1e-9 * f.fs_)) return Status::invalid_argument;
     for (int s = 0; s < f.n_strings_; ++s) {
       const StringSlot& fs = f.strings_[static_cast<std::size_t>(s)];
-      if (fs.host >= 0 || fs.s->dashpot_port() >= 0 || fs.s->interior_ports() > SubstepString<T>::kMaxPorts)
+      if (fs.host >= 0 || fs.s->interior_ports() > SubstepString<T>::kMaxPorts)
         return Status::invalid_argument;
     }
+    // The fast strings take the per-bank path: their dashpots' terms run on the group's committed
+    // records (sync_dashpot_record), which a string run's kernels would not read.
+    f.runs_enabled_ = false;
+    g.contacts_stale_ = false;
     if (Status st = f.prepare(); st != Status::ok) return st;
     for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
       const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
@@ -89,8 +261,12 @@ Status Cluster<T>::substep_prepare() noexcept {
       const int N = b.n_;
       const int P = str.pi_;
       const auto n = static_cast<std::size_t>(N);
-      if (off + n * static_cast<std::size_t>(10 + K) > g.block_.size() || toff + 2 * n > g.tblock_.size())
-        return Status::invalid_argument;  // more modes than init() was told
+      const auto nk = n * static_cast<std::size_t>(K);
+      st.dport = str.dashpot_port();
+      // More modes than init() was told, in all or on strings with a dashpot port (dashpot_modes).
+      if (off + n * static_cast<std::size_t>(10 + K) + (st.dport >= 0 ? 4 * nk : 0) > g.block_.size() ||
+          toff + 2 * n > g.tblock_.size())
+        return Status::invalid_argument;
       st.modes = N;
       st.ports = P;
       std::span<double>* const per_mode[] = {&st.c,  &st.aqq, &st.aqv, &st.avq, &st.avv,
@@ -99,21 +275,22 @@ Status Cluster<T>::substep_prepare() noexcept {
         *a = g.block_.subspan(off, n);
         off += n;
       }
-      st.rho = g.block_.subspan(off, n * static_cast<std::size_t>(K));
-      off += n * static_cast<std::size_t>(K);
+      st.rho = g.block_.subspan(off, nk);
+      off += nk;
+      st.phq = st.phv = st.uq = st.uv = {};
+      if (st.dport >= 0) {  // the dashpot's idle tables: Phi_j and U_j, K rows of N each
+        for (std::span<double>* a : {&st.phq, &st.phv, &st.uq, &st.uv}) {
+          *a = g.block_.subspan(off, nk);
+          off += nk;
+        }
+      }
       st.q0 = g.tblock_.subspan(toff, n);
       st.v0 = g.tblock_.subspan(toff + n, n);
       toff += 2 * n;
-      const double tau = b.T_;
       const double h = static_cast<double>(b.half_T_);
       double mc2 = 0.0;
       double xr = 0.0;
-      double qd = 0.0;
       double w2[SubstepString<T>::kMaxPorts] = {};
-      for (int t = 0; t < SubstepString<T>::kMaxPorts; ++t) {
-        st.R[t] = 0.0;
-        for (double& y : st.Y[t]) y = 0.0;
-      }
       for (std::size_t i = 0; i < n; ++i) {
         const double m = static_cast<double>(b.mass_[i]);
         const double cn = static_cast<double>(b.w_[static_cast<std::size_t>(P)][i]) / m;
@@ -128,46 +305,25 @@ Status Cluster<T>::substep_prepare() noexcept {
         st.fb[i] = m * cn * AK.vq;
         mc2 = fmadd(m * cn, cn, mc2);
         xr = fmadd(m * cn * cn, 1.0 - AK.vv, xr);
-        // The response to a unit jump, sub-step by sub-step: displacement at each interior port,
-        // the audit's dissipation weights, and its state after K sub-steps.
-        const double dn = static_cast<double>(b.diss_[i]);  // tau times the mapped damping (the audit's)
-        double rq = 0.0;
-        double rv = -cn;
-        for (int j = 1; j <= K; ++j) {
-          const double rq1 = fmadd(A.qq, rq, A.qv * rv);
-          const double rv1 = fmadd(A.vq, rq, A.vv * rv);
-          const double rbar = 0.5 * (rv + rv1);
-          st.rho[static_cast<std::size_t>(j - 1) * n + i] = dn * rbar;
-          qd = fmadd(dn * rbar, rbar, qd);
-          rq = rq1;
-          rv = rv1;
-          for (int t = 0; t < P; ++t)
-            st.Y[t][j] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), rq, st.Y[t][j]);
-        }
-        st.rq[i] = rq;
-        st.rv[i] = rv;
         for (int t = 0; t < P; ++t) {
           const double w = static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]);
           w2[t] = fmadd(w, w / m, w2[t]);
-          st.R[t] = fmadd(w, rv, st.R[t]);
         }
       }
-      for (int t = 0; t < P; ++t) {
-        st.W[t] = std::sqrt(w2[t]);
-        st.R[t] += str.psi(t);
-        for (int j = 1; j <= K; ++j) st.Y[t][j] = fmadd(str.psi(t), tau * j, st.Y[t][j]);
-      }
+      for (int t = 0; t < P; ++t) st.W[t] = std::sqrt(w2[t]);
       st.mc2 = mc2;
-      st.xr = xr;
-      st.qd = qd;
+      st.xr0 = xr;
       CBBoundary& sb = st.slow;
       sb.T = T_;
       sb.m_bb = str.bd_->m_bb;
       sb.k_bb = str.bd_->k_bb;
       sb.schur_mass = sb.m_bb - mc2;
       sb.residual_mass = sb.schur_mass;
-      // Z^(K) = S / T + K_bb T / 4 + x_r / (2 T) >= S / T (ADR-0002 6.4).
-      sb.Z = fmadd(0.25 * sb.k_bb, T_, fmadd(0.5, xr, sb.schur_mass) / T_);
+      if (st.dport >= 0) substep_dash_constants(g, k);
+      // The fast cluster's view of the dashpot on the committed record, x_r and Z^(K) = S / T +
+      // K_bb T / 4 + x_r / (2 T) >= S / T (ADR-0002 6.4), and the active path's tables.
+      substep_dash_commit(g, k);
+      substep_response(g, k);
       if (!(sb.schur_mass > CBString<T>::kSchurTolerance * sb.m_bb) || !(sb.Z > 0.0) || !std::isfinite(sb.Z))
         return Status::unstable;
     }
@@ -184,12 +340,189 @@ Status Cluster<T>::substep_prepare() noexcept {
   return Status::ok;
 }
 
+// Group string k's dashpot tables that do not depend on c (prepare(); substep.hpp): per mode
+// Phi_j = (A^T)^j a and U_j = A^(K-1-j) beta, with a_n = w_dn (A_vq, 1 + A_vv), beta_n = w_dn y0_n
+// (h, 1) and A the one-sub-step map; summed over the modes in order, ell_m = a . A^m beta,
+// pij_j = Phi_j . (0, -c) and kappa_j = (0, m c) . U_j; psi_d and Y0(d, d) of the fast bank.
+template <class T>
+void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept {
+  const Cluster<T>& f = *g.fast_;
+  SubstepString<T>& st = g.str_[k];
+  const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+  const ModalBank<T>& b = str.bank_;
+  const int K = g.K_;
+  const auto du = static_cast<std::size_t>(st.dport);
+  const auto n = static_cast<std::size_t>(st.modes);
+  const auto h = static_cast<double>(b.half_T_);
+  st.psid = str.psi(st.dport);
+  st.ydd = b.Y0(st.dport, st.dport);
+  for (int j = 0; j < SubstepString<T>::kMaxSteps; ++j) st.ell[j] = st.pij[j] = st.ku[j] = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const auto w = static_cast<double>(b.w_[du][i]);
+    const auto y0 = static_cast<double>(b.y0_[i]);
+    const double mc = static_cast<double>(b.mass_[i]) * st.c[i];
+    const double aq = w * A.vq;
+    const double av = w * (1.0 + A.vv);
+    double pq = aq;  // Phi_j, from j = 0
+    double pv = av;
+    double bq = w * y0 * h;  // A^j beta, from j = 0
+    double bv = w * y0;
+    for (int j = 0; j < K; ++j) {
+      const std::size_t r = static_cast<std::size_t>(j) * n + i;
+      const std::size_t u = static_cast<std::size_t>(K - 1 - j) * n + i;  // A^j beta is U_(K-1-j)
+      st.phq[r] = pq;
+      st.phv[r] = pv;
+      st.uq[u] = bq;
+      st.uv[u] = bv;
+      st.pij[j] = fmadd(-st.c[i], pv, st.pij[j]);
+      st.ell[j] = fmadd(aq, bq, fmadd(av, bv, st.ell[j]));
+      st.ku[K - 1 - j] = fmadd(mc, bv, st.ku[K - 1 - j]);
+      const double pq1 = fmadd(A.qq, pq, A.vq * pv);  // A^T Phi_j
+      const double pv1 = fmadd(A.qv, pq, A.vv * pv);
+      const double bq1 = fmadd(A.qq, bq, A.qv * bv);  // A A^j beta
+      const double bv1 = fmadd(A.vq, bq, A.vv * bv);
+      pq = pq1;
+      pv = pv1;
+      bq = bq1;
+      bv = bv1;
+    }
+  }
+}
+
+// Group string k's dashpot as the step now takes it (prepare() and each commit of the string):
+// the committed record from the string's own (its port, c, g and G_d; a port moved since
+// prepare() leaves the dashpot lifted until the next prepare(), whose tables follow the port), the
+// fast cluster's view on it (sync_dashpot_record), and the tables that depend on c, O(K^2): the
+// unit response's efforts e_r,j = -g (2 psi_d + pij_j + sum_{i<j} ell_(j-1-i) e_r,i) and its mean
+// flows at d, fbar = s (1 - g Y_dd) / 2, x_r = x_r0 + sum_j (kappa_j - tau psi_d) e_r,j, the
+// predicate's term sqrt(T c / 2) |psi_d| and Z^(K) = S / T + K_bb T / 4 + x_r / (2 T) into the
+// slow record. Without an engaged dashpot x_r is the per-mode formula's and Z^(K) its value, bit
+// for bit. The active path's tables follow at the next run (stale), and the idle path's cached
+// sums are recomputed.
+template <class T>
+void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+  Cluster<T>& f = *g.fast_;
+  SubstepString<T>& st = g.str_[k];
+  const CBDashpot& live = *f.strings_[static_cast<std::size_t>(st.fast)].s->dash_;
+  st.dash = CBDashpot{};
+  st.dash.port = st.dport;
+  if (st.dport >= 0 && live.port == st.dport) {
+    st.dash.c = live.c;
+    st.dash.g = live.g;
+    st.dash.G_d = live.G_d;
+  }
+  f.sync_dashpot_record(st.fast, st.dash);
+  st.engaged = f.strings_[static_cast<std::size_t>(st.fast)].dash_port >= 0;
+  st.stale = true;
+  st.cached = false;
+  double xr = st.xr0;
+  st.dterm = 0.0;
+  if (st.engaged) {
+    const double gg = st.dash.g;
+    const double fl = fmadd(-gg, st.ydd, 1.0);  // fbar_d = s (1 - g Y_dd) / 2
+    const double tau = f.T_;
+    for (int j = 0; j < g.K_; ++j) {
+      double s = fmadd(2.0, st.psid, st.pij[j]);
+      for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], st.er[i], s);
+      st.er[j] = -gg * s;
+      st.rbd[j] = 0.5 * s * fl;
+      xr = fmadd(fmadd(-tau, st.psid, st.ku[j]), st.er[j], xr);
+    }
+    st.dterm = std::sqrt(0.5 * T_ * st.dash.c) * std::fabs(st.psid);
+  }
+  st.xr = xr;
+  CBBoundary& sb = st.slow;
+  sb.Z = fmadd(0.25 * sb.k_bb, T_, fmadd(0.5, xr, sb.schur_mass) / T_);
+  g.engaged_ = 0;
+  for (int j = 0; j < g.n_str_; ++j) g.engaged_ += g.str_[j].engaged ? 1 : 0;
+}
+
+// Group string k's active-path tables (prepare(), and the first run after a commit: stale): per
+// mode the K-step response to a unit jump (rq, rv) and the audit's weights rho, per interior port
+// the displacement after each sub-step (Y) and the end flow (R), and qd. With an engaged dashpot
+// the coupled response, its efforts e_r,j acting on every mode, and qd takes the dashpot's tau c
+// sum_j rbd_j^2 too; without one the per-mode response, in A6's arithmetic, bit for bit.
+template <class T>
+void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING {
+  const Cluster<T>& f = *g.fast_;
+  SubstepString<T>& st = g.str_[k];
+  st.stale = false;
+  const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+  const ModalBank<T>& b = str.bank_;
+  const int K = g.K_;
+  const int P = st.ports;
+  const auto n = static_cast<std::size_t>(st.modes);
+  const double tau = b.T_;
+  const auto h = static_cast<double>(b.half_T_);
+  const bool eng = st.engaged;
+  const auto du = static_cast<std::size_t>(eng ? st.dport : 0);
+  double qd = 0.0;
+  for (int t = 0; t < SubstepString<T>::kMaxPorts; ++t) {
+    st.R[t] = 0.0;
+    for (double& y : st.Y[t]) y = 0.0;
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const auto dn = static_cast<double>(b.diss_[i]);  // tau times the mapped damping (the audit's)
+    // The response to a unit jump, sub-step by sub-step: displacement at each interior port, the
+    // audit's dissipation weights, and its state after K sub-steps.
+    const double wy = eng ? static_cast<double>(b.w_[du][i]) * static_cast<double>(b.y0_[i]) : 0.0;
+    double rq = 0.0;
+    double rv = -st.c[i];
+    for (int j = 1; j <= K; ++j) {
+      double rq1 = 0.0;
+      double rv1 = 0.0;
+      if (eng) {  // the dashpot's effort e_r of this sub-step kicks every mode
+        const double u = wy * st.er[j - 1];
+        rq1 = fmadd(h, u, fmadd(A.qq, rq, A.qv * rv));
+        rv1 = fmadd(A.vq, rq, fmadd(A.vv, rv, u));
+      } else {
+        rq1 = fmadd(A.qq, rq, A.qv * rv);
+        rv1 = fmadd(A.vq, rq, A.vv * rv);
+      }
+      const double rbar = 0.5 * (rv + rv1);
+      st.rho[static_cast<std::size_t>(j - 1) * n + i] = dn * rbar;
+      qd = fmadd(dn * rbar, rbar, qd);
+      rq = rq1;
+      rv = rv1;
+      for (int t = 0; t < P; ++t)
+        st.Y[t][j] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), rq, st.Y[t][j]);
+    }
+    st.rq[i] = rq;
+    st.rv[i] = rv;
+    for (int t = 0; t < P; ++t)
+      st.R[t] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), rv, st.R[t]);
+  }
+  for (int t = 0; t < P; ++t) {
+    st.R[t] += str.psi(t);
+    for (int j = 1; j <= K; ++j) st.Y[t][j] = fmadd(str.psi(t), tau * j, st.Y[t][j]);
+  }
+  if (eng) {  // the dashpot's part of the response's dissipation
+    const double tc = f.T_ * st.dash.c;
+    for (int j = 0; j < K; ++j) qd = fmadd(tc * st.rbd[j], st.rbd[j], qd);
+  }
+  st.qd = qd;
+}
+
+// Group string k's part of substep_energy: a commit's parametric work (0 for a damper's c).
+template <class T>
+double Cluster<T>::substep_string_energy(const SubstepGroup<T>& g, int k) const noexcept PM_NONBLOCKING {
+  const SubstepString<T>& st = g.str_[k];
+  const CBString<T>& str = *g.fast_->strings_[static_cast<std::size_t>(st.fast)].s;
+  const CBBoundary& sb = st.slow;
+  const double vh = st.vhat;
+  const double e = str.bank_.energy() + vh * str.bank_.flow_end(str.pi_) + 0.5 * st.mc2 * vh * vh;
+  return fmadd(0.5 * sb.schur_mass * sb.v_b, sb.v_b, fmadd(0.5 * sb.k_bb * sb.u_b, sb.u_b, e));
+}
+
 template <class T>
 void Cluster<T>::substep_sync(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   Cluster<T>& f = *g.fast_;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
+    st.cached = false;  // the state may have been set directly (the e_rel below as well)
     st.vhat = st.vhat_prev = st.vrun = st.slow.v_b;
     CBBoundary& fb = *str.bd_;  // the fast side's boundary: held at vhat
     fb.u_b = 0.0;
@@ -234,13 +567,47 @@ void Cluster<T>::substep_set_r0(SubstepString<T>& st, double x, double e,
 template <class T>
 void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
+  const int K = g.K_;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    double x = 0.0;  // the beta-flow change of the K free sub-steps held at vhat_prev (no jump)
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
-      x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
-    substep_set_r0(st, x, 0.0, st.vhat);
+    const auto n = static_cast<std::size_t>(st.modes);
+    if (!st.engaged) {
+      double x = 0.0;  // the beta-flow change of the K free sub-steps held at vhat_prev (no jump)
+      for (std::size_t i = 0; i < n; ++i)
+        x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
+      substep_set_r0(st, x, 0.0, st.vhat);
+      continue;
+    }
+    // An engaged dashpot (substep.hpp): the sums of the state at the node, fa . v + fb . q and the
+    // projections p_j = Phi_j . x (the last idle commit's pass formed them, else here), then the K
+    // efforts of the sub-steps held at vhat_prev, their part of the beta-flow change (kappa_j e_j)
+    // and psi_d <e_d>.
+    double x = st.xnext;
+    if (!st.cached) {
+      x = 0.0;
+      for (std::size_t i = 0; i < n; ++i)
+        x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
+      for (int j = 0; j < K; ++j) {
+        const double* pq = &st.phq[static_cast<std::size_t>(j) * n];
+        const double* pv = &st.phv[static_cast<std::size_t>(j) * n];
+        double p = 0.0;
+        for (std::size_t i = 0; i < n; ++i)
+          p = fmadd(pq[i], static_cast<double>(b.q_[i]), fmadd(pv[i], static_cast<double>(b.v_[i]), p));
+        st.pj[j] = p;
+      }
+    }
+    const double vref = st.vhat;
+    double e[SubstepString<T>::kMaxSteps];
+    double esum = 0.0;
+    for (int j = 0; j < K; ++j) {
+      double s = fmadd(2.0 * st.psid, vref, st.pj[j]);
+      for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], e[i], s);
+      e[j] = -st.dash.g * s;
+      x = fmadd(st.ku[j], e[j], x);
+      esum += e[j];
+    }
+    substep_set_r0(st, x, st.psid * esum / K, vref);
   }
 }
 
@@ -279,6 +646,7 @@ void Cluster<T>::substep_bound_base(SubstepGroup<T>& g) const noexcept PM_NONBLO
 template <class T>
 bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) const noexcept PM_NONBLOCKING {
   const Cluster<T>& f = *g.fast_;
+  const bool dash = g.engaged_ > 0;
   for (int c = 0; c < g.n_con_; ++c) {
     const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
     if (cs.d > 0.0 || cs.F_prev != 0.0) return true;
@@ -286,7 +654,10 @@ bool Cluster<T>::substep_can_close(const SubstepGroup<T>& g, const double* v) co
     double rate = sc.rate0;  // an upper bound of the compression rate over the step
     for (int t = 0; t < sc.n_str; ++t) {
       const int k = sc.str[t];
-      rate = fmadd(sc.w_jump[t], std::fabs(v[k] - g.str_[k].vhat), fmadd(sc.c_psi[t], v[k], rate));
+      const SubstepString<T>& st = g.str_[k];
+      rate = fmadd(sc.w_jump[t], std::fabs(v[k] - st.vhat), fmadd(sc.c_psi[t], v[k], rate));
+      // An engaged dashpot's work into the modes (header comment): sqrt(T c / 2) |psi_d vhat|.
+      if (dash && st.engaged) rate = fmadd(sc.w_abs[t] * st.dterm, std::fabs(v[k]), rate);
     }
     if (fmadd(T_ * (1.0 + 1e-6), std::fmax(rate, 0.0), cs.d) >= 0.0) return true;
   }
@@ -414,6 +785,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
   const int K = g.K_;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
+    if (st.stale) substep_response(g, k);  // after a commit, at its first run
+    st.cached = false;
+    st.ddrun = 0.0;
+    st.dcross = 0.0;
     CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
     ModalBank<T>& b = str.bank_;
     st.vrun = vrun[k];
@@ -475,6 +850,12 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
         for (std::size_t m = 0; m < n; ++m)
           x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(b.v_[m])), x);
         st.cross = x;
+        if (st.engaged) {  // the dashpot's T c fbar^2 as the fast cluster books it, and its cross term
+          const double fbar = 0.5 * (st.dash.f0 + str.flow_end(st.dport));
+          const double tc = f.T_ * st.dash.c;
+          st.ddrun = fmadd(tc * fbar, fbar, st.ddrun);
+          st.dcross = fmadd(tc * fbar, st.rbd[i], st.dcross);
+        }
       }
     }
     if constexpr (Audit) {
@@ -509,7 +890,7 @@ void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
     double v[SubstepGroup<T>::kMaxStrings];  // the extrapolated flow 2 vhat_prev - vhat_prev2
     for (int k = 0; k < g.n_str_; ++k) v[k] = fmadd(2.0, g.str_[k].vhat, -g.str_[k].vhat_prev);
     substep_bound_base(g);
-    if (substep_can_close(g, v)) {  // true for a live contact
+    if (g.explicit_ || substep_can_close(g, v)) {  // true for a live contact (and the reference)
       g.active_ = true;
       substep_run<Audit>(g, v);
     } else {
@@ -585,11 +966,70 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
   const int K = g.K_;
   double dy[SubstepGroup<T>::kMaxStrings][SubstepString<T>::kMaxPorts] = {};
   [[maybe_unused]] double diss = 0.0;
+  [[maybe_unused]] double damper = 0.0;
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     const CBString<T>& str = *f.strings_[static_cast<std::size_t>(st.fast)].s;
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
     const double dv = v[k] - st.vhat;
+    if (st.engaged) {
+      // An engaged dashpot (substep.hpp): its K efforts at the solved flow, the projections moved
+      // by the jump (p_j + dv pij_j); then one pass over the modes (fused_idle). Its dissipation
+      // tau c sum_j fbar_j^2, fbar_j = s_j (1 - g Y_dd) / 2.
+      double ed[SubstepString<T>::kMaxSteps];
+      double esum = 0.0;
+      [[maybe_unused]] double dd = 0.0;
+      const double gg = st.dash.g;
+      const double fl = fmadd(-gg, st.ydd, 1.0);
+      const double tc = f.T_ * st.dash.c;
+      for (int j = 0; j < K; ++j) {
+        double s = fmadd(2.0 * st.psid, v[k], fmadd(dv, st.pij[j], st.pj[j]));
+        for (int i = 0; i < j; ++i) s = fmadd(st.ell[j - 1 - i], ed[i], s);
+        ed[j] = -gg * s;
+        esum += ed[j];
+        if constexpr (Audit) {
+          const double fbar = 0.5 * s * fl;
+          dd = fmadd(tc * fbar, fbar, dd);
+        }
+      }
+      substep_detail::IdleRow<T> row;
+      row.n = static_cast<std::size_t>(st.modes);
+      row.q = b.q_.data();
+      row.v = b.v_.data();
+      row.mass = b.mass_.data();
+      row.stiff = b.stiff_.data();
+      for (int t = 0; t < st.ports; ++t) row.w[t] = b.w_[static_cast<std::size_t>(t)].data();
+      row.c = st.c.data();
+      row.aqq = st.aqq.data();
+      row.aqv = st.aqv.data();
+      row.avq = st.avq.data();
+      row.avv = st.avv.data();
+      row.fa = st.fa.data();
+      row.fb = st.fb.data();
+      row.uq = st.uq.data();
+      row.uv = st.uv.data();
+      row.phq = st.phq.data();
+      row.phv = st.phv.data();
+      substep_detail::IdleSums sums;
+      substep_detail::fused_idle_pk<T, Audit>(st.ports, K, row, dv, ed, sums);
+      b.touch();
+      b.recompute_flows();
+      st.e_rel = 0.5 * sums.e2;
+      if constexpr (Audit) {
+        // The modes' energy change is -D_modal - D_dash - tau psi_d vhat sum_j e_j: the last term is
+        // work through the boundary, which the slow equation's -psi_d <e_d> carries.
+        diss += fmadd(-f.T_ * st.psid * v[k], esum, 0.5 * (sums.e2j - sums.e2));
+        damper += dd;
+      }
+      for (int t = 0; t < st.ports; ++t) dy[k][t] = fmadd(str.psi(t), T_ * v[k], sums.dy[t]);
+      // The step's sum over sub-steps of psi_d e_d (telemetry, as a run's eacc), and the next idle
+      // relation's sums (substep_idle_relation).
+      st.eacc = st.psid * esum;
+      st.xnext = sums.x;
+      for (int j = 0; j < K; ++j) st.pj[j] = sums.p[j];
+      st.cached = true;
+      continue;
+    }
     double e = 0.0;
     [[maybe_unused]] double ej = 0.0;
     for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
@@ -659,6 +1099,7 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
   f.tick_ = (f.tick_ + K) % kControlPeriod;
   if constexpr (Audit) {
     audit_.dissipated += diss;
+    audit_.damper_dissipated += damper;
     if (g.n_con_ > 0) {  // its contacts stay open: each does no work
       audit_.contact_actual_dissipated_min =
           booked ? std::fmin(audit_.contact_actual_dissipated_min, 0.0) : 0.0;
@@ -675,6 +1116,7 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
   const int K = g.K_;
   double dv[SubstepGroup<T>::kMaxStrings];
   [[maybe_unused]] double diss = 0.0;
+  [[maybe_unused]] double damper = 0.0;
   for (int k = 0; k < g.n_str_; ++k) {  // the K-step response to vhat - vhat_run (ADR-0002 6.5 item 4)
     SubstepString<T>& st = g.str_[k];
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
@@ -689,7 +1131,16 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
     }
     st.e_rel = b.energy();
     // The superposed trajectory's modal dissipation: the run's, the cross term and the response's.
-    if constexpr (Audit) diss += st.drun + fmadd(2.0 * dv[k], st.cross, dv[k] * dv[k] * st.qd);
+    if constexpr (Audit) {
+      diss += st.drun + fmadd(2.0 * dv[k], st.cross, dv[k] * dv[k] * st.qd);
+      if (st.engaged) {  // an engaged dashpot's: the run's and its cross term (qd holds the response's)
+        const double tc = f.T_ * st.dash.c;
+        double qdd = 0.0;
+        for (int j = 0; j < K; ++j) qdd = fmadd(tc * st.rbd[j], st.rbd[j], qdd);
+        diss += fmadd(2.0 * dv[k], st.dcross, st.ddrun);
+        damper += fmadd(2.0 * dv[k], st.dcross, fmadd(dv[k] * dv[k], qdd, st.ddrun));
+      }
+    }
   }
   [[maybe_unused]] double cdiss = 0.0;
   [[maybe_unused]] double cact = 0.0;
@@ -735,6 +1186,7 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
   }
   if constexpr (Audit) {
     audit_.dissipated += diss + g.bank_diss_ + cdiss;
+    audit_.damper_dissipated += damper;
     audit_.contact_dissipated += cdiss;
     audit_.contact_actual_dissipated += cact;
     // The least over every contact of the step: the host-rate ones (apply_phase) and each group's.
@@ -759,6 +1211,11 @@ void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING
       v[k] = 0.5 * (strings_[static_cast<std::size_t>(st.outer)].vb0 + st.slow.v_b);
     }
     if (g.active_) {
+      if (g.explicit_) {  // the reference (testing aid): a run from the solved flow, no superposition
+        const int runs = g.runs_;
+        substep_run<Audit>(g, v);
+        g.runs_ = runs;
+      }
       substep_active_commit<Audit>(g, v, booked);
       g.failed_ = !g.accepted_;
       ++g.active_steps_;

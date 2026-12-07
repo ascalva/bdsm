@@ -467,6 +467,52 @@ TEST_CASE("T5 no allocation in sub-stepped keys and chords", "[rt][T5][substep]"
   CHECK(chord->cluster().substep_max_solves() > 1);
 }
 
+// Dampers on sub-stepped keys (substep.hpp): the collapsed coupled map on the idle path, the
+// dashpot in the fast cluster's runs, the DamperDriver's commits at ticks and at a note-on sample
+// (the group's c-dependent tables, Z^(K) into the host row, the fast contact matrices rebuilt, the
+// active tables at the next run), release ramps through the contact, a restrike, half-pedal holds,
+// audited and unaudited steps: no allocation. Also the host rate's damped key (StringKey's damper).
+TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs and commits",
+          "[rt][T5][substep]") {
+  const double fs = 48000.0;
+  for (int K : {0, 2, 4}) {
+    pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+    spec.unison = 3;
+    spec.substeps = K;
+    spec.damper = pm::default_piano_damper(60);
+    pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    float out[16];
+    g_allocs = 0;
+    g_watch = true;
+    for (int b = 0; b < 600; ++b) {
+      const int n = 16 * b;
+      if (b == 10) {  // a note-on: the lift at its sample, then the throw
+        (void)key->damper().lift_now(0);
+        key->strike_velocity(127.0);
+      }
+      if (b == 12) key->strike_velocity(90.0);      // a restrike in contact
+      if (n >= 192 && n % pm::kControlPeriod == 0)  // a ramp through the contact's end, then half-pedal
+        (void)key->damper().set_engagement(
+            0, n < 2000 ? std::min(1.0, (n - 192) / 1200.0) : 0.4 + 0.1 * (b % 3));
+      if (b == 400) (void)key->damper().lift_now(0);  // off the tick grid
+      if (b % 2 == 0)
+        key->process<false>(out, 16);
+      else
+        key->process<true>(out, 16);
+    }
+    g_watch = false;
+    INFO("K " << K);
+    CHECK(g_allocs.load() == 0);
+    CHECK(key->damper().commits() > 100);
+    if (K > 0) {
+      CHECK(key->cluster().substep_group(0).runs() > 0);
+      CHECK(key->cluster().substep_group(0).commits() > 100);
+    }
+  }
+}
+
 // ADR-0002 9.4 "Real time": zero allocations and the new law-evaluation bound held. 6.10: "The new
 // worst case per host sample, in a cluster where a sub-stepped component runs passes, becomes P_max
 // host solves, P_max K times 5.4's law-evaluation bound per sub-stepped contact and P_max times that

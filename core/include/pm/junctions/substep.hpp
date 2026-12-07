@@ -31,6 +31,27 @@
 // cluster's prepare() from the fast strings' stored coefficients. The host cluster runs the
 // step (cluster_substep.hpp): the idle path, the passes, the superposition and the audit.
 //
+// A physical damper (ADR-0002 Q3, a dashpot on an interior port d of a fast string: cb_string.hpp)
+// is an interior effort of the component, e_d = -c fbar_d with fbar_d = psi_d vhat + sum_n w_dn
+// vbar_n in each sub-step, which the slow equation's -sum_i psi_i <e_i> already holds. The fast
+// side steps it as any cluster steps a string's dashpot: e_d = -g (s + sum_{j != d} Y_dj e_j),
+// g = (c/2) / (1 + c Y_dd / 2) at tau, with s = 2 psi_d vhat + a . x, a_n = w_dn (A_vq, 1 + A_vv)
+// and the one-sub-step map A_n (mode_step_map). The fast cluster runs it on the group's committed
+// record of the dashpot (SubstepString::dash), which takes the string's c only at its commits
+// (Cluster::stage_string_update) and prepare(), as the tables below do. With beta_n = w_dn y0_n
+// (h, 1) the K sub-steps of an idle step are
+//   x_K = A^K x_jumped + sum_j U_j e_j,   U_j = A^(K-1-j) beta,
+//   e_j = -g (2 psi_d vhat + p_j + sum_{i<j} ell_(j-1-i) e_i),   p_j = Phi_j . x_jumped,
+// Phi_j = (A^T)^j a, ell_m = a . A^m beta: the collapsed map plus a rank-K correction through the
+// K efforts. The hybrid relation keeps its form with x_r the coupled K-step unit response's,
+//   x_r = sum_n m_n c_n^2 (1 - [A_n^K]_vv) + sum_j (kappa_j - tau psi_d) e_r,j,
+// kappa_j = (0, m c) . U_j and e_r the unit response's efforts (the jump and 2 psi_d held in each
+// s), so Z^(K) >= S / T + K_bb T / 4 still (the energy argument holds for any passive interior
+// element). Phi, U, ell and kappa do not depend on c (prepare()); e_r, x_r, Z^(K) and the
+// predicate's dashpot term are recomputed at each commit (O(K^2)); the active path's tables (the
+// response per mode, Y, R and the audit's weights, O(N K)) at the first run after it. Without an
+// engaged dashpot (no port, or c = 0) every table is the per-mode one above, bit for bit.
+//
 // SubstepGroup only holds data: the caller (a key assembly) builds the fast cluster, carves the
 // group from an arena with init(), registers it with Cluster::add_substep_group and attaches its
 // strings with Cluster::add_substep_string, before the host cluster's prepare().
@@ -87,22 +108,26 @@ struct SubstepString {
   int fast = -1;   ///< its string index in the fast cluster
   int outer = -1;  ///< its string index in the host cluster
   int modes = 0;
-  int ports = 0;             ///< interior ports
-  CBBoundary slow;           ///< host-rate boundary: T, M_bb, K_bb, S, Z^(K), R0^(K), u_b, v_b
-  double mc2 = 0.0;          ///< sum_n m_n c_n^2 = M_bb - S [kg]
-  double xr = 0.0;           ///< x_r = sum_n m_n c_n^2 (1 - [A_n^K]_vv) [kg]
-  double qd = 0.0;           ///< audit: sum_n sum_j tau d_n rbar_n,j^2 (the unit response's dissipation)
-  double vhat = 0.0;         ///< held flow of the committed step
-  double vhat_prev = 0.0;    ///< ... of the step before (the predictor's extrapolation)
-  double vrun = 0.0;         ///< held flow of the current run
-  double vjudged = 0.0;      ///< the flow the run was last judged at (the latest host solve's vhat)
-  double e_rel = 0.0;        ///< modal energy sum_n (m v^2 + k q^2) / 2 at the last node (predicate)
-  double flowb0 = 0.0;       ///< beta flow just after the run's jump
-  double eacc = 0.0;         ///< the run's sum over sub-steps of sum_i psi_i e_i
-  double drun = 0.0;         ///< audit: the run's modal dissipation
-  double cross = 0.0;        ///< audit: sum_n sum_j rho_n,j vbar_n,j of the run
-  double W[kMaxPorts] = {};  ///< sqrt(sum_n w_in^2 / m_n) per interior port
-  double R[kMaxPorts] = {};  ///< end-of-step port flow per unit jump
+  int ports = 0;           ///< interior ports
+  int dport = -1;          ///< the fast string's dashpot port at prepare() (-1: none)
+  bool engaged = false;    ///< the dashpot runs: the fast cluster's view at the last commit or prepare()
+  bool stale = false;      ///< the active path's tables (rq, rv, rho, qd, Y, R) wait for the next run
+  bool cached = false;     ///< xnext and pj hold the next idle relation's sums (an engaged idle commit's)
+  CBBoundary slow;         ///< host-rate boundary: T, M_bb, K_bb, S, Z^(K), R0^(K), u_b, v_b
+  double mc2 = 0.0;        ///< sum_n m_n c_n^2 = M_bb - S [kg]
+  double xr = 0.0;         ///< x_r = sum_n m_n c_n^2 (1 - [A_n^K]_vv) [kg]; engaged, the coupled one
+  double qd = 0.0;         ///< audit: sum_n sum_j tau d_n rbar_n,j^2 (the unit response's dissipation)
+  double vhat = 0.0;       ///< held flow of the committed step
+  double vhat_prev = 0.0;  ///< ... of the step before (the predictor's extrapolation)
+  double vrun = 0.0;       ///< held flow of the current run
+  double vjudged = 0.0;    ///< the flow the run was last judged at (the latest host solve's vhat)
+  double e_rel = 0.0;      ///< modal energy sum_n (m v^2 + k q^2) / 2 at the last node (predicate)
+  double flowb0 = 0.0;     ///< beta flow just after the run's jump
+  double eacc = 0.0;   ///< the run's sum over sub-steps of sum_i psi_i e_i (an engaged idle step: psi_d's)
+  double drun = 0.0;   ///< audit: the run's modal dissipation
+  double cross = 0.0;  ///< audit: sum_n sum_j rho_n,j vbar_n,j of the run
+  double W[kMaxPorts] = {};                 ///< sqrt(sum_n w_in^2 / m_n) per interior port
+  double R[kMaxPorts] = {};                 ///< end-of-step port flow per unit jump
   double Y[kMaxPorts][kMaxSteps + 1] = {};  ///< port displacement after j sub-steps per unit jump
   // Per mode (spans into the group's arena):
   std::span<double> c, aqq, aqv, avq, avv;  ///< c_n and A_n^K
@@ -111,6 +136,27 @@ struct SubstepString {
   std::span<double> rho;                    ///< audit: tau d_n rbar_n,j, K rows of N
   std::span<double> vscr;                   ///< audit: velocities before a sub-step
   std::span<T> q0, v0;                      ///< the start-of-step snapshot
+
+  // A dashpot on the fast string (header comment; its flags with the indices above, which every
+  // pass reads). Without one (dport -1) none of this is read.
+  /// The committed record: the string's port, c, g and G_d at its last commit or prepare(), and the
+  /// fast side's step terms (f0, s). The fast cluster's dashpot terms run on it (its DashSlot).
+  CBDashpot dash;
+  double psid = 0.0;           ///< psi_d
+  double ydd = 0.0;            ///< Y0(d, d) of the fast bank (at tau)
+  double xr0 = 0.0;            ///< x_r without the dashpot (the per-mode formula)
+  double dterm = 0.0;          ///< the predicate's sqrt(T c / 2) |psi_d| (0 unless engaged)
+  double xnext = 0.0;          ///< sum_n fa_n v_n + fb_n q_n at the last node (cached)
+  double ddrun = 0.0;          ///< audit: the run's dashpot dissipation
+  double dcross = 0.0;         ///< audit: tau c sum_j fbar_run,j rbd_j
+  double ell[kMaxSteps] = {};  ///< a . A^m beta
+  double pij[kMaxSteps] = {};  ///< Phi_j . (0, -c): p_j's change per unit jump
+  double ku[kMaxSteps] = {};   ///< kappa_j = (0, m c) . U_j: the beta-flow change per unit e_j
+  double er[kMaxSteps] = {};   ///< the unit response's efforts (the committed c's)
+  double rbd[kMaxSteps] = {};  ///< the unit response's mean flow at d per sub-step
+  double pj[kMaxSteps] = {};   ///< p_j = Phi_j . x at the last node (cached)
+  std::span<double> phq, phv;  ///< Phi_j per mode, K rows of N (a string with a dashpot port)
+  std::span<double> uq, uv;    ///< U_j per mode, K rows of N
 };
 
 /// One contact of a group's fast cluster: its run (force per sub-step, node compressions),
@@ -161,19 +207,27 @@ class SubstepGroup {
   SubstepGroup(const SubstepGroup&) = delete;
   SubstepGroup& operator=(const SubstepGroup&) = delete;
 
-  /// Arena bytes init() needs for `total_modes` modes over the group's strings at K sub-steps.
-  static std::size_t required_bytes(int total_modes, int substeps) noexcept {
-    if (total_modes < 0 || substeps < 1 || substeps > kMaxSubsteps) return 0;
+  /// Arena bytes init() needs for `total_modes` modes over the group's strings at K sub-steps, of
+  /// which `dashpot_modes` are on strings with a dashpot port (their idle path's tables: 4 K
+  /// doubles per mode more); 0 for counts init() refuses.
+  static std::size_t required_bytes(int total_modes, int substeps, int dashpot_modes = 0) noexcept {
+    if (total_modes < 0 || substeps < 1 || substeps > kMaxSubsteps || dashpot_modes < 0 ||
+        dashpot_modes > total_modes)
+      return 0;
     const auto n = static_cast<std::size_t>(total_modes);
     const auto k = static_cast<std::size_t>(substeps);
-    return Arena::bytes_for<double>(n * (10 + k)) + 2 * Arena::bytes_for<T>(n) + 2 * Arena::kAlign;
+    const auto d = static_cast<std::size_t>(dashpot_modes);
+    return Arena::bytes_for<double>(n * (10 + k) + 4 * k * d) + 2 * Arena::bytes_for<T>(n) +
+           2 * Arena::kAlign;
   }
 
   /// Carve the tables for `total_modes` modes (the sum of the fast strings' modes) at
   /// `substeps` = K sub-steps per host step, on the fast cluster `fast` (running at K fs, its
-  /// strings unattached, its contacts added). The host cluster's prepare() checks the rest.
-  /// invalid_argument for a null fast cluster or K outside [1, kMaxSubsteps]; out_of_memory.
-  Status init(Arena& arena, Cluster<T>* fast, int substeps, int total_modes) noexcept {
+  /// strings unattached, its contacts added); `dashpot_modes` of them on strings with a dashpot
+  /// port (a damper: configure_damper). The host cluster's prepare() checks the rest.
+  /// invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps] or dashpot_modes
+  /// outside [0, total_modes]; out_of_memory.
+  Status init(Arena& arena, Cluster<T>* fast, int substeps, int total_modes, int dashpot_modes = 0) noexcept {
     fast_ = nullptr;
     K_ = 1;
     total_modes_ = n_str_ = n_con_ = 0;
@@ -183,12 +237,16 @@ class SubstepGroup {
     for (SubstepContact& c : con_) c = SubstepContact{};
     runs_ = max_runs_ = 0;
     active_ = snap_ = accepted_ = failed_ = fallback_ = false;
-    idle_steps_ = active_steps_ = total_runs_ = failures_ = 0;
-    if (fast == nullptr || substeps < 1 || substeps > kMaxSubsteps || total_modes < 1)
+    explicit_ = contacts_stale_ = false;
+    engaged_ = 0;
+    idle_steps_ = active_steps_ = total_runs_ = failures_ = commits_ = 0;
+    if (fast == nullptr || substeps < 1 || substeps > kMaxSubsteps || total_modes < 1 || dashpot_modes < 0 ||
+        dashpot_modes > total_modes)
       return Status::invalid_argument;
     const auto n = static_cast<std::size_t>(total_modes);
     const auto k = static_cast<std::size_t>(substeps);
-    block_ = arena.alloc<double>(n * (10 + k));
+    const auto d = static_cast<std::size_t>(dashpot_modes);
+    block_ = arena.alloc<double>(n * (10 + k) + 4 * k * d);
     tblock_ = arena.alloc<T>(2 * n);
     if (arena.failed()) {
       block_ = {};
@@ -233,6 +291,18 @@ class SubstepGroup {
   /// the motion its fast solve predicted, which the acceptance judges superposed onto
   /// string(s).vjudged.
   [[nodiscard]] const SubstepContact& run_contact(int c) const noexcept { return con_[c]; }
+  /// Whether group string s's dashpot runs: the fast cluster's view of it, as of the string's last
+  /// commit (Cluster::stage_string_update) or prepare() (header comment).
+  [[nodiscard]] bool dashpot_engaged(int s) const noexcept { return str_[s].engaged; }
+  /// Commits of the group's strings since init: each took its string's dashpot into the step.
+  [[nodiscard]] std::uint64_t commits() const noexcept { return commits_; }
+
+  /// Testing aid, the explicit fast-rate reference: with true the group runs its fast side at
+  /// every host step, as for a live contact, and commits a last run from the solved flow itself
+  /// instead of superposing the K-step response onto it: K explicit sub-steps of the fast cluster
+  /// (the dashpot's included) at the committed flow, for every step. Default false.
+  void set_explicit_reference(bool on) noexcept { explicit_ = on; }
+  [[nodiscard]] bool explicit_reference() const noexcept { return explicit_; }
 
  private:
   friend class Cluster<T>;
@@ -260,6 +330,11 @@ class SubstepGroup {
   bool accepted_ = false;  // the last run met the tolerance at the latest host solve
   bool failed_ = false;    // still missing after P_max runs
   bool fallback_ = false;  // the last run's inner solve missed or fell back
+  bool explicit_ = false;  // set_explicit_reference
+  int engaged_ = 0;        // strings whose dashpot runs (SubstepString::engaged): the predicate's term
+  // A commit of the current host update changed a string's Y' at the hammer port: the fast
+  // cluster's contact matrices are rebuilt once, after the update's commits (Cluster::commit_staged).
+  bool contacts_stale_ = false;
   // Warm starts for a rerun: the previous run's force per contact and sub-step.
   double warm_[kMaxSubsteps][kMaxContacts] = {};
   // Audit of the last run: the fast banks' dissipation and the fast cluster's gross work.
@@ -269,6 +344,7 @@ class SubstepGroup {
   std::uint64_t active_steps_ = 0;
   std::uint64_t total_runs_ = 0;
   std::uint64_t failures_ = 0;
+  std::uint64_t commits_ = 0;
   int max_runs_ = 0;
 };
 

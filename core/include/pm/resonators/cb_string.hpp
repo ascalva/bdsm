@@ -326,7 +326,9 @@ class CBString {
 
   /// After bank().free_pass(ext): free hybrid terms R0 and ftilde for this step (with an
   /// engaged dashpot's terms: dashpot_free).
-  void hybrid_free() noexcept PM_NONBLOCKING { hybrid_free_with(dashpot_engaged() ? dash_->port : -1); }
+  void hybrid_free() noexcept PM_NONBLOCKING {
+    hybrid_free_with(dashpot_engaged() ? dash_->port : -1, dash_);
+  }
 
   /// Apply solved interior efforts (pi_ values, nullable; an engaged dashpot's port is not read:
   /// its effort comes from dashpot_effort) and the boundary velocity change delta; advances the
@@ -413,14 +415,17 @@ class CBString {
   template <class U>
   friend class Cluster;
 
-  /// hybrid_free with the dashpot's free terms on port d, or none for d = -1: the string's own
-  /// step passes its engaged dashpot's port, a Cluster the port its view of the dashpot holds
-  /// (Cluster's StringSlot::dash_port; header comment).
-  void hybrid_free_with(int d) noexcept PM_NONBLOCKING {
+  /// hybrid_free with the free terms of the dashpot record dp on port d, or none for d = -1 (dp
+  /// is then not read): the string's own step passes its engaged dashpot's port and its record, a
+  /// Cluster the port its view of the dashpot holds and the record of its DashSlot (Cluster's
+  /// StringSlot::dash_port; header comment): the string's own record, except on a sub-stepped
+  /// group's fast cluster, whose dashpot terms run on the group's committed record of it
+  /// (SubstepString::dash, substep.hpp).
+  void hybrid_free_with(int d, CBDashpot* dp) noexcept PM_NONBLOCKING {
     hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
                  bank_.flow_now_row().data(), ftilde_.data());
     if (d >= 0)
-      dashpot_free(*bd_, *dash_, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now(d), ftilde_.data());
+      dashpot_free(*bd_, *dp, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now(d), ftilde_.data());
   }
 
   /// Z and G of the hybrid relation from the prepared constants (prepare(), set_dashpot): the

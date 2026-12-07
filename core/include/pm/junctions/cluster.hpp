@@ -414,8 +414,12 @@ class Cluster {
   /// whose host rows see each of its strings (add_substep_string) through the hybrid relation
   /// Z^(K), R0^(K). The fast cluster must run at K times this cluster's rate and hold only the
   /// group's rigid bodies (at most SubstepGroup::kMaxBanks one-mode banks with zero stiffness and
-  /// damping: a hammer), its strings, unattached and without a dashpot port, and its contacts (at
-  /// most kMaxContacts); no junctions. prepare() checks that and prepares the fast cluster.
+  /// damping: a hammer), its strings, unattached (a damper on one, a dashpot port, is stepped
+  /// exactly: substep.hpp), and its contacts (at most kMaxContacts); no junctions. prepare()
+  /// checks that and prepares the fast cluster, whose strings then take the per-bank path (no
+  /// string runs: their dashpot terms run on the group's committed records). A string's damper
+  /// changes through this cluster's host update service, as any string's: stage_string_update,
+  /// whose commit hook sets the fast string's c (a DamperDriver's), and the commit takes it.
   /// Returns the group's index, or -1 if full, null or not initialized.
   int add_substep_group(SubstepGroup<T>* g) noexcept {
     if (n_groups_ >= cap_.substep_groups || g == nullptr || !g->initialized()) return -1;
@@ -444,6 +448,7 @@ class Cluster {
     st.outer = n_strings_;
     StringSlot ss{f.strings_[static_cast<std::size_t>(fast_string)].s, host_bank, host_port, weight, -1};
     ss.sub = group;
+    ss.sub_str = g.n_str_ - 1;
     ss.sbd = &st.slow;
     strings_[static_cast<std::size_t>(n_strings_)] = ss;
     prepared_ = false;
@@ -559,7 +564,9 @@ class Cluster {
   /// value; a value staged after stage_string_update keeps the hook, which runs first at the
   /// update, and then z replaces the Z the hook left; stage_string_update after a value drops
   /// the value (Z then comes from the string after its hook). not_ready unless prepared();
-  /// invalid_argument, staging nothing, for a bad index or z. Real-time safe, O(1).
+  /// invalid_argument, staging nothing, for a bad index or z, and for a sub-stepped string
+  /// (add_substep_string), whose Z is its group's Z^(K): stage_string_update or
+  /// update_string_impedances commit it. Real-time safe, O(1).
   Status set_string_impedance(int s, double z_kg_s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     if (s < 0 || s >= n_strings_ || !(z_kg_s > 0.0) || !std::isfinite(z_kg_s) ||
@@ -574,12 +581,15 @@ class Cluster {
   /// (without a hook, nothing does), then its Z is read from the string. The stored-energy change
   /// the hook makes is the update's parametric work (0 for a loss-only change such as a damper's;
   /// tension moves it). Staged again before the update, the hook still runs once; staged after
-  /// set_string_impedance, it drops that value (set_string_impedance's staging rules). Same
-  /// errors as set_string_impedance.
+  /// set_string_impedance, it drops that value (set_string_impedance's staging rules). A
+  /// sub-stepped string (add_substep_string) takes it too: its hook may change only its dashpot's
+  /// c (a damper; the group's other tables are prepare()'s), and its commit takes the dashpot into
+  /// the fast cluster's step and recomputes the group's c-dependent tables and Z^(K), which enters
+  /// its host row as any string's Z does (substep.hpp). not_ready unless prepared();
+  /// invalid_argument, staging nothing, for a bad index. Real-time safe, O(1).
   Status stage_string_update(int s) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
-    if (s < 0 || s >= n_strings_ || strings_[static_cast<std::size_t>(s)].sub >= 0)
-      return Status::invalid_argument;
+    if (s < 0 || s >= n_strings_) return Status::invalid_argument;
     stage(s, kStagedHook);
     return Status::ok;
   }
@@ -653,8 +663,11 @@ class Cluster {
   /// and its Z is then read from the string, so Z stays the one its hook's constants give (a
   /// value staged here would be its Z from before the hook, beside the G and Y the hook set: a
   /// boundary mass that T3 sees). Either way the string's own Z decides, and a value staged for
-  /// it earlier is dropped. Returns not_ready unless prepared(), invalid_argument (changing
-  /// nothing) for an index out of range, otherwise as apply_host_updates.
+  /// it earlier is dropped. A sub-stepped string (add_substep_string) without a hook pending is
+  /// committed as a value would be, its hook not run: the commit takes its dashpot as it then is
+  /// and its Z^(K) from the group's tables (stage_string_update; set_string_impedance refuses
+  /// it). Returns not_ready unless prepared(), invalid_argument (changing nothing) for an index
+  /// out of range, otherwise as apply_host_updates.
   Status update_string_impedances(std::span<const int> strings) noexcept PM_NONBLOCKING {
     if (!prepared_) return Status::not_ready;
     for (const int s : strings)
@@ -662,6 +675,10 @@ class Cluster {
     for (const int s : strings) {
       if (has(pend_kind_[static_cast<std::size_t>(s)], kStagedHook)) {
         stage(s, kStagedHook);  // the hook's own Z, after it runs (drops a value staged after it)
+        continue;
+      }
+      if (strings_[static_cast<std::size_t>(s)].sub >= 0) {  // its Z is Z^(K): committed without a value
+        stage(s, kStagedValue);
         continue;
       }
       if (Status st = set_string_impedance(s, strings_[static_cast<std::size_t>(s)].s->Z()); st != Status::ok)
@@ -730,9 +747,13 @@ class Cluster {
   /// Whether the step runs string s's dashpot (its free terms, its effort and its audit alike):
   /// its engagement as of the last prepare() or host update that committed the string (through
   /// its hook or as a value). A change of c made outside the commit hook (CBString::set_dashpot)
-  /// shows here at the string's next commit, update_string_impedances' included.
+  /// shows here at the string's next commit, update_string_impedances' included. For a
+  /// sub-stepped string, its group's view (SubstepGroup::dashpot_engaged), which its fast
+  /// cluster's follows.
   [[nodiscard]] bool string_dashpot_engaged(int s) const noexcept {
-    return strings_[static_cast<std::size_t>(s)].dash_port >= 0;
+    const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    if (ss.sub >= 0) return groups_[static_cast<std::size_t>(ss.sub)]->str_[ss.sub_str].engaged;
+    return ss.dash_port >= 0;
   }
 
   /// Put every string's boundary on its host port: v_b = w f_h and u_b = w x_h, the host
@@ -1114,9 +1135,11 @@ class Cluster {
     // re-initialized, which needs a prepare() anyway).
     CBBoundary* bd = nullptr;
     const double* G = nullptr;
-    // A sub-stepped string (add_substep_string): its group and its host-rate record (bd points
-    // there after prepare); its modes are stepped by the group's fast cluster, never here.
+    // A sub-stepped string (add_substep_string): its group, its index among the group's strings,
+    // and its host-rate record (bd points there after prepare); its modes are stepped by the
+    // group's fast cluster, never here. (sub_str in the padding after sub: no array moves.)
     int sub = -1;
+    int sub_str = -1;
     CBBoundary* sbd = nullptr;
   };
   // The dashpot the step runs on a string, while its StringSlot::dash_port >= 0 (dslots_, by
@@ -1529,9 +1552,12 @@ class Cluster {
 
   // Commit the staged strings in string order: the hook (stage_string_update), then Z into the
   // string's boundary record (which its step relation and its run read) and its dashpot into the
-  // step's view (sync_dashpot, at every commit); mark their rows. With Audit, the stored-energy
-  // change of the commit (zero unless a hook moved a stored-energy constant: Z enters no stored
-  // energy).
+  // step's view (sync_dashpot, at every commit); mark their rows. A sub-stepped string's commit
+  // takes its dashpot into its group (substep_dash_commit: the fast cluster's view and the
+  // committed record, the c-dependent tables, Z^(K) into its host-rate record); each group with
+  // a committed string rebuilds its fast cluster's contact matrices once, after the commits (the
+  // string's Y' at the hammer port changed with c). With Audit, the stored-energy change of the
+  // commit (zero unless a hook moved a stored-energy constant: Z enters no stored energy).
   template <bool Audit>
   Status commit_staged(HostUpdateReport& rep) noexcept PM_NONBLOCKING {
     for (int a = 0; a < n_hport_; ++a) row_dirty_[static_cast<std::size_t>(a)] = 0;
@@ -1543,6 +1569,27 @@ class Cluster {
       const int s = pend_list_[static_cast<std::size_t>(i)];
       std::uint8_t& kind = pend_kind_[static_cast<std::size_t>(s)];
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.sub >= 0) {  // its hook, then its group's tables and Z^(K); no value (set_string_impedance)
+        SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(ss.sub)];
+        [[maybe_unused]] double g0 = 0.0;
+        if constexpr (Audit) g0 = substep_string_energy(g, ss.sub_str);
+        if (has(kind, kStagedHook) && commit_fn_ != nullptr) commit_fn_(commit_ctx_, s);
+        substep_dash_commit(g, ss.sub_str);
+        g.contacts_stale_ = true;
+        ++g.commits_;
+        kind = kCommitted;
+        n_committed_ = i + 1;
+        const double z = ss.sbd->Z;
+        if (!(z > 0.0) || !std::isfinite(z)) {  // drop the rest; the cluster is unprepared
+          for (int r = i + 1; r < n; ++r)
+            pend_kind_[static_cast<std::size_t>(pend_list_[static_cast<std::size_t>(r)])] = 0;
+          return Status::unstable;
+        }
+        if constexpr (Audit) work += substep_string_energy(g, ss.sub_str) - g0;
+        if (ss.hidx >= 0) row_dirty_[static_cast<std::size_t>(ss.hidx)] = 1;
+        ++rep.strings;
+        continue;
+      }
       [[maybe_unused]] double e0 = 0.0;
       if constexpr (Audit) e0 = ss.s->energy();
       // The hook is never dropped (it runs whenever one was staged); Z is the value staged last
@@ -1566,6 +1613,12 @@ class Cluster {
       ++rep.strings;
     }
     rep.parametric_work = work;
+    for (int gi = 0; gi < n_groups_; ++gi) {  // once per group and update: its strings' Y' changed
+      SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+      if (!g.contacts_stale_) continue;
+      g.contacts_stale_ = false;
+      g.fast_->build_contact_matrices();
+    }
     return Status::ok;
   }
 
@@ -1948,6 +2001,18 @@ class Cluster {
     dslots_[static_cast<std::size_t>(s)] =
         d >= 0 ? DashSlot{ss.s->dash_, ss.s->bank().Y0_row(d)} : DashSlot{};
   }
+  // On a sub-stepped group's fast cluster (substep_dash_commit): string s's dashpot as the step
+  // sees it from rec, the group's committed record of it, instead of the string's own: dash_port
+  // is rec's port while rec's c > 0, and the DashSlot points at rec, so that the step's terms (the
+  // free terms, a per-bank path's; the effort; the audit) take the coefficients rec holds, which
+  // change only at the string's commits and prepare(). The fast cluster forms no string runs
+  // (substep_prepare), whose kernels would read the string's record.
+  void sync_dashpot_record(int s, CBDashpot& rec) noexcept PM_NONBLOCKING {
+    StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    const int d = rec.port >= 0 && rec.c > 0.0 ? rec.port : -1;
+    ss.dash_port = d;
+    dslots_[static_cast<std::size_t>(s)] = d >= 0 ? DashSlot{&rec, ss.s->bank().Y0_row(d)} : DashSlot{};
+  }
 
   // A string's free reaction loads its host port: R0H += w R0, in string order.
   void add_free_reaction(const StringSlot& ss) noexcept PM_NONBLOCKING {
@@ -2105,7 +2170,9 @@ class Cluster {
       double* ext = &str_ext_[static_cast<std::size_t>(s) * kMaxBankPorts];
       ext[str->beta_port()] = 0.0;
       str->bank().free_pass(ext);
-      str->hybrid_free_with(ss.dash_port);  // the dashpot's free terms as its effort's: dash_port
+      // The dashpot's free terms as its effort's: dash_port, on its DashSlot's record.
+      str->hybrid_free_with(ss.dash_port,
+                            ss.dash_port >= 0 ? dslots_[static_cast<std::size_t>(s)].dash : nullptr);
       add_free_reaction(ss);
       ++s;
     }
@@ -3329,6 +3396,13 @@ class Cluster {
     return ss.sub >= 0 ? ss.sbd->Z : ss.s->Z();
   }
   Status substep_prepare() noexcept;
+  // A group string's dashpot (substep.hpp): the tables that do not depend on c (prepare()), those
+  // that do and the fast cluster's view (prepare() and each commit), the active path's tables (at
+  // the first run after either), and the string's stored energy (a commit's parametric work).
+  void substep_dash_constants(SubstepGroup<T>& g, int k) noexcept;
+  void substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  void substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKING;
+  [[nodiscard]] double substep_string_energy(const SubstepGroup<T>& g, int k) const noexcept PM_NONBLOCKING;
   void substep_sync(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   [[nodiscard]] double substep_energy(const SubstepGroup<T>& g) const noexcept;
   template <bool Audit>
