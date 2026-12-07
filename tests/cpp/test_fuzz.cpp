@@ -26,7 +26,10 @@
 // float in the float configuration (default 1000; the fuzz-full ctest entry runs 10000). The
 // other type's run takes a tenth of it, or all of it from 10000 scenes up (so fuzz-full runs
 // both types, and the double energy criterion, on all of its scenes). PM_FUZZ_FLOAT_SCENES and
-// PM_FUZZ_DOUBLE_SCENES override the float and the double count.
+// PM_FUZZ_DOUBLE_SCENES override the float and the double count. Any count from 1 up is a valid
+// run: both types make the same checks on their counts (check_t4), the ones that confirm what
+// the fuzz reached from 50 scenes run up; the T4_fuzz_quick ctest entry runs 10 (1 in the
+// tenth's type).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -422,6 +425,24 @@ FuzzStats fuzz(int scenes, std::uint64_t seed0, double duration_s) {
   return st;
 }
 
+/// The checks both T4 cases make, of n scenes: whichever type gets the full count and whichever
+/// the tenth depends on the configuration, so no check here depends on the type. At most a
+/// fifth of the topologies may be refused (none in a run of fewer than five), and from 50 scenes
+/// run up the fuzz must have reached the generic kernels, the wide banks and the one-port
+/// elements.
+void check_t4(const FuzzStats& st, int n) {
+  CHECK(st.nonfinite == 0);
+  CHECK(st.energy_violations == 0);
+  CHECK(st.negative_dissipation_steps == 0);
+  CHECK(st.bad_contact_states == 0);
+  CHECK(st.rejected <= n / 5);
+  if (st.scenes >= 50) {
+    CHECK(st.max_bank_ports > 4);                 // the generic kernels (P > 4) ran
+    CHECK(st.max_bank_ports > kCommonFuzzPorts);  // and wide banks
+    CHECK(st.banks_with_elements > 0);
+  }
+}
+
 }  // namespace
 
 TEST_CASE("T4 stability fuzz, float", "[fuzz][T4]") {
@@ -433,14 +454,7 @@ TEST_CASE("T4 stability fuzz, float", "[fuzz][T4]") {
                     << st.contact_steps << " active contact steps, " << st.newton_failures
                     << " Newton failures, up to " << st.max_bank_ports << " ports per bank, " << st.elements
                     << " one-port elements on " << st.banks_with_elements << " banks");
-  CHECK(st.nonfinite == 0);
-  CHECK(st.energy_violations == 0);
-  CHECK(st.negative_dissipation_steps == 0);
-  CHECK(st.bad_contact_states == 0);
-  CHECK(st.rejected < n / 5);
-  if (st.scenes >= 50) CHECK(st.max_bank_ports > 4);                 // the generic kernels (P > 4) ran
-  if (st.scenes >= 50) CHECK(st.max_bank_ports > kCommonFuzzPorts);  // and wide banks
-  if (st.scenes >= 50) CHECK(st.banks_with_elements > 0);
+  check_t4(st, n);
 }
 
 TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity", "[fuzz][T4]") {
@@ -453,15 +467,12 @@ TEST_CASE("T4 stability fuzz, double with per-step balance and contact passivity
                      << st.worst_passivity << " (seed " << st.worst_passivity_seed << "), "
                      << st.unconverged_steps << " steps with an unconverged contact, " << st.newton_failures
                      << " Newton failures, " << st.contact_steps
-                     << " active contact steps, worst dissipation " << st.worst_dissipation << ", "
-                     << st.elements << " one-port elements on " << st.banks_with_elements << " banks");
-  CHECK(st.nonfinite == 0);
-  CHECK(st.energy_violations == 0);
-  CHECK(st.negative_dissipation_steps == 0);
-  CHECK(st.bad_contact_states == 0);
+                     << " active contact steps, worst dissipation " << st.worst_dissipation << ", up to "
+                     << st.max_bank_ports << " ports per bank, " << st.elements << " one-port elements on "
+                     << st.banks_with_elements << " banks");
+  check_t4(st, n);
   CHECK(st.worst_balance_error < 1e-9);
   CHECK(st.passivity_violations == 0);
-  CHECK(st.rejected < n / 5 + 1);
 }
 
 // Debug helper (hidden): PM_FUZZ_SEED=<n> [PM_FUZZ_DOUBLE=1] test_fuzz "[.debug]"
