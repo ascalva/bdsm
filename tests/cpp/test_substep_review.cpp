@@ -5,7 +5,8 @@
 //   - A fast-thrown cluster on one segment has no Newton failure (ADR-0002 9.4's T3 row), also in
 //     randomized runs.
 //   - A step takes at most P_max host solves (ADR-0002 6.10's worst case), also when a contact
-//     that is closable but not live starts the step.
+//     that is closable but not live starts the step; in float, where groups that start at a host
+//     solve reach the cap, no rerun follows the P_max-th solve.
 //   - The audit's least contact work is the least over every group's contacts.
 #include <algorithm>
 #include <cmath>
@@ -39,9 +40,10 @@ Chord<T> make_chord(const pm::KeyChordSpec& cs) {
   return c;
 }
 
-pm::KeyChordSpec chord_spec(std::initializer_list<int> notes, std::initializer_list<int> ks, int segment) {
+pm::KeyChordSpec chord_spec(std::initializer_list<int> notes, std::initializer_list<int> ks, int segment,
+                            double fs = 48000.0) {
   pm::KeyChordSpec cs;
-  cs.fs = 48000.0;
+  cs.fs = fs;
   const int* k = ks.begin();
   for (const int note : notes) {
     const int i = cs.keys++;
@@ -377,4 +379,133 @@ TEST_CASE("Sub-stepping review: the audit's least contact work is over every gro
   INFO(both << " steps with both groups running; worst relative difference of the least work " << worst);
   REQUIRE(both > 0);
   CHECK(worst <= 1e-6);
+}
+
+namespace {
+
+// Host solves per step against the runs that needed them (ADR-0002 6.10). A run follows a host
+// solve only while solves are left (the solve cap), but a group's first run may follow the
+// P_max-th solve or a later one (a contact first found closable there), and such a group runs
+// once. So every solve past the P_max-th follows the first run of a different group that runs
+// once: solves - P_max <= the groups with one run, in every step and whatever the rounding.
+struct SolveCap {
+  long steps = 0;
+  long capped = 0;    // steps whose P_max-th solve left a group with runs to spare unaccepted
+  long breaches = 0;  // steps with more solves past the P_max-th than groups with one run
+  long over = 0;      // steps with more than P_max solves
+  int max_solves = 0;
+  int max_runs = 0;
+};
+
+template <class T>
+void tally_solves(const pm::KeyChord<T>& chord, SolveCap& s) {
+  constexpr int kMaxPasses = pm::SubstepGroup<T>::kMaxPasses;
+  const int solves = chord.cluster().substep_last_solves();
+  int once = 0;
+  bool capped = false;
+  for (int k = 0; k < chord.spec().keys; ++k) {
+    if (chord.spec().key[k].substeps == 0) continue;
+    const pm::SubstepGroup<T>& g = chord.group(k);
+    s.max_runs = std::max(s.max_runs, g.last_runs());
+    if (!g.last_active()) continue;
+    once += g.last_runs() == 1 ? 1 : 0;
+    // Judged unaccepted at the P_max-th solve with runs left: only the cap stops its next run.
+    capped = capped || (solves == kMaxPasses && g.last_runs() < kMaxPasses && g.last_failed());
+  }
+  ++s.steps;
+  s.capped += capped ? 1 : 0;
+  s.breaches += solves - kMaxPasses > once ? 1 : 0;
+  s.over += solves > kMaxPasses ? 1 : 0;
+  s.max_solves = std::max(s.max_solves, solves);
+}
+
+// The randomized six-key cluster of the double test above (seed 11), in T.
+template <class T>
+SolveCap six_key_throws() {
+  std::mt19937 rng(11);
+  const auto u = [&rng]() { return static_cast<double>(rng() >> 8) * 0x1.0p-24; };
+  SolveCap s;
+  for (int trial = 0; trial < 8; ++trial) {
+    pm::KeyChordSpec cs =
+        chord_spec({108, 107, 105, 102, 100, 97}, {3, 5, 4, 2, 8, 2}, 14, trial % 2 != 0 ? 96000.0 : 48000.0);
+    for (int k = 0; k < cs.keys; ++k) cs.key[k].hammer.felt_lambda_s_m = 1.0;
+    Chord<T> c = make_chord<T>(cs);
+    float y = 0.0f;
+    for (int n = 0; n < 4000; ++n) {
+      if (n % 400 == 0) {
+        for (int k = 0; k < cs.keys; ++k) {
+          REQUIRE(c.chord->strike(k, 20.0 + 80.0 * u()));
+          for (int i = 0; i < cs.key[k].unison; ++i) {
+            const int id = c.chord->contact_id(k, i);
+            const double d = c.chord->contact_cluster(k).contact_state(id).compression;
+            c.chord->contact_cluster(k).set_contact_compression(id, d - 2.0 * u() * 50.0 / cs.fs);
+          }
+        }
+      }
+      c.chord->process(&y, 1);
+      tally_solves(*c.chord, s);
+    }
+  }
+  return s;
+}
+
+// Six sub-stepped keys and two at the host rate on segment 14 (felt lambda 1 s/m), 48 and 96 kHz:
+// every 7 steps a random key is thrown at 1-61 m/s or its contacts' compressions are set at random
+// (a restrike in contact or a sudden release), so that the solved flow departs from the
+// extrapolated one and groups start at a host solve.
+template <class T>
+SolveCap restrikes_and_releases() {
+  std::mt19937 rng(3);
+  const auto u = [&rng]() { return static_cast<double>(rng() >> 8) * 0x1.0p-24; };
+  SolveCap s;
+  for (int trial = 0; trial < 8; ++trial) {
+    pm::KeyChordSpec cs = chord_spec({108, 107, 105, 102, 100, 97, 93, 91}, {3, 5, 4, 2, 8, 2, 0, 0}, 14,
+                                     trial % 2 != 0 ? 96000.0 : 48000.0);
+    for (int k = 0; k < cs.keys; ++k) cs.key[k].hammer.felt_lambda_s_m = 1.0;
+    Chord<T> c = make_chord<T>(cs);
+    float y = 0.0f;
+    for (int n = 0; n < 4000; ++n) {
+      if (n % 7 == 0) {
+        const int k = static_cast<int>(u() * 8.0) % 8;
+        if (u() < 0.5) {
+          REQUIRE(c.chord->strike(k, 1.0 + 60.0 * u()));
+        } else {
+          for (int i = 0; i < cs.key[k].unison; ++i)
+            c.chord->contact_cluster(k).set_contact_compression(c.chord->contact_id(k, i),
+                                                                (u() - 0.7) * 2e-4);
+        }
+      }
+      c.chord->process(&y, 1);
+      tally_solves(*c.chord, s);
+    }
+  }
+  return s;
+}
+
+void check_solve_cap(const SolveCap& s) {
+  INFO(s.steps << " steps, " << s.capped << " held at the cap, " << s.breaches
+               << " with more solves past P_max than groups run once; most solves " << s.max_solves << " ("
+               << s.over << " steps over P_max), most runs " << s.max_runs);
+  CHECK(s.capped > 0);  // the case the cap decides occurs
+  CHECK(s.breaches == 0);
+  CHECK(s.max_runs <= pm::SubstepGroup<float>::kMaxPasses);
+}
+
+}  // namespace
+
+// ADR-0002 6.10's worst case per host sample, P_max host solves, rests on the solve cap of e492d81:
+// a run follows a host solve only while solves are left. Float is where the cap decides: there a
+// group can still miss 5.4's tolerance at the P_max-th solve with runs to spare (it started at a
+// host solve, or the later solves moved its flow), and without the cap it ran again and the host
+// was solved once or twice more. The suite's other solve counts are in double, or of throws where
+// every group runs from the step's start, and none sees the cap removed. These float runs do:
+// without it (final_run = runs >= P_max) 54 and 78 steps took more than P_max solves, at most 6, and
+// 45 and 37 breach the bound above (with the last solve at P_max + 1 instead: 45 and 36); with it,
+// the cap holds 69 and 75 steps and none breaches the bound (none takes more than P_max solves).
+TEST_CASE("Sub-stepping review: the solve cap in float, randomized clusters", "[substep][review][float]") {
+  check_solve_cap(six_key_throws<float>());
+}
+
+TEST_CASE("Sub-stepping review: the solve cap in float, restrikes and releases", "[substep][review][float]") {
+  check_solve_cap(restrikes_and_releases<float>());
 }
