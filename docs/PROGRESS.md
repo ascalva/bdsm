@@ -67,10 +67,13 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 Branch `m3/double` from fbf823b: d79230c (the benchmarks on `pm::sample_t`), 41713ad (double
 the default, `PM_FLOAT` the float configuration), 6ded160 (pmcore's float and double classes,
 pmrender's precision), 30b5d43 (the measured ASan time and fallback shares, comments) and this
-entry. Open question 23 decided the whole audio path in double. DESIGN.md's float lines (L77,
-L523, L543, L633, L724) change through ADR-0003; this branch touches neither DESIGN.md nor the
-ADRs. Every core class was already a template on its sample type, so the default build is now
-the double instantiation that the old `double` preset built: no core code changed.
+entry (0c49039); then the verification's findings on 0c49039: a79051e (T4's checks follow the
+count, not the type), 8bb3aa1 (the tests that hard-coded float run in double too), 96f5187
+(BM_ContactFallback's fallback shares, measured again) and this entry's update. Open question
+23 decided the whole audio path in double. DESIGN.md's float lines (L77, L523, L543, L633, L724)
+change through ADR-0003; this branch touches neither DESIGN.md nor the ADRs. Every core class
+was already a template on its sample type, so the default build is now the double instantiation
+that the old `double` preset built: no core code changed.
 
 - **Build** (41713ad). `pm::sample_t` is double unless the CMake option `PM_FLOAT` is ON
   (`core/include/pm/config.hpp`; the option defines `PM_FLOAT=1` on `pm_core`). `PM_DOUBLE` is
@@ -86,7 +89,7 @@ the double instantiation that the old `double` preset built: no core code change
   now checks that the default pmcore reports "double". `scripts/ci_local.sh`: the jobs `float`
   and `python-float` replace `double` and `python-double`, in the default list too, and `python`
   makes the same check. Every other job builds the default, double.
-- **Tests that assumed float** (41713ad).
+- **Tests that assumed float** (41713ad, a79051e, 8bb3aa1).
   - test_rt's sample-type case accepted either type; it requires double at compile time now
     (float in the float configuration).
   - T4 gave its full count to float, "the float audio path", and a tenth to double. The full
@@ -94,10 +97,41 @@ the double instantiation that the old `double` preset built: no core code change
     path's type and a tenth to the other: double 1000 and float 100 by default, the reverse in
     the float configuration. `PM_FUZZ_FLOAT_SCENES` joins `PM_FUZZ_DOUBLE_SCENES` as an
     override, and the float case is "T4 stability fuzz, float".
+  - T4's checks followed the type, not the count (the verification's first two findings). The
+    float case's `rejected < n / 5`, written for 1000 scenes, failed `0 < 0` for any
+    `PM_FUZZ_SCENES` from 1 to 49 once float had the tenth (4 scenes or fewer); and the coverage
+    checks (banks of more than 4 ports, the generic kernels; of more than 16, the wide banks;
+    one-port elements) ran only in the float case, so under the asan preset's 300 scenes they
+    ran nowhere: float had 30, and double, the audio path, never had them. Since a79051e both
+    cases make the same checks (`check_t4`: at most a fifth of the topologies refused,
+    `rejected <= n / 5`; the coverage checks from 50 scenes run up), and the ctest entry
+    `T4_fuzz_quick` runs T4 with `PM_FUZZ_SCENES=10` (double 10 scenes, float 1), which failed at
+    0c49039.
   - T1 ran double at 48 kHz only; it runs double at 44.1, 48 and 96 kHz, like float.
+  - Tests that hard-coded float (8bb3aa1; the verification's third finding). 41713ad moved none
+    of them off float (d79230c had moved the benchmarks), so they went on checking only the
+    float configuration's type. The verification named five, and an audit of every float-only
+    instantiation in tests/cpp found the rest. Each runs double now, beside float (T5's case
+    noise on `pm::sample_t`, like every other T5 case): T5's case noise; the block-size
+    invariance of BridgeKey (tested nowhere in double before), FdnTail (16 lines, and the 32-line
+    case's blocks and seeds) and CaseNoise; the 50 ms sleep hold at 44.1, 48 and 96 kHz; the A0
+    and C4 rendered-pitch bands of the board's flattening; the StringLayout's segment alignment
+    (64 bytes in double), a string whose bank left its layout, and the asleep mask's frozen
+    segment; a bank on caller storage, bit for bit with an arena bank; the FDN's input energy to
+    the bit (16 and 32 lines), its determinism for a seed, its drive high-pass, its loss filters'
+    per-pass attenuation and the 32-line network at three rates; the volume-velocity proxy's
+    gain; a damper probe's control case. The random-scene comparison of the run kernels with the
+    per-bank path gave float 120 scenes and double 40; like T4 and T1 it gives the audio path's
+    type the 120. Float-only on purpose: the checks of float's own rounding, each beside a double
+    twin (T1's and T4's float cases, the float key's combined audit, the float case bank's books,
+    the float port contract), and type-independent ones (spec validation, mode counts, arena
+    sizes and refusals, configure's design and refusals, sleep settings, the layout's capacity
+    arithmetic).
   - No golden digests are committed (T20 is not built, and the suites compare runs with each
     other, never with stored digests or renders), so none was re-baselined. No tolerance needed
-    a change: the old `double` preset already ran the whole suite in double.
+    a change: the old `double` preset already ran every test on `pm::sample_t` in double, and
+    the tests 8bb3aa1 moved pass in double as written. (This entry said the old preset ran the
+    whole suite in double; the tests that hard-coded float stayed float there.)
 - **pmcore and pmrender** (6ded160). A double pmcore bound no float key, so a string_key
   scene's `"precision": "float"` rendered in double through `StringKey`. Every build now binds
   the float and the double classes, `StringKeyF`/`StringKeyD`, `BridgeKeyF`/`BridgeKeyD` and
@@ -122,10 +156,14 @@ the double instantiation that the old `double` preset built: no core code change
   CaseBank, CaseImpact, ModalBank and FdnTail went, since with double the default they timed
   `<pm::sample_t>` twice (124 benchmarks, from 131). Float stays explicit only at the host
   boundary: BM_EngineStub and BM_SafetyLimiter (the facade's float buffers) and the keys' and the
-  case bank's float output buffers. check_counters.py follows the names; BM_ContactFallback in
-  double takes the fallback on 0.95 of its steps (1903 of each 2000-step episode; 1.0 in float),
-  above the check's 0.5. compare.py no longer compares two files whose contexts name different
-  sample types (pm_bench's `pm_sample_type`): the names say `pm::sample_t`, not the type.
+  case bank's float output buffers. check_counters.py follows the names. BM_ContactFallback
+  takes the fallback on 1903 of each 2000-step episode in double (0.9515; Apple clang 21 and
+  g++-16 on arm64, and x86_64 without FMA), and in float on 1899 (0.9495) on arm64 and 1491
+  (0.7455) on x86_64 without FMA: all above the check's 0.5 (96f5187). This entry and 41713ad's
+  message said 1.0 in float, and check_counters.py's note 1.0 and 0.996 without FMA: figures
+  already stale at d79230c, the float default. compare.py no longer compares two files whose
+  contexts name different sample types (pm_bench's `pm_sample_type`): the names say
+  `pm::sample_t`, not the type.
 
 **Benchmarks: float default against double default** (release preset; before d79230c, after
 41713ad, the same 124 benchmarks; 8 interleaved rounds of the key ones at 1-minute load
@@ -169,8 +207,10 @@ load 5.9-42.5)
 
 | Test | Result |
 | --- | --- |
-| T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps |
+| T4, double (the audio path), 1000 scenes | 991 run (9 redundant rigid topologies rejected), 0 non-finite, 0 energy-bound violations, worst excess 7.8e-6 of the bound, per-step balance 8.7e-14 on converged steps, contact passivity -3.3e-16, 0 unconverged steps and 0 Newton failures in 17.5 M active contact steps; since a79051e the coverage checks too (banks up to 32 ports, 3212 one-port elements on 1284 banks): 10 assertions, 7 before |
 | T4, float, 100 scenes | 0 rejected, 0 non-finite, 0 violations, worst excess 1.3e-5 of the bound, 2.1 M active contact steps, banks up to 32 ports |
+| T4 at short counts (`PM_FUZZ_SCENES`; `T4_fuzz_quick` runs 10) | 1, 10, 20, 40, 49 and 50 pass (a79051e); at 0c49039 all but 50 failed the float case's `0 < 0`. At 300, the asan preset's count, the double case makes the coverage checks: 298 scenes, banks up to 32 ports, 924 one-port elements on 367 banks |
+| The tests moved off float (8bb3aa1), double and float | pass as written, e.g. block-size invariance bit for bit: the key 46 assertions (23 before), FdnTail 56 (28), CaseNoise 42 (21), the 32-line case 8255 (4131); random scenes: double 120 scenes, 13 646 assertions (40, 4515 before) |
 | T1 at 44.1 / 48 / 96 kHz | double: worst 3.3e-9 / 4.3e-9 / 6.7e-9 cent, T60 error 3.1e-9 / 1.4e-9 / 1.2e-8 %; float: 5.1e-4 / 3.5e-4 / 4.9e-4 cent, 0.046 / 0.027 / 0.062 % (0.1 cent, 1%) |
 | ctest at d79230c (float default, the benchmarks moved) | 349/349 |
 | pytest at 41713ad (double, with fbf823b's bindings and Python tests) | 534 passed |
@@ -183,7 +223,7 @@ C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-
 | apple (dev preset, double, -Werror) | pass: ctest 349/349 in 88 s, no warning |
 | gcc (Homebrew gcc 16, -Werror) | pass: ctest 349/349 |
 | asan (Homebrew clang 23, ASan + UBSan, Debug; T4 300 double and 30 float scenes) | pass: ctest 347/347 in 896 s, 837 of them in T4's double case |
-| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 and the double audio path's real-time cases included |
+| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 347/347, T5 included (its case noise ran `CaseNoise<float>` until 8bb3aa1; `-Wfunction-effects` and the RTSan runtime covered `CaseNoise<double>` through test_case_noise) |
 | float (the float preset) | pass: ctest 347/347 |
 | python (default pmcore) | pass: sample type double; pytest 536 passed, 2 skipped (by design on Python 3.12); reference renders |
 | python-float (pmcore with `PM_FLOAT`) | pass: sample type float; pytest 536 passed, 2 skipped |
@@ -191,6 +231,20 @@ C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-
 | universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 349/349 (arm64); all 28 test binaries pass under Rosetta, where x86_64 has no FMA (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13); bench_counters passes on an x86_64 pm_bench too |
 | bench | pass, comparing nothing (no baseline: above) |
 | not run here | embedded-m7 (no arm-none-eabi-gcc), plugins and plugins-rtsan (no plugin file changed, and the plugin layer uses no `sample_t`), fuzz-full |
+
+After the verification's fixes, at 96f5187 (the commands above, `-j 6`; another workflow's ASan
+suite running beside them, load 12-42):
+
+| Job | Result |
+| --- | --- |
+| apple (dev preset, -Werror) and float (the float preset), before each of a79051e, 8bb3aa1 and 96f5187 | pass: ctest 350/350 and 348/348 (`T4_fuzz_quick` is the new entry), no compiler warning |
+| gcc (Homebrew gcc 16, -Werror, -Wshadow) | pass: ctest 350/350 |
+| asan (Homebrew clang 23, ASan + UBSan, Debug) | pass: ctest 348/348 in 1265 s; T4's double case 298 scenes with the coverage checks (10 assertions, 7 before) in 1262 s under the load, `T4_fuzz_quick` 26 s, T5's case noise in double |
+| rtsan (Homebrew clang 23, RealtimeSanitizer, -Werror) | pass: ctest 348/348, T5's case noise in double |
+| universal (arm64 + x86_64, release, -Werror; x86_64 tests under Rosetta) | pass: ctest 350/350 (arm64); all 28 test binaries under Rosetta, without FMA, the moved tests' double halves included (T4 double: worst excess 5.6e-6 of the bound, per-step balance 3.0e-13) |
+| python (default pmcore) | pass: pytest 536 passed, 2 skipped, before each commit (no Python or binding change) |
+| lint | clang-format and ruff pass; clang-tidy not rerun (it reads core/src only, unchanged) |
+| not run here | python-float (no Python or binding change), embedded-m7, plugins, plugins-rtsan, fuzz-full, as above |
 
 **What is left**
 
@@ -207,6 +261,24 @@ C++ of 41713ad; 30b5d43 changes comments only), other workflows running (load 5-
   decided here. Its core builds with `sample_t` double now, which nothing in the firmware uses.
 - A6 (`m3/substep`, being integrated) is not on this branch. Its float-tolerance options are
   moot for the default build (open question 23) and apply to the float configuration only.
+- From the verification of 0c49039, not defects and not settled here:
+  - The hosted sanitizers job (ubuntu-24.04, x86-64 without FMA, Debug ASan) now spends its T4
+    time on 300 double scenes: 837-929 s here under load, against about 8 minutes for the whole
+    T4 when the 300 were float. Its 60-minute timeout probably holds; GitHub has not timed it.
+  - windows-msvc (/W4 /WX) has never compiled the double instantiations of the tests on
+    `pm::sample_t`, nor 8bb3aa1's double twins (the old double preset ran on Linux clang only);
+    clang's `-Wimplicit-float-conversion` here is a proxy, and an MSVC-only warning such as
+    C4244 cannot be ruled out locally. CI's linux-gcc uses g++-14 (g++-16 here).
+  - The edge stays float, a question for ADR-0003: PM Piano offers hosts no double-precision
+    processing (the facade's I/O is float), the keys and the case write float outputs, and
+    pmrender rounds the double key's output to float32 before its float64 post-processing
+    (`--hq` decimation): about -150 dB, far below float against double's -98 dB. Whether "the
+    whole path in double" covers these buffers could be said there.
+  - The double kernels' cliff: ModalBank<pm::sample_t>/96/3 and /96/4 cost x3.3-3.8 in double
+    against x1.7 for /96/2 (the study's spilled partial sums), /4096/2 x3.0: the double kernels
+    of ADR-0003's SIMD layer should look there first.
+  - The fuzz trace helper (`PM_FUZZ_SEED`, hidden) still traces float unless `PM_FUZZ_DOUBLE`
+    is set.
 
 ### Dampers: the decision's cleanup, and review round 4's findings (A3 follow-up) — merged as fc9d172
 
