@@ -41,7 +41,7 @@
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time rules",
   "Tools", "Milestones"), ADR-0001 and ADR-0002 as accepted, and ADR-0003 as proposed, with your
   answers of 2026-12-07 to its questions 1-11. References to ADR-0003 are to branch `adr/0003`
-  at b3db5ee, which records those answers, the accuracy gate (its 2.1, with its measurement
+  at 84ca03a, which records those answers, the accuracy gate (its 2.1, with its measurement
   rule as revised in the joint review's second round and its reference as revised in the
   third) and its new section 15 and question 12 (its requirement 9 as revised in the fourth);
   its sections 1-15 keep the numbers they had at 0d77ff0, and sections 1-14 those they had at
@@ -3492,10 +3492,10 @@ and all are fixed. Nothing new was measured: the fixes re-read the precision stu
 | 8 | minor | The double factors for the per-string board left out that in double the whole per-string working set at 48 kHz, about 16.0-16.5 MiB, sits at one cluster's 16 MiB L2, while 2.05-2.13 and "not bound by bandwidth" were measured on the kernel alone; on 8 participants they gave the float-sized port's 1.59-1.62 only | 1.4, 6.7, 6.10, section 7 and risks 5 and 9 state the double working set (the board 12.9, the host 1.7, the strings 1.5 MiB; `memory_fd.txt`), label the factors and the bandwidth finding as the kernel's, and say the whole double scene may cost up to the beyond-L2 3.0-3.3 times on one cluster, unmeasured (section 12's open items, for ADR-0003 P1); 1.59-1.89 on 8 participants by sub-block sizing, neither tuned; L0's 95-99 µs of L2 traffic holds only if the weights stay in L2 | 1.4, 6.7, 6.10, 7, risks 5 and 9, 12 |
 | 12 | minor | 6.6's corrected sentence, "not bound by the L2's bandwidth, as ADR-0003 6.1 found the strings' to be", read as if the strings' kernel were not bound either | "but, unlike the strings' kernel, which ADR-0003 6.1 found bound by the L2's bandwidth, the board's is not" | 6.6 |
 
-Also brought in line: the header cites ADR-0003 at b3db5ee, whose requirement 9 now keeps a
-morph's parametric work possible (the roadmap's 8.7); nothing here depends on it. Tests at
-this revision: `ctest --preset dev` 332 of 332 passed, `uv run pytest` 535 passed and 2
-skipped.
+Also brought in line: the header cites ADR-0003 at 84ca03a (its fourth round's fixes, b3db5ee,
+and a wording fix in its appendix), whose requirement 9 now keeps a morph's parametric work
+possible (the roadmap's 8.7); nothing here depends on it. Tests at this revision: `ctest
+--preset dev` 332 of 332 passed, `uv run pytest` 535 passed and 2 skipped.
 
 ---
 
@@ -3535,4 +3535,4 @@ when their steps are built.
 | §13.7 | ADR-0003 at d53ed75 (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 (now `physics-roadmap_v5.md`) |
 | §13.8 | ADR-0003 at 0d77ff0 (2.1, 1.4, Q12 and 15.4); the physics roadmap's revisions 5 to 7 and the files of §§3 and 9 above; `finish/out/derived.txt` (8.); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` (S5) |
 | §13.9 | `artifacts/m3-parallel/JOINT_REVIEW_R3.json`; `artifacts/m3-parallel/joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§1 the strings' top kept modes on every key; §2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `artifacts/physics-roadmap/strings/scripts/piano_keys.py` (the key table); `artifacts/physics-roadmap/physics-roadmap_pre-r4.md` (revision 7: 3.2 and Q2, the wet stand-in's loss); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` §1; `artifacts/precision/precision-report.md` (1, 2.3, 3 and 5), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt`, `check2/out/board/board_tables.txt`; `bridge/cost/out/memory.txt`, `tables.txt`; `revise/out/cost_main_48000.txt`, `cost_mindlin_*.txt`; `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`); ADR-0003 at adc4f93 (2.1, 3, 7.3) |
-| §13.10 | `artifacts/m3-parallel/JOINT_REVIEW_R4.json`; `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double: per string 16.04 MiB on the bare stand-in and 16.45 with bound A's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants by sub-block sizing; `board_runs_stream.txt`, with the string-like stream); `bridge/cost/out/memory.txt` (the host matrix, 1.67 MiB, double in both builds); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` and `physics-roadmap.md` (3.2, 4.1, 7, 8.8, 13, Q2, Q5(d)); ADR-0003 at b3db5ee (6.1, 6.7; its requirement 9) |
+| §13.10 | `artifacts/m3-parallel/JOINT_REVIEW_R4.json`; `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double: per string 16.04 MiB on the bare stand-in and 16.45 with bound A's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants by sub-block sizing; `board_runs_stream.txt`, with the string-like stream); `bridge/cost/out/memory.txt` (the host matrix, 1.67 MiB, double in both builds); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` and `physics-roadmap.md` (3.2, 4.1, 7, 8.8, 13, Q2, Q5(d)); ADR-0003 at 84ca03a (6.1, 6.7; its requirement 9) |
