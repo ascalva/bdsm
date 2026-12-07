@@ -350,8 +350,9 @@ TEST_CASE("a solver port on a dashpot's port is refused at prepare()", "[dampers
 namespace {
 
 /// Per key: the worst decay (T60) error and pitch error of the first `nmax` damped partials
-/// against the exact continuous eigenvalues, for the cluster's discrete dashpot and for the
-/// per-mode loss (DESIGN.md's diagonal damper at the same c).
+/// against the exact continuous eigenvalues, for the cluster's discrete dashpot and, as the
+/// accuracy reference of ADR-0002 Q3, for the per-mode loss at the same c (the diagonal damper
+/// DESIGN.md had before Q3; withdrawn, computed here from its formula only).
 struct DecayErrors {
   double c = 0.0, c_over_z0 = 0.0;
   double t60_1 = 0.0;         // exact damped T60 of partial 1 [s]

@@ -40,7 +40,11 @@
 // Y'. All three change with c (set_dashpot) and are skipped while c = 0. c is no stored-energy
 // constant: a change does no parametric work. Port d is no solver port (Cluster::prepare
 // refuses one there); the per-step terms are dashpot_free (after the free pass) and
-// dashpot_effort (before the apply).
+// dashpot_effort (before the apply), on the port their caller names. The string's own step
+// (hybrid_free, apply) runs them while dashpot_engaged(); a Cluster's step runs them as its one
+// view of the dashpot says (Cluster's StringSlot::dash_port: the port while engaged, else -1, as
+// of the last prepare() or commit of the string), so that a change of c made outside the commit
+// hook cannot split them (the free terms run and the effort not, or the reverse).
 
 #include <cmath>
 #include <cstddef>
@@ -195,8 +199,10 @@ class CBString {
   // ---------------------------------------------------------------- dashpot (header comment)
 
   /// Put the dashpot on interior port d (-1: none), with c = 0. Configuration: call prepare()
-  /// afterwards (a Cluster's prepare() does). invalid_argument, changing nothing, unless
-  /// initialized() and -1 <= d < interior_ports().
+  /// afterwards (a Cluster's prepare() does). A Cluster holding the string keeps its view of the
+  /// dashpot until that prepare() or the string's next commit (its StringSlot::dash_port): the
+  /// terms stay on the port it synced, now with the record's zero coefficients. invalid_argument,
+  /// changing nothing, unless initialized() and -1 <= d < interior_ports().
   Status set_dashpot_port(int d) noexcept {
     if (!initialized() || d < -1 || d >= pi_) return Status::invalid_argument;
     *dash_ = CBDashpot{};
@@ -208,8 +214,18 @@ class CBString {
   /// Y from the prepared constants (O(interior ports); the bank is not touched). On a string in
   /// a Cluster this is a change of its step constants: make it in the commit hook of
   /// Cluster::stage_string_update, so that the cluster reads the new Z and refreshes the host
-  /// row and solver blocks at the same update (ADR-0002 3.7). invalid_argument, changing
-  /// nothing, without a dashpot port or for a bad c; not_ready unless the bank is prepared.
+  /// row and solver blocks at the same update (ADR-0002 3.7). Made outside the hook, it reaches
+  /// the cluster in parts. At once: the string's own step, the dashpot terms' coefficients, and
+  /// the effective admittances a step evaluates (contact entries evaluated on demand, an audited
+  /// step's prediction error). At the next update that recomputes them, whether or not it commits
+  /// the string: its host row (at a commit of any string on that row, refresh_hosts(), a rebuild
+  /// of every block), and its entries in the junction factor and the contact matrices (at
+  /// refresh_hosts(), and at any update that refactors the junctions, which a junction on a
+  /// committed string's port or on a changed block causes anywhere in the cluster, or refreshes a
+  /// contact's entries). Only at the string's next commit or prepare(): whether the terms run (an
+  /// engagement or a lift; Cluster's StringSlot::dash_port). Until then the parts can disagree.
+  /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless
+  /// the bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
@@ -268,12 +284,11 @@ class CBString {
     return r;
   }
 
-  /// The dashpot's free terms, after hybrid_terms (engaged dashpots only): f0 = f_d, s = f0 +
-  /// ftilde_d, R0' = R0 - g G_d s and ftilde_i' = ftilde_i - g Y_di s for i != d. flow_now_d is
-  /// the bank's start flow at d and y_d the bank's Y0 row d.
-  static void dashpot_free(CBBoundary& bd, CBDashpot& dp, int pi, const double* psi, const double* y_d,
+  /// The dashpot's free terms on its port d (0 <= d < pi), after hybrid_terms (engaged
+  /// dashpots only): f0 = f_d, s = f0 + ftilde_d, R0' = R0 - g G_d s and ftilde_i' = ftilde_i -
+  /// g Y_di s for i != d. flow_now_d is the bank's start flow at d and y_d the bank's Y0 row d.
+  static void dashpot_free(CBBoundary& bd, CBDashpot& dp, int d, int pi, const double* psi, const double* y_d,
                            double flow_now_d, double* ftilde) noexcept PM_NONBLOCKING {
-    const int d = dp.port;
     dp.f0 = fmadd(psi[d], bd.v_b_now, flow_now_d);
     dp.s = dp.f0 + ftilde[d];
     const double gs = dp.g * dp.s;
@@ -282,12 +297,11 @@ class CBString {
       if (i != d) ftilde[i] = fmadd(-gs, y_d[i], ftilde[i]);
   }
 
-  /// The dashpot's effort for the solved interior efforts e_int (the other ports'; e_int[d] is
-  /// not read) and the boundary velocity change delta: e_d = -g (s + sum_{j != d} Y_dj e_j -
-  /// G_d delta).
-  static double dashpot_effort(const CBDashpot& dp, int pi, const double* y_d, const double* e_int,
+  /// The effort of the dashpot on port d for the solved interior efforts e_int (the other
+  /// ports'; e_int[d] is not read) and the boundary velocity change delta: e_d = -g (s +
+  /// sum_{j != d} Y_dj e_j - G_d delta).
+  static double dashpot_effort(const CBDashpot& dp, int d, int pi, const double* y_d, const double* e_int,
                                double delta) noexcept PM_NONBLOCKING {
-    const int d = dp.port;
     double a = fmadd(-dp.G_d, delta, dp.s);
     if (e_int != nullptr)
       for (int j = 0; j < pi; ++j)
@@ -312,13 +326,7 @@ class CBString {
 
   /// After bank().free_pass(ext): free hybrid terms R0 and ftilde for this step (with an
   /// engaged dashpot's terms: dashpot_free).
-  void hybrid_free() noexcept PM_NONBLOCKING {
-    hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
-                 bank_.flow_now_row().data(), ftilde_.data());
-    if (dashpot_engaged())
-      dashpot_free(*bd_, *dash_, pi_, psi_.data(), bank_.Y0_row(dash_->port), bank_.flow_now(dash_->port),
-                   ftilde_.data());
-  }
+  void hybrid_free() noexcept PM_NONBLOCKING { hybrid_free_with(dashpot_engaged() ? dash_->port : -1); }
 
   /// Apply solved interior efforts (pi_ values, nullable; an engaged dashpot's port is not read:
   /// its effort comes from dashpot_effort) and the boundary velocity change delta; advances the
@@ -328,7 +336,8 @@ class CBString {
     if (dashpot_engaged()) {
       double e[ModalBank<T>::kMaxPorts];
       for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
-      e[dash_->port] = dashpot_effort(*dash_, pi_, bank_.Y0_row(dash_->port), e, delta);
+      const int d = dash_->port;
+      e[d] = dashpot_effort(*dash_, d, pi_, bank_.Y0_row(d), e, delta);
       apply_modes<Audit>(e, delta);
     } else {
       apply_modes<Audit>(interior_efforts, delta);
@@ -403,6 +412,16 @@ class CBString {
   // The Cluster keeps each string's record and G row at hand for its per-sample loops.
   template <class U>
   friend class Cluster;
+
+  /// hybrid_free with the dashpot's free terms on port d, or none for d = -1: the string's own
+  /// step passes its engaged dashpot's port, a Cluster the port its view of the dashpot holds
+  /// (Cluster's StringSlot::dash_port; header comment).
+  void hybrid_free_with(int d) noexcept PM_NONBLOCKING {
+    hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
+                 bank_.flow_now_row().data(), ftilde_.data());
+    if (d >= 0)
+      dashpot_free(*bd_, *dash_, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now(d), ftilde_.data());
+  }
 
   /// Z and G of the hybrid relation from the prepared constants (prepare(), set_dashpot): the
   /// raw Z = (M_bb - Y_bb / T) / T + K_bb T / 4 and G_i = Y_beta,i / T - psi_i, then with a

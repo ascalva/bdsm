@@ -1,23 +1,20 @@
-// Dampers (ADR-0002 step A3, Q3): what the dashpot costs per sample and per pedal event, and the
-// per-mode loss fallback measured on the same scenes (built here only, behind the benchmark's
-// argument: no shipped option). One iteration = one sample unless stated.
+// Dampers (ADR-0002 step A3, Q3): what the physical dashpot costs per sample and per pedal event.
+// One iteration = one sample unless stated. Physical dampers on every damped key, whatever they cost
+// (decided 2026-12-06: ADR-0002 section 11, question 3); the per-mode-loss fallback and the hybrid
+// that were measured against them here are withdrawn, so arguments 1 and 3 of BM_DamperTypical and
+// 1 and 2 of BM_DamperRelease no longer exist (the other arguments keep their numbers and scenes).
 //
-//   BM_DamperStrings<float>/v: the string kernel, 230 strings x 2 polarizations of 48 modes in one
+//   BM_DamperStrings/v: the string kernel, 230 strings x 2 polarizations of 48 modes in one
 //     StringLayout on a 16-row, 300-mode board: v = 0 hammer port only (2 ports, the fused
 //     one-pass kernel: no damper port, as before A3), 1 hammer and damper ports with the dashpot
-//     disengaged (3 ports, two-pass, c = 0), 2 the dashpot engaged.
-//   BM_DamperTypical<float>/v: a typical-playing scene on the real piano strings (88 keys, the
-//     table's unisons, 2 polarizations, the table's mode counts, 18 300 modes at 48 kHz) on a
-//     32-row, 300-mode board: pedal up, 8 keys held (their dampers lifted), every other damper
-//     engaged, every string awake. v = 0 the dashpot; v = 1 the per-mode loss fallback (no damper
-//     port; the loss in the engaged strings' mode coefficients, Delta Sigma_n = Delta sigma_n (1 +
-//     (T Omega_n / 2)^2)); v = 2 the dashpot with every damper lifted (pedal down); v = 3 the
-//     hybrid of Q3's decision: the dashpot below C4, the per-mode loss from C4 up.
-//   BM_DamperRelease<float>/v: one pedal event on the typical scene's strings (every damped
-//     string's c changes: 30 of the 32 rows), alternately up and down, under the default 64-update
-//     refresh rule: v = 0 the dashpot (the commit hook sets c: set_dashpot), v = 1 the fallback (the
-//     hook designs and sets each mode and re-prepares the string), v = 2 the hybrid (dashpot below
-//     C4). One iteration = one event.
+//     disengaged (3 ports, c = 0), 2 the dashpot engaged.
+//   BM_DamperTypical/v: a typical-playing scene on the real piano strings (88 keys, the table's
+//     unisons, 2 polarizations, the table's mode counts) on a 32-row, 300-mode board, every string
+//     awake. v = 0 pedal up: 8 keys held (their dampers lifted), every other damper engaged;
+//     v = 2 pedal down: every damper lifted.
+//   BM_DamperRelease/0: one pedal event on the typical scene's strings (every damped string's c
+//     changes: 30 of the 32 rows), alternately up and down, under the default 64-update refresh
+//     rule; the commit hook sets each string's dashpot (set_dashpot). One iteration = one event.
 
 #include <cmath>
 #include <cstdint>
@@ -64,46 +61,13 @@ struct Spec {
   double w = 1.0;
   bool held = false;
   int damper = -1;  // its key's damper (the control layer's index)
-  int note = 0;
 };
 
-/// The per-mode loss fallback (Q3): mode n of a string at engagement e takes Delta Sigma_n = e c
-/// w_n^2 / (2 m) (1 + (T Omega_n / 2)^2) of extra decay at fixed mass and mapped stiffness
-/// (design_bilinear_mode on the pole-matched mode's mass, damping + 2 m Delta Sigma_n, stiffness).
-struct LossFallback {
-  std::vector<pm::CBString<float>*> str;
-  std::vector<std::vector<pm::ModeCoeffs>> base;  // the undamped pole-matched modes
-  std::vector<std::vector<double>> w2;            // c_full w_n^2 (1 + (T Omega_n / 2)^2)
-  std::vector<double> target;                     // engagement per string
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
-    auto* self = static_cast<LossFallback*>(ctx);
-    const auto i = static_cast<std::size_t>(s);
-    if (self->str[i] == nullptr) return;
-    pm::CBString<float>& st = *self->str[i];
-    const double e = self->target[i];
-    for (int n = 0; n < st.bank().modes(); ++n) {
-      const pm::ModeCoeffs& c0 = self->base[i][static_cast<std::size_t>(n)];
-      pm::ModeCoeffs c = c0;
-      if (e > 0.0) {  // design_bilinear_mode's closed form (mode_design.hpp), inline: nonblocking
-        const double T = 1.0 / kFs;
-        c.damping = c0.damping + e * self->w2[i][static_cast<std::size_t>(n)];
-        const double D = c0.mass + 0.5 * c.damping * T + 0.25 * c0.stiffness * T * T;
-        c.delta = c.damping * T / D;
-        c.c_q = c0.stiffness * T / D;
-        c.y0 = T / D;
-        c.c_v = 0.5 * T * c.c_q + c.delta;
-      }
-      st.bank().set_mode(n, c);
-    }
-    (void)st.prepare();
-  }
-};
-
-/// Strings of a scene in one StringLayout on a board, as a Cluster. A damped string with
-/// `dashpot` (dashpot_below: its key below that note) takes hammer and damper ports with the
-/// dashpot; any other damped string the hammer port only with the per-mode loss in its modes. The
-/// layout's strings are ordered dashpot strings first, so each port count forms one run. The
-/// commit hook dispatches: the fallback's strings to it, the others to the DamperDriver.
+/// Strings of a scene in one StringLayout on a board, as a Cluster. A damped string takes hammer
+/// and damper ports with the dashpot, driven by the DamperDriver (which owns the commit hook);
+/// any other string the hammer port only. The layout's strings are ordered damped strings first,
+/// so each port count forms one run. A held string's dashpot starts at engagement_held times its
+/// c_full, every other damped string's at c_full.
 struct Scene {
   std::unique_ptr<pm::HeapArena> arena;
   pm::ModalBank<float> board;
@@ -111,30 +75,14 @@ struct Scene {
   std::vector<std::unique_ptr<pm::CBString<float>>> strings;
   pm::Cluster<float> cluster;
   pm::DamperDriver<float> drv;
-  LossFallback loss;
-  std::vector<int> damped;  // cluster indices of strings with a damper
   bool ok = true;
 
-  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
-    auto* self = static_cast<Scene*>(ctx);
-    if (self->loss.str[static_cast<std::size_t>(s)] != nullptr)
-      LossFallback::commit(&self->loss, s);
-    else
-      pm::DamperDriver<float>::commit(&self->drv, s);
-  }
-
-  Scene(const std::vector<Spec>& specs, int rows, bool two_axis, int dashpot_below,
-        double engagement_held = 0.0) {
+  Scene(const std::vector<Spec>& specs, int rows, bool two_axis, double engagement_held = 0.0) {
     std::vector<const Spec*> order;
-    auto with_port = [dashpot_below](const Spec& s) { return s.dk.has_damper && s.note < dashpot_below; };
     for (const Spec& s : specs)
-      if (with_port(s)) order.push_back(&s);
+      if (s.dk.has_damper) order.push_back(&s);
     for (const Spec& s : specs)
-      if (!with_port(s)) order.push_back(&s);
-    loss.str.assign(specs.size(), nullptr);
-    loss.base.resize(specs.size());
-    loss.w2.resize(specs.size());
-    loss.target.assign(specs.size(), 0.0);
+      if (!s.dk.has_damper) order.push_back(&s);
     pm::StringLayout<float>::Capacity lc{static_cast<int>(specs.size()), 0, 3};
     std::size_t bytes = pm::ModalBank<float>::required_bytes(300, rows);
     for (const Spec* s : order) lc.modes += pm::string_mode_count(s->sp, kFs);
@@ -158,50 +106,23 @@ struct Scene {
     for (const Spec* s : order) {
       auto str = std::make_unique<pm::CBString<float>>();
       const int m = pm::string_mode_count(s->sp, kFs);
-      const bool port = with_port(*s);
+      const bool port = s->dk.has_damper;
       ok = ok && str->init(layout, m, port ? 2 : 1, kFs) == pm::Status::ok;
       const double pos[2] = {0.125, s->dk.position};
       ok = ok &&
            pm::configure_cb_string(*str, s->sp, std::span<const double>(pos, port ? 2 : 1)) == pm::Status::ok;
       const int idx = cluster.add_string(str.get(), 0, s->row, s->w);
-      const double e = s->held ? engagement_held : 1.0;
-      if (s->dk.has_damper) {
-        damped.push_back(idx);
-        if (port) {
-          ok = ok && pm::configure_damper(*str, s->sp, 1, s->dk, s->c_full) == pm::Status::ok;
-          ok = ok && drv.add_string(s->damper, idx, str.get(), s->c_full) == pm::Status::ok;
-          ok = ok && str->set_dashpot(e * s->c_full) == pm::Status::ok;
-        } else {
-          add_loss(idx, *str, *s, e);
-        }
+      if (port) {
+        const double e = s->held ? engagement_held : 1.0;
+        ok = ok && pm::configure_damper(*str, s->sp, 1, s->dk, s->c_full) == pm::Status::ok;
+        ok = ok && drv.add_string(s->damper, idx, str.get(), s->c_full) == pm::Status::ok;
+        ok = ok && str->set_dashpot(e * s->c_full) == pm::Status::ok;
       }
       strings.push_back(std::move(str));
     }
-    cluster.set_string_commit_hook(&Scene::commit, this);
+    drv.attach();
     ok = ok && cluster.prepare() == pm::Status::ok;
     for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
-  }
-
-  void add_loss(int idx, pm::CBString<float>& str, const Spec& s, double e) {
-    const double m = 0.5 * pm::string_mu(s.sp) * s.sp.length_m;
-    const double h = 0.5 * s.dk.width_m / s.sp.length_m;
-    std::vector<pm::ModeCoeffs> base;
-    std::vector<double> w2;
-    for (int n = 0; n < str.bank().modes(); ++n) {
-      pm::ModeCoeffs c;
-      (void)pm::design_resonant_mode(pm::string_mode_freq(s.sp, n + 1), pm::string_mode_decay(s.sp, n + 1), m,
-                                     kFs, c);
-      base.push_back(c);
-      const double wn = pm::span_averaged_weight(n + 1, s.dk.position, h);
-      const double x = 0.5 * std::sqrt(c.stiffness / c.mass) / kFs;
-      w2.push_back(s.c_full * wn * wn * (1.0 + x * x));
-    }
-    const auto i = static_cast<std::size_t>(idx);
-    loss.str[i] = &str;
-    loss.base[i] = base;
-    loss.w2[i] = w2;
-    loss.target[i] = e;
-    LossFallback::commit(&loss, idx);
   }
 };
 
@@ -226,7 +147,6 @@ std::vector<Spec> piano_strings(bool two_axis) {
         s.w = pol == 1 && !two_axis ? std::sqrt(0.1) : 1.0;
         s.held = h;
         s.damper = dk.has_damper ? note - 21 : -1;
-        s.note = note;
         out.push_back(s);
       }
     }
@@ -253,7 +173,7 @@ void BM_DamperStrings(benchmark::State& state) {
       specs.push_back(s);
     }
   }
-  Scene sc(specs, 16, false, 128, 0.0);
+  Scene sc(specs, 16, false, 0.0);
   if (!sc.ok || !sc.cluster.prepared() || sc.cluster.string_runs() != 1) {
     state.SkipWithError("the scene did not build, or its strings did not form one run");
     return;
@@ -272,11 +192,10 @@ BENCHMARK(BM_DamperStrings)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecon
 
 void BM_DamperTypical(benchmark::State& state) {
   pm::DenormalGuard guard;
-  const int v = static_cast<int>(state.range(0));
   std::vector<Spec> specs = piano_strings(true);
-  if (v == 2)
+  if (state.range(0) == 2)
     for (Spec& s : specs) s.held = true;  // the pedal down: every damper lifted
-  Scene sc(specs, 32, true, v == 1 ? 0 : (v == 3 ? 60 : 128), 0.0);
+  Scene sc(specs, 32, true, 0.0);
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;
@@ -297,12 +216,11 @@ void BM_DamperTypical(benchmark::State& state) {
   state.counters["engaged"] = static_cast<double>(engaged);
   state.counters["runs"] = static_cast<double>(sc.cluster.string_runs());
 }
-BENCHMARK(BM_DamperTypical)->Arg(0)->Arg(1)->Arg(2)->Arg(3)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_DamperTypical)->Arg(0)->Arg(2)->Unit(benchmark::kMicrosecond);
 
 void BM_DamperRelease(benchmark::State& state) {
   pm::DenormalGuard guard;
-  const int v = static_cast<int>(state.range(0));
-  Scene sc(piano_strings(true), 32, true, v == 1 ? 0 : (v == 2 ? 60 : 128), 1.0);
+  Scene sc(piano_strings(true), 32, true, 1.0);
   if (!sc.ok || !sc.cluster.prepared()) {
     state.SkipWithError("the scene did not build");
     return;
@@ -312,12 +230,7 @@ void BM_DamperRelease(benchmark::State& state) {
   for (auto _ : state) {
     up = !up;
     const double e = up ? 0.0 : 1.0;
-    for (int d = 0; d < sc.drv.dampers(); ++d) (void)sc.drv.set_engagement(d, e);  // dashpot strings
-    for (const int s : sc.damped)                                                  // per-mode loss strings
-      if (sc.loss.str[static_cast<std::size_t>(s)] != nullptr) {
-        sc.loss.target[static_cast<std::size_t>(s)] = e;
-        (void)sc.cluster.stage_string_update(s);
-      }
+    for (int d = 0; d < sc.drv.dampers(); ++d) (void)sc.drv.set_engagement(d, e);
     (void)sc.cluster.apply_host_updates();
     refactors += sc.cluster.last_host_update().rebuilt_blocks;
     ++events;
@@ -329,6 +242,6 @@ void BM_DamperRelease(benchmark::State& state) {
   state.counters["refactor_share"] =
       static_cast<double>(refactors) / static_cast<double>(events > 0 ? events : 1);
 }
-BENCHMARK(BM_DamperRelease)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_DamperRelease)->Arg(0)->Unit(benchmark::kMicrosecond);
 
 }  // namespace

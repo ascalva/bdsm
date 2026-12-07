@@ -83,7 +83,14 @@ Status configure_damper(CBString<T>& str, const StringPhysics& s, int port, cons
 /// Drives the dashpots of a Cluster's strings from the control layer's damper engagement (see
 /// the header comment). Damper d acts on the strings added with add_string(d, ...); engagement e
 /// in [0, 1] (0 lifted, 1 resting) gives each of them c = e c_full. The driver owns the cluster's
-/// commit hook while attached.
+/// commit hook while attached, and its bounds hold only while the hook is its own: a change of
+/// engagement costs one host update, a string that cannot take its c none (blocked), and a
+/// commit failing at its tick that one (set_engagement). The cluster has one hook: another
+/// client's installed after attach() (Cluster::set_string_commit_hook replaces it), or the hook
+/// cleared, voids them unnoticed. The driver's commits then never run and its changed strings
+/// never settle: each frame stages them again and each control tick spends a host update on
+/// them, for as long as frames come, and neither commits(), failed_commits() nor blocked()
+/// shows it. That is outside the driver's contract: two clients of the hook need a dispatcher.
 ///
 /// Real time: init and add_string run off the audio thread; on_tick, set_engagement, lift_now
 /// and the hook are allocation-free and PM_NONBLOCKING.
@@ -99,7 +106,8 @@ class DamperDriver {
     const auto s = static_cast<std::size_t>(strings > 0 ? strings : 0);
     const auto d = static_cast<std::size_t>(dampers > 0 ? dampers : 0);
     return Arena::bytes_for<CBString<T>*>(s) + 3 * Arena::bytes_for<double>(s) + Arena::bytes_for<int>(s) +
-           Arena::bytes_for<int>(d) + Arena::bytes_for<double>(d) + Arena::bytes_for<std::uint8_t>(d);
+           Arena::bytes_for<int>(d) + Arena::bytes_for<double>(d) + Arena::bytes_for<std::uint8_t>(d) +
+           Arena::bytes_for<std::uint8_t>(s);
   }
 
   /// Carve the tables for `strings` cluster strings (the cluster's string capacity, or more) and
@@ -118,6 +126,7 @@ class DamperDriver {
     first_ = arena.alloc<int>(d);
     engagement_ = arena.alloc<double>(d);
     unsettled_ = arena.alloc<std::uint8_t>(d);
+    blocked_ = arena.alloc<std::uint8_t>(s);
     if (arena.failed()) {
       reset();
       return Status::out_of_memory;
@@ -125,6 +134,7 @@ class DamperDriver {
     for (std::size_t i = 0; i < s; ++i) {
       str_[i] = nullptr;
       next_[i] = -1;
+      blocked_[i] = 0;
     }
     for (std::size_t i = 0; i < d; ++i) {
       first_[i] = -1;
@@ -160,7 +170,8 @@ class DamperDriver {
     return Status::ok;
   }
 
-  /// Install the commit hook on the cluster (it replaces any other hook).
+  /// Install the commit hook on the cluster (it replaces any other hook). It must stay the
+  /// cluster's hook while the driver runs (the class comment says what happens otherwise).
   void attach() noexcept { cluster_->set_string_commit_hook(&DamperDriver::commit, this); }
 
   /// Tier B (ADR-0002 Q3): take a control frame's engagements. Each damper whose engagement
@@ -169,7 +180,8 @@ class DamperDriver {
   /// driver's state, not ControlFrame::changed, so a lift_now between two equal frames is
   /// undone; and a damper whose strings have not all taken their c yet (a staged change the
   /// cluster dropped: Cluster::prepare(), a failed update, staging refused while unprepared) stages
-  /// them again with the next frame. O(dampers + strings changed).
+  /// them again with the next frame, except a string that cannot take its c (blocked: no host
+  /// update is spent on it). O(dampers + strings changed).
   void on_tick(const ControlFrame& f) noexcept PM_NONBLOCKING {
     const int n = f.num_dampers < n_dampers_ ? f.num_dampers : n_dampers_;
     for (int d = 0; d < n; ++d) (void)set_engagement(d, f.engagement[d]);
@@ -177,9 +189,14 @@ class DamperDriver {
 
   /// Stage damper d's engagement e (clamped into [0, 1]) for the next host update: c = e c_full
   /// for each of its strings whose applied c differs from it. A damper last set to e runs again
-  /// only while one of its strings has not taken its c (the commit hook sets applied = target):
-  /// those are staged again (staging is idempotent: a hook staged twice runs once). Returns the
-  /// strings staged (0 if nothing changed or d is out of range).
+  /// only while one of its strings has not taken its c (the driver's commit hook sets applied =
+  /// target; with another hook installed nothing does: the class comment): those are staged
+  /// again (staging is idempotent: a hook staged twice runs once). A string whose
+  /// dashpot cannot take a c now (CBString::set_dashpot would refuse it: no dashpot port, the port
+  /// removed after add_string, or a bank that is not prepared) is not staged, since its commit
+  /// would fail at every tick and cost a host update each time: it stays unsettled and is
+  /// reported (blocked, blocked_strings), and is staged with the first frame after it can take
+  /// its c again. Returns the strings staged (0 if nothing changed or d is out of range).
   int set_engagement(int damper, double e) noexcept PM_NONBLOCKING {
     if (damper < 0 || damper >= n_dampers_ || !(e == e)) return 0;
     e = e < 0.0 ? 0.0 : (e > 1.0 ? 1.0 : e);
@@ -192,9 +209,12 @@ class DamperDriver {
       const auto si = static_cast<std::size_t>(s);
       const double c = e * c_full_[si];
       target_[si] = c;  // a string staged before with another target keeps its stage
-      if (c == applied_[si]) continue;
+      const bool settled = c == applied_[si];
+      const bool blocked = !settled && !takes_c(si);
+      set_blocked(si, blocked);
+      if (settled) continue;
       unsettled = true;  // until its commit: checked again with the next frame
-      if (cluster_->stage_string_update(s) == Status::ok) ++staged;
+      if (!blocked && cluster_->stage_string_update(s) == Status::ok) ++staged;
     }
     unsettled_[du] = unsettled ? 1 : 0;
     return staged;
@@ -221,8 +241,18 @@ class DamperDriver {
   [[nodiscard]] double applied(int string) const noexcept {
     return driven(string) ? applied_[static_cast<std::size_t>(string)] : 0.0;
   }
-  /// Commits the hook made (each sets one string's dashpot).
+  /// Commits the hook made (each sets one string's dashpot), and those of them whose
+  /// set_dashpot refused the c (the string could not take it any more at the tick: it is then
+  /// blocked from the next frame on, not staged again at every tick).
   [[nodiscard]] std::uint64_t commits() const noexcept { return commits_; }
+  [[nodiscard]] std::uint64_t failed_commits() const noexcept { return failed_commits_; }
+  /// Whether string s was found blocked by its damper's last frame: its c differs from its
+  /// target and its dashpot cannot take a c (no dashpot port, or its bank is not prepared), so
+  /// it is not staged (set_engagement). blocked_strings() counts such strings.
+  [[nodiscard]] bool blocked(int string) const noexcept {
+    return driven(string) && blocked_[static_cast<std::size_t>(string)] != 0;
+  }
+  [[nodiscard]] int blocked_strings() const noexcept { return n_blocked_; }
 
   /// The commit hook: string s's dashpot takes its target c (strings no damper drives are left
   /// as they are).
@@ -230,7 +260,10 @@ class DamperDriver {
     auto* self = static_cast<DamperDriver*>(ctx);
     if (!self->driven(s)) return;
     const auto si = static_cast<std::size_t>(s);
-    if (self->str_[si]->set_dashpot(self->target_[si]) == Status::ok) self->applied_[si] = self->target_[si];
+    if (self->str_[si]->set_dashpot(self->target_[si]) == Status::ok)
+      self->applied_[si] = self->target_[si];
+    else
+      ++self->failed_commits_;
     ++self->commits_;
   }
 
@@ -238,20 +271,34 @@ class DamperDriver {
   [[nodiscard]] bool driven(int s) const noexcept {
     return s >= 0 && s < n_strings_ && str_[static_cast<std::size_t>(s)] != nullptr;
   }
+  /// Whether string si's dashpot can take a c now: what CBString::set_dashpot requires of the
+  /// string (a c from set_engagement is always finite and >= 0).
+  [[nodiscard]] bool takes_c(std::size_t si) const noexcept PM_NONBLOCKING {
+    return str_[si]->dashpot_port() >= 0 && str_[si]->bank().prepared();
+  }
+  void set_blocked(std::size_t si, bool b) noexcept PM_NONBLOCKING {
+    if ((blocked_[si] != 0) == b) return;
+    blocked_[si] = b ? 1 : 0;
+    n_blocked_ += b ? 1 : -1;
+  }
   void reset() noexcept {
     cluster_ = nullptr;
     n_strings_ = n_dampers_ = 0;
-    commits_ = 0;
+    commits_ = failed_commits_ = 0;
+    n_blocked_ = 0;
     str_ = {};
     c_full_ = target_ = applied_ = engagement_ = {};
     next_ = first_ = {};
     unsettled_ = {};
+    blocked_ = {};
   }
 
   Cluster<T>* cluster_ = nullptr;
   int n_strings_ = 0;
   int n_dampers_ = 0;
+  int n_blocked_ = 0;
   std::uint64_t commits_ = 0;
+  std::uint64_t failed_commits_ = 0;
   std::span<CBString<T>*> str_;
   std::span<double> c_full_, target_, applied_;
   std::span<int> next_;
@@ -259,6 +306,8 @@ class DamperDriver {
   std::span<double> engagement_;
   /// Per damper: 1 while one of its strings may not have taken its target c (set_engagement).
   std::span<std::uint8_t> unsettled_;
+  /// Per string: 1 while blocked (blocked()).
+  std::span<std::uint8_t> blocked_;
 };
 
 }  // namespace pm
