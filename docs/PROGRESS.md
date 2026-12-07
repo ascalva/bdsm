@@ -176,6 +176,70 @@ decision of the review fixes, is measured for three options at the end of this e
     core: a scratch run at load 10 had one block of 9.4 ms CPU time among 300 at n = 10.
 - **Tests:** ctest dev 354/354; double preset 352/352; pytest 542 passed, 2 skipped (the currency
   test takes 15 s). Each new C++ case passes in both builds.
+- **Float's contact tolerance: the three options, measured (for you).** The review fixes' Open
+  item 1. Each option changes something different:
+  - **A**: in float builds a sub-stepped run is accepted by a rounding term built from float's
+    epsilon (8 eps_float Phi' x_scale, the rule before e492d81). It accepts law residuals up to
+    1.2e4 times ADR-0001 5.4's tolerance (|F - Phi| / F up to 1.3e-5) as converged, where every
+    host-rate contact meets 5.4's term with double's epsilon.
+  - **B** (this branch): 5.4's tolerance as written; a contact step whose runs cannot reach it,
+    because each run's float state rounds differently and moves the solved flow by about 1e-7 m/s,
+    counts as a Newton failure (passive, its work checked as in 5.4).
+  - **C** (a prototype: one commit on the local branch `m3/substep-double-fast`, on top of this
+    branch, not merged): the sub-stepped keys' fast side (hammer, strings, contacts) runs in double
+    inside the float build; the board, the host-rate keys and the host solve stay float. 5.4's
+    tolerance as written, as in B. It departs from CLAUDE.md's "float in the audio path" for those
+    keys' fast side. A double build is bit-identical to B's.
+
+  Same scenes and machine (Release, M2 Pro), the benchmarks in 5 interleaved rounds (load average
+  2.7-5.2), medians; the scenes' counts are deterministic. Failures are steps counted as Newton
+  failures; a contact step is an active group step.
+
+| | A | B | C | Double build (reference) |
+| --- | --- | --- | --- | --- |
+| Runs per contact step: the suite's float chord (ten top keys ff, 30 times; 8519 contact steps) | 1.93 | 2.61 | 2.59 | 3.28 |
+| ... random top-ten chords: selection K at 48 kHz / K = 2-8 on one segment / 96 kHz (78,872, 78,921, 154,424) | 1.88 / 1.86 / 1.67 | 2.18 / 2.17 / 2.35 | 2.17 / 2.16 / 2.34 | 2.93 / 2.93 / 2.98 |
+| ... fast-thrown six-key clusters (40 runs of 4000 steps, 48 and 96 kHz; 86,665) | 1.83 | 3.27 | 2.80 | 3.41 |
+| Newton failures: the float chord | 0 | 1 | 0 | 0 |
+| ... random chords | 0 / 0 / 0 | 3 / 5 / 5 | 0 / 0 / 0 | 0 / 0 / 0 |
+| ... fast-thrown clusters (of 160,000 steps) | 0 | 4955 | 2 | 0 |
+| C7 ff strike window, K = 1, 2, 3, 4, 8 (BM_SubsteppedKey/K/1) | 136, 202, 251, 287, 367 µs | 173, 244, 316, 386, 562 µs | 172, 249, 323, 385, 555 µs | |
+| BM_TopChordFF/n/1, n = 1, 3, 5, 8, 10: the mean block | 423, 998, 1541, 2427, 2930 µs (110% at n = 10) | 452, 1143, 1802, 2789, 3539 µs (133%) | 451, 1151, 1822, 2819, 3614 µs (136%) | |
+| ... the worst block (wall, median of the rounds' maxima) | 498, 1133, 1730, 2613, 3208 µs | 529, 1270, 1974, 3040, 3804 µs | 538, 1303, 2033, 3196, 3862 µs | |
+| Idle C7 (BM_SubsteppedKey/K/0, K = 1-8); idle chord (BM_TopChordFF/0/1) | 18.0-18.4 µs; 204.7 µs | 18.0-18.3 µs; 205.6 µs | 17.3-17.7 µs; 204.5 µs | |
+| Memory: arena of C7 (unison 3) at K = 2, 4, 8; the top-ten chord | 29,568, 30,144, 31,296 B; 675,584 B | the same as A | +256 B each; 677,120 B (the prototype's key objects also hold both member sets: +8.8 kB per StringKey) | |
+| Output against the double build, peak-relative: C7 K = 2, C8 K = 4, A7 K = 4, C4 K = 2 (StringKey, ff then restruck at 100, 0.4 s) | 2.3e-6, 3.8e-6, 3.5e-6, 5.1e-6 | 1.2e-6, 3.9e-7, 7.9e-7, 5.1e-6 | 4.5e-8, 9.4e-8, 9.4e-8, 6.2e-8 | 0 |
+| ... per band, the difference's level against the double render's in the worst octave band (12-16 kHz) | -76, -69, -59, -78 dB | -79, -85, -78, -78 dB | -112, -122, -114, -91 dB | |
+| ... the ten-key chord and the M3 key (BridgeKey C7 K = 2) on the stand-in board: peak-relative; worst band | 3.1e-7, 1.1e-6; -77, -75 dB | 3.3e-7, 5.7e-7; -77, -76 dB | 4.7e-7, 6.9e-7; -78, -78 dB | |
+
+  Notes. The cost of 5.4's tolerance is a second run from the solved flow: the first run starts at
+  the extrapolated flow, and the law's nonlinearity needs a rerun at the solved one to meet 1e-9; A
+  skips it by accepting the first run's residual, which is why it is 17-35% cheaper in the strike
+  windows and 16% in the worst block. C's runs and cost are B's: strike windows and mean blocks
+  within 2.2%, the worst blocks within 5% (the maxima are the noisiest figure), its idle path 3%
+  cheaper (no float casts in the collapsed map); what C removes is the failures and B's extra runs
+  in the fast-thrown clusters. In double the runs also polish to 1e-12 before a rerun can follow (the A6
+  entry's departure); C with that rule took 3.28 runs per contact step in the float chord, as a
+  double build does, so C follows the host's type there. On the stand-in board the float board's
+  own rounding (227 modes) dominates the output difference in every option; on a single key, whose
+  sound path is the sub-stepped strings, C is 12-38 dB closer to double than B and 31-38 dB closer
+  than A (peak-relative). With C the
+  float solve-cap scenes no longer reach the cap (their runs converge before the P_max-th solve),
+  so the cap would need another scene to stay tested. Scratch harness: the suite's scenes, built
+  against each option's sources.
+
+  **Recommendation: C.** It is the option whose sub-stepped contacts meet 5.4's tolerance as
+  written (no failure in any chord scene, 2 failing steps in 160,000 of fast-thrown clusters against
+  B's 4955) and whose sub-stepped output is closest to a double build (within 1e-7 of the peak), at
+  B's cost (strike windows and mean blocks within 2.2%, idle 3% less) and 256 bytes of arena per
+  key. What it changes, for you to decide: CLAUDE.md's "float in the audio path" no longer holds
+  for the sub-stepped keys' hammer, strings and contacts (the host and every other key stay float);
+  the key assemblies' API (a sub-stepped key's parts through `fast_cluster()`, `fast_string()`,
+  `fast_hammer()`); and a test scene for the solve cap. A is the cheapest, by changing what
+  "converged" means for those contacts (residuals up to 1.2e4 times 5.4's tolerance accepted and
+  not counted); B keeps the contract and counts the failures. None of the three brings the worst
+  block under real time at n >= 8 (A6 entry, Open item 1, which stays separate).
+
 - **Listen:** no renders (tests, data and docs).
 
 ### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — branch `m3/substep`, waiting for review
@@ -356,7 +420,8 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
      suite's chord and 5.7e5 times in the clusters (|F - Phi|/F 8.9e-4). The first run starts
      from the extrapolated flow 2 vhat_n-1 - vhat_n-2, not 6.5 item 1's predictor (the exact
      linear part plus the extrapolated contact remainder), a difference the A6 entry did not list;
-     a better first run would save runs in both builds.
+     a better first run would save runs in both builds. Three options (A: float's epsilon; B: as
+     built; C: the sub-stepped keys' fast side in double) are measured in the round-2 entry above.
   2. The P_max + 1 exception of fix 3 (above): say if such a step should also count as a Newton
      failure, which would make 9.4's zero-failure tests guard the bound too.
 - **Listen:** no new renders. Keys in double precision render a float32 output bit-identical to
