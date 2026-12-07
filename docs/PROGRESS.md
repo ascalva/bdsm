@@ -68,12 +68,14 @@ entry's update (5ea0b2d), f3cfcb2 (the second verification's three surviving mut
 0a80790 (the out-of-hook cases and the hook's one owner, documented exactly), this entry's second
 update (0b60078), c222e49 (the third verification's test gap: the moved-and-engaged case checks
 every dashpot term), 838a2c0 (what reads the record's port, and every update that takes a string's
-live constants, documented), and this entry's third update. No case of round 4's probes fails at
-d86da9d. The dashpot's arithmetic is unchanged: the round-3 verifier's digest probe (every mode
-state, port flow and boundary of damped-string scenes, layout and per-bank paths, float and double,
-flush-to-zero on and off) gives 192 of 192 strict digests equal to d86da9d's at 81eb38c, and the
-verification's (the full piano scene driven by a `DamperDriver`, the three storages, float and
-double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at a626849.
+live constants, documented), this entry's third update (6735369), 4545a9f (what that case leaves
+unchecked: f0's psi_d on unattached strings), and this entry's fourth update. No case of round 4's
+probes fails at d86da9d. The dashpot's arithmetic is unchanged: the round-3 verifier's digest
+probe (every mode state, port flow and boundary of damped-string scenes, layout and per-bank
+paths, float and double, flush-to-zero on and off) gives 192 of 192 strict digests equal to
+d86da9d's at 81eb38c, and the verification's (the full piano scene driven by a `DamperDriver`, the
+three storages, float and double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and
+bea088b's at a626849.
 
 - **The decision's cleanup** (4f43a83). The per-mode-loss fallback and the per-register hybrid
   existed only in `bench/bench_dampers.cpp`, for the cost comparison: `LossFallback`, the scene's
@@ -208,9 +210,9 @@ double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at
     verifier's probe, `commits()`, `failed_commits()` and `blocked_strings()` all 0). The driver's
     and the cluster's docs now say that this is outside the driver's contract and that two clients
     need a dispatcher.
-- **The third verification's findings** (c222e49, 838a2c0). The verification of 0b60078 found the
-  branch clean (every CI job green, the three mutants killed) but for a test gap and two doc
-  statements, all about uses outside the contract (a port moved outside `prepare()`, a c set
+- **The third verification's findings** (c222e49, 838a2c0, 4545a9f). The verification of 0b60078
+  found the branch clean (every CI job green, the three mutants killed) but for a test gap and two
+  doc statements, all about uses outside the contract (a port moved outside `prepare()`, a c set
   outside the hook).
   - Tests (c222e49). The moved-and-engaged case, the only one in which the record's port (0) and
     the view's (1) differ while g > 0, checked the audit alone, against the record the step wrote,
@@ -228,11 +230,14 @@ double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at
     suite (347/347, benchmarks off), and fails the new case at 200 of 300 steps (every step after
     the move) in all six configurations (arenas, a layout with the runs off, a run; float, double),
     at the checks of the term it changes: the effort check for V2c, V2e and the effort's Y0 row
-    taken at the record's port (V7); the s and ftilde_0 checks for V4; the f0 check for the free
-    terms' start flow taken there (V5), the ftilde_0 check for their Y0 row (V6).
+    taken at the record's port (V7); the s and ftilde_0 checks for V4; the f0 check for the bank's
+    start flow taken there (V5), the ftilde_0 check for the free terms' Y0 row (V6).
     `SPLIT_effort_record_port` (killed by the moved case) now fails the effort check too;
     `V_SS_audit_record_port` and `V_DRV_block_after_settled` stay killed; `SPLIT_effort_record_c`
-    passes both files (equivalent).
+    passes both files (equivalent). Not covered: f0's constraint-mode part psi_d v_b is zero on
+    these unattached strings, so psi_d taken at the record's port (V8) passes all 14 cases before
+    and after c222e49, whose comments claimed the start flow whole; 4545a9f corrects them (open
+    below).
   - Docs (838a2c0). `StringSlot::dash_port`'s comment said that no step reads the record's port;
     the string's live Y' does whenever g > 0 (`CBString::Y`), and a step reads it through `Yc`: an
     audited step's prediction error, a contact entry evaluated on demand, the contact freeze. A
@@ -269,7 +274,8 @@ double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at
   effort it skips is a zero (g = 0), and only that zero's sign differs. The verification at
   0b60078 left three more surviving, none equivalent: the effort's sum skipping the record's port,
   in the cluster (V2c) or in its kernel (V2e), and `CBString::dashpot_free` taking it (V4).
-  c222e49's checks kill them, and three variants of the same kind (V5-V7; above).
+  c222e49's checks kill them, and three variants of the same kind (V5-V7; above). V8 (f0's psi_d
+  at the record's port) survives, equivalent on the unattached strings of the case (open below).
 - **Tests** (at 393d17b): ctest 344/344 in the dev preset and 342/342 in the double preset; pytest
   535 passed and 2 skipped; the pinned clang-format is clean; clang-tidy (Homebrew LLVM, the lint
   job's command) reports nothing on the changed lines. With `scripts/ci_local.sh`'s settings on the
@@ -286,7 +292,8 @@ double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at
   skipped; the pinned clang-format is clean. At 838a2c0: ctest 349/349 in the dev preset and
   347/347 in the double preset; test_dampers_review_r4 builds with GCC 16 and with Homebrew clang's
   rtsan, both `-DPM_WERROR=ON`, and passes there and under asan (address and undefined) with no
-  report; pytest 535 passed and 2 skipped; the pinned clang-format is clean.
+  report; pytest 535 passed and 2 skipped; the pinned clang-format is clean. At 4545a9f (comments
+  only): ctest 349/349 in the dev preset; pytest 535 passed and 2 skipped.
 - **Benchmarks** (release, M2 Pro, 10 interleaved rounds of d86da9d and 393d17b, load 3.5-4.3;
   min / median, µs per sample, per event for `BM_DamperRelease`; each commit's own runs are in its
   message). A 48 kHz core is 20.83 µs: the typical scene now reads 21.56 / 22.03 (103.5% / 105.8%).
@@ -356,6 +363,11 @@ double, flush-to-zero on and off) 120 of 120 equal to d86da9d's and bea088b's at
     string's view at each host update and refresh (O(strings) per update) would close the update
     paths, if wanted; a c set with no update at all stays inconsistent until the string's commit,
     as `set_dashpot`'s doc says.
+  - The moved-and-engaged case runs on unattached strings (v_b = 0), so f0's constraint-mode part
+    psi_d v_b is zero there and a psi_d taken at the record's port (V8) passes it. Only an attached
+    string whose dashpot is moved and engaged outside `prepare()` and the hook (out of contract)
+    would show it; its free terms (f0, s, ftilde) and its effort (with its delta from the testing
+    aids `string_host_row` and `host_row`) could be checked there as in the case. Not added.
   - The commit hook has one owner. A second client's hook installed after `DamperDriver::attach()`
     (`Cluster::set_string_commit_hook` replaces it), or the hook cleared, voids the driver's bounds
     unnoticed: its commits never run, so each frame stages its changed strings again and each
