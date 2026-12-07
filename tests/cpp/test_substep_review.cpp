@@ -7,11 +7,13 @@
 //   - A step takes at most P_max host solves (ADR-0002 6.10's worst case), also when a contact
 //     that is closable but not live starts the step; in float, where groups that start at a host
 //     solve reach the cap, no rerun follows the P_max-th solve.
-//   - The audit's least contact work is the least over every group's contacts.
+//   - The audit's least contact work is the least over every contact: the host-rate ones and
+//     every group's, as a value and not only independent of the keys' order.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <random>
 
@@ -508,4 +510,131 @@ TEST_CASE("Sub-stepping review: the solve cap in float, randomized clusters", "[
 
 TEST_CASE("Sub-stepping review: the solve cap in float, restrikes and releases", "[substep][review][float]") {
   check_solve_cap(restrikes_and_releases<float>());
+}
+
+namespace {
+
+// The least per-sub-step contact work F (d1 - d0) - (V(d1) - V(d0)) of a group's last step at the
+// committed motion (its last run superposed onto the committed vhat), as substep_active_commit
+// books it; an idle group's contacts stay open and count 0.
+double group_least_work(const pm::SubstepGroup<double>& g) {
+  if (!g.last_active()) return 0.0;
+  const pm::Cluster<double>& f = *g.fast();
+  const double tau = 1.0 / f.fs();
+  double least = 0.0;
+  bool first = true;
+  for (int c = 0; c < f.contacts(); ++c) {
+    const pm::SubstepContact& sc = g.run_contact(c);
+    double off0 = 0.0;
+    for (int i = 0; i < g.substeps(); ++i) {
+      double off1 = 0.0;
+      for (int t = 0; t < sc.n_str; ++t) {
+        const pm::SubstepString<double>& st = g.string(sc.str[t]);
+        off1 = pm::fmadd(sc.coeff[t] * (st.vhat - st.vrun), st.Y[sc.port[t]][i + 1], off1);
+      }
+      const double d0 = sc.d[i] + off0;
+      const double d1 = sc.d[i + 1] + off1;
+      pm::ContactLaw::Eval ev;
+      if (d0 > 0.0 || d1 > 0.0) ev = f.contact_law(c).eval(d0, d1, tau);
+      const double w = (sc.F[i] - ev.fe) * (d1 - d0);
+      least = first ? w : std::fmin(least, w);
+      first = false;
+      off0 = off1;
+    }
+  }
+  return least;
+}
+
+struct LeastWork {
+  int running = 0;        // steps with a running group
+  int groups_differ = 0;  // two running groups' least work differ, the lower the step's least
+  int idle_decides = 0;   // an idle group's 0 is the least: every other contact's least is positive
+  int host_decides = 0;   // the host-rate contacts' least is below every group's
+  double worst = 0.0;     // the worst |audit - least| / scale
+};
+
+// Keys 0-2 sub-stepped and struck at steps 0, 12, 20 and 400 (key 1 again); a fourth key, if any,
+// at the host rate and struck at step 30. Each step's ClusterAudit::contact_actual_dissipated_min
+// against the least recomputed over the host-rate contacts (from their states before and after
+// the step, as apply_phase books them) and every group's sub-steps.
+LeastWork least_work_run(const pm::KeyChordSpec& cs) {
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  Chord<double> c = make_chord<double>(cs);
+  const pm::Cluster<double>& host = c.chord->cluster();
+  const int unison = cs.keys > 3 ? cs.key[3].unison : 0;
+  REQUIRE(host.contacts() == unison);  // the host-rate key's contacts are the host's
+  LeastWork r;
+  float y = 0.0f;
+  for (int n = 0; n < 900; ++n) {
+    if (n == 0) REQUIRE(c.chord->strike_velocity(0, 127.0));
+    if (n == 12) REQUIRE(c.chord->strike_velocity(1, 127.0));
+    if (n == 20) REQUIRE(c.chord->strike_velocity(2, 90.0));
+    if (n == 30 && unison > 0) REQUIRE(c.chord->strike_velocity(3, 110.0));
+    if (n == 400) REQUIRE(c.chord->strike_velocity(1, 60.0));
+    double d_prev[pm::KeyChord<double>::kMaxUnison] = {};
+    for (int i = 0; i < unison; ++i) d_prev[i] = host.contact_state(c.chord->contact_id(3, i)).compression;
+    c.chord->process<true>(&y, 1);
+    double host_least = kInf;
+    for (int i = 0; i < unison; ++i) {
+      const int id = c.chord->contact_id(3, i);
+      const pm::ContactState s = host.contact_state(id);
+      const double d0 = d_prev[i];
+      const double d1 = s.compression;
+      const pm::ContactLaw::Eval ev = host.contact_law(id).eval(d0, d1, 1.0 / host.fs());
+      host_least = std::fmin(host_least, (s.force - ev.fe) * (d1 - d0));
+    }
+    double groups = kInf;  // the least over the groups
+    double run_lo = kInf;  // ... over the running groups
+    double run_hi = -kInf;
+    bool idle = false;
+    double scale = host_least < kInf ? std::fabs(host_least) : 0.0;
+    for (int k = 0; k < 3; ++k) {
+      const pm::SubstepGroup<double>& g = c.chord->group(k);
+      const double w = group_least_work(g);
+      groups = std::fmin(groups, w);
+      scale = std::fmax(scale, std::fabs(w));
+      if (g.last_active()) {
+        run_lo = std::fmin(run_lo, w);
+        run_hi = std::fmax(run_hi, w);
+      } else {
+        idle = true;
+      }
+    }
+    const double least = std::fmin(host_least, groups);
+    const double others = std::fmin(host_least, run_lo);  // every contact's least but the idle groups'
+    r.running += run_lo < kInf ? 1 : 0;
+    r.groups_differ += run_lo < run_hi && run_lo == least ? 1 : 0;
+    r.idle_decides += idle && others < kInf && others > 0.0 ? 1 : 0;
+    r.host_decides += host_least < groups ? 1 : 0;
+    const double got = host.last_audit().contact_actual_dissipated_min;
+    r.worst = std::fmax(r.worst, std::fabs(got - least) / std::fmax(scale, 1e-300));
+  }
+  return r;
+}
+
+}  // namespace
+
+// ClusterAudit::contact_actual_dissipated_min is the least per-sub-step contact work of the step
+// over every contact: the host-rate ones and every group's, an idle group's open contacts counting
+// 0. The order test above cannot see a booking that both orders share: the groups' largest least
+// work in place of their least, an idle group left out, or the first group overwriting the
+// host-rate contacts' least; each can hide a contact's negative work. Here the value itself is
+// recomputed, with E7, C7 and G7 sub-stepped (K = 3, 2 and 4) and G6 at the host rate, and without
+// G6; in some step the least comes from each of those sources.
+TEST_CASE("Sub-stepping review: the audit's least contact work is the least over every contact",
+          "[substep][review]") {
+  const LeastWork a = least_work_run(chord_spec({100, 96, 103, 91}, {3, 2, 4, 0}, -1));
+  const LeastWork b = least_work_run(chord_spec({100, 96, 103}, {3, 2, 4}, -1));
+  for (const LeastWork* r : {&a, &b}) {
+    INFO((r == &a ? "with G6 at the host rate: " : "sub-stepped keys only: ")
+         << r->running << " steps with a running group; the least from a running group below another "
+         << r->groups_differ << ", from an idle group " << r->idle_decides << ", from the host-rate contacts "
+         << r->host_decides << "; worst |audit - least| / scale " << r->worst);
+    CHECK(r->running > 0);
+    CHECK(r->worst <= 1e-9);
+  }
+  CHECK(a.groups_differ > 0);
+  CHECK(a.idle_decides > 0);
+  CHECK(a.host_decides > 0);
+  CHECK(b.groups_differ > 0);
 }
