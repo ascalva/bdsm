@@ -34,7 +34,7 @@
 - Source of truth: docs/DESIGN.md ("Piano assembly", "Performance budget and real-time rules",
   "Tools", "Milestones"), ADR-0001 and ADR-0002 as accepted, and ADR-0003 as proposed, with your
   answers of 2026-12-07 to its questions 1-11. References to ADR-0003 are to branch `adr/0003`
-  at 72f1ddb, which records those answers, the accuracy gate (its 2.1) and its new section 15
+  at d53ed75, which records those answers, the accuracy gate (its 2.1) and its new section 15
   and question 12; its sections 1-14 keep the numbers they had at 44f3603.
 - Base: branch `adr/0004` from `milestone/m3` at 0306050. The studies used d86da9d (the first
   draft) and 90f2b07 (the revision and both bridge studies); `core/`, `bench/`, `bindings/` and
@@ -3154,7 +3154,7 @@ ADR-0003):
 
 This ADR, ADR-0003 and the physics roadmap were then reviewed together, each against the
 others and against their evidence. Ten issues concerned this ADR (4 major, 6 minor; four
-repeat others), and all are fixed. Nothing new was run: the fixes re-read ADR-0003 at 72f1ddb,
+repeat others), and all are fixed. Nothing new was run: the fixes re-read ADR-0003 at d53ed75,
 ADR-0002's answer table and DESIGN.md at `milestone/m3`, the roadmap's revision 5 and
 `bridge/cost/out/ticks.txt`.
 
@@ -3162,7 +3162,7 @@ ADR-0002's answer table and DESIGN.md at `milestone/m3`, the roadmap's revision 
 | --- | --- | --- | --- | --- |
 | 1, 9 | major; minor (one issue, twice) | The gate's per-form lists differed from ADR-0003 2.1's: no final state; T3 held only to $10^{-9}$, and for A no energy quantity at all; Newton iteration counts and fallbacks with no rule; a compensated-sum reference allowed for B, B' and O, whose flows come from identities | The gate is ADR-0003 2.1's as it stands (its quantities, measure, pass rule and rule for samples whose iteration counts or branches differ), with each form's quantities added on top; T3 compared like the rest; counts reported, not judged, and no more failures or fallbacks; the double-double reference for B, B' and O | 1.2, 2, 5.3, Q3 |
 | 2, 7 | major (two issues) | The 0.45 fs cap at 96 kHz credited to your decision while Q5 asks it | 1.1 and section 2 quote the decision as recorded, "up to the top of the audio band", beside DESIGN.md L223's 0.45 fs: the same at 44.1 and 48 kHz, 43.2 kHz at 96 kHz; section 11 gives Q5's own reasons; Q5 still asks it | 1.1, 1.2, 2, 11, Q5 |
-| 3, 8 | major; minor | Amendments to ADR-0003 text that no longer exists (section 8's "The working-set row ... stays") or that ADR-0003 makes itself ($H$ and 4.8, under its Q12); ADR-0003 cited at 44f3603 while quoting its later content | ADR-0003 cited at 72f1ddb; this ADR amends no ADR-0003 text: ADR-0003 section 8 already sends L537 to Q7, and $H$ as a plan quantity and 4.8's split are its Q12's, which Q1 makes M3 work | header, 1.5, 7, 8, Q7, 13.5 |
+| 3, 8 | major; minor | Amendments to ADR-0003 text that no longer exists (section 8's "The working-set row ... stays") or that ADR-0003 makes itself ($H$ and 4.8, under its Q12); ADR-0003 cited at 44f3603 while quoting its later content | ADR-0003 cited at d53ed75; this ADR amends no ADR-0003 text: ADR-0003 section 8 already sends L537 to Q7, and $H$ as a plan quantity and 4.8's split are its Q12's, which Q1 makes M3 work | header, 1.5, 7, 8, Q7, 13.5 |
 | 4 | minor | The last open item of section 12, and 13.6, described an older roadmap | Closed: the roadmap's revision 5 took this ADR's numbers and names the proposed ADRs by topic | 12, 13.6 |
 | 5, 10 | minor (two issues) | 13.6's mapping of "section 15 of ADR-0003" read as pointing into ADR-0003's new section 15; L533's values and L590's "tested in Live" were sent to ADR-0003 Q2 and Q4, both answered | The draft named as never inserted (header, 13.6); L533's values come from A8 (ADR-0003 section 8) with 6.5's and 6.10's numbers as inputs; "tested in Live" keeps its words and is read as ADR-0003 9.2's A9 reads it, without reopening ADR-0003 Q2 or Q4 | header, 1.5, 6.5, 8, risk 5, Q1, Q7, 12, 13.6 |
 | 6 | minor | 6.10's tick table took the refactor from two measurements: `factor_host`'s 6.15 ms at 176 rows, the tick refactor's 141-156 ms at 468 | The tick refactor in every column (0.04, 6.1 and 141-156 ms), `factor_host`'s times labelled beside it | 6.10 |
@@ -3206,4 +3206,4 @@ when their steps are built.
 | §7 | the files of §5 and §6; `bridge/cost/out/raw/checks/host_bit_identity.txt`, `ticks.txt` |
 | §9 | `artifacts/physics-roadmap/acoustics/a4_cavity.txt`, `a5_lid_floor_geometry.txt`, `a7_costs_room.txt`, `RESEARCH_RESULT.json` |
 | §12 | the files of §§3-7; for Q6 `fix3/out/gate.txt`, `fit_bias.txt`, `check4/out/bias_bw.txt`, `gate_bw.txt`; for Q9 `fix3/out/boardloss_all.txt`, `gate.txt`, `string_comp_schur.txt`, `check4/out/schur_cap.txt`, `derived4.txt` (3.); for Q5 `check4/out/derived4.txt` (3., 4.); for Q10 `adr0004/out/derived_adr0004.txt` (2.); `check4/FINAL_CHECK.json` for section 13.4; the physics roadmap (`artifacts/physics-roadmap/physics-roadmap.md`, revision 5: its 4.1, 7, 8.8 and 13; `fix-r4/i1_scenes.txt`) for the closed item on it; DESIGN.md L199, L213, L221-L225, L515, L537, L590 and PROGRESS.md (open question 22; the dampers' warping compensation) read at 0306050 and bd14aaf |
-| §13.7 | ADR-0003 at 72f1ddb (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 |
+| §13.7 | ADR-0003 at d53ed75 (2.1, 7.3, 8, 9.2, 1.4 and 15.4); ADR-0002's answer table (Q6) and DESIGN.md L223 at `milestone/m3`; `bridge/cost/out/ticks.txt` (the tick refactor and `factor_host`); the physics roadmap's revision 5 |
