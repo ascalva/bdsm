@@ -23,6 +23,9 @@
 // twin) and the three storages must still agree up to the sign of a zero, which they then use
 // (the subnormal starting states flush to zeros of either sign). Without flush-to-zero the scaled
 // scenes, subnormals and all, agree bit for bit.
+//
+// Last, free_run's asleep branch with a dashpot, which no Cluster reaches before string sleep
+// (ADR-0002 step A4): an asleep segment's dashpot terms against a sleeping string's hybrid_free.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -435,4 +438,76 @@ TEST_CASE("a layout string's dashpot record lives in the layout and an init rese
   REQUIRE(c.init(layout, modes, 2, kFs) == pm::Status::ok);
   CHECK(c.dashpot_port() == -1);
   CHECK(&c.dashpot_state() == &a.dashpot_state() + 2);
+}
+
+TEST_CASE("an asleep segment adds its dashpot's free terms as a sleeping string's hybrid_free does",
+          "[dampers][layout][sleep]") {
+  // Ready for string sleep (ADR-0002 step A4), which no Cluster runs yet (it passes no asleep mask
+  // to free_run). A sleeping string still has its hybrid terms, and with a moving boundary its
+  // dashpot's terms are not zero: f0 = psi_d v_b, s = f0 + ftilde_d. free_run's asleep branch must
+  // add them as its awake branch does (review round 4: a mutant without them passed the suite,
+  // the branch being unreachable). Four damped strings (hammer and damper ports, dashpots 0 and 2
+  // engaged) in a layout, and their twins in arenas; strings 1 and 2 asleep; every boundary moving.
+  // One free pass of the run with the asleep mask equals, bit for bit, each twin's free_pass and
+  // hybrid_free; the asleep segments stay asleep (no effort wakes them).
+  constexpr int kS = 4;
+  const int notes[kS] = {36, 43, 50, 57};
+  pm::StringLayout<double>::Capacity lc{kS, 0, 3};
+  std::vector<pm::StringPhysics> sp;
+  for (const int note : notes) {
+    sp.push_back(pm::default_piano_key(note, kFs).strings[0]);
+    sp.back().max_modes = 19;
+    lc.modes += pm::string_mode_count(sp.back(), kFs);
+  }
+  pm::HeapArena arena(pm::StringLayout<double>::required_bytes(lc));
+  pm::StringLayout<double> layout;
+  REQUIRE(layout.init(arena, lc) == pm::Status::ok);
+  pm::CBString<double> lay[kS];
+  std::vector<std::unique_ptr<pmtest::OwnedString<double>>> own;
+  std::uint8_t asleep[kS] = {0, 1, 1, 0};
+  for (int s = 0; s < kS; ++s) {
+    const auto su = static_cast<std::size_t>(s);
+    const int modes = pm::string_mode_count(sp[su], kFs);
+    const pm::DamperKeySpec dk = pm::default_piano_damper(notes[s]);
+    const double c = s % 2 == 0 ? pm::damper_c_for_t60(sp[su], dk.position, dk.width_m, dk.t60_s) : 0.0;
+    own.push_back(std::make_unique<pmtest::OwnedString<double>>(modes, 2, kFs));
+    REQUIRE(lay[s].init(layout, modes, 2, kFs) == pm::Status::ok);
+    for (pm::CBString<double>* str : {&lay[s], &own.back()->str}) {
+      const double pos[2] = {0.125, dk.position};
+      REQUIRE(pm::configure_cb_string(*str, sp[su], pos) == pm::Status::ok);
+      REQUIRE(pm::configure_damper(*str, sp[su], 1, dk, c) == pm::Status::ok);
+      for (int n = 0; n < modes; ++n)
+        str->bank().set_state(n, 1e-6 * std::sin(0.8 * n + s), 1e-2 * std::cos(n));
+      if (asleep[s] != 0) {  // to sleep the way a bank does: zero state, then the mask
+        REQUIRE(str->bank().set_sleep(1e9, 0.0) == pm::Status::ok);
+        for (int k = 0; k < pm::kControlPeriod; ++k) {
+          str->bank().free_pass(nullptr);
+          str->bank().apply(nullptr);
+        }
+        (void)str->bank().control_tick();
+        REQUIRE(str->bank().asleep());
+      }
+      str->set_boundary_state(2e-7 * (s + 1), 3e-3 * (s % 2 == 0 ? 1.0 : -1.0));
+    }
+  }
+  REQUIRE(lay[0].dashpot_engaged());
+  REQUIRE(lay[2].dashpot_engaged());
+  const auto dash_of = [&lay](int i) noexcept PM_NONBLOCKING {
+    return lay[i].dashpot_engaged() ? lay[i].dashpot_port() : -1;
+  };
+  layout.free_run<3, false, true>(0, kS, nullptr, 0, asleep, pm::StringLayout<double>::NoCallback{}, dash_of);
+  for (int s = 0; s < kS; ++s) {
+    pm::CBString<double>& o = own[static_cast<std::size_t>(s)]->str;
+    o.bank().free_pass(nullptr);
+    o.hybrid_free();
+    INFO("string " << s << (asleep[s] != 0 ? " (asleep)" : ""));
+    CHECK(same_bits(lay[s].R0(), o.R0()));
+    for (int i = 0; i < 2; ++i) CHECK(same_bits(lay[s].ftilde(i), o.ftilde(i)));
+    for (int p = 0; p < 3; ++p) CHECK(same_bits(lay[s].bank().flow_free(p), o.bank().flow_free(p)));
+    CHECK(same_bits(lay[s].dashpot_state().f0, o.dashpot_state().f0));
+    CHECK(same_bits(lay[s].dashpot_state().s, o.dashpot_state().s));
+    if (s == 2) CHECK(o.dashpot_state().s != 0.0);  // an asleep string's dashpot terms do act
+  }
+  CHECK(asleep[1] == 1);
+  CHECK(asleep[2] == 1);
 }
