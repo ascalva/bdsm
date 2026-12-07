@@ -2912,6 +2912,29 @@ below.
       contacts and pedals run live, and so does the body's coupling at the bridge, because the
       strings feel the board as they play.
 
+23. **The audio path's precision (decided 2026-12-07).** The precision study
+    (`artifacts/precision/precision-report.md`) measured float against double on the same scenes.
+    Float's differences are inaudible by a conservative masking model, at least 20.9 dB below its
+    threshold (a model, not a listening test). They are measurable in four places, and double
+    removes all four:
+    - hammer forces on a still-ringing string, up to 1.1e-4 of the peak;
+    - the per-step energy balance, 1e-8 to 1.1e-7 against T3's 1e-9, so only a double build
+      can certify it;
+    - a static energy floor in the bridge bookkeeping, 140-169 dB below a strike;
+    - phase drift in long decays, up to 0.6 rad after 60 s.
+
+    Double also removes A6's float noise floor in its sub-stepped contacts. No mixed scheme kept
+    double's accuracy. Cost: 2.06-2.10 times float as a plain recompile, 1.69-1.72 times with the
+    string kernels written for double (same bits); the typical scene goes from 44% to 68% of the
+    period at 4 participants (S1 prototype, those kernels).
+    - **Decided:** the whole audio path in double (the user, after choosing between that and
+      double only for A6's sub-stepped keys). CLAUDE.md's rule changed with this entry. The
+      DESIGN.md lines that say float (L77, L523, L543, L633, L724) change through ADR-0003. The
+      switch: the default build and presets become double; the float configuration is kept
+      compiling and tested as a non-default option. The benchmark baseline is re-measured in
+      double, and the string kernels are written for double in ADR-0003's SIMD layer. A6's
+      float-tolerance options are moot: in double its contacts converge with no failures.
+
 ---
 
 ## What M3 needed from this review — answered on 2026-12-01
