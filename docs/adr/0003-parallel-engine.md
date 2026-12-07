@@ -1,16 +1,19 @@
 # ADR-0003: Parallel engine: multi-core and SIMD from the math up (M3)
 
-- Status: proposed on 2026-12-06. Nothing here is built. Section 13 lists what needs your
-  answer; approving the ADR accepts everything else.
+- Status: proposed on 2026-12-06, revised the same day after a review through two lenses
+  (feasibility, and real time with determinism and platforms: 31 issues, 2 blockers, 11
+  major, 18 minor; all applied, two with a difference of form that section 14 explains).
+  Nothing here is built. Section 13 lists what needs your answer; approving the ADR accepts
+  everything else.
 - Date: 2026-12-06
 - Scope: what "exact" means for results across thread counts and SIMD paths; the measured
   starting point and serial fraction; the exact parallel formulation of the per-sample loop
-  (partition, synchronization, fixed-order reductions, the contact Newton, sub-stepping,
-  sleep); the threading model (who owns the threads, real-time scheduling per platform,
-  parking between blocks, the core's executor interface, the serial embedded and offline
-  paths); SIMD (the in-house layer, its floating-point and bit-identity rules); energy
-  audits, RealtimeSanitizer, tests and benchmarks; the budgets; the M3 plan and DESIGN.md's
-  text.
+  (partition, synchronization, fixed-order reductions, the per-key work, the contact Newton,
+  sub-stepping, sleep, external efforts); the threading model (who owns the threads, the job
+  protocol, real-time scheduling per platform, parking between blocks, the core's executor
+  interface, the serial embedded and offline paths); SIMD (the in-house layer, its
+  floating-point and bit-identity rules); energy audits, RealtimeSanitizer, tests and
+  benchmarks; the budgets; the M3 plan and DESIGN.md's text.
 - Why: your request of 2026-12-06, "we may need to bring in the multi core and simd work to
   help, to start optimizing and parallelizing the work from the ground up, from the math and
   engine up", under your standing rule of the same day: physical models whatever they cost,
@@ -24,16 +27,24 @@
 - Base: branch `adr/0003` from `milestone/m3` at 0bbec57. The measurements used 0bbec57,
   `m3/dampers-cost` at 67c6fc9, and their merge. During the work `milestone/m3` moved to
   d86da9d (cb5d1b6 merged `m3/dampers-cost`); its `core/` and `bench/` are byte-identical to
-  the merged tree, so "today" below means d86da9d.
-- Evidence: five studies, in `artifacts/m3-parallel/` (gitignored, so local to the machine
-  that ran them), cited by subfolder: `profile/` (where the time goes, the serial fraction,
+  the merged tree, so "today" below means d86da9d. ADR-0002's step A6 (top-octave
+  sub-stepping) is built on `m3/substep` (6358b7c, from 2400ccf, before the dampers' speedup)
+  and waits for your review; its numbers below are from its PROGRESS.md entry on that branch.
+- Evidence: in `artifacts/m3-parallel/` (gitignored, so local to the machine that ran it),
+  cited by subfolder: five studies, `profile/` (where the time goes, the serial fraction,
   Amdahl), `threads/` (a parallel prototype of today's cluster step, synchronization and
   macOS scheduling), `math/` (the exact parallel formulation, a second prototype, contacts,
   multi-sample forms), `simd/` (the kernels against the machine's limits, data layouts,
   libraries, x86) and `host/` (threads in hosts and plug-ins on macOS, Windows and Linux, and
-  an executor prototype). Every number is measured (where and how is stated), derived in the
-  text, or labelled an estimate. No prototype changed `milestone/m3`: each ran in a scratch
-  copy.
+  an executor prototype); the review's checks, `review-correctness/` (serial emulations of
+  S2's order with contacts, S3 with contacts, freezing idle contacts) and `review-rt/`
+  (ThreadSanitizer on the executor prototype, RealtimeSanitizer's interceptors); and this
+  revision's, `apply-review/` (the review's serial checks re-run, the facts the amended P2
+  rests on, external efforts in S2's order, the Level-1 options on contact scenes, padding and
+  kernel gains with groups inside rows, the estimates of sections 3.5 and 10, and S1 with the
+  workers in a private work interval). Every number is measured (where and how is stated),
+  derived in the text, or labelled an estimate. No prototype changed `milestone/m3`: each ran
+  in a scratch copy.
 - Machine: the M2 Pro of PROGRESS.md: 8 performance cores in two clusters of 4 (cpu4-7 and
   cpu8-11, 16 MB of L2 per cluster), 4 efficiency cores (cpu0-3), 128-byte cache lines,
   macOS 27.0.1, Apple clang 21, `-O3 -DNDEBUG -ffp-contract=off`. At 48 kHz a sample is
@@ -42,18 +53,18 @@
   about 3 to 35, with spikes above 100). Single-thread phase numbers use runs at load 8 or
   below. Every multi-thread number (barriers, wakes, scaling, tails) was taken at load
   2.6-35 and needs a quiet machine to confirm; section 11 lists them. Ratios from
-  interleaved rounds are more robust than absolute times. Bit-identity results do not depend
-  on load.
+  interleaved rounds are more robust than absolute times. Bit-identity results, and every
+  serial emulation of an arithmetic order, do not depend on load.
 
 Nothing here changes the port or junction contract, the mode discretization or a contact
-law. Two options would change how ADR-0001 computes a quantity without changing its
-equations (Q7, Q10); they are questions, as CLAUDE.md asks.
+law. Three options would change how ADR-0001 computes a quantity without changing its
+equations (Q7, Q10, Q11); they are questions, as CLAUDE.md asks.
 
 Notation: ADR-0001's and ADR-0002's. $H = 32$ host rows (16 segments × 2 axes). A **row** is
-one host port; its **owner** is the thread that computes its strings in a sample. A
+one host port; its **owner** is the participant that computes its strings in a sample. A
 **participant** is a thread running a job, the audio thread included; $P$ is their number
-(the studies' "T"). **Level 0** and **Level 1** are defined in 2.1. "Qn" is question n of
-section 13.
+(the studies' "T"). $L(k)$ is the **live contact set** of sample $k$ (4.4). **Level 0** and
+**Level 1** are defined in 2.1. "Qn" is question n of section 13.
 
 ---
 
@@ -63,15 +74,17 @@ section 13.
 
 - **When.** The parallel and SIMD foundation is built in M3, before the 88-key builder
   (A5), not retrofitted at M11 onto a finished piano. Section 3 says why: today's typical
-  scene alone fills 106-108% of a core, and an ff chord with every hammer in the solver's
-  loops reaches 848% in its worst block.
+  scene alone fills 106-108% of a core, an ff chord with every hammer in the solver's loops
+  reaches 848% in its worst block, and five top-octave keys struck ff at their sub-stepped
+  rate (A6) take 58% of a block with nothing else playing.
 - **From the math up.** The parallel structure comes from the equations. Per sample, the
   cluster is an arrowhead system: each string touches the rest of the instrument only
   through its host row, and ADR-0001 3.4's elimination is already the Schur complement onto
   those 32 rows (4.1). The work is split along that structure, not along today's loops.
 - **The accurate model, fast.** No approximation and no change of physics: no unit delay
   inside a cluster (DESIGN.md L70, L146), no iteration where today's solve is direct, no
-  reduced precision. Parallel results equal serial ones bit for bit (section 2).
+  reduced precision, no state left stale to save time. Parallel results equal serial ones
+  bit for bit (section 2).
 
 ### 1.2 Summary
 
@@ -79,72 +92,96 @@ section 13.
   modes, 308 dashpots engaged) 89% of the step is independent per string; the serial 11% is
   the board (2.1 µs), the 32-row host solve (0.28 µs) and small loops (3.2).
 - **What the full piano adds (measured on a proxy).** Idle hammers, contacts and solver ports
-  cost 9.8 µs per sample, all in serial loops, so no thread count gets past 2.4×. In an ff
-  chord the contact solve costs 135 µs per contact sample with all 234 contacts in its
-  loops, against 9.2 µs over the 23 live ones, with the same Newton path (3.4). Removing that
-  work is exact, helps every thread count including one, and comes first.
-- **Threads (measured on prototypes).** Partitioning the strings by host row, with each row's
-  sums kept whole in string order, gives results bit-identical to today's serial step for
-  every thread count and every row-to-thread assignment; three studies verified it
-  independently, with different partitions (3.6). A prototype of today's step
-  ran the typical scene in 9.0-9.2 µs per sample at 4 threads instead of 22.1-22.5 µs
-  (2.45-2.50×, 43-44% of the period), with no deadline miss over 1500 blocks; one thread
-  missed every block.
+  cost 9.8 µs per sample, all in serial loops. Not all of it is waste: every contact's
+  compression integrates its port flows every sample, and a restrike of a ringing key reads
+  it (freezing it moved the board's output after a restrike by 7.3-10.2% of its peak). That
+  integration stays; 2.4 µs of it remains per sample (3.9 µs if the start flows are not
+  reused). The removable part is 5.9-7.4 µs: the solver's scans of contacts that cannot
+  close, resting hammer banks, and the free flows and efforts of ports only idle contacts use
+  (3.4, 4.4). In an ff chord the
+  contact solve costs 135 µs per contact sample with all 234 contacts in its loops, against
+  9.2 µs over the 23 live ones, with the same Newton path. Removing that work is exact, helps
+  every thread count including one, and comes first.
+- **Top-octave sub-stepping is built (A6, `m3/substep`).** It selects 48 keys at 48 kHz
+  (G2-C8, mostly $K = 2$); each contact sample runs up to 4 passes, each ending in a serial
+  host re-solve. Single-threaded, the worst block of 5, 8 and 10 top keys struck ff takes 58,
+  88 and 111% of the period with nothing else playing (3.4). This ADR asks to review and merge
+  it before the parallel step is written (Q2), and gives its passes a parallel form (4.6).
+- **Threads (measured on prototypes and emulations).** Partitioning the strings by host row,
+  with each row's sums kept whole in string order, gives results bit-identical to today's
+  serial step for every thread count and every row-to-thread assignment. Verified so far:
+  S1 threaded on the typical scene (dampers engaged, no hammers or contacts), S2 threaded on
+  scenes without dampers or contacts, and S2's order emulated serially with contacts,
+  dampers, detuned strings, host updates, external efforts and random per-row maps re-drawn
+  every job (0 mismatches). No threaded run has had contacts, sub-stepped keys, sleep or
+  external efforts yet; that is an exit criterion of P3 (3.6). A prototype of today's step
+  ran the typical scene in 9.0-9.2 µs per sample at 4 threads instead of 22.1-22.5 µs (43-44%
+  of the period), with no deadline miss over 1500 blocks, as a static gang; with dynamic
+  claiming it took 11.0 µs. The plugin's elastic, affinity-first claiming is not measured yet
+  (P4 and P6 measure it on a quiet machine).
 - **Threads buy headroom against the block deadline, not CPU.** At 4 threads the machine
   spends about 1.8 cores (spinning included) to do 1.06 cores of work. DESIGN.md's budgets,
-  written as shares of one core, need a second number (section 8).
+  written as shares of one core, need a second number (section 8). "Auto" therefore uses
+  threads on demand, block by block (5.5).
 - **The machine sets the thread count.** Synchronizing within one 4-core cluster costs
   0.1-0.15 µs per fork-join with the fastest implementation measured, across clusters about
   3× more, so 5-8 threads were slower than 4 on this scene. macOS demotes a real-time thread
   that has not blocked for about 1 s, so workers spin within a block and park between
-  blocks, which costs one wake system call per block (3.7, 5.3).
+  blocks, which costs one wake system call per block on the audio thread (3.7, 5.3).
 - **SIMD (measured on the kernels alone).** The string kernels are bound by L2 bandwidth, not
   arithmetic. Explicit intrinsics alone gain at most 5%; data layout gains 17%
-  bit-identically and 31-34% with a one-time change of summation order (section 6). A thin
+  bit-identically and, with a one-time change of summation order, 26% with groups formed
+  inside rows as row ownership requires (31-34% across all strings; section 6). A thin
   in-house layer, no dependency.
-- **Proposal.** Serial path first (exact); then a row-partitioned parallel step that is
-  bit-identical to the serial step at every thread count; SIMD layout work in parallel with
-  it; the thread pools in the plugin (real-time) and in pmrender and pmcore, never in the
-  core. The core stays dependency-free and single-threaded on the Cortex-M7. Section 10
-  gives what to expect; most of it is estimated and the deciding numbers need a quiet
-  machine.
+- **Proposal.** A6 merged, then the serial path (exact); then a row-partitioned parallel step
+  that is bit-identical to the serial step at every thread count, with a job protocol that
+  never lets a late worker touch a newer job; SIMD layout work in parallel with it; the
+  thread pools in the plugin (real-time) and in pmrender and pmcore, never in the core. The
+  core stays dependency-free and single-threaded on the Cortex-M7. Section 10 gives what to
+  expect; most of it is estimated and the deciding numbers need a quiet machine.
 
 ### 1.3 Proposals at a glance
 
 | # | Proposal | Level | Section | Question |
 | --- | --- | --- | --- | --- |
-| 1 | The exactness standard: Level 0 for every schedule; Level 1 only with your approval, and then in the serial step too | — | 2 | Q1 |
-| 2 | Serial path first: active lists for hammers at rest, contacts that cannot close and ports nobody reads; contact loops over the live set | 0 | 4.4 | Q2 |
-| 3 | Rows as the unit of parallel work; strings ordered by row; rows assigned by longest-processing-time (LPT) at prepare and re-assignable at any tick | 0 | 4.2 | — |
-| 4 | Schedule S1 (three joins per sample) built first, then S2 (one barrier and two point-to-point events); the faster is kept | 0 | 4.3 | — |
-| 5 | The board's apply overlapped with the strings' modal passes; the output path trailing within the block | 0 | 4.3, 4.9 | — |
-| 6 | Contacts: one joint Newton over all active contacts (ADR-0002 Q11 kept) on one participant, its loops over the live set | 0 | 4.5 | — |
-| 7 | An executor interface and a serial executor in the core; thread pools in the front ends | 0 | 5.1-5.7 | Q5, Q6 |
-| 8 | One wake system call per block on the audio thread | — | 5.8 | Q3 |
-| 9 | An in-house SIMD layer (scalar, NEON, AVX2) and the bit-identical layout changes | 0 | 6.2-6.3 | — |
-| 10 | The row identity for the board's load (schedule S3) | 1 | 4.3 | Q7 |
-| 11 | Strings across SIMD lanes; the radiation sums in eight partial sums | 1 | 6.4, 6.5 | Q8 |
-| 12 | The x86 instruction-set floor and the fusing rule | — | 6.6 | Q9 |
-| 13 | A bordered linear step inside the joint Newton | 1 | 4.5 | Q10 |
-| 14 | Budgets as a deadline share plus a CPU total | — | 8 | Q4 |
-| 15 | The M3 order of work and DESIGN.md's text | — | 9 | Q2 |
+| 1 | The exactness standard: Level 0 for every schedule of section 4 except S3; Level 1 (the same equations, bounded by rounding and by the solvers' tolerances) only with your approval, and then in the serial step too | — | 2 | Q1 |
+| 2 | Today's step kept as a test-only reference until A8; per-sample hashes of the double intermediates, signed zeros included | 0 | 2.1, 7.3 | — |
+| 3 | A6 reviewed and merged before the parallel step is written | — | 4.6, 9.1 | Q2 |
+| 4 | Serial path first: the solver's scans over the live set, resting hammer banks skipped, the free flows and efforts of idle contacts' ports skipped; every contact's compression still integrated every sample, with the start flows reused | 0 | 4.4 | Q2 |
+| 5 | Rows as the unit of parallel work; strings ordered by row; rows assigned by longest-processing-time (LPT) at prepare and re-assignable at any tick | 0 | 4.2 | — |
+| 6 | Schedule S1 (three joins per sample) built first, then S2 (one barrier and two events), with the per-key work placed as in 4.3; the faster is kept | 0 | 4.3 | — |
+| 7 | External efforts: each row cleared by the free pass that consumes it; a per-sample input buffer per job | 0 | 4.8 | — |
+| 8 | The board's apply overlapped with the strings' modal passes; the output path trailing within the block | 0 | 4.3, 4.9 | — |
+| 9 | Contacts: one joint Newton over all active contacts (ADR-0002 Q11 kept) on one participant, its loops over the live set; split law evaluations measured before they are ruled in or out | 0 | 4.5 | — |
+| 10 | Sub-stepped keys: runs as items, a synchronization and a serial host re-solve per pass | 0 | 4.6 | — |
+| 11 | An executor interface with block boundaries and a generation-tagged job protocol; a serial executor in the core; thread pools in the front ends; the wait policy a template parameter | 0 | 5.1-5.4 | Q5, Q6 |
+| 12 | Workers only in the caller's scheduling class; otherwise one participant | — | 5.6 | — |
+| 13 | One wake system call per block on the audio thread, policed per thread | — | 5.8 | Q3 |
+| 14 | An in-house SIMD layer (scalar, NEON, AVX2) and the bit-identical layout changes | 0 | 6.2-6.3 | — |
+| 15 | The row identity for the board's load (schedule S3) | 1 | 4.3 | Q7 |
+| 16 | Strings across SIMD lanes; the radiation sums in eight partial sums | 1 | 6.4, 6.5 | Q8 |
+| 17 | The x86 instruction-set floor and the fusing rule | — | 6.6 | Q9 |
+| 18 | A bordered linear step inside the joint Newton | 1 | 4.5 | Q10 |
+| 19 | The compression of an idle contact resynced at the throw instead of integrated (proposed: no) | 1 | 4.4 | Q11 |
+| 20 | Budgets as a deadline share plus a CPU total | — | 8 | Q4 |
+| 21 | The M3 order of work and DESIGN.md's text | — | 9 | Q2 |
 
 ### 1.4 What this ADR amends, if approved
 
 | Text | Amendment | Section |
 | --- | --- | --- |
-| DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results | 9.4, Q2 |
-| DESIGN.md L541, L542; CLAUDE.md "Audio path" | One wake of parked workers per block, from one reviewed function, as the only system call | 5.8, Q3 |
-| DESIGN.md L525, L545 | Determinism for any thread count; flush-to-zero on every thread that runs audio work | 9.4 |
+| DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results; the kit sentence leaves L546 (kit threading is decided in M7 under this ADR's standard; L146's cross-cluster rule is untouched) | 9.4, Q2 |
+| DESIGN.md L541, L542; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block | 5.8, Q3 |
+| DESIGN.md L525, L545 | Determinism for any thread count and block size, "platform" defined; flush-to-zero on every thread that runs audio work | 2.6, 9.4 |
 | DESIGN.md L544 | The SIMD layer in M3, compile-time backends, pm::fmadd's fusing rule | 6.2, 9.4 |
 | DESIGN.md L529-537 | Budgets as a deadline share and a CPU total, values from step A8 | 8, Q4 |
-| DESIGN.md L564 (T5), new T21, L590 (M3), L598 (M11), L642 (CI) | Workers in T5; a thread-count invariance test; M3's scope and definition of done; M11's remainder; a ThreadSanitizer job | 7, 9.4 |
-| ADR-0001 §6, §7 | The same schedule on 1 to P participants; audited sums folded in plan string order | 4.3, 7.1 |
+| DESIGN.md L564 (T5), new T21, L590 (M3), L598 (M11), L642 (CI) | Per-thread system-call criteria in T5; a thread-count invariance test; M3's scope and definition of done; M11's remainder; a ThreadSanitizer job | 7, 9.4 |
+| ADR-0001 §6, §7 | The same schedule on 1 to P participants; audited sums and energy folded in plan order on one thread | 4.3, 7.1 |
 | ADR-0001 3.4 (only if Q7) | The board's row efforts from the row identity; the attachment balances to rounding, not by construction | 4.3, Q7 |
-| ADR-0001 5.4 (only if Q10) | A bordered linear step inside the same joint Newton; its rules unchanged | 4.5, Q10 |
-| ADR-0002 2 (item 4), 3.9 | The active lists for contacts, ports and hammers move from A4 to a step before it | 4.4, 9.1 |
+| ADR-0001 5.4 (only if Q10, Q11) | A bordered linear step inside the same joint Newton; an idle contact's compression resynced at the throw | 4.4, 4.5 |
+| ADR-0002 2 (item 4), 3.9 | The active lists for contacts, ports and hammers move from A4 to a step before it, restricted to the solver's scans and to resting hammers | 4.4, 9.1 |
 | ADR-0002 7, 9.6, 9.7 | New benchmarks; T19 in the new budget form; multicore items in the Live checklist | 7.5, 8, 9.2 |
-| ADR-0002 8.4 | The order of work | 9.1 |
+| ADR-0002 8.4 | The order of work, with A6 merged first | 9.1 |
 
 ---
 
@@ -154,20 +191,47 @@ section 13.
 
 **Level 0: bit-identical.** For a fixed plan, every output sample, every state variable and
 every double-precision intermediate of the step ($R_{0,H}$, the host rows' efforts, $\Delta$,
-the solver-port efforts, the contact forces) is bit-identical for any number of
-participants (1 included), any assignment of work to them (including one that changes at
-every control tick), any block size and any timing, and equal to today's serial step
-(`Cluster::step<false>`) on the same platform and compiler. Every schedule of section 4 and
-every SIMD change of 6.3 is Level 0. The thread count never selects an arithmetic path.
+the solver-port efforts, the contact forces) is bit-identical, signed zeros included, for any
+number of participants (1 included), any assignment of work to them (including one that
+changes at every control tick), any block size and any timing, and equal to today's serial
+step (`Cluster::step<false>`, with A6 once merged) on the same platform (2.6). S1, S2, the
+active lists of 4.4, the sub-stepping passes of 4.6 and the SIMD changes of 6.3 are Level 0;
+S3 (4.3), the bordered step (4.5) and the resync of Q11 are Level 1, and the multi-sample
+forms of 4.10 are worse. The thread count never selects an arithmetic path.
 
-**Level 1: a one-time change of rounding.** The same equations evaluated in another order: a
-re-associated sum, a block elimination instead of a dense one. Results then differ from
-today's at rounding level (measured per option in 4.3, 4.5 and 6.4-6.5). A Level-1 change is
-made in the serial step as well, so serial and parallel stay bit-identical to each other at
-every thread count and the Cortex-M7 build keeps computing what the desktop computes. The
-golden digests are re-baselined once, in a commit that gives the before and after numbers.
-Each needs your approval (Q7, Q8, Q10). It is not an approximation: the equations, the
-model and its parameters are unchanged, and the energy audits still hold to T3's $10^{-9}$.
+Today's step stays in the test binaries as a frozen reference (`ReferenceCluster`) until A8,
+so the claim stays checkable after P3 replaces the step (7.3). Skipped work must write the
+same signed zeros the full loops write; hashes compare bits, so a $-0$ where today has $+0$ is
+a failure, not a tolerance.
+
+**Level 1: the same equations, rounded differently.** The same equations evaluated in
+another order: a re-associated sum, a block elimination instead of a dense one, a
+displacement computed instead of integrated. Differences are bounded by rounding in direct
+computations and by the solvers' tolerances wherever an iteration stops on a tolerance (the
+joint Newton's $10^{-9}$ relative, A6's run acceptance at $10^{-12}$ and $10^{-9}$): a
+rounding-level change in a Newton's input or linear algebra moves the converged forces
+anywhere within that tolerance, and can change iteration counts and branches (backtracking,
+the freeze and glue fallbacks). Measured on contact scenes (the 8-key chord with dampers and
+detuned strings, and the top ten keys struck ff at the host rate, 24 000 samples each;
+`apply-review/out/level1.txt`, `s3contact.txt`, `s3scene.txt`):
+
+| Option | Build | Board end flows, max difference / peak | Contact forces, max difference | Newton iterations | Failures, fallbacks |
+| --- | --- | --- | --- | --- | --- |
+| S3, the row identity (Q7) | double | $1.7\cdot10^{-13}$ (chord), $7.1\cdot10^{-14}$ (top) | $1.0\cdot10^{-10}$ N of 65.6 N; $9.8\cdot10^{-11}$ relative | unchanged | none |
+| S3 | float | 0 | 0 | unchanged | none |
+| Strings across lanes, two accumulators (Q8a) | double | $6.9\cdot10^{-14}$, $6.0\cdot10^{-14}$ | $2.7\cdot10^{-11}$ N; $4.1\cdot10^{-11}$ relative | unchanged | none |
+| Strings across lanes | float | $1.0\cdot10^{-5}$ (chord), $3.0\cdot10^{-7}$ (top) | $2.9\cdot10^{-3}$ N; $6.7\cdot10^{-3}$ relative at forces above 1 mN | unchanged | none |
+| The joint Newton's linear step changed at rounding level (Q10, emulated) | double | $8.0\cdot10^{-14}$, $8.9\cdot10^{-14}$ | $5.3\cdot10^{-11}$ N; $5.9\cdot10^{-11}$ relative | +50 and +127 of 98 937 (chord); unchanged (top) | none |
+| The same | float | 0 | $1.7\cdot10^{-12}$ N | +50 and +127 (chord) | none |
+
+The float build is the plugin's: an order change inside the float string kernels moves the
+output by up to $10^{-5}$ of its peak over ten strikes, which is float rounding carried
+through the strings, the board and the contacts, not double rounding. A Level-1 change is made
+in the serial step as well, so serial and parallel stay bit-identical to each other at every
+thread count. The golden digests are re-baselined once, in a commit that gives the before and
+after numbers. Each needs your approval (Q7, Q8, Q10, Q11). It is not an approximation: the
+equations, the model and its parameters are unchanged, and the energy audits still hold to
+T3's $10^{-9}$.
 
 **Excluded.**
 
@@ -176,8 +240,9 @@ model and its parameters are unchanged, and the energy audits still hold to T3's
   arrival order, reductions over dynamically sized chunks.
 - Anything that changes the physics or adds a delay: lagged or block-delayed coupling inside
   a cluster, iteration to a tolerance where today's solve is direct (waveform relaxation,
-  Jacobi or Gauss-Seidel across strings, Parareal, asynchronous relaxation), reduced
-  precision, fast-math, truncated or reduced-order models.
+  Jacobi or Gauss-Seidel across strings, Parareal, asynchronous relaxation), state left
+  stale to skip work (an idle contact's frozen compression, 4.4), reduced precision,
+  fast-math, truncated or reduced-order models.
 
 ### 2.2 The rule that gives Level 0
 
@@ -192,7 +257,9 @@ contact, the board) or a reduction with a source order (`math/`, finding 2):
 | $\delta_{0,i}$ and $\Delta_i$ | the columns $j$ in order (`column_update`) |
 | $(\hat Ge)_h$ | the solver ports in port order |
 | the joint residual and the contact merit | the contacts in contact order |
-| audited sums (dissipation, external and gross work) | the strings in string order, then the banks |
+| a contact's rate | its row's ports in term order (`row_dot`) |
+| audited sums (audited builds) | the strings' bank audits (dissipation, external and gross work) in string order; then the banks' audits in bank order; then per string, in string order, the dashpot dissipation, the gross-work term and the constraint-mode external work; then the junctions in junction order; then the contacts in contact order |
+| the cluster's energy (T3, before and after each sample) | the strings in string order, then the banks, then the junctions and contacts |
 
 A schedule is Level 0 when each of these reductions runs as one chain in its source order,
 in practice whole on one thread. Items may be computed by any thread. Two consecutive phases
@@ -204,18 +271,19 @@ participant owns which row or on how many participants there are. Splitting one 
 across threads breaks it: a plan-fixed split into chunks combined in chunk order is still
 independent of the thread count, but it re-associates the row's sum, so it is Level 1
 (measured in double: up to $6.1\cdot10^{-16}$ of the scale for the board's end flows and
-$5.4\cdot10^{-15}$ for the state on the wired scene; `math/` mode B).
+$5.4\cdot10^{-15}$ for the state on the wired scene; `math/` mode B). The audited sums and the
+energy are folded on one thread from per-string records (7.1).
 
 ### 2.3 What the thread count changes
 
 Timing, and which core computes which row. Nothing else: not the plan, not the partition,
 not an arithmetic path. Because results do not depend on the assignment, it may change
-whenever it helps: at a control tick after sleep transitions, when a worker is late, or
-mid-block when the engine drops to fewer threads (5.4).
+whenever it helps: at a control tick after sleep transitions, when a worker is late, or at a
+sample barrier when the engine drops to fewer participants (5.4).
 
 ### 2.4 Invariants the implementation keeps
 
-Each is checked by a test of 7.4; the studies found each one by breaking it.
+Each is checked by a test of 7.4; the studies and the review found each one by breaking it.
 
 1. Per-string work is independent within a phase; cross-string sums exist only as the row
    chains of 2.2, in plan string order.
@@ -226,19 +294,33 @@ Each is checked by a test of 7.4; the studies found each one by breaking it.
    up to $2.8\cdot10^{-17}$), while staying identical across thread counts for each
    partition. The host study's naive one-part-per-thread split differed for every thread
    count, by $2.6$-$5.7\cdot10^{-7}$ of the peak output (`host/data/bitid_test_run2.txt`).
-3. Every worker runs with the audio thread's floating-point control state, copied at each
-   job: FPCR.FZ on arm64, MXCSR FTZ and DAZ on x86, FPSCR.FZ on Cortex-M. `DenormalGuard`
-   covers only the thread that creates it. Without the copy the state differed near the
-   subnormal range (largest difference $2.2\cdot10^{-36}$, `threads/out/fpcr_check.txt`).
+3. Every participant runs with the audio thread's floating-point control state, copied at
+   each job's entry and restored at its exit (a participant may be a host pool's thread, as
+   under CLAP's `request_exec`): FPCR.FZ on arm64, MXCSR FTZ and DAZ on x86, FPSCR.FZ on
+   Cortex-M. `DenormalGuard` covers only the thread that creates it. Without the copy the
+   state differed near the subnormal range (largest difference $2.2\cdot10^{-36}$,
+   `threads/out/fpcr_check.txt`).
 4. A shared per-sample buffer written in one phase and read in another is separated by a
    synchronization, or double-buffered by sample parity. The math study's row-identity
    prototype raced without it: errors up to $1.5\cdot10^{-2}$ of the scale at $P \ge 2$.
-5. Every thread runs the same compiled kernels: one instruction-set level per build, no
+5. An external effort is consumed once: each external row is cleared by the free pass that
+   reads it. S2 runs some free passes before the previous sample's tail, which is where
+   today's step clears the rows; with the clear left there, one board effort at a job's start
+   was applied twice and
+   4679 of 4800 samples differed, and repeated string and board efforts made 23 935 of 24 000
+   differ (`review-correctness/out/s2emu_sweep_detuned.txt`, `apply-review/out/s2ext.txt`).
+6. Every contact's compression integrates its port flows every sample, whether or not the
+   solver scans the contact (4.4). Freezing it changed the output after a restrike by 7-10% of
+   its peak (`review-correctness/out/p2skip.txt`).
+7. Every thread runs the same compiled kernels: one instruction-set level per build, no
    runtime dispatch.
-6. Audited sums are folded on one thread in plan string order (7.1).
-7. Tests hash the double intermediates, not only the float state. In the negative control
-   of item 2 the float32 cast hid every double difference from the state for all 4800
-   samples.
+8. Audited sums and the energy are folded on one thread in plan order (7.1).
+9. Tests hash the double intermediates bit for bit, not only the float state. In the negative
+   control of item 2 the float32 cast hid every double difference from the state for all
+   4800 samples.
+10. A participant touches a job's shared state only through a unit it has claimed for that
+    job's generation (5.2); the review's ThreadSanitizer run found the prototype executor
+    breaking this (`review-rt/tsan/`).
 
 ### 2.5 SIMD under the same standard
 
@@ -254,13 +336,23 @@ Each is checked by a test of 7.4; the studies found each one by breaking it.
 - One instruction-set level per build, chosen at compile time. Runtime dispatch would make a
   render depend on the machine that ran it (Q9).
 
-### 2.6 What stays as today
+### 2.6 What stays as today, and what "platform" means
 
-DESIGN.md L525: renders are bit-identical on the same platform and compiler. Across
-platforms they differ where the fusing rule differs (`fp.hpp`): arm64 fuses float and
-double; x86-64 fuses only when built for FMA and the headers say so (GCC and the macOS SDK
-do, clang on Linux and MSVC do not); the Cortex-M7's single-precision FPU fuses float only.
-Q9 asks whether to change that rule.
+DESIGN.md L525: renders are bit-identical on the same platform and compiler. This ADR makes
+"platform" precise: the architecture, the operating system's math library version (the
+plugin calls the system libm dynamically: `pow` in the contact law, sin, cos and exp in Tier
+B, so the same binary can render differently on two OS versions), the compiler and the
+flags. Each build's result is independent of the thread count and the block size.
+
+Across platforms results differ where the fusing rule differs (`fp.hpp`): arm64 fuses float
+and double; x86-64 fuses only when built for FMA and the headers say so (GCC and the macOS SDK
+do, clang on Linux and MSVC do not). The Cortex-M7 preset compiles with `-mfpu=fpv5-d16`, a
+double-precision FPU (`cmake/toolchains/arm-none-eabi-cortex-m7.cmake`), so float fuses there
+and double fuses only if GCC defines `__FP_FAST_FMA` for that target and newlib's `math.h`
+turns it into `FP_FAST_FMA`; `fp.hpp`'s comment describes the single-precision
+`fpv5-sp-d16` and is corrected when P1 prints both macros in the embedded CI job's log. The M7
+runs the same algorithm in the same order and is bit-identical only to itself; its libm is
+newlib's, and CI only compiles it. Q9 asks whether to change the x86 rule.
 
 ---
 
@@ -278,11 +370,21 @@ Q9 asks whether to change that rule.
 - **piano proxy** (`profile/harness/harness.cpp`, not A5's builder): typical's 468 strings on
   the stand-in two-axis bridge with its elements, FDN and mics, plus 88 hammer banks,
   234 Hunt-Crossley contacts and 556 solver ports. **Proxy, 8 keys**: hammers on the 8 held
-  keys only (23 contacts, 54 ports).
+  keys only (23 contacts, 54 ports). Its strings are not detuned (both polarizations and all
+  unisons from `ks.strings[u]`), unlike `BridgeKey`'s (`StringKey::polarized`: the table's
+  ±1 cent unisons and 0.3 cent polarization detune). The review's copy
+  (`review-correctness/src/piano_proxy.inc`) adds the detuning, and the review's and this
+  revision's checks with contacts use it; the timings of 3.2 use the undetuned proxy.
 - **ff chord**: the proxy's 8 held keys struck at velocity 127 every 2400 samples, their
-  dampers lifted (23 live contacts, 157 contact samples per strike, 0 Newton failures).
-  "Contact samples" are the samples with a live contact. **Chord, 23 contacts**: the same
-  with only the struck keys' hammers in the cluster.
+  dampers lifted (23 live contacts, about 167 contact samples per strike: 3344 over 20
+  strikes, the first 157; 0 Newton failures). "Contact samples" are the samples with a live
+  contact. **Chord, 23 contacts**: the same with only the struck keys' hammers in the
+  cluster.
+- **top ten**: the proxy with its 88 hammers, the top ten keys (C8 down) struck ff every 2400
+  samples at the host rate (`apply-review/src/level1.cpp`; A6 is not in that tree).
+- **BM_TopChordFF** (A6, on `m3/substep`): the $n$ top keys struck ff at the start of a
+  128-sample block, sub-stepped at their selected $K$, on the stand-in board with its
+  high-band elements (`KeyChord`, no FDN, no other keys).
 
 ### 3.2 Where one sample's time goes
 
@@ -323,25 +425,44 @@ Phase probes in a scratch copy of `Cluster::step` (the counter `CNTVCT_EL0` afte
 
 - **Independent across strings:** the free pass, the apply pass, the boundary advance and the
   row clearing: 20.02 of typical's 22.48 µs (89%) and 14.79 of wired's 17.62 µs (84%).
+  Independent across contacts: each contact's compression update (4.4).
 - **Cross-string reductions:** only the two per-row chains of 2.2 ($R_{0,H}$ in the free
-  pass, the reactions on the board's rows in the apply pass), plus the audited sums.
+  pass, the reactions on the board's rows in the apply pass), plus the audited sums and the
+  energy.
 - **Serial per sample:** the board's free and apply passes (2.1 µs; the apply needs every
-  reaction), the host elimination (it needs every row's $R_{0,H}$), the solver-port loops, the
-  contact solve, and the control-rate updates at ticks (a pedal event costs 23.9 µs at one
-  tick, `profile/bench_control_rate.txt`, load 14-16).
+  reaction), the host elimination (it needs every row's $R_{0,H}$), the solver-port loops of
+  the live set, the contact solve, the per-key catch, and on A6's contact samples each pass's
+  host re-solve.
+- **Serial at ticks:** the control-rate updates. A pedal event costs 23.9 µs at one tick
+  (`BM_DamperRelease`, `profile/bench_control_rate.txt`, load 14-16); during a damper ramp
+  (30-100 ms) the host updates commit at every tick, about 0.75 µs per sample, all serial.
 - **One-way:** the FDN, the mics and the case: nothing in the cluster reads them, so they
   can overlap with the cluster (4.9).
 
-### 3.4 The full piano's extra serial work
+### 3.4 The full piano's extra work
 
 - **Idle bookkeeping.** The proxy costs 33.87 µs, the same proxy with hammers on the 8 held
-  keys only 24.09 µs. Idle hammers, contacts and ports therefore cost 9.8 µs per sample, 47%
-  of a core, all in serial loops. The loops that grow, idle proxy against the 8-key proxy:
-  hammer banks free 2.17 against 0.78 and apply 2.34 against 1.33, port start flows 1.67
-  against 0.20, $\varphi$ 1.44 against 0.14, contact checks 1.28 against 0.15, end flows and
-  contact states 2.69 against 0.30, effort clear and scatter 1.40 against 0.71. The serial
-  share is 41%, so no thread count gets past 2.4×. ADR-0002 3.9 estimated this cost; its
-  active lists were scheduled for A4.
+  keys only 24.09 µs, so idle hammers, contacts and ports cost 9.8 µs per sample, 47% of a
+  core, all in serial loops. The loops that grow, idle proxy against the 8-key proxy: hammer
+  banks free 2.17 against 0.78 and apply 2.34 against 1.33, port start flows 1.67 against
+  0.20, $\varphi$ 1.44 against 0.14, contact checks 1.28 against 0.15, end flows and contact
+  states 2.69 against 0.30, effort clear and scatter 1.40 against 0.71.
+- **What of it is physics.** A contact that cannot close still integrates its compression
+  every sample (`cs.d += T/2 (rate0 + rate1)` in the tail), and `strike()` reads it: the
+  restrike offsets are $d - d_{\max} - \text{gap}$, so a ringing string keeps its offset; the
+  per-sample catch reads it too. On the proxy with detuned strings, freezing the compressions
+  of caught hammers moved the restrike offsets by 0.33-0.45 mm and the board's output after
+  the restrike by 7.3-10.2% of its peak, in float and double; with the profile proxy's
+  undetuned strings the unisons move in lockstep and the effect hid (0 in float,
+  $1.9\cdot10^{-14}$ in double; `review-correctness/out/p2skip.txt`, re-run in
+  `apply-review/out/p2skip.txt`). The 8-key proxy measures a different piano (80 keys with no
+  hammer and no contact at all), so its 24.09 µs is not what exact active lists reach.
+- **What stays.** The 211 idle contacts' tails: 2.39 µs (end flows and contact states, the
+  difference of the two proxies) plus 1.47 µs of start flows, which reuse makes free (4.4):
+  2.4-3.9 µs per sample. After P2 the proxy costs about 26.5 µs per sample single-threaded
+  (28.0 µs without the reuse; estimate from the phase table), 127% of a core; the serial
+  share is 15.6% if the idle tails run as per-contact items on the row owners (4.3), 24.7% if
+  they stay on the solver.
 - **The ff chord.** With all 234 contacts in the cluster the contact solve costs 135.0 µs per
   contact sample; with the struck keys' 23 it costs 9.2 µs, with the same Newton path and
   output (196 928 iterations and 330 751 law evaluations in both, 0 failures, over 48 000
@@ -349,67 +470,105 @@ Phase probes in a scratch copy of `Cluster::step` (the counter `CNTVCT_EL0` afte
   and `contact_increment` run over all 234 contacts at every evaluation; in a profile,
   `joint_residual`, `contact_increment` and `solve_contacts` take 95% of the contact time
   (841, 354 and 186 samples, against 20 for `joint_step` and 23 for `pow`;
-  `profile/profiles/`).
+  `profile/profiles/`). After P2 a contact sample of the chord costs about 35.8 µs (172%): the
+  23-contact chord plus the idle tails.
 - **The worst block.** With 234 contacts the worst 128-sample block runs at 176.6 µs per
   sample (848% of a core: 22.6 ms against a 2.67 ms period). 88% of a contact sample's time
   is serial, so threads cannot fix it (at most 1.1×). With 23 contacts the worst block runs
-  at 35.7-38.0 µs per sample (171-182%): single-threaded, an 8-key ff chord still misses its
-  deadline.
-- **Not measured:** the sub-stepped top octave (A6). ADR-0002 6.9 estimates 0.19-0.34 ms per
-  in-range ff strike, about 6-15 µs per sample per key over its 23-34 contact samples; the
-  keys are independent within a pass, but each pass ends in a serial host solve, up to 4
-  passes per sample.
+  at 35.7-38.0 µs per sample (171-182%), about 38-40 µs with the idle tails: single-threaded,
+  an 8-key ff chord still misses its deadline.
+- **Top-octave sub-stepping (A6, measured on `m3/substep`).** 48 keys sub-stepped at 48 kHz
+  (G2-C8; $K = 2$ for most, 3-5 for D7-C8). A sub-stepped key's contact step runs passes: a
+  run of each live (or possibly closing) key's $K$ sub-steps, then a host re-solve with the
+  runs' forces frozen (host-rate contacts re-solved by their joint Newton), at most 4 runs,
+  2.0-2.6 per contact step. A can-close predicate is evaluated at every host solve: without
+  contact force each mode's energy is non-increasing, so a string's modal flow at port $i$
+  stays within $W_i\big(\sqrt{2E} + \sqrt{\sum m c^2}\,|\hat v - \hat v_\text{prev}|\big)$,
+  and a contact whose compression plus $T$ times its rate bound stays below zero cannot
+  close. An ff strike of a sub-stepped C7 costs 77 µs more at $K = 2$ and 157 µs more at
+  $K = 4$. `BM_TopChordFF`'s worst 128-sample block, single-threaded:
+
+  | Top keys struck ff | Host rate | Selected $K$ | Share of the block |
+  | --- | --- | --- | --- |
+  | 0 (idle) | 216 µs | 207 µs | 8% |
+  | 1 | 254 µs | 416 µs | 16% |
+  | 3 | 412 µs | 992 µs | 37% |
+  | 5 | 624 µs | 1535 µs | 58% |
+  | 8 | 1128 µs | 2334 µs | 88% |
+  | 10 | 1523 µs | 2969 µs | 111% |
+
+  That scene has no other strings; in the full piano it adds to everything else. A sub-stepped
+  group refuses a string with a dashpot port, and the 48 kHz selection includes damped keys
+  (G2-F6): A6's open item 3, which A5 needs.
 
 ### 3.5 Amdahl
 
-Three schedules with the row partition (`profile/amdahl_final.txt`): A, today's phase order
-with a fork-join around each string phase (3 per sample; S1 of 4.3); B, the boundary
-advance merged into the next free pass (2 per sample); C, the board's load from the row
-identity, one fork-join per sample, with the board, the output path and the tick overlapped
-(S3 of 4.3; S2 has C's critical path plus the $E_1$ event). "Ideal" splits the strings'
-work perfectly and charges the lowest measured barrier; "measured efficiency" scales the
-strings' work by the per-thread efficiency of the profile study's audio-block emulation
-(0.79, 0.57, 0.50 and 0.48 at 2, 4, 6 and 8 threads, load 6-8). Speedups at 2 / 4 / 6 / 8
-threads:
+The profile study's model (`profile/scripts/amdahl2.py`), $T(P) = \text{path} + \max\big((\text{PAR}
+\cdot\text{imb}/e + \text{ovl})/P,\ \text{ovl}\big) + n_\times\cdot b(P)$, with PAR the strings'
+work, imb the row partition's LPT imbalance, ovl the work overlapped with it, $n_\times$ the
+synchronization crossings per sample and $b$ the cost of one. Schedules: A, today's phase
+order with a fork-join around each string phase (3 per sample: S1 of 4.3); S2 (4.3), the
+board, the output path and the tick overlapped, its path that of the profile study's schedule
+C plus the $E_1$ event (3 crossings). Two parameter sets, each from one harness:
 
-| Scene | 1 thread (µs) | serial share | limit | A, ideal | C, ideal | C, measured efficiency |
-| --- | --- | --- | --- | --- | --- | --- |
-| typical | 22.48 | 10.9% | 9.1× | 1.73 / 2.42 / 2.72 / 2.68 | 1.94 / 3.47 / 4.60 / 5.26 | 1.58 / 2.19 / 2.71 / 3.19 |
-| wired | 17.62 | 16.1% | 6.2× | 1.64 / 2.11 / 2.27 / 2.17 | 1.93 / 3.35 / 4.34 / 4.45 | 1.59 / 2.19 / 2.68 / 3.09 |
-| proxy, idle | 33.87 | 41.0% | 2.4× | 1.39 / 1.64 / 1.72 / 1.71 | 1.58 / 2.18 / 2.31 / 2.26 | 1.41 / 1.76 / 1.98 / 2.16 |
-| proxy, 8 keys | 24.09 | 17.2% | 5.8× | 1.65 / 2.20 / 2.42 / 2.39 | 1.88 / 3.18 / 4.05 / 4.54 | 1.56 / 2.12 / 2.58 / 2.99 |
-| ff chord, 234 contacts | 168.36 | 88.0% | 1.1× | 1.06 / 1.09 / 1.09 / 1.09 | 1.08 / 1.12 / 1.13 / 1.13 | 1.06 / 1.10 / 1.11 / 1.12 |
-| chord, 23 contacts | 33.41 | 40.1% | 2.5× | 1.40 / 1.65 / 1.74 / 1.73 | 1.51 / 1.98 / 2.20 / 2.30 | 1.35 / 1.62 / 1.80 / 1.93 |
+- **workgroup set:** $b$ = the threads study's empty fork-join in a workgroup, halved (94 ns
+  per fork-join at 2, 125-134 at 4, 325-393 at 5-8); $e$ = 0.87 at 4 (the only count
+  measured), from its S1 prototype
+  (time-constraint threads in a workgroup: its parts' work summed to 20.69 µs against 20.02
+  serially, and its contiguous cut's slowest part took 5.90 µs against 5.17 ideal,
+  `threads/out/parts_balance.txt`). With it the model gives 8.6 µs for A at 4, against S1's
+  measured 9.1.
+- **no-workgroup set:** $b$ = the profile study's lowest measured crossing (304 ns at 4);
+  $e$ = its audio-block emulation's per-thread efficiency (0.79, 0.57, 0.50 and 0.48 at 2, 4,
+  6 and 8 threads, load 6-8), whose time-constraint threads joined no workgroup.
 
-What the serial path must become (schedule C, ideal compute): for 3× on 4 threads on the
-typical scene at most 1.34 µs (today's order has 2.46 µs plus 3 fork-joins; C's path is
-0.32 µs); for 4× on 8 threads at most 1.66 µs; 6× on 8 threads is out of reach (one
-fork-join plus the strings' share already exceed a sixth). For the 8-key ff chord's contact
-samples the serial path is 10.5 µs under C, of which the contact solve is 9.2; 4× on
+Speedups, from `apply-review/out/estimates.txt` (the phase medians of 3.2):
+
+| Scene | 1 thread (µs) | serial share | limit | A at 4, workgroup set | S2 at 4, workgroup set | S2 at 4, no-workgroup set | S2 at 8, no-workgroup set |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| typical | 22.48 | 10.9% | 9.1× | 8.61 µs, 2.61× | 6.81 µs, 3.30× | 10.55 µs, 2.13× | 7.61 µs, 2.95× |
+| wired | 17.62 | 16.1% | 6.2× | 7.48 µs, 2.36× | 5.40 µs, 3.27× | 8.35 µs, 2.11× | 6.26 µs, 2.81× |
+| proxy, idle, today | 33.87 | 41.0% | 2.4× | 20.02 µs, 1.69× | 15.85 µs, 2.14× | 19.60 µs, 1.73× | 16.27 µs, 2.08× |
+| proxy after P2 (idle tails as items) | 26.48 | 15.6% | 6.4× | 10.96 µs, 2.42× | 8.60 µs, 3.08× | 12.70 µs, 2.08× | 9.27 µs, 2.86× |
+| proxy after P2 (idle tails on the solver) | 26.48 | 24.7% | 4.1× | 12.66 µs, 2.09× | 10.31 µs, 2.57× | 14.04 µs, 1.89× | 11.02 µs, 2.40× |
+| chord after P2, contact samples | 35.80 | 37.4% | 2.7× | 20.23 µs, 1.77× | 17.86 µs, 2.00× | 21.97 µs, 1.63× | 18.52 µs, 1.93× |
+| the same during a pedal release | 36.55 | 38.7% | 2.6× | 20.98 µs, 1.74× | 18.61 µs, 1.96× | 22.72 µs, 1.61× | 19.27 µs, 1.90× |
+| ff chord, 234 contacts, today | 168.36 | 88.0% | 1.1× | at most 1.13× at any count | | | |
+
+The 8-participant column uses the no-workgroup set only: at 5-8 threads S1 ran slower than at
+4 (3.6), so the workgroup set's efficiency is not known there.
+
+What the serial path must become (ideal compute, the profile barrier): for 3× on 4 threads on
+the typical scene at most 1.34 µs (today's order has 2.46 µs plus 3 fork-joins; S2's path is
+0.32 µs); for 4× on 8 threads at most 1.66 µs; 6× on 8 threads is out of reach. For the
+chord's contact samples the serial path is 10.5 µs, of which the contact solve is 9.2; 4× on
 8 threads needs it at about 4.3 µs, 6× at about 1.5 µs.
 
-The low measured efficiency (0.48-0.57 per thread at 4-8 threads) is the largest unknown.
-The study did not isolate its cause: efficiency-core placement, cluster frequency, cache
-residency (macOS has no affinity API) or the other agents' load. If it is inherent, 8
-threads give about 3× on the typical scene, not 5×. It needs a quiet machine.
+The two harnesses disagree about the strings' work per thread at 4 participants: 0.57 without
+a workgroup, about 0.87 with one. The threads study's real-time workers without a workgroup
+often split 4 threads across both clusters (12.85 µs median against 9.20 at load 10-13), so
+the 0.57 most likely reflects placement without a workgroup; in this revision's runs at load
+5.0-5.6 real-time workers without a workgroup moved across both clusters and still ran
+9.22 µs (3.7), so the effect depends on load. A quiet machine settles it (P1).
 
-### 3.6 What the prototypes achieved
+### 3.6 What the prototypes and emulations achieved
 
 **S1 on today's step** (`threads/`): `Cluster::step_par2` in a scratch copy of 67c6fc9
 (`threads/src/cluster_step_par.diff`). The strings' runs are split into $P$ contiguous
 parts; each part does its strings' free terms and the $R_{0,H}$ chains of the rows wholly
 inside it (part 0 also the board's free pass); the caller does the host solve; each part
 applies its strings and chains its rows' reactions; the caller applies the board and sums
-the rows cut by a part boundary in string order; the parts advance their boundaries. On
-the typical scene, interleaved against serial (`threads/out/tput_v2_table.txt`, load
-9.9-13.0), µs per sample, min / median:
+the rows cut by a part boundary in string order; the parts advance their boundaries. A static
+gang: part $p$ always runs on participant $p$. On the typical scene, interleaved against serial
+(`threads/out/tput_v2_table.txt`, load 9.9-13.0), µs per sample, min / median:
 
 | Threads | 1 | 2 | 3 | 4 | 5 | 6 | 8 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | µs per sample | 22.0-22.5 / 22.5-22.7 | 13.27 / 13.76 | 10.10 / 10.43 | 9.12 / 9.20 | 11.39 / 12.14 | 11.71 / 12.01 | 10.51 / 11.12 |
 
 - Within one 4-core cluster it scales to 2.45-2.50× (8.99 / 9.11 with an `isb` spin hint);
-  5-8 threads are slower because at least one thread sits in the other cluster.
+  5-8 threads are slower because at least one thread sits in the other cluster. Dynamic
+  claiming of 8 parts by 4 threads took 11.0 µs (3.7).
 - What remains at 4 threads: 1.8 µs serial (board apply 1.44, host solve 0.28), imbalance
   (one cut serves every phase, but the free pass scales with strings and the apply with
   modes: the slowest part takes 5.90 µs against an ideal 5.17, `threads/out/parts_balance.txt`),
@@ -421,7 +580,7 @@ the typical scene, interleaved against serial (`threads/out/tput_v2_table.txt`, 
 - Bit-identical to `step<false>()`: 132 of 132 runs over 4800 samples (threads 1, 2, 3, 4, 6,
   8; partitions of 1, 2, 3, 4, 5, 7, 8, 16, 32, 117 and 468 parts; boundaries serial or
   parallel), comparing the float state and, per sample, the double sums ($R_{0,H}$, host
-  efforts, $\Delta$).
+  efforts, $\Delta$). Scene: dampers engaged; no hammers, contacts or external efforts.
 
 **S2 from the math** (`math/proto/par_proto.cpp`, at d86da9d): a row-owned engine on the
 schedule of 4.3, compared with `pm::Cluster` compiled from the same headers in the same
@@ -432,7 +591,8 @@ binary.
   29 202 final state values different over 48 000 float samples, and 0 of 153 600 and
   0 of 29 202 over 4800 double samples; on the real piano strings (468 strings, 18 300 modes,
   stand-in board) 0 of 307 200 and 0 of 38 086 (float, 9600 samples) and 0 different in double
-  (4800 samples), at $P$ = 1, 2, 3, 4, 6, 8 (`math/outputs/H_check*`).
+  (4800 samples), at $P$ = 1, 2, 3, 4, 6, 8 (`math/outputs/H_check*`). Scenes: no dampers, no
+  contacts.
 - Timing on the real piano strings (no dampers, so lighter than typical; µs per sample,
   min / median, 9 interleaved rounds at load 5.3; `math/outputs/H_time_real_L3.txt`):
   reference 18.08 / 18.48; $P$ = 1 16.75 / 17.18; 2: 10.31 / 10.70; 3: 7.21 / 8.66;
@@ -444,11 +604,37 @@ binary.
 - Lesson: passing `apply_run`'s delta callback as a by-reference lambda made the modal pass
   3.6× slower; a pointer functor did not.
 
+**S2's order with contacts, emulated serially** (`review-correctness/src/emu_patch.inc`, on
+the proxy with dampers, contacts and detuned strings): rows owned by participants under a
+random map re-drawn at every job, $P$ from 1 to 8, jobs of 1-32 samples, $\delta_0$ recomputed
+redundantly row by row, reactions hoisted before the modal passes, the board's next free pass
+right after its apply, the next sample's free terms before this sample's tail, and the
+solver's placement of 4.3 (after the barrier: the tail, then the catch, then the hammers' free
+passes, then $f_\text{start}$ and $\varphi$). Against `step<false>`: 0 per-sample digest and 0
+job-end state mismatches over 24 000 samples in float and double, with 8 and 88 hammers
+(1702 contact samples, up to 23 live contacts), strikes and catches, and string impedance
+changes at ticks; 0 of 1.23 M redundant $\delta_0$ rows differed
+(`review-correctness/out/s2emu_sweep*.txt`; re-run with new seeds and fixed $P$ = 1-8 in
+`apply-review/out/s2emu_detuned.txt`). With external efforts on strings and the board every
+third job, clearing each external row in the free pass that consumes it gave 0 mismatches at
+random and fixed $P$ (`apply-review/out/s2ext.txt`). These are serial runs of an arithmetic
+order: races and memory ordering remain untested until a threaded run with contacts and
+dampers, an exit criterion of P3 (9.1).
+
 **An executor on a synthetic coupled scene** (`host/src/executor_proto/`): with a fixed
 partition of 8 parts the output is bit-identical for 1 to 8 threads and equal to the serial
-executor; 16.2 µs per sample serial, 6.3-6.9 µs with 8 threads at load about 50.
+executor; 16.2 µs per sample serial, 6.3-6.9 µs with 8 threads at load about 50. Under
+ThreadSanitizer (Homebrew clang 23) it has two data races: the caller writes the next gang
+job's kind and ranks while a worker that did not take part in the previous job still reads
+them, so a stale worker could join a job it never entered or run a rank twice; its outputs
+stayed bit-identical only because the window is narrow (`review-rt/tsan/`). Section 5.2's
+protocol removes the window.
 
 ### 3.7 What synchronization and scheduling cost here
+
+Throughout this ADR one set of numbers is used for decisions: a fork-join inside one cluster
+costs 0.1-0.15 µs with real-time threads in a workgroup (the first row); across clusters about
+3× more. The other rows are loaded harnesses' measurements, kept as upper bounds.
 
 | Measurement | Value | Source, load |
 | --- | --- | --- |
@@ -460,30 +646,47 @@ executor; 16.2 µs per sample serial, 6.3-6.9 µs with 8 threads at load about 5
 | Shared counter instead of per-thread done flags, 4 threads | 372 against 268 ns per sample | `threads/`, load 20-26 |
 | Dynamic claiming of 8 parts by 4 threads, typical scene | 11.0 against 9.2 µs per sample | `threads/`, load 10-12 |
 | False sharing, one atomic update | same 128-byte line 7.6-11.8 ns; separate lines 2.0 ns; a 64-byte stride once 2.7 ns | `host/data/falseshare.txt` |
+| System calls per block, process-wide, 4 participants parked between blocks | 6.02 Unix and 1.01 Mach (the audio thread's wake and the workers' parks) | `threads/out/block_timed_table.txt`, load 6-8 |
 
 Scheduling (macOS 27):
 
-- **Real-time policy plus a workgroup is required.** Workers with the user-interactive QoS
-  were preempted (worst samples 0.26-4.1 ms). Real-time workers without a workgroup often
-  split 4 threads across both clusters (typical scene: 12.9 µs median against 9.2). Placement
-  on efficiency cores, runs with more than 5% of the work there (load 9-35): default QoS
-  90 of 136, real-time only 23 of 133, real-time in the host's workgroup 0 of 135, real-time
-  in a private work interval 0 of 151 (`host/data/ecore_runs.txt`). A 50 µs task takes about
-  3× longer on an efficiency core.
+- **Real-time policy plus a workgroup is required under load.** Workers with the
+  user-interactive QoS were preempted (worst samples 0.26-4.1 ms). Real-time workers without a
+  workgroup often split 4 threads across both clusters at load 10-13 (typical scene: 12.9 µs
+  median against 9.2). Placement on efficiency cores, runs with more than 5% of the work there
+  (load 9-35): default QoS 90 of 136, real-time only 23 of 133, real-time in the host's
+  workgroup 0 of 135, real-time in a private work interval 0 of 151
+  (`host/data/ecore_runs.txt`). A 50 µs task takes about 3× longer on an efficiency core.
+- **The private interval on the cluster step.** S1 on the typical scene at 4 participants,
+  1500 blocks of 128 samples per run, 4 interleaved rounds at load 5.0-5.6
+  (`apply-review/out/split_interval.txt`): with the master in its own interval (as a host's
+  audio thread) and the workers in a private interval that worker 1 starts and finishes every
+  block (the VST3 proposal of 5.6), 9.12-9.34 µs per sample (median of the runs 9.21), against
+  9.13-9.30 (9.20) with the workers in the master's interval and 9.22-9.27 (9.22) for real-time
+  workers without a workgroup; 0 misses in 6000 blocks each; no worker sample on an efficiency
+  core in any run; in all 4 split runs the workers stayed in the master's cluster; the
+  interval's start and finish never failed (6636 each). The private interval adds 2 system
+  calls per block on worker 1 (8.0 per block process-wide, against 6.0). With 4 jobs per
+  block and synthetic tasks the host study found the private interval 5-12% slower than the
+  host's workgroup with its hybrid wake and about equal with `os_sync` (load 19-24,
+  `host/data/jobs_per_block_summary.txt`). Live, a quiet machine and the host's real audio
+  thread decide (A9, Q6).
 - **A real-time thread must block every block.** One that ran about 1 s without blocking was
   demoted from priority 97 to 0 (timeshare) between the 1 s and 2 s checks and moved to
   efficiency cores; afterwards a sample took 22-34 µs and 58-100% of blocks missed
   (`threads/out/failsafe_T2_rtwg.txt`, `block_priority_B1024.txt`). Parked between blocks,
   workers kept priority 97 for 15 s at 1024-sample blocks.
 - **Parking costs one wake per block,** paid by the audio thread: `os_sync_wake_by_address_all`
-  waking 3 parked workers took 0.83-0.88 µs (p50; p99 5.8-6.0 µs) at load about 3
-  (`threads/out/wake_cost.txt`) and 2.8-3.8 µs at load 9-28 (`host/data/summary_all.txt`);
-  7 workers 8.5-9.6 µs. The last worker was running 10.8-11.1 µs after the block started (p50,
-  blocks of 32-128 samples; max 24-27 µs), so a block's first sample took about 22 µs
-  against 9.1 steady: about 13 µs per block, 2% of the period at 32 samples, 0.5% at 128.
-  At 1024 samples the first sample took 68.6 µs (caches cold after the idle gap). No deadline
-  missed with blocks of 32 to 1024 samples; with 25% callback jitter, 0-3 misses in 1500
-  blocks.
+  waking 3 parked workers took 0.83-0.88 µs (p50), with p99 5.8-12.5 µs and max 9.3-16.0 µs,
+  at load 2.6-3.0 (`threads/out/wake_cost.txt`), and 2.8-3.8 µs (p50) at load 9-28
+  (`host/data/summary_all.txt`); 7 workers 8.5-9.6 µs. `std::atomic<uint32_t>::notify_all`
+  (libc++, one `__ulock` call) cost the same as `os_sync` with 3 workers: 2.4 / 3.3 µs against
+  2.1 / 2.8 (min / median, load 13-22). The last worker was running 10.8-11.1 µs after the
+  block started (p50, blocks of 32-128 samples; max 24-27 µs), so a block's first sample took
+  about 22 µs against 9.1 steady: about 13 µs per block, 2% of the period at 32 samples, 0.5%
+  at 128. At 1024 samples the first sample took 68.6 µs (caches cold after the idle gap). No
+  deadline missed with blocks of 32 to 1024 samples; with 25% callback jitter, 0-3 misses in
+  1500 blocks.
 - **Self-timed workers** (each sleeps until just before the predicted callback; no system
   call on the audio thread) ran at 10.6-11.2 µs per sample with a regular cadence, but with
   25% callback jitter at 16.5-18.3 µs and missed 15-73% of blocks.
@@ -491,12 +694,17 @@ Scheduling (macOS 27):
   real-time workers in the workgroup (9.31-9.40 µs, 0 misses); 4-8 competing real-time
   threads at 50% duty, standing in for other audio threads, cost 20-40% (11.3-13.1 µs, 0
   misses at 128 samples). Uncontrolled load (14-112) combined with workers spinning past the
-  1 s limit collapsed the barrier (8 threads: 12.9 ms per sample).
+  1 s limit collapsed the barrier (8 threads: 12.9 ms per sample). Hosts whose threads wait on
+  graph dependencies were not tested.
 - **System calls in the per-sample loop: none** (task event counters; RealtimeSanitizer from
   clang 23 clean, with `sched_yield` in a worker task as a positive control; no `svc`
-  instruction in the binary). RealtimeSanitizer does not intercept `os_sync_*`, `__ulock_*`,
-  `semaphore_signal` or `mach_wait_until` (`host/data/rtsan_probe_results.txt`), so the wake
-  is policed by `-Wfunction-effects`, a counter test and review (5.8).
+  instruction in the binary). On macOS RealtimeSanitizer does not intercept `os_sync_*`,
+  `__ulock_*`, `semaphore_signal` or `mach_wait_until` (`host/data/rtsan_probe_results.txt`).
+  On Linux it does see the wake: LLVM 20's runtime, which CI's `rtsan` and `plugins-rtsan`
+  jobs use, intercepts `syscall()` on every POSIX platform, and a `FUTEX_WAKE` or libstdc++'s
+  `std::atomic::notify_all` reaches the kernel through it; clang 23's macOS runtime exports
+  `wrap_syscall` too (`review-rt/rtsan_clang23_macos_interceptors.txt`). Section 5.8 uses
+  that.
 
 ---
 
@@ -536,22 +744,28 @@ diagonal by key plus a low-rank coupling through the touched host rows.
 - **Strings ordered by row.** The plan orders strings by row, keeping their order within
   each row. Each row's chains keep their order, so the result is unchanged; each row becomes
   one or two contiguous runs of the contiguous-mode layout (damped and undamped strings).
-  Only the audited sums, which run over all strings, change order (7.1). A5's builder emits
-  this order from the start; existing scenes keep theirs.
+  Only the audited sums and the energy, which run over all strings, change order (7.1). A5's
+  builder emits this order from the start; existing scenes keep theirs.
 - **Assignment by LPT** on each row's measured cost (modes weighted by port count, plus a
   per-string term, plus the board as one item). On the typical scene the row partition's
   imbalance is 1.000, 1.008, 1.001, 1.023 and 1.024 at 2, 3, 4, 6 and 8 parts, 1.034 at 12
   and 1.171 at 16; the heaviest row is 7.3% of the work (`profile/balance_typical.txt`).
-  Whole segments (both axes together) balance worse (1.171 at 8) and contiguous ranges of
-  segments worse still (up to 1.35, `math/outputs/balance.out`). With the board counted as
-  2800 mode-equivalents, rows balance to 1.00-1.02 for 2-6 participants and 1.02-1.06 for 8;
-  from about 10 the board item dominates.
+  Whole segments (both axes together) balance at 1.001, 1.023, 1.024, 1.034 and 1.171 at 2,
+  3, 4, 6 and 8, and contiguous ranges of segments worse still (up to 1.35,
+  `math/outputs/balance.out`). With the board counted as 2800 mode-equivalents, rows balance
+  to 1.00-1.02 for 2-6 participants and 1.02-1.06 for 8; from about 10 the board item
+  dominates. Segment ownership is a Level-0 alternative that P4 measures: it keeps a key's two
+  polarizations on one participant (4.3) and pads strings across lanes less (6.4).
 - **Re-assignment at ticks.** The row-to-participant map may change at any control tick
   (after sleep transitions, under load, after a late worker) at no cost to exactness.
-- **Per-key items follow their rows.** A key's hammer bank, its solver ports' start and end
-  flows, its contacts' compression state and its dampers' per-string terms go to the owner of
-  the key's vertical row. They are items, so this is Level 0, and it takes them off the
-  serial path when they are not removed outright (4.4).
+- **Per-key work spans two rows.** Every contact's row spans the hammer port and both
+  polarizations' strings at the strike point (`TwoAxisBridge::hammer_row`), which sit on rows
+  (seg, v) and (seg, h), possibly owned by different participants. Three pieces of per-key work
+  need data from both owners and from the solver: the contact's start and end flows and
+  compression update, the backcheck catch (between the contact's tail and the hammer's next
+  free pass), and the hammer bank's free pass (an input to the solver's $\varphi$). Section
+  4.3 places them; giving them to "the owner of the key's vertical row" without a
+  synchronization would race.
 - **Not needed now:** splitting a row (Level 1, 2.2). Rows stop balancing only above about
   12 participants.
 
@@ -560,49 +774,83 @@ diagonal by key plus a low-rank coupling through the touched host rows.
 All three keep ADR-0001 §6's four steps and its "no unit delay anywhere inside a cluster";
 they differ only in where the synchronizations sit. In each, the modal part of the free pass
 stays fused into the previous apply (the layout's one-pass kernels), so "free terms" below
-are the per-string scalar terms.
+are the per-string scalar terms. Every synchronization is a completion count of units for a
+sample, never a count of participants (5.2).
 
 **S1, three joins per sample (Level 0; built first).** The threads study's prototype, the
 profile study's schedule A.
 
-1. Fork. Owners: their strings' free terms and their rows' $R_{0,H}$ chains; one participant
-   also runs the board's free pass. Join.
-2. The solver participant (the audio thread): host rhs and elimination, solver-port flows,
-   junctions, contacts, solver efforts, scatter.
+1. Fork. Owners: their strings' free terms (consuming and clearing their external rows) and
+   their rows' $R_{0,H}$ chains; one participant also runs the board's free pass; the idle
+   contacts' tails of the previous sample run as per-contact items (their ports' end flows are
+   final and nobody writes them in this phase). Join.
+2. The solver participant (the audio thread): the hammers' free passes for keys in flight,
+   $f_\text{start}$ and $\varphi$ of the live set, host rhs and elimination, junctions,
+   contacts, solver efforts, scatter.
 3. Fork. Owners: per string $\delta_s$, dashpot efforts, $\bar R_s$, the fused modal pass, and
    their rows' chains of $-w_s\bar R_s$ onto the board's efforts. Join.
-4. The solver participant: the board's apply.
+4. The solver participant: the board's apply and the hammers' applies.
 5. Fork. Owners: boundary advance onto the board's end flows. Join.
+6. The solver participant: the live set's tail (end flows, junction and contact states), then
+   the per-key hooks between samples (the catch). On a job's last sample the idle tails run
+   here too, so that nothing is left for the next job.
 
-Measured: 9.0-9.2 µs per sample at 4 threads on the typical scene, bit-identical (3.6).
+Measured (steps 1, 3 and 5 as one static gang, without hammers or contacts): 9.0-9.2 µs per
+sample at 4 threads on the typical scene, bit-identical (3.6).
 
-**S2, one barrier and two events (Level 0; the target).** The math study's schedule. Per
-sample $k$, with $b$ the board's participant and the solver participant the audio thread:
+**S2, one barrier and two events (Level 0; the target).** The math study's schedule, with the
+per-key work placed. Per sample $k$, with $b$ the board's participant and the solver
+participant the audio thread:
 
 1. (Tail of sample $k-1$.) After event $E_2(k-1)$, owners advance their strings'
    boundaries onto the board's end flows, compute their strings' free terms for sample $k$
-   and chain $R_{0,H}$ for their rows.
-2. **Barrier** (every participant).
-3. Every participant computes $\delta_0$ for the rows it needs, from all rows' $R_{0,H}$:
-   the same per-row chain over columns as `host_free_phase`, so computing it redundantly
-   needs no broadcast and changes no bit. On samples with an active solver port, the solver
-   participant runs $\varphi$, the junctions, the contact solve and the solver efforts, and
-   releases $e_S$ and $\Delta$ (one more event).
+   (consuming and clearing their external rows) and chain $R_{0,H}$ for their rows.
+2. **Barrier**: every row's $R_{0,H}(k)$ published (a completion count).
+3. The solver participant, in this order: the tail of sample $k-1$ for the live set $L(k)$
+   (end flows read from the strings' `flow_now`, which equal `flow_end` bit for bit; junction
+   states; each live contact's compression, force history and `ContactState`); the per-key
+   hooks (the catch of keys whose hammer is in flight, which reads those compressions); the
+   free passes of hammers in flight (consuming their external rows); $f_\text{start}(k)$ of
+   $L(k)$'s ports (each equal to the port's $f_\text{end}(k-1)$ unless an event touched it,
+   4.4) and $\varphi(k)$; $\delta_0$; on samples with an active solver port, the junctions, the
+   contact solve and the solver efforts, released with $\Delta$ (one more event). Every other
+   participant computes $\delta_0$ for the rows it needs, from all rows' $R_{0,H}$: the same
+   per-row chain over columns as `host_free_phase`, so computing it redundantly needs no
+   broadcast and changes no bit. The idle contacts' tails of sample $k-1$ run as per-contact
+   items on the row owners under a plan-fixed map, anywhere between this barrier and the
+   next; each also refreshes its contact's two-sample can-close bound (4.4), which the solver
+   reads at $k+1$. Nobody else reads an idle contact's state in that window: the catch and the
+   solve read live contacts only, and a strike is an event between jobs.
 4. Owners compute per string $\delta_s$, the dashpot efforts and
    $\bar R_s = Z_s\delta_s + R_{0,s} + \sum_i G_{si}e_{si}$, and chain $-w_s\bar R_s$ onto their
    rows' board efforts, before their modal passes: $\bar R_s$ needs only $R_{0,s}$, $Z_s$,
    $G_{si}$, $e_{si}$ and $\delta_s$, never the modes' apply, so hoisting it is exact. Then
-   each owner signals its rows done; all rows done is event $E_1$.
+   each owner counts its rows done; all rows done is event $E_1$.
 5. Participant $b$ waits for $E_1$, applies the board, publishes the end flows (event $E_2$),
-   then runs the board's next free pass and rhs at once (nothing touches the board in
-   between).
+   then runs the board's next free pass and rhs at once (consuming and clearing the board's
+   external row), except on a job's last sample, so that ticks, sleep and events between jobs
+   stay outside it.
 6. Owners run their strings' fused modal passes (apply of $k$, free increment of $k+1$),
    then wait for $E_2$ and continue with step 1 of $k+1$.
 
-On the critical path sit the barrier, the host elimination (0.28 µs, on every participant)
-and, on contact samples, the solver's work and its release; $E_1$ and $E_2$ are hidden while
-the board's apply (about 1.4 µs) is shorter than a part's modal pass (about 3.5 µs at
-4 participants). Verified bit-identical to `Cluster::step` (3.6).
+On the critical path sit the barrier, the host elimination (0.28 µs, on every participant),
+the solver's live-set work of step 3 (for 8 live keys about 0.8 µs: the 8-key proxy's
+solver-port, contact-check and tail lines of 3.2), and on contact samples the contact solve
+and its release; $E_1$ and
+$E_2$ are hidden while the board's apply (about 1.4 µs) is shorter than a part's modal pass
+(about 3.5 µs at 4 participants). Verified so far: the order of steps 1-6 with every contact's
+tail on the solver after the barrier (the placement the review emulated serially with
+contacts, 3.6). The idle tails on the row owners are verified in P1's emulation before P3.
+Alternatives, all Level 0 and measured at P4: both rows of any segment with a live key on one
+owner (segment LPT costs 1.024 at 4 participants and 1.034 at 6), or one more event before
+the solve.
+
+**Multi-pass samples (A6, 4.6).** On a sample where a sub-stepped key may be in contact, step 3
+is followed by passes: the runs (each such key's $K$ sub-steps) as items on the participants,
+a completion count, then a serial host re-solve on the solver participant with the runs'
+forces frozen (host-rate contacts re-solved by their joint Newton), up to 4 passes; the
+can-close predicate is evaluated at every host solve. Step 4 waits for the last pass's
+release.
 
 **S3, S2 with the row identity (Level 1; Q7).** The profile study's schedule C. In exact
 arithmetic $\sum_{s\in h}w_s\bar R_s = (Z_H\Delta + R_{0,H} + \hat Ge_S)_h$, so the board's
@@ -617,46 +865,84 @@ the board's apply overlaps the strings' modal passes from their start.
 
 - Measured under load (`math/`, 5-7): $-1.2$ µs per sample at $P = 1$, $-0.5$ to $-1$ µs at
   $P$ = 2-3; at 4-8 participants the loaded runs showed no gain, so the gain there is
-  unconfirmed. Results are identical for every $P$ and differ from today's by up to
-  $8.5\cdot10^{-15}$ of the scale in the board's end flows and $5.1\cdot10^{-15}$ in the
-  state (double, 4800 samples; in float these runs happened to match, which is not
-  guaranteed).
+  unconfirmed. Results are identical for every $P$. Against today: on the contact-free wired
+  scene up to $8.5\cdot10^{-15}$ of the scale in the board's end flows and $5.1\cdot10^{-15}$
+  in the state (double, 4800 samples); on contact scenes the table of 2.1 (double: up to
+  $1.7\cdot10^{-13}$ of the peak, contact forces within $10^{-10}$ relative, Newton
+  iterations unchanged; float: no difference in these runs, which is not guaranteed).
 - Energy: the host gains $-T(Z_H\Delta + R_{0,H} + \hat Ge_S)_h\bar f_h$ and the strings give
   $T\sum_s w_s\bar R_s\bar f_h$; these are equal in exact arithmetic, so the attachment of
   ADR-0001 3.4 balances to rounding instead of by construction. T3's $10^{-9}$ is
-  unaffected.
+  unaffected. The identity held with engaged dashpots and contact efforts
+  (`review-correctness/out/s3contact.txt`).
 
 **Choosing between S1 and S2** needs no decision from you: both are Level 0. S1 is built
 first because it is the measured one; S2 follows and replaces it if a quiet machine shows it
 faster. The implementation keeps one code path: the parallel step at $P = 1$ is the serial
 step (the math prototype's form), so the serial executor of 5.2 runs the same code and
-there is no second path to drift.
+there is no second path to drift; the frozen reference of 2.1 is what it is checked against.
 
 ### 4.4 The serial path, made smaller exactly
 
 This comes first (Q2): it is exact, it helps at every thread count including one, and every
 speedup of 3.5 depends on it.
 
-1. **Active lists** for hammers at rest, for contacts that cannot close and for solver ports
-   nobody reads, kept by events (a throw, a release, a catch) and checked at ticks. Skipped
-   items contribute exact zeros to every reduction, so results equal the full loops (up to
-   the sign of a zero, which no nonzero result sees). "Cannot close" must be a bound, not a
-   guess: a conservative test from the string's energy bound on its displacement at the
-   strike point plus the bridge's motion through the constraint mode, against the hammer's
-   gap, so that a contact it skips provably stays open for the step. A debug build runs the
-   exact test beside it every sample and fails on any disagreement. ADR-0002 6.6 needs the
-   same kind of predicate for sub-stepped keys; one design serves both. Gain: about 9.8 µs
-   per sample on the proxy (3.4).
+1. **Active lists, restricted to work whose result is exactly known.** The live set $L(k)$
+   holds every contact whose key's hammer is in flight and every contact whose conservative
+   can-close bound fails. Kept by events (a throw, a catch) and refreshed at every sample.
+   - *Skipped for contacts outside $L(k)$:* the contact check, the joint residual,
+     `contact_increment` and the solver's other per-contact loops; $\varphi$, the solver
+     efforts and the effort scatter of ports that only such contacts use (their efforts are
+     exactly zero).
+   - *Skipped for resting hammers:* a hammer bank's free and apply passes, from the second
+     sample after its catch. Measured on the detuned proxy: a caught hammer bank was
+     stationary bit for bit (position, velocity and port flows) on every sample but the first
+     after the catch, where the free pass recomputes its stale free flow from rest (80 of
+     about 2.09 M hammer-samples, all of them first samples, only the free flow;
+     `apply-review/out/p2keep.txt`). Its port's flows are then exactly zero.
+   - *Kept for every contact, every sample:* the compression integration
+     $d \mathrel{+}= \tfrac T2(\text{rate}_0 + \text{rate}_1)$, the force history and the
+     physical fields of `ContactState` (force, compression, rate), with `active = false`,
+     `converged = true`, zero iterations and warm start, and `start_compression = d` for a
+     contact outside $L(k)$. Its `free_increment` and `half_T_b` describe a scalar problem the
+     solver did not pose; for such a contact they are not computed, and the telemetry
+     documents it.
+   - *The start flows reused:* for a string port, `free_run` sets `flow_now = flow_end` and
+     `hybrid_terms` sets `v_b_now = v_b`, and for a bank port `free_pass` sets `flow_now =
+     flow_end`, so $f_\text{start}(k+1) = f_\text{end}(k)$ bit for bit unless an event
+     touched the port in between, and a contact's $\text{rate}_0(k+1)$, the same terms in the
+     same order, equals its $\text{rate}_1(k)$. Measured over 24 000 samples with strikes,
+     catches, impedance changes at ticks and external efforts, detuned and undetuned, float
+     and double: 0 of 11.2 M string-port comparisons differed; 152 of 2.1 M hammer-port
+     comparisons differed, every one after its key's strike or catch
+     (`apply-review/out/p2keep.txt`). So a contact's tail computes one rate per sample and
+     recomputes $\text{rate}_0$ only after an event at its key.
+   - *Why the compression is not frozen:* 3.4 (7.3-10.2% of the board's output after a
+     restrike). Resyncing it from the string point's displacement at the throw instead is
+     Level 1 and amends ADR-0001 5.4: Q11, proposed no.
+   - *The can-close bound* is A6's predicate, adapted to host-rate keys: without contact force
+     each mode's energy is non-increasing, so a string's modal flow at port $i$ stays within
+     $W_i\sqrt{2E}$ (plus the host's motion through the constraint mode), and a contact whose
+     $d$ plus that rate bound over the step stays below zero cannot close. Evaluated over two
+     samples from the previous sample's state, so that the solver at $k+1$ reads bounds the
+     row owners refreshed during sample $k$ (4.3). A debug build runs the exact test beside it
+     every sample and fails on any disagreement.
+   - *Result:* skipped items contribute exact zeros to chains that start from $+0$, so the
+     sums are unchanged, and every skipped output is the $+0$ today's loops write: P2's
+     on/off test (7.4) compares bits, signed zeros included. Gain on the proxy: 5.9-7.4 µs of
+     the 9.8 (3.4).
 2. **Contact loops over the live set.** `joint_residual`, `contact_increment` and the
-   solver's scans run over the live contacts only (their $F$ is zero for the rest). On the
-   proxy's ff chord: 135 to 9.2 µs per contact sample, same Newton path (measured with only
-   the struck keys' hammers in the cluster, which is what live-set loops compute). Level 0.
+   solver's scans run over $L(k)$ only (their $F$ is zero for the rest). On the proxy's ff
+   chord: 135 to 9.2 µs per contact sample, same Newton path (measured with only the struck
+   keys' hammers in the cluster, which is what live-set loops compute for the live
+   contacts). Level 0.
 3. **The board off the critical path:** overlapped with the strings (S2, S3); its dot blocks
    in eight-port NEON (6.3: $-18\%$, bit-identical); and, once it is the critical item (from
    about 4-5 participants; the math study proposes the split for 8 or more), its modal update
    split by modes and its port sums by blocks of ports, each port's sum still whole on one
    thread, with one more synchronization among its helpers: Level 0 (`math/`, option 10).
-4. **Per-key bookkeeping on row owners** for keys that are active (4.2).
+4. **Per-key work placed** as in 4.3: the live set's on the solver, the idle contacts' tails
+   as items on row owners.
 5. **The output path trailing the cluster** (4.9).
 
 The A5 builder must not put idle contacts into today's loops: as measured, an 8-key ff chord
@@ -671,12 +957,13 @@ where it runs and what it scans, not what it computes.
 - **Where.** On the solver participant, between the barrier and the release (S2 step 3).
   Owners wait only on samples with an active solver port, a flag known at the barrier.
 - **What it scans.** The live set (4.4 item 2): Level 0.
-- **Not parallelized inside.** A Newton step costs 1-3 µs against 0.6-2 µs of synchronization
-  per fork-join, so a parallel Newton does not pay. Law evaluations split across
-  participants are Level 0 (each $\Phi_c$ is a pure function; the merit is folded in contact
-  order), but cost two synchronizations per evaluation and pay only above about 30 live
-  contacts (a law evaluation is 27.4 ns, `math/outputs/contact_bench.out`). Kept as an
-  option.
+- **Not parallelized inside, for now.** A Newton step's linear algebra (1-3 µs) is not split.
+  Law evaluations split across participants are Level 0 (each $\Phi_c$ is a pure function; the
+  merit is folded in contact order) and cost two synchronizations per evaluation round. At
+  0.13 µs per fork-join and 27.4 ns per evaluation (`math/outputs/contact_bench.out`), four
+  participants gain from about 13 live contacts on; the 8-key chord has 23, and its 9.2 µs
+  serial solve is the critical path. P4 measures the split on the chord, and A5 on
+  `BM_PianoChordFF`, before it is ruled in or out.
 - **Making it cheaper (exact):** fewer scans (above), warm starts, the law's `pow` (2.5: the
   same function on every path).
 - **The bordered linear step (Level 1; Q10).** The contacts' Schur complement splits exactly
@@ -687,8 +974,10 @@ where it runs and what it scans, not what it computes.
   one $R\times R$ solve over the touched rows ($R \le 32$); $\det J = \det J_\text{loc}\cdot
   \det(I + \mathcal MX)$. It is the same algebra as the dense LU and agrees with it to rounding
   ($2.2\cdot10^{-14}$ of $\max|dF|$ over 320 chords with $\kappa$ from $10^{-2}$ to $10^3$;
-  $\le 7.9\cdot10^{-16}$ in C++). Measured on the real piano data (load 13.4), µs per linear
-  step, dense LU against bordered:
+  $\le 7.9\cdot10^{-16}$ in C++). Inside the Newton, a step changed at that level moved the
+  chord's converged forces by up to $5.9\cdot10^{-11}$ relative and added 50-127 iterations to
+  98 937 (emulated, 2.1). Measured on the real piano data (load 13.4), µs per linear step,
+  dense LU against bordered:
 
   | Chord | Contacts / touched rows | Dense LU | Bordered |
   | --- | --- | --- | --- |
@@ -701,23 +990,34 @@ where it runs and what it scans, not what it computes.
 
   The coupling across keys is weak ($|B_{cd}|/\sqrt{B_{cc}B_{dd}}$ at most $1.2\cdot10^{-5}$,
   median $2.3\cdot10^{-11}$; within a key $1.4\cdot10^{-2}$ to $1.1\cdot10^{-1}$) but kept
-  exactly: nothing is lagged, so Q11's decision is untouched. It wins when the contacts
-  outnumber the touched rows, so the choice between dense and bordered must be a
-  deterministic rule (dense when $C \le R$). Decide after A5 measures `BM_PianoChordFF`.
+  exactly: nothing is lagged, so Q11 of ADR-0002 is untouched. It wins when the contacts
+  outnumber the touched rows, so the choice between dense and bordered must be a deterministic
+  rule (dense when $C \le R$). Decide after A5 measures `BM_PianoChordFF`.
 
-### 4.6 Sub-stepped keys (ADR-0002 §6)
+### 4.6 Sub-stepped keys (ADR-0002 §6, built in A6)
 
-- **Idle** (no live or closable contact): a sub-stepped key's strings are ordinary strings
+A6 (on `m3/substep`, waiting for your review) adds sub-stepped string slots to `Cluster`
+(`add_substep_string`, the hybrid relation $Z^{(K)}$, $R_0^{(K)}$ of ADR-0002 6.4 on the host's
+rows), a `SubstepGroup` per key whose fast side is a cluster of its own at $K f_s$, and the
+pass structure of 3.4. It touches `Cluster::step`, which P3 rewrites, so it is reviewed and
+merged first (Q2): it was built from 2400ccf, before the dampers' speedup, and merging it
+after P3 would mean a hard merge of 3399 lines.
+
+- **Idle** (the can-close predicate holds): a sub-stepped key's strings are ordinary strings
   with the collapsed $A_n^K$ map, computed by their row owners. Level 0.
-- **In contact:** each pass (ADR-0002 6.5) runs every contact key's $K$ sub-steps at the
-  predicted $\hat v$, then a serial host solve with the forces frozen, up to 4 passes per
-  host sample. Each key's pass is an item, folded into the rows in key order, so two
-  placements are both Level 0: all on the solver participant (no extra synchronization; the
-  math study's proposal), or the keys in contact spread across participants with one
-  fork-join per pass. Since results are identical, the placement may even follow the number
-  of keys in contact sample by sample. `BM_TopChordFF` at A6 decides; five simultaneous
-  top-octave ff strikes are the case to beat (ADR-0002 6.9: 36-64% of a block,
-  single-threaded, estimate).
+- **In contact:** each pass runs the runs (every live or possibly closing key's $K$
+  sub-steps, at the extrapolated or the solved flow) as items, one per key, on the
+  participants; a completion count; then the serial host re-solve on the solver participant
+  with the runs' forces frozen and the host-rate contacts re-solved; up to 4 passes per host
+  sample (4.3, "multi-pass samples"). Each run's results are folded into its rows in key
+  order, so any placement of the runs is Level 0, and the placement may follow the number of
+  keys in contact sample by sample (all on the solver for one key; spread for several).
+- **Cost on the critical path:** per pass one synchronization and one host re-solve with its
+  joint Newton; the runs divide among the participants. `BM_TopChordFF`'s single-threaded
+  worst blocks (3.4: 58% at 5 keys, 88% at 8, 111% at 10) are measured on the parallel step at
+  P4; T21 includes those scenes.
+- **The can-close predicate** of A6 is the one P2 uses (4.4).
+- Open from A6, needed by A5: dampers on sub-stepped keys (a group refuses a dashpot port).
 
 ### 4.7 Sleep (ADR-0002 §3)
 
@@ -730,19 +1030,25 @@ where it runs and what it scans, not what it computes.
 - The sleeping host's matrix-vector work stays A4's (ADR-0002 2, item 4); the other active
   lists of that item move to 4.4.
 
-### 4.8 Control ticks and events
+### 4.8 Control ticks, events and external efforts
 
 - Events and ticks run on the audio thread between the facade's sub-blocks
   (`core/include/pm/engine/engine.hpp`: `render()` is called per 1-32 samples), while the
   workers spin (5.3). They stay serial and Level 0.
-- A job ends with its last sample's boundary advance and starts with its first sample's free
-  terms, so S2's carried tail never crosses a job boundary, and a tick's host updates and an
-  event land between the same two operations as in today's `step()`.
-- The host updates at a tick (rank-one updates of the 32-row block) stay serial; a pedal
-  release costs 23.9 µs at one tick, within the block's budget.
-- Later, if ticks dominate a worst block: the per-string parts of a tick (a damper's $Z_s$,
-  $G$, $Y$) are items and can go to row owners; the rank-one updates stay serial. Not
-  needed now.
+- A job ends with its last sample's tail and starts with its first sample's free terms: on a
+  job's last sample S2 runs no early free pass (step 5) and the deferred tail runs before the
+  job returns, so a tick's host updates, a sleep decision and an event land between the same
+  two operations as in today's `step()`.
+- **External efforts** are consumed once: each external row is cleared by the free pass that
+  reads it (the bank or string keeps its own copy for the sample's apply and audit), not at
+  the end of the step (2.4 item 5). A job carries a per-sample external-input buffer
+  (rows × samples) for efforts that arrive within a block, such as M5's sidechain drive, so
+  that jobs need not shrink to one sample to carry them.
+- **Host updates.** The rank-one updates of the 32-row block at a tick stay serial: a pedal
+  release costs 23.9 µs at one tick, and during a damper ramp (30-100 ms) every tick commits
+  updates, about 0.75 µs per sample, all on the critical path (3.5's pedal-release row).
+  Later, if ticks dominate a worst block: the per-string parts of a tick (a damper's $Z_s$,
+  $G$, $Y$) are items and can go to row owners; the rank-one updates stay serial.
 
 ### 4.9 The output path
 
@@ -784,33 +1090,41 @@ Both are Level 1 at best and cost more work than the synchronizations they save
 The core describes parallel work; the front ends own the threads.
 
 - **Core** (`core/`): the executor interface, a serial executor, the job functions and their
-  spin-wait synchronization on `std::atomic<uint32_t>` (as `spsc_queue.hpp` already uses).
-  No threads, no atomic wait or notify, no OS clocks, no system calls, no allocation.
+  synchronization on `std::atomic<uint32_t>` (as `spsc_queue.hpp` already uses), templated on
+  a wait policy (5.3). The core itself provides only the pure-spin policy: no threads, no
+  atomic wait or notify, no OS clocks, no system calls, no allocation.
 - **Plugin** (`plugin/common/worker_pool`): real-time workers per platform (5.6).
-- **pmrender and pmcore** (`bindings/`): a non-real-time pool with the same job code.
-- **Tests:** a test pool that can delay, drop and reorder participants (7.4).
+- **pmrender and pmcore** (`bindings/`): a non-real-time pool with the same job code and a
+  spin-then-park wait policy.
+- **Tests:** a test pool that can delay, drop and reorder participants, and a deterministic
+  interleaving executor (7.4).
 - **Cortex-M7:** the serial executor only.
 
-### 5.2 The core's executor interface
+### 5.2 The core's executor interface and the job protocol
 
-Called once per job, never per sample, so DESIGN.md's rule against virtual calls in
-per-sample loops holds. A sketch (names to be settled in code review):
+Called once per job and once per block, never per sample, so DESIGN.md's rule against virtual
+calls in per-sample loops holds. A sketch (names to be settled in code review):
 
 ```cpp
 namespace pm::rt {
 // A job: fn runs on 1 to max_participants() threads at once, the caller among them. The
-// results never depend on how many run it, which thread runs which part, or when they arrive.
+// results never depend on how many run it, which thread runs which unit, or when they arrive.
 struct Job {
-  void (*fn)(void* ctx, int participant) noexcept PM_NONBLOCKING;
+  void (*fn)(void* ctx, int participant) noexcept PM_NONBLOCKING;  // one instantiation per wait policy
   void* ctx = nullptr;
+  std::uint64_t fp_control = 0;  // the caller's floating-point control register
 };
 
 class Executor {
  public:
   [[nodiscard]] virtual int max_participants() const noexcept = 0;  // 1: serial
-  // Runs job on the caller and on up to `participants - 1` workers; returns when the job is
-  // done and no worker is still inside fn. A worker that arrives after the job closed does
-  // nothing.
+  // Block boundaries. begin_block may wake parked workers: the one system call of 5.8, made
+  // at most once per block id. After end_block, workers may park.
+  virtual void begin_block(std::uint64_t block_id) noexcept = 0;
+  virtual void end_block() noexcept PM_NONBLOCKING = 0;
+  // Publishes job as a new generation and runs it on the caller and on up to
+  // `participants - 1` workers. Returns when every unit of the job's last sample is complete;
+  // never waits for a worker that has not claimed a unit.
   virtual void run(const Job& job, int participants) noexcept PM_NONBLOCKING = 0;
 
  protected:
@@ -821,36 +1135,82 @@ class SerialExecutor final : public Executor { /* fn(ctx, 0) on the caller */ };
 }  // namespace pm::rt
 ```
 
+**The job protocol.** The review's ThreadSanitizer run showed the prototype executor letting a
+worker that took no part in one job read the next job's descriptor while the caller wrote it
+(3.6). The protocol:
+
+1. **A generation counter.** Each job gets the next 32-bit generation $g$.
+2. **An immutable descriptor**, written by the caller into slot $g \bmod 2$ (its fields
+   atomics, read relaxed) and published by storing $g$ with release. A worker that acquires
+   $g$ reads the descriptor and re-reads the generation; if it moved, it discards what it read
+   (a sequence lock), so no worker ever acts on a half-written descriptor.
+3. **Claims tagged with the generation.** Each unit (a row; the board; the output path; an
+   idle contact's tail block; a sub-stepped key's run) has a claim word on its own 128-byte
+   line. A participant takes a unit for sample $s$ of job $g$ by compare-and-swap to $(g, s)$;
+   a straggler holding an older $g$ cannot claim, and every shared write follows a successful
+   claim.
+4. **A row is claimed for a whole sample:** its reactions and modal pass of $s$ and its
+   boundary advance and free terms of $s+1$, so its phases never split between participants
+   (S2 step 1 needs the row's step 6). A participant that arrives late joins at a sample
+   barrier, never in the middle of a sample.
+5. **Completion counts, not participant counts.** S2's barrier is "every row's $R_{0,H}$
+   published", $E_1$ "every row's reactions done", $E_2$ "the board's end flows published",
+   the release "the solver's efforts published"; each a counter or flag tagged with the
+   sample. Nobody waits for a participant, only for units.
+6. **`run()` returns** when every unit of the job's last sample is complete. A worker that
+   then finds the generation closed returns to waiting without touching shared state.
+7. **Floating-point state:** each participant loads `fp_control` at its first claim in a job
+   and restores its own at the job's exit (2.4 item 3).
+
+What the protocol cannot absorb: a participant descheduled while it holds a claimed unit
+stalls that sample with an unbounded wait, since nobody can take back a unit whose owner may
+still write. Mitigations: real-time policy plus a workgroup, at most one participant per
+performance core, and a **block-level stall detector**: a block in which the caller waited
+on a claimed unit for more than a set share of the period drops the participant cap to 1 for
+the following blocks, restored after a run of clean blocks.
+
 - **One job per facade sub-block** (1-32 samples). Inside it the participants run the sample
-  loop of 4.3 with the core's synchronization (barrier, events, part claims), padded to
-  128 bytes per thread (`kCacheLine` is 64 today, too small on Apple silicon; a separate
-  `kSharingGranule = 128` keeps the arena's alignment as it is).
+  loop of 4.3 with the core's synchronization, padded to 128 bytes per participant
+  (`kCacheLine` is 64 today, too small on Apple silicon; a separate `kSharingGranule = 128`
+  keeps the arena's alignment as it is).
+- **Per-sample hooks inside a job:** the catch of keys in flight (on the solver, S2 step 3),
+  the energy and audit records of audited builds (per-string records written by owners and
+  folded by the solver in plan order, 7.1), and the per-sample external inputs (4.8). A5's
+  catch is written as such a hook.
 - **The facade:** `Engine::prepare(sample_rate_hz, max_block, rt::Executor* = nullptr)`; null
   is serial. The executor outlives the engine and changes only in `prepare()`, which keeps
   today's rule that `prepare()` never runs concurrently with `process()`. A real-time-safe
-  participant cap per block (`set_participants`) lets the front end adapt; it never changes
-  the output.
+  participant cap per block (`set_participants`) lets the front end adapt (5.4, 5.5); it never
+  changes the output.
 - **Function effects:** the job function type carries `[[clang::nonblocking]]`, so
   `-Wfunction-effects` checks every job body (the host study's prototype compiles clean this
-  way).
-- **Floating-point state:** each participant copies the caller's control register at job
-  entry (2.4 item 3).
+  way); `begin_block` is the one function outside it (5.8).
 
 ### 5.3 Jobs, spinning and parking
 
-- **Within a job,** participants spin on atomics between phases (`isb` or `wfe` as the spin
-  hint: 1-5% better than none). No system call, no lock.
-- **Between sub-block jobs of one block,** workers spin up to about 50 µs before parking
-  (the facade's events and ticks run in that gap), so a block costs one wake, not one per
-  sub-block: with 4 jobs per block the wake cost fell from 7.3-8.2 µs to 3.2-3.9 µs per
-  block with 3 workers (`host/data/jobs_per_block_summary.txt`).
+- **Wait policies.** The job function is a template on its wait policy, so every pool runs
+  the same arithmetic: pure spin for the plugin's real-time pool (the core's policy), spin
+  then park (`std::atomic<uint32_t>::wait`) for pmrender, pmcore and the test pools, and a
+  deterministic interleaving policy for tests (7.4). A pure spin has no escape: under
+  oversubscription it waits as long as the OS deschedules a participant, which is why only
+  real-time pools use it.
+- **Within a job,** participants spin on atomics between phases. The portable spin hint is
+  `isb` (or `yield`): 1-5% better than none. `wfe` is used only as a wait armed by an
+  exclusive load of the watched word (`sevl`, `wfe`, `ldaxr`, as the threads study's `fj.hpp`
+  does), in the platform layer; after a plain load, a `wfe` waits for the next event or
+  interrupt, which Linux's arm64 event stream sends every 100 µs, about five samples.
+- **Between sub-block jobs of one block,** workers spin until `end_block()`, with a cap well
+  below the demotion limit (about 1 s), so a block costs one wake, not one per sub-block:
+  with 4 jobs per block the wake cost fell from 7.3-8.2 µs to 3.2-3.9 µs per block with 3
+  workers (`host/data/jobs_per_block_summary.txt`). An offline block longer than the cap may
+  wake the workers once more, counted per block id.
 - **At the end of every block** each worker parks, unconditionally, so a worker never runs
   for a second without blocking (3.7), offline bounces included.
-- **Parking:** `os_sync_wait_on_address` on macOS 14.4 and later, else a Mach semaphore per
-  worker; `WaitOnAddress` on Windows; a futex on Linux. **Waking:** the audio thread wakes
-  parked workers at most once per block, at its first job (5.8). A worker that parks during
-  a long gap inside a block stays parked until the next block; the elastic rule of 5.4 gives
-  its rows to the others meanwhile.
+- **Parking:** `std::atomic<uint32_t>::wait` and `notify_all` in the pools: libc++ on macOS 11
+  and later (one `__ulock` call, measured the same as `os_sync`, 3.7), `WaitOnAddress` in
+  MSVC's library, a futex in libstdc++. One call per block on every OS, no Mach semaphores.
+  **Waking:** the audio thread wakes parked workers at most once per block, in
+  `begin_block()` (5.8).
 - **Never** a mutex or condition variable on the audio path (JUCE's `AudioWorkgroupDemo`
   uses both, and RealtimeSanitizer flags `pthread_mutex_lock` and `pthread_cond_signal`).
 
@@ -861,131 +1221,212 @@ measured form, but it stalls a whole sample when one participant is descheduled,
 under heavy load, and deadlocks if a host pool runs participants one after another
 (`host/data/gang_compare_summary.txt`: at 12 threads the static gang never finished; with
 default QoS at 8 threads it ran a 9.3 ms median block against a 2.67 ms period, while an
-elastic job finished in 1.2-1.8 ms). Proposed rule: **the audio thread never waits for a
-participant that has not claimed work.**
+elastic job finished in 1.2-1.8 ms). Rule: **the audio thread never waits for a participant
+that has not claimed work**, implemented by the protocol of 5.2.
 
 - Rows have preferred owners (the LPT map), so in the normal case each participant claims
-  its own rows with an uncontended atomic on its own cache line and keeps its cache
-  locality.
-- A participant that finishes its rows claims any row still unclaimed, so an absent or late
-  worker's rows are done by others; the audio thread can run a whole sample alone. This also
-  absorbs the first sample's wake latency (3.7), which a static gang pays in full.
-- The board and the trailing output path are claimable items with preferred owners too; the
-  solver's work (host solve on contact samples, the contact Newton) stays on the audio
-  thread, which is always present.
-- What it cannot absorb: a participant descheduled while it holds a claimed row. The
-  mitigations are real-time policy plus a workgroup, at most one participant per performance
-  core, and the adaptive cap.
-- Results are identical whoever computes a row (2.3). Fully dynamic claiming cost 1.8 µs
-  per sample at 4 threads (3.7); the affinity-first form above is not measured yet. If its
-  claims cost too much, a static gang may serve as a fast path within a block once every
-  participant has checked in, never before. That is a performance choice, measured on a
-  quiet machine before the plugin's pool is finished, and needs no decision from you.
-- **Adaptation:** the front end measures each block (wall time, late or absent workers) and
-  lowers the participant cap for later blocks when the deadline margin shrinks; safe because
-  the output does not depend on it.
+  its own rows with an uncontended compare-and-swap on lines nobody else touches and keeps
+  its cache locality.
+- A participant that finishes its rows claims any row still unclaimed for that sample, so an
+  absent or late worker's rows are done by others; the audio thread can run a whole sample
+  alone. This also absorbs the first sample's wake latency (3.7), which a static gang pays in
+  full.
+- The board, the trailing output path, the idle contacts' tail blocks and the sub-stepped
+  runs are claimable units with preferred owners too; the solver's work (the live set, the
+  host solve, the contact Newton, the re-solves) stays on the audio thread, which is always
+  present.
+- Cost: fully dynamic claiming took 11.0 µs per sample at 4 threads against 9.2 for the
+  static gang (3.7). The affinity-first form is not measured; a quiet-machine measurement
+  under S1 and S2 is a condition of P4 and P6, and section 10's numbers are revised with it.
+  If its claims cost too much, a static gang may serve as a fast path within a block once
+  every participant has checked in, never before: a performance choice, needing no decision
+  from you.
+- **Adaptation:** the front end measures each block. It lowers the participant cap when
+  workers are absent or late, or when the stall detector fires (5.2), never because the work
+  is heavy: a heavy block needs more participants, not fewer. The participant count for the
+  work itself is chosen per block (5.5).
 
 ### 5.5 How many threads, and where
 
-- **At most the cores of one performance cluster** by default: 4 participants on the M2 Pro
-  (`hw.perflevel0.cpusperl2` = 4), where the fastest fork-join measured costs 0.1-0.15 µs
-  against about 3× that across clusters, and 5-8 threads were slower than 4 on the typical
-  scene (3.6). Also capped by the workgroup's `os_workgroup_max_parallel_threads` (8 here;
-  it ignores load) and by a process-wide budget shared by every PM instance in the process.
+- **Auto means threads on demand.** At each block's start the front end knows the predicted
+  work: the active rows, the live contacts and the sub-stepped keys, and A8 calibrates a cost
+  model from them. It chooses the smallest participant count that fits a target share of the
+  period, so light blocks run on the audio thread alone, with no wake and no spinning, and
+  workers are used only by the blocks that need them.
+- **Caps:** at most the cores of one performance cluster (4 on the M2 Pro,
+  `hw.perflevel0.cpusperl2` = 4), where the fastest fork-join measured costs 0.1-0.15 µs
+  against about 3× that across clusters and 5-8 threads were slower than 4 (3.6); at least
+  one performance core left to the host (3 on a chip with 4); the workgroup's
+  `os_workgroup_max_parallel_threads`, which is a per-client recommendation that ignores load
+  and other clients (`os/workgroup_object.h`); and a process-wide budget shared by every PM
+  instance. None of these sees the host's other tracks: Live 11.3.43 imports
+  `os_workgroup_max_parallel_threads` and joins its own engine threads to the same workgroup,
+  so the cap does not prevent oversubscription. At 4 participants the typical scene costs
+  about 1.8 cores for 1.06 cores of work (section 8), and every worker also spins through each
+  serial contact solve; the adaptation sees only PM's own blocks, not the delay it causes
+  other tracks sharing the deadline. Section 13 (Q5) presents these costs, with "Off" as the
+  conservative default.
 - **More than one cluster** only where a quiet machine shows that a larger scene, or a
   schedule with fewer synchronizations, gains from it (M-series Max and Ultra chips have more
   clusters). Not in M3's defaults.
 - **Never efficiency cores:** real-time policy plus a workgroup kept workers off them in all
-  286 measured runs (3.7).
+  286 measured runs, and in this revision's 8 (3.7).
+- **When a preference change applies:** workers are created at `prepare()`; the user's
+  preference then acts as the real-time-safe cap, so lowering it applies at the next block
+  and raising it up to the created count likewise; more threads than were created wait for
+  the host's next re-prepare. On Windows, "Off" creates no threads.
 
 ### 5.6 Platforms
+
+**The scheduling-class rule.** Participants spin-wait on one another, so a worker in a lower
+scheduling class than the caller causes priority inversion, and one in a higher class can
+starve a caller that runs the serial solve. A worker participates only in the caller's
+scheduling class and priority; the class is cached off the per-sample path (from the host's
+contract: real time unless the host says otherwise through `isNonRealtime()`, an offline
+render or a validator's flag), and checked at job publish. If workers cannot match (Linux's
+`EPERM`, an MMCSS failure, rejected time-constraint parameters on macOS), the pool runs with
+one participant and reports it. Non-real-time callers (`isNonRealtime()`, pluginval's and
+auval's render threads, Live's offline export, pmrender) get the spin-then-park policy of 5.3
+and workers of their own class. P6 runs the validators with threads on in a 3-vCPU virtual
+machine before A9.
 
 **macOS** (the reference; `host/` read the SDK 27.0 headers, Apple's documentation, JUCE
 9.0.6's sources and Live 11.3.43's binary):
 
 - Workers are created in `prepareToPlay` on the message thread and stopped in
-  `releaseResources` and the destructor; never on the audio thread.
+  `releaseResources` and the destructor; never on the audio thread. Their stacks and buffers
+  are touched there (5.8).
 - Each worker sets `THREAD_TIME_CONSTRAINT_POLICY` at start (period and constraint the
-  block's duration, computation its expected share), not `juce::Thread` defaults. Only
+  block's duration, computation its busy share including spinning), checks the call's
+  result, and runs with one participant fewer if it fails; not `juce::Thread` defaults. Only
   time-constraint threads may join a workgroup (`os_workgroup_join` returns `EINVAL`
-  otherwise).
+  otherwise). A block longer than the declared period cannot be covered by any declaration,
+  and quantum expiry makes a worker holding a unit preemptible: the stall detector of 5.2
+  catches the consequence.
 - **AU (v2, v3) and Standalone:** JUCE calls `audioWorkgroupContextChanged` on the audio
   thread (from the OS-cached render context observer, or the Standalone player when the
-  device's workgroup changes). It stores a `juce::AudioWorkgroup` copy (a retain, no
-  allocation) in a small ring with a generation counter; each worker re-joins on its own
-  thread at its next job (the token must be destroyed on the joining thread); a null
-  workgroup (a non-real-time render) means leave. Live 11.3.43 joins its engine threads to
-  the device workgroup (its binary imports `os_workgroup_join`), so the AU should receive
-  Live's workgroup through the observer: inferred, verified at A9.
+  device's workgroup changes). It stores a `juce::AudioWorkgroup` copy (a retain; JUCE 9.0.6
+  uses `FixedSizeFunction<64>`, no heap) in a small ring with a generation counter; each
+  worker re-joins on its own thread at its next job (the token must be destroyed on the
+  joining thread); a null workgroup (a non-real-time render) means leave. The audio thread
+  never releases a workgroup: a release could free it while a worker is still joined (JUCE's
+  `TokenProvider` holds the raw handle without a retain). The last worker to leave a retired
+  workgroup releases it, or the message thread does; a slot is reused only after every worker
+  has left it; if the ring is full, workers leave and stay out until the next prepare. Live
+  11.3.43 joins its engine threads to the device workgroup (its binary imports
+  `os_workgroup_join`), so the AU should receive Live's workgroup through the observer:
+  inferred, verified at A9 in the Live version A9 uses (9.2).
 - **VST3:** there is no public way to obtain the host's workgroup (Steinberg, 2023-05-15:
   "We won't expose the os workgroup via an API"; nothing in VST 3.8.1; JUCE's VST3 wrapper
   never calls the callback). Proposal (Q6): a private interval from `AudioWorkIntervalCreate`
-  that every worker joins; the first worker to wake calls `os_workgroup_interval_start` with
-  the block's start and a deadline one block later, and `os_workgroup_interval_finish` when
-  the job is done (the audio thread cannot join: `EALREADY`). Measured as good as the host's
-  workgroup (0 of 151 runs on efficiency cores), but it is an undocumented use of Apple's
-  "asynchronous thread" case. Never the private libdispatch TLS key or the AudioToolbox SPI.
-- **Deployment target:** none is set today (local builds default to macOS 27).
-  `os_sync_*` needs macOS 14.4; Mach semaphores work everywhere (Q6).
+  that every worker joins, driven by a fixed role: the lowest-index worker present in the
+  block's first job calls `os_workgroup_interval_start` with the block's start time (read by
+  the audio thread at `processBlock` entry) and a deadline one period later, and the same
+  worker calls `os_workgroup_interval_finish` at the end of the block. Both calls must come
+  from a member,
+  both fail during a concurrent configuration change, and a start fails after a start that
+  was never finished; after an error the driver finishes the interval if it is open and the
+  next block starts afresh, and repeated failures leave the workers without the interval
+  (counted and reported). The audio thread cannot join (`EALREADY`), so the scheduler sees
+  neither its share of the work nor its cluster. Measured on the cluster step: as fast as the
+  workers in the master's interval, workers in the master's cluster, no efficiency core
+  (3.7); placement in Live is checked at A9 before Q6(a) is settled. It is an undocumented use
+  of Apple's "asynchronous thread" case. Never the private libdispatch TLS key or the
+  AudioToolbox SPI.
+- **Deployment target:** none is set today (local builds default to macOS 27). Workgroups and
+  libc++'s atomic wait need macOS 11 (Q6).
 
 **Windows** (no hardware here; CI only):
 
+- Proposal (Q5): threads Off by default on Windows until measured on Windows hardware (M11).
+  When on, one process-wide pool with a fixed, small number of MMCSS registrations (2),
+  registered at its creation: MMCSS's 32-thread default is shared with the host, and
+  per-instance pools that registered threads could make a later host engine restart fail to
+  get MMCSS for the host's own threads.
 - Each worker calls `AvSetMmThreadCharacteristicsW(L"Pro Audio")` at start and
-  `AvRevertMmThreadCharacteristics` at exit; on failure the pool runs with fewer threads.
+  `AvRevertMmThreadCharacteristics` at exit, and `AvSetMmThreadPriority` to match the host's
+  audio thread; on failure the pool runs with one participant.
 - **Never** `juce::Thread::startRealtimeThread` on Windows: it sets the whole host process to
   `REALTIME_PRIORITY_CLASS`.
-- Small counts: MMCSS registers 32 threads by default and hosts size their own audio threads
-  against it (Live 11.3.20 limits its threads to those that get the highest priority; Live
-  12.4 can exceed 32 through the real-time work queue).
-- Prefer the highest `EfficiencyClass` through CPU sets on hybrid CPUs; park with
+- Hosts size their own audio threads against MMCSS (Live 11.3.20 limits its threads to those
+  that get the highest priority; Live 12.4 can exceed 32 through the real-time work queue).
+  Prefer the highest `EfficiencyClass` through CPU sets on hybrid CPUs; park with
   `WaitOnAddress`. The real-time work queue ("Pro Audio" RTWQ items) is evaluated on Windows
   hardware in M11.
 
-**Linux** (CI and pmrender only; plugin distribution is a non-goal): try `SCHED_FIFO`; on
-`EPERM` fall back to normal priority and report it; futex parking; no rtkit (priority at
-most 20, 25 threads per user, a canary that demotes every real-time thread).
+**Linux** (CI and pmrender only; plugin distribution is a non-goal): try `SCHED_FIFO` at the
+caller's priority; on `EPERM`, one participant (never normal-priority workers under a
+`SCHED_FIFO` caller, which would run only in the real-time throttling slack); futex parking;
+no rtkit (priority at most 20, 25 threads per user, a canary that demotes every real-time
+thread).
 
 **Hosts' own pools:** CLAP's thread-pool extension runs tasks that the host may serialize and
-blocks the audio thread in `request_exec`; the elastic rule of 5.4 makes the same job run
-correctly there. No CLAP build before M11. Windows RTWQ fits the same design.
+blocks the audio thread in `request_exec`; the protocol of 5.2 makes the same job run
+correctly there (participants restore their floating-point state at exit). No CLAP build
+before M11. Windows RTWQ fits the same design.
 
 **No new dependency:** the pools use system interfaces only (the macOS workgroup and
-AudioToolbox calls JUCE already links, `avrt` on Windows, pthreads on Linux), in the plugin
-and bindings layers; the core gains none.
+AudioToolbox calls JUCE already links, `avrt` on Windows, pthreads on Linux) and the C++
+standard library's atomic wait, in the plugin and bindings layers; the core gains none.
 
 ### 5.7 Offline, Python and embedded
 
-- **The plugin's offline bounces** (`isNonRealtime()`) use the same executor; workers park
-  every block (5.3), and the output is identical to a real-time render.
-- **pmrender and pmcore:** the same jobs on a non-real-time pool created when the engine is
-  prepared; `pmrender --threads N` (default: the cores of one performance cluster). Pool
-  threads never touch Python; `pmcore` already releases the GIL around `render`. Batch
-  renders can also run in separate processes.
+- **The plugin's offline bounces** (`isNonRealtime()`) use the spin-then-park policy with
+  non-real-time workers (5.6); workers park every block (5.3), and the output is identical to
+  a real-time render.
+- **pmrender:** the same jobs on a non-real-time pool created when the engine is prepared;
+  `pmrender --threads N`, by default the cores of one performance cluster at the
+  user-interactive QoS with the spin-then-park policy (default-QoS threads touched efficiency
+  cores in 90 of 136 runs). Batch renders in several processes should pass `--threads 1`.
+- **pmcore:** one thread by default; `threads=` opts in. Pool threads never touch Python;
+  `pmcore` already releases the GIL around `render`. A `pthread_atfork` child handler marks
+  the pool dead, so a forked child (multiprocessing) renders serially instead of waiting on
+  threads it does not have.
 - **Cortex-M7:** the serial executor only. With `PM_EMBEDDED` the participant count is 1 at
   compile time and the synchronization points compile to nothing; no `std::thread`, no
-  atomic wait or notify. The M7 computes what the desktop computes at any thread count, so
-  it stays a reference.
+  atomic wait or notify. It runs the same algorithm in the same order as the desktop and is
+  bit-identical only to itself (2.6).
 
 ### 5.8 The audio-path rules
 
 - The per-sample region stays as today: no allocation, lock, system call, logging or I/O,
   on the audio thread and on workers alike. Job bodies are `[[clang::nonblocking]]`.
-- **One exception (Q3):** once per block, and only if a worker is parked, the audio thread
-  wakes the parked workers with one non-blocking call (`os_sync_wake_by_address_all`,
-  `WakeByAddressAll`, `FUTEX_WAKE`; on macOS before 14.4, one `semaphore_signal` per parked
-  worker, since a counting semaphore per worker is what avoids a lost wake-up there), from
-  one reviewed function outside the per-sample loop, called through a single annotated
-  `-Wfunction-effects` escape. Cost with `os_sync` and 3 workers: 0.8-3.8 µs per block,
-  depending on load; 8.5-9.6 µs with 7 (3.7).
-- RealtimeSanitizer does not see these calls (3.7), so a test counts system calls per block
-  with the kernel's task counters and fails on any call in the per-sample region or more than
-  one per block (7.2).
+- **One exception on the audio thread (Q3):** once per block, and only if a worker is
+  parked, `begin_block()` wakes the parked workers with one call (`notify_all` on the pool's
+  atomic word: `__ulock_wake` on macOS, `WakeByAddressAll` on Windows, `FUTEX_WAKE` on
+  Linux), outside the per-sample region. Cost with 3 workers: 0.8-3.8 µs per block at the
+  median depending on load, p99 5.8-12.5 µs and max 9.3-16.0 µs at load 2.6-3.0; 8.5-9.6 µs
+  with 7 (3.7).
+- **Per-thread criteria:** the audio thread makes at most one wake per block, outside the
+  per-sample region; each worker makes at most one park per block, plus with VST3 on macOS
+  the driver's interval start and finish; nothing inside a per-sample region on any thread.
+  Process-wide counters cannot check this (6.02 Unix calls per block at 4 participants,
+  parks included, 3.7).
+- **Policed dynamically as well as statically:**
+  - The wake is the one annotated `-Wfunction-effects` escape and is wrapped in
+    `__rtsan::ScopedDisabler` (`sanitizer/rtsan_interface.h`; a no-op without
+    `-fsanitize=realtime`), so RealtimeSanitizer on Linux, which sees `syscall()`, polices
+    every other system call precisely. The core RealtimeSanitizer suite and the
+    `plugins-rtsan` harness run with a parking pool at 1, 2 and 4 participants.
+  - Linux CI installs a seccomp filter on the audio thread and the workers for the
+    per-sample region.
+  - On macOS, task counters are read only over windows in which no worker can park, and a
+    test-only shim counts wake calls per block id; `task_events_info.faults` is counted too.
+  - `-Wfunction-effects` runs in CI only in the Linux clang 20 jobs; GitHub's macOS runners
+    use AppleClang, which may lack the flag (clang 20 added it). P6 verifies the macOS-15
+    runner's compiler and, if it lacks the flag, builds the macOS pool code with Homebrew
+    LLVM in a CI job; the local `apple` job keeps checking it with Apple clang 21.
 - Workgroup joins and leaves run on the workers (documented as real-time safe); thread
   creation and the real-time policy are set off the audio thread.
-- Rejected ways around the exception: workers that spin between blocks (demoted after about
-  1 s, 3.7) and self-timed workers (no system call, but 15-73% of blocks missed with 25%
-  callback jitter). A hybrid that wakes only the workers it finds asleep still needs the
-  exception.
+- Worker stacks and every per-participant buffer are touched at `prepare()` on every
+  platform, so no first-touch page fault, a kernel entry like any other, lands in a block;
+  tests count page faults per thread window (`task_events_info.faults` on macOS, `getrusage`
+  on Linux).
+- Ways around the exception: workers that spin between blocks (demoted after about 1 s, 3.7:
+  rejected); self-timed workers (no system call on the audio thread, but 15-73% of blocks
+  missed with 25% callback jitter: rejected as the default); a sentinel, one self-timed worker
+  that wakes the others so the audio thread makes no system call (not measured; Q3). A
+  hybrid that wakes only the workers it finds asleep still needs the exception.
 
 ---
 
@@ -1057,13 +1498,16 @@ each is built:
 
 Together about −2.5 to −3 µs per sample on the typical scene, single-threaded (estimate
 from the kernel measurements). Both block layouts break today's "a layout string is a
-`ModalBank` view" property (`CBString::init(StringLayout&)`): energy, `set_state` and
-telemetry need strided per-string accessors.
+`ModalBank` view" property (`CBString::init(StringLayout&)`): energy, `set_state`, telemetry
+and the bindings need strided per-string accessors. P5 schedules that work with its tests
+(the layout equivalence tests, T3's energy, the bindings' state round trip), not only the
+kernels.
 
 ### 6.4 Strings across lanes (Level 1; Q8)
 
 One lane is one string; a string's modes run in sequence in its lane. On the same 468
-strings, interleaved (load about 18, 11 rounds; `simd/results/across_full_r4.txt`):
+strings, interleaved (load about 18, 11 rounds; `simd/results/across_full_r4.txt`), with
+groups formed across all strings in note order:
 
 | Layout | µs per sample (min / median) | Change | Bit-identical to today |
 | --- | --- | --- | --- |
@@ -1072,15 +1516,27 @@ strings, interleaved (load about 18, 11 rounds; `simd/results/across_full_r4.txt
 | strings across lanes | 10.04 / 10.30 | −20% | no |
 | strings across lanes in blocks | 8.59 / 8.67 | −31% / −34% | no |
 
-- No horizontal reductions; 0.6% padding (groups of 4 strings with one port count; 1.7% for
-  groups of 8, the AVX2 width).
+- **Under row ownership a group must stay inside one row** (or one segment, if segments are
+  the unit): rows hold 3-33 strings in two port classes with different mode counts. Padding
+  (`apply-review/out/padding_rows.txt`): groups of 4 across all strings +0.6%, inside segments
+  +4.6%, inside rows +7.8% (today's pad to 8 per string: +7.0%); groups of 8 (the AVX2 width)
+  +1.7%, +7.8% and +24.1%. Gains of the across-lanes block layout, re-measured with each
+  grouping (3 interleaved runs, load 7.0-8.1, median of the per-run ratios, min / median
+  columns; `apply-review/out/across_rows.txt`): against today −31% / −32% across all strings,
+  −29% / −29% inside segments, −26% / −26% inside rows; beyond the bit-identical block
+  layout −18% / −19%, −15.5% / −15% and −12% / −13.5%. At 8 lanes inside rows the padding
+  would remove the gain.
 - **Every width gives the same result:** each string's sum no longer depends on the vector
   width, so scalar, NEON, AVX2 and AVX-512 agree whenever the fusing rule does. The three-port
   kernel uses full width on AVX2 and AVX-512 (today it uses only 128-bit registers there).
 - A one-time change of summation order: the hammer-port flow differed from today's kernel by
-  up to $1.7\cdot10^{-5}$ relative after 2000 float steps. The worst-case rounding bound of a
-  sequential sum grows with the mode count (up to 96 per polarization); two accumulators per
-  string bring it back to today's level.
+  up to $1.7\cdot10^{-5}$ relative after 2000 float steps (kernel alone). In the cluster, on
+  contact scenes, the float build's output moved by up to $1.0\cdot10^{-5}$ of its peak and
+  the contact forces by up to $6.7\cdot10^{-3}$ relative at forces above 1 mN, the double
+  build's by $6.9\cdot10^{-14}$ and $4.1\cdot10^{-11}$; Newton iterations unchanged (2.1). The
+  worst-case rounding bound of a sequential sum grows with the mode count (up to 96 per
+  polarization); two accumulators per string bring it back to today's level (the emulation
+  above uses two).
 - The per-bank twin of a string computes the same order as the width-1 lane, so the layout's
   equivalence tests keep a reference; other banks (board, hammers, case) keep their kernels.
 - Groups of 4 strings with one port count (8 on AVX2) are natural work units inside a row.
@@ -1089,8 +1545,9 @@ strings, interleaved (load about 18, 11 rounds; `simd/results/across_full_r4.txt
 
 `radiate` is a serial chain of double fused multiply-adds that the compiler does not
 vectorize. Eight partial sums, in plain C++, take it from 434-468 ns to 61-63 ns per sample.
-It changes the double sums by at most $6.4\cdot10^{-11}$ relative, affects only the output,
-and changed 0 of 400 000 float output samples (`simd/results/radiate_r1.txt`, load 10.4).
+It changes the double sums by at most $6.4\cdot10^{-11}$ relative, affects only the output
+(the cluster never reads it, so no contact sees it), and changed 0 of 400 000 float output
+samples (`simd/results/radiate_r1.txt`, load 10.4).
 
 ### 6.6 x86 and the fusing rule (Q9)
 
@@ -1102,19 +1559,20 @@ Cross-compiled and inspected, not run (`simd/x86/`):
   count is 4), the two-port kernel 256-bit; at AVX-512 the string kernels never use 512-bit
   registers. The across-lanes kernel uses full width at both levels.
 - `kFastFma` comes from `FP_FAST_FMA*`, which GCC and the macOS SDK define and clang with
-  glibc and MSVC do not: the same source rounds differently by compiler. Deriving it from the
-  instruction-set macros (`__FMA__`, `__ARM_FEATURE_FMA`) would make clang on Linux and MSVC
-  fuse like GCC, which changes their results once.
+  glibc and MSVC do not: the same source rounds differently by compiler. Raising the floor to
+  x86-64-v3 turns `FP_FAST_FMA` on for GCC and the macOS SDK, so it changes their x86 results
+  once. Deriving `kFastFma` from the instruction-set macros (`__FMA__`, `__ARM_FEATURE_FMA`)
+  would make clang on Linux and MSVC fuse like GCC, which changes their results once.
 - Runtime dispatch between instruction-set levels is rejected (2.5): one level per build.
 
 ### 6.7 With threads
 
-At piano scale one core's string kernel is L2-bandwidth bound; split over 5-6 cores, each
-core's share of the 765 KB fits its 128 KB L1, which should lower the cost per mode from
-about 2.1 to about 1.4 cycles (estimate; the measured per-thread efficiency of 3.5 points the
-other way, so a quiet machine decides). SIMD shrinks the parallel part, which makes the serial
-board, the host and contact solves and the synchronization the limit: Amdahl rewards 4.4
-first, then SIMD on the board and the per-string terms.
+At piano scale one core's string kernel is L2-bandwidth bound. Split over 6 or more cores,
+each core's share of the 765 KB (128 KB or less) fits its 128 KB L1, which should lower the
+cost per mode from about 2.1 to about 1.4 cycles (estimate); at the default of 4 participants
+each share is about 191 KB and the kernel stays L2-bound. SIMD shrinks the parallel part,
+which makes the serial board, the host and contact solves and the synchronization the limit:
+Amdahl rewards 4.4 first, then SIMD on the board and the per-string terms.
 
 ---
 
@@ -1122,33 +1580,53 @@ first, then SIMD on the board and the per-string terms.
 
 ### 7.1 Energy audits
 
-- Level-0 schedules leave every audit unchanged, provided audited builds fold the
-  per-string audit records on one thread, in plan string order, after the parallel phase
-  (each owner writes its strings' records; the audio thread folds them). Ordering strings by
-  row (4.2) changes the order of these sums, so audited values move at rounding level once
-  for scenes built in the new order; T3's per-step balance is unaffected.
+- Level-0 schedules leave every audit unchanged, provided audited builds fold the per-string
+  audit records on one thread, in plan order, after the parallel phase: each owner writes its
+  strings' records (the bank audit, the dashpot dissipation, the gross-work term, the
+  constraint-mode external work); the solver participant folds them in the order of 2.2's
+  audited row (the strings' bank audits, the banks', the per-string boundary terms, the
+  junctions, the contacts).
+- **T3's energy** before and after each sample is a cross-string sum too: in audited builds
+  each owner writes its strings' energies at the sample boundary (S2 step 1) and the solver
+  folds them in plan order after the barrier, inside the job, per sample.
+- Ordering strings by row (4.2) changes the order of these sums, so audited values move at
+  rounding level once for scenes built in the new order; T3's per-step balance is unaffected.
 - Level-1 options change balances at rounding level only. With the row identity (Q7) the
   attachment balances to rounding instead of by construction (4.3). T3's $10^{-9}$ and T4's
   bound are unaffected.
 
 ### 7.2 RealtimeSanitizer, function effects and system calls
 
-- RealtimeSanitizer runs the parallel step with the test pool; job bodies are
-  `[[clang::nonblocking]]`, so it checks them on every thread.
-- `-Wfunction-effects` (already `-Werror` in the apple job) checks job bodies at compile time;
-  the wake of 5.8 is the one annotated escape, and the review checks that no other appears.
-- A new test counts system calls per block with the kernel's task counters (as the threads
-  study did) and fails on any call inside the per-sample region or more than one per block.
+- RealtimeSanitizer runs the parallel step with the test pool and with a parking pool at 1, 2
+  and 4 participants, in the core suite and in the `plugins-rtsan` harness of ADR-0002's T18;
+  job bodies are `[[clang::nonblocking]]`, so it checks them on every thread, and the one wake
+  runs under `__rtsan::ScopedDisabler` (5.8).
+- `-Wfunction-effects` (already `-Werror` in the local `apple` job and in CI's Linux clang 20
+  jobs) checks job bodies at compile time; the wake is the one annotated escape, and review
+  checks that no other appears. P6 verifies which macOS CI compiler runs it (5.8).
+- System calls per thread: a seccomp filter on Linux CI for the per-sample regions; on macOS a
+  wake-count shim per block id and task counters over windows in which no worker can park;
+  page faults counted (5.8).
 - T5's allocation hook covers workers: the pools allocate at `prepare()` only.
 
-### 7.3 Existing tests under threads
+### 7.3 Existing tests under threads, and the reference
 
+- **The Level-0 reference.** P1 freezes today's `Cluster::step<false>` (with A6) as a
+  test-only `ReferenceCluster`, compiled into the test binaries next to the new step, so
+  every CI platform compares the two in one binary. T21 requires the step at $P = 1$, and at
+  every other count, to match it bit for bit in per-sample hashes of the double intermediates
+  ($R_{0,H}$, host efforts, $\Delta$, $e_S$, contact forces) and in the final states, float and
+  double, signed zeros included. At A8, when the reference retires, per-configuration digests
+  of its intermediates on T21's scenes are committed as golden hashes; they change only
+  through an approved Level-1 change.
 - **T3 and T4** run under the parallel executor at several thread counts with identical
-  audits and digests.
+  audits and digests, with jobs of several samples, so S2's overlap across samples is
+  exercised; T4's external efforts go through the per-sample input buffer (4.8).
 - **Block-size invariance** (ADR-0002 9.6, B24) is crossed with thread counts: blocks of 1, 7,
   32, 128 and 1024 and random splits, at 1, 2, 4 and 8 participants, bit-identical.
 - **Golden renders (T20)** are unchanged by Level-0 work and re-baselined once per approved
-  Level-1 change.
+  Level-1 change. T20 compares features within a tolerance, so it is not what proves Level 0;
+  the reference is.
 - **The layout's equivalence tests** (layout against per-bank, `test_string_layout`,
   `test_dampers_layout`) keep their reference; across lanes (Q8) redefines the per-bank twin
   as the width-1 lane.
@@ -1157,23 +1635,30 @@ first, then SIMD on the board and the per-string terms.
 
 | Test | Requirement |
 | --- | --- |
-| T21 thread-count invariance (proposed DESIGN.md test) | Typical, wired, the piano proxy and the ff chord; 1, 2, 3, 4, 6 and 8 participants; random row assignments, changed at random ticks; float and double: every output, the final state and, per sample, a hash of the double intermediates ($R_{0,H}$, host efforts, $\Delta$, $e_S$, contact forces) bit-identical to the serial executor |
-| Elastic participation | The test pool delays, drops and re-orders participants, stops one mid-block (it returns at the next block), runs a host-pool emulation that serializes participants: identical results, no deadlock |
-| Mutants, each caught | per-part partial sums for a row; an arrival-order reduction; a worker without the floating-point state copy; a shared buffer without double buffering; a row chain split across participants; a skipped contact whose "cannot close" bound is violated |
-| ThreadSanitizer | The parallel step and the pools under TSan (a new CI job; Homebrew clang 23 locally) |
-| System calls | 7.2 |
+| T21 thread-count invariance (proposed DESIGN.md test) | A list of scenes that each piano step extends: typical, wired, the piano proxy, the ff chord, the review's detuned scenes, `BM_TopChordFF`'s chords (A6, from the start), sleep transitions (A4), restrikes of caught hammers (A5), pedal ramps, host updates, external efforts in multi-sample jobs; 1, 2, 3, 4, 6 and 8 participants (real threads up to the runner's core count, the interleaving executor above it); random row assignments, changed at random ticks; float and double: every output, the final state and, per sample, a hash of the double intermediates bit-identical to the reference of 7.3 |
+| P2 on/off | The amended active lists against the full loops, with restrikes of ringing, detuned keys and catches: bit-identical, signed zeros included |
+| Elastic participation | The test pool delays, drops and re-orders participants, stops one mid-block (it returns at the next block), lets a late worker arrive mid-sample (it joins at the next sample barrier) and runs a host-pool emulation that serializes participants: identical results, no deadlock |
+| Deterministic interleaving | Participants as threads that run one at a time, handing a token at every synchronization point in an order drawn from a seed: every adversarial order reachable on a 2-vCPU runner, with the same job code |
+| Mutants, each caught | per-part partial sums for a row; an arrival-order reduction; a worker without the floating-point state copy; a shared buffer without double buffering; a row chain split across participants; a skipped contact whose "cannot close" bound is violated; a frozen idle contact compression; a late external-row clear; a late or non-participating worker that reads or claims in a newer job |
+| ThreadSanitizer | The parallel step and the pools under TSan, at most 4 participants and short scenes (TSan ran the executor prototype 12-1340× slower than the plain -O1 build, one run per count at load 12-14, and a 3000-sample run over 1-8 ranks did not finish in 600 s; `review-rt/README.txt`), plus the late-worker mutant (a new CI job; Homebrew clang 23 locally) |
+| Threaded contacts | A threaded run of S1 and S2 with contacts, dampers and external efforts against the reference: an exit criterion of P3 and P4 |
+| System calls | 7.2: per-thread, per block id |
 | SIMD backends | Every kernel: scalar against NEON (and AVX2 in CI) bit-identical; a guard against silent scalarization (benchmark or instruction count) |
 | Active lists | The exact can-close test beside the conservative one in debug builds, every sample, in T3's contact fuzz and the chord scenes: no disagreement |
-| Embedded | The M7 job compiles the core with the serial executor only and without `std::thread` or atomic wait (CI) |
+| Validators | pluginval and auval with threads on, in a 3-vCPU virtual machine, before A9 |
+| Device change | The AU's and the Standalone's workgroup ring across device changes under RealtimeSanitizer with the allocation and free hooks: the audio thread never releases a workgroup, and no worker leaves a released one |
+| Embedded | The M7 job compiles the core with the serial executor only and without `std::thread` or atomic wait, and prints `FP_FAST_FMA` and `FP_FAST_FMAF` (CI) |
 
 ### 7.5 New benchmarks and the measurement protocol
 
 - **Scaling curves:** the typical scene, wired, the piano proxy and the chords at 1-8
   participants; min and median.
-- **Worst-block latency:** per-block wall time over the T19 MIDI files and the chord scenes
-  (p50, p99, p99.9, max) at the default participant count, as a share of the period.
+- **Worst-block latency:** per-block wall time over the T19 MIDI files, the chord scenes, a
+  pedal release during a chord and `BM_TopChordFF` (p50, p99, p99.9, max) at the default
+  participant count, as a share of the period.
 - **Synchronization:** the barrier and event pattern of the chosen schedule, per sample
-  (p50, p99.9); the wake per block and the time to the last worker running.
+  (p50, p99.9); the wake per block and the time to the last worker running; static against
+  affinity-first claiming under S1 and S2 (a condition of P4 and P6).
 - **CPU:** total CPU over all participants, spinning included (for section 8).
 - `BM_PianoChordFF` (A5) and `BM_TopChordFF` (A6) on the parallel step.
 - **Protocol:** every timing reports the 1-minute load; rounds interleaved; min and median;
@@ -1193,20 +1678,22 @@ ff), and ADR-0002 Q2(c) revises them after A8. Threads change what such a number
 
 - read as work (CPU time against one core's period), threads cannot lower it: they raise it.
   At 4 threads the typical scene used about 1.8 cores for 1.06 cores of work (measured:
-  9.1 µs × 4 participants against 22.3 µs, +63% with spinning); ideal compute under schedule
-  C would still be +15% at 4 threads and +52% at 8;
+  9.1 µs × 4 participants against 22.3 µs, +63% with spinning); ideal compute under S2
+  would still be about +21% at 4 threads and +72% at 8 (3.5's model with the profile study's
+  barrier);
 - read as the audio thread's busy share, threads lower it, but it hides the extra CPU that
   the host's other tracks lose.
 
 Proposal (Q4): two numbers per scenario, on the reference machine at 48 kHz and 128-sample
-blocks with the default participant count:
+blocks with the default participant policy:
 
 1. **Deadline:** the worst block's wall time as a share of the block period.
 2. **CPU:** the mean total CPU over all participants, spinning included, in cores.
 
 The values come from A8's measurements of the assembled piano, as Q2(c) already decided;
 the single-threaded cost stays reported (it is the offline and M7 reference and the total
-work). The working-set row (1 MB per sample) stays.
+work). The working-set row (1 MB per sample) stays. Threads on demand (5.5) spend the extra
+CPU only in the blocks that need it.
 
 ---
 
@@ -1220,92 +1707,107 @@ any DSP change (CLAUDE.md).
 | Step | Work | Depends on | Level |
 | --- | --- | --- | --- |
 | G3 | This ADR approved | — | — |
-| P1 | The exactness and measurement harness, ready before the parallel step exists: T21's sweep and its mutants (7.4), the system-call counter, a TSan job, the benchmarks of 7.5, the quiet-machine protocol | G3 | — |
-| P2 | The serial path (4.4): active lists with the conservative can-close bound, contact loops over the live set; the piano proxy as a benchmark | G3 | 0 |
-| P3 | The executor interface and the serial executor in the core; rows, LPT, strings ordered by row; schedule S1; the test pool; T21 green at 1-8 participants | P1 | 0 |
-| P4 | Schedule S2; the board overlapped; the output path trailing; per-key items on row owners; static against affinity-first claiming; S1 against S2 on a quiet machine | P3 | 0 |
-| P5 | The SIMD layer (scalar, NEON; AVX2 in CI) and the Level-0 kernel changes of 6.3, each benchmarked in place | G3, alongside P3-P4 | 0 |
-| P6 | The pools: the plugin's worker pool (macOS real-time with workgroups, Windows MMCSS, Linux), pmrender and pmcore; `prepare(…, Executor*)`; the wake exception; per-block monitoring and the adaptive cap | P3 | 0 |
-| A4 | String sleep on the parallel step (4.7) | P3 | — |
-| A5 | The piano builder: strings in row order, active contact blocks (P2); `BM_PianoChordFF`; Q10 decided | A4, P2 | — |
-| A6 | Sub-stepping: the idle path on row owners; passes placed by `BM_TopChordFF` (4.6) | A5 | — |
-| A7 | Bindings and pmrender (`--threads`); T9; T3, T5, T6, T7; T21; block-size × thread-count invariance; renders | A5, A6, P6 | — |
-| A8 | T19 in the budget form of section 8; scaling and worst-block benchmarks; the strict gate | A7, P4 | — |
+| A6 | Top-octave sub-stepping (built on `m3/substep`): your review, brought up to `milestone/m3` (the dampers' speedup) and merged | G3 | — |
+| P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log | A6 | — |
+| P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
+| P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1 | 0 |
+| P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2 | P3 | 0 |
+| P5 | The SIMD layer (scalar, NEON; AVX2 in CI) and the Level-0 kernel changes of 6.3, each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests | G3, alongside P3-P4 | 0 |
+| P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with a parking pool | P3 | 0 |
+| A4 | String sleep on the parallel step (4.7); extends T21 | P3 | — |
+| A5 | The piano builder: strings in row order, the live set (P2), the catch as a per-sample hook; `BM_PianoChordFF`; dampers on sub-stepped keys (A6's open item); Q10 decided; extends T21 | A4, P2 | — |
+| A7 | Bindings and pmrender (`--threads`); T9; T3, T5, T6, T7; T21; block-size × thread-count invariance; renders | A5, P6 | — |
+| A8 | T19 in the budget form of section 8; scaling and worst-block benchmarks; the strict gate; the reference retired into golden hashes | A7, P4 | — |
 | A9 | The plugin on the engine with its pool; pluginval and auval with threads on; your Live checklist with the multicore items of 9.2 | A7, P6 | — |
-| L1-L4 | Only as approved, each its own step with a digest re-baseline: the row identity (Q7), strings across lanes and the radiation sums (Q8), the bordered step (Q10) | as stated | 1 |
+| L1-L5 | Only as approved, each its own step with a digest re-baseline: the row identity (Q7), strings across lanes and the radiation sums (Q8), the bordered step (Q10), the compression resync (Q11) | as stated | 1 |
 
-Critical path: G3 → P1 → P3 → A4 → A5 → A6 → A7 → A8 and A9. P2, P4, P5 and P6 run
+Critical path: G3 → A6 → P1 → P3 → A4 → A5 → A7 → A8 and A9. P2, P4, P5 and P6 run
 alongside: P2 before A5, P6 before A7, P4 before A8. S1 and S2 give identical results, so
 A4-A7 never wait for the quiet-machine choice between them. Cost is measured after P2, P3,
-A5 and A6, so a shortfall shows early.
+P4 and A5, so a shortfall shows early.
 
 ### 9.2 What changes in A4-A9
 
 - **A4:** built on the parallel step; the sleeping rows' sums owned by row owners; the
   contact, port and hammer active lists are P2's (of ADR-0002 2, item 4, A4 keeps only the
-  sleeping host's matrix-vector work).
-- **A5:** the builder orders strings by row and never puts idle contacts into the solver's
-  loops; the chord benchmark runs on the parallel step and decides Q10.
-- **A6:** as 4.6.
+  sleeping host's matrix-vector work); sleep transitions join T21.
+- **A5:** the builder orders strings by row, puts only the live set into the solver's loops
+  and writes the catch as a per-sample hook; restrikes of caught hammers join T21; the chord
+  benchmark runs on the parallel step and decides Q10.
+- **A6:** merged before P1 (9.1); its passes join the parallel step in P4 (4.6).
 - **A7:** every engine test also runs at several thread counts; pmrender gets `--threads`.
 - **A8:** T19 reports the deadline and CPU numbers of section 8, the scaling curves and the
   worst blocks, at 44.1, 48 and 96 kHz.
-- **A9:** the Live checklist (ADR-0002 9.7) gains: the AU and the VST3 with threads Off and
-  Auto; a dense set with other tracks playing; buffers of 64-1024 samples; an offline bounce
-  with threads Off and with Auto that must null exactly (the output does not depend on the
-  thread count); whether the AU receives Live's workgroup (5.6); Live's CPU meter against the
-  benchmarks.
+- **A9:** the Live checklist (ADR-0002 9.7, in Live 12 as it names; the binary evidence here
+  is from Live 11.3.43, the version installed on this machine, so A9 re-checks it in the
+  version used) gains: the AU and the VST3 with threads Off and Auto; buffers of 64-1024
+  samples; an offline bounce with threads Off and with Auto that must null exactly (the
+  output does not depend on the thread count); whether the AU receives Live's workgroup, and
+  where the VST3's private interval places the workers relative to Live's audio thread (5.6);
+  a dense set with several CPU-heavy tracks and 2-4 PM instances, threads Off against Auto,
+  recording Live's CPU meter and dropouts; Live's CPU meter against the benchmarks.
 
 ### 9.3 What stays in M11
 
 x86 performance tuning (the AVX2 backend is correct in M3, tuned in M11); Windows tuning on
-real hardware (the RTWQ "Pro Audio" queue, hybrid CPU sets); CLAP host pools (no CLAP build
-before M11); more than one core cluster and Max/Ultra tuning; the kit's and winds' threading
-(M7 and M9 reuse the executor); HQ mode; and the Level-1 options you defer.
+real hardware (the RTWQ "Pro Audio" queue, hybrid CPU sets, threads on by default there);
+CLAP host pools (no CLAP build before M11); more than one core cluster and Max/Ultra tuning;
+the kit's and winds' threading (M7 and M9 reuse the executor, under this ADR's standard); HQ
+mode; and the Level-1 options you defer.
 
 ### 9.4 DESIGN.md text (replacements)
 
 | Line | Today | Proposed |
 | --- | --- | --- |
-| L525 | "Determinism: seeded RNG per instance; renders are bit-identical on the same platform and compiler." | "... bit-identical on the same platform and compiler, for any thread count and any block size (ADR-0003)." |
-| L529-537 | Budgets as shares of one core | Two numbers per scenario: the worst block's wall time as a share of the period, and the total CPU in cores, with the default thread count on the reference machine; values from step A8 (Q4) |
-| L541 | "No allocation, locks, syscalls, logging or file I/O on the audio thread. All memory comes from an arena sized when the plan compiles." | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one non-blocking wake of parked workers per block from one reviewed function outside the per-sample loop (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created and given real-time priority off the audio thread." (Q3) |
-| L542 | "Mark process functions `[[clang::nonblocking]]`; CI runs RealtimeSanitizer." | adds: "and the job functions workers run; a test counts system calls, which RealtimeSanitizer does not see for the wake." |
+| L525 | "Determinism: seeded RNG per instance; renders are bit-identical on the same platform and compiler." | "... bit-identical on the same platform (architecture, OS math library version, compiler and flags), for any thread count and any block size (ADR-0003)." |
+| L529-537 | Budgets as shares of one core | Two numbers per scenario: the worst block's wall time as a share of the period, and the total CPU in cores, with the default thread policy on the reference machine; values from step A8 (Q4) |
+| L541 | "No allocation, locks, syscalls, logging or file I/O on the audio thread. All memory comes from an arena sized when the plan compiles." | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." (Q3) |
+| L542 | "Mark process functions `[[clang::nonblocking]]`; CI runs RealtimeSanitizer." | adds: "and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread." |
 | L544 | SIMD layer with scalar, NEON and AVX2 backends | adds: "chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003)." |
-| L545 | "Flush denormals to zero on every platform (MXCSR, FPCR, FPSCR)." | "... on every platform and on every thread that runs audio work: workers copy the audio thread's control register at each job." |
-| L546 | "Threading: the piano runs single-threaded, because its coupling is per sample. ..." | "Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes." (Q2) |
-| L564 (T5) | "zero allocations in process (operator new hook); RealtimeSanitizer clean" | adds: "workers included; no system call in the per-sample region and at most one per block" |
-| new T21 | — | "Thread-count invariance: renders, final states, audits and the per-sample double intermediates bit-identical for 1, 2, 3, 4, 6 and 8 threads and random row assignments" |
+| L545 | "Flush denormals to zero on every platform (MXCSR, FPCR, FPSCR)." | "... on every platform and on every thread that runs audio work: participants load the audio thread's control register at each job and restore their own at its end." |
+| L546 | "Threading: the piano runs single-threaded, because its coupling is per sample. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes." | "Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread." (Q2; the kit's threading is decided in M7 under ADR-0003's standard, and L146's rule for cross-cluster terms is unchanged) |
+| L564 (T5) | "zero allocations in process (operator new hook); RealtimeSanitizer clean" | adds: "workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker" |
+| new T21 | — | "Thread-count invariance: renders, final states, audits and the per-sample double intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends" |
 | L590 (M3) | scope; "T9, T18 and the piano part of T19 pass; tested in Live" | scope adds "the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer"; done adds "T21 passes" (Q2) |
 | L598 (M11) | "SIMD backends, threading, HQ mode, ..." | "x86 SIMD tuning, threading beyond one core cluster and for the kit and winds, Windows real-time work queues, CLAP host pools, HQ mode, ..." |
-| L642 (CI jobs) | — | adds "ThreadSanitizer tests of the parallel step" |
+| L642 (CI jobs) | — | adds "ThreadSanitizer tests of the parallel step (at most 4 threads)" |
 
 CLAUDE.md's "Audio path: no locks, syscalls, logging or I/O." is your file; if you approve
 Q3, the matching text is "Audio path: no locks, syscalls, logging or I/O, except the one
-per-block worker wake of ADR-0003."
+per-block worker wake on the audio thread and the workers' one park per block, of ADR-0003."
 
 ---
 
 ## 10. What to expect (estimates)
 
-Estimates from the measurements above; each is re-measured at the step named.
+Estimates from the measurements above; each is re-measured at the step named. "S2 at 4" uses
+the model of 3.5 with both parameter sets: the workgroup set (the threads study: real-time
+threads in a workgroup) and the no-workgroup set (the profile study's emulation).
 
 | Scene | Today, 1 thread (measured) | After P2, 1 thread | At 4 participants | Basis |
 | --- | --- | --- | --- | --- |
-| typical | 22.1-22.5 µs (106-108%) | unchanged | measured 9.0-9.2 µs with S1 (43-44% of the period); about 7.5 µs after P4 (balance per phase, the boundary advance merged into the next free pass, the board off the critical path); about 6.5-7 µs with the Level-0 SIMD changes | `threads/` (measured, and its estimate of P4's gains); 6.3's kernel gains spread over 4 participants |
-| piano proxy, idle | 33.9 µs (163%) | about 24.1 µs (the 8-key proxy, measured) | 7.6 µs ideal, 11.4 µs at the measured efficiency (36-55% of the period) | `profile/amdahl_final.txt`, schedule C; S2 adds the $E_1$ event to C's path |
-| 8-key ff chord, contact samples | 168.4 µs (808%) | about 33.4 µs (the 23-contact proxy, measured) | 16.8 µs ideal, 20.6 µs at the measured efficiency (81-99%); worst block near the deadline | same |
+| typical | 22.1-22.5 µs (106-108%) | unchanged | measured with S1: 9.0-9.2 µs as a static gang (43-44% of the period), 11.0 µs with dynamic claiming (53%); the plugin's affinity-first claiming not measured (P4, P6); S2 estimated 6.8 µs (workgroup set) to 10.6 µs (no-workgroup set); the Level-0 SIMD changes about −0.6 to −0.75 µs more | `threads/`; `apply-review/out/estimates.txt`; 6.3's kernel gains spread over 4 participants |
+| piano proxy, idle | 33.9 µs (163%) | about 26.5 µs (127%): the 8-key proxy (24.1, measured) plus the idle contacts' tails (2.4); 28.0 µs without reused start flows | S2 8.6 µs (workgroup set) to 12.7 µs (41-61% of the period); 10.3-14.0 µs if the idle tails stay on the solver | `estimates.txt` |
+| 8-key ff chord, contact samples | 168.4 µs (808%) | about 35.8 µs (172%): the 23-contact chord (33.4, measured) plus the idle tails | S2 17.9 µs (workgroup set) to 22.0 µs (86-105%); during a pedal release 18.6-22.7 µs (89-109%) | `estimates.txt` |
+| top-octave ff chord (A6, no other strings) | worst block 58% (5 keys), 88% (8), 111% (10), measured | — | not estimated: each pass adds a synchronization and a serial re-solve (4.6); measured at P4 | `m3/substep` PROGRESS.md |
 
 - **Typical playing** should fit with room to spare at 4 participants: the typical scene
-  (strings and board) measures about 44% of the period today, before S2 and SIMD. The full
-  piano adds the hammers in use, the output path and sleep's savings; A8 measures it.
-- **ff chords remain bound by the serial contact solve.** An 8-key chord's worst block would
-  sit near the deadline at 4 participants (estimate), and DESIGN.md's dense scenario (20 ff
-  notes per second plus 10-note chords) is heavier. Needed beyond this ADR's Level-0 work: the
-  contact solve's own speedups (4.5: fewer scans, the law's `pow`, warm starts) and, with your
-  approval, the bordered step (12-50 µs per linear step at 20-30 keys with the dense LU,
-  1.9-6.6 µs bordered). A6's sub-stepping adds serial work on top for top-octave strikes.
-- **CPU rises** with threads (section 8): the price of the headroom.
+  (strings and board) measures about 44% of the period today as a static gang, before S2 and
+  SIMD; the elastic claiming the plugin needs costs somewhere between that and 53%. The full
+  piano adds the hammers in use, the idle contacts' tails, the output path and sleep's
+  savings; A8 measures it.
+- **ff chords remain bound by the serial contact solve.** An 8-key chord's contact samples
+  sit at 86-105% of the period at 4 participants (estimate), 89-109% during a pedal release,
+  and DESIGN.md's dense scenario (20 ff notes per second plus 10-note chords) is heavier.
+  Needed beyond this ADR's Level-0 work: the contact solve's own speedups (4.5: fewer scans,
+  split law evaluations if P4 finds them worth it, the law's `pow`, warm starts) and, with
+  your approval, the bordered step (12-50 µs per linear step at 20-30 keys with the dense LU,
+  1.9-6.6 µs bordered).
+- **Top-octave chords** add their passes on top of the rest of the piano: single-threaded,
+  five top keys alone take 58% of a block. Their runs divide among participants; their
+  re-solves do not.
+- **CPU rises** with threads (section 8): the price of the headroom, paid only by the blocks
+  that use threads (5.5).
 
 ---
 
@@ -1314,47 +1816,55 @@ Estimates from the measurements above; each is re-measured at the step named.
 1. **Measured on a loaded machine.** Every multi-thread number was taken at load 2.6-35 while
    other agents built and benchmarked: the barrier and wake costs, the scaling curves, the
    per-thread efficiency, the tails (p99.9, p99.99, max), the 5-8 thread numbers (they depend
-   on placement), the oversubscription and jitter results, and the first-sample cost at
-   1024-sample blocks. Medians at 4 threads or fewer were stable within 2-3% across rounds.
-   P1's protocol re-measures them on a quiet machine before P4's choices.
-2. **Low per-thread efficiency, cause unknown.** 0.48-0.57 per thread at 4-8 threads in the
-   profile study's emulation; the math prototype's workers ran 1.6-2.5× slower per mode than
-   the main thread. If inherent, 8 threads give about 3×, not 5×.
+   on placement), the oversubscription and jitter results, the private interval's placement,
+   and the first-sample cost at 1024-sample blocks. Medians at 4 threads or fewer were stable
+   within 2-3% across rounds. P1's protocol re-measures them on a quiet machine before P4's
+   choices.
+2. **Per-thread efficiency, two harnesses.** 0.57 per thread at 4 threads in the profile
+   study's emulation without a workgroup, about 0.87 in the threads study's prototype with
+   one; the math prototype's workers ran 1.6-2.5× slower per mode than the main thread. If the
+   low figure holds, 8 threads give about 3×, not 5×.
 3. **A descheduled participant stalls a sample.** Measured: p99 of 255 µs per sample at 8
    spinning threads in the emulation, worst block 29 times the period; one run of
-   continuously spinning time-constraint threads reached 657 µs per sample. Mitigations:
-   real-time policy plus a workgroup, parking every block, the elastic rule of 5.4, at most
-   one participant per performance core, the adaptive cap. The elastic rule cannot take back
-   a row a descheduled participant already holds.
+   continuously spinning time-constraint threads reached 657 µs per sample. A participant
+   holding a claimed unit cannot be replaced, so the wait is unbounded. Mitigations:
+   real-time policy plus a workgroup, parking every block, the protocol of 5.2, at most one
+   participant per performance core, the stall detector and the adaptive cap.
 4. **macOS real-time demotion** after about 1 s without blocking: workers must park every
-   block, offline renders included, and the declared computation must cover the busiest
-   block.
+   block, offline renders included. No declared computation covers a block longer than its
+   period.
 5. **Placement is not controllable on macOS** (no affinity API). The workgroup and parking kept
    4 threads in one cluster in most runs, not all: 1024-sample blocks spread over both
    clusters, and under other real-time load workers landed on efficiency cores. The slowest
    participant sets the time; the monitoring of 5.4 drops participants.
-6. **The wake system call** breaks today's rule unless Q3 grants it, and RealtimeSanitizer
-   cannot see it. Only `-Wfunction-effects`, the counter test and review police it.
-7. **macOS VST3 has no legitimate host workgroup.** The private interval measured well but is
-   an undocumented use of Apple's API (Q6). AU in Live is inferred, not verified, to receive
-   Live's workgroup (A9).
+6. **The wake system call** breaks today's rule unless Q3 grants it. RealtimeSanitizer sees it
+   on Linux (through `syscall()`) and not on macOS; the exemption by name, the per-thread
+   checks and review police it (5.8).
+7. **macOS VST3 has no legitimate host workgroup.** The private interval measured well on the
+   cluster step but is an undocumented use of Apple's API (Q6), and the audio thread stays
+   outside it. AU in Live is inferred, not verified, to receive Live's workgroup (A9).
 8. **Windows is untested here.** MMCSS's 32-thread default is shared with the host; JUCE's
    real-time thread call raises the host process's priority class; no Windows hardware to
-   measure on.
+   measure on (Off by default there, Q5).
 9. **Oversubscription:** the host's own threads (Live runs its tracks on all performance
-   cores), other plug-ins with pools, several PM instances. The process-wide budget limits
-   only our own binary. Measured: other real-time threads at 50% duty cost 20-40%.
+   cores and joins them to the workgroup whose recommended width PM reads), other plug-ins
+   with pools, several PM instances. The process-wide budget limits only our own binary, and
+   PM cannot see the delay its workers cause other tracks. Measured: other real-time threads
+   at 50% duty cost 20-40%. Threads on demand and one performance core left to the host
+   reduce it; A9's dense set measures it.
 10. **CPU and power go up,** and laptops throttle under sustained load.
 11. **Exactness depends on discipline** (2.4): the floating-point state per thread, the
-    reductions, the double buffering. A4, A6, the contact solve and every future cross-string
-    sum must keep the invariants, and the tests must hash the double intermediates.
+    reductions, the double buffering, the external rows, the contact tails, the job protocol.
+    A4, A5, the contact solve and every future cross-string sum must keep the invariants, and
+    the tests must hash the double intermediates against the reference.
 12. **The serial contact solve** can dominate ff chords (4.5, section 10); the bordered step
     is Level 1 and waits for your decision.
 13. **The proxy is not A5's builder:** its contact and port counts, its hammer catch, its
-    string order, its board and its chord are the profile study's. Sub-stepping's cost is
-    ADR-0002's estimate. Dampers and contacts were not in the math prototype (its bit-identity
-    for them is argued from per-item arithmetic); contacts were in neither prototype.
-14. **SIMD gains were measured on kernels alone,** mostly at load 10-23; in-place gains will
+    string order, its board and its chord are the profile study's, and its strings are
+    undetuned (the review's copy is detuned). Dampers and contacts were not in the math
+    prototype, and no threaded run has had contacts, sub-stepped keys, sleep or external
+    efforts: their bit-identity rests on serial emulations of the order (3.6) until P3 and P4.
+14. **SIMD gains were measured on kernels alone,** mostly at load 7-23; in-place gains will
     be smaller (the per-string work and the cluster around them stay). The x86 conclusions come
     from inspecting cross-compiled code; AVX2 has 16 vector registers, so wider kernels may
     spill. The Cortex-M7 build was not compiled here (no `arm-none-eabi` toolchain; CI has it).
@@ -1362,9 +1872,17 @@ Estimates from the measurements above; each is re-measured at the step named.
 16. **Wake latency** is paid by every block's first sample (about 13 µs at 32-128 samples,
     about 60 µs at 1024 with cold caches), most at small blocks; the elastic rule absorbs part
     of it (not yet measured).
-17. **Deployment target:** `os_sync_*` needs macOS 14.4; none is set today (Q6).
-18. **Host behaviour:** the workgroup can change with the device (workers re-join), and
-    `processBlock` may run on different host threads from block to block.
+17. **Deployment target:** workgroups and the atomic wait need macOS 11; none is set today
+    (Q6).
+18. **Host behaviour:** the workgroup can change with the device (workers re-join, and the
+    audio thread never releases one), and `processBlock` may run on different host threads
+    from block to block.
+19. **A6 against the parallel step.** A6 changes `Cluster` (sub-stepped string slots, passes
+    with re-solves) and was built before the dampers' speedup; merged after P3 it would be a
+    hard merge. Hence A6 first (9.1).
+20. **Level 1 in float is not double rounding.** An order change inside the float kernels moved
+    the plugin build's output by up to $10^{-5}$ of its peak over ten strikes (2.1): small, but
+    every approved Level-1 change re-baselines the float digests too.
 
 ---
 
@@ -1375,12 +1893,14 @@ Estimates from the measurements above; each is re-measured at the step named.
 | A one-sample or one-block lag between threads; splitting the cluster into sub-clusters | A unit delay inside a cluster changes the physics (DESIGN.md L146); the bridge's rocking makes $Y_H$ dense, so sub-clusters would need it | DESIGN.md, ADR-0002 §4 |
 | Waveform relaxation, Jacobi or Gauss-Seidel across strings, Parareal, asynchronous relaxation | Iterative: equal to the direct solve only in the limit, with extra full passes and several synchronizations per sample | `math/` |
 | A per-key Newton with lagged cross-key terms | You chose one joint Newton (ADR-0002 Q11); it would lag terms inside the cluster | ADR-0002 §11 |
-| Fine-grained parallel Newton | A step costs 1-3 µs against 0.6-2 µs of synchronization per fork-join | `profile/` |
+| Freezing an idle contact's compression (the first draft's active list) | State left stale: 7.3-10.2% of the board's output after a restrike of a ringing, detuned key | `review-correctness/out/p2skip.txt` |
+| A parallel Newton linear algebra | A step's linear algebra costs 1-3 µs against 0.13 µs per fork-join plus its own serial dependencies; split law evaluations are kept as an option to measure (4.5) | `profile/`, `math/` |
 | Reductions in arrival order, float atomics, work stealing inside a reduction | Results would depend on timing (2.1) | `threads/` negative control |
 | Fast-math, a float32 host or contact solve, truncated or reduced-order strings | Approximations | your rule |
 | Blocking synchronization per sample | 2.8-31 µs per wake against a 20.8 µs sample | `profile/` |
 | Spinning between blocks, never parking | macOS demotes the workers after about 1 s; slower than serial, 58-100% of blocks missed | `threads/` |
 | Self-timed workers as the default | 15-73% of blocks missed with 25% callback jitter; kept as an option for hosts with a regular cadence | `threads/` |
+| Mach semaphores for parking | One `semaphore_signal` per parked worker breaks "one call per block"; the C++ atomic wait costs the same as `os_sync` with one call | `host/data/summary_all.txt` |
 | Task parallelism only, the cluster single-threaded | At most about 0.9 µs gained (the output path), about 4% | `profile/` |
 | 5-8 threads across both clusters by default | Slower than 4 on this scene (cross-cluster synchronization about 3×) | `threads/`, `math/` |
 | A static gang without the elastic rule | Collapses when a participant is descheduled; deadlocks under a host pool that serializes | `host/` |
@@ -1400,47 +1920,65 @@ Each needs a yes, a no, or another choice. Everything not listed here is settled
 approving this ADR.
 
 1. **The exactness standard (section 2).**
-   - Proposal: every parallel schedule and every SIMD change is Level 0 (bit-identical to
-     today's serial step for any thread count, assignment, block size and timing). Level-1
-     changes (the same equations, rounded in another order) only with your approval, one at a
-     time, made in the serial step too and re-baselining the golden digests once. Nothing that
-     depends on the thread count or on timing, ever.
+   - Proposal: every parallel schedule except S3, every active list and every SIMD change of
+     6.3 is Level 0 (bit-identical, signed zeros included, to today's serial step, kept as a
+     test-only reference until A8, for any thread count, assignment, block size and timing).
+     Level-1 changes (the same equations, rounded differently, with differences bounded by
+     rounding in direct computations and by the solvers' tolerances in iterations, and able to
+     change iteration counts) only with your approval, one at a time, made in the serial step
+     too and re-baselining the golden digests once. Nothing that depends on the thread count
+     or on timing, ever.
    - Decision: accept, or allow only Level 0.
    - Why it matters: it decides what the tests prove and which changes come back to you. With
-     Level 0 only, Q7, Q8 and Q10 are answered "no", and their gains (about 1 µs per sample
-     from the row identity at 1-3 threads; about 17% of the string kernel beyond the
-     bit-identical layout from lanes across strings; 2.2-17× on the linear step of 20-30-key
-     chords) are given up.
+     Level 0 only, Q7, Q8, Q10 and Q11 are answered "no", and their gains (about 1 µs per
+     sample from the row identity at 1-3 threads; about 12-13% of the string kernel beyond the
+     bit-identical layout from lanes across strings grouped inside rows; 2.2-17× on the linear
+     step of 20-30-key chords; the idle contacts' tails) are given up. The table of 2.1 shows
+     what each moves on contact scenes.
 
 2. **Scope and order in M3 (DESIGN.md L546, L590, L598; ADR-0002 8.4).**
-   - Proposal: (a) the parallel and SIMD foundation in M3: the executor, the parallel cluster
-     step (S1, then S2), the worker pools for the plugin and the renderer, the SIMD layer with
-     its Level-0 changes; M11 keeps the rest (9.3). (b) The serial path first (P2: active lists
-     with a provable can-close bound, contact loops over the live set). (c) A4 resumes once the
-     parallel framework exists (P3) and A5 once P2 is in, in the order of 9.1. (d) DESIGN.md
-     L546, L590 and L598 as in 9.4, with T21 added to M3's definition of done.
+   - Proposal: (a) the parallel and SIMD foundation in M3: the executor and its protocol, the
+     parallel cluster step (S1, then S2), the worker pools for the plugin and the renderer,
+     the SIMD layer with its Level-0 changes; M11 keeps the rest (9.3). (b) The serial path
+     first (P2: the solver's scans over the live set, resting hammers skipped, every contact's
+     compression still integrated every sample, with a provable can-close bound shared with
+     A6). (c) A6 reviewed and merged before P1, so the parallel step is written once over the
+     sub-stepped cluster. (d) A4 resumes once the parallel framework exists (P3) and A5 once
+     P2 is in, in the order of 9.1. (e) DESIGN.md L546, L590 and L598 as in 9.4, with T21 added
+     to M3's definition of done; L546 loses its kit sentence ("the kit may split drums across
+     threads with the kit air lagged one block"), whose block lag would depend on the block
+     size: the kit's threading is decided in M7 under this ADR's standard, and L146's rule for
+     cross-cluster terms stays as it is.
    - Decision: approve, or reorder (for example A4 and A5 first on the serial step, threads
-     after).
+     after; or A6 rebased onto the parallel step after P4).
    - Why it matters: it amends a settled decision ("the piano runs single-threaded") and
-     ADR-0002's plan. Building A5 on the old loops would put 9.8 µs of idle serial work and an
-     $O(C^2)$ contact scan into the piano (an 8-key ff chord at 8.5 times its deadline), and
-     re-ordering strings after A5 would re-baseline its digests.
+     ADR-0002's plan. Building A5 on the old loops would put about 7 µs of removable serial
+     work and an $O(C^2)$ contact scan into the piano (an 8-key ff chord at 8.5 times its
+     deadline); ordering strings by row after A5 would move only its audited digests, not its
+     renders. Merging A6 after P3 would mean a hard merge of `Cluster::step`. Removing the kit
+     sentence avoids re-affirming a lagged coupling that your rule of 2026-12-06 may reject.
 
-3. **One system call on the audio thread (DESIGN.md L541; CLAUDE.md "Audio path").**
+3. **One system call on the audio thread per block (DESIGN.md L541; CLAUDE.md "Audio path").**
    - Proposal: once per block, and only if a worker is parked, the audio thread wakes the
-     parked workers with one non-blocking call, from one reviewed function outside the
-     per-sample loop, through one annotated `-Wfunction-effects` escape; a test counts system
-     calls (none per sample, at most one per block). The text of 9.4.
-   - Decision: grant the exception, or keep the rule and accept the alternatives' costs.
+     parked workers with one call (the C++ atomic `notify_all`: one `__ulock_wake`,
+     `WakeByAddressAll` or `FUTEX_WAKE`), from one reviewed function outside the per-sample
+     loop, the one annotated escape, exempted from RealtimeSanitizer by name; each worker parks
+     at most once per block. Checked per thread: none in a per-sample region, at most one wake
+     per block on the audio thread, at most one park per block per worker. The text of 9.4.
+   - Decision: grant the exception, keep the rule and accept the alternatives' costs, or
+     measure the sentinel first.
    - Why it matters: real-time workers must block every block or macOS demotes them (3.7), and
-     blocked workers must be woken. The alternatives: self-timed workers (no system call;
-     15-73% of blocks missed with 25% callback jitter) or no parking (rejected). It costs
-     0.8-3.8 µs per block with 3 workers, depending on load. CLAUDE.md is your file; the
-     matching text is in 9.4.
+     blocked workers must be woken. The wake costs 0.8-3.8 µs per block with 3 workers at the
+     median depending on load, with tails of p99 5.8-12.5 µs and max 9.3-16.0 µs at load
+     2.6-3.0. The alternatives: self-timed workers (no system call; 15-73% of blocks missed
+     with 25% callback jitter); a sentinel, one self-timed worker that wakes the others, so the
+     audio thread makes no system call (not measured: it inherits the self-timed worker's
+     sensitivity to jitter for one thread instead of all); or no parking (rejected). CLAUDE.md
+     is your file; the matching text is in 9.4.
 
 4. **Budgets (DESIGN.md L529-537; ADR-0002 Q2(c)).**
    - Proposal: each piano scenario gets two numbers on the reference machine at 48 kHz and
-     128-sample blocks with the default thread count: the worst block's wall time as a share
+     128-sample blocks with the default thread policy: the worst block's wall time as a share
      of the period, and the total CPU over all threads, spinning included, in cores. Values
      from A8, as Q2(c) decided.
    - Decision: the form, or another (for example a deadline only).
@@ -1450,51 +1988,80 @@ approving this ADR.
 
 5. **Threads in the plugin: defaults and control.**
    - Proposal: a global preference, not saved with presets or projects (the sound does not
-     depend on it): Off, Auto, or 2-8 threads. Auto = the cores of one performance cluster (4 on
-     the M2 Pro, the audio thread included), capped by the host's workgroup and by a budget
-     shared across PM instances in the process, lowered automatically when blocks run late.
-     Windows: MMCSS "Pro Audio", Auto capped at 2 until measured on Windows hardware (M11).
-   - Decision: approve, or choose other defaults (for example Off by default, as Diva and
-     Kontakt ship).
+     depend on it): Off, Auto, or 2-8 threads. Auto uses threads on demand: per block, the
+     smallest participant count whose predicted work fits a target share of the period, so
+     light blocks run on the audio thread alone, with no wake and no spinning; at most the cores
+     of one performance cluster (4 on the M2 Pro, the audio thread included), one performance
+     core left to the host, capped by the workgroup's recommended width and by a budget shared
+     across PM instances; lowered when workers are absent or late, never because the work is
+     heavy. Workers are created at prepare; lowering the preference applies at the next block,
+     raising it beyond the created count at the host's next re-prepare. macOS: Auto by default.
+     Windows: Off by default until measured on Windows hardware (M11); when on, one
+     process-wide pool with 2 MMCSS registrations.
+   - Decision: approve; or Off by default everywhere (the conservative choice, as Diva and
+     Kontakt ship); or other defaults.
    - Why it matters: one PM Piano on one Live track gets one Live thread, and the typical scene
-     alone misses every 128-sample block on one thread (3.7). u-he Diva ships its multicore
-     option off on Apple silicon and Kontakt its plug-in multiprocessing off, because workers
-     on efficiency cores or fighting the host's pool made things worse; Pianoteq's manual
-     says to enable it. The workgroup removed the efficiency-core failure on macOS in every
-     measured run (0 of 286).
+     alone misses every 128-sample block on one thread (3.7), so Off means PM Piano cannot play
+     typical scenes at 128 samples. Auto's costs: at 4 threads the typical scene used about
+     1.8 cores for 1.06 cores of work, and workers spin through each serial contact solve; the
+     workgroup's recommended width ignores the host's own threads, which Live joins to the same
+     workgroup, so caps do not prevent oversubscription; PM measures only its own blocks and
+     cannot see the delay its workers cause the host's other tracks under the same deadline.
+     On demand, those costs are paid only by heavy blocks. u-he Diva ships its multicore option
+     off on Apple silicon and Kontakt its plug-in multiprocessing off, because workers on
+     efficiency cores or fighting the host's pool made things worse; Pianoteq's manual says to
+     enable it. The workgroup removed the efficiency-core failure on macOS in every measured
+     run (0 of 294). A9's dense Live set (2-4 PM instances among CPU-heavy tracks, Off against
+     Auto) measures the rest.
 
 6. **macOS: VST3 and the deployment target.**
-   - Proposal: (a) VST3 on macOS uses a private work interval that the workers join (5.6),
-     because the host's workgroup is not available to VST3; the AU remains the recommended
-     format in Live on macOS. (b) A minimum macOS of 14.4 for `os_sync`, with Mach semaphores as
-     the fallback if you want older systems.
+   - Proposal: (a) VST3 on macOS uses a private work interval that the workers join and that
+     the lowest-index worker present at the block's start drives (5.6), because the host's
+     workgroup is not
+     available to VST3; the AU remains the recommended format in Live on macOS; settled after
+     A9 checks placement in Live. (b) A minimum macOS of 11, where workgroups and libc++'s
+     atomic wait exist.
    - Decision: (a) the private interval, real-time threads without any workgroup (17% of runs
-     on efficiency cores, measured), or VST3 single-threaded on macOS; (b) a minimum version.
-   - Why it matters: the private interval is an undocumented use of Apple's API that measured
-     as well as the host's workgroup; Apple may change its behaviour. The minimum version
-     decides which Macs can load the plugin.
+     on efficiency cores under load, measured), or VST3 single-threaded on macOS; (b) macOS 11,
+     or older systems without workgroups (threads off there).
+   - Why it matters: on the cluster step the private interval ran as fast as the workers in the
+     master's interval (9.21 against 9.20 µs median, 4 interleaved rounds, load 5.0-5.6), kept
+     the workers in the master's cluster and off efficiency cores in every run, and its start
+     and finish never failed; with synthetic tasks and 4 jobs per block it was 5-12% slower
+     with the hybrid wake (load 19-24). It is an undocumented use of Apple's API, and the
+     audio thread stays outside it. The minimum version decides which Macs can load the
+     plugin.
 
 7. **The row identity for the board's load (S3; Level 1; amends ADR-0001 3.4).**
    - Proposal: once S2 is measured on a quiet machine, compute the board's row efforts as
      $e_{J,h} - (Z_H\Delta + R_{0,H} + \hat Ge_S)_h$ in the serial and parallel steps alike,
      if the gain holds (measured under load: −1.2 µs per sample at one thread, −0.5 to −1 µs at
-     2-3), re-baselining the digests.
+     2-3, none confirmed at 4-8), re-baselining the digests.
    - Decision: adopt, or keep the sum of reactions.
    - Why it matters: it removes one synchronization and 0.86 µs of reaction sums, and lets the
-     board start right after the host solve. Results move by up to $8.5\cdot10^{-15}$ of the scale
-     (double), and ADR-0001 3.4's "lossless by construction" becomes "lossless to rounding"
-     (T3 unaffected), a change to how a junction is computed, on which CLAUDE.md asks first.
+     board start right after the host solve. On contact scenes, in double, the output moves by
+     up to $1.7\cdot10^{-13}$ of its peak and the contact forces by up to $1.0\cdot10^{-10}$ N of
+     65.6 N ($9.8\cdot10^{-11}$ relative), with the Newton's iteration counts unchanged in these
+     runs; in float nothing moved in these runs, which is not guaranteed (2.1). ADR-0001 3.4's
+     "lossless by construction" becomes "lossless to rounding" (T3 unaffected), a change to how
+     a junction is computed, on which CLAUDE.md asks first.
 
 8. **SIMD layouts that change a summation order (Level 1).**
-   - Proposal: (a) strings across lanes in blocks (6.4), with two accumulators per string,
-     after the Level-0 changes of 6.3 and measured in place; (b) the radiation in eight
-     partial sums (6.5).
+   - Proposal: (a) strings across lanes in blocks (6.4), with two accumulators per string and
+     groups inside rows (or segments, if P4 chooses segments), after the Level-0 changes of 6.3
+     and measured in place; (b) the radiation in eight partial sums (6.5).
    - Decision: yes or no to each.
-   - Why it matters: (a) the string kernel measured 31-34% faster (alone; 17% of it is
-     available bit-identically through 6.3), full width on AVX2 and AVX-512, and results
-     independent of the vector width; it changes the canonical summation order (digests once)
-     and the layout's per-bank reference. (b) −0.37 µs per sample; float output unchanged in
-     400 000 samples; the double sums move by up to $6.4\cdot10^{-11}$ relative.
+   - Why it matters: (a) with groups inside rows, as row ownership requires, the string kernel
+     measured 26% faster than today and 12-13.5% faster than the bit-identical block layout
+     (15% with groups inside segments; 18-19% across all strings, which row ownership does not
+     allow), single-threaded and alone; groups of 8 inside rows pad 24%, so AVX2 gains nothing
+     there. Results become independent of the vector width. It changes the canonical summation
+     order (digests once) and the layout's per-bank reference; on contact scenes the float
+     build's output moves by up to $10^{-5}$ of its peak and its contact forces by up to
+     $6.7\cdot10^{-3}$ relative, the double build's by $6.9\cdot10^{-14}$ and $4.1\cdot10^{-11}$,
+     with Newton iterations unchanged. (b) −0.37 µs per sample; output only, so no contact sees
+     it; float output unchanged in 400 000 samples; the double sums move by up to
+     $6.4\cdot10^{-11}$ relative.
 
 9. **x86 builds.**
    - Proposal: (a) x86-64-v3 (AVX2 and FMA) as the floor of shipped x86 builds, with no runtime
@@ -1502,10 +2069,12 @@ approving this ADR.
      MSVC fuse like GCC and the macOS SDK.
    - Decision: yes or no to each.
    - Why it matters: (a) x86 machines without AVX2 and FMA could not run the x86 build, but
-     runtime dispatch would make renders depend on the machine; the x86 conclusions are from
-     inspected code, not runs, and whether CI's x86_64 tests under Rosetta can run a v3 build
-     is to be checked. (b) Today the same source rounds differently by compiler on x86; the
-     change moves those compilers' results once and makes every FMA target agree.
+     runtime dispatch would make renders depend on the machine; raising the floor turns
+     `FP_FAST_FMA` on for GCC and the macOS SDK, which changes their x86 results once; the x86
+     conclusions are from inspected code, not runs, and whether CI's x86_64 tests under
+     Rosetta can run a v3 build is to be checked. (b) Today the same source rounds differently
+     by compiler on x86; the change moves clang's and MSVC's results once and makes every FMA
+     target agree.
 
 10. **The contact solve's linear algebra (Level 1; amends ADR-0001 5.4).**
     - Proposal: after A5 measures `BM_PianoChordFF` on the parallel step, use the bordered step
@@ -1515,24 +2084,67 @@ approving this ADR.
       you first.
     - Why it matters: ff chords are bound by this serial solve (section 10). For 20-30-key
       chords the dense LU costs 12-50 µs per linear step and the bordered step 1.9-6.6 µs
-      (measured); at 10 keys they are about equal. It agrees with the dense LU to rounding
-      ($\le 2.2\cdot10^{-14}$ of the step), so contact results change at rounding level.
+      (measured); at 10 keys they are about equal. The step itself agrees with the dense LU to
+      rounding, but the Newton stops on a $10^{-9}$ tolerance: emulated on the 8-key chord, a
+      step changed at that level moved the converged forces by up to $5.9\cdot10^{-11}$
+      relative and the double output by $8\cdot10^{-14}$ of its peak, and added 50-127
+      iterations to 98 937 (no failure, no fallback); in float the output did not move.
+
+11. **An idle contact's compression: integrated or resynced (Level 1; amends ADR-0001 5.4).**
+    - Proposal: no. Keep integrating every contact's compression every sample (4.4), with the
+      reused start flows: about 2.4 µs per sample single-threaded on the proxy, about 0.6 µs at
+      4 participants as per-contact items.
+    - Decision: keep the integration, or resync the compression of a contact whose hammer is at
+      rest from the string point's displacement at the throw and stop integrating it in
+      between.
+    - Why it matters: the modal and boundary displacements follow the trapezoidal rule of their
+      velocities, so in exact arithmetic the displacement at the strike point equals the
+      integrated compression and the resync is the same equation; in floating point it differs
+      at the float or double rounding of the displacement, and the contact solve then moves its
+      forces within its tolerance, as in Q7 and Q10. It would save the idle tails' cost at the
+      price of a Level-1 change to ADR-0001 5.4's definition of the compression.
 
 **Unresolved, needing no decision from you** (each closed at the step named):
 
-- Every multi-thread number on a quiet machine, and the cause of the low per-thread
-  efficiency (P1).
-- S1 against S2, and the static gang against affinity-first claiming: performance only, both
-  Level 0 (P4).
-- The conservative can-close bound's exact form (P2), shared with ADR-0002 6.6.
-- Whether the AU receives Live's workgroup, and how the VST3's private interval behaves in
-  Live (A9).
+- Every multi-thread number on a quiet machine, and which harness's per-thread efficiency
+  holds (P1).
+- S1 against S2, static against affinity-first claiming, row against segment ownership, the
+  idle tails on row owners against the solver, and split law evaluations: performance only,
+  all Level 0 (P4).
+- The conservative can-close bound's exact form for host-rate keys (P2), shared with A6.
+- Whether the AU receives Live's workgroup, and where the VST3's private interval places the
+  workers in Live (A9).
 - In-place gains of the SIMD changes (P5).
-- Windows behaviour on real hardware (M11); the M7 compile with the new code (CI).
+- Windows behaviour on real hardware (M11); the M7 compile with the new code and its
+  `FP_FAST_FMA` (CI).
+- Which macOS CI compiler runs `-Wfunction-effects` (P6).
 - The evidence lives in `artifacts/m3-parallel/`, which git ignores, so it exists only on the
   machine that ran it. Proposal: the harnesses that tests and benchmarks will reuse (the phase
-  probes, the thread-count sweep, the system-call counter) move into `bench/` and `tests/`
-  when their steps are built.
+  probes, the thread-count sweep, the serial emulation of S2's order, the system-call checks)
+  move into `bench/` and `tests/` when their steps are built.
+
+---
+
+## 14. Review record
+
+The draft (51ac0ad) was reviewed through two lenses; every blocker, major and minor issue is
+applied above, with two differences of form:
+
+- **The interleaving executor.** The review suggested participants as step functions on one
+  OS thread. Writing the job as resumable step functions would constrain the production
+  code, so the test policy runs participants as threads that hold a token one at a time and
+  hand it over at every synchronization point in an order drawn from a seed (5.3, 7.4): the
+  same interleavings, no oversubscription, the same job code.
+- **Off by default.** Q5 presents Off as the conservative option, with Auto's costs, as the
+  review asked, but still proposes Auto, now on demand (5.5): with Off the typical scene
+  misses every 128-sample block on one thread.
+
+The review's serial checks were re-run from a separate build with the same results, and
+every claim this revision added or changed was checked before it went in
+(`apply-review/README.txt`): the facts the amended P2 rests on, external efforts in S2's
+order, the Level-1 options on contact scenes, padding and kernel gains with groups inside
+rows and segments, the estimates of 3.5 and 10, and S1 with the workers in a private
+interval.
 
 ---
 
@@ -1540,14 +2152,14 @@ approving this ADR.
 
 All paths are relative to `artifacts/m3-parallel/`. C++ probes and prototypes were built with
 Apple clang 21 (`-O3 -DNDEBUG -ffp-contract=off`) against exported trees of the commits named
-in the header, the RealtimeSanitizer builds with Homebrew clang 23.1.6; Python ran as
-`uv run python`.
+in the header, the RealtimeSanitizer and ThreadSanitizer builds with Homebrew clang 23.1.6;
+Python ran as `uv run python` or `python3`.
 
 | Section | Files |
 | --- | --- |
-| 2.2, 2.4 | `threads/out/identity_*_strong.txt`, `fpcr_check.txt`; `math/outputs/H_check*`, `ENV.txt`; `host/data/bitid_test_run2.txt`, `host/src/executor_proto/` |
-| 3.2-3.5 | `profile/INDEX.txt`, `phase_table.txt`, `phase_runs_clean.json`, `amdahl_final.txt`, `balance_typical.txt`, `rows_typical.txt`, `profiles/`, `bench_rounds1/summary.txt`, `bench_control_rate.txt`, `block_runs.txt`, `scaling_runs*.txt`, `harness/`, `scripts/` |
-| 3.6 | `threads/src/cluster_step_par.diff`, `cluster_par2_block.hpp`, `threads/out/tput_v2_table.txt`, `parts_balance.txt`, `size_scaling_table.txt`, `profile_2.txt`; `math/proto/par_proto.cpp`, `math/outputs/H_time_*` |
-| 3.7, 5 | `threads/out/latency_matrix_table.txt`, `latency_long_block.txt`, `block_table.txt`, `block_timed_table.txt`, `wake_cost.txt`, `failsafe_T2_rtwg.txt`, `block_priority_B1024.txt`, `oversub_table.txt`, `rtsan_*.txt`, `disasm_calls.txt`, `threads/MACHINE.txt`; `math/outputs/H_sync*.txt`; `host/data/summary_all.txt`, `ecore_runs.txt`, `gang_compare_summary.txt`, `jobs_per_block_summary.txt`, `falseshare.txt`, `rtsan_probe_results.txt`, `juce_evidence.txt`, `sdk_live_env_evidence.txt`, `sources.txt`, `host/src/` |
-| 4.1-4.10 | `math/outputs/contact_bench.out`, `contact_schur.out`, `multisample.out`, `balance.out`, `H_pipe.txt`; `math/proto/contact_bench.cpp`, `contact_schur.py`, `multisample.py`, `balance.py`, `contact_data.txt` |
-| 6 | `simd/MANIFEST.txt`, `simd/results/` (`LOADS.txt`, `peak.txt`, `seg_bench_*`, `across_*`, `aosoa_*`, `board_*`, `radiate_r1.txt`, `perstring_r2.txt`, `padding.txt`, `ref1/`, `neonab1/`), `simd/prototypes/`, `simd/asm/`, `simd/x86/`, `simd/libs/`, `simd/profile/sample_typical.txt` |
+| 2.1, 2.2, 2.4 | `threads/out/identity_*_strong.txt`, `fpcr_check.txt`; `math/outputs/H_check*`, `ENV.txt`; `host/data/bitid_test_run2.txt`, `host/src/executor_proto/`; `review-correctness/out/`; `apply-review/out/level1.txt`, `s3contact.txt`, `s3scene.txt`, `s2ext.txt`, `p2skip.txt` |
+| 3.2-3.5 | `profile/INDEX.txt`, `phase_table.txt`, `phase_runs_clean.json`, `amdahl_final.txt`, `balance_typical.txt`, `rows_typical.txt`, `profiles/`, `bench_rounds1/summary.txt`, `bench_control_rate.txt`, `block_runs.txt`, `scaling_runs*.txt`, `harness/`, `scripts/`; `apply-review/out/estimates.txt`, `src/estimates.py`; A6: `m3/substep`'s PROGRESS.md |
+| 3.6 | `threads/src/cluster_step_par.diff`, `cluster_par2_block.hpp`, `threads/out/tput_v2_table.txt`, `parts_balance.txt`, `size_scaling_table.txt`, `profile_2.txt`; `math/proto/par_proto.cpp`, `math/outputs/H_time_*`; `review-correctness/src/`, `out/s2emu_sweep*.txt`; `apply-review/out/s2emu_detuned.txt`, `s2ext.txt`; `review-rt/tsan/` |
+| 3.7, 5 | `threads/out/latency_matrix_table.txt`, `latency_long_block.txt`, `block_table.txt`, `block_timed_table.txt`, `wake_cost.txt`, `failsafe_T2_rtwg.txt`, `block_priority_B1024.txt`, `oversub_table.txt`, `rtsan_*.txt`, `disasm_calls.txt`, `threads/MACHINE.txt`; `math/outputs/H_sync*.txt`; `host/data/summary_all.txt`, `ecore_runs.txt`, `gang_compare_summary.txt`, `jobs_per_block_summary.txt`, `falseshare.txt`, `rtsan_probe_results.txt`, `juce_evidence.txt`, `sdk_live_env_evidence.txt`, `sources.txt`, `host/src/`; `review-rt/README.txt`, `rtsan_clang23_macos_interceptors.txt`; `apply-review/out/split_interval.txt`, `src/threads/` |
+| 4.1-4.10 | `math/outputs/contact_bench.out`, `contact_schur.out`, `multisample.out`, `balance.out`, `H_pipe.txt`; `math/proto/contact_bench.cpp`, `contact_schur.py`, `multisample.py`, `balance.py`, `contact_data.txt`; `apply-review/out/p2keep.txt`, `p2skip.txt`, `s2ext.txt` |
+| 6 | `simd/MANIFEST.txt`, `simd/results/` (`LOADS.txt`, `peak.txt`, `seg_bench_*`, `across_*`, `aosoa_*`, `board_*`, `radiate_r1.txt`, `perstring_r2.txt`, `padding.txt`, `ref1/`, `neonab1/`), `simd/prototypes/`, `simd/asm/`, `simd/x86/`, `simd/libs/`, `simd/profile/sample_typical.txt`; `apply-review/out/padding_rows.txt`, `across_rows.txt`, `level1.txt` |
