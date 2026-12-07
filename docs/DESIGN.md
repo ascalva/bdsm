@@ -74,7 +74,7 @@ One modal physics engine (`pm`) drives three instrument assemblies and an effect
 | Runtime structure | JSON scene graph, compiled off the audio thread into a flat execution plan, swapped in atomically |
 | Languages | Core: C++20 with no dependencies and no JUCE. Tools: Python 3.12 through pybind11 |
 | Plugin framework | JUCE 9 through CMake (9.0.6 at M3), under its AGPLv3 option: VST3, AU, Standalone. CLAP later |
-| Precision | double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option (decided 2026-12-07, ADR-0003) |
+| Precision | double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency (decided 2026-12-07, ADR-0003) |
 | Units | SI everywhere inside the core |
 
 ## Engine architecture
@@ -520,7 +520,7 @@ Python does the slow physics once, offline, and writes tables the C++ core loads
 
 **Formats**
 
-- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; float32 arrays) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
+- Mode tables: `.pmt` binary (magic, version, counts, physical units independent of sample rate; float64 arrays) with a JSON sidecar. Content-hashed. Small tables are committed; large ones are generated in CI and cached.
 - Scenes and presets: JSON validated by JSON Schema, referencing tables by hash.
 - Determinism: seeded RNG per instance; renders are bit-identical on the same platform (architecture, OS math library version, compiler and flags), for any thread count and any block size (ADR-0003).
 
@@ -631,7 +631,7 @@ pm-engine/
 
 - C++20, clang-format with the repo config, clang-tidy, namespace `pm`.
 - SI units with suffixes in names: `freq_hz`, `tension_n`, `mass_kg`, `pos_m`.
-- double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option.
+- double in the audio path and for coefficient math and tests; a float configuration is kept compiling and tested as a non-default option; the Cortex-M7 build's precision is chosen for that target when it is measured, double preferred for consistency.
 - No virtual calls or `std::function` in per-sample loops; dispatch is resolved when the plan compiles.
 - No exceptions or RTTI in the core; plan compilation returns status values.
 - Every resonator, exciter and junction ships with energy or power reporting, unit tests and a benchmark.
@@ -721,7 +721,7 @@ docs/adr/NNNN-title.md that I approve.
 
 ## Core rules (core/)
 - C++20, no dependencies, no JUCE, no exceptions or RTTI, no allocation after plan compile.
-- Audio path: no locks, syscalls, logging or I/O. Mark process functions [[clang::nonblocking]].
+- Audio path: no locks, syscalls, logging or I/O, except the one per-block worker wake on the audio thread and the workers' one park per block, of ADR-0003. Mark process functions [[clang::nonblocking]].
 - SI units with suffixes (freq_hz, mass_kg). double in the audio path and for coefficients
   (decided 2026-12-07; it replaces "float in the audio path", and ADR-0003 carries the DESIGN.md text).
 - Store mode state as physical (q, q_dot), never as direct-form filter memories.

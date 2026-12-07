@@ -35,9 +35,9 @@ records the answers.
 | Plugin framework | JUCE 9.0.6 instead of DESIGN.md's JUCE 8 (released 2026-11-19, same dual license; JUCE 8 now gets security releases only). ADR-0002 8.1 amends DESIGN.md |
 
 **Status: ADR-0003 accepted on 2026-12-07, and DESIGN.md amended with its text** (its 9.4,
-every row but the budget table's, whose text is still to be written, and L523's, which waits
-for your choice; the other four precision rows' wording waits for your OK, including whether
-L77 and L633, as applied, make the Cortex-M7 build double too; see the entry below). ADR-0002
+every row but the budget table's, whose text is still to be written; the five precision rows
+and CLAUDE.md's "Audio path" text settled with your OK of 2026-12-07, the Cortex-M7's
+precision chosen when it is measured and L523 "float64 arrays"; see the entry below). ADR-0002
 was accepted on 2026-12-05 (its section 11 has the answers; question 4
 makes T9's damped half "at least 20 dB below the held-C3 run", amending DESIGN.md L568). Built and merged: the contiguous-mode layout, the control
 layer, the engine facade and PM Piano, the floating-point rules, the board stand-in (I5),
@@ -85,28 +85,26 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
   per-block wake and park), L544 (the SIMD layer), L545 (flush-to-zero on every thread running
   audio work), L546 (threading), L564 (T5), a new T21, L590 (M3), L598 (M11) and L642 (a
   ThreadSanitizer job) (line numbers as at bd14aaf).
-- **Waiting for you** (ADR-0003 9.4 and 13):
+- **Settled with your OK of 2026-12-07** (ADR-0003 9.4 and 13): "doubles could be nice for
+  consistency, but I'm also ok with per target until measured, and float64 is a goos
+  consistent format everywhere, I'll take your recommendations".
   - the five precision rows, written after your answer to question 12, so not part of the ADR
     you accepted. L77, L543, L633 and L724 restate your decision (L724 copies CLAUDE.md's
-    rule) and went into DESIGN.md with the acceptance; their wording waits for your OK. As
-    applied, L77 and L633 name no exception for the embedded build, so they make the
-    Cortex-M7 build double too, which your decision did not name: the precision report left
-    that target's precision a per-target choice and did not measure it (its 6), and the
-    firmware smoke instantiates `StringKey<float>` at fbf823b and on `m3/double`, whose own
-    entry (0c49039) leaves the target's precision open. Your OK either confirms the M7 in
-    double, as the two lines read, or keeps its precision a per-target choice, with that
-    qualifier added to L77 and L633 (ADR-0003 13). L543 and L724 need no change either way.
-    L523 (the `.pmt` tables' arrays) went in as "arrays in the audio path's precision" and
-    came out again: that ties a file format and its content hashes to the build, which your
-    decision did not settle, so DESIGN.md keeps "float32 arrays" until you choose among
-    "float64 arrays" (proposed), "float32 arrays" and the audio path's precision;
-  - the L529-536 row's text: it gives the budgets' form (two numbers per scenario, values from
-    step A8) but no text for the table, so it was not applied; until A8 the piano part of T19
-    reports against today's shares (ADR-0002 Q2(c)).
-- **CLAUDE.md** stays as fbf823b set it: the audio-path text you approved with Q3 (ADR-0003
-  9.4) is yours to apply. DESIGN.md L723, the brief's copy of that rule, is in no 9.4 row.
-  Until you apply it, CLAUDE.md's "Audio path" line and L723 say "no ... syscalls" without the
-  per-block wake that DESIGN.md L541 now allows.
+    rule) and stay as they went into DESIGN.md with the acceptance, L77 and L633 with one
+    clause added. As first applied, those two named no exception for the embedded build, so
+    they made the Cortex-M7 build double too, which your decision did not name (the precision
+    report left that target's precision a per-target choice and did not measure it, its 6).
+    Both now keep it a per-target choice: "the Cortex-M7 build's precision is chosen for that
+    target when it is measured, double preferred for consistency". L523 (the `.pmt` tables'
+    arrays) reads "float64 arrays": one format and one content hash per table in every build.
+    (Line numbers as at bd14aaf: in DESIGN.md as amended, L633 is L634 and L723 is L724.)
+  - **CLAUDE.md**'s "Audio path" line takes the text you approved with Q3 (ADR-0003 9.4), and
+    so does DESIGN.md L723, the brief's copy of that rule: "no locks, syscalls, logging or
+    I/O, except the one per-block worker wake on the audio thread and the workers' one park per
+    block, of ADR-0003". Both now allow the per-block wake that DESIGN.md L541 allows.
+- **Waiting for you** (ADR-0003 9.4 and 13): the L529-536 row's text. It gives the budgets'
+  form (two numbers per scenario, values from step A8) but no text for the table, so it was
+  not applied; until A8 the piano part of T19 reports against today's shares (ADR-0002 Q2(c)).
 - **The acceptance checked:** a check of the acceptance commit (2cdbcc4) raised six issues
   (1 major, 5 minor), all fixed (ADR-0003 section 14): L523's text taken out of DESIGN.md
   again; the precision rows' wording marked as waiting for your OK; CLAUDE.md's "Audio path"
@@ -118,8 +116,8 @@ the physics roadmap's 13 requirements on the executor. Questions 1-11 were answe
   float configuration, dropping what the ADR you accepted said since the joint review's fourth
   round: that the embedded build's precision is a per-target choice. That wording is back
   (2.1 and its Reference row, 6.2, risk 20, 15.2-15.3 item 8), L77's and L633's reach to the
-  Cortex-M7 is put to you (above), and section 14's record of the acceptance names what the
-  two checks found it did beyond your decision.
+  Cortex-M7 was put to you (settled above), and section 14's record of the acceptance names
+  what the two checks found it did beyond your decision.
 - **Next:** the switch to double on `m3/double` (the default build and presets in double, the
   float configuration kept compiling and tested as a non-default option, the benchmark baseline
   re-measured in double), landing before P1; A6's integration and review, then P1 (the
@@ -3011,6 +3009,15 @@ below.
       compiling and tested as a non-default option. The benchmark baseline is re-measured in
       double, and the string kernels are written for double in ADR-0003's SIMD layer. A6's
       float-tolerance options are moot: in double its contacts converge with no failures.
+    - **Decided (2026-12-07): the Cortex-M7 and the `.pmt` tables** (ADR-0003 9.4 and 13).
+      The user: "doubles could be nice for consistency, but I'm also ok with per target until
+      measured, and float64 is a goos consistent format everywhere, I'll take your
+      recommendations". The Cortex-M7 build's precision is chosen for that target when it is
+      measured (open question 17), double preferred for consistency; DESIGN.md L77 and L633
+      say so. The `.pmt` mode tables store float64 arrays (L523): one format and one content
+      hash per table in every build, the float configuration reading the same files, and no
+      float32 values reaching the double path's coupling weights. The DESIGN.md lines named
+      above carry ADR-0003 9.4's text as approved.
 
 ---
 
