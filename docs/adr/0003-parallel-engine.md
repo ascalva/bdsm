@@ -26,7 +26,11 @@
   requirement 9), all fixed (section 14): requirement 9 no longer states the morph's state
   convention, which is the roadmap's open Q16(b); working sets and the L2 are given in MiB, as
   the evidence files count them, and weights and bandwidths in decimal MB and GB/s; the double
-  board is 12.9 MiB bare and 13.3 MiB with bound A's table. What remains: Q12 only. Answering
+  board is 12.9 MiB bare and 13.3 MiB with bound A's table. A third check of those fixes found
+  2 more here (both minor), both fixed (section 14): the strings' stream, a core's share of it
+  and the L1 are binary sizes, now in KiB (765, 191 and 128 KiB), KB being decimal here; and
+  15.1 says once which of the roadmap's revisions re-cited this ADR in 8.9 (7, 8, 11 and 12)
+  and, apart from that, what each changed there. What remains: Q12 only. Answering
   it accepts the ADR, and with it the gate's measurement rule, which is this ADR's proposal for
   carrying out your condition, but not the roadmap's Q16(b). Nothing here is built.
 - Date: 2026-12-06; updated 2026-12-07
@@ -111,18 +115,20 @@
   roadmap of section 15; its last check, `review-adversarial-r4/FINAL_CHECK.json`, left 1
   major and 8 minor issues, mostly its cost tables against the full board's evidence, which
   the roadmap's revision 5 answered (now `artifacts/physics-roadmap/physics-roadmap_v5.md`);
-  section 15 takes its requirement text and sizes from the roadmap's revision 11
-  (`artifacts/physics-roadmap/physics-roadmap.md`, 2026-12-07; its revision 10 is
-  `physics-roadmap_v10.md`, revision 9 `physics-roadmap_v9.md`, revision 8
-  `physics-roadmap_v8.md`, revision 7 `physics-roadmap_pre-r4.md` and revision 6
-  `physics-roadmap_v6.md`), whose 8.8 and 8.9 keep revision 5's sizes, computed in
-  `artifacts/physics-roadmap/fix-r4/i1_scenes.txt`, with two labels corrected in revision 7 (a
-  bass string's cost by model and the per-string working set by table: requirements 4 and 7)
-  and the working sets' unit in revision 11 (MiB, as the evidence files count them; requirement
-  7). In 8.9 revision 8 changed only requirement 8's note on the precision study, revision 9
-  only requirement 9 (a morph's parametric work and its projection's truncation, booked apart;
-  the roadmap's 8.7), revision 10 nothing, and revision 11 only requirement 7's unit and its
-  introduction's citation of this ADR (now at this revision, as its section 8's). The
+  section 15 takes its requirement text and sizes from the roadmap's revision 12
+  (`artifacts/physics-roadmap/physics-roadmap.md`, 2026-12-07; its revision 11 is
+  `physics-roadmap_v11.md`, revision 10 `physics-roadmap_v10.md`, revision 9
+  `physics-roadmap_v9.md`, revision 8 `physics-roadmap_v8.md`, revision 7
+  `physics-roadmap_pre-r4.md` and revision 6 `physics-roadmap_v6.md`), whose 8.8 and 8.9 keep
+  revision 5's sizes, computed in `artifacts/physics-roadmap/fix-r4/i1_scenes.txt`, with two
+  labels corrected in revision 7 (a bass string's cost by model and the per-string working set
+  by table: requirements 4 and 7) and the working sets' unit in revision 11 (MiB, as the
+  evidence files count them; requirement 7). Revisions 7, 8, 11 and 12 each moved 8.9's
+  citation of this ADR to its head at the time (15.1). Apart from that, in 8.9 revision 7
+  changed only those two labels, revision 8 only requirement 8's note on the precision study,
+  revision 9 only requirement 9 (a morph's parametric work and its projection's truncation,
+  booked apart; the roadmap's 8.7), revision 10 nothing, revision 11 only requirement 7's
+  unit, and revision 12 nothing. The
   joint review's third round quotes two more bodies of evidence and ran nothing new:
   `joint-r3/` (`jr3_numbers.txt`: numbers derived from the files it names) and
   `artifacts/precision/` (the precision study, `precision-report.md`, and its last check,
@@ -137,13 +143,19 @@
   cpu8-11, 16 MiB of L2 per cluster), 4 efficiency cores (cpu0-3), 128-byte cache lines,
   macOS 27.0.1, Apple clang 21, `-O3 -DNDEBUG -ffp-contract=off`. At 48 kHz a sample is
   20.83 µs ("a core"), a 128-sample block 2.667 ms.
-- **Units.** A working set, each part of one and the L2 are in MiB (2^20 bytes), as the
-  evidence files count them ("MB = 2^20 bytes": `full-board/bridge/cost/out/memory.txt`,
-  `full-board/finish/out/derived.txt` 3., `artifacts/precision/cost/board/out/memory_fd.txt`);
-  one cluster's L2 is 16 MiB (16,777,216 bytes, `hw.perflevel0.l2cachesize`). Weights per
-  sample, the bytes a pass over them streams, and bandwidths are decimal, in MB and GB/s
-  (`full-board/finish/out/derived.txt` 8.; `artifacts/precision/fix1/out/board/board_tables.txt`:
-  "6335 KiB = 6.5 MB"). DESIGN.md L537's "1 MB" is DESIGN's own text.
+- **Units.** Binary sizes are written KiB (2^10 bytes) and MiB (2^20 bytes); KB, MB and GB
+  are decimal. A working set and each part of one are binary, as the evidence files count them
+  ("MB = 2^20 bytes": `full-board/bridge/cost/out/memory.txt`,
+  `full-board/finish/out/derived.txt` 3., `artifacts/precision/cost/board/out/memory_fd.txt`):
+  in MiB, and in KiB for the strings' stream, 765 KiB per sample in float (19,584 padded slots
+  × 40 bytes = 783,360 bytes, `simd/results/padding.txt`, which prints it as "765 KB"; 0.75 MiB
+  in the working sets), and for a core's share. The caches are binary too: one cluster's L2 is
+  16 MiB (16,777,216 bytes, `hw.perflevel0.l2cachesize`) and a performance core's L1 128 KiB
+  (131,072 bytes, `hw.perflevel0.l1dcachesize`). The board's weights per sample, the bytes a
+  pass over them streams, the bytes copied per sample (4.9) and bandwidths are decimal, in KB,
+  MB and GB/s (`full-board/finish/out/derived.txt` 8.;
+  `artifacts/precision/fix1/out/board/board_tables.txt`: "6335 KiB = 6.5 MB"). DESIGN.md L537's
+  "1 MB" is DESIGN's own text.
 - **Load.** Other agents built and benchmarked on the machine throughout (1-minute load from
   about 3 to 35, with spikes above 100). Single-thread phase numbers use runs at load 8 or
   below. Every multi-thread number (barriers, wakes, scaling, tails) was taken at load
@@ -681,7 +693,7 @@ partition or its schedules.
 - **full board** (ADR-0004's studies, `full-board/`; added 2026-12-07): the stand-in's modes
   up to 0.45 fs (3,433 at 48 kHz, Kirchhoff count) on today's 32 rows, with the high-band
   elements and the FDN off. Measured: the board alone on the threads study's pool at 1-8
-  participants; the board with a string-like stream over 765 KB (the strings' memory
+  participants; the board with a string-like stream over 765 KiB (the strings' memory
   traffic, 6.1); `BridgeKey` C7 with contacts and a wired cluster of 318 strings in closed
   loop (bit-identity); the cost study's board at 176 and 468 rows (per-key and per-string
   ports, pending in ADR-0004). The typical, proxy and chord scenes with the full board are
@@ -1892,7 +1904,7 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
 - **The fused three-port kernel** (95-97% of the modes) has 20 vector FP instructions,
   8 loads and 2 stores per 4 modes: an FP bound of 1.25 cycles per mode. On long segments in L1,
   clang reaches 86% of it and explicit NEON 93%.
-- **At piano scale it is bandwidth-bound:** it streams 765 KB per sample (40 B per mode) from
+- **At piano scale it is bandwidth-bound:** it streams 765 KiB per sample (40 B per mode) from
   L2 at 2.0-2.3 cycles per padded slot (about 59% of FP peak); a kernel that only loads and
   stores the same layout takes 11.0 µs against the real 12.5 µs. The 468 short segments
   (horizontal reductions, loop exits) cost about 1.5 µs and the padding to 8 slots 7%.
@@ -2029,9 +2041,9 @@ Cross-compiled and inspected, not run (`simd/x86/`):
 ### 6.7 With threads
 
 At piano scale one core's string kernel is L2-bandwidth bound. Split over 6 or more cores,
-each core's share of the 765 KB (128 KB or less) fits its 128 KB L1, which should lower the
+each core's share of the 765 KiB (128 KiB or less) fits its 128 KiB L1, which should lower the
 cost per mode from about 2.1 to about 1.4 cycles (estimate); at the default of 4 participants
-each share is about 191 KB and the kernel stays L2-bound. SIMD shrinks the parallel part,
+each share is about 191 KiB and the kernel stays L2-bound. SIMD shrinks the parallel part,
 which makes the serial board, the host and contact solves and the synchronization the limit:
 Amdahl rewards 4.4 first, then SIMD on the board and the per-string terms.
 
@@ -2041,12 +2053,13 @@ at 48 kHz on one cluster. One cluster's L2 delivers 262-272 GB/s to 4 participan
 clusters' 511-519 GB/s to 8 (`artifacts/precision/check2/out/l2bw.txt`, read with the board
 harness's own pool and work interval).
 
-- **32 rows.** At 3,433 modes and 4 participants each one's weights (110 KB) fit its 128 KB
-  L1 and 3 to 4 participants scale 3-4% short of linear. From about 9,265 modes (Mindlin's
-  count, pending in ADR-0004) the shares leave L1, but the time per mode does not grow: A at 4
-  participants takes 1.37 ns per mode at 3,433 modes, 1.15 at 9,265 and 1.09 at 19,436, moving
-  134-169 GB/s, 0.49-0.65 of one cluster's L2 (`full-board/revise/out/cost_main_48000.txt`,
-  `cost_mindlin_48000_*.txt`; `joint-r3/jr3_numbers.txt` §3).
+- **32 rows.** At 3,433 modes and 4 participants each one's weights (about 107 KiB, a quarter
+  of 439 KB) fit its 128 KiB L1 and 3 to 4 participants scale 3-4% short of linear. From about
+  9,265 modes (Mindlin's count, pending in ADR-0004) the shares leave L1, but the time per mode
+  does not grow: A at 4 participants takes 1.37 ns per mode at 3,433 modes, 1.15 at 9,265 and
+  1.09 at 19,436, moving 134-169 GB/s, 0.49-0.65 of one cluster's L2
+  (`full-board/revise/out/cost_main_48000.txt`, `cost_mindlin_48000_*.txt`;
+  `joint-r3/jr3_numbers.txt` §3).
 - **Per string at 48 kHz.** The weights are about 6.5 MB per sample
   (`full-board/finish/out/derived.txt`, 8.) and fit one cluster's 16 MiB L2 with the host and
   the strings (9.0-9.2 MiB in all). A's kernel moved them at 121 GB/s on 4 participants in the cost
@@ -2223,7 +2236,7 @@ the single-threaded cost stays reported (it is the offline and Cortex-M7 referen
 total work). Threads on demand (5.5) spend the extra CPU only in the blocks that need it.
 
 **The working-set row** (L537, "1 MB or less (fits in L2)") is not part of this replacement.
-The full board exceeds it in every form: with the strings' 765 KB, about 1.4 MiB per sample at
+The full board exceeds it in every form: with the strings' 765 KiB, about 1.4 MiB per sample at
 48 kHz on 32 rows with the Kirchhoff count, 2.5 MiB with Mindlin's; with per-string ports
 9.0 MiB on the bare stand-in and 9.1-9.2 MiB with the bridge's table
 (`full-board/finish/out/derived.txt` 3.). In a double build the weights, most of these bytes,
@@ -2404,7 +2417,7 @@ Mindlin's count, the cost study's 8,700-mode proxy scaled to the coupled 9,264 m
 per-string scenes need, over every configuration from the typical scene to the ff chord's
 contact samples, 5.9-23.6 periods with L0 and 2.9-15.3 with the Level-1 forms; with the
 residual alone on the Kirchhoff count, the typical scene takes 6.3-6.9 periods with L0 and
-3.3-4.4 with the Level-1 forms (the physics roadmap's 8.8, revision 11, whose figures are
+3.3-4.4 with the Level-1 forms (the physics roadmap's 8.8, revision 12, whose figures are
 revision 5's; `i1_scenes.txt` §1).
 During a per-string pedal ramp the tick's host update adds about 242 µs per sample at 4
 participants (`full-board/bridge/cost/out/ticks.txt`).
@@ -2875,7 +2888,7 @@ written for double. Your decision on it is pending and is not one of this ADR's 
       not use. Nothing in it changes a model, a contact law, the port or junction contract or
       the mode discretization, and every Level-1 option inside it (requirement 1's A, B, B'
       and O) stays under ADR-0004's question and the accuracy gate. Its sizes are the physics
-      roadmap's estimates (its 8.8 and 8.9: revision 5's figures, which its revisions 6 to 11
+      roadmap's estimates (its 8.8 and 8.9: revision 5's figures, which its revisions 6 to 12
       keep, revision 7 with two labels corrected and revision 11 with the working sets in MiB),
       with L0 first and the Level-1 forms that may
       follow it through the gate beside it, as 15.1 says.
@@ -3064,7 +3077,9 @@ Also in this revision, beyond the review's issues:
   study.
 - **The roadmap's revision 8** (then `physics-roadmap.md`, now `physics-roadmap_v8.md`;
   revision 7 is `physics-roadmap_pre-r4.md`) is cited where revision 7 was; in 8.9 it changed
-  only requirement 8's note on the precision study.
+  only requirement 8's note on the precision study and its introduction's citation of this ADR
+  (0d77ff0 to adc4f93). (This sentence left the citation out until the fourth round's fixes
+  were checked a third time; see the end of this section.)
 
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
@@ -3110,6 +3125,29 @@ roadmap's revision 11 against its revision 10 (`physics-roadmap_v10.md`).
 Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
 and 2 skipped.
 
+**The fourth round's fixes, checked a third time (2026-12-07).** A third check read the
+fixes again: the roadmap's revision 11, this ADR at 999a7db, ADR-0004 and the precision
+report. It raised five issues (all minor; numbered below in the order it gave them; no file
+holds them, and the roadmap's section 13 records them all). Two concern this ADR, and both are
+fixed. Nothing new was measured: the fixes re-read `simd/results/padding.txt`, the two memory
+models (`full-board/bridge/cost/py/memory.py`,
+`artifacts/precision/cost/board/src/memory_fd.py`), `joint-r3/jr3_numbers.txt` §3 and
+`hw.perflevel0.l1dcachesize`, and diffed 8.9 between each pair of the roadmap's revisions 6
+to 12.
+
+| # | Severity | Issue | Fix | Where |
+| --- | --- | --- | --- | --- |
+| 2 | minor (every document's) | The units bullet put each part of a working set in MiB, yet the strings' part stayed "765 KB", which is 765 KiB (19,584 slots × 40 bytes = 783,360 bytes, `simd/results/padding.txt`; the memory models count 765 × 1,024 bytes, 0.75 MiB), and the L1 was "128 KB" (131,072 bytes), while 6.7's "110 KB" share of the weights is decimal (a quarter of 439,424 bytes) | The units bullet: binary sizes in KiB and MiB, KB, MB and GB decimal; the strings' stream, a core's share and the L1 in KiB. 3.1, 6.1, 6.7, 8 and 15.3 item 7: 765 KiB; 6.7: shares of 128 KiB or less and about 191 KiB, the L1 128 KiB, and at 32 rows each participant's weights about 107 KiB, a quarter of 439 KB. No size changed | header, 3.1, 6.1, 6.7, 8, 15.3 item 7 |
+| 3 | minor | The header, section 14's note on the third round and 15.1 said that in 8.9 the roadmap's revision 8 changed only requirement 8's note, but it also moved its introduction's citation of this ADR from 0d77ff0 to adc4f93 (`physics-roadmap_pre-r4.md` against `physics-roadmap_v8.md`; the roadmap's section 13 says so), as revision 7 had moved it from d53ed75 to 0d77ff0; only revision 11's move was counted | 15.1 says once that revisions 7, 8, 11 and 12 each moved 8.9's citation of this ADR to its head at the time (d53ed75 to 0d77ff0, adc4f93, 999a7db and this revision; revisions 9 and 10 kept adc4f93) and, apart from that, what each changed in 8.9: revision 7 two labels, revision 8 requirement 8's note, revision 9 requirement 9, revision 10 nothing, revision 11 requirement 7's unit, revision 12 nothing. The header says the same in short; section 14's note on revision 8 names the citation too, marked as corrected | header, 14, 15.1 |
+
+Also brought in line: this ADR cites the roadmap as revision 12 at `physics-roadmap.md` and
+revision 11 at `physics-roadmap_v11.md` (header, 10, 13 (Q12), 15.1, appendix); the appendix's
+rows for the fourth round and its second check point to `physics-roadmap_v10.md` and
+`physics-roadmap_v11.md`, where revisions 10 and 11 now are. In 8.9 revision 12 changes only its
+introduction's citation of this ADR, so requirements 1-13 keep their text.
+Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
+and 2 skipped.
+
 ---
 
 ## 15. What the physics ahead requires of the parallel design (Q12)
@@ -3119,42 +3157,46 @@ keep the numbers ADR-0004 and the physics roadmap cite.
 
 ### 15.1 Where the requirements come from
 
-The physics roadmap (`artifacts/physics-roadmap/physics-roadmap.md`, revision 11 of
-2026-12-07; revision 10 is kept beside it as `physics-roadmap_v10.md`, revision 9 as
-`physics-roadmap_v9.md`, revision 8 as `physics-roadmap_v8.md`, revision 7 as
-`physics-roadmap_pre-r4.md`, and each earlier one as `physics-roadmap_vN.md`) ranks what a
-real piano does that the engine does not model yet (radiation and the air, the body, the
-strings' losses, tension modulation, longitudinal modes, the hammer and the action) and places
-each in a milestone (M4 to M10) and a future ADR. Its section 8 lists what that physics asks of
-the parallel design, and its 8.9 condenses it into the 13 requirements below, in its order.
-The requirements' text follows revision 11's 8.9 (with 8.4, 8.5 and 8.7). In 8.9 revision 11
-changed only requirement 7's unit (the working sets and the L2 in MiB, as the evidence files
-count them; no number changed) and its introduction's citation of this ADR (now this revision,
-as its section 8's introduction; revision 10 had cited adc4f93 there and 84ca03a in section 8),
-revision 10 nothing, revision 9 only requirement 9 (a morph's parametric work and its
-projection's truncation, booked apart; 8.7), and revision 8 only requirement 8's note on the
-precision study (reported; your decision pending). Revision 11's 8.7 and 7.4 give the morph's
-state convention as the roadmap's Q16(b), pending, and requirement 9 says the same (14).
-Revision 9's 8.5 also names a live re-diagonalization of the toolkit's reduced basis (the
+The physics roadmap (`artifacts/physics-roadmap/physics-roadmap.md`, revision 12 of
+2026-12-07; revision 11 is kept beside it as `physics-roadmap_v11.md`, revision 10 as
+`physics-roadmap_v10.md`, revision 9 as `physics-roadmap_v9.md`, revision 8 as
+`physics-roadmap_v8.md`, revision 7 as `physics-roadmap_pre-r4.md`, and each earlier one as
+`physics-roadmap_vN.md`) ranks what a real piano does that the engine does not model yet
+(radiation and the air, the body, the strings' losses, tension modulation, longitudinal modes,
+the hammer and the action) and places each in a milestone (M4 to M10) and a future ADR. Its
+section 8 lists what that physics asks of the parallel design, and its 8.9 condenses it into
+the 13 requirements below, in its order.
+The requirements' text follows revision 12's 8.9 (with 8.4, 8.5 and 8.7). Revisions 7, 8, 11
+and 12 each moved 8.9's introduction's citation of this ADR to this ADR's head at the time: from
+d53ed75, which revision 6 cited, to 0d77ff0 (revision 7), adc4f93 (revision 8), 999a7db
+(revision 11, which also moved section 8's introduction there from 84ca03a, so that both cite
+one commit) and this revision (revision 12); revisions 9 and 10 kept adc4f93. Apart from those
+citations, in 8.9 revision 7 corrected two labels (requirement 4's bass string by model,
+requirement 7's working set by table), revision 8 changed only requirement 8's note on the
+precision study (reported; your decision pending), revision 9 only requirement 9 (a morph's
+parametric work and its projection's truncation, booked apart; 8.7), revision 10 nothing,
+revision 11 only requirement 7's unit (the working sets and the L2 in MiB, as the evidence
+files count them; no number changed), and revision 12 nothing. Revision 11's 8.7 and 7.4 give
+the morph's state convention as the roadmap's Q16(b), pending, and requirement 9 says the same
+(14). Revision 9's 8.5 also names a live re-diagonalization of the toolkit's reduced basis (the
 roadmap's 7.4) as one more multi-tick job under requirement 6's protocol; requirement 6 needs
 no change for it. Requirements 1, 6 and 8 carry wording that revision 6 took from this ADR's
 own fixes and that revision 5 (`physics-roadmap_v5.md`) lacks: L0's completion count costed
 apart from the folds, the unclaimed protocol for multi-block units, tick jobs under 5.2's
 claims, landing windows held per block, the DESIGN.md L283 exception and double accumulation
-as a Level-1 change. Revision 7
-corrected two labels: requirement 4's bass string by model, requirement 7's working set by
-table. The roadmap's own question on them, its Q10 until revision 4 ("ADR-0003 takes
-these requirements now", to approve, or to keep ADR-0003 to M3's needs and amend it later), is
-Q12 here; since revision 5 the roadmap leaves it to Q12. The roadmap went through four
+as a Level-1 change. The roadmap's own question on them, its Q10 until revision 4 ("ADR-0003
+takes these requirements now", to approve, or to keep ADR-0003 to M3's needs and amend it
+later), is Q12 here; since revision 5 the roadmap leaves it to Q12. The roadmap went through four
 adversarial checks; the last (`review-adversarial-r4/FINAL_CHECK.json`) left 1 major and 8
 minor issues, mostly its per-string and M10 cost tables leaving out costs the full board's
 text states (the residual compliance, L0 at 468 rows, the glue line's in-plane modes) and the
 held strings' nonlinear work in typical playing. The roadmap's revision 5 answered them (its
 section 13) and recomposed those tables (`artifacts/physics-roadmap/fix-r4/i1_scenes.txt`,
-which reproduces the check's `review-adversarial-r4/r4_checks.txt` S1-S2). Revisions 6 to 11
+which reproduces the check's `review-adversarial-r4/r4_checks.txt` S1-S2). Revisions 6 to 12
 keep those sizes in their 8.8 and 8.9, which this section takes: revision 7 corrected two
 labels, as above, and revision 11 gives the working sets in MiB (requirement 7) and, in 8.8,
-the host matrix's 1.75 MB (decimal) as 1.67 MiB, which no requirement quotes.
+the host matrix's 1.75 MB (decimal) as 1.67 MiB, which no requirement quotes; revision 12
+changes neither.
 
 How to read the requirements:
 
@@ -3380,7 +3422,7 @@ How to read the requirements:
 - *What:* each participant's share of the per-sample working set within its core's share of
   L2, and of L1 where that matters, reported per scene; streamed output partitions exempt
   (read once per partition period); the arena sized at plan compile for all of it.
-- *Size:* per sample, for the whole scene, with the strings' 765 KB: 1.4-2.5 MiB at 48 kHz on
+- *Size:* per sample, for the whole scene, with the strings' 765 KiB: 1.4-2.5 MiB at 48 kHz on
   32 rows (Kirchhoff to Mindlin) and 4.3 MiB at M10's bare bound; with per-string ports, on
   the Kirchhoff count, 9.0 MiB on the bare stand-in and 9.1-9.2 MiB with the bridge's table
   (`full-board/finish/out/derived.txt` 3.), 19.9 MiB (Mindlin), 15.3-26.1 MiB with the
@@ -3557,7 +3599,8 @@ roadmap's appendix describe; the joint review's rounds ran nothing either (their
 | 4.1-4.10 | `math/outputs/contact_bench.out`, `contact_schur.out`, `multisample.out`, `balance.out`, `H_pipe.txt`; `math/proto/contact_bench.cpp`, `contact_schur.py`, `multisample.py`, `balance.py`, `contact_data.txt`; `apply-review/out/p2keep.txt`, `p2skip.txt`, `s2ext.txt` |
 | 6 | `simd/MANIFEST.txt`, `simd/results/` (`LOADS.txt`, `peak.txt`, `seg_bench_*`, `across_*`, `aosoa_*`, `board_*`, `radiate_r1.txt`, `perstring_r2.txt`, `padding.txt`, `ref1/`, `neonab1/`), `simd/prototypes/`, `simd/asm/`, `simd/x86/`, `simd/libs/`, `simd/profile/sample_typical.txt`; `apply-review/out/padding_rows.txt`, `across_rows.txt`, `level1.txt` |
 | 1.2, 3, 4.3, 4.4, 4.9, 6.7, 8, 10, 11 (the full board, ADR-0004) | `full-board/study/out/modes_summary.json`, `study/out/cost/engine_48000.txt`, `prof_48000.txt`; `full-board/revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_mindlin_48000_9265.txt`, `radiate.txt`, `radiate_r2.txt`, `closed_key_48000.txt`, `closed_wired_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `scenes.txt`, `ticks.txt`, `memory.txt`; `full-board/fix2/out/derived2.txt`; `full-board/finish/out/derived.txt`; `full-board/check4/FINAL_CHECK.json`; `full-board/adr0004/out/derived_adr0004.txt` (L0 at 468 rows and its scenes); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` (3.5's model with the full board); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (the per-string scenes with L0, the residual, Mindlin's scaled count and the in-plane modes); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` |
-| 15 | `artifacts/physics-roadmap/physics-roadmap.md` (revision 11: 8.1-8.9, and section 13 for what revisions 5-11 changed; revision 10 is `physics-roadmap_v10.md`, revision 9 `physics-roadmap_v9.md`, revision 8 `physics-roadmap_v8.md`, revision 7 `physics-roadmap_pre-r4.md`, revision 6 `physics-roadmap_v6.md`, revision 5 `physics-roadmap_v5.md`); `joint-r3/jr3_numbers.txt` §2 (requirement 6's `radiate` at Mindlin's counts); `artifacts/physics-roadmap/fix-r1/f5_costs.txt` §3 (a loud bass string's cost in the full and low-k models); `full-board/finish/out/derived.txt` 3. (the working set on the bare stand-in and the bridge's tables); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (§1 the per-string M3 scenes, §3 M10, §5 working sets); `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt` (S7, the landing windows); `full-board/adr0004/out/derived_adr0004.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt`; DESIGN.md L283 at bd14aaf |
+| 15 | `artifacts/physics-roadmap/physics-roadmap.md` (revision 12: 8.1-8.9, and section 13 for what revisions 5-12 changed; revision 11 is `physics-roadmap_v11.md`, revision 10 `physics-roadmap_v10.md`, revision 9 `physics-roadmap_v9.md`, revision 8 `physics-roadmap_v8.md`, revision 7 `physics-roadmap_pre-r4.md`, revision 6 `physics-roadmap_v6.md`, revision 5 `physics-roadmap_v5.md`); `joint-r3/jr3_numbers.txt` §2 (requirement 6's `radiate` at Mindlin's counts); `artifacts/physics-roadmap/fix-r1/f5_costs.txt` §3 (a loud bass string's cost in the full and low-k models); `full-board/finish/out/derived.txt` 3. (the working set on the bare stand-in and the bridge's tables); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (§1 the per-string M3 scenes, §3 M10, §5 working sets); `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt` (S7, the landing windows); `full-board/adr0004/out/derived_adr0004.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt`; DESIGN.md L283 at bd14aaf |
 | The joint review's third round (2.1, 3, 3.4, 4.6, 4.9, 6.7, 7.3, 8, 11, 13, 14) | `artifacts/m3-parallel/JOINT_REVIEW_R3.json` (the review); `joint-r3/INDEX.txt`, `jr3_numbers.py`, `jr3_numbers.txt` (§2 `radiate` at Mindlin's counts; §3 the board kernel's traffic against one cluster's L2); `apply-review/out/level1.txt`, `s3contact.txt` (2.1's table, each value's scene); `core/include/pm/junctions/contact.hpp` at bd14aaf (`elastic()`: the series switch at $10^{-4}$ of the mean compression, its $O((h/m)^4)$ truncation, `std::pow`; the Newton's log step, `std::log` and `std::exp`); `artifacts/precision/precision-report.md` (1, 2.3, 3, 4 and 5: the precision study and what double would change), `artifacts/precision/FINAL_CHECK.json` (issues 1 and 2), `artifacts/precision/check2/out/l2bw.txt` (one cluster's L2: 262-272 GB/s to 4 participants), `check2/out/board/board_tables.txt` (A in float and double); `full-board/finish/out/derived.txt` 3. and 8., `full-board/bridge/cost/out/memory.txt`, `tables.txt`; `m3/substep`'s PROGRESS.md at 2401d3d (A6's open item 3, dampers on sub-stepped keys) and PROGRESS.md at bd14aaf (your decision of 2026-12-06, physical dampers on every damped key) |
-| The joint review's fourth round (header, 1.2, 2.1, 3, 3.4, 6.7, 8, 10, 11, 13, 14, 15) | `artifacts/m3-parallel/JOINT_REVIEW_R4.json` (the review); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` (in section 8 revision 9 changed only 8.5, 8.7 and 8.9 item 9) and `physics-roadmap.md` (revision 10, which leaves 8.1-8.5, 8.7, 8.8 and 8.9 as revision 9 has them); `artifacts/precision/cost/profile/out/estimates_fd.txt` and `estimates_fd_doublex.txt` (the chord after P2 on the workgroup, no-workgroup and calibrated sets), `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double, per string 16.04 MiB on the bare stand-in and 16.45 with the bridge's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants, by sub-block sizing, with and without the string-like stream); `m3/substep`'s PROGRESS.md at 2401d3d (the three options' table: runs per contact step in float and in double); `core/include/pm/junctions/cluster.hpp` at bd14aaf (`ClusterAudit::parametric_work`, booked by a tick's commit in string order) |
-| The fourth round's fixes, checked again (header, 1.2, 3, 6.7, 8, 10, 13, 14, 15) | `artifacts/physics-roadmap/physics-roadmap.md` (revision 11) against `physics-roadmap_v10.md` (revision 10: in 8.9 revision 11 changes only requirement 7's unit and its introduction's citation; 8.7 and 7.4 give the morph's convention as Q16(b)'s, pending); `full-board/bridge/cost/out/memory.txt` and `full-board/finish/out/derived.txt` 3. ("MB = 2^20 bytes") and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, the host matrix 1.67 MiB, with the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB", "12670 KiB = 13.0 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes) |
+| The joint review's fourth round (header, 1.2, 2.1, 3, 3.4, 6.7, 8, 10, 11, 13, 14, 15) | `artifacts/m3-parallel/JOINT_REVIEW_R4.json` (the review); `artifacts/physics-roadmap/physics-roadmap_v8.md` against `physics-roadmap_v9.md` (in section 8 revision 9 changed only 8.5, 8.7 and 8.9 item 9) and `physics-roadmap_v10.md` (revision 10, which leaves 8.1-8.5, 8.7, 8.8 and 8.9 as revision 9 has them); `artifacts/precision/cost/profile/out/estimates_fd.txt` and `estimates_fd_doublex.txt` (the chord after P2 on the workgroup, no-workgroup and calibrated sets), `artifacts/precision/cost/board/out/memory_fd.txt` (the per-sample working set in float and double, per string 16.04 MiB on the bare stand-in and 16.45 with the bridge's table, both marked over one cluster's L2), `artifacts/precision/fix1/out/board/board_tables.txt` (A in double on 4 and 8 participants, by sub-block sizing, with and without the string-like stream); `m3/substep`'s PROGRESS.md at 2401d3d (the three options' table: runs per contact step in float and in double); `core/include/pm/junctions/cluster.hpp` at bd14aaf (`ClusterAudit::parametric_work`, booked by a tick's commit in string order) |
+| The fourth round's fixes, checked again (header, 1.2, 3, 6.7, 8, 10, 13, 14, 15) | `artifacts/physics-roadmap/physics-roadmap_v11.md` (revision 11) against `physics-roadmap_v10.md` (revision 10: in 8.9 revision 11 changes only requirement 7's unit and its introduction's citation; 8.7 and 7.4 give the morph's convention as Q16(b)'s, pending); `full-board/bridge/cost/out/memory.txt` and `full-board/finish/out/derived.txt` 3. ("MB = 2^20 bytes") and 8. (the weights, decimal); `artifacts/precision/cost/board/out/memory_fd.txt` ("MB = 2^20 bytes"; per string at 48 kHz the double board 12.88 MiB bare and 13.29 MiB with bound A's table, the host matrix 1.67 MiB, with the strings 16.04 and 16.45 MiB); `artifacts/precision/fix1/out/board/board_tables.txt` ("6335 KiB = 6.5 MB", "12670 KiB = 13.0 MB"); `sysctl hw.perflevel0.l2cachesize` (16,777,216 bytes) |
+| The fourth round's fixes, checked a third time (header, 3.1, 6.1, 6.7, 8, 10, 13 (Q12), 14, 15) | `simd/results/padding.txt` (19,584 slots padded to 8; "765 KB" per sample = 783,360 bytes = 765 KiB); `full-board/bridge/cost/py/memory.py` and `artifacts/precision/cost/board/src/memory_fd.py` (the strings counted as 765 × 1,024 bytes); `sysctl hw.perflevel0.l1dcachesize` (131,072 bytes); `joint-r3/jr3_numbers.txt` §3 (184 bytes per mode at 32 rows: 154 KiB per participant at 3,433 modes and 4 participants); ADR-0004 3's table (439 KB of float weights at 32 ports and 3,433 modes: about 107 KiB per participant at 4); the roadmap's 8.9 in `artifacts/physics-roadmap/physics-roadmap_v6.md` (citing d53ed75), `physics-roadmap_pre-r4.md` (0d77ff0), `physics-roadmap_v8.md`, `physics-roadmap_v9.md` and `physics-roadmap_v10.md` (adc4f93), `physics-roadmap_v11.md` (999a7db) and `physics-roadmap.md` (revision 12: this revision), each diffed against the one before |
