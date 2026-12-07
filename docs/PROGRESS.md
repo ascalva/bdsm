@@ -50,7 +50,10 @@ map), waiting for review with an ADR-0002 text amendment for your approval. Its 
 defect (another string's commit took a c set outside the hook into the fast contact matrices) is
 fixed and the five mutants it left alive are killed; its second's (a commit or prepare() made on
 the fast cluster itself pointed a damped string's step back at its own dashpot record) is fixed by
-refusing them there, and the test gap it found is closed. GitHub CI is green on all 18 jobs at
+refusing them there, and the test gap it found is closed; its third's (a state set directly on a
+fast string's bank left the damped idle path on its cached sums) is fixed, the four A6 gaps it
+listed (sync_boundaries(), known efforts, configuration calls on a held fast cluster, retunes at a
+commit) are fixed exactly, and its test gaps are closed. GitHub CI is green on all 18 jobs at
 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
@@ -67,6 +70,242 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### A6 and the dampers on sub-stepped keys, verification fixes, round 3: a state set directly, sync_boundaries(), known efforts, the held fast cluster, retunes at a commit — branch `m3/substep`, waiting for review
+
+The third verification of the dampers on sub-stepped keys, of 3a28d3b and f300111 (all four CI
+jobs passed), confirmed one defect and listed A6 gaps and test gaps. This round fixes the defect,
+fixes the four A6 gaps exactly instead of documenting them, and closes the test gaps. No protected
+contract changes: the port and junction contract, the mode discretization and the contact laws are
+untouched; no dependency. In-contract output is bit for bit f300111's (Level 0 below), so there are
+no new renders. The work is 6d1c01b (the fixes, `test_substep_contract`, the documentation) and this
+entry.
+
+- **The defect** (confirmed; reproduced by the new tests before the fix). The damped idle path caches
+  the next step's sums (fa . v + fb . q and the projections p_j, formed by the fused pass), and the
+  group refreshed them, and A6's predicate energy e_rel, only at its own commits and at
+  sync_boundaries(). A state set directly on a fast string's bank between host steps
+  (ModalBank::set_state, clear(), and so a future go_to_sleep()) left the next step on the sums of
+  the state before the change. Measured before the fix (`test_substep_contract`, lockstep with the
+  explicit fast-rate reference, the same change made to both at step 1200, dampers down, ringing):
+  - set_state of one mode: the board 4.5e-3 (G2), 4.7e-3 (C4) and 6.1e-4 (F6) of its peak from the
+    reference, the strings' states up to 2.4e-3, T3 up to 1.9e-6;
+  - clear() of a string: the board 2.6e-2, 8.8e-2 and 0.20 of its peak, T3 up to 2.6e-5;
+  - the stale e_rel (pre-existing in A6, damped or not): a hammer resting 1e-9 m below strings at
+    rest, one mode given a velocity toward it: in every scene (C4, C7; damped and undamped) an idle
+    step ended with the contact closed, the felt's potential stored with no work booked (T3 up to
+    2.4e-8; the damped C7 key's board 6.2e-2 of its peak from the reference).
+- **The fix: the bank counts its changes.** ModalBank keeps two counts that never reset: edits_,
+  every change made through its setters (set_state, set_element_state, clear() and so
+  go_to_sleep(), set_mode, set_weight, set_element, prepare(); an init counts as one), and coeffs_,
+  every set_mode, set_weight and set_element (an init counts as one too). Its step functions
+  (free_pass, apply), and so the group's runs and its in-place maps, change neither. Both sit in
+  existing padding: sizeof(ModalBank) stays 1080 bytes and no member moves. The group records the
+  bank's edit count at prepare() and at a retune's rebuild; at each step's start
+  (Cluster::substep_look) a bank whose count moved gives e_rel from its state (energy()), the cached
+  sums are dropped (the idle relation forms them from the state) and the count is recorded. The
+  verifier's patch (a group's byte as the bank's Storage::fresh) works for an arena bank, but a
+  StringLayout bank's fresh byte is the layout's (whether its precomputed free pass holds), which
+  the idle commit would then set, and a group that goes before its bank would leave the bank
+  writing through a dangling pointer at every touch(); a count needs no registration, and its
+  second count serves the retune check below. Counting setter changes rather than every touch()
+  (this round's first version) keeps the group's own steps from moving the count, so nothing has
+  to be recorded after each run or commit. Cost: one increment per setter call and one compare per
+  group string per step (benchmarks below).
+- **What a direct change means on a sub-stepped string (documented: substep.hpp,
+  Cluster::add_substep_string, sync_boundaries).** A fast string's modes are held relative to its
+  held flow vhat, which is its own boundary record's v_b: v_n + c_n vhat is the modes' velocity
+  (ADR-0002 6.2). set_state on its bank sets the state in that frame, and the next step takes it with
+  no sync. A host-rate string's modes are relative to its boundary's v_b, which differs from vhat by
+  half the last step's boundary change, so the same set_state on a K = 1 key and on the host-rate
+  key is not the same physical state (the verifier's direct2 probe: the two keys then part by
+  6.5e-6 to 3.4e-5 of the board's peak). Making it the same would mean storing the fast modes in the
+  host-rate frame between steps, an extra jump of every mode per host step and a Level 1 change of
+  the step: not made (open item 2).
+- **Gap a: sync_boundaries() on a sub-stepped key.** It set the held flow vhat (and vhat_prev, vrun)
+  to the boundary's end velocity v_b without moving the modes, a change of H_s no audit booked, and
+  re-read e_rel and dropped the cached sums whether or not anything had changed. Now it puts each
+  slow record on its host as for any string (v_b = w f_h, u_b = w x_h) and moves the held flows, and
+  the fast string's own record, by the record's change of v_b (Cluster::substep_carry): the modes are
+  carried with their boundary as a host-rate string's are (v_n + c_n vhat moves by c_n dv_b), and a
+  sync with nothing changed changes nothing of the fast side (dv_b is 0 bit for bit: the step leaves
+  v_b = w f_h, which the sync reads alike). Like every string's, u_b is re-derived from the host's
+  displacement, a rounding-level move of the integrated u_b (2.2e-14 relative on a host-rate C4,
+  4.9e-15 on its K = 2 key). prepare() keeps the held flows (its sync carries them) and puts each fast
+  record at vhat; at a key's first prepare() the carry from rest gives vhat = v_b, as before. Measured
+  before: a sync with nothing changed (in contact and ringing) moved the K = 1 key off the host-rate
+  key by 5.4e-5 to 2.1e-4 of the board's peak (G2, C4, damped or not; C7 1.5e-4), and a sync after the
+  board's state was set directly by 2.1e-4 (G2) and 9.2e-6 (C4).
+- **Gap b: known efforts on a sub-stepped string.** external_string_effort through the host (its
+  index of the string) was dropped (the group never read it), and on the fast cluster acted in the
+  first sub-step of the next run, outside the slow equation and the audit. Now both act in every
+  sub-step of the next host step, as on a host-rate string over its step (Cluster::substep_efforts):
+  at the step's start the group takes the host's row of each of its strings plus the fast cluster's
+  own row (consumed there), and the fast cluster's efforts on its rigid bodies (external_bank_effort
+  on the hammer, which had the same fault); with any nonzero the group runs its fast side that step
+  (the idle map takes no effort), each sub-step of each run reloads them, the slow equation's sum
+  takes psi_i e_i of them, and the audit books their work, the runs' (the fast cluster's ext_work)
+  plus the superposition's e dv Y_i(K). Measured before: the K = 1 key with the same efforts as the
+  host-rate key 2.6e-3 to 9.0e-3 of the board's peak; at K = 2 and 4 no step ran for an effort, T3
+  1.1e-3 (G2) and the reference 5.7e-4 of the board's peak.
+- **Gap c: a configuration call on a held fast cluster.** Any add_ call, set_string_runs or init()
+  on a group's fast cluster left it unprepared (or re-carved, for init()) while the host kept
+  stepping the group: its runs did nothing while the idle map ran on, and after an init() the idle
+  commit indexed contacts the new storage no longer held. Now, from the host's prepare() until the
+  host's init(), the fast cluster and the group are the host's (Cluster::owner_, set with
+  committed_dash_; SubstepGroup::held_): add_bank, add_string, bank_port, string_port, add_rigid,
+  add_spring_damper, add_contact, add_substep_group and add_substep_string return -1,
+  set_string_runs (it returns a Status now) and set_spring_damper invalid_argument, init()
+  invalid_argument changing nothing, and so does the group's init(); prepare() and the update service
+  refused already. The host's init() releases them (Cluster::release_groups), so a key's init(),
+  which initializes its host before its fast cluster (StringKey, BridgeKey, KeyChord), still
+  rebuilds; a fast cluster whose own prepare() fails under the host's is released as well, and a
+  host's prepare() refuses a fast cluster another host holds. The host's step checks nothing;
+  Cluster::owned_by_host() reports the state. The host's init() reads its groups to release them, so
+  they must outlive it, as they must outlive its steps (documented at add_substep_group). Measured
+  before (the calls at step 93, in contact, on a fast cluster with room for each part): 507 of 600
+  steps differed from a twin and T3 reached 9.6e-8 to 3.3e-5; the fast cluster's init() returned ok,
+  re-carving it under the stepping host.
+- **Gap d: a hook that changes more than c.** stage_string_update took a sub-stepped string with any
+  hook, and a retune (the fast string's modes, weights, psi, M_bb or K_bb) committed the new Z^(K)
+  from prepare()-time tables while the fast cluster ran the new modes. Now the commit compares the
+  string's constants with those its tables were built from (the bank's coefficient count, psi of
+  each interior port, the slow record's M_bb and K_bb; O(ports)) and on a difference **rebuilds**
+  the string's tables exactly as prepare() builds them (Cluster::substep_retune: the same code,
+  substep_tables, which prepare() now calls; the predicate's constants; e_rel at the new constants),
+  before the commit takes the dashpot (x_r, Z^(K), the host row through A2's service, the fast
+  contact matrices); a value commit (update_string_impedances) of a string retuned outside the hook
+  does the same, and the commit's parametric work books the change of stored energy. ADR-0002 6.6
+  asks for the tables at control rate on tension changes, so rebuilding is the design's choice; the
+  update fails instead (unstable, the cluster unprepared until prepare(), as any failed update) for a
+  string left unprepared by its hook, re-initialized (other mode or port counts than prepare()
+  carved for) or whose new constants prepare() refuses. A dashpot port moved outside prepare() keeps
+  its rule (lifted until prepare()). Documented at stage_string_update, add_substep_group and in
+  substep.hpp. Measured before: a K = 1 key retuned by 1% of tension at a commit left the host-rate
+  key retuned alike by 0.16 to 0.60 of the board's peak, and T3 reached 1.1e-9.
+- **The decay test** (test_substep_dampers) set each unit state and reset the board, relying on the
+  old sync's reset of the held flow; it now sets the states relative to the board at rest (v - c_n
+  vhat, the frame above). Its numbers are unchanged: T60 and pitch to every printed digit, the poles
+  against explicit sub-steps 7.36e-12 (7.36e-12 before).
+- **Tests** (`test_substep_contract`, new: 14 cases, 76,744 assertions; "before" is f300111 with
+  these tests, the new API calls (owned_by_host, set_string_runs' status) left out there):
+
+| Test | Result |
+| --- | --- |
+| A fast bank's state set directly (lockstep with the explicit reference, the change at 1200 with the dampers down; G2, C4, F6; K = 2, 4; unison 3; set_state and clear(); damped and undamped: 24 configurations) | the board within 7.7e-13 of its peak, the states 8.0e-13, T3 2.5e-15 (before, damped: up to 0.20, 2.4e-3, 2.6e-5) |
+| No closure missed after a direct change (a hammer 1e-9 m below strings at rest, a mode set toward it; C4, C7; damped and not) | no idle step closed in 8 scenes, the reference within 3.6e-15, T3 1.4e-15 (before: every scene one closed idle step, T3 up to 2.4e-8) |
+| sync_boundaries() with nothing changed (K = 1 against the host rate, synced in contact and ringing; G2, C4, C7; unison 1, 3; damped and not) | within 2.2e-13 of the board's peak after the syncs (3.9e-13 before them); a K = 2 key's held flows, e_rel and cached sums unchanged, its fast records at vhat (before: 5.4e-5 to 2.1e-4) |
+| sync_boundaries() after the board was moved directly (K = 1 against the host rate; T3 at K = 1, 2, 4, in contact and ringing) | 1.4e-13 (G2), 2.0e-14 (C4); T3 2.7e-15 (before: 2.1e-4, 9.2e-6) |
+| Known efforts, K = 1 against the host rate (string efforts through the host and the fast cluster, on the hammer, pickup and felt ports, in contact and ringing, a push of the hammer; G2, C4, F6; unison 1, 3; damped and not) | within 2.2e-13 of the board's peak, the compressions 7.1e-15 (before: 2.6e-3 to 9.0e-3) |
+| Known efforts at K = 2, 4 (T3, the explicit reference, the two entry points) | T3 2.5e-15 with the efforts' work booked; the reference 4.1e-13 (board), 1.5e-13 (states); all 100 effort steps ran; the host's and the fast cluster's entry points bit for bit (before: T3 1.1e-3, no effort step ran) |
+| A held fast cluster's configuration calls (twins, the calls at 93 in contact, the fast cluster with room for each part; G2, C4; K = 2, 4) | each refused, the fast cluster still prepared, 0 of 600 steps differ, T3 1.4e-15 (before: 507 steps differed, T3 up to 3.3e-5) |
+| init() of a held fast cluster and group; the host's init() releases them; the former fast cluster on its own (a damped host-rate key built on it and on a fresh Cluster, struck, a damper commit through its own update service) | both refused, nothing carved, the twin bit for bit; released; the former fast cluster bit for bit as the fresh one over 1500 audited steps, T3 8.4e-16 (before: its init() returned ok and 207 steps differed) |
+| A retune at a commit, K = 1 against the host rate (1% tension at a tick, in contact and ringing; G2, C4, F6; unison 1, 3; damped and not) | within 2.2e-13 of the board's peak, T3 1.7e-14 with the parametric work (before: 0.16 to 0.60, T3 1.1e-9) |
+| A retune's tables against prepare()'s (K = 2; the tension, the modes alone, K_bb alone, the hammer's port moved, psi alone, the hammer port's weights alone; damped and not) | every table, Z^(K), the predicate's constants and e_rel bit for bit; prepare() keeps the held flows; the value commit bit for bit as the hook's over 600 audited steps; the reference retuned alike at K = 2, 4: 7.0e-14 (board), 1.8e-13 (states) (before: every kind left the old tables; the reference 0.18 of the board's peak, T3 4.9e-10) |
+| A hook that leaves the string unprepared | the update unstable, the cluster unprepared; prepare() recovers, T3 within 1e-11 after |
+| The fused idle pass at P = 1, 2, 4 interior ports, the dashpot on each, the hammer on another or none (K = 2, 5; 46 shapes; lockstep with the reference) | within 4.0e-13; T3 2.3e-15; kills N16b and N16c |
+| The predicate's dashpot term with the horizontal string lifted and committed last (the scene that needs the term; C4, C6; five felt positions) | in 8 scenes an idle step's change exceeds T times the bound without the term; the group runs, no idle step closes; kills N6 |
+| StringKey::invalid_field's damper cases (felt position 0, 1, -0.1, NaN; width negative, inf, NaN; T60 0, -1, NaN, inf; the span over either end) and the assemblies without one | each "damper", required_bytes 0, init() invalid_argument with nothing carved; with has_damper false the fields are not read; KeyChord and BridgeKey: "damper" |
+
+- **Mutants** (each alone on this commit's tree, the three test objects rebuilt; test_substep_contract,
+  test_substep_dampers and test_substep run): 43, of which 38 killed and 5 equivalent.
+  - The verification's survivors: N16b and N16c (the fused pass's P = 2 dispatched as P = 1, P = 4 as
+    P = 3) by the ports test (the last port's displacement change dropped: the board 2.9e-7 and the
+    states 7.4e-8 of their peaks from the reference); N6 (the engaged count from the last commit
+    alone) by the mixed-engagement scene; N24 (init() keeps committed_dash_) is equivalent now (open
+    item 3).
+  - The direct change, on the edit count: the step's start keeping e_rel (D1) or the cached sums
+    (D2), set_state (D3a), clear() (D3b) or edit() itself (D3d) not counting, prepare() leaving e_rel
+    to the step's start (D4) or the fast record off vhat (D5): killed. Equivalent: prepare() not
+    counting (D3c; ModalBank::prepare() changes no state and no coefficient, it forms Y0 and the
+    port flows from them, so the group has nothing to re-read: its count is a conservative one), and
+    set_element_state not counting (D6; a CBString's bank has no one-port elements, CBString::init
+    gives it none, so the call never reaches a fast string); free_pass counting as an edit (P1, a
+    run's step functions moving the count) is equivalent too: free_pass runs only inside a run, whose
+    start drops the cached sums and whose commit sets e_rel to energy() of the state it leaves, so
+    the extra look recomputes the same e_rel (the Level 0 digests below, damped keys included, are
+    bit for bit with P1 applied), a cost of one energy() per string after a run.
+  - The coefficient count: set_mode keeping it (C1) is killed; set_weight keeping it (C2) survived
+    the first pass, every retune kind of the tables test that moved weights moving psi with them,
+    which the check sees, and is killed by a sixth kind, the hammer port's weights alone. set_element
+    keeping it (C3) is equivalent, as D6 (no elements on a string's bank).
+  - The sync: the carry leaving vhat_prev (S1) or vhat (S2), the old reset of vhat to the boundary
+    (S3).
+  - The efforts: an effort that does not make the group run (E1), efforts in the first sub-step only
+    (E2), the slow equation without them (E3), their work without the superposition's (E4) or the
+    runs' (E5), an effort on the hammer not seen (E6).
+  - The held fast cluster: each refusal removed alone (add_bank, add_string, the port calls, the
+    junction calls, add_contact, add_substep_group, set_string_runs, init(), the group's init()), the
+    host's init() releasing nothing, the release keeping the group held (11). The refusal test's fast
+    cluster has room for one more of each part: without it (the first pass) add_bank's and
+    add_contact's refusals were masked by a full table and survived. add_substep_string's and
+    set_spring_damper's refusals cannot be reached (a held fast cluster has no group and no junction).
+  - The retune: the check ignoring the modes (R1), K_bb (R2) or psi (R3), the rebuild without the
+    predicate's constants (R4) or without e_rel (R5), a rebuild of an unprepared string (R6). The
+    tables test retunes one constant at a time for these (a tension retune alone moves the modes and
+    K_bb together, so R1 and R2 would each hide behind the other).
+- **Level 0** (f300111 against this commit, built alike, compared byte for byte): the verification's
+  176 StringKey digests (undamped G2, C4, C6, C7, C8 and DamperDriver-driven damped G2, C4, C6, F6;
+  unison 1, 3; the host rate and K = 1, 2, 4; strikes, restrikes in contact and ringing, lifts on
+  and off the tick grid, ramps, half pedal; audited and unaudited samples; float and double) and 9
+  KeyChord digests (the top keys at the selection's K and at K = 2 and 4, 1, 3 and 5 keys, unison 1
+  and 3, ff strikes, restrikes in contact and ringing, audited blocks; float and double): identical.
+- **Benchmarks** (release, Apple clang 21, M2 Pro; f300111 against this commit, each built alike in
+  its own tree; 6 interleaved rounds, the order alternating, 0.2 s per benchmark, the 1-minute load
+  2.6-3.5 before every run; min / median of the rounds):
+
+  | Benchmark | f300111 | This commit |
+  | --- | --- | --- |
+  | BM_SubsteppedKey idle (/K/0, µs per 48-sample block): host rate; K = 1, 2, 4, 8 | 16.29 / 16.69; 18.20 / 18.50, 18.26 / 18.65, 18.27 / 18.80, 18.15 / 18.28 | 16.20 / 16.25; 18.51 / 19.03, 18.46 / 18.90, 18.34 / 18.46, 18.61 / 19.03 |
+  | ... its strike window (/K/1, µs per 192 samples): host rate; K = 2, 4, 8 | 110.9 / 115.2; 237.8 / 242.2, 365.7 / 370.1, 524.2 / 535.8 | 110.6 / 113.5; 235.6 / 239.1, 369.6 / 381.5, 526.8 / 542.7 |
+  | A key's commit of its 6 strings at K = 2 (BM_DampedSubsteppedKey/note/2/3, a lift; /2/4, engaged; ns): G2, C4, C6, F6 | lift 312.9 / 315.3, 312.8 / 320.3, 313.2 / 326.4, 314.4 / 317.1; engaged 349.9 / 357.1, 352.8 / 361.4, 350.3 / 358.2, 352.4 / 361.5 | lift 335.1 / 338.7, 326.9 / 339.9, 326.5 / 329.4, 327.2 / 327.6; engaged 378.3 / 384.8, 369.2 / 372.4, 369.0 / 371.1, 367.2 / 370.2 |
+  | ... at K = 4 (/4/3, /4/4) | lift 312.4 / 318.1, 313.4 / 326.7, 313.6 / 317.3, 313.6 / 320.4; engaged 383.9 / 385.6, 384.7 / 397.3, 383.1 / 395.3, 381.4 / 392.4 | lift 325.4 / 331.2, 335.4 / 339.9, 339.4 / 341.0, 327.0 / 333.9; engaged 405.9 / 416.0, 407.3 / 418.5, 402.9 / 412.9, 401.7 / 404.1 |
+  | ... at the host rate (/0/3, /0/4) | lift 184.7 / 188.2, 185.6 / 191.0, 184.7 / 186.6, 185.4 / 188.9; engaged 219.4 / 228.2, 221.1 / 224.7, 222.6 / 226.2, 222.2 / 225.6 | lift 188.0 / 190.4, 182.0 / 187.9, 183.1 / 184.0, 185.3 / 189.6; engaged 221.9 / 225.4, 222.2 / 222.6, 223.9 / 226.3, 225.6 / 230.1 |
+  | Damped key at K = 2, ns per key-step, idle down (/2/0), lifted (/2/1), strike window (/2/2): G2; C4 | 1853 / 1925, 3392 / 3413, 5042 / 5246; 1050 / 1083, 1786 / 1819, 4691 / 4865 | 1865 / 1934, 3413 / 3456, 5050 / 5180; 1044 / 1046, 1840 / 1856, 4696 / 4715 |
+  | ... at K = 4 (/4/0, /4/1, /4/2) | 2949 / 3059, 3388 / 3411, 7977 / 8027; 1549 / 1589, 1787 / 1824, 6999 / 7324 | 3053 / 3132, 3393 / 3417, 8047 / 8328; 1554 / 1608, 1820 / 1849, 7034 / 7053 |
+  | BM_TopChordFF at the selection's K (/n/1, µs per block): 1, 3, 5, 10 keys; 10 keys at the host rate (/10/0) | 444.6 / 448.0, 1118 / 1146, 1758 / 1777, 3413 / 3485; 1477 / 1508 | 444.7 / 448.7, 1153 / 1161, 1778 / 1802, 3466 / 3525; 1508 / 1522 |
+  | BM_DamperStrings/0, /1, /2; BM_DamperTypical/0, /2; BM_DamperRelease/0 (µs) | 15.51 / 15.87, 17.22 / 17.82, 19.78 / 20.09; 21.75 / 22.36, 19.77 / 20.33; 23.30 / 23.96 | 15.44 / 15.87, 17.15 / 17.23, 19.58 / 20.09; 21.60 / 22.27, 19.78 / 20.40; 23.24 / 23.36 |
+
+  Over the 92 benchmarks of these families: the 30 host-rate ones, whose code this commit leaves
+  alone, move by -1.9% to +2.7% in their minimums and -2.8% to +3.8% in their medians, the noise of
+  these rounds; the 40 sub-stepped step paths (idle, lifted, strike windows, the chord) by -1.2% to
+  +3.5% and -3.7% to +4.1% (geometric means +0.7% and +0.3%), the step's start adding a compare per
+  group string and a test of the effort flags (substep_look; the idle C7 key's minimums +1.5 to +9.6
+  ns per host step); the 16 sub-stepped commits by +4.1% to +8.2% and +0.9% to +7.9% (13 to 28 ns per
+  6-string commit: the retune check, O(ports) per committed string, at control rate); the 6 damper
+  benchmarks by -1.0% to +0.1% and -3.3% to +0.4%.
+- **Commands** (on 6d1c01b): ctest 416/416 in the dev preset and 414/414 in the double preset; pytest
+  542 passed and 2 skipped (`UV_OFFLINE=1 uv run pytest -q`, the extension rebuilt from this tree);
+  the four CI jobs' full suites through `scripts/ci_local.sh asan rtsan double gcc` at -j 6 (21
+  minutes, the mutants running beside them): asan (address and undefined, Homebrew clang 23.1.6)
+  414/414, rtsan (Homebrew clang, `-DPM_WERROR=ON`, every target built) 414/414, double 414/414, GCC
+  16.2 (`-DPM_WERROR=ON`, every target built, no warning) 416/416 with the two bench tests (the
+  fuzz-full label excluded, as the script does). The tables test's sixth retune kind came after the
+  asan job had built its tests, so asan ran again on this tree alone: 414/414 (12 minutes). The pinned clang-format
+  23.1.5 is clean on the changed files; clang-tidy (Homebrew LLVM, the lint job's all-headers unit)
+  finds 48 warnings in core/include, as at f300111, and the 3 on changed lines are f300111's
+  modernize-use-auto notes on the table-building lines moved from prepare() into substep_tables.
+- **Open:**
+  1. The previous entry's open item 2 stands: A6's undamped idle path (your Level 1 decision), and a
+     dashpot changed outside the hook on a host-rate string reaching its cluster in parts.
+     SubstepGroup grows from 14,880 to 15,832 bytes (the efforts' rows, 512 bytes of them for the
+     fast rigid bodies' ports; per string 72, its efforts, psi and the edit and coefficient counts),
+     Cluster from 1,496 to 1,504 (the owner pointer); ModalBank stays 1,080. Its open item 1 (a configuration change of a fast cluster) is closed
+     above.
+  2. The frame of a fast string's modes (above): set_state on a fast bank sets the state relative to
+     the held flow, so the same call on a K = 1 key and on the host-rate key gives states that differ
+     by c_n (v_b - vhat). Documented; making the call mean the host-rate frame is a Level 1 change of
+     the step. Your call whether it is wanted.
+  3. The verification's N24 (init() keeps committed_dash_) is equivalent now: init() refuses while
+     the host holds the fast cluster, and the host's release clears the flag before any init() can
+     run. The test of a former fast cluster kills the mutants that matter now (no release, the
+     release keeping the group held, init() taken while held).
+  4. A fast cluster is held from its host's prepare() until the host's init(), which reads the
+     groups to release them. A host destroyed without an init() leaves its fast cluster held, so
+     that cluster's own init() refuses from then on; the assemblies (StringKey, BridgeKey, KeyChord)
+     hold both and go together. A Cluster destructor that released its groups would read groups
+     that may already be gone (members are destroyed in reverse order), so none was added; a public
+     release call would cover the standalone case if you want one.
 
 ### Dampers on sub-stepped keys, verification fixes, round 2: a group's fast cluster refuses its own prepare() and host updates — branch `m3/substep`, waiting for review
 
@@ -181,12 +420,13 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
   test_string_key; GCC 16 builds every target with `-DPM_WERROR=ON`, no warning, and passes the
   asan list.
 - **Open:**
-  1. A configuration change of a fast cluster (any of its add_ calls, or set_string_runs) without
-     the host's prepare() leaves the fast cluster unprepared: its step does nothing while the host
-     keeps running the group (T3 up to 5.6e-8, above). Documented, as for any component
-     re-initialized under a cluster; making it unreachable needs the host's step to check each
-     group's fast cluster (one load per group per step, on the audio path) or a fast cluster that
-     tells its host. Your call whether it is worth it.
+  1. (Closed by round 3 above: every configuration call on a held fast cluster refuses, and the
+     host's init() releases it.) A configuration change of a fast cluster (any of its add_ calls, or
+     set_string_runs) without the host's prepare() leaves the fast cluster unprepared: its step does
+     nothing while the host keeps running the group (T3 up to 5.6e-8, above). Documented, as for any
+     component re-initialized under a cluster; making it unreachable needs the host's step to check
+     each group's fast cluster (one load per group per step, on the audio path) or a fast cluster
+     that tells its host. Your call whether it is worth it.
   2. The previous entry's open items stand: A6's undamped idle path (your Level 1 decision),
      SubstepGroup's 14.9 KB, and a dashpot changed outside the hook on a host-rate string reaching
      its cluster in parts.
