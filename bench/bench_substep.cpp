@@ -32,9 +32,15 @@
 //   mode 1, idle with the dampers lifted (the per-mode map, A6's path).
 //   mode 2, the strike window with the damper resting on the strings (the coupled runs): an ff
 //     throw and the next 192 samples; ns_per_key_step = time / 192.
-//   mode 3, a commit: one host update committing the key's 6 strings' c (staged by a frame, applied
-//     by the note-on lift at once: the hook, then for a sub-stepped string the group's c-dependent
-//     tables, Z^(K), its fast contact matrices once, and the host row); one iteration = one update.
+//   mode 3, a lift's commit: one host update committing the key's 6 strings at c = 0 (a frame
+//     stages an engaged c, then the note-on lift sets every target to 0 and applies them at once:
+//     the hook, then for a sub-stepped string the group's c-dependent tables and G' rows, Z^(K),
+//     its fast contact matrices once, and the host row); one iteration = one update.
+//   mode 4, an engaged commit: the same update committing the frame's engaged c (0.5-0.8 c_full,
+//     another at each iteration), applied at once by lift_now of a damper the key does not have
+//     (DamperDriver::lift_now applies every staged change; the key's one damper keeps its frame):
+//     for a sub-stepped string also the unit response's K efforts (O(K^2)), x_r and the predicate's
+//     term, which a lift skips.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -181,15 +187,19 @@ void BM_DampedSubsteppedKey(benchmark::State& state) {
     }
     state.counters["ns_per_key_step"] = per_sample(state, 192.0 * 1e-9);
   } else {
+    // Mode 3 lifts the key's damper (0); mode 4 names one it does not have (1), which applies the
+    // frame's engaged c.
+    const int lift = mode == 3 ? 0 : 1;
     int i = 0;
     for (auto _ : state) {
       (void)key->damper().set_engagement(0, 0.5 + 0.1 * (i++ % 4));  // stages the 6 strings
-      benchmark::DoNotOptimize(key->damper().lift_now(0));           // commits them at once
+      benchmark::DoNotOptimize(key->damper().lift_now(lift));        // commits them at once
     }
+    if (mode == 4 && !(key->damper().applied(0) > 0.0)) state.SkipWithError("the commit was not engaged");
   }
 }
 BENCHMARK(BM_DampedSubsteppedKey)
-    ->ArgsProduct({{43, 60, 84, 89}, {0, 2, 4}, {0, 1, 2, 3}})
+    ->ArgsProduct({{43, 60, 84, 89}, {0, 2, 4}, {0, 1, 2, 3, 4}})
     ->Unit(benchmark::kNanosecond);
 
 }  // namespace

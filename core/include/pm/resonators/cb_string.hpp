@@ -224,8 +224,12 @@ class CBString {
   /// committed string's port or on a changed block causes anywhere in the cluster, or refreshes a
   /// contact's entries). Only at the string's next commit or prepare(): whether the terms run (an
   /// engagement or a lift; Cluster's StringSlot::dash_port). Until then the parts can disagree.
-  /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless
-  /// the bank is prepared.
+  /// A sub-stepped string (Cluster::add_substep_string) is the exception: its group's fast cluster
+  /// reads its dashpot only from the group's committed record (SubstepString::dash: the terms'
+  /// coefficients, the Y' of its admittance entries, the G' of its reaction), which takes c at the
+  /// string's own commit or prepare(), so a change made outside the hook reaches nothing of the step
+  /// before then, whatever else commits. invalid_argument, changing nothing, without a dashpot port
+  /// or for a bad c; not_ready unless the bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
@@ -244,7 +248,9 @@ class CBString {
   [[nodiscard]] const CBDashpot& dashpot_state() const noexcept { return *dash_; }
 
   /// Interior admittance of the hybrid relation, Y_ij' = Y0_ij - g Y0_id Y0_dj with the dashpot
-  /// engaged, the bank's Y0_ij otherwise (i, j interior ports other than the dashpot's).
+  /// engaged, the bank's Y0_ij otherwise (i, j interior ports other than the dashpot's). A Cluster's
+  /// admittance entries read it, except on a sub-stepped group's fast cluster, which forms them
+  /// from the group's committed record instead (Cluster::string_y).
   [[nodiscard]] double Y(int i, int j) const noexcept {
     const double y = bank_.Y0(i, j);
     if (!(dash_->g > 0.0)) return y;

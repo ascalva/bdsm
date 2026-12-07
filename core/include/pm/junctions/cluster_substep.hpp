@@ -39,8 +39,9 @@
 // idle relation adds the K dashpot efforts at the held flow (e_j, kappa_j and psi_d <e_d>); the
 // idle commit maps each mode by A^K plus sum_j U_j e_j with the efforts at the solved flow, in one
 // lane-parallel pass that also forms the next step's sums (fused_idle); a run steps the dashpot
-// in the fast cluster explicitly (its view and committed record), and the superposition and the
-// audit take the coupled unit response.
+// in the fast cluster explicitly (its view and committed record, which its admittance entries and
+// the string's reaction read too), and the superposition and the audit take the coupled unit
+// response.
 
 #include <cmath>
 #include <cstddef>
@@ -223,10 +224,15 @@ Status Cluster<T>::substep_prepare() noexcept {
         return Status::invalid_argument;
     }
     // The fast strings take the per-bank path: their dashpots' terms run on the group's committed
-    // records (sync_dashpot_record), which a string run's kernels would not read.
+    // records (sync_dashpot_record), which a string run's kernels would not read. The fast cluster
+    // reads those records for its admittance entries too (committed_dash_), from the end of its
+    // prepare(): that builds its contact matrices from the strings' own records, which is what
+    // substep_dash_commit below commits for each string, so they are the committed view's.
     f.runs_enabled_ = false;
+    f.committed_dash_ = false;
     g.contacts_stale_ = false;
     if (Status st = f.prepare(); st != Status::ok) return st;
+    f.committed_dash_ = true;
     for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
       const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
       if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))
@@ -343,7 +349,8 @@ Status Cluster<T>::substep_prepare() noexcept {
 // Group string k's dashpot tables that do not depend on c (prepare(); substep.hpp): per mode
 // Phi_j = (A^T)^j a and U_j = A^(K-1-j) beta, with a_n = w_dn (A_vq, 1 + A_vv), beta_n = w_dn y0_n
 // (h, 1) and A the one-sub-step map; summed over the modes in order, ell_m = a . A^m beta,
-// pij_j = Phi_j . (0, -c) and kappa_j = (0, m c) . U_j; psi_d and Y0(d, d) of the fast bank.
+// pij_j = Phi_j . (0, -c) and kappa_j = (0, m c) . U_j; psi_d and Y0(d, d) of the fast bank, and its
+// G row without the dashpot, G0_i = Y_beta,i / tau - psi_i (the committed G' row starts from it).
 template <class T>
 void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept {
   const Cluster<T>& f = *g.fast_;
@@ -356,6 +363,7 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept {
   const auto h = static_cast<double>(b.half_T_);
   st.psid = str.psi(st.dport);
   st.ydd = b.Y0(st.dport, st.dport);
+  for (int t = 0; t < st.ports; ++t) st.G0[t] = b.Y0(st.ports, t) / str.bd_->T - str.psi(t);
   for (int j = 0; j < SubstepString<T>::kMaxSteps; ++j) st.ell[j] = st.pij[j] = st.ku[j] = 0.0;
   for (std::size_t i = 0; i < n; ++i) {
     const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
@@ -393,7 +401,8 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept {
 // Group string k's dashpot as the step now takes it (prepare() and each commit of the string):
 // the committed record from the string's own (its port, c, g and G_d; a port moved since
 // prepare() leaves the dashpot lifted until the next prepare(), whose tables follow the port), the
-// fast cluster's view on it (sync_dashpot_record), and the tables that depend on c, O(K^2): the
+// fast cluster's view on it (sync_dashpot_record: its terms and admittance entries) and the
+// record's G' row (the fast string's reaction), and the tables that depend on c, O(K^2): the
 // unit response's efforts e_r,j = -g (2 psi_d + pij_j + sum_{i<j} ell_(j-1-i) e_r,i) and its mean
 // flows at d, fbar = s (1 - g Y_dd) / 2, x_r = x_r0 + sum_j (kappa_j - tau psi_d) e_r,j, the
 // predicate's term sqrt(T c / 2) |psi_d| and Z^(K) = S / T + K_bb T / 4 + x_r / (2 T) into the
@@ -414,6 +423,14 @@ void Cluster<T>::substep_dash_commit(SubstepGroup<T>& g, int k) noexcept PM_NONB
   }
   f.sync_dashpot_record(st.fast, st.dash);
   st.engaged = f.strings_[static_cast<std::size_t>(st.fast)].dash_port >= 0;
+  if (st.dport >= 0) {  // the record's G' row, in CBString::eliminate_dashpot's arithmetic
+    StringSlot& fs = f.strings_[static_cast<std::size_t>(st.fast)];
+    const double* yd = fs.s->bank_.Y0_row(st.dport);
+    const double gG = st.dash.g * st.dash.G_d;
+    for (int t = 0; t < st.ports; ++t) st.G[t] = st.engaged ? fmadd(-gG, yd[t], st.G0[t]) : st.G0[t];
+    st.G[st.dport] = 0.0;
+    fs.G = st.G;
+  }
   st.stale = true;
   st.cached = false;
   double xr = st.xr0;

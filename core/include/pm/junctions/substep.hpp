@@ -38,8 +38,11 @@
 // g = (c/2) / (1 + c Y_dd / 2) at tau, with s = 2 psi_d vhat + a . x, a_n = w_dn (A_vq, 1 + A_vv)
 // and the one-sub-step map A_n (mode_step_map). The fast cluster runs it on the group's committed
 // record of the dashpot (SubstepString::dash), which takes the string's c only at its commits
-// (Cluster::stage_string_update) and prepare(), as the tables below do. With beta_n = w_dn y0_n
-// (h, 1) the K sub-steps of an idle step are
+// (Cluster::stage_string_update) and prepare(), as the tables below do; the fast cluster's
+// admittance entries (its contact matrices) and the fast string's G' (its reaction) come from that
+// record too, so a c set outside the commit hook reaches nothing of the step before the string's
+// own commit, another string's commit included. With beta_n = w_dn y0_n (h, 1) the K sub-steps of
+// an idle step are
 //   x_K = A^K x_jumped + sum_j U_j e_j,   U_j = A^(K-1-j) beta,
 //   e_j = -g (2 psi_d vhat + p_j + sum_{i<j} ell_(j-1-i) e_i),   p_j = Phi_j . x_jumped,
 // Phi_j = (A^T)^j a, ell_m = a . A^m beta: the collapsed map plus a rank-K correction through the
@@ -157,6 +160,11 @@ struct SubstepString {
   double pj[kMaxSteps] = {};   ///< p_j = Phi_j . x at the last node (cached)
   std::span<double> phq, phv;  ///< Phi_j per mode, K rows of N (a string with a dashpot port)
   std::span<double> uq, uv;    ///< U_j per mode, K rows of N
+  /// The record's G' row (CBString's elimination with its port and g; G_d' = 0 at its port): the
+  /// fast string's reaction reads it (the fast cluster's StringSlot::G). G0 is the row without the
+  /// dashpot, Y_beta,i / tau - psi_i (prepare()). Last, after the fields every step reads.
+  double G[kMaxPorts] = {};
+  double G0[kMaxPorts] = {};
 };
 
 /// One contact of a group's fast cluster: its run (force per sub-step, node compressions),
@@ -332,8 +340,9 @@ class SubstepGroup {
   bool fallback_ = false;  // the last run's inner solve missed or fell back
   bool explicit_ = false;  // set_explicit_reference
   int engaged_ = 0;        // strings whose dashpot runs (SubstepString::engaged): the predicate's term
-  // A commit of the current host update changed a string's Y' at the hammer port: the fast
-  // cluster's contact matrices are rebuilt once, after the update's commits (Cluster::commit_staged).
+  // A commit of the current host update changed a committed record's Y' at the hammer port: the
+  // fast cluster's contact matrices are rebuilt once, after the update's commits
+  // (Cluster::commit_staged).
   bool contacts_stale_ = false;
   // Warm starts for a rerun: the previous run's force per contact and sub-step.
   double warm_[kMaxSubsteps][kMaxContacts] = {};

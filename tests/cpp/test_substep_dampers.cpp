@@ -10,10 +10,12 @@
 //   - agreement with the explicit fast-rate reference (SubstepGroup::set_explicit_reference);
 //   - the damped decay of the K-step map against the exact damped string, with the warping
 //     compensation at the sub-step (the default) and at the host step (a counterexample);
-//   - the "can close within the step" bound's dashpot term;
+//   - the "can close within the step" bound's dashpot term, and a scene that needs it;
+//   - the audit's damper subtotal against the explicit reference;
 //   - the DamperDriver's commits, lifts, blocking and update_string_impedances on sub-stepped strings;
 //   - one source for the step's dashpot: a change made outside the commit hook reaches neither the
-//     fast side nor the tables until the string's commit (the group's committed record).
+//     fast side (its terms, its contact matrices, its strings' reactions) nor the tables until the
+//     string's own commit, another string's commit included (the group's committed record).
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -30,6 +32,7 @@
 #include "pm/assemblies/string_key.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
 
 #include "eig_util.hpp"
@@ -218,9 +221,10 @@ TEST_CASE("Damped sub-stepping: K = 1 is the host-rate damped key", "[substep][d
 // the tick grid, held at half-pedal, and through restrikes: C2, G2 (the first sub-stepped damped key),
 // C4, C6 and F6 (the last damped key), unison 1 and 3, K = 2, 4 and 8, double. The audit books the
 // dashpot's dissipation on both paths (the idle map's from its K efforts, a run's as the fast
-// cluster steps it, and the superposition's cross and response terms). Measured: at most 5.3e-15
-// with a damper engaged or ramping; 7.3e-14 at the restrike in contact, the damper lifted (A6's
-// undamped path; its own matrix: 6.3e-14). The gate, 1e-11, is far below the A6 matrix's 1e-9.
+// cluster steps it, and the superposition's cross and response terms). Measured: at most 1.1e-14
+// with a damper engaged or ramping (C4, unison 3, K = 2, the soft strike); 7.3e-14 at the restrike in
+// contact, the damper lifted (A6's undamped path; its own matrix: 6.3e-14). The gate, 1e-11, is far
+// below the A6 matrix's 1e-9.
 TEST_CASE("Damped sub-stepping: T3 across engagement changes, in contact and idle",
           "[substep][dampers][T3]") {
   double worst = 0.0;
@@ -485,7 +489,8 @@ namespace {
 /// ports) at the host rate (K = 0) or sub-stepped, and a DamperDriver (one damper on every string)
 /// on the host cluster's commit hook. No backcheck: a hammer that leaves the strings flies on.
 /// warp_at_host: the felt's weights compensated with the host step T instead of the strings' own
-/// (the sub-step's), a wrong choice the decay test measures.
+/// (the sub-step's), a wrong choice the decay test measures. use_layout: the strings stored in one
+/// StringLayout (consecutive segments, as a piano's may be), which a cluster may run as a string run.
 template <class T>
 struct Rig {
   pm::StringKeySpec spec;
@@ -493,17 +498,21 @@ struct Rig {
   std::unique_ptr<pm::HeapArena> arena;
   pm::ModalBank<T> board;
   pm::ModalBank<T> hammer;
+  std::unique_ptr<pm::HeapArena> sarena;  // the layout's store (use_layout)
+  pm::StringLayout<T> layout;
   pm::CBString<T> str[6];
   pm::Cluster<T> host;
   pm::Cluster<T> fast;
   pm::SubstepGroup<T> group;
   pm::DamperDriver<T> drv;
   int outer[6] = {-1, -1, -1, -1, -1, -1};
+  int sport[6] = {-1, -1, -1, -1, -1, -1};  // the solver port on string k's hammer port (cc())
   int con[3] = {-1, -1, -1};
   double c_full[6] = {};
   double prev_gross = 0.0;
 
-  explicit Rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false)
+  explicit Rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
+               bool use_layout = false)
       : spec(s), with_hammer(hammer_on) {
     const int K = s.substeps;
     const double fs = s.fs;
@@ -551,9 +560,18 @@ struct Rig {
     hammer.set_weight(0, 0, 1.0);
     hammer.prepare();
     const double pos[3] = {s.hammer.strike_position, s.pickup_position, s.damper.position};
+    if (use_layout) {
+      const typename pm::StringLayout<T>::Capacity lc{ns, total, 4};
+      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(lc));
+      REQUIRE(layout.init(*sarena, lc) == pm::Status::ok);
+    }
     for (int k = 0; k < ns; ++k) {
       const pm::StringPhysics sp = pm::StringKey<T>::polarized(s, k / 2, k % 2);
-      REQUIRE(str[k].init(*arena, pm::string_mode_count(sp, fs), 3, fsf) == pm::Status::ok);
+      const int modes = pm::string_mode_count(sp, fs);
+      if (use_layout)
+        REQUIRE(str[k].init(layout, modes, 3, fsf) == pm::Status::ok);
+      else
+        REQUIRE(str[k].init(*arena, modes, 3, fsf) == pm::Status::ok);
       REQUIRE(pm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3)) == pm::Status::ok);
       if (s.hammer.width_m > 0.0)
         REQUIRE(pm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
@@ -598,8 +616,10 @@ struct Rig {
       REQUIRE(outer[2 * i] >= 0);
       REQUIRE(outer[2 * i + 1] >= 0);
       if (!with_hammer) continue;
+      sport[2 * i] = c.string_port(sv, 0);
+      sport[2 * i + 1] = c.string_port(sh, 0);
       const pm::Term row[3] = {
-          {ph, 1.0}, {c.string_port(sv, 0), -std::cos(theta)}, {c.string_port(sh, 0), -std::sin(theta)}};
+          {ph, 1.0}, {sport[2 * i], -std::cos(theta)}, {sport[2 * i + 1], -std::sin(theta)}};
       con[i] = c.add_contact(row, s.hammer.felt_law());
       REQUIRE(con[i] >= 0);
     }
@@ -680,9 +700,9 @@ struct Rig {
 };
 
 template <class T>
-std::unique_ptr<Rig<T>> make_rig(const pm::StringKeySpec& s, bool hammer_on = true,
-                                 bool warp_at_host = false) {
-  return std::make_unique<Rig<T>>(s, hammer_on, warp_at_host);
+std::unique_ptr<Rig<T>> make_rig(const pm::StringKeySpec& s, bool hammer_on = true, bool warp_at_host = false,
+                                 bool use_layout = false) {
+  return std::make_unique<Rig<T>>(s, hammer_on, warp_at_host, use_layout);
 }
 
 bool same(const std::vector<double>& a, const std::vector<double>& b) {
@@ -810,10 +830,10 @@ Decay substep_decay(int note, int K, bool warp_at_host) {
 // rule at tau = T / K, so with the warping compensation at tau (configure_damper on the fast bank:
 // warp_compensate_port reads the bank's step) its errors fall as 1 / K^2 below the host rate's own
 // gates there (partials 1-12 within 0.25% in T60, every partial within 1.5%, every pitch within 0.7
-// cent): measured, K = 2: 0.042%, 0.270%, 0.163 cent; K = 8: 0.003%, 0.017%, 0.010 cent. The map's
-// poles are K explicit sub-steps' to 1e-9 (the trapezoidal rule's on the mapped modes plus the
-// dashpot). The compensation taken at the host step T instead is wrong by tens of percent in the
-// treble (C6 and F6 at K = 2: 39% and 38%; uncompensated, 27%).
+// cent): measured, K = 2: 0.039%, 0.22%, 0.037 cent; K = 8: 0.0024%, 0.014%, 0.0023 cent. The map's
+// poles are K explicit sub-steps' within 7.4e-12 (gate 1e-9; the trapezoidal rule's on the mapped
+// modes plus the dashpot). The compensation taken at the host step T instead is wrong by tens of
+// percent in the treble (C6 and F6 at K = 2: 39% and 38%; uncompensated, 27%).
 TEST_CASE("Damped sub-stepping: the K-step map's damped decay against the exact damped string",
           "[substep][dampers][decay]") {
   for (int note : {43, 60, 72, 84, 89}) {
@@ -862,7 +882,9 @@ double rate_bound(const pm::SubstepGroup<T>& g, int c, bool dash_term) {
 // T c (psi_d vhat)^2 / 4 per host step, its power into them being -c fbar (fbar - psi_d vhat) <=
 // c (psi_d vhat)^2 / 4. Checked on the idle path, where the collapsed map's energy change over a
 // step is that of the K sub-steps (the jumped state's energy E_j to the end's E_K): E_K - E_j stays
-// below T c (psi_d vhat)^2 / 4, with the board driven and the strings ringing or at rest.
+// below T c (psi_d vhat)^2 / 4, with the board driven and the strings ringing or at rest, and reaches
+// 99.7% of it. The predicate's term is that feed's, sqrt(T c / 2) |psi_d vhat| (at the host
+// step T: taken at the sub-step it would be sqrt(K) smaller than the feed it bounds).
 TEST_CASE("Damped sub-stepping: an engaged dashpot feeds the modes at most T c (psi_d vhat)^2 / 4",
           "[substep][dampers][predicate]") {
   int steps = 0;
@@ -904,6 +926,11 @@ TEST_CASE("Damped sub-stepping: an engaged dashpot feeds the modes at most T c (
             const double gain = b.energy() - ej;
             CHECK(st.engaged);
             CHECK(gain <= feed + 1e-12 * std::max(ej, 1e-30));
+            // The predicate's term (SubstepString::dterm) is this feed's, dterm |vhat| = sqrt(2 feed),
+            // and with it sqrt(2 E) grows by at most dterm |vhat| over the step.
+            CHECK(std::fabs(0.5 * st.dterm * st.dterm * st.vhat * st.vhat - feed) <= 1e-12 * feed);
+            const double grow = std::sqrt(2.0 * b.energy()) - std::sqrt(2.0 * ej);
+            CHECK(grow <= st.dterm * std::fabs(st.vhat) * (1.0 + 1e-9) + 1e-15 * std::sqrt(2.0 * ej));
             if (feed > 0.0) worst = std::max(worst, gain / feed);
             ++steps;
           }
@@ -913,6 +940,7 @@ TEST_CASE("Damped sub-stepping: an engaged dashpot feeds the modes at most T c (
   }
   INFO(steps << " string steps; the largest gain over T c (psi_d vhat)^2 / 4: " << worst);
   CHECK(steps == 3 * 2 * 2 * 2400 * 2);
+  CHECK(worst > 0.99);  // the feed is tight, and with it the predicate's term
 }
 
 // The bound itself, at every sub-step: in the explicit reference (every step a run, its sub-steps'
@@ -1007,6 +1035,149 @@ TEST_CASE("Damped sub-stepping: no closure is missed with a dashpot engaged",
   INFO(scenes << " scenes, " << active << " active steps");
   CHECK(scenes == 72);
   CHECK(active > 0);
+}
+
+// A scene that needs the bound's dashpot term: strings at rest on a heavy free board moving at
+// constant velocity toward the hammer (E = 0 and no jump: without the term the bound is the
+// constraint mode's coeff psi_h vhat alone), the felt away from the hammer's span (0.2-0.87 L). The
+// engaged dashpot resists the constraint motion at the felt and drives the modes at rest, which move
+// the hammer point toward closure faster than the constraint mode alone: an idle step's compression
+// change exceeds T times the bound without the term (by 0.015% to 0.63%). With the hammer placed between
+// the two, the bound with the term finds the contact closable and the group runs; without the term
+// (mutant M7) the idle step ends closed, the felt's potential stored with no work booked, which T3
+// does not see (the verification measured end compressions of 2e-13 to 8e-12 m, balance 3e-16).
+TEST_CASE("Damped sub-stepping: a scene needs the can-close bound's dashpot term",
+          "[substep][dampers][predicate]") {
+  const double T = 1.0 / kFs;
+  int scenes = 0;
+  for (int note : {60, 84}) {
+    for (double pos : {0.2, 0.3, 0.6, 0.7, 0.87}) {
+      auto build = [note, pos] {
+        pm::StringKeySpec s = damped_spec(note, 1, 2);
+        s.damper.position = pos;
+        s.board.mass_kg = 1e9;
+        s.board.resistance_kg_s = 1e-9;
+        s.board.stiffness_n_m = 1e-9;
+        auto r = make_rig<double>(s);
+        r->board.set_state(0, 0.0, -1e-3);
+        r->host.sync_boundaries();
+        return r;
+      };
+      // An idle step with the hammer far below: the true compression change, and T times the bound
+      // without the term (the step's own: the flows are constant).
+      auto dry = build();
+      dry->cc().set_contact_compression(dry->con[0], -1e-3);
+      (void)dry->step<false>();
+      REQUIRE_FALSE(dry->group.last_active());
+      const double dd = dry->cc().contact_state(dry->con[0]).compression + 1e-3;
+      const double without = T * (1.0 + 1e-6) * std::max(rate_bound(dry->group, 0, false), 0.0);
+      const double with = T * (1.0 + 1e-6) * std::max(rate_bound(dry->group, 0, true), 0.0);
+      INFO("note " << note << " felt at " << pos << " L: change " << dd
+                   << " m, T x the bound without the term " << without << " m, with it " << with << " m");
+      CHECK(dd <= with);
+      if (!(dd > without)) continue;
+      ++scenes;
+      auto r = build();
+      r->cc().set_contact_compression(r->con[0], -0.5 * (dd + without));
+      double worst = r->step<true>();
+      CHECK(r->group.last_active());  // closable: the group ran
+      CHECK(r->group.contact_substeps(0) > 0);
+      for (int n = 0; n < 48; ++n) {
+        worst = std::max(worst, r->step<true>());
+        CHECK_FALSE((!r->group.last_active() && r->cc().contact_state(r->con[0]).compression > 0.0));
+      }
+      INFO("balance " << worst);
+      CHECK(worst < 1e-11);
+      CHECK(r->host.newton_failures() == 0);
+    }
+  }
+  INFO(scenes << " scenes where the change exceeds the bound without the term");
+  CHECK(scenes == 8);  // C4 at every felt position, C6 from 0.6 L
+}
+
+// The audit's damper subtotal (ClusterAudit::damper_dissipated) on a sub-stepped key against the
+// explicit fast-rate reference in lockstep (every step a run at the committed flow, the dashpot's
+// T c fbar^2 booked as the fast cluster steps it): the idle map's tau c sum_j fbar_j^2, fbar_j =
+// s_j (1 - g Y_dd) / 2, and a run's (the fast cluster's, plus the superposition's cross and response
+// terms) agree with it step by step, within the lockstep's rounding.
+TEST_CASE("Damped sub-stepping: the damper subtotal agrees with explicit sub-steps",
+          "[substep][dampers][audit]") {
+  double worst = 0.0;
+  for (int note : {43, 60, 89}) {
+    for (int K : {2, 4}) {
+      for (const Scene& sc : {kScenes[0], kScenes[1], kScenes[4]}) {
+        Key<double> a = make_key<double>(damped_spec(note, 3, K));
+        Key<double> r = make_key<double>(damped_spec(note, 3, K));
+        r.key->substep_group().set_explicit_reference(true);
+        double ea = 1.0;
+        double er = 1.0;
+        double peak = 0.0;
+        double diff = 0.0;
+        double diff_idle = 0.0;
+        double total = 0.0;
+        for (int n = 0; n < sc.length; ++n) {
+          scene_step<double, true>(*a.key, sc, n, ea);
+          scene_step<double, true>(*r.key, sc, n, er);
+          const double da = a.key->cluster().last_audit().damper_dissipated;
+          const double dr = r.key->cluster().last_audit().damper_dissipated;
+          peak = std::max(peak, std::fabs(dr));
+          diff = std::max(diff, std::fabs(da - dr));
+          if (!a.key->cluster().substep_group(0).last_active())
+            diff_idle = std::max(diff_idle, std::fabs(da - dr));
+          total += dr;
+        }
+        INFO("note " << note << " K " << K << " scene " << sc.name << ": damper subtotal off by "
+                     << diff / peak << " of the peak step's (idle steps " << diff_idle / peak << "); total "
+                     << total << " J");
+        CHECK(total > 0.0);
+        CHECK(diff <= 1e-10 * peak);
+        worst = std::max(worst, diff / peak);
+      }
+    }
+  }
+  INFO("worst " << worst);
+  CHECK(worst > 0.0);
+  // Runs whose solved flow moved away from the run's flow: the hammer resting 1e-10 m below the
+  // strings, the board driven at 2 kHz, so that the contact is closable while it stays open and a
+  // run is accepted at its first pass. The superposition then carries the dashpot's dissipation of
+  // the flow's change: the cross term 2 dv tau c sum_j fbar_j rbd_j and the response's dv^2 tau c sum_j
+  // rbd_j^2 (qd's dashpot part).
+  double worst_moved = 0.0;
+  long moved = 0;
+  for (int note : {43, 60, 89}) {
+    for (int K : {2, 4}) {
+      auto a = make_rig<double>(damped_spec(note, 1, K));
+      auto r = make_rig<double>(damped_spec(note, 1, K));
+      r->group.set_explicit_reference(true);
+      for (auto* x : {a.get(), r.get()}) {
+        x->cc().set_contact_compression(x->con[0], -1e-10);
+        x->hammer.set_state(0, x->hammer.position(0), 0.0);
+      }
+      double peak = 0.0;
+      double diff = 0.0;
+      for (int n = 0; n < 960; ++n) {
+        const double f = 30.0 * std::sin(2.0 * pmtest::kPi * 2000.0 * n / kFs);
+        a->host.external_bank_effort(0, 0, f);
+        r->host.external_bank_effort(0, 0, f);
+        (void)a->step<true>();
+        (void)r->step<true>();
+        const double da = a->host.last_audit().damper_dissipated;
+        const double dr = r->host.last_audit().damper_dissipated;
+        peak = std::max(peak, std::fabs(dr));
+        diff = std::max(diff, std::fabs(da - dr));
+        if (a->group.last_active()) {
+          const pm::SubstepString<double>& st = a->group.string(0);
+          if (std::fabs(st.vhat - st.vrun) > 1e-3 * std::fabs(st.vhat)) ++moved;
+        }
+      }
+      INFO("note " << note << " K " << K << ", driven: damper subtotal off by " << diff / peak
+                   << " of the peak step's");
+      CHECK(diff <= 1e-10 * peak);
+      worst_moved = std::max(worst_moved, diff / peak);
+    }
+  }
+  INFO("worst " << worst_moved << "; " << moved << " run steps whose flow moved by more than 0.1%");
+  CHECK(moved > 100);
 }
 
 // ------------------------------------------------------------------ the DamperDriver
@@ -1141,6 +1312,66 @@ int twins(bool lifted_at_strike, double frame, Change change) {
   return differ;
 }
 
+/// Every field of a step's audit, for twins compared bit for bit.
+std::vector<double> audit_of(const pm::ClusterAudit& a) {
+  return {a.dissipated,
+          a.ext_work,
+          a.constraint_work,
+          a.contact_dissipated,
+          a.contact_actual_dissipated,
+          a.contact_actual_dissipated_min,
+          a.gross_work,
+          a.prediction_error,
+          a.high_band_dissipated,
+          a.damper_dissipated,
+          a.parametric_work};
+}
+
+struct TwinRun {
+  int differ = 0;        // steps at which the twins' states or audits differ
+  double balance = 0.0;  // x's worst T3 balance
+};
+
+/// Twins x and y over 600 audited steps of a struck, damped, sub-stepped key (unison 3, the strike
+/// at step 90; lifted at the strike's sample or not). At step change_at x changes a dashpot outside
+/// the commit hook (the change), y does not; at step commit_at both commit string 2 alone through
+/// the host update service (stage_string_update, apply_host_updates: the driver's hook gives it the
+/// c it already has). Returns the steps at which x and y differ, in their states or their audits,
+/// and x's worst balance. use_layout: the strings in a StringLayout (Rig).
+template <class T, class Change>
+TwinRun twins_other_commit(int note, int K, bool lifted_at_strike, int change_at, int commit_at,
+                           Change change, bool use_layout = false) {
+  auto x = make_rig<T>(damped_spec(note, 3, K), true, false, use_layout);
+  auto y = make_rig<T>(damped_spec(note, 3, K), true, false, use_layout);
+  TwinRun out;
+  for (int n = 0; n < 600; ++n) {
+    if (n == 90) {
+      for (auto* r : {x.get(), y.get()}) {
+        if (lifted_at_strike) REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+        r->strike(4.0);
+      }
+    }
+    if (n == change_at) change(*x);
+    if (n == commit_at) {
+      for (auto* r : {x.get(), y.get()}) {
+        const double c = r->str[2].dashpot();
+        REQUIRE(r->host.stage_string_update(r->outer[2]) == pm::Status::ok);
+        REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+        CHECK(r->host.last_host_update().strings == 1);
+        CHECK(r->str[2].dashpot() == c);
+      }
+    }
+    out.balance = std::max(out.balance, x->template step<true>());
+    (void)y->template step<true>();
+    const bool alike = same(x->snapshot(), y->snapshot()) &&
+                       same(audit_of(x->host.last_audit()), audit_of(y->host.last_audit()));
+    out.differ += alike ? 0 : 1;
+  }
+  CHECK(x->group.active_steps() > 20);
+  CHECK(x->group.commits() == y->group.commits());
+  return out;
+}
+
 }  // namespace
 
 // A sub-stepped string's dashpot reaches the step only at the string's commit (or prepare()): the
@@ -1211,4 +1442,191 @@ TEST_CASE("Damped sub-stepping: a value commit takes a dashpot changed outside t
     CHECK(differ == 0);
     CHECK(x->str[1].dashpot() == c_scale * x->c_full[1]);
   }
+}
+
+// Another string's commit rebuilds its group's fast contact matrices (the strings' Y' at the hammer
+// ports); a dashpot changed outside the hook must not reach them that way either. On a group's fast
+// cluster every term that depends on a string's dashpot reads the group's committed record: the
+// free terms, the effort and the audit (its DashSlot), the interior admittance Y' of the contact
+// matrices and of a contact entry evaluated on demand (Yc), and G' of the fast string's reaction
+// (which the audit's gross work reads). Twins over 600 audited steps: x changes string 0's c outside
+// the hook, then both commit string 2 alone (its c unchanged); in contact (steps 93 and 95, the
+// strike at 90) or before the strike (steps 60 and 70, the rebuilt matrices met at the contact).
+// x's states and audits are y's bit for bit, and T3 holds. Before the fast cluster read the
+// committed record there, x's contact ran the string's new Y' against the dashpot terms of its old
+// c: 705 of 800 steps differed and T3 reached 1e-5 (C4 K = 2: 9.1e-6; G2 K = 2: 1.07e-5).
+TEST_CASE("Damped sub-stepping: another string's commit does not take a dashpot changed outside the hook",
+          "[substep][dampers][one-source]") {
+  auto halve = [](auto& r) { REQUIRE(r.str[0].set_dashpot(0.5 * r.c_full[0]) == pm::Status::ok); };
+  double worst = 0.0;
+  for (int note : {43, 60, 84}) {
+    for (int K : {2, 4}) {
+      for (const int at : {93, 60}) {
+        const TwinRun r = twins_other_commit<double>(note, K, false, at, at == 93 ? 95 : 70, halve);
+        INFO("note " << note << " K " << K << ", the change at " << at << ": " << r.differ
+                     << " steps differ, balance " << r.balance);
+        CHECK(r.differ == 0);
+        CHECK(r.balance < 1e-11);
+        worst = std::max(worst, r.balance);
+      }
+    }
+  }
+  INFO("worst balance " << worst);
+  CHECK(worst < 1e-11);
+  // Lifted outside the hook, and engaged outside it after a lift at the strike (C4, K = 2).
+  const TwinRun lift = twins_other_commit<double>(
+      60, 2, false, 93, 95, [](Rig<double>& r) { REQUIRE(r.str[0].set_dashpot(0.0) == pm::Status::ok); });
+  CHECK(lift.differ == 0);
+  CHECK(lift.balance < 1e-11);
+  const TwinRun engage = twins_other_commit<double>(60, 2, true, 93, 95, [](Rig<double>& r) {
+    REQUIRE(r.str[0].set_dashpot(r.c_full[0]) == pm::Status::ok);
+  });
+  CHECK(engage.differ == 0);
+  CHECK(engage.balance < 1e-11);
+  // Float: bit for bit as well.
+  CHECK(twins_other_commit<float>(60, 2, false, 93, 95, halve).differ == 0);
+}
+
+// The driver's blocked string in contact: string 0's port removed after add_string (blocked: the
+// group runs the record it committed at prepare() on), frames alternating 0.5 and 0.75 commit the
+// other five strings at every tick, each commit rebuilding the fast contact matrices, and a strike
+// inside the window. The matrices take string 0's committed dashpot, as its terms do, so T3 holds
+// in contact (before: 1.9e-5 at K = 2). C4, unison 3, K = 2 and 4.
+TEST_CASE("Damped sub-stepping: a blocked string's committed dashpot holds in contact",
+          "[substep][dampers][driver][one-source]") {
+  for (int K : {2, 4}) {
+    auto r = make_rig<double>(damped_spec(60, 3, K));
+    REQUIRE(r->str[0].set_dashpot_port(-1) == pm::Status::ok);  // removed after add_string
+    double worst = 0.0;
+    for (int n = 0; n < 1200; ++n) {
+      if (n % pm::kControlPeriod == 0)
+        (void)r->drv.set_engagement(0, 0.5 + 0.25 * ((n / pm::kControlPeriod) % 2));
+      if (n == 300) r->strike(4.0);
+      worst = std::max(worst, r->step<true>());
+    }
+    INFO("K " << K << ": balance " << worst << ", " << r->group.active_steps() << " active steps, "
+              << r->group.commits() << " commits");
+    CHECK(r->drv.blocked(r->outer[0]));
+    CHECK(r->drv.blocked_strings() == 1);
+    CHECK(r->group.dashpot_engaged(0));  // its committed record, until prepare()
+    CHECK(r->group.active_steps() > 20);
+    CHECK(r->group.commits() > 100);
+    CHECK(worst < 1e-11);
+    CHECK(r->host.newton_failures() == 0);
+  }
+}
+
+// A port moved outside prepare() and then engaged and committed there: the group's dashpot stays
+// lifted until prepare() (the committed record keeps the port of prepare()), and so do the fast
+// contact matrices and the fast string's reaction. x moves string 1's dashpot onto the pickup port
+// and commits an engaged c there in contact; y commits c = 0 on the original port. Both run string
+// 1 lifted, bit for bit in their states and audits, and T3 holds. (Before the fast cluster read the
+// committed record, the rebuilt matrices took the moved dashpot's Y': PROGRESS's former open item.)
+TEST_CASE("Damped sub-stepping: a dashpot moved outside prepare() and engaged runs lifted until prepare()",
+          "[substep][dampers][one-source]") {
+  auto x = make_rig<double>(damped_spec(60, 3, 2));
+  auto y = make_rig<double>(damped_spec(60, 3, 2));
+  x->use_targets();
+  y->use_targets();
+  int differ = 0;
+  double worst = 0.0;
+  for (int n = 0; n < 600; ++n) {
+    if (n == 90) {
+      x->strike(4.0);
+      y->strike(4.0);
+    }
+    if (n == 93) {
+      REQUIRE(x->str[1].set_dashpot_port(1) == pm::Status::ok);
+      x->target[1] = 0.5 * x->c_full[1];  // its commit engages it on the moved port
+      y->target[1] = 0.0;
+      for (auto* r : {x.get(), y.get()}) {
+        REQUIRE(r->host.stage_string_update(r->outer[1]) == pm::Status::ok);
+        REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+      }
+      CHECK(x->str[1].dashpot_engaged());
+      CHECK_FALSE(x->group.dashpot_engaged(1));
+      CHECK_FALSE(y->group.dashpot_engaged(1));
+    }
+    worst = std::max(worst, x->step<true>());
+    (void)y->step<true>();
+    const bool alike = same(x->snapshot(), y->snapshot()) &&
+                       same(audit_of(x->host.last_audit()), audit_of(y->host.last_audit()));
+    differ += alike ? 0 : 1;
+  }
+  INFO(differ << " steps differ, balance " << worst);
+  CHECK(differ == 0);
+  CHECK(worst < 1e-11);
+  CHECK(x->group.active_steps() > 20);
+}
+
+// The committed view's values: the fast cluster's admittance entries (Yc, here the driving point at
+// each string's hammer port) and the fast strings' G' rows (their reactions') equal the strings' own,
+// bit for bit, while every change of c goes through the hook: after prepare(), a lift and every
+// commit of a ramp back (K = 1 and 2). A c set outside the hook leaves both on the committed record,
+// also across another string's commit, until the string's own commit (here a value commit:
+// update_string_impedances), which takes the string's.
+TEST_CASE("Damped sub-stepping: the fast cluster's admittance and G' follow the committed record",
+          "[substep][dampers][one-source]") {
+  for (const int K : {1, 2}) {
+    auto r = make_rig<double>(damped_spec(60, 3, K));
+    int checked = 0;
+    auto own = [&r, &checked](const char* when) {
+      for (int k = 0; k < r->strings(); ++k) {
+        INFO(when << ", string " << k);
+        CHECK(r->fast.effective_admittance(r->sport[k], r->sport[k]) == r->str[k].Y(0, 0));
+        for (int t = 0; t < 3; ++t) CHECK(r->group.string(k).G[t] == r->str[k].G(t));
+        ++checked;
+      }
+    };
+    own("prepare()");
+    REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+    own("lifted");
+    for (int n = 0; n < 640; ++n) {
+      if (n % pm::kControlPeriod == 0) (void)r->drv.set_engagement(0, smoothstep(n / 480.0));
+      r->step<false>();
+      if (n % pm::kControlPeriod == 0) own("a commit of the ramp");
+    }
+    REQUIRE(r->drv.engagement(0) == 1.0);
+    CHECK(checked == 6 * (2 + 20));
+    // Outside the hook: string 0 at half.
+    const double y0 = r->str[0].Y(0, 0);
+    double g0[3];
+    for (int t = 0; t < 3; ++t) g0[t] = r->str[0].G(t);
+    REQUIRE(r->str[0].set_dashpot(0.5 * r->c_full[0]) == pm::Status::ok);
+    CHECK(r->str[0].Y(0, 0) != y0);
+    CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
+    for (int t = 0; t < 3; ++t) CHECK(r->group.string(0).G[t] == g0[t]);
+    REQUIRE(r->host.stage_string_update(r->outer[2]) == pm::Status::ok);  // another string's commit
+    REQUIRE(r->host.apply_host_updates() == pm::Status::ok);
+    CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
+    for (int t = 0; t < 3; ++t) CHECK(r->group.string(0).G[t] == g0[t]);
+    for (int n = 0; n < 64; ++n) r->step<false>();
+    CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) == y0);
+    const int list[1] = {r->outer[0]};
+    REQUIRE(r->host.update_string_impedances(list) == pm::Status::ok);  // its own commit
+    own("string 0's value commit");
+    CHECK(r->fast.effective_admittance(r->sport[0], r->sport[0]) != y0);
+  }
+}
+
+// Fast strings stored in one StringLayout (consecutive segments with one port count: a cluster of
+// them would form a string run, whose kernels read each string's own dashpot record): the fast
+// cluster forms no run, its strings take the per-bank path on the group's committed records, and
+// one source holds as above (the twins with a change outside the hook and another string's commit,
+// bit for bit, T3 within 1e-11).
+TEST_CASE("Damped sub-stepping: one source holds for fast strings in a StringLayout",
+          "[substep][dampers][one-source]") {
+  auto r = make_rig<double>(damped_spec(60, 3, 2), true, false, true);
+  for (int k = 0; k < r->strings(); ++k) {
+    CHECK(r->layout.holds(r->str[k]));
+    CHECK(r->str[k].layout_segment() == k);
+    CHECK(r->fast.string_run(k) == -1);
+  }
+  CHECK(r->fast.string_runs() == 0);
+  const TwinRun t = twins_other_commit<double>(
+      60, 2, false, 93, 95,
+      [](Rig<double>& x) { REQUIRE(x.str[0].set_dashpot(0.5 * x.c_full[0]) == pm::Status::ok); }, true);
+  INFO(t.differ << " steps differ, balance " << t.balance);
+  CHECK(t.differ == 0);
+  CHECK(t.balance < 1e-11);
 }

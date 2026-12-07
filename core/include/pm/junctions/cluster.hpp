@@ -417,7 +417,8 @@ class Cluster {
   /// damping: a hammer), its strings, unattached (a damper on one, a dashpot port, is stepped
   /// exactly: substep.hpp), and its contacts (at most kMaxContacts); no junctions. prepare()
   /// checks that and prepares the fast cluster, whose strings then take the per-bank path (no
-  /// string runs: their dashpot terms run on the group's committed records). A string's damper
+  /// string runs: their dashpot terms, their admittance entries and their reactions read the
+  /// group's committed records, which take a string's dashpot at its commits). A string's damper
   /// changes through this cluster's host update service, as any string's: stage_string_update,
   /// whose commit hook sets the fast string's c (a DamperDriver's), and the commit takes it.
   /// Returns the group's index, or -1 if full, null or not initialized.
@@ -623,7 +624,7 @@ class Cluster {
   /// the step as the string now has it (string_dashpot_engaged), a value's as well as a hook's. A
   /// string the update does not commit keeps its dashpot view, though a host row the update
   /// recomputes reads every member's current Z and a refactor every string's current G and Y
-  /// (StringSlot::dash_port).
+  /// (StringSlot::dash_port; a group's fast cluster reads its committed records' instead).
   /// step() calls it at each control tick with strings staged; call it yourself for a change at
   /// an event sample (B5: the note-on lift). With Audit, the commit's stored-energy change is
   /// measured (last_host_update().parametric_work). Returns ok (also with nothing staged);
@@ -893,7 +894,8 @@ class Cluster {
   /// Solver-port flow at the end of the last step.
   [[nodiscard]] double port_flow(int p) const noexcept { return f_end_[static_cast<std::size_t>(p)]; }
   /// Effective instantaneous admittance between two solver ports (after string elimination),
-  /// evaluated from M Y_H on demand (Yc).
+  /// evaluated from M Y_H on demand (Yc). On a sub-stepped group's fast cluster a string's dashpot
+  /// enters it as the group's committed record holds it (string_y).
   [[nodiscard]] double effective_admittance(int p, int q) const noexcept { return Yc(p, q); }
   /// Force the host exerted on string s's boundary during the last step (R-bar, step
   /// mean); the string pushed back with -R-bar, so the host port received -w R-bar. For
@@ -1125,6 +1127,11 @@ class Cluster {
     // string), anywhere in the cluster, and at refresh_hosts() or a rebuild; the contacts' Schur
     // entries, refreshed with them or for a contact on such a port; a contact entry evaluated on
     // demand within a step (contact_b, the contact freeze); an audited step's prediction error.
+    // A sub-stepped group's fast cluster is the exception (committed_dash_): there dash_port and
+    // the DashSlot come from the group's committed record (sync_dashpot_record), and so do the
+    // string's Y' in Yc (string_y) and its G' (the G row below: the record's), so that nothing of
+    // its step reads the string's own dashpot until the string's commit or prepare(); its Z'
+    // enters nothing (the fast strings are unattached: delta = 0).
     // (In the slot's padding after hidx: no array moves.)
     int dash_port = -1;
     double reaction = 0.0;
@@ -1132,7 +1139,9 @@ class Cluster {
     int run = -1;      // its run (runs_), or -1: the per-bank path (set by prepare)
     int pi = 0;        // interior ports (set by prepare)
     // The string's boundary record and G row (set by prepare; valid until the string is
-    // re-initialized, which needs a prepare() anyway).
+    // re-initialized, which needs a prepare() anyway). On a group's fast cluster, a string with a
+    // dashpot port reads the G row of the group's committed record (SubstepString::G, set by
+    // substep_dash_commit).
     CBBoundary* bd = nullptr;
     const double* G = nullptr;
     // A sub-stepped string (add_substep_string): its group, its index among the group's strings,
@@ -1145,8 +1154,9 @@ class Cluster {
   // The dashpot the step runs on a string, while its StringSlot::dash_port >= 0 (dslots_, by
   // string; apart from StringSlot so that the step of a run without an engaged dashpot reads none
   // of it): the dashpot's record, which supplies its coefficients (g, G_d, c, as Z' and G' come
-  // from the string) and holds the step's terms, and the bank's Y0 row of its port. Set with
-  // dash_port (sync_dashpot).
+  // from the string, except on a group's fast cluster: StringSlot::dash_port) and holds the step's
+  // terms, and the bank's Y0 row of its port. Set with dash_port (sync_dashpot, or on a fast
+  // cluster sync_dashpot_record).
   struct DashSlot {
     CBDashpot* dash = nullptr;
     const double* yd = nullptr;
@@ -1250,8 +1260,10 @@ class Cluster {
   // Effective admittance among solver ports (ADR-0001 3.5), evaluated on demand from M Y_H, the
   // host rows and the strings' G: O(1) per entry and never stored, so a host update leaves
   // nothing O(ports^2) to rebuild. Entry (p, q) is computed as entry (min, max), with the
-  // arithmetic the stored matrix of M2-A1 used, so it is symmetric to the bit.
-  [[nodiscard]] double Yc(int p, int q) const noexcept PM_NONBLOCKING {
+  // arithmetic the stored matrix of M2-A1 used, so it is symmetric to the bit. Always inlined: its
+  // callers sum it in double loops (row_y_row), and out of line (it grew past clang's inlining
+  // threshold with string_y) a host update's contact refresh cost 8-24% more.
+  [[nodiscard]] PM_ALWAYS_INLINE double Yc(int p, int q) const noexcept PM_NONBLOCKING {
     const PortSlot& a = ports_[static_cast<std::size_t>(p < q ? p : q)];
     const PortSlot& b = ports_[static_cast<std::size_t>(p < q ? q : p)];
     double y = 0.0;
@@ -1264,7 +1276,7 @@ class Cluster {
     } else if (a.kind == 1 && b.kind == 1) {
       const StringSlot& sa = strings_[static_cast<std::size_t>(a.owner)];
       const StringSlot& sb = strings_[static_cast<std::size_t>(b.owner)];
-      if (a.owner == b.owner) y = sa.s->Y(a.port, b.port);  // the dashpot's Y' when engaged
+      if (a.owner == b.owner) y = string_y(a.owner, a.port, b.port);  // the dashpot's Y' when engaged
       if (sa.hidx >= 0 && sb.hidx >= 0)
         y = fmadd(sa.s->G(a.port) * sa.w * MY_[hh(sa.hidx, sb.hidx)] * sb.w, sb.s->G(b.port), y);
     } else {
@@ -1274,6 +1286,20 @@ class Cluster {
       if (ss.hidx >= 0 && bp.hidx >= 0) y = -ss.s->G(sp.port) * ss.w * MY_[hh(ss.hidx, bp.hidx)];
     }
     return y;
+  }
+  // String s's interior admittance between its interior ports i and j (no dashpot port) as Yc
+  // takes it: the string's live Y' (CBString::Y: its own record's g while engaged), except on a
+  // sub-stepped group's fast cluster (committed_dash_), whose every dashpot term reads the group's
+  // committed record: there Y0_ij - g Y0_di Y0_dj with the DashSlot's record and Y0 row while
+  // dash_port names the port, else Y0_ij. Y0 is symmetric to the bit and both forms round alike,
+  // so the two agree to the bit while the record holds the string's own port and g.
+  [[nodiscard]] PM_ALWAYS_INLINE double string_y(int s, int i, int j) const noexcept PM_NONBLOCKING {
+    const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    if (!committed_dash_) return ss.s->Y(i, j);
+    const double y = ss.s->bank().Y0(i, j);
+    if (ss.dash_port < 0) return y;
+    const DashSlot& ds = dslots_[static_cast<std::size_t>(s)];
+    return fmadd(-ds.dash->g * ds.yd[i], ds.yd[j], y);
   }
   [[nodiscard]] std::size_t hh(int a, int b) const noexcept {
     return static_cast<std::size_t>(a) * static_cast<std::size_t>(cap_.host_ports) +
@@ -1556,8 +1582,10 @@ class Cluster {
   // takes its dashpot into its group (substep_dash_commit: the fast cluster's view and the
   // committed record, the c-dependent tables, Z^(K) into its host-rate record); each group with
   // a committed string rebuilds its fast cluster's contact matrices once, after the commits (the
-  // string's Y' at the hammer port changed with c). With Audit, the stored-energy change of the
-  // commit (zero unless a hook moved a stored-energy constant: Z enters no stored energy).
+  // record's Y' at the hammer port changed with c; every string's entries are its committed
+  // record's, so a c set outside the hook on another string does not enter them). With Audit, the
+  // stored-energy change of the commit (zero unless a hook moved a stored-energy constant: Z
+  // enters no stored energy).
   template <bool Audit>
   Status commit_staged(HostUpdateReport& rep) noexcept PM_NONBLOCKING {
     for (int a = 0; a < n_hport_; ++a) row_dirty_[static_cast<std::size_t>(a)] = 0;
@@ -2005,8 +2033,9 @@ class Cluster {
   // sees it from rec, the group's committed record of it, instead of the string's own: dash_port
   // is rec's port while rec's c > 0, and the DashSlot points at rec, so that the step's terms (the
   // free terms, a per-bank path's; the effort; the audit) take the coefficients rec holds, which
-  // change only at the string's commits and prepare(). The fast cluster forms no string runs
-  // (substep_prepare), whose kernels would read the string's record.
+  // change only at the string's commits and prepare(), as do the string's admittance entries
+  // (string_y reads the DashSlot) and its reaction's G' row (substep_dash_commit). The fast
+  // cluster forms no string runs (substep_prepare), whose kernels would read the string's record.
   void sync_dashpot_record(int s, CBDashpot& rec) noexcept PM_NONBLOCKING {
     StringSlot& ss = strings_[static_cast<std::size_t>(s)];
     const int d = rec.port >= 0 && rec.c > 0.0 ? rec.port : -1;
@@ -3281,6 +3310,7 @@ class Cluster {
     deltas_fresh_ = false;
     groups_ = {};
     string_ext_pending_ = false;
+    committed_dash_ = false;
     tick_ = 0;
     newton_failures_ = newton_iterations_ = 0;
     contact_sweeps_ = contact_freezes_ = contact_glues_ = contact_unverified_ = 0;
@@ -3333,6 +3363,10 @@ class Cluster {
   bool prepared_ = false;
   bool runs_enabled_ = true;         // set_string_runs (a testing aid: not reset by init)
   bool string_ext_pending_ = false;  // external_string_effort since the last step
+  // A sub-stepped group's fast cluster (set by the host cluster's substep_prepare; init clears
+  // it): its strings' dashpots are the group's committed records (sync_dashpot_record), which its
+  // admittance entries (string_y) and its strings' reactions (StringSlot::G) read too.
+  bool committed_dash_ = false;
   std::uint64_t newton_failures_ = 0;
   std::uint64_t newton_iterations_ = 0;
   std::uint64_t contact_sweeps_ = 0;
