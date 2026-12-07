@@ -1,41 +1,55 @@
 # ADR-0005: Modes driven away from their poles (the core ADR)
 
-- Status: proposed on 2026-12-07. Nothing here is built. It changes the mode discretization,
-  which CLAUDE.md protects ("Ask before changing ... the mode discretization") and DESIGN.md L71
-  and L128 state, so it needs your approval of its own. ADR-0004 Q8, which you approved on
-  2026-12-07, brings it into M3 ahead of the board's membrane on exactly those terms. Section 11
-  lists what needs your answer (Q1-Q8), each with a recommendation and with whether it changes
-  the protected discretization; approving the ADR accepts everything else. Under ADR-0003 2.1 it
-  is neither a Level-0 nor a Level-1 change: it changes results by design, so each part lands on
-  its own approval and its own tests, not through the accuracy gate (7.3).
+- Status: proposed on 2026-12-07, and revised the same day after a first review (21 issues, 5
+  major and 16 minor; all fixed, one of them in a different form than the review suggested, with
+  evidence; section 12). Nothing here is built. It changes the mode
+  discretization, which CLAUDE.md protects ("Ask before changing ... the mode discretization")
+  and DESIGN.md L71 and L128 state, so it needs your approval of its own. ADR-0004 Q8, which you
+  approved on 2026-12-07, brings it into M3 ahead of the board's membrane on exactly those terms.
+  Section 11 lists what needs your answer (Q1-Q7), each with a recommendation, with whether it
+  changes the protected discretization and with which approved text it amends; approving the ADR
+  accepts everything else. Under ADR-0003 2.1 it is neither a Level-0 nor a Level-1 change: it
+  changes results by design, so each part lands on its own approval and its own tests, not
+  through the accuracy gate. That amends ADR-0003 7.3's rule for the golden digests and T20
+  (7.3, Q1).
 - Date: 2026-12-07
-- Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per mode
-  role (resonance, static, synthetic) and the static correction at a bank's ports (mode
-  acceleration, projected to stay passive); their exactness and error bounds; which role each of
-  the engine's modes takes (strings, board, longitudinal and in-plane modes, cavities, heavily
-  damped elements); the engine's changes and their cost; tests by mobility; the migration; the
-  text of DESIGN.md L71 and L128 and of ADR-0001 2.2-2.3.
+- Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per
+  physical mode role (resonance, static), the bilinear design for the synthetic role, and the
+  static correction at a bank's ports (mode acceleration, projected to stay passive); their
+  exactness and error bounds, for one mode and for a bank; which role each of the engine's modes
+  takes (strings, board, longitudinal and in-plane modes, cavities, heavily damped elements); the
+  engine's changes and their cost; tests by mobility; the migration; the text of DESIGN.md L71,
+  L123, L128 and L523, of ADR-0001 2.2-2.3 and of the other texts it amends (1.4).
 - Why now:
   - ADR-0004 Q8 (approved 2026-12-07) computes the glue line with the board's membrane (in-plane)
     degrees of freedom in M3, and "brings the core ADR's static anchor into M3 first, for its own
     approval" (ADR-0004 1.3).
-  - The physics roadmap (`artifacts/physics-roadmap/physics-roadmap.md`, revision 12) proposes
-    this ADR: its section 6 ("A prerequisite in the numerical core: modes driven away from their
-    poles"), 7.1's row 0005, 7.3's test row and its Q6.
-  - ADR-0001 2.3 says that a mass correction restoring a mode's level "would need its own ADR",
-    and PROGRESS.md open question 9 asks whether to "plan a mass-corrected design in an ADR".
+  - The physics roadmap (`artifacts/physics-roadmap/physics-roadmap.md`) proposes this ADR: its
+    section 6 ("A prerequisite in the numerical core: modes driven away from their poles"), 7.1's
+    row 0005, 7.3's test row and its Q6. This ADR was drafted from revision 12 (now
+    `physics-roadmap_pre-accept.md`); revision 13 (2026-12-07) records ADR-0004's approval and
+    this draft, answers its own Q6 on the core ADR's timing (in M3) and changes no number.
+  - ADR-0001 2.3 says that a mass correction restoring a mode's level "would need its own ADR".
+    PROGRESS.md open question 9 asked whether to accept pole matching for the board and check
+    future tables by mobility, or to "plan a mass-corrected design in an ADR"; your acceptance of
+    ADR-0001 settled it on 2026-12-01 the first way (1.1). Q6 amends that for heavily damped
+    elements built from M6 on.
 - Source of truth: DESIGN.md (L71; "Numerical core contract", L114-137), ADR-0001 as accepted
-  (2.1-2.4, 3.1-3.3), ADR-0002 5.4, ADR-0003 as accepted on 2026-12-07 (branch `adr/0003` at
-  02493d1: 2.1's levels and accuracy gate, 7.3), ADR-0004 as you approved it on 2026-12-07, all
-  ten questions (branch `adr/0004` at 7892a90: 3.3, 4.2, 4.5, 6.8, 6.9, risk 7, Q5, Q8, Q9, Q10),
-  and PROGRESS.md at fbf823b (the dampers' warping compensation, confirmed 2026-12-06; open
-  questions 9, 22 and 23).
+  (2.1-2.4, 3.1-3.3, and section 10's decisions of 2026-12-01), ADR-0002 5.4, ADR-0003 as
+  accepted on 2026-12-07 (branch `adr/0003` at 969ae96, its last commit: 2.1's levels, its
+  accuracy gate and its float rows for any target that keeps float; 7.3's golden digests and
+  T20), ADR-0004 as you approved it on 2026-12-07, all ten questions (branch `adr/0004` at
+  7892a90: 3.3, 4.2, 4.5, 6.8, 6.9, risk 7, Q5, Q6, Q8, Q9, Q10 and its DESIGN.md text), and
+  PROGRESS.md at fbf823b (the dampers' warping compensation, confirmed 2026-12-06; open
+  questions 9, 18, 22 and 23).
 - Base: branch `adr/0005` from `milestone/m3` at fbf823b. Every DESIGN.md, ADR-0001, ADR-0002,
   PROGRESS.md and code reference was checked against fbf823b. DESIGN.md L71 and L128 read the same
-  on `adr/0003` and `adr/0004`.
+  on `adr/0003` and `adr/0004`. `milestone/m3` has since moved to ab035f8, which applied
+  ADR-0003's DESIGN.md text: every DESIGN.md line cited here reads the same there except L224,
+  whose last words now name ADR-0004, and L651 and L718 are L652 and L719 (T21's row was added).
 - Evidence: in `artifacts/adr0005/` (gitignored, so local to the machine that ran it). Paths below
   are relative to it unless they start with `artifacts/`.
-  - `theory/`: the derivations (`derivation.txt`, sections 1-9) and Python prototypes (`py/`,
+  - `theory/`: the derivations (`derivation.txt`, sections 1-10) and Python prototypes (`py/`,
     `out/p0_verify.txt` to `out/p7_plan_time.txt`, `INDEX.txt`). The prototypes reproduce the
     engine's own coefficients through `pmcore` to 3.4·10⁻¹⁶ (`theory/out/p0_verify.txt` 1).
   - `engine/`: the engine side (`INDEX.txt`, `code_map.txt`, `text_changes.txt`,
@@ -44,6 +58,12 @@
     on ADR-0004 Q9, Q10 and a stress test (`export-variants/`; `out/variants.txt`,
     `builds/*.ctest.log`), and four programs (`src/`; `out/factors.txt`, `out/schur.txt`,
     `out/cost.txt`, `out/static_correction.txt`).
+  - `review/`: the first review's re-measurements (`review/INDEX.txt`): single-mode checks
+    (`review/out/r1_single_mode.txt`), the static anchor's bank bound on the landing points and
+    the glue line (`r2_landing_bound.txt`, `r3_glueline_bound.txt`), the longitudinal force's
+    two parts (`r4_longitudinal_ndyn.txt`) and the gate partials' board loss
+    (`r5_gate_partials.txt`). `theory/derivation.txt` gained its section 10, the corrections,
+    with a pointer at each corrected place.
   - From the physics roadmap: its strings study (`artifacts/physics-roadmap/strings/`,
     `convergence_dc.txt`, the nonlinear prototype with mass-corrected longitudinal modes) and
     `artifacts/physics-roadmap/roadmap/r1_sizing.txt` §5.
@@ -51,22 +71,24 @@
   Every number below is measured (where and how is stated), derived in the text or in the files
   named, or labelled an estimate. Nothing in the repository changed while the studies ran.
 - Machine: the M2 Pro of PROGRESS.md, shared with other agents: 1-minute load 8-40 during the
-  theory's runs and 9-31 during the engine's (each output file prints its load). Results in bits,
-  tests, audits and closed forms do not depend on load. The few timings are minima of interleaved
-  rounds; ADR-0003 P1's quiet machine confirms them.
+  theory's runs, 9-31 during the engine's and 17-26 during the review's (each output file prints
+  its load). Results in bits, tests, audits and closed forms do not depend on load. The few
+  timings are minima of interleaved rounds; ADR-0003 P1's quiet machine confirms them.
 
 **What changes in the protected discretization, if approved.** Today one rule sets every mode:
 pole matching with the modal mass and plain weights (ADR-0001 2.2), with one exception, the
 bilinear design for synthetic elements (ADR-0002 Q6). This ADR keeps pole matching, so every pole
 stays exact, and adds three things:
 
-1. a per-mode exactness anchor chosen by the mode's role: the resonance anchor (compensated
-   weights; decided for the dampers, approved for the string-board junction by ADR-0004 Q9 and
-   Q10) or the static anchor (a corrected mass; new);
+1. a per-mode exactness anchor chosen by the mode's role, a gain that leaves every pole bit for
+   bit: the resonance anchor (compensated weights; decided for the dampers' ports, approved for
+   the string-board junction by ADR-0004 Q9 and Q10) or the static anchor (a corrected mass; new);
 2. the static correction at a bank's ports: ADR-0004 Q5's residual spring also carries the kept
-   modes' static correction, projected to stay passive (new);
-3. the bilinear design for heavily damped physical elements (new for them; today's design for
-   synthetic elements).
+   modes' static correction, projected to stay passive (new; it amends ADR-0004 Q5);
+3. the bilinear design for heavily damped physical elements built from M6 on (new for them;
+   today's design for synthetic elements). It is not an anchor: it gives up exact poles for exact
+   mass, damping and stiffness. The M2 lumped board keeps pole matching, as you accepted on
+   2026-12-01.
 
 None of these changes the port contract (`flow_free`, `Y0`, `apply`, `energy`), a junction, a
 contact law or a kernel. Every anchor is a value set at plan time.
@@ -78,10 +100,13 @@ $k_n = m_n\omega_n^2$ its physical stiffness; $\Omega_n = (2/T)\tan x_n$ its map
 frequency as the trapezoidal rule sees it. "Mobility" is the port contract's: step-mean flow per
 step-mean effort, compared with the continuous mobility at the same true frequency
 (`theory/derivation.txt`, its preamble). "Static compliance" is displacement per force at DC;
-"conductance at resonance" is $\mathrm{Re}\,Y$ at the mode's peak. The anchors are **plain**
-(today's), **resonance** and **static**; the port springs are **MA**, **MA-R** and **MA-R+** (3.6);
-**hyb+** is the hybrid of section 10. "Qn" is question n of section 11; ADR-0004's are written
-"ADR-0004 Qn".
+"conductance at resonance" (or peak conductance) is the peak of $\mathrm{Re}\,Y$, the discrete
+mode's peak against the continuous mode's. "Exact" always says against what: the continuous
+mode unless another reference is named. The anchors are **plain** (today's, the gain 1),
+**resonance** and **static**: gains only; the **bilinear design** is the synthetic role's design,
+not an anchor. The port springs are **MA**, **MA-R** and **MA-R+** (3.6); **hyb+** is the hybrid
+of section 10. "Qn" is question n of section 11 (Q1-Q7); ADR-0004's are written "ADR-0004 Qn",
+or Q9 and Q10 alone, which this ADR does not have.
 
 ---
 
@@ -89,9 +114,14 @@ step-mean effort, compared with the continuous mobility at the same true frequen
 
 ### 1.1 What is decided
 
-- **ADR-0004, approved on 2026-12-07, all ten questions.** Four bear on this ADR:
+- **ADR-0004, approved on 2026-12-07, all ten questions.** Six bear on this ADR:
+  - Q1: the explicit bridge, each string on its own port pair at its landing point (468 host
+    rows); today's 32 segment ports leave the board's path when it lands;
   - Q5: every board mode to 0.45 fs at every rate, plus the omitted modes' residual compliance as
-    a trapezoidal spring on the ports (ADR-0004 3.3);
+    a trapezoidal spring on the ports (ADR-0004 3.3; not built yet: `core/` has no residual
+    compliance at fbf823b);
+  - Q6: the treble gate, C5, F#5, C6, C7 and C8, partials 1-3, each vertical-like mode within
+    ±5% of its predicted board-loss term;
   - Q8: the glue line computed with the board's membrane in M3; it brings this ADR into M3
     first, for its own approval;
   - Q9: each string mode's boundary-coupling weight $M_{qb,n}$ times $x_n/\sin x_n$;
@@ -101,10 +131,21 @@ step-mean effort, compared with the continuous mobility at the same true frequen
 - **The dampers' warping compensation** (your confirmation of 2026-12-06; PROGRESS.md; DESIGN.md
   L213): the damper port's weights times $1/\cos x_n$ (`warp_compensate_port`,
   `core/include/pm/resonators/string_modes.hpp:155-171`).
+- **Heavily damped modes as ADR-0001 2.3 has them** (your acceptance of ADR-0001 on 2026-12-01,
+  its section 10, L1532-1533: "heavily damped modes as in 2.3 (accepted for the board; later
+  tables are checked by mobility)"). That settled PROGRESS.md open question 9 (L2800; L2705-2706
+  at fbf823b: accepting ADR-0001 "settles 3-7, 9, 15 and 16 as implemented"): the M2 lumped board
+  keeps pole matching, 2.0-2.2% too mobile, and later tables are checked by mobility. Q6 amends
+  its second half for heavily damped elements built from M6 on.
 - **Accuracy first** (your standing rule): the exact formulation is the default; where every
   option idealizes, this ADR names what each idealizes and recommends the most accurate; no choice
   is put as accuracy against cost. **Performance stays a priority** (PROGRESS open question 22):
-  everything proposed here costs nothing at run time (5.6).
+  the anchors cost nothing at run time, and on the board the spring's new value costs nothing
+  either, since ADR-0004 Q5 already adds the spring (5.6). A bank that gains a spring where it
+  has none today (Q4: a membrane carried as its own bank, cavity modes kept to 0.45 fs) pays the
+  spring's one or two $H\times H$ products per sample, as ADR-0004 6.9 gives them: 0.4-0.5 µs at
+  32 rows, 27-53 µs single-threaded at 468 rows. At plan time the spring's projection costs about
+  1-2 s per table and rate at 468 rows at 48 kHz with the engine's scalar code (an estimate, 5.4).
 - **The audio path in double** (2026-12-07; PROGRESS open question 23).
 - **ADR-0003, accepted on 2026-12-07:** Level 0 is bit-identical, Level 1 is the same equations
   rounded differently and lands only through the accuracy gate. A change of the discretization
@@ -114,88 +155,112 @@ step-mean effort, compared with the continuous mobility at the same true frequen
 
 **The finding.** Pole matching fixes each mode's two poles. That leaves one free gain per mode,
 and one gain makes the mode exact at one drive frequency, never two (3.2). Today's gain makes the
-mode exact far above its resonance. Below it, its static stiffness is $(\tan x/x)^2$ too high
-(×1.22 at 8 kHz, ×2.74 at 16 kHz and ×19.95 at the cap, 0.45 fs, at 48 kHz); at its resonance its
-conductance, and the energy an impulse leaves in it, are $\cos^2x$ of the physical values (0.75,
-0.25 and 0.024 at the same points) (`theory/out/p1_single_mode.txt` A; `engine/out/factors.txt`).
+mode's mass line exact far above its resonance, relative to a trapezoidal mass (the ratio tends to
+$u/\tan u$, the drive's own warp, which every trapezoidal element shares; 3.1). Below resonance its
+static stiffness is $(\tan x/x)^2$ too high (×1.22 at 8 kHz, ×2.74 at 16 kHz and ×19.95 at the
+cap, 0.45 fs, at 48 kHz); at its resonance its conductance, and the energy an impulse leaves in
+it, are $\cos^2x$ of the physical values (0.75, 0.25 and 0.024 at the same points)
+(`theory/out/p1_single_mode.txt` A; `engine/out/factors.txt`).
 
 - **The rule (Q1).** Anchor each mode where its role drives it. Carry the static part exactly at
   the ports, through a Craig-Bampton constraint mode or a spring, and let the modes carry the
-  resonance (`theory/derivation.txt` 7). Three anchors, each one gain per mode, each keeping
-  every pole bit for bit:
-  - **resonance** (the warping compensation): exact conductance, power and velocity at
-    resonance; for modes driven at their resonances (the strings' transverse modes, the board);
-  - **static** (a mass correction, $m' = m\omega^2/\Omega^2$): exact static stiffness, and the
-    physical stored energy at DC and at resonance; for modes driven far below resonance through
-    an internal coupling (the strings' longitudinal modes);
-  - **synthetic** (the bilinear design): exact mass, damping and stiffness, poles warped; for
-    non-modal elements and, under Q6, heavily damped physical elements.
+  resonance (`theory/derivation.txt` 7). Two anchors besides today's plain one, each one gain per
+  mode that leaves every pole bit for bit:
+  - **resonance** (the warping compensation): the conductance, power and velocity at resonance
+    exact in the lossless limit (with loss the peak ratio is $\sigma T/\tanh\sigma T$, 1 +
+    2.7·10⁻⁴ at the cap for loss factor 0.02; 6.1); on the ports that drive modes at their
+    resonances: the dampers' (decided), the strings' coupling to the bridge and the board's port
+    and mic weights (approved, ADR-0004 Q9 and Q10);
+  - **static** (a mass correction, $m' = m\omega^2/\Omega^2$): the static stiffness exact for any
+    damping, and the physical stored energy at DC and at resonance; for modes driven far below
+    resonance through an internal coupling (the strings' longitudinal modes).
+
+  The synthetic role takes the bilinear design instead, which is not an anchor: it gives up
+  exact poles (they are warped) for exact mass, damping and stiffness; for non-modal elements and,
+  under Q6, heavily damped physical elements built from M6 on.
 - **The board (Q2): the resonance anchor of ADR-0004 Q10 plus the MA-R+ spring.** ADR-0004 Q5's
   residual spring also carries the kept modes' static correction, projected onto its positive
-  semidefinite part at plan time, so it stays passive. On the bare stand-in's 88 landing points,
-  where this ADR measures ADR-0004 risk 7, it removes most of that error: C8's fundamental from
-  −0.236 to −0.050 cent at 48 kHz, low partials within 0.006 cent, every partial within 0.072 cent,
-  the board's loss exact as with Q10 alone (`theory/out/p4_bending_tails.txt` A). It is passive by
-  construction and adds no run-time work. This is what ADR-0004 Q8 needs in M3 (4.4).
+  semidefinite part at plan time, so it stays passive; this amends ADR-0004 Q5. On the bare
+  stand-in's 88 landing points, where this ADR measures ADR-0004 risk 7, it removes most of that
+  error: C8's fundamental from −0.236 to −0.050 cent at 48 kHz, low partials within 0.006 cent,
+  every partial within 0.072 cent, with the board's loss as Q10 alone gives it, within 0.8% of the
+  continuous model at the partials (0.998-1.008 at 48 kHz, 0.993-1.008 at 44.1 kHz)
+  (`theory/out/p4_bending_tails.txt` A). It is passive by construction and adds no run-time work
+  on the board. This is what ADR-0004 Q8 needs in M3 (4.4).
 - **The board's in-plane modes (ADR-0004 Q8).** In ADR-0004's design the membrane enters the
   generator's coupled table, so the in-plane modes' quasi-static hold on the bridge's foot is
   solved offline, in continuous time; the engine sees coupled modes at the landing points, which
   Q2 covers. If the membrane is ever carried as its own bank at the glue line, MA-R applies
   there: its spring is positive semidefinite on every glue-line port set tried, and it holds the
-  composite fraction within 0.52% below 2 kHz at 48 kHz (`theory/out/p3_inplane.txt` D,
-  `theory/out/p3b_psd.txt`).
+  composite fraction within 0.52% below 2 kHz at 48 kHz, the closest of the forms up to 4 kHz
+  (`theory/out/p3_inplane.txt` D, `theory/out/p3b_psd.txt`; 4.4).
 - **Longitudinal string modes (Q3): the static anchor.** Exact static residual tension where
-  plain modes leave it 1.09-201 times too large; the bridge's along-string force within −38 to
-  −55 dB complex error of a 192 kHz reference below 4 kHz at 48 kHz
-  (`theory/out/p2_longitudinal.txt` A, C). What remains, the inertia term's $(x/\tan x)^2$, is the
-  passive limit with exact poles (3.7).
+  plain modes leave it 1.09-201 times too large (`theory/out/p2_longitudinal.txt` A). The
+  bridge's along-string force $N(L)$ contains the Kirchhoff-Carrier term, which every run computes
+  exactly from the transverse motion; the longitudinal modes' own part, $N_\text{dyn}$, is within
+  −22 to −54 dB complex error of a 192 kHz reference below 4 kHz at 48 kHz (C4 −22.2/−25.8 dB,
+  8% and 5% in amplitude; A0 and C2 at −37.7 dB or better), where $N(L)$ reads −38 to −55 dB
+  (`review/out/r4_longitudinal_ndyn.txt`; `theory/out/p2_longitudinal.txt` C). What remains is
+  the inertia term, each component $(x_k/\tan x_k)^2$ of its value (4.7% low at C4's first),
+  the passive limit with exact poles and an exact static term (3.7).
 - **Other banks driven below resonance (Q4):** through ports, MA-R where its spring is positive
-  semidefinite, else MA-R+; through an internal coupling, the static anchor.
-- **The strings (Q5).** Their transverse modes take the resonance anchor at every port that drives
-  them at resonance (decided for the dampers, approved for the bridge coupling). The hammer's
-  contact port is plain today and gives each partial $\cos^2x$ of the energy it should (−1.25 dB
-  at 8 kHz, −6 dB at 16 kHz at 48 kHz; `theory/derivation.txt` 7.1): Q5 asks to approve the
-  resonance anchor there as a direction, built after a check under the nonlinear contact.
+  semidefinite, else MA-R+; through an internal coupling, the static anchor. A bank that has no
+  spring today gains one, with its run-time products (1.1).
+- **The strings (Q5).** Their transverse modes take the resonance anchor at the dampers' ports
+  (decided) and at the bridge coupling (approved). The hammer's contact port is plain today and
+  gives each partial $\cos^2x$ of the energy it should (−1.25 dB at 8 kHz, −6 dB at 16 kHz at
+  48 kHz; `theory/derivation.txt` 7.1): Q5 asks to approve the resonance anchor there as a
+  direction, built after a check under the nonlinear contact. Until then that port stays plain.
 - **Heavily damped physical elements (Q6): the bilinear design.** A felt-like element of 2 g,
   2000 kg/s and 2·10⁶ N/m is 10.4 times too mobile pole-matched at 48 kHz and 1.000 of the
-  physical up to 10 kHz with the bilinear design (`theory/out/p1_single_mode.txt` G).
-- **Tests by mobility (Q7)**, not only by poles: per mode, per bank against the continuous model,
-  time stepping against the closed form, high-rate references anchored the same way and compared
-  by complex error, T3 and a plan-time positive-semidefiniteness check (section 6).
-- **Not now (Q8):** the hybrid, which would amend ADR-0004 Q10 for the board's modes above the
-  strings' cap.
-- **Cost.** Nothing at run time, for any anchor or spring: the same kernels, the same bytes
-  (measured: the board's step 0.996-0.998 of today's; `engine/out/cost.txt`). Plan time: the
-  static anchor's designs take +2.2 ns per mode (the bank build +0.4-0.5%); the MA-R+ spring at
-  468 rows took 29-39 ms with numpy's BLAS (`theory/out/p7_plan_time.txt`).
+  physical up to 10 kHz with the bilinear design (`theory/out/p1_single_mode.txt` G). This amends
+  your decision of 2026-12-01 for elements built from M6 on; the M2 lumped board keeps ADR-0001
+  2.3's design, as you accepted it then.
+- **Tests by mobility (Q7)**, not only by poles: per mode, per bank against the continuous model
+  with an analytic bound for the static anchor, time stepping against the closed form, high-rate
+  references anchored the same way and compared by complex error, T3 and a plan-time
+  positive-semidefiniteness check (section 6).
+- **Not a question:** the hybrid (the static anchor on the board's modes above the strings' cap),
+  which would amend ADR-0004 Q10. It stays Q2's fallback: if the projection binds more on the
+  coupled table than on the bare board, the numbers come back to you with it beside them (11).
+- **Cost.** At run time the anchors cost nothing: the same kernels, the same bytes (measured: the
+  board's step 0.996-0.998 of today's; `engine/out/cost.txt`). The board's spring is ADR-0004 Q5's,
+  with the same products; a bank that gains a spring pays its one or two $H\times H$ products per
+  sample (1.1). At plan time the static anchor's designs take +2.2 ns per mode (the bank build
+  +0.4-0.5%); the MA-R+ spring at 468 rows took 29-39 ms with numpy's BLAS
+  (`theory/out/p7_plan_time.txt`), a lower bound: with the engine's scalar code, about 1-2 s per
+  table and rate at 48 kHz (an estimate from ADR-0004 6.8's 537 ms for $Y_H$; 5.4), paid again at
+  every board morph step that recomputes the spring (7.5).
 
 ### 1.3 Decisions for you
 
-| Q | What it asks | Changes the protected mode discretization? | Recommendation |
+| Q | What it asks | Changes the protected mode discretization? Amends approved text? | Recommendation |
 | --- | --- | --- | --- |
-| Q1 | The rule: one exactness anchor per mode role, the static part at the ports carried by a constraint mode or a spring; DESIGN.md L71 and L128 and ADR-0001 2.2-2.3 as section 8 words them; the machinery lands in M3 as section 7 orders it | Yes: this is the change | Approve |
-| Q2 | Every board table (the stand-in's, ADR-0004's coupled table with the membrane, M10's FEM tables): ADR-0004 Q5's spring also carries the kept modes' static correction, projected to stay passive at plan time (MA-R+), with ADR-0004 Q10 as approved; the projection by an in-house plan-time eigensolver | Yes: the board's ports | Approve |
-| Q3 | The strings' longitudinal modes: the static anchor, when they are built (M8, the nonlinear-core ADR) | Yes, from M8 | Approve |
+| Q1 | The rule: one exactness anchor (a gain) per physical mode role, the bilinear design for the synthetic role, the static part at the ports carried by a constraint mode or a spring; DESIGN.md L71, L123, L128 and L523 and ADR-0001 2.2-2.3 as section 8 words them; the machinery lands in M3 as section 7 orders it, each activation re-baselining ADR-0003's golden digests and T20 in its own commit | Yes: this is the change. It amends ADR-0003 7.3 (accepted 2026-12-07): its digests and T20 change also through an approved discretization change, not only a gated Level-1 change | Approve |
+| Q2 | Every board table (the stand-in's, ADR-0004's coupled table with the membrane, M10's FEM tables): ADR-0004 Q5's spring also carries the kept modes' static correction, projected to stay passive at plan time (MA-R+), with ADR-0004 Q10 as approved; the projection by an in-house plan-time eigensolver | Yes: the board's ports. It amends ADR-0004 Q5 (approved 2026-12-07): the spring's value | Approve |
+| Q3 | The strings' longitudinal modes: the static anchor, when they are built (M8, the nonlinear-core ADR, which settles their boundary and any modes left plain) | Yes, from M8 | Approve |
 | Q4 | Other banks driven below resonance: MA-R where its spring is positive semidefinite, else MA-R+; the static anchor for internal couplings | Yes, as each is built | Approve |
-| Q5 | The hammer's contact port: the resonance anchor, as a direction now, built only after a check under the nonlinear contact | Yes, when built | Approve the direction |
-| Q6 | Heavily damped physical elements: the bilinear design; the M2 lumped board keeps today's design | Yes, for those elements | Approve |
+| Q5 | The hammer's contact port: the resonance anchor, as a direction now, built only after a check under the nonlinear contact; until then it stays plain | Yes, when built | Approve the direction |
+| Q6 | Heavily damped physical elements built from M6 on: the bilinear design; the M2 lumped board keeps ADR-0001 2.3's design | Yes, for those elements. It amends your decision of 2026-12-01 (ADR-0001 section 10) for later elements | Approve |
 | Q7 | Tests by mobility and their DESIGN.md row, replacing the roadmap's 2 dB rms criterion | No (tests) | Approve |
-| Q8 | The hybrid: the static anchor on the board's modes above the strings' cap | It would amend ADR-0004 Q10 | Not now |
 
 ### 1.4 What this ADR amends, if approved
 
 | Text | Amendment | Q |
 | --- | --- | --- |
-| DESIGN.md L71 | The settled decision: anchors per role at plan time, the ports' static correction, synthetic and heavily damped elements | Q1, Q2, Q6 |
-| DESIGN.md L128 | The discretization's first bullet: the warp in numbers, the three roles, the spring, tests by mobility | Q1-Q4, Q6 |
+| DESIGN.md L71 | The settled decision: anchors per role at plan time, the ports' static correction (exact where the projection does not bind), synthetic elements and heavily damped elements built from M6 on | Q1, Q2, Q6 |
+| DESIGN.md L128 | The discretization's first bullet: the warp in numbers, the two anchors and the ports each serves, the synthetic role's design, the spring, the default role per table kind, tests by mobility | Q1-Q6 |
 | DESIGN.md L123 | A static-anchored mode runs with $m'_n$, computed at plan time; the table keeps $m_n$ | Q1, Q3 |
+| DESIGN.md L523 | A `.pmt` table also stores each mode's role, one byte per mode; the arrays' precision, which ADR-0003's acceptance left to you, is not touched | Q1 |
 | DESIGN.md's test table | A new row after T21 and ADR-0004's tests | Q7 |
-| ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1, Q3, Q6 |
+| ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), section 10 (L1532-1533), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1, Q3, Q6 |
 | ADR-0002 5.4 (L833) | "Board, string and case modes keep pole matching" gains their anchors | Q1, Q2 |
-| ADR-0004 3.3 and Q5 | The residual spring also carries the kept modes' static correction, projected; its form, run-time cost and place in the step are unchanged | Q2 |
+| ADR-0003 7.3 (L2195-2197 and L2224-2226 at 969ae96) | The golden digests and T20 also change through an approved discretization change, alone in its own commit, accepted by its own tests, never together with a Level-1 change | Q1 |
+| ADR-0004 3.3 and Q5, and its approved DESIGN.md text for L223 | The residual spring also carries the kept modes' static correction, projected; its form, run-time cost and place in the step are unchanged | Q2 |
 | ADR-0004 risk 7 | Measured here (4.3) | — |
-| PROGRESS.md open question 9 | Answered: tables are checked by mobility, and the mass-corrected design is this ADR's static anchor | Q1, Q6, Q7 |
+| PROGRESS.md open question 9 (settled 2026-12-01) | Amended: heavily damped physical elements built from M6 on take the bilinear design (Q6); the M2 board keeps ADR-0001 2.3's design; every table is checked by mobility (section 6). The mass correction ADR-0001 2.3 reserved for its own ADR is this ADR's static anchor, for modes driven below resonance through an internal coupling (Q3, Q4), not for heavily damped elements | Q6, Q7 |
 | The physics roadmap's 7.3 row for this ADR | Replaced by section 6 | Q7 |
+| Code comments that state the rule (`mode_design.hpp`, `modal_bank.hpp`, `warp_compensate_port` in `string_modes.hpp`) | With the machinery (8.5) | Q1 |
 
 Section 8 gives the exact text.
 
@@ -261,8 +326,14 @@ lossless limit):
   anchor and a per-mode role implemented in a scratch export, with 7 tests; the existing test
   suite under that machinery, under ADR-0004 Q9 and Q10, and under a stress test that anchors
   every mode statically; Craig-Bampton positivity over the 88 keys at 8-96 kHz; plan-time and
-  run-time cost; whether the static correction can ride on Q5's spring without a projection
-  (`engine/INDEX.txt`, `engine/migration.txt`).
+  run-time cost; whether the static correction can ride on ADR-0004 Q5's spring without a
+  projection (`engine/INDEX.txt`, `engine/migration.txt`).
+- **Review** (`review/`): the first review's checks, re-run on the theory's own models (copied,
+  not imported, so their outputs stand): the resonance anchor's peak ratio with loss to 0.45 fs;
+  the static anchor's per-mode ratio above and below the drive, lossless and lossy; the passive
+  limit's two frames; the longitudinal components against their inertia limit; the static
+  anchor's bank bound on all 88 landing points and the 20 glue-line elements; $N(L)$ against
+  $N_\text{dyn}$ on the one-way runs; the gate partials' board loss (`review/INDEX.txt`).
 
 ---
 
@@ -319,14 +390,18 @@ What it keeps:
 $g = 1/\cos^2x$. They agree only at $x = 0$. So a mode carries one anchor, and the choice is the
 mode's role (`theory/derivation.txt` 3.2; `engine/code_map.txt` 1).
 
-### 3.3 The three anchors
+### 3.3 The three anchors: plain, static, resonance
 
-Every anchor keeps the poles exact; each makes the mode's level exact at one place
-(`theory/derivation.txt` 3.2; values at 48 kHz from `theory/out/p1_single_mode.txt` A):
+Every anchor keeps the poles bit for bit; each makes the mode's level exact at one place, in the
+lossless limit (`theory/derivation.txt` 3.2; values at 48 kHz from `theory/out/p1_single_mode.txt`
+A). With loss the static anchor's static stiffness stays exact (for any damping: $m'\Omega^2 = k$),
+and the resonance anchor's peak conductance is $\sigma T/\tanh\sigma T$ times the continuous
+mode's, 1 + 2.7·10⁻⁴ at the cap for loss factor 0.02 at every rate (6.1;
+`review/out/r1_single_mode.txt` A):
 
-| Anchor | Gain $g$ | Written as | Level exact at | Static compliance | Peak conductance and impulse energy | Mass line far above resonance |
+| Anchor | Gain $g$ | Written as | Level exact at | Static compliance | Peak conductance and impulse energy | Mass line far above resonance, against a trapezoidal mass |
 | --- | --- | --- | --- | --- | --- | --- |
-| plain (today) | 1 | modal mass, plain weights | far above resonance | $(x/\tan x)^2$ | $\cos^2x$ | exact |
+| plain (today) | 1 | modal mass, plain weights | far above resonance, relative to a trapezoidal mass | $(x/\tan x)^2$ | $\cos^2x$ | exact |
 | static | $(\tan x/x)^2$ | mass $m' = m(x/\tan x)^2 = m\omega^2/\Omega^2$ | DC | 1 | $(\sin x/x)^2$ | $(\tan x/x)^2$ too mobile |
 | resonance | $1/\cos^2x$ | weights $w/\cos x$ | resonance | $(x/\sin x)^2$ | 1 | $1/\cos^2x$ too mobile |
 
@@ -346,7 +421,7 @@ Every anchor keeps the poles exact; each makes the mode's level exact at one pla
 
 ### 3.4 Between DC and the pole: error bounds
 
-For every mode above the drive, $x > u$ (`theory/derivation.txt` 3.3;
+For one mode above the drive, $x > u$ (`theory/derivation.txt` 3.3;
 `theory/out/p1_single_mode.txt` C-E):
 
 - **Static anchor:** its ratio lies in $[(\sin u/u)^2, 1]$. Its error is bounded by
@@ -370,6 +445,44 @@ MA-R here are one mode with its static part made exact, 3.6):
 
 So for a mode driven well below its resonance, the static anchor's error depends only on how high
 the drive is; plain and resonance carry their mode's full static error at any drive.
+
+**For a bank the single-mode bound does not carry over** (`review/out/r1_single_mode.txt` B,
+`r2_landing_bound.txt`, `r3_glueline_bound.txt`; `theory/derivation.txt` 10.1):
+
+- *Modes below the drive.* Their static-anchored ratio lies in $[u/\tan u, (\sin u/u)^2]$, below
+  the interval of the modes above the drive (it tends to $u/\tan u$ for modes far below the
+  drive). So every kept mode's ratio lies in $[u/\tan u, 1]$ (lossless, checked on a grid of
+  drives and modes to 0.45 fs).
+- *Cancellation.* Contributions of modes below and above the drive have opposite signs, so the
+  bank's total is smaller than the sum of its parts' moduli: $\sum|Y_{c,n}|/|\sum Y_{c,n}|$ is
+  about 3-4 at the worst points on the landing points, up to 7-10 at C8. Per-mode errors then grow
+  relative to the total.
+- *Measured.* On p4's landing-point model the static form exceeds a relative bound of
+  $1 - (\sin u/u)^2$ at the band's top plus the spring's drive warp in 845 of 2200 (point, band)
+  pairs at 48 kHz (898 at 44.1 kHz, 442 at 96 kHz); for example C6 at 48 kHz, 3.26% against 2.85%
+  in the 4 kHz band and 8.9% against 6.9% at 6.3 kHz, and C4, 13.9% against 11.0% at 8 kHz. On
+  p3's glue line it does in 57 of 500 (element, band) pairs at 48 kHz, from the 250 Hz band up,
+  the first that holds an in-plane mode (C4's 4 mm normal element 0.0201% against 0.0147%); at
+  96 kHz also at 63-100 Hz on the 15 mm elements, where the modes' loss term below dominates.
+- *What holds: a bound on the absolute error, mode by mode.* Lossless,
+  $|Y_{d,n} - Y_{c,n}| \le (1 - u/\tan u)\,|Y_{c,n}|$. With loss the mode's dashpot adds a term
+  first order in $u$: the static anchor's realized damping is $(x/\sin x)^2$ times the physical
+  one (its mass is $m'$, its decay exact), so far below resonance its loss angle is too large. The
+  per-mode bound becomes $1 - u/\tan u + \sigma T\,u\,(1/\sin^2x - 1/x^2)$: on a grid of modes to
+  0.45 fs and drives at 44.1, 48 and 96 kHz, for loss factors 0.001-0.2, the error stays at most
+  0.999999 times it; without the loss term it reaches 2.3-441 times the lossless bound far below a
+  mode near the cap. Summed over a bank with a spring $C$:
+
+  $$
+  |Y_d - Y_c| \le \sum_n \Big[1 - \frac{u}{\tan u} + \sigma_nT\,u\Big(\frac{1}{\sin^2x_n} - \frac{1}{x_n^2}\Big)\Big]\,|Y_{c,n}| + \Big(\frac{\tan u}{u} - 1\Big)\,\omega\,C,
+  $$
+
+  at every frequency, against the kept modes' continuous mobilities plus $C$ as a continuous
+  spring. The worst ratio of the error to it is 0.867 on all 88 landing points (63 Hz-16 kHz,
+  44.1-96 kHz) and 0.897 on the 20 glue-line elements; against the full continuous models (every
+  mode dynamically), 0.868 and 0.907. Without the loss term it fails on the glue line at 63 Hz:
+  1.80 times at 48 kHz and 3.13 at 96 kHz against the same modal model (1.96 at 96 kHz against
+  the full one).
 
 ### 3.5 Energy and T3
 
@@ -410,7 +523,8 @@ C_\text{spring} = C_\text{exact} - \sum_\text{kept}\frac{g_n\,w_nw_n^\mathsf T}{
 = C_\text{res} + \sum_\text{kept}\Big(\frac1{k_n} - \frac{g_n}{m_n\Omega_n^2}\Big)w_nw_n^\mathsf T,
 $$
 
-with $C_\text{res} = \sum_\text{omitted} ww^\mathsf T/k$, ADR-0004 3.3's residual compliance (Q5).
+with $C_\text{res} = \sum_\text{omitted} ww^\mathsf T/k$, ADR-0004 3.3's residual compliance
+(ADR-0004 Q5).
 This is the element ADR-0004 Q5 already adds; only its value changes, at plan time. The ports'
 static compliance is then exact at every port pair, whatever the gains. This is the mode
 acceleration method of structural dynamics in port form. Three forms:
@@ -419,10 +533,11 @@ acceleration method of structural dynamics in port form. Three forms:
   semidefinite for any port set: passive, exact static compliance, peak conductance still
   $\cos^2x$.
 - **MA-R** (resonance-anchored modes): exact poles, exact static compliance and exact peak
-  conductance at once. Below resonance its dynamic term is $(x/\sin x)^2$ times the static
-  anchor's, closer to the continuous one (`theory/out/p1_single_mode.txt` F), so it is the most
-  accurate form below the pole (3.4's table). Its kept terms $(1 - (x/\sin x)^2)/k$ are negative:
-  it is passive if and only if the whole spring is positive semidefinite.
+  conductance (in the lossless limit, 3.3) at once. Below resonance its dynamic term is
+  $(x/\sin x)^2$ times the static anchor's, closer to the continuous one
+  (`theory/out/p1_single_mode.txt` F), so it is the most accurate form below the pole for one
+  mode (3.4's table). Its kept terms $(1 - (x/\sin x)^2)/k$ are negative: it is passive if and
+  only if the whole spring is positive semidefinite.
 - **MA-R+** (passive): MA-R's spring projected onto its positive semidefinite part (its negative
   eigenvalues set to zero). Passive by construction; exact wherever the projection does not bind;
   where it binds, the static compliance is exact except in the projected directions.
@@ -454,19 +569,34 @@ compliance they hold (`theory/out/p3_inplane.txt` C, `theory/out/p3b_psd.txt`,
 
 ### 3.7 What no passive form can do
 
-- **Per mode, the static correction needs a negative spring.** In the prototype frame a lossless
-  mode with its own series spring has $Y(s) = k_ns/(s^2 + \Omega^2) + k_\infty s$. Static exactness
-  with the resonance gain needs $k_\infty = (1/k)(1 - (x/\sin x)^2) < 0$, a negative compliance,
-  which no passive one-port has (Foster's reactance theorem). Over a bank the omitted modes must
-  cover the kept modes' overshoot in every port direction (3.6) (`theory/derivation.txt` 5.3).
-- **With exact poles, the static term and the low-frequency inertia cannot both be exact.** A
-  passive section with the exact poles is $Y = k_n\tilde s/(\tilde s^2 + \Omega^2) + k_\infty\tilde s$
-  with $k_n, k_\infty \ge 0$. Matching the continuous mode's static term $1/k$ and its
-  low-frequency inertia term needs $k_\infty = -(x^2/3)/k + O(x^4) < 0$. So the static anchor's
-  inertia error, $(x/\tan x)^2$ in the term that carries a longitudinal mode's force on the bridge,
-  is the passive limit with exact poles (`theory/derivation.txt` 5.6). The bilinear design, exact
-  in $k$ and $m$, warps the poles instead: C4's first longitudinal mode at 48 kHz moves from 4071
-  to 3979 Hz, −40 cents (the same section).
+Notation here: a passive section with the exact poles is
+$Y = r_n\tilde s/(\tilde s^2 + \Omega^2) + C_\infty\tilde s$, with $r_n$ the mode's residue (one over
+a mass, $g/m$) and $C_\infty$ a series compliance, both $\ge 0$ for passivity; $\tilde s$ is the
+trapezoidal rule's frequency variable ($i\hat\omega$ on the unit circle).
+
+- **Per mode, the static correction needs a negative spring.** Static exactness with the
+  resonance gain, $r_n = 1/(m\cos^2x)$, needs $C_\infty = (1/k)(1 - (x/\sin x)^2) < 0$, a negative
+  compliance, which no passive one-port has (Foster's reactance theorem). Over a bank the omitted
+  modes must cover the kept modes' overshoot in every port direction (3.6)
+  (`theory/derivation.txt` 5.3, which writes $k_n$ and $k_\infty$ for $r_n$ and $C_\infty$).
+- **With exact poles and an exact static term, the low-frequency inertia cannot be exact too.**
+  The exact static term fixes $r_n/\Omega^2 + C_\infty = 1/k$. Matching the continuous mode's
+  inertia term as well needs a negative $C_\infty$ in either frame the engine reads
+  (`review/out/r1_single_mode.txt` C; `theory/derivation.txt` 10.5):
+  - in the displacement frame (step-mean displacement per step-mean force, the frame of a
+    longitudinal mode's force on the bridge, $N_k$), $C_\infty = (1/k)(1 - \tan^2x/x^2) \approx
+    -(2x^2/3)/k$;
+  - in the mobility frame (step-mean flow per step-mean effort, the port contract's),
+    $C_\infty = (1/k)(1 - \tan^2x/x^2 + \tan^2x/3) \approx -(x^2/3)/k$ (`theory/derivation.txt`
+    5.6).
+
+  In both frames the inertia term grows with $r_n$ and stays below the continuous one, so the best
+  passive choice is $C_\infty = 0$, $r_n = \Omega^2/k$: the static anchor. Its inertia coefficient
+  is $(x/\tan x)^2$ of the physical one in the displacement frame (4.7% low at C4's first
+  longitudinal mode at 48 kHz) and $(x/\tan x)^2 + x^2/3$ in the mobility frame (2.3% low). That
+  is the passive limit with exact poles and an exact static term. The bilinear design, exact in
+  $k$ and $m$, warps the poles instead: C4's first longitudinal mode at 48 kHz moves from 4071 to
+  3979 Hz, −40 cents (`theory/derivation.txt` 5.6).
 - **Driven by the physical inertia instead** (accurate to $O(u^2)$ in the inertia term), mode
   acceleration's kinetic energy $\begin{bmatrix}m' & m\\ m & m\end{bmatrix}$ is indefinite
   ($m' < m$): not passive. It is shown for scale only (4.5; `theory/derivation.txt` 5.6).
@@ -481,17 +611,18 @@ The rule (`theory/derivation.txt` 7): **anchor each mode where its role drives i
 part exactly at the ports, through a constraint mode (Craig-Bampton) or a spring, and let the modes
 carry the resonance.**
 
-| Modes | How they are driven | Anchor | Static part at the ports | Where decided |
+| Modes | How they are driven | Anchor, or the synthetic role's design | Static part at the ports | Where decided |
 | --- | --- | --- | --- | --- |
-| The strings' transverse modes | at their resonances: hammer, bridge, dampers | resonance at every port that drives them at resonance | exact through the Craig-Bampton constraint mode | dampers 2026-12-06; bridge coupling ADR-0004 Q9; hammer port Q5 (4.2) |
-| Board modes: bending, and the coupled table's (bridge, membrane) | at resonance by the partials; below it by their tails | resonance (ADR-0004 Q10) | MA-R+ spring at the ports | Q2 (4.3, 4.4) |
-| A bank driven below resonance through ports (a membrane carried as its own bank at the glue line) | below resonance | resonance with MA-R where its spring is positive semidefinite, else MA-R+; or static | the spring | Q4 (4.4, 4.6) |
+| The strings' transverse modes | at their resonances: hammer, bridge, dampers | resonance at the dampers' ports and at the bridge coupling; the hammer's contact port plain until Q5's check | exact through the Craig-Bampton constraint mode | dampers 2026-12-06; bridge coupling ADR-0004 Q9; hammer port Q5 (4.2) |
+| Board modes: bending, and the coupled table's (bridge, membrane) | at resonance by the partials; below it by their tails | resonance on every port and mic weight (ADR-0004 Q10) | MA-R+ spring at the ports | Q2 (4.3, 4.4) |
+| A bank driven below resonance through ports (a membrane carried as its own bank at the glue line) | below resonance | resonance with MA-R where its spring is positive semidefinite, else MA-R+; or static | a spring (new for such a bank) | Q4 (4.4, 4.6) |
 | The strings' longitudinal modes; plates' in-plane modes in the nonlinear core | below resonance, through an internal (strain) coupling | static | none needed: the coupling is internal | Q3, Q4 (4.5, 4.6) |
-| Cavity modes kept to 0.45 fs | below resonance by low board modes; at resonance in coupled body-cavity modes | resonance with MA-R+ | the spring | Q4; the air ADR applies it (4.6) |
-| Synthetic elements: residual and MA springs, ADR-0002's high-band elements while they remain | — | bilinear design | exact by construction | ADR-0002 Q6; Q1 |
-| Heavily damped physical elements | broadband | bilinear design | exact | Q6 (4.7) |
+| Cavity modes kept to 0.45 fs | below resonance by low board modes; at resonance in coupled body-cavity modes | resonance with MA-R+ | a spring, if the air ADR adds one | Q4; the air ADR applies it (4.6) |
+| Synthetic elements: residual and MA springs, ADR-0002's high-band elements while they remain | — | bilinear design (not an anchor: poles warped) | exact by construction | ADR-0002 Q6; Q1 |
+| Heavily damped physical elements built from M6 on | broadband | bilinear design (not an anchor: poles warped) | exact | Q6 (4.7) |
+| The M2 lumped board | broadband (heavily damped) | plain pole matching (ADR-0001 2.3), 2.0-2.2% too mobile | — | accepted 2026-12-01 (ADR-0001 section 10); kept by Q6 |
 | Hammers (rigid bodies) | — | none: $\Omega = \Sigma = 0$ is exact | — | — |
-| Case modes; the M2 lumped board | — | plain until their table names a role | — | case contact ports with Q5; the M2 board with Q6 |
+| Case modes and their contact ports | struck by the action's impactors | plain until M10's case table names their roles (today's case bank is a placeholder; its ports are not analysed here) | — | M10 |
 | Bores (M9: fitted pole-residue pairs) | at resonance (reed) and quasi-statically | open | — | M9's ADR, with this rule |
 
 A mode carries one anchor. ADR-0004 Q10's factors apply to resonance-role modes; a static-role
@@ -500,8 +631,9 @@ $(\tan x/x)^2$ too conductive at resonance (`engine/migration.txt` 4).
 
 ### 4.2 The strings' transverse modes (Q5)
 
-- **Resonance, at every port that drives them at resonance.** The dampers' ports carry it
-  (decided 2026-12-06); the bridge coupling carries it once ADR-0004 Q9 is built.
+- **Resonance, at the ports decided or approved.** The dampers' ports carry it (decided
+  2026-12-06); the bridge coupling carries it once ADR-0004 Q9 is built. The hammer's contact port,
+  which also drives them at resonance, is Q5's: plain until its check (below).
 - **Their static part at the bridge is already exact.** A Craig-Bampton string's constraint mode
   carries the static boundary response ($K_{bb} = T/L$, ADR-0001 3.1) and the fixed-interface
   modes are driven by the boundary's acceleration, so Q9's $x_n/\sin x_n$ on $M_{qb,n}$ leaves the
@@ -530,14 +662,15 @@ $(\tan x/x)^2$ too conductive at resonance (`engine/migration.txt` 4).
 ### 4.3 Board tables: the resonance anchor and the MA-R+ spring (Q2)
 
 ADR-0004 Q10 (approved) gives each board mode its continuous conductance, power and velocity at
-resonance. Its price is in the tails far below resonance: each compensated mode is $(x/\sin x)^2$
-too compliant there (1.46 at 16 kHz, 2.05 at the cap, at 48 kHz). ADR-0004 left their effect on low
-partials' pitch unmeasured (its risk 7). Measured here on the bare stand-in's 88 landing points
-(modes to 600 kHz, the omitted ones in the residual; weak coupling; no explicit bridge), the pitch
-error of each partial against the continuous board, cents, 48 kHz (`theory/out/p4_bending_tails.txt`
-A; `theory/derivation.txt` 7.3):
+resonance, in the lossless limit (with the board's loss factor, within $\sigma T/\tanh\sigma T$,
+1 + 2.7·10⁻⁴ at the cap; 6.1). Its price is in the tails far below resonance: each compensated
+mode is $(x/\sin x)^2$ too compliant there (1.46 at 16 kHz, 2.05 at the cap, at 48 kHz). ADR-0004
+left their effect on low partials' pitch unmeasured (its risk 7). Measured here on the bare
+stand-in's 88 landing points (modes to 600 kHz, the omitted ones in the residual; weak coupling;
+no explicit bridge), the pitch error of each partial against the continuous board, cents, 48 kHz
+(`theory/out/p4_bending_tails.txt` A; `theory/derivation.txt` 7.3):
 
-| Partial | plain | static | resonance (Q10) | MA-R+ (Q2) | hyb+ (Q8) |
+| Partial | plain | static | resonance (Q10) | MA-R+ (Q2) | hyb+ (Q2's fallback) |
 | --- | --- | --- | --- | --- | --- |
 | C2 n=1, 65 Hz | +0.023 | 0.000 | −0.015 | −0.000 | −0.000 |
 | C4 n=1, 262 Hz | +0.032 | +0.001 | −0.019 | −0.000 | +0.000 |
@@ -556,12 +689,14 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
   constant 0.009-0.034 cent at 48 kHz (plain raises them by 0.015-0.060) and the treble by up to
   0.24-0.36 cent (0.26-0.42 at 44.1 kHz, 0.12-0.14 at 96 kHz) (`theory/derivation.txt` 7.3).
 - **MA-R+ removes most of it.** At most 0.006 cent on those low partials and 0.072 cent anywhere at
-  48 kHz (0.101 at 44.1 kHz, 0.021 at 96 kHz), with the board's loss as exact as Q10 alone gives
-  it. MA-R itself, not passive here, would leave 0.015, 0.012 and 0.002 cent; the projection costs
-  the difference.
+  48 kHz (0.101 at 44.1 kHz, 0.021 at 96 kHz), with the board's loss as Q10 alone gives it,
+  0.998-1.008 of the continuous model at 48 kHz (0.993-1.008 at 44.1 kHz). MA-R itself, not
+  passive here, would leave 0.015, 0.012 and 0.002 cent; the projection costs the difference.
 - **The static anchor** keeps the pitch within 0.135 cent but takes the treble's loss to the board
-  down to 0.77 at C8's third partial and to 0.69-0.72 at the strings' top kept partials (15.0-15.8
-  kHz on C3-C7), where ADR-0004 Q6's gate asks ±5%. It also undoes Q10.
+  down to 0.77 at C8's third partial, a partial ADR-0004 Q6's gate covers (±5%), and to 0.69-0.72
+  at the strings' top kept partials (15.0-15.8 kHz on C3-C7), which that gate does not render (its
+  keys are C5, F#5, C6, C7 and C8, partials 1-3; `review/out/r5_gate_partials.txt`). It also
+  undoes Q10.
 - **Where the projection binds, it costs mobility.** The driving-point mobility at four landing
   points against the continuous board, worst relative complex error per band group, %, 48 kHz
   (`theory/out/p4_bending_tails.json` C; worst over C4, C6, C7 and C8; each band's worst sits at
@@ -583,17 +718,23 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
   accurate on every measure here: against Q10 alone it cuts the worst pitch error five times and
   the landing-point mobility error three to five times below 8 kHz (worst over the four points),
   with the same loss. Against the static anchor it trades a few percent of mid-band mobility at
-  C6-C8 (and 0.02-0.04 cent of their low partials' pitch) for the board's exact loss and
-  conductance at every mode's resonance, which the treble's decay, ADR-0004 Q6's gate and the
-  mics' level depend on. The hybrid (hyb+) is closer in pitch and mid-band mobility on this board,
-  but loses up to 7% of the board's loss at the strings' top partials at 48 kHz (9% at 44.1 kHz),
-  more than ADR-0004 Q6's gate allows, and amends ADR-0004 Q10 (Q8).
+  C6-C8 (and 0.02-0.04 cent of their low partials' pitch) for Q10's board loss, within 0.8% of the
+  continuous model at the partials, and the conductance at every mode's resonance, which the
+  treble's decay, ADR-0004 Q6's gate and the mics' level depend on. The measured trade-off with
+  the hybrid (hyb+): hyb+ is closer in pitch (0.037 against 0.072 cent at 48 kHz) and in mid-band
+  mobility on this board; MA-R+ with Q10 is closer in the board's loss at the strings' top kept
+  partials, where hyb+ keeps 0.927 of it at 48 kHz and 0.912 at 44.1 kHz (C3's 15.75 kHz partial),
+  and in the mics' level at resonance of the modes above 16 kHz (26% of them at 48 kHz), which
+  hyb+ static-anchors. Those partials lie outside ADR-0004 Q6's gate; on the gate's partials that
+  p4 computed (C5-C8, partials 1-3) hyb+ is 0.999-1.003 at 44.1 and 48 kHz, and its deficit at the
+  top partials exceeds the gate's ±5% only as a yardstick (`review/out/r5_gate_partials.txt`). It
+  would amend ADR-0004 Q10, so it stays Q2's fallback, not a proposal.
 - **Untested on the explicit bridge's coupled table.** There the ports are the strings' landing
   points on the bridge, and the omitted modes' share of their static compliance is not known; the
   test needs the generator's complete static solve (ADR-0004 3.3). The plan-time check reports
   whether the projection binds, and how much, per table and rate (6.5). If it binds more than on
   the bare board (a static residual above the bare board's 0.078%), the numbers come back to you
-  with the hybrid beside them (Q8).
+  with the hybrid beside them (Q2).
 - **Today's segments.** On the 32 segment ports Q10's static excess is 0.02-2.75% of a port's
   static compliance and $C_\text{res}$ 0.01-8.9%; the MA-R spring is indefinite there too (16 of
   32), so MA-R+ applies (`engine/out/static_correction.txt`). The segments leave the board's path
@@ -601,16 +742,16 @@ C2-C8, computed from `theory/out/p4_bending_tails.json` A. The loss range at 44.
 
 ### 4.4 The board's in-plane modes and ADR-0004 Q8
 
-**In ADR-0004's design, Q2 is what Q8 needs (derived).** Q8 puts the membrane's degrees of freedom
-into Q1's generator. The generator solves the bridge, the plate's bending and its membrane
-together, offline and in continuous time, and writes coupled modes with their weights at the
-strings' landing points. So the in-plane modes' quasi-static hold on the bridge's foot is in the
-coupled modes' frequencies and shapes, computed without the trapezoidal rule. The engine sees only
-coupled modes at the landing points. ADR-0004 Q10 anchors every one of them at resonance ("on every
-table: ... the bridge's coupled table"), and Q2's spring makes their static compliance at the
-landing points exact wherever the projection does not bind. No mode of the coupled table needs the
-static anchor, and Q10 stays as approved. (Giving the coupled table's membrane-dominated modes the
-static role instead is section 10's alternative I.)
+**In ADR-0004's design, Q2 is what ADR-0004 Q8 needs (derived).** ADR-0004 Q8 puts the membrane's
+degrees of freedom into ADR-0004 Q1's generator. The generator solves the bridge, the plate's
+bending and its membrane together, offline and in continuous time, and writes coupled modes with
+their weights at the strings' landing points. So the in-plane modes' quasi-static hold on the
+bridge's foot is in the coupled modes' frequencies and shapes, computed without the trapezoidal
+rule. The engine sees only coupled modes at the landing points. ADR-0004 Q10 anchors every one of
+them at resonance ("on every table: ... the bridge's coupled table"), and Q2's spring makes their
+static compliance at the landing points exact wherever the projection does not bind. No mode of the
+coupled table needs the static anchor, and Q10 stays as approved. (Giving the coupled table's
+membrane-dominated modes the static role instead is section 10's alternative I.)
 
 **What the in-plane modes do at the glue line** (the stand-in's membrane: shear-diaphragm edges,
 the board alone in-plane with the ribs' mass, the foot a line; `theory/out/p3_inplane.txt`):
@@ -644,9 +785,11 @@ model at 48 kHz (partial-composite wavenumber, C5's direction; `theory/out/p3_in
 
 - The finite stand-in's $\chi$ agrees with the bridge study's infinite-membrane estimate (0.42,
   0.22, 0.15, 0.10, 0.056, 0.027 and 0.0065 at the same frequencies; `theory/derivation.txt` 7.4).
-- MA-R is the most accurate at every frequency, and its spring is positive semidefinite on every
-  glue-line port set tried (3.6): passive as it is. The static anchor is the per-mode fallback,
-  under 1% in $\chi$ below 2 kHz.
+- MA-R is the closest form in $\chi$ from 0.1 to 4 kHz (+0.0009% to +2.2%); at 8 and 16 kHz the
+  resonance anchor is closer (−2.8% and +41% against +9.6% and +55%), where every form's error is
+  large. Its spring is positive semidefinite on every glue-line port set tried (3.6): passive as
+  it is. The static anchor is the per-mode fallback, under 1% in $\chi$ below 2 kHz
+  (`theory/out/p3_inplane.json` D; `theory/derivation.txt` 10.4).
 - The line elements' driving-point mobility, worst relative complex error over C4-C8 and both
   directions, % (`theory/out/p6_summary.txt` 1):
 
@@ -658,17 +801,21 @@ model at 48 kHz (partial-composite wavenumber, C5's direction; `theory/out/p3_in
   | MA-R | 0.015 | 0.082 | 0.58 | 3.3 | 12 | 36 |
   | MA-R, 96 kHz | 0.0076 | 0.044 | 0.10 | 0.30 | 0.72 | 1.5 |
 
-  On closely spaced ports the same holds: C5's element inside the 132-port set is within 0.008,
-  0.038, 0.49 and 2.4% per band group to 8 kHz with MA-R at 48 kHz (`theory/out/p3b_psd.txt`).
+  MA-R is the closest form from 315 Hz to 16 kHz at 44.1 and 48 kHz (from 1.25 kHz at 96 kHz). At
+  63-250 Hz the static anchor matches or beats it, both under 0.02%: 0.014% against 0.015% at
+  48 kHz and 0.0031% against 0.0076% at 96 kHz (0.0171% against 0.0157% at 44.1 kHz, where MA-R
+  leads). On closely spaced ports the same holds: C5's element inside the 132-port set is within
+  0.008, 0.038, 0.49 and 2.4% per band group to 8 kHz with MA-R at 48 kHz
+  (`theory/out/p3b_psd.txt`).
 - **A plain high-rate reference is no reference here.** The plain discretization's error barely
   falls with the rate: 17.7, 17.7 and 17.5% at 63-250 Hz at 44.1, 48 and 96 kHz on the 4 mm
   elements, while it agrees with a plain 192 kHz bank to 1.1-1.4%. The modes near the cap are 20
   times too stiff at every rate (`theory/derivation.txt` 9.4; `theory/out/p6_summary.txt` 1).
 
-**For Q8's generator (ADR-0004's work, not a question here).** Its static solve needs the membrane's
-complete flexibility along the glue line, as ADR-0004 3.3 already requires of the plate: on the
-stand-in's line foot, membrane modes above twice the 48 kHz cap (43.2 kHz) still hold 10% (15 mm
-elements) to 24% (4 mm) of the glue line's static compliance; with a 28 mm foot, 1-4%
+**For ADR-0004 Q8's generator (ADR-0004's work, not a question here).** Its static solve needs the
+membrane's complete flexibility along the glue line, as ADR-0004 3.3 already requires of the plate:
+on the stand-in's line foot, membrane modes above twice the 48 kHz cap (43.2 kHz) still hold 10%
+(15 mm elements) to 24% (4 mm) of the glue line's static compliance; with a 28 mm foot, 1-4%
 (`theory/out/p3_inplane.txt` C, the 96 kHz rows). The foot's model sets the residual's size; the
 anchors were compared on the line foot only (`theory/derivation.txt` 9.2).
 
@@ -692,31 +839,50 @@ residual strain against the exact, 48 kHz (`theory/out/p2_longitudinal.txt` A):
 A negative value means the residual strain has the wrong sign: the resonance anchor over-relaxes
 the source. At 96 kHz plain is still ×3.85 at C4's k=1.
 
-**The bridge's along-string force.** Statically the components cancel at a fixed end, so the force
-$N(L)$ is the inertia term. A plain mode adds a spurious static force that dominates below 1 kHz;
-the static anchor removes it (`theory/derivation.txt` 4.2). Time domain, one-way (a struck linear
-string's motion as the source), 0.2 s, complex error of $N(L)$ against the same anchor at 192 kHz,
-dB, 20-1000 Hz / 1-4 kHz, at 48 kHz (`theory/out/p2_longitudinal.txt` C):
+**The bridge's along-string force.** Statically the components cancel at a fixed end, so the
+longitudinal modes' force is their inertia term. A plain mode adds a spurious static force that
+dominates below 1 kHz; the static anchor removes it (`theory/derivation.txt` 4.2). The force at
+the bridge is $N(L) = \Delta T + N_\text{dyn}$: $\Delta T = (EA - T_0)s_0/2$ is the
+Kirchhoff-Carrier term, computed exactly from the transverse motion, the same sample for sample in
+every run and every reference; $N_\text{dyn} = \sum_k (-1)^kN_k$ is the longitudinal modes' own
+force, which the anchor sets. $N(L)$'s complex error is therefore $N_\text{dyn}$'s diluted by
+$|N(L)|/|N_\text{dyn}|$: 0.8, 2.9 and 20.1 dB below 1 kHz at A0, C2 and C4, 18.7 dB at C4 in
+1-4 kHz, nothing above 4 kHz (`review/out/r4_longitudinal_ndyn.txt`). Time domain, one-way (a
+struck linear string's motion as the source), 0.2 s, complex error against the same anchor at
+192 kHz, dB, 20-1000 Hz / 1-4 kHz, at 48 kHz (`theory/out/p2_longitudinal.txt` C; the same runs in
+`review/out/r4_longitudinal_ndyn.txt`):
 
-| Key | plain | static | resonance |
-| --- | --- | --- | --- |
-| A0 | −10.1 / −16.2 | −55.0 / −43.2 | −15.8 / −19.9 |
-| C2 | −2.7 / −3.5 | −47.3 / −37.7 | −8.1 / −7.0 |
-| C4 | +3.1 / −15.1 | −42.3 / −44.5 | −1.4 / −20.8 |
+| Key | Quantity | plain | static | resonance |
+| --- | --- | --- | --- | --- |
+| A0 | $N(L)$ | −10.1 / −16.2 | −55.0 / −43.2 | −15.8 / −19.9 |
+| A0 | $N_\text{dyn}$ | −9.3 / −16.2 | −54.2 / −43.2 | −15.0 / −19.9 |
+| C2 | $N(L)$ | −2.7 / −3.5 | −47.3 / −37.7 | −8.1 / −7.0 |
+| C2 | $N_\text{dyn}$ | +0.4 / −3.5 | −44.4 / −37.7 | −5.3 / −7.0 |
+| C4 | $N(L)$ | +3.1 / −15.1 | −42.3 / −44.5 | −1.4 / −20.8 |
+| C4 | $N_\text{dyn}$ | +27.2 / +4.1 | −22.2 / −25.8 | +15.5 / −2.3 |
 
-- The static anchor: −36 to −54 dB at 44.1 kHz and −52 to −69 dB at 96 kHz in the same bands
-  (the same file). The strings study's nonlinear runs agree: plain 9.8-18.2 dB rms off below
-  4 kHz, mass-corrected 0.4-1.9 dB (`artifacts/physics-roadmap/strings/convergence_dc.txt`).
-- **What remains is the inertia term, the passive limit (3.7).** With the static anchor $N_k$ is
-  $(x/\tan x)^2$ of its value to leading order: 4.7% low at C4's k=1 at 48 kHz, 40-63% at each
-  key's top component (`theory/out/p2_longitudinal.txt` B). Above 4 kHz it shows: the static
-  anchor's $N(L)$ error is −19 to −27 dB at 4-8 kHz and −13 dB at 8-16 kHz, where the resonance
-  anchor does better (−24 to −33 and −17 to −18 dB) (C). The non-passive form driven by the physical
-  inertia would leave 0.002-0.63% per band at C4's k=1 and 0.04-13% at A0's top component (B),
-  shown for scale only.
-- **References must use the same anchors.** A static-anchored 192 kHz reference is within −61 to
-  −79 dB of the converged one (32 fs); a plain 192 kHz reference is as far as −20 dB from it (C4,
-  below 1 kHz) and −26 dB (C2, both bands) (C, the reference rows).
+- The static anchor's $N_\text{dyn}$: −21 to −53 dB at 44.1 kHz (C4 −20.8/−24.3) and −36 to −68 dB
+  at 96 kHz in the same bands; $N(L)$ reads −36 to −54 and −52 to −69 dB (the same files). At C4
+  the anchored modes' own force is 5-8% off at 48 kHz (−22.2 and −25.8 dB), not the 0.6-0.8% that
+  $N(L)$'s −42 to −45 dB would suggest. The strings study's nonlinear runs agree in their own
+  metric (the rms of dB differences of the bridge force): plain 9.8-18.2 dB off below 4 kHz,
+  mass-corrected 0.4-1.9 dB (`artifacts/physics-roadmap/strings/convergence_dc.txt`).
+- **What remains is the inertia term, the passive limit (3.7).** With the static anchor each
+  component's $N_k$ is $(x_k/\tan x_k)^2$ of its value to leading order (the displacement frame):
+  4.7% low at C4's k=1, 18% at k=2 and 40% at k=3 at 48 kHz, 40-63% at each key's top component.
+  Over 20 Hz-16 kHz each component's worst error in $s_k \to N_k$ is 0.9999-1.0015 times its
+  limit $1 - (x_k/\tan x_k)^2$ (68 components of six keys, 44.1-96 kHz;
+  `review/out/r1_single_mode.txt` D; `theory/out/p2_longitudinal.txt` B). C4's $N_\text{dyn}$
+  error is its three components' limits seen through the source. Above 4 kHz, where $N(L)$ and
+  $N_\text{dyn}$ read alike, the static anchor's error is −19 to −27 dB at 4-8 kHz and −13 dB at
+  8-16 kHz, and the resonance anchor does better (−24 to −33 and −17 to −18 dB) (C). The non-passive
+  form driven by the physical inertia would leave 0.002-0.63% per band at C4's k=1 and 0.04-13% at
+  A0's top component (B), shown for scale only.
+- **References must use the same anchors.** Against the converged reference (32 fs, static), a
+  static-anchored 192 kHz reference is within −46 to −78 dB in $N_\text{dyn}$ below 4 kHz (−61 to
+  −79 dB in $N(L)$); a plain 192 kHz reference is +0.2 dB off in $N_\text{dyn}$ at C4 below 1 kHz,
+  an error as large as the force itself (−20 dB in $N(L)$), and −23 to −26 dB at C2
+  (`review/out/r4_longitudinal_ndyn.txt`; C, the reference rows).
 - **Rate.** The cap min(16 kHz, 0.45 fs) binds at all three rates, so the same modes are kept at
   each (A).
 
@@ -725,18 +891,31 @@ longitudinal modes hang on a Craig-Bampton along-string boundary (the nonlinear-
 axis), the static anchor lightens the fixed-interface modes and the mass matrix's Schur complement
 $S = M_{bb} - \sum M_{qb}^2/m'$ can go negative. `CBString::prepare()` would refuse 49, 17 and 0 of
 88 keys at 44.1, 48 and 96 kHz with the strings' cap, and 66, 68 and 83 with every longitudinal
-mode to 0.45 fs (`engine/out/schur.txt`). The choices, for that ADR: a rigid along-string end (the
-roadmap's prototype; no collision); anchoring only the lowest K modes (the largest such K runs from
-0 to 35-40 with the strings' cap and 31-67 with 0.45 fs); per-port anchors (static on the strain
-coupling, plain on the boundary; section 10's alternative G); or a boundary mass correction, which
-moves an inertia error to the boundary (`engine/migration.txt` 4).
+mode to 0.45 fs (`engine/out/schur.txt`). The options, for that ADR to decide and justify, each with
+what it idealizes or leaves:
+
+- a rigid along-string end (the roadmap's prototype; no collision). It idealizes the bridge's
+  along-string compliance, which the roadmap's row 0009 plans to model (the along-string bridge
+  axis);
+- the static anchor on only the lowest K modes (the largest such K runs from 0 to 35-40 with the
+  strings' cap and 31-67 with 0.45 fs). The remaining modes stay plain, with their static error
+  amplified by $EA/T_0$ (137-476): the plain column of the residual-strain table above, up to
+  ×201; on keys where K is 0, every longitudinal mode;
+- per-port anchors (static on the strain coupling, plain on the boundary; section 10's
+  alternative G), exact at neither DC nor resonance on the transfer between those ports (4.2);
+- a boundary mass correction, which moves an inertia error to the boundary
+  (`engine/migration.txt` 4).
 
 ### 4.6 Other banks driven below resonance (Q4)
 
 - **Through ports: MA-R where its spring is positive semidefinite, else MA-R+.** This covers a
   membrane carried as its own bank at the glue line (4.4) and any bank driven quasi-statically
   through ports. The positive semidefiniteness check runs at plan time for every table, port set
-  and rate.
+  and rate. Such a bank has no spring today, and its truncation needs one anyway: on the glue line
+  the omitted modes hold 19-32% of the static compliance at 48 kHz (3.6). The spring costs its one
+  or two $H\times H$ products per sample, as ADR-0004 6.9 measured them for the board (0.4-0.5 µs
+  at 32 rows, 27-53 µs single-threaded at 468 rows); the static correction changes only its
+  value.
 - **Through an internal coupling: the static anchor.** The strings' longitudinal modes (4.5), and
   by the same reasoning the plates' in-plane modes in the nonlinear core (cymbals and gongs, M8),
   which a quadratic strain drives below resonance. Not prototyped here; the nonlinear-core ADR's
@@ -746,7 +925,9 @@ moves an inertia error to the boundary (`engine/migration.txt` 4).
   1.0038), so the choice barely matters there; a closed cavity's uniform-pressure mode is a pure
   compliance, a synthetic element, exact. Cavity modes kept to 0.45 fs, if the air ADR's two-way
   band goes there, are in the board's situation: resonance anchor and MA-R+ at their ports
-  (`theory/derivation.txt` 7.5). Not prototyped; the air ADR applies the rule.
+  (`theory/derivation.txt` 7.5), with a spring the air ADR would add, at the cost above. ADR-0004
+  decided the residual compliance for the board only. Not prototyped; the air ADR applies the
+  rule.
 
 ### 4.7 Synthetic and heavily damped physical elements (Q6)
 
@@ -769,11 +950,15 @@ continuous $ms^2 + cs + k$, $|Y/Y_\text{phys}|$ at 48 kHz at 10 Hz / 1 kHz / 3 k
   the physical from 10 Hz to 3 kHz (pole matching 1.0085-1.0218), the damper-like element's
   0.981-1.000 (pole matching 10.2-10.4 times), with masses 2.2% and 10.4 times the physical
   (`engine/out/test_mode_anchor.txt` [physical]).
-- So Q6 proposes the bilinear design for heavily damped physical elements (the preparations'
-  damping and patches at M6, the hand's damping at M7). The M2 lumped board is a placeholder
-  (ADR-0001 9 question 7) that the M2 tests pin (`tests/cpp/test_string_key.cpp:900-953`); a new
-  design would change those figures and every M2 render and buy no accuracy about a real board, so
-  it keeps today's design unless you want the rule there too.
+- So Q6 proposes the bilinear design for heavily damped physical elements built from M6 on (the
+  preparations' damping and patches at M6, the hand's damping at M7). That amends your decision of
+  2026-12-01 (ADR-0001 section 10: "accepted for the board; later tables are checked by
+  mobility") for those later elements: they would take the bilinear design rather than 2.3's
+  pole matching checked by mobility; they are still tested by mobility (section 6).
+- The M2 lumped board keeps ADR-0001 2.3's design because you accepted it for that board on
+  2026-12-01. It is a placeholder (ADR-0001 9 question 7), 2.0-2.2% too mobile to 1 kHz. Applying
+  Q6's design to it instead is the alternative Q6 names; its pinned levels in
+  `tests/cpp/test_string_key.cpp:900-953` would change with it.
 
 ---
 
@@ -811,9 +996,9 @@ At fbf823b (`engine/code_map.txt` 2):
   is the design's own `sh` (`mode_design.cpp:42`), $1/\cos x$ comes from $p$ and $4 - 2s + p$, $m'$
   from $s$ and $p$. No new transcendental per mode at plan time or at control rate, so DESIGN.md
   L465's vectorized sin, cos and exp suffice for Tier B (`engine/code_map.txt` 1).
-- **The table stores the role** (one byte per mode, rate-free like everything in a `.pmt` table,
-  DESIGN.md L523), never the factor, which is computed per rate at plan time and at each Tier B
-  change of the mode's frequency (`engine/migration.txt` 1).
+- **The table stores the role** (one byte per mode, rate-free like everything in a `.pmt` table;
+  DESIGN.md L523 gains it, 8.5), never the factor, which is computed per rate at plan time and at
+  each Tier B change of the mode's frequency (`engine/migration.txt` 1).
 
 ### 5.3 The static anchor in the mass form, not the weight form
 
@@ -840,7 +1025,8 @@ The two forms are one system (3.2). The mass form is recommended (`engine/code_m
   (the worst direction's error against $C_\text{exact}$'s largest eigenvalue, and the diagonal's
   ratio range) reported in the plan's log and checked by the tests (6.5). The spring then enters
   the step exactly as ADR-0004 Q5's does: its instantaneous part $(2/T)C$ joins $Y_H$ at plan time,
-  one or two $H\times H$ products per sample (ADR-0004 6.9). Nothing changes at run time.
+  one or two $H\times H$ products per sample (ADR-0004 6.9). On the board nothing changes at run
+  time: the spring is ADR-0004 Q5's.
 - **Where it runs.** The core has no eigensolver. Two ways, both without a dependency:
   - in-house at plan time (recommended): a symmetric tridiagonalization and implicit QL in double,
     deterministic on a platform. Tables stay rate-free, and a rate change is already a plan
@@ -848,10 +1034,18 @@ The two forms are one system (3.2). The mass form is recommended (`engine/code_m
   - offline with the table, one spring per rate stored beside it. That breaks the rate-free table
     (DESIGN.md L523).
 - **Plan time.** The Gram sum and the eigendecomposition at 468 rows with 3433-9265 modes took
-  29-39 ms with numpy's BLAS on the loaded machine (`theory/out/p7_plan_time.txt`). The engine's
-  scalar code builds $Y_H$, the same kind of Gram sum, in 537 ms at 468 rows (ADR-0004 6.8); the
-  spring's sum is one more with other per-mode scalars, so expect about as much with the same code,
-  plus the eigendecomposition (an estimate). Both can share one pass over the weights.
+  29-39 ms with numpy's BLAS on the loaded machine (`theory/out/p7_plan_time.txt`): a lower bound,
+  since the core has no BLAS. The engine's scalar code builds $Y_H$, the same kind of Gram sum, in
+  537 ms at 468 rows with 3433 modes (ADR-0004 6.8): 0.7-1.4·10⁹ multiply-adds per second,
+  depending on whether it forms half the symmetric matrix or all of it. The spring's sum is one
+  more with other per-mode scalars: about 0.5 s with 3433 modes and 1.4 s with Mindlin's 9265 at
+  48 kHz (ADR-0004 Q2, approved). The eigendecomposition with eigenvectors is about $9H^3$ flops,
+  about 0.46·10⁹ multiply-adds at 468 rows: 0.3-0.7 s at that rate. So about 1-2 s per table and
+  rate at 48 kHz at 468 rows, and about 6 s with Mindlin's 34 763 modes at 96 kHz (estimates, from
+  counts and $Y_H$'s rate; measured when the eigensolver is written, 7.1). The spring's sum and
+  $Y_H$'s can share one pass over the weights. A board morph that recomputes the spring pays this
+  at every morph step, beside the host matrix's refresh of about 0.7 s at 468 rows (ADR-0004 6.8;
+  7.5).
 
 ### 5.5 Craig-Bampton components
 
@@ -880,7 +1074,8 @@ $S$. Over the 88 keys (`engine/out/schur.txt`):
 | Bytes in the audio path | none added: 1,165,632 and 2,318,784 B for the two banks, with or without anchors; the role is plan input | the same |
 | Designs at plan time | 12.4 → 14.6 ns per mode (3433 modes), 13.5 → 15.9 ns (6866) | the same |
 | Bank build (`TwoAxisBridge::init`: designs, weights, $Y_0$; 32 ports) | 2.405 → 2.416 ms (+0.5%) at 3433 modes; 4.826 → 4.845 ms (+0.4%) at 6866 | the same |
-| The MA-R+ spring at 468 rows (Gram sum and eigendecomposition) | 29-39 ms with numpy's BLAS; the engine's own code not measured (5.4) | `theory/out/p7_plan_time.txt` |
+| The MA-R+ spring at 468 rows (Gram sum and eigendecomposition), at plan time and at each board morph step that recomputes it | 29-39 ms with numpy's BLAS, a lower bound; in the engine about 1-2 s per table and rate at 48 kHz, about 6 s with Mindlin's count at 96 kHz (estimates, 5.4) | `theory/out/p7_plan_time.txt`; ADR-0004 6.8 |
+| A spring on a bank that has none today (Q4: a membrane as its own bank; cavity modes kept to 0.45 fs, if the air ADR adds one) | one or two $H\times H$ products per sample: 0.4-0.5 µs at 32 rows, 27-53 µs single-threaded at 468 rows (the board's residual term, measured) | ADR-0004 6.9 |
 | The resonance anchor | nothing at run time; 0.061-0.137 ms per build at 44.1-96 kHz | ADR-0004 6.8 |
 
 Timings ran on the shared machine (load 20-31 for `engine/out/cost.txt`); the run-time equality
@@ -890,36 +1085,57 @@ holds by construction, and the plan-time figures wait for ADR-0003 P1's quiet ma
 
 ## 6. Tests
 
-The roles are tested by mobility, not only by their poles (ADR-0001 2.3; PROGRESS open question 9),
-because the audit cannot see a wrong anchor (3.5). Thresholds come from `theory/derivation.txt`
-8 and 9.5.
+The roles are tested by mobility, not only by their poles (ADR-0001 2.3 and its section 10;
+PROGRESS open question 9), because the audit cannot see a wrong anchor (3.5). Thresholds come from
+`theory/derivation.txt` 8 and 9.5 as corrected in its section 10, and from `review/out/`.
 
 ### 6.1 Per mode (closed form, double)
 
 - Static anchor: $m'\Omega^2 = k$ to 10⁻¹² relative; $c_q$, $\delta$ and $c_v$ bitwise equal to the
   pole design's. Measured: 5.0·10⁻¹⁶ and bit-identical (`engine/out/test_mode_anchor.txt`).
-- Resonance anchor: the conductance at resonance equal to the continuous mode's within 10⁻⁶ at
-  light damping (measured 1.1·10⁻⁹ at $\sigma$ = 0.5 /s; `theory/out/p1_single_mode.txt` A) and
-  within 0.1% at the board's loss factor 0.02 (measured 5.8·10⁻⁴, 1.4·10⁻⁴ and 7.2·10⁻⁵ at 44.1, 48
-  and 96 kHz; `engine/out/test_mode_anchor.txt` [resonance]).
+- Resonance anchor: the peak conductance, the discrete mode's peak of $\mathrm{Re}\,Y$ against the
+  continuous mode's peak, equal to $\sigma T/\tanh\sigma T$ times the continuous one to 10⁻⁹
+  relative, for modes swept from 20 Hz to 0.45 fs at 44.1, 48 and 96 kHz. The factor is
+  $1 + (\sigma T)^2/3$ to leading order: below 10⁻¹⁰ at light damping, and 1 + 2.7·10⁻⁴ for a mode
+  at the cap with loss factor 0.02 at every rate ($\sigma T$ = 0.028 there whatever the rate). It
+  is exact: pole matching gives $e^{-2\sigma T} = (g - \Sigma T)/(g + \Sigma T)$ with
+  $g = 1 + (T\Omega/2)^2$, so the anchored peak ratio $g\sigma/\Sigma$ is $\sigma T/\tanh\sigma T$
+  (measured to 1.1·10⁻¹⁴ over 400 modes per rate; `review/out/r1_single_mode.txt` A). The scratch
+  test compared $\mathrm{Re}\,Y$ at the damped frequency over 1-19 kHz (5.8·10⁻⁴, 1.4·10⁻⁴ and
+  7.2·10⁻⁵ at 44.1, 48 and 96 kHz, reproduced); at the cap that measure is −1.6·10⁻³ at every
+  rate, so it is not the test.
 - Synthetic: resistance, stiffness and mass realized to 10⁻¹².
 
 ### 6.2 Per bank (closed form, against the continuous model)
 
 `pm::discrete_mobility` over the anchored modes plus the spring, against the continuous mobility of
-the same modal model with its complete static compliance:
+the same modal model: the kept modes' continuous mobilities plus the ports' residual compliance as
+a continuous spring. That isolates the discretization's error; the truncation's is ADR-0004 Q5's.
 
-- the static compliance at every port pair exact: to 10⁻¹² for the static anchor and MA; for
-  MA-R+ to the projection's reported residual;
-- per third-octave band, the worst relative complex error within its role's bound. For the static
-  anchor the bound is analytic: $1 - (\sin u/u)^2$ at the band's top for the modes above the band
-  (3.4), plus the spring's drive warp $\tan u/u - 1$ times its share. Elsewhere the threshold is
-  the measured value rounded up to one significant figure: the glue line's
-  (`theory/derivation.txt` 9.5, `theory/out/p6_summary.txt` 1), the landing points'
-  (`theory/out/p4_bending_tails.json` C) and the longitudinal components'
-  (`theory/out/p2_longitudinal.txt` B). Above about 8 kHz at 48 kHz the drive's own warp and the
-  modes near the cap dominate every form, so there the test asserts the form's own discrete
-  prediction, not the continuous one.
+- The static compliance at every port pair exact: to 10⁻¹² for the static anchor and MA; for
+  MA-R+ to the projection's reported residual.
+- A static-anchored bank (with its spring $C$): the error within the analytic bound of 3.4 at
+  every frequency up to 0.45 fs,
+  $\sum_n [1 - u/\tan u + \sigma_nT\,u\,(1/\sin^2x_n - 1/x_n^2)]\,|Y_{c,n}| + (\tan u/u - 1)\,\omega C$
+  (worst measured ratio 0.867 on the 88 landing points and 0.897 on the 20 glue-line elements;
+  `review/out/r2_landing_bound.txt`, `r3_glueline_bound.txt`). It is a bound on the absolute
+  error, normalized by the moduli of the modes' contributions, so it holds where the bank's
+  contributions cancel. It replaces the first draft's relative bound per band ($1 - (\sin u/u)^2$
+  at the band's top plus the spring's warp times its share), a single mode's bound that fails for
+  a bank (3.4).
+- The longitudinal components, per component: each transfer $s_k \to N_k$ within 1.01 times its
+  inertia limit, $|N_d/N_c - 1| \le 1.01\,(1 - (x_k/\tan x_k)^2)$, over 20 Hz-16 kHz (measured at
+  most 1.0015 times the limit, 68 components of six keys at 44.1, 48 and 96 kHz;
+  `review/out/r1_single_mode.txt` D); each $s_k \to e_k$ within its measured value rounded up to
+  one significant figure (`theory/out/p2_longitudinal.txt` B).
+- Every other form (plain, the resonance anchor alone, MA, MA-R, MA-R+): per third-octave band,
+  the worst relative complex error within the measured value rounded up to one significant
+  figure, to about 8 kHz at 48 kHz: the glue line's (`theory/derivation.txt` 9.5,
+  `theory/out/p6_summary.txt` 1) and the landing points' (`theory/out/p4_bending_tails.json` C).
+  Those were measured against the full continuous models (every mode dynamically); the test's
+  first run records them against the same modal model and rounds them up the same way. Above
+  about 8 kHz at 48 kHz the drive's own warp and the modes near the cap dominate every form, so
+  there the test asserts the form's own discrete prediction, not the continuous one.
 
 ### 6.3 Time stepping against the closed form
 
@@ -929,12 +1145,19 @@ errors the closed form cannot.
 
 ### 6.4 High-rate references (only where no closed form exists)
 
-The reference uses the same anchors (a plain 192 kHz reference is itself as far as −20 to −26 dB
-from the converged one, 4.5), and the comparison is a complex error, not an rms of dB differences
-(6.7). For the longitudinal modes: $N(L)$ within −30 dB complex error of a static-anchored 192 kHz
-reference below 4 kHz at 44.1 and 48 kHz (measured −36 to −55 dB; `theory/out/p2_longitudinal.txt`
-C). This replaces the roadmap's 7.3 criterion, 2 dB rms, which C2 misses at 2.34 dB beside a
-−37.7 dB complex error.
+The reference uses the same anchors (a plain 192 kHz reference is itself +0.2 dB off the converged
+one in $N_\text{dyn}$ at C4 below 1 kHz, an error as large as the force; 4.5), and the comparison
+is a complex error, not an rms of dB differences (6.7). For the longitudinal modes on the
+nonlinear string (M8): $N_\text{dyn}$, the modes' own force at the bridge ($N(L)$ without the
+Kirchhoff-Carrier term, which every run computes exactly), within −20 dB complex error of a
+static-anchored 192 kHz reference below 4 kHz at 44.1 and 48 kHz. That is the one-way model's worst
+value, C4 at 44.1 kHz (−20.8 dB), rounded up; the components' inertia limits set it (5.6%, 22% and
+46% for C4's three components at 44.1 kHz; `review/out/r4_longitudinal_ndyn.txt`,
+`review/out/r1_single_mode.txt` D). $N(L)$ is reported beside it, never tested alone: it dilutes
+$N_\text{dyn}$'s error by up to 20 dB at C4 (4.5). The nonlinear-core ADR confirms the threshold
+on the nonlinear string or sets its own. This replaces the roadmap's 7.3 criterion, 2 dB rms,
+which C2 misses at 2.34 dB beside a −37.7 dB complex error. The first draft's test, $N(L)$ within
+−30 dB, would have accepted about 32% (below 1 kHz) and 27% (1-4 kHz) error in C4's $N_\text{dyn}$.
 The 192 kHz references themselves carry up to 1.3-2.6% error at 16 kHz on the glue line even with
 the static anchor (`theory/out/p3_inplane.txt` B), so tests of the top band use closed forms or a
 higher rate.
@@ -951,7 +1174,7 @@ higher rate.
 
 A new row, numbered at acceptance after ADR-0003's T21 and ADR-0004's tests:
 
-> | T2x | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes' conductance at resonance within 1e-6 of the continuous mode's at light damping and 0.1% at loss factor 0.02; synthetic elements' resistance, stiffness and mass within 1e-12; each bank's static compliance exact at every port pair (to the projection's reported residual where it binds), its mobility per third-octave band within its role's bound against the continuous model, and its time-stepped response equal to its closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005) |
+> | T2x | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes' peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' resistance, stiffness and mass within 1e-12; each bank's static compliance exact at every port pair (to the projection's reported residual where it binds); against the same modal model, a static-anchored bank's mobility error within its analytic bound at every frequency, sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times each mode's continuous mobility's modulus, plus (tan u/u - 1) w C for its spring, and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - (x_k/tan x_k)^2, and on the nonlinear string (M8) their force at the bridge without the Kirchhoff-Carrier term within -20 dB complex error of a static-anchored 192 kHz reference below 4 kHz; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005) |
 
 ### 6.7 Metrics
 
@@ -965,25 +1188,35 @@ An rms of dB differences is dominated by notches and spectral valleys: C2's alon
 
 ### 7.1 Order
 
+ADR-0004 Q9 and Q10 land as you approved them whatever the answer to Q1: with this ADR's role
+machinery Q10 acts on resonance-role modes, the default role of a board table; without it, Q10
+scales every board mode's port and mic weights, as ADR-0004 words it. The order below assumes Q1
+and Q2 approved. Two of its steps need ADR-0004 work that does not exist in the engine yet:
+ADR-0004 Q5's residual spring (`core/` has no residual compliance at fbf823b) and ADR-0004 Q1's
+landing-point ports (today's bank has at most 32 ports, `ModalBank::kMaxPorts`).
+
 1. **The machinery, bit-identical (M3, with this ADR's approval).** The static anchor in the mass
-   form and a per-mode role (default: plain), the spring's static correction with its positive
-   semidefiniteness check and projection (default: off), the plan-time eigensolver, the `pmcore`
-   bindings, and the tests of section 6. The engine study built the first two in a scratch
-   export: +101/−3 lines in 4 core files and one test file of 7 cases
-   (`engine/out/anchor_core.patch`, `engine/out/anchor_tests.patch`), with no kernel,
-   `StringLayout`, `Cluster` or `CBString` change. With them the 347 existing double tests pass
-   unchanged, 354 of 354 with the 7 new ones, and so do they in float; an empty or all-plain role
-   list gives the board bank bit for bit (`engine/builds/v0-double.ctest.log`,
-   `va-double.ctest.log`, `va-float.ctest.log`; `engine/out/test_mode_anchor.txt` [board]). The
-   spring's correction, its projection and the eigensolver are not written yet; the theory study
+   form and a per-mode role (default: plain), the `pmcore` bindings, and the tests of section 6
+   that need no spring. The engine study built these in a scratch export: +101/−3 lines in 4 core
+   files and one test file of 7 cases (`engine/out/anchor_core.patch`,
+   `engine/out/anchor_tests.patch`), with no kernel, `StringLayout`, `Cluster` or `CBString`
+   change. With them the 347 existing double tests pass unchanged, 354 of 354 with the 7 new ones,
+   and so do they in float; an empty or all-plain role list gives the board bank bit for bit
+   (`engine/builds/v0-double.ctest.log`, `va-double.ctest.log`, `va-float.ctest.log`;
+   `engine/out/test_mode_anchor.txt` [board]). Then, with or after ADR-0004 Q5's spring: the
+   spring's static correction with its positive semidefiniteness check and projection (default:
+   off), the plan-time eigensolver, and their tests. Those are not written yet; the theory study
    prototyped them in Python (`theory/py/anchors.py`, `p4_bending_tails.py`). The static anchor's
    part is small, lets the tests cover every role from the start, and keeps the membrane's
-   separate-bank route open for Q8.
+   separate-bank route open.
 2. **ADR-0004 Q10** (approved), its own commit: the board's port and mic weights on
    resonance-role modes, the default role of a board table's modes.
 3. **ADR-0004 Q9** (approved), its own commit: the strings' beta weights.
-4. **Q2**, its own commit: the static correction on in the board's spring, on the stand-in, with
-   the partials' pitch before and after (risk 7's numbers in the engine).
+4. **Q2**, its own commit, once ADR-0004 Q5's spring and ADR-0004 Q1's landing-point ports
+   exist: the static correction on in the board's spring, on the stand-in's landing-point ports,
+   where 4.3 measured it, with the partials' pitch before and after (risk 7's numbers in the
+   engine). Not on today's 32 segments: MA-R is indefinite on 16 of them (4.3), and they leave the
+   board's path when ADR-0004 Q1's ports land.
 5. **ADR-0004 Q8's coupled table** with the membrane: generated with the complete membrane
    flexibility (4.4), Q10 and Q2 on it, the projection's report per rate.
 6. **Later**, each through its own ADR and tests: the cavity modes (M7, the air ADR), the strings'
@@ -995,6 +1228,16 @@ In code the role defaults to plain, so each activation is its own commit with it
 after numbers. In the tables, once activated, the approved anchor is the default (accuracy first),
 and the plain form stays only as a test reference, as ADR-0004 Q6 keeps the old high band until the
 modal path passes (`engine/migration.txt` 1).
+
+**Benchmarks** (CLAUDE.md: before and after numbers in every DSP commit, a benchmark for every
+resonator and junction). Each activation commit (steps 2-5) carries `pm_bench`'s numbers before and
+after, compared with `scripts/ci_local.sh bench`'s baseline comparison (the M2 Pro's baseline,
+re-measured in double: PROGRESS open questions 18 and 23). The run time is unchanged by
+construction and was measured so (the board's step 0.996-0.998 of today's), and the bank build
++0.4-0.5% (5.6): T19's 15% strict gate is not near either. `bench_board` gains an anchored bank
+build, and the MA-R+ spring's plan-time build (Gram sum and projection) at 32 and 468 rows. The
+in-house eigensolver is timed in the engine before step 4, on ADR-0003 P1's quiet machine with the
+other plan-time figures (`engine/migration.txt` 2).
 
 ### 7.2 Existing tests that change
 
@@ -1021,17 +1264,27 @@ uncoupled string cannot change (`engine/migration.txt` 2).
 - **The machinery** (7.1, step 1) is bit-identical: no gate and no re-baseline.
 - **T21 and the frozen reference** cannot see an anchor: it is plan data that the new step and the
   `ReferenceCluster` read alike.
-- **Golden digests** exist from ADR-0003's A8 on. An activation after A8 re-baselines them once, in
-  its own commit, never together with a Level-1 change, so the gate's comparisons stay clean; T20
-  likewise once it exists (`engine/migration.txt` 2-3).
+- **Golden digests and T20: an amendment of ADR-0003 7.3 (Q1).** The digests exist from ADR-0003's
+  A8 on, and ADR-0003 7.3 lets them change "only through an approved Level-1 change that has passed
+  the accuracy gate"; it re-baselines T20 "once per approved Level-1 change, after its gate
+  passes" (ADR-0003 at 969ae96, L2195-2197 and L2224-2226). An activation is neither: it is an
+  approved change of the discretization. So this ADR adds a second route, which Q1 asks you to
+  approve: an approved discretization change (this ADR's activations; ADR-0004 Q9 and Q10 if they
+  land after A8) re-baselines the digests and T20 once, alone in its own commit with its before and
+  after numbers, accepted by its own tests (section 6), never together with a Level-1 change, so
+  the gate's comparisons stay clean (`engine/migration.txt` 2-3; the text is in 8.5).
 
 ### 7.4 The double audio path
 
 Every anchor is computed in double at plan time already (`ModeCoeffs`), and the double audio path
 stores it without a float rounding. Nothing needs extended precision: $m'$ is at least 0.050 $m$ (at
 the cap) and $y_0$ at most 19.95 times the pole design's, far from subnormals. $\delta$ and $c_q$
-are the pole design's bits, so T1's accuracy holds. The float build, a non-default option, rounds
-the anchored coefficients once, as it rounds today's (`engine/migration.txt` 3).
+are the pole design's bits, so T1's accuracy holds. Any float target, the non-default float
+configuration or an embedded build that keeps float (the embedded build's precision is a per-target
+choice: ADR-0003 2.1 at 969ae96, its float rows), rounds the anchored coefficients once, as it
+rounds today's. That stays safe: $y_0$ is at most 19.95 times the pole design's and $m'$ at least
+0.050 $m$, far from float's subnormals and overflow, and $\delta$ and $c_q$ are the pole design's
+values before that one rounding (`engine/migration.txt` 3).
 
 ### 7.5 Control-rate changes
 
@@ -1039,9 +1292,10 @@ The gains depend on $x_n$. A Tier B change of a mode's frequency (M4's retunes, 
 recomputes its anchor, about one design per mode (14.6 ns); a static-role mode's $m'$ moves with it,
 and the change of stored energy is booked as parametric work (ADR-0002 3.6's rule). Q9's beta
 weights move with tension; the host updates already stage $S$, $Z$ and $G$ changes with tension. A
-board morph must recompute the spring and its projection (a plan-fixed tick, spread over ticks or
-on a worker, as ADR-0004 6.8 requires of the morph's bank rebuild) or interpolate the neighbouring
-tables' springs; a convex combination of positive semidefinite springs stays positive semidefinite,
+board morph must recompute the spring and its projection, about 1-2 s per morph step at 468 rows
+at 48 kHz in the engine (an estimate, 5.4), at a plan-fixed tick, spread over ticks or on a worker,
+as ADR-0004 6.8 requires of the morph's bank rebuild; or interpolate the neighbouring tables'
+springs; a convex combination of positive semidefinite springs stays positive semidefinite,
 but its static compliance is exact only at the tables (derived; `engine/migration.txt` 1 for the
 per-mode part).
 
@@ -1060,12 +1314,13 @@ Current:
 
 Proposed:
 
-> | Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive and every mode's frequency and decay are exact. Each mode is anchored at plan time where its role drives it (ADR-0005): modes driven at resonance keep their modal mass, with port and mic weights compensated for the frequency warping; a bank's port spring also carries its kept modes' static correction, projected to stay passive, so the ports' static compliance is exact; modes driven far below resonance through an internal coupling take a corrected mass, with the same poles and the exact static stiffness. Synthetic, non-modal elements (the port springs; ADR-0002's high-band elements while they remain) and heavily damped physical elements use the bilinear design without pole matching: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005) |
+> | Mode discretization | Bilinear transform with per-mode pole matching, so every port stays passive and every mode's frequency and decay are exact. Each mode's level is set at plan time by an anchor, a gain that leaves its poles bit for bit, chosen by where its role drives it (ADR-0005): the ports that drive modes at their resonances (the dampers', the strings' coupling to the bridge, the board's ports) and the board's mics have their weights compensated for the frequency warping, the modes keeping their modal mass; modes driven far below resonance through an internal coupling take a corrected mass, with the exact static stiffness. A bank's port spring also carries its kept modes' static correction, projected to stay passive: the ports' static compliance is exact wherever the projection does not bind, and the plan reports the residual. Synthetic, non-modal elements (the port springs; ADR-0002's high-band elements while they remain), and heavily damped physical elements built from M6 on, use the bilinear design without pole matching instead: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005). The M2 lumped board keeps pole matching (ADR-0001 2.3) |
 
 The current parenthesis, "(the soundboard's high-band elements)", goes stale when ADR-0004 Q6
-removes them; the proposed one survives that.
+removes them; the proposed one survives that. Q2's clause is the port spring's sentence; Q6's is
+"and heavily damped physical elements built from M6 on" with the M2 board's sentence.
 
-### 8.2 DESIGN.md L128 (Q1-Q4, Q6)
+### 8.2 DESIGN.md L128 (Q1-Q6)
 
 Current:
 
@@ -1073,12 +1328,17 @@ Current:
 
 Proposed:
 
-> - Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact. Away from its poles a pole-matched mode is warped (x\_n = omega\_n T / 2): with its modal mass and plain weights its static stiffness is (tan x\_n / x\_n)^2 times the physical one and its conductance at resonance cos^2 x\_n times (x 2.74 and 0.25 for a 16 kHz mode at 48 kHz). The poles depend on neither the mass nor the weights, so each mode's level is set at plan time, at no run-time cost, by the exactness anchor of its role (ADR-0005):
->   - resonance (modes driven at their resonances: the strings' transverse modes, the board's modes): the modal mass; each port weight divided by cos x\_n, each weight read through an acceleration (a string's coupling to its bridge, a mic's acceleration term) multiplied by x\_n / sin x\_n, each mic velocity weight divided by cos x\_n. Conductance, power and velocity at resonance are exact (the dampers' ports, decided 2026-12-06; the string-board junction, ADR-0004 Q9 and Q10);
->   - static (modes driven far below resonance through an internal coupling: the strings' longitudinal modes, the plates' in-plane modes of the nonlinear core): the mass m'\_n = m\_n omega\_n^2 / Omega\_n^2 (Omega\_n the mapped frequency, omega\_n^2 = omega\_dn^2 + sigma\_n^2). The poles stay exact, bit for bit, and the static stiffness is the physical one; the energy uses m'\_n and the physical stiffness;
->   - synthetic (non-modal elements, and heavily damped physical elements): the bilinear design without pole matching, so their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005).
+> - Trapezoidal (bilinear) rule per mode, with pole matching: choose the continuous parameters so the discrete poles land exactly on exp((-sigma\_n +/- i omega\_dn) T). Frequency and decay are exact. Away from its poles a pole-matched mode is warped (x\_n = omega\_n T / 2): with its modal mass and plain weights its static stiffness is (tan x\_n / x\_n)^2 times the physical one and its conductance at resonance cos^2 x\_n times (x 2.74 and 0.25 for a 16 kHz mode at 48 kHz); far above resonance its mass line is exact only relative to a trapezoidal mass. The poles depend on neither the mass nor the weights, so each mode's level is set at plan time, at no run-time cost, by the exactness anchor of its role, a gain that leaves the poles bit for bit (ADR-0005):
+>   - resonance, at the ports that drive modes at their resonances (the dampers' ports, decided 2026-12-06; the strings' coupling to the bridge and every board port and mic, ADR-0004 Q9 and Q10): the modal mass; each port weight divided by cos x\_n, each weight read through an acceleration (a string's coupling to its bridge, a mic's acceleration term) multiplied by x\_n / sin x\_n, each mic velocity weight divided by cos x\_n. Conductance, power and velocity at resonance are exact in the lossless limit; with loss the peak conductance is sigma\_n T / tanh(sigma\_n T) times the continuous one (1 + 2.7e-4 at 0.45 fs for loss factor 0.02). The hammer's contact port stays plain until the strings or hammer ADR checks this anchor there under the nonlinear contact (ADR-0005 Q5);
+>   - static (modes driven far below resonance through an internal coupling: the strings' longitudinal modes, the plates' in-plane modes of the nonlinear core): the mass m'\_n = m\_n omega\_n^2 / Omega\_n^2 (Omega\_n the mapped frequency, omega\_n^2 = omega\_dn^2 + sigma\_n^2). The poles stay exact, bit for bit, and the static stiffness is the physical one for any damping; the energy uses m'\_n and the physical stiffness.
 >
->   A bank whose ports carry a spring (ADR-0004's residual compliance: the board's tables; cavity modes kept to 0.45 fs) puts into it the omitted modes' compliance plus the kept modes' static correction, the physical static compliance minus the discrete one, projected onto its positive semidefinite part at plan time so that it stays passive: the ports' static compliance is exact wherever the projection does not bind. A bank driven below resonance through ports carries its static part the same way. A Craig-Bampton component's static part at its boundary is exact through its constraint mode. A mode table names each mode's role; a table that names none keeps the modal mass and plain weights. Tables are tested by mobility at their anchors, not only by their poles.
+>   Synthetic, non-modal elements, and heavily damped physical elements built from M6 on, take the bilinear design without pole matching instead, which is not an anchor: their resistance, spring and mass are exact and their poles frequency-warped (ADR-0002, question 6; ADR-0005). The M2 lumped board keeps pole matching (ADR-0001 2.3).
+>
+>   A bank whose ports carry a spring (ADR-0004's residual compliance on the board's tables; a cavity bank where the air ADR adds one) puts into it the omitted modes' compliance plus the kept modes' static correction, the physical static compliance minus the discrete one, projected onto its positive semidefinite part at plan time so that it stays passive: the ports' static compliance is exact wherever the projection does not bind, and the plan reports the residual. A bank driven below resonance through ports carries its static part the same way. A Craig-Bampton component's static part at its boundary is exact through its constraint mode. A mode table names each mode's role. A board table that names none is resonance-anchored (ADR-0004 Q10); any other table that names none keeps the modal mass and plain weights. Tables are tested by mobility at their anchors, not only by their poles.
+
+Each question's clause: Q2 the spring's static correction; Q3 the static bullet's longitudinal
+modes; Q4 the plates' in-plane modes and the bank driven through ports; Q5 the hammer's sentence;
+Q6 "and heavily damped physical elements built from M6 on" with the M2 board's sentence.
 
 ### 8.3 DESIGN.md L123 and the test table (Q1, Q3, Q7)
 
@@ -1089,8 +1349,8 @@ Proposed:
 
 ### 8.4 ADR-0001 (Q1, Q3, Q6)
 
-- **Header (L3-7)**, add: "and amended by ADR-0005: 2.2, 2.3, and sentences of 3.2, 3.3 and
-  question 10".
+- **Header (L3-7)**, add: "and amended by ADR-0005: 2.2, 2.3, section 10's decision on heavily
+  damped modes, and sentences of 3.2, 3.3 and question 10".
 - **2.2, after L161-163** ("... the poles themselves are exact."), append:
 
   > **Amended by ADR-0005.** The mass and the weights do not enter the poles: $c_q = p/T$,
@@ -1100,8 +1360,10 @@ Proposed:
   > plain (the modal mass and plain weights, this section's design), resonance (the modal mass;
   > port weights divided by $\cos x$, weights read through an acceleration multiplied by
   > $x/\sin x$; $x = \omega T/2$) or static (the mass $m' = m\omega^2/\Omega^2$). Each makes the mode
-  > exact at one frequency only: far above resonance (plain), at its pole (resonance) or at DC
-  > (static). One mode cannot carry two: with $m'$ its conductance at resonance is
+  > exact at one frequency only: far above resonance relative to a trapezoidal mass, the ratio
+  > tending to $u/\tan u$ there ($u = \omega_\text{drive}T/2$; plain); at its peak in the lossless
+  > limit, the peak ratio being $\sigma T/\tanh\sigma T$ with loss (resonance); or at DC, for any
+  > damping (static). One mode cannot carry two: with $m'$ its conductance at resonance is
   > $(\sin x/x)^2$ of the continuous one, and with compensated weights its static compliance is
   > $(x/\sin x)^2$ of it. ADR-0005 assigns the anchors by the mode's role and adds the ports'
   > static correction.
@@ -1122,11 +1384,12 @@ Proposed:
 
   > **Amended by ADR-0005**, which is that ADR. Its static anchor is this mass correction, given to
   > the modes a table names static: modes driven far below resonance through an internal
-  > coupling. Heavily damped physical elements take the bilinear design instead (ADR-0002 5.4's,
-  > for synthetic elements): mass, damping and stiffness exact, the fast pole frequency-warped;
-  > for the 2 g element above, 1.000 of the physical mobility up to 10 kHz at 48 kHz, its fast pole
-  > at $z = -0.82$. The M2 lumped board, a placeholder pinned by the M2 tests, keeps this section's
-  > design. Every table is tested by mobility at its anchors.
+  > coupling. The M2 lumped board keeps this section's design, as accepted on 2026-12-01 (section
+  > 10). Heavily damped physical elements built from M6 on take the bilinear design instead
+  > (ADR-0002 5.4's, for synthetic elements; ADR-0005 Q6): mass, damping and stiffness exact, the
+  > fast pole frequency-warped; for the 2 g element above, 1.000 of the physical mobility up to
+  > 10 kHz at 48 kHz, its fast pole at $z = -0.82$. Every table is tested by mobility at its
+  > anchors.
 
 - **3.2, L287**, current: "$H_s$ uses $k_n = m_n\Omega_n^2$ (mapped), consistent with the bank."
   Add: "(a static-anchored mode: $m'_n$ and the physical $k_n$; ADR-0005)".
@@ -1135,28 +1398,56 @@ Proposed:
   prepare() judges the stored values, so it judges every anchor (ADR-0005)."
 - **Question 10, L1333-1335**, current: "**Mapped energy.** Audits use $m\Omega^2$ (section 2.3)."
   Add: "(a static-anchored mode: $m'$ and the physical $k$; ADR-0005)".
+- **Section 10, L1532-1533**, after "heavily damped modes as in 2.3 (accepted for the board; later
+  tables are checked by mobility)", add: "(amended by ADR-0005 Q6: heavily damped physical
+  elements built from M6 on take the bilinear design, still checked by mobility; the board keeps
+  2.3's design)".
 
 ### 8.5 Elsewhere
 
+- **DESIGN.md L523 (Q1)**, current: "Mode tables: `.pmt` binary (magic, version, counts, physical
+  units independent of sample rate; float32 arrays) with a JSON sidecar." Add: "Each mode's role
+  (ADR-0005) is stored with its mode, one byte per mode, rate-free; the factor it selects is
+  computed per rate at plan time." The role is plan data that changes results, so it sits in the
+  content-hashed binary, not in the sidecar. The clause leaves the arrays' precision, "float32
+  arrays", as it is: ADR-0003's acceptance left that wording for you to choose (ADR-0003 13).
 - **ADR-0002 5.4, L833**, current: "Board, string and case modes keep pole matching." Proposed:
-  "Board, string and case modes keep pole matching, with ADR-0005's anchors: the board's and the
-  strings' transverse modes the resonance anchor (the dampers; ADR-0004 Q9 and Q10), the board's
-  port spring the kept modes' static correction; case modes plain until their table names a role."
-- **ADR-0004 3.3 and Q5**: "the omitted modes' static residual compliance" becomes "the omitted
-  modes' static residual compliance plus the kept modes' static correction, projected to stay
-  passive (ADR-0005 Q2)"; ADR-0004 risk 7 gains "measured in ADR-0005 4.3".
-- **PROGRESS.md open question 9**: answered by Q1, Q6 and Q7.
+  "Board, string and case modes keep pole matching, with ADR-0005's anchors: the strings'
+  transverse modes the resonance anchor at the dampers' ports and at the bridge coupling, the
+  board's modes at every port and mic (the dampers; ADR-0004 Q9 and Q10), the board's port spring
+  the kept modes' static correction; case modes plain until M10's case table names their roles."
+- **ADR-0003 7.3 (Q1)**, at 969ae96. L2195-2197, after "they change only through an approved
+  Level-1 change that has passed the accuracy gate (2.1)", add: "or through an approved change of
+  the discretization (ADR-0005), landing alone in its own commit with its before and after
+  numbers, accepted by its own tests, never together with a Level-1 change". L2224-2226, after
+  "re-baselined once per approved Level-1 change, after its gate passes", add: "and once per
+  approved change of the discretization (ADR-0005), in its own commit".
+- **ADR-0004 3.3 and Q5 (Q2)**: "the omitted modes' static residual compliance" becomes "the
+  omitted modes' static residual compliance plus the kept modes' static correction, projected to
+  stay passive (ADR-0005 Q2)"; ADR-0004 risk 7 gains "measured in ADR-0005 4.3". ADR-0004's
+  approved DESIGN.md text for L223, "The omitted modes' residual compliance is added at every
+  rate", gains "plus the kept modes' static correction, projected to stay passive (ADR-0005 Q2)".
+- **PROGRESS.md open question 9** (settled 2026-12-01) gains: "Amended by ADR-0005 Q6: heavily
+  damped physical elements built from M6 on take the bilinear design; the M2 board keeps ADR-0001
+  2.3's design; every table is tested by mobility (ADR-0005 section 6)."
 - **Code comments** that state the rule (with the machinery, step 1): `mode_design.hpp:27-29`
   ("modal mass m", "mapped stiffness m Omega^2 (energy uses this)") and `:52-60`
   (`design_bilinear_mode`: "Board, string and case modes keep pole matching");
-  `modal_bank.hpp:540, :552` ("Mapped stiffness", "Stored energy sum m/2 (v^2 + Omega^2 q^2)")
+  `modal_bank.hpp:540, :552` ("Mapped stiffness", "Stored energy sum m/2 (v^2 + Omega^2 q^2)");
+  `string_modes.hpp:155-163` (`warp_compensate_port`: "The port's flow then is no physical
+  velocity: use it for a loss element only", which the resonance anchor's general use
+  contradicts; it becomes "The port's flow is then the mode's velocity scaled by 1/cos x_n: exact
+  at the mode's resonance in the lossless limit, (x_n/sin x_n)^2 too compliant far below it. Use it
+  where the port drives the mode at resonance (ADR-0005's resonance anchor)")
   (`engine/text_changes.txt` F).
 - **Unchanged, checked:** DESIGN.md L124 (physical state), L129 (positive-real ports: they hold for
-  any $m' > 0$ and any weights), L130-137 ($y_0$, $Y_0$, the energy), L213 and L221-224 (the
-  resonance anchor's decided and approved uses), L465 (Tier B functions), L560-561 (T1, T2), L651
-  (the risk "a wrong y0 or constraint mode silently breaks energy balance": the audit cannot see a
-  wrong anchor either; section 6 is the guard), L718 (CLAUDE.md's rule) (`engine/text_changes.txt`
-  F).
+  any $m' > 0$ and any weights), L130-137 ($y_0$, $Y_0$, the energy), L213 (the dampers'
+  compensation, the resonance anchor's decided use), L465 (Tier B functions), L560-561 (T1, T2),
+  L651 (the risk "a wrong y0 or constraint mode silently breaks energy balance": the audit cannot
+  see a wrong anchor either; section 6 is the guard), L718 (CLAUDE.md's rule); L652 and L719 at
+  ab035f8 (`engine/text_changes.txt` F). ADR-0004's approved text for L221-L224, once applied,
+  names the resonance anchor's approved uses (its Q9 and Q10 sentences) and holds as it is; at
+  fbf823b those lines do not mention the anchor yet.
 
 ---
 
@@ -1165,8 +1456,8 @@ Proposed:
 1. **MA-R+ is untested on the explicit bridge's coupled table**, with or without the membrane. The
    bare board's landing points stand in. It needs the generator's complete static solve at the
    landing points, and the membrane needs its own reduction or a larger machine first (ADR-0004
-   Q8). Mitigation: the plan-time report (6.5), the tests by mobility (section 6), the hybrid as the
-   fallback (Q8).
+   Q8). Mitigation: the plan-time report (6.5), the tests by mobility (section 6), the hybrid as Q2's
+   fallback, brought back to you with the numbers if the projection binds more there.
 2. **The projection binds on bending ports.** On the bare board's landing points it leaves up to
    0.072 cent of pitch error at 48 kHz and up to 5.1% of driving-point mobility error below 4 kHz at
    C6-C8, where MA-R would leave 0.012 cent and 0.24% (4.3). The projection here is the plain one
@@ -1178,18 +1469,21 @@ Proposed:
    small, since stiffness-controlled tails radiate little.
 4. **The hammer's port (Q5).** The nonlinear contact with anchored weights is unmeasured; the
    contact's force and duration depend on the string's mobility at the contact.
-5. **The longitudinal modes' inertia error.** With the static anchor the bridge's along-string force
-   keeps $(x/\tan x)^2$ in its inertia term, 4.7% at C4's k=1 and 40-63% at the top components;
-   with exact poles that is the passive limit (3.7). The nonlinear-core ADR must bound its audible
-   effect (phantoms, precursor) or find a passive constraint-mode form, and settle the
-   Craig-Bampton collision (4.5).
+5. **The longitudinal modes' inertia error.** With the static anchor each component of the
+   bridge's along-string force keeps $(x_k/\tan x_k)^2$ in its inertia term, 4.7% at C4's k=1 and
+   40-63% at the top components; the modes' own force $N_\text{dyn}$ is then 5-8% off at C4 below
+   4 kHz at 48 kHz (6-9% at 44.1 kHz), which $N(L)$ hides under the exact Kirchhoff-Carrier term
+   (4.5). With exact poles and an exact static term that is the passive limit (3.7). The
+   nonlinear-core ADR must bound its audible effect (phantoms, precursor) or find a passive
+   constraint-mode form, and settle the Craig-Bampton collision (4.5).
 6. **The top of the band.** Above about 8 kHz at 48 kHz every form keeps large errors on the glue
    line: in the 16 kHz band 36-61% with MA-R and 83-91% with the static anchor; at 96 kHz 1.5-4.8%
    and 8.2-10% (`theory/out/p6_summary.txt` 1). The causes are the drive's own warp and the modes
    near the cap; only higher rates reduce them.
 7. **Every table, port set and rate needs the plan-time check.** The MA-R spring failed on the bare
    landing points and may fail elsewhere; MA-R+ handles that case, at 2's cost.
-8. **An eigensolver in the core** (5.4): in-house code to write, test and keep deterministic.
+8. **An eigensolver in the core** (5.4): in-house code to write, test and keep deterministic, about
+   1-2 s per table and rate at 468 rows at 48 kHz with the spring's Gram sum (an estimate).
 9. **Control-rate changes** (7.5): a morph's spring recomputed per step, or interpolated and then
    exact only at the tables; a retuned static-role mode's parametric work. Not studied.
 10. **Static-role modes near the cap carry up to 19.95 times the pole design's $y_0$.** In the
@@ -1218,13 +1512,13 @@ Proposed:
 | C | The resonance anchor everywhere, with ADR-0004 Q5's spring holding only the omitted modes | On the board, ADR-0004 as approved: risk 7's 0.36 cent at 48 kHz (0.42 at 44.1 kHz) stays. Modes driven below resonance carry their full $(x/\sin x)^2$ static error (up to 2.05): the longitudinal residual's sign flipped (×−2.1 to ×−136), the glue line's elements 19-74% off below 1 kHz | 4.3-4.5 |
 | D | MA: plain modes with the static correction | Passive and statically exact, but keeps $\cos^2x$ at resonance, which ADR-0004 Q10 exists to remove; on the glue line less accurate than the static anchor alone (+0.43% against +0.23% in $\chi$ at 1 kHz, +6.6% against +3.7% at 4 kHz) | 3.6, 4.4 |
 | E | MA-R unprojected everywhere; equivalently, the static correction riding on ADR-0004 Q5's spring under Q10 | Not passive where the spring is indefinite (26-27 of 88 eigenvalues negative on the bare landing points; 16 of 32 on the segments), and T3 cannot detect it | 3.5, 3.6 |
-| F | The hybrid (hyb+): the resonance anchor below the strings' cap, the static anchor above, the spring projected | Pitch within 0.032-0.037 cent, but partials just below 16 kHz lose up to 7% of their board loss at 48 kHz (9% at 44.1 kHz) and it amends ADR-0004 Q10 for 26% of the board's modes; kept as the fallback | 4.3, Q8 |
+| F | The hybrid (hyb+): the resonance anchor below the strings' cap, the static anchor above, the spring projected | Closer in pitch (within 0.032-0.037 cent) and in mid-band mobility on the bare board; but it static-anchors the board's modes above the strings' cap (26% of them at 48 kHz), which amends ADR-0004 Q10 for them (their conductance at resonance and their mics' level), and the strings' top kept partials keep 0.927 of their board loss at 48 kHz (0.912 at 44.1 kHz), outside ADR-0004 Q6's gate, whose partials it keeps at 0.999-1.003. Kept as Q2's fallback, not a question | 4.3; `review/out/r5_gate_partials.txt` |
 | G | Different anchors per (mode, port) | Passive ($Y_0$ stays a Gram matrix), but a transfer between two ports with different anchors is exact at neither DC nor resonance (derived, 4.2); a candidate only for the longitudinal modes' Craig-Bampton boundary, for the nonlinear-core ADR | 4.2, 4.5 |
 | H | The static anchor in the weight form | The same system; an O(N·H) pass at every build and morph step (0.32 ms at 468 rows), and the state leaves the table's normalization (M8's nonlinear terms and the mics need rescaling) | 5.3 |
-| I | The static role for the coupled table's membrane-dominated modes (Q8 read as needing the static anchor in the table) | Carves an exception from ADR-0004 Q10's "every table"; those modes keep $(\sin x/x)^2$ at resonance; the rule that assigns roles to mixed coupled modes is open; it leaves the bending modes' static overshoot (risk 7) as it is. Q2 makes the static part exact at the ports with Q10 kept | 4.3, 4.4; `engine/migration.txt` 4 |
+| I | The static role for the coupled table's membrane-dominated modes (ADR-0004 Q8 read as needing the static anchor in the table) | Carves an exception from ADR-0004 Q10's "every table"; those modes keep $(\sin x/x)^2$ at resonance; the rule that assigns roles to mixed coupled modes is open; it leaves the bending modes' static overshoot (risk 7) as it is. Q2 makes the static part exact at the ports with Q10 kept | 4.3, 4.4; `engine/migration.txt` 4 |
 | J | Mode acceleration driven by the physical inertia | Accurate to $O(u^2)$ in the inertia term, but its mass matrix is indefinite: not passive | 3.7, 4.5 |
 | K | The bilinear design for every physical mode (exact $m$, $c$, $k$) | Warps every pole (C4's first longitudinal mode −40 cents at 48 kHz); the exact poles are ADR-0001 2.2's point and T1's | 3.7 |
-| L | Pole matching for heavily damped physical elements (today, ADR-0001 2.3) | 10.4 times too mobile for the felt-like element at 48 kHz | 4.7 |
+| L | Pole matching for heavily damped physical elements built from M6 on, checked by mobility (the 2026-12-01 decision's second half, kept) | 10.4 times too mobile for the felt-like element at 48 kHz: the check by mobility would find that error, not remove it | 4.7 |
 | M | The static anchor for heavily damped physical elements | Exact below the corner, but 0.80 at 10 kHz and 0.16 at 0.45 fs for the felt-like element, where the bilinear design gives 0.999 and 0.86 | 4.7 |
 | N | The roadmap's test: 2 dB rms against a 192 kHz reference | An rms of dB differences is dominated by notches: C2 misses it at 2.34 dB with a −37.7 dB complex error | 6.4, 6.7 |
 
@@ -1235,21 +1529,34 @@ Proposed:
 Each needs a yes, a no or another choice; each proposal is the recommendation. Everything not
 listed here is settled by approving this ADR. Not asked again, because you have decided them: the
 resonance anchor at the dampers' ports (2026-12-06) and at the string-board junction (ADR-0004 Q9
-and Q10, 2026-12-07); this ADR's timing, in M3 before the membrane (ADR-0004 Q8).
+and Q10, 2026-12-07); this ADR's timing, in M3 before the membrane (ADR-0004 Q8). Where a question
+amends text you approved or accepted, it says so in its title.
 
-1. **The rule (changes the protected mode discretization).**
-   - Proposal: one exactness anchor per mode role, as 4.1's table assigns them; the static part at
-     the ports carried by a Craig-Bampton constraint mode or a port spring; a mode table names each
-     mode's role; DESIGN.md L71, L123 and L128, ADR-0001 2.2-2.3 and ADR-0002 5.4 amended as
-     section 8 words them; the machinery lands in M3, bit-identical, as 7.1 orders it.
+1. **The rule (changes the protected mode discretization; amends ADR-0003 7.3, accepted
+   2026-12-07).**
+   - Proposal: one exactness anchor per physical mode role, a gain that keeps the poles bit for
+     bit, as 4.1's table assigns them: resonance at the ports decided or approved for it (the
+     dampers', the strings' coupling to the bridge, the board's port and mic weights), static for
+     modes driven below resonance through an internal coupling; the bilinear design for the synthetic
+     role, which gives up exact poles; the static part at the ports carried by a Craig-Bampton
+     constraint mode or a port spring; a mode table names each mode's role, a board table that
+     names none taking the resonance anchor (ADR-0004 Q10); DESIGN.md L71, L123, L128 and L523,
+     ADR-0001 2.2-2.3 and ADR-0002 5.4 amended as section 8 words them; the machinery lands in M3,
+     bit-identical, as 7.1 orders it; and ADR-0003 7.3 amended so that an approved change of the
+     discretization also re-baselines the golden digests and T20, once, alone in its own commit,
+     accepted by its own tests, never with a Level-1 change (7.3, 8.5).
    - Decision: approve (recommended), or say what to change.
-   - Why it matters: pole matching's single rule is exact only far above each mode's resonance;
-     below it a mode is up to 20 times too stiff and at resonance up to 41 times too little
-     conductive (2.2). One gain per mode cannot fix both (3.2), so the gain must follow how the mode
-     is driven. Every anchor keeps the poles bit for bit, passivity and T3's balance (3.2, 3.5).
-   - Its cost: nothing at run time (5.6).
+   - Why it matters: pole matching's single gain makes a mode exact only far above its resonance,
+     relative to a trapezoidal mass; below it a mode is up to 20 times too stiff and at resonance
+     up to 41 times too little conductive (2.2). One gain per mode cannot fix both (3.2), so the
+     gain must follow how the mode is driven. Every anchor keeps the poles bit for bit, passivity
+     and T3's balance (3.2, 3.5). Without the digests' second route, ADR-0003 7.3 would let no
+     approved anchor land after A8.
+   - Its cost: nothing at run time for the anchors (5.6); +2.2 ns per mode at plan time for the
+     static anchor's designs.
 
-2. **Board tables: the MA-R+ spring (changes the protected discretization at the board's ports).**
+2. **Board tables: the MA-R+ spring (changes the protected discretization at the board's ports;
+   amends ADR-0004 Q5, approved 2026-12-07).**
    - Proposal: on every board table (the stand-in's, ADR-0004's coupled table with the membrane,
      M10's FEM tables), ADR-0004 Q5's spring also carries the kept modes' static correction,
      projected onto its positive semidefinite part at plan time; ADR-0004 Q10 as approved; the
@@ -1261,22 +1568,28 @@ and Q10, 2026-12-07); this ADR's timing, in M3 before the membrane (ADR-0004 Q8)
    - Why it matters: it is what ADR-0004 Q8 needs before the membrane enters the coupled table
      (4.4), and it removes most of ADR-0004 risk 7, measured here on the bare stand-in: C8's
      fundamental from −0.236 to −0.050 cent, low partials within 0.006 cent, every partial within
-     0.072 cent at 48 kHz, the board's loss exact. It is passive by construction, and exact
-     wherever the projection does not bind. Where it binds it costs some mid-band mobility at the
-     treble's closely spaced points (4.3, risk 2).
-   - Its cost: nothing at run time (the spring's form and products are Q5's); at plan time one
-     Gram sum and one $H\times H$ eigendecomposition (29-39 ms at 468 rows with numpy's BLAS).
+     0.072 cent at 48 kHz, with Q10's board loss, within 0.8% of the continuous model at the
+     partials. It is passive by construction, and exact wherever the projection does not bind.
+     Where it binds it costs some mid-band mobility at the treble's closely spaced points (4.3,
+     risk 2).
+   - Its cost: nothing at run time (the spring's form and products are ADR-0004 Q5's); at plan
+     time, per table and rate, one Gram sum and one $H\times H$ eigendecomposition: about 1-2 s at
+     468 rows at 48 kHz with the engine's scalar code (an estimate; numpy's BLAS took 29-39 ms, a
+     lower bound), paid again at each board morph step that recomputes the spring (5.4, 7.5).
 
 3. **The strings' longitudinal modes: the static anchor (changes the protected discretization, from
    M8).**
-   - Proposal: the static anchor (mass correction) on every longitudinal string mode when the
-     nonlinear-core ADR builds them; that ADR settles its Craig-Bampton boundary (4.5) and bounds
-     the inertia error.
+   - Proposal: the static anchor (mass correction) on the longitudinal string modes when the
+     nonlinear-core ADR builds them; that ADR decides and justifies their boundary (the
+     Craig-Bampton collision, 4.5) and any modes it leaves plain, and bounds the inertia error.
    - Decision: approve (recommended), or say what to change.
    - Why it matters: the modes cancel all but $T_0/EA$ of their source, so a stiffness error is
      amplified 137-476 times: plain modes leave the residual tension ×1.09 to ×201, the resonance
-     anchor flips its sign; the static anchor makes it exact and holds the bridge's along-string
-     force within −38 to −55 dB complex error of a 192 kHz reference below 4 kHz at 48 kHz (4.5).
+     anchor flips its sign; the static anchor makes it exact. The modes' own force at the bridge,
+     $N_\text{dyn}$, is then within −22 to −54 dB complex error of a 192 kHz reference below 4 kHz
+     at 48 kHz: at C4 −22.2 and −25.8 dB (8% and 5%, the inertia limit), at A0 and C2 −37.7 dB or
+     better. The whole force $N(L)$ reads −38 to −55 dB because it contains the Kirchhoff-Carrier
+     term, which every run computes exactly (4.5).
    - Its cost: nothing at run time; +2.2 ns per mode at plan time.
 
 4. **Other banks driven below resonance (changes the protected discretization, as each is built).**
@@ -1284,17 +1597,25 @@ and Q10, 2026-12-07); this ADR's timing, in M3 before the membrane (ADR-0004 Q8)
      for every table, port set and rate), else MA-R+; through an internal coupling, the static
      anchor; cavity modes kept to 0.45 fs, the resonance anchor with MA-R+ (4.6).
    - Decision: approve (recommended), or say what to change.
-   - Why it matters: on the glue line's in-plane ports MA-R holds the composite fraction within
-     0.52% below 2 kHz at 48 kHz, where plain modes are 16% off and the resonance anchor alone
-     7% (4.4); its spring was positive semidefinite on every glue-line port set tried.
-   - Its cost: nothing at run time.
+   - Why it matters: on the glue line's in-plane ports MA-R is the closest form in the composite
+     fraction from 0.1 to 4 kHz (within 0.52% below 2 kHz at 48 kHz, where plain modes are 16% off
+     and the resonance anchor alone 7%) and in the line elements' mobility from 315 Hz to 16 kHz
+     (0.082% to 1 kHz, 0.58% to 4 kHz); below 315 Hz the static anchor matches it, both under
+     0.02% (4.4). Its spring was positive semidefinite on every glue-line port set tried.
+   - Its cost: the anchors nothing at run time. A bank that gains a spring where it has none today
+     (a membrane as its own bank; cavity modes, if the air ADR adds one) pays its one or two
+     $H\times H$ products per sample: 0.4-0.5 µs at 32 rows, 27-53 µs single-threaded at 468 rows
+     (ADR-0004 6.9). Such a bank's truncation needs that spring anyway (4.6).
 
 5. **The hammer's contact port: the resonance anchor, as a direction (changes the protected
    discretization when built).**
    - Proposal: approve the direction now; build it only after a check under the nonlinear contact
      (contact force and duration, T7, the partials' levels against a converged reference with the
-     same anchor), in the strings ADR or the hammer ADR; the case's contact ports with it.
-   - Decision: approve the direction (recommended), or keep the hammer's port plain until that ADR.
+     same anchor), in the strings ADR or the hammer ADR. Until then the port stays plain; L128's
+     text says so (8.2). The case bank's contact ports are not part of this question: the case
+     bank is a placeholder until M10, and its roles wait for M10's case table (4.1).
+   - Decision: approve the direction (recommended), or keep the hammer's port plain until that ADR
+     (L128's hammer sentence drops).
    - Why it matters: plain, each partial receives $\cos^2x$ of the energy the hammer's force should
      give it: −1.25 dB at 8 kHz and −6 dB at 16 kHz at 48 kHz, more at 44.1 kHz. With the dampers and
      the bridge coupling compensated, the partials then ring, decay and load the bridge as the
@@ -1302,40 +1623,43 @@ and Q10, 2026-12-07); this ADR's timing, in M3 before the membrane (ADR-0004 Q8)
    - Its cost: nothing at run time.
 
 6. **Heavily damped physical elements: the bilinear design (changes the protected discretization
-   for those elements).**
-   - Proposal: the bilinear design for heavily damped physical elements (the preparations' and the
-     hand's damping, from M6); the M2 lumped board keeps ADR-0001 2.3's design.
-   - Decision: approve (recommended); or apply it to the M2 board too, which changes
-     `test_string_key`'s pinned figures and every M2 render; or the static anchor for these
-     elements.
-   - Why it matters: pole matching makes a felt-like element 10.4 times too mobile at 48 kHz; the
-     bilinear design is 1.000 up to 10 kHz, the static anchor 1.000 below the corner but 0.80 at
-     10 kHz (4.7).
+   for those elements; amends your decision of 2026-12-01, ADR-0001 section 10).**
+   - Proposal: the bilinear design for heavily damped physical elements built from M6 on (the
+     preparations' and the hand's damping), still tested by mobility; the M2 lumped board keeps
+     ADR-0001 2.3's design, as you accepted it on 2026-12-01. Your decision then accepted 2.3's
+     design for the board and checks later tables by mobility; this changes its second half for
+     those later elements only.
+   - Decision: approve (recommended); or apply it to the M2 board too (its pinned levels in
+     `tests/cpp/test_string_key.cpp:900-953` change); or the static anchor for these elements; or
+     keep the 2026-12-01 decision as it is (pole matching, checked by mobility).
+   - Why it matters: pole matching makes a felt-like element 10.4 times too mobile at 48 kHz, an
+     error the check by mobility would find but not remove; the bilinear design is 1.000 up to
+     10 kHz, the static anchor 1.000 below the corner but 0.80 at 10 kHz (4.7).
    - Its cost: nothing at run time; the design exists (`design_bilinear_mode`).
 
 7. **Tests by mobility (does not change the discretization).**
-   - Proposal: section 6's tests and DESIGN.md row, with the high-rate references anchored the same
-     way and compared by complex error; the roadmap's 2 dB rms criterion is replaced by $N(L)$
-     within −30 dB complex error below 4 kHz.
+   - Proposal: section 6's tests and DESIGN.md row: per mode, the resonance anchor's peak
+     conductance $\sigma T/\tanh\sigma T$ times the continuous one up to 0.45 fs at every rate; per
+     bank, the static anchor within its analytic bound on the absolute error at every frequency
+     (3.4), the other forms within measured thresholds; the longitudinal components within 1.01
+     times their inertia limit; on the nonlinear string, $N_\text{dyn}$ within −20 dB complex error
+     of a static-anchored 192 kHz reference below 4 kHz, replacing the roadmap's 2 dB rms criterion;
+     high-rate references anchored the same way and compared by complex error.
    - Decision: approve (recommended), or say what to change (a threshold, a band).
    - Why it matters: the energy audit cannot see a wrong or doubled anchor (3.5); an rms of dB
-     misreads notches (6.7); a plain high-rate reference is not converged (4.4, 4.5).
+     misreads notches (6.7); a plain high-rate reference is not converged (4.4, 4.5); a relative
+     bound per band fails for a bank whose contributions cancel (3.4); and $N(L)$ would hide a 32%
+     error in C4's longitudinal force (6.4).
    - Its cost: test time only.
-
-8. **The hybrid (would amend ADR-0004 Q10).**
-   - Proposal: not now; it stays the fallback if the projection binds noticeably on the coupled
-     table (Q2).
-   - Decision: agree (recommended), or take the hybrid now.
-   - Why it matters: on the bare stand-in it is closer in pitch (0.037 against 0.072 cent at
-     48 kHz) and in mid-band mobility, but partials just below 16 kHz lose up to 7% of their board
-     loss (9% at 44.1 kHz), beyond ADR-0004 Q6's ±5% gate, and the board's modes above 16 kHz
-     (26% of them at 48 kHz) lose Q10's compensation, at resonance and at the mics (4.3).
-   - Its cost: nothing at run time.
 
 **Unresolved, needing no decision from you** (each closed at the step named):
 
 - MA-R+ on the explicit bridge's coupled table, with and without the membrane: its projection's
   report and its tests by mobility, when the generator's complete static solve exists (7.1 step 5).
+- The hybrid (hyb+), Q2's fallback: if the projection binds more on the coupled table than on the
+  bare board (a static residual above 0.078%), the numbers come back to you with hyb+ beside them.
+  It would amend ADR-0004 Q10 for the board's modes above the strings' cap, so it is not proposed
+  now (4.3; section 10's row F).
 - A weighted projection, or a passive completion that moves only the uncoverable modes, measured
   against the plain projection where it binds (risk 2).
 - The mics' radiation far below resonance under the resonance anchor (risk 3).
@@ -1347,12 +1671,54 @@ and Q10, 2026-12-07); this ADR's timing, in M3 before the membrane (ADR-0004 Q8)
   air ADRs' morph design.
 - The host system's conditioning with static-role modes near the cap (risk 10), on the first such
   bank.
-- Roles still unassigned: case modes (with Q5), bores (M9), the FEM tables' mixed physics (M10:
-  coupled modes keep the resonance anchor and the spring, as on the stand-in).
+- Roles still unassigned: case modes and their contact ports (M10's case table), bores (M9), the
+  FEM tables' mixed physics (M10: coupled modes keep the resonance anchor and the spring, as on the
+  stand-in).
+- The other forms' thresholds against the same modal model, recorded by the tests' first run
+  (6.2).
 - The cavity modes (the air ADR applies 4.6) and the plates' in-plane modes (the nonlinear-core
   ADR) are not prototyped here.
 - The number 0005 is the roadmap's provisional one (its 7.1); the DESIGN.md row takes its number at
   acceptance (6.6).
+
+---
+
+## 12. Review record
+
+### 12.1 Review 1 (2026-12-07)
+
+21 issues: 5 major, 16 minor. Every one is fixed. One fix takes a different form than the review
+suggested, with evidence: issue 1's bank bound needs each mode's loss term (the lossless form the
+review proposed fails on the glue line). Issue 13 takes the first of its two options. New
+evidence in `review/` (`review/INDEX.txt`); corrections to `theory/derivation.txt` in its section
+10.
+
+| # | Severity | Finding | Resolution | Where |
+| --- | --- | --- | --- | --- |
+| 1 | major | The static anchor's per-band bound is a single mode's; it fails for a bank (modes below the drive, cancellation) | Confirmed and reproduced (C6 and C4 at 48 kHz; C4n4, C4n15 at 250 Hz): exceeded in 845 of 2200 landing-point bands and 57 of 500 glue-line bands at 48 kHz. Replaced by a bound on the absolute error normalized by the modes' contributions. The review's lossless form fails with the board's loss (up to 1.80 at 48 kHz and 3.13 at 96 kHz on the glue line at 63 Hz), so each mode's loss term $\sigma T u(1/\sin^2x - 1/x^2)$ is added; with it the worst ratio is 0.867 (landing points) and 0.897 (glue line) | 3.4, 6.2, 6.6; derivation 8.2, 10.1; `review/out/r1`-`r3` |
+| 2 | major | $N(L)$ contains the exact Kirchhoff-Carrier term, which dilutes the modes' own error by up to 20 dB at C4; the proposed test would accept about 30% | Confirmed (dilution 20.1 and 18.7 dB at C4). $N_\text{dyn}$ quoted beside $N(L)$; the per-component test uses the inertia limit (measured 0.9999-1.0015 times it); the time-domain test uses $N_\text{dyn}$ | 1.2, 4.5, 6.2, 6.4, Q3, Q7, risk 5; `review/out/r1` D, `r4` |
+| 3 | minor | The resonance anchor's 0.1% tolerance came from a measure at the damped frequency, swept only to 19 kHz | Confirmed: −1.60·10⁻³ at the cap at every rate. Peak to peak the ratio is exactly $\sigma T/\tanh\sigma T$ (to 1.1·10⁻¹⁴), 1 + 2.7·10⁻⁴ at the cap; the test asserts that up to 0.45 fs | 3.3, 6.1, 6.6; `review/out/r1` A |
+| 4 | minor | Three uses of "exact" without their reference | Each says against what: lossless limit (resonance anchor), within 0.8% (the board's loss), relative to a trapezoidal mass (plain) | Notation, 1.2, 3.3, 4.3, 8.2, 8.4, Q2 |
+| 5 | minor | "Three anchors" counted the bilinear design, which is not a gain | "Anchor" means a gain only; the bilinear design is the synthetic role's design, which gives up exact poles | Notation, 1.2, 3.3, 4.1, 8.1, 8.2, Q1 |
+| 6 | minor | "MA-R is the most accurate at every frequency" is false in $\chi$ at 8-16 kHz and in line mobility at 63-250 Hz | Says where MA-R leads and where not; Q4 rests on those bands | 4.4, Q4; derivation 10.4 |
+| 7 | minor | 3.7 derived in the mobility frame but named the displacement frame's error; $k_n$, $k_\infty$ clashed with the notation | Both frames given (inertia coefficient $(x/\tan x)^2$, 4.7% low, and $(x/\tan x)^2 + x^2/3$, 2.3% low, at C4's k=1); residue $r_n$ and compliance $C_\infty$ | 3.7; derivation 10.5; `review/out/r1` C |
+| 8 | major | L128's text made a board table that names no role plain, against ADR-0004 Q10 | A board table that names none is resonance-anchored; any other keeps plain | 8.2, Q1 |
+| 9 | major | Q1 already approved the hammer's port, which Q5 asks; the case's contact ports had no evidence | Q1, 4.1, L71 and L128 list only the decided or approved ports; L128 gains a Q5 clause; the case's ports are out of Q5, their roles M10's | 1.2, 1.3, 4.1, 4.2, 8.1, 8.2, Q1, Q5 |
+| 10 | major | The 2026-12-01 decision on heavily damped modes was not recorded; Q6's M2 clause rested on test churn | 1.1 records it; Q6 says it amends it for later elements; the M2 board keeps 2.3's design because you accepted it then; "every M2 render" dropped | Header, 1.1, 1.3, 1.4, 4.7, 8.4, 8.5, Q6 |
+| 11 | minor | The digest rule amends accepted ADR-0003 7.3 without saying so | 1.4 row, 8.5 text, under Q1 | 1.3, 1.4, 7.3, 8.5, Q1 |
+| 12 | minor | L71 overclaimed the static compliance and had no exception for the M2 board | L128's wording ("exact wherever the projection does not bind; the plan reports the residual"); the M2 board's sentence | 8.1 |
+| 13 | minor | The hybrid question reopened ADR-0004 Q10; Q2's amendment of ADR-0004 Q5 was not marked | The hybrid is Q2's conditional fallback, not a question; Q2 marked as amending ADR-0004 Q5 | 1.2, 1.3, 4.3, 9, 10, 11 |
+| 14 | minor | The case against the hybrid cited ADR-0004 Q6's ±5% gate on partials outside it | The deficit is at partials outside the gate (gate partials 0.999-1.003); the trade-off stated as measured | 4.3, 10 F; `review/out/r5` |
+| 15 | minor | Q4's run-time cost was misstated: banks without a spring today gain one | The spring's $H\times H$ products per sample, from ADR-0004 6.9; L128's cavity example worded "where the air ADR adds one" | 1.1, 1.2, 4.6, 5.6, 8.2, Q4 |
+| 16 | minor | The plan-time cost quoted was numpy's, not the engine's | The engine estimate, about 1-2 s per table and rate at 468 rows at 48 kHz, with numpy's as a lower bound and the per-morph-step cost | 1.1, 1.2, 5.4, 5.6, 7.5, Q2 |
+| 17 | minor | The migration left out its dependencies and made ADR-0004 Q9 and Q10 look dependent on this ADR | ADR-0004 Q5's spring and ADR-0004 Q1's ports named as prerequisites; Q9 and Q10 land as approved whatever Q1's answer | 7.1 |
+| 18 | minor | No benchmark plan | `pm_bench` before and after per activation; `bench_board`'s anchored build and the spring's plan-time build; the eigensolver timed before step 4 | 7.1 |
+| 19 | minor | Missing amendments: ADR-0004's L223 text, DESIGN.md L523, `warp_compensate_port`'s comment; L221-224 misdescribed | All three added; L221-224 described as ADR-0004's approved text once applied | 1.4, 5.2, 8.5 |
+| 20 | minor | ADR-0003 cited at a superseded commit; 7.4's float wording followed it | Cited at 969ae96; any float target, the embedded build included | Header, 7.3, 7.4 |
+| 21 | minor | 4.5's Craig-Bampton options: an unlabelled idealization and options that contradicted Q3 | The rigid end labelled; the lowest-K option's plain modes and their amplified error stated; Q3 leaves the boundary and any plain modes to the nonlinear-core ADR | 4.5, Q3 |
+
+The header also records what moved since the draft: the physics roadmap's revision 13 and
+`milestone/m3` at ab035f8 (the DESIGN.md lines that moved). The base stays fbf823b.
 
 ---
 
@@ -1366,24 +1732,25 @@ Paths relative to `artifacts/adr0005/` unless they start with `artifacts/`.
 | 2.3 | `theory/INDEX.txt`; `engine/INDEX.txt`; `theory/out/p0_verify.txt` |
 | 3.1 | `theory/derivation.txt` 1-2; `theory/out/p0_verify.txt` 2-3; `theory/out/p1_single_mode.txt` D, H |
 | 3.2 | `theory/derivation.txt` 3.1-3.2; `theory/out/p0_verify.txt` 5; `engine/out/test_mode_anchor.txt` [design], [forms]; `engine/code_map.txt` 1 |
-| 3.3 | `theory/derivation.txt` 3.2; `theory/out/p1_single_mode.txt` A, B |
-| 3.4 | `theory/derivation.txt` 3.3; `theory/out/p1_single_mode.txt` C-E |
+| 3.3 | `theory/derivation.txt` 3.2, 10.3; `theory/out/p1_single_mode.txt` A, B; `review/out/r1_single_mode.txt` A |
+| 3.4 | `theory/derivation.txt` 3.3, 10.1; `theory/out/p1_single_mode.txt` C-E; `review/out/r1_single_mode.txt` B, `r2_landing_bound.txt`, `r3_glueline_bound.txt` |
 | 3.5 | `theory/derivation.txt` 6; `theory/out/p0_verify.txt` 4; `theory/out/p5_energy.txt` 1-3; `engine/out/test_mode_anchor.txt` [energy] |
 | 3.6 | `theory/derivation.txt` 5.1-5.5; `theory/out/p1_single_mode.txt` F; `theory/out/p3_inplane.txt` C; `theory/out/p3b_psd.txt`; `theory/out/p4_bending_tails.txt` B; `engine/out/static_correction.txt` |
-| 3.7 | `theory/derivation.txt` 5.3, 5.6 |
+| 3.7 | `theory/derivation.txt` 5.3, 5.6, 10.5; `review/out/r1_single_mode.txt` C |
 | 4.1 | `theory/derivation.txt` 7; `engine/migration.txt` 4 |
 | 4.2 | `theory/derivation.txt` 5.6, 7.1; `theory/out/p1_single_mode.txt` A; `engine/out/schur.txt` |
-| 4.3 | `theory/out/p4_bending_tails.txt` A-C and `.json`; `theory/derivation.txt` 7.3; `engine/out/static_correction.txt` |
-| 4.4 | `theory/out/p3_inplane.txt` A-D; `theory/out/p3b_psd.txt`; `theory/out/p6_summary.txt` 1; `theory/derivation.txt` 7.4, 9.2, 9.4 |
-| 4.5 | `theory/out/p2_longitudinal.txt` A-C; `theory/out/p6_summary.txt` 2; `theory/derivation.txt` 4; `artifacts/physics-roadmap/strings/convergence_dc.txt`; `engine/out/schur.txt`; `engine/migration.txt` 4 |
+| 4.3 | `theory/out/p4_bending_tails.txt` A-C and `.json`; `theory/derivation.txt` 7.3; `engine/out/static_correction.txt`; `review/out/r5_gate_partials.txt` |
+| 4.4 | `theory/out/p3_inplane.txt` A-D and `.json`; `theory/out/p3b_psd.txt`; `theory/out/p6_summary.txt` 1; `theory/derivation.txt` 7.4, 9.2, 9.4, 10.4 |
+| 4.5 | `theory/out/p2_longitudinal.txt` A-C; `theory/out/p6_summary.txt` 2; `theory/derivation.txt` 4, 10.2; `review/out/r4_longitudinal_ndyn.txt`, `r1_single_mode.txt` D; `artifacts/physics-roadmap/strings/convergence_dc.txt`; `engine/out/schur.txt`; `engine/migration.txt` 4 |
 | 4.6 | `theory/derivation.txt` 7.5 |
 | 4.7 | `theory/out/p1_single_mode.txt` G; `theory/derivation.txt` 7.7; `engine/out/test_mode_anchor.txt` [physical] |
 | 5.1-5.3 | `engine/code_map.txt`; `engine/out/anchor_core.patch`; `engine/out/test_mode_anchor.txt`; `engine/out/cost.txt` |
-| 5.4 | `theory/derivation.txt` 5.7; `theory/out/p7_plan_time.txt`; ADR-0004 3.3, 6.8, 6.9 |
+| 5.4 | `theory/derivation.txt` 5.7; `theory/out/p7_plan_time.txt`; ADR-0004 3.3, 6.8, 6.9 (the engine's estimate scales 6.8's $Y_H$ build) |
 | 5.5 | `engine/out/schur.txt`; `engine/builds/v-q9.ctest.log` |
-| 5.6 | `engine/out/cost.txt`; `theory/out/p7_plan_time.txt`; ADR-0004 6.8 |
-| 6 | `theory/derivation.txt` 8, 9.3, 9.5; `theory/out/p0_verify.txt`; `theory/out/p2_longitudinal.txt` B, C; `theory/out/p3_inplane.txt` B; `theory/out/p6_summary.txt`; `engine/out/test_mode_anchor.txt`; `engine/migration.txt` 2 |
+| 5.6 | `engine/out/cost.txt`; `theory/out/p7_plan_time.txt`; ADR-0004 6.8, 6.9 |
+| 6 | `theory/derivation.txt` 8, 9.3, 9.5, 10; `theory/out/p0_verify.txt`; `theory/out/p2_longitudinal.txt` B, C; `theory/out/p3_inplane.txt` B; `theory/out/p6_summary.txt`; `engine/out/test_mode_anchor.txt`; `engine/migration.txt` 2; `review/out/r1`-`r4` |
 | 7 | `engine/migration.txt`; `engine/out/variants.txt`; `engine/builds/*.ctest.log`; `engine/out/anchor_core.patch`, `anchor_tests.patch` |
 | 8 | `engine/text_changes.txt` |
 | 9 | the sections each risk names; `engine/migration.txt` 4; `theory/derivation.txt` 1.3, 9.2 |
 | 10 | the sections each row names |
+| 12 | `review/INDEX.txt` and the files each row names; the review's issues as relayed by the workflow (no file) |
