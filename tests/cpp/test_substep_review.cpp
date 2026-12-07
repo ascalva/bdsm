@@ -9,6 +9,14 @@
 //     solve reach the cap, no rerun follows the P_max-th solve.
 //   - The audit's least contact work is the least over every contact: the host-rate ones and
 //     every group's, as a value and not only independent of the keys' order.
+// And the verification's test gaps, each a mutant the suite let survive (from the verifiers'
+// probes):
+//   - Every contact compression follows the hammer and string geometry through the idle path,
+//     the runs and the superposition (the idle path's boundary term, the hammer's position).
+//   - A step whose inner solve fell back is committed once vhat has converged (ADR-0002 6.5 item 6).
+//   - A step counts one Newton failure however many host solves its passes take.
+//   - A group whose contact first becomes closable at a host solve starts there, and its contact
+//     really closes in that step (the late start).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -637,4 +645,266 @@ TEST_CASE("Sub-stepping review: the audit's least contact work is the least over
   CHECK(a.idle_decides > 0);
   CHECK(a.host_decides > 0);
   CHECK(b.groups_differ > 0);
+}
+
+// ---- The verification's test gaps: mutants of cluster_substep.hpp the suite let survive.
+
+namespace {
+
+template <class T>
+struct Key {
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::StringKey<T>> key;
+};
+
+template <class T>
+Key<T> make_key(int note, double fs, int unison, int substeps) {
+  pm::StringKeySpec s = pm::default_piano_key(note, fs);
+  s.unison = unison;
+  s.substeps = substeps;
+  Key<T> k;
+  k.arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(s));
+  k.key = std::make_unique<pm::StringKey<T>>();
+  REQUIRE(k.key->init(*k.arena, s) == pm::Status::ok);
+  return k;
+}
+
+// Contact c's compression from the geometry: the hammer's port displacement (row coefficient 1)
+// plus, per string term, coeff (sum_n w_n q_n + psi u_b), u_b the string's host-rate boundary
+// displacement (the slow record's).
+template <class T>
+double geometric_compression(const pm::StringKey<T>& key, int c) {
+  const pm::SubstepGroup<T>& g = key.cluster().substep_group(0);
+  const pm::SubstepContact& sc = g.run_contact(c);
+  double d = key.hammer().port_displacement(0);
+  for (int t = 0; t < sc.n_str; ++t) {
+    const pm::SubstepString<T>& st = g.string(sc.str[t]);
+    const pm::CBString<T>& s = key.string(st.fast / 2, st.fast % 2);
+    d += sc.coeff[t] * (s.bank().port_displacement(sc.port[t]) + s.psi(sc.port[t]) * st.slow.u_b);
+  }
+  return d;
+}
+
+}  // namespace
+
+// A contact's compression is carried as a state of its own (Cluster's ContactSlot::d), advanced by
+// increments: the fast solve's in a run, the K-step response's offset in the superposition, and in
+// the idle path the hammer's T v plus each string port's displacement change, its modes' and its
+// boundary's psi T vhat. Those increments must add up to the geometry they stand for: the hammer's
+// position against the strings' port displacements with their boundary's u_b. In double, every
+// host step of strikes, a restrike in contact and the strings ringing after the hammer is caught
+// (the idle path), at K = 2, 3, 5 and 8, 48 and 96 kHz, unison 1 and 3: the drift from the
+// geometry stays within 1e-12 of the largest compression, from each strike to the catch. The idle
+// path without psi T vhat drifted by the boundary's motion, and the idle map or a rerun's restore
+// that moves the hammer wrongly by its velocity; no other test sees the hammer's position, which
+// no force depends on (the contact carries its own compression).
+TEST_CASE("Sub-stepping verification: contact compressions follow the hammer and string geometry",
+          "[substep][review][verify]") {
+  double worst = 0.0;
+  long checked = 0;
+  long idle_checked = 0;
+  long rerun_checked = 0;
+  for (int note : {96, 108}) {
+    for (int unison : {1, 3}) {
+      for (int K : {2, 3, 5, 8}) {
+        for (double fs : {48000.0, 96000.0}) {
+          Key<double> k = make_key<double>(note, fs, unison, K);
+          const pm::Cluster<double>& fc = k.key->contact_cluster();
+          const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+          double off[pm::StringKeySpec::kMaxUnison] = {};
+          bool based = false;
+          double scale = 1e-3;
+          float y = 0.0f;
+          for (int n = 0; n < 2400; ++n) {
+            const bool strike = n == 0 || n == 1200 || n == 1210;  // the third inside the second's contact
+            if (strike) {
+              REQUIRE(k.key->strike_velocity(n == 1210 ? 40.0 : 127.0));
+              based = false;  // strike() moves the compression: a new baseline
+            }
+            const double hq0 = k.key->hammer().position(0);
+            const double hv0 = k.key->hammer().velocity(0);
+            if (!based) {
+              for (int c = 0; c < unison; ++c)
+                off[c] =
+                    fc.contact_state(k.key->contact_id(c)).compression - geometric_compression(*k.key, c);
+              based = true;
+            }
+            k.key->process(&y, 1);
+            if (k.key->hammer().position(0) == 0.0 && k.key->hammer().velocity(0) == 0.0 &&
+                (hq0 != 0.0 || hv0 != 0.0)) {
+              based = false;  // the backcheck caught the hammer and reset its position: a new baseline
+              continue;
+            }
+            for (int c = 0; c < unison; ++c) {
+              const double d = fc.contact_state(k.key->contact_id(c)).compression;
+              scale = std::max(scale, std::fabs(d));
+              worst = std::max(worst, std::fabs(d - geometric_compression(*k.key, c) - off[c]) / scale);
+              ++checked;
+              idle_checked += g.last_active() ? 0 : 1;
+              rerun_checked += g.last_runs() > 1 ? 1 : 0;
+            }
+          }
+        }
+      }
+    }
+  }
+  INFO(checked << " contact steps (" << idle_checked << " idle, " << rerun_checked
+               << " with reruns); worst drift from the geometry / largest compression " << worst);
+  CHECK(idle_checked > 10000);
+  CHECK(rerun_checked > 1000);
+  CHECK(worst <= 1e-12);
+}
+
+// ADR-0002 6.5 item 6: a step whose inner solve fell back counts as a Newton failure and "is
+// committed once vhat has converged to 1e-12 relative ... or after P_max passes". With the fast
+// cluster's scalar solves capped at one iteration (a testing aid), C7 at K = 4: some failing steps
+// are committed before their P_max-th run, each with its last run held at the solved flow to 1e-12.
+// With the fallback ignored, every failing step ran P_max times.
+TEST_CASE("Sub-stepping verification: a fallback step is committed once vhat has converged",
+          "[substep][review][verify]") {
+  Key<double> k = make_key<double>(96, 48000.0, 1, 4);
+  k.key->contact_cluster().set_scalar_iteration_limit(1);
+  REQUIRE(k.key->strike_velocity(127.0));
+  const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+  float y = 0.0f;
+  long failing = 0;
+  long early = 0;
+  double worst_dv = 0.0;
+  for (int n = 0; n < 1200; ++n) {
+    k.key->process(&y, 1);
+    if (!(g.last_active() && g.last_failed())) continue;
+    ++failing;
+    if (g.last_runs() >= pm::SubstepGroup<double>::kMaxPasses) continue;
+    ++early;  // committed before P_max runs: only a converged vhat allows it
+    for (int s = 0; s < g.strings(); ++s) {
+      const pm::SubstepString<double>& st = g.string(s);
+      const double scale = std::max(std::fabs(st.vjudged), std::fabs(st.vrun));
+      worst_dv = std::max(worst_dv, std::fabs(st.vjudged - st.vrun) / std::max(scale, 1e-300));
+    }
+  }
+  INFO(failing << " failing steps, " << early << " committed before P_max runs; worst |vhat - vrun| / |vhat| "
+               << worst_dv);
+  REQUIRE(failing > 0);
+  CHECK(early > 0);
+  CHECK(worst_dv <= 1e-12);
+  CHECK(g.failures() == k.key->newton_failures());
+}
+
+// A step counts one Newton failure however many host solves its passes take: only the last solve's
+// outcome counts for the host-rate contacts (substep_passes resets the count before each re-solve).
+// A host-rate key's lone contact with its scalar solve capped at one iteration (a testing aid)
+// misses in every solve, on the segment of a sub-stepped key whose passes re-solve the host.
+TEST_CASE("Sub-stepping verification: one Newton failure per step across the passes' host solves",
+          "[substep][review][verify]") {
+  pm::KeyChordSpec cs = chord_spec({96, 91}, {4, 0}, 14);
+  for (int k = 0; k < cs.keys; ++k) cs.key[k].unison = 1;
+  Chord<double> c = make_chord<double>(cs);
+  c.chord->cluster().set_scalar_iteration_limit(1);
+  std::uint64_t worst = 0;
+  int failing_with_passes = 0;
+  float y = 0.0f;
+  for (int it = 0; it < 10; ++it) {
+    REQUIRE(c.chord->strike_velocity(0, 127.0));
+    REQUIRE(c.chord->strike_velocity(1, 127.0));
+    for (int n = 0; n < 400; ++n) {
+      const std::uint64_t f0 = c.chord->newton_failures();
+      c.chord->process(&y, 1);
+      const std::uint64_t d = c.chord->newton_failures() - f0;
+      worst = std::max(worst, d);
+      if (d > 0 && c.chord->cluster().substep_last_solves() > 1) ++failing_with_passes;
+    }
+  }
+  INFO("most failures counted in one step " << worst << "; failing steps with several host solves "
+                                            << failing_with_passes);
+  CHECK(failing_with_passes > 0);
+  CHECK(worst == 1);
+}
+
+namespace {
+
+// Whether group g's contact c could close within the step as the step's start judged it
+// (Cluster::substep_can_close at the extrapolated flow 2 vhat - vhat_prev): live (d > 0 or a force),
+// or its compression bound d + T rate stays at or above zero, with rate the step's flow-independent
+// part (SubstepContact::rate0, set at the step's start) plus, per string term, w_jump |v - vhat| +
+// c_psi v. d0, f0, vhat and vhat_prev are as they were before the step; call it after the step.
+template <class T>
+bool closable_at_start(const pm::SubstepGroup<T>& g, int c, double T_s, double d0, double f0,
+                       const double* vhat, const double* vhat_prev) {
+  if (d0 > 0.0 || f0 != 0.0) return true;
+  const pm::SubstepContact& sc = g.run_contact(c);
+  double rate = sc.rate0;
+  for (int t = 0; t < sc.n_str; ++t) {
+    const int k = sc.str[t];
+    const double v = pm::fmadd(2.0, vhat[k], -vhat_prev[k]);
+    rate = pm::fmadd(sc.w_jump[t], std::fabs(v - vhat[k]), pm::fmadd(sc.c_psi[t], v, rate));
+  }
+  return pm::fmadd(T_s * (1.0 + 1e-6), std::fmax(rate, 0.0), d0) >= 0.0;
+}
+
+}  // namespace
+
+// The late start (ADR-0002 6.6, Cluster::substep_passes): a group whose contact cannot close at the
+// step's extrapolated flow but can at a host solve's flow starts running at that solve; left idle,
+// its contact would close with no force and store its potential with no work booked. Here the
+// board's solved flow departs from the extrapolated one at another key's contact onset: key A's
+// hammer rests (1e-12 m/s) at a gap of 1e-12 to 1e-10 m under its strings, which rest too; key B on
+// the same segment, at the host rate or sub-stepped, is thrown at 6-100 m/s (48 and 96 kHz). While
+// the board is still, A's bound at the extrapolated flow is its gap and A is idle at the step's
+// start; at B's contact onset the board moves A's strings by more than the gap within the step (the
+// port's motion from the solved flow, about kappa T delta v), A starts at a host solve and its
+// contact closes. Each such late start must run with contact force, and no idle step may end with
+// a closed contact. With late starts disabled, A stayed idle in those steps and ended them closed.
+TEST_CASE("Sub-stepping verification: a contact that a host solve's flow closes starts late and closes",
+          "[substep][review][verify]") {
+  struct Case {
+    double fs;
+    int note_a, k_a, note_b, k_b;
+    double speed_b;
+  };
+  const Case cases[] = {{48000.0, 96, 2, 91, 0, 100.0},  {48000.0, 96, 4, 91, 3, 30.0},
+                        {48000.0, 100, 2, 97, 0, 100.0}, {48000.0, 100, 2, 97, 3, 100.0},
+                        {48000.0, 100, 2, 103, 0, 6.0},  {48000.0, 100, 2, 103, 3, 6.0},
+                        {96000.0, 108, 4, 103, 3, 30.0}, {96000.0, 108, 4, 97, 0, 100.0}};
+  long late = 0;
+  long late_closing = 0;
+  long idle_closed = 0;
+  double balance = 0.0;
+  for (const Case& cse : cases) {
+    for (double gap : {1e-12, 1e-11, 1e-10}) {
+      pm::KeyChordSpec cs = chord_spec({cse.note_a, cse.note_b}, {cse.k_a, cse.k_b}, 14, cse.fs);
+      cs.key[0].unison = 1;
+      Chord<double> c = make_chord<double>(cs);
+      pm::KeyChord<double>& ch = *c.chord;
+      pm::Cluster<double>& fa = ch.contact_cluster(0);
+      const int id = ch.contact_id(0, 0);
+      REQUIRE(ch.strike(0, 1e-12));          // A's hammer nearly at rest...
+      fa.set_contact_compression(id, -gap);  // ... at the gap
+      REQUIRE(ch.strike(1, cse.speed_b));
+      const pm::SubstepGroup<double>& g = ch.group(0);
+      float y = 0.0f;
+      for (int n = 0; n < 60; ++n) {
+        double vhat[pm::SubstepGroup<double>::kMaxStrings];
+        double vhat_prev[pm::SubstepGroup<double>::kMaxStrings];
+        for (int s = 0; s < g.strings(); ++s) {
+          vhat[s] = g.string(s).vhat;
+          vhat_prev[s] = g.string(s).vhat_prev;
+        }
+        const double d0 = fa.contact_state(id).compression;
+        const double f0 = fa.contact_state(id).force;
+        ch.process<true>(&y, 1);
+        if (g.last_active() && !closable_at_start(g, 0, 1.0 / cse.fs, d0, f0, vhat, vhat_prev)) {
+          ++late;
+          late_closing += g.contact_substeps(0) > 0 ? 1 : 0;
+        }
+        if (!g.last_active() && fa.contact_state(id).compression > 0.0) ++idle_closed;
+      }
+      balance = std::max(balance, ch.max_balance_error());
+      CHECK(ch.newton_failures() == 0);
+    }
+  }
+  INFO(late << " late starts, " << late_closing << " of them with contact force; " << idle_closed
+            << " idle steps ended with a closed contact; balance " << balance);
+  CHECK(late_closing >= 12);
+  CHECK(idle_closed == 0);
+  CHECK(balance < 1e-9);
 }
