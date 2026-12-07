@@ -124,7 +124,7 @@
       "inherits": "base-test",
       "configurePreset": "asan",
       "configuration": "Debug",
-      "description": "T4 runs 300 scenes here: the full 1000 take about 25 minutes under Debug ASan",
+      "description": "T4 runs 300 scenes here, in double (the audio path), and 30 in float: about 14 minutes under Debug ASan; the full 1000 would take about three times that",
       "environment": { "PM_FUZZ_SCENES": "300" }
     },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },

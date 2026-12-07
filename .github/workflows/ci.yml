@@ -103,7 +103,8 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
-    # Debug ASan: ctest takes about 10 minutes locally (Apple silicon), 8 of them in T4.
+    # Debug ASan: ctest takes about 15 minutes locally (Apple silicon), 14 of them in T4's 300
+    # double scenes (8 when they were float).
     timeout-minutes: 60
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
