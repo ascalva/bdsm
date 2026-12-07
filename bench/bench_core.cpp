@@ -21,6 +21,7 @@
 #include "pm/assemblies/high_band_tail.hpp"
 #include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
+#include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/contact.hpp"
 #include "pm/resonators/cb_string.hpp"
@@ -75,7 +76,7 @@ void BM_ModalBank(benchmark::State& state) {
   state.counters["modes_per_sample_48k"] = benchmark::Counter(
       static_cast<double>(state.iterations()) * modes / 48000.0, benchmark::Counter::kIsRate);
 }
-BENCHMARK(BM_ModalBank<float>)
+BENCHMARK(BM_ModalBank<pm::sample_t>)
     ->Args({16, 2})
     ->Args({48, 2})
     ->Args({96, 1})
@@ -85,7 +86,6 @@ BENCHMARK(BM_ModalBank<float>)
     ->Args({1024, 2})
     ->Args({4096, 2})
     ->Args({300, 16});
-BENCHMARK(BM_ModalBank<double>)->Args({48, 2})->Args({1024, 2});
 
 // Piano-scale bridge cluster: 230 strings x 2 polarizations on 16 segments of a 300-mode
 // board, no active contacts, every string awake (pedal down). The strings sit in one
@@ -203,9 +203,15 @@ template <class T>
 void BM_PianoScaleTwoAxisProxy(benchmark::State& state) {
   piano_scale<T, true, true>(state);
 }
-BENCHMARK(BM_PianoScaleCluster<float>)->Args({230, 48})->Args({230, 96})->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PianoScaleClusterPerBank<float>)->Args({230, 48})->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PianoScaleTwoAxisProxy<float>)->Args({230, 48})->Args({230, 96})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleCluster<pm::sample_t>)
+    ->Args({230, 48})
+    ->Args({230, 96})
+    ->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleClusterPerBank<pm::sample_t>)->Args({230, 48})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleTwoAxisProxy<pm::sample_t>)
+    ->Args({230, 48})
+    ->Args({230, 96})
+    ->Unit(benchmark::kMicrosecond);
 
 // The two-axis bridge itself at piano scale (ADR-0002 4.5, step A1): the synthetic board
 // (pm/assemblies/synthetic_board.hpp: the stand-in's 182 modes up to 1500 Hz; the third arg
@@ -309,12 +315,12 @@ template <class T>
 void BM_PianoScaleTwoAxisHighBand(benchmark::State& state) {
   two_axis_bench<T, true>(state);
 }
-BENCHMARK(BM_PianoScaleTwoAxis<float>)
+BENCHMARK(BM_PianoScaleTwoAxis<pm::sample_t>)
     ->Args({230, 48, 1500})
     ->Args({230, 48, 2300})
     ->Args({230, 96, 1500})
     ->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PianoScaleTwoAxisHighBand<float>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Unit(benchmark::kMicrosecond);
 
 // The wired two-axis bridge at piano scale (ADR-0002 steps I5 + A1 + I6): the board stand-in
 // (pm/assemblies/standin_board.hpp: 227 modes up to 1500 Hz on 2.1 x 1.45 m), its 32 high-band
@@ -424,7 +430,7 @@ void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
   state.counters["board_modes"] = static_cast<double>(ps.br.board().modes());
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);  // one iteration = one sample
 }
-BENCHMARK(BM_PianoScaleTwoAxisWired<float>)
+BENCHMARK(BM_PianoScaleTwoAxisWired<pm::sample_t>)
     ->Args({230, 48, 0})
     ->Args({230, 48, 1})
     ->Unit(benchmark::kMicrosecond);
@@ -462,7 +468,7 @@ void BM_BoardRadiate(benchmark::State& state) {
   state.counters["mics"] = br.mics();
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_BoardRadiate<float>)->Arg(0)->Arg(1)->Unit(benchmark::kNanosecond);
+BENCHMARK(BM_BoardRadiate<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kNanosecond);
 
 // The board bank alone, with and without its 32 high-band elements (ADR-0002 5.7: a sparse list
 // of one-port modes, estimated at 0.05 us per sample, against 0.19-0.21 us as dense board
@@ -501,7 +507,7 @@ void BM_BoardElements(benchmark::State& state) {
   state.counters["elements"] = static_cast<double>(b.elements());
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_BoardElements<float>)->Arg(0)->Arg(1);
+BENCHMARK(BM_BoardElements<pm::sample_t>)->Arg(0)->Arg(1);
 
 // The FDN drive's high-pass (ADR-0002 5.5): `channels` drives through 4th-order Butterworth
 // high-passes at 1.5 kHz into a sink that drops them. Inputs cycle through a 64-sample table.
@@ -530,7 +536,7 @@ void BM_HighBandDrive(benchmark::State& state) {
   }
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_HighBandDrive<float>)->Arg(32);
+BENCHMARK(BM_HighBandDrive<pm::sample_t>)->Arg(32);
 
 // Control rate on that 32-row system (ADR-0002 3.7, 9.2 item 6). BM_HostRank1: one string's
 // row changes (its K_bb steps by 1%, the string is re-prepared outside the timed part) and
@@ -572,8 +578,8 @@ void BM_HostRebuild32(benchmark::State& state) {
   for (auto _ : state) benchmark::DoNotOptimize(ps.cluster.refresh_hosts());
   if (!ps.cluster.prepared()) state.SkipWithError("a refresh failed");
 }
-BENCHMARK(BM_HostRank1<float>)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_HostRebuild32<float>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_HostRank1<pm::sample_t>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_HostRebuild32<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 // Linear junctions sized like DESIGN.md's 16-segment bridge: a board bank with 16 ports
 // joined port by port to four bridge banks (4 ports each) by 16 junction rows, rigid or
@@ -673,7 +679,7 @@ template <class T>
 void BM_JunctionCluster(benchmark::State& state) {
   junction_cluster<T, 4>(state);
 }
-BENCHMARK(BM_JunctionCluster<float>)
+BENCHMARK(BM_JunctionCluster<pm::sample_t>)
     ->Args({16, 300, 48})
     ->Args({0, 300, 48})
     ->Args({8, 300, 48})
@@ -688,7 +694,10 @@ template <class T>
 void BM_JunctionCluster32Proxy(benchmark::State& state) {
   junction_cluster<T, 8>(state);
 }
-BENCHMARK(BM_JunctionCluster32Proxy<float>)->Args({32, 300, 48})->Args({0, 300, 48})->Args({32, 16, 4});
+BENCHMARK(BM_JunctionCluster32Proxy<pm::sample_t>)
+    ->Args({32, 300, 48})
+    ->Args({0, 300, 48})
+    ->Args({32, 16, 4});
 
 // The control-rate path DESIGN.md keeps inline for the bridge: one spring-damper changes
 // and prepare() refactors the 16 x 16 junction matrix (and rebuilds the admittances). Arg:
@@ -711,7 +720,7 @@ void BM_JunctionPrepare(benchmark::State& state) {
   }
   if (!js.cluster.prepared()) state.SkipWithError("a re-prepare failed");
 }
-BENCHMARK(BM_JunctionPrepare<float>)->Arg(300)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_JunctionPrepare<pm::sample_t>)->Arg(300)->Unit(benchmark::kMicrosecond);
 
 void BM_ContactSolveWarm(benchmark::State& state) {
   const pm::ContactLaw law = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
@@ -792,7 +801,7 @@ void BM_ContactFallback(benchmark::State& state) {
   state.counters["fallback_share"] = benchmark::Counter(
       static_cast<double>(cl.newton_failures() - failed_before), benchmark::Counter::kAvgIterations);
 }
-BENCHMARK(BM_ContactFallback<float>)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_ContactFallback<pm::sample_t>)->Unit(benchmark::kMicrosecond);
 
 }  // namespace
 
@@ -809,8 +818,8 @@ void BM_StringKey(benchmark::State& state) {
   spec.unison = static_cast<int>(state.range(0));
   if (state.range(1) > 0)
     for (auto& s : spec.strings) s.max_modes = static_cast<int>(state.range(1));
-  pm::HeapArena arena(pm::StringKey<float>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<float>>();
+  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
   (void)key->init(arena, spec);
   float block[48];
   int n = 0;
@@ -851,5 +860,5 @@ void BM_BridgeKey(benchmark::State& state) {
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
   state.counters["core_share_48k"] = core_share(state, 48.0, 48000.0);  // one iteration = one block
 }
-BENCHMARK(BM_BridgeKey<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_BridgeKey<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 }  // namespace

@@ -13,6 +13,7 @@
 #include <benchmark/benchmark.h>
 
 #include "pm/assemblies/board_standin.hpp"
+#include "pm/config.hpp"
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/orthotropic_plate.hpp"
 #include "pm/rt/arena.hpp"
@@ -87,7 +88,6 @@ void BM_BoardBank(benchmark::State& state) {
   state.counters["modes"] = static_cast<double>(d.modes);
   state.counters["core_share_48k"] = core_share(state, 1.0, 48000.0);
 }
-BENCHMARK(BM_BoardBank<float>);
-BENCHMARK(BM_BoardBank<double>);
+BENCHMARK(BM_BoardBank<pm::sample_t>);
 
 }  // namespace

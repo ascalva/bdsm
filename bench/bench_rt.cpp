@@ -2,12 +2,13 @@
 
 #include <benchmark/benchmark.h>
 
+#include "pm/config.hpp"
 #include "pm/simd/simd.hpp"
 
 static void BM_SimdDot(benchmark::State& state) {
   const auto n = static_cast<std::size_t>(state.range(0));
-  std::vector<float> a(n, 0.5f);
-  std::vector<float> b(n, 0.25f);
+  std::vector<pm::sample_t> a(n, pm::sample_t{0.5});  // the audio path's type: the bank's port sums
+  std::vector<pm::sample_t> b(n, pm::sample_t{0.25});
   for (auto _ : state) {
     benchmark::DoNotOptimize(pm::simd::dot(a.data(), b.data(), n));
   }

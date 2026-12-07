@@ -28,8 +28,8 @@ import subprocess
 import sys
 
 FILTER = (
-    r"^BM_(PianoScaleCluster<float>/230/48|StringKey/1/0|ModalBank<float>/96/2"
-    r"|JunctionCluster<float>/16/300/48|ContactFallback<float>)$"
+    r"^BM_(PianoScaleCluster<pm::sample_t>/230/48|StringKey/1/0|ModalBank<pm::sample_t>/96/2"
+    r"|JunctionCluster<pm::sample_t>/16/300/48|ContactFallback<pm::sample_t>)$"
 )
 FAMILIES = {
     "BM_PianoScaleCluster",

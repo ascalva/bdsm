@@ -2,22 +2,22 @@
 // board's 16 segments (vertical rows only, H = 16, or both axes [v | h], H = 32), 230 strings on
 // their notes' segments (both polarizations with two axes), strings in one StringLayout, and
 // optionally 88 hammers with a contact on each vertical string (230 contacts, 318 solver ports),
-// all open (hammers at rest 1 cm away).
+// all open (hammers at rest 1 cm away). S below is pm::sample_t, the audio path's sample type.
 //
 //   BM_HostKernelRank1/H, BM_HostKernelRankK/H/k, BM_HostKernelWoodbury/H/k: the bare kernels of
 //     host_update.hpp on the block's M Y_H (one update; k sequential updates; one rank-k update),
 //     to compare with ADR 3.7's measurements and to place the crossover.
-//   BM_HostUpdateRows<float>/H/k/path: the service end to end for k strings on k rows staged at
+//   BM_HostUpdateRows<S>/H/k/path: the service end to end for k strings on k rows staged at
 //     once (set_string_impedance, apply_host_updates), the path forced (1 Sherman-Morrison,
 //     2 Woodbury, 3 refactor); k = 1 is one update.
-//   BM_PedalLift<float>/contacts: the sustain pedal lifting (and, next iteration, dropping) every
+//   BM_PedalLift<S>/contacts: the sustain pedal lifting (and, next iteration, dropping) every
 //     damper at once: the Z of every damped string (the 181 strings below MIDI 90, B14, both
 //     polarizations: 362, on 30 of the 32 rows) changes at one tick, end to end.
-//   BM_HostUpdateCompat<float>/contacts and BM_PedalLiftCompat<float>/contacts: the same through
+//   BM_HostUpdateCompat<S>/contacts and BM_PedalLiftCompat<S>/contacts: the same through
 //     update_string_impedances, which both e9d7c69 and the service have, the strings re-prepared
 //     outside the timed part (PauseTiming costs about 0.2-0.5 us per iteration in both): the
 //     before/after comparison. The rest needs the service and is skipped at e9d7c69.
-//   BM_StrikeMove<float>/contacts: one string's strike point moves through the commit hook (its G
+//   BM_StrikeMove<S>/contacts: one string's strike point moves through the commit hook (its G
 //     and interior Y0 change, its Z does not), applied at once.
 //
 // One iteration = one update (or one pedal event).
@@ -35,6 +35,7 @@
 
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
+#include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
@@ -195,8 +196,8 @@ void BM_PedalLiftCompat(benchmark::State& state) {
   state.counters["strings"] = static_cast<double>(hs.damped.size());
   if (!hs.cluster.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_HostUpdateCompat<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
-BENCHMARK(BM_PedalLiftCompat<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_HostUpdateCompat<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PedalLiftCompat<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
 #if PM_BENCH_HOST_SERVICE
 
@@ -214,7 +215,7 @@ std::vector<double> host_block(const pm::Cluster<T>& c) {
 // put). Arg: H.
 void BM_HostKernelRank1(benchmark::State& state) {
   const int n = static_cast<int>(state.range(0));
-  HostScale<float> hs(n, false);
+  HostScale<pm::sample_t> hs(n, false);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
@@ -234,7 +235,7 @@ void BM_HostKernelRank1(benchmark::State& state) {
 void BM_HostKernelRankK(benchmark::State& state) {
   const int n = static_cast<int>(state.range(0));
   const int k = static_cast<int>(state.range(1));
-  HostScale<float> hs(n, false);
+  HostScale<pm::sample_t> hs(n, false);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
@@ -256,7 +257,7 @@ void BM_HostKernelRankK(benchmark::State& state) {
 void BM_HostKernelWoodbury(benchmark::State& state) {
   const int n = static_cast<int>(state.range(0));
   const int k = static_cast<int>(state.range(1));
-  HostScale<float> hs(n, false);
+  HostScale<pm::sample_t> hs(n, false);
   if (!hs.ok) {
     state.SkipWithError("the host did not prepare");
     return;
@@ -324,7 +325,7 @@ void BM_HostUpdateRows(benchmark::State& state) {
   state.counters["rows"] = c.last_host_update().rows;
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_HostUpdateRows<float>)
+BENCHMARK(BM_HostUpdateRows<pm::sample_t>)
     ->ArgsProduct({{16}, {1}, {1}})
     ->ArgsProduct({{32}, {1, 2, 4, 8, 16, 32}, {1, 2, 3}})
     ->Unit(benchmark::kMicrosecond);
@@ -354,7 +355,7 @@ void BM_PedalLift(benchmark::State& state) {
   state.counters["rows"] = c.last_host_update().rows;
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_PedalLift<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_PedalLift<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
 // The commit hook of BM_StrikeMove: string s's interior port 0 moves to the other of two strike
 // points (its weights sin(n pi x), computed beforehand, and psi = x), then the string is
@@ -418,7 +419,7 @@ void BM_StrikeMove(benchmark::State& state) {
   state.counters["contact_diagonals"] = c.last_host_update().contact_diagonals;
   if (!c.prepared()) state.SkipWithError("an update failed");
 }
-BENCHMARK(BM_StrikeMove<float>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_StrikeMove<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 
 #endif  // PM_BENCH_HOST_SERVICE
 
