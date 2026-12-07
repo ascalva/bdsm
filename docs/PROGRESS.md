@@ -46,8 +46,10 @@ answered on 2026-12-07, every Level 1 (rounding-order) change gated on measured 
 last question, and the board's own ADR-0004, are in review. A4 and A5 wait for ADR-0003; A6
 (top-octave sub-stepping, `m3/substep`) is in its last follow-up: it took the dampers' cleanup
 (merge 325591e) and now steps a physical damper on a sub-stepped key exactly (the collapsed coupled
-map), waiting for review with an ADR-0002 text amendment for your approval. GitHub CI is green on
-all 18 jobs at 8750c36's parent d86da9d.
+map), waiting for review with an ADR-0002 text amendment for your approval; its verification's one
+defect (another string's commit took a c set outside the hook into the fast contact matrices) is
+fixed, and the five mutants it left alive are killed. GitHub CI is green on all 18 jobs at
+8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -63,6 +65,170 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Dampers on sub-stepped keys, verification fixes: one source through another string's commit — branch `m3/substep`, waiting for review
+
+The verification of 48ba0f9 and ecac3f4 (all four CI jobs passed; Level 0 against 325591e held;
+14 of its 19 mutants killed) confirmed one defect and listed seven plausible items. This round
+fixes the defect and takes all seven: the test gaps behind the verification's five surviving
+mutants (now killed), a benchmark that measured a lift where it said a commit, and stale comments
+(two in test_substep_dampers, one in CBString). No protected contract changes: the port and
+junction contract, the mode discretization and the contact laws are untouched; no dependency;
+in-contract output is bit for bit the previous commit's (Level 0 below), so there are no new
+renders. The previous entry's ADR-0002 text amendment is unchanged: the committed view is how the
+fast side keeps one source, not a change of the scheme. The work is 190e727 (the fix, its tests and
+the benchmark's modes) and this entry.
+
+- **The defect** (confirmed; reproduced by the new tests before the fix). The fast cluster ran a
+  fast string's dashpot terms on the group's committed record, but its admittance entries read the
+  string's live Y' (Yc's string branch called CBString::Y). A commit of any other string of the
+  group rebuilds the group's fast contact matrices (Cluster::commit_staged), and that rebuild took a
+  c set outside the hook on string 0 while string 0's terms stayed on its committed c, so the
+  contact's Schur complement and its terms disagreed. It contradicted the previous entry's "a c set
+  outside the hook reaches neither the runs nor the tables until the string's commit". Measured
+  against a twin that commits only string 2, over 600 audited steps:
+  - string 0's c halved outside the hook, then string 2 committed (its c unchanged), in contact
+    (steps 93 and 95, the strike at 90) or before the strike (steps 60 and 70): 507 and 508 steps
+    differed; T3 7.9e-6 and 1.8e-6 (G2, K = 2 and 4), 6.9e-6 and 1.5e-6 (C4), 6.5e-6 and 1.5e-6
+    (C6). A lift outside the hook: 507 steps, 1.4e-5; an engagement outside it after a lift at
+    the strike: 507 steps, 1.2e-5;
+  - the DamperDriver's blocked string (string 0's port removed after add_string; its committed
+    record runs on) with the other five strings committed at every tick and a strike in the window
+    (C4, unison 3): T3 1.4e-5 (K = 2) and 3.1e-6 (K = 4), the previous driver test's state with a
+    strike;
+  - a port moved outside prepare() and engaged there by its own commit (the previous entry's open
+    item 3): the group runs it lifted, the matrices had the moved dashpot's Y'; 507 steps differed
+    (T3 8.9e-13, under the gate: the states showed it, the balance hardly).
+- **The fix: the committed view on the fast cluster.** Nothing of a group's fast side now reads a
+  fast string's own dashpot record; every dashpot-dependent constant comes from the group's
+  committed record (SubstepString::dash), which takes the string's c only at its own commit or
+  prepare():
+  - Admittance entries: a fast cluster (Cluster::committed_dash_, set by the host's
+    substep_prepare once the fast cluster's own prepare() has built its matrices; init clears it)
+    forms a string's entries from its DashSlot, Y0_ij - g Y0_di Y0_dj with the committed record's g
+    while its committed view is engaged, else Y0_ij (Cluster::string_y, called by Yc's string
+    branch: the contact matrices, a contact entry evaluated on demand, an audited step's
+    prediction error). Y0 is symmetric to the bit and both forms round alike, so while the record
+    equals the string's own the entries are CBString::Y's, bit for bit. A host-rate cluster keeps
+    CBString::Y (its documented live Y').
+  - The fast string's reaction: it read the live G' (it enters the fast cluster's audit's gross
+    work, a normalization of T3, and its telemetry). With the admittance fixed alone, the states
+    matched the twin's and the gross work did not (53-110 steps). The fast StringSlot's G row now
+    points at the committed record's G' (SubstepString::G: from the dashpot-free row, G0_i =
+    Y_beta,i / tau minus psi_i at prepare(), CBString::eliminate_dashpot's arithmetic with the
+    record's g and G_d at each commit, no division there). The fast string's Z' enters nothing
+    (its delta is 0).
+  - prepare(): the fast cluster's prepare() builds its contact matrices from the strings' own
+    records with the view off, and substep_dash_commit then commits exactly those records, so they
+    are the committed view's (no second build; a mutant that turns the view on before that
+    prepare() reads the records of the previous prepare() and fails 7 cases).
+  - Yc and string_y are always inlined (PM_ALWAYS_INLINE). With string_y, clang stopped inlining Yc
+    (ecac3f4's binary has no Yc symbol; the first build of this fix had one), and every contact
+    entry a host update refreshes paid calls: a key's commit cost 8% more at the host rate, 24% at
+    K = 2 (184 to 199 ns, 309 to 382 ns). Inlined again, the host-rate commits are within 3% of
+    ecac3f4's and a sub-stepped key's engaged commit costs 3-7% more (the benchmarks below).
+  - SubstepString's two new rows (G, G0) come last, after the fields every step reads: placed
+    after the record, G2's idle damped step measured 2% slower in two runs; last, it is within 1%
+    of ecac3f4's.
+  - The previous entry's open item 3 is closed: a port moved outside prepare() and engaged leaves
+    the group's dashpot lifted until prepare() (its departure 3 stands) and now the fast contact
+    matrices and the reaction lifted too. Its open item 2 is closed below (a scene needs the term).
+- **The plausible items, taken:**
+  - M7 (the can-close bound without the dashpot's term): the verification's scene is now a test.
+    Strings at rest on a heavy free board (1e9 kg) moving at -1 mm/s toward the hammer, so E = 0 and
+    no jump, the felt at 0.2-0.87 L (away from the hammer's span): the dashpot drives the modes at
+    rest, and an idle step's compression change exceeds T times the bound without the term.
+  - MF and MO (the audit's damper subtotal, checked only for sign): a lockstep test against the
+    explicit reference, also with runs whose solved flow moved away from the run's flow (the hammer
+    1e-10 m below the strings, the board driven at 2 kHz: closable, open, accepted at the first
+    run), where the superposition's cross and response terms carry the dashpot's dissipation.
+  - MT (the predicate's term at tau): the premise test now checks that the code's term is the feed
+    it measures tight, dterm |vhat| = sqrt(2 T c (psi_d vhat)^2 / 4).
+  - MR (string runs on the fast cluster): the test rig can store its strings in one StringLayout,
+    and a test checks that the fast cluster forms no run and that one source holds there.
+  - BM_DampedSubsteppedKey's mode 3 committed c = 0 at every iteration (lift_now sets the frame's
+    targets to 0 before it applies them): it timed a lift's commit, and is now called that. Mode 4
+    is the engaged commit (a frame of 0.5-0.8 c_full, another at each iteration, applied at once by
+    lift_now of a damper the key does not have, which applies every staged change).
+  - Stale numbers in test_substep_dampers' comments (the T3 matrix, 1.1e-14 not 5.3e-15; the decay,
+    the measured 0.039%, 0.22%, 0.037 cent at K = 2 and 0.0024%, 0.014%, 0.0023 cent at K = 8, the
+    poles within 7.4e-12), and CBString::set_dashpot's comment, which said a change outside the
+    hook reaches the dashpot terms' coefficients at once (on a sub-stepped string it reaches
+    nothing until the string's commit).
+- **Tests** (`test_substep_dampers`: 14 cases to 21, every number below from this commit; "before"
+  is ecac3f4 with the same tests, compiled against its code: the four one-source cases fail there,
+  the predicate and subtotal cases pass, as they close test gaps):
+
+| Test | Result |
+| --- | --- |
+| Another string's commit (twins, 600 audited steps; string 0's c halved outside the hook, string 2 committed, in contact or before the strike; G2, C4, C6; K = 2, 4; also a lift, and an engagement after a lift at the strike; float) | states and every audit field bit for bit as the twin's (before: 507-508 steps differed); T3 at most 2.3e-15 (before: up to 7.9e-6; 1.4e-5 for the lift, 1.2e-5 for the engagement) |
+| The driver's blocked string in contact (C4, unison 3, string 0's port removed after add_string, the other five strings committed at every tick for 1200 steps, a strike at step 300; K = 2, 4) | T3 8.6e-16 and 6.9e-16 (before: 1.4e-5 and 3.1e-6); 99 active steps, 190 commits; still blocked, its committed record engaged |
+| A port moved outside prepare() and engaged by its commit (C4, K = 2, string 1 onto the pickup, in contact; twin: string 1 lifted) | lifted until prepare(), states and audits bit for bit as the twin's (before: 507 steps differed); T3 7.7e-16 |
+| The committed view's values (C4, K = 1, 2) | the fast cluster's driving-point admittance at every string's hammer port and every fast string's G' row equal the string's own, bit for bit, after prepare(), a lift and 20 commits of a ramp; a c set outside the hook leaves both on the committed record across another string's commit and 64 steps, and the string's value commit (update_string_impedances) takes the new ones |
+| Fast strings in a StringLayout (C4, K = 2, unison 3) | no string run in the fast cluster; the twins of the first row bit for bit, T3 1.1e-15 (before: 507 steps differed, T3 6.9e-6, by the defect above; with string runs on the fast cluster, mutant MR, it fails too) |
+| A scene that needs the bound's dashpot term (strings at rest on a 1e9 kg free board at -1 mm/s; C4 and C6, unison 1, K = 2; the felt at 0.2, 0.3, 0.6, 0.7, 0.87 L) | in 8 of the 10 scenes an idle step's change exceeds T times the bound without the term, by 0.015% to 0.63% (C4: 2.6447-2.6498e-9 m against 2.6439e-9 m; with the term 3.4e-9 to 7.8e-9 m); with the hammer placed between the two the group runs in all 8, T3 at most 3.7e-16, no idle step ends closed |
+| The damper subtotal against the explicit reference (G2, C4, F6; K = 2, 4; unison 3: the note, down and restrike scenes; unison 1: the driven runs above) | within 2.0e-12 of the peak step's subtotal (the scenes, idle and run steps) and 5.7e-15 (the driven runs: 2712 run steps whose solved flow moved more than 0.1% from the run's) |
+| The bound's premise (as before, 57,600 string steps) | the feed reaches 99.66% of T c (psi_d vhat)^2 / 4; the predicate's term is that feed's within 1e-12; sqrt(2 E) grows by at most dterm abs(vhat) per step |
+
+- **Mutants** (each alone, test_substep_dampers rebuilt and run; all 13 killed):
+  - on this fix: Yc on the string's live Y' (the defect: 5 cases fail), the view never turned on
+    (5), the view without its dashpot term (8), the view on during the fast cluster's prepare()
+    (7), the reaction on the live G' (3), the G' row without the elimination (1), without G_d' = 0
+    (1), the dashpot-free row without psi (1);
+  - the verification's survivors: M7 (the bound without the dashpot's term) by the scene that needs
+    it, MF (the idle fbar without 1 - g Y_dd) and MO (a run's subtotal without dv^2 qdd) by the
+    subtotal test (MO by its driven runs: the scenes' runs end with dv near zero), MT (the
+    predicate's term at tau) by the premise test, MR (string runs on the fast cluster) by the
+    StringLayout test.
+- **Level 0** (ecac3f4 against this commit, the same probe built alike, compared byte for byte:
+  27,677,952 bytes identical): undamped StringKeys (G2, C4, C6, C7, C8; unison 1, 3; the host rate
+  and K = 1, 2, 4; float and double; strikes, a restrike, audited blocks) and damped StringKeys
+  driven only through their DamperDriver (G2, C4, C6, F6; unison 1, 3; the host rate and K = 1, 2,
+  4; float and double; a lift at the note-on and one off the tick grid, a restrike in contact, a
+  ramp of frames, half pedal, a strike with the damper resting; audited and unaudited samples
+  alternating): outputs, energies, every audit field (the gross work included), balance, Newton
+  failures and the final states.
+- **Benchmarks** (release, M2 Pro; ecac3f4 against this commit, both built with this commit's bench
+  source so that mode 4 exists in both; 5 interleaved rounds, load 2.6-3.8; min / median):
+
+  | Benchmark | ecac3f4 | This commit |
+  | --- | --- | --- |
+  | Damped key, K = 2 (BM_DampedSubsteppedKey/note/2/0, /1, /2: idle down, idle lifted, strike; ns per key-step): G2 | 1893 / 1925, 3384 / 3496, 5046 / 5245 | 1878 / 1951, 3399 / 3441, 5058 / 5255 |
+  | ... C4 | 1044 / 1078, 1778 / 1835, 4686 / 4919 | 1045 / 1091, 1770 / 1837, 4680 / 4717 |
+  | ... C6 | 535 / 538, 595 / 602, 1827 / 1851 | 536 / 541, 586 / 607, 1831 / 1837 |
+  | ... F6 | 521 / 522, 488 / 512, 1547 / 1557 | 526 / 535, 487 / 503, 1554 / 1577 |
+  | Damped key at the host rate, the same three (G2; C4) | 701 / 721, 681 / 685, 1254 / 1307; 486 / 501, 465 / 466, 1246 / 1272 | 699 / 719, 681 / 683, 1261 / 1300; 490 / 504, 465 / 467, 1249 / 1296 |
+  | A key's commit of its 6 strings at the host rate (/0/3 a lift, /0/4 engaged; ns): G2, C4, C6, F6 | lift 183, 183, 182, 182; engaged 218, 217, 217, 218 | lift 182, 184, 184, 183; engaged 222, 222, 224, 223 |
+  | ... at K = 2 (/2/3, /2/4) | lift 318 / 323, 309 / 327, 309 / 326, 321 / 329; engaged 334 / 338, 331 / 345, 334 / 348, 335 / 336 | lift 330 / 334, 328 / 332, 328 / 334, 317 / 332; engaged 354 / 360, 353 / 366, 351 / 358, 351 / 355 |
+  | ... at K = 4 (/4/3, /4/4): G2, C4 | lift 308, 307; engaged 372, 372 | lift 315, 316; engaged 385, 385 |
+  | C7 idle, undamped (BM_SubsteppedKey/K/0, µs per 48 samples): the host rate; K = 2, 4, 8 | 16.29 / 16.35; 18.22 / 18.90, 18.31 / 19.00, 18.21 / 18.91 | 16.10 / 16.36; 18.19 / 18.44, 18.25 / 18.77, 18.19 / 18.58 |
+  | C7 ff strike window (BM_SubsteppedKey/K/1, µs): the host rate; K = 2, 4, 8 | 110.5 / 110.8; 236.7 / 237.0, 367.4 / 375.0, 525.4 / 540.6 | 110.3 / 110.5; 237.0 / 238.1, 367.3 / 375.2, 524.3 / 538.9 |
+  | BM_TopChordFF/n/1, the mean block (µs): n = 0, 5, 8, 10 | 204.6 / 205.5, 1754 / 1768, 2743 / 2778, 3414 / 3450 | 206.0 / 206.9, 1756 / 1773, 2724 / 2790, 3431 / 3529 |
+  | BM_StringKey/1/0, /3/0; BM_PianoScaleCluster<float>/230/48 (µs) | 8.96 / 9.27, 21.26 / 21.73; 15.22 / 15.68 | 8.90 / 9.26, 21.20 / 21.64; 15.21 / 15.70 |
+  | BM_DamperStrings/0, /1, /2; BM_DamperTypical/0, /2 (µs per sample) | 16.00 / 16.22, 17.56 / 17.60, 19.74 / 20.36; 21.68 / 22.33, 19.82 / 20.42 | 15.85 / 16.61, 17.50 / 17.84, 19.72 / 19.79; 21.68 / 22.51, 19.80 / 20.65 |
+  | BM_DamperRelease/0, BM_PedalLift<float>/0 (µs per event) | 23.33 / 24.06, 7.73 / 7.75 | 23.29 / 23.96, 7.74 / 7.81 |
+
+  Every per-sample row is within -2% to +3% of ecac3f4's at the minimum, the noise of these rounds
+  (no per-sample code changed: the fast string's reaction reads a row of the same size elsewhere).
+  A key's commit at the host rate is unchanged for a lift and 2-3% (about 5 ns) slower engaged,
+  though the code it runs is ecac3f4's but for string_y's test of the flag. A sub-stepped key's
+  engaged commit costs 3-7% more (13-22 ns per 6-string update: the six committed G' rows and the
+  committed view's reads in the fast rebuild), a lift up to 6% (19 ns): at most 0.003% of a
+  32-sample tick per key, 0.1% for the 30 damped sub-stepped keys of a pedal event. Before the
+  inlining fix (above) the same commits cost 8% more at the host rate and 24% more at K = 2.
+- **Commands** (on this commit): ctest 400/400 in the dev preset and 398/398 in the double preset;
+  pytest 542 passed and 2 skipped; GCC 16 with `-DPM_WERROR=ON` builds with no warning and passes
+  400/400 (the fuzz-full label excluded, as ci_local.sh does); Homebrew clang's rtsan
+  (`-DPM_WERROR=ON`) 398/398 and asan (address and undefined) 398/398; the pinned clang-format
+  23.1.5 is clean; clang-tidy (Homebrew LLVM 23, the lint job's command on the all-headers unit)
+  reports nothing on the changed lines.
+- **Open:**
+  1. A6's undamped idle path (the previous entry's open item 1, your Level 1 decision) is unchanged.
+  2. `SubstepGroup` grows by 384 bytes (two rows of four doubles per string: G and G0), 14.5 to
+     14.9 KB.
+  3. Out of contract, as before: a dashpot changed outside the hook on a sub-stepped string runs
+     its old c until its commit; a host-rate string's still reaches its cluster in parts (the
+     dampers' cleanup documents which). Only the sub-stepped side is one source.
 
 ### Dampers on sub-stepped keys: the collapsed coupled map (A6 with the physical-damper decision) — branch `m3/substep`, waiting for review
 
@@ -118,7 +284,9 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
     which the per-bank free terms now read too (`CBString::hybrid_free_with(d, record)`; for a
     host-rate string the record is the string's own, bit for bit as before), so a c set outside the
     hook reaches neither the runs nor the tables until the string's commit. A group's fast cluster
-    forms no string runs (their kernels read the string's own record).
+    forms no string runs (their kernels read the string's own record). (Not so through another
+    string's commit, whose rebuild of the fast contact matrices read every string's live Y': fixed
+    in the verification fixes above, which also take the fast string's G' from the record.)
   - `SubstepGroup`: `init` and `required_bytes` take `dashpot_modes` (4K doubles per mode of a
     string with a dashpot port), `dashpot_engaged`, `commits`, and a testing aid,
     `set_explicit_reference` (every host step K explicit sub-steps of the fast cluster from the
@@ -160,7 +328,7 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
 | No missed closure (a hammer resting 1e-12 to 1e-8 m below damped strings, the board driven: 72 scenes) | no idle step ends closed; T3 below 1e-11; 52,355 active steps |
 | DamperDriver through the host cluster (C4, K = 1, 2, 4) | lift_now at a sample off the tick grid commits the 6 strings at once; after every tick of a release ramp through the contact each string's c is e c_full and the group's view follows; a lifted string's Z^(K) equals the undamped key's bit for bit; `set_string_impedance` refused |
 | Blocking (a fast string's port removed after add_string) | blocked, no host update spent on it over 40 ticks (40 updates for the other string), the committed record runs on; after prepare() the next frame commits it |
-| One source (twins over 600 steps: struck, damped, K = 2, unison 3; float and double) | a dashpot engaged, lifted or set to half outside the hook, or moved outside prepare(), changes nothing until the string's commit: bit for bit as the twin that never did |
+| One source (twins over 600 steps: struck, damped, K = 2, unison 3; float and double) | a dashpot engaged, lifted or set to half outside the hook, or moved outside prepare(), changes nothing until the string's commit: bit for bit as the twin that never did (with no other commit in between: the verification fixes above add it) |
 | A value commit (`update_string_impedances`) of a dashpot changed outside the hook | bit for bit as the twin committed through the hook, at half and at 0 |
 | T5 (`test_realtime` [substep]) | no allocation: K = 0, 2, 4, lifts, a restrike, ramps through the contact, half-pedal, audited and unaudited steps |
 
@@ -175,7 +343,8 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
   compressions; the uncoupled x_r (M9), five cases; the idle relation without kappa (M10), six; the
   commit's efforts without the jump (M11), seven; the cache kept across a run (M12), six; qd without
   the dashpot (M13), the closure scenes. M7, the bound without the dashpot's term, survives: no
-  scene found needs it (above).
+  scene found needs it (above; the verification found one, now a test: the verification fixes
+  above).
 - **Level 0** (the merge commit 325591e against this branch, built alike, compared byte for byte:
   3,466,432 bytes identical): undamped StringKeys (G2, C4, C6, C7, C8; the host rate and K = 1, 2,
   4; unison 1, 3; float and double; strikes, a restrike and audited steps: output, balance and
@@ -219,7 +388,8 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
   port: P = 2 against StringKey's 3). An ff strike with the damper resting (strike and 192 samples,
   ns per key-step): host rate 1255 / 1277 (G2), 1248 / 1297 (C4), 706 / 723 (C6), 662 / 665 (F6);
   K = 2: 5052 / 5213, 4845 / 4851, 1817 / 1836, 1564 / 1615; K = 4: 8220 / 8230, 7071 / 7183,
-  3062 / 3063, 2621 / 2686. A host update committing the key's 6 strings: 183-185 ns at the host
+  3062 / 3063, 2621 / 2686. A host update committing the key's 6 strings (a lift's commit, c = 0:
+  the verification fixes above add the engaged commit): 183-185 ns at the host
   rate, 314-322 ns at K = 2 (0.13 µs more per key for the group's tables, Z^(K) and the fast contact
   matrices). Written first with the pass's arrays in a struct, clang left its loop scalar (it could
   not rule out that the stores alias the tables): G2 at K = 2 cost 2742 ns; with every array a
@@ -255,10 +425,12 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
      down (the fused pass) and 705 and 465 lifted at the host rate. The design measured
      the same fused pass on the undamped path at 2-2.6 times faster, within 3.5e-13 of the
      reference in double: a Level 1 change (it reorders A6's sums), not made here.
-  2. The bound's dashpot term is kept, though no scene found needs it (M7 survives): it is what
+  2. (Closed by the verification fixes above: a scene needs the term, and M7 is killed.) The bound's
+     dashpot term is kept, though no scene found needs it (M7 survives): it is what
      makes the predicate a bound with a dashpot engaged (an engaged dashpot can drive modes at rest;
      the premise test shows its feed reaching 99.7% of T c (psi_d vhat)^2 / 4).
-  3. Out of contract, documented: a dashpot port moved outside prepare() and then engaged (c > 0)
+  3. (Closed by the verification fixes above: the fast contact matrices take the committed view.)
+     Out of contract, documented: a dashpot port moved outside prepare() and then engaged (c > 0)
      before prepare() would leave the fast contact matrices with that dashpot's Y' (rebuilt at the
      commit from the string's live Y') while the group keeps it lifted; prepare() makes them agree.
   4. `SubstepGroup` grew from 8.8 to 14.5 KB (each string's K-sized dashpot tables, kMaxSteps
