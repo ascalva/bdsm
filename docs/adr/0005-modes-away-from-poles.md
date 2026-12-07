@@ -3,9 +3,10 @@
 - Status: proposed on 2026-12-07, and revised the same day after a first review (21 issues, 5 major
   and 16 minor; all fixed, one of them in a different form than the review suggested, with evidence;
   12.1), after a second (11 issues, 3 major and 8 minor, two of the major ones one finding; all
-  fixed, one of them in a different form than suggested, with evidence; 12.2) and after a third (9
+  fixed, one of them in a different form than suggested, with evidence; 12.2), after a third (9
   minor issues, two pairs of them one finding each; all fixed, with new evidence where a figure
-  changed; 12.3). Nothing here is built. It changes the mode discretization, which CLAUDE.md
+  changed; 12.3) and after a fourth (9 minor issues; all fixed, one with a new closed-form check;
+  12.4). Nothing here is built. It changes the mode discretization, which CLAUDE.md
   protects ("Ask before changing ... the mode discretization") and DESIGN.md L71 and L128 state, so
   it needs your approval of its own. ADR-0004 Q8, which you approved on 2026-12-07, brings it into
   M3 ahead of the board's membrane on exactly those terms. Section 11 lists what needs your answer
@@ -94,6 +95,10 @@
     against the design rate, and the acceleration factor's damped and undamped arguments
     (`review3/out/t1_longitudinal_keys.txt`); the static anchor's bank bound at every transfer
     pair of the landing points and the glue line (`t2_transfer_bound.txt`).
+  - `review4/`: the fourth review's check (`review4/INDEX.txt`): the $N_\text{dyn}$ test's
+    reference for sub-stepped longitudinal modes, at the host's 4 fs and at 4 times the rate the
+    modes are designed at, on the one-component keys and on every kept component
+    (`review4/out/u1_substep_reference.txt`).
   - From the physics roadmap: its strings study (`artifacts/physics-roadmap/strings/`,
     `convergence_dc.txt`, the nonlinear prototype with mass-corrected longitudinal modes) and
     `artifacts/physics-roadmap/roadmap/r1_sizing.txt` §5.
@@ -101,10 +106,10 @@
   Every number below is measured (where and how is stated), derived in the text or in the files
   named, or labelled an estimate. Nothing in the repository changed while the studies ran.
 - Machine: the M2 Pro of PROGRESS.md, shared with other agents: 1-minute load 8-40 during the
-  theory's runs, 9-31 during the engine's, 17-26 during the first review's, 3-5 during the
-  second's and 2-3 during the third's (each output file prints its load). Results in bits,
-  tests, audits and closed forms do not depend on load. The few timings are minima of interleaved
-  rounds; ADR-0003 P1's quiet machine confirms them.
+  theory's runs, 9-31 during the engine's, 17-26 during the first review's, 3-5 during the second's,
+  2-3 during the third's and 4 during the fourth's (each output file prints its load). Results in
+  bits, tests, audits and closed forms do not depend on load. The few timings are minima of
+  interleaved rounds; ADR-0003 P1's quiet machine confirms them.
 
 **What changes in the protected discretization, if approved.** Today one rule sets every mode:
 pole matching with the modal mass and plain weights (ADR-0001 2.2), with one exception, the
@@ -188,8 +193,10 @@ and Q10 alone, which this ADR does not have.
   M6 on, the overdamped ones (4.7).
 - **The bilinear design for synthetic elements only** (ADR-0002 Q6(c), accepted 2026-12-05):
   "for synthetic elements only, the bilinear design instead of pole matching ...; board, string
-  and case modes keep pole matching" (its 5.4, L831-833; its 1.2, L74, keeps "heavily damped
-  physical modes as in 2.3"). Q6 amends it for heavily damped physical elements built from M6 on.
+  and case modes keep pole matching" (ADR-0002 section 10, Q6(c), L1655-1661; its 5.4, L831-833,
+  records it, "for synthetic, non-modal elements only (Q6(c))"; its 1.2, L74, keeps "heavily
+  damped physical modes as in 2.3"). Q6 amends it for heavily damped physical elements built from
+  M6 on.
 - **Accuracy first** (your standing rule): the exact formulation is the default; where every
   option idealizes, this ADR names what each idealizes and recommends the most accurate; no choice
   is put as accuracy against cost. **Performance stays a priority** (PROGRESS open question 22):
@@ -276,8 +283,11 @@ it, are $\cos^2x$ of the physical values (0.75, 0.25 and 0.024 at the same point
   `review/out/r4_longitudinal_ndyn.txt`). So the test is set per key from the components (6.4).
   $N(L)$ hides this error: by 20 dB at C4 and 80 dB at C6 below 1 kHz (4.5). The accurate route for
   the treble is a higher design rate: longitudinal modes sub-stepped as ADR-0002 6.10's components
-  (designed at $Kf_s$, the host's mode set) take C#5-C6 from 18-57% to 3.7-13% at $K = 2$ (4.5);
-  Q3 gives the nonlinear-core ADR that route to weigh and measure first.
+  (designed at $Kf_s$, the host's mode set) take C#5-C6's inertia error against the continuous
+  components from 19-59% to 4.9-16% at $K = 2$ and 2.2-7.3% at $K = 3$ at 48 kHz (against the
+  192 kHz reference, itself 1.2-4.1% off on these keys, from 18-57% to 3.7-13% and 1.0-3.3%; 4.5);
+  Q3 gives the nonlinear-core ADR that route to weigh and measure first, and 6.4's test then takes
+  its reference at 4 times the modes' design rate.
 - **Other banks driven below resonance (Q4):** through ports, MA-R where its spring is positive
   semidefinite, else MA-R+; through an internal coupling, the static anchor. A bank that has no
   spring today gains one, with its run-time products (1.1).
@@ -316,12 +326,12 @@ it, are $\cos^2x$ of the physical values (0.75, 0.25 and 0.024 at the same point
 
 | Q | What it asks | Changes the protected mode discretization? Amends approved text? | Recommendation |
 | --- | --- | --- | --- |
-| Q1 | The rule: one exactness anchor (a gain) per physical mode role, the bilinear design for the synthetic role, the static part at the ports carried by a constraint mode or a spring; the resonance anchor's factor on port and mic-velocity weights is `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$; DESIGN.md L71, L123, L128 and L523 and ADR-0001 2.2-2.3 as section 8 words them; the machinery lands in M3 as section 7 orders it, each activation re-baselining ADR-0003's golden digests and T20 in its own commit | Yes: this is the change. It amends ADR-0003 7.3 (accepted 2026-12-07): its digests and T20 change also through an approved discretization change, not only a gated Level-1 change. It amends ADR-0004 4.2 and Q10 (approved 2026-12-07), by notes: their written factor, $1/\cos x_n$ with $x_n = \pi f_n/f_s$, is the code's factor's lossless limit, and the code's factor is the one that holds with loss | Approve |
-| Q2 | Every board table (the stand-in's, ADR-0004's coupled table with the membrane, M10's FEM tables): ADR-0004 Q5's spring also carries the kept modes' static correction, projected to stay passive at plan time (MA-R+), with ADR-0004 Q10 as approved; the projection by an in-house plan-time eigensolver | Yes: the board's ports. It amends ADR-0004 Q5 (approved 2026-12-07): the spring's value; and ADR-0004's records that Q8's in-plane modes wait for the static anchor: in its design they need this spring | Approve |
+| Q1 | The rule: one exactness anchor (a gain) per physical mode role, the bilinear design for the synthetic role, the static part at the ports carried by a constraint mode or a spring; the resonance anchor's factor on port and mic-velocity weights is `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$; DESIGN.md L71, L123, L128 and L523, ADR-0001's notes and ADR-0002 5.4 as section 8 words them; the machinery lands in M3 as section 7 orders it, each activation re-baselining ADR-0003's golden digests and T20 in its own commit | Yes: this is the change. It amends ADR-0001 (accepted 2026-12-01), by notes on its header, 2.2, 2.3, 3.2, 3.3 and question 10 (8.4), and ADR-0002 5.4's anchors sentence (accepted 2026-12-05; 8.5). It amends ADR-0003 7.3 (accepted 2026-12-07): its digests and T20 change also through an approved discretization change, not only a gated Level-1 change. It amends ADR-0004 4.2 and Q10 (approved 2026-12-07), by notes: their written factor, $1/\cos x_n$ with $x_n = \pi f_n/f_s$, is the code's factor's lossless limit, and the code's factor is the one that holds with loss | Approve |
+| Q2 | Every board table (the stand-in's, ADR-0004's coupled table with the membrane, M10's FEM tables): ADR-0004 Q5's spring also carries the kept modes' static correction, projected to stay passive at plan time (MA-R+), with ADR-0004 Q10 as approved; the projection by an in-house plan-time eigensolver | Yes: the board's ports. It amends ADR-0004 Q5 (approved 2026-12-07): the spring's value, by notes on its 3.3 and Q5's answer, and the residual sentence ADR-0004 put in DESIGN.md L223; ADR-0004's records that Q8's in-plane modes wait for the static anchor: in its design they need this spring; and ADR-0002 5.4's anchors sentence (accepted 2026-12-05), its clause on the board's port spring (8.5) | Approve |
 | Q3 | The strings' longitudinal modes: the static anchor, when they are built (M8, the nonlinear-core ADR, which settles their boundary and any modes left plain, and weighs and measures sub-stepping them in the treble first) | Yes, from M8 | Approve |
 | Q4 | Other banks driven below resonance: MA-R where its spring is positive semidefinite, else MA-R+; the static anchor for internal couplings | Yes, as each is built | Approve |
 | Q5 | The hammer's contact port: the resonance anchor, as a direction now, built only after a check under the nonlinear contact; until then it stays plain | Yes, when built | Approve the direction |
-| Q6 | Heavily damped physical elements built from M6 on, those with two real poles (overdamped): the bilinear design; an underdamped resonance keeps pole matching; the M2 lumped board keeps ADR-0001 2.3's design | Yes, for those elements. It amends your decision of 2026-12-01 (ADR-0001 section 10) and ADR-0002 Q6(c) (accepted 2026-12-05: the bilinear design "for synthetic elements only") for later elements | Approve |
+| Q6 | Heavily damped physical elements built from M6 on, those with two real poles (overdamped): the bilinear design; an underdamped resonance keeps pole matching; the M2 lumped board keeps ADR-0001 2.3's design | Yes, for those elements. It amends your decision of 2026-12-01 (ADR-0001 section 10, with sentences of a note on its 2.3) and ADR-0002 Q6(c) (accepted 2026-12-05: the bilinear design "for synthetic elements only") for later elements | Approve |
 | Q7 | Tests by mobility and their DESIGN.md row, replacing the roadmap's 2 dB rms criterion | No (tests) | Approve |
 
 ### 1.4 What this ADR amends, if approved
@@ -330,14 +340,14 @@ it, are $\cos^2x$ of the physical values (0.75, 0.25 and 0.024 at the same point
 | --- | --- | --- |
 | DESIGN.md L71 | The settled decision: anchors per role at plan time, the ports' static correction (exact where the projection does not bind), synthetic elements and heavily damped (overdamped) physical elements built from M6 on | Q1, Q2, Q6 |
 | DESIGN.md L128 | The discretization's first bullet: the warp in numbers, the two anchors and the ports each serves, the synthetic role's design, the spring, the default role per table kind, tests by mobility | Q1-Q6 |
-| DESIGN.md L123 | A static-anchored mode runs with $m'_n$, computed at plan time; the table keeps $m_n$ | Q1, Q3 |
+| DESIGN.md L123 | A static-anchored mode runs with $m'_n$, computed at plan time; the table keeps $m_n$ | Q1 |
 | DESIGN.md L523 | A `.pmt` table also stores each mode's role, one byte per mode; the arrays stay "float64 arrays", your choice of 2026-12-07 (ADR-0003 13; applied in 160c4df) | Q1 |
 | DESIGN.md's test table | A new row after T21 and ADR-0004's tests | Q7 |
-| ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), section 10 (L1532-1533), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1, Q3, Q6 |
+| ADR-0001 header, 2.2 (L161-163), 2.3 (L176-178, L194-198), 3.2 (L287), 3.3 (L337-340), section 10 (L1532-1533), question 10 (L1333-1335) | Appended paragraphs and sentences marked "Amended by ADR-0005" | Q1; Q6 for section 10's note and the second 2.3 note's sentences on heavily damped elements |
 | ADR-0002 5.4 (L831-833) | "for synthetic, non-modal elements only (Q6(c))" gains "and, from M6 on, for heavily damped (overdamped) physical elements (ADR-0005 Q6)"; "Board, string and case modes keep pole matching" gains their anchors | Q1, Q2, Q6 |
 | ADR-0002 1.2 (L74) | "heavily damped physical modes as in 2.3 (synthetic elements: Q6(c))" gains a note: from M6 on, overdamped physical elements take the bilinear design (ADR-0005 Q6) | Q6 |
 | ADR-0003 7.3 (L2198-2200 and L2227-2229) | The golden digests and T20 also change through an approved discretization change, alone in its own commit, accepted by its own tests, never together with a Level-1 change | Q1 |
-| ADR-0004 4.2's factors for the board (L844-851) and Q10's answer (L3241-3242), by notes appended to them (Q10's text as asked stays, as ADR-0004 12 keeps every question's) | The factor on port and mic-velocity weights is `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, $\Omega_n$ the pole design's mapped frequency; the written $1/\cos x_n$, $x_n = \pi f_n/f_s$, is its lossless limit. With loss the code's factor gives a peak conductance $\sigma T/\tanh\sigma T$ times the continuous one, and the written form misses that by more than the T2x row's 10⁻⁹ from 44-97 Hz up at loss factor 0.02 (3.3). The acceleration factor, ADR-0004's $x_n/\sin x_n$ ($x_{dn}/\sin x_{dn}$ here), stays as written | Q1 |
+| ADR-0004 4.2's factors for the board (L844-851) and Q10's answer (L3241-3242), by notes appended to them (Q10's text as asked stays, as ADR-0004 12 keeps every question's); 1.3's table (L294), Q10's proposal (L3211-3215) and 12's table (L2828) say what 4.2 says, so they keep their text and the two notes carry the amendment | The factor on port and mic-velocity weights is `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, $\Omega_n$ the pole design's mapped frequency; the written $1/\cos x_n$, $x_n = \pi f_n/f_s$, is its lossless limit. With loss the code's factor gives a peak conductance $\sigma T/\tanh\sigma T$ times the continuous one, and the written form misses that by more than the T2x row's 10⁻⁹ from 44-97 Hz up at loss factor 0.02 (3.3). The acceleration factor, ADR-0004's $x_n/\sin x_n$ ($x_{dn}/\sin x_{dn}$ here), stays as written | Q1 |
 | ADR-0004 3.3 and Q5's answer, by notes appended to them (Q5's text as asked stays); DESIGN.md L223 as ADR-0004's acceptance applied it (on `milestone/m3` since 4951334) | The residual spring also carries the kept modes' static correction, projected; its form, run-time cost and place in the step are unchanged | Q2 |
 | ADR-0004's records that Q8's in-plane modes wait for the core ADR's static anchor (the header, L32-34; the introduction, L167-169; 1.2, L249-253; 3's in-plane paragraph, L634-635; Q8's row in 12's table, L2826; Q8's answer, L3170-3173; "Waiting for you", L3348-3350), and PROGRESS.md's record of the same in ADR-0004's entry ("Waiting for you", L99-101) | A note appended to Q8's answer, to ADR-0004's "Waiting for you" and to PROGRESS.md's: in ADR-0004's design the in-plane modes enter the coupled table, whose static part at the landing points Q2's spring makes exact; no mode of that table takes the static anchor (4.4). The glue line's work still waits for this ADR's approval, as PROGRESS.md's status (L38-41) says | Q2 |
 | ADR-0004 risk 7 | A note appended: measured in ADR-0005 4.3 | — |
@@ -589,12 +599,13 @@ the drive is; plain and resonance carry their mode's full static error at any dr
   verified range. At a driving point $|w_{in}w_{jn}| = w_{in}^2$ and $|C_{ii}| = C_{ii}$. The worst
   ratio of the error to it is 0.867 at the 88 landing points as driving points (63 Hz-16 kHz,
   44.1-96 kHz) and 0.897 on their 3828 transfer pairs; 0.897 at the 20 glue-line elements and 0.924
-  on their 190 pairs; against the full continuous models (every mode dynamically, driving points
-  only), 0.868 and 0.907 (`review3/out/t2_transfer_bound.txt`). About half the transfer pairs have
-  $C_{ij} < 0$; with $C_{ij}$ signed instead of $|C_{ij}|$ the bound fails a correct bank on 5
-  glue-line pairs at 44.1 kHz, by up to 1.99 times. Without the loss term it fails on the glue line
-  at 63 Hz: 1.80 times at 48 kHz and 3.13 at 96 kHz against the same modal model (1.96 at 96 kHz
-  against the full one).
+  on their 190 pairs (`review3/out/t2_transfer_bound.txt`, whose driving points reproduce r2's and
+  r3's). Against the full continuous models (every mode dynamically, driving points only) it is
+  0.868 and 0.907 (`review/out/r2_landing_bound.txt`, `r3_glueline_bound.txt`). About half the
+  transfer pairs have $C_{ij} < 0$; with $C_{ij}$ signed instead of $|C_{ij}|$ the bound fails a
+  correct bank on 5 glue-line pairs at 44.1 kHz, by up to 1.99 times (t2). Without the loss term it
+  fails on the glue line at 63 Hz: 1.80 times at 48 kHz and 3.13 at 96 kHz against the same modal
+  model (1.96 at 96 kHz against the full one; r3).
 
 ### 3.5 Energy and T3
 
@@ -1036,14 +1047,19 @@ anchor at 192 kHz, dB, 20-1000 Hz / 1-4 kHz, at 48 kHz, every key of p2's table
   6.10, accepted as its Q12, already provides that: a sub-stepped component's "modes are designed
   by 2.2 at $Kf_s$; its mode set is the host rate's", the route you chose for under-resolved keys
   ("Go with the most accurate picture of reality", ADR-0002 decision 6). With the same components
-  kept (the cap binds at every rate), sub-stepped longitudinal modes take C#5-C6 from 18-57% to
-  3.7-12.6% at $K = 2$ and 1.0-3.3% at $K = 3$ against the 192 kHz reference at a 48 kHz host
-  (from 21-66% to 4.4-15.0% and 1.2-4.0% against 176.4 kHz at 44.1 kHz); against the continuous
-  components, from 19-59% to 4.9-16% and 2.2-7.3% (`review3/out/t1_longitudinal_keys.txt` B). At
-  48 kHz ADR-0002 6.7's measured selection already sub-steps A5, B5 and C6 at $K = 2$ for their
-  hammer contact. Whether the longitudinal modes join a key's sub-stepped partition, at which $K$
-  and at what cost, is the nonlinear-core ADR's to weigh and measure first: it is the accurate
-  route for the treble (Q3, risk 5).
+  kept (the cap binds at every rate), sub-stepped longitudinal modes take C#5-C6's inertia error,
+  which 3.7 defines against the continuous component, from 19-59% to 4.9-16% at $K = 2$ and
+  2.2-7.3% at $K = 3$ at a 48 kHz host (from 23-68% to 5.8-19% and 2.6-8.7% at 44.1 kHz); against
+  the 192 kHz reference, from 18-57% to 3.7-12.6% and 1.0-3.3% (from 21-66% to 4.4-15.0% and
+  1.2-4.0% against 176.4 kHz at 44.1 kHz) (`review3/out/t1_longitudinal_keys.txt` B). That
+  reference is itself 1.2-4.1% off on these keys (1.5-4.9% at 176.4 kHz), so from $K = 3$ the
+  figure against it falls below the reference's own error; at $K = 4$ the reference runs at the
+  modes' own design rate and reads 0.0%, and beyond that it is coarser than the run. A sub-stepped
+  key's test therefore takes its reference at 4 times the design rate (6.4;
+  `review4/out/u1_substep_reference.txt`). At 48 kHz ADR-0002 6.7's measured selection already
+  sub-steps A5, B5 and C6 at $K = 2$ for their hammer contact. Whether the longitudinal modes join
+  a key's sub-stepped partition, at which $K$ and at what cost, is the nonlinear-core ADR's to
+  weigh and measure first: it is the accurate route for the treble (Q3, risk 5).
 - **References must use the same anchors.** Against the converged reference (32 fs, static), a
   static-anchored 192 kHz reference is within −46 to −78 dB in $N_\text{dyn}$ below 4 kHz on A0, C2
   and C4 (−61 to −79 dB in $N(L)$), −38 to −58 dB on C3 and C5, and −27.8 dB on C6, whose one
@@ -1290,8 +1306,8 @@ holds by construction, and the plan-time figures wait for ADR-0003 P1's quiet ma
 
 The roles are tested by mobility, not only by their poles (ADR-0001 2.3 and its section 10;
 PROGRESS open question 9), because the audit cannot see a wrong anchor (3.5). Thresholds come from
-`theory/derivation.txt` 8 and 9.5 as corrected in its section 10, and from `review/out/` and
-`review2/out/`.
+`theory/derivation.txt` 8 and 9.5 as corrected in its section 10, and from `review/out/`,
+`review2/out/`, `review3/out/` and `review4/out/`.
 
 ### 6.1 Per mode (closed form, double)
 
@@ -1302,8 +1318,9 @@ PROGRESS open question 9), because the audit cannot see a wrong anchor (3.5). Th
   $\mathrm{Re}\,Y$ against the continuous mode's peak, equal to $\sigma T/\tanh\sigma T$ times the
   continuous one to 10⁻⁹ relative, for modes swept from 20 Hz to 0.45 fs at 44.1, 48 and 96 kHz
   (with loss factor 0.02 the lossless form $1/\cos x_n$ would miss it from 0.7-0.8 kHz up at 44.1
-  and 48 kHz, by 8.9·10⁻³ at the cap, and ADR-0004's $1/\cos x_{dn}$ from 44-97 Hz up at the three
-  rates, by 8.0·10⁻³ at the cap; `review2/out/s1_single_mode.txt` A,
+  and 48 kHz, by 8.7·10⁻³ at the cap, its peak ratio 1 + 8.9·10⁻³ against the target's
+  1 + 2.7·10⁻⁴, and ADR-0004's $1/\cos x_{dn}$ from 44-97 Hz up at the three rates, by 7.8·10⁻³ at
+  the cap, its peak ratio 1 + 8.0·10⁻³; `review2/out/s1_single_mode.txt` A,
   `review3/out/t1_longitudinal_keys.txt` D). The factor is $1 + (\sigma T)^2/3$ to leading order:
   below 10⁻¹⁰ at light damping, and 1 + 2.7·10⁻⁴ for a mode at the cap with loss factor 0.02 at
   every rate ($\sigma T$ = 0.028 there whatever the rate). It is exact: pole matching gives
@@ -1377,36 +1394,48 @@ The reference uses the same anchors (a plain 192 kHz reference is itself +0.2 dB
 one in $N_\text{dyn}$ at C4 below 1 kHz, an error as large as the force; 4.5), and the comparison
 is a complex error, not an rms of dB differences (6.7).
 
-For the longitudinal modes on the nonlinear string (M8): $N_\text{dyn}$, the modes' own force at
-the bridge ($N(L)$ without the Kirchhoff-Carrier term, which every run computes exactly), against
-a static-anchored reference at 4 fs (2 fs at 96 kHz: 176.4, 192 and 192 kHz), per key and per band
-below 4 kHz (20 Hz-1 kHz and 1-4 kHz), at 44.1, 48 and 96 kHz. The reference's rate is an integer
-multiple of the run's, so the reference is read at the run's own sample instants (every 4th or
-2nd sample), as measured; a 192 kHz reference at 44.1 kHz would need a resampled or spectral
-comparison, which was not run. The threshold is set per key and band by that key's components: the
-predicted error plus 1 dB. The prediction carries each component's inertia ratio through the
-reference's own per-component forces,
-
+For the longitudinal modes on the nonlinear string (M8): $N_\text{dyn}$, the modes' own force at the
+bridge ($N(L)$ without the Kirchhoff-Carrier term, which every run computes exactly), against a
+static-anchored reference at 4 times the rate the longitudinal modes are designed at (2 times at a
+96 kHz host), per key and per band below 4 kHz (20 Hz-1 kHz and 1-4 kHz), at 44.1, 48 and 96 kHz.
+For modes designed at the host's rate that is 4 fs (2 fs at 96 kHz: 176.4, 192 and 192 kHz), as
+measured; for modes sub-stepped at $K$ (ADR-0002 6.10's components, designed at $Kf_s$; risk 5) it
+is $4Kf_s$ ($2Kf_s$). The reference's rate is an integer multiple of the host's, so the reference is
+read at the host's own sample instants (every 4th or 2nd sample, every $4K$th or $2K$th when
+sub-stepped), as measured; a 192 kHz reference at 44.1 kHz would need a resampled or spectral
+comparison, which was not run. The host-rate reference, 4 fs (2 fs at 96 kHz), would not do for a
+sub-stepped key: at $K = 4$ ($K = 2$ at 96 kHz) it runs at the modes' own design rate, so every
+$\rho_k$ below is 1, $E_\text{pred}$ is $-\infty$ dB and the threshold fails any run that is not
+bit-identical to the reference, which a nonlinear string's is not, its transverse source differing
+between the two rates; for larger $K$ it is coarser than the run, every $\rho_k$ above 1. At 4 times
+the design rate the reference stays finer at every $K$: on C#5-C6 at a 48 kHz host its own inertia
+error is 1.2-4.1%, 0.31-1.04% and 0.14-0.46% at $K$ = 1, 2 and 3, and the run's error against it
+18-57%, 4.6-15.4% and 2.1-6.9%, beside 19-59%, 4.9-16% and 2.2-7.3% against the continuous
+components (`review4/out/u1_substep_reference.txt`). The threshold is set per key and band by that
+key's components: the predicted error plus 1 dB. The prediction carries each component's inertia
+ratio through the reference's own per-component forces,
 $$
 E_\text{pred} = 10\log_{10}\frac{\sum_\text{band}\big|\sum_k(-1)^k(\rho_k - 1)\,\hat N_{k,\text{ref}}\big|^2}{\sum_\text{band}\big|\hat N_{\text{dyn},\text{ref}}\big|^2},
-\qquad \rho_k = \frac{(x_k/\tan x_k)^2\ \text{at the rate}}{(x_k/\tan x_k)^2\ \text{at the reference's rate}},
+\qquad \rho_k = \frac{(x_k/\tan x_k)^2\ \text{at the components' design rate}}{(x_k/\tan x_k)^2\ \text{at the reference's rate}},
 $$
 
-with $\hat N$ the Hann-windowed spectra of the comparison. On the one-way model the measured error
-is within 0.03 dB of $E_\text{pred}$ below 4 kHz on all 64 keys that keep a component (A0-C6) at
-all three rates (`review2/out/s2_longitudinal_keys_B.txt`; 4.5). $E_\text{pred}$ runs from −54 dB
-(A0) to −4.9 dB (C6) at 48 kHz below 1 kHz, so no fixed threshold fits: the first revision's
-−20 dB would fail a correct string on 26 keys at 48 kHz (G#3-B3 and D#4-C6, by up to 15 dB at C6)
-and on 27 at 44.1 kHz (by up to 16.4 dB at C6), and the three keys it was set from (A0, C2, C4)
-left that out. The per-component closed forms of 6.2 test each transfer; this test checks that
-the nonlinear string delivers them. The 1 dB margin is for the nonlinear string, whose source, the
-transverse motion, differs between the two rates where the one-way model's does not: the
-nonlinear-core ADR measures that difference and confirms the margin per key or sets its own.
-$N(L)$ is reported beside it, never tested alone: it dilutes $N_\text{dyn}$'s error by up to 20 dB
-at C4 and 80 dB at C6 below 1 kHz (4.5). This replaces the roadmap's 7.3 criterion, 2 dB rms, which
-C2 misses at 2.34 dB beside a −37.7 dB complex error. The first draft's test, $N(L)$ within −30 dB,
-would have accepted about 32% (below 1 kHz) and 27% (1-4 kHz) error in C4's $N_\text{dyn}$, and
-57% at C6 (`review2/out/s2_longitudinal_keys_A.txt`: C6's $N(L)$ −84.9 dB beside $N_\text{dyn}$'s
+with $\hat N$ the Hann-windowed spectra of the comparison. On the one-way model, with the modes
+designed at the host's rate, the measured error is within 0.03 dB of $E_\text{pred}$ below 4 kHz on
+all 64 keys that keep a component (A0-C6) at all three rates
+(`review2/out/s2_longitudinal_keys_B.txt`; 4.5); for a sub-stepped key the prediction is not
+measured yet, and the nonlinear-core ADR measures it with the margin below. $E_\text{pred}$ runs
+from −54 dB (A0) to −4.9 dB (C6) at 48 kHz below 1 kHz, so no fixed threshold fits: the first
+revision's −20 dB would fail a correct string on 26 keys at 48 kHz (G#3-B3 and D#4-C6, by up to
+15 dB at C6) and on 27 at 44.1 kHz (by up to 16.4 dB at C6), and the three keys it was set from (A0,
+C2, C4) left that out. The per-component closed forms of 6.2 test each transfer; this test checks
+that the nonlinear string delivers them. The 1 dB margin is for the nonlinear string, whose source,
+the transverse motion, differs between the two rates where the one-way model's does not: the
+nonlinear-core ADR measures that difference and confirms the margin per key or sets its own. $N(L)$
+is reported beside it, never tested alone: it dilutes $N_\text{dyn}$'s error by up to 20 dB at C4
+and 80 dB at C6 below 1 kHz (4.5). This replaces the roadmap's 7.3 criterion, 2 dB rms, which C2
+misses at 2.34 dB beside a −37.7 dB complex error. The first draft's test, $N(L)$ within −30 dB,
+would have accepted about 32% (below 1 kHz) and 27% (1-4 kHz) error in C4's $N_\text{dyn}$, and 57%
+at C6 (`review2/out/s2_longitudinal_keys_A.txt`: C6's $N(L)$ −84.9 dB beside $N_\text{dyn}$'s
 −4.9 dB).
 
 The references themselves carry error: up to 1.3-2.6% at 16 kHz on the glue line at 192 kHz even
@@ -1427,7 +1456,7 @@ rate, and $E_\text{pred}$ is taken against the reference, its own ratio included
 
 A new row, numbered at acceptance after ADR-0003's T21 and ADR-0004's tests:
 
-> | T2x | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes, their weights scaled by sqrt(1 + (T Omega_n / 2)^2) with Omega_n the pole design's mapped frequency, with a peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' and overdamped physical elements' resistance, stiffness and mass within 1e-12 (T1's T60 holds on such an element's real poles with abs(s) T / 2 up to 0.17; it has no resonance for T1's frequency); the static compliance within 1e-12 at every port pair of each bank whose modes are all static-anchored or whose port spring carries the static correction (to the projection's reported residual where it binds), while banks whose ports are resonance-anchored or plain with no such spring are tested by their per-mode closed forms; against the same modal model, every entry (i, j) of a static-anchored bank's mobility matrix, driving points and transfers, within its closed-form bound at every frequency up to 0.45 fs, sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times abs(w_in w_jn) times the modulus of the mode's continuous mobility per unit weight, plus (tan u/u - 1) w abs(C_ij) for its spring (verified on grids for loss factors 0-1.5, not proven), and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - (x_k/tan x_k)^2, and on the nonlinear string (M8), per key and band below 4 kHz, their force at the bridge without the Kirchhoff-Carrier term within 1 dB above its predicted complex error against a static-anchored reference at 4 fs (2 fs at 96 kHz), each component's inertia ratio (x_k/tan x_k)^2 at the rate over the reference's carried through the reference's own per-component forces; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005) |
+> | T2x | Mode anchors | per table and rate: static-anchored modes' poles bit-identical to pole matching and their static compliance within 1e-12 of the physical one; resonance-anchored modes, their weights scaled by sqrt(1 + (T Omega_n / 2)^2) with Omega_n the pole design's mapped frequency, with a peak conductance sigma T / tanh(sigma T) times the continuous mode's peak within 1e-9, every mode to 0.45 fs; synthetic elements' and overdamped physical elements' resistance, stiffness and mass within 1e-12 (T1's T60 holds on such an element's real poles with abs(s) T / 2 up to 0.17; it has no resonance for T1's frequency); the static compliance within 1e-12 at every port pair of each bank whose modes are all static-anchored or whose port spring carries the static correction (to the projection's reported residual where it binds), while banks whose ports are resonance-anchored or plain with no such spring are tested by their per-mode closed forms; against the same modal model, every entry (i, j) of a static-anchored bank's mobility matrix, driving points and transfers, within its closed-form bound at every drive frequency up to 0.45 fs (u = omega T / 2 for a drive at angular frequency omega), sum over modes of (1 - u/tan u + sigma_n T u (1/sin^2 x_n - 1/x_n^2)) times abs(w_in w_jn) times the modulus of the mode's continuous mobility per unit weight, plus (tan u/u - 1) omega abs(C_ij) for its spring's compliance C (verified on grids for loss factors 0-1.5, not proven), and every other bank's mobility per third-octave band within its measured threshold, its own discrete prediction above about 8 kHz at 48 kHz; longitudinal components' transfers within 1.01 times their inertia limit 1 - (x_k/tan x_k)^2 (x_k = omega_k T / 2 with T one step at the rate the component is designed at: 1/fs, or 1/(K fs) when sub-stepped at K), and on the nonlinear string (M8), per key and band below 4 kHz, their force at the bridge without the Kirchhoff-Carrier term within 1 dB above its predicted complex error against a static-anchored reference at 4 times the components' design rate (2 times at a 96 kHz host), read at the host's sample instants, each component's inertia ratio (x_k/tan x_k)^2 at its design rate over the reference's carried through the reference's own per-component forces; time-stepped responses equal to the closed-form discrete mobility to 1e-9; every port spring positive semidefinite at plan time; Craig-Bampton components S > 1e-6 M_bb; T3 holds (ADR-0005) |
 
 ### 6.7 Metrics
 
@@ -1626,14 +1655,18 @@ modes; Q4 the plates' in-plane modes and the bank driven through ports; Q5 the h
 Q6 "and heavily damped physical elements with two real poles (overdamped) built from M6 on" with the
 T1, underdamped-resonance and M2 board sentences.
 
-### 8.3 DESIGN.md L123 and the test table (Q1, Q3, Q7)
+### 8.3 DESIGN.md L123 and the test table (Q1, Q7)
 
 - L123, current: "m\_n is the modal mass for the chosen shape normalization; the offline tools write
   it into every mode table." Proposed addition: "A static-anchored mode runs with
   m'\_n = m\_n omega\_n^2 / Omega\_n^2, computed at plan time; the table keeps m\_n (ADR-0005)."
 - The test table: 6.6's row.
 
-### 8.4 ADR-0001 (Q1, Q3, Q6)
+### 8.4 ADR-0001 (Q1, Q6)
+
+Every note is Q1's except Q6's: section 10's note, the header's mention of it and the second 2.3
+note's sentences on heavily damped elements. Q3 uses the static anchor these notes describe and
+adds no sentence of its own.
 
 - **Header (L3-7)**, add: "and amended by ADR-0005: 2.2, 2.3, section 10's decision on heavily
   damped modes, and sentences of 3.2, 3.3 and question 10".
@@ -1738,7 +1771,9 @@ T1, underdamped-resonance and M2 board sentences.
     unchanged.";
   - after Q10's answer (L3241-3242) (Q1): "**Amended by ADR-0005 Q1:** the factor on port and
     mic-velocity weights is `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, of which
-    $1/\cos x_n$ is the lossless limit (4.2's note).";
+    $1/\cos x_n$ is the lossless limit (4.2's note)." 1.3's table (L294), Q10's proposal
+    (L3211-3215) and 12's table (L2828) say what 4.2 says, so they keep their text and the two
+    notes carry the amendment;
   - after 3.3's last paragraph: "**Amended by ADR-0005 Q2.** The residual spring also carries the
     kept modes' static correction: the ports' complete static compliance minus the kept discrete
     modes' own, projected onto its positive semidefinite part at plan time so that it stays passive
@@ -1746,9 +1781,9 @@ T1, underdamped-resonance and M2 board sentences.
   - after Q5's answer (L3061-3062): "**Amended by ADR-0005 Q2:** the residual compliance also
     carries the kept modes' static correction, projected to stay passive (3.3's note).";
   - after Q8's answer (L3170-3173) and after "Waiting for you" (L3348-3350): "**Amended by
-    ADR-0005 Q2:** in this ADR's design the in-plane modes enter the coupled table, whose static
-    part at the landing points Q2's spring makes exact; no mode of that table takes the static
-    anchor (ADR-0005 4.4). The glue line's work waits for ADR-0005's approval, as above." The
+    ADR-0005 Q2:** in ADR-0004's design the in-plane modes enter the coupled table, whose static
+    part at the landing points ADR-0005 Q2's spring makes exact; no mode of that table takes the
+    static anchor (ADR-0005 4.4). The glue line's work waits for ADR-0005's approval, as above." The
     header (L32-34), the introduction (L167-169), 1.2 (L249-253), L634-635 and 12's table (L2826)
     say what Q8's answer says, so they keep their text and the two notes carry the amendment;
   - after risk 7 (L2711-2722): "Measured in ADR-0005 4.3.";
@@ -1808,23 +1843,25 @@ T1, underdamped-resonance and M2 board sentences.
    small, since stiffness-controlled tails radiate little.
 4. **The hammer's port (Q5).** The nonlinear contact with anchored weights is unmeasured; the
    contact's force and duration depend on the string's mobility at the contact.
-5. **The longitudinal modes' inertia error.** With the static anchor each component of the
-   bridge's along-string force keeps $(x_k/\tan x_k)^2$ in its inertia term at the rate it is
-   designed at, 4.7% at C4's k=1 and 19-63% at each key's top component at 48 kHz. The modes' own
-   force $N_\text{dyn}$ is then, against a static-anchored reference at 4 fs below 4 kHz, 5-8% off
-   at C4 at 48 kHz (against 192 kHz; 6-9% at 44.1 kHz, against 176.4 kHz), and more up the
-   keyboard, where fewer components remain, nearer the cap: 8-12% on G#3-E4 below 1 kHz, 16-40% on
-   F4-C5 (B4's two components partly cancel), and 18-57% on C#5-C6, one component each at its
-   inertia ratio (21-66% at 44.1 kHz; 4.5). $N(L)$ hides it under the exact Kirchhoff-Carrier term,
-   by up to 80 dB at C6. With exact poles and an exact static term that is the passive limit of a
-   per-mode form at the design rate (3.7). The accurate route for the treble is a higher design
-   rate: longitudinal modes sub-stepped as ADR-0002 6.10's components, designed at $Kf_s$ with the
-   host's mode set, which take C#5-C6 to 3.7-12.6% at $K = 2$ and 1.0-3.3% at $K = 3$ against the
-   same reference at a 48 kHz host (4.5; `review3/out/t1_longitudinal_keys.txt` B). The
-   nonlinear-core ADR weighs and measures that route first, with its cost and its effect on the
-   nonlinear string, and settles the Craig-Bampton collision (4.5). Bounding the error's audible
-   effect instead (phantoms, precursor) is only the fallback: if that ADR does not take the
-   accurate route, the bound comes back to you with its numbers.
+5. **The longitudinal modes' inertia error.** With the static anchor each component of the bridge's
+   along-string force keeps $(x_k/\tan x_k)^2$ in its inertia term at the rate it is designed at,
+   4.7% at C4's k=1 and 19-63% at each key's top component at 48 kHz. The modes' own force
+   $N_\text{dyn}$ is then, against a static-anchored reference at 4 fs below 4 kHz, 5-8% off at C4
+   at 48 kHz (against 192 kHz; 6-9% at 44.1 kHz, against 176.4 kHz), and more up the keyboard, where
+   fewer components remain, nearer the cap: 8-12% on G#3-E4 below 1 kHz, 16-40% on F4-C5 (B4's two
+   components partly cancel), and 18-57% on C#5-C6, one component each at its inertia ratio (21-66%
+   at 44.1 kHz; 4.5). $N(L)$ hides it under the exact Kirchhoff-Carrier term, by up to 80 dB at C6.
+   With exact poles and an exact static term that is the passive limit of a per-mode form at the
+   design rate (3.7). The accurate route for the treble is a higher design rate: longitudinal modes
+   sub-stepped as ADR-0002 6.10's components, designed at $Kf_s$ with the host's mode set, which
+   take C#5-C6's inertia error against the continuous components from 19-59% to 4.9-16% at $K = 2$
+   and 2.2-7.3% at $K = 3$ at a 48 kHz host (against the same reference, itself 1.2-4.1% off on
+   these keys: 18-57%, 3.7-12.6% and 1.0-3.3%; 4.5; `review3/out/t1_longitudinal_keys.txt` B); 6.4's
+   test then takes its reference at 4 times the design rate. The nonlinear-core ADR weighs and
+   measures that route first, with its cost and its effect on the nonlinear string, and settles the
+   Craig-Bampton collision (4.5). Bounding the error's audible effect instead (phantoms, precursor)
+   is only the fallback: if that ADR does not take the accurate route, the bound comes back to you
+   with its numbers.
 6. **The top of the band.** Above about 8 kHz at 48 kHz every form keeps large errors on the glue
    line: in the 16 kHz band 36-61% with MA-R and 83-91% with the static anchor; at 96 kHz 1.5-4.8%
    and 8.2-10% (`theory/out/p6_summary.txt` 1). The causes are the drive's own warp and the modes
@@ -1887,8 +1924,10 @@ and Q10, 2026-12-07; Q1 amends only how ADR-0004 writes Q10's factor); this ADR'
 before the membrane (ADR-0004 Q8). Where a question amends text you approved or accepted, it says
 so in its title.
 
-1. **The rule (changes the protected mode discretization; amends ADR-0003 7.3, accepted
-   2026-12-07, and the factor ADR-0004 4.2 and Q10 write, approved 2026-12-07).**
+1. **The rule (changes the protected mode discretization; amends ADR-0001, accepted 2026-12-01,
+   by notes on its header, 2.2, 2.3, 3.2, 3.3 and question 10; ADR-0002 5.4's anchors sentence,
+   accepted 2026-12-05; ADR-0003 7.3, accepted 2026-12-07; and the factor ADR-0004 4.2 and Q10
+   write, approved 2026-12-07).**
    - Proposal: one exactness anchor per physical mode role, a gain that keeps the poles bit for bit,
      as 4.1's table assigns them: resonance at the ports decided or approved for it (the dampers',
      the strings' coupling to the bridge, the board's port and mic weights; port and mic-velocity
@@ -1899,11 +1938,11 @@ so in its title.
      bilinear design for the synthetic role, which gives up exact poles; the static part at the
      ports carried by a Craig-Bampton constraint mode or a port spring; a mode table names each
      mode's role, a board table that names none taking the resonance anchor (ADR-0004 Q10);
-     DESIGN.md L71, L123, L128 and L523, ADR-0001 2.2-2.3 and ADR-0002 5.4 amended as section 8
-     words them; the machinery lands in M3, bit-identical, as 7.1 orders it; and ADR-0003 7.3
-     amended so that an approved change of the discretization also re-baselines the golden digests
-     and T20, once, alone in its own commit, accepted by its own tests, never with a Level-1 change
-     (7.3, 8.5).
+     DESIGN.md L71, L123, L128 and L523, ADR-0001 (its notes on the header, 2.2, 2.3, 3.2, 3.3 and
+     question 10) and ADR-0002 5.4's anchors sentence amended as section 8 words them; the machinery
+     lands in M3, bit-identical, as 7.1 orders it; and ADR-0003 7.3 amended so that an approved
+     change of the discretization also re-baselines the golden digests and T20, once, alone in its
+     own commit, accepted by its own tests, never with a Level-1 change (7.3, 8.5).
    - Decision: approve (recommended), or say what to change.
    - Why it matters: pole matching's single gain makes a mode exact only far above its resonance,
      relative to a trapezoidal mass; below it a mode is up to 20 times too stiff and at resonance
@@ -1918,14 +1957,17 @@ so in its title.
      static anchor's designs.
 
 2. **Board tables: the MA-R+ spring (changes the protected discretization at the board's ports;
-   amends ADR-0004 Q5, approved 2026-12-07, by a note, and ADR-0004's records that Q8's in-plane
-   modes wait for the static anchor).**
+   amends ADR-0004 Q5, approved 2026-12-07, by notes on its 3.3 and Q5's answer, and the residual
+   sentence ADR-0004 put in DESIGN.md L223; ADR-0004's records that Q8's in-plane modes wait for
+   the static anchor; and ADR-0002 5.4's anchors sentence, accepted 2026-12-05).**
    - Proposal: on every board table (the stand-in's, ADR-0004's coupled table with the membrane,
      M10's FEM tables), ADR-0004 Q5's spring also carries the kept modes' static correction,
      projected onto its positive semidefinite part at plan time; ADR-0004 Q10 as approved; the
      projection by an in-house plan-time eigensolver (5.4), with its report per table and rate; if
      on the coupled table it binds more than on the bare board (a static residual above 0.078%), the
-     numbers come back to you with the hybrid beside them.
+     numbers come back to you with the hybrid beside them; ADR-0004 (notes on 3.3, Q5's answer,
+     Q8's answer and "Waiting for you"), DESIGN.md L223's residual sentence, ADR-0002 5.4's
+     anchors sentence and PROGRESS.md's ADR-0004 entry amended as 8.5 words them.
    - Decision: approve (recommended); or the projection offline per rate (5.4); or say what to
      change.
    - Why it matters: in ADR-0004's design it is what Q8's in-plane modes need before the membrane
@@ -1964,9 +2006,13 @@ so in its title.
      8% and 5%); F4-C5 −16 to −8 dB (B4 40%); C#5-C6 −15 to −5 dB, one component each at its
      inertia ratio, 18-57% (21-66% at 44.1 kHz, against 176.4 kHz). The whole force $N(L)$ hides
      this because it contains the Kirchhoff-Carrier term, which every run computes exactly: by
-     20 dB at C4 and 80 dB at C6 (4.5). Only a higher design rate reduces the inertia error:
-     sub-stepped at $K = 2$, C#5-C6 fall to 3.7-12.6% against the same 192 kHz reference, at
-     $K = 3$ to 1.0-3.3% (4.5). That is the accurate route for the treble (risk 5).
+     20 dB at C4 and 80 dB at C6 (4.5). Only a higher design rate reduces the inertia error, which
+     3.7 defines against the continuous component, and that is the accurate route for the treble
+     (risk 5): on C#5-C6 the error is 19-59% at 48 kHz, and sub-stepped 4.9-16% at $K = 2$ and
+     2.2-7.3% at $K = 3$ (23-68%, 5.8-19% and 2.6-8.7% at 44.1 kHz). The 192 kHz reference is itself
+     1.2-4.1% off on these keys, so against it the same runs read 18-57%, 3.7-12.6% and 1.0-3.3%,
+     the last below the reference's own error; a sub-stepped key's test therefore takes its
+     reference at 4 times the design rate (6.4; 4.5).
    - Its cost: nothing at run time for the anchor; +2.2 ns per mode at plan time. Sub-stepping, if
      the nonlinear-core ADR takes it, runs those keys' longitudinal modes $K$ times per host sample
      while they sound; that ADR measures what it costs.
@@ -2002,20 +2048,20 @@ so in its title.
    - Its cost: nothing at run time.
 
 6. **Heavily damped physical elements: the bilinear design (changes the protected discretization
-   for those elements; amends your decision of 2026-12-01, ADR-0001 section 10, and ADR-0002
-   Q6(c), accepted 2026-12-05).**
+   for those elements; amends your decision of 2026-12-01, ADR-0001 section 10, with sentences of a
+   note on its 2.3, and ADR-0002 Q6(c), accepted 2026-12-05).**
    - Proposal: the bilinear design for heavily damped physical elements built from M6 on (the
      preparations' and the hand's damping), still tested by mobility. The class is ADR-0001 2.3's
      fast real pole: elements with two real poles (overdamped, $c^2 > 4mk$). An element with an
      underdamped resonance, however damped, keeps pole matching with its role's anchor, since the
-     bilinear design would warp its frequency against T1 (−22 cents at 3 kHz at 48 kHz). T1's
-     T60 then covers such an element's real poles with $|s|T/2$ up to 0.17 (its slow pole); its
-     fast pole is warped by design, as the T2x row says (4.7). The M2 lumped board keeps ADR-0001
-     2.3's design, as you accepted it on 2026-12-01. Your decision then accepted 2.3's design for
-     the board and checks later tables by mobility; this changes its second half for those later
-     elements only. ADR-0002 Q6(c) approved the bilinear design "for synthetic elements only"
-     (its 5.4 and 1.2 keep heavily damped physical modes as in ADR-0001 2.3); this extends it to
-     those elements (8.5).
+     bilinear design would warp its frequency against T1 (−22 cents at 3 kHz at 48 kHz). T1's T60
+     then covers such an element's real poles with $|s|T/2$ up to 0.17 (its slow pole); its fast
+     pole is warped by design, as the T2x row says (4.7). The M2 lumped board keeps ADR-0001 2.3's
+     design, as you accepted it on 2026-12-01. Your decision then accepted 2.3's design for the
+     board and checks later tables by mobility; this changes its second half for those later
+     elements only, by notes on ADR-0001 section 10 and 2.3 (8.4). ADR-0002 Q6(c) approved the
+     bilinear design "for synthetic elements only" (its 5.4 and 1.2 keep heavily damped physical
+     modes as in ADR-0001 2.3); this extends it to those elements (8.5).
    - Decision: approve (recommended); or apply it to the M2 board too (its pinned levels in
      `tests/cpp/test_string_key.cpp:900-953`, L909-962 on the merged branch, change); or the static
      anchor for these elements; or keep the 2026-12-01 decision and ADR-0002 Q6(c) as they are (pole
@@ -2032,24 +2078,28 @@ so in its title.
      the code's factor $\sqrt{1 + (T\Omega_n/2)^2}$; per bank, the static compliance exact where the
      design makes it so (a port spring with the static correction, or static-role modes only), the
      static anchor within its closed-form bound on the absolute error at every frequency and every
-     port pair, driving points and transfers, with $|w_{in}w_{jn}|$ and $|C_{ij}|$ (3.4; verified
-     on grids for loss factors 0-1.5, not proven), the other forms within measured thresholds; the
+     port pair, driving points and transfers, with $|w_{in}w_{jn}|$ and $|C_{ij}|$ (3.4; verified on
+     grids for loss factors 0-1.5, not proven), the other forms within measured thresholds; the
      longitudinal components within 1.01 times their inertia limit; on the nonlinear string,
      $N_\text{dyn}$ per key and band below 4 kHz within 1 dB above its predicted error against a
-     static-anchored reference at 4 fs (2 fs at 96 kHz), each component's inertia ratio carried
-     through the reference's own per-component forces (no fixed threshold fits: −54 dB at A0 to
-     −4.9 dB at C6 at 48 kHz below 1 kHz), replacing the roadmap's 2 dB rms criterion; overdamped
-     physical elements' $m$, $c$ and $k$ exact and T1 on their real poles up to $|s|T/2 = 0.17$;
-     high-rate references anchored the same way and compared by complex error.
+     static-anchored reference at 4 times the rate the longitudinal modes are designed at, 2 times
+     at a 96 kHz host (4 fs, or $4Kf_s$ for modes sub-stepped at $K$; 2 fs and $2Kf_s$ at 96 kHz),
+     each component's inertia ratio at its design rate carried through the reference's own
+     per-component forces (no fixed threshold fits: −54 dB at A0 to −4.9 dB at C6 at 48 kHz below
+     1 kHz), replacing the roadmap's 2 dB rms criterion; overdamped physical elements' $m$, $c$ and
+     $k$ exact and T1 on their real poles up to $|s|T/2 = 0.17$; high-rate references anchored the
+     same way and compared by complex error.
    - Decision: approve (recommended), or say what to change (a threshold, a band, the 1 dB
      margin).
    - Why it matters: the energy audit cannot see a wrong or doubled anchor (3.5); an rms of dB
      misreads notches (6.7); a plain high-rate reference is not converged (4.4, 4.5); a relative
      bound per band fails for a bank whose contributions cancel, and the bank bound with $C_{ij}$
      signed fails a correct bank on 5 glue-line transfer pairs at 44.1 kHz (3.4); $N(L)$ would hide
-     a 32% error in C4's longitudinal force and 57% in C6's (6.4); and a fixed threshold on
+     a 32% error in C4's longitudinal force and 57% in C6's (6.4); a fixed threshold on
      $N_\text{dyn}$, the first revision's −20 dB, would fail a correct string on 26 keys at 48 kHz
-     (6.4).
+     (6.4); and a reference at the host's 4 fs (2 fs at 96 kHz) would run at the design rate of
+     modes sub-stepped at $K = 4$ ($K = 2$ at 96 kHz), every $\rho_k$ 1 and the prediction
+     $-\infty$ dB, and for larger $K$ below it, so the reference follows the design rate (6.4).
    - Its cost: test time only.
 
 **Unresolved, needing no decision from you** (each closed at the step named):
@@ -2067,11 +2117,13 @@ so in its title.
 - The longitudinal modes' inertia error, above all in the treble, and their Craig-Bampton
   boundary (the nonlinear-core ADR). The accurate route, which that ADR weighs and measures first,
   is sub-stepped longitudinal modes, ADR-0002 6.10's components designed at $Kf_s$ with the host's
-  mode set: C#5-C6 from 18-57% at 48 kHz to 3.7-12.6% at $K = 2$ and 1.0-3.3% at $K = 3$ against
-  the same reference (4.5). A bound on the error's audible effect is the fallback, and comes back
-  to you if that ADR does not take the route. With them, the 1 dB margin of 6.4's test on the
-  nonlinear string, whose source differs between the two rates (the nonlinear-core ADR measures it
-  per key).
+  mode set: C#5-C6's inertia error against the continuous components from 19-59% at 48 kHz to
+  4.9-16% at $K = 2$ and 2.2-7.3% at $K = 3$ (against the 192 kHz reference, itself 1.2-4.1% off
+  there, 18-57%, 3.7-12.6% and 1.0-3.3%; 4.5). A bound on the error's audible effect is the
+  fallback, and comes back to you if that ADR does not take the route. With them, the 1 dB margin
+  of 6.4's test on the nonlinear string, whose source differs between the two rates, and for a
+  sub-stepped key the prediction against its reference at 4 times the design rate (the
+  nonlinear-core ADR measures both per key).
 - A proof of the static anchor's per-mode bound with loss (3.4): it is verified on grids, lossless
   and for loss factors 10⁻⁴ to 1.5, not proven. Until it is, a table with a mode outside that range
   is tested like the other forms (6.2).
@@ -2176,13 +2228,40 @@ as 2ce746d, with no conflict (ctest 350/350; pytest 536 passed, 2 skipped). New 
 | --- | --- | --- | --- | --- |
 | 1 | minor | 4.5's last residual-strain row gave p2's six keys' ranges as the 64 keys' (12.2-15.9 kHz, $EA/T_0$ 210-358, plain ×96-201, resonance ×−58 to ×−136), and 1.2, Q3 and section 10's rows A and C repeated them; "amplified 137-476 times" counted C8, which keeps no component | Confirmed by recomputing p2's formula on the whole key table (p2's six keys reproduce to 1.4·10⁻¹⁵). The 64 keys' top components lie at 8.3-16.0 kHz, $EA/T_0$ 210-476; plain leaves ×44 (C#5) to ×270 (G2), above p2's ×201 on G2, G#2, A2, A#2, B2 and C#3; the resonance anchor ×−23 (C#5) to ×−191 (A2). The 64-key ranges replace the six keys' in 4.5's row, 1.2 (×1.09-270), Q3 and rows A and C; the amplification is 210-476 for the modes that exist; the Craig-Bampton option's plain modes are 210-476 and up to ×270 with the strings' cap, 151-476 and up to ×448 with every mode to 0.45 fs | 1.2, 4.5, Q3, 10 (rows A, C); `review3/out/t1_longitudinal_keys.txt` A |
 | 2 | minor | ADR-0004 4.2 and Q10 still write the board's factor as $1/\cos x_n$, $x_n = \pi f_n/f_s$, which misses $\sigma T/\tanh\sigma T$ with loss; no note amends them, and 7.1's step 2 names no factor | Confirmed (`review2/out/s1_single_mode.txt` A reproduced on a fine grid). ADR-0004's form misses the T2x row's 10⁻⁹ from 44-97 Hz up at loss factor 0.02 (30-193 Hz over 0.01-0.03; the cos($\omega_nT/2$) form from 0.6-2.3 kHz). With issue 8: Q1 amends ADR-0004 4.2 and Q10's answer by notes, "Amended by ADR-0005 Q1", naming the code's factor, $1/\cos x_n$ its lossless limit; a 1.4 row; Q1's title and 1.3's row; 3.3, 6.1 and 7.1 give where the written form fails; Q10 lands with the code's factor whatever Q1's answer, since ADR-0004 4.2 names `warp_compensate_port` as the factor | 1.1, 1.2, 1.3, 1.4, 3.3, 6.1, 7.1, 8.5, Q1; `review3/out/t1_longitudinal_keys.txt` D |
-| 3 | minor | 6.4, the T2x row, 1.2, Q3 and risk 5 named a 192 kHz reference at 44.1 kHz, where every figure was measured against 4 fs, 176.4 kHz | Confirmed (`HI` = 4, 4 and 2 in p2, r4 and s2; s2 B prints 176.4 kHz). The reference is stated as measured: 4 fs (2 fs at 96 kHz), an integer multiple read at the run's own sample instants; $E_\text{pred}$ includes the reference's own ratio, so the rate changes no threshold, and a 192 kHz reference at 44.1 kHz would need a resampled or spectral comparison that was not run. C6's reference error is 4.1% at 192 kHz and 4.9% at 176.4 kHz | 1.2, 6.4, 6.6, Q3, Q7, risk 5; `review3/out/t1_longitudinal_keys.txt` B |
+| 3 | minor | 6.4, the T2x row, 1.2, Q3 and risk 5 named a 192 kHz reference at 44.1 kHz, where every figure was measured against 4 fs, 176.4 kHz | Confirmed (`HI` = 4, 4 and 2 in p2, r4 and s2; s2 B prints 176.4 kHz). The reference is stated as measured: 4 fs (2 fs at 96 kHz), an integer multiple read at the run's own sample instants; $E_\text{pred}$ includes the reference's own ratio, so the rate changes no threshold, and a 192 kHz reference at 44.1 kHz would need a resampled or spectral comparison that was not run. C6's reference error is 4.1% at 192 kHz and 4.9% at 176.4 kHz. Extended in review 4 (12.4, issue 2): the reference is 4 times the rate the modes are designed at, so $4Kf_s$ for modes sub-stepped at $K$ | 1.2, 6.4, 6.6, Q3, Q7, risk 5; `review3/out/t1_longitudinal_keys.txt` B |
 | 4 | minor | The bank bound's spring term, $(\tan u/u - 1)\,\omega C$, can fall below the true bound for a transfer entry with $C_{ij} < 0$; the evidence covered driving points only | Confirmed and measured. The entry form, $\sum_n b_n\,|w_{in}w_{jn}|\,|y_{c,n}| + (\tan u/u - 1)\,\omega\,|C_{ij}|$, checked on all 3828 transfer pairs of the 88 landing points and all 190 of the 20 glue-line elements at 44.1, 48 and 96 kHz: worst ratio 0.897 and 0.924 (the driving points reproduce 0.867 and 0.897). About half the pairs have $C_{ij} < 0$, and with $C_{ij}$ signed the bound fails a correct bank on 5 glue-line pairs at 44.1 kHz, up to 1.99 times | 3.4, 6.2, 6.6, Q7; `review3/out/t2_transfer_bound.txt` |
 | 5 | minor | The header and 8.5 described `milestone/m3` at c86c946, though 4951334 (ADR-0004) and ac776bb had landed before the fix; open question 9 had moved to L3156; the fixer's merge questions were overtaken | Confirmed. `milestone/m3` at ac776bb is merged into the branch (2ce746d), which answers both merge questions, and the ADR describes it so: ADR-0004 as merged in 4951334 (its file 144e7c8's; DESIGN.md L221-L223, L515, L537 and L591), ac776bb's L599 and L642 touching no cited line, every cited line checked on the merged branch; open question 9 at L3156, its answer at L3061-3062 | Header, 1.1, 1.4, 4.7, 7.1, 8, 8.5, Q6 |
 | 6 | minor | Four uses of "exact" or "1.000" without their reference or beyond the evidence; $\omega$, the drive's frequency, written for the mode's in the static gain | Confirmed. Rigid bodies: exact relative to a trapezoidal mass ($u/\tan u$, 0.907 at 8 kHz). The cavity's uniform-pressure mode: exact in compliance, its mobility carrying $\tan u/u$ (1.103 at 8 kHz). The static anchor on heavily damped elements: exact at DC (the felt-like element 0.998 at 1 kHz, 0.981 at 3 kHz), also in 4.7 and Q6. The felt-like element under the bilinear design: 1.000 to 3 kHz, 0.999 at 10 kHz, also in Q6. $\omega_n$ and $\Omega_n$ in 1.2, 3.2 and 3.3's table; ADR-0001 2.2's note defines its $\omega$ | 1.2, 3.2, 3.3, 4.1, 4.6, 4.7, 8.4, 10 (row M), Q6 |
 | 7 | minor | As 5, with section 8's preamble and 12.2's row 4; PROGRESS.md's ADR-0004 entry says "The glue line's in-plane modes wait for its static anchor", which no amendment covered | As 5: "not yet on `milestone/m3`" dropped, L223 and ADR-0004's notes target `milestone/m3`, section 8's lines are the merged branch's, 12.2's row 4 carries a correction. PROGRESS.md's "Waiting for you" (L99-101; from ADR-0004's acceptance, 6d13036) joins 1.4's Q8-records row and 8.5 with ADR-0004's note; its status paragraph (L38-41) reads correctly as it is | Header, 1.4, 8, 8.5, 12.2 |
 | 8 | minor | As 2, with 1.1 leaving out ADR-0004's $x_n = \pi f_n/f_s$ and 7.1 landing Q10 "as ADR-0004 words it"; the acceleration factor had two arguments, ADR-0004's damped $\pi f_d/f_s$ (the code's `sh`) and the notation's undamped $\omega_nT/2$ | As 2. The acceleration factor takes one argument, ADR-0004's: $x_{dn} = \omega_{dn}T/2 = \pi f_{dn}/f_s$, defined in the notation and used in 1.1, 3.3, 4.2, 5.2, L128's resonance bullet and ADR-0001 2.2's note. It differs from $x_n/\sin x_n$ by at most 3.9·10⁻⁵ at loss factor 0.02 (3.9·10⁻³ at 0.2), at the cap | Notation, 1.1, 3.3, 4.2, 5.2, 7.1, 8.2, 8.4; `review3/out/t1_longitudinal_keys.txt` C |
-| 9 | minor | Q3 and risk 5 left the treble's longitudinal error to an audibility bound and did not name the accurate remedy, sub-stepping, which ADR-0002 6.10 already provides | Confirmed: the limit is $(x/\tan x)^2$ at the design rate, and only that rate reduces it. Sub-stepped longitudinal modes, ADR-0002 6.10's components designed at $Kf_s$ with the host's mode set, are named as the accurate route for the nonlinear-core ADR to weigh and measure first: C#5-C6 from 18-57% to 3.7-12.6% at $K = 2$ and 1.0-3.3% at $K = 3$ against the same 192 kHz reference at 48 kHz (21-66%, 4.4-15.0% and 1.2-4.0% at 44.1 kHz). The audibility bound is the fallback, which comes back to you | 1.2, 1.3, 4.5, risk 5, Q3, unresolved; `review3/out/t1_longitudinal_keys.txt` B |
+| 9 | minor | Q3 and risk 5 left the treble's longitudinal error to an audibility bound and did not name the accurate remedy, sub-stepping, which ADR-0002 6.10 already provides | Confirmed: the limit is $(x/\tan x)^2$ at the design rate, and only that rate reduces it. Sub-stepped longitudinal modes, ADR-0002 6.10's components designed at $Kf_s$ with the host's mode set, are named as the accurate route for the nonlinear-core ADR to weigh and measure first: C#5-C6 from 18-57% to 3.7-12.6% at $K = 2$ and 1.0-3.3% at $K = 3$ against the same 192 kHz reference at 48 kHz (21-66%, 4.4-15.0% and 1.2-4.0% at 44.1 kHz). The audibility bound is the fallback, which comes back to you. Completed in review 4 (12.4, issue 1): the same runs against the continuous components, 19-59%, 4.9-16% and 2.2-7.3%, stand beside these, the reference being itself 1.2-4.1% off | 1.2, 1.3, 4.5, risk 5, Q3, unresolved; `review3/out/t1_longitudinal_keys.txt` B |
+
+### 12.4 Review 4 (2026-12-07)
+
+9 issues, all minor. Every one is fixed. Issue 2 takes the review's first option, the reference at
+4 times the rate the longitudinal modes are designed at, with what was measured stated: for modes
+designed at the host's rate that rule is 6.4's measured 4 fs, and for a sub-stepped key the
+nonlinear-core ADR measures the prediction with the margin. A new closed-form check shows the
+host-rate reference degenerate (every $\rho_k$ exactly 1) on all 627 kept components at $K = 4$
+($K = 2$ at 96 kHz), and the design-rate reference finer than the run at every $K$. Issues 1, 3 and
+7 take the review's first form, issue 4 both of its forms; issue 9 also names DESIGN.md L223's
+residual sentence for Q2, the review's option. One change goes beyond the review: with ADR-0001
+named in Q1's title, 1.4, 8.3 and 8.4 no longer list Q3 for ADR-0001's notes and DESIGN.md L123,
+since Q3 adds no words to them (they describe the static anchor Q1 defines; Q6's sentences apart),
+so no title misses them. New evidence in `review4/` (`review4/INDEX.txt`); the rest was checked
+against `review/`, `review2/`, `review3/` and the merged branch.
+
+| # | Severity | Finding | Resolution | Where |
+| --- | --- | --- | --- | --- |
+| 1 | minor | Q3, risk 5, the unresolved list and 1.2 gave the sub-stepping figures only against the 4 fs reference, which at $K = 3$ is about as wrong as the run it checks, so they showed about half the physical error | Confirmed (`review3/out/t1_longitudinal_keys.txt` B: the 192 kHz reference is 1.2-4.1% off on C#5-C6; against it $K = 3$ reads 1.0-3.3%, against the continuous components 2.2-7.3%). Each place now gives the inertia error as 3.7 defines it, against the continuous components, 19-59%, 4.9-16% and 2.2-7.3% at $K$ = 1, 2 and 3 at 48 kHz (23-68%, 5.8-19% and 2.6-8.7% at 44.1 kHz in Q3 and 4.5), with the reference-relative figures beside them and the reference's own 1.2-4.1%; 4.5 adds that from $K = 3$ the reference-relative figure falls below the reference's own error | 1.2, 4.5, risk 5, Q3, unresolved; 12.3 row 9 |
+| 2 | minor | 6.4, the T2x row and Q7 tied the $N_\text{dyn}$ test's reference to the host rate (4 fs, 2 fs at 96 kHz); for modes sub-stepped at $K = 4$ ($K = 2$ at 96 kHz) it runs at their design rate, $\rho_k = 1$ and $E_\text{pred} = -\infty$ dB; for larger $K$ it is coarser than the run | Confirmed and measured (`review4/out/u1_substep_reference.txt` B: every $\rho_k$ exactly 1 on all 627 kept components at $K = 4$ at 44.1 and 48 kHz and at $K = 2$ at 96 kHz, above 1 on all of them from $K = 5$, and $K = 3$ at 96 kHz). The reference is now 4 times the rate the longitudinal modes are designed at (2 times at a 96 kHz host), $4Kf_s$ when sub-stepped, read at the host's sample instants, with $\rho_k$ at the design rate; for unsub-stepped modes that is the measured 4 fs. It stays finer than the run at every $K$: at 48 kHz its own error on C#5-C6 is 1.2-4.1%, 0.31-1.04% and 0.14-0.46% at $K$ = 1, 2 and 3, the run's against it 18-57%, 4.6-15.4% and 2.1-6.9% (u1 A). The prediction for a sub-stepped key is the nonlinear-core ADR's to measure, with the margin | 1.2, 4.5, 6.4, 6.6, Q3, Q7, risk 5, unresolved; 12.3 row 3; `review4/out/u1_substep_reference.txt` |
+| 3 | minor | 3.4 put the t2 citation right after 0.868 and 0.907, which t2 does not hold (they are `review/out/r2_landing_bound.txt` L330-331 and `r3_glueline_bound.txt` L49) | Confirmed. The full-model figures cite r2 and r3; t2's citation sits with the figures t2 holds (0.867 and 0.897 on the landing points, 0.897 and 0.924 on the glue line, the 5 signed-$C_{ij}$ pairs up to 1.99) | 3.4 |
+| 4 | minor | 6.1 gave the two lossless forms' misses at the cap as 8.9·10⁻³ and 8.0·10⁻³, which are their peaks' deviations from the continuous peak, not from the target $\sigma T/\tanh\sigma T$ | Confirmed (`review2/out/s1_single_mode.txt` A, L17: text/g − 1 = +8.66·10⁻³, ADR-0004/g − 1 = +7.76·10⁻³). Now 8.7·10⁻³ and 7.8·10⁻³, with their peak ratios, 1 + 8.9·10⁻³ and 1 + 8.0·10⁻³, against the target's 1 + 2.7·10⁻⁴, as 3.3 gives them | 6.1 |
+| 5 | minor | 8.5's note for ADR-0004's Q8 answer, its "Waiting for you" and PROGRESS.md said "this ADR's design" and "Q2's spring": inside ADR-0004 "Q2" is ADR-0004's own Q2 (Mindlin modes), and in PROGRESS.md both are ambiguous | Confirmed (ADR-0004 L2652, L2998, L3058 and L3106 use "Q2's" for its own Q2). The note now reads "in ADR-0004's design ... ADR-0005 Q2's spring", which reads the same in all three places | 8.5 |
+| 6 | minor | The T2x row wrote the spring term as "(tan u/u - 1) w abs(C_ij)", w being DESIGN.md's letter for a weight, and never defined u | Confirmed (DESIGN.md L122 and L135: w\_pn the weights; omega spelled out at L128, L170 and L196; L393's u is a flow). Now "(tan u/u - 1) omega abs(C_ij)" for the spring's compliance C, with "u = omega T / 2 for a drive at angular frequency omega"; $x_k$ is defined too, at the rate the component is designed at | 6.6 |
+| 7 | minor | 1.1 cited ADR-0002 5.4, L831-833, for words that are its section 10, Q6(c), L1655-1661 | Confirmed. Cited as section 10, Q6(c), L1655-1661, with 5.4's own words as its record of it | 1.1 |
+| 8 | minor | ADR-0004 1.3's table (L294) and 12's table (L2828) write the factor as $1/\cos x_n$ too, and neither 8.5 nor 1.4 accounted for them, as 8.5 does for Q8's restatements | Confirmed (with Q10's proposal, L3211-3215, the only places besides 4.2 that state it). 8.5 and 1.4 now say that 1.3's table, Q10's proposal and 12's table say what 4.2 says, keep their text, and the two notes carry the amendment | 1.4, 8.5 |
+| 9 | minor | Q1's and Q2's titles and 1.3 cells left out approved text they amend, against section 11's rule: ADR-0001's notes and ADR-0002 5.4's anchors sentence for Q1, that sentence for Q2 | Confirmed. Q1's title and 1.3 cell name ADR-0001 (accepted 2026-12-01: notes on its header, 2.2, 2.3, 3.2, 3.3 and question 10) and ADR-0002 5.4's anchors sentence (accepted 2026-12-05); Q2's name that sentence and the residual sentence ADR-0004 put in DESIGN.md L223, and its notes on ADR-0004 3.3 and Q5's answer ("a note" before); Q1's and Q2's proposals list the texts. 1.4's ADR-0001 and DESIGN.md L123 rows, 8.3 and 8.4 now give those texts to Q1, Q6's sentences apart, not to Q3, which adds no words to them; Q6's title and cell name its sentences of the 2.3 note | 1.3, 1.4, 8.3, 8.4, Q1, Q2, Q6 |
 
 ---
 
@@ -2205,16 +2284,16 @@ Paths relative to `artifacts/adr0005/` unless they start with `artifacts/`.
 | 4.2 | `theory/derivation.txt` 5.6, 7.1; `theory/out/p1_single_mode.txt` A; `engine/out/schur.txt` |
 | 4.3 | `theory/out/p4_bending_tails.txt` A-C and `.json`; `theory/derivation.txt` 7.3; `engine/out/static_correction.txt`; `review/out/r5_gate_partials.txt` |
 | 4.4 | `theory/out/p3_inplane.txt` A-D and `.json`; `theory/out/p3b_psd.txt`; `theory/out/p6_summary.txt` 1; `theory/derivation.txt` 7.4, 9.2, 9.4, 10.4 |
-| 4.5 | `theory/out/p2_longitudinal.txt` A-C; `theory/out/p6_summary.txt` 2; `theory/derivation.txt` 4, 10.2; `review/out/r4_longitudinal_ndyn.txt`, `r1_single_mode.txt` D; `review2/out/s2_longitudinal_keys_A.txt`, `_B.txt`, `s3_components.txt`; `review3/out/t1_longitudinal_keys.txt` A, B; `artifacts/physics-roadmap/strings/convergence_dc.txt`; `engine/out/schur.txt`; `engine/migration.txt` 4; ADR-0002 6.2, 6.7, 6.10 |
+| 4.5 | `theory/out/p2_longitudinal.txt` A-C; `theory/out/p6_summary.txt` 2; `theory/derivation.txt` 4, 10.2; `review/out/r4_longitudinal_ndyn.txt`, `r1_single_mode.txt` D; `review2/out/s2_longitudinal_keys_A.txt`, `_B.txt`, `s3_components.txt`; `review3/out/t1_longitudinal_keys.txt` A, B; `review4/out/u1_substep_reference.txt`; `artifacts/physics-roadmap/strings/convergence_dc.txt`; `engine/out/schur.txt`; `engine/migration.txt` 4; ADR-0002 6.2, 6.7, 6.10 |
 | 4.6 | `theory/derivation.txt` 1.3, 7.5 |
 | 4.7 | `theory/out/p1_single_mode.txt` G; `theory/derivation.txt` 7.7; `engine/out/test_mode_anchor.txt` [physical]; `review2/out/s1_single_mode.txt` B |
 | 5.1-5.3 | `engine/code_map.txt`; `engine/out/anchor_core.patch`; `engine/out/test_mode_anchor.txt`; `engine/out/cost.txt` |
 | 5.4 | `theory/derivation.txt` 5.7; `theory/out/p7_plan_time.txt`; ADR-0004 3.3, 6.8, 6.9 (the engine's estimate scales 6.8's $Y_H$ build) |
 | 5.5 | `engine/out/schur.txt`; `engine/builds/v-q9.ctest.log` |
 | 5.6 | `engine/out/cost.txt`; `theory/out/p7_plan_time.txt`; ADR-0004 6.8, 6.9 |
-| 6 | `theory/derivation.txt` 8, 9.3, 9.5, 10; `theory/out/p0_verify.txt`; `theory/out/p2_longitudinal.txt` B, C; `theory/out/p3_inplane.txt` B; `theory/out/p6_summary.txt`; `engine/out/test_mode_anchor.txt`; `engine/migration.txt` 2; `review/out/r1`-`r4`; `review2/out/s1`-`s3`; `review3/out/t1`, `t2` |
+| 6 | `theory/derivation.txt` 8, 9.3, 9.5, 10; `theory/out/p0_verify.txt`; `theory/out/p2_longitudinal.txt` B, C; `theory/out/p3_inplane.txt` B; `theory/out/p6_summary.txt`; `engine/out/test_mode_anchor.txt`; `engine/migration.txt` 2; `review/out/r1`-`r4`; `review2/out/s1`-`s3`; `review3/out/t1`, `t2`; `review4/out/u1_substep_reference.txt` |
 | 7 | `engine/migration.txt`; `engine/out/variants.txt`; `engine/builds/*.ctest.log`; `engine/out/anchor_core.patch`, `anchor_tests.patch`; `bench/bench_board.cpp` and PROGRESS.md on the merged branch (no `bench/baseline.json`) |
 | 8 | `engine/text_changes.txt`; DESIGN.md, ADR-0001 to ADR-0004 and PROGRESS.md on the merged branch (`milestone/m3` at ac776bb, merged as 2ce746d; ADR-0004 as merged in 4951334, its file 144e7c8's) |
 | 9 | the sections each risk names; `engine/migration.txt` 4; `theory/derivation.txt` 1.3, 9.2 |
 | 10 | the sections each row names |
-| 12 | `review/INDEX.txt`, `review2/INDEX.txt`, `review3/INDEX.txt` and the files each row names; the reviews' issues as relayed by the workflow (no file) |
+| 12 | `review/INDEX.txt`, `review2/INDEX.txt`, `review3/INDEX.txt`, `review4/INDEX.txt` and the files each row names; the reviews' issues as relayed by the workflow (no file) |
