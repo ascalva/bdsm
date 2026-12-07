@@ -6,8 +6,10 @@
   Updated on 2026-12-07: your answers to Q1-Q11 are recorded in section 13, with the accuracy
   gate you set for every Level-1 change (2.1); the physics roadmap's requirements on the
   parallel design are section 15, with one new question, Q12; and where the full modal board
-  changes this ADR's picture, short statements with numbers point to ADR-0004. What remains:
-  Q12 only. Answering it accepts the ADR. Nothing here is built.
+  changes this ADR's picture, short statements with numbers point to ADR-0004. Then a joint
+  review of this ADR, ADR-0004 and the physics roadmap found 16 issues here (3 major, 13
+  minor); all are fixed (section 14). What remains: Q12 only. Answering it accepts the ADR.
+  Nothing here is built.
 - Date: 2026-12-06; updated 2026-12-07
 - Scope: what "exact" means for results across thread counts and SIMD paths; the measured
   starting point and serial fraction; the exact parallel formulation of the per-sample loop
@@ -54,14 +56,19 @@
   ADR-0002's answer table. `core/` and `bench/` are byte-identical in the measured merge,
   d86da9d and 0306050, so "today" below means that code. At bd14aaf, fc9d172 merged the
   dampers' cleanup: the same bits (192 of 192 and 120 of 120 strict digests equal to
-  d86da9d's), with the typical scene 1-2% faster (21.56 / 22.03 µs against d86da9d's 21.99 /
-  22.58, 10 interleaved rounds at load 3.5-4.3) and the other benchmarks the same within the
-  noise (PROGRESS.md). Every DESIGN.md line cited here was checked at bd14aaf, where DESIGN.md
-  is 0306050's: none moved; L465 and L529 now count 18.3k string modes (they said 12k), and
-  L223-L224 carry the full board (decided 2026-12-06), whose design is ADR-0004's.
-  ADR-0002's step A6 (top-octave sub-stepping) is built on `m3/substep` (6358b7c, from
-  2400ccf, before the dampers' speedup) and waits for your review; its numbers below are from
-  its PROGRESS.md entry on that branch.
+  d86da9d's), with the typical scene about 2% faster (2.0% in the minimum, 2.4% in the median:
+  21.56 / 22.03 µs against d86da9d's 21.99 / 22.58, 10 interleaved rounds at load 3.5-4.3) and
+  the other benchmarks the same within the noise (PROGRESS.md). Every DESIGN.md line cited here
+  was checked at bd14aaf, where DESIGN.md is 0306050's: none moved; L465 and L529 now count
+  18.3k string modes (they said 12k), and L223-L224 carry the full board (decided 2026-12-06),
+  whose design is ADR-0004's. ADR-0002's step A6 (top-octave sub-stepping) is built on
+  `m3/substep` (from 2400ccf, before the dampers' speedup), with its review's and its
+  verification's fixes, and waits for your review; its numbers below are from that branch's
+  PROGRESS.md at 2401d3d. Its benchmark of a top-octave chord, `BM_TopChordFF`, first reported
+  the mean over a run's strike blocks under the label "worst block"; since 6766919 it reports
+  the slowest block beside the mean, and the review fixes made the float strike windows 8-55%
+  dearer. This ADR's first update quoted the old means (58, 88 and 111% of the period for 5,
+  8 and 10 keys, at 6358b7c) as worst blocks; 3.4 now gives both.
 - Evidence: in `artifacts/m3-parallel/` (gitignored, so local to the machine that ran it),
   cited by subfolder: five studies, `profile/` (where the time goes, the serial fraction,
   Amdahl), `threads/` (a parallel prototype of today's cluster step, synchronization and
@@ -79,11 +86,11 @@
   their closed-loop checks; its last independent check, `full-board/check4/FINAL_CHECK.json`,
   left 4 minor issues, none about a number used here) and `artifacts/physics-roadmap/` (the
   roadmap of section 15; its last check, `review-adversarial-r4/FINAL_CHECK.json`, left 1
-  major and 8 minor issues, mostly its cost tables against the full board's evidence; where
-  they change a size used here, section 15 uses the check's corrected figure from
-  `review-adversarial-r4/r4_checks.txt`). Every number is measured (where and how is
-  stated), derived in the text, or labelled an estimate. No prototype changed `milestone/m3`:
-  each ran in a scratch copy.
+  major and 8 minor issues, mostly its cost tables against the full board's evidence, which
+  the roadmap's revision 5 answered; section 15 takes its sizes from that revision, its 8.8
+  and 8.9, computed in `artifacts/physics-roadmap/fix-r4/i1_scenes.txt`). Every number is
+  measured (where and how is stated), derived in the text, or labelled an estimate. No
+  prototype changed `milestone/m3`: each ran in a scratch copy.
 - Machine: the M2 Pro of PROGRESS.md: 8 performance cores in two clusters of 4 (cpu4-7 and
   cpu8-11, 16 MB of L2 per cluster), 4 efficiency cores (cpu0-3), 128-byte cache lines,
   macOS 27.0.1, Apple clang 21, `-O3 -DNDEBUG -ffp-contract=off`. At 48 kHz a sample is
@@ -122,8 +129,9 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
 - **When.** The parallel and SIMD foundation is built in M3, before the 88-key builder
   (A5), not retrofitted at M11 onto a finished piano. Section 3 says why: today's typical
   scene alone fills 106-108% of a core, an ff chord with every hammer in the solver's loops
-  reaches 848% in its worst block, and five top-octave keys struck ff at their sub-stepped
-  rate (A6) take 58% of a block with nothing else playing.
+  reaches 848% in its worst block, and eight top-octave keys struck ff at their sub-stepped
+  rate (A6) take 114% of the period in their worst block (107% on average) with nothing else
+  playing.
 - **From the math up.** The parallel structure comes from the equations. Per sample, the
   cluster is an arrowhead system: each string touches the rest of the instrument only
   through its host row, and ADR-0001 3.4's elimination is already the Schur complement onto
@@ -159,9 +167,11 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   every thread count including one, and comes first.
 - **Top-octave sub-stepping is built (A6, `m3/substep`).** It selects 48 keys at 48 kHz
   (G2-C8, mostly $K = 2$); each contact sample runs up to 4 passes, each ending in a serial
-  host re-solve. Single-threaded, the worst block of 5, 8 and 10 top keys struck ff takes 58,
-  88 and 111% of the period with nothing else playing (3.4). This ADR asks to review and merge
-  it before the parallel step is written (Q2), and gives its passes a parallel form (4.6).
+  host re-solve. Single-threaded, with nothing else playing, a block in which 5, 8 or 10 top
+  keys are struck ff takes 74, 114 and 144% of the period in the worst block and 69, 107 and
+  135% on average (3.4; `m3/substep` at 2401d3d): from eight keys on, such a block is over the
+  period. This ADR asks to review and merge it before the parallel step is written (Q2), and
+  gives its passes a parallel form (4.6).
 - **The full modal board (decided 2026-12-06; designed in ADR-0004).** Every board mode up to
   0.45 fs replaces today's 227-mode bank, its 32 high-band elements and the FDN: 3,433 modes
   at 48 kHz on the stand-in's Kirchhoff count, more with the plate theory and ports ADR-0004
@@ -173,13 +183,18 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   (29% of the period), its two mics (8.3-13.8 µs) trailing on another participant; with the
   strings' memory traffic it adds 7.1 µs at 4. Level-1 forms that may follow L0 under the
   accuracy gate, if ADR-0004 allows their kind: A 5.0 µs and B 4.4 µs at 4, mics included,
-  adding 5.1 and 4.6 µs. Estimated scenes at 4 participants (3.5's S2 model): typical
-  13.4-17.1 µs with L0 (64-82%; A or B 52-73%), the 8-key ff chord's contact samples
-  26.3-30.4 µs (126-146%; A or B 104-127%). So ff chords do not fit yet, and the contact
-  solve's speedups (4.5) are M3 work. With per-string ports (pending in ADR-0004) no M3 scene
-  fits: the typical scene takes about 2.9-3.6 periods with the Level-1 forms, more with L0.
-  Under open question 22 such scenes render offline while the optimization work continues
-  (3.2, 4.3, 8, 10).
+  adding 5.1 and 4.6 µs. Estimated scenes at 4 participants (3.5's S2 model): the typical
+  scene, which has no hammers and no output path, 13.4-17.1 µs with L0 (64-82%; A or B
+  52-73%); with idle hammers and the output path, the closer estimate of typical playing,
+  17.1-21.2 µs with L0 (82-102%; A or B 60-82%); the 8-key ff chord's contact samples
+  26.3-30.4 µs (126-146%; A or B 104-127%). So ff chords do not fit yet, typical playing with
+  L0 fits only toward the low end of S2's range, and the contact solve's speedups (4.5) are M3
+  work. With per-string ports (pending in ADR-0004) no M3 scene fits: the typical scene takes
+  about 5.9-6.1 periods with L0 (an estimate) and 2.9-3.5 with the Level-1 forms (A, B' or O,
+  the host solve at its p50), and over every configuration of ADR-0004's pending proposals,
+  from the typical scene to the ff chord's contact samples, 5.9-23.6 periods with L0 and
+  2.9-15.3 with the Level-1 forms. Under open question 22 such scenes render offline while the
+  optimization work continues (3.2, 4.3, 8, 10).
 - **Threads (measured on prototypes and emulations).** Partitioning the strings by host row,
   with each row's sums kept whole in string order, gives results bit-identical to today's
   serial step for every thread count and every row-to-thread assignment. Verified so far:
@@ -210,11 +225,12 @@ from the port contract's identities, Q7's kind (Level 1). "Qn" is question n of 
   lists 13 requirements: one bank split both exact ways; host rows as a plan quantity (468
   with per-string ports, 702 from M8); items that span rows; per-string and mode-range items;
   a variable number of passes per sample; job kinds beyond the per-sample step (trailing
-  output units, multi-block and multi-tick units with a protocol that never stalls the audio
-  thread); per-participant working sets from 1.4 to about 58 MB; FFT and correlation kernels;
-  audits; sleep; internal rates; scaling past one 4-core cluster; and offline runs with the
-  same bits. Q12 proposes shaping the executor, its job kinds and its layouts for all of them
-  now, and building only what M3 needs.
+  output units; multi-tick and multi-block units under a protocol in which the audio thread
+  never waits for a worker; tick jobs under 5.2's claims); per-sample working sets of 1.4 to
+  about 58 MB (67 MB with M10's in-plane modes, roadmap 8.6), each participant holding its
+  share; FFT and correlation kernels; audits; sleep; internal rates; scaling past one 4-core
+  cluster; and offline runs with the same bits. Q12 proposes shaping the executor, its job
+  kinds and its layouts for all of them now, and building only what M3 needs.
 - **Your answers (2026-12-07).** Q1-Q11 are answered (section 13). Level 0 is the default.
   A Level-1 change lands one at a time, in the serial step too, and only after the accuracy
   gate shows it at least as accurate as the computation it replaces, against a
@@ -261,7 +277,7 @@ ADR" means it needs no answer of its own and is settled when the ADR is accepted
 
 | Text | Amendment | Section |
 | --- | --- | --- |
-| DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results; the kit sentence leaves L546 (kit threading is decided in M7 under this ADR's standard; L146's cross-cluster rule is untouched). With Q12, a large bank is split by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it | 9.4, Q2, Q12 |
+| DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results, and a large bank by ranges of its modes and of its ports (the full board's L0, M3 work whatever Q12's answer, 4.4 item 3); the kit sentence leaves L546 (kit threading is decided in M7 under this ADR's standard; L146's cross-cluster rule is untouched). With Q12, one string's work is split by ranges of its modes where it needs it | 9.4, Q2, Q12 |
 | DESIGN.md L541, L542; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block | 5.8, Q3 |
 | DESIGN.md L525, L545 | Determinism for any thread count and block size, "platform" defined; flush-to-zero on every thread that runs audio work | 2.6, 9.4 |
 | DESIGN.md L544 | The SIMD layer in M3, compile-time backends, pm::fmadd's fusing rule | 6.2, 9.4 |
@@ -337,12 +353,28 @@ reference. A change that fails does not land and comes back to you with its numb
 
 | Part | Rule |
 | --- | --- |
-| Reference | The Level-0 step on the same plan and inputs in higher precision: the double build for float results; for double results a test build in double-double arithmetic, or with compensated sums in the reductions the change re-associates (7.3). Iterations keep their stopping rules, so the reference measures the rounding, not the solvers' tolerances |
+| Reference | The Level-0 step on the same plan and inputs in higher precision: the double build for float results; for double results a test build in double-double arithmetic. A change that only re-associates sums may use instead the reference step with compensated sums in the reductions it re-associates; a change that takes a quantity from an identity instead of a sum (S3's row identity; ADR-0004's B, B' and O) uses the double-double build (7.3). Iterations keep their stopping rules, in the reference as in the builds it judges (below) |
 | Scenes | Every scene that exercises the change, contact scenes included: for this ADR's options at least the 8-key chord with dampers and detuned strings and the top ten keys struck ff (2.1's table), plus T21's scenes that run the changed code; for the board's forms also ADR-0004's closed-loop scenes |
-| Quantities | The outputs, the board's end flows, the contact forces and the final state (values of what 7.3 hashes), and T3's energy balance |
-| Measure | Per scene and quantity, the largest and the RMS difference from the reference over the run, for the replaced computation and for the change |
-| Pass | For every scene and quantity, the change's largest and RMS differences are no larger than the replaced computation's |
+| Quantities | The outputs, the board's end flows, the contact forces and the final state (values of what 7.3 hashes), and T3's energy balance; a change may add quantities of its own (ADR-0004 5.3 adds the board's), never drop these |
+| Measure | Per scene and quantity, the largest and the RMS difference from the reference over the run, for the replaced computation and for the change; for T3's balance, the largest and the RMS per-sample residual of each |
+| Pass | For every scene and quantity, the change's largest and RMS differences are no larger than the replaced computation's, over the samples the iteration rule below names; and the change has no more counted Newton failures or fallbacks than the replaced computation |
 | Then | The change is made in the serial step too, lands alone, and re-baselines the golden digests once, in a commit that gives the gate's numbers |
+
+**Iterations.** The joint Newton stops on its $10^{-9}$ and A6's runs on their acceptance
+($10^{-12}$ and $10^{-9}$), in the reference as in the builds it judges. A change at rounding
+level can therefore move an iteration count or a branch (a backtracking step, a fallback), and
+the forces on that sample then move anywhere within the tolerance: in the table above, Q10's
+step added 50 and 127 Newton iterations and moved the forces by up to $5.9\cdot10^{-11}$
+relative, a tolerance-sized amount. On such a sample the difference from the reference is the
+stopping rule's, not the rounding's, for the change and for the replaced computation alike,
+and every later sample carries it. So on contact scenes the gate reports separately, for both
+computations, the samples whose iteration count or branch differs from the reference's (their
+number, the first one, and the largest differences there), and it judges the rounding where
+rounding is what differs: over the run up to the first such sample in either computation, and
+after it on samples restarted from the reference's state at their start (rounded to each
+build's precision; P1's harness, 7.3) whose counts and branches then match the reference's in
+both, each compared one sample on. Iteration counts are reported, not judged; counted Newton
+failures and fallbacks are judged by the pass rule above.
 
 The gate covers every Level-1 change in the engine: this ADR's options (Q7, Q8, Q10), the
 x86 builds whose fusing Q9 changes, and the full board's Level-1 forms if ADR-0004 allows
@@ -499,7 +531,8 @@ newlib's, and CI only compiles it. Q9 asks whether to change the x86 rule.
   samples at the host rate (`apply-review/src/level1.cpp`; A6 is not in that tree).
 - **BM_TopChordFF** (A6, on `m3/substep`): the $n$ top keys struck ff at the start of a
   128-sample block, sub-stepped at their selected $K$, on the stand-in board with its
-  high-band elements (`KeyChord`, no FDN, no other keys).
+  high-band elements (`KeyChord`, no FDN, no other keys). It reports the mean over a run's
+  strike blocks and, since 6766919, the slowest of them.
 - **full board** (ADR-0004's studies, `full-board/`; added 2026-12-07): the stand-in's modes
   up to 0.45 fs (3,433 at 48 kHz, Kirchhoff count) on today's 32 rows, with the high-band
   elements and the FDN off. Measured: the board alone on the threads study's pool at 1-8
@@ -544,10 +577,13 @@ Phase probes in a scratch copy of `Cluster::step` (the counter `CNTVCT_EL0` afte
 - The 114 short two-port treble strings hold 5% of the modes and cost 2.0 µs, 9% of the
   step: about 18 ns per string per sample.
 
-**With the full board (ADR-0004; added 2026-12-07).** The two board rows of the table (0.67
-and 1.44 µs: 227 modes and 32 elements) become one fused pass over 3,433 modes, and the
-output path's line (0.72-0.78 µs) becomes the two mics' serial double chains over every mode
-(`TwoAxisBridge::radiate`). Measured at 48 kHz on 32 rows, µs per sample:
+**With the full board (ADR-0004; added 2026-12-07).** The two board rows of the table become
+one fused pass over 3,433 modes. In the typical scene they are 0.67 and 1.44 µs for its
+300-mode board, which has no elements (`BM_DamperTypical`'s scene, 3.1); the wired and proxy
+scenes carry the 227-mode stand-in with its 32 elements (0.58 and 1.19 µs in the wired scene;
+the proxy's rows include its hammers). The output path's line (0.72-0.78 µs) becomes the two
+mics' serial double chains over every mode (`TwoAxisBridge::radiate`). Measured at 48 kHz on
+32 rows, µs per sample:
 
 | | Single-threaded (min / median) | 4 participants (min / median) | With the strings' traffic, added at 4 |
 | --- | --- | --- | --- |
@@ -573,9 +609,10 @@ scene with the full board, estimated by ADR-0004 from these: 34.8 µs single-thr
   reaction), the host elimination (it needs every row's $R_{0,H}$), the solver-port loops of
   the live set, the contact solve, the per-key catch, and on A6's contact samples each pass's
   host re-solve. With the full board the board leaves this list: L0 splits it into items
-  (4.4 item 3), and what stays on the path is its second completion count, or a Level-1
-  form's fold (0.55-0.8 µs single-threaded at 3,433 modes and 32 rows,
-  `full-board/study/out/cost/prof_48000.txt`).
+  (4.4 item 3), and what stays on the path is L0's second completion count (one
+  synchronization, 0.1-0.15 µs within a cluster, plus the imbalance of its port-range phase),
+  or a Level-1 form's fold (0.55-0.8 µs single-threaded at 3,433 modes and 32 rows: the first
+  draft's B 546-555 ns, A 705-808 ns; `full-board/study/out/cost/prof_48000.txt`).
 - **Serial at ticks:** the control-rate updates. A pedal event costs 23.9 µs at one tick
   (`BM_DamperRelease`, `profile/bench_control_rate.txt`, load 14-16); during a damper ramp
   (30-100 ms) the host updates commit at every tick, about 0.75 µs per sample, all serial.
@@ -620,25 +657,38 @@ scene with the full board, estimated by ADR-0004 from these: 34.8 µs single-thr
   is serial, so threads cannot fix it (at most 1.1×). With 23 contacts the worst block runs
   at 35.7-38.0 µs per sample (171-182%), about 38-40 µs with the idle tails: single-threaded,
   an 8-key ff chord still misses its deadline.
-- **Top-octave sub-stepping (A6, measured on `m3/substep`).** 48 keys sub-stepped at 48 kHz
-  (G2-C8; $K = 2$ for most, 3-5 for D7-C8). A sub-stepped key's contact step runs passes: a
-  run of each live (or possibly closing) key's $K$ sub-steps, then a host re-solve with the
-  runs' forces frozen (host-rate contacts re-solved by their joint Newton), at most 4 runs,
-  2.0-2.6 per contact step. A can-close predicate is evaluated at every host solve: without
-  contact force each mode's energy is non-increasing, so a string's modal flow at port $i$
-  stays within $W_i\big(\sqrt{2E} + \sqrt{\sum m c^2}\,|\hat v - \hat v_\text{prev}|\big)$,
-  and a contact whose compression plus $T$ times its rate bound stays below zero cannot
-  close. An ff strike of a sub-stepped C7 costs 77 µs more at $K = 2$ and 157 µs more at
-  $K = 4$. `BM_TopChordFF`'s worst 128-sample block, single-threaded:
+- **Top-octave sub-stepping (A6, measured on `m3/substep`; its PROGRESS.md at 2401d3d).**
+  48 keys sub-stepped at 48 kHz (G2-C8; $K = 2$ for most, 3-5 for D7-C8). A sub-stepped key's
+  contact step runs passes: a run of each live (or possibly closing) key's $K$ sub-steps, then
+  a host re-solve with the runs' forces frozen (host-rate contacts re-solved by their joint
+  Newton), at most 4 runs, 2.0-3.4 per contact step over the branch's test and benchmark
+  scenes. A can-close predicate is evaluated at every host solve: without contact force each
+  mode's energy is non-increasing, so a string's modal flow at port $i$ stays within
+  $W_i\big(\sqrt{2E} + \sqrt{\sum m c^2}\,|\hat v - \hat v_\text{prev}|\big)$, and a contact
+  whose compression plus $T$ times its rate bound stays below zero cannot close. In A6's first
+  measurement an ff strike of a sub-stepped C7 cost 77 µs more than at the host rate at
+  $K = 2$ and 157 µs more at $K = 4$; the review fixes then made the float strike windows
+  (the strike plus 192 samples) 8-55% dearer: 249 and 385 µs at $K$ = 2 and 4, medians.
+  `BM_TopChordFF`'s strike block,
+  single-threaded (6766919's measurement: Release, 5 interleaved rounds at load 4.0-8.8; the
+  mean over a run's strike blocks, and the median over the rounds of each round's slowest
+  block, wall-clock):
 
-  | Top keys struck ff | Host rate | Selected $K$ | Share of the block |
+  | Top keys struck ff | Mean block | Worst block | Share of the period: mean / worst |
   | --- | --- | --- | --- |
-  | 0 (idle) | 216 µs | 207 µs | 8% |
-  | 1 | 254 µs | 416 µs | 16% |
-  | 3 | 412 µs | 992 µs | 37% |
-  | 5 | 624 µs | 1535 µs | 58% |
-  | 8 | 1128 µs | 2334 µs | 88% |
-  | 10 | 1523 µs | 2969 µs | 111% |
+  | 1 | 459.0 µs | 551 µs | 17% / 21% |
+  | 3 | 1167.8 µs | 1265 µs | 44% / 47% |
+  | 5 | 1833.9 µs | 1978 µs | 69% / 74% |
+  | 8 | 2855.6 µs | 3039 µs | 107% / 114% |
+  | 10 | 3593.0 µs | 3838 µs | 135% / 144% |
+
+  With no key struck the block takes about 206 µs (8%). The slowest block is 5-18% above the
+  mean (the first strike on still strings, or a strike with more runs). These figures are the
+  branch as built: float's contact tolerance is its option B, one of three in A6's open item
+  1, which comes back to you with that review. Option C, which the branch's PROGRESS.md
+  recommends, measured within 5% of B in the worst block; option A, which accepts residuals
+  far above ADR-0001 5.4's tolerance, 16% below it. As built (and with C), from eight keys on
+  such a block is over the period on one core with nothing else playing.
 
   That scene has no other strings; in the full piano it adds to everything else. A sub-stepped
   group refuses a string with a dashpot port, and the 48 kHz selection includes damped keys
@@ -1187,7 +1237,9 @@ A6 (on `m3/substep`, waiting for your review) adds sub-stepped string slots to `
 rows), a `SubstepGroup` per key whose fast side is a cluster of its own at $K f_s$, and the
 pass structure of 3.4. It touches `Cluster::step`, which P3 rewrites, so it is reviewed and
 merged first (Q2): it was built from 2400ccf, before the dampers' speedup, and merging it
-after P3 would mean a hard merge of 3399 lines.
+after P3 would mean a hard merge of 5178 inserted lines in 28 files (`git diff --shortstat
+2400ccf m3/substep` at 2401d3d; 3399 at 6358b7c, before its review's and verification's
+fixes).
 
 - **Idle** (the can-close predicate holds): a sub-stepped key's strings are ordinary strings
   with the collapsed $A_n^K$ map, computed by their row owners. Level 0.
@@ -1200,8 +1252,9 @@ after P3 would mean a hard merge of 3399 lines.
   keys in contact sample by sample (all on the solver for one key; spread for several).
 - **Cost on the critical path:** per pass one synchronization and one host re-solve with its
   joint Newton; the runs divide among the participants. `BM_TopChordFF`'s single-threaded
-  worst blocks (3.4: 58% at 5 keys, 88% at 8, 111% at 10) are measured on the parallel step at
-  P4; T21 includes those scenes.
+  worst blocks (3.4: 74% of the period at 5 keys, 114% at 8, 144% at 10; 69, 107 and 135% on
+  average over the strike blocks) are measured on the parallel step at P4; T21 includes those
+  scenes.
 - **The can-close predicate** of A6 is the one P2 uses (4.4).
 - Open from A6, needed by A5: dampers on sub-stepped keys (a group refuses a dashpot port).
 
@@ -1286,9 +1339,9 @@ Both are Level 1 at best and cost more work than the synchronizations they save
 The core describes parallel work; the front ends own the threads.
 
 - **Core** (`core/`): the executor interface, a serial executor, the job functions and their
-  synchronization on `std::atomic<uint32_t>` (as `spsc_queue.hpp` already uses), templated on
-  a wait policy (5.3). The core itself provides only the pure-spin policy: no threads, no
-  atomic wait or notify, no OS clocks, no system calls, no allocation.
+  synchronization on `std::atomic<uint32_t>`, templated on a wait policy (5.3). The core
+  itself provides only the pure-spin policy: no threads, no atomic wait or notify, no OS
+  clocks, no system calls, no allocation.
 - **Plugin** (`plugin/common/worker_pool`): real-time workers per platform (5.6).
 - **pmrender and pmcore** (`bindings/`): a non-real-time pool with the same job code and a
   spin-then-park wait policy.
@@ -1580,8 +1633,9 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   jobs, with the bits a live run would give, while the optimization work continues; the
   plugin's offline bounce gives the same bits. By section 10's estimates that covers, today,
   passages with ff chords on the full board (their contact samples need 126-146% of the
-  period at 4 participants with L0) and, if ADR-0004's per-string ports are approved, every
-  M3 scene. So pmrender runs every job kind with no real-time cap, tick work that takes longer
+  period at 4 participants with L0), typical playing with L0 toward the high end of S2's range
+  (82-102%) and, if ADR-0004's per-string ports are approved, every M3 scene. So pmrender
+  runs every job kind with no real-time cap, tick work that takes longer
   than its tick included (section 15, requirements 2, 6 and 13). Offline is where such a
   scene runs while the work goes on, not where it stops: the live parts are built for real
   time.
@@ -1595,8 +1649,8 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   With no deadline, pmrender may use more than one cluster where a scene gains from it
   (requirement 12; the per-string board measured fastest at 8 participants, section 15); the
   bits do not depend on the count. Single-threaded the full board's typical scene runs at
-  about 1.6-2.1 times real time on 32 rows (3.2) and about 12-13 times with per-string ports
-  (ADR-0004's estimate).
+  about 1.6-2.1 times real time on 32 rows (3.2); with per-string ports at about 22 times with
+  L0 and 12-13 times with A or O (estimates from measured parts, ADR-0004 1.4 and 6.10).
 - **pmcore:** one thread by default; `threads=` opts in. Pool threads never touch Python;
   `pmcore` already releases the GIL around `render`. A `pthread_atfork` child handler marks
   the pool dead, so a forked child (multiprocessing) renders serially instead of waiting on
@@ -1862,10 +1916,13 @@ what the Level-1 forms' kernels moved on 4 participants (B' 144 GB/s, A 121;
   build of the same step, which the double preset already builds. For double results it is a
   test-only build of the reference step in double-double arithmetic (an in-house type in the
   test tree, no new dependency), or, for a change that only re-associates sums, the reference
-  step with compensated sums in the reductions of 2.2 that the change touches; each gate's
-  result says which. P1 builds the harness that runs a change and the computation it replaces
-  against the reference on the same scenes and reports the largest and RMS differences per
-  quantity; the double-double build is ready before the first Level-1 step lands.
+  step with compensated sums in the reductions of 2.2 that the change touches; a change that
+  takes a quantity from an identity uses the double-double build. Each gate's result says
+  which. P1 builds the harness that runs a change and the computation it replaces against the
+  reference on the same scenes, reports the largest and RMS differences per quantity, counts
+  each computation's iteration counts, branches, Newton failures and fallbacks against the
+  reference's, and can restart both from the reference's state at any sample (2.1's
+  iteration rule); the double-double build is ready before the first Level-1 step lands.
 - **T3 and T4** run under the parallel executor at several thread counts with identical
   audits and digests, with jobs of several samples, so S2's overlap across samples is
   exercised; T4's external efforts go through the per-sample input buffer (4.8).
@@ -1884,7 +1941,7 @@ what the Level-1 forms' kernels moved on 4 participants (B' 144 GB/s, A 121;
 | Test | Requirement |
 | --- | --- |
 | T21 thread-count invariance (proposed DESIGN.md test) | A list of scenes that each piano step extends: typical, wired, the piano proxy, the ff chord, the review's detuned scenes, `BM_TopChordFF`'s chords (A6, from the start), sleep transitions (A4), restrikes of caught hammers (A5), pedal ramps, host updates, external efforts in multi-sample jobs, the full board's scenes once it lands (ADR-0004: `BridgeKey` with contacts and rows at zero effort, the wired cluster, its items in every partition); 1, 2, 3, 4, 6 and 8 participants (real threads up to the runner's core count, the interleaving executor above it); random row assignments, changed at random ticks; float and double: every output, the final state and, per sample, a hash of the double intermediates bit-identical to the reference of 7.3 |
-| Accuracy gate (each Level-1 change) | 2.1's rule against 7.3's references, on the scenes that exercise the change, contact scenes included: for every scene and quantity (outputs, the board's end flows, contact forces, final state, T3's balance) the change's largest and RMS differences from the reference are no larger than the replaced computation's. Run once before the change lands, in the commit that re-baselines the digests; a failure stops the change and goes back to you |
+| Accuracy gate (each Level-1 change) | 2.1's rule against 7.3's references, on the scenes that exercise the change, contact scenes included: for every scene and quantity (outputs, the board's end flows, contact forces, final state, T3's balance, and any the change adds) the change's largest and RMS differences from the reference are no larger than the replaced computation's, over the samples 2.1's iteration rule names, with no more counted Newton failures or fallbacks; samples whose iteration counts or branches differ from the reference's are reported apart. Run once before the change lands, in the commit that re-baselines the digests; a failure stops the change and goes back to you |
 | P2 on/off | The amended active lists against the full loops, with restrikes of ringing, detuned keys and catches: bit-identical, signed zeros included |
 | Elastic participation | The test pool delays, drops and re-orders participants, stops one mid-block (it returns at the next block), lets a late worker arrive mid-sample (it joins at the next sample barrier) and runs a host-pool emulation that serializes participants: identical results, no deadlock |
 | Deterministic interleaving | Participants as threads that run one at a time, handing a token at every synchronization point in an order drawn from a seed: every adversarial order reachable on a 2-vCPU runner, with the same job code |
@@ -2033,10 +2090,11 @@ until the scene fits. Nothing in the model is simplified to fit.
   where the VST3's private interval places the workers relative to Live's audio thread (5.6);
   a dense set with several CPU-heavy tracks and 2-4 PM instances, threads Off against Auto,
   recording Live's CPU meter and dropouts; Live's CPU meter against the benchmarks. Under
-  open question 22, the passages that A8 finds over the period (with the full board, ff
-  chords by section 10's estimates) are checked offline instead, in pmrender and as Live's
-  offline bounce, which must null against each other, and are reported with their shortfall
-  until the optimization work brings them under the period.
+  open question 22, the passages that A8 finds over the period (with the full board, by
+  section 10's estimates, ff chords, and typical playing with L0 toward the high end of S2's
+  range; with ADR-0004's per-string ports, every M3 scene) are checked offline instead, in
+  pmrender and as Live's offline bounce, which must null against each other, and are
+  reported with their shortfall until the optimization work brings them under the period.
 
 ### 9.3 What stays in M11
 
@@ -2053,8 +2111,10 @@ M11: it continues in the milestones between (open question 22).
 
 On 2026-12-07 you approved the texts that Q2 (L546, L590, L598, with T21 in M3's definition
 of done), Q3 (L541, L542) and Q4 (L529-537) name; the rest are settled when the ADR is
-accepted. All go into DESIGN.md in one commit at acceptance, with Q12's clause in L546 if you
-accept Q12. The lines are those of DESIGN.md at bd14aaf (the same as at 0306050).
+accepted. All go into DESIGN.md in one commit at acceptance. L546 gains one clause beyond the
+text Q2 approved, on large banks: the decided full board needs it in M3 whatever Q12's answer
+(4.4 item 3), so it is settled with the ADR; Q12's own clause, on one string's modes, goes in
+only if you accept Q12. The lines are those of DESIGN.md at bd14aaf (the same as at 0306050).
 
 | Line | Today | Proposed |
 | --- | --- | --- |
@@ -2065,7 +2125,7 @@ accept Q12. The lines are those of DESIGN.md at bd14aaf (the same as at 0306050)
 | L542 | "Mark process functions `[[clang::nonblocking]]`; CI runs RealtimeSanitizer." | adds: "and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread." |
 | L544 | SIMD layer with scalar, NEON and AVX2 backends | adds: "chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003)." |
 | L545 | "Flush denormals to zero on every platform (MXCSR, FPCR, FPSCR)." | "... on every platform and on every thread that runs audio work: participants load the audio thread's control register at each job and restore their own at its end." |
-| L546 | "Threading: the piano runs single-threaded, because its coupling is per sample. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes." | "Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread." (Q2; the kit's threading is decided in M7 under ADR-0003's standard, and L146's rule for cross-cluster terms is unchanged). With Q12, "The work is partitioned by host rows" reads "The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it" |
+| L546 | "Threading: the piano runs single-threaded, because its coupling is per sample. The kit may split drums across threads with the kit air lagged one block, only while the energy audit passes." | "Threading: a cluster may run its per-sample step on several threads of a pool owned by the plugin or the renderer. The work is partitioned by host rows, every cross-string sum runs whole on one thread in plan order, and the threads synchronize within each sample, so the coupling stays per sample with no delay and the output is bit-identical for any thread count, one included (ADR-0003). The Cortex-M7 build runs one thread." (Q2; the kit's threading is decided in M7 under ADR-0003's standard, and L146's rule for cross-cluster terms is unchanged). At acceptance "The work is partitioned by host rows" reads "The work is partitioned by host rows and a large bank by ranges of its modes and of its ports" (4.4 item 3: the full board's L0); with Q12 it reads "The work is partitioned by host rows, a large bank by ranges of its modes and of its ports, and one string's work by ranges of its modes where it needs it" |
 | L564 (T5) | "zero allocations in process (operator new hook); RealtimeSanitizer clean" | adds: "workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker" |
 | new T21 | — | "Thread-count invariance: renders, final states, audits and the per-sample double intermediates bit-identical to the serial reference for 1, 2, 3, 4, 6 and 8 threads and random row assignments, on a scene list each piano step extends" |
 | L590 (M3) | scope; "T9, T18 and the piano part of T19 pass; tested in Live" | scope adds "the parallel cluster step, the SIMD layer (scalar and NEON), worker pools for the plugin and the renderer"; done adds "T21 passes" (Q2) |
@@ -2090,40 +2150,50 @@ threads in a workgroup) and the no-workgroup set (the profile study's emulation)
 | typical | 22.1-22.5 µs (106-108%) | unchanged | measured with S1: 9.0-9.2 µs as a static gang (43-44% of the period), 11.0 µs with dynamic claiming (53%); the plugin's affinity-first claiming not measured (P4, P6); S2 estimated 6.8 µs (workgroup set) to 10.6 µs (no-workgroup set); the Level-0 SIMD changes about −0.6 to −0.75 µs more | `threads/`; `apply-review/out/estimates.txt`; 6.3's kernel gains spread over 4 participants |
 | piano proxy, idle | 33.9 µs (163%) | about 26.5 µs (127%): the 8-key proxy (24.1, measured) plus the idle contacts' tails (2.4); 28.0 µs without reused start flows | S2 8.6 µs (workgroup set) to 12.7 µs (41-61% of the period); 10.3-14.0 µs if the idle tails stay on the solver | `estimates.txt` |
 | 8-key ff chord, contact samples | 168.4 µs (808%) | about 35.8 µs (172%): the 23-contact chord (33.4, measured) plus the idle tails | S2 17.9 µs (workgroup set) to 22.0 µs (86-105%); during a pedal release 18.6-22.7 µs (89-109%) | `estimates.txt` |
-| top-octave ff chord (A6, no other strings) | worst block 58% (5 keys), 88% (8), 111% (10), measured | — | not estimated: each pass adds a synchronization and a serial re-solve (4.6); measured at P4 | `m3/substep` PROGRESS.md |
+| top-octave ff chord (A6, no other strings) | worst block 74% (5 keys), 114% (8), 144% (10); on average over the strike blocks 69, 107 and 135%; measured | — | not estimated: each pass adds a synchronization and a serial re-solve (4.6); measured at P4 | `m3/substep`'s PROGRESS.md at 2401d3d (6766919's measurement, 3.4) |
 
 **With the full board (ADR-0004; estimates, added 2026-12-07).** The same scenes with the
 full board in place of today's, at 48 kHz: the board's single-threaded and 4-participant
 times measured with the strings' traffic (3.2), composed in 3.5's model with the S2 path
 (`artifacts/physics-roadmap/fix-r2/g4_costs.txt` §3; the per-string rows from the cost
-study's scenes). L0 comes first; A, B, B' and O are Level-1 forms that may follow it only if
-ADR-0004 allows their kind, each through the accuracy gate. Shares are of the 20.83 µs
-period.
+study's scenes, with L0's board at up to twice A's time, ADR-0004's estimate). L0 comes first;
+A, B, B' and O are Level-1 forms that may follow it only if ADR-0004 allows their kind, each
+through the accuracy gate. Shares are of the 20.83 µs period. The typical scene has no
+hammers and no output path, so L0's mics (`radiate`, on a trailing participant) are not in
+its row, while A's and B's in-kernel mics are; the idle-hammer proxy, which has the output
+path, is the closer estimate of typical playing.
 
 | Scene | 1 participant | At 4, L0 | At 4, the Level-1 forms | Basis |
 | --- | --- | --- | --- | --- |
-| typical, 32 rows, the stand-in's Kirchhoff count (3,433 modes) | about 34.8 µs with L0 (167%), about 43 µs with `radiate` (207%); A 34.5, B 33.6 | S1: 14.1-14.8 µs (68-71%); S2: 13.4-17.1 µs (64-82%) | S1: A 12.1-12.8, B 11.6-12.3 µs; S2: A or B 10.9-15.1 µs (52-73%) | `full-board/fix2/out/derived2.txt`; ADR-0004; `g4_costs.txt` §3 |
-| piano proxy, idle hammers, 32 rows | — | S2 17.1-21.2 µs (82-102%) | A or B 12.5-17.1 µs (60-82%) | `g4_costs.txt` §3 |
+| typical (no hammers, no output path), 32 rows, the stand-in's Kirchhoff count (3,433 modes) | about 34.8 µs with L0 (167%), about 43 µs with `radiate` (207%); A 34.5, B 33.6 | S1: 14.1-14.8 µs (68-71%); S2: 13.4-17.1 µs (64-82%) | S1: A 12.1-12.8, B 11.6-12.3 µs; S2: A or B 10.9-15.1 µs (52-73%) | `full-board/fix2/out/derived2.txt`; ADR-0004; `g4_costs.txt` §3 |
+| piano proxy, idle hammers and the output path, 32 rows | — | S2 17.1-21.2 µs (82-102%) | A or B 12.5-17.1 µs (60-82%) | `g4_costs.txt` §3 |
 | 8-key ff chord, contact samples, 32 rows | — | S2 26.3-30.4 µs (126-146%) | A or B 21.7-26.4 µs (104-127%) | the same |
 | the same during a pedal release | — | S2 27.1-31.2 µs (130-150%) | A or B 22.5-27.1 µs (108-130%) | the same |
 | typical, 32 rows, Mindlin's count (9,265; pending in ADR-0004) | — | S2 21.7-25.4 µs (104-122%) | A or B 16.5-20.8 µs (79-100%) | the same |
 | 8-key ff chord, contact samples, Mindlin's count | — | S2 38.1-42.3 µs (183-203%) | A or B 27.3-32.1 µs (131-154%) | the same |
-| typical, per-string ports (468 rows; pending in ADR-0004), Kirchhoff count | 245-277 µs (A, O) | L0 not measured at 468 rows; at up to about twice A's board time (ADR-0004's estimate) about 5.9-6.1 periods | A, B' or O: 60.2-72.7 µs (2.9-3.5 periods) | `full-board/bridge/cost/out/scenes.txt`; `artifacts/physics-roadmap/fix-r3/h1_ports.txt` §4; `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` S1 |
-| 8-key ff chord, contact samples, per-string ports | 261-294 µs (A, O) | — | A, B' or O: 72.0-84.8 µs (3.5-4.1 periods) | the same |
+| typical, per-string ports (468 rows; pending in ADR-0004), Kirchhoff count | about 451 µs with L0 (21.6 periods; estimate, `radiate` included); A or O 245-277 µs | S2 122.7-126.5 µs (5.9-6.1 periods; estimate) | A, B' or O: 60.2-72.7 µs (2.9-3.5 periods) | `full-board/adr0004/out/derived_adr0004.txt` 1.; `full-board/bridge/cost/out/scenes.txt`; `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` §1 (which reproduces `fix-r3/h1_ports.txt` §4) |
+| 8-key ff chord, contact samples, per-string ports | about 467 µs with L0 (22.4 periods; estimate); A or O 261-294 µs | S2 134.5-138.6 µs (6.5-6.7 periods; estimate) | A, B' or O: 72.0-84.8 µs (3.5-4.1 periods) | the same |
 
 With ADR-0004's other pending proposals on top of per-string ports (the omitted modes'
 residual compliance, one or two 468-row products per sample; the glue line's in-plane modes;
-Mindlin's count), the per-string scenes rise to about 3.3-15.3 periods (`r4_checks.txt` S1).
+Mindlin's count, the cost study's 8,700-mode proxy scaled to the coupled 9,264 modes), the
+per-string scenes need, over every configuration from the typical scene to the ff chord's
+contact samples, 5.9-23.6 periods with L0 and 2.9-15.3 with the Level-1 forms; with the
+residual alone on the Kirchhoff count, the typical scene takes 6.3-6.9 periods with L0 and
+3.3-4.4 with the Level-1 forms (the physics roadmap's 8.8, revision 5; `i1_scenes.txt` §1).
 During a per-string pedal ramp the tick's host update adds about 242 µs per sample at 4
 participants (`full-board/bridge/cost/out/ticks.txt`).
 
-- **Typical playing** should fit with room to spare at 4 participants: the typical scene
-  (strings and board) measures about 44% of the period today as a static gang, before S2 and
-  SIMD; the elastic claiming the plugin needs costs somewhere between that and 53%. The full
-  piano adds the hammers in use, the idle contacts' tails, the output path and sleep's
-  savings; A8 measures it. With the full board on 32 rows it still fits, at about 64-82% of
-  the period with L0 and 52-73% with A or B (estimates); with Mindlin's count or per-string
-  ports, both pending in ADR-0004, it does not yet, and renders offline until it does (5.7).
+- **Typical playing** should fit with room to spare at 4 participants on today's board: the
+  typical scene (strings and board) measures about 44% of the period today as a static gang,
+  before S2 and SIMD; the elastic claiming the plugin needs costs somewhere between that and
+  53%. The full piano adds the hammers in use, the idle contacts' tails, the output path and
+  sleep's savings; A8 measures it. With the full board on 32 rows the typical scene, without
+  hammers or mics, takes about 64-82% of the period with L0 and 52-73% with A or B; with idle
+  hammers and the output path, the closer estimate of typical playing, 82-102% with L0 and
+  60-82% with A or B (estimates). So with L0 typical playing fits toward the low end of S2's
+  range and not at its high end; with Mindlin's count or per-string ports, both pending in
+  ADR-0004, it does not fit yet, and renders offline until it does (5.7).
 - **ff chords remain bound by the serial contact solve.** An 8-key chord's contact samples
   sit at 86-105% of the period at 4 participants (estimate), 89-109% during a pedal release,
   and DESIGN.md's dense scenario (20 ff notes per second plus 10-note chords) is heavier.
@@ -2135,8 +2205,10 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
   at 20-30 keys with the dense LU, 1.9-6.6 µs bordered). Until a chord fits it renders
   offline (5.7).
 - **Top-octave chords** add their passes on top of the rest of the piano: single-threaded,
-  five top keys alone take 58% of a block. Their runs divide among participants; their
-  re-solves do not.
+  with nothing else playing, a block in which five top keys are struck ff takes 74% of the
+  period in the worst block (69% on average), eight keys 114% (107%) and ten 144% (135%), so
+  from eight keys such a block is over the period on one core before the rest of the piano
+  adds anything. Their runs divide among participants; their re-solves do not.
 - **CPU rises** with threads (section 8): the price of the headroom, paid only by the blocks
   that use threads (5.5).
 
@@ -2219,8 +2291,9 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
     gate against the double build first. (Which precision the plugin's audio path should use
     is the separate precision study's question, pending.)
 21. **The full board moves every scene up** (ADR-0004; estimates on a loaded machine, load
-    7.6-50). On 32 rows at 4 participants, with L0, the typical scene takes about 64-82% of
-    the period and the 8-key ff chord's contact samples 126-146%; with Mindlin's count or
+    7.6-50). On 32 rows at 4 participants, with L0, the typical scene (no hammers, no output
+    path) takes about 64-82% of the period, typical playing with idle hammers and the output
+    path 82-102%, and the 8-key ff chord's contact samples 126-146%; with Mindlin's count or
     per-string ports, both pending in ADR-0004, several periods. The board's items also add
     synchronizations to the critical path (L0's second completion count, or a Level-1 form's
     fold). What does not fit renders offline while the work continues (5.7); P1's quiet
@@ -2229,7 +2302,9 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
     compares the largest and RMS differences from a reference, per scene and quantity. Where
     the change and the computation it replaces sit at the same rounding level, the change can
     miss by noise; then it does not land and comes back to you with its numbers. The gate is
-    not loosened to let it through.
+    not loosened to let it through. Samples where a solver stopped at another iteration count
+    are reported apart and judged from the reference's state (2.1), so the stopping rule does
+    not decide the comparison; the rounding still can.
 23. **Section 15's sizes are estimates for physics not designed yet** (the roadmap's, with
     its final check's corrections where cited). They size the executor's shape; each future
     ADR re-measures its own. If a requirement turns out larger than sized, the shape may still
@@ -2516,27 +2591,30 @@ separately.
       participant's working set reported per scene, the arena sized for all of it at plan
       compile; the audits' fold order written down with the places of the terms to come; and
       pmrender's pool with no real-time cap and the same bits. The rest is kept possible, not
-      built: multi-tick control units and their unclaimed sub-unit protocol, deferred
-      multi-block output units, tick jobs that overrun their tick, the lid's state projection,
-      the in-house FFT and correlation kernels, nonlinear active sets and the output stage's
-      sleep, per-string internal rates beyond A6, and more than one cluster by default. If
-      ADR-0004's per-string ports are approved, two of these become M3 work too: the tick's
-      host updates split by rows, and tick work allowed to take longer than its tick
-      offline. DESIGN.md L546's approved text gains Q12's clause (9.4).
+      built: multi-tick control units and deferred multi-block output units with their
+      unclaimed sub-unit protocol, tick jobs that overrun their tick, the lid's state
+      projection, the in-house FFT and correlation kernels, nonlinear active sets and the
+      output stage's sleep, per-string internal rates beyond A6, and more than one cluster by
+      default. If ADR-0004's per-string ports are approved, two of these become M3 work too:
+      the tick's host updates split by rows, and tick work allowed to take longer than its tick
+      offline. DESIGN.md L546 gains Q12's clause on one string's modes (9.4); its clause on
+      large banks goes in at acceptance either way, since the decided full board needs it.
     - Decision: accept now; or keep this ADR to M3's needs and amend it later, as each
       milestone brings its physics.
     - Why it matters: the requirements belong to milestones already planned (M4's tension
       modulation passes and morph steps, M8's nonlinear strings and along-string rows, M10's
-      FEM body, per-string ports and output path), and the full board brings requirement 1
-      into M3 now. Amending later means reworking the executor's protocol and job descriptor
+      FEM body, per-string ports and output path), and the decided full board brings
+      requirement 1's L0 split and requirement 6's trailing output units (its mics) into M3
+      now. Amending later means reworking the executor's protocol and job descriptor
       after they exist, redoing the tests that prove them (T21's sweeps, the interleaving
       executor, the elastic-participation and mutant tests), and re-baselining the digests
       wherever a later change moves an order (the audit folds, the row order, the item
       partition). Accepting now costs design and test work in P1-P3 and builds nothing M3 does
       not use. Nothing in it changes a model, a contact law, the port or junction contract or
       the mode discretization, and every Level-1 option inside it (requirement 1's A, B, B'
-      and O) stays under ADR-0004's question and the accuracy gate. Its sizes are the
-      roadmap's estimates (15.1).
+      and O) stays under ADR-0004's question and the accuracy gate. Its sizes are the physics
+      roadmap's revision-5 estimates (its 8.8 and 8.9), with L0 first and the Level-1 forms
+      that may follow it through the gate beside it, as 15.1 says.
 
 **What remains:** Q12. Once it is answered the ADR is accepted (G3), and DESIGN.md takes the
 texts of 9.4.
@@ -2589,9 +2667,9 @@ order, the Level-1 options on contact scenes, padding and kernel gains with grou
 rows and segments, the estimates of 3.5 and 10, and S1 with the workers in a private
 interval.
 
-**The update of 2026-12-07** was not reviewed independently. It ran nothing new: it quotes
-the full board's evidence and the physics roadmap's, both reviewed (header), and it changes
-no proposal of sections 2-9 except as your answers and the full board require.
+**The update of 2026-12-07** ran nothing new: it quotes the full board's evidence and the
+physics roadmap's, both reviewed (header), and it changes no proposal of sections 2-9 except
+as your answers and the full board require. The joint review below then checked it.
 
 - `milestone/m3` merged in at 0306050 and then at bd14aaf, with no conflict. Every DESIGN.md
   line cited here was checked: none moved; L465 and L529 count 18.3k string modes now, and
@@ -2619,6 +2697,33 @@ no proposal of sections 2-9 except as your answers and the full board require.
   bd14aaf (the dampers' cleanup adds its round-4 tests), 349 of 349; `uv run pytest` 535
   passed and 2 skipped on both.
 
+**The joint review (2026-12-07).** This ADR, ADR-0004 and the physics roadmap were then
+reviewed together, each against the others and against their evidence. Sixteen issues
+concerned this ADR (3 major, 13 minor; two repeat others), and all are fixed. Nothing new
+was run: A6's figures were re-read from `m3/substep`'s PROGRESS.md at 2401d3d, the sizes of
+section 15 from the roadmap's revision 5 (its 8.8 and 8.9; `fix-r4/i1_scenes.txt`), and the
+code facts from `milestone/m3`.
+
+| # | Severity | Issue | Fix | Where |
+| --- | --- | --- | --- | --- |
+| 1 | major | A6's top-octave figures were 6358b7c's means, labelled worst blocks; the merge size was 6358b7c's | Re-quoted from 2401d3d (6766919's benchmark): worst blocks 74, 114 and 144% of the period for 5, 8 and 10 keys, means 69, 107 and 135%, so from eight keys such a block is over the period; the merge is 5178 inserted lines | header, 1.1, 1.2, 3.1, 3.4, 4.6, 10 |
+| 2-3 | major (two issues) | Per-string and M10 sizes gave the Level-1 forms only, often unlabelled and older than the roadmap revision they cited; Q12 called them the roadmap's | L0 first, then the Level-1 forms: per string 5.9-23.6 periods with L0 and 2.9-15.3 with the Level-1 forms over every configuration, the typical scene 5.9-6.1 and 2.9-3.5; M10 up to about 24.5-64.5 with L0 and 12.8-42.0 with the Level-1 forms; offline about 22 times real time with L0 and 12-13 with A or O; Q12 names revision 5 | header, 1.2, 5.7, 10, 15.1-15.3, Q12 |
+| 4 | minor | Four other section-15 sizes were older than the final figures: M10's periods, the working sets, 19,436 modes, the unscaled Mindlin proxy | Revision 5's: M10 12.8-42.0 periods (L0 up to 64.5), up to 45.1 and 67.4 MB with the in-plane modes (weights 65-91%), 19,485 modes, the proxy scaled to 9,264 modes | 15.2, 15.3 |
+| 5 | minor | 1.2's per-string typical scene at 2.9-3.6 periods | 2.9-3.5 (A, B' or O, the host solve at its p50), as section 10 has it | 1.2 |
+| 6 | minor | "1-2% faster"; the typical scene's board rows given to the 227-mode stand-in; `spsc_queue.hpp` said to use `std::atomic<uint32_t>` | About 2% (2.0% min, 2.4% median); the typical scene's 300-mode board, which has no elements; the parenthesis dropped (`spsc_queue.hpp` uses `std::atomic<std::size_t>`) | header, 3.2, 5.1 |
+| 7-8 | minor (two issues) | 15.1 and the appendix cited `FINAL_QUESTIONS_AND_INPUTS.json`, written before the roadmap's revision 5 and stale | The roadmap's 8.9 (revision 5) cited instead; the JSON is no longer cited | 15.1, appendix |
+| 9 | minor | Whole-scene working sets labelled per participant; "per string" read as a size per string | Per-sample working sets of the scene, each participant holding its share; "with per-string ports" | 1.2, 15.2, 15.3 |
+| 10 | minor | Requirement 6's protocol claimed for multi-block and tick jobs it does not cover; the landing windows held "one tick's sub-units" to 10% | Multi-block units take the unclaimed protocol with due blocks, their per-block bound left open to the output-path ADR; tick jobs keep 5.2's claims and stall rule; the windows hold the sub-units due within one block to 10% of it | 1.2, 15.3 item 6, 15.4 |
+| 11 | minor | The gate's reference row said it measures the rounding, not the solvers' tolerances | Reworded; samples whose iteration counts or branches differ from the reference's are reported apart, and the rounding is judged up to the first of them and after it from the reference's state; more Newton failures or fallbacks fail the gate | 2.1, 7.3, 7.4, risk 22 |
+| 12 | minor | L546's clause on large banks waited for Q12 though M3 builds the split either way | It goes in at acceptance; Q12 keeps only one string's mode ranges | 1.4, 9.4, Q12, 15.4 |
+| 13 | minor | Requirement 8 put an FFT inside the cluster against DESIGN.md L283 and did not label double accumulation | An FFT inside the cluster needs its own exception, for the ADR that designs that term; moving an existing bank to double accumulation is a Level-1 change through the gate and waits for the precision study | 15.2, 15.3 item 8 |
+| 14 | minor | $V_\text{nl}/H$ used the host-row count's symbol for an energy; the low-k model unlabelled | $V_\text{nl}$ below $10^{-9}$ of the string's energy; the low-k model named as the one that drops the condensed term | 15.2, 15.3 items 4 and 10 |
+| 15 | minor | The folds' 0.55-0.8 µs given to L0's second completion count too | The folds' cost; L0's count is one synchronization (0.1-0.15 µs) plus its port phase's imbalance | 3.3, 15.2, 15.3 item 1 |
+| 16 | minor | "Typical playing fits" rested on the scene without hammers or mics | 64-82% labelled as that scene; typical playing estimated by the idle-hammer proxy with the output path, 82-102% with L0 and 60-82% with A or B | 1.2, 5.7, 10, risk 21 |
+
+Tests at this revision: `ctest --preset dev` 349 of 349 passed, `uv run pytest` 535 passed
+and 2 skipped.
+
 ---
 
 ## 15. What the physics ahead requires of the parallel design (Q12)
@@ -2632,24 +2737,30 @@ The physics roadmap (`artifacts/physics-roadmap/physics-roadmap.md`) ranks what 
 does that the engine does not model yet (radiation and the air, the body, the strings'
 losses, tension modulation, longitudinal modes, the hammer and the action) and places each
 in a milestone (M4 to M10) and a future ADR. Its section 8 lists what that physics asks of
-the parallel design, and its 8.9 condenses it into 13 requirements
-(`artifacts/physics-roadmap/FINAL_QUESTIONS_AND_INPUTS.json`, `adr0003_inputs`). Its own
-question on them, "ADR-0003 takes section 8.9's requirements now; or keep ADR-0003 to M3's
-needs and amend later", is Q12 here. The roadmap went through four adversarial checks; the
-last (`review-adversarial-r4/FINAL_CHECK.json`) left 1 major and 8 minor issues, mostly its
-per-string and M10 cost tables leaving out costs the full board's text states (the residual
-compliance, L0 at 468 rows, the glue line's in-plane modes) and the held strings' nonlinear
-work in typical playing. Where those change a size used here, this section gives the
-check's corrected figure (`review-adversarial-r4/r4_checks.txt`).
+the parallel design, and its 8.9 (revision 5) condenses it into the 13 requirements below,
+in its order. Its own question on them, "ADR-0003 takes section 8.9's requirements now; or
+keep ADR-0003 to M3's needs and amend later", is Q12 here. The roadmap went through four
+adversarial checks; the last (`review-adversarial-r4/FINAL_CHECK.json`) left 1 major and 8
+minor issues, mostly its per-string and M10 cost tables leaving out costs the full board's
+text states (the residual compliance, L0 at 468 rows, the glue line's in-plane modes) and the
+held strings' nonlinear work in typical playing. The roadmap's revision 5 answered them (its
+section 13) and recomposed those tables (`artifacts/physics-roadmap/fix-r4/i1_scenes.txt`,
+which reproduces the check's `review-adversarial-r4/r4_checks.txt` S1-S2); this section takes
+its sizes from that revision's 8.8 and 8.9.
 
 How to read the requirements:
 
 - **Sizes** are at 48 kHz and 4 participants unless stated. Most are estimates composed from
   parts measured on a loaded machine (load 7.6-50 for the board, 10.6-30 for the per-string
   cost study). P1's quiet machine, A8 and each future ADR replace them.
+- **L0 first.** A size for the board gives L0, the Level-0 form built first, then the Level-1
+  forms (A, B, B', O) that may follow it through the gate (2.1) if ADR-0004 allows their kind.
+  At 176 and 468 rows L0 is not measured; its time there is ADR-0004's estimate, up to twice
+  A's (it streams the weights twice per sample).
 - **Pending proposals.** Several sizes depend on ADR-0004's pending proposals (per-string
-  ports, Mindlin's count, the glue line's in-plane modes, the residual compliance). They are
-  sized here so the design does not preclude them; whether they come is ADR-0004's question.
+  ports, Mindlin's count, the glue line's in-plane modes, the residual compliance, every mode
+  to 0.45 fs at 96 kHz). They are sized here so the design does not preclude them; whether
+  they come is ADR-0004's question.
 - **M3 builds** means P1-P6 build and test it in M3. **Kept possible** means the executor's
   interfaces, its job descriptor and its layouts leave room for it, with no code until its
   milestone, so that adding it does not change the protocol, the tests or the digests of what
@@ -2661,18 +2772,18 @@ How to read the requirements:
 
 | # | Requirement | Size | M3 builds | Kept possible |
 | --- | --- | --- | --- | --- |
-| 1 | One bank split across participants, both exact ways | 3,433-9,265 board modes in M3, about 12,600 with in-plane modes; M10 up to about 22,800; the fold or second count on the path, 0.55-0.8 µs at 32 rows | L0's split, written for any bank; the full board first | the Level-1 forms as ADR-0004 allows them, through the gate; other banks |
+| 1 | One bank split across participants, both exact ways | 3,433-9,265 board modes in M3, about 12,600 with in-plane modes; M10 up to about 22,800; on the path, L0's second completion count (one synchronization, 0.1-0.15 µs, plus its port phase's imbalance) or a Level-1 form's fold (0.55-0.8 µs single-threaded at 32 rows) | L0's split, written for any bank; the full board first | the Level-1 forms as ADR-0004 allows them, through the gate; other banks |
 | 2 | Host rows as a plan quantity | 32 rows; 468 per string, 702 from M8; elimination 26.6 µs serial and 9.1 µs at 4 at 468 rows | $H$ from the plan everywhere; $\delta_0$ by row owners | the tick updates split by rows (M3 with per-string ports); table rebuilds as multi-tick jobs |
 | 3 | Items that span rows | a key's contact over 2 rows, 2-6 per string; a string's 2-3 sets | items that declare their rows; folds after them | nonlinear strings' items (M4, M8) |
-| 4 | Per-string items, and mode ranges within one string | a loud bass row 29.7-138.2 µs; one A0 string 11.0-22.1 µs | claim units of several kinds; LPT per tick | mode-range items of one string (M4-M8) |
+| 4 | Per-string items, and mode ranges within one string | a loud bass row 29.7-138.2 µs; one A0 string 11.0-22.1 µs (the full longitudinal model) | claim units of several kinds; LPT per tick | mode-range items of one string (M4-M8) |
 | 5 | A variable number of passes per sample | 0.4-1.6 µs per sample at 32-48 rows; 1-19 µs at 468 | A6's passes as a general loop | tension modulation's and the nonlinear strings' passes |
-| 6 | Job kinds beyond the step | output heads 1.8-89% of a core per stereo pair; landing windows of 50-10,330 ticks; a per-string ramp tick 7.75 ms | trailing output units (the full board's mics); a kind in the job descriptor | multi-block, multi-tick and overrunning tick jobs; the lid's projection |
-| 7 | The working set per participant | 1.4-2.5 MB on 32 rows; 9.0-58.2 MB per string; 16 MB of L2 per cluster | the arena sized at plan compile; shares reported | streamed output partitions (0.09-2.4 GB) |
-| 8 | Kernels in the SIMD layer's plan | FFTs of 64-16,384 points | the layer, the board's kernels, double accumulation per bank | the FFT, shifted dot products, correlations |
+| 6 | Job kinds beyond the step | output heads 1.8-89% of a core per stereo pair; landing windows of 50-10,330 ticks; a per-string ramp tick 7.75 ms | trailing output units (the full board's mics); a kind in the job descriptor | multi-block and multi-tick units (unclaimed sub-units), tick jobs (5.2's claims) and their offline overrun; the lid's projection |
+| 7 | The working set per participant | per sample for the whole scene, each participant holding its share: 1.4-2.5 MB on 32 rows; 9.0-67.4 MB with per-string ports (468-702 rows, M10's in-plane modes included); 16 MB of L2 per cluster | the arena sized at plan compile; shares reported | streamed output partitions (0.09-2.4 GB) |
+| 8 | Kernels in the SIMD layer's plan | FFTs of 64-16,384 points (inside the cluster only with an exception to DESIGN.md L283) | the layer and the board's kernels, able to accumulate a bank in double | the FFT, shifted dot products, correlations; a bank moved to double accumulation (Level 1) |
 | 9 | Audits | — | 7.1's folds; the order written with the places of the terms to come | radiated energy, $V_\text{nl}$, the convolution outside |
-| 10 | Sleep | output delay lines ringing 2-3 s; a gate at $V_\text{nl}/H < 10^{-9}$ | A4's sleep per row | the output stage's sleep; nonlinear active sets |
+| 10 | Sleep | output delay lines ringing 2-3 s; a gate at $V_\text{nl}$ below $10^{-9}$ of the string's energy | A4's sleep per row | the output stage's sleep; nonlinear active sets |
 | 11 | Per-string internal rates | — | A6's sub-stepped keys | other strings' rates (M8) |
-| 12 | Scaling beyond one 4-core cluster | M3's ff-chord contact samples 104-146% of the period at 4 on 32 rows; per string about 2.9-15.3 periods; M10 about 9.8-40 periods | no assumption of one cluster or 4 participants; 5-8 measured | more than one cluster by default |
+| 12 | Scaling beyond one 4-core cluster | M3's ff-chord contact samples 126-146% of the period at 4 on 32 rows with L0 (104-127% with A or B); with per-string ports 5.9-23.6 periods with L0 (2.9-15.3 with the Level-1 forms); M10 up to about 24.5-64.5 periods with L0 (12.8-42.0 with the Level-1 forms) in typical playing | no assumption of one cluster or 4 participants; 5-8 measured | more than one cluster by default |
 | 13 | Offline | — | pmrender's pool, no cap, the same bits | tick work that overruns its tick, per kind as built |
 
 ### 15.3 Each requirement
@@ -2687,12 +2798,15 @@ How to read the requirements:
   folded in a fixed order (the full board's A, B, B' and O; 2.1, 2.3).
 - *Size:* the stand-in's full set at 48 kHz, 3,433 modes with the Kirchhoff count and 9,265
   with Mindlin's (3,496-3,545 and 9,264 with the explicit bridge), about 6,800-12,600 with the
-  glue line's in-plane modes; M10's FEM board up to 19,436 bending modes, about 22,800 with the
-  membrane's in-plane modes (`r4_checks.txt` S2); the closed lid about 336 cavity modes below
-  1.5 kHz (about 9,200 to 5 kHz); 34,763 at 96 kHz with Mindlin's count
-  (`full-board/fix2/out/derived2.txt`). The fold, or L0's second completion count, sits on
-  the critical path: 0.55-0.8 µs single-threaded at 3,433 modes and 32 rows
-  (`full-board/study/out/cost/prof_48000.txt`); at 468 rows A's fold took 1.9-4.5 µs at 4-8
+  glue line's in-plane modes; M10's FEM board up to 19,485 bending modes (ADR-0004 3.2, with
+  the grid edge's shear modes; the cost runs used 19,436), about 22,800 with the membrane's
+  in-plane modes (roadmap 8.1); the closed lid about 336 cavity modes below 1.5 kHz (about
+  9,200 to 5 kHz); 34,763 at 96 kHz with Mindlin's count if ADR-0004 Q5 keeps every mode to
+  0.45 fs there (`full-board/fix2/out/derived2.txt`). On the critical path sits L0's second
+  completion count, one synchronization (0.1-0.15 µs within a cluster, 3.7) plus the
+  imbalance of its port-range phase, or a Level-1 form's fold: 0.55-0.8 µs single-threaded at
+  3,433 modes and 32 rows (the first draft's folds, B 546-555 ns and A 705-808 ns;
+  `full-board/study/out/cost/prof_48000.txt`); at 468 rows A's fold took 1.9-4.5 µs at 4-8
   participants (`full-board/bridge/cost/out/tables.txt`) and O's, with its $Y_be$, 11.5-12.5
   µs (roadmap 8.1).
 - *M3 builds:* L0, written as a large-bank job: mode-range items, a completion count,
@@ -2759,9 +2873,10 @@ How to read the requirements:
   planning uses ff bass chords with nonlinear strings.
 - *Size:* a loud nonlinear bass string costs 12-72 times its linear modal work. On today's 16
   segments the 36 wound strings sit on 6 bass rows of 3-8 strings each; with every string on
-  a row loud, a row takes 29.7-138.2 µs in the full longitudinal model and 10.6-39.7 µs in the
-  low-k model at 20-10 Gflop/s (all six rows over the period in the full model at the
-  measured 15 Gflop/s); one A0 string 11.0-22.1 µs in the full model (roadmap 8.3;
+  a row loud, a row takes 29.7-138.2 µs in the full longitudinal model at 20-10 Gflop/s (all
+  six rows over the period at the measured 15 Gflop/s), and 10.6-39.7 µs in the low-k model,
+  which drops the condensed term (an idealization, sized only for comparison); one A0 string
+  11.0-22.1 µs in the full model (roadmap 8.3;
   `artifacts/physics-roadmap/fix-r3/h2_string_work.txt`, `fix-r2/g4_costs.txt` §7).
 - *Arithmetic:* a sum that exists today, split by ranges, must stay whole on one participant
   (L0's two phases), or the split is a Level-1 change under the gate (2.2). The nonlinear
@@ -2783,7 +2898,7 @@ How to read the requirements:
   32-48 rows) per pass: about 0.4-1.6 µs per sample for tension modulation's 1-2 extra passes
   at 32-48 rows; at 468 rows 1-19 µs per sample for 1-2 passes, from the 8-key chord's 46
   columns to every row (roadmap 8.3; `h1_ports.txt` §2, §7). A6 itself runs up to 4 passes,
-  2.0-2.6 per contact step (3.4).
+  2.0-3.4 per contact step (3.4).
 - *M3 builds:* A6's passes (4.6) as a general pass loop: a phase of the job that repeats until
   a fixed-order reduction, computed the same on every participant, says stop.
 - *Kept possible:* tension modulation's passes (M4) and the nonlinear strings' (M8).
@@ -2794,9 +2909,6 @@ How to read the requirements:
   - trailing output units within the block (4.9), extended to the convolution's direct-form
     heads (128-256 taps per input-output pair) and to per-mode radiation sums, divisible
     among participants; with them the output path adds no latency;
-  - deferred multi-block units with deadlines: long FFT partitions, each starting at least
-    twice its length into the response, so their work spreads over the blocks before their
-    deadline; each whole on one participant, so the output does not depend on who runs it;
   - multi-tick control units (a lid change's table work, wood-morph steps, the host
     matrix's build, factor and refactor), split at plan time into sub-units with plan-fixed
     due ticks, each a pure function of its input checkpoint. Sub-units are not claimed: any
@@ -2806,40 +2918,59 @@ How to read the requirements:
     for a worker; a late worker's result is discarded; buffers return to a plan-sized pool
     only when every attempt has released them; the result switches in at a plan-fixed tick.
     The bits are the same whoever computes them, so this is Level 0 and nothing depends on
-    timing. The protocol is new: 5.2's claimed units cannot be redone, and its stall rule
-    does not apply to these units;
-  - tick jobs that must finish at their own tick (the tick's host updates, requirement 2)
-    and may take longer than their tick offline;
+    timing. The audio thread's worst case is the sub-units due within one block, which the
+    landing window sizes. The protocol is new: 5.2's claimed units cannot be redone, and its
+    stall rule does not apply to these units;
+  - deferred multi-block units with deadlines: long FFT partitions, each starting at least
+    twice its length into the response, so their work spreads over the blocks before their
+    deadline. A late one must not stall the audio thread either, so they take the same
+    unclaimed protocol with due blocks in place of due ticks: each partition split at plan
+    time into sub-units that are pure functions of their input checkpoints, any worker may
+    attempt them, and at a due block the audio thread computes those not yet published.
+    The output then does not depend on who runs a sub-unit, and the audio thread's worst
+    case is the sub-units due in one block. Whether a partition splits finely enough to hold
+    that to a stated share of a block is the output-path ADR's to show when it sizes the
+    partitions; until then this bound is open;
+  - tick jobs that must finish at their own tick (the tick's host updates, requirement 2).
+    Their result is needed at that tick, so it cannot be redone later: they run as claimed
+    units under 5.2's protocol (the audio thread takes every unit no worker has claimed and
+    never waits for one that has not claimed), and a participant descheduled while holding
+    one stalls the tick as 5.2 says, which its stall detector catches. Offline they may take
+    longer than their tick;
   - a lid change's state projection at its switch tick, as per-sample items (the audio
     thread alone when workers are absent).
 - *Size:* output heads 1.8-7.6% of a core per stereo pair at 40 inputs and 21-89% at 468
   per-string inputs (`artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `h1_ports.txt`
-  §6); FFTs of 2,048-16,384 points. Landing windows that hold the audio thread's worst case,
-  one tick's sub-units, to 10% of a block: 50-135 ticks for a morph step's bank work on 32
-  rows (3.3-9 ms); the host matrix's rebuild alone 34, 1,071 and 10,330 ticks at 32, 176 and
-  468 rows (2.3, 71 and 689 ms, up to 6.9 s); both at 32 rows at least 50 ticks, 84 if their
-  costs add (`r4_checks.txt` S7). A per-string pedal-ramp tick 7.75 ms at 4 participants
-  against a 0.667 ms tick. The lid's projection 0.01-0.74 ms on the audio thread alone for a
-  coupled band to 1.5-5 kHz, 0.85-8.2 ms if every mode of 3,433-9,265 changed basis
-  (`artifacts/physics-roadmap/fix-r3/h4_lid_projection.txt`).
+  §6); FFTs of 2,048-16,384 points. Landing windows that hold the sub-units due within one
+  block (four ticks), the audio thread's worst case, to 10% of it, so 2.5% per tick (a window
+  of $W$ ticks with $4\cdot\text{cost}/W \le 0.2667$ ms): 50-135 ticks for a morph step's bank
+  work on 32 rows (3.3-9 ms); the host matrix's rebuild alone 34, 1,071 and 10,330 ticks at
+  32, 176 and 468 rows (2.3, 71 and 689 ms, up to 6.9 s); both at 32 rows at least 50 ticks,
+  84 if their costs add (`r4_checks.txt` S7). A per-string pedal-ramp tick 7.75 ms at 4
+  participants against a 0.667 ms tick. The lid's projection 0.01-0.74 ms on the audio thread
+  alone for a coupled band to 1.5-5 kHz, 0.85-8.2 ms if every mode of 3,433-9,265 changed
+  basis (`artifacts/physics-roadmap/fix-r3/h4_lid_projection.txt`).
 - *M3 builds:* trailing output units for the full board's mics (one participant, or two at
   96 kHz; 4.9). The job descriptor carries a kind, and the workers' loop can serve a second
   protocol class between blocks; that class is designed and reserved, not built.
-- *Kept possible:* the multi-block units (M10's output path); the multi-tick control units
-  (the morph and the lid's table swaps, from M4); the overrunning tick jobs (M3 work if
-  ADR-0004's per-string ports are approved); the lid's projection (the air ADR).
+- *Kept possible:* the multi-block units (M10's output path, with the output-path ADR's
+  bound); the multi-tick control units (the morph and the lid's table swaps, from M4); the
+  tick jobs split by rows and their offline overrun (M3 work if ADR-0004's per-string ports
+  are approved); the lid's projection (the air ADR).
 
 **7. The working set per participant.**
 
 - *What:* each participant's share of the per-sample working set within its core's share of
   L2, and of L1 where that matters, reported per scene; streamed output partitions exempt
   (read once per partition period); the arena sized at plan compile for all of it.
-- *Size:* with the strings' 765 KB, 1.4-2.5 MB at 48 kHz on 32 rows (Kirchhoff to Mindlin) and
-  4.3 MB at M10's bare bound; with per-string ports 9.0-9.2 MB (Kirchhoff, with the bridge's
-  table), 19.9 MB (Mindlin), 15.3-26.1 MB with the in-plane modes, 38.8 MB at M10's bare
-  bound, 14.2-58.2 MB at 702 rows; the port weights are 65-90% of it (`r4_checks.txt` S4).
-  One cluster's L2 is 16 MB. Streamed partitions: 0.09-0.14 GB per stereo pair and lid state
-  at 40 inputs, 1.1-2.4 GB at 468-702 (`h1_ports.txt` §5-6).
+- *Size:* per sample, for the whole scene, with the strings' 765 KB: 1.4-2.5 MB at 48 kHz on
+  32 rows (Kirchhoff to Mindlin) and 4.3 MB at M10's bare bound; with per-string ports
+  9.0-9.2 MB (Kirchhoff, with the bridge's table), 19.9 MB (Mindlin), 15.3-26.1 MB with the
+  in-plane modes, 38.8 MB at M10's bare bound and 45.1 MB with its in-plane modes, 14.2-67.4
+  MB at 702 rows; the port weights are 65-91% of it (roadmap 8.6; `i1_scenes.txt` §5). Each
+  participant holds its share, about a quarter at 4 participants. One cluster's L2 is 16 MB.
+  Streamed partitions: 0.09-0.14 GB per stereo pair and lid state at 40 inputs, 1.1-2.4 GB at
+  468-702 (`h1_ports.txt` §5-6).
 - *M3 builds:* the arena sized at plan compile for the per-participant buffers and the
   board's tables, as DESIGN.md L541 already requires; each participant's share reported per
   scene at A8, which feeds 5.5's choice of the participant count.
@@ -2853,11 +2984,19 @@ How to read the requirements:
   accumulation available per bank.
 - *Size:* FFTs of 64-512 points for the longitudinal model's condensed term, 256-16,384 for
   the convolution.
-- *M3 builds:* the layer (6.2) with the board's kernels; double accumulation where a bank
-  needs it (the mics' chains are double today, 4.9).
+- *DESIGN.md L283* says "No FFT or lookahead anywhere in the audio path". The roadmap's
+  proposed exception covers only the one-way output stage, from M10b (its Q3(b)). The
+  condensed term's FFT would run inside the cluster's per-sample step, so it needs an
+  exception of its own, a question for the ADR that designs that term (the nonlinear-core
+  ADR); the correlations and shifted dot products are direct sums and need none.
+- *M3 builds:* the layer (6.2) with the board's kernels, able to accumulate a bank in double
+  (the mics' chains are double today, 4.9). Moving an existing float bank's sums to double
+  accumulation changes their rounding: a Level-1 change that passes the gate (2.1), and it
+  waits for the precision study (float, double and mixed builds; pending), whose answer bears
+  on it.
 - *Kept possible:* the FFT and the correlation kernels (M8, M10). Whether the longitudinal
   modes' near-cancellation needs double accumulation in float builds is open in the roadmap
-  (8.6), and the precision study (pending) bears on it.
+  (8.6), and the precision study bears on it too.
 
 **9. Audits.**
 
@@ -2873,8 +3012,8 @@ How to read the requirements:
 **10. Sleep.**
 
 - *What:* the output stage sleeps by its own rule, since its convolution's delay lines ring
-  2-3 s after the body sleeps; nonlinear terms join an active set whose gate
-  ($V_\text{nl}/H < 10^{-9}$) keeps the audit exact.
+  2-3 s after the body sleeps; nonlinear terms join an active set whose gate ($V_\text{nl}$
+  below $10^{-9}$ of the string's energy) keeps the audit exact.
 - *M3 builds:* A4's sleep per row on the row owner (4.7); 5.5's per-block prediction counts
   active items, so later active sets plug into it.
 - *Kept possible:* the output stage's sleep (M10), the nonlinear active sets (M4-M8).
@@ -2892,15 +3031,24 @@ How to read the requirements:
 - *What:* more than one cluster kept possible and measured, though synchronizing across
   clusters costs about 3 times as much as within one (3.7).
 - *Size:* with the full board on 32 rows at 4 participants, M3's ff-chord contact samples
-  need 104-146% of the period with the Kirchhoff count (108-150% during a pedal release) and
-  131-203% with Mindlin's (135-206%) (`g4_costs.txt` §3). With per-string ports typical
-  playing needs 2.9-3.5 periods with the Level-1 forms on the Kirchhoff count and 7.4-9.8 on
-  Mindlin's proxy, ff chords 3.5-4.1 and 7.9-10.4 (`h1_ports.txt` §4); with ADR-0004's other
-  pending proposals about 3.3-15.3 periods (`r4_checks.txt` S1). The accurate M10 piano
-  needs about 9.8-34.8 periods in typical playing with the held strings' nonlinear work, and
-  up to about 40 with the membrane's in-plane modes (`r4_checks.txt` S2). The per-string
-  board alone ran fastest at 8 participants, across both clusters (B' 29.7, O 35.0, A 37.9 µs;
-  `full-board/bridge/cost/out/tables.txt`).
+  need 126-146% of the period with L0 and 104-127% with A or B on the Kirchhoff count
+  (130-150% and 108-130% during a pedal release), and 183-203% and 131-154% with Mindlin's
+  (`g4_costs.txt` §3). With per-string ports, on the Kirchhoff count, the typical scene needs
+  5.9-6.1 periods with L0 (an estimate: its board at up to twice A's time) and 2.9-3.5 with
+  the Level-1 forms, the ff chord's contact samples 6.5-6.7 and 3.5-4.1; on Mindlin's count
+  (the cost study's 8,700-mode proxy scaled to the coupled 9,264 modes, as ADR-0004 6.6 does)
+  16.3-16.5 and 7.8-10.4 in the typical scene, 16.9-17.1 and 8.4-11.0 in the ff chord's
+  contact samples. With ADR-0004's other pending proposals as well (the residual
+  compliance, the glue line's in-plane modes), over every configuration from the typical
+  scene to the ff chord's contact samples, 5.9-23.6 periods with L0 and 2.9-15.3 with the
+  Level-1 forms (roadmap 8.8; `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` §1). The
+  accurate M10 piano (the FEM body with its membrane's in-plane modes and its residual
+  flexibility, per-string ports, the held strings' nonlinear work) needs up to about
+  24.5-64.5 periods in typical playing with L0 and 12.8-42.0 with the Level-1 forms (9.8-34.8
+  with the Level-1 forms on the bending modes alone, without the residual; `i1_scenes.txt`
+  §3). The per-string board alone ran fastest at 8 participants, across both clusters: L0 up
+  to about 76 µs (an estimate), B' 29.7, O 35.0 and A 37.9 µs
+  (`full-board/bridge/cost/out/tables.txt`; `full-board/adr0004/out/derived_adr0004.txt` 1.).
 - *M3 builds:* nothing that assumes one cluster or 4 participants: the participant count
   comes from the front end (5.5), LPT works for any count, claim words and counters are
   padded to 128 bytes. P1 and P4 measure 5-8 participants with the full board on a quiet
@@ -2926,9 +3074,11 @@ How to read the requirements:
   ranges, folds, output units, sub-stepped runs), each declaring the rows it reads and
   writes, and a sample may hold several phases, each closed by a completion count. The claim
   word, the generation tag and the rule that nobody waits for a participant stay as they are.
-- 5.2: the job descriptor carries a kind. The per-sample step is the kind built in M3;
-  tick-scoped and multi-tick jobs are reserved, with requirement 6's protocol, which never
-  makes the audio thread wait.
+- 5.2: the job descriptor carries a kind. The per-sample step is the kind built in M3.
+  Multi-tick and multi-block units are reserved with requirement 6's unclaimed protocol, in
+  which the audio thread never waits for a worker and redoes at most what is due at its
+  tick or block; tick-scoped jobs, whose result is needed at their own tick, are reserved
+  with 5.2's claimed units and its stall rule.
 - 4.2 and the notation: $H$ from the plan; masks and per-row arrays sized by it.
 - 4.6: the pass loop is general (requirement 5).
 - 4.8: at large $H$ the tick's host updates split by rows (Level 0), longer than their tick
@@ -2936,7 +3086,8 @@ How to read the requirements:
 - 2.2 and 7.1: the audited fold order written with the places of the terms to come.
 - 7.4: T21, the interleaving executor and the mutants run over item kinds and phases from the
   start ("Items and phases").
-- DESIGN.md L546 (9.4): the clause on banks and strings.
+- DESIGN.md L546 (9.4): the clause on one string's mode ranges (the clause on large banks
+  goes in at acceptance either way).
 
 What it costs in M3: design and test work in P1-P3. It adds no per-sample synchronization
 beyond what M3's scenes need (the full board's L0 brings its own completion count either
@@ -2959,10 +3110,10 @@ roadmap's appendix describe.
 | Section | Files |
 | --- | --- |
 | 2.1, 2.2, 2.4 | `threads/out/identity_*_strong.txt`, `fpcr_check.txt`; `math/outputs/H_check*`, `ENV.txt`; `host/data/bitid_test_run2.txt`, `host/src/executor_proto/`; `review-correctness/out/`; `apply-review/out/level1.txt`, `s3contact.txt`, `s3scene.txt`, `s2ext.txt`, `p2skip.txt` |
-| 3.2-3.5 | `profile/INDEX.txt`, `phase_table.txt`, `phase_runs_clean.json`, `amdahl_final.txt`, `balance_typical.txt`, `rows_typical.txt`, `profiles/`, `bench_rounds1/summary.txt`, `bench_control_rate.txt`, `block_runs.txt`, `scaling_runs*.txt`, `harness/`, `scripts/`; `apply-review/out/estimates.txt`, `src/estimates.py`; A6: `m3/substep`'s PROGRESS.md |
+| 3.2-3.5 | `profile/INDEX.txt`, `phase_table.txt`, `phase_runs_clean.json`, `amdahl_final.txt`, `balance_typical.txt`, `rows_typical.txt`, `profiles/`, `bench_rounds1/summary.txt`, `bench_control_rate.txt`, `block_runs.txt`, `scaling_runs*.txt`, `harness/`, `scripts/`; `apply-review/out/estimates.txt`, `src/estimates.py`; A6: `m3/substep`'s PROGRESS.md at 2401d3d (6766919's `BM_TopChordFF` table; the merge size from `git diff --shortstat 2400ccf m3/substep`); the typical scene's board: `bench/bench_dampers.cpp` at `milestone/m3` |
 | 3.6 | `threads/src/cluster_step_par.diff`, `cluster_par2_block.hpp`, `threads/out/tput_v2_table.txt`, `parts_balance.txt`, `size_scaling_table.txt`, `profile_2.txt`; `math/proto/par_proto.cpp`, `math/outputs/H_time_*`; `review-correctness/src/`, `out/s2emu_sweep*.txt`; `apply-review/out/s2emu_detuned.txt`, `s2ext.txt`; `review-rt/tsan/` |
 | 3.7, 5 | `threads/out/latency_matrix_table.txt`, `latency_long_block.txt`, `block_table.txt`, `block_timed_table.txt`, `wake_cost.txt`, `failsafe_T2_rtwg.txt`, `block_priority_B1024.txt`, `oversub_table.txt`, `rtsan_*.txt`, `disasm_calls.txt`, `threads/MACHINE.txt`; `math/outputs/H_sync*.txt`; `host/data/summary_all.txt`, `ecore_runs.txt`, `gang_compare_summary.txt`, `jobs_per_block_summary.txt`, `falseshare.txt`, `rtsan_probe_results.txt`, `juce_evidence.txt`, `sdk_live_env_evidence.txt`, `sources.txt`, `host/src/`; `review-rt/README.txt`, `rtsan_clang23_macos_interceptors.txt`; `apply-review/out/split_interval.txt`, `src/threads/` |
 | 4.1-4.10 | `math/outputs/contact_bench.out`, `contact_schur.out`, `multisample.out`, `balance.out`, `H_pipe.txt`; `math/proto/contact_bench.cpp`, `contact_schur.py`, `multisample.py`, `balance.py`, `contact_data.txt`; `apply-review/out/p2keep.txt`, `p2skip.txt`, `s2ext.txt` |
 | 6 | `simd/MANIFEST.txt`, `simd/results/` (`LOADS.txt`, `peak.txt`, `seg_bench_*`, `across_*`, `aosoa_*`, `board_*`, `radiate_r1.txt`, `perstring_r2.txt`, `padding.txt`, `ref1/`, `neonab1/`), `simd/prototypes/`, `simd/asm/`, `simd/x86/`, `simd/libs/`, `simd/profile/sample_typical.txt`; `apply-review/out/padding_rows.txt`, `across_rows.txt`, `level1.txt` |
-| 1.2, 3, 4.3, 4.4, 4.9, 6.7, 8, 10, 11 (the full board, ADR-0004) | `full-board/study/out/modes_summary.json`, `study/out/cost/engine_48000.txt`, `prof_48000.txt`; `full-board/revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_mindlin_48000_9265.txt`, `radiate.txt`, `radiate_r2.txt`, `closed_key_48000.txt`, `closed_wired_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `scenes.txt`, `ticks.txt`, `memory.txt`; `full-board/fix2/out/derived2.txt`; `full-board/finish/out/derived.txt`; `full-board/check4/FINAL_CHECK.json`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt` (3.5's model with the full board); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` |
-| 15 | `artifacts/physics-roadmap/physics-roadmap.md` (8.1-8.9), `FINAL_QUESTIONS_AND_INPUTS.json`; `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt` |
+| 1.2, 3, 4.3, 4.4, 4.9, 6.7, 8, 10, 11 (the full board, ADR-0004) | `full-board/study/out/modes_summary.json`, `study/out/cost/engine_48000.txt`, `prof_48000.txt`; `full-board/revise/out/cost_main_48000.txt`, `cost_stream_48000.txt`, `cost_mindlin_48000_9265.txt`, `radiate.txt`, `radiate_r2.txt`, `closed_key_48000.txt`, `closed_wired_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `scenes.txt`, `ticks.txt`, `memory.txt`; `full-board/fix2/out/derived2.txt`; `full-board/finish/out/derived.txt`; `full-board/check4/FINAL_CHECK.json`; `full-board/adr0004/out/derived_adr0004.txt` (L0 at 468 rows and its scenes); `artifacts/physics-roadmap/fix-r2/g4_costs.txt` (3.5's model with the full board); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (the per-string scenes with L0, the residual, Mindlin's scaled count and the in-plane modes); `artifacts/physics-roadmap/review-adversarial-r4/r4_checks.txt` |
+| 15 | `artifacts/physics-roadmap/physics-roadmap.md` (revision 5: 8.1-8.9, and section 13 for what that revision changed); `artifacts/physics-roadmap/fix-r4/i1_scenes.txt` (§1 the per-string M3 scenes, §3 M10, §5 working sets); `artifacts/physics-roadmap/fix-r3/h1_ports.txt`, `h2_string_work.txt`, `h4_lid_projection.txt`; `artifacts/physics-roadmap/fix-r2/g4_costs.txt`; `artifacts/physics-roadmap/fix-r1/f4_output_path.txt`; `artifacts/physics-roadmap/review-adversarial-r4/FINAL_CHECK.json`, `r4_checks.txt` (S7, the landing windows); `full-board/adr0004/out/derived_adr0004.txt`; `full-board/fix2/out/derived2.txt`; `full-board/study/out/cost/prof_48000.txt`; `full-board/bridge/cost/out/tables.txt`, `ticks.txt`, `raw/checks/host_bit_identity.txt`, `raw/checks/thread_invariance.txt`; DESIGN.md L283 at bd14aaf |
