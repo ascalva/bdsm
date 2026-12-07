@@ -218,10 +218,13 @@ Residuals key_residuals(int note, int K) {
 }  // namespace
 
 // ADR-0002 6.5 item 5 accepts a run only by ADR-0001 5.4's joint tolerance. In float the rounding
-// term used to be built from float's epsilon, which accepted law residuals up to about 1e4 times
-// 5.4's tolerance (|F - Phi| / F up to 1.3e-5) without counting a Newton failure. In float the
-// solved flow moves by the runs' float rounding from run to run, so a contact can end its runs above
-// 5.4's tolerance: that step counts as a Newton failure, which must stay rare (double: none).
+// term used to be built from float's epsilon, which accepted law residuals far above 5.4's
+// tolerance without counting a Newton failure. In this test's float scenes at 6358b7c: up to 1.3e4
+// times it at forces above 1e-6 N (|F - Phi| / F up to 1.3e-5) and 1e6 times at a C4 contact onset
+// of 2e-11 N (|F - Phi| / F 1e-3); in fast-thrown clusters, up to 1.5e8 times (0.48 N; PROGRESS.md,
+// the A6 verification fixes' round 3). In float the solved flow moves by the runs' float rounding
+// from run to run, so a contact can end its runs above 5.4's tolerance: that step counts as a Newton
+// failure, which must stay rare (double: none).
 TEST_CASE("Sub-stepping review: runs are accepted by ADR-0001 5.4's joint tolerance",
           "[substep][review][float]") {
   struct Case {

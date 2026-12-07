@@ -40,7 +40,7 @@ Python piano scenes (I4), the case bank with the action impactors (I7) and the h
 FDN tail (I6), the control-rate host update service (A2), the dampers (A3; their cost waits
 for the user) and the wiring of the stand-in and the FDN into the bridge (1b1c45e). GitHub CI is green on
 all 18 jobs at ae2c25d. Built on `m3/substep`, waiting for review: top-octave sub-stepping and its
-selection table (step A6) with its review fixes and two rounds of verification fixes (tests, the
+selection table (step A6) with its review fixes and three rounds of verification fixes (tests, the
 regenerated table, docs); its worst-block cost and the float build's contact tolerance (three options,
 measured) come back to you. Next: the piano itself, in the order of ADR-0002 section 8.4.
 
@@ -58,6 +58,65 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### Sub-stepping verification fixes, round 3 (A6): what option A accepts, per scene and force level — branch `m3/substep`, waiting for review
+
+The fifth verification (at a659e8b) confirmed one defect, in the docs. Round 2 said option A
+(float's epsilon in the sub-stepped acceptance) accepts "law residuals up to 1.2e4 times ADR-0001
+5.4's tolerance (|F - Phi| / F up to 1.3e-5)". That holds only at forces of at least 1% of the peak
+in the review test's scenes: its single keys accept up to 1e6 times, at forces below 1e-10 N. Judged
+over round 2's other scenes as well, A also accepts up to 1.5e8 times (0.48 N) in the fast-thrown
+clusters, which the verification did not judge. Corrected in round 2's A bullet, table and
+Recommendation, the review fixes' Open item 1, the A6 entry's note on the old rule and the comment
+of `test_substep_review`'s tolerance test; round 2's collapsed-map test strikes at velocity 100, not
+ff (a note of the verification). Docs only: no code changes, so no test can fail on it; ADR-0001
+and ADR-0002 are unchanged.
+
+- **How it was measured** (a scratch probe; the counts are deterministic). A: this branch with the
+  acceptance's rounding term at float's epsilon in float builds (8 eps_float Phi' x_scale, the rule
+  before e492d81); B: this branch; C: the prototype. Every active group step's last run is judged as
+  the review test judges it: each contact's law in every sub-step at the committed motion, against
+  5.4's tolerance (1e-9 |F| plus 8 eps_double Phi' x_scale), with the steps counted as Newton
+  failures judged apart. The ratio is |F - Phi| over that tolerance, banded by the run's force |F|
+  in the sub-step. For A the counts equal the verification's (5780, 1903, 666 and 395 steps; worst
+  8.7e3, 1.0e6, 8.0e5 and 3.5e5), and 6358b7c, instrumented to record the flow each run is judged
+  at, gives the review fixes' (5900, 1888, 670 and 401; 1.2e4, 1.0e6, 6.8e3 and 1.2e4).
+
+| A (float): scene, peak force | Contact steps above 5.4's tolerance | \|F\| below 1e-10 N | 1e-10 N to 1 µN | 1 µN to 1% of the peak | At least 1% of the peak |
+| --- | --- | --- | --- | --- | --- |
+| The review test's chord (ten top keys ff, 30 times), 73 N | 5780 of 8519 | 347 (3.5e-7) | 42 (4.2e-8) | 5.5e3 (5.5e-6) | 8.7e3 (8.7e-6; 0.31 mN) |
+| C4 at K = 2 (20 strikes), 30 N | 1903 of 2095 | 1.0e6 (1.0e-3) | 4.3e4 (4.3e-5) | 3.8e4 (3.8e-5) | 4.8e3 (4.8e-6; 59 µN) |
+| C7 at K = 2, 49 N | 666 of 883 | 8.0e5 (8.1e-4) | 2.5e4 (2.5e-5) | 3.2e3 (3.2e-6) | 6.8e3 (6.8e-6; 0.31 mN) |
+| C8 at K = 4, 73 N | 395 of 706 | 3.5e5 (3.5e-4) | 2.9e3 (2.9e-6) | 3.7e3 (3.7e-6) | 1.2e4 (1.2e-5; 0.64 mN) |
+| Random top-ten chords: selection K at 48 kHz, 73 N | 23,145 of 78,872 | 9.8e5 (9.8e-4) | 1.8e5 (1.8e-4) | 1.5e4 (1.5e-5) | 1.6e4 (1.6e-5; 0.73 mN) |
+| ... K = 2-8 on one segment | 24,063 of 78,921 | 1.5e6 (1.5e-3) | 2.9e5 (2.9e-4) | 8.9e3 (8.9e-6) | 2.4e4 (2.4e-5; 1.1 mN) |
+| ... selection K at 96 kHz | 97,282 of 154,424 | 1.5e6 (1.5e-3) | 1.7e5 (1.7e-4) | 2.2e4 (2.2e-5) | 1.9e4 (1.9e-5; 1.2 mN) |
+| Fast-thrown six-key clusters, 3180 N | 72,095 of 86,665 | 4.3e6 (4.4e-3) | 3.3e5 (3.3e-4) | 1.5e8 (0.72) | 6.5e6 (6.6e-3; 0.48 N) |
+
+  Each cell: the worst |F - Phi| over 5.4's tolerance and, in brackets, the worst |F - Phi| / |F|
+  (in the last column also the worst |F - Phi|).
+  - In the chords and single keys most of the steps A accepts above the tolerance miss it at forces
+    of at least 1% of the peak (5264 of the chord's 5780), by up to 2.4e4 times. The largest ratios
+    are at contact onsets below 1e-10 N, the sub-steps in which the hammer reaches the string: in
+    the worst ones the compression at the sub-step's end (4e-8 to 6e-7 m) is small next to its
+    motion (5e-6 to 6e-5 m), so float's rounding term (8 eps_float Phi' x_scale) is large next to
+    the force, and |F - Phi| / |F| reaches 1.5e-3 while |F - Phi| stays at most 2.5e-14 N.
+  - In the fast-thrown clusters (felt lambda 1 s/m, 20-100 m/s) the largest ratios are in release,
+    where the felt's damping factor 1 + lambda d' nearly vanishes (the rate near -1/lambda): the
+    force there is 0.1-6 N while Phi' x_scale stays near 2.5e5 N, so float's rounding term admits
+    about 0.24 N. At forces of at least 10% of the peak A accepts up to 8.5e-4 of the force (0.32 N
+    at 375 N).
+  - B accepts no step above the tolerance (at most 1.0 of it). Its counted failures reach 7.8 times
+    it in the chords (|F - Phi| at most 5.3e-8 N) and 1.1e4 times in the clusters (14,838 group
+    steps; |F - Phi| / |F| at most 1.2e-4, |F - Phi| at most 22 µN). C accepts none above it either;
+    its 2 failing group steps in the clusters miss it by 7e-5 of it. A double build stays within
+    3.1e-3 of it in the chords and 0.91 in the clusters.
+  - In the clusters the step-mean contact forces differ from a double build's by at most 4.1e-5 of
+    the run's peak with A, 4.0e-5 with B and 1.7e-7 with C (7.1e-4, 7.5e-4 and 2.3e-6 of the force
+    where it is at least 1% of the peak). The board's output differs by 1.7e-6, 2.0e-6 and 1.9e-6 of
+    its peak, about equal, as in the chord, where the board's own float rounding dominates.
+- **Tests:** ctest dev 354/354; pytest 542 passed, 2 skipped; the pinned clang-format is clean.
+- **Listen:** no renders (docs only).
 
 ### Sub-stepping verification fixes, round 2 (A6): the table regenerated, 9.4's missing rows, six surviving mutants — branch `m3/substep`, waiting for review
 
@@ -84,7 +143,8 @@ decision of the review fixes, is measured for three options at the end of this e
   byte with the tracked file (it fails with the old call).
 - **9.4's rows without a test** (218a499):
   - *Collapsed map* (`test_substep`): one string of G2, C4, C7 and C8 at 48 kHz, K = 2, 4, 8, on a
-    near-rigid board, idle after an ff strike, in float32, against the same key at the host rate.
+    near-rigid board, idle after a strike at velocity 100 (this read "ff" until round 3), in
+    float32, against the same key at the host rate.
     T1: each mode's decay rate (two 50 ms energy windows 0.5 s apart) within 1% of the design's and
     of the host-rate string's; T6: partials n <= 20 (unwrapped phase over 0.55 s) within 0.1 cent of
     the design's and 0.002 cent of the host-rate string's. Measured: 339 modes, 135 partials; decay
@@ -181,9 +241,14 @@ decision of the review fixes, is measured for three options at the end of this e
 - **Float's contact tolerance: the three options, measured (for you).** The review fixes' Open
   item 1. Each option changes something different:
   - **A**: in float builds a sub-stepped run is accepted by a rounding term built from float's
-    epsilon (8 eps_float Phi' x_scale, the rule before e492d81). It accepts law residuals up to
-    1.2e4 times ADR-0001 5.4's tolerance (|F - Phi| / F up to 1.3e-5) as converged, where every
-    host-rate contact meets 5.4's term with double's epsilon.
+    epsilon (8 eps_float Phi' x_scale, the rule before e492d81), where every host-rate contact meets
+    5.4's term with double's epsilon. It accepts as converged, and does not count, law residuals
+    above ADR-0001 5.4's tolerance: in the chords and single keys up to 2.4e4 times it at forces of
+    at least 1% of the peak (|F - Phi| / F up to 2.4e-5) and up to 1.5e6 times at contact onsets
+    below 1e-10 N (|F - Phi| at most 2.5e-14 N); in the fast-thrown clusters up to 1.5e8 times
+    (|F - Phi| up to 0.48 N). Round 3 above has them per scene and force level. (This
+    bullet first read "up to 1.2e4 times ... (|F - Phi| / F up to 1.3e-5)", which holds only at
+    forces of at least 1% of the peak in the review test's scenes.)
   - **B** (this branch): 5.4's tolerance as written; a contact step whose runs cannot reach it,
     because each run's float state rounds differently and moves the solved flow by about 1e-7 m/s,
     counts as a Newton failure (passive, its work checked as in 5.4).
@@ -205,6 +270,8 @@ decision of the review fixes, is measured for three options at the end of this e
 | Newton failures: the float chord | 0 | 1 | 0 | 0 |
 | ... random chords | 0 / 0 / 0 | 3 / 5 / 5 | 0 / 0 / 0 | 0 / 0 / 0 |
 | ... fast-thrown clusters (of 160,000 steps) | 0 | 4955 | 2 | 0 |
+| Contact steps accepted above 5.4's tolerance (the review test's judge at the committed motion; round 3): the float chord; random chords; fast-thrown clusters | 5780; 23,145 / 24,063 / 97,282; 72,095 | none | none | none |
+| ... the worst residual over 5.4's tolerance accepted: chords and single keys, at forces of at least 1% of the peak / below; fast-thrown clusters | 2.4e4 / 1.5e6; 1.5e8 (0.48 N) | at most 1.0 in every scene (counted failures: up to 7.8 in the chords, 1.1e4 in the clusters) | at most 1.0 in every scene (its 2 counted failures in the clusters: 1.00007) | at most 3.1e-3; 0.91 |
 | C7 ff strike window, K = 1, 2, 3, 4, 8 (BM_SubsteppedKey/K/1) | 136, 202, 251, 287, 367 µs | 173, 244, 316, 386, 562 µs | 172, 249, 323, 385, 555 µs | |
 | BM_TopChordFF/n/1, n = 1, 3, 5, 8, 10: the mean block | 423, 998, 1541, 2427, 2930 µs (110% at n = 10) | 452, 1143, 1802, 2789, 3539 µs (133%) | 451, 1151, 1822, 2819, 3614 µs (136%) | |
 | ... the worst block (wall, median of the rounds' maxima) | 498, 1133, 1730, 2613, 3208 µs | 529, 1270, 1974, 3040, 3804 µs | 538, 1303, 2033, 3196, 3862 µs | |
@@ -213,6 +280,7 @@ decision of the review fixes, is measured for three options at the end of this e
 | Output against the double build, peak-relative: C7 K = 2, C8 K = 4, A7 K = 4, C4 K = 2 (StringKey, ff then restruck at 100, 0.4 s) | 2.3e-6, 3.8e-6, 3.5e-6, 5.1e-6 | 1.2e-6, 3.9e-7, 7.9e-7, 5.1e-6 | 4.5e-8, 9.4e-8, 9.4e-8, 6.2e-8 | 0 |
 | ... per band, the difference's level against the double render's in the worst octave band (12-16 kHz) | -76, -69, -59, -78 dB | -79, -85, -78, -78 dB | -112, -122, -114, -91 dB | |
 | ... the ten-key chord and the M3 key (BridgeKey C7 K = 2) on the stand-in board: peak-relative; worst band | 3.1e-7, 1.1e-6; -77, -75 dB | 3.3e-7, 5.7e-7; -77, -76 dB | 4.7e-7, 6.9e-7; -78, -78 dB | |
+| ... the fast-thrown clusters (round 3): step-mean contact forces, of the run's peak (of the force where it is at least 1% of the peak); the board's output, peak-relative | 4.1e-5 (7.1e-4); 1.7e-6 | 4.0e-5 (7.5e-4); 2.0e-6 | 1.7e-7 (2.3e-6); 1.9e-6 | |
 
   Notes. The cost of 5.4's tolerance is a second run from the solved flow: the first run starts at
   the extrapolated flow, and the law's nonlinearity needs a rerun at the solved one to meet 1e-9; A
@@ -238,9 +306,11 @@ decision of the review fixes, is measured for three options at the end of this e
   for the sub-stepped keys' hammer, strings and contacts (the host and every other key stay float);
   the key assemblies' API (a sub-stepped key's parts through `fast_cluster()`, `fast_string()`,
   `fast_hammer()`); and a test scene for the solve cap. A is the cheapest, by changing what
-  "converged" means for those contacts (residuals up to 1.2e4 times 5.4's tolerance accepted and
-  not counted); B keeps the contract and counts the failures. None of the three brings the worst
-  block under real time at n >= 8 (A6 entry, Open item 1, which stays separate).
+  "converged" means for those contacts: it accepts, and does not count, residuals up to 2.4e4 times
+  5.4's tolerance at forces of at least 1% of the peak in the chords and single keys, 1.5e6 times at
+  contact onsets below 1e-10 N, and 1.5e8 times (0.48 N) in the fast-thrown clusters (round 3;
+  this read "up to 1.2e4 times"). B keeps the contract and counts the failures. None of the three
+  brings the worst block under real time at n >= 8 (A6 entry, Open item 1, which stays separate).
 
 - **Listen:** no renders (tests, data and docs).
 
@@ -415,13 +485,16 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
      34 failures. The solved flow's float noise sets the floor: about 1e-7 m/s in those clusters,
      against 1e-13 m/s in double. Options: keep the ADR's rule (as built), or approve a float
      rounding term. The old one (eps_float on the whole compression scale) has no failures and the
-     old cost, but accepts up to 1.2e4 times the tolerance (|F - Phi|/F up to 1.3e-5 in the
-     verification's runs). One on the superposed flow alone, 8 eps_float Phi' sum |coeff Y|
-     (|v| + |vrun| + |vhat|), with double's 1e-12 rule in float too, leaves 2 failing steps of the
-     160,000 cluster steps and none elsewhere, but accepts up to 43 times the tolerance in the
-     suite's chord and 5.7e5 times in the clusters (|F - Phi|/F 8.9e-4). The first run starts
-     from the extrapolated flow 2 vhat_n-1 - vhat_n-2, not 6.5 item 1's predictor (the exact
-     linear part plus the extrapolated contact remainder), a difference the A6 entry did not list;
+     old cost, but accepts residuals far above the tolerance as converged: in the verification's
+     runs up to 1.3e4 times it at forces above 1 µN (|F - Phi|/F up to 1.3e-5) and 1e6 times at a
+     C4 contact onset of 2e-11 N, and up to 1.5e8 times (0.48 N) in the fast-thrown clusters,
+     at 6358b7c as on this branch (round 3 above; this read "up to 1.2e4 times"). One on the
+     superposed flow alone, 8 eps_float Phi' sum |coeff Y| (|v| + |vrun| + |vhat|), with double's
+     1e-12 rule in float too, leaves 2 failing steps of the 160,000 cluster steps and none
+     elsewhere, but accepts up to 43 times the tolerance in the suite's chord and 5.7e5 times in
+     the clusters (|F - Phi|/F 8.9e-4). The first run starts from the extrapolated flow
+     2 vhat_n-1 - vhat_n-2, not 6.5 item 1's predictor (the exact linear part plus the
+     extrapolated contact remainder), a difference the A6 entry did not list;
      a better first run would save runs in both builds. Three options (A: float's epsilon; B: as
      built; C: the sub-stepped keys' fast side in double) are measured in the round-2 entry above.
   2. The P_max + 1 exception of fix 3 (above): say if such a step should also count as a Newton
@@ -477,9 +550,10 @@ is untouched; for a sub-stepped string it would scale with that string's sub-ste
     6.3e-14, for about 10% more runs (2.0-2.6 per contact step). In float every run is judged by
     5.4's tolerance, as the ADR says. (Corrected by the review fixes above: this entry first listed
     a second departure, a rounding term at float's epsilon, and called it stricter; it accepted up
-    to 1.2e4 times 5.4's tolerance, and its stated reason came from double's 1e-12 rule.) The audit
-    books the superposed trajectory's dissipation (the run's, a cross term and the unit
-    response's, 6.10) and the laws at the committed motion.
+    to 1.2e4 times 5.4's tolerance in the float chord, 1e6 times on a single key and 1.5e8 times in
+    fast-thrown clusters (verification fixes, round 3), and its stated reason came from double's
+    1e-12 rule.) The audit books the superposed trajectory's dissipation (the run's, a cross term
+    and the unit response's, 6.10) and the laws at the committed motion.
   - Keys: `StringKeySpec::substeps` (0 the host rate; K >= 1 sub-stepped; K = 1 is ADR-0001's step
     in other variables) for StringKey and BridgeKey; `KeyChord` (several keys, host-rate and
     sub-stepped, on one two-axis bridge with its high-band elements: the chord assembly until A5).
