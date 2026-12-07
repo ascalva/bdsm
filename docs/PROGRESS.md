@@ -2558,6 +2558,15 @@ below.
     embeddable anywhere. Choose before the repository goes public.
     - **Decided:** the AGPLv3 everywhere (core, tools and plugins), as AGPL-3.0-or-later.
       The text is in LICENSE, from gnu.org (34 523 bytes).
+21. **The engine as an instrument-physics toolkit (noted 2026-12-06; ADR later).** The core is
+    generic under the piano (modal resonators, effort-flow ports, exact junction solves, energy
+    audits), so it can become a general instrument-physics engine and simulation tool: the core
+    in C++, instruments built and studied from Python. Missing today: a generic construction
+    API in pmcore (resonators from geometry or mode tables, any coupling between ports,
+    exciters, dampers and mics; validate, compile, run, inspect) and a graph format beyond the
+    fixed scene types, which M4's plan compiler was meant to provide. The user asked to note it
+    and write the ADR (a stated toolkit goal and the Python construction API) once the piano
+    works, not before.
 
 ---
 
