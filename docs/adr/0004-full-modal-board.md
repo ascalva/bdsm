@@ -719,6 +719,11 @@ Cents, truncated board's error / error left with the static residual:
 - Q5, approved: every mode to 0.45 fs at every rate, 96 kHz included, plus this residual at
   every rate.
 
+**Amended by ADR-0005 Q2.** The residual spring also carries the kept modes' static correction:
+the ports' complete static compliance minus the kept discrete modes' own, projected onto its
+positive semidefinite part at plan time so that it stays passive (ADR-0005 3.6, 5.4). Its form,
+run-time cost and place in the step are unchanged.
+
 ### 3.4 Air loading and radiation damping (wet modes)
 
 From the acoustics research for the physics roadmap (`artifacts/physics-roadmap/acoustics/`:
@@ -849,6 +854,15 @@ the board, at plan time:
 - mic weights: the acceleration weight times $x_n/\sin x_n$ and the velocity weight times
   $1/\cos x_n$; they correct the step-mean acceleration $(v^+ - v)/T$ and the mean velocity
   $(v^+ + v)/2$ that `radiate` reads.
+
+**Amended by ADR-0005 Q1.** The factor on port weights and on the mics' velocity weights is
+`warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, with $\Omega_n$ the pole design's mapped
+frequency, $\sqrt{\text{stiffness}/\text{mass}}$; $1/\cos x_n$, $x_n = \pi f_n/f_s$, is its
+lossless limit. With loss the code's factor gives each mode a peak conductance
+$\sigma T/\tanh\sigma T$ times the continuous one (1 + 2.7·10⁻⁴ at the cap for loss factor
+0.02), so the port flow, power and velocity below are the continuous ones at resonance within
+that factor; $1/\cos x_n$ misses it (ADR-0005 3.3). The acceleration weights' $x_n/\sin x_n$ is
+unchanged.
 
 Each mode's port flow, absorbed power and modal velocity are then the continuous ones at its
 resonance (derived). What it does at the three rates, and what happens without it
@@ -2719,7 +2733,7 @@ whether the lid uses it is the air ADR's question.
    kHz), on every board, today's included (derived and solved exactly; the engine's renders agree,
    4.2, 4.6). Scaling the strings' coupling weights removes it in the engine for the unmixed modes
    and keeps the strings' mass matrices positive definite (Q9); whether the strings' other ports
-   (the hammer's contact) need the same is not examined.
+   (the hammer's contact) need the same is not examined. Measured in ADR-0005 4.3.
 8. **Radiation.** The far-field weights are low by 1.3-18.4 dB energy-weighted above 2.5 kHz at
    the mics' 2.5 m (4.4); near-field tables take 5.6-6.9 s of plan time at 44.1-48 kHz and
    36 s at 96 kHz (scalar double C++, load 30-31; 6.8).
@@ -3060,6 +3074,8 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      the 96 kHz modes lie above every string partial (section 3).
    - **Answer (2026-12-07):** approved: every mode to 0.45 fs at every rate, 96 kHz included,
      with the residual compliance. DESIGN.md L223 took its text at acceptance.
+   - **Amended by ADR-0005 Q2:** the residual compliance also carries the kept modes' static
+     correction, projected to stay passive (3.3's note).
 
 6. **What goes, and when.**
    - Proposal: the elements and the FDN leave the board's path when the modal path lands; their
@@ -3171,6 +3187,13 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
      reported until it lands. Its static anchor is the core ADR's, now drafted as ADR-0005
      (branch `adr/0005`, proposed), which needs your approval of its own; the glue line's work
      waits for it. DESIGN.md L515 took the membrane for M10's FEM board at acceptance.
+   - **Amended by ADR-0005 Q2:** in ADR-0004's design the in-plane modes enter the coupled
+     table, whose static part at the landing points ADR-0005 Q2's spring makes exact wherever
+     its plan-time projection does not bind (the plan reports the residual); no mode of that
+     table takes the static anchor (ADR-0005 4.4). With ADR-0005 accepted, the glue line's work
+     follows ADR-0005 7.1: the coupled table with the membrane, generated with its complete
+     flexibility, ADR-0004 Q10 and ADR-0005 Q2 on it (step 5), once ADR-0004 Q5's residual
+     spring and ADR-0004 Q1's landing-point ports exist (step 4).
 
 9. **The strings' side of the string-board coupling.**
    - Proposal: at plan time each Craig-Bampton string mode's boundary-coupling weight $M_{qb,n}$
@@ -3240,6 +3263,9 @@ factors by which the float-measured costs scale until ADR-0003's P1 re-measures 
       4.3's and 4.6's treble numbers move by the factors of 4.2's table.
     - **Answer (2026-12-07):** approved, on every table. DESIGN.md L223 took its sentence at
       acceptance.
+    - **Amended by ADR-0005 Q1:** the factor on port and mic-velocity weights is
+      `warp_compensate_port`'s $\sqrt{1 + (T\Omega_n/2)^2}$, of which $1/\cos x_n$ is the
+      lossless limit (4.2's note).
 
 DESIGN.md text, approved with the questions on 2026-12-07 (the lines at 0306050 and bd14aaf; at
 ab035f8 L590 is L591):
@@ -3348,6 +3374,14 @@ acceptance had put into DESIGN.md (`milestone/m3` at ab035f8), each target check
 **Waiting for you, outside this ADR's questions:** ADR-0005, the core ADR on modes driven away
 from their poles, drafted on branch `adr/0005` (proposed). Q8's in-plane modes wait for its
 static anchor; its content is yours to approve there, not here (Q8's answer).
+
+**Amended by ADR-0005 Q2:** in ADR-0004's design the in-plane modes enter the coupled table,
+whose static part at the landing points ADR-0005 Q2's spring makes exact wherever its plan-time
+projection does not bind (the plan reports the residual); no mode of that table takes the static
+anchor (ADR-0005 4.4). With ADR-0005 accepted, the glue line's work follows ADR-0005 7.1: the
+coupled table with the membrane, generated with its complete flexibility, ADR-0004 Q10 and
+ADR-0005 Q2 on it (step 5), once ADR-0004 Q5's residual spring and ADR-0004 Q1's landing-point
+ports exist (step 4).
 
 Closed: the physics roadmap's numbers. Its fix round 3 quoted earlier numbers of this design;
 its revision 5 (2026-12-07; now `artifacts/physics-roadmap/physics-roadmap_v5.md`) took this

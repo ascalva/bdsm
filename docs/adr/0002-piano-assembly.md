@@ -71,7 +71,9 @@ fallback, 16 joint evaluations, the round-4 joint-Newton rules, counting a lone 
 the joint residual). Its rules stay as accepted inside a key, but this ADR changes its
 structure for chords (a joint Newton per key, B6: Q11) and for sub-stepped keys (passes, 6.5
 and 6.10: Q12). Unchanged here: the T4 bound and impulse-step rule of question 22, heavily
-damped physical modes as in 2.3 (synthetic elements: Q6(c)), and the tooling of question 15.
+damped physical modes as in 2.3 (synthetic elements: Q6(c)) (amended by ADR-0005 Q6: from M6
+on, heavily damped physical elements with two real poles take the bilinear design), and the
+tooling of question 15.
 
 ### 1.3 Decisions recorded after the designs were written
 
@@ -830,7 +832,12 @@ $R$ (`review/numbers/kv_warped_polematch`); with the drafted unwarped $m_c$ it r
 reserves for its own ADR a different design: a mass correction that restores the level at the
 cost of moving the error into the mass-controlled band. The bilinear design departs from 2.3
 and from DESIGN.md's "per-mode pole matching" (L71), for synthetic, non-modal elements only
-(Q6(c)). Board, string and case modes keep pole matching.
+(Q6(c)), and, from M6 on, for heavily damped physical elements with two real poles (amended by
+ADR-0005 Q6). Board, string and case modes keep pole matching, with ADR-0005's anchors: the
+strings' transverse modes the resonance anchor at the dampers' ports and at the bridge
+coupling, the board's modes at every port and mic (the dampers; ADR-0004 Q9 and Q10), the
+board's port spring the kept modes' static correction; case modes plain until M10's case table
+names their roles.
 
 ### 5.5 Absorbed power, FDN drive, passivity
 
