@@ -314,7 +314,7 @@ twelve approved, continue". Every decision is approved as recommended:
 | 2 | ADR-0002 text for dampers on sub-stepped keys | Approved, its three departures included | ADR-0002 6.4, 6.6, 6.8 |
 | 3 | The stricter contact acceptance in double | Kept: 1e-12 of each force while another run can follow, 5.4's 1e-9 on the last | ADR-0002 6.5 item 5; ADR-0001 section 1's note |
 | 4 | 6.5's predictor for each sample's first run | Built later, as its own gated Level-1 step after P1 (the accuracy gate first); if it saves nothing, 6.5's text changes instead | later step |
-| 5 | A fifth host solve in rare samples | Accepted: "P_max host solves (passes), plus at most one per sub-stepped key first found closable at the P_max-th solve or a later one"; such a sample is judged by 5.4's tolerance, not counted as a failure | ADR-0002 6.10; ADR-0001 section 1's note |
+| 5 | A fifth host solve in rare samples | Accepted: "P_max host solves (passes), plus at most one per sub-stepped key first found closable at the P_max-th solve or a later one"; such a sample is judged by 5.4's tolerance, not counted as a failure | ADR-0002 6.10; ADR-0001 section 1 (in place, marked by its note) |
 | 6 | e_tol | 1 dB stays; the final tolerance is chosen at A5 on the full board's table | A5 |
 | 7 | The fused pass for lifted and undamped sub-stepped strings | Moved later: one gated Level-1 change after P1 (one re-baseline of the digests, benchmarks before and after) | later step |
 | 8 | The frame of a state set directly on a sub-stepped string | Kept as documented now, decided at A4 with the sleep tests' numbers | A4 |
@@ -327,7 +327,7 @@ This round changes texts, tests and docs only: no core file changes, so every bu
 e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
 
 - **Texts** (decisions 2, 3 and 5; ADR-0002 marks its amendments in place, ADR-0001 by a note, as
-  each did before):
+  each did before; ADR-0001's one changed sentence is amended in place and marked by that note):
   - ADR-0002 status line: amended on 2026-12-08 by your A6 review, 6.4, 6.5, 6.6, 6.8 and 6.10.
   - ADR-0002 6.4: with an engaged dashpot, Gamma (x_r = -T Gamma) is the coupled K-step response to
     a unit change of vhat, the jump and the dashpot's K efforts: x_r = X' - T E',
@@ -349,10 +349,19 @@ e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
     the hook, no base copies of A6's tables, a port moved outside prepare() lifted until
     prepare()), the replaced words quoted in the amendment's note.
   - ADR-0002 6.10: the quoted text and the worst case read "P_max host solves (passes), plus at
-    most one per sub-stepped key first found closable at the P_max-th solve or a later one", with
-    a note on how such a sample is judged and reported.
-  - ADR-0001 status line and section 1: a note after "Sub-stepped components" with decision 3's
-    acceptance and decision 5's reading of "up to P_max = 4 passes".
+    most one per sub-stepped key first found closable at the P_max-th solve or a later one"; the
+    worst case counts 5.4's bound per host-rate contact once per host solve, in place of "P_max
+    times" (open item 2 below); a note on how such a sample is judged and reported.
+  - ADR-0001 status line and section 1: the sentence that bounds the passes amended in place
+    (it read "up to P_max = 4 passes"), so ADR-0002 6.10 quotes section 1 word for word and line
+    for line, as at e2bf362; a note after "Sub-stepped components" with decision 3's acceptance,
+    marking that sentence.
+  - The texts' check (2026-12-08, on d12344c: no physics defect) found three wording points,
+    fixed here: ADR-0001 had kept the old sentence with a note to read it as the new one, so
+    6.10's quote no longer matched it; 6.10's note said the host is solved once more "for every
+    key so found", which reads as one solve per key (one extra solve serves all keys first found
+    closable at a solve; a key first found closable at that extra solve adds one more,
+    `substep_passes`); and the host-rate contacts' count (open item 2).
   - DESIGN.md states none of these points: its nearest line, L170's contact Newton (tolerance
     1e-9, a non-convergence counted), stays true (the last pass is judged by 1e-9, a miss still
     counts), so DESIGN.md is unchanged.
@@ -470,10 +479,13 @@ e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
      bridge's 50 kg/s or more, the board's mm/s). Decision 4's predictor may shorten the loop;
      measure it on these scenes when it is built. Otherwise a documented limit of the design's
      P_max.
-  2. ADR-0002 6.10's worst case still counts the host-rate contacts' law evaluations as
-     "P_max times that bound": with decision 5 they are solved once per host solve, so a sample
-     with the extra solve takes one bound more per such solve. Left as written (the approved text
-     changed the solves only); say if it should read "once per host solve".
+  2. (Closed by the texts' check above: 6.10 now reads "that bound per host-rate contact once per
+     host solve" and "ADR-0001 §6 then repeats its step 3 per host solve"; these words follow
+     from decision 5 rather than quote it, so say if you want others.) ADR-0002 6.10's worst
+     case still counts the host-rate contacts' law evaluations as "P_max times that bound": with
+     decision 5 they are solved once per host solve, so a sample with the extra solve takes one
+     bound more per such solve. Left as written (the approved text changed the solves only); say
+     if it should read "once per host solve".
   3. A backcheck's catch (StringKey sets the hammer at rest after the step) leaves that step's
      ContactState::rate as the step computed it, with the hammer's last velocity; the next step's
      is fresh. Host-rate keys alike, and nothing reads the rate: documented here, not changed.

@@ -1240,23 +1240,25 @@ Added after "Two consequences shape the rest of this ADR" and its list:
 > starts from that $\hat v$, up to $P_\text{max} = 4$ host solves (passes), plus at most one per
 > sub-stepped key first found closable at the $P_\text{max}$-th solve or a later one. A step
 > that still misses, or whose inner solve fell back, counts as a Newton failure; it is
-> committed with the
-> superposed motion once $\hat v$ has converged to $10^{-12}$ relative or after
-> $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
+> committed with the superposed motion once $\hat v$ has converged to $10^{-12}$ relative or
+> after $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
 >
 > At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdot10^{-13}$).
 
 The new worst case per host sample, in a cluster where a sub-stepped component runs passes,
 becomes $P_\text{max}$ host solves (passes), plus at most one per sub-stepped key first found
 closable at the $P_\text{max}$-th solve or a later one, $P_\text{max}K$ times 5.4's
-law-evaluation bound per sub-stepped contact and $P_\text{max}$ times that bound per host-rate
-contact, plus the acceptance checks (ADR-0001 §6 then repeats its step 3 per pass, and §7 also
-records the superposed trajectory's modal dissipation and the law dissipation at the committed
-motion; both are listed in 1.4). (Amended on 2026-12-08 by your A6 review, decision 5, here and
-in the quoted text, which read "up to $P_\text{max} = 4$ passes": a contact first found able
-to close at the last solve still runs, and the host is solved once more for every key so found;
-such a sample is judged by 5.4's tolerance like any other, and `substep_max_solves()` reports
-the extra solve. Only constructed edge cases reach it.)
+law-evaluation bound per sub-stepped contact and that bound per host-rate contact once per host
+solve, plus the acceptance checks (ADR-0001 §6 then repeats its step 3 per host solve, and §7
+also records the superposed trajectory's modal dissipation and the law dissipation at the
+committed motion; both are listed in 1.4). (Amended on 2026-12-08 by your A6 review, decision
+5, here and in the quoted text. The quoted text read "up to $P_\text{max} = 4$ passes", and
+this paragraph "$P_\text{max}$ host solves", "$P_\text{max}$ times that bound per host-rate
+contact" and "per pass": a contact first found able to close at the last solve still runs, and
+the host is solved once more for all keys so found, its host-rate contacts solved again; a key
+first found closable at that extra solve adds one more. Such a sample is judged by 5.4's
+tolerance like any other, and `substep_max_solves()` reports the extra solve. Only constructed
+edge cases reach it.)
 
 ### 6.11 Rejected alternatives
 

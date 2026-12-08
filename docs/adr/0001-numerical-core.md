@@ -3,10 +3,11 @@
 - Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
   question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
-  note after them). M1 and M2 were implemented against it, with the amendments marked "amended
-  during M1", "amended during/after the M2 review", "amended after the third review" and
-  "amended after its verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23.
-  Section 10 records the decisions on its open questions.
+  sentence that bounds the passes, in place, and the note after them, which marks it). M1 and
+  M2 were implemented against it, with the amendments marked "amended during M1", "amended
+  during/after the M2 review", "amended after the third review" and "amended after its
+  verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
+  the decisions on its open questions.
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -94,10 +95,11 @@ $\tau$ with the component's own admittances, the host held at $\hat v$; (2) solv
 step with those contact forces frozen, re-solving its host-rate contacts; (3) superpose the
 component's state onto the host's $\hat v$. The step is accepted when every contact meets
 5.4's joint tolerance at the superposed motion in every sub-step; otherwise the next pass
-starts from that $\hat v$, up to $P_\text{max} = 4$ passes. A step that still misses, or
-whose inner solve fell back, counts as a Newton failure; it is committed with the
-superposed motion once $\hat v$ has converged to $10^{-12}$ relative or after
-$P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
+starts from that $\hat v$, up to $P_\text{max} = 4$ host solves (passes), plus at most one per
+sub-stepped key first found closable at the $P_\text{max}$-th solve or a later one. A step
+that still misses, or whose inner solve fell back, counts as a Newton failure; it is
+committed with the superposed motion once $\hat v$ has converged to $10^{-12}$ relative or
+after $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
 
 At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdot10^{-13}$).
 
@@ -105,10 +107,10 @@ At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdo
 while another can follow only when every contact meets $10^{-12}$ of its force (plus 5.4's
 rounding term), and the last pass by 5.4's joint tolerance, whose miss is the Newton failure
 above (ADR-0002 6.5 item 5; the optional float build judges every pass by 5.4's tolerance).
-Read "up to $P_\text{max} = 4$ passes" as up to $P_\text{max} = 4$ host solves (passes), plus
-at most one per sub-stepped key first found closable at the $P_\text{max}$-th solve or a later
-one (ADR-0002 6.10): a contact first found able to close at the last solve still runs, and the
-host is solved once more.
+Decision 5 amends in place the sentence above that bounds the passes, which read "up to
+$P_\text{max} = 4$ passes" (ADR-0002 6.10 quotes it as amended): a contact first found able
+to close at the last solve still runs, and the host is solved once more for all keys so
+found; a key first found closable at that extra solve adds one more.
 
 ---
 
