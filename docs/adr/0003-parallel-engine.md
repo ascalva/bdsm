@@ -2197,7 +2197,9 @@ harness's own pool and work interval).
   ($R_{0,H}$, host efforts, $\Delta$, $e_S$, contact forces) and in the final states, float and
   double, signed zeros included. At A8, when the reference retires, per-configuration digests
   of its intermediates on T21's scenes are committed as golden hashes; they change only
-  through an approved Level-1 change that has passed the accuracy gate (2.1).
+  through an approved Level-1 change that has passed the accuracy gate (2.1) or through an
+  approved change of the discretization (ADR-0005), landing alone in its own commit with its
+  before and after numbers, accepted by its own tests, never together with a Level-1 change.
 - **The accuracy gate's references** (2.1). For float results the reference is the double
   build of the same step, which the double preset already builds. For double results it is a
   test-only build of the reference step in double-double arithmetic (an in-house type in the
@@ -2225,9 +2227,9 @@ harness's own pool and work interval).
 - **Block-size invariance** (ADR-0002 9.6, B24) is crossed with thread counts: blocks of 1, 7,
   32, 128 and 1024 and random splits, at 1, 2, 4 and 8 participants, bit-identical.
 - **Golden renders (T20)** are unchanged by Level-0 work and re-baselined once per approved
-  Level-1 change, after its gate passes. T20 compares features within a tolerance, so it is
-  not what proves Level 0, nor what proves a Level-1 change accurate; the reference and the
-  gate are.
+  Level-1 change, after its gate passes, and once per approved change of the discretization
+  (ADR-0005), in its own commit. T20 compares features within a tolerance, so it is not what
+  proves Level 0, nor what proves a Level-1 change accurate; the reference and the gate are.
 - **The layout's equivalence tests** (layout against per-bank, `test_string_layout`,
   `test_dampers_layout`) keep their reference; across lanes (Q8) redefines the per-bank twin
   as the width-1 lane.
