@@ -272,7 +272,7 @@ class SubstepGroup {
   /// prepare() until the host's init(): Cluster::add_substep_group) refuses, invalid_argument,
   /// changing nothing: the host keeps stepping it.
   Status init(Arena& arena, Cluster<T>* fast, int substeps, int total_modes, int dashpot_modes = 0) noexcept {
-    if (held_) return Status::invalid_argument;
+    if (holder_ != nullptr) return Status::invalid_argument;
     fast_ = nullptr;
     K_ = 1;
     total_modes_ = n_str_ = n_con_ = 0;
@@ -377,7 +377,6 @@ class SubstepGroup {
   bool fallback_ = false;  // the last run's inner solve missed or fell back
   bool explicit_ = false;  // set_explicit_reference
   bool ext_ = false;       // known efforts this step (SubstepString::ext, bank_ext_): the fast side runs
-  bool held_ = false;      // a host cluster holds the group (its prepare() until its init()): init() refuses
   int engaged_ = 0;        // strings whose dashpot runs (SubstepString::engaged): the predicate's term
   // A commit of the current host update changed a committed record's Y' at the hammer port: the
   // fast cluster's contact matrices are rebuilt once, after the update's commits
@@ -398,6 +397,12 @@ class SubstepGroup {
   std::uint64_t failures_ = 0;
   std::uint64_t commits_ = 0;
   int max_runs_ = 0;
+  // The host cluster that holds the group, from its prepare() until its init(): init() refuses
+  // meanwhile, and so do another cluster's add_substep_group and add_substep_string. The groups a
+  // cluster holds form a list through next_held_, in the groups' own memory, so that its init()
+  // finds them without reading the arena of its previous init (Cluster::release_groups).
+  const Cluster<T>* holder_ = nullptr;
+  SubstepGroup* next_held_ = nullptr;
 };
 
 }  // namespace pm

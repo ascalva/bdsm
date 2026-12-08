@@ -234,12 +234,12 @@ Status Cluster<T>::substep_prepare() noexcept {
     f.runs_enabled_ = false;
     f.committed_dash_ = false;
     f.owner_ = nullptr;  // until it is prepared: a failure here leaves it and the group to the client
-    g.held_ = false;
+    unhold_group(g);
     g.contacts_stale_ = false;
     if (Status st = f.prepare(); st != Status::ok) return st;
     f.committed_dash_ = true;
     f.owner_ = this;
-    g.held_ = true;
+    hold_group(g);
     for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
       const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
       if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))

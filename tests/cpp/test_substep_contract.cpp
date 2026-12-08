@@ -13,22 +13,28 @@
 //     K = 1 identity against the host-rate key, T3 and the explicit reference.
 //   - A group's fast cluster takes no configuration call while its host holds it (every add_ call,
 //     set_string_runs, set_spring_damper, init(), the group's init()); the host's init() releases it,
-//     and a former fast cluster runs on its own as a fresh cluster does.
-//   - A commit whose hook retunes a sub-stepped string (its modes and K_bb): the group's tables are
-//     rebuilt exactly as prepare() builds them; the K = 1 identity, T3 with its parametric work, the
-//     explicit reference, a value commit of a retune made outside the hook; a hook that leaves the
-//     string unprepared fails the update.
+//     and a former fast cluster runs on its own as a fresh cluster does. Another cluster's
+//     add_substep_group, add_substep_string and prepare() refuse a held group, and a host's init()
+//     leaves alone a group its failed prepare() gave back and another cluster took. A key
+//     initialized again (StringKey, KeyChord, BridgeKey) after its first arena was freed, zeroed or
+//     reset renders as a fresh key: the host's init() reads nothing of its previous arena.
+//   - A commit whose hook retunes a sub-stepped string (its modes and K_bb, M_bb alone, a port's psi
+//     alone, the last port's too): the group's tables are rebuilt exactly as prepare() builds them;
+//     the K = 1 identity, T3 with its parametric work, the explicit reference, a value commit of a
+//     retune made outside the hook; a hook that leaves the string unprepared fails the update.
 //   - The fused idle pass at P = 1, 2 and 4 interior ports, the dashpot on each port; a group
 //     committed to mixed engagement before a scene that needs the predicate's dashpot term; the
 //     damper fields of StringKey::invalid_field and the refusals of KeyChord and BridgeKey.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -65,7 +71,11 @@ struct Shape {
   int dp = 2;
   double felt = 0.0;        ///< the felt's position (0: the table's)
   bool free_board = false;  ///< a heavy free board (1e9 kg, no spring, no loss) instead of the key's
-  bool spare = false;       ///< the fast cluster with room for one more of each part (refusal tests)
+  bool spare = false;       ///< the fast cluster with room for one more of each part, the host for one
+                            ///< more group (refusal tests)
+  /// A cluster that adds the group (as its group 0) before the rig's host does (double rigs): the
+  /// tests of a second host.
+  pm::Cluster<double>* pre_host = nullptr;
 };
 
 /// StringKey's key built from the Cluster API with every part at hand (the tests set states, give
@@ -118,7 +128,7 @@ struct Rig {
     hc.contacts = K > 0 ? 0 : s.unison;
     hc.terms = K > 0 ? 0 : 3 * s.unison;
     hc.host_ports = 1;
-    hc.substep_groups = K > 0 ? 1 : 0;
+    hc.substep_groups = K > 0 ? 1 + (s.spare ? 1 : 0) : 0;
     std::size_t bytes = 2 * pm::ModalBank<T>::required_bytes(1, 1) + pm::Cluster<T>::required_bytes(hc) +
                         pm::DamperDriver<T>::required_bytes(ns, 1) + 32 * pm::Arena::kAlign;
     for (int k = 0; k < ns; ++k)
@@ -159,6 +169,8 @@ struct Rig {
     }
     pm::Cluster<T>& c = cc();
     const int ph = hammer_on ? c.bank_port(c.add_bank(&hammer), 0) : -1;
+    if constexpr (std::is_same_v<T, double>)
+      if (K > 0 && s.pre_host != nullptr) REQUIRE(s.pre_host->add_substep_group(&group) == 0);
     const int gi = K > 0 ? host.add_substep_group(&group) : -1;
     const double wh = std::sqrt(spec.horizontal_admittance_factor);
     const double theta = pm::hammer_tilt_rad(spec.hammer.horizontal_fraction);
@@ -961,18 +973,342 @@ TEST_CASE("Sub-stepping contract: the host's init() releases its fast cluster, w
   CHECK(x->fast.string_dashpot_engaged(0));
 }
 
+// A group held by one host cluster refuses another cluster's add_substep_group and
+// add_substep_string (-1, changing nothing), and the other cluster's prepare() refuses its fast
+// cluster (invalid_argument). The other cluster added the group (its group 0) before the rig's host
+// took it, and makes each call at step 93, in contact; the holder runs on bit for bit as a twin, with
+// T3 (G2 and F6, damped and not). Then the holder adds the group again (its own call: the group's
+// string list emptied, the holder unprepared), and the other cluster's add_substep_string still
+// refuses the group, which keeps no string. Before, the other cluster's add_substep_group took the
+// held group (its string list emptied while the holder kept stepping it) and add_substep_string
+// rewrote its first string; only prepare() refused.
+TEST_CASE("Sub-stepping contract: a held group refuses another cluster's calls",
+          "[substep][contract][owned]") {
+  for (const bool damped : {true, false}) {
+    for (const int note : {43, 89}) {
+      typename pm::Cluster<double>::Capacity cap;
+      cap.banks = 1;
+      cap.strings = 2;  // room for both add_substep_string calls
+      cap.ports = 0;
+      cap.junctions = 0;
+      cap.contacts = 0;
+      cap.terms = 0;
+      cap.host_ports = 1;
+      cap.substep_groups = 2;
+      pm::HeapArena ab(pm::ModalBank<double>::required_bytes(1, 1) +
+                       pm::Cluster<double>::required_bytes(cap) + 8 * pm::Arena::kAlign);
+      pm::ModalBank<double> bank;
+      REQUIRE(bank.init(ab, 1, 1, kFs) == pm::Status::ok);
+      pm::ModeCoeffs bc;
+      REQUIRE(pm::design_physical_mode(1.0, 1.0, 1e6, kFs, bc) == pm::Status::ok);
+      bank.set_mode(0, bc);
+      bank.set_weight(0, 0, 1.0);
+      bank.prepare();
+      pm::Cluster<double> other;
+      REQUIRE(other.init(ab, cap, kFs) == pm::Status::ok);
+      REQUIRE(other.add_bank(&bank) == 0);
+      Shape s;
+      s.note = note;
+      s.dp = damped ? 2 : -1;
+      s.spare = true;
+      const Shape s0 = s;
+      s.pre_host = &other;
+      auto x = make_rig<double>(s);
+      auto y = make_rig<double>(s0);
+      int group_call = 0;
+      int string_call = 0;
+      pm::Status prepared = pm::Status::ok;
+      int differ = 0;
+      double balance = 0.0;
+      for (int n = 0; n < 600; ++n) {
+        if (n == 90) {
+          x->strike(4.0);
+          y->strike(4.0);
+        }
+        if (n == 93) {
+          group_call = other.add_substep_group(&x->group);
+          string_call = other.add_substep_string(0, 0, 0, 0);
+          prepared = other.prepare();
+          CHECK(x->host.prepared());
+          CHECK(x->fast.owned_by_host());
+        }
+        balance = std::max(balance, x->step<true>());
+        (void)y->step<true>();
+        differ += same(x->snapshot(), y->snapshot()) &&
+                          same(audit_of(x->host.last_audit()), audit_of(y->host.last_audit()))
+                      ? 0
+                      : 1;
+      }
+      INFO((damped ? "damped" : "undamped")
+           << " note " << note << ": add_substep_group " << group_call << ", add_substep_string "
+           << string_call << ", prepare " << static_cast<int>(prepared) << "; group strings "
+           << x->group.strings() << "; " << differ << " steps differ, balance " << balance);
+      CHECK(group_call == -1);
+      CHECK(string_call == -1);
+      CHECK(prepared == pm::Status::invalid_argument);
+      CHECK(x->group.strings() == x->strings());
+      CHECK(differ == 0);
+      CHECK(balance < 1e-11);
+      // The holder's own call, then the other cluster's on the emptied group.
+      REQUIRE(x->host.add_substep_group(&x->group) == 1);
+      CHECK(x->group.strings() == 0);
+      CHECK(other.add_substep_string(0, 0, 0, 0) == -1);
+      CHECK(x->group.strings() == 0);
+    }
+  }
+}
+
+// A group that a failed prepare() leaves to the client is the client's to give to another cluster,
+// and the first host's init() then leaves it alone: a host releases only the groups it holds. The
+// rig's host fails its prepare() on a fast string with a negative K_bb (the fast cluster's prepare()
+// refuses it, unstable), which releases the group and the fast cluster; with the string restored,
+// another cluster on the rig's board takes the group, attaches its strings as the rig's host did and
+// holds it; the rig's host is initialized again. The other cluster still holds the group and the
+// fast cluster: the group's init() refuses, and the other cluster steps them on, struck, with T3 (C4
+// and F6, K = 2, undamped).
+TEST_CASE("Sub-stepping contract: a host's init() leaves alone a group it no longer holds",
+          "[substep][contract][owned]") {
+  for (const int note : {60, 89}) {
+    Shape s;
+    s.note = note;
+    s.dp = -1;
+    auto x = make_rig<double>(s);
+    pm::CBString<double>& str = x->str[0];
+    const double k_bb = str.boundary_stiffness();
+    str.set_boundary(str.boundary_mass(), -1.0);
+    CHECK(x->host.prepare() == pm::Status::unstable);
+    CHECK_FALSE(x->fast.owned_by_host());
+    str.set_boundary(str.boundary_mass(), k_bb);
+    typename pm::Cluster<double>::Capacity cap;
+    cap.banks = 1;
+    cap.strings = x->strings();
+    cap.ports = 0;
+    cap.junctions = 0;
+    cap.contacts = 0;
+    cap.terms = 0;
+    cap.host_ports = 1;
+    cap.substep_groups = 1;
+    pm::HeapArena ab(2 * pm::Cluster<double>::required_bytes(cap) + 8 * pm::Arena::kAlign);
+    pm::Cluster<double> other;
+    REQUIRE(other.init(ab, cap, kFs) == pm::Status::ok);
+    REQUIRE(other.add_bank(&x->board) == 0);
+    REQUIRE(other.add_substep_group(&x->group) == 0);
+    const double wh = std::sqrt(x->spec.horizontal_admittance_factor);
+    for (int k = 0; k < x->strings(); ++k)
+      REQUIRE(other.add_substep_string(0, k, 0, 0, k % 2 == 0 ? 1.0 : wh) == k);
+    REQUIRE(other.prepare() == pm::Status::ok);
+    CHECK(x->fast.owned_by_host());
+    // The rig's host initialized again: the group and the fast cluster stay the other cluster's.
+    REQUIRE(x->host.init(ab, cap, kFs) == pm::Status::ok);
+    CHECK(x->fast.owned_by_host());
+    pm::HeapArena spare(std::size_t{1} << 16);
+    CHECK(x->group.init(spare, &x->fast, 2, 10) == pm::Status::invalid_argument);
+    CHECK(spare.used() == 0);
+    CHECK(x->fast.add_bank(&x->hammer) == -1);
+    double balance = 0.0;
+    double prev_gross = 0.0;
+    for (int n = 0; n < 600; ++n) {
+      if (n == 90) x->strike(4.0);
+      const double e0 = other.energy();
+      other.step<true>();
+      const double e1 = other.energy();
+      const pm::ClusterAudit& au = other.last_audit();
+      const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+      const double den =
+          std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+      prev_gross = au.gross_work;
+      balance = std::max(balance, std::fabs(err) / den);
+    }
+    INFO("note " << note << ": balance " << balance << ", active steps " << x->group.active_steps());
+    CHECK(balance < 1e-11);
+    CHECK(x->group.active_steps() > 20);
+    CHECK(other.prepared());
+  }
+}
+
+// ------------------------------------------------------------------ a key initialized again
+
+namespace {
+
+/// An arena on memory the test owns (Arena's protected constructor): a key's first arena can be
+/// overwritten before its second init, as a freed block handed out again would be.
+class BufferArena final : public pm::Arena {
+ public:
+  BufferArena(void* p, std::size_t bytes) noexcept : pm::Arena(p, bytes) {}
+};
+
+constexpr int kRender = 2400;  // samples rendered after a key's second init
+
+pm::StringKeySpec key_spec(int note, int unison, int K) {
+  pm::StringKeySpec s = pm::default_piano_key(note, kFs);
+  s.unison = unison;
+  s.substeps = K;
+  return s;
+}
+
+/// The top keys C8, G#7, E7, ... (no dampers), sub-stepped at K.
+pm::KeyChordSpec chord_spec(int keys, int K) {
+  pm::KeyChordSpec cs;
+  cs.fs = kFs;
+  cs.keys = keys;
+  for (int k = 0; k < keys; ++k) {
+    cs.key[k] = pm::default_piano_key(108 - 4 * k, kFs);
+    cs.key[k].substeps = K;
+  }
+  return cs;
+}
+
+pm::BridgeKeySpec bridge_spec(int note, int K) {
+  pm::BridgeKeySpec s = pm::default_bridge_key(note, kFs);
+  s.key.substeps = K;
+  return s;
+}
+
+/// Strike the key (every key of a chord) and render n samples with the audit.
+template <class Key>
+std::vector<float> struck(Key& key, int n) {
+  if constexpr (std::is_same_v<Key, pm::KeyChord<double>>) {
+    for (int k = 0; k < key.spec().keys; ++k) REQUIRE(key.strike_velocity(k, 100.0));
+  } else {
+    REQUIRE(key.strike_velocity(100.0));
+  }
+  std::vector<float> y(static_cast<std::size_t>(n));
+  key.template process<true>(y.data(), n);
+  return y;
+}
+
+/// How a key's second init finds the arena of its first: freed (a use after free, which the ASan
+/// job reports), overwritten with zeros (in any build), or reset for the second init
+/// (Arena::reset(): the parts the key carves first take the first init's memory).
+enum class Again { freed, zeroed, reset };
+
+/// A key initialized with `first`, struck and run 200 samples (its host holds its groups), then
+/// initialized again with `second` as `how` says. Returns the second init's status; on ok, `y` is
+/// the key's render then (struck, kRender samples) and `t3` its balance.
+template <class Key, class Spec>
+pm::Status init_again(const Spec& first, const Spec& second, Again how, std::vector<float>& y, double& t3) {
+  const std::size_t b1 = Key::required_bytes(first);
+  const std::size_t b2 = Key::required_bytes(second);
+  REQUIRE(b1 > 0);
+  REQUIRE(b2 > 0);
+  auto key = std::make_unique<Key>();
+  const auto again = [&](pm::Arena& a) {
+    const pm::Status st = key->init(a, second);
+    if (st == pm::Status::ok) {
+      y = struck(*key, kRender);
+      t3 = key->max_balance_error();
+    }
+    return st;
+  };
+  if (how == Again::freed) {
+    auto a1 = std::make_unique<pm::HeapArena>(b1);
+    REQUIRE(key->init(*a1, first) == pm::Status::ok);
+    (void)struck(*key, 200);
+    a1.reset();
+    pm::HeapArena a2(b2);
+    return again(a2);
+  }
+  if (how == Again::zeroed) {
+    std::vector<std::byte> m1(b1 + pm::Arena::kAlign);
+    std::vector<std::byte> m2(b2 + pm::Arena::kAlign);
+    BufferArena a1(m1.data(), m1.size());
+    REQUIRE(key->init(a1, first) == pm::Status::ok);
+    (void)struck(*key, 200);
+    std::fill(m1.begin(), m1.end(), std::byte{0});
+    BufferArena a2(m2.data(), m2.size());
+    return again(a2);
+  }
+  pm::HeapArena a(b1 + b2);
+  REQUIRE(key->init(a, first) == pm::Status::ok);
+  (void)struck(*key, 200);
+  a.reset();
+  return again(a);
+}
+
+/// The render of a key initialized once with `spec`, on a fresh arena.
+template <class Key, class Spec>
+std::vector<float> fresh_render(const Spec& spec) {
+  pm::HeapArena a(Key::required_bytes(spec));
+  auto key = std::make_unique<Key>();
+  REQUIRE(key->init(a, spec) == pm::Status::ok);
+  return struck(*key, kRender);
+}
+
+template <class Key, class Spec>
+void check_init_again(const char* what, const Spec& first, const Spec& second, Again how) {
+  std::vector<float> y;
+  double t3 = -1.0;
+  const pm::Status st = init_again<Key>(first, second, how, y, t3);
+  const std::vector<float> want = fresh_render<Key>(second);
+  const bool same_render =
+      y.size() == want.size() && std::memcmp(y.data(), want.data(), y.size() * sizeof(float)) == 0;
+  INFO(what << ", "
+            << (how == Again::freed    ? "freed"
+                : how == Again::zeroed ? "zeroed"
+                                       : "reset")
+            << ": second init " << static_cast<int>(st) << ", the fresh key's render " << same_render
+            << ", T3 " << t3);
+  CHECK(st == pm::Status::ok);
+  CHECK(same_render);
+  CHECK(t3 >= 0.0);
+  CHECK(t3 < 1e-11);
+}
+
+}  // namespace
+
+// A key initialized again: its host cluster's init() releases the groups it holds through the
+// groups themselves, reading nothing of its previous arena, which the key's parts carved before the
+// host (StringKey's and BridgeKey's board, hammer and strings, KeyChord's board) may have taken over,
+// or which may be gone. Each key, initialized, struck and run 200 samples, then initialized again on
+// a new arena after its first was freed or zeroed, or (StringKey) on its first after Arena::reset()
+// with a larger key, renders bit for bit as the key initialized once on a fresh arena, with T3.
+// Before, the host's init() walked the group list it had carved in its previous arena: freed, a use
+// after free (ASan, StringKey and KeyChord); zeroed, the list read as null, the groups stayed held
+// and the keys' init() failed; reset, a write through a garbage pointer.
+TEST_CASE("Sub-stepping contract: a key initialized again reads nothing of its previous arena",
+          "[substep][contract][owned][reinit]") {
+  SECTION("StringKey, freed") {
+    check_init_again<pm::StringKey<double>>("C6 unison 3, K 2", key_spec(84, 3, 2), key_spec(84, 3, 2),
+                                            Again::freed);
+  }
+  SECTION("StringKey, zeroed") {
+    check_init_again<pm::StringKey<double>>("C6 unison 3, K 2", key_spec(84, 3, 2), key_spec(84, 3, 2),
+                                            Again::zeroed);
+  }
+  SECTION("StringKey, reset with a larger key") {
+    check_init_again<pm::StringKey<double>>("E7 unison 1 then F#1 unison 3, K 2", key_spec(100, 1, 2),
+                                            key_spec(30, 3, 2), Again::reset);
+  }
+  SECTION("KeyChord, freed") {
+    check_init_again<pm::KeyChord<double>>("3 keys, K 2", chord_spec(3, 2), chord_spec(3, 2), Again::freed);
+  }
+  SECTION("KeyChord, zeroed") {
+    check_init_again<pm::KeyChord<double>>("3 keys, K 2", chord_spec(3, 2), chord_spec(3, 2), Again::zeroed);
+  }
+  SECTION("BridgeKey, freed") {
+    check_init_again<pm::BridgeKey<double>>("E7, K 2", bridge_spec(100, 2), bridge_spec(100, 2),
+                                            Again::freed);
+  }
+  SECTION("BridgeKey, zeroed") {
+    check_init_again<pm::BridgeKey<double>>("E7, K 2", bridge_spec(100, 2), bridge_spec(100, 2),
+                                            Again::zeroed);
+  }
+}
+
 // ------------------------------------------------------------------ a commit that retunes
 
 namespace {
 
 /// What a retune changes (each one the commit must find): the tension (the modes and K_bb = T / L:
 /// M4's tension changes), the modes alone, K_bb alone, the hammer's port moved (its weights and psi),
-/// psi alone (the pickup port's), or the hammer port's weights alone (psi kept: the bank's
-/// coefficient count is then the only sign of the change).
-enum class Kind { tension, modes, kbb, port, psi, weights };
+/// psi alone (the pickup port's), the hammer port's weights alone (psi kept: the bank's coefficient
+/// count is then the only sign of the change), M_bb alone, or the last port's psi alone (the felt's
+/// on a damped string: the dashpot's psi_d).
+enum class Kind { tension, modes, kbb, port, psi, weights, mbb, last_psi };
 
 /// A retune as a commit hook: each string's constants changed as `kind` says, for its tension times
-/// `ratio` (the modes designed again at its bank's rate) or its port moved by (ratio - 1) L; the
+/// `ratio` (the modes designed again at its bank's rate), its M_bb times `ratio`, or its port moved
+/// by (ratio - 1) L; the
 /// string is re-prepared (as every hook leaves it) and keeps its dashpot's c. The coefficients and
 /// weights are computed outside the hook (the design functions and std::sin are no nonblocking
 /// functions).
@@ -980,14 +1316,18 @@ template <class T>
 struct Retune {
   Rig<T>* rig = nullptr;
   Kind kind = Kind::tension;
-  double x0 = 0.0;  // the moved port's position (Kind::port, Kind::psi, Kind::weights)
+  double x0 = 0.0;  // the moved port's position (Kind::port, Kind::psi, Kind::weights, Kind::last_psi)
   std::vector<std::vector<pm::ModeCoeffs>> modes;
   std::vector<std::vector<double>> weights;
   std::vector<double> kbb;
+  std::vector<double> mbb;
   int commits = 0;
 
   Retune(Rig<T>& r, double ratio, Kind k = Kind::tension) : rig(&r), kind(k) {
-    x0 = r.pos[kind == Kind::port || kind == Kind::weights ? 0 : 1] + (ratio - 1.0);
+    const int port = kind == Kind::port || kind == Kind::weights ? 0
+                     : kind == Kind::last_psi                    ? r.sh.P - 1
+                                                                 : 1;
+    x0 = r.pos[port] + (ratio - 1.0);
     for (int s = 0; s < r.strings(); ++s) {
       pm::StringPhysics sp = r.polar(s);
       sp.tension_n *= ratio;
@@ -1003,6 +1343,7 @@ struct Retune {
       modes.push_back(c);
       weights.push_back(w);
       kbb.push_back(sp.tension_n / sp.length_m);
+      mbb.push_back(ratio * r.str[s].boundary_mass());
     }
   }
   /// Retune rig string k (in the hook, or outside it).
@@ -1016,8 +1357,10 @@ struct Retune {
       s.set_boundary(s.boundary_mass(), kbb.data()[static_cast<std::size_t>(k)]);
     if (kind == Kind::port || kind == Kind::weights)
       for (int n = 0; n < s.bank().modes(); ++n) s.bank().set_weight(0, n, w[n]);
+    if (kind == Kind::mbb) s.set_boundary(mbb.data()[static_cast<std::size_t>(k)], s.boundary_stiffness());
     if (kind == Kind::port) s.set_psi(0, x0);
     if (kind == Kind::psi) s.set_psi(1, x0);
+    if (kind == Kind::last_psi) s.set_psi(s.interior_ports() - 1, x0);
     (void)s.prepare();
   }
   /// The hook: retunes the committed string.
@@ -1038,63 +1381,71 @@ struct Retune {
 }  // namespace
 
 // A commit whose hook retunes the strings (their modes and K_bb, 1% more tension: M4's tension
-// changes): the group's tables of each string are rebuilt from its new constants at the commit, as
-// prepare() builds them. The K = 1 key retuned at a control tick, while ringing and in contact,
-// stays the host-rate key retuned alike (G2, C4, F6; unison 1 and 3; damped and not) within 1e-12 of
-// the board's peak, and T3 holds across the commits with their parametric work (the retune changes
-// the strings' stored energy). Before, the commit took the retuned string's Z^(K) from the
-// prepare()-time tables (the old modes' A^K and x_r) while the fast cluster ran the new modes: the
-// K = 1 key departed at the retune, by 0.16 to 0.60 of the board's peak, and T3 reached 1.1e-9.
+// changes; M_bb alone, 1% more; the last port's psi alone, moved by 0.01: the felt's on a damped
+// string, whose dampers then stay down): the group's tables of each string are rebuilt from its new
+// constants at the commit, as prepare() builds them. The K = 1 key retuned at a control tick, while
+// ringing and in contact, stays the host-rate key retuned alike (G2, C4, F6; unison 1 and 3; damped
+// and not) within 1e-12 of the board's peak, and T3 holds across the commits with their parametric
+// work (the retune changes the strings' stored energy). Before, the commit took the retuned string's
+// Z^(K) from the prepare()-time tables (the old modes' A^K and x_r) while the fast cluster ran the
+// new modes: the K = 1 key departed at the retune, by 0.16 to 0.60 of the board's peak, and T3
+// reached 1.1e-9. The commit finds the other two retunes only by its check of M_bb and of the last
+// port's psi: without the first (the review's mutant V21) the K = 1 key departs by up to 1.2e-3 of
+// the peak (G2, unison 3), without the second (V23) by up to 3.0e-3 (G2, unison 3, damped).
 TEST_CASE("Sub-stepping contract: a retune at a commit is the host-rate key's at K = 1",
           "[substep][contract][retune]") {
-  double worst = 0.0;
-  for (const bool damped : {true, false}) {
-    for (const int note : {43, 60, 89}) {
-      for (const int unison : {1, 3}) {
-        for (const int at : {64, 320}) {  // in contact, and ringing
-          Shape s;
-          s.note = note;
-          s.unison = unison;
-          s.dp = damped ? 2 : -1;
-          Shape s0 = s;
-          s0.K = 0;
-          s.K = 1;
-          auto h = make_rig<double>(s0);
-          auto o = make_rig<double>(s);
-          Retune<double> rh(*h, 1.01);
-          Retune<double> ro(*o, 1.01);
-          Agreement ag;
-          double balance = 0.0;
-          for (int n = 0; n < 1200; ++n) {
-            if (n == 60) {
-              for (Rig<double>* x : {h.get(), o.get()}) {
-                if (damped) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
-                x->strike(4.0);
+  for (const Kind kind : {Kind::tension, Kind::mbb, Kind::last_psi}) {
+    double worst = 0.0;
+    for (const bool damped : {true, false}) {
+      for (const int note : {43, 60, 89}) {
+        for (const int unison : {1, 3}) {
+          for (const int at : {64, 320}) {  // in contact, and ringing
+            Shape s;
+            s.note = note;
+            s.unison = unison;
+            s.dp = damped ? 2 : -1;
+            Shape s0 = s;
+            s0.K = 0;
+            s.K = 1;
+            auto h = make_rig<double>(s0);
+            auto o = make_rig<double>(s);
+            Retune<double> rh(*h, 1.01, kind);
+            Retune<double> ro(*o, 1.01, kind);
+            Agreement ag;
+            double balance = 0.0;
+            for (int n = 0; n < 1200; ++n) {
+              if (n == 60) {
+                for (Rig<double>* x : {h.get(), o.get()}) {
+                  // The felt's psi retuned with the dampers down: its dashpot acts there.
+                  if (damped && kind != Kind::last_psi) REQUIRE(x->drv.lift_now(0) == pm::Status::ok);
+                  x->strike(4.0);
+                }
               }
+              if (n == at) {  // staged at a tick: the step's own update commits it
+                rh.stage();
+                ro.stage();
+              }
+              (void)h->step<false>();
+              balance = std::max(balance, o->step<true>());
+              ag.add(*o, *h, false);
             }
-            if (n == at) {  // staged at a tick: the step's own update commits it
-              rh.stage();
-              ro.stage();
-            }
-            (void)h->step<false>();
-            balance = std::max(balance, o->step<true>());
-            ag.add(*o, *h, false);
+            INFO("retune " << static_cast<int>(kind) << ", " << (damped ? "damped" : "undamped") << " note "
+                           << note << " unison " << unison << ", retuned at " << at
+                           << ": K = 1 against the host rate " << ag.board() << " of the peak, "
+                           << "compressions " << ag.gap() << ", balance " << balance);
+            CHECK(ro.commits == 2 * unison);
+            CHECK(rh.commits == 2 * unison);
+            CHECK(ag.board() <= 1e-12);
+            CHECK(balance < 1e-11);
+            CHECK(o->host.newton_failures() == 0);
+            worst = std::max(worst, ag.board());
           }
-          INFO((damped ? "damped" : "undamped")
-               << " note " << note << " unison " << unison << ", retuned at " << at
-               << ": K = 1 against the host rate " << ag.board() << " of the peak, "
-               << "compressions " << ag.gap() << ", balance " << balance);
-          CHECK(ro.commits == 2 * unison);
-          CHECK(rh.commits == 2 * unison);
-          CHECK(ag.board() <= 1e-12);
-          CHECK(balance < 1e-11);
-          CHECK(o->host.newton_failures() == 0);
-          worst = std::max(worst, ag.board());
         }
       }
     }
+    INFO("retune " << static_cast<int>(kind) << ": worst " << worst << " of the board's peak");
+    CHECK(worst <= 1e-12);
   }
-  INFO("worst " << worst);
 }
 
 // The rebuilt tables are prepare()'s, bit for bit: a K = 2 key retuned at a commit, against a twin
@@ -1109,7 +1460,8 @@ TEST_CASE("Sub-stepping contract: a retune at a commit is the host-rate key's at
 TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the hook or a value commit",
           "[substep][contract][retune]") {
   for (const bool damped : {true, false}) {
-    for (const Kind kind : {Kind::tension, Kind::modes, Kind::kbb, Kind::port, Kind::psi, Kind::weights}) {
+    for (const Kind kind : {Kind::tension, Kind::modes, Kind::kbb, Kind::port, Kind::psi, Kind::weights,
+                            Kind::mbb, Kind::last_psi}) {
       Shape s;
       s.note = 60;
       s.dp = damped ? 2 : -1;
@@ -1117,7 +1469,9 @@ TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the
       auto x = make_rig<double>(s);
       auto y = make_rig<double>(s);
       auto v = make_rig<double>(s);
-      const double ratio = kind == Kind::port || kind == Kind::psi || kind == Kind::weights ? 1.02 : 1.01;
+      const double ratio =
+          kind == Kind::port || kind == Kind::psi || kind == Kind::weights || kind == Kind::last_psi ? 1.02
+                                                                                                     : 1.01;
       Retune<double> rx(*x, ratio, kind);
       Retune<double> ry(*y, ratio, kind);
       Retune<double> rv(*v, ratio, kind);
@@ -1165,6 +1519,7 @@ TEST_CASE("Sub-stepping contract: a retune's tables are prepare()'s, through the
         CHECK(a.xr == b.xr);
         CHECK(a.slow.Z == b.slow.Z);
         CHECK(a.slow.k_bb == b.slow.k_bb);
+        CHECK(a.slow.m_bb == b.slow.m_bb);
         CHECK(a.slow.schur_mass == b.slow.schur_mass);
         CHECK(a.slow.Z == c.slow.Z);
         for (int t = 0; t < a.ports; ++t) {

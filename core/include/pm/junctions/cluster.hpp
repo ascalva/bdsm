@@ -261,9 +261,13 @@ class Cluster {
   /// -1, prepare() returns not_ready, and step() does nothing.
   ///
   /// A host cluster's init() first releases the fast clusters of its sub-stepped groups
-  /// (add_substep_group): from then on they and the groups take configuration calls again. On a
-  /// group's fast cluster, until its host's init() releases it, init() returns invalid_argument
-  /// and changes nothing (the host keeps stepping the group).
+  /// (add_substep_group): from then on they and the groups take configuration calls again. It finds
+  /// the groups it holds through the groups themselves and reads nothing of the arena of its
+  /// previous init, so the caller may free that arena, or reuse it after Arena::reset(), before this
+  /// init(), and a key may carve its other parts before it calls its host cluster's init()
+  /// (StringKey, BridgeKey and KeyChord do). On a group's fast cluster, until its host's init()
+  /// releases it, init() returns invalid_argument and changes nothing (the host keeps stepping the
+  /// group).
   Status init(Arena& arena, const Capacity& cap, double fs_hz) noexcept {
     if (owner_ != nullptr) return Status::invalid_argument;  // a group's fast cluster: its host's
     release_groups();
@@ -450,13 +454,19 @@ class Cluster {
   /// its known efforts (external_bank_effort, external_string_effort: every sub-step of the next
   /// host step, as an effort given here for the group's string). This cluster's init() releases
   /// the fast cluster (and the group): reconfigure them then, and prepare() the cluster that
-  /// holds them. A fast cluster that another cluster holds is refused here at prepare(). g, its fast
-  /// cluster and their components must outlive this cluster's use of them: its steps, prepare()
-  /// and its init(), which reads the groups it releases.
-  /// Returns the group's index, or -1 if full, null or not initialized.
+  /// holds them. A group that another cluster holds is refused here and by add_substep_string (-1,
+  /// changing nothing: that cluster keeps stepping it), and its fast cluster by this cluster's
+  /// prepare() (invalid_argument), for a group this cluster added before the other took it. This
+  /// cluster's init() releases only the groups it holds: a group its failed prepare() gave back (the
+  /// fast cluster's own prepare() refused), which another cluster then took, stays that cluster's. g,
+  /// its fast cluster and their components must outlive this cluster's use of them: its steps,
+  /// prepare() and its init(), which releases the groups it holds through the groups' own memory (a
+  /// list there, SubstepGroup::next_held_), reading nothing of its previous arena.
+  /// Returns the group's index, or -1 if full, null, not initialized or held by another cluster.
   int add_substep_group(SubstepGroup<T>* g) noexcept {
     if (owner_ != nullptr) return -1;  // a group's fast cluster
     if (n_groups_ >= cap_.substep_groups || g == nullptr || !g->initialized()) return -1;
+    if (g->holder_ != nullptr && g->holder_ != this) return -1;  // another cluster's
     groups_[static_cast<std::size_t>(n_groups_)] = g;
     g->n_str_ = 0;
     prepared_ = false;
@@ -469,12 +479,14 @@ class Cluster {
   /// flow (the fast string's own boundary record's v_b; substep.hpp): a state set on its bank
   /// directly is that state at the next step, with no sync_boundaries() (which carries the held
   /// flow with the host). Returns this cluster's string index of it, or -1 (full, a bad index or
-  /// argument, or the group holds kMaxStrings strings).
+  /// argument, the group held by another cluster, or the group holds kMaxStrings strings), changing
+  /// nothing.
   int add_substep_string(int group, int fast_string, int host_bank, int host_port,
                          double weight = 1.0) noexcept {
     if (owner_ != nullptr) return -1;  // a group's fast cluster
     if (group < 0 || group >= n_groups_ || n_strings_ >= cap_.strings) return -1;
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
+    if (g.holder_ != nullptr && g.holder_ != this) return -1;  // another cluster's
     Cluster<T>& f = *g.fast_;
     if (g.n_str_ >= SubstepGroup<T>::kMaxStrings || fast_string < 0 || fast_string >= f.n_strings_) return -1;
     if (host_bank < 0 || host_bank >= n_banks_ || !std::isfinite(weight)) return -1;
@@ -3457,6 +3469,10 @@ class Cluster {
   // configuration call and the update service refuse meanwhile (add_substep_group), so the host's
   // step never meets it unprepared and no step checks it.
   const Cluster* owner_ = nullptr;
+  // The groups this cluster holds (SubstepGroup::holder_, set with their fast clusters' owner_),
+  // listed through SubstepGroup::next_held_: in object memory, so that init() releases them
+  // without reading the arena of the previous init (release_groups).
+  SubstepGroup<T>* held_groups_ = nullptr;
   std::uint64_t newton_failures_ = 0;
   std::uint64_t newton_iterations_ = 0;
   std::uint64_t contact_sweeps_ = 0;
@@ -3519,17 +3535,36 @@ class Cluster {
   [[nodiscard]] double slot_z(const StringSlot& ss) const noexcept PM_NONBLOCKING {
     return ss.sub >= 0 ? ss.sbd->Z : ss.s->Z();
   }
-  // init(): the fast clusters this cluster holds (owner_) and their groups take configuration
-  // calls again. Reads the groups, which must still exist, as at every step.
+  // init(): the groups this cluster holds and their fast clusters (owner_) take configuration calls
+  // again. Walks the list of held groups (held_groups_) through the groups, which must still exist,
+  // as at every step; nothing of the arena of the previous init (groups_), which may be gone or
+  // already carved again by then.
   void release_groups() noexcept {
-    for (int gi = 0; gi < n_groups_; ++gi) {
-      SubstepGroup<T>* g = groups_[static_cast<std::size_t>(gi)];
-      if (g == nullptr) continue;
-      g->held_ = false;
-      if (g->fast_ == nullptr || g->fast_->owner_ != this) continue;
-      g->fast_->owner_ = nullptr;
-      g->fast_->committed_dash_ = false;
+    while (held_groups_ != nullptr) {
+      SubstepGroup<T>& g = *held_groups_;
+      held_groups_ = g.next_held_;
+      g.next_held_ = nullptr;
+      g.holder_ = nullptr;
+      Cluster<T>* f = g.fast_;
+      if (f == nullptr || f->owner_ != this) continue;
+      f->owner_ = nullptr;
+      f->committed_dash_ = false;
     }
+  }
+  // substep_prepare(): group g held (put on the list), or no longer held by this cluster (taken off
+  // it, if it is there).
+  void hold_group(SubstepGroup<T>& g) noexcept {
+    g.holder_ = this;
+    g.next_held_ = held_groups_;
+    held_groups_ = &g;
+  }
+  void unhold_group(SubstepGroup<T>& g) noexcept {
+    if (g.holder_ != this) return;
+    SubstepGroup<T>** p = &held_groups_;
+    while (*p != nullptr && *p != &g) p = &(*p)->next_held_;
+    if (*p != nullptr) *p = g.next_held_;
+    g.next_held_ = nullptr;
+    g.holder_ = nullptr;
   }
   Status substep_prepare() noexcept;
   // A group string's dashpot (substep.hpp): the tables that do not depend on c (prepare()), those
