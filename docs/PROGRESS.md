@@ -138,7 +138,11 @@ fbf823b, with `milestone/m3` merged in at ac776bb (2ce746d).
   approved with Q1; ADR-0001's header drops a comma ADR-0005 8.4's clause does not have; ADR-0004
   risk 7's note continues the risk's last paragraph, so the risk list renders as before; this
   file's ADR-0004 entry says that DESIGN.md L71 and L128 are amended; and two lines of the physics
-  roadmap's revision 14 have the glue line follow ADR-0005 7.1, step 5. DESIGN.md is unchanged.
+  roadmap's revision 14 have the glue line follow ADR-0005 7.1, step 5. DESIGN.md is unchanged. A
+  second check (of 12372f4) raised one more (minor), fixed (ADR-0005 12.8): in the roadmap's
+  section 6, one sentence now says that the core ADR, not its static anchor, is needed before
+  ADR-0004 Q8's in-plane modes, and another that ADR-0005 4.3 measured the tails' effect on low
+  partials' pitch, where it said "unmeasured".
 - Tests: `ctest --preset dev` 350/350, `uv run pytest` 536 passed and 2 skipped. Docs only, so no
   benchmark.
 

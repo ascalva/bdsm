@@ -23,6 +23,8 @@
   its own tests, not through the accuracy gate. That amends ADR-0003 7.3's rule for the golden
   digests and T20 (7.3, Q1). A check of the acceptance then found 6 issues (all minor), all fixed
   (12.7); among them, Q6's body reads "the T2x row" again, as asked, its answer naming the row T22.
+  A second check found one more (minor): two sentences of the physics roadmap's section 6 that the
+  acceptance had made wrong, fixed there (12.8).
 - Date: 2026-12-07; accepted 2026-12-07
 - Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per
   physical mode role (resonance, static), the bilinear design for the synthetic role, and the
@@ -2467,8 +2469,36 @@ no figure changed. Nothing new was measured here, and the only numbers added are
 Also brought in line: the header names this check, 8.6 names its places as they stand after it,
 and the appendix's row for section 12 includes it. The physics roadmap's revision 14 reads this
 ADR at 968f1a1; it quotes none of the text this check changed here, and every section and
-question number it cites is the same, so apart from issue 6's two lines it holds as written.
+question number it cites is the same, so this check's changes here needed none there; its only
+changes there are issue 6's two lines and the note of them in revision 14's header. A second
+check found two more sentences there, in its section 6, that the acceptance had made wrong (12.8).
 PROGRESS.md's entry for this ADR records the check.
+
+Tests at this revision: `ctest --preset dev` 350 of 350 passed, `uv run pytest` 536 passed and 2
+skipped.
+
+### 12.8 The acceptance checked again (2026-12-07)
+
+A second check read the first check's fixes (12372f4) against the ADR you approved (9a63097),
+against DESIGN.md, ADR-0001 to ADR-0004 and PROGRESS.md at ac776bb, and against the physics
+roadmap. It raised one issue (minor), fixed here. It confirmed the rest: the first check's six
+fixes are as it recommended; DESIGN.md, rebuilt from ac776bb with section 8's texts, is the file
+here exactly (751 lines), unchanged since the acceptance; ADR-0001 to ADR-0004 differ from
+ac776bb only by section 8's notes, word for word where 8.4 and 8.5 place them, ADR-0003's comma
+apart (8.6); each question's body is 9a63097's with only its answer added; every row of 1.4 is
+applied, the code comments waiting for the machinery (7.1, step 1) and the roadmap's 7.3 row
+replaced in its revision 14; PROGRESS.md's moved line numbers are right; and no figure changed.
+Nothing new was measured here, and no number changed. DESIGN.md is unchanged here.
+
+| # | Severity | Finding | Resolution | Where |
+| --- | --- | --- | --- | --- |
+| 1 | minor | The paragraph of the physics roadmap's section 6 that its revision 14 edited still had two sentences from revision 13 that the acceptance made wrong. One said that ADR-0004 Q8's in-plane modes hold the bridge's foot quasi-statically at low frequency, "so the core ADR's static anchor is needed before them, in M3", in the paragraph whose last sentence says, as 4.4 does, that in ADR-0004's design the MA-R+ spring (Q2), not the static anchor, is what those modes need: the claim 12.7's issue 6 removed from the roadmap's 4.1 and Q8. The other listed among the core ADR's own questions the tails' effect on low partials' pitch, "(unmeasured; ADR-0004 risk 7)", which 4.3 measured, as the roadmap's own Q6 answer and ADR-0004 risk 7's note ("Measured in ADR-0005 4.3.") say. So 12.7 claimed too much: its row 6 named section 6 among the places that say what 4.4 says, and its closing paragraph said that apart from issue 6's two lines the roadmap holds as written | Confirmed. Section 6: "so the core ADR is needed before them, in M3", the last sentence saying what those modes need, and "(ADR-0004 risk 7; measured since in ADR-0005 4.3)"; revision 14's header names both sentences beside 4.1 and Q8. 12.7's closing paragraph now says what that check changed in the roadmap, and points here, where it said the roadmap holds as written; its row 6 stays as the check gave it, section 6's last sentence being the one that said so then. The roadmap stays at revision 14 (gitignored), and no number in it changed | The roadmap (its header, 6); 12.7 |
+
+Also brought in line: the header names this check, and the appendix's row for section 12 includes
+it. 8.6's places are as 12.7 left them. The physics roadmap's revision 14 reads this ADR at
+968f1a1; it quotes none of the text this check changed here (the header's status, 12.7's closing
+paragraph, this section and the appendix's row), and every section and question number it cites
+is the same. PROGRESS.md's entry for this ADR records the check.
 
 Tests at this revision: `ctest --preset dev` 350 of 350 passed, `uv run pytest` 536 passed and 2
 skipped.
@@ -2506,4 +2536,4 @@ Paths relative to `artifacts/adr0005/` unless they start with `artifacts/`.
 | 8 | `engine/text_changes.txt`; DESIGN.md, ADR-0001 to ADR-0004 and PROGRESS.md on the merged branch (`milestone/m3` at ac776bb, merged as 2ce746d; ADR-0004 as merged in 4951334, its file 144e7c8's) |
 | 9 | the sections each risk names; `engine/migration.txt` 4; `theory/derivation.txt` 1.3, 9.2 |
 | 10 | the sections each row names |
-| 12 | `review/INDEX.txt`, `review2/INDEX.txt`, `review3/INDEX.txt`, `review4/INDEX.txt` and the files each row names; the reviews' issues, and the acceptance check's (12.7), as relayed by the workflow (no file) |
+| 12 | `review/INDEX.txt`, `review2/INDEX.txt`, `review3/INDEX.txt`, `review4/INDEX.txt` and the files each row names; the reviews' issues, and the acceptance checks' (12.7, 12.8), as relayed by the workflow (no file) |
