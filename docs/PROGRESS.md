@@ -131,6 +131,14 @@ fbf823b, with `milestone/m3` merged in at ac776bb (2ce746d).
   notes.
 - **Reviews:** five rounds on 2026-12-07, 55 issues (8 major), every one fixed, then a final
   check's three wording fixes (its section 12; 9a63097).
+- **The acceptance checked:** a check of the acceptance commit (968f1a1) raised six issues (all
+  minor), all fixed (ADR-0005 12.7). The acceptance had put T22 into Q6's body, which as asked
+  says "the T2x row", though the ADR says each question keeps its text as asked; it reads as you
+  approved it again, and its answer names the row T22. ADR-0005 5.3 now calls the mass form
+  approved with Q1; ADR-0001's header drops a comma ADR-0005 8.4's clause does not have; ADR-0004
+  risk 7's note continues the risk's last paragraph, so the risk list renders as before; this
+  file's ADR-0004 entry says that DESIGN.md L71 and L128 are amended; and two lines of the physics
+  roadmap's revision 14 have the glue line follow ADR-0005 7.1, step 5. DESIGN.md is unchanged.
 - Tests: `ctest --preset dev` 350/350, `uv run pytest` 536 passed and 2 skipped. Docs only, so no
   benchmark.
 
@@ -173,7 +181,9 @@ merged in at ab035f8; merged into `milestone/m3` as 4951334.
 - **Not amended** (no approved text yet): DESIGN.md lines outside the ADR's text that still
   describe 16 segments or today's board, L157, L185, L197, L529 (300 board and case modes) and
   L653, and L71 and L128, which name the soundboard's high-band elements as the synthetic
-  elements (ADR-0005 proposes new text for both).
+  elements (ADR-0005 proposes new text for both; both amended since, on 2026-12-07, by
+  ADR-0005: its entry above). ADR-0005's text moved the other five down: they are L163, L191,
+  L203, L535 and L660 now.
 - **The acceptance checked:** a check of the acceptance commit (6d13036) raised two issues
   (both minor), both fixed (ADR-0004 13.14). The acceptance had reworded the bodies of Q1, Q3,
   Q8 and Q10, though the ADR says each question keeps its text as asked; they read as you

@@ -2733,9 +2733,7 @@ whether the lid uses it is the air ADR's question.
    kHz), on every board, today's included (derived and solved exactly; the engine's renders agree,
    4.2, 4.6). Scaling the strings' coupling weights removes it in the engine for the unmixed modes
    and keeps the strings' mass matrices positive definite (Q9); whether the strings' other ports
-   (the hammer's contact) need the same is not examined.
-
-   Measured in ADR-0005 4.3.
+   (the hammer's contact) need the same is not examined. Measured in ADR-0005 4.3.
 8. **Radiation.** The far-field weights are low by 1.3-18.4 dB energy-weighted above 2.5 kHz at
    the mics' 2.5 m (4.4); near-field tables take 5.6-6.9 s of plan time at 44.1-48 kHz and
    36 s at 96 kHz (scalar double C++, load 30-31; 6.8).

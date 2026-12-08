@@ -21,7 +21,8 @@
   ADR-0004 and PROGRESS.md took its notes (8.6; 12.6). Under ADR-0003 2.1 it is neither a Level-0
   nor a Level-1 change: it changes results by design, so each part lands on its own approval and
   its own tests, not through the accuracy gate. That amends ADR-0003 7.3's rule for the golden
-  digests and T20 (7.3, Q1).
+  digests and T20 (7.3, Q1). A check of the acceptance then found 6 issues (all minor), all fixed
+  (12.7); among them, Q6's body reads "the T2x row" again, as asked, its answer naming the row T22.
 - Date: 2026-12-07; accepted 2026-12-07
 - Scope: what a pole-matched mode gets wrong away from its poles; one exactness anchor per
   physical mode role (resonance, static), the bilinear design for the synthetic role, and the
@@ -1253,8 +1254,8 @@ At fbf823b (`engine/code_map.txt` 2):
 
 ### 5.3 The static anchor in the mass form, not the weight form
 
-The two forms are one system (3.2). The mass form is recommended (`engine/code_map.txt` 2;
-`engine/out/cost.txt`):
+The two forms are one system (3.2). The mass form, recommended (`engine/code_map.txt` 2;
+`engine/out/cost.txt`), was approved with Q1 on 2026-12-07 (DESIGN.md L123; 7.1, step 1):
 
 - it is O(N) at plan time; the weight form is an O(N·H) pass over every port row and mic row at
   every build and every morph step: 0.021 ms at 32 rows and 0.320 ms at 468 rows for 3433 modes,
@@ -1889,7 +1890,8 @@ adds no sentence of its own.
 All seven questions were approved, so every clause of 8.1-8.5 was applied, in the acceptance
 commit on `adr/0005` (after 9a63097, with `milestone/m3` at ac776bb merged in). Each target was
 first checked against the text 8.1-8.5 quote as current or name as the place to follow; every one
-read as quoted, and each text was applied as written:
+read as quoted, and each text was applied as written (the places as they stand after the
+acceptance's check, 12.7):
 
 - DESIGN.md: L71 replaced (8.1); L128 replaced by 8.2's bullet, seven lines (L128-L134), so every
   later line moved down by 6; L123's sentence appended (8.3); in L223 "The omitted modes' residual
@@ -1906,8 +1908,8 @@ read as quoted, and each text was applied as written:
   its gate passes" (L2228), set off by a comma.
 - ADR-0004 (8.5): the notes after 3.3's last paragraph, after 4.2's list of the board's factors
   and after "Waiting for you", each a paragraph of its own; after Q5's, Q8's and Q10's answers,
-  each a bullet of its own beside the answer; risk 7's note a paragraph of its own at the end of
-  the risk. No question's text changed.
+  each a bullet of its own beside the answer; risk 7's note appended to the risk's last sentence.
+  No question's text changed.
 - PROGRESS.md (8.5): the note on ADR-0004's Q8 answer appended to the ADR-0004 entry's "Waiting
   for you"; the status paragraph rewritten with this ADR's answers; open question 9's note, a
   bullet of its own; and this ADR's entry.
@@ -2184,7 +2186,7 @@ below).
      underdamped resonance, however damped, keeps pole matching with its role's anchor, since the
      bilinear design would warp its frequency against T1 (−22 cents at 3 kHz at 48 kHz). T1's T60
      then covers such an element's real poles with $|s|T/2$ up to 0.17 (its slow pole); its fast
-     pole is warped by design, as the T22 row says (4.7). The M2 lumped board keeps ADR-0001 2.3's
+     pole is warped by design, as the T2x row says (4.7). The M2 lumped board keeps ADR-0001 2.3's
      design, as you accepted it on 2026-12-01. Your decision then accepted 2.3's design for the
      board and checks later tables by mobility; this changes its second half for those later
      elements only, by notes on ADR-0001 section 10 and 2.3 (8.4). ADR-0002 Q6(c) approved the
@@ -2203,6 +2205,7 @@ below).
      built from M6 on, those with two real poles; an underdamped resonance keeps pole matching;
      the M2 lumped board keeps ADR-0001 2.3's design. ADR-0001's notes on section 10 and 2.3,
      ADR-0002 1.2 and 5.4 and PROGRESS.md open question 9 took their text at acceptance (8.6).
+     The T2x row is T22 (6.6).
 
 7. **Tests by mobility (does not change the discretization).**
    - Proposal: section 6's tests and DESIGN.md row: per mode, the resonance anchor's peak
@@ -2434,7 +2437,41 @@ on the protected discretization, 4.2, 4.7, 5.4, 7.1 (what lands when, as approve
 section 8's introduction; 8.6; section 11's introduction, its table of answers and each answer
 beside its question, whose text stays as asked; the unresolved list's item on the numbers, now
 closed. The test row's number, T22, replaces the placeholder wherever the ADR names the row: 1.4,
-4.7, 6.6, 8.5's unchanged lines, Q6 (its only change) and the review records. No figure changed.
+4.7, 6.6, 8.5's unchanged lines and the review records. At acceptance it replaced the placeholder
+in Q6's body too, though section 11 says each question keeps its text as asked; the acceptance's
+check put that body back as asked, and Q6's answer now says the row is T22 (12.7). No figure
+changed.
+
+### 12.7 The acceptance checked (2026-12-07)
+
+A check of the acceptance commit (968f1a1) against the ADR you approved (9a63097), against
+DESIGN.md, ADR-0001 to ADR-0004 and PROGRESS.md at ac776bb, and against the physics roadmap raised
+6 issues (all minor); all are fixed here. It confirmed the rest: DESIGN.md took section 8's text
+word for word and nothing else (751 lines; checked again here); ADR-0001 to ADR-0004, rebuilt from
+ac776bb with section 8's texts, give the acceptance's files, line breaks aside, but for two commas,
+ADR-0001's header's (issue 4) and ADR-0003's in T20's clause, which 8.6 records; every row of 1.4
+and every item of 8.1-8.5 is applied, the code comments waiting for the machinery (7.1, step 1) and
+the roadmap's 7.3 row replaced in its revision 14; the answers as recorded match your decision; and
+no figure changed. Nothing new was measured here, and the only numbers added are line numbers
+(issue 2). DESIGN.md is unchanged here.
+
+| # | Severity | Finding | Resolution | Where |
+| --- | --- | --- | --- | --- |
+| 1 | minor | The acceptance changed Q6's body: "as the T22 row says (4.7)", where the question as asked says "the T2x row". Section 11's introduction and 12.6 say each question keeps its text as asked, with its answer added (as ADR-0004's do since its check, ADR-0004 13.14), while 12.6 listed "Q6 (its only change)" among the places relabelled | Confirmed: section 11's bodies, compared with 9a63097's without their answers, differ only there. Q6's body reads "the T2x row" again; its answer adds "The T2x row is T22 (6.6)."; 12.6 drops Q6 from the places relabelled and records the relabel and its reversal. The other places relabelled (1.4, 4.7, 6.6, 8.5's unchanged lines, the review records) are no question's text and keep T22. The acceptance's commit message, which names Q6 among them, stays as written | 11 (Q6), 12.6 |
+| 2 | minor | PROGRESS.md's ADR-0004 entry, under "Not amended (no approved text yet)", still said that DESIGN.md L71 and L128 "name the soundboard's high-band elements as the synthetic elements (ADR-0005 proposes new text for both)", though both carry this ADR's text since the acceptance: L128 no longer names them, and L71 names them only "while they remain". ADR-0004's acceptance met the same case in ADR-0003's entry with "(approved since, on 2026-12-07: its entry above)" (6d13036) | Confirmed. The parenthesis now ends "; both amended since, on 2026-12-07, by ADR-0005: its entry above". The bullet's other five lines were cited before this ADR's text moved them (its L529, "300 board and case modes", is the `.pmt` line now); a sentence gives them as they are now: L163, L191, L203, L535 and L660 | PROGRESS.md (ADR-0004's entry) |
+| 3 | minor | ADR-0004 risk 7's note, "Measured in ADR-0005 4.3.", was a paragraph of its own inside the risk, after a blank line. Under CommonMark a list item holding two blocks separated by a blank line makes the whole list loose, so all 18 risks rendered with paragraph spacing; at ac776bb the list had no blank line inside it. 8.5 only adds the sentence after risk 7 | Confirmed. The note now ends the risk's last paragraph ("... is not examined. Measured in ADR-0005 4.3."), so the list has no blank line inside it again; 8.6 reads "risk 7's note appended to the risk's last sentence" | ADR-0004 risk 7; 8.6 |
+| 4 | minor | ADR-0001's header read "(merged to `main` in PR #1), and amended by ADR-0005: ...", with a comma 8.4's clause does not have and 8.6 did not record. ADR-0003's comma, which 8.6 records, keeps T20's clause unambiguous; this one is not needed | Confirmed. The comma is gone: "(merged to `main` in PR #1) and amended by ADR-0005: 2.2, ...", as 8.4 words the clause | ADR-0001's header |
+| 5 | minor | 5.3 still said "The mass form is recommended", though it is approved: Q1 approved DESIGN.md L123's text, which is the mass form, and 7.1's step 1 builds the static anchor in it. 5.4's parallel wording was updated at acceptance ("recommended, and approved with Q2 on 2026-12-07") | Confirmed. 5.3: "The mass form, recommended (`engine/code_map.txt` 2; `engine/out/cost.txt`), was approved with Q1 on 2026-12-07 (DESIGN.md L123; 7.1, step 1)" | 5.3 |
+| 6 | minor | Two lines of the physics roadmap's revision 14 still had the glue line wait for the static anchor: 4.1's "ADR-0004 Q8 (approved; after the core ADR's static anchor, ADR-0005, 6)" and its Q8's item on what M3 builds meanwhile, "(its Q8, after the core ADR's static anchor, ADR-0005)". Revision 14's header, section 6, 7.2's item 1 and Q6's answer say, as 4.4 does, that in ADR-0004's design the in-plane modes need Q2's spring, not the static anchor | Confirmed. 4.1: "(approved; following ADR-0005 7.1, step 5: in ADR-0004's design the in-plane modes need ADR-0005 Q2's spring, not the static anchor, ADR-0005 4.4; 6)"; Q8: "(its Q8, following ADR-0005 7.1, step 5)"; revision 14's header names both changes. The roadmap stays at revision 14 (gitignored), and no number in it changed | The roadmap (its header, 4.1, Q8) |
+
+Also brought in line: the header names this check, 8.6 names its places as they stand after it,
+and the appendix's row for section 12 includes it. The physics roadmap's revision 14 reads this
+ADR at 968f1a1; it quotes none of the text this check changed here, and every section and
+question number it cites is the same, so apart from issue 6's two lines it holds as written.
+PROGRESS.md's entry for this ADR records the check.
+
+Tests at this revision: `ctest --preset dev` 350 of 350 passed, `uv run pytest` 536 passed and 2
+skipped.
 
 ---
 
@@ -2469,4 +2506,4 @@ Paths relative to `artifacts/adr0005/` unless they start with `artifacts/`.
 | 8 | `engine/text_changes.txt`; DESIGN.md, ADR-0001 to ADR-0004 and PROGRESS.md on the merged branch (`milestone/m3` at ac776bb, merged as 2ce746d; ADR-0004 as merged in 4951334, its file 144e7c8's) |
 | 9 | the sections each risk names; `engine/migration.txt` 4; `theory/derivation.txt` 1.3, 9.2 |
 | 10 | the sections each row names |
-| 12 | `review/INDEX.txt`, `review2/INDEX.txt`, `review3/INDEX.txt`, `review4/INDEX.txt` and the files each row names; the reviews' issues as relayed by the workflow (no file) |
+| 12 | `review/INDEX.txt`, `review2/INDEX.txt`, `review3/INDEX.txt`, `review4/INDEX.txt` and the files each row names; the reviews' issues, and the acceptance check's (12.7), as relayed by the workflow (no file) |

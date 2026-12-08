@@ -1,6 +1,6 @@
 # ADR-0001: Numerical core
 
-- Status: accepted on 2026-12-01 (merged to `main` in PR #1), and amended by ADR-0005: 2.2,
+- Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
   question 10. M1 and M2 were implemented against it, with the amendments marked "amended
   during M1", "amended during/after the M2 review", "amended after the third review" and
