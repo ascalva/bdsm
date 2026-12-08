@@ -57,6 +57,21 @@ add_test(NAME T4_fuzz_quick COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_quick PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10" LABELS "fuzz")
 add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10000" LABELS "fuzz-full")
+# ThreadSanitizer (the tsan preset runs only the tsan label, ADR-0003 7.4): the planted race must be
+# flagged (an expected failure: ctest passes it on TSan's report), and T4 runs shortened as under
+# ASan (300 scenes in double; the test's own tenths in float and with sub-stepped keys).
+if("thread" IN_LIST PM_SANITIZE)
+  add_executable(tsan_planted_race tsan_planted_race.cpp)
+  target_link_libraries(tsan_planted_race PRIVATE pm_warnings pm_sanitizers Threads::Threads)
+  add_test(NAME tsan_planted_race COMMAND tsan_planted_race)
+  # abort_on_error=0: on macOS the sanitizers abort after a report by default (ctest's "Subprocess
+  # aborted"), so the test would fail whatever it printed; TSan's exit status 66 instead.
+  set_tests_properties(tsan_planted_race PROPERTIES LABELS "tsan"
+                       ENVIRONMENT "TSAN_OPTIONS=abort_on_error=0"
+                       PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
+  add_test(NAME T4_fuzz_tsan COMMAND test_fuzz "[T4]")
+  set_tests_properties(T4_fuzz_tsan PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=300" LABELS "tsan")
+endif()
 pm_add_test(test_contact test_contact.cpp)
 pm_add_test(test_string_key test_string_key.cpp)
 pm_add_test(test_substep test_substep.cpp)

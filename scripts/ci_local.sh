@@ -4,9 +4,9 @@
 #   scripts/ci_local.sh [-j N] [job...]
 #   scripts/ci_local.sh -h | --help      (this text)
 #   -j N, --jobs N: N parallel jobs for every build and ctest run (default 8, the presets')
-#   jobs: lint apple gcc asan rtsan float universal embedded python python-float bench
+#   jobs: lint apple gcc asan rtsan tsan float universal embedded python python-float bench
 #         fuzz-full plugins plugins-rtsan
-#   default: lint apple gcc asan rtsan float universal python python-float
+#   default: lint apple gcc asan rtsan tsan float universal python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
@@ -14,6 +14,8 @@
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects)
+#   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
+#              threaded tests, the planted race as an expected failure, T4 with 300 scenes)
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   universal  build-test macos-universal, then every test binary again under Rosetta
@@ -47,7 +49,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | float | universal | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
+    lint | apple | gcc | asan | rtsan | tsan | float | universal | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -71,7 +73,7 @@ while [ $# -gt 0 ]; do
     exit 2
   fi
 done
-[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan float universal python python-float)
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan tsan float universal python python-float)
 for job in "${JOBS[@]}"; do
   if ! known_job "$job"; then
     echo "unknown job '$job' (scripts/ci_local.sh --help lists the jobs); nothing was run" >&2
@@ -114,6 +116,8 @@ for job in "${JOBS[@]}"; do
       run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && ctest --preset asan -j $PAR" ;;
     rtsan)
       run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && ctest --preset rtsan -j $PAR" ;;
+    tsan)
+      run tsan "CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && ctest --preset tsan -j $PAR" ;;
     float)
       run float "cmake --preset float$CFG && cmake --build --preset float -j $PAR && ctest --preset float -j $PAR" ;;
     universal)

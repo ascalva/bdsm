@@ -59,6 +59,15 @@
       }
     },
     {
+      "name": "tsan",
+      "inherits": "dev",
+      "displayName": "ThreadSanitizer, the tsan label (needs upstream clang: set CXX; Linux: vm.mmap_rnd_bits <= 28)",
+      "cacheVariables": {
+        "PM_SANITIZE": "thread",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
       "name": "macos-universal",
       "inherits": "release",
       "displayName": "macOS universal binary (arm64 and x86_64)",
@@ -103,6 +112,7 @@
     { "name": "float", "configurePreset": "float", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
     { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "tsan", "configurePreset": "tsan", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
     { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 },
     { "name": "plugins", "configurePreset": "plugins", "configuration": "RelWithDebInfo", "jobs": 8 },
@@ -128,6 +138,14 @@
       "environment": { "PM_FUZZ_SCENES": "300" }
     },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },
+    {
+      "name": "tsan",
+      "inherits": "base-test",
+      "configurePreset": "tsan",
+      "configuration": "RelWithDebInfo",
+      "description": "The tsan label only (ADR-0003 7.4): the threaded tests, the planted race as an expected failure, T4 with 300 scenes as under ASan",
+      "filter": { "include": { "label": "tsan" } }
+    },
     { "name": "macos-universal", "inherits": "base-test", "configurePreset": "macos-universal", "configuration": "Release" },
     {
       "name": "plugins",
