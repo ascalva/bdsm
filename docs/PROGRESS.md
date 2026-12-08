@@ -302,6 +302,139 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### P1.1a: the per-sample region's checks per thread, the wake shim, ThreadSanitizer, the M7's FMA macros (ADR-0003 P1) — branch `m3/p1-1a`, waiting for review
+
+ADR-0003 9.1's P1 (the exactness and measurement harness) begins with its sub-step P1.1a, as the
+P1 plan (`artifacts/m3/p1/P1-plan.md`, main checkout) words it, with 5.8's and 7.2's numbers.
+`m3/p1-1a` is cut from `m3/substep` at 241b062 (A6 final, reviewed). Tests, build presets, CI,
+scripts and one comment in fp.hpp: no audio-path code changes, so every build's output is
+241b062's bit for bit (Level 0) and no benchmark applies. No protected contract changes; no
+dependency (seccomp, task_info and getrusage are the operating systems'). Windows: nothing.
+Commits: c045e19 (ci_local.sh's -j), d186519 (the probe and T5's hook), 922be83 (ThreadSanitizer),
+fee0edc (the M7's macros and fp.hpp's comment).
+
+- **The region probe** (tests/cpp/rt_probe.hpp, rt_probe.cpp; a test-only object library).
+  Per thread, nothing inside a per-sample region (`Probe::Region region(block)` on a participant
+  that attached): no allocation or free, no system call, no page fault; per block id, at most one
+  wake on the audio thread (participant 0) and one park on each worker, both outside the region.
+  - Allocations and frees: T5's operator new hook, now one hook for every test binary that links
+    the probe (all twenty replaceable forms), counting on the calling thread while it is inside a
+    region. test_realtime.cpp, test_dampers_rt.cpp and test_host_updates_rt.cpp drop their three
+    copies and keep their `g_watch`/`g_allocs` watch through it; the two smaller copies did not
+    count over-aligned allocations, which it does (their tests still count 0).
+  - System calls: on Linux, `attach()` installs a seccomp filter on the thread that hands each of
+    its system calls to a recording supervisor thread (`SECCOMP_RET_USER_NOTIF`, answered with
+    `SECCOMP_USER_NOTIF_FLAG_CONTINUE`), which files it against the thread's region and block id:
+    per thread. The supervisor makes only raw `syscall()`s and neither allocates nor locks while a
+    filtered thread waits on it. On macOS, `task_events_info`'s `syscalls_unix` + `syscalls_mach`
+    over windows in which no worker can park (`begin_window()`, `end_window(block)`), less the
+    reads' own trap, calibrated at start: 1 mach call and 0 faults on each of 8 empty windows.
+  - Page faults: `getrusage(RUSAGE_THREAD)` (minor + major) over each region on Linux, per
+    thread; `task_events_info.faults` over the windows on macOS.
+  - Wakes and parks: the shim `note_wake(block)` and `note_park(block)`, which the pools call from
+    P3 (5.8's "test-only shim per block id"), per thread on every platform.
+  - `attach()` touches 256 KB of the thread's stack (5.8: worker stacks are touched at
+    `prepare()`), creates RealtimeSanitizer's thread context before the first region (RTSan
+    allocates it at a thread's first nonblocking call), and on Linux refuses the main thread,
+    whose filter could not be removed. Misuse is refused or counts nothing: an id out of range or
+    taken, a second attach, a region inside a region (part of the outer one), a region on a
+    thread not attached; `~Probe` aborts if a thread is still attached, whose hook would write
+    into freed records.
+  - Under ThreadSanitizer the supervisor is off (TSan's runtime takes locks around its own system
+    calls, which the instrumented supervisor can need while a filtered thread holds them). ASan
+    and TSan touch shadow memory for the first time inside regions, and TSan makes system calls
+    of its own (macOS under TSan: 1-2 stray unix calls in some windows), so a count of 0 is judged
+    only where the runtime adds none: `exact_syscalls()` (not TSan), `exact_faults()` (neither
+    ASan nor TSan). The positive controls are judged in every build.
+
+- **Positive controls** (tests/cpp/test_rt_probe.cpp, 8 test cases; numbers from the dev preset
+  on macOS, the same under ASan and RTSan). Each check trips on the thread and block that did it:
+  a `sched_yield` in block 5's region, 1 system call in block 5 (the `swtch_pri` mach trap; on
+  Linux `SYS_sched_yield`, the first number recorded); a first-touch page in block 3's region, 1
+  page fault in block 3; a worker's `operator new` and `delete` in its block 2 region, 1
+  allocation and 1 free on participant 1 and 0 on the audio thread running beside it (on Linux
+  the worker's `sched_yield` too: counted on the worker, 0 on the audio thread); the shim, the
+  audio thread's second wake in block 2 and its wake inside block 3's region (7 wakes, 1 in a
+  region, 2 over one per block) and its park (1, over: the audio thread never parks), a worker's
+  park inside block 1's region and second park in block 4 (7 parks, 1 in a region, 1 over) and
+  its wake (over). 64 empty regions with one wake each count nothing.
+
+- **Today's serial step from block one (question 6).** The ff chord on sub-stepped keys
+  (BM_TopChordFF's five top keys at the selection table's K, struck at blocks 0 and 24, audited
+  and plain blocks alternating, 48 blocks of 128) and the wired key (BridgeKey at MIDI 60 with its
+  telemetry and FDN drive buffer, 40 blocks of 64), each built off the participant's thread as
+  `prepare()` is, each block's work in a region: 0 allocations, 0 frees, 0 system calls and no
+  wake or park from block one, in the first instance a process runs and in a fresh one after it.
+  Page faults: a fresh instance takes 0 from block one in every build whose runtime adds none
+  (dev, float, GCC 16, ASan, RTSan), so every buffer is touched before its first block
+  (`Arena::alloc` value-initializes what it hands out; the assemblies are zero-initialized) and
+  question 6's core edit is not needed. Under TSan its runtime's own appear (0 and 6 faults, 6 and
+  3 system calls in the fresh instances), not judged there. The first instance in a process
+  takes faults from block 0 on: 11 (chord) and 9 (wired key) in the dev build, 9 and 9 in float,
+  7 and 6 with GCC 16, 11 and 11 under RTSan, 51 and 51 under Debug ASan: pages of the step's code
+  and tables that the process runs for the first time, which a second instance does not take
+  again. 5.8 touches buffers and stacks, not code (open question 1). Their cost is within the
+  block's noise: block one of the ff chord took 2.15-2.40 ms in a process's first instance
+  against 2.16-2.27 ms in a fresh one (3 runs of a variant without audited blocks, 7 faults).
+
+- **ThreadSanitizer**: the `tsan` preset (`PM_SANITIZE=thread`, RelWithDebInfo, its test preset
+  running only the `tsan` label), `scripts/ci_local.sh tsan` (Homebrew LLVM 23.1.7, -Werror; in
+  the default list) and a CI job `tsan` (clang 18 on ubuntu-24.04, -Werror) that prints
+  `vm.mmap_rnd_bits` and lowers it to 28 when higher, as TSan's shadow layout needs. The label:
+  the probe's 8 test cases (threaded), the planted race (tests/cpp/tsan_planted_race.cpp: two
+  threads write one int; ctest passes it only on TSan's "data race" report, with
+  `abort_on_error=0` because macOS's sanitizers abort after a report, which ctest counts as a
+  failure whatever was printed) and `T4_fuzz_tsan`, T4 with 300 scenes as under ASan (534 s here
+  and 542 s in the final run, at load 3.6-8). P1.2 and P1.4 add T21-quick at up to 4
+  participants.
+
+- **The M7's fusing macros**: tests/embedded/firmware_smoke.cpp prints at compile time
+  (`#pragma message`, a note in GCC) whether `<cmath>` defines `FP_FAST_FMA` and `FP_FAST_FMAF`
+  and whether GCC predefines `__FP_FAST_FMA` and `__FP_FAST_FMAF`, and the embedded-m7 job lists
+  the four lines from its build log. fp.hpp's comment no longer describes the single-precision
+  fpv5-sp-d16 as the M7: the preset builds for fpv5-d16, a double-precision FPU whose fused
+  multiply-add takes both precisions, and the macros in that log decide each precision. There is
+  no arm-none-eabi-gcc here, so the values come from GitHub's first run (open question 2).
+
+- **scripts/ci_local.sh**: the `tsan` job, and `-j N` (or `--jobs N`) for every build and ctest
+  run (default 8, the presets'), so the suites run at -j 6 as the verification policy asks.
+
+- **Linux**: the supervisor compiles only on Linux, and nothing here has its headers. It was
+  checked against stub UAPI headers that mirror linux/seccomp.h and linux/filter.h (clang 23 and
+  GCC 16, -O0 and -O2, the project's warnings: clean); GitHub's Linux jobs (linux-clang,
+  linux-gcc, sanitizers, rtsan, float, tsan) are its first real build and run, as the plan says
+  ("seccomp and the embedded log only on GitHub").
+
+- **Tests** (Apple clang 21 unless named, macOS 27, M2 Pro): on each commit's tree
+  `ctest --preset dev` 454/454 (446 before; + 8 probe test cases; 66-69 s) and `uv run pytest`
+  543 passed and 2 skipped; while building, the affected tests (`P1.1a`, `T5`) under ASan 25/25
+  and RTSan 25/25 (Homebrew clang 23.1.7). Once, on the final tree (fee0edc's),
+  `scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint`: all six PASS in 36 min at load
+  7-11 with other workflows running: asan 452/452, rtsan 452/452 (-Werror), tsan 10/10 (556 s,
+  542 s of it T4_fuzz_tsan; the planted race flagged), float 452/452, gcc 454/454 (Homebrew GCC
+  16, -Werror), lint (clang-format, ruff, clang-tidy). Not run here: the Linux jobs and
+  embedded-m7 (open questions 2 and 3).
+- **Benchmarks**: none; no audio-path change (fp.hpp: a comment).
+- **Open questions**:
+  1. **Code pages in a process's first blocks.** A process's first instance of the step takes
+     page faults on the step's code and tables (11 in the ff chord's block 0), on the audio
+     thread, at the first note that runs each path; a fresh instance after it takes none. 5.8
+     prescribes touching buffers and stacks at `prepare()`, not code. Recommended: P6's
+     `prepare(…, Executor*)` (with the pools) reads one byte per page of the plugin's code and
+     constant data, so no first-run fault lands in a block, and the test then counts from the
+     first instance; alternative: accept them (once per process, cost within the block's noise)
+     and keep counting from a fresh instance, as now.
+  2. **The M7's macros**: read the four lines in the embedded-m7 job's log of the first push.
+     If `FP_FAST_FMA` and `FP_FAST_FMAF` are both defined, fp.hpp's comment can say that both
+     precisions fuse on the M7; if not, which does not (the M7 then runs fmadd unfused there).
+  3. **Linux's first run**: the seccomp supervisor and the `tsan` job have not run yet (GitHub's
+     Linux jobs, after a push); a failure there is the first evidence about them.
+  4. **macOS counts system calls and faults task-wide**: P3 must open its windows where no
+     worker can park (5.8), as the serial step's regions are now; per thread they are counted
+     only on Linux.
+- **Renders**: none (no audio change).
+- **Next**: P1.1b (the dd type), then P1.2 once A6 is merged (the plan's preconditions).
+
 ### A6 review (2026-12-08): your twelve answers, the approved texts and the four checks before the merge — branch `m3/substep`, waiting for the merge
 
 You reviewed A6 through the brief `artifacts/m3/a6-review/A6-review.md` (main checkout; its section 5
