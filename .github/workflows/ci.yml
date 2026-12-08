@@ -241,7 +241,8 @@ jobs:
   fuzz-full:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon).
+    # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon); the
+    # sub-stepping configuration fuzz with 20 000 sequences: under a minute.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

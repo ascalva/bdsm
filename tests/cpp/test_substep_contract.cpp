@@ -992,9 +992,11 @@ TEST_CASE("Sub-stepping contract: the host's init() releases its fast cluster, w
 // added the group (its group 0) and attached its first string (on the other cluster's own bank, at
 // rest) while the group was free, before the rig's host took it and rebuilt its string list; it makes
 // each call at step 93, in contact; the holder runs on bit for bit as a twin, with T3 (G2 and F6,
-// damped and not). Then the holder adds the group again (its own call: the group's string list
-// emptied, the holder unprepared): the other cluster's add_substep_string still refuses the group,
-// which keeps no string, and the holder's own attaches a string. Before, the other cluster's
+// damped and not). Then the holder adds its group again: refused too (a group already the cluster's),
+// the group keeps its list, the holder stays prepared and renders on bit for bit, and the other
+// cluster's add_substep_string still refuses. Before, the holder's own call emptied the list of the
+// group it was stepping (the holder unprepared), and the strings it then attached again were
+// stepped next to its first slots, which pointed at the same entries. Before, the other cluster's
 // add_substep_group took the held group (its string list emptied while the holder kept stepping it)
 // and add_substep_string rewrote its first string; only prepare() refused. And before, the other
 // cluster's sync_boundaries() put the holder's first string's record on the other cluster's bank and
@@ -1068,14 +1070,21 @@ TEST_CASE("Sub-stepping contract: a held group refuses another cluster's calls",
       CHECK(x->group.strings() == x->strings());
       CHECK(differ == 0);
       CHECK(balance < 1e-11);
-      // The holder's own call, then the other cluster's on the emptied group, then the holder's own
-      // (the rig's host has room for one more string: Shape::spare).
-      REQUIRE(x->host.add_substep_group(&x->group) == 1);
-      CHECK(x->group.strings() == 0);
+      // The holder's own add_substep_group of its group, then the other cluster's attach (the rig's
+      // host has room for one more group and string: Shape::spare); then both keys step on.
+      CHECK(x->host.add_substep_group(&x->group) == -1);
+      CHECK(x->host.substep_groups() == 1);
+      CHECK(x->group.strings() == x->strings());
+      CHECK(x->host.prepared());
       CHECK(other.add_substep_string(0, 0, 0, 0) == -1);
-      CHECK(x->group.strings() == 0);
-      CHECK(x->host.add_substep_string(1, 0, 0, 0) == x->strings());
-      CHECK(x->group.strings() == 1);
+      CHECK(x->group.strings() == x->strings());
+      int after = 0;
+      for (int n = 0; n < 100; ++n) {
+        (void)x->step<false>();
+        (void)y->step<false>();
+        after += same(x->snapshot(), y->snapshot()) ? 0 : 1;
+      }
+      CHECK(after == 0);
     }
   }
 }
@@ -2040,4 +2049,446 @@ TEST_CASE("Sub-stepping contract: the damper's fields of invalid_field and the a
   const char* bf = pm::BridgeKey<double>::invalid_field(bk, sb.description());
   REQUIRE(bf != nullptr);
   CHECK(std::string(bf) == "damper");
+}
+
+// ------------------------------------------------------------------ a group's list and its clusters
+
+namespace {
+
+/// h12's board cluster (63c51c1's verification): one 1-mode bank (1 kg, 1 kg/s, 1e6 N/m) with room
+/// for another bank, two groups and twice a rig's strings, on an arena of its own so that it can be
+/// initialized again (init() after the arena's reset()).
+struct Board {
+  typename pm::Cluster<double>::Capacity cap;
+  std::unique_ptr<pm::HeapArena> bank_arena;
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::ModalBank<double> bank;
+  pm::Cluster<double> c;
+
+  explicit Board(int strings) {
+    cap.banks = 2;  // the bank, and room for one more (a refusal test)
+    cap.strings = strings;
+    cap.ports = 0;
+    cap.junctions = 0;
+    cap.contacts = 0;
+    cap.terms = 0;
+    cap.host_ports = 1;
+    cap.substep_groups = 2;
+    bank_arena =
+        std::make_unique<pm::HeapArena>(pm::ModalBank<double>::required_bytes(1, 1) + 4 * pm::Arena::kAlign);
+    arena = std::make_unique<pm::HeapArena>(pm::Cluster<double>::required_bytes(cap) + 8 * pm::Arena::kAlign);
+    REQUIRE(bank.init(*bank_arena, 1, 1, kFs) == pm::Status::ok);
+    pm::ModeCoeffs bc;
+    REQUIRE(pm::design_physical_mode(1.0, 1.0, 1e6, kFs, bc) == pm::Status::ok);
+    bank.set_mode(0, bc);
+    bank.set_weight(0, 0, 1.0);
+    bank.prepare();
+    init();
+  }
+  /// A fresh cluster on the bank: releases the groups it holds.
+  void init() {
+    arena->reset();
+    REQUIRE(c.init(*arena, cap, kFs) == pm::Status::ok);
+    REQUIRE(c.add_bank(&bank) == 0);
+  }
+  /// Attach fast string k of group gi on the bank with the weight 1 / (1 + k): its string index.
+  int attach(int gi, int k) { return c.add_substep_string(gi, k, 0, 0, 1.0 / (1 + k)); }
+  /// Add group g and attach its fast strings 0 .. n - 1 (reversed: n - 1 .. 0); the group's index.
+  int take(pm::SubstepGroup<double>& g, int n, bool reversed = false) {
+    const int gi = c.add_substep_group(&g);
+    REQUIRE(gi >= 0);
+    for (int i = 0; i < n; ++i) REQUIRE(attach(gi, reversed ? n - 1 - i : i) >= 0);
+    return gi;
+  }
+};
+
+/// A rig whose host released its group and fast cluster (its init() on an arena of its own), as a
+/// key's host does when the key is initialized again: the group is free for a board cluster.
+struct Released {
+  std::unique_ptr<Rig<double>> x;
+  std::unique_ptr<pm::HeapArena> host_arena;
+  std::unique_ptr<pm::HeapArena> group_arena;  // the group's init() again
+  int total = 0;                               // the fast strings' modes
+  int dashpot_modes = 0;
+
+  explicit Released(const Shape& s) : x(make_rig<double>(s)) {
+    typename pm::Cluster<double>::Capacity c0;
+    c0.substep_groups = 1;
+    host_arena =
+        std::make_unique<pm::HeapArena>(pm::Cluster<double>::required_bytes(c0) + 8 * pm::Arena::kAlign);
+    REQUIRE(x->host.init(*host_arena, c0, kFs) == pm::Status::ok);
+    REQUIRE(x->group.holder() == nullptr);
+    REQUIRE(!x->fast.owned_by_host());
+    for (int k = 0; k < x->strings(); ++k) total += x->str[k].bank().modes();
+    dashpot_modes = s.dp >= 0 ? total : 0;
+    group_arena = std::make_unique<pm::HeapArena>(
+        pm::SubstepGroup<double>::required_bytes(2 * total, s.K, 2 * dashpot_modes) + 8 * pm::Arena::kAlign);
+  }
+  /// The group's init() again, on `fast` (the rig's own fast cluster, or another, or nullptr), for
+  /// `scale` times the rig's modes.
+  pm::Status init_group(pm::SubstepGroup<double>& g, pm::Cluster<double>* fast, int scale = 1) {
+    group_arena->reset();
+    return g.init(*group_arena, fast, x->sh.K, scale * total, scale * dashpot_modes);
+  }
+};
+
+/// Board clusters a and t, holding the groups of rigs x and y, in lockstep from here: both keys struck
+/// at step 10, 1500 steps with the audit. The steps whose state (the rig's strings, group records and
+/// held flows, hammer and compressions; the board's bank) or audit differ between the two, and a's
+/// worst T3 balance (Rig::step's measure).
+struct Lockstep {
+  int differ = 0;
+  double balance = 0.0;
+};
+std::vector<double> held_state(Rig<double>& x, const Board& a) {
+  std::vector<double> v = x.snapshot();
+  v.push_back(a.bank.position(0));
+  v.push_back(a.bank.velocity(0));
+  return v;
+}
+Lockstep lockstep(Board& a, Rig<double>& x, Board& t, Rig<double>& y) {
+  Lockstep r;
+  double prev_gross = 0.0;
+  for (int n = 0; n < 1500; ++n) {
+    if (n == 10) {
+      x.strike(2.0);
+      y.strike(2.0);
+    }
+    const double e0 = a.c.energy();
+    a.c.step<true>();
+    t.c.step<true>();
+    const double e1 = a.c.energy();
+    const pm::ClusterAudit& au = a.c.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+    const double den =
+        std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+    prev_gross = au.gross_work;
+    r.balance = std::max(r.balance, std::fabs(err) / den);
+    r.differ += same(held_state(x, a), held_state(y, t)) &&
+                        same(audit_of(a.c.last_audit()), audit_of(t.c.last_audit()))
+                    ? 0
+                    : 1;
+  }
+  return r;
+}
+
+/// After a refused prepare(): nothing of the group changed (its list, no holder, its fast cluster
+/// not owned) and the refusing cluster is unprepared.
+void unchanged(const Released& r, const Board& a, int fast0) {
+  CHECK(r.x->group.strings() == r.x->strings());
+  CHECK(r.x->group.string(0).fast == fast0);
+  CHECK(r.x->group.holder() == nullptr);
+  CHECK(!r.x->fast.owned_by_host());
+  CHECK(!a.c.prepared());
+}
+
+}  // namespace
+
+// The verification of 63c51c1 (its probe h12) found prepare() taking string lists that were no
+// longer its own, and crashing on a group whose init() had failed. Each case below is one of h12's
+// modes: a StringKey-shaped rig (C6, unison 3, K = 2, damped and not) whose host released its group
+// (the host's init()), a board cluster a that adds the group and attaches the fast strings 0 .. 5
+// (weights 1 / (1 + k)), and the misconfiguration; prepare() refuses it, changing nothing, and the
+// cluster that then holds the group (after a's fresh init() and attach, or another's) renders bit
+// for bit as a twin built fresh from the same configuration, with T3.
+//
+// h12 mode 1: another cluster b adds the free group and attaches its strings 5 .. 0 (unprepared):
+// a's list is no longer the group's. a's prepare() refuses; b's takes the group and b renders as its
+// twin; a's still refuses (held). Before, a's prepare() took b's list: 2988 of 3000 steps differed
+// from a's twin, the board by 0.37 of its peak.
+TEST_CASE("Sub-stepping contract: prepare() refuses a list another cluster rebuilt",
+          "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    Shape s;
+    s.note = 84;
+    s.dp = damped ? 2 : -1;
+    Released rx(s), rz(s);
+    const int n = rx.x->strings();
+    Board a(2 * n), b(2 * n), b2(2 * n);
+    (void)a.take(rx.x->group, n);
+    (void)b.take(rx.x->group, n, true);
+    (void)b2.take(rz.x->group, n, true);
+    INFO((damped ? "damped" : "undamped"));
+    CHECK(a.c.prepare() == pm::Status::invalid_argument);
+    unchanged(rx, a, n - 1);
+    REQUIRE(b.c.prepare() == pm::Status::ok);
+    REQUIRE(b2.c.prepare() == pm::Status::ok);
+    CHECK(rx.x->group.holder() == &b.c);
+    CHECK(a.c.prepare() == pm::Status::invalid_argument);
+    const Lockstep r = lockstep(b, *rx.x, b2, *rz.x);
+    INFO("b against its twin: " << r.differ << " steps differ, balance " << r.balance);
+    CHECK(r.differ == 0);
+    CHECK(r.balance < 1e-11);
+  }
+}
+
+// h12 modes 2 and 3: the group's init() fails (a null fast cluster) after a attached its strings, or
+// after a added it with none attached. a's prepare() refuses the group that is not initialized, its
+// add_substep_string refuses it (-1), its energy() and sync_boundaries() leave it alone. The group
+// initialized again: a with no strings of it attaches them now; a with its old strings refuses the
+// new, empty list until its own init(); then a renders as its twin. Before, prepare() and
+// add_substep_string dereferenced the null fast cluster (SEGV).
+TEST_CASE("Sub-stepping contract: a group whose init() failed is refused, not dereferenced",
+          "[substep][contract][list]") {
+  for (const bool attached : {true, false}) {
+    for (const bool damped : {true, false}) {
+      Shape s;
+      s.note = 84;
+      s.dp = damped ? 2 : -1;
+      Released rx(s), ry(s);
+      const int n = rx.x->strings();
+      Board a(2 * n), t(2 * n);
+      int ga = 0;
+      if (attached)
+        ga = a.take(rx.x->group, n);
+      else
+        REQUIRE(a.c.add_substep_group(&rx.x->group) == 0);
+      (void)t.take(ry.x->group, n);
+      REQUIRE(t.c.prepare() == pm::Status::ok);
+      INFO((attached ? "attached" : "added") << ", " << (damped ? "damped" : "undamped"));
+      CHECK(rx.init_group(rx.x->group, nullptr) == pm::Status::invalid_argument);
+      CHECK(!rx.x->group.initialized());
+      CHECK(a.attach(ga, 0) == -1);
+      CHECK(a.c.prepare() == pm::Status::invalid_argument);
+      CHECK(std::isfinite(a.c.energy()));
+      a.c.sync_boundaries();
+      CHECK(a.attach(ga, 0) == -1);
+      REQUIRE(rx.init_group(rx.x->group, &rx.x->fast) == pm::Status::ok);
+      if (attached) {
+        CHECK(a.c.prepare() == pm::Status::invalid_argument);  // a's strings: the list before
+        CHECK(rx.x->group.holder() == nullptr);
+        a.init();
+        (void)a.take(rx.x->group, n);
+      } else {
+        for (int k = 0; k < n; ++k) REQUIRE(a.attach(ga, k) == k);
+      }
+      REQUIRE(a.c.prepare() == pm::Status::ok);
+      const Lockstep r = lockstep(a, *rx.x, t, *ry.x);
+      INFO("a against its twin: " << r.differ << " steps differ, balance " << r.balance);
+      CHECK(r.differ == 0);
+      CHECK(r.balance < 1e-11);
+    }
+  }
+}
+
+// h12 mode 4: the group's init() succeeds again (the same fast cluster) after a attached its
+// strings, and a attaches them again: a has two slots per group string, its first ones pointing at
+// entries the second now hold. prepare() refuses; a's init() and its strings attached once, it
+// renders as its twin. Before, prepare() stepped both sets of slots: 2988 of 3000 steps differed,
+// the board by 1.13 of its peak.
+TEST_CASE("Sub-stepping contract: prepare() refuses strings attached again after the group's init()",
+          "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    Shape s;
+    s.note = 84;
+    s.dp = damped ? 2 : -1;
+    Released rx(s), ry(s);
+    const int n = rx.x->strings();
+    Board a(2 * n), t(2 * n);
+    const int ga = a.take(rx.x->group, n);
+    (void)t.take(ry.x->group, n);
+    REQUIRE(t.c.prepare() == pm::Status::ok);
+    INFO((damped ? "damped" : "undamped"));
+    REQUIRE(rx.init_group(rx.x->group, &rx.x->fast) == pm::Status::ok);
+    CHECK(rx.x->group.strings() == 0);
+    for (int k = 0; k < n; ++k) CHECK(a.attach(ga, k) == n + k);
+    CHECK(a.c.prepare() == pm::Status::invalid_argument);
+    unchanged(rx, a, 0);
+    a.init();
+    (void)a.take(rx.x->group, n);
+    REQUIRE(a.c.prepare() == pm::Status::ok);
+    const Lockstep r = lockstep(a, *rx.x, t, *ry.x);
+    INFO("a against its twin: " << r.differ << " steps differ, balance " << r.balance);
+    CHECK(r.differ == 0);
+    CHECK(r.balance < 1e-11);
+  }
+}
+
+// h12 mode 5: another cluster b adds the free group twice: its second add_substep_group refuses (the
+// group is already b's), and so do its attaches to the group index it did not get. a's prepare()
+// refuses b's list; b takes the group and renders as its twin. Before, b's second add emptied the
+// list it had attached and b attached the strings again, next to its first slots; a's prepare()
+// then took that list: 2988 of 3000 steps differed, the board by 2.1e-2 of its peak.
+TEST_CASE("Sub-stepping contract: a cluster adds a group once", "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    Shape s;
+    s.note = 84;
+    s.dp = damped ? 2 : -1;
+    Released rx(s), rz(s);
+    const int n = rx.x->strings();
+    Board a(2 * n), b(2 * n), b2(2 * n);
+    (void)a.take(rx.x->group, n);
+    (void)b.take(rx.x->group, n, true);
+    (void)b2.take(rz.x->group, n, true);
+    INFO((damped ? "damped" : "undamped"));
+    CHECK(b.c.add_substep_group(&rx.x->group) == -1);
+    CHECK(b.c.substep_groups() == 1);
+    for (int k = 0; k < n; ++k) CHECK(b.attach(1, k) == -1);
+    CHECK(rx.x->group.strings() == n);
+    CHECK(a.c.prepare() == pm::Status::invalid_argument);
+    unchanged(rx, a, n - 1);
+    REQUIRE(b.c.prepare() == pm::Status::ok);
+    REQUIRE(b2.c.prepare() == pm::Status::ok);
+    const Lockstep r = lockstep(b, *rx.x, b2, *rz.x);
+    INFO("b against its twin: " << r.differ << " steps differ, balance " << r.balance);
+    CHECK(r.differ == 0);
+    CHECK(r.balance < 1e-11);
+  }
+}
+
+// h12 mode 6: a prepares (it holds the group), then adds its held group again and attaches its
+// strings again: both refuse (-1), changing nothing; a stays prepared, prepare() again succeeds and a
+// renders as its twin. Before, the second add emptied the list of the group a was stepping and the
+// strings attached again were stepped next to the first: 2989 of 3000 steps differed, the board by
+// 0.77 of its peak.
+TEST_CASE("Sub-stepping contract: the holder's add_substep_group of its group refuses",
+          "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    Shape s;
+    s.note = 84;
+    s.dp = damped ? 2 : -1;
+    Released rx(s), ry(s);
+    const int n = rx.x->strings();
+    Board a(2 * n), t(2 * n);
+    (void)a.take(rx.x->group, n);
+    (void)t.take(ry.x->group, n);
+    REQUIRE(t.c.prepare() == pm::Status::ok);
+    INFO((damped ? "damped" : "undamped"));
+    REQUIRE(a.c.prepare() == pm::Status::ok);
+    CHECK(rx.x->group.holder() == &a.c);
+    CHECK(a.c.add_substep_group(&rx.x->group) == -1);
+    for (int k = 0; k < n; ++k) CHECK(a.attach(1, k) == -1);
+    for (int k = 0; k < n; ++k) CHECK(a.attach(0, k) == -1);  // each fast string is attached already
+    CHECK(rx.x->group.strings() == n);
+    CHECK(a.c.prepared());
+    REQUIRE(a.c.prepare() == pm::Status::ok);
+    const Lockstep r = lockstep(a, *rx.x, t, *ry.x);
+    INFO("a against its twin: " << r.differ << " steps differ, balance " << r.balance);
+    CHECK(r.differ == 0);
+    CHECK(r.balance < 1e-11);
+  }
+}
+
+// h12 mode 7: a second group initialized on the same fast cluster, which a adds and attaches every
+// string to: prepare() refuses two groups on one fast cluster, holding neither; a's init() and the
+// first group alone, a renders as its twin. Before, prepare() took both, and each step advanced the
+// fast cluster twice: 2989 of 3000 steps differed, the board by 0.51 of its peak.
+TEST_CASE("Sub-stepping contract: prepare() refuses two groups on one fast cluster",
+          "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    Shape s;
+    s.note = 84;
+    s.dp = damped ? 2 : -1;
+    Released rx(s), ry(s);
+    const int n = rx.x->strings();
+    Board a(2 * n), t(2 * n);
+    (void)a.take(rx.x->group, n);
+    (void)t.take(ry.x->group, n);
+    REQUIRE(t.c.prepare() == pm::Status::ok);
+    INFO((damped ? "damped" : "undamped"));
+    pm::SubstepGroup<double> g2;
+    REQUIRE(rx.init_group(g2, &rx.x->fast) == pm::Status::ok);
+    REQUIRE(a.c.add_substep_group(&g2) == 1);
+    for (int k = 0; k < n; ++k) CHECK(a.attach(1, k) == n + k);
+    CHECK(a.c.prepare() == pm::Status::invalid_argument);
+    unchanged(rx, a, 0);
+    CHECK(g2.holder() == nullptr);
+    CHECK(g2.strings() == n);
+    a.init();
+    (void)a.take(rx.x->group, n);
+    REQUIRE(a.c.prepare() == pm::Status::ok);
+    const Lockstep r = lockstep(a, *rx.x, t, *ry.x);
+    INFO("a against its twin: " << r.differ << " steps differ, balance " << r.balance);
+    CHECK(r.differ == 0);
+    CHECK(r.balance < 1e-11);
+  }
+}
+
+// h12 mode 8 and the order inside prepare(): the group's records go onto the host after the group is
+// taken (substep_prepare() before the final sync_boundaries()). a's board moves (1e-6 m, 0.1 m/s)
+// at its first prepare(): right after it, each group string's host-rate record is on the board
+// (u_b = w u, v_b = w v exactly) with its held flow carried to v_b; the twin t, prepared at rest and
+// then moved the same way with sync_boundaries(), is a bit for bit, and renders so. With the sync
+// moved before the groups are taken, or with no sync in prepare() (the verification's mutants M7 and
+// M8), the records stay at rest (off the board by 1e-6 m and 0.1 m/s) and every twin test passes.
+TEST_CASE("Sub-stepping contract: prepare() puts the records of the groups it takes on the host",
+          "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    Shape s;
+    s.note = 84;
+    s.dp = damped ? 2 : -1;
+    Released rx(s), ry(s);
+    const int n = rx.x->strings();
+    Board a(2 * n), t(2 * n);
+    (void)a.take(rx.x->group, n);
+    (void)t.take(ry.x->group, n);
+    INFO((damped ? "damped" : "undamped"));
+    a.bank.set_state(0, 1e-6, 0.1);
+    REQUIRE(a.c.prepare() == pm::Status::ok);
+    REQUIRE(t.c.prepare() == pm::Status::ok);
+    t.bank.set_state(0, 1e-6, 0.1);
+    t.c.sync_boundaries();
+    int off = 0;
+    for (int k = 0; k < n; ++k) {
+      const pm::SubstepString<double>& st = rx.x->group.string(k);
+      const double w = 1.0 / (1 + k);
+      off += st.slow.u_b == w * a.bank.port_displacement(0) && st.slow.v_b == w * a.bank.flow_end(0) &&
+                     st.vhat == st.slow.v_b
+                 ? 0
+                 : 1;
+    }
+    CHECK(off == 0);
+    CHECK(same(held_state(*rx.x, a), held_state(*ry.x, t)));
+    const Lockstep r = lockstep(a, *rx.x, t, *ry.x);
+    INFO("a against its twin: " << r.differ << " steps differ, balance " << r.balance);
+    CHECK(r.differ == 0);
+    CHECK(r.balance < 1e-11);
+  }
+}
+
+// A fast side whose step would step one of its parts twice is refused by prepare(), changing
+// nothing: the fast cluster holding one string twice (its add_string takes a string again), a fast
+// string that is also a host-rate string of the host, the hammer that is also a bank of the host;
+// with the part once, the host prepares. Found by the configuration fuzz (test_substep_fuzz): with
+// the string twice, prepare() took the group, whose step advanced the string twice per sub-step, and
+// T3 failed at 2.9e-7. C6, unison 2 (room for a fifth string in the group), K = 2, damped and not.
+TEST_CASE("Sub-stepping contract: prepare() refuses a fast part stepped twice", "[substep][contract][list]") {
+  for (const bool damped : {true, false}) {
+    for (const int how : {0, 1, 2}) {
+      Shape s;
+      s.note = 84;
+      s.unison = 2;
+      s.dp = damped ? 2 : -1;
+      s.spare = true;
+      Released rx(s);
+      const int n = rx.x->strings();
+      Board a(2 * n + 2);
+      INFO((damped ? "damped" : "undamped") << ", case " << how);
+      int extra = -1;
+      if (how == 0) {  // the fast cluster takes string 0 again, and the group grows by it
+        REQUIRE(rx.x->fast.add_string(&rx.x->str[0]) == n);
+        REQUIRE(rx.init_group(rx.x->group, &rx.x->fast, 2) == pm::Status::ok);
+        const int gi = a.take(rx.x->group, n + 1);
+        CHECK(rx.x->group.strings() == n + 1);
+        (void)gi;
+      } else if (how == 1) {  // string 1 is a host-rate string of the host too
+        REQUIRE(a.c.add_string(&rx.x->str[1], 0, 0, 1.0) == 0);
+        (void)a.take(rx.x->group, n);
+      } else {  // the hammer is a bank of the host too
+        extra = a.c.add_bank(&rx.x->hammer);
+        REQUIRE(extra == 1);
+        (void)a.take(rx.x->group, n);
+      }
+      const std::vector<double> before = held_state(*rx.x, a);
+      CHECK(a.c.prepare() == pm::Status::invalid_argument);
+      CHECK(rx.x->group.holder() == nullptr);
+      CHECK(!rx.x->fast.owned_by_host());
+      CHECK(!a.c.prepared());
+      CHECK(same(held_state(*rx.x, a), before));
+      if (how == 0) continue;  // the fast cluster keeps the string twice until its own init()
+      a.init();
+      (void)a.take(rx.x->group, n);
+      CHECK(a.c.prepare() == pm::Status::ok);
+    }
+  }
 }

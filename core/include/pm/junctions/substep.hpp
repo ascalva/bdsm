@@ -77,6 +77,13 @@
 //     the slow record's constants), and its tables are rebuilt as prepare() builds them.
 //   - From the host's prepare() until the host's init(), the group and its fast cluster are the
 //     host's: their configuration calls refuse (Cluster::add_substep_group).
+//   - The string list is the one the cluster that prepares the group built: a cluster adds the group
+//     once (add_substep_group, which empties the list) and attaches each fast string once
+//     (add_substep_string); its prepare() refuses a list that is not exactly its strings (another
+//     cluster rebuilt it while the group was free, or the group's init() did). Each attach starts
+//     the string's entry afresh, as a new group's: held flow, predictor and host-rate record at
+//     rest, nothing of an earlier list's string at that entry; the prepare() that takes the group
+//     puts the records on the host and carries the held flows with them.
 //
 // SubstepGroup only holds data: the caller (a key assembly) builds the fast cluster, carves the
 // group from an arena with init(), registers it with Cluster::add_substep_group and attaches its
@@ -271,7 +278,12 @@ class SubstepGroup {
   /// invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps] or dashpot_modes
   /// outside [0, total_modes]; out_of_memory. A group a host cluster holds (from the host's
   /// prepare() until the host's init(): Cluster::add_substep_group) refuses, invalid_argument,
-  /// changing nothing: the host keeps stepping it.
+  /// changing nothing: the host keeps stepping it. Any other call empties the group's string list,
+  /// and a failure leaves it not initialized (no fast cluster): a cluster that added it refuses it
+  /// then (add_substep_string -1, prepare() invalid_argument). A cluster that had attached strings
+  /// of it refuses it after any init() of the group (prepare() invalid_argument: its strings are no
+  /// longer the group's list) until its own init() and its strings attached again
+  /// (Cluster::add_substep_group).
   Status init(Arena& arena, Cluster<T>* fast, int substeps, int total_modes, int dashpot_modes = 0) noexcept {
     if (holder_ != nullptr) return Status::invalid_argument;
     fast_ = nullptr;
@@ -310,6 +322,9 @@ class SubstepGroup {
   [[nodiscard]] Cluster<T>* fast() noexcept { return fast_; }
   [[nodiscard]] const Cluster<T>* fast() const noexcept { return fast_; }
   [[nodiscard]] int strings() const noexcept { return n_str_; }
+  /// The host cluster that holds the group (from its prepare() until its init():
+  /// Cluster::add_substep_group), or nullptr.
+  [[nodiscard]] const Cluster<T>* holder() const noexcept { return holder_; }
   [[nodiscard]] const SubstepString<T>& string(int s) const noexcept { return str_[s]; }
   /// The host-rate impedance Z^(K) of group string s [kg/s] (ADR-0002 6.4).
   [[nodiscard]] double impedance(int s) const noexcept { return str_[s].slow.Z; }

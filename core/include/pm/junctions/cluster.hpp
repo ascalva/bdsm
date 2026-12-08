@@ -429,7 +429,9 @@ class Cluster {
   /// Z^(K), R0^(K). The fast cluster must run at K times this cluster's rate and hold only the
   /// group's rigid bodies (at most SubstepGroup::kMaxBanks one-mode banks with zero stiffness and
   /// damping: a hammer), its strings, unattached (a damper on one, a dashpot port, is stepped
-  /// exactly: substep.hpp), and its contacts (at most kMaxContacts); no junctions. prepare()
+  /// exactly: substep.hpp), and its contacts (at most kMaxContacts); no junctions; each part once,
+  /// and none that this cluster steps otherwise (its own banks and strings, another group's
+  /// fast parts). prepare()
   /// checks that and prepares the fast cluster, whose strings then take the per-bank path (no
   /// string runs: their dashpot terms, their admittance entries and their reactions read the
   /// group's committed records, which take a string's dashpot at its commits). A string's damper
@@ -458,17 +460,32 @@ class Cluster {
   /// changing nothing: that cluster keeps stepping it), and its fast cluster by this cluster's
   /// prepare() (invalid_argument), for a group this cluster added before the other took it; this
   /// cluster's sync_boundaries() leaves alone the strings it attached to such a group (and to any
-  /// group it does not hold), whose records are the holder's. This
+  /// group it does not hold), whose records are the holder's, and so does energy(). A group already
+  /// this cluster's (added since its init(), held or not) is refused here too (-1, changing
+  /// nothing): its string list is the one this cluster built. This
   /// cluster's init() releases only the groups it holds: a group its failed prepare() gave back (the
-  /// fast cluster's own prepare() refused), which another cluster then took, stays that cluster's. g,
+  /// fast cluster's own prepare() refused), which another cluster then took, stays that cluster's.
+  /// A group no cluster holds takes another cluster's add_substep_group (which empties its string
+  /// list) and add_substep_string, and its own init() (which may fail: the group is then not
+  /// initialized), so a cluster that attached its strings before may hold a list that is no longer
+  /// the group's. prepare() checks every group before it changes anything, and refuses
+  /// (invalid_argument; not_ready for a fast bank or string that is not initialized) with every
+  /// group, fast cluster and cluster as they were: a group not initialized; a group on a fast
+  /// cluster another group of this cluster uses; and this cluster's strings of a group that are not
+  /// exactly the group's list, one slot per group string, each the entry its add_substep_string
+  /// made (a list another cluster or the group's init() rebuilt since; then init() this cluster,
+  /// or add the group to another, and attach the strings again). g,
   /// its fast cluster and their components must outlive this cluster's use of them: its steps,
   /// prepare() and its init(), which releases the groups it holds through the groups' own memory (a
   /// list there, SubstepGroup::next_held_), reading nothing of its previous arena.
-  /// Returns the group's index, or -1 if full, null, not initialized or held by another cluster.
+  /// Returns the group's index, or -1 if full, null, not initialized, held by another cluster or
+  /// already this cluster's.
   int add_substep_group(SubstepGroup<T>* g) noexcept {
     if (owner_ != nullptr) return -1;  // a group's fast cluster
     if (n_groups_ >= cap_.substep_groups || g == nullptr || !g->initialized()) return -1;
     if (g->holder_ != nullptr && g->holder_ != this) return -1;  // another cluster's
+    for (int i = 0; i < n_groups_; ++i)  // already this cluster's (a group it holds is one of them)
+      if (groups_[static_cast<std::size_t>(i)] == g) return -1;
     groups_[static_cast<std::size_t>(n_groups_)] = g;
     g->n_str_ = 0;
     prepared_ = false;
@@ -480,14 +497,17 @@ class Cluster {
   /// fast cluster must be attached once, host_bank >= 0. Its modes are held relative to its held
   /// flow (the fast string's own boundary record's v_b; substep.hpp): a state set on its bank
   /// directly is that state at the next step, with no sync_boundaries() (which carries the held
-  /// flow with the host). Returns this cluster's string index of it, or -1 (full, a bad index or
-  /// argument, the group held by another cluster, or the group holds kMaxStrings strings), changing
-  /// nothing.
+  /// flow with the host). The group's entry for it starts afresh, as a new group's (substep.hpp):
+  /// its held flow and host-rate record at rest, nothing of an earlier list's string at that entry.
+  /// Returns this cluster's string index of it, or -1 (full, a bad index or argument, the group not
+  /// initialized (its init() failed since this cluster added it) or held by another cluster, or the
+  /// group holds kMaxStrings strings), changing nothing.
   int add_substep_string(int group, int fast_string, int host_bank, int host_port,
                          double weight = 1.0) noexcept {
     if (owner_ != nullptr) return -1;  // a group's fast cluster
     if (group < 0 || group >= n_groups_ || n_strings_ >= cap_.strings) return -1;
     SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
+    if (!g.initialized()) return -1;                           // its init() failed since: no fast cluster
     if (g.holder_ != nullptr && g.holder_ != this) return -1;  // another cluster's
     Cluster<T>& f = *g.fast_;
     if (g.n_str_ >= SubstepGroup<T>::kMaxStrings || fast_string < 0 || fast_string >= f.n_strings_) return -1;
@@ -496,6 +516,7 @@ class Cluster {
     for (int k = 0; k < g.n_str_; ++k)
       if (g.str_[k].fast == fast_string) return -1;
     SubstepString<T>& st = g.str_[g.n_str_++];
+    st = SubstepString<T>{};  // no step state of the string an earlier list had here
     st.fast = fast_string;
     st.outer = n_strings_;
     StringSlot ss{f.strings_[static_cast<std::size_t>(fast_string)].s, host_bank, host_port, weight, -1};
@@ -550,8 +571,12 @@ class Cluster {
   /// that init failed). Re-initializing a component is a change the cluster does not see:
   /// call prepare() before the next step. On a sub-stepped group's fast cluster it returns
   /// Status::invalid_argument and changes nothing, prepared() included: the host cluster's
-  /// prepare() prepares it (add_substep_group). A host cluster's prepare() returns
-  /// invalid_argument for a group whose fast cluster another host cluster holds.
+  /// prepare() prepares it (add_substep_group). A host cluster's prepare() first checks its
+  /// sub-stepped groups, before it changes anything (substep_check): invalid_argument, with every
+  /// group, fast cluster and cluster as they were, for a group not initialized, held by another
+  /// cluster or on a fast cluster another host cluster holds or another of its groups uses, a fast
+  /// cluster add_substep_group does not describe, or a string list of a group that is not exactly
+  /// the group's (add_substep_group); not_ready for a fast bank or string not initialized().
   ///
   /// Sleep rule (ADR-0001 section 8): a bank may sleep only if it hosts no string and
   /// has no rigid-junction port; Craig-Bampton string banks never sleep. prepare()
@@ -565,6 +590,7 @@ class Cluster {
       if (!banks_[static_cast<std::size_t>(b)]->initialized()) return Status::not_ready;
     for (int s = 0; s < n_strings_; ++s)
       if (!strings_[static_cast<std::size_t>(s)].s->initialized()) return Status::not_ready;
+    if (Status st = substep_check(); st != Status::ok) return st;  // the groups, before anything changes
     if (Status st = build_sleep_locks(); st != Status::ok) return st;
     for (int b = 0; b < n_banks_; ++b) {
       ModalBank<T>* bank = banks_[static_cast<std::size_t>(b)];
@@ -1086,14 +1112,18 @@ class Cluster {
   }
 #endif
 
-  /// Total stored energy: banks, strings (with boundary terms), springs, contacts.
+  /// Total stored energy: banks, strings (with boundary terms), springs, contacts, and the
+  /// sub-stepped groups this cluster holds (add_substep_group: all of them once it is prepared).
   [[nodiscard]] double energy() const noexcept {
     double e = 0.0;
     for (int b = 0; b < n_banks_; ++b) e += banks_[static_cast<std::size_t>(b)]->energy();
     for (int s = 0; s < n_strings_; ++s)
       if (strings_[static_cast<std::size_t>(s)].sub < 0)
         e += strings_[static_cast<std::size_t>(s)].s->energy();
-    for (int g = 0; g < n_groups_; ++g) e += substep_energy(*groups_[static_cast<std::size_t>(g)]);
+    for (int g = 0; g < n_groups_; ++g) {  // the groups it holds: another's records are not this cluster's
+      const SubstepGroup<T>& sg = *groups_[static_cast<std::size_t>(g)];
+      if (sg.holder_ == this) e += substep_energy(sg);
+    }
     for (int j = 0; j < n_junctions_; ++j) {
       const JunctionSlot& js = junctions_[static_cast<std::size_t>(j)];
       if (js.kind == JunctionKind::spring_damper) e = fmadd(0.5 * js.k * js.x, js.x, e);
@@ -3574,6 +3604,9 @@ class Cluster {
     g.next_held_ = nullptr;
     g.holder_ = nullptr;
   }
+  [[nodiscard]] Status substep_check() const noexcept;
+  [[nodiscard]] bool substep_shared(int gi, int i, const ModalBank<T>* bank,
+                                    const CBString<T>* str) const noexcept;
   Status substep_prepare() noexcept;
   // A group string's dashpot (substep.hpp): the tables that do not depend on c (prepare()), those
   // that do and the fast cluster's view (prepare() and each commit), the active path's tables (at

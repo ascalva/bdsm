@@ -210,22 +210,121 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
 
 }  // namespace substep_detail
 
+// prepare()'s checks of the groups, made before prepare() changes anything, so that a refusal leaves
+// every group, fast cluster and cluster as they were (only reads here). For each group:
+//   - initialized (its init() may have failed since it was added), once in this cluster, on a fast
+//     cluster no other group of this cluster uses, held by no other cluster, its fast cluster owned
+//     by no other host;
+//   - the fast cluster as add_substep_group describes it: initialized, no groups or junctions, at
+//     most kMaxContacts contacts with at most kMaxTerms string terms each, at most kMaxBanks banks,
+//     each a rigid body, its strings unattached with at most kMaxPorts interior ports, at K times
+//     this cluster's rate, every part initialized (not_ready otherwise) and stepped once
+//     (substep_shared); the group's tables with room for its strings' modes (init()'s total_modes
+//     and dashpot_modes);
+//   - this cluster's strings of the group exactly the group's list: one slot per group string, each
+//     slot's entry the one its add_substep_string made (the entry's host index, record and fast
+//     string the slot's). A list rebuilt since this cluster attached its strings (another cluster's
+//     add_substep_group or add_substep_string while the group was free, the group's init(), this
+//     cluster's strings attached again after that) fails here.
 template <class T>
-Status Cluster<T>::substep_prepare() noexcept {
+Status Cluster<T>::substep_check() const noexcept {
   for (int gi = 0; gi < n_groups_; ++gi) {
-    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
-    Cluster<T>& f = *g.fast_;
+    const SubstepGroup<T>* const gp = groups_[static_cast<std::size_t>(gi)];
+    if (gp == nullptr || !gp->initialized()) return Status::invalid_argument;  // its init() failed since
+    const SubstepGroup<T>& g = *gp;
+    const Cluster<T>& f = *g.fast_;
+    for (int gj = 0; gj < gi; ++gj) {
+      const SubstepGroup<T>& o = *groups_[static_cast<std::size_t>(gj)];
+      if (&o == &g || o.fast_ == g.fast_) return Status::invalid_argument;
+    }
+    if (g.holder_ != nullptr && g.holder_ != this) return Status::invalid_argument;  // another cluster's
     if (&f == this || !f.initialized_ || f.n_groups_ != 0) return Status::invalid_argument;
     if (f.owner_ != nullptr && f.owner_ != this) return Status::invalid_argument;  // another host's
     if (f.n_junctions_ != 0 || f.n_contacts_ > SubstepGroup<T>::kMaxContacts ||
         f.n_banks_ > SubstepGroup<T>::kMaxBanks || g.n_str_ != f.n_strings_ || g.n_str_ < 1)
       return Status::invalid_argument;
     if (!(std::fabs(f.fs_ - g.K_ * fs_) <= 1e-9 * f.fs_)) return Status::invalid_argument;
+    for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
+      const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
+      if (!bank.initialized()) return Status::not_ready;
+      if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))
+        return Status::invalid_argument;
+      if (substep_shared(gi, b, &bank, nullptr)) return Status::invalid_argument;
+    }
+    const auto K = static_cast<std::size_t>(g.K_);
+    std::size_t need = 0;  // the tables' doubles (block_) and the snapshot's (tblock_)
+    std::size_t tneed = 0;
     for (int s = 0; s < f.n_strings_; ++s) {
       const StringSlot& fs = f.strings_[static_cast<std::size_t>(s)];
-      if (fs.host >= 0 || fs.s->interior_ports() > SubstepString<T>::kMaxPorts)
+      if (!fs.s->initialized()) return Status::not_ready;
+      if (fs.host >= 0 || fs.s->interior_ports() > SubstepString<T>::kMaxPorts ||
+          substep_shared(gi, s, nullptr, fs.s))
+        return Status::invalid_argument;
+      const auto n = static_cast<std::size_t>(fs.s->bank().modes());
+      need += n * (10 + K) + (fs.s->dashpot_port() >= 0 ? 4 * n * K : 0);
+      tneed += 2 * n;
+    }
+    if (need > g.block_.size() || tneed > g.tblock_.size()) return Status::invalid_argument;
+    for (int c = 0; c < f.n_contacts_; ++c) {
+      const ContactSlot& cs = f.contacts_[static_cast<std::size_t>(c)];
+      int terms = 0;
+      for (int t = 0; t < cs.count; ++t)
+        terms +=
+            f.ports_[static_cast<std::size_t>(f.terms_[static_cast<std::size_t>(cs.first + t)].port)].kind ==
+            1;
+      if (terms > SubstepContact::kMaxTerms) return Status::invalid_argument;
+    }
+    int slots = 0;  // this cluster's strings of the group: the group's list, slot for entry
+    for (int s = 0; s < n_strings_; ++s) {
+      const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+      if (ss.sub != gi) continue;
+      ++slots;
+      if (ss.sub_str < 0 || ss.sub_str >= g.n_str_) return Status::invalid_argument;
+      const SubstepString<T>& st = g.str_[ss.sub_str];
+      if (st.outer != s || ss.sbd != &st.slow || st.fast < 0 || st.fast >= f.n_strings_ ||
+          ss.s != f.strings_[static_cast<std::size_t>(st.fast)].s)
         return Status::invalid_argument;
     }
+    if (slots != g.n_str_) return Status::invalid_argument;
+  }
+  return Status::ok;
+}
+
+// Fast bank or string i of group gi (one of the two given) stepped twice per step: an earlier part of
+// the same fast cluster (add_bank and add_string take a part twice), one of this cluster's own banks
+// or host-rate strings, or a part of an earlier group's fast cluster.
+template <class T>
+bool Cluster<T>::substep_shared(int gi, int i, const ModalBank<T>* bank,
+                                const CBString<T>* str) const noexcept {
+  const Cluster<T>& f = *groups_[static_cast<std::size_t>(gi)]->fast_;
+  for (int k = 0; k < i; ++k)
+    if ((bank != nullptr && f.banks_[static_cast<std::size_t>(k)] == bank) ||
+        (str != nullptr && f.strings_[static_cast<std::size_t>(k)].s == str))
+      return true;
+  for (int b = 0; b < n_banks_; ++b)
+    if (banks_[static_cast<std::size_t>(b)] == bank) return true;
+  for (int s = 0; s < n_strings_; ++s) {
+    const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    if (ss.sub < 0 && ss.s == str) return true;
+  }
+  for (int gj = 0; gj < gi; ++gj) {
+    const Cluster<T>& o = *groups_[static_cast<std::size_t>(gj)]->fast_;
+    for (int b = 0; b < o.n_banks_; ++b)
+      if (o.banks_[static_cast<std::size_t>(b)] == bank) return true;
+    for (int s = 0; s < o.n_strings_; ++s)
+      if (o.strings_[static_cast<std::size_t>(s)].s == str) return true;
+  }
+  return false;
+}
+
+// The groups' tables, after substep_check() (prepare()): what can still fail here is the fast
+// cluster's own prepare() (its strings', which release the group and its fast cluster to the client)
+// and a Z^(K) that is not positive and finite (unstable, the group held).
+template <class T>
+Status Cluster<T>::substep_prepare() noexcept {
+  for (int gi = 0; gi < n_groups_; ++gi) {
+    SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(gi)];
+    Cluster<T>& f = *g.fast_;
     // The fast strings take the per-bank path: their dashpots' terms run on the group's committed
     // records (sync_dashpot_record), which a string run's kernels would not read. The fast cluster
     // reads those records for its admittance entries too (committed_dash_), from the end of its
@@ -240,11 +339,6 @@ Status Cluster<T>::substep_prepare() noexcept {
     f.committed_dash_ = true;
     f.owner_ = this;
     hold_group(g);
-    for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
-      const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
-      if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))
-        return Status::invalid_argument;
-    }
     g.n_con_ = f.n_contacts_;
     for (int c = 0; c < g.n_con_; ++c) {
       SubstepContact& sc = g.con_[c];
@@ -276,7 +370,8 @@ Status Cluster<T>::substep_prepare() noexcept {
       const auto n = static_cast<std::size_t>(N);
       const auto nk = n * static_cast<std::size_t>(K);
       st.dport = str.dashpot_port();
-      // More modes than init() was told, in all or on strings with a dashpot port (dashpot_modes).
+      // More modes than init() was told, in all or on strings with a dashpot port (dashpot_modes):
+      // substep_check() refused that already; the spans below must not pass the blocks.
       if (off + n * static_cast<std::size_t>(10 + K) + (st.dport >= 0 ? 4 * nk : 0) > g.block_.size() ||
           toff + 2 * n > g.tblock_.size())
         return Status::invalid_argument;
