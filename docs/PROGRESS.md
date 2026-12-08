@@ -53,8 +53,10 @@ the fast cluster itself pointed a damped string's step back at its own dashpot r
 refusing them there, and the test gap it found is closed; its third's (a state set directly on a
 fast string's bank left the damped idle path on its cached sums) is fixed, the four A6 gaps it
 listed (sync_boundaries(), known efforts, configuration calls on a held fast cluster, retunes at a
-commit) are fixed exactly, and its test gaps are closed. GitHub CI is green on all 18 jobs at
-8750c36's parent d86da9d.
+commit) are fixed exactly, and its test gaps are closed; its fourth's (a key initialized again read
+its host's previous arena, and another cluster's add_ calls changed a held group) are fixed and its
+test gap (two retune kinds) is closed. GitHub CI is green on all 18 jobs at 8750c36's parent
+d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -70,6 +72,142 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### A6 and the dampers on sub-stepped keys, verification fixes, round 4: a key initialized again, another cluster's calls on a held group, two retune kinds — branch `m3/substep`, waiting for review
+
+The fourth verification of the dampers on sub-stepped keys, of 6d1c01b and 1fbc4fa (asan, rtsan,
+double and gcc passed; 47 mutants of its own, 36 killed, 8 equivalent, 3 test gaps), confirmed two
+defects and one test gap. This round fixes both defects and closes the gap. No protected contract
+changes: the port and junction contract, the mode discretization and the contact laws are
+untouched; no dependency. In-contract output is bit for bit 1fbc4fa's (Level 0 below), so there are
+no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) and this entry.
+
+- **Defect 1: a key initialized again read its host's previous arena** (new in 6d1c01b). A host
+  cluster's init() released the groups it held (release_groups) by walking groups_, a span carved
+  from the arena of its previous init, and wrote through each pointer it found there. The
+  assemblies carve their other parts before the host's init() (StringKey and BridgeKey the board,
+  the hammer and the strings; KeyChord the board), so a key initialized again read freed or reused
+  memory. Measured before the fix with the new test (`test_substep_contract`: StringKey C6 at
+  unison 3, a chord of C8, G#7 and E7, and BridgeKey E7, all at K = 2; each initialized, struck and
+  run 200 samples, then initialized again):
+  - on a new arena after the first was freed: in the asan preset, heap-use-after-free at
+    cluster.hpp:3526 (release_groups, from Cluster::init via StringKey::init, KeyChord::init and
+    BridgeKey's build) for all three keys; the dev build happened to pass (the old list still in the
+    freed memory);
+  - on a new arena after the first was zeroed (any build): the stale group slot read as null, the
+    group stayed held, so the fast cluster's init() refused and each key's init() returned
+    invalid_argument;
+  - on its arena after Arena::reset(), StringKey E7 at unison 1 then F#1 at unison 3 (the larger
+    strings take the old host's memory): SIGSEGV in the dev build; in the asan preset UBSan's
+    misaligned member access at cluster.hpp:3528 (a write through a garbage pointer).
+- **The fix: the held groups are listed in their own memory.** SubstepGroup's held flag is now its
+  holder (the Cluster that holds it) and a link, next_held_; a cluster keeps the head of the list of
+  the groups it holds (held_groups_, in object memory). substep_prepare puts a group on the list
+  when it takes the fast cluster (hold_group) and takes it off before the fast cluster's own
+  prepare() (unhold_group: a failure leaves both to the client, as before); init() walks the list
+  (release_groups) and reads nothing of its previous arena. The groups and fast clusters must still
+  outlive the host's use of them (documented at add_substep_group, as before). After the fix every
+  case above initializes and renders bit for bit as the same key initialized once on a fresh arena:
+  T3 1.2e-15 (C6), 3.2e-15 (F#1 after E7 on the reset arena), 3.6e-15 (the chord), 1.3e-14
+  (BridgeKey). The walk also cleared the held flag of every group in groups_, a group another
+  cluster had taken since included: a group that a failed prepare() gave back (the fast cluster's
+  own prepare() refused, unstable) and that another cluster then held became free again at the first
+  host's init(), so its init() re-carved it under the cluster stepping it (the new test: 1fbc4fa's
+  group took the init, and the other cluster stepped the emptied group). A host now releases only the
+  groups on its list. The round 3 entry's "still rebuilds" is corrected there.
+- **Defect 2: another cluster's add_ calls changed a held group** (gap c was incomplete).
+  add_substep_group set a group's string count to 0 and add_substep_string rewrote its first string
+  without looking at its holder; only that cluster's prepare() refused, after the damage. Measured
+  before the fix with the new test (a second cluster added the group before the rig's host took it,
+  then calls add_substep_group, add_substep_string and prepare() at step 93, in contact; G2 and F6,
+  damped and not): add_substep_group returned 1 and add_substep_string 0 (the group then held 1 of
+  its 6 strings), prepare() invalid_argument; 507 of 600 steps differed from a twin and T3 reached
+  0.030 to 0.073. Now both calls refuse a group another cluster holds (-1, nothing changed) and
+  prepare() still refuses it: 0 of 600 steps differ, T3 at most 2.2e-15. The holder's own
+  add_substep_group of its group is its to make (it empties the group's string list and leaves the
+  holder unprepared); another cluster's add_substep_string still refuses the group then (before: it
+  wrote the first string).
+- **Test gap: retunes of M_bb alone and of the last port's psi alone.** Both kinds are added to the
+  tables test (bit for bit as prepare(), which now compares the slow record's M_bb too) and to the
+  K = 1 test (the last port's psi with the dampers down, so that the felt's dashpot acts there):
+  K = 1 against the host rate within 2.2e-13 of the board's peak for all three kinds, T3 below
+  1e-11. Without the check of M_bb (the review's V21) the K = 1 key departs by up to 1.2e-3 of the
+  peak (G2 at unison 3, retuned in contact) and the tables differ; without the last port's psi
+  (V23), by up to 3.0e-3 (damped G2 at unison 3) and the tables differ, damped and undamped.
+- **Tests** (`test_substep_contract`: 17 cases, 116,558 assertions; three cases new, two extended;
+  "before" is 1fbc4fa with the new tests):
+
+  | Test | Result |
+  | --- | --- |
+  | A key initialized again (StringKey C6 at unison 3, a chord of C8, G#7 and E7, BridgeKey E7; K = 2): on a new arena after the first was freed, or after it was zeroed; StringKey E7 at unison 1, then F#1 at unison 3 on its arena after Arena::reset() | init() ok; the render (struck at velocity 100, 2400 samples) bit for bit the key's initialized once on a fresh arena; T3 1.2e-15 to 1.3e-14 (before: freed, heap-use-after-free in the asan preset; zeroed, init() invalid_argument; reset, SIGSEGV) |
+  | Another cluster's add_substep_group, add_substep_string and prepare() on a held group, at step 93 in contact (G2, F6; damped and not); then the holder's own add_substep_group, and the other's add_substep_string on the emptied group | -1, -1, invalid_argument; 0 of 600 steps differ from a twin, T3 at most 2.2e-15; the emptied group keeps no string (before: 1 and 0, the group left with 1 of its 6 strings, 507 steps differing, T3 0.030 to 0.073; the emptied group took the other cluster's string) |
+  | A host's init() and a group it no longer holds: the rig's host fails its prepare() (a fast string's K_bb negative), another cluster on the rig's board takes the group and holds it, the rig's host is initialized again (C4, F6; K = 2; undamped) | the group stays the other cluster's: its init() refuses, nothing carved; the other cluster steps it on, struck, T3 9.0e-16 and 9.9e-16, the group active 101 and 48 steps (before: the group's init() re-carved it, and the other cluster's steps ran nothing) |
+  | A retune of M_bb alone (1% more) and of the last port's psi alone, through the hook: the tables as prepare()'s (C4, K = 2, damped and not), and K = 1 against the host rate (G2, C4, F6; unison 1, 3; in contact and ringing; damped and not) | the tables bit for bit (M_bb now compared too); K = 1 within 2.2e-13 of the board's peak, T3 below 1e-11 (the review's V21 and V23: see the mutants) |
+- **Mutants** (each alone on this tree, the four sub-stepping test binaries rebuilt and run): 14, of
+  which 13 killed and 1 equivalent.
+  - The review's survivors: V21 (M_bb not compared) by the K = 1 test (up to 1.2e-3 of the board's
+    peak) and the tables test; V23 (the last port's psi not compared) by the tables test and, with
+    the dampers down, the K = 1 test (up to 3.0e-3); V38 (another host's prepare() takes a held
+    fast cluster) by the two-host test.
+  - The new code: add_substep_group (W1) or add_substep_string (W2) taking another cluster's held
+    group, by the two-host test; release_groups releasing nothing (W3), keeping the group held (W4)
+    or the fast cluster (W5), or walking groups_ as before (W6: SIGSEGV in the re-init test);
+    unhold_group not unlinking the group (W7) and prepare() not releasing it before the fast
+    cluster's own prepare() (W8), by the test of a group the host no longer holds (both survived the
+    other tests: W7's list keeps every held group reachable while each prepare() runs to its end);
+    prepare() not holding the group (W9) and the group's init() taken while held (W10), by round 3's
+    refusal tests. Equivalent: unhold_group without its holder check (W11): it runs only after
+    prepare()'s check that the fast cluster is free or this cluster's, and a held group's holder is
+    its fast cluster's owner.
+- **Level 0** (1fbc4fa against this tree, built alike, compared byte for byte): the verification's
+  176 StringKey digests (undamped and DamperDriver-driven damped keys at the host rate and K = 1, 2,
+  4, float and double) and its KeyChord probe (9 undamped digests; its damped chords are refused by
+  design): identical.
+- **Benchmarks** (release, Apple clang 21, M2 Pro; 1fbc4fa against this tree, each built alike in
+  its own tree; 5 interleaved rounds, the order alternating, 0.2 s per benchmark, the 1-minute load
+  2.9-5.1 before every run; min / median of the rounds):
+
+  | Benchmark | 1fbc4fa | This commit |
+  | --- | --- | --- |
+  | BM_SubsteppedKey idle (/K/0, µs per 48-sample block): host rate; K = 1, 2, 4, 8 | 16.13 / 16.83; 18.17 / 18.86, 18.34 / 18.43, 18.36 / 18.98, 18.31 / 18.64 | 16.11 / 16.15; 18.35 / 18.43, 18.53 / 19.08, 18.21 / 18.62, 18.32 / 18.52 |
+  | ... its strike window (/K/1, µs per 192 samples): host rate; K = 2, 4, 8 | 110.6 / 111.3; 238.7 / 249.5, 367.2 / 380.1, 521.8 / 526.5 | 110.1 / 114.3; 238.9 / 239.6, 369.1 / 374.9, 525.0 / 544.2 |
+  | A key's commit of its 6 strings at K = 2 (BM_DampedSubsteppedKey/note/2/3, a lift; /2/4, engaged; ns): G2, C4, C6, F6 | lift 325.6 / 340.9, 326.9 / 330.5, 328.3 / 333.7, 327.9 / 335.4; engaged 367.1 / 375.7, 368.7 / 374.1, 367.4 / 374.0, 368.9 / 378.9 | lift 324.7 / 333.4, 327.9 / 334.8, 328.3 / 341.3, 334.8 / 340.0; engaged 367.5 / 368.4, 379.7 / 385.5, 367.4 / 380.3, 372.6 / 377.3 |
+  | ... at K = 4 (/4/3, /4/4) | lift 325.2 / 335.9, 326.4 / 340.6, 326.9 / 338.3, 327.4 / 337.7; engaged 402.5 / 419.8, 402.2 / 423.2, 402.1 / 407.3, 401.8 / 416.3 | lift 326.3 / 336.3, 326.5 / 340.8, 328.4 / 330.9, 326.5 / 339.3; engaged 400.1 / 402.6, 400.5 / 402.7, 399.9 / 403.5, 401.5 / 417.9 |
+  | ... at the host rate (/0/3, /0/4) | lift 182.3 / 189.2, 183.0 / 186.8, 182.8 / 183.9, 182.9 / 188.7; engaged 221.1 / 222.2, 220.4 / 222.8, 221.9 / 227.1, 221.2 / 232.5 | lift 185.0 / 185.3, 184.4 / 189.4, 186.9 / 190.0, 183.1 / 185.8; engaged 224.1 / 234.8, 226.8 / 231.4, 225.3 / 227.5, 222.0 / 224.6 |
+  | Damped key at K = 2, ns per key-step, idle down (/2/0), lifted (/2/1), strike window (/2/2): G2; C4 | 1861 / 1939, 3415 / 3463, 5072 / 5163; 1043 / 1048, 1813 / 1857, 4714 / 4719 | 1878 / 1914, 3393 / 3460, 5073 / 5260; 1052 / 1088, 1782 / 1803, 4719 / 4919 |
+  | ... at K = 4 (/4/0, /4/1, /4/2) | 3000 / 3134, 3405 / 3443, 7942 / 8143; 1539 / 1605, 1793 / 1851, 7043 / 7126 | 2996 / 3043, 3397 / 3449, 7939 / 7997; 1538 / 1582, 1794 / 1810, 7040 / 7327 |
+  | BM_TopChordFF at the selection's K (/n/1, µs per block): 1, 3, 5, 10 keys; 10 keys at the host rate (/10/0) | 445.4 / 448.5, 1121.0 / 1154.9, 1788.2 / 1799.0, 3481.9 / 3510.2; 1474.1 / 1503.2 | 446.5 / 452.6, 1121.4 / 1127.4, 1767.1 / 1784.2, 3467.1 / 3470.4; 1503.3 / 1506.0 |
+  | BM_DamperStrings/0, /1, /2; BM_DamperTypical/0, /2; BM_DamperRelease/0 (µs) | 15.43 / 15.78, 17.45 / 17.61, 20.12 / 20.57; 21.62 / 22.07, 19.68 / 19.96; 23.34 / 23.36 | 15.93 / 16.19, 17.57 / 18.30, 20.02 / 20.39; 21.67 / 22.52, 19.76 / 20.53; 23.44 / 24.36 |
+
+  This commit changes no step path (Level 0 above; SubstepGroup loses a bool and gains two pointers
+  at its end). Over the 92 benchmarks of these families, the 40 sub-stepped steps (idle, lifted,
+  strike windows, the chord) move by -1.7% to +2.7% in their minimums (geometric mean +0.2%) and
+  -3.9% to +4.2% in their medians; the 16 sub-stepped commits by -0.6% to +3.0% (+0.3%) and -4.8%
+  to +3.0%; the 30 host-rate benchmarks and the 6 damper benchmarks, whose code it leaves alone, by
+  -0.5% to +3.3% and -4.0% to +5.6%: the noise of these rounds.
+- **Commands** (on bc1d4f0): ctest 419/419 in the dev preset and 417/417 in the double preset
+  (1fbc4fa's 416 and 414 and the three new cases); pytest 542 passed and 2 skipped (`UV_OFFLINE=1 uv
+  run pytest -q`, the extension rebuilt from this tree); the four sub-stepping test binaries in the
+  asan preset (address and undefined, Homebrew clang 23.1.6; no sanitizer report) and with GCC 16.2
+  (`-DPM_WERROR=ON`, no warning), and test_substep_contract in the rtsan preset (`-DPM_WERROR=ON`,
+  no warning); clang-format clean on the changed files, and clang-tidy on the headers' translation
+  unit flags none of the changed lines. Not run: the full asan, rtsan and gcc suites, the apple,
+  universal and python-double jobs, GitHub CI.
+- **Open:**
+  1. The frame of a state set directly on a fast string (round 3's open item 2) stands: your Level 1
+     decision. The verification measured it again: after set_state the K = 1 key departs from the
+     host-rate key by 3.4e-5, 6.5e-6 and 8.2e-6 of the peak (G2, C4, C6), after clear() by 3.6e-4,
+     7.1e-5 and 1.4e-4; at K = 2 the default path matches the explicit reference to about 1e-14.
+  2. Round 3's "sync_boundaries() with nothing changed changes nothing" holds for the group's held
+     state (vhat, vhat_prev, e_rel, the cached sums), not for the output bit for bit: the sync puts
+     u_b back on w x_h, which differs from the step's integrated u_b by rounding. The verification
+     measured, with a sync before every step, at most 3.6e-14 of the peak in double and 5e-6 in
+     float, as the host-rate key's own sync moves it (2.2e-14 and 4e-6).
+  3. A host prepare() that fails after it has taken the fast cluster (its rigid-body, Schur or Z
+     checks) leaves the fast cluster and the group held until the host's init(), as documented; one
+     whose fast cluster's own prepare() fails gives both back (tested above).
+  4. Round 3's open item 4 stands: a host destroyed without an init() leaves its groups held; the
+     list in the groups' memory changes nothing there.
 
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 3: a state set directly, sync_boundaries(), known efforts, the held fast cluster, retunes at a commit — branch `m3/substep`, waiting for review
 
@@ -159,8 +297,11 @@ entry.
   invalid_argument changing nothing, and so does the group's init(); prepare() and the update service
   refused already. The host's init() releases them (Cluster::release_groups), so a key's init(),
   which initializes its host before its fast cluster (StringKey, BridgeKey, KeyChord), still
-  rebuilds; a fast cluster whose own prepare() fails under the host's is released as well, and a
-  host's prepare() refuses a fast cluster another host holds. The host's step checks nothing;
+  rebuilds (corrected in round 4 above: that release read the group list from the host's previous
+  arena, which the key's parts, carved before the host, may have freed or reused; a key initialized
+  again on a freed, zeroed or reset arena failed or read freed memory); a fast cluster whose own
+  prepare() fails under the host's is released as well, and a host's prepare() refuses a fast
+  cluster another host holds. The host's step checks nothing;
   Cluster::owned_by_host() reports the state. The host's init() reads its groups to release them, so
   they must outlive it, as they must outlive its steps (documented at add_substep_group). Measured
   before (the calls at step 93, in contact, on a fast cluster with room for each part): 507 of 600
