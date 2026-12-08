@@ -1,6 +1,7 @@
 include(PmDependencies)
 pm_fetch_catch2()
 include(Catch)
+find_package(Threads REQUIRED)
 # The tests read the environment (std::getenv), which MSVC deprecates (C4996: an error
 # under /WX). Set after Catch2 is added, so this reaches only the test targets below.
 if(MSVC)
@@ -27,12 +28,24 @@ function(pm_add_test name)
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST)
 endfunction()
 
+# The per-sample region probe (ADR-0003 5.8 and 7.2; P1 step P1.1a) with T5's operator new hook:
+# its object holds a test binary's only replaceable allocation functions, so every test that links
+# it shares the one hook, which counts per thread, on every participant.
+add_library(pm_rt_probe OBJECT rt_probe.cpp)
+target_include_directories(pm_rt_probe PRIVATE ${PROJECT_SOURCE_DIR}/core/include)  # pm/config.hpp
+target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm_sanitizers)
+
 pm_add_test(test_rt test_rt.cpp)
 pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
+target_link_libraries(test_realtime PRIVATE pm_rt_probe)
+# The probe's checks and positive controls (P1.1a): threaded, so in the tsan label.
+pm_test_executable(test_rt_probe test_rt_probe.cpp)
+target_link_libraries(test_rt_probe PRIVATE pm_rt_probe)
+catch_discover_tests(test_rt_probe DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
 
 # T4: the discovered tests run 1000 scenes; fuzz-full runs the 10000 DESIGN.md asks for.
 # T4_fuzz_quick runs PM_FUZZ_SCENES's short local count, 10 (1 in the other type), so a count
@@ -69,6 +82,7 @@ pm_add_test(test_case_noise test_case_noise.cpp)
 pm_add_test(test_host_updates test_host_updates.cpp)
 pm_add_test(test_dampers test_dampers.cpp)
 pm_add_test(test_dampers_rt test_dampers_rt.cpp)
+target_link_libraries(test_dampers_rt PRIVATE pm_rt_probe)
 pm_add_test(test_dampers_layout test_dampers_layout.cpp)
 pm_add_test(test_dampers_review_r1 test_dampers_review_r1.cpp)
 pm_add_test(test_dampers_review_r2 test_dampers_review_r2.cpp)
@@ -76,3 +90,4 @@ pm_add_test(test_dampers_review_r3 test_dampers_review_r3.cpp)
 pm_add_test(test_dampers_review_r4 test_dampers_review_r4.cpp)
 pm_add_test(test_host_updates_review test_host_updates_review.cpp)
 pm_add_test(test_host_updates_rt test_host_updates_rt.cpp)
+target_link_libraries(test_host_updates_rt PRIVATE pm_rt_probe)

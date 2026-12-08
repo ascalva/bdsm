@@ -1,0 +1,464 @@
+// ADR-0003 5.8 and 7.2 (P1 step P1.1a): the per-sample region checks of rt_probe.hpp. Each trips
+// on its positive control on the thread and block that did it: a sched_yield, a first-touch page,
+// a worker's allocation, a wake or park inside a region, a second one in a block, a park on the
+// audio thread or a wake on a worker. Today's serial step (the ff chord on sub-stepped keys, the
+// wired key) reports nothing from block one, per thread as T5 rules: no allocation or free, no
+// system call, no wake or park, and no page fault in a fresh instance. The first instance a
+// process runs also takes the faults of the step's code pages, executed there for the first time;
+// they are reported, not judged (5.8 touches buffers and stacks, not code).
+#include <cstdio>
+#include <memory>
+#include <sched.h>
+#include <string>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <vector>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/key_chord.hpp"
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/substep_table.hpp"
+#include "pm/rt/denormal.hpp"
+
+#include "rt_probe.hpp"
+
+namespace {
+using pmtest::rt::Probe;
+using pmtest::rt::ThreadCounts;
+using pmtest::rt::WindowCounts;
+
+#if defined(__linux__)
+constexpr bool kPerThreadSyscalls = true;  // the seccomp supervisor's counts
+#else
+constexpr bool kPerThreadSyscalls = false;  // macOS: task-wide windows only
+#endif
+
+// The probe's own code runs once in this process before any measured region, so the first
+// execution of its pages faults here.
+void warm_probe() {
+  Probe probe;
+  REQUIRE(probe.spawn(0, [&probe] {
+    for (long b = 0; b < 4; ++b) {
+      Probe::note_wake(b);
+      probe.begin_window();
+      {
+        Probe::Region region(b);
+      }
+      probe.end_window(b);
+    }
+  }));
+  probe.join_all();
+}
+
+void require_measuring(const Probe& probe) {
+#if defined(__linux__)
+  // Linux CI: the supervisor must run wherever the build's counts are exact (not under TSan).
+  if (Probe::exact_syscalls()) REQUIRE(probe.supervisor_running());
+#else
+  (void)probe;
+#endif
+}
+
+// System calls in regions: per thread (Linux) or task-wide over the windows (macOS).
+long region_syscalls(const Probe& probe, int id) {
+  const ThreadCounts c = probe.counts(id);
+  if (c.syscalls >= 0) return c.syscalls;
+  const WindowCounts w = probe.window();
+  return w.measured ? w.syscalls : -1;
+}
+long region_faults(const Probe& probe, int id) {
+  const ThreadCounts c = probe.counts(id);
+  if (c.faults >= 0) return c.faults;
+  const WindowCounts w = probe.window();
+  return w.measured ? w.faults : -1;
+}
+long first_bad_block(const Probe& probe, int id) {
+  const ThreadCounts c = probe.counts(id);
+  if (c.syscalls >= 0 || c.faults >= 0) return c.first_bad_block;
+  return probe.window().first_bad_block;
+}
+}  // namespace
+
+TEST_CASE("P1.1a region probe: empty regions count nothing", "[rt][T5][P1.1a]") {
+  warm_probe();
+  Probe probe;
+  require_measuring(probe);
+  REQUIRE(probe.spawn(0, [&probe] {
+    for (long b = 0; b < 64; ++b) {
+      Probe::note_wake(b);  // one wake per block, outside the region: allowed on the audio thread
+      probe.begin_window();
+      {
+        Probe::Region region(b);
+      }
+      probe.end_window(b);
+    }
+  }));
+  probe.join_all();
+  const ThreadCounts c = probe.counts(0);
+  INFO(probe.describe(0));
+  REQUIRE(c.attached);
+  CHECK(c.regions == 64);
+  CHECK(c.wakes == 64);
+  CHECK(c.allocations == 0);
+  CHECK(c.frees == 0);
+  CHECK(c.extra_wakes == 0);
+  CHECK(c.wakes_in_region == 0);
+  if (Probe::exact_syscalls() && probe.measures_syscalls()) CHECK(region_syscalls(probe, 0) == 0);
+  if (Probe::exact_faults() && probe.measures_faults()) CHECK(region_faults(probe, 0) == 0);
+  if (Probe::exact_syscalls() && Probe::exact_faults()) CHECK(c.clean());
+}
+
+TEST_CASE("P1.1a region probe: a sched_yield in a region is a system call in that block", "[rt][T5][P1.1a]") {
+  warm_probe();
+  Probe probe;
+  require_measuring(probe);
+  REQUIRE(probe.spawn(0, [&probe] {
+    for (long b = 0; b < 8; ++b) {
+      probe.begin_window();
+      {
+        Probe::Region region(b);
+        if (b == 5) sched_yield();
+      }
+      probe.end_window(b);
+    }
+  }));
+  probe.join_all();
+  INFO(probe.describe(0));
+  REQUIRE(probe.counts(0).attached);
+  if (!probe.measures_syscalls()) {
+    WARN("system calls are not measured in this build (Linux under TSan, or no counters)");
+    return;
+  }
+  CHECK(region_syscalls(probe, 0) >= 1);
+  if (Probe::exact_syscalls()) {
+    CHECK(region_syscalls(probe, 0) == 1);
+    CHECK(first_bad_block(probe, 0) == 5);
+  }
+#if defined(__linux__)
+  CHECK(probe.counts(0).first_syscall_nr == SYS_sched_yield);
+#endif
+}
+
+TEST_CASE("P1.1a region probe: a first-touch page in a region is a page fault in that block",
+          "[rt][T5][P1.1a]") {
+  warm_probe();
+  const long page = sysconf(_SC_PAGESIZE);
+  REQUIRE(page > 0);
+  void* fresh = mmap(nullptr, static_cast<std::size_t>(4 * page), PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANON, -1, 0);
+  REQUIRE(fresh != MAP_FAILED);
+  Probe probe;
+  require_measuring(probe);
+  REQUIRE(probe.spawn(0, [&probe, fresh, page] {
+    for (long b = 0; b < 8; ++b) {
+      probe.begin_window();
+      {
+        Probe::Region region(b);
+        if (b == 3) static_cast<volatile unsigned char*>(fresh)[2 * page] = 1;
+      }
+      probe.end_window(b);
+    }
+  }));
+  probe.join_all();
+  munmap(fresh, static_cast<std::size_t>(4 * page));
+  INFO(probe.describe(0));
+  REQUIRE(probe.counts(0).attached);
+  REQUIRE(probe.measures_faults());
+  CHECK(region_faults(probe, 0) >= 1);
+  if (Probe::exact_faults()) {
+    CHECK(region_faults(probe, 0) == 1);
+    CHECK(first_bad_block(probe, 0) == 3);
+  }
+}
+
+TEST_CASE("P1.1a region probe: a worker's allocation in its region counts on the worker only",
+          "[rt][T5][P1.1a]") {
+  warm_probe();
+  static void* volatile sink = nullptr;  // a direct operator new call cannot be elided
+  Probe probe;
+  require_measuring(probe);
+  REQUIRE(probe.spawn(0, [] {
+    for (long b = 0; b < 8; ++b) {
+      Probe::Region region(b);
+    }
+  }));
+  REQUIRE(probe.spawn(1, [] {
+    for (long b = 0; b < 8; ++b) {
+      Probe::Region region(b);
+      if (b == 2) {
+        sink = ::operator new(64);
+        ::operator delete(sink);
+      }
+      // Linux, per thread: the worker's system call, not the audio thread's.
+      if (kPerThreadSyscalls && b == 6) sched_yield();
+    }
+  }));
+  probe.join_all();
+  const ThreadCounts audio = probe.counts(0);
+  const ThreadCounts worker = probe.counts(1);
+  INFO(probe.describe(0));
+  INFO(probe.describe(1));
+  REQUIRE(audio.attached);
+  REQUIRE(worker.attached);
+  CHECK(audio.allocations == 0);
+  CHECK(audio.frees == 0);
+  CHECK(worker.allocations == 1);
+  CHECK(worker.frees == 1);
+  CHECK(worker.first_bad_block == 2);
+  CHECK(!worker.clean());
+#if defined(__linux__)
+  if (probe.measures_syscalls() && Probe::exact_syscalls()) {
+    CHECK(audio.syscalls == 0);
+    CHECK(worker.syscalls >= 1);  // the yield, and whatever the first allocation of a thread asks for
+  }
+#endif
+}
+
+TEST_CASE("P1.1a region probe: misuse is refused or counts nothing", "[rt][T5][P1.1a]") {
+  static void* volatile worker_sink = nullptr;  // one per thread: the two run at once
+  static void* volatile main_sink = nullptr;
+  Probe probe;
+  CHECK_FALSE(probe.spawn(-1, [] {}));
+  CHECK_FALSE(probe.spawn(pmtest::rt::kMaxParticipants, [] {}));
+  bool second_attach = true;
+  REQUIRE(probe.spawn(2, [&probe, &second_attach] {
+    second_attach = probe.attach(3);  // a thread attaches once
+    Probe::Region outer(0);
+    {
+      Probe::Region inner(1);  // part of block 0's region
+    }
+    worker_sink = ::operator new(8);  // still inside block 0's region
+    ::operator delete(worker_sink);
+  }));
+  CHECK_FALSE(probe.spawn(2, [] {}));  // one thread per participant
+  {
+    Probe::Region region(0);  // this thread is not attached: nothing is counted for it
+    Probe::note_wake(0);
+    Probe::note_park(0);
+    main_sink = ::operator new(8);
+    ::operator delete(main_sink);
+  }
+#if defined(__linux__)
+  if (probe.supervisor_running()) CHECK_FALSE(probe.attach(4));  // never the main thread
+#endif
+  probe.join_all();
+  const ThreadCounts c = probe.counts(2);
+  INFO(probe.describe(2));
+  CHECK_FALSE(second_attach);
+  CHECK(c.attached);
+  CHECK(c.regions == 1);
+  CHECK(c.allocations == 1);
+  CHECK(c.frees == 1);
+  CHECK(c.first_bad_block == 0);
+  CHECK_FALSE(probe.counts(3).attached);
+  CHECK(probe.counts(3).regions == 0);
+  CHECK_FALSE(probe.counts(-1).attached);
+  CHECK(probe.counts(0).wakes == 0);
+  CHECK(probe.counts(0).parks == 0);
+}
+
+TEST_CASE("P1.1a region probe: the wake and park shim, per thread and per block id", "[rt][T5][P1.1a]") {
+  Probe probe;
+  REQUIRE(probe.spawn(0, [] {
+    for (long b = 0; b < 6; ++b) {
+      if (b != 4) Probe::note_wake(b);  // one wake per block, outside the region
+      if (b == 2) Probe::note_wake(b);  // a second wake in block 2
+      Probe::Region region(b);
+      if (b == 3) Probe::note_wake(b);  // a wake inside block 3's region, and its second
+    }
+    Probe::note_park(5);  // the audio thread never parks
+  }));
+  REQUIRE(probe.spawn(1, [] {
+    for (long b = 0; b < 6; ++b) {
+      {
+        Probe::Region region(b);
+        if (b == 1) Probe::note_park(b);  // a park inside block 1's region
+      }
+      if (b != 1) Probe::note_park(b);  // one park per block, after the region
+      if (b == 4) Probe::note_park(b);  // a second park in block 4
+    }
+    Probe::note_wake(6);  // workers never wake
+  }));
+  probe.join_all();
+  const ThreadCounts audio = probe.counts(0);
+  const ThreadCounts worker = probe.counts(1);
+  INFO(probe.describe(0));
+  INFO(probe.describe(1));
+  CHECK(audio.wakes == 7);
+  CHECK(audio.wakes_in_region == 1);
+  CHECK(audio.extra_wakes == 2);
+  CHECK(audio.parks == 1);
+  CHECK(audio.extra_parks == 1);
+  CHECK(audio.first_bad_block == 2);
+  CHECK(worker.parks == 7);
+  CHECK(worker.parks_in_region == 1);
+  CHECK(worker.extra_parks == 1);
+  CHECK(worker.wakes == 1);
+  CHECK(worker.extra_wakes == 1);
+  CHECK(worker.first_bad_block == 1);
+  CHECK(audio.allocations == 0);
+  CHECK(worker.allocations == 0);
+}
+
+namespace {
+using S = pm::sample_t;
+
+// The ff chord of the top octave on sub-stepped keys (A6; BM_TopChordFF's chord with the
+// selection table's K): five keys struck at block 0 and again at block 24 (restrikes of ringing
+// strings), audited and unaudited blocks alternating.
+struct ChordScene {
+  static constexpr int kKeys = 5;
+  static constexpr int kBlock = 128;
+  pm::KeyChordSpec cs;
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::KeyChord<S>> chord;
+  float out[kBlock] = {};
+  bool ok = false;
+
+  ChordScene() {
+    cs.fs = 48000.0;
+    cs.keys = kKeys;
+    for (int k = 0; k < kKeys; ++k) {
+      cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
+      cs.key[k].substeps = pm::substep_count(108 - k, cs.fs);
+      if (cs.key[k].substeps < 2) cs.key[k].substeps = 0;
+    }
+    arena = std::make_unique<pm::HeapArena>(pm::KeyChord<S>::required_bytes(cs));
+    chord = std::make_unique<pm::KeyChord<S>>();
+    ok = chord->init(*arena, cs) == pm::Status::ok;
+  }
+  void block(int b) {
+    if (b == 0 || b == 24)
+      for (int k = 0; k < kKeys; ++k) chord->strike_velocity(k, 127.0);
+    if (b % 2 == 0)
+      chord->process<false>(out, kBlock);
+    else
+      chord->process<true>(out, kBlock);
+  }
+  [[nodiscard]] bool exercised() const {
+    std::uint64_t runs = 0;
+    for (int k = 0; k < kKeys; ++k)
+      if (cs.key[k].substeps > 0) runs += chord->group(k).runs();
+    return runs > 0;
+  }
+};
+
+// The wired two-axis key (stand-in, 32 high-band elements, FDN, mics, audit), as T5's.
+struct WiredScene {
+  static constexpr int kBlock = 64;
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::BridgeKey<S>> key;
+  pm::FdnDriveBuffer buf;
+  std::vector<float> l, r, rad0, fdn1, vol;
+  std::vector<double> bal, energy;
+  pm::BridgeKeyTelemetry tel;
+  bool ok = false;
+  bool struck = true;
+
+  WiredScene() : l(kBlock), r(kBlock), rad0(kBlock), fdn1(kBlock), vol(kBlock), bal(kBlock), energy(kBlock) {
+    const pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+    arena = std::make_unique<pm::HeapArena>(pm::BridgeKey<S>::required_bytes(spec) +
+                                            pm::FdnDriveBuffer::required_bytes(32, 64));
+    key = std::make_unique<pm::BridgeKey<S>>();
+    ok = key->init(*arena, spec) == pm::Status::ok && key->tail().ready() &&
+         buf.init(*arena, 32, 64) == pm::Status::ok;
+    tel.drive = &buf;
+    tel.radiation[0] = rad0.data();
+    tel.fdn[1] = fdn1.data();
+    tel.volume = vol.data();
+    tel.balance_error = bal.data();
+    tel.fdn_energy = energy.data();
+  }
+  void block(int b) {
+    if (b == 0) struck = key->strike_velocity(100.0);
+    if (b == 20) struck = struck && key->strike_velocity(60.0);
+    buf.rewind();
+    if (b % 3 == 0)
+      key->process<true>(l.data(), r.data(), kBlock, &tel);
+    else
+      key->process(l.data(), r.data(), kBlock, b % 2 == 0 ? &tel : nullptr);
+  }
+  [[nodiscard]] bool exercised() const { return struck && key->fdn_energy() > 0.0; }
+};
+
+struct SceneRun {
+  ThreadCounts thread;
+  long syscalls = -1;  // in regions: per thread (Linux) or over the windows (macOS)
+  long faults = -1;
+  long first_bad_block = -1;
+  std::string text;
+};
+
+// One instance of the scene, built here (off the participant's thread, as prepare() is), run on
+// participant 0 from its block one, each block's work in a region and, on macOS, a window.
+template <class Scene>
+SceneRun run_scene(Scene& scene, int blocks) {
+  REQUIRE(scene.ok);
+  Probe probe;
+  require_measuring(probe);
+  REQUIRE(probe.spawn(0, [&probe, &scene, blocks] {
+    pm::DenormalGuard guard;
+    for (int b = 0; b < blocks; ++b) {
+      probe.begin_window();
+      {
+        Probe::Region region(b);
+        scene.block(b);
+      }
+      probe.end_window(b);
+    }
+  }));
+  probe.join_all();
+  SceneRun run;
+  run.thread = probe.counts(0);
+  run.syscalls = region_syscalls(probe, 0);
+  run.faults = region_faults(probe, 0);
+  run.first_bad_block = first_bad_block(probe, 0);
+  run.text = probe.describe(0);
+  REQUIRE(run.thread.attached);
+  CHECK(run.thread.regions == blocks);
+  CHECK(scene.exercised());
+  return run;
+}
+
+// The first instance in the process, then a fresh one: both from their block one.
+template <class Scene>
+void check_serial_step(const char* name, int blocks) {
+  warm_probe();
+  auto first_scene = std::make_unique<Scene>();
+  const SceneRun first = run_scene(*first_scene, blocks);
+  auto fresh_scene = std::make_unique<Scene>();
+  const SceneRun fresh = run_scene(*fresh_scene, blocks);
+  std::printf(
+      "[P1.1a] %s, %d blocks from block one: the first instance in the process %ld system calls, %ld page "
+      "faults (pages the process had not used: the step's code and tables; the first in block %ld, -1 for "
+      "none); a fresh instance %ld system calls, %ld page faults; allocations %ld and %ld, frees %ld and "
+      "%ld, wakes and parks %ld and %ld\n",
+      name, blocks, first.syscalls, first.faults, first.first_bad_block, fresh.syscalls, fresh.faults,
+      first.thread.allocations, fresh.thread.allocations, first.thread.frees, fresh.thread.frees,
+      first.thread.wakes + first.thread.parks, fresh.thread.wakes + fresh.thread.parks);
+  for (const SceneRun* run : {&first, &fresh}) {
+    INFO(run->text);
+    CHECK(run->thread.allocations == 0);
+    CHECK(run->thread.frees == 0);
+    CHECK(run->thread.wakes == 0);
+    CHECK(run->thread.parks == 0);
+    if (Probe::exact_syscalls() && run->syscalls >= 0) CHECK(run->syscalls == 0);
+  }
+  INFO(fresh.text);
+  if (Probe::exact_faults() && fresh.faults >= 0) CHECK(fresh.faults == 0);
+}
+}  // namespace
+
+TEST_CASE("P1.1a today's serial step from block one: the ff chord on sub-stepped keys", "[rt][T5][P1.1a]") {
+  check_serial_step<ChordScene>("ff chord, five top keys sub-stepped", 48);
+}
+
+TEST_CASE("P1.1a today's serial step from block one: the wired key", "[rt][T5][P1.1a]") {
+  check_serial_step<WiredScene>("wired key (MIDI 60)", 40);
+}
