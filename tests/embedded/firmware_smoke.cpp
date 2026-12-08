@@ -7,6 +7,30 @@
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 
+// fp.hpp's fusing rule on this target (ADR-0003 2.6): the build log shows which of the macros
+// <cmath> (newlib's math.h) and GCC define; pm::fmadd<T> fuses exactly where FP_FAST_FMAF (float)
+// or FP_FAST_FMA (double) is defined.
+#if defined(FP_FAST_FMA)
+#pragma message("fp.hpp on the Cortex-M7: FP_FAST_FMA defined, double fuses")
+#else
+#pragma message("fp.hpp on the Cortex-M7: FP_FAST_FMA not defined, double does not fuse")
+#endif
+#if defined(FP_FAST_FMAF)
+#pragma message("fp.hpp on the Cortex-M7: FP_FAST_FMAF defined, float fuses")
+#else
+#pragma message("fp.hpp on the Cortex-M7: FP_FAST_FMAF not defined, float does not fuse")
+#endif
+#if defined(__FP_FAST_FMA)
+#pragma message("fp.hpp on the Cortex-M7: GCC predefines __FP_FAST_FMA")
+#else
+#pragma message("fp.hpp on the Cortex-M7: GCC does not predefine __FP_FAST_FMA")
+#endif
+#if defined(__FP_FAST_FMAF)
+#pragma message("fp.hpp on the Cortex-M7: GCC predefines __FP_FAST_FMAF")
+#else
+#pragma message("fp.hpp on the Cortex-M7: GCC does not predefine __FP_FAST_FMAF")
+#endif
+
 namespace {
 pm::StaticArena<64 * 1024> g_arena;
 pm::StringKey<float> g_key;
