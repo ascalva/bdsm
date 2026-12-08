@@ -95,7 +95,12 @@
 //     or its init() again: at rest) is that state relative to its held flow, as one set while the
 //     group is held. The group's init() starts every string at rest. Of its kMaxStrings entries a
 //     string new to the group takes one no string has had, else one whose string the fast cluster
-//     no longer holds (that held state forgotten), else the list's next.
+//     no longer holds (that held state forgotten); if every entry the list does not use is a string's
+//     the fast cluster holds, the attach is refused (the list would need those strings too, more than
+//     kMaxStrings entries: it can never be prepared), so that no held state of a string the fast
+//     cluster holds is lost. A list holds a string once: an attach of a string it holds under another
+//     index (a fast cluster that holds the string twice, or numbered its strings anew) is refused, so
+//     each string has one entry.
 //
 // SubstepGroup only holds data: the caller (a key assembly) builds the fast cluster, carves the
 // group from an arena with init(), registers it with Cluster::add_substep_group and attaches its

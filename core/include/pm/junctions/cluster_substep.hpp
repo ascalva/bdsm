@@ -293,14 +293,17 @@ Status Cluster<T>::substep_check() const noexcept {
   return Status::ok;
 }
 
-// add_substep_string(): the entry at the end of group g's list for its fast string s, with s's held
-// state (substep.hpp): the entry an earlier list of the group had for s (since the group's init(); past
-// the list's end, where an emptied list leaves its entries), moved to the end. For a string the group
-// has not had, an entry at rest, made of one no string had, else of one whose string the fast cluster
-// no longer holds, else of the end's: the held states of the fast cluster's strings stay while there is
-// room. The entries swap whole; prepare() builds every field of an entry but the held state again.
+// add_substep_string(): the entry at the end of group g's list for its fast string s, which the list
+// does not hold, with s's held state (substep.hpp): the entry an earlier list of the group had for s
+// (since the group's init(); past the list's end, where an emptied list leaves its entries), moved to
+// the end. For a string the group has not had, an entry at rest, made of one no string had, else of one
+// whose string the fast cluster no longer holds; nullptr, changing nothing, if every entry past the end
+// is a string's the fast cluster holds (the list would need them all and s, more than kMaxStrings
+// entries: it can never be prepared), so that no held state of a string the fast cluster holds is lost.
+// A string is in the list once (add_substep_string), so each string has at most one entry. The entries
+// swap whole; prepare() builds every field of an entry but the held state again.
 template <class T>
-SubstepString<T>& Cluster<T>::substep_entry(SubstepGroup<T>& g, const CBString<T>* s) noexcept {
+SubstepString<T>* Cluster<T>::substep_entry(SubstepGroup<T>& g, const CBString<T>* s) noexcept {
   constexpr int kMax = SubstepGroup<T>::kMaxStrings;
   const Cluster<T>& f = *g.fast_;
   const int end = g.n_str_;
@@ -319,11 +322,12 @@ SubstepString<T>& Cluster<T>::substep_entry(SubstepGroup<T>& g, const CBString<T
       for (int i = 0; i < f.n_strings_ && !held; ++i) held = f.strings_[static_cast<std::size_t>(i)].s == o;
       if (!held && gone < 0) gone = k;
     }
-    j = unused >= 0 ? unused : gone >= 0 ? gone : end;
+    if (unused < 0 && gone < 0) return nullptr;
+    j = unused >= 0 ? unused : gone;
     g.str_[j] = SubstepString<T>{};
   }
   if (j != end) std::swap(g.str_[j], g.str_[end]);
-  return g.str_[end];
+  return &g.str_[end];
 }
 
 // Fast bank or string i of group gi (one of the two given) stepped twice per step: an earlier part of

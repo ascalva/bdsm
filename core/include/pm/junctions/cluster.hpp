@@ -510,8 +510,12 @@ class Cluster {
   /// on from it; a string the group has not had since its init() starts at rest. The entry is this
   /// cluster's (SubstepString::by): only this cluster's prepare() takes a list holding it.
   /// Returns this cluster's string index of it, or -1 (full, a bad index or argument, the group not
-  /// initialized (its init() failed since this cluster added it) or held by another cluster, or the
-  /// group holds kMaxStrings strings), changing nothing.
+  /// initialized (its init() failed since this cluster added it) or held by another cluster, the
+  /// group holds kMaxStrings strings, the list holds the string already, under this index or
+  /// another (a fast cluster that holds the string twice, or numbered its strings anew since), or the
+  /// string is new to the group and every entry past the list's end is another string's the fast
+  /// cluster holds: the list would need them all, more than kMaxStrings entries, so it can never be
+  /// prepared), changing nothing.
   int add_substep_string(int group, int fast_string, int host_bank, int host_port,
                          double weight = 1.0) noexcept {
     if (owner_ != nullptr) return -1;  // a group's fast cluster
@@ -523,10 +527,14 @@ class Cluster {
     if (g.n_str_ >= SubstepGroup<T>::kMaxStrings || fast_string < 0 || fast_string >= f.n_strings_) return -1;
     if (host_bank < 0 || host_bank >= n_banks_ || !std::isfinite(weight)) return -1;
     if (host_port < 0 || host_port >= banks_[static_cast<std::size_t>(host_bank)]->ports()) return -1;
-    for (int k = 0; k < g.n_str_; ++k)
-      if (g.str_[k].fast == fast_string) return -1;
     CBString<T>* const s = f.strings_[static_cast<std::size_t>(fast_string)].s;
-    SubstepString<T>& st = substep_entry(g, s);  // the string's own entry (its held state), at the list's end
+    for (int k = 0; k < g.n_str_; ++k)  // a fast index once, and a string once under any index
+      if (g.str_[k].fast == fast_string || g.str_[k].key == s) return -1;
+    // The string's own entry (its held state) at the list's end; none where it would cost the held
+    // state of a string the fast cluster holds.
+    SubstepString<T>* const e = substep_entry(g, s);
+    if (e == nullptr) return -1;
+    SubstepString<T>& st = *e;
     ++g.n_str_;
     st.by = this;
     st.key = s;
@@ -3619,7 +3627,7 @@ class Cluster {
     g.holder_ = nullptr;
   }
   [[nodiscard]] Status substep_check() const noexcept;
-  SubstepString<T>& substep_entry(SubstepGroup<T>& g, const CBString<T>* s) noexcept;
+  [[nodiscard]] SubstepString<T>* substep_entry(SubstepGroup<T>& g, const CBString<T>* s) noexcept;
   [[nodiscard]] bool substep_shared(int gi, int i, const ModalBank<T>* bank,
                                     const CBString<T>* str) const noexcept;
   Status substep_prepare() noexcept;

@@ -2449,9 +2449,10 @@ TEST_CASE("Sub-stepping contract: prepare() puts the records of the groups it ta
 }
 
 // A fast side whose step would step one of its parts twice is refused by prepare(), changing
-// nothing: the fast cluster holding one string twice (its add_string takes a string again), a fast
-// string that is also a host-rate string of the host, the hammer that is also a bank of the host, a
-// fast string's own bank that is also a bank of the host; with the part once, the host prepares.
+// nothing: the fast cluster holding one string twice (its add_string takes a string again; the attach
+// of the string's other index refuses since 74ae2c4's verification, as a list holds a string once), a
+// fast string that is also a host-rate string of the host, the hammer that is also a bank of the host,
+// a fast string's own bank that is also a bank of the host; with the part once, the host prepares.
 // Found by the configuration fuzz (test_substep_fuzz): with the string twice, prepare() took the
 // group, whose step advanced the string twice per sub-step, and T3 failed at 2.9e-7; the string's
 // bank by the verification of da70bfd (its probe h14: taken, the board diverged to 8e15 of its peak).
@@ -2472,9 +2473,9 @@ TEST_CASE("Sub-stepping contract: prepare() refuses a fast part stepped twice", 
       if (how == 0) {  // the fast cluster takes string 0 again, and the group grows by it
         REQUIRE(rx.x->fast.add_string(&rx.x->str[0]) == n);
         REQUIRE(rx.init_group(rx.x->group, &rx.x->fast, 2) == pm::Status::ok);
-        const int gi = a.take(rx.x->group, n + 1);
-        CHECK(rx.x->group.strings() == n + 1);
-        (void)gi;
+        const int gi = a.take(rx.x->group, n);
+        CHECK(a.attach(gi, n) == -1);  // string 0 under its other index: a list holds a string once
+        CHECK(rx.x->group.strings() == n);
       } else if (how == 1) {  // string 1 is a host-rate string of the host too
         REQUIRE(a.c.add_string(&rx.x->str[1], 0, 0, 1.0) == 0);
         (void)a.take(rx.x->group, n);
@@ -2846,4 +2847,341 @@ TEST_CASE("Sub-stepping contract: a string new to the group starts at rest in a 
     prev_gross = au.gross_work;
   }
   CHECK(t3 < 1e-11);
+}
+
+namespace {
+
+/// A group's entries, past the list's end too (copies).
+std::vector<pm::SubstepString<double>> entries_of(const pm::SubstepGroup<double>& g) {
+  std::vector<pm::SubstepString<double>> v;
+  for (int k = 0; k < pm::SubstepGroup<double>::kMaxStrings; ++k) v.push_back(g.string(k));
+  return v;
+}
+/// An entry's held state: vhat, vhat_prev, vrun and the host-rate record's u_b, v_b and v_b_now.
+std::vector<double> held_of(const pm::SubstepString<double>& e) {
+  return {e.vhat, e.vhat_prev, e.vrun, e.slow.u_b, e.slow.v_b, e.slow.v_b_now};
+}
+/// Two copies of a group's entries alike: each entry's string, cluster, indices and held state, bit
+/// for bit.
+bool same_entries(const std::vector<pm::SubstepString<double>>& a,
+                  const std::vector<pm::SubstepString<double>>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t k = 0; k < a.size(); ++k)
+    if (a[k].key != b[k].key || a[k].by != b[k].by || a[k].fast != b[k].fast || a[k].outer != b[k].outer ||
+        !same(held_of(a[k]), held_of(b[k])))
+      return false;
+  return true;
+}
+
+/// A rig whose host released its group (Released) and a board cluster that takes the group, with
+/// what the rig's fast cluster needs to be built again: an arena of its own, the hammer's contact
+/// compressions as the board let the group go, and five strings of no rig (W1 .. W5, the rig's string
+/// 0 again: a fast cluster past kMaxStrings strings).
+struct Rebuilt {
+  Released r;
+  Board a;
+  std::unique_ptr<pm::HeapArena> fast_arena;
+  std::unique_ptr<pm::HeapArena> spare_arena;
+  pm::CBString<double> spare[5];
+  double d[3] = {};
+
+  explicit Rebuilt(const Shape& s) : r(s), a(2 * r.x->strings() + 2) {
+    Rig<double>& x = *r.x;
+    const pm::StringPhysics p = x.polar(0);
+    const int modes = pm::string_mode_count(p, kFs);
+    fast_arena = std::make_unique<pm::HeapArena>(pm::Cluster<double>::required_bytes(capacity(8)) +
+                                                 8 * pm::Arena::kAlign);
+    spare_arena = std::make_unique<pm::HeapArena>(
+        5 * (pm::CBString<double>::required_bytes(modes, s.P) + 4 * pm::Arena::kAlign));
+    for (pm::CBString<double>& q : spare) {
+      REQUIRE(q.init(*spare_arena, modes, s.P, s.K * kFs) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(q, p, std::span<const double>(x.pos, static_cast<std::size_t>(s.P))) ==
+              pm::Status::ok);
+    }
+  }
+  [[nodiscard]] pm::Cluster<double>::Capacity capacity(int strings) const {
+    const int U = r.x->sh.unison;
+    pm::Cluster<double>::Capacity fc;
+    fc.banks = 1;
+    fc.strings = strings;
+    fc.ports = 1 + 2 * U;
+    fc.junctions = 0;
+    fc.contacts = U;
+    fc.terms = 3 * U;
+    fc.host_ports = 0;
+    fc.substep_groups = 0;
+    return fc;
+  }
+  /// The board's init(), which releases the group; the contacts' compressions kept for fast().
+  void release() {
+    for (int i = 0; i < r.x->sh.unison; ++i) d[i] = r.x->fast.contact_state(r.x->con[i]).compression;
+    a.init();
+  }
+  /// The fast cluster initialized again with these strings in this order (a string twice allowed):
+  /// the hammer first, each unison's contact on the first indices of its two strings, at its kept
+  /// compression (the hammer flies free of the strings by then: no force history to keep).
+  void fast(const std::vector<pm::CBString<double>*>& order) {
+    Rig<double>& x = *r.x;
+    fast_arena->reset();
+    REQUIRE(x.fast.init(*fast_arena, capacity(static_cast<int>(order.size())), x.sh.K * kFs) ==
+            pm::Status::ok);
+    const int ph = x.fast.bank_port(x.fast.add_bank(&x.hammer), 0);
+    int at[6] = {-1, -1, -1, -1, -1, -1};
+    for (pm::CBString<double>* q : order) {
+      const int i = x.fast.add_string(q);
+      REQUIRE(i >= 0);
+      for (int k = 0; k < x.strings(); ++k)
+        if (q == &x.str[k] && at[k] < 0) at[k] = i;
+    }
+    const double theta = pm::hammer_tilt_rad(x.spec.hammer.horizontal_fraction);
+    for (int i = 0; i < x.sh.unison; ++i) {
+      const pm::Term row[3] = {{ph, 1.0},
+                               {x.fast.string_port(at[2 * i], x.sh.hp), -std::cos(theta)},
+                               {x.fast.string_port(at[2 * i + 1], x.sh.hp), -std::sin(theta)}};
+      REQUIRE(x.fast.add_contact(row, x.spec.hammer.felt_law()) == x.con[i]);
+      x.fast.set_contact_compression(x.con[i], d[i]);
+    }
+  }
+  /// The fast cluster as the rig's: its strings in order.
+  void fast_as_built() {
+    std::vector<pm::CBString<double>*> order;
+    for (int k = 0; k < r.x->strings(); ++k) order.push_back(&r.x->str[k]);
+    fast(order);
+  }
+  /// The board's init() and the rig's fast cluster again; the board takes the group with its strings
+  /// attached in order or reversed, each entry then holding its string's held state of `released`
+  /// (the list as the board first let the group go) bit for bit; prepare().
+  void rebuild(bool reversed, const std::vector<pm::SubstepString<double>>& released) {
+    const int n = r.x->strings();
+    a.init();
+    fast_as_built();
+    REQUIRE(a.take(r.x->group, n, reversed) == 0);
+    for (int e = 0; e < n; ++e) {
+      const pm::SubstepString<double>& got = r.x->group.string(e);
+      const pm::SubstepString<double>* own = nullptr;
+      for (int k = 0; k < n; ++k)
+        if (released[static_cast<std::size_t>(k)].key == got.key)
+          own = &released[static_cast<std::size_t>(k)];
+      REQUIRE(own != nullptr);
+      CHECK(own->vhat != 0.0);
+      CHECK(same(held_of(got), held_of(*own)));
+    }
+    REQUIRE(a.c.prepare() == pm::Status::ok);
+  }
+};
+
+/// Boards x, y and z take their released groups and prepare; the keys are struck at step 5 and step
+/// 600 times.
+void ring(Rebuilt& x, Rebuilt& y, Rebuilt& z) {
+  for (Rebuilt* w : {&x, &y, &z}) {
+    REQUIRE(w->a.take(w->r.x->group, w->r.x->strings()) == 0);
+    REQUIRE(w->a.c.prepare() == pm::Status::ok);
+  }
+  for (int n = 0; n < 600; ++n)
+    for (Rebuilt* w : {&x, &y, &z}) {
+      if (n == 5) w->r.x->strike(2.0);
+      w->a.c.step<true>();
+    }
+}
+
+/// Boards x, y and z stepped together from here: the steps whose state (Lockstep's) or audit differ
+/// between x and y, x's worst T3 balance, and y against z: the board's largest flow departure over
+/// its peak, and the strings' modal velocities at the end (relative RMS).
+struct Three {
+  int differ = 0;
+  double t3 = 0.0;
+  double board = 0.0;
+  double strings = 0.0;
+};
+Three three(Rebuilt& x, Rebuilt& y, Rebuilt& z, int steps) {
+  Three r;
+  double prev_gross = 0.0;
+  double peak = 0.0;
+  double dev = 0.0;
+  for (int n = 0; n < steps; ++n) {
+    const double e0 = x.a.c.energy();
+    x.a.c.step<true>();
+    y.a.c.step<true>();
+    z.a.c.step<true>();
+    const double e1 = x.a.c.energy();
+    const pm::ClusterAudit& au = x.a.c.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+    const double den =
+        std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+    prev_gross = au.gross_work;
+    r.t3 = std::max(r.t3, std::fabs(err) / den);
+    r.differ += same(held_state(*x.r.x, x.a), held_state(*y.r.x, y.a)) &&
+                        same(audit_of(x.a.c.last_audit()), audit_of(y.a.c.last_audit()))
+                    ? 0
+                    : 1;
+    peak = std::max(peak, std::fabs(z.a.bank.velocity(0)));
+    dev = std::max(dev, std::fabs(y.a.bank.velocity(0) - z.a.bank.velocity(0)));
+  }
+  r.board = dev / std::max(peak, 1e-300);
+  double num = 0.0;
+  double den = 0.0;
+  for (int k = 0; k < z.r.x->strings(); ++k)
+    for (int m = 0; m < z.r.x->str[k].bank().modes(); ++m) {
+      const double vz = z.r.x->str[k].bank().velocity(m);
+      const double dv = y.r.x->str[k].bank().velocity(m) - vz;
+      num += dv * dv;
+      den += vz * vz;
+    }
+  r.strings = std::sqrt(num / std::max(den, 1e-300));
+  return r;
+}
+
+}  // namespace
+
+// The verification of 74ae2c4 (its probe h23) found add_substep_string accepting a string the list
+// already held under another fast index: a fast cluster that holds the string twice (add_string takes
+// a part twice), or one whose init() numbered its strings anew after the first attach. prepare()
+// refused that list, but both of the string's entries stayed past the list's end when it was emptied;
+// another string's attach then moved the string's own entry behind the copy, and the string's next
+// attach took the copy (at rest): a host built again later took a valid list and stepped the string
+// from rest, the board 9.7e-7 to 7.6e-6 of its peak off, the strings 2.4e-6 to 5.9e-5, the K = 1
+// identity broken by 1.1e-6. A list holds a string once now: such an attach is refused, changing
+// nothing (a list that holds a string twice is never prepared). C6, unison 1 (strings v and h), K = 1,
+// 2 and 4, damped and not: a board takes the released group, the key is struck at step 5 and steps
+// 600; the board's init(); the fast cluster built again holding v twice (route 0: v, h, v), or as
+// before and then numbered anew after the board's first attach (route 1: h, v); the board adds the
+// group, attaches v (fast 0), then v under its other index: refused, changing nothing; prepare()
+// refuses; the board's init(), the fast cluster as the rig's, v and h attached in either order: each
+// entry holds its own string's held state bit for bit, and the board steps 2000 bit for bit as a
+// twin's that made the same calls but the refused attach, and as an untouched twin's to 1e-14 of its
+// peak (the strings' modal velocities to 1e-12), with T3 (measured: undamped and at K = 1 bit for
+// bit; damped at K = 2 and 4 the board 5.7e-16 and 8.5e-16, the strings 1.2e-14 and 7.6e-14, the
+// rounding of the prepare() that builds the fast side's tables again; T3 2.9e-16 at worst). Against
+// 74ae2c4's core all 24 configurations fail: the attach returned 1, and with h attached first the
+// string v took the copy, its board departing from the twin's at every step.
+TEST_CASE("Sub-stepping contract: an attach of a string the list holds under another index is refused",
+          "[substep][contract][list]") {
+  double worst_board = 0.0;
+  double worst_strings = 0.0;
+  double worst_t3 = 0.0;
+  for (const bool damped : {false, true}) {
+    for (const int K : {1, 2, 4}) {
+      for (const int route : {0, 1}) {
+        for (const bool reversed : {false, true}) {
+          Shape s;
+          s.note = 84;
+          s.unison = 1;
+          s.K = K;
+          s.dp = damped ? 2 : -1;
+          INFO((damped ? "damped" : "undamped")
+               << ", K " << K << ", route " << route << (reversed ? ", h then v" : ", v then h"));
+          Rebuilt x(s);  // the refused attach
+          Rebuilt y(s);  // the same calls but that attach
+          Rebuilt z(s);  // never built again
+          ring(x, y, z);
+          for (Rebuilt* w : {&x, &y}) {
+            Rig<double>& k = *w->r.x;
+            pm::CBString<double>* const v = &k.str[0];
+            pm::CBString<double>* const h = &k.str[1];
+            w->release();
+            const std::vector<pm::SubstepString<double>> released = entries_of(k.group);
+            if (route == 0)
+              w->fast({v, h, v});
+            else
+              w->fast({v, h});
+            const int gi = w->a.c.add_substep_group(&k.group);
+            REQUIRE(gi == 0);
+            REQUIRE(w->a.attach(gi, 0) == 0);
+            if (route == 1) w->fast({h, v});  // numbered anew while the group is free: v is fast 1
+            if (w == &x) {
+              const std::vector<pm::SubstepString<double>> before = entries_of(k.group);
+              CHECK(w->a.attach(gi, route == 0 ? 2 : 1) == -1);
+              CHECK(k.group.strings() == 1);
+              CHECK(same_entries(entries_of(k.group), before));
+            }
+            CHECK(w->a.c.prepare() == pm::Status::invalid_argument);
+            CHECK(k.group.holder() == nullptr);
+            w->rebuild(reversed, released);
+          }
+          const Three t = three(x, y, z, 2000);
+          INFO("x against y: " << t.differ << " steps differ; y against z: board " << t.board << ", strings "
+                               << t.strings << "; T3 " << t.t3);
+          CHECK(t.differ == 0);
+          CHECK(t.board <= 1e-14);
+          CHECK(t.strings <= 1e-12);
+          CHECK(t.t3 < 1e-11);
+          CHECK(x.a.c.newton_failures() == 0);
+          worst_board = std::max(worst_board, t.board);
+          worst_strings = std::max(worst_strings, t.strings);
+          worst_t3 = std::max(worst_t3, t.t3);
+        }
+      }
+    }
+  }
+  INFO("worst against the untouched twin: board " << worst_board << ", strings " << worst_strings << "; T3 "
+                                                  << worst_t3);
+  CHECK(worst_board <= 1e-14);
+}
+
+// The verification of 74ae2c4 (its probe h24) found add_substep_string overwriting the held state of a
+// string the fast cluster still held: when every entry past the list's end was the entry of such a
+// string (the fast cluster then holding more than kMaxStrings strings, so that no list of it can be
+// prepared), a string new to the group took the end's entry, and that string's held state was lost for
+// good; once the fast cluster held its own strings again, a host built again took the valid list and
+// stepped the string from rest (the board 9.9e-7 to 3.9e-6 of its peak off, the strings 2.4e-6 to
+// 4.6e-6). Such an attach is refused now, changing nothing. C6, unison 1 (strings v and h), K = 1, 2
+// and 4, damped and not: as the case above, the fast cluster built again with v, h and five strings of
+// no rig (W1 .. W5); the board attaches W1 .. W4 (the four entries no string had), then W5: refused,
+// changing nothing (the two left are v's and h's); prepare() refuses; the board's init(), the fast
+// cluster as the rig's, v and h attached in either order: their own held states bit for bit, the board
+// bit for bit as the twin's without W5's attach, and the untouched twin's as in the case above (the
+// same numbers), with T3. Against 74ae2c4's core all 12 configurations fail: W5's attach returned 4
+// and took v's entry, and v then stepped from rest, its board departing from the twin's at every step.
+TEST_CASE(
+    "Sub-stepping contract: an attach that needs the entry of a string the fast cluster holds is refused",
+    "[substep][contract][list]") {
+  double worst_board = 0.0;
+  double worst_strings = 0.0;
+  for (const bool damped : {false, true}) {
+    for (const int K : {1, 2, 4}) {
+      for (const bool reversed : {false, true}) {
+        Shape s;
+        s.note = 84;
+        s.unison = 1;
+        s.K = K;
+        s.dp = damped ? 2 : -1;
+        INFO((damped ? "damped" : "undamped") << ", K " << K << (reversed ? ", h then v" : ", v then h"));
+        Rebuilt x(s);  // W5's attach, refused
+        Rebuilt y(s);  // the same calls but that attach
+        Rebuilt z(s);  // never built again
+        ring(x, y, z);
+        for (Rebuilt* w : {&x, &y}) {
+          Rig<double>& k = *w->r.x;
+          w->release();
+          const std::vector<pm::SubstepString<double>> released = entries_of(k.group);
+          w->fast(
+              {&k.str[0], &k.str[1], &w->spare[0], &w->spare[1], &w->spare[2], &w->spare[3], &w->spare[4]});
+          const int gi = w->a.c.add_substep_group(&k.group);
+          REQUIRE(gi == 0);
+          for (int i = 0; i < 4; ++i) REQUIRE(w->a.attach(gi, 2 + i) == i);  // W1 .. W4
+          if (w == &x) {
+            const std::vector<pm::SubstepString<double>> before = entries_of(k.group);
+            CHECK(w->a.attach(gi, 6) == -1);  // W5
+            CHECK(k.group.strings() == 4);
+            CHECK(same_entries(entries_of(k.group), before));
+          }
+          CHECK(w->a.c.prepare() == pm::Status::invalid_argument);
+          CHECK(k.group.holder() == nullptr);
+          w->rebuild(reversed, released);
+        }
+        const Three t = three(x, y, z, 2000);
+        INFO("x against y: " << t.differ << " steps differ; y against z: board " << t.board << ", strings "
+                             << t.strings << "; T3 " << t.t3);
+        CHECK(t.differ == 0);
+        CHECK(t.board <= 1e-14);
+        CHECK(t.strings <= 1e-12);
+        CHECK(t.t3 < 1e-11);
+        CHECK(x.a.c.newton_failures() == 0);
+        worst_board = std::max(worst_board, t.board);
+        worst_strings = std::max(worst_strings, t.strings);
+      }
+    }
+  }
+  INFO("worst against the untouched twin: board " << worst_board << ", strings " << worst_strings);
+  CHECK(worst_board <= 1e-14);
 }

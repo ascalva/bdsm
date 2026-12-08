@@ -45,8 +45,9 @@ pm_add_test(test_substep test_substep.cpp)
 pm_add_test(test_substep_review test_substep_review.cpp)
 pm_add_test(test_substep_dampers test_substep_dampers.cpp)
 pm_add_test(test_substep_contract test_substep_contract.cpp)
-# The configuration-sequence fuzz of sub-stepped groups: the discovered test runs 150 sequences
-# (PM_SUBSTEP_FUZZ_SEQUENCES); fuzz-full runs 20000.
+# The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
+# 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), and the regression seeds;
+# fuzz-full runs 20000 of each.
 pm_test_executable(test_substep_fuzz test_substep_fuzz.cpp)
 catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
 add_test(NAME substep_config_fuzz_full COMMAND test_substep_fuzz "[config]")
