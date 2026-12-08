@@ -1,13 +1,15 @@
-// Top-octave sub-stepping (ADR-0002 section 6, step A6).
+// Top-octave sub-stepping (ADR-0002 section 6, step A6). Every benchmark runs the audio path's
+// sample type, pm::sample_t (double unless PM_FLOAT); float stays only in the keys' output buffers,
+// the host's format.
 //
-// BM_SubsteppedKey<float>/K/mode: the C7 key (MIDI 96, the table's unison 3) on the M2 lumped
+// BM_SubsteppedKey/K/mode: the C7 key (MIDI 96, the table's unison 3) on the M2 lumped
 //   board at 48 kHz, K = 0 the host rate (ADR-0001's step) or K sub-steps (ADR-0002 6.2).
 //   mode 0, idle: no contact can close (the collapsed map, 6.6); one iteration = one 48-sample
 //     block, core_share_48k = 48000 * time / 48.
 //   mode 1, strike window: an ff throw (velocity 127) and the next 192 samples (the approach, the
 //     contact of about 52 host samples, the release); one iteration = one window,
 //     ns_per_sample = time / 192.
-// BM_TopChordFF<float>/n/sel: the worst block (ADR-0002 6.9, Q8): n keys of the top octave (C8
+// BM_TopChordFF/n/sel: the worst block (ADR-0002 6.9, Q8): n keys of the top octave (C8
 //   down to D#7, unison 3) struck ff at the start of one 128-sample block of a KeyChord on the
 //   board stand-in (227 modes and the 32 high-band elements), timed from the strikes to the end
 //   of that block (manual time: the reported time is the mean over the timed blocks); between
@@ -21,10 +23,10 @@
 //   was not running is left out; on Windows std::clock is wall-clock time; both maxima grow under
 //   load, when the thread can land on a slower core); block_runs_max = the most fast-side runs
 //   (all keys) in one timed block, the worst block's work without the scheduler's noise;
-//   failures = the Newton failures counted over the whole run, timed and untimed blocks (float
-//   runs that miss ADR-0001 5.4's tolerance after P_max runs count there, PROGRESS.md). n = 0 is
-//   the idle chord.
-// BM_DampedSubsteppedKey<float>/note/K/mode: the M2 key of `note` (the table's unison, 6 strings
+//   failures = the Newton failures counted over the whole run, timed and untimed blocks (runs
+//   that miss ADR-0001 5.4's tolerance after P_max runs count there: float's rounding can leave
+//   some in the float configuration, PROGRESS.md). n = 0 is the idle chord.
+// BM_DampedSubsteppedKey/note/K/mode: the M2 key of `note` (the table's unison, 6 strings
 //   from G2 up) with the table's damper on every string (StringKeySpec::damper) at 48 kHz, at the
 //   host rate (K = 0) or sub-stepped (ADR-0002 Q3 on step A6: the collapsed coupled map).
 //   mode 0, idle with the dampers engaged: a note struck lifted, caught, then the dampers down;
@@ -53,10 +55,13 @@
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/substep_table.hpp"
+#include "pm/config.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 
 namespace {
+
+using S = pm::sample_t;  // the audio path's sample type
 
 benchmark::Counter per_sample(const benchmark::State& state, double samples_per_iteration) {
   return benchmark::Counter(static_cast<double>(state.iterations()) * samples_per_iteration,
@@ -67,8 +72,8 @@ void BM_SubsteppedKey(benchmark::State& state) {
   pm::DenormalGuard guard;
   pm::StringKeySpec spec = pm::default_piano_key(96, 48000.0);
   spec.substeps = static_cast<int>(state.range(0));
-  pm::HeapArena arena(pm::StringKey<float>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<float>>();
+  pm::HeapArena arena(pm::StringKey<S>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<S>>();
   if (key->init(arena, spec) != pm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;
@@ -107,8 +112,8 @@ void BM_TopChordFF(benchmark::State& state) {
     cs.key[k].substeps = sel ? pm::substep_count(108 - k, cs.fs) : 0;
     if (cs.key[k].substeps < 2) cs.key[k].substeps = 0;
   }
-  pm::HeapArena arena(pm::KeyChord<float>::required_bytes(cs));
-  auto chord = std::make_unique<pm::KeyChord<float>>();
+  pm::HeapArena arena(pm::KeyChord<S>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<S>>();
   if (chord->init(arena, cs) != pm::Status::ok) {
     state.SkipWithError("the chord did not build");
     return;
@@ -161,8 +166,8 @@ void BM_DampedSubsteppedKey(benchmark::State& state) {
   pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
   spec.substeps = static_cast<int>(state.range(1));
   spec.damper = pm::default_piano_damper(note);
-  pm::HeapArena arena(pm::StringKey<float>::required_bytes(spec));
-  auto key = std::make_unique<pm::StringKey<float>>();
+  pm::HeapArena arena(pm::StringKey<S>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<S>>();
   if (!spec.damper.has_damper || key->init(arena, spec) != pm::Status::ok) {
     state.SkipWithError("the key did not build");
     return;

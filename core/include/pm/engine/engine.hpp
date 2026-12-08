@@ -12,6 +12,13 @@
 // up to its ceiling (0 dBFS), NaN to 0, no lookahead and no memory. So the plugin and every
 // render through the facade get it, and the plugin does no DSP of its own.
 //
+// Sample format: the buffers are float, the hosts' format (JUCE's float buffers pass through
+// unchanged), and they are the edge of the audio path. Behind them an instrument computes in
+// double (StubPiano always; an instrument built on the core's banks in pm::sample_t, double
+// unless this is the float configuration, PM_FLOAT): it widens the sidechain where it reads it
+// and rounds each output sample to float once, where it writes it. The limiter then works on
+// those float samples in place, its curve in double. No buffer is converted or allocated.
+//
 // Parameter changes and MIDI messages are events in one queue (DESIGN.md: "host parameters and
 // MIDI go into the core's control queue"), each with a sample offset into the next process()
 // block. The plugin pushes its parameter changes at offset 0 (host automation need not be

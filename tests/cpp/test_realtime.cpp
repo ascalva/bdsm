@@ -524,8 +524,10 @@ TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs an
 // solves; so the step stays within P_max (B(C_h) + sum of K_g (B(C_g) + C_g)). Scenes: six
 // sub-stepped and two host-rate keys on one segment (felt lambda 1 s/m), a random key thrown at
 // 1-61 m/s, restruck in contact or suddenly released every 7 steps, at 48 and 96 kHz; and the ten
-// top keys at the selection's K struck ff together every 24 ms. In the float build these reach
-// the solve cap and Newton failures (fallbacks), whose evaluations count in 5.4's bound.
+// top keys at the selection's K struck ff together every 24 ms. These reach the solve cap: in
+// double, the audio path, 4748 of the 19 520 steps take P_max host solves (no Newton failure); in
+// the float configuration 3385, and the clusters' Newton failures (fallbacks, 383), whose
+// evaluations count in 5.4's bound.
 TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the law-evaluation bound",
           "[rt][T5][substep]") {
   using T = pm::sample_t;
@@ -736,8 +738,8 @@ TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regenerati
 TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sleep, audit",
           "[rt][T5][case]") {
   const pm::CaseNoiseSpec spec;
-  pm::HeapArena arena(pm::CaseNoise<float>::required_bytes(spec));
-  auto cn = std::make_unique<pm::CaseNoise<float>>();
+  pm::HeapArena arena(pm::CaseNoise<pm::sample_t>::required_bytes(spec));
+  auto cn = std::make_unique<pm::CaseNoise<pm::sample_t>>();
   REQUIRE(cn->init(arena, spec) == pm::Status::ok);
   constexpr int kBlock = 64;
   std::vector<float> m0(kBlock), m1(kBlock), force(kBlock);

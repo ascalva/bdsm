@@ -3,23 +3,25 @@
 # own build tree, with the same presets and flags as the workflow:
 #   scripts/ci_local.sh [job...]
 #   scripts/ci_local.sh -h | --help      (this text)
-#   jobs: lint apple gcc asan rtsan double universal embedded python python-double bench
+#   jobs: lint apple gcc asan rtsan float universal embedded python python-float bench
 #         fuzz-full plugins plugins-rtsan
-#   default: lint apple gcc asan rtsan double universal python python-double
+#   default: lint apple gcc asan rtsan float universal python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
-#   apple      build-test dev entries (linux-clang, linux-gcc, windows-msvc): dev preset, -Werror
+#   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
-#   asan       sanitizers;  double: double-audits
+#   asan       sanitizers
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects)
+#   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
+#              the default, double
 #   universal  build-test macos-universal, then every test binary again under Rosetta
 #              (the local stand-in for macos-x86_64)
 #   embedded   embedded-m7 (needs arm-none-eabi-gcc)
-#   python     python: uv sync, pytest, reference renders
-#   python-double
-#              python-double: pmcore with PM_DOUBLE in build/venv-double (built in
-#              build/python-double), then pytest -m 'not slow'
+#   python     python: uv sync, the sample-type check (double), pytest, reference renders
+#   python-float
+#              python-float: pmcore with PM_FLOAT in build/venv-float (built in
+#              build/python-float), the sample-type check (float), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: T4 with 10 000 scenes, the sub-stepping configuration fuzz with 20 000
 #              sequences
@@ -44,7 +46,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | double | universal | embedded | python | python-double | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
+    lint | apple | gcc | asan | rtsan | float | universal | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -56,7 +58,7 @@ for arg in "$@"; do
   esac
 done
 JOBS=("$@")
-[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan double universal python python-double)
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan float universal python python-float)
 for job in "${JOBS[@]}"; do
   if ! known_job "$job"; then
     echo "unknown job '$job' (scripts/ci_local.sh --help lists the jobs); nothing was run" >&2
@@ -99,16 +101,16 @@ for job in "${JOBS[@]}"; do
       run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan && ctest --preset asan" ;;
     rtsan)
       run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan && ctest --preset rtsan" ;;
-    double)
-      run double "cmake --preset double$CFG && cmake --build --preset double && ctest --preset double" ;;
+    float)
+      run float "cmake --preset float$CFG && cmake --build --preset float && ctest --preset float" ;;
     universal)
       run universal "cmake --preset macos-universal -DPM_WERROR=ON$CFG && cmake --build --preset macos-universal && ctest --preset macos-universal && for t in build/macos-universal/tests/cpp/test_*; do if [ -f \"\$t\" ] && [ -x \"\$t\" ]; then arch -x86_64 \"\$t\" --reporter compact || exit 1; fi; done" ;;
     embedded)
       run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 2>&1 | tee build/embedded-size.txt" ;;
     python)
-      run python "uv sync && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
-    python-double) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE
-      run python-double "export UV_PROJECT_ENVIRONMENT=build/venv-double && uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine && uv run --no-sync python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
+      run python "uv sync && uv run python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
+    python-float) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT
+      run python-float "export UV_PROJECT_ENVIRONMENT=build/venv-float && uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine && uv run --no-sync python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'float', t; print('pmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
     bench)
       run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j 8 && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)

@@ -217,161 +217,185 @@ TEST_CASE("Sub-stepping: the slow equation holds at the committed motion", "[sub
 // The idle path (ADR-0002 6.6): no fast-side run and one host solve per step while no contact can
 // close within the step, before the strike and once the backcheck has caught the hammer.
 TEST_CASE("Sub-stepping: the idle path runs nothing", "[substep][idle]") {
-  Key<float> k = make_key<float>(top_key(96, 48000.0, 3, 4));
-  const pm::Cluster<float>& cl = k.key->cluster();
-  const pm::SubstepGroup<float>& g = cl.substep_group(0);
-  std::vector<float> out(9600);
-  k.key->process(out.data(), 2400);
-  CHECK(g.runs() == 0);
-  CHECK(g.idle_steps() == 2400);
-  CHECK(cl.substep_max_solves() == 1);
-  REQUIRE(k.key->strike_velocity(127.0));
-  k.key->process(out.data(), 2400);  // the contact (about 1 ms) and the hammer's return
-  const std::uint64_t runs = g.runs();
-  const std::uint64_t active = g.active_steps();
-  CHECK(runs > 0);
-  CHECK(active < 200);
-  k.key->process(out.data(), 9600);  // caught by the backcheck: idle again
-  CHECK(g.runs() == runs);
-  CHECK(g.active_steps() == active);
-  CHECK(cl.substep_last_solves() == 1);
-  CHECK(k.key->newton_failures() == 0);
+  const auto run = [](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    Key<T> k = make_key<T>(top_key(96, 48000.0, 3, 4));
+    const pm::Cluster<T>& cl = k.key->cluster();
+    const pm::SubstepGroup<T>& g = cl.substep_group(0);
+    std::vector<float> out(9600);
+    k.key->process(out.data(), 2400);
+    CHECK(g.runs() == 0);
+    CHECK(g.idle_steps() == 2400);
+    CHECK(cl.substep_max_solves() == 1);
+    REQUIRE(k.key->strike_velocity(127.0));
+    k.key->process(out.data(), 2400);  // the contact (about 1 ms) and the hammer's return
+    const std::uint64_t runs = g.runs();
+    const std::uint64_t active = g.active_steps();
+    CHECK(runs > 0);
+    CHECK(active < 200);
+    k.key->process(out.data(), 9600);  // caught by the backcheck: idle again
+    CHECK(g.runs() == runs);
+    CHECK(g.active_steps() == active);
+    CHECK(cl.substep_last_solves() == 1);
+    CHECK(k.key->newton_failures() == 0);
+  };
+  run(double{});
+  run(float{});
 }
 
-// The collapsed map in float32 (ADR-0002 9.4 "Collapsed map": T1 and T6 in float32, T60 within 1%,
-// partials equal to the host-rate string's). Idle, a sub-stepped string advances each mode by A_n^K
-// (computed in double from the sub-rate coefficients, stored in double, applied to the float state).
-// One string of G2, C4, C7 and C8 at 48 kHz, K = 2, 4 and 8, on a near-rigid board (each mode
-// decays alone), against the same key at the host rate, from 0.1 s after an ff strike: per mode,
-// the decay rate from its energy over two 50 ms windows 0.5 s apart, and for the first 20 partials
-// the frequency from the unwrapped phase of (sqrt(k) q, sqrt(m) v) over 0.55 s. T1: each decay rate
-// within 1% of the design's (string_mode_decay) and of the host-rate string's, and each frequency
-// within 0.1 cent of the design's (string_mode_freq; T6 asks 0.5 cent of n f0 sqrt(1 + B n^2));
-// "equal to the host-rate string's": within 0.002 cent (1.2e-6, a few float roundings). Measured:
-// decay rates within 4.4e-5, frequencies within 0.001 cent of the design and 0.0001 cent of the
-// host rate's. (ADR-0002 6.6's 0.28% is A_n^K stored in float32, on a 100 Hz mode with a 30 s T60,
-// the reason it is stored in double. This test's 1% gate would pass float32 storage too: the K = 1
-// identity and the slow equation guard the storage rule, failing at 3.7e-7 of the peak and 2.2e-7 N
-// with A_n^K rounded to float32.)
-TEST_CASE("Sub-stepping: the collapsed map in float32 keeps T1's decay and T6's partials",
+// The collapsed map (ADR-0002 9.4 "Collapsed map": T1 and T6 in float32, T60 within 1%, partials
+// equal to the host-rate string's), in double, the audio path, and in float32. Idle, a sub-stepped
+// string advances each mode by A_n^K (computed in double from the sub-rate coefficients, stored in
+// double, applied to the state of the key's sample type). One string of G2, C4, C7 and C8 at
+// 48 kHz, K = 2, 4 and 8, on a near-rigid board (each mode decays alone), against the same key at
+// the host rate, from 0.1 s after an ff strike: per mode, the decay rate from its energy over two
+// 50 ms windows 0.5 s apart, and for the first 20 partials the frequency from the unwrapped phase of
+// (sqrt(k) q, sqrt(m) v) over 0.55 s. T1: each decay rate within 1% of the design's
+// (string_mode_decay) and of the host-rate string's, and each frequency within 0.1 cent of the
+// design's (string_mode_freq; T6 asks 0.5 cent of n f0 sqrt(1 + B n^2)); "equal to the host-rate
+// string's": within 0.002 cent (1.2e-6, a few float roundings). Measured over 339 modes and 135
+// partials: in double decay rates within 6.6e-6, frequencies within 0.001 cent of the design and
+// 1.2e-5 cent of the host rate's; in float 4.4e-5, 0.001 cent and 8.4e-5 cent. (ADR-0002 6.6's
+// 0.28% is A_n^K stored in float32, on a 100 Hz mode with a 30 s T60, the reason it is stored in
+// double. This test's 1% gate would pass float32 storage too: the K = 1 identity and the slow
+// equation guard the storage rule, failing at 3.7e-7 of the peak and 2.2e-7 N with A_n^K rounded to
+// float32.)
+TEST_CASE("Sub-stepping: the collapsed map keeps T1's decay and T6's partials, in double and float32",
           "[substep][idle][T1][T6]") {
-  constexpr int kWindow = 2400;
-  constexpr int kGap = 24000;
-  constexpr int kTracked = 20;  // T6: partials n <= 20
-  double worst_decay = 0.0;     // |sigma / sigma_design - 1| and |sigma / sigma_host - 1|
-  double worst_cents = 0.0;     // |cents| against the design
-  double worst_equal = 0.0;     // |cents| against the host-rate string
-  int modes = 0;
-  int partials = 0;
-  for (int note : {43, 60, 96, 108}) {
-    for (int K : {2, 4, 8}) {
-      const double fs = 48000.0;
-      pm::StringKeySpec host = top_key(note, fs, 1, 0);
-      host.board.mass_kg = 1.0e6;  // near-rigid: each mode decays alone
-      host.board.stiffness_n_m = 1.0e12;
-      pm::StringKeySpec sub = host;
-      sub.substeps = K;
-      Key<float> a = make_key<float>(host);
-      Key<float> b = make_key<float>(sub);
-      REQUIRE(a.key->strike_velocity(100.0));
-      REQUIRE(b.key->strike_velocity(100.0));
-      std::vector<float> y(4800);
-      a.key->process(y.data(), 4800);  // the contact and the hammer's return
-      b.key->process(y.data(), 4800);
-      REQUIRE(b.key->cluster().substep_group(0).last_runs() == 0);  // idle: the collapsed map
-      const pm::ModalBank<float>* banks[2] = {&a.key->string(0, 0).bank(), &b.key->string(0, 0).bank()};
-      const int N = banks[0]->modes();
-      REQUIRE(banks[1]->modes() == N);
-      const int tracked = std::min(N, kTracked);
-      const auto u = static_cast<std::size_t>(N);
-      std::vector<double> e1[2] = {std::vector<double>(u), std::vector<double>(u)};
-      std::vector<double> e2[2] = {std::vector<double>(u), std::vector<double>(u)};
-      std::vector<double> phase[2] = {std::vector<double>(u), std::vector<double>(u)};
-      std::vector<double> turned[2] = {std::vector<double>(u), std::vector<double>(u)};
-      const auto phase_of = [](const pm::ModalBank<float>& bk, int i) {
-        return std::atan2(std::sqrt(bk.mass(i)) * bk.velocity(i),
-                          std::sqrt(bk.stiffness(i)) * bk.position(i));
-      };
-      for (int side = 0; side < 2; ++side)
-        for (int i = 0; i < tracked; ++i)
-          phase[side][static_cast<std::size_t>(i)] = phase_of(*banks[side], i);
-      for (int n = 0; n < kGap + kWindow; ++n) {
-        float out = 0.0f;
-        a.key->process(&out, 1);
-        b.key->process(&out, 1);
-        for (int side = 0; side < 2; ++side) {
-          const pm::ModalBank<float>& bk = *banks[side];
-          for (int i = 0; i < N; ++i) {
-            const auto iu = static_cast<std::size_t>(i);
-            const double v = bk.velocity(i);
-            const double q = bk.position(i);
-            const double e = 0.5 * (bk.mass(i) * v * v + bk.stiffness(i) * q * q);
-            if (n < kWindow) e1[side][iu] += e;
-            if (n >= kGap) e2[side][iu] += e;
-            if (i >= tracked) continue;
-            const double p = phase_of(bk, i);
-            double dp = p - phase[side][iu];  // below pi a step: every mode is under fs / 2
-            if (dp > std::numbers::pi) dp -= 2.0 * std::numbers::pi;
-            if (dp < -std::numbers::pi) dp += 2.0 * std::numbers::pi;
-            phase[side][iu] = p;
-            turned[side][iu] += dp;
+  static constexpr int kWindow = 2400;
+  static constexpr int kGap = 24000;
+  static constexpr int kTracked = 20;  // T6: partials n <= 20
+  struct Worst {
+    double decay = 0.0;  // |sigma / sigma_design - 1| and |sigma / sigma_host - 1|
+    double cents = 0.0;  // |cents| against the design
+    double equal = 0.0;  // |cents| against the host-rate string
+    int modes = 0;
+    int partials = 0;
+  };
+  const auto run = [](auto tag) {
+    using T = decltype(tag);
+    Worst w;
+    for (int note : {43, 60, 96, 108}) {
+      for (int K : {2, 4, 8}) {
+        const double fs = 48000.0;
+        pm::StringKeySpec host = top_key(note, fs, 1, 0);
+        host.board.mass_kg = 1.0e6;  // near-rigid: each mode decays alone
+        host.board.stiffness_n_m = 1.0e12;
+        pm::StringKeySpec sub = host;
+        sub.substeps = K;
+        Key<T> a = make_key<T>(host);
+        Key<T> b = make_key<T>(sub);
+        REQUIRE(a.key->strike_velocity(100.0));
+        REQUIRE(b.key->strike_velocity(100.0));
+        std::vector<float> y(4800);
+        a.key->process(y.data(), 4800);  // the contact and the hammer's return
+        b.key->process(y.data(), 4800);
+        REQUIRE(b.key->cluster().substep_group(0).last_runs() == 0);  // idle: the collapsed map
+        const pm::ModalBank<T>* banks[2] = {&a.key->string(0, 0).bank(), &b.key->string(0, 0).bank()};
+        const int N = banks[0]->modes();
+        REQUIRE(banks[1]->modes() == N);
+        const int tracked = std::min(N, kTracked);
+        const auto u = static_cast<std::size_t>(N);
+        std::vector<double> e1[2] = {std::vector<double>(u), std::vector<double>(u)};
+        std::vector<double> e2[2] = {std::vector<double>(u), std::vector<double>(u)};
+        std::vector<double> phase[2] = {std::vector<double>(u), std::vector<double>(u)};
+        std::vector<double> turned[2] = {std::vector<double>(u), std::vector<double>(u)};
+        const auto phase_of = [](const pm::ModalBank<T>& bk, int i) {
+          return std::atan2(std::sqrt(bk.mass(i)) * bk.velocity(i),
+                            std::sqrt(bk.stiffness(i)) * bk.position(i));
+        };
+        for (int side = 0; side < 2; ++side)
+          for (int i = 0; i < tracked; ++i)
+            phase[side][static_cast<std::size_t>(i)] = phase_of(*banks[side], i);
+        for (int n = 0; n < kGap + kWindow; ++n) {
+          float out = 0.0f;
+          a.key->process(&out, 1);
+          b.key->process(&out, 1);
+          for (int side = 0; side < 2; ++side) {
+            const pm::ModalBank<T>& bk = *banks[side];
+            for (int i = 0; i < N; ++i) {
+              const auto iu = static_cast<std::size_t>(i);
+              const double v = bk.velocity(i);
+              const double q = bk.position(i);
+              const double e = 0.5 * (bk.mass(i) * v * v + bk.stiffness(i) * q * q);
+              if (n < kWindow) e1[side][iu] += e;
+              if (n >= kGap) e2[side][iu] += e;
+              if (i >= tracked) continue;
+              const double p = phase_of(bk, i);
+              double dp = p - phase[side][iu];  // below pi a step: every mode is under fs / 2
+              if (dp > std::numbers::pi) dp -= 2.0 * std::numbers::pi;
+              if (dp < -std::numbers::pi) dp += 2.0 * std::numbers::pi;
+              phase[side][iu] = p;
+              turned[side][iu] += dp;
+            }
           }
         }
-      }
-      const pm::StringPhysics sp = pm::StringKey<float>::polarized(host, 0, 0);
-      double e_max = 0.0;
-      for (int i = 0; i < N; ++i) e_max = std::max(e_max, e1[0][static_cast<std::size_t>(i)]);
-      for (int i = 0; i < N; ++i) {
-        const auto iu = static_cast<std::size_t>(i);
-        // Modes with a node at the strike point take almost no energy: too little to measure.
-        if (!(e1[0][iu] > 1e-10 * e_max && e1[1][iu] > 1e-10 * e_max)) continue;
-        const double sigma_host = std::log(e1[0][iu] / e2[0][iu]) * fs / (2.0 * kGap);
-        const double sigma_sub = std::log(e1[1][iu] / e2[1][iu]) * fs / (2.0 * kGap);
-        const double sigma_design = pm::string_mode_decay(sp, i + 1);
-        worst_decay = std::max({worst_decay, std::fabs(sigma_sub / sigma_design - 1.0),
-                                std::fabs(sigma_sub / sigma_host - 1.0)});
-        ++modes;
-        if (i >= tracked) continue;
-        const double span = (kGap + kWindow) / fs;
-        const double f_host = std::fabs(turned[0][iu]) / (2.0 * std::numbers::pi * span);
-        const double f_sub = std::fabs(turned[1][iu]) / (2.0 * std::numbers::pi * span);
-        worst_cents =
-            std::max(worst_cents, std::fabs(1200.0 * std::log2(f_sub / pm::string_mode_freq(sp, i + 1))));
-        worst_equal = std::max(worst_equal, std::fabs(1200.0 * std::log2(f_sub / f_host)));
-        ++partials;
+        const pm::StringPhysics sp = pm::StringKey<T>::polarized(host, 0, 0);
+        double e_max = 0.0;
+        for (int i = 0; i < N; ++i) e_max = std::max(e_max, e1[0][static_cast<std::size_t>(i)]);
+        for (int i = 0; i < N; ++i) {
+          const auto iu = static_cast<std::size_t>(i);
+          // Modes with a node at the strike point take almost no energy: too little to measure.
+          if (!(e1[0][iu] > 1e-10 * e_max && e1[1][iu] > 1e-10 * e_max)) continue;
+          const double sigma_host = std::log(e1[0][iu] / e2[0][iu]) * fs / (2.0 * kGap);
+          const double sigma_sub = std::log(e1[1][iu] / e2[1][iu]) * fs / (2.0 * kGap);
+          const double sigma_design = pm::string_mode_decay(sp, i + 1);
+          w.decay = std::max(
+              {w.decay, std::fabs(sigma_sub / sigma_design - 1.0), std::fabs(sigma_sub / sigma_host - 1.0)});
+          ++w.modes;
+          if (i >= tracked) continue;
+          const double span = (kGap + kWindow) / fs;
+          const double f_host = std::fabs(turned[0][iu]) / (2.0 * std::numbers::pi * span);
+          const double f_sub = std::fabs(turned[1][iu]) / (2.0 * std::numbers::pi * span);
+          w.cents = std::max(w.cents, std::fabs(1200.0 * std::log2(f_sub / pm::string_mode_freq(sp, i + 1))));
+          w.equal = std::max(w.equal, std::fabs(1200.0 * std::log2(f_sub / f_host)));
+          ++w.partials;
+        }
       }
     }
-  }
-  INFO(modes << " modes, " << partials << " partials: worst decay-rate error " << worst_decay << ", worst "
-             << worst_cents << " cents from the design, " << worst_equal
-             << " cents from the host-rate string");
-  CHECK(modes > 300);
-  CHECK(partials > 120);
-  CHECK(worst_decay <= 0.01);
-  CHECK(worst_cents <= 0.1);
-  CHECK(worst_equal <= 0.002);
+    return w;
+  };
+  const auto check = [](const char* type, const Worst& w, double equal_cents) {
+    INFO(type << ": " << w.modes << " modes, " << w.partials << " partials: worst decay-rate error "
+              << w.decay << ", worst " << w.cents << " cents from the design, " << w.equal
+              << " cents from the host-rate string");
+    CHECK(w.modes > 300);
+    CHECK(w.partials > 120);
+    CHECK(w.decay <= 0.01);
+    CHECK(w.cents <= 0.1);
+    CHECK(w.equal <= equal_cents);
+  };
+  check("double", run(double{}), 0.002);
+  check("float", run(float{}), 0.002);
 }
 
 // Output independent of how the host splits blocks (ADR-0002 B24), with restrikes at block
 // boundaries and inside blocks.
 TEST_CASE("Sub-stepping: block-size invariance", "[substep][block]") {
   const pm::StringKeySpec spec = top_key(100, 44100.0, 2, 3);
-  std::vector<std::vector<float>> outs;
-  for (int block : {1, 13, 64, 512}) {
-    Key<float> k = make_key<float>(spec);
-    std::vector<float> y(6000);
-    int n = 0;
-    while (n < 6000) {
-      if (n == 0 || n == 1500 || n == 3000) REQUIRE(k.key->strike_velocity(n == 1500 ? 60.0 : 127.0));
-      int len = std::min(block, 6000 - n);
-      for (int at : {1500, 3000})  // strike at exactly these samples whatever the block
-        if (n < at && n + len > at) len = at - n;
-      k.key->process(y.data() + n, len);
-      n += len;
+  const auto run = [&spec](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    std::vector<std::vector<float>> outs;
+    for (int block : {1, 13, 64, 512}) {
+      Key<T> k = make_key<T>(spec);
+      std::vector<float> y(6000);
+      int n = 0;
+      while (n < 6000) {
+        if (n == 0 || n == 1500 || n == 3000) REQUIRE(k.key->strike_velocity(n == 1500 ? 60.0 : 127.0));
+        int len = std::min(block, 6000 - n);
+        for (int at : {1500, 3000})  // strike at exactly these samples whatever the block
+          if (n < at && n + len > at) len = at - n;
+        k.key->process(y.data() + n, len);
+        n += len;
+      }
+      outs.push_back(std::move(y));
     }
-    outs.push_back(std::move(y));
-  }
-  for (std::size_t i = 1; i < outs.size(); ++i) CHECK(outs[i] == outs[0]);
+    for (std::size_t i = 1; i < outs.size(); ++i) CHECK(outs[i] == outs[0]);
+  };
+  run(double{});
+  run(float{});
 }
 
 // Restrikes during contact and bursts (ADR-0002 9.4, T3): balance, no failures, passes <= P_max.
@@ -571,41 +595,56 @@ TEST_CASE("Sub-stepping: chords on one two-axis bridge", "[substep][chord]") {
   }
 }
 
-// The audio path in float (BM_TopChordFF's chord): the ten top keys at the selection table's K
-// on one board, struck ff together every 24 ms while the strings ring, 30 times. The passes are
-// judged by ADR-0001 5.4's tolerance as in double, but float rounding moves the solved flow from run
-// to run (each run's float state rounds differently), so a contact can end its runs above it; that
-// step counts as a Newton failure, at most one in 1000 contact steps. The runs and host solves stay
-// within P_max.
-TEST_CASE("Sub-stepping: a float chord of the top keys, restruck while ringing", "[substep][chord][float]") {
-  pm::KeyChordSpec cs;
-  cs.fs = 48000.0;
-  cs.keys = 10;
-  for (int k = 0; k < cs.keys; ++k) {
-    cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
-    const int K = pm::substep_count(108 - k, cs.fs);
-    cs.key[k].substeps = K >= 2 ? K : 0;
-  }
-  auto chord = std::make_unique<pm::KeyChord<float>>();
-  pm::HeapArena arena(pm::KeyChord<float>::required_bytes(cs));
-  REQUIRE(chord->init(arena, cs) == pm::Status::ok);
-  std::vector<float> y(1152);
-  for (int it = 0; it < 30; ++it) {
-    for (int k = 0; k < cs.keys; ++k) REQUIRE(chord->strike_velocity(k, 127.0));
-    chord->process(y.data(), 1152);
-  }
-  std::uint64_t runs = 0;
-  std::uint64_t steps = 0;
-  int max_runs = 0;
-  for (int k = 0; k < cs.keys; ++k) {
-    runs += chord->group(k).runs();
-    steps += chord->group(k).active_steps();
-    max_runs = std::max(max_runs, chord->group(k).max_runs());
-  }
-  INFO("runs " << runs << " in " << steps << " active steps, max " << max_runs << " solves "
-               << chord->cluster().substep_max_solves() << ", newton failures " << chord->newton_failures());
-  CHECK(chord->newton_failures() * 1000 <= steps);
-  CHECK(max_runs <= pm::SubstepGroup<float>::kMaxPasses);
-  CHECK(chord->cluster().substep_max_solves() <= pm::SubstepGroup<float>::kMaxPasses);
-  CHECK(runs < 3 * steps);
+// BM_TopChordFF's chord: the ten top keys at the selection table's K on one board, struck ff
+// together every 24 ms while the strings ring, 30 times, in double (the audio path) and in float.
+// The passes are judged by ADR-0001 5.4's tolerance in both. In double every contact step meets it:
+// no Newton failure. In float rounding moves the solved flow from run to run (each run's float state
+// rounds differently), so a contact can end its runs above it; that step counts as a Newton failure,
+// at most one in 1000 contact steps. The runs and host solves stay within P_max, and the runs per
+// contact step on average below 3.5 in double and 3 in float (measured: 3.28 and 2.61 over the 8519
+// contact steps): in double a run before the last is accepted only at 1e-12 relative, a rerun from
+// the solved flow polishing the forces as 5.4's last Newton step does, while in float every run is
+// judged by 5.4's 1e-9 (Cluster::substep_accepted).
+TEST_CASE("Sub-stepping: a chord of the top keys, restruck while ringing", "[substep][chord]") {
+  const auto run = [](auto tag) {
+    using T = decltype(tag);
+    pm::KeyChordSpec cs;
+    cs.fs = 48000.0;
+    cs.keys = 10;
+    for (int k = 0; k < cs.keys; ++k) {
+      cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
+      const int K = pm::substep_count(108 - k, cs.fs);
+      cs.key[k].substeps = K >= 2 ? K : 0;
+    }
+    auto chord = std::make_unique<pm::KeyChord<T>>();
+    pm::HeapArena arena(pm::KeyChord<T>::required_bytes(cs));
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    std::vector<float> y(1152);
+    for (int it = 0; it < 30; ++it) {
+      for (int k = 0; k < cs.keys; ++k) REQUIRE(chord->strike_velocity(k, 127.0));
+      chord->process(y.data(), 1152);
+    }
+    std::uint64_t runs = 0;
+    std::uint64_t steps = 0;
+    int max_runs = 0;
+    for (int k = 0; k < cs.keys; ++k) {
+      runs += chord->group(k).runs();
+      steps += chord->group(k).active_steps();
+      max_runs = std::max(max_runs, chord->group(k).max_runs());
+    }
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << ": runs " << runs << " in " << steps << " active steps, max " << max_runs << " solves "
+         << chord->cluster().substep_max_solves() << ", newton failures " << chord->newton_failures());
+    if constexpr (sizeof(T) == 4) {
+      CHECK(chord->newton_failures() * 1000 <= steps);
+      CHECK(runs < 3 * steps);
+    } else {
+      CHECK(chord->newton_failures() == 0);
+      CHECK(2 * runs < 7 * steps);
+    }
+    CHECK(max_runs <= pm::SubstepGroup<T>::kMaxPasses);
+    CHECK(chord->cluster().substep_max_solves() <= pm::SubstepGroup<T>::kMaxPasses);
+  };
+  run(double{});
+  run(float{});
 }

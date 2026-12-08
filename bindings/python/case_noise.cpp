@@ -1,6 +1,6 @@
 // pmcore bindings for the case bank and action impactors (ADR-0002 step I7): the description as
-// a dict of numpy arrays, and CaseNoise / CaseNoiseD (the build's sample type and double) for
-// tests and the listening renders. They only translate; all DSP lives in core/.
+// a dict of numpy arrays, and CaseNoiseF / CaseNoiseD (float and double; CaseNoise is the build's
+// sample type) for tests and the listening renders. They only translate; all DSP lives in core/.
 #include "pm/assemblies/case_noise.hpp"
 
 #include <array>
@@ -266,12 +266,9 @@ void bind_case(py::module_& m, const char* name) {
 void bind_case_noise(py::module_& m) {
   m.def("case_bank", &case_bank_dict, py::arg("seed") = pm::CaseBankSpec{}.seed,
         "The placeholder case description (ADR-0002 I7) as a dict of numpy arrays");
-  if constexpr (std::is_same_v<pm::sample_t, double>) {
-    // PM_DOUBLE build: pybind11 refuses to register one C++ type twice (as StringKey).
-    bind_case<double>(m, "CaseNoiseD");
-    m.attr("CaseNoise") = m.attr("CaseNoiseD");
-  } else {
-    bind_case<pm::sample_t>(m, "CaseNoise");
-    bind_case<double>(m, "CaseNoiseD");
-  }
+  // CaseNoiseF and CaseNoiseD in every build; CaseNoise is a second name of the audio path's
+  // (pm::sample_t), as for StringKey.
+  bind_case<float>(m, "CaseNoiseF");
+  bind_case<double>(m, "CaseNoiseD");
+  m.attr("CaseNoise") = m.attr(std::is_same_v<pm::sample_t, double> ? "CaseNoiseD" : "CaseNoiseF");
 }

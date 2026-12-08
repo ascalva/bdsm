@@ -516,7 +516,7 @@ SLEEP = Block({"enabled": Boolean(True)})
 
 PIANO = Block(
     {
-        "precision": Choice("float", ("float", "double")),
+        "precision": Choice("double", ("float", "double")),
         "output_gain_db": _level(0.0),
         "keys": KEYS,
         "touch": TOUCH,

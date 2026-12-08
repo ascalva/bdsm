@@ -22,13 +22,16 @@ def test_pmcore_imports() -> None:
     import pmcore
 
     assert pmcore.version()
+    # "double" by default, "float" when pmcore is the float configuration (PM_FLOAT); CI checks
+    # which one each job built.
     assert pmcore.sample_type() in ("float", "double")
     assert pmcore.CONTROL_PERIOD == 32
-    # A PM_DOUBLE build's audio-path key is the double key: one class under both names.
-    if pmcore.sample_type() == "double":
-        assert pmcore.StringKey is pmcore.StringKeyD
-    else:
-        assert pmcore.StringKey is not pmcore.StringKeyD
+    # Every build has the float (F) and double (D) classes; the plain name is the audio path's,
+    # one class under both names.
+    suffix = "D" if pmcore.sample_type() == "double" else "F"
+    for name in ("StringKey", "BridgeKey", "CaseNoise"):
+        assert getattr(pmcore, name + "F") is not getattr(pmcore, name + "D")
+        assert getattr(pmcore, name) is getattr(pmcore, name + suffix)
 
 
 @pytest.mark.parametrize("bits", [16, 24, 32])

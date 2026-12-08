@@ -40,7 +40,10 @@
                 "default": 1,
                 "description": "Strings per key. A scene without it renders 1 string, not the 1-3 of the piano table (pmcore.default_piano_key)."
               },
-              "precision": { "enum": ["float", "double"] },
+              "precision": {
+                "enum": ["float", "double"],
+                "description": "Sample type of the key's audio path: pmcore.StringKeyF or StringKeyD. Without it the key renders in pmcore's audio-path type (pmcore.StringKey): double, or float when pmcore is the float configuration (PM_FLOAT)."
+              },
               "output_gain": { "type": "number", "exclusiveMinimum": 0 },
               "substeps": {
                 "type": "integer",
@@ -81,8 +84,8 @@
               "type": true,
               "precision": {
                 "enum": ["float", "double"],
-                "default": "float",
-                "description": "Sample type of the piano's audio path (T9 runs both)."
+                "default": "double",
+                "description": "Sample type of the piano's audio path: double by default (decided 2026-12-07), float on request (T9 runs both)."
               },
               "output_gain_db": {
                 "type": "number",

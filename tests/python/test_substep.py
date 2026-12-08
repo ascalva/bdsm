@@ -47,8 +47,10 @@ def test_the_table_is_current() -> None:
     The keys whose e(K) the sub-stepping code moves most. The table generated at 5a6d36c went
     stale with the review fixes' float acceptance (e492d81): 7 rows moved by 0.010-0.031 dB, all
     in the top octave (C8 at 88.2 kHz the most), which the earlier check of C7 and C8 at 48 kHz
-    (e(1) and the selected K) did not see. A pmcore built with PM_DOUBLE re-measures these rows
-    within 0.0005 dB. About 90 s of renders, run in parallel processes."""
+    (e(1) and the selected K) did not see. The stored table was measured in float, the default
+    until the switch to double (80610cb); the default pmcore, double since, re-measures every row
+    of it (MIDI 21-108, the four rates) within 0.00053 dB, and selects the same K at every key and
+    rate for e_tol 0.25, 0.5, 1 and 2 dB. About 90 s of renders, run in parallel processes."""
     measured = st.measure(st.RATES, TOP_OCTAVE, jobs=os.cpu_count() or 1)
     worst = 0.0
     for fs in st.RATES:

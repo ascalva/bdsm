@@ -200,6 +200,7 @@ def test_piano_config_fills_in_every_default() -> None:
     assert list(cfg["keys"]["overrides"]) == [21, 60]
     assert cfg["mics"] == [{"dx_m": 0.0, "dy_m": 0.0, "z_m": -1.0}]
     assert cfg["keys"]["unison"] == "table"
+    assert cfg["precision"] == "double"  # the audio path (decided 2026-12-07); float on request
     assert set(cfg) == {"type", *P.PIANO.fields}
 
 

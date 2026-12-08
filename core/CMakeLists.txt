@@ -32,7 +32,7 @@ target_include_directories(pm_core PUBLIC
 target_compile_features(pm_core PUBLIC cxx_std_20)
 target_compile_definitions(pm_core PUBLIC
   PM_VERSION_STRING="${PROJECT_VERSION}"
-  $<$<BOOL:${PM_DOUBLE}>:PM_DOUBLE=1>
+  $<$<BOOL:${PM_FLOAT}>:PM_FLOAT=1>
   $<$<BOOL:${PM_EMBEDDED}>:PM_EMBEDDED=1>)
 target_link_libraries(pm_core PRIVATE pm_warnings pm_core_rules PUBLIC pm_sanitizers pm_fp_rules)
 

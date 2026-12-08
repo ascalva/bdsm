@@ -13,11 +13,13 @@
 #include <random>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/config.hpp"
 #include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_layout.hpp"
@@ -387,34 +389,39 @@ TEST_CASE("the build's floating-point rules: no implicit contraction, fmadd fuse
   check_fp_rules<double>();
 }
 
-TEST_CASE("layout segments are aligned and padded, and the layout keeps to its capacity", "[layout][arena]") {
+namespace {
+
+template <class T>
+void check_segments() {
+  using Layout = pm::StringLayout<T>;
+  INFO((sizeof(T) == 4 ? "float" : "double"));
   const double fs = 48000.0;
   const int counts[] = {1, 7, 8, 9, 15, 16, 17, 48};
-  Layout32::Capacity cap{8, 0, 3};
+  typename Layout::Capacity cap{8, 0, 3};
   for (const int n : counts) cap.modes += n;
-  const std::size_t bytes = Layout32::required_bytes(cap);
+  const std::size_t bytes = Layout::required_bytes(cap);
   pm::HeapArena arena(bytes);
-  Layout32 layout;
+  Layout layout;
   REQUIRE(layout.init(arena, cap) == pm::Status::ok);
   CHECK(arena.used() == bytes);  // required_bytes is exact
-  std::vector<std::unique_ptr<pm::CBString<float>>> strings;
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
   for (const int n : counts) {
-    strings.push_back(std::make_unique<pm::CBString<float>>());
+    strings.push_back(std::make_unique<pm::CBString<T>>());
     REQUIRE(strings.back()->init(layout, n, 2, fs) == pm::Status::ok);
   }
   int expect_offset = 0;
   for (int g = 0; g < layout.strings(); ++g) {
     INFO("segment " << g << " with " << counts[g] << " modes");
     CHECK(layout.segment_offset(g) == expect_offset);
-    CHECK(layout.segment_offset(g) % Layout32::kSegmentAlign == 0);
-    CHECK(layout.segment_slots(g) % Layout32::kSegmentAlign == 0);
+    CHECK(layout.segment_offset(g) % Layout::kSegmentAlign == 0);
+    CHECK(layout.segment_slots(g) % Layout::kSegmentAlign == 0);
     CHECK(layout.segment_slots(g) >= counts[g]);
-    CHECK(layout.segment_slots(g) < counts[g] + Layout32::kSegmentAlign);
+    CHECK(layout.segment_slots(g) < counts[g] + Layout::kSegmentAlign);
     CHECK(layout.segment_modes(g) == counts[g]);
     CHECK(layout.segment_ports(g) == 3);
-    // Every segment starts on a 32-byte boundary: whole NEON and AVX2 vectors.
-    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % (Layout32::kSegmentAlign * sizeof(float)) ==
-          0);
+    // Every segment starts on a 32-byte boundary in float, 64 in double: whole NEON and AVX2
+    // vectors.
+    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % (Layout::kSegmentAlign * sizeof(T)) == 0);
     CHECK(strings[static_cast<std::size_t>(g)]->layout() == &layout);
     CHECK(strings[static_cast<std::size_t>(g)]->layout_segment() == g);
     expect_offset += layout.segment_slots(g);
@@ -430,14 +437,21 @@ TEST_CASE("layout segments are aligned and padded, and the layout keeps to its c
   }
   for (int g = 0; g < layout.strings(); ++g)
     for (int k = layout.segment_modes(g); k < layout.segment_slots(g); ++k)
-      CHECK(layout.segment_q(g)[k] == 0.0f);
+      CHECK(layout.segment_q(g)[k] == T{0});
 
   // Full: a ninth string, and refused inits consume nothing.
-  pm::CBString<float> extra;
+  pm::CBString<T> extra;
   CHECK(extra.init(layout, 1, 2, fs) == pm::Status::out_of_memory);
   CHECK_FALSE(extra.initialized());
   CHECK(extra.bank().ports() == 0);
   CHECK(layout.strings() == 8);
+}
+
+}  // namespace
+
+TEST_CASE("layout segments are aligned and padded, and the layout keeps to its capacity", "[layout][arena]") {
+  check_segments<double>();
+  check_segments<float>();
 }
 
 TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]") {
@@ -502,43 +516,51 @@ TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]
 }
 
 TEST_CASE("a string whose bank left its layout runs on the per-bank path", "[layout][cluster]") {
-  const double fs = 48000.0;
-  const pm::StringPhysics sp = string_at(220.0, 20);
-  const int modes = pm::string_mode_count(sp, fs);
-  const Layout32::Capacity cap{2, 2 * modes, 2};
-  pm::HeapArena arena(Layout32::required_bytes(cap) + pm::ModalBank<float>::required_bytes(modes, 2));
-  Layout32 layout;
-  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
-  pm::CBString<float> a, b;
-  for (pm::CBString<float>* s : {&a, &b}) {
-    REQUIRE(s->init(layout, modes, 1, fs) == pm::Status::ok);
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    const double fs = 48000.0;
+    const pm::StringPhysics sp = string_at(220.0, 20);
+    const int modes = pm::string_mode_count(sp, fs);
+    const typename pm::StringLayout<T>::Capacity cap{2, 2 * modes, 2};
+    pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap) +
+                        pm::ModalBank<T>::required_bytes(modes, 2));
+    pm::StringLayout<T> layout;
+    REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+    pm::CBString<T> a, b;
+    for (pm::CBString<T>* s : {&a, &b}) {
+      REQUIRE(s->init(layout, modes, 1, fs) == pm::Status::ok);
+      const double pos[1] = {0.125};
+      REQUIRE(pm::configure_cb_string(*s, sp, pos) == pm::Status::ok);
+    }
+    pmtest::OwnedBank<T> host(4, 1, fs);
+    fill_bank(host.bank, 90.0, 5.0, 0.1, fs, 0.0);
+    pmtest::OwnedCluster<T> oc(
+        {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1},
+        fs);
+    REQUIRE(oc.cluster.add_bank(&host.bank) == 0);
+    REQUIRE(oc.cluster.add_string(&a, 0, 0, 1.0) == 0);
+    REQUIRE(oc.cluster.add_string(&b, 0, 0, 1.0) == 1);
+    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    CHECK(layout.holds(a));
+    CHECK(oc.cluster.string_runs() == 1);
+    CHECK(oc.cluster.string_run(1) == 0);
+    // b's bank is re-initialized directly from the arena: the layout no longer holds it, so the
+    // next prepare() leaves it on the per-bank path instead of running its stale segment.
+    REQUIRE(b.bank().init(arena, modes, 2, fs) == pm::Status::ok);
     const double pos[1] = {0.125};
-    REQUIRE(pm::configure_cb_string(*s, sp, pos) == pm::Status::ok);
-  }
-  pmtest::OwnedBank<float> host(4, 1, fs);
-  fill_bank(host.bank, 90.0, 5.0, 0.1, fs, 0.0);
-  pmtest::OwnedCluster<float> oc(
-      {.banks = 1, .strings = 2, .ports = 1, .junctions = 0, .contacts = 0, .terms = 1, .host_ports = 1}, fs);
-  REQUIRE(oc.cluster.add_bank(&host.bank) == 0);
-  REQUIRE(oc.cluster.add_string(&a, 0, 0, 1.0) == 0);
-  REQUIRE(oc.cluster.add_string(&b, 0, 0, 1.0) == 1);
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
-  CHECK(layout.holds(a));
-  CHECK(oc.cluster.string_runs() == 1);
-  CHECK(oc.cluster.string_run(1) == 0);
-  // b's bank is re-initialized directly from the arena: the layout no longer holds it, so the
-  // next prepare() leaves it on the per-bank path instead of running its stale segment.
-  REQUIRE(b.bank().init(arena, modes, 2, fs) == pm::Status::ok);
-  const double pos[1] = {0.125};
-  REQUIRE(pm::configure_string_modes(b.bank(), sp, pos) == pm::Status::ok);
-  CHECK_FALSE(layout.holds(b));
-  CHECK(layout.holds(a));
-  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
-  CHECK(oc.cluster.string_run(0) == 0);
-  CHECK(oc.cluster.string_run(1) == -1);
-  oc.cluster.external_string_effort(1, 0, 0.5);
-  for (int k = 0; k < 100; ++k) oc.cluster.step();
-  CHECK(b.bank().energy() > 0.0);  // it moved through its own bank
+    REQUIRE(pm::configure_string_modes(b.bank(), sp, pos) == pm::Status::ok);
+    CHECK_FALSE(layout.holds(b));
+    CHECK(layout.holds(a));
+    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    CHECK(oc.cluster.string_run(0) == 0);
+    CHECK(oc.cluster.string_run(1) == -1);
+    oc.cluster.external_string_effort(1, 0, 0.5);
+    for (int k = 0; k < 100; ++k) oc.cluster.step();
+    CHECK(b.bank().energy() > 0.0);  // it moved through its own bank
+  };
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("the run kernels are bit-identical to the per-bank path on a mixed scene", "[layout][energy]") {
@@ -690,8 +712,11 @@ void check_random_scenes(int scenes, int steps) {
 }  // namespace
 
 TEST_CASE("random scenes: the run kernels and the per-bank path agree bit for bit", "[layout][energy]") {
-  SECTION("float") { check_random_scenes<float>(120, 2000); }
-  SECTION("double") { check_random_scenes<double>(40, 2000); }
+  // 120 scenes in the audio path's type, pm::sample_t (double, or float in the float
+  // configuration), 40 in the other.
+  constexpr bool kDoublePath = std::is_same_v<pm::sample_t, double>;
+  SECTION("float") { check_random_scenes<float>(kDoublePath ? 40 : 120, 2000); }
+  SECTION("double") { check_random_scenes<double>(kDoublePath ? 120 : 40, 2000); }
 }
 
 namespace {
@@ -786,19 +811,21 @@ struct SkipRig {
   }
 };
 
-}  // namespace
-
-TEST_CASE("an asleep segment is skipped and wakes on an effort, as a sleeping bank does", "[layout][sleep]") {
-  SkipRig<double> ref, run;
-  for (SkipRig<double>* r : {&ref, &run}) {
+/// The asleep mask on run kernels of sample type T: skip and wake, and a flagged segment left
+/// untouched.
+template <class T>
+void check_asleep_segments() {
+  INFO((sizeof(T) == 4 ? "float" : "double"));
+  SkipRig<T> ref, run;
+  for (SkipRig<T>* r : {&ref, &run}) {
     r->sleep(1);
     r->sleep(4);
   }
-  double ext[2 * SkipRig<double>::kStrings] = {};
-  double e[2 * SkipRig<double>::kStrings] = {};
-  double delta[SkipRig<double>::kStrings] = {};
+  double ext[2 * SkipRig<T>::kStrings] = {};
+  double e[2 * SkipRig<T>::kStrings] = {};
+  double delta[SkipRig<T>::kStrings] = {};
   for (int k = 0; k < 600; ++k) {
-    for (int i = 0; i < SkipRig<double>::kStrings; ++i) {
+    for (int i = 0; i < SkipRig<T>::kStrings; ++i) {
       ext[2 * i] = (k == 100 && i == 1) ? 0.4 : 0.0;     // wakes string 1 in the free pass
       e[2 * i + 1] = (k == 300 && i == 4) ? -0.2 : 0.0;  // wakes string 4 in the apply
       e[2 * i] = (i == 0 || i == 2) ? 1e-3 * std::sin(0.01 * k * (i + 1)) : 0.0;
@@ -824,11 +851,11 @@ TEST_CASE("an asleep segment is skipped and wakes on an effort, as a sleeping ba
 
   // A flagged segment is not touched at all: even a string that is not at rest keeps its
   // state, reports zero free flows, and the others run as without the mask.
-  SkipRig<float> frozen, free_ref;
+  SkipRig<T> frozen, free_ref;
   frozen.asleep[2] = 1;
   std::vector<double> before;
   for (int n = 0; n < frozen.s[2].bank().modes(); ++n) before.push_back(frozen.s[2].bank().velocity(n));
-  const double zero[2 * SkipRig<float>::kStrings] = {};  // no effort anywhere: nothing wakes
+  const double zero[2 * SkipRig<T>::kStrings] = {};  // no effort anywhere: nothing wakes
   for (int k = 0; k < 64; ++k) {
     frozen.step_runs(zero, zero, zero, true, k % 2 == 0);
     free_ref.step_runs(zero, zero, zero, false, k % 2 == 0);
@@ -839,6 +866,13 @@ TEST_CASE("an asleep segment is skipped and wakes on an effort, as a sleeping ba
   for (const int i : {0, 1, 3, 4, 5})
     for (int n = 0; n < frozen.s[i].bank().modes(); ++n)
       CHECK(same_bits(frozen.s[i].bank().velocity(n), free_ref.s[i].bank().velocity(n)));
+}
+
+}  // namespace
+
+TEST_CASE("an asleep segment is skipped and wakes on an effort, as a sleeping bank does", "[layout][sleep]") {
+  check_asleep_segments<double>();
+  check_asleep_segments<float>();
 }
 
 namespace {
