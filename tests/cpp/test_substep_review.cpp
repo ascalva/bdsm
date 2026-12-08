@@ -17,6 +17,11 @@
 //   - A step counts one Newton failure however many host solves its passes take.
 //   - A group whose contact first becomes closable at a host solve starts there, and its contact
 //     really closes in that step (the late start).
+// And the early survivors of A6's fix round 2 that a test can see (the A6 review, 2026-12-08):
+//   - The audit's gross work covers a running group's ports (the balance's scale).
+//   - A run that starts the step starts at the extrapolated flow 2 vhat(n-1) - vhat(n-2).
+//   - A rerun starts its contact solves at the previous run's forces (6.5 item 5's warm starts).
+//   - A contact's committed rate (ContactState::rate) is the committed motion's.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -910,4 +915,203 @@ TEST_CASE("Sub-stepping verification: a contact that a host solve's flow closes 
   CHECK(late_closing >= 12);
   CHECK(idle_closed == 0);
   CHECK(balance < 1e-9);
+}
+
+// The audit's gross work (ClusterAudit::gross_work, the sum over the step's ports of T |e| |f|)
+// is the scale of every balance check's rounding (ADR-0001 section 7; T4's bound, the keys'
+// balance). A sub-stepped group's ports are ports of the host step too: the cluster books its runs'
+// gross work (the committed run's sub-steps). Its hammer's port takes the contact forces, so in
+// every step the gross work is at least the hammer's change of energy, the work those forces did
+// (|sum tau F vbar| <= sum tau |F| max |v| for a rigid body). C7 and C8, unison 1 and 3, at the
+// host rate (the hammer a host bank) and at K = 1, 2, 4, 8, struck at velocity 127, again, and once
+// more at 40 inside that contact, in double. Without the runs' gross work a sub-stepped contact
+// step's gross work was the host's alone (the bridge's ports), far below the hammer's work.
+TEST_CASE("Sub-stepping verification: the audit's gross work covers a running group's ports",
+          "[substep][review][verify]") {
+  long contact_steps = 0;
+  long substepped_contact_steps = 0;
+  double worst = 0.0;  // the largest |hammer's change of energy| / gross work of a step
+  for (int note : {96, 108}) {
+    for (int unison : {1, 3}) {
+      for (int K : {0, 1, 2, 4, 8}) {
+        Key<double> k = make_key<double>(note, 48000.0, unison, K);
+        float y = 0.0f;
+        for (int n = 0; n < 1200; ++n) {
+          if (n == 0 || n == 600 || n == 606) REQUIRE(k.key->strike_velocity(n == 606 ? 40.0 : 127.0));
+          const double q0 = k.key->hammer().position(0);
+          const double v0 = k.key->hammer().velocity(0);
+          const double e0 = k.key->hammer().energy();
+          k.key->process<true>(&y, 1);
+          const double q1 = k.key->hammer().position(0);
+          const double v1 = k.key->hammer().velocity(0);
+          if (q1 == 0.0 && v1 == 0.0 && (q0 != 0.0 || v0 != 0.0)) continue;  // the backcheck's catch
+          const double dh = std::fabs(k.key->hammer().energy() - e0);
+          if (dh == 0.0) continue;  // the hammer took no force
+          ++contact_steps;
+          substepped_contact_steps += K > 0 ? 1 : 0;
+          worst = std::max(worst, dh / k.key->cluster().last_audit().gross_work);
+        }
+      }
+    }
+  }
+  INFO(contact_steps << " steps with contact force on the hammer (" << substepped_contact_steps
+                     << " sub-stepped); the largest hammer work / gross work " << worst);
+  CHECK(substepped_contact_steps > 1000);
+  CHECK(contact_steps > substepped_contact_steps);
+  CHECK(worst <= 1.0 + 1e-12);
+}
+
+// A group that runs from the step's start (a live or closable contact, or a known effort) runs at
+// the extrapolated flow 2 vhat(n-1) - vhat(n-2) of each string (as built; ADR-0002 6.5 item 1's
+// predictor comes later, as its own gated step: the A6 review, decision 4); a host solve then
+// judges it. Known efforts on a fast string make the group run in every step without a contact
+// (the idle map takes none), so its first run is accepted at once and its flow is the one the step
+// started from: C4, C7 and C8, unison 1 and 3, K = 1, 2, 3 and 8, ringing on the board after a
+// strike, a small effort on the pickup port of one fast string per step, in double. The first
+// run's flow equals the extrapolation to the bit. Started at the last step's flow instead, the
+// first run was off by the board's change of flow, and the step took more runs in contact.
+TEST_CASE("Sub-stepping verification: a run that starts the step starts at the extrapolated flow",
+          "[substep][review][verify]") {
+  long checked = 0;
+  long moved = 0;  // steps whose extrapolation differs from the last step's flow
+  long wrong = 0;
+  for (int note : {60, 96, 108}) {
+    for (int unison : {1, 3}) {
+      for (int K : {1, 2, 3, 8}) {
+        Key<double> k = make_key<double>(note, 48000.0, unison, K);
+        pm::Cluster<double>& fc = k.key->contact_cluster();
+        const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+        REQUIRE(k.key->strike_velocity(127.0));
+        float y = 0.0f;
+        for (int n = 0; n < 1600; ++n) {
+          const bool effort = n >= 1200;  // the hammer is long caught: the strings ring
+          double ext[pm::SubstepGroup<double>::kMaxStrings];
+          for (int s = 0; s < g.strings(); ++s)
+            ext[s] = pm::fmadd(2.0, g.string(s).vhat, -g.string(s).vhat_prev);
+          if (effort) fc.external_string_effort(n % g.strings(), 1, 1e-3);
+          k.key->process(&y, 1);
+          if (!effort) continue;
+          REQUIRE(g.last_active());
+          if (g.last_runs() != 1) continue;
+          for (int s = 0; s < g.strings(); ++s) {
+            ++checked;
+            moved += ext[s] != g.string(s).vhat_prev ? 1 : 0;
+            wrong += g.string(s).vrun != ext[s] ? 1 : 0;
+          }
+        }
+        CHECK(k.key->newton_failures() == 0);
+      }
+    }
+  }
+  INFO(checked << " first runs checked (" << moved << " with a moving extrapolation), " << wrong
+               << " not at the extrapolated flow");
+  CHECK(checked > 10000);
+  CHECK(moved > checked / 2);
+  CHECK(wrong == 0);
+}
+
+namespace {
+
+// The scenes of the rerun and telemetry tests below: C7, A7 and C8, unison 1 and 3, K = 1, 2, 4
+// and 8, 48 and 96 kHz, an ff strike, another ff strike after the hammer is caught and one at
+// velocity 40 inside that contact, 2400 host steps each, in double; f(key, group, fast cluster,
+// caught) after every step (caught: the backcheck reset the hammer in that step).
+template <class F>
+void rerun_scenes(F&& f) {
+  for (int note : {96, 105, 108}) {
+    for (int K : {1, 2, 4, 8}) {
+      for (int unison : {1, 3}) {
+        for (double fs : {48000.0, 96000.0}) {
+          Key<double> k = make_key<double>(note, fs, unison, K);
+          const pm::SubstepGroup<double>& g = k.key->cluster().substep_group(0);
+          const pm::Cluster<double>& fc = k.key->contact_cluster();
+          float y = 0.0f;
+          for (int n = 0; n < 2400; ++n) {
+            if (n == 0 || n == 1200 || n == 1210) REQUIRE(k.key->strike_velocity(n == 1210 ? 40.0 : 127.0));
+            const double hq0 = k.key->hammer().position(0);
+            const double hv0 = k.key->hammer().velocity(0);
+            k.key->process(&y, 1);
+            const bool caught = k.key->hammer().position(0) == 0.0 && k.key->hammer().velocity(0) == 0.0 &&
+                                (hq0 != 0.0 || hv0 != 0.0);
+            f(*k.key, g, fc, caught);
+          }
+          CHECK(k.key->newton_failures() == 0);
+        }
+      }
+    }
+  }
+}
+
+}  // namespace
+
+// ADR-0002 6.5 item 5: a rerun starts "with warm starts", each sub-step's contact solve at the
+// previous run's force there, which the small change of the held flow between runs leaves close to
+// the new root. In double every run but the last is accepted only at 1e-12 (the A6 review, decision
+// 3), so contact steps often rerun. Over the steps with a rerun, each contact in contact at the last
+// sub-step took 0.81 Newton iterations there on average (most converge at the warm start).
+// Started from the extrapolation of the run's own earlier sub-steps instead (the first run's
+// start), the same took 3.1, and the fast clusters evaluated their laws 54% more often.
+TEST_CASE("Sub-stepping verification: a rerun starts its contact solves at the previous run's forces",
+          "[substep][review][verify]") {
+  long rerun_steps = 0;
+  long contacts = 0;
+  long iterations = 0;
+  rerun_scenes([&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
+                   const pm::Cluster<double>& fc, bool) {
+    if (!g.last_active() || g.last_runs() < 2) return;
+    ++rerun_steps;
+    for (int c = 0; c < key.spec().unison; ++c) {
+      const pm::ContactState& cs = fc.contact_state(key.contact_id(c));
+      if (cs.force <= 0.0) continue;
+      ++contacts;
+      iterations += cs.iterations;
+    }
+  });
+  const double mean = static_cast<double>(iterations) / static_cast<double>(std::max(contacts, 1L));
+  INFO(rerun_steps << " steps with a rerun; their contacts' last sub-step took " << mean
+                   << " Newton iterations on average over " << contacts);
+  CHECK(rerun_steps > 5000);
+  CHECK(contacts > 5000);
+  CHECK(mean <= 1.5);
+}
+
+// ContactState::rate is the contact's compression rate at the end of the step (Cluster's
+// telemetry). A sub-stepped contact's: the idle path computes it from the end flows; a run's commit
+// superposes the K-step response onto the solved flow, and with it the rate's change per unit of
+// held flow (SubstepString::R: the modes' response and each port's psi). After every step the rate
+// equals the end-of-step compression rate of the committed motion, the hammer's port flow plus, per
+// string term, coeff (psi vhat + the modes' port flow), to 1e-12 of the sum of those terms'
+// magnitudes (measured 7.7e-15), except in a step whose backcheck catches the hammer (its states
+// set after the step). Without psi in R the committed rate was off by coeff psi (vhat - vrun), up to
+// 4.3e-3 of that sum.
+TEST_CASE("Sub-stepping verification: a contact's committed rate is the committed motion's",
+          "[substep][review][verify]") {
+  long checked = 0;
+  long run_steps = 0;
+  double worst = 0.0;
+  rerun_scenes([&](const pm::StringKey<double>& key, const pm::SubstepGroup<double>& g,
+                   const pm::Cluster<double>& fc, bool caught) {
+    if (caught) return;
+    run_steps += g.last_active() ? 1 : 0;
+    for (int c = 0; c < key.spec().unison; ++c) {
+      const pm::SubstepContact& sc = g.run_contact(c);
+      double rate = key.hammer().flow_end(0);  // the hammer's row coefficient is 1
+      double scale = std::fabs(rate);
+      for (int t = 0; t < sc.n_str; ++t) {
+        const pm::SubstepString<double>& st = g.string(sc.str[t]);
+        const pm::CBString<double>& s = key.string(st.fast / 2, st.fast % 2);
+        const double held = s.psi(sc.port[t]) * st.vhat;
+        const double modes = s.bank().flow_end(sc.port[t]);
+        rate = pm::fmadd(sc.coeff[t], held + modes, rate);
+        scale += std::fabs(sc.coeff[t]) * (std::fabs(held) + std::fabs(modes));
+      }
+      ++checked;
+      worst = std::max(worst,
+                       std::fabs(fc.contact_state(key.contact_id(c)).rate - rate) / std::max(scale, 1e-300));
+    }
+  });
+  INFO(checked << " contact-steps (" << run_steps
+               << " steps with runs); the worst |rate - committed rate| / scale " << worst);
+  CHECK(run_steps > 5000);
+  CHECK(worst <= 1e-12);
 }
