@@ -74,6 +74,141 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### A6 and the dampers on sub-stepped keys, verification fixes, round 6: the string lists of shared groups, and a configuration fuzz — branch `m3/substep`, waiting for review
+
+The sixth verification, of 3a6eceb and 63c51c1, confirmed the two defects round 5 had left open,
+with public calls (its probe h12, modes 0-8): (H1) prepare() took string lists that were no longer
+its cluster's, or held twice, and stepped wrong physics (modes 1, 4, 5, 6 and 7: 2988 or 2989 of
+3000 board steps differed from a twin, by 2.1e-2 to 1.13 of the board's peak); (H2) a group whose
+init() failed after a cluster added it crashed prepare() and add_substep_string (modes 2 and 3:
+SEGV at the null fast cluster). Its mutants M7 (prepare()'s sync moved before the groups are taken)
+and M8 (no sync in prepare()) survived every test. This round fixes both defects as the
+verification proposed, pins the order, and closes the class with a fuzz of configuration
+sequences, which found one more defect of it (a part stepped twice), fixed here too. No protected
+contract changes: the port and junction contract, the mode discretization, the contact laws and
+the plugin targets are untouched; no dependency. The step is untouched, so in-contract output is
+bit for bit 63c51c1's (the Level 0 digests below): no new renders, no benchmarks. The work is
+5d99371 (the fixes, the tests, the fuzz, the documentation) and this entry.
+
+- **H1 and H2: prepare() checks every group before it changes anything** (Cluster::substep_check,
+  at the start of prepare(), before the sleep locks, the components' prepare() and the groups'
+  tables; only reads, so a refusal leaves every group, fast cluster and cluster as they were). For
+  each group: initialized (H2); once in the cluster, on a fast cluster no other of its groups uses
+  (mode 7); held by no other cluster and its fast cluster owned by no other host; the fast cluster
+  as add_substep_group describes it (the checks substep_prepare made partway, after it had released
+  the group and changed the fast cluster, moved up: rigid bodies, unattached strings, the contacts'
+  string terms, the tables' room, every part initialized: not_ready otherwise); and the cluster's
+  strings of the group exactly the group's list, one slot per group string, each slot the entry its
+  add_substep_string made (the entry's host index, record and fast string the slot's). A list
+  another cluster rebuilt while the group was free (modes 1 and 5), or one the group's init()
+  emptied before the cluster attached its strings again (mode 4), fails it: invalid_argument.
+  Before, a refused prepare() could also leave groups released or fast clusters changed (the fuzz
+  below found 16 such calls against 63c51c1's code).
+- **add_substep_group refuses a group already the cluster's** (-1, held or not: mode 6, where the
+  holder's second add emptied the list of the group it was stepping, and mode 5, a second add by
+  another cluster), **and add_substep_string a group that is not initialized** (-1: mode 3).
+  energy() counts only the groups the cluster holds (all of them once it is prepared, so T3 is
+  unchanged): it read a group whose init() had failed (the same null fast cluster) and counted a
+  group another cluster holds. SubstepGroup::holder() reports the holding cluster.
+- **A string list attached again starts afresh** (found while designing the fuzz; without the
+  change the fuzz fails 411 of 3,000 sequences, the records and held flows of a list attached again
+  not a fresh build's). add_substep_string kept the entry's held flow, predictor and host-rate record from the list
+  before, whose string at that entry may be another: a group that stepped under one host, released
+  by that host's init() and attached again by a host in another order, took each string's modes
+  relative to another string's held flow. Each attach now starts its entry as a new group's (held
+  flow and record at rest); the prepare() that takes the group puts the records on the host and
+  carries the held flows with them. A holder's own prepare() again keeps them, as before.
+- **A part stepped twice** (found by the fuzz: T3 2.9e-7 at seed 17086, a fast cluster holding one
+  string twice). A cluster's add_string and add_bank take a part twice (tools D0 adds one bank
+  32,767 times on purpose), and a host's own bank or string may be a fast part too; prepare() took
+  them and the group stepped the part twice per step. substep_check refuses a fast bank or string
+  that an earlier part of the same fast cluster, the host itself or another of its groups' fast
+  clusters also holds (substep_shared). New test `prepare() refuses a fast part stepped twice`
+  (C6, unison 2, K = 2, damped and not: the string twice in the fast cluster, a fast string that is
+  also a host-rate string of the host, the hammer that is also a bank of the host; with each part
+  once the host prepares). With the check removed it fails 24 assertions.
+- **The order inside prepare()** (new test `prepare() puts the records of the groups it takes on
+  the host`, h12 mode 8): a board cluster's bank moves (1e-6 m, 0.1 m/s) at its first prepare();
+  right after it every group string's record is on the bank exactly (u_b = w u, v_b = w v) and its
+  held flow is v_b, and a twin prepared at rest and then moved with sync_boundaries() is the same
+  bit for bit and renders so, with T3. M7 and M8 each fail it (the records stay at rest).
+- **One test per h12 mode** (test_substep_contract, `[list]`: C6, unison 3, K = 2, damped and not;
+  a rig's host released its group with its init(), a board cluster attaches the fast strings 0-5
+  with weights 1/(1+k)). Mode 1 `prepare() refuses a list another cluster rebuilt`: the refusal
+  changes nothing, and the other cluster, whose list it is, prepares and renders as its own twin
+  (1500 steps, struck, bit for bit, T3 < 1e-11); modes 2 and 3 `a group whose init() failed is
+  refused, not dereferenced`: prepare() refuses, add_substep_string refuses, energy() and
+  sync_boundaries() leave it alone; initialized again, the group is attached anew (after the
+  cluster's init() where it had strings) and renders as the twin; mode 4 `prepare() refuses strings
+  attached again after the group's init()`; mode 5 `a cluster adds a group once`; mode 6 `the
+  holder's add_substep_group of its group refuses` (the holder stays prepared and renders as the
+  twin); mode 7 `prepare() refuses two groups on one fast cluster`. Each refused configuration,
+  fixed (the cluster's init() and its strings attached once, or the cluster whose list it is), renders
+  bit for bit as a twin built fresh. Against 63c51c1's code the five refusal tests fail and the init()
+  test crashes (SIGSEGV). `a held group refuses another cluster's calls` now ends with the holder's
+  own add_substep_group refused (the group keeps its list, both keys render on bit for bit), where
+  it had asserted the old behaviour.
+- **The fuzz** (new tests/cpp/test_substep_fuzz.cpp; the discovered test runs 150 sequences,
+  PM_SUBSTEP_FUZZ_SEQUENCES and PM_SUBSTEP_FUZZ_SEED set the count and first seed, and fuzz-full's
+  `substep_config_fuzz_full` runs 20,000). Each sequence: two or three host clusters (two lumped
+  boards, a host-rate string) and one to three sets (a StringKey fast side: rigid hammer, unison 1-3,
+  felt contacts, C6 to E7, dampers or not, K = 1, 2 or 4) with their groups, then 90 random calls:
+  cluster and group init() (failing ones too: a bad capacity, a null fast cluster, another set's
+  fast cluster or a host as the fast cluster, another K, too few modes), add_substep_group,
+  add_substep_string, the other add_ calls (a fast cluster's spare soft bank, a spare string twice
+  or attached, a junction, a group of its own, a contact), set_string_runs, prepare(),
+  sync_boundaries() of hosts and of fast clusters, stage_string_update and
+  update_string_impedances (a hook that sets the string's damper), a fast cluster's own calls,
+  states set directly on fast banks, boards and contacts, strikes, known efforts, energy(), and a
+  group that stepped taken by a host initialized again; steps between. Invariants: no crash or
+  sanitizer report; each call returns ok or a documented refusal, and the refusals the rules name;
+  a refused call changes nothing (the configuration after it, and a mirror world given only the
+  accepted calls, bit for bit after every call and step); a configuration built without
+  interference prepares as a twin built fresh from it, and every configuration prepare() takes
+  prepares fresh (the twin replays the host's, its groups' and its fast clusters' accepted calls on
+  new objects); the host renders bit for bit as that twin whenever the twin can start from the same
+  state (states copied; lists attached since their group last stepped or carried a held flow,
+  contacts set since they last stepped, banks set, cleared or carved since they last stepped), at
+  K = 1 with the fast strings at rest also as the host-rate key to 1e-11 of the boards' and the
+  compressions' peaks (at least 1 um/s and 1 um), and T3 < 1e-11 at every step. Long runs: dev,
+  30,000 sequences (seeds 1-30,000, 35 s): 2.7 million random calls (3.58 million configuration calls
+  accepted and 0.82 million refused), prepare() 226,096 times taken and 158,541 refused, 96,305
+  twins (7,555 of lists attached again after their groups stepped) over 2.80 million host steps,
+  80,002 host-rate keys over 2.26 million (worst 4.1e-12), T3 at most 1.5e-13, no failure; asan
+  (address and undefined), 30,000 sequences in three processes (seeds 100,001-118,000 on the tree
+  before two cosmetic edits of the fuzz's own report, 8 min; seeds 200,001-212,000 on the final
+  tree, 5 min): 95,867 twins (7,449 of lists attached again) over 2.79 million host steps, 79,489
+  host-rate keys (worst 3.9e-12), T3 at most 1.1e-13, no failure and no sanitizer report. Against
+  63c51c1's core (with only
+  holder() added), of 200 single-sequence seeds 16 crash and 161 fail (prepare() taking lists a fresh
+  build refuses, refused prepare() calls that changed holders, hosts departing from their twins, and
+  the holder's second add the new rule refuses), 23 pass.
+- **The sharing rules are kept, not tightened**: a free group may be added by several clusters, and
+  the one whose list it is may prepare it; the checks run at configuration time only (prepare() and
+  the add_ calls), and the fuzz found no route past them. Documented at add_substep_group, add_substep_string,
+  prepare(), energy(), SubstepGroup::init() and in substep.hpp.
+- **Tests**: ctest dev 430/430 (421, the 8 new contract cases and the fuzz's); the CI jobs
+  (scripts/ci_local.sh, -j 6) lint, asan 428/428, rtsan 428/428, double 428/428 (the double
+  preset's ctest) and gcc 430/430 pass, with no sanitizer report;
+  `UV_OFFLINE=1 uv run pytest -q` 542 passed, 2 skipped. test_substep_contract 118,972 assertions in
+  27 cases (116,703 in 19 before); test_substep_dampers 655,140, test_substep 9,212,
+  test_substep_review 4,358 (unchanged). Level 0: the digests of 176 StringKey configurations
+  (undamped and damped, K = 0, 1, 2, 4) and 18 chord configurations are bit for bit 63c51c1's and
+  f300111's; h12 on the fixed tree: modes 1, 2, 4, 5 and 7 refused, mode 3's add_substep_string -1,
+  modes 0, 6 and 8 render bit for bit as the twin. The pinned clang-format (23.1.5) is clean.
+- **Benchmarks**: none run. The step path is unchanged: the checks run in prepare() and the add_
+  calls; energy() (a query, which only the audited process calls) compares one pointer per group.
+- **Not fixed, outside the sub-step groups (for your decision)**: a cluster takes one bank or string
+  twice (add_bank, add_string; where the part is a sub-step group's, prepare() now refuses it), and
+  nothing keeps one component out of two clusters; a client's step() of a held fast cluster steps it
+  outside its host (a guard would touch the step path).
+- Your open decisions are unchanged: the Level 1 frame of a direct state change, and sync rounding.
+
+Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`; the same with
+the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[list]"`;
+`PM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
+seed; `PM_SUBSTEP_FUZZ_SEED=<seed> PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it).
+
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — branch `m3/substep`, waiting for review
 
 The fifth verification, of bc1d4f0 and 137df91 (asan, rtsan, double and gcc passed; 15 mutants of
