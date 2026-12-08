@@ -2,7 +2,8 @@
 
 - Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
-  question 10. M1 and M2 were implemented against it, with the amendments marked "amended
+  question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
+  note after them). M1 and M2 were implemented against it, with the amendments marked "amended
   during M1", "amended during/after the M2 review", "amended after the third review" and
   "amended after its verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23.
   Section 10 records the decisions on its open questions.
@@ -99,6 +100,15 @@ superposed motion once $\hat v$ has converged to $10^{-12}$ relative or after
 $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
 
 At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdot10^{-13}$).
+
+**Amended (2026-12-08, your A6 review: decisions 3 and 5).** In double a pass is accepted
+while another can follow only when every contact meets $10^{-12}$ of its force (plus 5.4's
+rounding term), and the last pass by 5.4's joint tolerance, whose miss is the Newton failure
+above (ADR-0002 6.5 item 5; the optional float build judges every pass by 5.4's tolerance).
+Read "up to $P_\text{max} = 4$ passes" as up to $P_\text{max} = 4$ host solves (passes), plus
+at most one per sub-stepped key first found closable at the $P_\text{max}$-th solve or a later
+one (ADR-0002 6.10): a contact first found able to close at the last solve still runs, and the
+host is solved once more.
 
 ---
 

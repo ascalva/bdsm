@@ -1,7 +1,8 @@
 # ADR-0002: Piano assembly (M3)
 
 - Status: accepted on 2026-12-05 (question 4 answered the same day). Section 11 records the
-  answers; where an answer differs from a proposal, section 11 wins.
+  answers; where an answer differs from a proposal, section 11 wins. Amended on 2026-12-08 by
+  your A6 review (decisions 2, 3 and 5): 6.4, 6.5, 6.6, 6.8 and 6.10, marked there.
 - Date: 2026-12-01 (accepted 2026-12-05)
 - Scope: the M3 design that ADR-0001 section 10 assigned to this ADR: string sleep, the
   two-axis bridge, high-band loading, top-octave sub-stepping (an amendment to ADR-0001
@@ -999,7 +1000,14 @@ $$
 \Gamma = -\frac1T\sum_n m_nc_n^2\big(1 - [A_n^K]_{vv}\big),
 $$
 
-$A_n$ being mode $n$'s 2×2 homogeneous update at $\tau$ (state $[q_n; v_n]$). Then
+$A_n$ being mode $n$'s 2×2 homogeneous update at $\tau$ (state $[q_n; v_n]$). With an interior
+dashpot $d$ engaged (a damper, 6.8; amended on 2026-12-08 by your A6 review, decision 2),
+$\Gamma$ ($x_r = -T\Gamma$) is the coupled $K$-step response of the string to a unit change of
+$\hat v$: the jump and the dashpot's $K$ efforts, which depend on $\hat v$ through $2\psi_d\hat v$
+in each sub-step's $s$ (6.6): $x_r = X' - TE'$, $X' = \sum_n m_nc_n(c_n + r_{K,v,n})$,
+$E' = \psi_d\langle\partial e_d/\partial\hat v\rangle$, with $r_{K,v,n}$ mode $n$'s velocity after
+the $K$ coupled sub-steps per unit change of $\hat v$. The per-mode formula above is the case
+without a dashpot ($r_{K,v,n} = -c_n[A_n^K]_{vv}$, $E' = 0$). Then
 
 $$
 Z^{(K)} = \frac ST + \frac{K_{bb}T}{4} - \frac\Gamma2 \;\ge\; \frac ST > 0,\qquad
@@ -1033,7 +1041,15 @@ the contact kinematics. Per host step:
    (2 multiply-adds), plus $K$ compression offsets per contact.
 5. **Accept** if every contact meets 5.4's joint tolerance ($10^{-9}$ plus the rounding
    term) at the superposed motion in every sub-step. Otherwise the next pass starts from
-   $\hat v^*$ with warm starts, up to $P_\text{max} = 4$ passes.
+   $\hat v^*$ with warm starts, up to $P_\text{max} = 4$ passes. In double, stricter (amended
+   on 2026-12-08 by your A6 review, decision 3): while another pass can follow, a pass is
+   accepted only when every contact meets $10^{-12}$ of its force plus the rounding term, so
+   that a rerun from $\hat v^*$ polishes the forces as 5.4's last Newton step does; the last
+   pass is judged by 5.4's $10^{-9}$, whose miss is item 6's Newton failure. At the letter
+   ($10^{-9}$ on every pass) $K = 1$ matched ADR-0001's step only to $2.6\cdot10^{-10}$ (9.4
+   asks $10^{-12}$) and the balance reached $1.9\cdot10^{-9}$; so built, $2\cdot10^{-13}$ and
+   $6.3\cdot10^{-14}$, for about 10% more passes on single keys and 22-36% in chords and
+   fast-thrown clusters. The optional float build judges every pass by 5.4's tolerance.
 6. A step that still misses, or whose inner solve fell back, **counts as a Newton
    failure**. It is committed once $\hat v$ has converged to $10^{-12}$ relative (so a
    fallback's passivity check holds at the committed motion; superposition would otherwise
@@ -1079,6 +1095,19 @@ estimate), so idle sub-stepped keys cost no more than host-rate ones.
   run. A closure it missed would store $V(d)$ with no audit record, so it errs towards
   explicit sub-steps; its exact form is fixed at implementation and tested by T3 with throws
   at every onset phase.
+- **An engaged dashpot** (a damper on interior port $d$ with coefficient $c$, 6.8; amended on
+  2026-12-08 by your A6 review, decision 2) couples the modes, and the idle path is the
+  collapsed coupled map: $A_n^K$ plus a rank-$K$ correction through the dashpot's $K$ efforts.
+  With $x$ the modes' state after the jump, the one-sub-step map $A_n$,
+  $a_n = w_{dn}\big([A_n]_{vq}, 1 + [A_n]_{vv}\big)$, $\beta_n = w_{dn}y_{0,n}(\tau/2, 1)$
+  (ADR-0001 2.2's $y_0$ of mode $n$ at $\tau$), $g = (c/2)/(1 + cY_{dd}/2)$ at $\tau$,
+  $\Phi_j = (A^\mathsf T)^ja$, $U_j = A^{K-1-j}\beta$ and $\ell_m = a\cdot A^m\beta$, the $K$
+  sub-steps are $x_K = A^Kx + \sum_jU_je_j$ with $e_j = -g\,s_j$,
+  $s_j = 2\psi_d\hat v + p_j + \sum_{i<j}\ell_{j-1-i}e_i$ and $p_j = \Phi_j\cdot x$. The
+  $c$-independent vectors are formed at prepare, the rest at $O(K^2)$ per change of $c$ with
+  the host-row update, and the active path's coupled tables ($O(NK)$) at its first run after
+  it. The "can close" predicate adds $\sum_t|\text{coeff}_t|W_t\sqrt{Tc/2}\,|\psi_d\hat v|$:
+  an engaged dashpot feeds the modes at most $Tc(\psi_d\hat v)^2/4$ per host step.
 
 ### 6.7 Selection rule
 
@@ -1119,11 +1148,24 @@ $K = 1$) counts as resolved, as PROGRESS calls it.
 - **Restrikes.** `strike()` acts at host nodes, the throw gap stays $2v/f_s$ of the host rate
   (onset latency as for host-rate keys), and the contact history is cleared; bursts and a
   restrike in contact balance to $7$-$8\cdot10^{-16}$.
-- **Dampers.** F#6-C8 have none (DESIGN.md L214). At 48 kHz and 1 dB, A5, B5, C6, E6 and F6
-  are sub-stepped and damped. The per-mode loss fallback (B9) fits the collapsed map; the
-  exact dashpot (Q3) couples the modes, so while it is engaged the idle path uses an $N\times N$
-  macro map (at most 18 modes per polarization there: $16\,\text{kHz}/880\,\text{Hz}$) or explicit
-  sub-steps.
+- **Dampers.** F#6-C8 have none (DESIGN.md L214). At 48 kHz and 1 dB the M3 key sub-steps 30
+  damped keys, G2 to F6, all at $K = 2$. The per-mode loss fallback (B9) fits the collapsed
+  map; the exact dashpot (Q3) couples the modes, so while it is engaged the idle path uses the
+  collapsed coupled map of 6.6, the $N\times N$ map in factored form ($O(NK)$ per host step,
+  $O(K^2)$ per change of $c$), and runs step the dashpot in the fast cluster. A sub-stepped
+  string takes its damper's commits through A2's host-update service (3.7). As built it departs
+  from the damper design in three places: (1) `update_string_impedances` commits a sub-stepped
+  string as a value, without running its hook (the design: staged as a hook), so the damper
+  driver's hook cannot overwrite a damping value set outside it; a hook already pending still
+  runs. (2) No base copies of A6's tables: a lift recomputes the per-mode response at the next
+  run in A6's arithmetic (bit for bit), and the coupled $Y$ and $R$ come from the per-mode
+  response; a damped string takes $4K$ doubles per mode more, not $2 + 5K$ (G2, unison 3, at
+  $K = 2$: 33 kB more arena, not the design's 50 kB). (3) A dashpot port moved outside
+  prepare() (a configuration change) leaves the group's dashpot lifted from the string's next
+  commit until prepare(): that string runs undamped until then. (Amended on 2026-12-08 by your
+  A6 review, decision 2: the keys read "A5, B5, C6, E6 and F6", the idle path "an $N\times N$
+  macro map (at most 18 modes per polarization there: $16\,\text{kHz}/880\,\text{Hz}$) or
+  explicit sub-steps"; the commits and the three departures are new.)
 - **Chords** (8.3, B6): a sub-stepped key's contacts are internal; keys couple only through
   the host solve, inside the pass loop.
 - **Case contact for hammer return** (B20), if adopted for these keys: another multirate
@@ -1195,19 +1237,26 @@ Added after "Two consequences shape the rest of this ADR" and its list:
 > step with those contact forces frozen, re-solving its host-rate contacts; (3) superpose the
 > component's state onto the host's $\hat v$. The step is accepted when every contact meets
 > 5.4's joint tolerance at the superposed motion in every sub-step; otherwise the next pass
-> starts from that $\hat v$, up to $P_\text{max} = 4$ passes. A step that still misses, or
-> whose inner solve fell back, counts as a Newton failure; it is committed with the
+> starts from that $\hat v$, up to $P_\text{max} = 4$ host solves (passes), plus at most one per
+> sub-stepped key first found closable at the $P_\text{max}$-th solve or a later one. A step
+> that still misses, or whose inner solve fell back, counts as a Newton failure; it is
+> committed with the
 > superposed motion once $\hat v$ has converged to $10^{-12}$ relative or after
 > $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
 >
 > At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdot10^{-13}$).
 
 The new worst case per host sample, in a cluster where a sub-stepped component runs passes,
-becomes $P_\text{max}$ host solves, $P_\text{max}K$ times 5.4's law-evaluation bound per
-sub-stepped contact and $P_\text{max}$ times that bound per host-rate contact, plus the
-acceptance checks (ADR-0001 §6 then repeats its step 3 per pass, and §7 also records the
-superposed trajectory's modal dissipation and the law dissipation at the committed motion;
-both are listed in 1.4).
+becomes $P_\text{max}$ host solves (passes), plus at most one per sub-stepped key first found
+closable at the $P_\text{max}$-th solve or a later one, $P_\text{max}K$ times 5.4's
+law-evaluation bound per sub-stepped contact and $P_\text{max}$ times that bound per host-rate
+contact, plus the acceptance checks (ADR-0001 §6 then repeats its step 3 per pass, and §7 also
+records the superposed trajectory's modal dissipation and the law dissipation at the committed
+motion; both are listed in 1.4). (Amended on 2026-12-08 by your A6 review, decision 5, here and
+in the quoted text, which read "up to $P_\text{max} = 4$ passes": a contact first found able
+to close at the last solve still runs, and the host is solved once more for every key so found;
+such a sample is judged by 5.4's tolerance like any other, and `substep_max_solves()` reports
+the extra solve. Only constructed edge cases reach it.)
 
 ### 6.11 Rejected alternatives
 
