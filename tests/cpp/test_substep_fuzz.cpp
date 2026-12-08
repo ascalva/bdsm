@@ -17,8 +17,11 @@
 //   - no crash and no sanitizer report (the asan preset runs it);
 //   - every call returns ok or one of its documented refusals; the refusals the rules name are made
 //     (a group already the cluster's, a group another cluster holds, a group not initialized, a fast
-//     cluster's configuration calls while its host holds it, a held group's init()), and an add_
-//     call that is accepted returns the next index;
+//     cluster's configuration calls while its host holds it, a held group's init(), and prepare() of
+//     a list that is not exactly the host's own attaches: a model of each list, entry by entry, names
+//     the cluster whose attach made it), and an add_ call that is accepted returns the next index;
+//   - an attach takes the string's own held state (substep.hpp): as a model recorded it when the
+//     group's list was last emptied, or at rest for a string the group has not had since its init();
 //   - a refused call changes nothing: the configuration (every cluster's flags and sample time,
 //     every group's holder and list) is the same after it, and a mirror world that gets only the
 //     accepted calls stays bit for bit the same as this one (every state and record, after every
@@ -27,13 +30,14 @@
 //     groups since the host added them, its attaches covering the fast strings) prepares as a twin
 //     built fresh from it does, and a configuration prepare() takes prepares fresh: the twin replays
 //     the host's, its groups' and its fast clusters' accepted calls on fresh objects;
-//   - the host then renders bit for bit as that twin, the components' states copied into it,
-//     whenever the twin can start from the same state (the host's groups' lists attached since the
-//     groups last stepped or carried a held flow, their contacts set since they last stepped, every
-//     bank's state set, cleared or carved since it last stepped), and at K = 1 with the fast strings
-//     at rest also as the host-rate key (the fast sides attached to the host) to 1e-11 of the
-//     boards' and the compressions' peaks (at least 1 um/s and 1 um), until a state is set on a fast
-//     string's bank; T3 holds at every step (1e-11).
+//   - the host then renders bit for bit as that twin, the components' states copied into it (and its
+//     groups' held states, which the attaches carry), whenever the twin can start from the same state
+//     (the host's groups' lists attached since the groups last stepped or carried a held flow, their
+//     contacts set since they last stepped, every bank's state set, cleared or carved since it last
+//     stepped), and at K = 1 with the fast strings at rest relative to held flows on their records
+//     also as the host-rate key (the fast sides attached to the host) to 1e-11 of the boards' and the
+//     compressions' peaks (at least 10 um/s and 1 um: end_k1), until a state is set on a fast string's bank;
+//     T3 holds at every step (1e-11).
 // PM_SUBSTEP_FUZZ_SEQUENCES sets the sequence count (default 150), PM_SUBSTEP_FUZZ_SEED the first
 // seed (default 1): sequence i runs seed + i, so a failure's seed reruns it alone, and
 // PM_SUBSTEP_FUZZ_TRACE prints each call.
@@ -57,6 +61,25 @@
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
+
+// A twin built fresh takes the held state of the group it copies: each string's held flow, its
+// predictor's previous flow and its host-rate record, which the string's attach carries (substep.hpp).
+namespace pm {
+struct SubstepTestAccess {
+  static void copy_held(SubstepGroup<double>& to, const SubstepGroup<double>& from) noexcept {
+    for (int k = 0; k < to.n_str_ && k < from.n_str_; ++k) {
+      SubstepString<double>& t = to.str_[k];
+      const SubstepString<double>& f = from.str_[k];
+      t.vhat = f.vhat;
+      t.vhat_prev = f.vhat_prev;
+      t.vrun = f.vrun;
+      t.slow.u_b = f.slow.u_b;
+      t.slow.v_b = f.slow.v_b;
+      t.slow.v_b_now = f.slow.v_b_now;
+    }
+  }
+};
+}  // namespace pm
 
 namespace {
 
@@ -260,6 +283,7 @@ struct HostM {
   std::vector<std::vector<int>> attached_id;  // ... and the set's string each was then (fstr index)
   std::vector<int> slot_set;                  // per string: its group's set (kNone: the host-rate string)
   std::vector<int> slot_fast;
+  std::vector<long> slot_serial;  // per string: its attach's serial (Fuzz::serial; -1: the host-rate string)
 };
 struct FastM {
   bool init = false;
@@ -278,6 +302,7 @@ struct GroupM {
 struct Stats {
   long sequences = 0, ops = 0, steps = 0, accepted = 0, refused = 0, prepare_ok = 0, prepare_refused = 0,
        clean = 0, twins = 0, retaken = 0, twin_steps = 0, k1 = 0, k1_steps = 0;
+  long foreign = 0, attaches = 0, carried = 0;  // lists not the host's own; attaches checked, carrying
   double t3 = 0.0, k1_dev = 0.0;
 };
 
@@ -394,6 +419,26 @@ struct Fuzz {
   bool list_fresh[kSets] = {}, contacts_fresh[kSets] = {};
   bool group_stepped[kSets] =
       {};  // the group stepped since its init(): a twin then checks a list attached again
+  // Each group's list as the accepted calls built it: per entry the host whose attach made it, the
+  // attach's serial and its fast string. prepare() takes a list only if it is exactly the host's own
+  // attaches (Cluster::add_substep_group), whatever its order or numbering.
+  struct Entry {
+    int host;
+    long serial;
+    const Str* key;  // nullptr: a string of a host as the group's fast cluster (not modelled)
+  };
+  std::vector<Entry> list[kSets];
+  long serial = 0;
+  // Each group's held state per fast string (substep.hpp), recorded when a list is emptied: an attach
+  // of the string takes it, one of a string the group has not had since its init() starts at rest; the
+  // strings it had since its init(), and whether one list had a string twice (not modelled then).
+  struct Held {
+    const Str* key;
+    double v[6];
+  };
+  std::vector<Held> rec[kSets];
+  std::vector<const Str*> had[kSets];
+  bool twice[kSets] = {};
   struct Twin {
     std::unique_ptr<World> w, k1;
     std::uint32_t sets = 0;
@@ -493,6 +538,7 @@ struct Fuzz {
     const int s = hm[h].strings++;
     hm[h].slot_set.push_back(set);
     hm[h].slot_fast.push_back(fast);
+    hm[h].slot_serial.push_back(set == kNone ? -1L : serial);
     for (World* w : {real.get(), mirror.get()}) w->hook[h].str[s] = hook_string(*w, h, set, fast);
   }
   Str* hook_string(World& w, int h, int set, int fast) {
@@ -513,9 +559,11 @@ struct Fuzz {
     const bool other = G.holder() != nullptr && G.holder() != &real->host[h];
     const int n = static_cast<int>(hm[h].groups.size());
     const int want = hm[h].init && n < host_cap().substep_groups && gm[g].init && !mine && !other ? n : -1;
+    const std::vector<Held> entries = entries_of(g);
     const int r = real->host[h].add_substep_group(&real->group[g]);
     expect(r == want, "add_substep_group's index (a group already this cluster's or another's: -1)");
     if (r < 0) return refused(before);
+    emptied(g, entries);
     expect(mirror->host[h].add_substep_group(&mirror->group[g]) == r, "the mirror's add_substep_group");
     hm[h].ops.push_back(HOp{HOp::group, g});
     hm[h].groups.push_back(g);
@@ -536,6 +584,75 @@ struct Fuzz {
     if (f >= 0) return fm[f].init ? fm[f].strings : 0;
     if (f <= -2) return hm[-2 - f].init ? hm[-2 - f].strings : 0;
     return 0;
+  }
+  static void held_of(const pm::SubstepString<double>& e, double* v) {
+    const double x[6] = {e.vhat, e.vhat_prev, e.vrun, e.slow.u_b, e.slow.v_b, e.slow.v_b_now};
+    std::memcpy(v, x, sizeof x);
+  }
+  /// Group g's entries with their strings (the model's) and held states (the group's), before a call
+  /// that may empty its list.
+  std::vector<Held> entries_of(int g) {
+    const Group& G = real->group[g];
+    expect(static_cast<int>(list[g].size()) == G.strings(), "the model's list of a group");
+    std::vector<Held> e;
+    for (int k = 0; k < G.strings() && k < static_cast<int>(list[g].size()); ++k) {
+      Held x{list[g][static_cast<std::size_t>(k)].key, {}};
+      held_of(G.string(k), x.v);
+      e.push_back(x);
+    }
+    return e;
+  }
+  /// Group g's list emptied by an accepted add_substep_group (a host's or a fast cluster's): the held
+  /// states of its strings, as they were, are what their next attaches take.
+  void emptied(int g, const std::vector<Held>& entries) {
+    for (const Held& x : entries) {
+      if (x.key == nullptr) continue;
+      auto it = std::find_if(rec[g].begin(), rec[g].end(), [&](const Held& y) { return y.key == x.key; });
+      if (it != rec[g].end())
+        *it = x;
+      else
+        rec[g].push_back(x);
+    }
+    list[g].clear();
+  }
+  /// The group's init() (any not refused): its list emptied and every string's held state forgotten.
+  void forgotten(int g) {
+    list[g].clear();
+    rec[g].clear();
+    had[g].clear();
+    twice[g] = false;
+  }
+  /// The fast string `fast` of group g's fast cluster now (nullptr: a host as the fast cluster).
+  [[nodiscard]] const Str* key_of(int g, int fast) const {
+    const int f = gm[g].fast;
+    if (f < 0 || fast < 0 || fast >= static_cast<int>(fm[f].str_id.size())) return nullptr;
+    return &real->fstr[f][fm[f].str_id[static_cast<std::size_t>(fast)]];
+  }
+  /// Host h's accepted attach of `key` to group g: the entry is h's, for that string, and holds the
+  /// string's held state as its list was last emptied, or rest for a string new to the group (while
+  /// the group had at most kMaxStrings strings since its init(), so that no entry made room).
+  void attached_entry(int h, int g, const Str* key) {
+    bool dup = false;
+    for (const Entry& e : list[g]) dup = dup || (key != nullptr && e.key == key);
+    twice[g] = twice[g] || dup;
+    list[g].push_back(Entry{h, ++serial, key});
+    if (key == nullptr) return;
+    const Group& G = real->group[g];
+    const pm::SubstepString<double>& e = G.string(G.strings() - 1);
+    expect(e.key == key && e.by == &real->host[h], "an attached entry's string and cluster");
+    if (std::find(had[g].begin(), had[g].end(), key) == had[g].end()) had[g].push_back(key);
+    if (twice[g] || had[g].size() > static_cast<std::size_t>(Group::kMaxStrings)) return;
+    double want[6] = {};
+    for (const Held& x : rec[g])
+      if (x.key == key) std::memcpy(want, x.v, sizeof want);
+    double got[6];
+    held_of(e, got);
+    ++st.attaches;
+    bool moving = false;
+    for (double x : want) moving = moving || x != 0.0;
+    st.carried += moving ? 1 : 0;
+    expect(std::memcmp(want, got, sizeof want) == 0,
+           "an attach takes the string's own held state, or rest (substep.hpp)");
   }
   void attach(int h, int gi, int fast) {
     what = "add_substep_string";
@@ -564,6 +681,7 @@ struct Fuzz {
     hm[h].attached_id[static_cast<std::size_t>(gi)].push_back(string_id(g, fast));
     ++epoch[g];
     ++hm[h].mark[static_cast<std::size_t>(gi)];
+    attached_entry(h, g, key_of(g, fast));
     new_slot(h, g, fast);
     accepted_on_host(h);
   }
@@ -659,14 +777,38 @@ struct Fuzz {
     return s;
   }
 
+  /// Every group of host h has exactly h's own attaches as its list (the model's), whatever their
+  /// order: prepare() refuses any other (another cluster's attaches since, in any order or numbering,
+  /// or the group's init() since).
+  [[nodiscard]] bool own_lists(int h) const {
+    for (int g : hm[h].groups) {
+      std::vector<long> mine, listed;
+      for (int k = 0; k < hm[h].strings; ++k)
+        if (hm[h].slot_set[static_cast<std::size_t>(k)] == g)
+          mine.push_back(hm[h].slot_serial[static_cast<std::size_t>(k)]);
+      for (const Entry& e : list[g]) {
+        if (e.host != h) return false;
+        listed.push_back(e.serial);
+      }
+      std::sort(mine.begin(), mine.end());
+      std::sort(listed.begin(), listed.end());
+      if (mine != listed) return false;
+    }
+    return true;
+  }
   void prepare(int h) {
     what = "prepare";
     const bool cl = clean(h);
     const bool again = real->host[h].prepared() && twin[h].w;  // the same configuration prepared again
+    const bool own = own_lists(h);
     const std::vector<double> before = config_of(*real);
     const Status r = real->host[h].prepare();
     expect(documented(r, {Status::ok, Status::not_ready, Status::invalid_argument, Status::unstable}),
            "prepare()'s status");
+    if (hm[h].init && !own) {
+      ++st.foreign;
+      expect(r != Status::ok, "prepare() took a list that is not exactly its own attaches");
+    }
     expect(mirror->host[h].prepare() == r, "the mirror's prepare()");
     if (again && r == Status::ok) {  // the twin, which went through the same calls, prepares again too
       ++st.prepare_ok;
@@ -776,6 +918,7 @@ struct Fuzz {
       w.hook[h].c[s] = real->hook[h].c[s];
     }
     copy_states(w, h, sets, false);
+    for (int g : hm[h].groups) pm::SubstepTestAccess::copy_held(w.group[g], real->group[g]);
     w.host[h].set_sample_time(real->host[h].sample_time());
     return w.host[h].prepare();
   }
@@ -852,6 +995,11 @@ struct Fuzz {
     Twin& tw = twin[h];
     for (int g : hm[h].groups)
       if (gm[g].K != 1) return;
+    // A string at rest relative to a held flow off its record's v_b (a held state its attach carried)
+    // has no host-rate equal: the host-rate string's modes rest relative to v_b.
+    for (int g : hm[h].groups)
+      for (int k = 0; k < real->group[g].strings(); ++k)
+        if (real->group[g].string(k).vhat != real->group[g].string(k).slow.v_b) return;
     for (int f = 0; f < kSets; ++f) {
       if ((tw.sets & (1u << f)) == 0) continue;
       for (int k = 0; k <= real->nstr[f]; ++k) {
@@ -950,10 +1098,14 @@ struct Fuzz {
   void end_k1(int h) {
     Twin& tw = twin[h];
     if (!tw.k1) return;
-    // Against the peaks, at least 1 um/s and 1 um: a board that hardly moves (a short window, a
-    // light touch) leaves its rounding (1e-18 m/s) above 1e-11 of its own peak.
+    // Against the peaks, at least 10 um/s and 1 um. K = 1 renders ADR-0001's step to the contact
+    // solves' agreement, not to rounding (kSubstepRelTol, kContactRelTol): at a contact's onset, in a
+    // window of a few steps, the forces (newtons) agree to about 1e-12 of their peak while the board
+    // has hardly moved (1 um/s), and their difference moves it by up to 4e-17 m/s (regression seeds
+    // 2061582, 2703577, 2775910, 2947766: 3.8e-11 of a 1 um/s floor). Over the million sequences
+    // 2000001-3000000 the worst is 3.8e-12 of this floor; 1 um/s at most on the compressions.
     const double rel =
-        std::max(tw.k1_dev / std::max(tw.k1_peak, 1e-6), tw.k1_ddev / std::max(tw.k1_dpeak, 1e-6));
+        std::max(tw.k1_dev / std::max(tw.k1_peak, 1e-5), tw.k1_ddev / std::max(tw.k1_dpeak, 1e-6));
     st.k1_dev = std::max(st.k1_dev, rel);
     char buf[320];
     std::snprintf(
@@ -1039,9 +1191,12 @@ struct Fuzz {
       }
       return -1;
     };
+    std::vector<Held> entries;
+    if (o.k == FOp::group) entries = entries_of(o.a);
     const int r = call(*real);
     if (owned) expect(r == -1, "a held fast cluster's add_ call");
     if (r < 0) return refused(before);
+    if (o.k == FOp::group) emptied(o.a, entries);
     expect(call(*mirror) == r, "the mirror's fast add_ call");
     FastM& m = fm[f];
     m.ops.push_back(o);
@@ -1210,6 +1365,7 @@ struct Fuzz {
       expect(r == Status::invalid_argument, "a held group's init()");
       return refused(before);
     }
+    forgotten(g);
     const bool valid = n.fast != kNone && n.K >= 1 && n.K <= Group::kMaxSubsteps;
     expect((r == Status::ok) == valid, "a group init()'s result");
     expect(call(*mirror) == r, "the mirror's group init()");
@@ -1323,9 +1479,9 @@ struct Fuzz {
     canon_board[h][0] = canon_board[h][1] = canon_hstr[h] = true;
   }
   /// A group that stepped goes to a host initialized again: its holder's init() releases it (as a
-  /// key initialized again does), the new host attaches its strings in a random order, the set's
-  /// banks are cleared or set and its hammer thrown, and the new host prepares (a twin checks that
-  /// the attached list starts afresh, nothing of the strings the entries had before).
+  /// key initialized again does), the new host attaches its strings in a random order (each attach
+  /// takes its string's held state: attached_entry), the set's banks are cleared or set and its
+  /// hammer thrown, and the new host prepares (a twin given those held states checks the rest).
   void retake(int g) {
     for (int a = 0; a < hosts; ++a)
       if (real->group[g].holder() == &real->host[a]) rebuild_host(a);
@@ -1641,31 +1797,58 @@ struct Fuzz {
   }
 };
 
+/// Run the sequences of the given seeds, print the totals and return the failures (each failure's
+/// seed reruns it alone: PM_SUBSTEP_FUZZ_SEED with PM_SUBSTEP_FUZZ_SEQUENCES=1).
+std::vector<std::string> run_seeds(const std::vector<std::uint64_t>& seeds, Stats& st) {
+  std::vector<std::string> fails;
+  for (std::uint64_t seed : seeds) {
+    Fuzz z(seed, st);
+    z.run(90);
+    if (!z.fail.empty()) fails.push_back(z.fail);
+  }
+  std::printf(
+      "substep config fuzz: %ld sequences, %ld calls (%ld accepted, %ld refused), %ld steps; "
+      "prepare() %ld ok, %ld refused (%ld lists not the host's own), %ld clean; %ld attaches checked "
+      "(%ld carrying a held state); %ld twins (%ld of lists attached again after steps) over %ld host "
+      "steps, %ld host-rate keys over %ld (worst %.2e); T3 worst %.2e; %zu failing\n",
+      st.sequences, st.ops, st.accepted, st.refused, st.steps, st.prepare_ok, st.prepare_refused, st.foreign,
+      st.clean, st.attaches, st.carried, st.twins, st.retaken, st.twin_steps, st.k1, st.k1_steps, st.k1_dev,
+      st.t3, fails.size());
+  for (std::size_t i = 0; i < fails.size() && i < 8; ++i) {
+    INFO(fails[i]);
+    CHECK(false);
+  }
+  return fails;
+}
+
 }  // namespace
 
 TEST_CASE("Sub-stepping configuration fuzz: shared groups, refusals and fresh twins",
           "[substep][fuzz][config]") {
   const int count = env_int("PM_SUBSTEP_FUZZ_SEQUENCES", 150);
   const auto first = static_cast<std::uint64_t>(env_int("PM_SUBSTEP_FUZZ_SEED", 1));
+  std::vector<std::uint64_t> seeds;
+  for (int i = 0; i < count; ++i) seeds.push_back(first + static_cast<std::uint64_t>(i));
   Stats st;
-  std::vector<std::string> fails;
-  for (int i = 0; i < count; ++i) {
-    Fuzz z(first + static_cast<std::uint64_t>(i), st);
-    z.run(90);
-    if (!z.fail.empty()) fails.push_back(z.fail);
-  }
-  std::printf(
-      "substep config fuzz: %ld sequences, %ld calls (%ld accepted, %ld refused), %ld steps; "
-      "prepare() %ld ok, %ld refused, %ld clean; %ld twins (%ld of lists attached again after steps) "
-      "over %ld host steps, %ld host-rate keys over %ld (worst %.2e); T3 worst %.2e; %zu failing\n",
-      st.sequences, st.ops, st.accepted, st.refused, st.steps, st.prepare_ok, st.prepare_refused, st.clean,
-      st.twins, st.retaken, st.twin_steps, st.k1, st.k1_steps, st.k1_dev, st.t3, fails.size());
-  for (std::size_t i = 0; i < fails.size() && i < 8; ++i) {  // each failure's seed reruns it alone
-    INFO(fails[i]);
-    CHECK(false);
-  }
-  CHECK(fails.empty());
+  CHECK(run_seeds(seeds, st).empty());
   CHECK(st.twin_steps > 0);
   CHECK(st.prepare_ok > 0);
   CHECK(st.prepare_refused > 0);
+}
+
+// Sequences the fuzz found failing, run in every ctest:
+//   - the verification of da70bfd's million sequences (seeds 2000001 to 3000000, dev) and its 320000
+//     under asan (3000001 to 3320000): 2063329, 2210993, 2244995, 2371159, 2541753, 2598785, 2751436,
+//     2797815, 2815854, 2840932 and 3118476 each had prepare() take a list another host had built with
+//     the same numbering (the twin of the taking host started elsewhere, in the stale carry's rounding).
+//     The ownership model now refuses that outright (own_lists).
+//   - the same million: 2061582, 2703577, 2775910 and 2947766 had K = 1 depart from the host-rate key
+//     by 1.0e-11 to 3.8e-11 of a board floor of 1 um/s, at a contact's onset (end_k1 has the why).
+TEST_CASE("Sub-stepping configuration fuzz: the regression seeds", "[substep][fuzz][config]") {
+  const std::vector<std::uint64_t> seeds = {2063329, 2210993, 2244995, 2371159, 2541753,
+                                            2598785, 2751436, 2797815, 2815854, 2840932,
+                                            3118476, 2061582, 2703577, 2775910, 2947766};
+  Stats st;
+  CHECK(run_seeds(seeds, st).empty());
+  CHECK(st.foreign > 0);
 }

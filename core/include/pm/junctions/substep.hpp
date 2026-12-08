@@ -79,11 +79,23 @@
 //     host's: their configuration calls refuse (Cluster::add_substep_group).
 //   - The string list is the one the cluster that prepares the group built: a cluster adds the group
 //     once (add_substep_group, which empties the list) and attaches each fast string once
-//     (add_substep_string); its prepare() refuses a list that is not exactly its strings (another
-//     cluster rebuilt it while the group was free, or the group's init() did). Each attach starts
-//     the string's entry afresh, as a new group's: held flow, predictor and host-rate record at
-//     rest, nothing of an earlier list's string at that entry; the prepare() that takes the group
-//     puts the records on the host and carries the held flows with them.
+//     (add_substep_string); its prepare() refuses a list that is not exactly its strings, each entry
+//     made by its own attach (SubstepString::by): another cluster rebuilt it while the group was
+//     free (in any order, its own string numbering included), or the group's init() did.
+//   - A string's held state is the string's, not its place in the list: its held flow, the
+//     predictor's previous flow and its host-rate record (vhat, vhat_prev, vrun and the slow
+//     record's u_b, v_b; the rest of an entry is prepare()'s). The group keeps it per fast string
+//     (SubstepString::key) from its init() on: an attach of a string an earlier list of the group had
+//     takes that list's entry for it, held state and all, in any order and whichever cluster attaches
+//     it; a string the group has not had since its init() starts at rest. The prepare() that takes
+//     the group puts the records on the host and carries the held flows with them (sync_boundaries),
+//     so a host built again with nothing physical changed (its init(), the same parts and strings
+//     attached in any order, prepare()) steps on as if it had not been, as a host-rate string does,
+//     whose record lives in the string. A string's own state changed meanwhile (set on its bank,
+//     or its init() again: at rest) is that state relative to its held flow, as one set while the
+//     group is held. The group's init() starts every string at rest. Of its kMaxStrings entries a
+//     string new to the group takes one no string has had, else one whose string the fast cluster
+//     no longer holds (that held state forgotten), else the list's next.
 //
 // SubstepGroup only holds data: the caller (a key assembly) builds the fast cluster, carves the
 // group from an arena with init(), registers it with Cluster::add_substep_group and attaches its
@@ -207,6 +219,11 @@ struct SubstepString {
   /// external_string_effort, on the host or the fast cluster), which every sub-step takes; read
   /// only while the group's SubstepGroup::ext_ is set.
   double ext[kMaxPorts] = {};
+  // Whose entry it is (configuration only, after every field a step reads): the cluster whose
+  // add_substep_string made it, which alone prepares a list holding it (Cluster::substep_check),
+  // and its fast string, whose held state it carries to the string's next attach (header comment).
+  const Cluster<T>* by = nullptr;
+  const CBString<T>* key = nullptr;
 };
 
 /// One contact of a group's fast cluster: its run (force per sub-step, node compressions),
@@ -241,6 +258,10 @@ struct SubstepContact {
   double c_psi[kMaxTerms] = {};
   double rate0 = 0.0;
 };
+
+/// Tests' access to a group's string entries (defined by tests only: the configuration fuzz gives a
+/// twin built fresh the held state of the group it copies).
+struct SubstepTestAccess;
 
 template <class T>
 class SubstepGroup {
@@ -278,12 +299,13 @@ class SubstepGroup {
   /// invalid_argument for a null fast cluster, K outside [1, kMaxSubsteps] or dashpot_modes
   /// outside [0, total_modes]; out_of_memory. A group a host cluster holds (from the host's
   /// prepare() until the host's init(): Cluster::add_substep_group) refuses, invalid_argument,
-  /// changing nothing: the host keeps stepping it. Any other call empties the group's string list,
-  /// and a failure leaves it not initialized (no fast cluster): a cluster that added it refuses it
-  /// then (add_substep_string -1, prepare() invalid_argument). A cluster that had attached strings
-  /// of it refuses it after any init() of the group (prepare() invalid_argument: its strings are no
-  /// longer the group's list) until its own init() and its strings attached again
-  /// (Cluster::add_substep_group).
+  /// changing nothing: the host keeps stepping it. Any other call empties the group's string list
+  /// and forgets every string's held state (the strings attached next start at rest: the header
+  /// comment), and a failure leaves it not initialized (no fast cluster): a cluster that added it
+  /// refuses it then (add_substep_string -1, prepare() invalid_argument). A cluster that had
+  /// attached strings of it refuses it after any init() of the group (prepare() invalid_argument:
+  /// its strings are no longer the group's list) until its own init() and its strings attached
+  /// again (Cluster::add_substep_group).
   Status init(Arena& arena, Cluster<T>* fast, int substeps, int total_modes, int dashpot_modes = 0) noexcept {
     if (holder_ != nullptr) return Status::invalid_argument;
     fast_ = nullptr;
@@ -367,6 +389,7 @@ class SubstepGroup {
 
  private:
   friend class Cluster<T>;
+  friend struct SubstepTestAccess;
 
   Cluster<T>* fast_ = nullptr;
   int K_ = 1;

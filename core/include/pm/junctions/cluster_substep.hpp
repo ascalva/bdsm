@@ -49,6 +49,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <utility>
 
 namespace pm {
 
@@ -211,7 +212,8 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
 }  // namespace substep_detail
 
 // prepare()'s checks of the groups, made before prepare() changes anything, so that a refusal leaves
-// every group, fast cluster and cluster as they were (only reads here). For each group:
+// every group and fast cluster as they were (only reads here; prepare() leaves the cluster
+// unprepared, as every refusal does). For each group:
 //   - initialized (its init() may have failed since it was added), once in this cluster, on a fast
 //     cluster no other group of this cluster uses, held by no other cluster, its fast cluster owned
 //     by no other host;
@@ -222,10 +224,11 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
 //     (substep_shared); the group's tables with room for its strings' modes (init()'s total_modes
 //     and dashpot_modes);
 //   - this cluster's strings of the group exactly the group's list: one slot per group string, each
-//     slot's entry the one its add_substep_string made (the entry's host index, record and fast
-//     string the slot's). A list rebuilt since this cluster attached its strings (another cluster's
-//     add_substep_group or add_substep_string while the group was free, the group's init(), this
-//     cluster's strings attached again after that) fails here.
+//     slot's entry the one its add_substep_string made (the entry made by this cluster, its host
+//     index, record and fast string the slot's). A list rebuilt since this cluster attached its
+//     strings (another cluster's add_substep_group or add_substep_string while the group was free,
+//     whatever its order and string numbering, the group's init(), this cluster's strings attached
+//     again after that) fails here.
 template <class T>
 Status Cluster<T>::substep_check() const noexcept {
   for (int gi = 0; gi < n_groups_; ++gi) {
@@ -281,8 +284,8 @@ Status Cluster<T>::substep_check() const noexcept {
       ++slots;
       if (ss.sub_str < 0 || ss.sub_str >= g.n_str_) return Status::invalid_argument;
       const SubstepString<T>& st = g.str_[ss.sub_str];
-      if (st.outer != s || ss.sbd != &st.slow || st.fast < 0 || st.fast >= f.n_strings_ ||
-          ss.s != f.strings_[static_cast<std::size_t>(st.fast)].s)
+      if (st.by != this || st.outer != s || ss.sbd != &st.slow || st.fast < 0 || st.fast >= f.n_strings_ ||
+          ss.s != st.key || ss.s != f.strings_[static_cast<std::size_t>(st.fast)].s)
         return Status::invalid_argument;
     }
     if (slots != g.n_str_) return Status::invalid_argument;
@@ -290,29 +293,72 @@ Status Cluster<T>::substep_check() const noexcept {
   return Status::ok;
 }
 
+// add_substep_string(): the entry at the end of group g's list for its fast string s, with s's held
+// state (substep.hpp): the entry an earlier list of the group had for s (since the group's init(); past
+// the list's end, where an emptied list leaves its entries), moved to the end. For a string the group
+// has not had, an entry at rest, made of one no string had, else of one whose string the fast cluster
+// no longer holds, else of the end's: the held states of the fast cluster's strings stay while there is
+// room. The entries swap whole; prepare() builds every field of an entry but the held state again.
+template <class T>
+SubstepString<T>& Cluster<T>::substep_entry(SubstepGroup<T>& g, const CBString<T>* s) noexcept {
+  constexpr int kMax = SubstepGroup<T>::kMaxStrings;
+  const Cluster<T>& f = *g.fast_;
+  const int end = g.n_str_;
+  int j = end;
+  while (j < kMax && g.str_[j].key != s) ++j;
+  if (j == kMax) {  // a string new to the group: at rest
+    int unused = -1;
+    int gone = -1;
+    for (int k = end; k < kMax; ++k) {
+      const CBString<T>* o = g.str_[k].key;
+      if (o == nullptr) {
+        if (unused < 0) unused = k;
+        continue;
+      }
+      bool held = false;  // a string of the fast cluster, which may be attached again
+      for (int i = 0; i < f.n_strings_ && !held; ++i) held = f.strings_[static_cast<std::size_t>(i)].s == o;
+      if (!held && gone < 0) gone = k;
+    }
+    j = unused >= 0 ? unused : gone >= 0 ? gone : end;
+    g.str_[j] = SubstepString<T>{};
+  }
+  if (j != end) std::swap(g.str_[j], g.str_[end]);
+  return g.str_[end];
+}
+
 // Fast bank or string i of group gi (one of the two given) stepped twice per step: an earlier part of
 // the same fast cluster (add_bank and add_string take a part twice), one of this cluster's own banks
-// or host-rate strings, or a part of an earlier group's fast cluster.
+// or host-rate strings, or a part of an earlier group's fast cluster; a string's own bank (CBString's
+// bank(), which add_bank takes as any bank) counts as the string, so a fast string whose bank is a
+// bank of the host, of its own fast cluster or of another group's, and a fast bank that is a string's,
+// are refused too (the verification of da70bfd, its probe h14: a fast string's bank added as a host
+// bank was taken, and the board diverged).
 template <class T>
 bool Cluster<T>::substep_shared(int gi, int i, const ModalBank<T>* bank,
                                 const CBString<T>* str) const noexcept {
   const Cluster<T>& f = *groups_[static_cast<std::size_t>(gi)]->fast_;
+  const ModalBank<T>* const own = str != nullptr ? &str->bank_ : bank;  // the modes it steps
   for (int k = 0; k < i; ++k)
     if ((bank != nullptr && f.banks_[static_cast<std::size_t>(k)] == bank) ||
         (str != nullptr && f.strings_[static_cast<std::size_t>(k)].s == str))
       return true;
+  if (bank != nullptr)
+    for (int s = 0; s < f.n_strings_; ++s)
+      if (&f.strings_[static_cast<std::size_t>(s)].s->bank_ == bank) return true;
   for (int b = 0; b < n_banks_; ++b)
-    if (banks_[static_cast<std::size_t>(b)] == bank) return true;
+    if (banks_[static_cast<std::size_t>(b)] == own) return true;
   for (int s = 0; s < n_strings_; ++s) {
     const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
-    if (ss.sub < 0 && ss.s == str) return true;
+    if (ss.sub < 0 && (ss.s == str || &ss.s->bank_ == own)) return true;
   }
   for (int gj = 0; gj < gi; ++gj) {
     const Cluster<T>& o = *groups_[static_cast<std::size_t>(gj)]->fast_;
     for (int b = 0; b < o.n_banks_; ++b)
-      if (o.banks_[static_cast<std::size_t>(b)] == bank) return true;
-    for (int s = 0; s < o.n_strings_; ++s)
-      if (o.strings_[static_cast<std::size_t>(s)].s == str) return true;
+      if (o.banks_[static_cast<std::size_t>(b)] == own) return true;
+    for (int s = 0; s < o.n_strings_; ++s) {
+      const CBString<T>* os = o.strings_[static_cast<std::size_t>(s)].s;
+      if (os == str || &os->bank_ == own) return true;
+    }
   }
   return false;
 }

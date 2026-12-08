@@ -470,11 +470,17 @@ class Cluster {
   /// initialized), so a cluster that attached its strings before may hold a list that is no longer
   /// the group's. prepare() checks every group before it changes anything, and refuses
   /// (invalid_argument; not_ready for a fast bank or string that is not initialized) with every
-  /// group, fast cluster and cluster as they were: a group not initialized; a group on a fast
-  /// cluster another group of this cluster uses; and this cluster's strings of a group that are not
-  /// exactly the group's list, one slot per group string, each the entry its add_substep_string
-  /// made (a list another cluster or the group's init() rebuilt since; then init() this cluster,
-  /// or add the group to another, and attach the strings again). g,
+  /// group and fast cluster as they were (and this cluster unprepared, as any refused prepare()
+  /// leaves it): a group not initialized; a group on a fast cluster another group of this cluster
+  /// uses; and this cluster's strings of a group that are not exactly the group's list, one slot per
+  /// group string, each the entry its own add_substep_string made (SubstepString::by: a list another
+  /// cluster rebuilt since, in any order, or the group's init() did; then init() this cluster, or
+  /// add the group to another, and attach the strings again). Past the checks, the fast cluster's own
+  /// prepare() may still refuse (its status returned; the group given back to the client, the fast
+  /// cluster unprepared with its string runs off), or a Z^(K) not positive and finite (unstable; the
+  /// group held). A string's held state (its held flow and host-rate record) is the string's
+  /// (substep.hpp): a string attached again takes its own, in any order, and the prepare() that
+  /// takes the group steps on from it, as from a host-rate string's record. g,
   /// its fast cluster and their components must outlive this cluster's use of them: its steps,
   /// prepare() and its init(), which releases the groups it holds through the groups' own memory (a
   /// list there, SubstepGroup::next_held_), reading nothing of its previous arena.
@@ -497,8 +503,12 @@ class Cluster {
   /// fast cluster must be attached once, host_bank >= 0. Its modes are held relative to its held
   /// flow (the fast string's own boundary record's v_b; substep.hpp): a state set on its bank
   /// directly is that state at the next step, with no sync_boundaries() (which carries the held
-  /// flow with the host). The group's entry for it starts afresh, as a new group's (substep.hpp):
-  /// its held flow and host-rate record at rest, nothing of an earlier list's string at that entry.
+  /// flow with the host). The string's held state (held flow, predictor and host-rate record) is
+  /// the string's (substep.hpp): attached again (after another cluster's or this cluster's
+  /// add_substep_group emptied the list), it takes the entry the group had for it, whatever its
+  /// place in the list was and whichever cluster attached it then, so that a host built again steps
+  /// on from it; a string the group has not had since its init() starts at rest. The entry is this
+  /// cluster's (SubstepString::by): only this cluster's prepare() takes a list holding it.
   /// Returns this cluster's string index of it, or -1 (full, a bad index or argument, the group not
   /// initialized (its init() failed since this cluster added it) or held by another cluster, or the
   /// group holds kMaxStrings strings), changing nothing.
@@ -515,11 +525,14 @@ class Cluster {
     if (host_port < 0 || host_port >= banks_[static_cast<std::size_t>(host_bank)]->ports()) return -1;
     for (int k = 0; k < g.n_str_; ++k)
       if (g.str_[k].fast == fast_string) return -1;
-    SubstepString<T>& st = g.str_[g.n_str_++];
-    st = SubstepString<T>{};  // no step state of the string an earlier list had here
+    CBString<T>* const s = f.strings_[static_cast<std::size_t>(fast_string)].s;
+    SubstepString<T>& st = substep_entry(g, s);  // the string's own entry (its held state), at the list's end
+    ++g.n_str_;
+    st.by = this;
+    st.key = s;
     st.fast = fast_string;
     st.outer = n_strings_;
-    StringSlot ss{f.strings_[static_cast<std::size_t>(fast_string)].s, host_bank, host_port, weight, -1};
+    StringSlot ss{s, host_bank, host_port, weight, -1};
     ss.sub = group;
     ss.sub_str = g.n_str_ - 1;
     ss.sbd = &st.slow;
@@ -573,10 +586,11 @@ class Cluster {
   /// Status::invalid_argument and changes nothing, prepared() included: the host cluster's
   /// prepare() prepares it (add_substep_group). A host cluster's prepare() first checks its
   /// sub-stepped groups, before it changes anything (substep_check): invalid_argument, with every
-  /// group, fast cluster and cluster as they were, for a group not initialized, held by another
-  /// cluster or on a fast cluster another host cluster holds or another of its groups uses, a fast
-  /// cluster add_substep_group does not describe, or a string list of a group that is not exactly
-  /// the group's (add_substep_group); not_ready for a fast bank or string not initialized().
+  /// group and fast cluster as they were (the cluster unprepared, as after every refusal), for a
+  /// group not initialized, held by another cluster or on a fast cluster another host cluster holds
+  /// or another of its groups uses, a fast cluster add_substep_group does not describe, or a string
+  /// list of a group that is not exactly the group's, each entry made by this cluster's own attach
+  /// (add_substep_group); not_ready for a fast bank or string not initialized().
   ///
   /// Sleep rule (ADR-0001 section 8): a bank may sleep only if it hosts no string and
   /// has no rigid-junction port; Craig-Bampton string banks never sleep. prepare()
@@ -3605,6 +3619,7 @@ class Cluster {
     g.holder_ = nullptr;
   }
   [[nodiscard]] Status substep_check() const noexcept;
+  SubstepString<T>& substep_entry(SubstepGroup<T>& g, const CBString<T>* s) noexcept;
   [[nodiscard]] bool substep_shared(int gi, int i, const ModalBank<T>* bank,
                                     const CBString<T>* str) const noexcept;
   Status substep_prepare() noexcept;
