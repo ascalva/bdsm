@@ -77,6 +77,128 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### A6 and the dampers on sub-stepped keys, verification fixes, round 8: a list holds a string once, and no attach takes a held string's entry — branch `m3/substep`, waiting for review
+
+The eighth verification, of b6956ca and 74ae2c4, confirmed two defects in add_substep_string's
+choice of an entry. Each accepted an attach that no prepare() could take, and each left a stale or
+lost held state that a later, valid list then stepped from: (E1) an attach of a string the list
+already held under another fast index (a fast cluster holding the string twice, or numbered anew
+by its init()) was accepted, and its fresh copy, left past the list's end beside the string's own
+entry, could be taken by the string's next attach (probe h23: a host built again took a valid list
+and its board departed from a twin's by 9.7e-7 to 7.6e-6 of its peak, the strings by 2.4e-6 to
+5.9e-5; at K = 1 the identity with the host-rate key broke by 1.1e-6); (E2) an attach of a string
+new to the group, when every entry past the list's end was a string's the fast cluster still held,
+overwrote the end's entry and lost that string's held state for good (h24: 9.9e-7 to 3.9e-6 of
+the board's peak, the strings 2.4e-6 to 4.6e-6). The fuzz's held-state model had skipped exactly
+these two classes; without that exemption 1,575 of 1,000,000 sequences failed, every one of them
+one of the two. This round fixes both as proposed and makes the fuzz check every sequence. No
+protected contract changes: the port and junction contract, the mode discretization, the contact
+laws and the plugin targets are untouched; no dependency. The step is untouched (configuration
+code only), so in-contract output is bit for bit 74ae2c4's (Level 0 below): no new renders. The
+work is e6a1d6b (the fixes, the tests, the fuzz, the documentation) and this entry.
+
+- **E1: a list holds a string once** (add_substep_string, substep.hpp). An attach of a fast string
+  the list holds already, under any index (SubstepString::key, the CBString), is refused (-1,
+  changing nothing), as one of a fast index the list holds was before. A list holding a string twice
+  was never prepared (substep_shared refuses a fast cluster that holds a string twice, substep_check
+  a renumbered entry), so nothing valid is lost, and each string now has one entry: the lookup past
+  the list's end is unambiguous. New test `an attach of a string the list holds under another index
+  is refused` (h23; C6, unison 1, K = 1, 2 and 4, damped and not, the fast cluster holding v twice
+  or numbered anew after the first attach, v and h attached again in either order: 24
+  configurations): the attach is refused and changes no entry, prepare() refuses, and after the
+  board's init() and a valid list each entry holds its own string's held state bit for bit; the
+  board steps 2000 bit for bit as a twin's that made the same calls but that attach, and as an
+  untouched twin's to 8.5e-16 of its peak (tested at 1e-14; undamped and at K = 1 bit for bit), the
+  strings' modal velocities to 7.6e-14 (1e-12; damped at K = 4, the rounding of the prepare() that
+  builds the fast side's tables again), T3 2.9e-16 at worst. Against 74ae2c4's core all 24 fail (96
+  assertions): the attach returned 1, and with h attached first v took the copy and the board
+  differed from the twin's at all 2000 steps. `prepare() refuses a fast part stepped twice`, case 0:
+  the attach of the string's second index now expects -1 (its prepare() still refuses).
+- **E2: no attach takes the entry of a string the fast cluster holds** (substep_entry, substep.hpp).
+  A string new to the group takes an entry no string had, else one whose string the fast cluster no
+  longer holds (that held state forgotten, as documented), else the attach is refused: the list
+  would need those strings and the new one, more than kMaxStrings entries, so it can never be
+  prepared. substep_entry returns nullptr there before it changes anything. New test `an attach that
+  needs the entry of a string the fast cluster holds is refused` (h24; the fast cluster built again
+  with v, h and five strings of no rig, W1 .. W4 attached, then W5: 12 configurations): W5's
+  attach is refused, changing nothing, and the rest as in E1's test, with the same numbers. Against
+  74ae2c4's core all 12 fail (60 assertions): W5's attach took v's entry, and v stepped from rest.
+  The verification's probes h23 and h24, built against this tree, give X = Y bit for bit in all 144
+  of their configurations (C4, C5, C6 and C7, K = 1, 2 and 4, damped and not, both orders, every
+  route), Y within 3.8e-15 of Z.
+- **The fuzz checks every sequence** (tests/cpp/test_substep_fuzz.cpp). The held-state model has no
+  exemption now (it skipped a group once a list had held a string twice or the group had had more
+  than kMaxStrings strings). A model of the strings each group keeps an entry for predicts both
+  refusals and names the string whose held state an attach forgets; after every accepted attach the
+  group's entries must be exactly those strings, each once. A host as a group's fast cluster is
+  modelled too (its slots' strings; before, its attaches were not checked). New case `fast
+  clusters numbered anew` (100 sequences per ctest): each fast cluster's strings are added in a
+  random order at three of ten builds, which the verification added to its copy. The regression
+  seeds gain the verification's sequences: 71271166 and 71064138 (E1, a fast cluster holding a
+  string twice), 71000116, 71000119 and 71000634 (E2), and with fast clusters numbered anew 73054073
+  and 73070571 (E1); on 74ae2c4's core each fails at its attach (calls 81, 77, 37, 66, 90, 79, 83).
+- **Mutants** (each half of the fix undone alone, on an export of this tree; the two contract cases
+  and the three fuzz cases): no key check (E1 back) fails the h23 case (96 assertions), 3 of its 4
+  regression seeds, and 6 of the 150 stock and 6 of the 100 renumbered sequences; the end's entry
+  taken again (E2 back) fails the h24 case (60), its 3 regression seeds, and 8 and 4 sequences.
+- **Tests**: ctest dev 439/439 (436, the 2 contract cases and the renumbered fuzz case); the double
+  preset 437/437; `UV_OFFLINE=1 uv run pytest -q` 542 passed, 2 skipped. test_substep_contract
+  128,317 assertions in 34 cases; test_substep, test_substep_dampers and test_substep_review
+  unchanged and passing. Level 0: the digests of 176 StringKey configurations (undamped and damped,
+  K = 0, 1, 2, 4), 18 chord configurations and the chord initialized again are bit for bit
+  74ae2c4's, and the verification's earlier probes h12, h13, h21, h22 and h25 (34 runs) print the
+  same on 74ae2c4's core and this one. The pinned clang-format (23.1.5) is clean; the dev, double
+  and asan builds have no warning, nor g++-16's with -Werror (the substep tests, which pass).
+- **Fuzz**: dev, 2,000,000 sequences (seeds 100,000,001-102,000,000, 10 processes): 238.6 million
+  configuration calls accepted and 54.6 million refused, prepare() 15.1 million times taken and 10.6
+  million refused (5.09 million lists not the host's own, every one refused), 36.4 million attaches
+  checked (2.72 million carrying a held state; 502,681 refused as the list held the string, 113,729
+  for want of room; 20,184 held states forgotten for room, each one checked), 6.43 million twins
+  (500,149 of lists attached again after steps) over 187 million host steps, 5.26 million host-rate
+  keys over 148 million (worst 9.0e-12), T3 at most 3.1e-13, no failure.
+  With the fast clusters numbered anew, 500,000 sequences (seeds 110,000,001-110,500,000): 59.8
+  million calls accepted and 13.6 million refused, prepare() 3.73 million times taken and 2.69
+  million refused (1.29 million not the host's own), 9.12 million attaches checked (643,500
+  carrying; 129,302 and 28,654 refused; 4,971 forgotten), 1.59 million twins over 46.3 million host
+  steps, 1.31 million host-rate keys (worst 2.6e-12), T3 at most 2.6e-13, no failure.
+  Under asan (address and undefined; Apple clang 21, the preset's Debug build, as Homebrew's LLVM is
+  not installed here), 200,000 sequences (seeds 120,000,001-120,200,000) and 100,000 with the fast
+  clusters numbered anew (130,000,001-130,100,000), 10 processes: 35.8 million calls accepted and
+  8.19 million refused, prepare() 2.26 million times taken and 1.60 million refused (767,426 not the
+  host's own), 5.46 million attaches checked (403,120 carrying; 76,391 and 16,851 refused; 2,932
+  forgotten), 962,199 twins over 27.9 million host steps, 788,438 host-rate keys (worst 3.4e-12), T3
+  at most 1.9e-13, no failure and no sanitizer report; the five substep test binaries pass under it
+  too. The fuzz-full test (20,000 sequences of each case, release) passes.
+- **Benchmarks** (release, Apple clang 21, M2 Pro; 74ae2c4 -> this change, both built alike; 5
+  interleaved rounds, 0.2 s per benchmark; min / median). The step's code is unchanged; only
+  add_substep_string and substep_entry change. BM_SubsteppedKey idle, ns per 48 samples: host rate
+  16144/16513 -> 16236/16673, K = 1 18306/18942 -> 18299/19071, K = 2 18272/18703 -> 18330/18487,
+  K = 4 18378/18963 -> 18329/19021, K = 8 18317/19060 -> 18573/19046; its strike window (min): host
+  rate 110203 -> 110153, K = 2 238551 -> 237191, K = 4 367680 -> 367784, K = 8 524773 -> 531797.
+  BM_TopChordFF, 1, 3, 5, 10 keys (min, us per block): 248, 405, 615, 1486 -> 248, 405, 615, 1491.
+  BM_DampedSubsteppedKey at K = 2, dampers down (G2, C4, C6, F6; min, ns): 89712, 49967, 26027,
+  25264 -> 89917, 50511, 25989, 25332. Over the 46 benchmarks the minimums move -2.3% to +1.4%
+  (geometric mean -0.15%).
+- **Plausible items, not taken** (for your decision): (1) the fuzz's K = 1 check reached 8.79e-12
+  of its 10 um/s floor in the verification's 4 million sequences (9.0e-12 in this round's runs),
+  against its 1e-11 tolerance, and the worst grows with the count; (2) another cluster may take a
+  held group's fast string as a host-rate string (h26: both step it, T3 4.7e-6), the general
+  part-sharing question left open since round 6; (3) the held state lives in the group, not the
+  string: a ringing string moved to another group on its fast cluster, or attached after the
+  group's init(), starts at rest relative to that group's held flow (h25); (4) the documented
+  forgetting of a held state when a new string needs room while the fast cluster lacks the old one;
+  (5) the keys are CBString addresses, which a string built at a destroyed one's address inherits.
+- Your open decisions are unchanged: the Level 1 frame of a direct state change, and sync rounding;
+  from round 6, a cluster taking one bank or string twice, and a client's step() of a held fast
+  cluster.
+
+Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`; the same with
+the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[list]"`;
+`build/dev/tests/cpp/test_substep_fuzz "*regression seeds"`; `PM_SUBSTEP_FUZZ_SEQUENCES=20000
+build/asan/tests/cpp/test_substep_fuzz` (a failure prints its seed; `PM_SUBSTEP_FUZZ_SEED=<seed>
+PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it, in the case `*numbered anew` for a
+renumbered sequence).
+
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 7: an entry knows its cluster, a string keeps its held state — branch `m3/substep`, waiting for review
 
 The seventh verification, of 5d99371 and da70bfd, confirmed two defects in the entries of a shared
