@@ -66,7 +66,8 @@
 //     setters; its step functions and the group's own maps change no count).
 //   - sync_boundaries() puts each slow record on its host and moves the held flow by the record's
 //     change of v_b, carrying the modes with the boundary as a host-rate string's are; a call with
-//     nothing changed changes nothing.
+//     nothing changed changes nothing. Only the group's holder (holder_) moves them: another
+//     cluster's call leaves the group alone.
 //   - A known effort (external_string_effort on the host or the fast cluster, external_bank_effort
 //     on the fast cluster's rigid bodies) acts in every sub-step of the next host step: the group
 //     runs its fast side then (the idle map takes no effort), its psi_i e_i enter the slow
@@ -398,7 +399,8 @@ class SubstepGroup {
   std::uint64_t commits_ = 0;
   int max_runs_ = 0;
   // The host cluster that holds the group, from its prepare() until its init(): init() refuses
-  // meanwhile, and so do another cluster's add_substep_group and add_substep_string. The groups a
+  // meanwhile, and so do another cluster's add_substep_group and add_substep_string; only the
+  // holder's sync_boundaries() moves the group's records and held flows. The groups a
   // cluster holds form a list through next_held_, in the groups' own memory, so that its init()
   // finds them without reading the arena of its previous init (Cluster::release_groups).
   const Cluster<T>* holder_ = nullptr;

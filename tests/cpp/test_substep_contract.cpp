@@ -14,8 +14,10 @@
 //   - A group's fast cluster takes no configuration call while its host holds it (every add_ call,
 //     set_string_runs, set_spring_damper, init(), the group's init()); the host's init() releases it,
 //     and a former fast cluster runs on its own as a fresh cluster does. Another cluster's
-//     add_substep_group, add_substep_string and prepare() refuse a held group, and a host's init()
-//     leaves alone a group its failed prepare() gave back and another cluster took. A key
+//     add_substep_group, add_substep_string and prepare() refuse a held group, its
+//     sync_boundaries() leaves alone a group it does not hold (held by another, or free and
+//     initialized again), a host's init() leaves alone a group its failed prepare() gave back and
+//     another cluster took, and releases every group it holds after two failed prepare() calls. A key
 //     initialized again (StringKey, KeyChord, BridgeKey) after its first arena was freed, zeroed or
 //     reset renders as a fresh key: the host's init() reads nothing of its previous arena.
 //   - A commit whose hook retunes a sub-stepped string (its modes and K_bb, M_bb alone, a port's psi
@@ -72,10 +74,13 @@ struct Shape {
   double felt = 0.0;        ///< the felt's position (0: the table's)
   bool free_board = false;  ///< a heavy free board (1e9 kg, no spring, no loss) instead of the key's
   bool spare = false;       ///< the fast cluster with room for one more of each part, the host for one
-                            ///< more group (refusal tests)
+                            ///< more group and one more string (refusal tests)
   /// A cluster that adds the group (as its group 0) before the rig's host does (double rigs): the
   /// tests of a second host.
   pm::Cluster<double>* pre_host = nullptr;
+  /// With pre_host: it also attaches the fast cluster's string 0 (its string 0, on its bank 0's port
+  /// 0) while the group is free, before the rig's host adds the group and rebuilds its string list.
+  bool pre_string = false;
 };
 
 /// StringKey's key built from the Cluster API with every part at hand (the tests set states, give
@@ -122,7 +127,7 @@ struct Rig {
     for (int k = 0; k < ns; ++k) total += pm::string_mode_count(polar(k), kFs);
     typename pm::Cluster<T>::Capacity hc;
     hc.banks = K > 0 ? 1 : 2;
-    hc.strings = ns;
+    hc.strings = ns + (K > 0 && s.spare ? 1 : 0);
     hc.ports = K > 0 ? 0 : 1 + ns;
     hc.junctions = 0;
     hc.contacts = K > 0 ? 0 : s.unison;
@@ -169,9 +174,7 @@ struct Rig {
     }
     pm::Cluster<T>& c = cc();
     const int ph = hammer_on ? c.bank_port(c.add_bank(&hammer), 0) : -1;
-    if constexpr (std::is_same_v<T, double>)
-      if (K > 0 && s.pre_host != nullptr) REQUIRE(s.pre_host->add_substep_group(&group) == 0);
-    const int gi = K > 0 ? host.add_substep_group(&group) : -1;
+    int gi = -1;
     const double wh = std::sqrt(spec.horizontal_admittance_factor);
     const double theta = pm::hammer_tilt_rad(spec.hammer.horizontal_fraction);
     for (int i = 0; i < s.unison; ++i) {
@@ -180,6 +183,7 @@ struct Rig {
       if (K > 0) {
         sv = fast.add_string(&str[2 * i]);
         sh2 = fast.add_string(&str[2 * i + 1]);
+        if (i == 0) gi = add_group(s);  // after the fast cluster's first strings (pre_string)
         outer[2 * i] = host.add_substep_string(gi, sv, 0, 0, 1.0);
         outer[2 * i + 1] = host.add_substep_string(gi, sh2, 0, 0, wh);
       } else {
@@ -207,6 +211,15 @@ struct Rig {
 
   [[nodiscard]] pm::StringPhysics polar(int k) const {
     return pm::StringKey<T>::polarized(spec, k / 2, k % 2);
+  }
+  /// The group added to the host (its index there), after the pre_host's calls (Shape::pre_host).
+  int add_group(const Shape& s) {
+    if constexpr (std::is_same_v<T, double>)
+      if (s.pre_host != nullptr) {
+        REQUIRE(s.pre_host->add_substep_group(&group) == 0);
+        if (s.pre_string) REQUIRE(s.pre_host->add_substep_string(0, 0, 0, 0) == 0);
+      }
+    return host.add_substep_group(&group);
   }
   [[nodiscard]] typename pm::Cluster<T>::Capacity fast_capacity() const {
     const int x = sh.spare ? 1 : 0;
@@ -974,21 +987,25 @@ TEST_CASE("Sub-stepping contract: the host's init() releases its fast cluster, w
 }
 
 // A group held by one host cluster refuses another cluster's add_substep_group and
-// add_substep_string (-1, changing nothing), and the other cluster's prepare() refuses its fast
-// cluster (invalid_argument). The other cluster added the group (its group 0) before the rig's host
-// took it, and makes each call at step 93, in contact; the holder runs on bit for bit as a twin, with
-// T3 (G2 and F6, damped and not). Then the holder adds the group again (its own call: the group's
-// string list emptied, the holder unprepared), and the other cluster's add_substep_string still
-// refuses the group, which keeps no string. Before, the other cluster's add_substep_group took the
-// held group (its string list emptied while the holder kept stepping it) and add_substep_string
-// rewrote its first string; only prepare() refused.
+// add_substep_string (-1, changing nothing), the other cluster's prepare() refuses its fast cluster
+// (invalid_argument), and the other cluster's sync_boundaries() leaves it alone. The other cluster
+// added the group (its group 0) and attached its first string (on the other cluster's own bank, at
+// rest) while the group was free, before the rig's host took it and rebuilt its string list; it makes
+// each call at step 93, in contact; the holder runs on bit for bit as a twin, with T3 (G2 and F6,
+// damped and not). Then the holder adds the group again (its own call: the group's string list
+// emptied, the holder unprepared): the other cluster's add_substep_string still refuses the group,
+// which keeps no string, and the holder's own attaches a string. Before, the other cluster's
+// add_substep_group took the held group (its string list emptied while the holder kept stepping it)
+// and add_substep_string rewrote its first string; only prepare() refused. And before, the other
+// cluster's sync_boundaries() put the holder's first string's record on the other cluster's bank and
+// moved its held flow with it: every later step differed.
 TEST_CASE("Sub-stepping contract: a held group refuses another cluster's calls",
           "[substep][contract][owned]") {
   for (const bool damped : {true, false}) {
     for (const int note : {43, 89}) {
       typename pm::Cluster<double>::Capacity cap;
       cap.banks = 1;
-      cap.strings = 2;  // room for both add_substep_string calls
+      cap.strings = 2;  // the string attached while the group was free, and room for the refused calls
       cap.ports = 0;
       cap.junctions = 0;
       cap.contacts = 0;
@@ -1013,6 +1030,7 @@ TEST_CASE("Sub-stepping contract: a held group refuses another cluster's calls",
       s.spare = true;
       const Shape s0 = s;
       s.pre_host = &other;
+      s.pre_string = true;
       auto x = make_rig<double>(s);
       auto y = make_rig<double>(s0);
       int group_call = 0;
@@ -1029,6 +1047,7 @@ TEST_CASE("Sub-stepping contract: a held group refuses another cluster's calls",
           group_call = other.add_substep_group(&x->group);
           string_call = other.add_substep_string(0, 0, 0, 0);
           prepared = other.prepare();
+          other.sync_boundaries();
           CHECK(x->host.prepared());
           CHECK(x->fast.owned_by_host());
         }
@@ -1049,11 +1068,14 @@ TEST_CASE("Sub-stepping contract: a held group refuses another cluster's calls",
       CHECK(x->group.strings() == x->strings());
       CHECK(differ == 0);
       CHECK(balance < 1e-11);
-      // The holder's own call, then the other cluster's on the emptied group.
+      // The holder's own call, then the other cluster's on the emptied group, then the holder's own
+      // (the rig's host has room for one more string: Shape::spare).
       REQUIRE(x->host.add_substep_group(&x->group) == 1);
       CHECK(x->group.strings() == 0);
       CHECK(other.add_substep_string(0, 0, 0, 0) == -1);
       CHECK(x->group.strings() == 0);
+      CHECK(x->host.add_substep_string(1, 0, 0, 0) == x->strings());
+      CHECK(x->group.strings() == 1);
     }
   }
 }
@@ -1124,6 +1146,144 @@ TEST_CASE("Sub-stepping contract: a host's init() leaves alone a group it no lon
     CHECK(x->group.active_steps() > 20);
     CHECK(other.prepared());
   }
+}
+
+namespace {
+
+/// A host cluster's capacity for `strings` sub-stepped strings in `groups` groups on one bank.
+pm::Cluster<double>::Capacity substep_host_capacity(int strings, int groups) {
+  pm::Cluster<double>::Capacity cap;
+  cap.banks = 1;
+  cap.strings = strings;
+  cap.ports = 0;
+  cap.junctions = 0;
+  cap.contacts = 0;
+  cap.terms = 0;
+  cap.host_ports = 1;
+  cap.substep_groups = groups;
+  return cap;
+}
+
+}  // namespace
+
+// sync_boundaries() moves the records of the groups this cluster holds, and no other's. A cluster
+// that added a group and attached a string while the group was free keeps the string's slot when the
+// group changes hands; here the rig's host's init() released the group, which is then initialized
+// again (its string list cleared), and the cluster's bank moves before its sync_boundaries(): the
+// group's records stay as its init() left them, and the cluster's prepare() refuses the group. The
+// prepare() that takes a group puts its strings' records on the host itself. Before, the sync moved
+// the cleared first record and its held flow, and carried the fast string at index -1 (out of the
+// fast cluster's range).
+TEST_CASE("Sub-stepping contract: sync_boundaries() leaves alone a group this cluster does not hold",
+          "[substep][contract][owned]") {
+  Shape s;
+  s.note = 89;
+  s.dp = -1;
+  auto x = make_rig<double>(s);
+  int total = 0;
+  for (int k = 0; k < x->strings(); ++k) total += pm::string_mode_count(x->polar(k), kFs);
+  const pm::Cluster<double>::Capacity cap = substep_host_capacity(1, 1);
+  pm::HeapArena ab(pm::ModalBank<double>::required_bytes(1, 1) +
+                   2 * pm::Cluster<double>::required_bytes(cap) +
+                   pm::SubstepGroup<double>::required_bytes(total, s.K) + 8 * pm::Arena::kAlign);
+  REQUIRE(x->host.init(ab, cap, kFs) == pm::Status::ok);  // releases the group and the fast cluster
+  CHECK_FALSE(x->fast.owned_by_host());
+  pm::ModalBank<double> bank;
+  REQUIRE(bank.init(ab, 1, 1, kFs) == pm::Status::ok);
+  pm::ModeCoeffs bc;
+  REQUIRE(pm::design_physical_mode(1.0, 1.0, 1e6, kFs, bc) == pm::Status::ok);
+  bank.set_mode(0, bc);
+  bank.set_weight(0, 0, 1.0);
+  bank.prepare();
+  pm::Cluster<double> other;
+  REQUIRE(other.init(ab, cap, kFs) == pm::Status::ok);
+  REQUIRE(other.add_bank(&bank) == 0);
+  REQUIRE(other.add_substep_group(&x->group) == 0);
+  REQUIRE(other.add_substep_string(0, 0, 0, 0) == 0);
+  REQUIRE(x->group.init(ab, &x->fast, s.K, total) == pm::Status::ok);
+  bank.set_state(0, 1e-6, 0.1);
+  other.sync_boundaries();
+  const pm::SubstepString<double>& st = x->group.string(0);
+  INFO("first record after the sync: fast " << st.fast << ", u_b " << st.slow.u_b << ", v_b " << st.slow.v_b
+                                            << ", held flow " << st.vhat);
+  CHECK(x->group.strings() == 0);
+  CHECK(st.fast == -1);
+  CHECK(st.slow.u_b == 0.0);
+  CHECK(st.slow.v_b == 0.0);
+  CHECK(st.vhat == 0.0);
+  CHECK(other.prepare() == pm::Status::invalid_argument);
+}
+
+// A host's init() releases every group it holds, also after prepare() failed partway twice in a row:
+// the first failure leaves the held list out of index order, and the second takes a group from the
+// list's head with another behind it. One cluster holds three rigs' groups (their hosts' init()
+// released them; the strings on the first rig's board); the middle rig's fast string 0 made unstable
+// (K_bb < 0: its fast cluster's prepare() refuses it), the cluster's prepare() fails twice, and with
+// the string restored its init() releases the three groups and their fast clusters, which another
+// cluster then takes and steps, struck, with T3 (C7, E7 and G#7, K = 2, one unison string each).
+TEST_CASE("Sub-stepping contract: a host's init() releases every group after failed prepare() calls",
+          "[substep][contract][owned]") {
+  std::unique_ptr<Rig<double>> x[3];
+  const int notes[3] = {100, 104, 108};
+  for (int r = 0; r < 3; ++r) {
+    Shape s;
+    s.note = notes[r];
+    s.unison = 1;
+    s.dp = -1;
+    x[r] = make_rig<double>(s);
+  }
+  const int ns = x[0]->strings();
+  const pm::Cluster<double>::Capacity cap = substep_host_capacity(3 * ns, 3);
+  pm::HeapArena ab(6 * pm::Cluster<double>::required_bytes(cap) + 16 * pm::Arena::kAlign);
+  for (auto& r : x) REQUIRE(r->host.init(ab, cap, kFs) == pm::Status::ok);
+  const double wh = std::sqrt(x[0]->spec.horizontal_admittance_factor);
+  auto attach = [&](pm::Cluster<double>& c) {
+    REQUIRE(c.init(ab, cap, kFs) == pm::Status::ok);
+    REQUIRE(c.add_bank(&x[0]->board) == 0);
+    for (int r = 0; r < 3; ++r) {
+      REQUIRE(c.add_substep_group(&x[r]->group) == r);
+      for (int k = 0; k < ns; ++k)
+        REQUIRE(c.add_substep_string(r, k, 0, 0, k % 2 == 0 ? 1.0 : wh) == ns * r + k);
+    }
+  };
+  pm::Cluster<double> host;
+  attach(host);
+  REQUIRE(host.prepare() == pm::Status::ok);
+  pm::CBString<double>& str = x[1]->str[0];
+  const double k_bb = str.boundary_stiffness();
+  str.set_boundary(str.boundary_mass(), -1.0);
+  CHECK(host.prepare() == pm::Status::unstable);
+  CHECK(host.prepare() == pm::Status::unstable);
+  str.set_boundary(str.boundary_mass(), k_bb);
+  CHECK(x[0]->fast.owned_by_host());
+  CHECK_FALSE(x[1]->fast.owned_by_host());
+  CHECK(x[2]->fast.owned_by_host());
+  REQUIRE(host.init(ab, cap, kFs) == pm::Status::ok);
+  for (int r = 0; r < 3; ++r) {
+    INFO("rig " << r);
+    CHECK_FALSE(x[r]->fast.owned_by_host());
+  }
+  pm::Cluster<double> next;
+  attach(next);
+  REQUIRE(next.prepare() == pm::Status::ok);
+  double balance = 0.0;
+  double prev_gross = 0.0;
+  for (int n = 0; n < 400; ++n) {
+    if (n == 90)
+      for (auto& r : x) r->strike(4.0);
+    const double e0 = next.energy();
+    next.step<true>();
+    const double e1 = next.energy();
+    const pm::ClusterAudit& au = next.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+    const double den =
+        std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+    prev_gross = au.gross_work;
+    balance = std::max(balance, std::fabs(err) / den);
+  }
+  INFO("balance " << balance);
+  CHECK(balance < 1e-11);
+  for (auto& r : x) CHECK(r->group.active_steps() > 0);
 }
 
 // ------------------------------------------------------------------ a key initialized again

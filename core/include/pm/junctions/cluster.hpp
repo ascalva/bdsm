@@ -456,7 +456,9 @@ class Cluster {
   /// the fast cluster (and the group): reconfigure them then, and prepare() the cluster that
   /// holds them. A group that another cluster holds is refused here and by add_substep_string (-1,
   /// changing nothing: that cluster keeps stepping it), and its fast cluster by this cluster's
-  /// prepare() (invalid_argument), for a group this cluster added before the other took it. This
+  /// prepare() (invalid_argument), for a group this cluster added before the other took it; this
+  /// cluster's sync_boundaries() leaves alone the strings it attached to such a group (and to any
+  /// group it does not hold), whose records are the holder's. This
   /// cluster's init() releases only the groups it holds: a group its failed prepare() gave back (the
   /// fast cluster's own prepare() refused), which another cluster then took, stays that cluster's. g,
   /// its fast cluster and their components must outlive this cluster's use of them: its steps,
@@ -838,16 +840,22 @@ class Cluster {
   /// is put on its host the same way, and its fast side's held flow moves by the change of the
   /// record's v_b (substep_carry), so that its modes are carried with the boundary as a host-rate
   /// string's are (v_n + c_n vhat, their velocity, moves by c_n dv_b: at K = 1 the host-rate
-  /// string's sync) and a call with nothing changed changes nothing. A state set directly on a fast
-  /// string's bank (relative to the string's held flow, its own boundary record's v_b) needs no
-  /// call: the next step takes it (substep_begin). Real-time safe, O(host modes) per string.
+  /// string's sync) and a call with nothing changed changes nothing. Only a group this cluster holds
+  /// (from its prepare() until its init(): add_substep_group) is moved so: a group another cluster
+  /// holds, or one no cluster holds (whose string list another cluster or the group's init() may
+  /// have rebuilt since this cluster attached its strings), is left alone, and the prepare() that
+  /// takes a group puts its strings' records on the host. A state set directly on a fast string's
+  /// bank (relative to the string's held flow, its own boundary record's v_b) needs no call: the
+  /// next step takes it (substep_begin). Real-time safe, O(host modes) per string.
   void sync_boundaries() noexcept PM_NONBLOCKING {
     for (int s = 0; s < n_strings_; ++s) {
       StringSlot& ss = strings_[static_cast<std::size_t>(s)];
       if (ss.sub >= 0) {  // its host-rate record; the group's fast side follows its change
+        SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(ss.sub)];
+        if (g.holder_ != this) continue;  // not this cluster's group (now): its records are not ours
         const ModalBank<T>& host = *banks_[static_cast<std::size_t>(ss.host)];
         const double vb = ss.w * host.flow_end(ss.host_port);
-        substep_carry(*groups_[static_cast<std::size_t>(ss.sub)], ss.sub_str, vb - ss.sbd->v_b);
+        substep_carry(g, ss.sub_str, vb - ss.sbd->v_b);
         ss.sbd->u_b = ss.w * host.port_displacement(ss.host_port);
         ss.sbd->v_b = ss.sbd->v_b_now = vb;
       } else if (ss.host >= 0) {
