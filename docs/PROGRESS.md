@@ -89,7 +89,8 @@ correction, projected to stay passive (MA-R+); synthetic elements and, from M6 o
 physical elements take the bilinear design; every table is tested by mobility. You approved it on
 2026-12-07, "approve as recommended": all seven questions as recommended, which accepted it. Its
 evidence is in `artifacts/adr0005/` (gitignored). Branch `adr/0005`, from `milestone/m3` at
-fbf823b, with `milestone/m3` merged in at ac776bb (2ce746d).
+fbf823b, with `milestone/m3` merged in at ac776bb (2ce746d); merged into `milestone/m3` as
+dae1fd9 (on the merged tree: ctest 350/350, pytest 536 passed and 2 skipped).
 
 - **What it decided:** the rule (Q1), with `warp_compensate_port`'s factor as the resonance
   anchor's, which ADR-0004 4.2 and Q10 write as its lossless limit, $1/\cos x_n$; the MA-R+
