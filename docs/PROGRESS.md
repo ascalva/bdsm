@@ -55,8 +55,9 @@ fast string's bank left the damped idle path on its cached sums) is fixed, the f
 listed (sync_boundaries(), known efforts, configuration calls on a held fast cluster, retunes at a
 commit) are fixed exactly, and its test gaps are closed; its fourth's (a key initialized again read
 its host's previous arena, and another cluster's add_ calls changed a held group) are fixed and its
-test gap (two retune kinds) is closed. GitHub CI is green on all 18 jobs at 8750c36's parent
-d86da9d.
+test gap (two retune kinds) is closed; its fifth's (another cluster's sync_boundaries() moved a
+held group's records) is fixed and its two test gaps are closed. GitHub CI is green on all 18
+jobs at 8750c36's parent d86da9d.
 
 Answers that differ from ADR-0002's proposals: question 11 keeps one joint Newton over all
 active contacts (ADR-0001 5.4 unchanged), for accuracy; question 8's 1 dB tolerance is a
@@ -72,6 +73,96 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — branch `m3/substep`, waiting for review
+
+The fifth verification, of bc1d4f0 and 137df91 (asan, rtsan, double and gcc passed; 15 mutants of
+its own, 12 killed, 3 survived), confirmed one defect and found two test gaps (X3 and X5; the third
+survivor, X10, is equivalent unless two groups share one fast cluster, which nothing supports). This
+round fixes the defect, on one route more than the verification's, and closes both gaps. No protected contract
+changes: the port and junction contract, the mode discretization and the contact laws are
+untouched; no dependency. The step is untouched (the change is in sync_boundaries(), which
+prepare() and clients call between steps), so in-contract output is bit for bit 137df91's: no new
+renders, no benchmarks. The work is 3a6eceb (the fix, the tests, the documentation) and this entry.
+
+- **Defect: another cluster's sync_boundaries() changed a held group** (round 4's fix covered only
+  the add_ calls; the verification's probe gives the same output at 1fbc4fa). For each sub-stepped
+  string, sync_boundaries() put the group's host-rate record of it (SubstepString::slow) on this
+  cluster's host and moved the group's held flow by the record's change (substep_carry), without
+  asking whether this cluster held the group. A cluster that added a group and attached a string
+  while the group was free keeps that slot after another cluster takes the group and rebuilds its
+  string list, and so does a host whose failed prepare() gave the group back; their sync put the
+  holder's record on their own host and moved the holder's held flow. Measured before the fix with
+  the extended test (`a held group refuses another cluster's calls`: the other cluster, on its own
+  1-mode bank at rest, also attaches the fast cluster's string 0 while the group is free, and calls
+  sync_boundaries() at step 93, in contact): 507 of 507 later steps differ from the twin in all four
+  cases (G2 and F6, damped and not), while T3 stays at 1.5e-15 to 8.4e-13, so only the twin sees it.
+- **A third route, found while fixing: a free group initialized again.** The group's init() clears
+  its string list (each entry's fast string -1); the sync of a cluster that had attached a string
+  before then moved the cleared first record and carried it through the fast cluster's strings at
+  index -1: SIGSEGV in the dev build (new test `sync_boundaries() leaves alone a group this cluster
+  does not hold`: the rig's host initialized again releases the group, another cluster on its own
+  1-mode bank attaches string 0, the group is initialized again, the bank is set moving at 0.1 m/s,
+  and the other cluster syncs). The verification's proposed guard (skip a group another cluster
+  holds) leaves this route open: with it the new test crashes the same way.
+- **The fix: only its holder moves a group's records.** sync_boundaries() skips a sub-stepped string
+  whose group this cluster does not hold (SubstepGroup::holder_ != this): a group another cluster
+  holds, or one no cluster holds, whose list another cluster or the group's init() may have rebuilt
+  since this cluster attached its strings. Nothing is lost: a group's records matter only while a
+  cluster steps it, and the prepare() that takes a group holds it before its own sync
+  (substep_prepare, then sync_boundaries()). Every call site in the code and the tests syncs groups
+  its cluster holds, so their results are bit for bit unchanged. Documented at sync_boundaries(),
+  at add_substep_group's refusals and in substep.hpp. After the fix: 0 of 507 steps differ, T3
+  unchanged; the group initialized again keeps the records its init() left, and the other
+  cluster's prepare() refuses it (invalid_argument, as before).
+- **Test gap X3 closed: the unlink of a held group with others behind it** (new test `a host's
+  init() releases every group after failed prepare() calls`). One cluster holds three rigs' groups
+  (C7, E7 and G#7 at K = 2, one unison string each; their hosts' init() released them, the strings
+  on the first rig's board). The middle rig's fast string 0 made unstable (K_bb = -1) fails the
+  cluster's prepare() twice; the second failure takes group 0 off the head of the held list with
+  group 2 behind it. With the string restored, the cluster's init() releases all three, and another
+  cluster takes them and steps them, struck, with T3 < 1e-11. The X3 mutant (the unlink truncates
+  the list there) leaves group 2 held: the test fails.
+- **Test gap X5 closed: the holder's own add_substep_string.** In `a held group refuses another
+  cluster's calls`, after the holder's own add_substep_group empties the list, the holder's own
+  add_substep_string attaches a string (a spare rig's host now has room for one more). The X5 mutant
+  (refuse whenever the group is held) fails it.
+- **The rig**: it adds its group to its host after the fast cluster's first two strings
+  (Rig::add_group), so that a pre_host can attach one while the group is free (Shape::pre_string).
+  Each cluster's own sequence of calls is unchanged, and so is every other test's result.
+- **Mutants**, each alone on the fixed tree, test_substep_contract's `[owned]` cases rebuilt and
+  run: no guard (the code before): the held-group test fails (507 steps differ in each of the 4
+  cases, run alone) and the new sync test crashes; the verification's guard (holder_ != nullptr &&
+  holder_ != this): the new sync test crashes; X3: the new release test fails (2 assertions); X5:
+  the held-group test fails (8 assertions). 4 of 4 killed. (A crash ends a Catch2 run, so the
+  no-guard case's held-group failure was taken from a run of that test alone.)
+- **Tests**: ctest dev 421/421 (419 and the 2 new cases), ctest double 419/419 (417 and the 2 new),
+  `uv run pytest` 542 passed, 2 skipped. The four sub-stepping binaries: test_substep_contract
+  116,703 assertions in 19 cases (116,558 in 17 before: the 2 new cases' 45 and 88, and 12 more in
+  the held-group test), test_substep_dampers 655,140, test_substep 9,212, test_substep_review 4,358
+  (unchanged). In the asan preset (address and undefined) the `[owned]` cases pass with no report.
+  The pinned clang-format (23.1.5) is clean on the three changed files.
+- **Benchmarks**: none run. No step-path code changed: sync_boundaries() runs from prepare() and
+  from a client between steps; the step, the commits and the update service are untouched.
+- **Found while fixing, not fixed (each changes what a call accepts; for your decision)**, both
+  shown with public calls on the fixed tree (a probe in the session's scratchpad, built with ASan
+  and UBSan):
+  1. prepare() takes a free group whose string list another cluster rebuilt. Cluster A attaches a
+     free group's two strings (weights 1.0 and 0.5); cluster B adds the group and attaches them in
+     the other order, unprepared. A's prepare() returns ok and holds the group with B's list (the
+     group's string 0 is fast string 1, which A attached as its string 1), so A steps the strings
+     under each other's weights; with B's string indices beyond A's own, A's step would read past
+     its strings. A possible fix: substep_prepare checks that the list is this cluster's (each
+     entry's outer string is this cluster's slot for that entry), invalid_argument otherwise.
+  2. A group whose init() failed after a cluster added it (its fast cluster null): the cluster's
+     prepare() and add_substep_string dereference the null fast cluster (SEGV at
+     cluster_substep.hpp:218 and cluster.hpp:493). prepare() returns not_ready for a bank or string
+     no longer initialized(); a group could take the same check, and add_substep_string return -1.
+- Your open decisions are unchanged: the Level 1 frame of a direct state change, and sync rounding.
+
+Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset dev`; the same with
+the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[owned]"` and
+`build/asan/tests/cpp/test_substep_contract "[owned]"`.
 
 ### A6 and the dampers on sub-stepped keys, verification fixes, round 4: a key initialized again, another cluster's calls on a held group, two retune kinds — branch `m3/substep`, waiting for review
 
