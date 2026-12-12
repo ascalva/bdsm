@@ -210,19 +210,28 @@ PM_ALWAYS_INLINE void accumulate(T& lane, simd::ref<T, 1> w, simd::ref<T, 1> d) 
 }  // namespace detail
 
 /// The padded fused step's passes (step_modes without Tail) take at most this many vectors of a
-/// chunk, and hold at most kStepPassSums partial-sum vectors.
+/// chunk, and hold at most kStepPassSums partial-sum vectors; in double, their partial sums and
+/// effort broadcasts together at most kStepPassLiveDouble vectors.
 inline constexpr int kStepPassVectors = 2;
 inline constexpr int kStepPassSums = 8;
+inline constexpr int kStepPassLiveDouble = 10;
 
-/// Vectors per pass of the padded fused step with P ports in T at width W: the largest power of
-/// two up to the chunk's L / W vectors and kStepPassVectors whose 2 P partial sums each (this
-/// step's flows and the next step's free sums) stay within kStepPassSums. The chunk's vectors are
-/// taken in passes of this many, each pass over every chunk of the run (step_modes says why). On
-/// NEON: double 2, 2 and 1 for one, two and three ports (of 4, 4 and 2), float one pass.
-template <class T, int P, int W = kWidthFor<T, P>>
+/// Vectors per pass of the padded fused step with P ports in T at width W, with external efforts
+/// (HasX) and efforts (HasE) or not: the largest power of two up to the chunk's L / W vectors and
+/// kStepPassVectors whose 2 P partial sums each (this step's flows and the next step's free sums)
+/// stay within kStepPassSums, and, in double, whose partial sums and P effort broadcasts per effort
+/// kind stay within kStepPassLiveDouble. The chunk's vectors are taken in passes of this many, each
+/// pass over every chunk of the run (step_modes says why). On NEON: double 2, 2 and 1 for one, two
+/// and three ports (of 4, 4 and 2), but 1 for the two-port step with both effort kinds; float one
+/// pass. That step's two vectors per pass had spilled a partial sum to the stack in every chunk,
+/// inlined into StringLayout's runs (Apple clang 21 before the block layout, LLVM clang 23 with
+/// it: docs/PROGRESS.md, P5a's question 8).
+template <class T, int P, bool HasX = false, bool HasE = false, int W = kWidthFor<T, P>>
 constexpr int step_pass_vectors() noexcept {
   int jp = lanes_for<P>() / W;
   while (jp > 1 && (jp > kStepPassVectors || 2 * P * jp > kStepPassSums)) jp /= 2;
+  const int broadcasts = P * ((HasX ? 1 : 0) + (HasE ? 1 : 0));
+  while (sizeof(T) == 8 && jp > 1 && 2 * P * jp + broadcasts > kStepPassLiveDouble) jp /= 2;
   return jp;
 }
 
@@ -428,13 +437,15 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   // over every chunk: at most two vectors and eight partial-sum vectors at once. Inlined into
   // StringLayout's runs, larger chunks ran out of registers: in double on NEON the one-, two- and
   // three-port steps' 4, 4 and 2 vectors (8, 16 and 12 partial-sum vectors) spilled to the stack in
-  // every effort-carrying variant, the variants of moving strings, which carry a beta effort. The
-  // bounds are the measured ones (in float a two-port chunk's 2 vectors run best in one pass). A
+  // every effort-carrying variant, the variants of moving strings, which carry a beta effort; the
+  // two-port step with both effort kinds (strings in hammer contact) holds four effort broadcasts
+  // more and takes one vector per pass in double. The bounds are the measured ones (in float a
+  // two-port chunk's 2 vectors run best in one pass). A
   // lane's sum takes the same modes in the same order in whichever pass makes it, each mode is
   // updated once, and the tree over the L lanes is the tree over the passes' trees (the passes
   // hold whole subtrees, in order), so every bit is the one pass's. A run with the scalar tail (the
   // non-finite steps' own modes) makes one pass.
-  constexpr int JP = Tail ? J : step_pass_vectors<T, P, W>();
+  constexpr int JP = Tail ? J : step_pass_vectors<T, P, HasX, HasE, W>();
   constexpr int NP = J / JP;
   T part_end[P][NP];
   T part_next[P][NP];

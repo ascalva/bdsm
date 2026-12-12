@@ -293,14 +293,25 @@ TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
   CHECK(2 * 2 * kernels::step_pass_vectors<double, 2>() <= kernels::kStepPassSums);
   CHECK(2 * 3 * kernels::step_pass_vectors<double, 3>() <= kernels::kStepPassSums);
   CHECK(2 * 2 * kernels::step_pass_vectors<float, 2>() <= kernels::kStepPassSums);
+  // In double, a pass's partial sums and effort broadcasts stay within kStepPassLiveDouble.
+  CHECK(2 * 1 * kernels::step_pass_vectors<double, 1, true, true>() + 2 <= kernels::kStepPassLiveDouble);
+  CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, true, true>() + 4 <= kernels::kStepPassLiveDouble);
+  CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, false, true>() + 2 <= kernels::kStepPassLiveDouble);
 #if defined(__aarch64__) && !(defined(PM_SIMD_SCALAR) && PM_SIMD_SCALAR)
   // NEON: double takes its chunks' 4, 4 and 2 vectors (one, two, three ports) in passes of 2, 2
-  // and 1; float its 2, 2 and 1 in one pass.
+  // and 1, the two-port step with both effort kinds in passes of 1; float its 2, 2 and 1 in one
+  // pass.
   CHECK(kernels::step_pass_vectors<double, 1>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 1, true, true>() == 2);
   CHECK(kernels::step_pass_vectors<double, 2>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2, true, false>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2, false, true>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2, true, true>() == 1);
   CHECK(kernels::step_pass_vectors<double, 3>() == 1);
+  CHECK(kernels::step_pass_vectors<double, 3, true, true>() == 1);
   CHECK(kernels::step_pass_vectors<float, 1>() == 2);
   CHECK(kernels::step_pass_vectors<float, 2>() == 2);
+  CHECK(kernels::step_pass_vectors<float, 2, true, true>() == 2);
   CHECK(kernels::step_pass_vectors<float, 3>() == 1);
 #endif
 }

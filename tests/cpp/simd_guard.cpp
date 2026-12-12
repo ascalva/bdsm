@@ -62,9 +62,9 @@ using AnyStride = kernels::Blocked<>;
 // passes' sums and a widening in float (at most 2 per pass); slack 4.
 constexpr int scalar_budget(int sums, int passes = 1) { return 2 * passes * sums + 4; }
 
-template <class T, int P>
+template <class T, int P, bool X, bool E>
 constexpr int step_passes() {
-  return kernels::lanes_for<P>() / kernels::kWidthFor<T, P> / kernels::step_pass_vectors<T, P>();
+  return kernels::lanes_for<P>() / kernels::kWidthFor<T, P> / kernels::step_pass_vectors<T, P, X, E>();
 }
 
 }  // namespace
@@ -217,7 +217,8 @@ namespace {
 #define PM_STEP_ENTRY(t, T, P, X, E)                                                                  \
   Entry {                                                                                             \
     "pm_guard_step_" #t "_p" #P "_x" #X "_e" #E, PM_GUARD_FN(pm_guard_step_##t##_p##P##_x##X##_e##E), \
-        chunk_vectors<T, P>() * step_ops(P, X, E), scalar_budget(2 * P, step_passes<T, P>())          \
+        chunk_vectors<T, P>() * step_ops(P, X, E),                                                    \
+        scalar_budget(2 * P, step_passes<T, P, (X) != 0, (E) != 0>())                                 \
   }
 #define PM_FREE_ENTRY(kind, t, T, P, E, Tail)                                                             \
   Entry {                                                                                                 \
@@ -235,7 +236,7 @@ namespace {
   Entry {                                                                                                   \
     "pm_guard_step_blk_" #t "_p" #P "_x" #X "_e" #E,                                                        \
         PM_GUARD_FN(pm_guard_step_blk_##t##_p##P##_x##X##_e##E), chunk_vectors<T, P>() * step_ops(P, X, E), \
-        scalar_budget(2 * P, step_passes<T, P>())                                                           \
+        scalar_budget(2 * P, step_passes<T, P, (X) != 0, (E) != 0>())                                       \
   }
 #define PM_FREE_BLK_ENTRY(kind, t, T, P, E, Tail)                                                         \
   Entry {                                                                                                 \
