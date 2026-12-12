@@ -20,8 +20,9 @@
 //
 // Participant 0 is the audio thread (one wake per block allowed, no park); participants 1 and up
 // are workers (one park per block allowed, no wake). attach() also touches the thread's stack, as
-// 5.8 has prepare() touch every worker stack. Read counts() and window() only after the threads
-// have finished (join_all(), or the pool's own join). Under ThreadSanitizer the supervisor is off
+// 5.8 has prepare() touch every worker stack. Every attached thread exits before its probe ends,
+// on every platform (attach() says why). Read counts() and window() only after the threads have
+// finished (join_all(), or the pool's own join). Under ThreadSanitizer the supervisor is off
 // (TSan's runtime takes locks around its own system calls, which the instrumented supervisor can
 // need too), and sanitizer runtimes map shadow memory on first use, so their page faults and
 // TSan's system calls in a region are their own: exact_syscalls() and exact_faults() say which
@@ -50,7 +51,7 @@ inline constexpr std::size_t kStackTouchBytes = 256 * 1024;
 /// One participant's counts inside its regions (a snapshot).
 struct ThreadCounts {
   bool attached = false;
-  int attach_errno = 0;  ///< why attach() failed (Linux: the filter's errno), else 0
+  int attach_errno = 0;  ///< why attach() refused the thread (attach() lists them), else 0
   long regions = 0;
   long allocations = 0;
   long frees = 0;
@@ -87,22 +88,35 @@ class Probe {
   };
   Probe() : Probe(Options{}) {}
   explicit Probe(Options options);
-  ~Probe();  // joins spawned threads, then stops the supervisor
+  ~Probe();  // joins spawned threads, checks that every attached thread exited, stops the supervisor
   Probe(const Probe&) = delete;
   Probe& operator=(const Probe&) = delete;
 
   /// On the participant's own thread, before its first region: registers the calling thread as
   /// participant `id`, touches `stack_bytes` of its stack and, on Linux with the supervisor,
-  /// installs the thread's filter (never on the main thread, whose filter could not be removed).
-  /// False, and nothing counted, for an id out of range or taken, or a thread attached already.
-  /// Every attached thread detaches (or exits after detach()) before the probe ends: ~Probe
-  /// aborts otherwise, as the thread's hook would write into the probe's freed records.
+  /// installs the thread's filter. False, and nothing counted, for an id out of range or taken;
+  /// also false, with counts(id).attach_errno, on the main thread (EPERM: it cannot exit before
+  /// the probe ends), on a thread that attached before (EBUSY) and for a Linux filter refused.
+  ///
+  /// Every attached thread exits before its probe ends (its owner joins it first): ~Probe names
+  /// each participant whose thread has not and aborts, on every platform. Detaching is not
+  /// enough: on Linux the filter stays on the thread until it exits, and once the probe is gone
+  /// nothing answers it, so every system call the thread makes fails with ENOSYS, exit included
+  /// (glibc retries exit forever: the thread can never be joined). Hence a thread attaches once
+  /// in its life, to one probe (Linux refuses a second filter with a listener: EBUSY). And on
+  /// Linux a thread that an attached thread creates inherits the filter: its system calls come to
+  /// this probe (counted under no participant), it cannot attach (EBUSY), and it too exits before
+  /// the probe ends (~Probe aborts if a filter is still in use 5 s after it stops the
+  /// supervisor). So a pool whose workers attach is declared after its probe, and is joined
+  /// before the probe ends.
   bool attach(int id, std::size_t stack_bytes = kStackTouchBytes);
-  /// The calling thread stops counting. A Linux filter stays until the thread exits.
+  /// The calling thread stops counting. It stays under attach()'s rules: it exits before the
+  /// probe ends (on Linux its filter stays until then).
   static void detach() noexcept;
-  /// Runs fn on a new thread attached as participant `id`, detached when fn returns (fn is
-  /// skipped if the attach fails: counts(id).attached says). False, and no thread, for an id
-  /// out of range or taken.
+  /// Runs fn on a new thread attached as participant `id`, detached when fn returns and joined by
+  /// join_all() or ~Probe (fn is skipped if the attach fails: counts(id).attached says). False,
+  /// and no thread, for an id out of range or taken, or on a thread that has attached (on Linux
+  /// the new thread would inherit its filter). Call it, and join_all(), on the owner's thread.
   bool spawn(int id, std::function<void()> fn);
   void join_all();
 

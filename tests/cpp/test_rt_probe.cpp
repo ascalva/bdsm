@@ -5,12 +5,19 @@
 // wired key) reports nothing from block one, per thread as T5 rules: no allocation or free, no
 // system call, no wake or park, and no page fault in a fresh instance. The first instance a
 // process runs also takes the faults of the step's code pages, executed there for the first time;
-// they are reported, not judged (5.8 touches buffers and stacks, not code).
+// they are reported, not judged (5.8 touches buffers and stacks, not code). Misuse is refused, or
+// counts nothing, or (a thread that outlives its probe) aborts, alike on every platform.
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <sched.h>
+#include <signal.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 #if defined(__linux__)
@@ -227,14 +234,21 @@ TEST_CASE("P1.1a region probe: misuse is refused or counts nothing", "[rt][T5][P
   CHECK_FALSE(probe.spawn(-1, [] {}));
   CHECK_FALSE(probe.spawn(pmtest::rt::kMaxParticipants, [] {}));
   bool second_attach = true;
-  REQUIRE(probe.spawn(2, [&probe, &second_attach] {
-    second_attach = probe.attach(3);  // a thread attaches once
-    Probe::Region outer(0);
+  bool spawned_inside = true;
+  bool attached_again = true;
+  REQUIRE(probe.spawn(2, [&probe, &second_attach, &spawned_inside, &attached_again] {
+    second_attach = probe.attach(3);         // a thread attaches once
+    spawned_inside = probe.spawn(5, [] {});  // on Linux the new thread would inherit the filter
     {
-      Probe::Region inner(1);  // part of block 0's region
+      Probe::Region outer(0);
+      {
+        Probe::Region inner(1);  // part of block 0's region
+      }
+      worker_sink = ::operator new(8);  // still inside block 0's region
+      ::operator delete(worker_sink);
     }
-    worker_sink = ::operator new(8);  // still inside block 0's region
-    ::operator delete(worker_sink);
+    Probe::detach();
+    attached_again = probe.attach(6);  // once in a thread's life, detached or not
   }));
   CHECK_FALSE(probe.spawn(2, [] {}));  // one thread per participant
   {
@@ -244,13 +258,13 @@ TEST_CASE("P1.1a region probe: misuse is refused or counts nothing", "[rt][T5][P
     main_sink = ::operator new(8);
     ::operator delete(main_sink);
   }
-#if defined(__linux__)
-  if (probe.supervisor_running()) CHECK_FALSE(probe.attach(4));  // never the main thread
-#endif
+  CHECK_FALSE(probe.attach(4));  // never the main thread: it cannot exit before the probe ends
   probe.join_all();
   const ThreadCounts c = probe.counts(2);
   INFO(probe.describe(2));
   CHECK_FALSE(second_attach);
+  CHECK_FALSE(spawned_inside);
+  CHECK_FALSE(attached_again);
   CHECK(c.attached);
   CHECK(c.regions == 1);
   CHECK(c.allocations == 1);
@@ -258,9 +272,115 @@ TEST_CASE("P1.1a region probe: misuse is refused or counts nothing", "[rt][T5][P
   CHECK(c.first_bad_block == 0);
   CHECK_FALSE(probe.counts(3).attached);
   CHECK(probe.counts(3).regions == 0);
+  CHECK(probe.counts(3).attach_errno == EBUSY);
+  CHECK_FALSE(probe.counts(4).attached);
+  CHECK(probe.counts(4).attach_errno == EPERM);
+  CHECK_FALSE(probe.counts(6).attached);
+  CHECK(probe.counts(6).attach_errno == EBUSY);
   CHECK_FALSE(probe.counts(-1).attached);
   CHECK(probe.counts(0).wakes == 0);
   CHECK(probe.counts(0).parks == 0);
+  // The refused spawn reserved nothing: participant 5 is still free.
+  CHECK_FALSE(probe.counts(5).attached);
+  REQUIRE(probe.spawn(5, [] {}));
+  probe.join_all();
+  CHECK(probe.counts(5).attached);
+}
+
+namespace {
+// A misuse that must abort runs in a child process, which turns SIGABRT into exit status
+// kAborted (so no crash report is written); the parent reads its stderr and how it ended.
+constexpr int kAborted = 86;
+constexpr int kNotAttached = 87;
+
+struct ChildEnd {
+  bool exited = false;
+  int code = -1;
+  bool signaled = false;
+  int term_signal = 0;
+  std::string err;
+};
+
+ChildEnd run_in_child(void (*body)()) {
+  int fds[2] = {-1, -1};
+  REQUIRE(pipe(fds) == 0);
+  std::fflush(stdout);
+  std::fflush(stderr);
+  const pid_t pid = fork();
+  if (pid == 0) {  // the child: no Catch2 here
+    close(fds[0]);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    struct sigaction sa{};
+    sa.sa_handler = [](int) { _exit(kAborted); };
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGABRT, &sa, nullptr);
+    body();
+    _exit(0);  // the body returned: nothing aborted
+  }
+  close(fds[1]);
+  ChildEnd end;
+  if (pid < 0) {
+    close(fds[0]);
+    FAIL("fork failed");
+    return end;
+  }
+  char buf[512];
+  for (;;) {
+    const ssize_t n = read(fds[0], buf, sizeof buf);
+    if (n > 0) {
+      end.err.append(buf, static_cast<std::size_t>(n));
+    } else if (n < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  close(fds[0]);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) FAIL("waitpid failed");
+  }
+  end.exited = WIFEXITED(status);
+  end.code = end.exited ? WEXITSTATUS(status) : -1;
+  end.signaled = WIFSIGNALED(status);
+  end.term_signal = end.signaled ? WTERMSIG(status) : 0;
+  return end;
+}
+
+// P3's trap: a worker attaches, runs its region and detaches, and is still parked when its probe
+// ends, as with `Pool pool(3); Probe probe;` (the pool outlives the probe). On Linux the worker
+// could never exit afterwards (its filter, answered by nobody, fails exit too); ~Probe aborts first.
+void worker_outlives_probe() {
+  std::atomic<int> stage{0};  // 1: the worker has detached; it then waits for a 2 that never comes
+  std::thread worker;         // declared before the probe, so it outlives it
+  {
+    Probe probe;
+    worker = std::thread([&probe, &stage] {
+      if (!probe.attach(1)) _exit(kNotAttached);
+      {
+        Probe::Region region(0);
+      }
+      Probe::detach();
+      stage.store(1);
+      while (stage.load() != 2) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    while (stage.load() != 1) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }  // ~Probe: participant 1 has not exited
+  _exit(0);  // only if ~Probe let it outlive the probe (the worker is never joined)
+}
+}  // namespace
+
+TEST_CASE("P1.1a region probe: a thread that outlives its probe aborts ~Probe on every platform",
+          "[rt][T5][P1.1a]") {
+  const ChildEnd end = run_in_child(worker_outlives_probe);
+  INFO("the child's stderr: " << end.err);
+  INFO("exited " << end.exited << " with " << end.code << ", signaled " << end.signaled << " by "
+                 << end.term_signal << " (" << kNotAttached << ": the worker could not attach)");
+  CHECK(end.exited);
+  CHECK(end.code == kAborted);
+  CHECK(end.err.find("rt_probe: participant 1's thread has not exited when its probe ends (detached)") !=
+        std::string::npos);
 }
 
 TEST_CASE("P1.1a region probe: the wake and park shim, per thread and per block id", "[rt][T5][P1.1a]") {

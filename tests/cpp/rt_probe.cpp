@@ -5,6 +5,7 @@
 #include "rt_probe.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cstdint>
@@ -17,9 +18,9 @@
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <pthread.h>  // pthread_main_np
 #endif
 #if defined(__linux__)
-#include <cerrno>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <poll.h>
@@ -53,8 +54,9 @@ std::atomic<long> g_allocs{0};
 
 namespace detail {
 struct Record {
-  std::atomic<bool> used{false};  // reserved by attach() or spawn()
-  std::atomic<bool> live{false};  // attached and not yet detached
+  std::atomic<bool> used{false};   // reserved by attach() or spawn()
+  std::atomic<bool> live{false};   // attached and not yet detached
+  std::atomic<bool> alive{false};  // attached, and its thread has not exited (ExitMark clears it)
   int id = -1;
   bool attached = false;
   int attach_errno = 0;
@@ -78,6 +80,35 @@ struct Record {
 
 namespace {
 thread_local detail::Record* t_self = nullptr;
+// Set at a thread's first attach: a thread attaches once in its life (rt_probe.hpp).
+thread_local bool t_attached_before = false;
+
+// Marks the participant's thread as exited: thread_local destructors run as the thread ends,
+// before a join of it returns. After it the thread never touches its record again (its later
+// operator new and delete calls, in other thread_local destructors, find no t_self).
+struct ExitMark {
+  detail::Record* rec = nullptr;
+  ExitMark() = default;
+  ExitMark(const ExitMark&) = delete;
+  ExitMark& operator=(const ExitMark&) = delete;
+  ~ExitMark() {
+    if (rec == nullptr) return;
+    t_self = nullptr;
+    rec->live.store(false, std::memory_order_release);
+    rec->alive.store(false, std::memory_order_release);
+  }
+};
+thread_local ExitMark t_exit_mark;
+
+bool on_main_thread() noexcept {
+#if defined(__APPLE__)
+  return pthread_main_np() != 0;
+#elif defined(__linux__)
+  return syscall(SYS_gettid) == static_cast<long>(getpid());
+#else
+  return false;
+#endif
+}
 
 void count_new() noexcept {
   if (g_watch) g_allocs.fetch_add(1, std::memory_order_relaxed);
@@ -198,9 +229,11 @@ void serve(Probe::State& s, int fd) noexcept {
   syscall(SYS_ioctl, fd, SECCOMP_IOCTL_NOTIF_SEND, resp);  // ENOENT if the caller went away
 }
 
-// Serves every attached thread's listener until stop() and every listener has hung up (its
-// threads exited), or 5 s after stop(), when ~Probe closes the rest: a thread still filtered then
-// gets ENOSYS from its system calls instead of waiting forever.
+// Serves every attached thread's listener until stop() and every listener has hung up (the kernel
+// releases a filter when the last thread using it exits), or until 5 s after stop(). ~Probe
+// aborts if a listener is still open then: a thread still filtered (one a participant created)
+// would get ENOSYS from every system call once the listener closed, exit included, and spin
+// forever in glibc's exit loop.
 void supervise(Probe::State& s) noexcept {
   using Clock = std::chrono::steady_clock;
   Clock::time_point give_up{};
@@ -279,19 +312,36 @@ Probe::Probe(Options options) : s_(std::make_unique<State>()) {
 
 Probe::~Probe() {
   join_all();
+  // rt_probe.hpp: every attached thread has exited by now. On Linux one that has not would fail
+  // every system call once the supervisor stops, exit included, and could never be joined; on
+  // every platform its hook could write into the freed records. Each is named, then the probe
+  // aborts: every platform fails where Linux would hang.
+  bool not_exited = false;
   for (const detail::Record& r : s_->rec) {
-    if (r.live.load(std::memory_order_acquire)) {  // its hook would write into freed memory
-      std::fprintf(stderr, "rt_probe: participant %d is still attached when its probe ends\n", r.id);
-      std::abort();
-    }
+    if (!r.alive.load(std::memory_order_acquire)) continue;
+    std::fprintf(stderr,
+                 "rt_probe: participant %d's thread has not exited when its probe ends (%s); an "
+                 "attached thread exits, joined by its owner, before its probe ends (rt_probe.hpp)\n",
+                 r.id, r.live.load(std::memory_order_acquire) ? "still attached" : "detached");
+    not_exited = true;
   }
+  if (not_exited) std::abort();
   s_->stop.store(true, std::memory_order_release);
   if (s_->supervisor.joinable()) s_->supervisor.join();
 #if defined(__linux__)
-  for (detail::Record& r : s_->rec) {
-    const int fd = r.listener.exchange(-1);
-    if (fd >= 0) close(fd);
+  // The participants have exited, so a filter still in use 5 s after stop() is held by a thread
+  // or process one of them created: closing its listener would leave that thread failing every
+  // system call, exit included.
+  bool in_use = false;
+  for (const detail::Record& r : s_->rec) {
+    if (r.listener.load(std::memory_order_acquire) < 0) continue;
+    std::fprintf(stderr,
+                 "rt_probe: participant %d's filter is still in use 5 s after its probe stopped: a "
+                 "thread or process it created has not exited (rt_probe.hpp)\n",
+                 r.id);
+    in_use = true;
   }
+  if (in_use) std::abort();
 #endif
 }
 
@@ -303,21 +353,26 @@ bool Probe::attach(int id, std::size_t stack_bytes) {
 
 bool Probe::attach_reserved(int id, std::size_t stack_bytes) {
   detail::Record& r = s_->rec[id];
-  if (t_self != nullptr) return false;  // attached already (to this probe or another)
   r.id = id;
+  // rt_probe.hpp's rules, refused alike on every platform: never the main thread, which cannot
+  // exit before the probe ends, and once in a thread's life (on Linux a thread keeps its filter
+  // until it exits, and a second filter with a listener is refused).
+  if (on_main_thread()) {
+    r.attach_errno = EPERM;
+    return false;
+  }
+  if (t_attached_before) {
+    r.attach_errno = EBUSY;
+    return false;
+  }
   touch_stack(stack_bytes);
   enter_nonblocking_once();
 #if defined(__linux__)
-  const long tid = syscall(SYS_gettid);
-  r.tid.store(tid, std::memory_order_release);
+  r.tid.store(syscall(SYS_gettid), std::memory_order_release);
   if (s_->supervising) {
-    if (tid == static_cast<long>(getpid())) {  // the main thread: its filter would outlive the probe
-      r.attach_errno = EPERM;
-      return false;
-    }
     const int fd = install_filter();
     if (fd < 0) {
-      r.attach_errno = -fd;
+      r.attach_errno = -fd;  // EBUSY on a thread an attached thread created: it has the filter
       return false;
     }
     r.listener.store(fd, std::memory_order_release);
@@ -325,7 +380,10 @@ bool Probe::attach_reserved(int id, std::size_t stack_bytes) {
 #endif
   r.attached = true;
   r.live.store(true, std::memory_order_release);
+  r.alive.store(true, std::memory_order_release);
+  t_attached_before = true;
   t_self = &r;
+  t_exit_mark.rec = &r;  // its destructor clears `alive` when this thread exits
   return true;
 }
 
@@ -335,6 +393,9 @@ void Probe::detach() noexcept {
 }
 
 bool Probe::spawn(int id, std::function<void()> fn) {
+  // From a thread that has attached the new thread would inherit its Linux filter: refused on
+  // every platform, before anything is reserved.
+  if (t_attached_before) return false;
   if (id < 0 || id >= kMaxParticipants || s_->rec[id].used.exchange(true)) return false;
   threads_.emplace_back([this, id, f = std::move(fn)] {
     if (attach_reserved(id, kStackTouchBytes)) f();
