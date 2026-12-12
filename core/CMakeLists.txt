@@ -36,6 +36,24 @@ target_compile_definitions(pm_core PUBLIC
   $<$<BOOL:${PM_EMBEDDED}>:PM_EMBEDDED=1>)
 target_link_libraries(pm_core PRIVATE pm_warnings pm_core_rules PUBLIC pm_sanitizers pm_fp_rules)
 
+# The SIMD level (PM_SIMD_LEVEL, top-level CMakeLists.txt) is PUBLIC: every target that compiles
+# core headers (tests, benchmarks, bindings, plugins) uses the core's one level.
+if(PM_SIMD_LEVEL STREQUAL "scalar")
+  target_compile_definitions(pm_core PUBLIC PM_SIMD_SCALAR=1)
+elseif(PM_SIMD_LEVEL STREQUAL "avx2")
+  if(MSVC)
+    message(FATAL_ERROR "PM_SIMD_LEVEL=avx2 is for GCC-compatible compilers")
+  endif()
+  if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+    if(NOT CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
+      message(FATAL_ERROR "PM_SIMD_LEVEL=avx2 needs an x86_64 target; CMAKE_OSX_ARCHITECTURES is ${CMAKE_OSX_ARCHITECTURES}")
+    endif()
+    target_compile_options(pm_core PUBLIC -Xarch_x86_64 -mavx2 -Xarch_x86_64 -mfma)
+  else()
+    target_compile_options(pm_core PUBLIC -mavx2 -mfma)
+  endif()
+endif()
+
 if(NOT PM_EMBEDDED)
   # Compile every public header once with the core rules (no exceptions, no RTTI),
   # so a throw or typeid in a header fails the build even though tests use exceptions.

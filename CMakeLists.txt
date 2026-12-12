@@ -10,6 +10,18 @@ option(PM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smok
 option(PM_WERROR "Treat warnings as errors" OFF)
 option(PM_BUILD_PLUGINS "Build the JUCE plugins (PM Piano) and, with PM_BUILD_TESTS, their tests; fetches JUCE" OFF)
 set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined' or 'realtime'")
+# The SIMD layer's instruction-set level (core/include/pm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
+# one per build, chosen here, never at run time. native: the target's floor (NEON on arm64, SSE2
+# on x86-64, the scalar backend elsewhere); scalar: the scalar reference backend everywhere;
+# avx2: x86-64 with AVX2 and FMA (-mavx2 -mfma on every target of the build). CI checks the AVX2
+# backend against the scalar reference in every x86 job (tests/cpp: test_simd_avx2) without
+# building at this level: with FMA, GCC and the macOS SDK fuse x86's multiply-adds, which changes
+# x86 results once, ADR-0003 Q9's Level-1 step through the accuracy gate; M11 tunes AVX2.
+set(PM_SIMD_LEVEL "native" CACHE STRING "SIMD instruction-set level: native, scalar or avx2")
+set_property(CACHE PM_SIMD_LEVEL PROPERTY STRINGS native scalar avx2)
+if(NOT PM_SIMD_LEVEL MATCHES "^(native|scalar|avx2)$")
+  message(FATAL_ERROR "PM_SIMD_LEVEL is '${PM_SIMD_LEVEL}': native, scalar or avx2")
+endif()
 
 # The audio path is double unless PM_FLOAT is ON (decided 2026-12-07; PROGRESS open question
 # 23). PM_DOUBLE, which selected double while float was the default, is gone: a tree

@@ -28,6 +28,34 @@ function(pm_add_test name)
 endfunction()
 
 pm_add_test(test_rt test_rt.cpp)
+
+# The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
+# the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
+# tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked
+# in), so CI's x86 jobs check the AVX2 backend against the scalar reference whatever level the
+# build itself uses (with PM_SIMD_LEVEL=avx2, test_simd does; with scalar, neither is the
+# backend's test). It needs a CPU with AVX2 and FMA.
+pm_add_test(test_simd test_simd.cpp)
+set(_pm_avx2_test_flags "")
+if(NOT MSVC AND PM_SIMD_LEVEL STREQUAL "native")
+  if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES)
+      list(LENGTH CMAKE_OSX_ARCHITECTURES _pm_arch_count)
+      if(_pm_arch_count GREATER 1)
+        set(_pm_avx2_test_flags -Xarch_x86_64 -mavx2 -Xarch_x86_64 -mfma -Xarch_x86_64 -DPM_TEST_SIMD_EXPECT_AVX2)
+      else()
+        set(_pm_avx2_test_flags -mavx2 -mfma -DPM_TEST_SIMD_EXPECT_AVX2)
+      endif()
+    endif()
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set(_pm_avx2_test_flags -mavx2 -mfma -DPM_TEST_SIMD_EXPECT_AVX2)
+  endif()
+endif()
+if(_pm_avx2_test_flags)
+  pm_add_test(test_simd_avx2 test_simd.cpp)
+  target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
+endif()
+
 pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
