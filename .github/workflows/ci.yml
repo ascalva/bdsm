@@ -184,9 +184,11 @@ jobs:
       - name: Build and size report
         run: cmake --build --preset embedded-m7 2>&1 | tee embedded-size.txt
       # fp.hpp's fusing rule on the M7 (ADR-0003 2.6): firmware_smoke.cpp's #pragma messages.
+      # GCC prints each as a note ('#pragma message: TEXT') and then echoes the source line
+      # (#pragma message("TEXT")): only the notes are matched. No line found fails the step.
       - name: FP_FAST_FMA and FP_FAST_FMAF
         run: |
-          grep -o "fp.hpp on the Cortex-M7: [^']*" embedded-size.txt | sort -u
+          grep -o "#pragma message: fp.hpp on the Cortex-M7: [^']*" embedded-size.txt | sed 's/^#pragma message: //' | sort -u
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded-size
