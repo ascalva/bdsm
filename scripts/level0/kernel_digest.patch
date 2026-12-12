@@ -1,7 +1,7 @@
 diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonators/modal_bank.hpp
---- a/core/include/pm/resonators/modal_bank.hpp	2026-12-11 21:47:53
-+++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-11 21:48:15
-@@ -40,6 +40,7 @@
+--- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 16:26:42
++++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 16:26:42
+@@ -45,6 +45,7 @@
  #include "pm/resonators/mode_design.hpp"
  #include "pm/resonators/mode_kernels.hpp"
  #include "pm/rt/arena.hpp"
@@ -9,28 +9,28 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
  #include "pm/simd/simd.hpp"
  
  namespace pm {
-@@ -687,6 +688,8 @@
-                                     dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out);
+@@ -739,6 +740,8 @@
+                                     dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out, addr);
      for (int a = 0; a < P; ++a)
        flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
-+    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
-+                          flow_free_.data(), P, out, P, nullptr, 0);
++    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_, flow_free_.data(), P, out,
++                          P, nullptr, 0);
    }
  
    template <int P, bool HasE, bool Audit>
-@@ -707,6 +710,8 @@
+@@ -769,6 +772,8 @@
        kernels::apply_modes<T, P, HasE, false>(n, q_.data(), v_.data(), dv_.data(), y0_.data(), diss_.data(),
-                                               wp, e, half_T_, out);
+                                               wp, e, half_T_, out, addr);
      for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
-+    PM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
-+                          flow_end_.data(), P, &diss, 1, nullptr, 0);
++    PM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_, v_, dv_, flow_end_.data(), P, &diss,
++                          1, nullptr, 0);
      return diss;
    }
  
 diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/resonators/string_layout.hpp
---- a/core/include/pm/resonators/string_layout.hpp	2026-12-11 21:47:53
-+++ b/core/include/pm/resonators/string_layout.hpp	2026-12-11 21:48:15
-@@ -88,6 +88,7 @@
+--- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 16:26:42
++++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 16:26:42
+@@ -100,6 +100,7 @@
  #include "pm/resonators/modal_bank.hpp"
  #include "pm/resonators/mode_kernels.hpp"
  #include "pm/rt/arena.hpp"
@@ -38,32 +38,38 @@ diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/reson
  
  namespace pm {
  
-@@ -310,6 +311,8 @@
+@@ -345,6 +346,10 @@
            free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
          for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
        }
-+      PM_KERNEL_DIGEST_FOLD(1, static_cast<std::size_t>(offset_[g]), static_cast<std::size_t>(offset_[g + 1]),
-+                            q_.data(), v_.data(), dv_.data(), ff, P, fn, P, nullptr, 0);
++      PM_KERNEL_DIGEST_FOLD(1, std::size_t{0}, static_cast<std::size_t>(offset_[g + 1] - offset_[g]),
++                            ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
++                            ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)),
++                            dv_.data() + offset_[g], ff, P, fn, P, nullptr, 0);
        CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
        if constexpr (Dash) {
          const int d = dash_of(i);
-@@ -442,6 +445,8 @@
+@@ -486,6 +491,10 @@
          }
          fresh_[g] = 1;
        }
-+      PM_KERNEL_DIGEST_FOLD(2, static_cast<std::size_t>(offset_[g]), static_cast<std::size_t>(offset_[g + 1]),
-+                            q_.data(), v_.data(), dv_.data(), fe, P, next_free_.data() + g * pw, P, ef, P);
++      PM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(offset_[g + 1] - offset_[g]),
++                            ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
++                            ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)),
++                            dv_.data() + offset_[g], fe, P, next_free_.data() + g * pw, P, ef, P);
      }
    }
  
 diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
 --- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
-+++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-11 21:54:24
-@@ -0,0 +1,94 @@
++++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 16:26:42
+@@ -0,0 +1,103 @@
 +#pragma once
 +// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
 +// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments,
-+// ModalBank's fused passes; FNV-1a over their bits, then a finalizer), the process adds the
++// ModalBank's fused passes; FNV-1a over their bits, then a finalizer; the state columns read
++// through their accessors, mode by mode, so a block layout hashes the values a contiguous one
++// does, in the same order), the process adds the
 +// passes' hashes (mod 2^64, so the digest does not depend on the order of the passes, which Catch2
 +// shuffles across the test cases of one process), and writes "<passes> <sum> <raw sum>" to the
 +// file PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
@@ -80,6 +86,7 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +#include <cstdint>
 +#include <cstdio>
 +#include <cstdlib>
++#include <type_traits>
 +
 +#include "pm/config.hpp"
 +
@@ -91,12 +98,17 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +
 +inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; }
 +
-+/// Hashes the values into h with every NaN as one value, and into raw with every bit.
-+template <class T>
-+inline void values(std::uint64_t& h, std::uint64_t& raw, const T* p, std::size_t n) noexcept PM_NONBLOCKING {
-+  if (p == nullptr) return;
++/// Hashes c[first], ..., c[first + n - 1] (a pointer, or a ModeColumn) into h with every NaN
++/// as one value, and into raw with every bit.
++template <class C>
++inline void values(std::uint64_t& h, std::uint64_t& raw, const C& c, std::size_t first,
++                   std::size_t n) noexcept PM_NONBLOCKING {
++  if constexpr (std::is_pointer_v<C>) {
++    if (c == nullptr) return;
++  }
++  using T = std::remove_cvref_t<decltype(c[0])>;
 +  for (std::size_t i = 0; i < n; ++i) {
-+    const T x = p[i];
++    const T x = c[first + i];
 +    std::uint64_t bits = 0;
 +    if constexpr (sizeof(T) == 8) {
 +      bits = std::bit_cast<std::uint64_t>(x);
@@ -116,20 +128,21 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +  return h;
 +}
 +
-+template <class T>
-+inline void fold(int site, std::size_t first, std::size_t last, const T* q, const T* v, const T* dv,
++/// q, v and dv: pointers or ModeColumns, read at [first, last).
++template <class Q, class V, class D>
++inline void fold(int site, std::size_t first, std::size_t last, const Q& q, const V& v, const D& dv,
 +                 const double* r1, int n1, const double* r2, int n2, const double* r3,
 +                 int n3) noexcept PM_NONBLOCKING {
 +  std::uint64_t h = 0xcbf29ce484222325ull;
 +  word(h, static_cast<std::uint64_t>(site));
 +  word(h, static_cast<std::uint64_t>(last - first));
 +  std::uint64_t raw = h;
-+  values(h, raw, q + first, last - first);
-+  values(h, raw, v + first, last - first);
-+  values(h, raw, dv + first, last - first);
-+  values(h, raw, r1, static_cast<std::size_t>(n1));
-+  values(h, raw, r2, static_cast<std::size_t>(n2));
-+  values(h, raw, r3, static_cast<std::size_t>(n3));
++  values(h, raw, q, first, last - first);
++  values(h, raw, v, first, last - first);
++  values(h, raw, dv, first, last - first);
++  values(h, raw, r1, 0, static_cast<std::size_t>(n1));
++  values(h, raw, r2, 0, static_cast<std::size_t>(n2));
++  values(h, raw, r3, 0, static_cast<std::size_t>(n3));
 +  g_sum += finalize(h);
 +  g_raw += finalize(raw);
 +  ++g_passes;
