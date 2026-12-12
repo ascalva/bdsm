@@ -28,12 +28,17 @@
 // bit_clear and abs act on the bits, and widening is exact. So every lane of a native result
 // equals the reference's, signed zeros included, with IEEE subnormals and under flush-to-zero
 // alike (arm64's FPCR.FZ and x86's FTZ and DAZ act on vector and scalar instructions the same
-// way), and reduce_tree makes exactly the reference tree's additions. Only a NaN's payload can
-// differ where two NaNs meet (which operand's payload survives depends on operand order, which a
-// compiler may swap in scalar code too); the tests compare a NaN as a NaN. That holds operation by
-// operation. Of an expression the compiler may rewrite more than IEEE allows: compilers turn
-// fneg(fma(a, b, c)) into fma(-a, b, -c), which differs in the sign of an exact zero, in some
-// code and not in other (mode_kernels.hpp).
+// way), and reduce_tree makes exactly the reference tree's additions. A NaN's bits are the
+// exception: where two NaNs meet, which one survives, sign and payload, depends on operand order,
+// which a compiler may swap in scalar code too. That holds operation by operation. Of an
+// expression the compiler may rewrite more than IEEE allows: compilers turn fneg(fma(a, b, c))
+// into fma(-a, b, -c), which differs in the sign of an exact zero, in some code and not in other
+// (mode_kernels.hpp). And no source form pins the sign bit of a NaN an operation makes, a default
+// NaN from inf - inf or 0 * inf included: LLVM's semantics leave it unspecified, and whether a
+// negation is folded into a multiply-add (FNMADD, FMLS) or kept as FNEG is each compiler's choice
+// in each context (GCC 16's too). So the NaNs a kernel writes after a non-finite effort can
+// change sign when the code around them changes, in every optimized build, the reference
+// toolchain's included (docs/PROGRESS.md, P5a). The tests compare a NaN as a NaN.
 //
 // fmadd is pm::fmadd's rule (pm/fp.hpp), from its one constant kFastFma<T>: the target's fused
 // multiply-add instruction (one rounding) where kFastFma<T> holds, a rounded product then a

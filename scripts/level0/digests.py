@@ -7,8 +7,9 @@ digests of every test and every render scene, before and after it, in double and
         process with its registered command, working directory and environment, plus
         PM_KERNEL_DIGEST_FILE: a build made with kernel_digest.patch and -DPM_KERNEL_DIGEST=1
         writes the digest of every string-kernel pass the test made (the state and flows each
-        pass wrote, kernel_digest.hpp). Tests labelled fuzz-full are left out, as the presets
-        do. Records each test's exit status and digest.
+        pass wrote, kernel_digest.hpp: "<passes> <sum> <raw sum>", the sum with every NaN as one
+        value, the raw sum with every bit). Tests labelled fuzz-full are left out, as the
+        presets do. Records each test's exit status and digest.
 
     digests.py render --out FILE.json [--scenes DIR] [--midi FILE ...] [--fs HZ]
         Render every reference scene of DIR (default: the repository's scenes/) with the pmcore
@@ -16,9 +17,12 @@ digests of every test and every render scene, before and after it, in double and
         precision, and each scene that plays MIDI with each --midi file. Records the SHA-256 of
         the float64 output and of every telemetry array, or the error a scene raised.
 
-    digests.py compare A.json B.json
+    digests.py compare A.json B.json [--nan-bits]
         Compare two such files key by key: exit 0 when every key both hold has the same record,
-        1 otherwise.
+        1 otherwise, a NaN compared as a NaN. A test whose digests differ in the raw sum alone
+        differs in NaN bits only (a NaN's sign or payload, which no source form pins: simd.hpp's
+        "Bits"): such tests are listed and counted apart, and fail only with --nan-bits, which
+        holds every bit (ADR-0003 2.1's letter; docs/PROGRESS.md, P5a, question 2).
 
 scripts/level0/run.sh builds the trees and runs these for a base commit and the working tree.
 """
@@ -135,27 +139,46 @@ def render_digests(out: Path, scenes: Path, midis: list[Path], fs: int) -> int:
     return 0
 
 
-def compare(a_path: Path, b_path: Path) -> int:
+def _record(r: dict) -> tuple[dict, str | None]:
+    """A record without its timing and its test digest's raw sum, and that raw sum (None for a
+    render record, or a digest written without one)."""
+    rec = {k: v for k, v in r.items() if k != "seconds"}
+    digest = rec.get("digest")
+    if isinstance(digest, str):
+        fields = digest.split()
+        if len(fields) == 3:
+            rec["digest"] = " ".join(fields[:2])
+            return rec, fields[2]
+    return rec, None
+
+
+def compare(a_path: Path, b_path: Path, nan_bits: bool = False) -> int:
     a = json.loads(a_path.read_text())
     b = json.loads(b_path.read_text())
 
-    def record(r: dict) -> dict:
-        return {k: v for k, v in r.items() if k != "seconds"}
-
     common = sorted(set(a) & set(b))
-    differ = [k for k in common if record(a[k]) != record(b[k])]
+    differ: list[str] = []
+    nan_only: list[str] = []
+    for k in common:
+        (ra, raw_a), (rb, raw_b) = _record(a[k]), _record(b[k])
+        if ra != rb:
+            differ.append(k)
+            print(f"DIFFERS {k}: {ra} != {rb}")
+        elif raw_a is not None and raw_b is not None and raw_a != raw_b:
+            nan_only.append(k)
+            print(f"NaN BITS ONLY {k}: raw sums {raw_a} != {raw_b}")
     only_a = sorted(set(a) - set(b))
     only_b = sorted(set(b) - set(a))
-    for k in differ:
-        print(f"DIFFERS {k}: {record(a[k])} != {record(b[k])}")
     for k in only_a:
         print(f"only in {a_path.name}: {k}")
     for k in only_b:
         print(f"only in {b_path.name}: {k}")
     print(
-        f"{len(common)} common keys, {len(differ)} differ, {len(only_a)} + {len(only_b)} unmatched"
+        f"{len(common)} common keys, {len(differ)} differ, {len(nan_only)} differ in NaN bits"
+        f" only ({'failures: --nan-bits' if nan_bits else 'a NaN compared as a NaN'}),"
+        f" {len(only_a)} + {len(only_b)} unmatched"
     )
-    return 1 if differ else 0
+    return 1 if differ or (nan_bits and nan_only) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -174,12 +197,13 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("compare")
     m.add_argument("a", type=Path)
     m.add_argument("b", type=Path)
+    m.add_argument("--nan-bits", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "ctest":
         return ctest_digests(args.build, args.out, args.j, args.include_label)
     if args.cmd == "render":
         return render_digests(args.out, args.scenes, args.midi, args.fs)
-    return compare(args.a, args.b)
+    return compare(args.a, args.b, args.nan_bits)
 
 
 if __name__ == "__main__":

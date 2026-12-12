@@ -42,7 +42,7 @@ namespace legacy = pm::legacy_kernels;
 template <class T>
 using Bits = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
 
-/// The same bits, or both NaN (a NaN's payload is outside the layer's contract, simd.hpp).
+/// The same bits, or both NaN (a NaN's sign and payload are outside the layer's contract, simd.hpp).
 template <class T>
 bool same(T a, T b) {
   if (std::isnan(a) && std::isnan(b)) return true;

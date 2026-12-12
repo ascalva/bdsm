@@ -26,7 +26,8 @@
 // simd::reduce_tree, the same tree, so the sums are those of the scalar loops these kernels
 // replaced, bit for bit, on every backend and at every width (tests/cpp/test_simd.cpp checks
 // every kernel against a frozen copy of the scalar kernels and against its own width-1
-// instantiation), with one exception the source does not decide: the sign of a free increment
+// instantiation), a NaN compared as a NaN (no source form pins a NaN's sign bit: simd.hpp's
+// "Bits"), with one exception the source does not decide: the sign of a free increment
 // that is exactly zero (a zero product and a zero addend of opposite signs, or an exact
 // cancellation). -(c_q (q + h v) + delta v) leaves it to the compiler, which may compute
 // fneg(fma(a, b, c)) as the negated multiply-add fma(-a, b, -c) (FNMADD): +0 where IEEE
