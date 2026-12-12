@@ -9,7 +9,7 @@ option(PM_FLOAT "Use float in the audio path: the non-default float configuratio
 option(PM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
 option(PM_WERROR "Treat warnings as errors" OFF)
 option(PM_BUILD_PLUGINS "Build the JUCE plugins (PM Piano) and, with PM_BUILD_TESTS, their tests; fetches JUCE" OFF)
-set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined' or 'realtime'")
+set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined', 'realtime' or 'thread'")
 # The SIMD layer's instruction-set level (core/include/pm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
 # one per build, chosen here, never at run time. native: the target's floor (NEON on arm64, SSE2
 # on x86-64, the scalar backend elsewhere); scalar: the scalar reference backend everywhere;

@@ -1,7 +1,7 @@
 // T5: real-time safety. Zero heap allocations inside the per-sample functions, checked
-// with a global operator new hook. The rtsan preset runs the same tests under
-// RealtimeSanitizer, which aborts on any allocation, lock or syscall inside a
-// [[clang::nonblocking]] function.
+// with a global operator new hook (rt_probe.cpp's; test_rt_probe.cpp checks it per thread).
+// The rtsan preset runs the same tests under RealtimeSanitizer, which aborts on any
+// allocation, lock or syscall inside a [[clang::nonblocking]] function.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -13,9 +13,6 @@
 #include <new>
 #include <span>
 #include <vector>
-#if defined(_WIN32)
-#include <malloc.h>  // _aligned_malloc, _aligned_free: the Windows CRT has no posix_memalign
-#endif
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -39,69 +36,12 @@
 #include "pm/resonators/string_modes.hpp"
 
 #include "control_util.hpp"
+#include "rt_probe.hpp"
 #include "test_util.hpp"
 
-namespace {
-thread_local bool g_watch = false;
-std::atomic<long> g_allocs{0};
-
-void count_allocation() noexcept {
-  if (g_watch) g_allocs.fetch_add(1, std::memory_order_relaxed);
-}
-
-void* counted_alloc(std::size_t n) {
-  count_allocation();
-  if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
-  throw std::bad_alloc();
-}
-
-// Over-aligned blocks. Memory from _aligned_malloc must go back through _aligned_free,
-// never free(), so every aligned operator delete below calls aligned_release.
-void* aligned_acquire(std::size_t n, std::align_val_t al) noexcept {
-  count_allocation();
-  const std::size_t a = std::max(static_cast<std::size_t>(al), sizeof(void*));
-  const std::size_t bytes = n == 0 ? a : n;
-#if defined(_WIN32)
-  return _aligned_malloc(bytes, a);
-#else
-  void* p = nullptr;
-  return posix_memalign(&p, a, bytes) == 0 ? p : nullptr;
-#endif
-}
-
-void aligned_release(void* p) noexcept {
-#if defined(_WIN32)
-  _aligned_free(p);
-#else
-  std::free(p);
-#endif
-}
-
-void* aligned_alloc_or_throw(std::size_t n, std::align_val_t al) {
-  if (void* p = aligned_acquire(n, al)) return p;
-  throw std::bad_alloc();
-}
-}  // namespace
-
-void* operator new(std::size_t n) { return counted_alloc(n); }
-void* operator new[](std::size_t n) { return counted_alloc(n); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
-  count_allocation();
-  return std::malloc(n == 0 ? 1 : n);
-}
-void* operator new(std::size_t n, std::align_val_t al) { return aligned_alloc_or_throw(n, al); }
-void* operator new[](std::size_t n, std::align_val_t al) { return aligned_alloc_or_throw(n, al); }
-void* operator new(std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept {
-  return aligned_acquire(n, al);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { aligned_release(p); }
+// T5's hook is rt_probe.cpp's (linked in): one hook for every test binary and every participant.
+using pmtest::rt::g_allocs;
+using pmtest::rt::g_watch;
 
 TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]") {
   const double fs = 48000.0;

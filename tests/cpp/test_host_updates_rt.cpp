@@ -15,25 +15,12 @@
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/string_modes.hpp"
 
+#include "rt_probe.hpp"
 #include "test_util.hpp"
 
-namespace {
-thread_local bool g_watch = false;
-std::atomic<long> g_allocs{0};
-void* counted(std::size_t n) {
-  if (g_watch) g_allocs.fetch_add(1, std::memory_order_relaxed);
-  if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
-  std::abort();
-}
-}  // namespace
-void* operator new(std::size_t n) { return counted(n); }
-void* operator new[](std::size_t n) { return counted(n); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return counted(n); }
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return counted(n); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+// T5's hook is rt_probe.cpp's (linked in).
+using pmtest::rt::g_allocs;
+using pmtest::rt::g_watch;
 
 namespace {
 constexpr double kFs = 48000.0;

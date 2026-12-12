@@ -133,6 +133,31 @@ jobs:
       - run: cmake --build --preset rtsan
       - run: ctest --preset rtsan
 
+  # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
+  # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on
+  # TSan's report) and T4 with 300 scenes, as under ASan. P1.2 and P1.4 add T21-quick at up to 4
+  # participants. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a runner's
+  # kernel may exceed.
+  tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: tsan
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: vm.mmap_rnd_bits (TSan needs 28 or less)
+        run: |
+          bits=$(sudo sysctl -n vm.mmap_rnd_bits)
+          echo "vm.mmap_rnd_bits=$bits"
+          if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
+      - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
+      - run: cmake --build --preset tsan
+      - run: ctest --preset tsan
+
   # The float configuration (PM_FLOAT, the float preset): float in the audio path. Double is the
   # default (decided 2026-12-07), so every other job builds double; this one keeps float compiling
   # and passing the whole ctest suite.
@@ -158,6 +183,12 @@ jobs:
       - run: cmake --preset embedded-m7
       - name: Build and size report
         run: cmake --build --preset embedded-m7 2>&1 | tee embedded-size.txt
+      # fp.hpp's fusing rule on the M7 (ADR-0003 2.6): firmware_smoke.cpp's #pragma messages.
+      # GCC prints each as a note ('#pragma message: TEXT') and then echoes the source line
+      # (#pragma message("TEXT")): only the notes are matched. No line found fails the step.
+      - name: FP_FAST_FMA and FP_FAST_FMAF
+        run: |
+          grep -o "#pragma message: fp.hpp on the Cortex-M7: [^']*" embedded-size.txt | sed 's/^#pragma message: //' | sort -u
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded-size
