@@ -1,6 +1,7 @@
 #pragma once
 // The fused per-mode kernels of ModalBank (up to four ports), shared with StringLayout's run
-// kernels so that both run the same arithmetic. ADR-0001 sections 2.1 and 2.4.
+// kernels so that both run the same arithmetic. ADR-0001 sections 2.1 and 2.4. At the end, the
+// dot blocks of ModalBank's generic path (more than four ports: a board), dot_block.
 //
 // Free pass (no effort applied yet):
 //   dv = -(c_q (q + h v) + delta v) [+ y0 u_ext],      out[a] = sum_n w_an dv_n
@@ -527,6 +528,64 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
     out_end[a] = static_cast<double>(simd::detail::tree<T, NP>(part_end[a]));
     out_next[a] = static_cast<double>(simd::detail::tree<T, NP>(part_next[a]));
   }
+}
+
+/// Lanes per port of the dot blocks (dot_block): four, as ModalBank's generic path has summed them.
+inline constexpr int kDotLanes = 4;
+/// Ports per dot block in ModalBank's generic path (ADR-0003 6.3: eight, from four).
+inline constexpr int kDotBlockPorts = 8;
+
+/// The flow sums of B ports over N modes, for ModalBank's generic path (more than four ports: a
+/// board): out[b] = sum_n w_b[n] x[n] (x the free increments dv or the velocities v+), on contiguous
+/// columns. Each port's sum is its own, whatever the ports beside it: four lanes (kDotLanes), lane l
+/// accumulating the modes l, l + 4, l + 8, ... in order with a multiply-add each, a run's last N % 4
+/// modes on lanes 0, 1, ... in a scalar tail, and the lanes combined as ((a0 + a1) + (a2 + a3)) in T,
+/// widened to double: the sums the scalar blocks of four ports made before, in the same order, so a
+/// block of any size gives every port the same bits (tests/cpp/test_simd.cpp checks them against a
+/// frozen copy of those blocks). A port's four lanes are J = 4 / W vectors of W lanes, W =
+/// simd::chunk_width<T, 4>() (NEON: two doubles or four floats); B ports hold B J partial-sum vectors
+/// (eight ports in double on NEON: sixteen, which stay in registers), and each chunk loads x once for
+/// all B ports. Written with the layer because the compiler's vectorizer had turned the scalar
+/// eight-port block scalar (ADR-0003 6.2: 3x slower); tests/cpp/simd_guard.cpp counts its vectors.
+/// W: lanes per vector (the backend's by default; 1 is the scalar reference, for the tests).
+template <class T, int B, int W = simd::chunk_width<T, kDotLanes>()>
+PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
+                                double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+  constexpr int L = kDotLanes;
+  static_assert(B >= 1 && B <= kDotBlockPorts, "a dot block holds one to eight ports");
+  static_assert(L % W == 0, "a chunk is a whole number of vectors");
+  constexpr int J = L / W;
+  using V = simd::vec<T, W>;
+  const T* PM_RESTRICT w[B];
+  PM_SIMD_UNROLL
+  for (int b = 0; b < B; ++b) w[b] = wp[b];
+  V acc[B][J];
+  PM_SIMD_UNROLL
+  for (int b = 0; b < B; ++b) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) acc[b][j] = V::zero();
+  }
+  std::size_t i = 0;
+  for (; i + L <= N; i += L) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) {
+      const std::size_t k = i + static_cast<std::size_t>(j * W);
+      const V xk = V::load(x + k);
+      PM_SIMD_UNROLL
+      for (int b = 0; b < B; ++b) acc[b][j] = simd::fmadd(V::load(w[b] + k), xk, acc[b][j]);
+    }
+  }
+  if (i < N) {
+    using S = simd::ref<T, 1>;
+    T lanes[B][L];
+    detail::spill(acc, lanes);
+    for (int l = 0; i < N; ++i, ++l)
+      for (int b = 0; b < B; ++b) detail::accumulate(lanes[b][l], S::load(w[b] + i), S::load(x + i));
+    for (int b = 0; b < B; ++b) out[b] = static_cast<double>(simd::detail::tree<T, L>(lanes[b]));
+    return;
+  }
+  PM_SIMD_UNROLL
+  for (int b = 0; b < B; ++b) out[b] = static_cast<double>(simd::reduce_tree(acc[b]));
 }
 
 }  // namespace pm::kernels
