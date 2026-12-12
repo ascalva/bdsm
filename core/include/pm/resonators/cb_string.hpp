@@ -224,8 +224,13 @@ class CBString {
   /// committed string's port or on a changed block causes anywhere in the cluster, or refreshes a
   /// contact's entries). Only at the string's next commit or prepare(): whether the terms run (an
   /// engagement or a lift; Cluster's StringSlot::dash_port). Until then the parts can disagree.
-  /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless
-  /// the bank is prepared.
+  /// A sub-stepped string (Cluster::add_substep_string) is the exception: its group's fast cluster
+  /// reads its dashpot only from the group's committed record (SubstepString::dash: the terms'
+  /// coefficients, the Y' of its admittance entries, the G' of its reaction), which takes c at the
+  /// string's own commit or prepare() (the host cluster's: the fast cluster's own refuse), so a
+  /// change made outside the hook reaches nothing of the step before then, whatever else commits.
+  /// invalid_argument, changing nothing, without a dashpot port or for a bad c; not_ready unless the
+  /// bank is prepared.
   Status set_dashpot(double c_kg_s) noexcept PM_NONBLOCKING {
     if (dash_->port < 0 || !(c_kg_s >= 0.0) || !std::isfinite(c_kg_s)) return Status::invalid_argument;
     if (!bank_.prepared()) return Status::not_ready;
@@ -244,7 +249,9 @@ class CBString {
   [[nodiscard]] const CBDashpot& dashpot_state() const noexcept { return *dash_; }
 
   /// Interior admittance of the hybrid relation, Y_ij' = Y0_ij - g Y0_id Y0_dj with the dashpot
-  /// engaged, the bank's Y0_ij otherwise (i, j interior ports other than the dashpot's).
+  /// engaged, the bank's Y0_ij otherwise (i, j interior ports other than the dashpot's). A Cluster's
+  /// admittance entries read it, except on a sub-stepped group's fast cluster, which forms them
+  /// from the group's committed record instead (Cluster::string_y).
   [[nodiscard]] double Y(int i, int j) const noexcept {
     const double y = bank_.Y0(i, j);
     if (!(dash_->g > 0.0)) return y;
@@ -326,7 +333,9 @@ class CBString {
 
   /// After bank().free_pass(ext): free hybrid terms R0 and ftilde for this step (with an
   /// engaged dashpot's terms: dashpot_free).
-  void hybrid_free() noexcept PM_NONBLOCKING { hybrid_free_with(dashpot_engaged() ? dash_->port : -1); }
+  void hybrid_free() noexcept PM_NONBLOCKING {
+    hybrid_free_with(dashpot_engaged() ? dash_->port : -1, dash_);
+  }
 
   /// Apply solved interior efforts (pi_ values, nullable; an engaged dashpot's port is not read:
   /// its effort comes from dashpot_effort) and the boundary velocity change delta; advances the
@@ -413,14 +422,17 @@ class CBString {
   template <class U>
   friend class Cluster;
 
-  /// hybrid_free with the dashpot's free terms on port d, or none for d = -1: the string's own
-  /// step passes its engaged dashpot's port, a Cluster the port its view of the dashpot holds
-  /// (Cluster's StringSlot::dash_port; header comment).
-  void hybrid_free_with(int d) noexcept PM_NONBLOCKING {
+  /// hybrid_free with the free terms of the dashpot record dp on port d, or none for d = -1 (dp
+  /// is then not read): the string's own step passes its engaged dashpot's port and its record, a
+  /// Cluster the port its view of the dashpot holds and the record of its DashSlot (Cluster's
+  /// StringSlot::dash_port; header comment): the string's own record, except on a sub-stepped
+  /// group's fast cluster, whose dashpot terms run on the group's committed record of it
+  /// (SubstepString::dash, substep.hpp).
+  void hybrid_free_with(int d, CBDashpot* dp) noexcept PM_NONBLOCKING {
     hybrid_terms(*bd_, pi_, psi_.data(), bank_.external_effort_row().data(), bank_.flow_free_row().data(),
                  bank_.flow_now_row().data(), ftilde_.data());
     if (d >= 0)
-      dashpot_free(*bd_, *dash_, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now(d), ftilde_.data());
+      dashpot_free(*bd_, *dp, d, pi_, psi_.data(), bank_.Y0_row(d), bank_.flow_now(d), ftilde_.data());
   }
 
   /// Z and G of the hybrid relation from the prepared constants (prepare(), set_dashpot): the

@@ -23,7 +23,8 @@
 #              python-float: pmcore with PM_FLOAT in build/venv-float (built in
 #              build/python-float), the sample-type check (float), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
-#   fuzz-full  fuzz-full: T4 with 10 000 scenes
+#   fuzz-full  fuzz-full: T4 with 10 000 scenes, the sub-stepping configuration fuzz with 20 000
+#              sequences
 #   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
 #              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
 #              at strictness 8 on the VST3 (scripts/pluginval.sh: the pinned release, SHA-256

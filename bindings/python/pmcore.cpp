@@ -21,6 +21,7 @@
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/assemblies/synthetic_board.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/mode_design.hpp"
@@ -592,6 +593,7 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("v_min_mps", &pm::HammerSpec::v_min_mps)
       .def_readwrite("v_max_mps", &pm::HammerSpec::v_max_mps)
       .def_readwrite("catch_distance_m", &pm::HammerSpec::catch_distance_m)
+      .def_readwrite("width_m", &pm::HammerSpec::width_m)
       .def("speed_for_velocity", &pm::HammerSpec::speed_for_velocity, py::arg("midi_velocity"));
 
   py::class_<pm::LumpedBoardSpec>(m, "LumpedBoardSpec")
@@ -612,6 +614,7 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("output_gain", &pm::StringKeySpec::output_gain)
       .def_readwrite("attach_to_board", &pm::StringKeySpec::attach_to_board)
       .def_readwrite("fs", &pm::StringKeySpec::fs)
+      .def_readwrite("substeps", &pm::StringKeySpec::substeps)
       .def_property(
           "strings",
           [](const pm::StringKeySpec& s) {
@@ -663,6 +666,13 @@ PYBIND11_MODULE(pmcore, m) {
   m.attr("StringKey") = m.attr(kDouble ? "StringKeyD" : "StringKeyF");
   m.attr("BridgeKey") = m.attr(kDouble ? "BridgeKeyD" : "BridgeKeyF");
 
+  m.def("substep_count", &pm::substep_count, py::arg("midi_note"), py::arg("fs"),
+        py::arg("e_tol_db") = pm::kSubstepDefaultTolDb, py::arg("k_max") = pm::kSubstepTableKMax,
+        "Sub-steps of a key's hammer contact at host rate fs (ADR-0002 6.7): the least K <= k_max\n"
+        "whose measured error e(K) is at most e_tol_db, from the selection table (1: the host rate)");
+  m.def("substep_error_db", &pm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
+        "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
+        "[1, 8]: the worst octave band of an ff strike against K = 16; NaN where not measured");
   m.def(
       "design_resonant_mode",
       [](double f, double decay, double mass, double fs) {

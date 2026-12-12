@@ -20,6 +20,8 @@ add_library(pm_core STATIC
   src/piano_tables.cpp
   src/string_modes.cpp
   src/stub_piano.cpp
+  src/substep_table.cpp
+  src/substep_table_data.cpp
   src/synthetic_board.cpp
   src/version.cpp
 )

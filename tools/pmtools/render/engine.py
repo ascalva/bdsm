@@ -109,6 +109,8 @@ def build_string_key_spec(assembly: dict, fs: int):
     spec.unison = int(assembly.get("unison", UNISON_DEFAULT))
     if "output_gain" in assembly:
         spec.output_gain = float(assembly["output_gain"])
+    if "substeps" in assembly:
+        spec.substeps = int(assembly["substeps"])
     if "string" in assembly:
         strings = spec.strings
         for s in strings:

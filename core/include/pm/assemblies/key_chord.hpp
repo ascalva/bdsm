@@ -1,0 +1,342 @@
+#pragma once
+// KeyChord: several piano keys on one two-axis bridge (ADR-0002 sections 4 and 6), the test and
+// benchmark assembly of step A6 for chords: every key's strings on its segment of one shared
+// board (the stand-in, or any BoardDescription), each key at the host rate or sub-stepped
+// (StringKeySpec::substeps), all in one cluster whose host solve couples them (ADR-0002 8.3 B6:
+// a sub-stepped key's contacts are internal, the host-rate keys' contacts are solved by the one
+// joint Newton over all of them, ADR-0001 5.4). The board carries its high-band elements (on by
+// default) but no FDN tail, and the output is the board's volume velocity (the radiation proxy
+// of step A1). The piano builder (step A5) assembles the full keyboard; this assembly is its
+// small stand-in for the sub-stepping tests and BM_TopChordFF.
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+
+#include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge.hpp"
+#include "pm/assemblies/standin_board.hpp"
+#include "pm/assemblies/string_key.hpp"
+#include "pm/config.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/arena.hpp"
+
+namespace pm {
+
+struct KeyChordSpec {
+  static constexpr int kMaxKeys = 16;
+  int keys = 0;
+  /// Each key's strings, unison, detunes, hammer and substeps (0: host rate). Every key's fs
+  /// must equal fs; its board, horizontal_admittance_factor and attach_to_board are not used
+  /// (each polarization on its own row, weight 1, as BridgeKey's).
+  StringKeySpec key[kMaxKeys];
+  /// The segment each key's strings land on; -1: the board's own segment for its note.
+  int segment[kMaxKeys] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+  bool high_band = true;  ///< the board's high-band elements (default_high_band)
+  HighBandRules high_band_rules;
+  double output_gain = 4.0;  ///< volume velocity [m^3/s] (or segment 0's velocity) to the output
+  double fs = 48000.0;
+};
+
+template <class T>
+class KeyChord {
+ public:
+  static constexpr int kMaxKeys = KeyChordSpec::kMaxKeys;
+  static constexpr int kMaxUnison = StringKeySpec::kMaxUnison;
+  static constexpr int kInterior = 2;  // hammer port, pickup port
+
+  /// The first invalid field ("keys", "fs", "segment", "high_band", "board", "damper" for a key
+  /// with a damper (StringKey's alone takes one), or a key's own field name from
+  /// StringKey::invalid_field), or nullptr.
+  static const char* invalid_field(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
+    if (spec.keys < 1 || spec.keys > kMaxKeys) return "keys";
+    if (invalid_board_field(board, spec.fs) != nullptr) return "board";
+    for (int k = 0; k < spec.keys; ++k) {
+      if (!(spec.key[k].fs == spec.fs)) return "fs";
+      if (const char* f = StringKey<T>::invalid_field(spec.key[k])) return f;
+      if (spec.key[k].damper.has_damper) return "damper";  // StringKey's damper only (the piano's: A5)
+      const int seg = segment_of(spec, k, board);
+      if (seg < 0 || seg >= board.segments) return "segment";
+    }
+    if (spec.high_band) {
+      HighBandElement e[2 * ModalBank<T>::kMaxPorts];
+      if (default_high_band(board, spec.fs, e, spec.high_band_rules) == 0) return "high_band";
+    }
+    if (!(std::fabs(spec.output_gain) <= StringKeySpec::kMaxOutputGain)) return "output_gain";
+    return nullptr;
+  }
+
+  static std::size_t required_bytes(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
+    if (invalid_field(spec, board) != nullptr) return 0;
+    HighBandElement e[2 * ModalBank<T>::kMaxPorts];
+    const int ne = spec.high_band ? default_high_band(board, spec.fs, e, spec.high_band_rules) : 0;
+    std::size_t b = TwoAxisBridge<T>::required_bytes(board, ne) + Cluster<T>::required_bytes(capacity(spec));
+    for (int k = 0; k < spec.keys; ++k) {
+      const StringKeySpec& ks = spec.key[k];
+      b += ModalBank<T>::required_bytes(1, 1);
+      int modes = 0;
+      for (int i = 0; i < ks.unison; ++i)
+        for (int pol = 0; pol < 2; ++pol) {
+          const int n = string_mode_count(StringKey<T>::polarized(ks, i, pol), spec.fs);
+          b += CBString<T>::required_bytes(n, kInterior);
+          modes += n;
+        }
+      if (ks.substeps > 0)
+        b += Cluster<T>::required_bytes(fast_capacity(ks.unison)) +
+             SubstepGroup<T>::required_bytes(modes, ks.substeps);
+      b += 4 * Arena::kAlign;
+    }
+    return b + 4 * Arena::kAlign;
+  }
+  /// On the board stand-in `standin`, built in the same arena.
+  static std::size_t required_bytes(const KeyChordSpec& spec,
+                                    const BoardStandinSpec& standin = default_board_standin()) noexcept {
+    const std::size_t board = StandinBoard::required_bytes(standin);
+    if (board == 0) return 0;
+    HeapArena arena(board);
+    StandinBoard sb;
+    if (sb.init(arena, standin) != Status::ok) return 0;
+    const std::size_t rest = required_bytes(spec, sb.description());
+    return rest == 0 ? 0 : board + rest + Arena::kAlign;
+  }
+
+  Status init(Arena& arena, const KeyChordSpec& spec,
+              const BoardStandinSpec& standin = default_board_standin()) noexcept {
+    ready_ = false;
+    if (validate(standin) != Status::ok) return Status::invalid_argument;
+    if (Status s = standin_.init(arena, standin); s != Status::ok) return s;
+    return init(arena, spec, standin_.description());
+  }
+
+  Status init(Arena& arena, const KeyChordSpec& spec, const BoardDescription& board) noexcept {
+    ready_ = false;
+    if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
+    spec_ = spec;
+    max_balance_error_ = 0.0;
+    prev_gross_ = 0.0;
+    HighBandElement elements[2 * ModalBank<T>::kMaxPorts];
+    const int ne = spec.high_band ? default_high_band(board, spec.fs, elements, spec.high_band_rules) : 0;
+    if (Status s = board_.init(arena, board, spec.fs,
+                               std::span<const HighBandElement>(elements, static_cast<std::size_t>(ne)));
+        s != Status::ok)
+      return s;
+    if (Status s = cluster_.init(arena, capacity(spec), spec.fs); s != Status::ok) return s;
+    ib_ = cluster_.add_bank(&board_.board());
+    for (int k = 0; k < spec.keys; ++k)
+      if (Status s = build_key(arena, k, board); s != Status::ok) return s;
+    if (Status s = cluster_.prepare(); s != Status::ok) return s;
+    for (int k = 0; k < spec.keys; ++k)
+      for (int i = 0; i < spec.key[k].unison; ++i)
+        contact_cluster(k).set_contact_compression(contacts_[k][i], -spec.key[k].hammer.catch_distance_m);
+    ready_ = true;
+    return Status::ok;
+  }
+
+  /// Throw key k's hammer at speed v [m/s], as StringKey::strike. Audio thread.
+  bool strike(int k, double speed_mps) noexcept PM_NONBLOCKING {
+    if (!ready_ || k < 0 || k >= spec_.keys || !(speed_mps > 0.0 && speed_mps <= HammerSpec::kMaxSpeedMps))
+      return false;
+    Cluster<T>& cc = contact_cluster(k);
+    const double gap = 2.0 * speed_mps / spec_.fs;
+    double dmax = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < spec_.key[k].unison; ++i)
+      dmax = std::fmax(dmax, cc.contact_state(contacts_[k][i]).compression);
+    for (int i = 0; i < spec_.key[k].unison; ++i) {
+      const double d = cc.contact_state(contacts_[k][i]).compression;
+      cc.set_contact_compression(contacts_[k][i], d - dmax - gap);
+    }
+    hammers_[k].set_state(0, 0.0, speed_mps);
+    caught_[k] = false;
+    return true;
+  }
+  bool strike_velocity(int k, double midi_velocity) noexcept PM_NONBLOCKING {
+    return k >= 0 && k < spec_.keys && strike(k, spec_.key[k].hammer.speed_for_velocity(midi_velocity));
+  }
+
+  /// Render n samples of the board's volume velocity (or segment 0's vertical velocity on a
+  /// board without volume weights) times output_gain into out (nullable). With Audit, each
+  /// step's balance is tracked (max_balance_error).
+  template <bool Audit = false>
+  void process(float* out, int n) noexcept PM_NONBLOCKING {
+    for (int s = 0; s < n; ++s) {
+      [[maybe_unused]] double e0 = 0.0;
+      if constexpr (Audit) e0 = cluster_.energy();
+      cluster_.template step<Audit>();
+      double caught = 0.0;
+      for (int k = 0; k < spec_.keys; ++k) catch_hammer(k, caught);
+      if (out != nullptr) {
+        const double v =
+            board_.volume_velocity_available() ? board_.volume_velocity() : board_.board().flow_end(0);
+        out[s] = static_cast<float>(spec_.output_gain * v);
+      }
+      if constexpr (Audit) {
+        const double e1 = cluster_.energy();
+        const ClusterAudit& au = cluster_.last_audit();
+        const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught);
+        const double denom =
+            std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught),
+                      std::fmax(std::fmax(au.gross_work, prev_gross_), 1e-30));
+        prev_gross_ = au.gross_work;
+        max_balance_error_ = std::fmax(max_balance_error_, std::fabs(err) / denom);
+      }
+    }
+  }
+
+  [[nodiscard]] bool ready() const noexcept { return ready_; }
+  [[nodiscard]] const KeyChordSpec& spec() const noexcept { return spec_; }
+  [[nodiscard]] double energy() const noexcept { return cluster_.energy(); }
+  [[nodiscard]] double max_balance_error() const noexcept { return max_balance_error_; }
+  [[nodiscard]] std::uint64_t newton_failures() const noexcept { return cluster_.newton_failures(); }
+  [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
+  [[nodiscard]] Cluster<T>& cluster() noexcept { return cluster_; }
+  [[nodiscard]] const TwoAxisBridge<T>& bridge() const noexcept { return board_; }
+  /// The cluster of key k's hammer and contacts (its fast cluster when sub-stepped, which is
+  /// cluster()'s: its configuration calls, prepare() and host update service refuse, its known
+  /// efforts act in every sub-step; Cluster::add_substep_group).
+  [[nodiscard]] Cluster<T>& contact_cluster(int k) noexcept {
+    return spec_.key[k].substeps > 0 ? fast_[k] : cluster_;
+  }
+  [[nodiscard]] const Cluster<T>& contact_cluster(int k) const noexcept {
+    return spec_.key[k].substeps > 0 ? fast_[k] : cluster_;
+  }
+  [[nodiscard]] int contact_id(int k, int i) const noexcept { return contacts_[k][i]; }
+  /// Key k's sub-stepped group (spec().key[k].substeps > 0).
+  [[nodiscard]] const SubstepGroup<T>& group(int k) const noexcept { return groups_[k]; }
+  [[nodiscard]] int segment(int k) const noexcept { return segments_[k]; }
+
+ private:
+  static int segment_of(const KeyChordSpec& spec, int k, const BoardDescription& d) noexcept {
+    return spec.segment[k] >= 0 ? spec.segment[k] : board_segment_of_note(d, spec.key[k].midi_note);
+  }
+
+  static Cluster<T>::Capacity capacity(const KeyChordSpec& spec) noexcept {
+    typename Cluster<T>::Capacity cap;
+    cap.banks = 1;
+    cap.strings = 0;
+    cap.ports = 0;
+    cap.junctions = 0;
+    cap.contacts = 0;
+    cap.terms = 0;
+    cap.host_ports = 2 * ModalBank<T>::kMaxPorts;
+    cap.substep_groups = 0;
+    for (int k = 0; k < spec.keys; ++k) {
+      const int u = spec.key[k].unison;
+      cap.strings += 2 * u;
+      if (spec.key[k].substeps > 0) {
+        ++cap.substep_groups;
+      } else {
+        ++cap.banks;
+        cap.ports += 1 + 2 * u;
+        cap.contacts += u;
+        cap.terms += 3 * u;
+      }
+    }
+    return cap;
+  }
+  static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
+    typename Cluster<T>::Capacity cap;
+    cap.banks = 1;
+    cap.strings = 2 * unison;
+    cap.ports = 1 + 2 * unison;
+    cap.junctions = 0;
+    cap.contacts = unison;
+    cap.terms = 3 * unison;
+    cap.host_ports = 0;
+    return cap;
+  }
+
+  Status build_key(Arena& arena, int k, const BoardDescription& board) noexcept {
+    const StringKeySpec& ks = spec_.key[k];
+    const double fs = spec_.fs;
+    const int K = ks.substeps;
+    const double fs_fast = K > 0 ? K * fs : fs;
+    segments_[k] = segment_of(spec_, k, board);
+    caught_[k] = false;
+    ModalBank<T>& hammer = hammers_[k];
+    if (Status s = hammer.init(arena, 1, 1, fs_fast); s != Status::ok) return s;
+    ModeCoeffs hc;
+    if (const Status s = design_rigid_body(ks.hammer.mass_kg, fs_fast, hc); s != Status::ok) return s;
+    hammer.set_mode(0, hc);
+    hammer.set_weight(0, 0, 1.0);
+    hammer.prepare();
+    const double pos[kInterior] = {ks.hammer.strike_position, ks.pickup_position};
+    int modes = 0;
+    for (int i = 0; i < ks.unison; ++i)
+      for (int pol = 0; pol < 2; ++pol) {
+        const StringPhysics sp = StringKey<T>::polarized(ks, i, pol);
+        CBString<T>& str = strings_[k][2 * i + pol];
+        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
+          return s;
+        if (Status s = configure_cb_string(str, sp, pos); s != Status::ok) return s;
+        if (ks.hammer.width_m > 0.0)
+          if (Status s = set_span_port(str, sp, 0, ks.hammer.strike_position, ks.hammer.width_m);
+              s != Status::ok)
+            return s;
+        modes += str.bank().modes();
+      }
+    Cluster<T>& cc = K > 0 ? fast_[k] : cluster_;
+    if (K > 0) {
+      if (Status s = fast_[k].init(arena, fast_capacity(ks.unison), fs_fast); s != Status::ok) return s;
+      if (Status s = groups_[k].init(arena, &fast_[k], K, modes); s != Status::ok) return s;
+    }
+    const int ih = cc.add_bank(&hammer);
+    const int ph = cc.bank_port(ih, 0);
+    const int gi = K > 0 ? cluster_.add_substep_group(&groups_[k]) : -1;
+    const int seg = segments_[k];
+    for (int i = 0; i < ks.unison; ++i) {
+      int sv = -1, sh = -1;
+      if (K > 0) {
+        sv = fast_[k].add_string(&strings_[k][2 * i]);
+        sh = fast_[k].add_string(&strings_[k][2 * i + 1]);
+        if (sv < 0 || sh < 0 ||
+            cluster_.add_substep_string(gi, sv, ib_, board_.vertical_port(seg), 1.0) < 0 ||
+            cluster_.add_substep_string(gi, sh, ib_, board_.horizontal_port(seg), 1.0) < 0)
+          return Status::out_of_memory;
+      } else if (!board_.attach(cluster_, ib_, seg, &strings_[k][2 * i], &strings_[k][2 * i + 1], sv, sh)) {
+        return Status::out_of_memory;
+      }
+      Term row[3];
+      TwoAxisBridge<T>::hammer_row(ph, cc.string_port(sv, 0), cc.string_port(sh, 0),
+                                   ks.hammer.horizontal_fraction, row);
+      contacts_[k][i] = cc.add_contact(row, ks.hammer.felt_law());
+      if (contacts_[k][i] < 0) return Status::out_of_memory;
+    }
+    return Status::ok;
+  }
+
+  // The backcheck of key k (StringKey's): the hammer's kinetic energy is booked as dissipated.
+  void catch_hammer(int k, double& dissipated) noexcept PM_NONBLOCKING {
+    if (caught_[k]) return;
+    const double v = hammers_[k].velocity(0);
+    if (v >= 0.0) return;
+    const Cluster<T>& cc = contact_cluster(k);
+    for (int i = 0; i < spec_.key[k].unison; ++i)
+      if (cc.contact_state(contacts_[k][i]).compression > -spec_.key[k].hammer.catch_distance_m) return;
+    dissipated += 0.5 * spec_.key[k].hammer.mass_kg * v * v;
+    hammers_[k].set_state(0, 0.0, 0.0);
+    caught_[k] = true;
+  }
+
+  KeyChordSpec spec_;
+  StandinBoard standin_;
+  TwoAxisBridge<T> board_;
+  Cluster<T> cluster_;
+  ModalBank<T> hammers_[kMaxKeys];
+  CBString<T> strings_[kMaxKeys][2 * kMaxUnison];
+  Cluster<T> fast_[kMaxKeys];
+  SubstepGroup<T> groups_[kMaxKeys];
+  int contacts_[kMaxKeys][kMaxUnison] = {};
+  int segments_[kMaxKeys] = {};
+  bool caught_[kMaxKeys] = {};
+  int ib_ = -1;
+  bool ready_ = false;
+  double max_balance_error_ = 0.0;
+  double prev_gross_ = 0.0;
+};
+
+}  // namespace pm

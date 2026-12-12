@@ -16,18 +16,22 @@ struct Anchor {
   double felt_alpha;
   double felt_force_1mm_n;
   double b1;
+  double hammer_width_m;  // contact width along the string (ADR-0001 9.17, ADR-0002 B7)
 };
 
-// Literature-scale placeholders for a concert grand (calibrated at M10).
+// Literature-scale placeholders for a concert grand (calibrated at M10). The hammer widths
+// (ADR-0002 Q8: in M3, a per-key column with placeholder widths) span ADR-0001 9.17's 1-2 cm,
+// narrowing toward the treble, where the span must stay inside the string's first eighth
+// (C8: 9 mm of the 13 mm the strike point at L / 8 allows).
 constexpr Anchor kAnchors[] = {
-    {21, 2.000, 1.55e-3, 11.0e-3, 2.2, 40.0, 0.30},   // A0
-    {36, 1.450, 1.35e-3, 10.0e-3, 2.3, 60.0, 0.35},   // C2
-    {48, 1.020, 1.15e-3, 9.0e-3, 2.45, 90.0, 0.40},   // C3
-    {60, 0.620, 1.05e-3, 8.0e-3, 2.6, 130.0, 0.50},   // C4
-    {72, 0.320, 0.95e-3, 7.0e-3, 2.8, 180.0, 0.70},   // C5
-    {84, 0.165, 0.90e-3, 6.0e-3, 3.0, 240.0, 0.90},   // C6
-    {96, 0.085, 0.84e-3, 5.2e-3, 3.2, 300.0, 1.20},   // C7
-    {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 1.50},  // C8
+    {21, 2.000, 1.55e-3, 11.0e-3, 2.2, 40.0, 0.30, 20.0e-3},  // A0
+    {36, 1.450, 1.35e-3, 10.0e-3, 2.3, 60.0, 0.35, 18.0e-3},  // C2
+    {48, 1.020, 1.15e-3, 9.0e-3, 2.45, 90.0, 0.40, 16.0e-3},  // C3
+    {60, 0.620, 1.05e-3, 8.0e-3, 2.6, 130.0, 0.50, 14.0e-3},  // C4
+    {72, 0.320, 0.95e-3, 7.0e-3, 2.8, 180.0, 0.70, 12.0e-3},  // C5
+    {84, 0.165, 0.90e-3, 6.0e-3, 3.0, 240.0, 0.90, 11.0e-3},  // C6
+    {96, 0.085, 0.84e-3, 5.2e-3, 3.2, 300.0, 1.20, 10.0e-3},  // C7
+    {108, 0.052, 0.79e-3, 4.5e-3, 3.5, 380.0, 1.50, 9.0e-3},  // C8
 };
 
 // The bass break: G2 (43) is the first plain trichord; notes below it (F#2 and down) are
@@ -87,6 +91,7 @@ StringKeySpec default_piano_key(int midi_note, double fs) noexcept {
   spec.hammer.felt_alpha = lerp(a.felt_alpha, b.felt_alpha, t);
   spec.hammer.felt_force_1mm_n = lerp(a.felt_force_1mm_n, b.felt_force_1mm_n, t);
   spec.hammer.strike_position = 0.125;
+  spec.hammer.width_m = lerp(a.hammer_width_m, b.hammer_width_m, t);
   // Board velocity [m/s] to digital full scale: A0 at velocity 127 peaks near -4 dBFS,
   // the loudest key of the M2 single-string renders. One gain for every key, so relative
   // levels stay physical.

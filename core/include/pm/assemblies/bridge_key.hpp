@@ -116,7 +116,7 @@ struct BridgeKeyTelemetry {
   float* vertical = nullptr;        ///< segment velocity v_k [m/s]
   float* horizontal = nullptr;      ///< segment velocity h_k [m/s]
   float* volume = nullptr;          ///< board volume velocity [m^3/s] (0 without volume weights)
-  float* force = nullptr;           ///< total hammer force on the strings [N]
+  float* force = nullptr;           ///< total hammer force on the strings [N] (sub-stepped: the step mean)
   double* energy = nullptr;         ///< the cluster's stored energy after the step [J]
   double* balance_error = nullptr;  ///< per-step combined audit error, normalized (audit renders)
   /// The high-band elements' absorbed energy per step, ClusterAudit::high_band_dissipated [J]
@@ -179,10 +179,12 @@ class BridgeKey {
   /// fdn_calibration on the board (a level_scale out of [0, 1e6] or NaN, a band_octaves not
   /// finite and > 0, or a band without any of the board's modes), "output" when it is out of
   /// range or the mics on a board without mics, "mic_gain_per_pa" when its magnitude exceeds
-  /// StringKeySpec::kMaxOutputGain or it is NaN, or StringKey's names for the key's own
-  /// fields), or nullptr: then init() builds the key in an arena of required_bytes.
+  /// StringKeySpec::kMaxOutputGain or it is NaN, "damper" for a key with a damper (StringKey's
+  /// alone takes one), or StringKey's names for the key's own fields), or nullptr: then init()
+  /// builds the key in an arena of required_bytes.
   static const char* invalid_field(const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (const char* f = StringKey<T>::invalid_field(spec.key)) return f;
+    if (spec.key.damper.has_damper) return "damper";  // StringKey's damper only (the piano's: A5)
     if (invalid_board_field(board, spec.key.fs) != nullptr) return "board";
     const int k = segment_of(spec, board);
     if (k < 0 || k >= board.segments) return "segment";
@@ -237,9 +239,17 @@ class BridgeKey {
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(
             string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs), kInterior);
-    b += Cluster<T>::required_bytes(capacity(spec.key.unison));
+    b += Cluster<T>::required_bytes(capacity(spec.key.unison, spec.key.substeps > 0));
+    if (spec.key.substeps > 0) {
+      int modes = 0;
+      for (int i = 0; i < spec.key.unison; ++i)
+        for (int pol = 0; pol < 2; ++pol)
+          modes += string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs);
+      b += Cluster<T>::required_bytes(fast_capacity(spec.key.unison)) +
+           SubstepGroup<T>::required_bytes(modes, spec.key.substeps);
+    }
     if (spec.fdn && ne > 0) b += HighBandTail<T>::required_bytes(board.modal_density_per_hz, spec.key.fs);
-    return b + 4 * Arena::kAlign;
+    return b + 6 * Arena::kAlign;
   }
   /// On the board stand-in `standin` (default: default_board_standin()), which the key builds
   /// in the same arena.
@@ -277,11 +287,12 @@ class BridgeKey {
     if (!ready_ || !(speed_mps > 0.0 && speed_mps <= HammerSpec::kMaxSpeedMps)) return false;
     const double gap = 2.0 * speed_mps / spec_.key.fs;
     double dmax = -std::numeric_limits<double>::infinity();
+    Cluster<T>& cc = contact_cluster();
     for (int i = 0; i < spec_.key.unison; ++i)
-      dmax = std::fmax(dmax, cluster_.contact_state(contacts_[i]).compression);
+      dmax = std::fmax(dmax, cc.contact_state(contacts_[i]).compression);
     for (int i = 0; i < spec_.key.unison; ++i) {
-      const double d = cluster_.contact_state(contacts_[i]).compression;
-      cluster_.set_contact_compression(contacts_[i], d - dmax - gap);
+      const double d = cc.contact_state(contacts_[i]).compression;
+      cc.set_contact_compression(contacts_[i], d - dmax - gap);
     }
     hammer_.set_state(0, 0.0, speed_mps);
     caught_ = false;
@@ -371,7 +382,9 @@ class BridgeKey {
         if (tel->volume != nullptr) tel->volume[k] = static_cast<float>(vol);
         if (tel->force != nullptr) {
           double f = 0.0;
-          for (int i = 0; i < spec_.key.unison; ++i) f += cluster_.contact_state(contacts_[i]).force;
+          for (int i = 0; i < spec_.key.unison; ++i)
+            f += spec_.key.substeps > 0 ? group_.mean_force(contacts_[i])
+                                        : cluster_.contact_state(contacts_[i]).force;
           tel->force[k] = static_cast<float>(f);
         }
         if (tel->energy != nullptr) tel->energy[k] = cluster_.energy();
@@ -409,6 +422,16 @@ class BridgeKey {
   [[nodiscard]] const TwoAxisBridge<T>& bridge() const noexcept { return board_; }
   [[nodiscard]] Cluster<T>& cluster() noexcept { return cluster_; }
   [[nodiscard]] const Cluster<T>& cluster() const noexcept { return cluster_; }
+  /// The cluster of the hammer and the contacts: cluster() at the host rate, the fast cluster of
+  /// a sub-stepped key (spec().key.substeps > 0; its group is cluster().substep_group(0)), which
+  /// is cluster()'s: its configuration calls, prepare() and host update service refuse, its known
+  /// efforts act in every sub-step (Cluster::add_substep_group).
+  [[nodiscard]] Cluster<T>& contact_cluster() noexcept { return spec_.key.substeps > 0 ? fast_ : cluster_; }
+  [[nodiscard]] const Cluster<T>& contact_cluster() const noexcept {
+    return spec_.key.substeps > 0 ? fast_ : cluster_;
+  }
+  /// contact_cluster()'s contact of unison string i (0 <= i < spec().key.unison).
+  [[nodiscard]] int contact_id(int unison_index) const noexcept { return contacts_[unison_index]; }
   [[nodiscard]] ModalBank<T>& hammer() noexcept { return hammer_; }
   /// The FDN tail (ready() only with the network on).
   [[nodiscard]] HighBandTail<T>& tail() noexcept { return tail_; }
@@ -453,50 +476,85 @@ class BridgeKey {
         fdn_gain_[j] =
             high_band_mic_gain(board, j, tail_.network().modal_density_per_hz(), spec.fdn_calibration);
     }
-    if (Status s = hammer_.init(arena, 1, 1, fs); s != Status::ok) return s;
+    // A sub-stepped key's hammer, strings and contacts run at K fs (ADR-0002 6.2), as StringKey's.
+    const int K = ks.substeps;
+    const double fs_fast = K > 0 ? K * fs : fs;
+    if (Status s = hammer_.init(arena, 1, 1, fs_fast); s != Status::ok) return s;
     ModeCoeffs hc;
-    if (const Status s = design_rigid_body(ks.hammer.mass_kg, fs, hc); s != Status::ok) return s;
+    if (const Status s = design_rigid_body(ks.hammer.mass_kg, fs_fast, hc); s != Status::ok) return s;
     hammer_.set_mode(0, hc);
     hammer_.set_weight(0, 0, 1.0);
     hammer_.prepare();
     const double pos[kInterior] = {ks.hammer.strike_position, ks.pickup_position};
+    int modes = 0;
     for (int i = 0; i < ks.unison; ++i)
       for (int pol = 0; pol < 2; ++pol) {
         const StringPhysics sp = StringKey<T>::polarized(ks, i, pol);
         CBString<T>& str = strings_[2 * i + pol];
-        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs); s != Status::ok) return s;
+        if (Status s = str.init(arena, string_mode_count(sp, fs), kInterior, fs_fast); s != Status::ok)
+          return s;
         if (Status s = configure_cb_string(str, sp, pos); s != Status::ok) return s;
+        if (ks.hammer.width_m > 0.0)
+          if (Status s = set_span_port(str, sp, 0, ks.hammer.strike_position, ks.hammer.width_m);
+              s != Status::ok)
+            return s;
+        modes += str.bank().modes();
       }
-    if (Status s = cluster_.init(arena, capacity(ks.unison), fs); s != Status::ok) return s;
+    if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0), fs); s != Status::ok) return s;
     ib_ = cluster_.add_bank(&board_.board());
-    ih_ = cluster_.add_bank(&hammer_);
-    const int ph = cluster_.bank_port(ih_, 0);
+    Cluster<T>& cc = K > 0 ? fast_ : cluster_;
+    if (K > 0) {
+      if (Status s = fast_.init(arena, fast_capacity(ks.unison), fs_fast); s != Status::ok) return s;
+      if (Status s = group_.init(arena, &fast_, K, modes); s != Status::ok) return s;
+    }
+    ih_ = cc.add_bank(&hammer_);
+    const int ph = cc.bank_port(ih_, 0);
+    const int gi = K > 0 ? cluster_.add_substep_group(&group_) : -1;
     for (int i = 0; i < ks.unison; ++i) {
       int sv = -1, sh = -1;
-      if (!board_.attach(cluster_, ib_, segment_, &strings_[2 * i], &strings_[2 * i + 1], sv, sh))
+      if (K > 0) {  // unattached in the fast cluster, their boundaries on v_k and h_k at the host rate
+        sv = fast_.add_string(&strings_[2 * i]);
+        sh = fast_.add_string(&strings_[2 * i + 1]);
+        if (sv < 0 || sh < 0 ||
+            cluster_.add_substep_string(gi, sv, ib_, board_.vertical_port(segment_), 1.0) < 0 ||
+            cluster_.add_substep_string(gi, sh, ib_, board_.horizontal_port(segment_), 1.0) < 0)
+          return Status::out_of_memory;
+      } else if (!board_.attach(cluster_, ib_, segment_, &strings_[2 * i], &strings_[2 * i + 1], sv, sh)) {
         return Status::out_of_memory;
+      }
       Term row[3];
-      TwoAxisBridge<T>::hammer_row(ph, cluster_.string_port(sv, 0), cluster_.string_port(sh, 0),
+      TwoAxisBridge<T>::hammer_row(ph, cc.string_port(sv, 0), cc.string_port(sh, 0),
                                    ks.hammer.horizontal_fraction, row);
-      contacts_[i] = cluster_.add_contact(row, ks.hammer.felt_law());
+      contacts_[i] = cc.add_contact(row, ks.hammer.felt_law());
       if (contacts_[i] < 0) return Status::out_of_memory;
     }
-    if (Status s = cluster_.prepare(); s != Status::ok) return s;
-    for (int i = 0; i < ks.unison; ++i)
-      cluster_.set_contact_compression(contacts_[i], -ks.hammer.catch_distance_m);
+    if (Status s = cluster_.prepare(); s != Status::ok) return s;  // prepares the fast cluster too
+    for (int i = 0; i < ks.unison; ++i) cc.set_contact_compression(contacts_[i], -ks.hammer.catch_distance_m);
     ready_ = true;
     return Status::ok;
   }
 
-  static Cluster<T>::Capacity capacity(int unison) noexcept {
+  static Cluster<T>::Capacity capacity(int unison, bool substepped) noexcept {
     typename Cluster<T>::Capacity cap;
-    cap.banks = 2;
+    cap.banks = substepped ? 1 : 2;  // a sub-stepped key's hammer and contacts are in its fast cluster
+    cap.strings = 2 * unison;
+    cap.ports = substepped ? 0 : 1 + 2 * unison;
+    cap.junctions = 0;
+    cap.contacts = substepped ? 0 : unison;
+    cap.terms = substepped ? 0 : 3 * unison;
+    cap.host_ports = 2;
+    cap.substep_groups = substepped ? 1 : 0;
+    return cap;
+  }
+  static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
+    typename Cluster<T>::Capacity cap;
+    cap.banks = 1;
     cap.strings = 2 * unison;
     cap.ports = 1 + 2 * unison;
     cap.junctions = 0;
     cap.contacts = unison;
     cap.terms = 3 * unison;
-    cap.host_ports = 2;
+    cap.host_ports = 0;
     return cap;
   }
 
@@ -505,7 +563,8 @@ class BridgeKey {
     const double v = hammer_.velocity(0);
     if (v >= 0.0) return;
     for (int i = 0; i < spec_.key.unison; ++i)
-      if (cluster_.contact_state(contacts_[i]).compression > -spec_.key.hammer.catch_distance_m) return;
+      if (contact_cluster().contact_state(contacts_[i]).compression > -spec_.key.hammer.catch_distance_m)
+        return;
     dissipated = 0.5 * spec_.key.hammer.mass_kg * v * v;
     hammer_.set_state(0, 0.0, 0.0);
     caught_ = true;
@@ -528,6 +587,9 @@ class BridgeKey {
   bool radiating_ = true;  ///< radiate() ran on the last step (its carry is current)
   double max_balance_error_ = 0.0;
   double prev_gross_ = 0.0;
+  // A sub-stepped key's fast side (spec_.key.substeps > 0), last: the host-rate path's members stay together.
+  Cluster<T> fast_;
+  SubstepGroup<T> group_;
 };
 
 }  // namespace pm

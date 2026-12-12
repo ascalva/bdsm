@@ -2,10 +2,12 @@
 
 - Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
   2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
-  question 10. M1 and M2 were implemented against it, with the amendments marked "amended
-  during M1", "amended during/after the M2 review", "amended after the third review" and
-  "amended after its verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23.
-  Section 10 records the decisions on its open questions.
+  question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
+  sentence that bounds the passes, in place, and the note after them, which marks it). M1 and
+  M2 were implemented against it, with the amendments marked "amended during M1", "amended
+  during/after the M2 review", "amended after the third review" and "amended after its
+  verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
+  the decisions on its open questions.
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -55,6 +57,60 @@ Two consequences shape the rest of this ADR:
    maps above, fixes the efforts. Because every bank is passive (Y0 is PSD and $D \ge 0$)
    and every junction law below has non-negative dissipation, any interconnection is
    passive and cannot go unstable.
+
+**Sub-stepped components (ADR-0002).** A component may advance its state in $K \ge 2$
+equal sub-steps $\tau = T/K$ per host step. Its modes are designed by 2.2 at $Kf_s$; its
+mode set is the host rate's.
+
+Toward the host, each host step still ends with one effort per host port, paired with the
+host's step-mean flow (question 9.1). Each string boundary of the component, on host port
+$h$ with weight $w$, presents the hybrid relation $\bar R = Z^{(K)}\delta + R_0^{(K)}$ with
+$\delta = w\Delta_h$, and the host eliminates it as a Craig-Bampton string (3.4), with
+$v_b = wf_h$ and $u_b = wx_h$ at every host node. While none of the component's contacts is
+live or can close within the step, the relation is affine and the host solves the step
+once; otherwise the component is not affine in $\hat v$, and the host solves the step once
+per pass (below), each time with that pass's contact forces frozen in $R_0^{(K)}$.
+
+Inside the step the component sees the current host step's mean flow
+$\hat v = v_b + \delta/2$, held over all $K$ sub-steps; there is no unit delay. At each
+host node its fixed-interface modes take the impulse
+$v_n \leftarrow v_n - c_n(\hat v - \hat v_\text{prev})$, $c_n = M_{qb,n}/m_n$, which keeps
+$v_n + c_n\hat v$ continuous. Inside the step they receive no $\beta$ effort, and its
+interior port flows are $f_i = \sum_n w_{in}v_n + \psi_i\hat v$. Its boundary obeys
+$\bar R = S\delta/T + K_{bb}(u_b + \tfrac T2v_b + \tfrac T4\delta) - \langle F_B\rangle - \sum_i\kappa_i\langle e_i\rangle$
+(ADR-0002 6.2). Its stored energy at host nodes is
+$H_s = \sum_n\big(\tfrac12m_n(v_n + c_n\hat v)^2 + \tfrac12m_n\Omega_n^2q_n^2\big) + \tfrac12Sv_b^2 + \tfrac12K_{bb}u_b^2$,
+and its power balance over the host step is exact for the committed state, which is
+superposed onto the host's solved $\hat v$; a pass held at any other flow leaves the
+defect $T(\bar v_b - \hat v)(\langle F_B\rangle + \sum_i\kappa_i\langle e_i\rangle)$ of
+ADR-0002 6.3 and is never committed. Here
+$F_B = \sum_n c_n(m_n\Omega_n^2\bar q_n + 2\Sigma_nm_n\bar v_n)$ per sub-step,
+$\kappa_i = \psi_i - \sum_n c_nw_{in}$, and $\langle x\rangle$ is the host-step mean of
+sub-step means.
+
+While none of its contacts is live or can close within the step, $Z^{(K)}$ and $R_0^{(K)}$
+are those of ADR-0002 6.4. Otherwise the step is solved by passes: (1) starting from the
+predicted $\hat v^\circ$ (ADR-0002 6.5), solve the contacts of every sub-step by 5.4 at step
+$\tau$ with the component's own admittances, the host held at $\hat v$; (2) solve the host
+step with those contact forces frozen, re-solving its host-rate contacts; (3) superpose the
+component's state onto the host's $\hat v$. The step is accepted when every contact meets
+5.4's joint tolerance at the superposed motion in every sub-step; otherwise the next pass
+starts from that $\hat v$, up to $P_\text{max} = 4$ host solves (passes), plus at most one per
+sub-stepped key first found closable at the $P_\text{max}$-th solve or a later one. A step
+that still misses, or whose inner solve fell back, counts as a Newton failure; it is
+committed with the superposed motion once $\hat v$ has converged to $10^{-12}$ relative or
+after $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
+
+At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdot10^{-13}$).
+
+**Amended (2026-12-08, your A6 review: decisions 3 and 5).** In double a pass is accepted
+while another can follow only when every contact meets $10^{-12}$ of its force (plus 5.4's
+rounding term), and the last pass by 5.4's joint tolerance, whose miss is the Newton failure
+above (ADR-0002 6.5 item 5; the optional float build judges every pass by 5.4's tolerance).
+Decision 5 amends in place the sentence above that bounds the passes, which read "up to
+$P_\text{max} = 4$ passes" (ADR-0002 6.10 quotes it as amended): a contact first found able
+to close at the last solve still runs, and the host is solved once more for all keys so
+found; a key first found closable at that extra solve adds one more.
 
 ---
 

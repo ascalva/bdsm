@@ -45,6 +45,12 @@
                 "description": "Sample type of the key's audio path: pmcore.StringKeyF or StringKeyD. Without it the key renders in pmcore's audio-path type (pmcore.StringKey): double, or float when pmcore is the float configuration (PM_FLOAT)."
               },
               "output_gain": { "type": "number", "exclusiveMinimum": 0 },
+              "substeps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 16,
+                "description": "Sub-steps of the hammer contact per sample (ADR-0002 section 6): 0 the host rate; K >= 1 runs the hammer, the strings' modes and the contacts K times per sample with the bridge at the host rate. pmcore.substep_count gives the selection table's K."
+              },
               "string": { "type": "object" },
               "hammer": { "type": "object" },
               "board": { "type": "object" },

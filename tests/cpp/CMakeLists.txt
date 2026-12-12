@@ -36,7 +36,8 @@ pm_add_test(test_realtime test_realtime.cpp)
 
 # T4: the discovered tests run 1000 scenes; fuzz-full runs the 10000 DESIGN.md asks for.
 # T4_fuzz_quick runs PM_FUZZ_SCENES's short local count, 10 (1 in the other type), so a count
-# that small stays a valid run.
+# that small stays a valid run. T4 with sub-stepped keys (ADR-0002 9.4) runs a tenth of each type's
+# count: 100 double and 10 float scenes here, 1000 of each in fuzz-full, 1 in T4_fuzz_quick.
 pm_test_executable(test_fuzz test_fuzz.cpp)
 catch_discover_tests(test_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
 add_test(NAME T4_fuzz_quick COMMAND test_fuzz "[T4]")
@@ -45,6 +46,17 @@ add_test(NAME T4_fuzz_full_10k COMMAND test_fuzz "[T4]")
 set_tests_properties(T4_fuzz_full_10k PROPERTIES ENVIRONMENT "PM_FUZZ_SCENES=10000" LABELS "fuzz-full")
 pm_add_test(test_contact test_contact.cpp)
 pm_add_test(test_string_key test_string_key.cpp)
+pm_add_test(test_substep test_substep.cpp)
+pm_add_test(test_substep_review test_substep_review.cpp)
+pm_add_test(test_substep_dampers test_substep_dampers.cpp)
+pm_add_test(test_substep_contract test_substep_contract.cpp)
+# The configuration-sequence fuzz of sub-stepped groups: the discovered tests run 150 sequences and
+# 100 with the fast clusters numbered anew (PM_SUBSTEP_FUZZ_SEQUENCES), and the regression seeds;
+# fuzz-full runs 20000 of each.
+pm_test_executable(test_substep_fuzz test_substep_fuzz.cpp)
+catch_discover_tests(test_substep_fuzz DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "fuzz")
+add_test(NAME substep_config_fuzz_full COMMAND test_substep_fuzz "[config]")
+set_tests_properties(substep_config_fuzz_full PROPERTIES ENVIRONMENT "PM_SUBSTEP_FUZZ_SEQUENCES=20000" LABELS "fuzz-full")
 pm_add_test(test_control test_control.cpp)
 pm_add_test(test_control_layer test_control_layer.cpp)
 pm_add_test(test_engine test_engine.cpp)

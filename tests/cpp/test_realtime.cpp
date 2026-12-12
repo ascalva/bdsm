@@ -24,8 +24,10 @@
 #include "pm/assemblies/case_bank.hpp"
 #include "pm/assemblies/case_noise.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/substep_table.hpp"
 #include "pm/control/control_layer.hpp"
 #include "pm/control/control_spec.hpp"
 #include "pm/engine/piano_params.hpp"
@@ -412,6 +414,241 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   CHECK(peak_force[0] > 0.0f);  // both strikes reached the strings
   CHECK(peak_force[1] > 0.0f);
   CHECK(unwritten_blocks == 0);  // every tap was written on every sample of every block
+}
+
+// Sub-stepped keys (ADR-0002 section 6, step A6): idle maps, runs, reruns with warm starts,
+// superposition, restrikes in contact, the audit, and a chord of sub-stepped and host-rate keys
+// on one two-axis bridge whose passes re-solve the host-rate contacts.
+TEST_CASE("T5 no allocation in sub-stepped keys and chords", "[rt][T5][substep]") {
+  const double fs = 48000.0;
+  pm::StringKeySpec spec = pm::default_piano_key(96, fs);
+  spec.unison = 3;
+  spec.substeps = 4;
+  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  pm::KeyChordSpec cs;
+  cs.fs = fs;
+  cs.keys = 3;
+  const int notes[3] = {84, 96, 103};
+  for (int k = 0; k < 3; ++k) {
+    cs.key[k] = pm::default_piano_key(notes[k], fs);
+    cs.key[k].substeps = k == 0 ? 0 : 3;
+    cs.segment[k] = 14;  // one segment: the passes re-solve the host-rate key's contacts
+  }
+  pm::HeapArena chord_arena(pm::KeyChord<pm::sample_t>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<pm::sample_t>>();
+  REQUIRE(chord->init(chord_arena, cs) == pm::Status::ok);
+  float out[48];
+  float force[48];
+  const pm::KeyTelemetry tel{.force = force};
+  g_allocs = 0;
+  g_watch = true;
+  key->strike_velocity(127.0);
+  for (int b = 0; b < 400; ++b) {
+    if (b == 1) key->strike_velocity(90.0);  // a restrike in contact
+    if (b == 200) key->strike_velocity(127.0);
+    if (b % 2 == 0)
+      key->process<false>(out, 48, &tel);
+    else
+      key->process<true>(out, 48, &tel);
+  }
+  for (int k = 0; k < 3; ++k) chord->strike_velocity(k, 127.0);
+  for (int b = 0; b < 200; ++b) {
+    if (b % 2 == 0)
+      chord->process<false>(out, 48);
+    else
+      chord->process<true>(out, 48);
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(key->cluster().substep_group(0).runs() > 0);
+  CHECK(chord->group(1).runs() > 0);
+  CHECK(chord->cluster().substep_max_solves() > 1);
+}
+
+// Dampers on sub-stepped keys (substep.hpp): the collapsed coupled map on the idle path, the
+// dashpot in the fast cluster's runs, the DamperDriver's commits at ticks and at a note-on sample
+// (the group's c-dependent tables, Z^(K) into the host row, the fast contact matrices rebuilt, the
+// active tables at the next run), release ramps through the contact, a restrike, half-pedal holds,
+// audited and unaudited steps: no allocation. Also the host rate's damped key (StringKey's damper).
+TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs and commits",
+          "[rt][T5][substep]") {
+  const double fs = 48000.0;
+  for (int K : {0, 2, 4}) {
+    pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+    spec.unison = 3;
+    spec.substeps = K;
+    spec.damper = pm::default_piano_damper(60);
+    pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    float out[16];
+    g_allocs = 0;
+    g_watch = true;
+    for (int b = 0; b < 600; ++b) {
+      const int n = 16 * b;
+      if (b == 10) {  // a note-on: the lift at its sample, then the throw
+        (void)key->damper().lift_now(0);
+        key->strike_velocity(127.0);
+      }
+      if (b == 12) key->strike_velocity(90.0);      // a restrike in contact
+      if (n >= 192 && n % pm::kControlPeriod == 0)  // a ramp through the contact's end, then half-pedal
+        (void)key->damper().set_engagement(
+            0, n < 2000 ? std::min(1.0, (n - 192) / 1200.0) : 0.4 + 0.1 * (b % 3));
+      if (b == 400) (void)key->damper().lift_now(0);  // off the tick grid
+      if (b % 2 == 0)
+        key->process<false>(out, 16);
+      else
+        key->process<true>(out, 16);
+    }
+    g_watch = false;
+    INFO("K " << K);
+    CHECK(g_allocs.load() == 0);
+    CHECK(key->damper().commits() > 100);
+    if (K > 0) {
+      CHECK(key->cluster().substep_group(0).runs() > 0);
+      CHECK(key->cluster().substep_group(0).commits() > 100);
+    }
+  }
+}
+
+// ADR-0002 9.4 "Real time": zero allocations and the new law-evaluation bound held. 6.10: "The new
+// worst case per host sample, in a cluster where a sub-stepped component runs passes, becomes P_max
+// host solves, P_max K times 5.4's law-evaluation bound per sub-stepped contact and P_max times that
+// bound per host-rate contact, plus the acceptance checks". Per host step and with 5.4's bound B(C)
+// for C contacts (29 for one, 139 C + 448 for more; no rigid rows here), the test checks each part
+// where it is spent: a group's fast cluster at most runs K B(C_g), with at most P_max runs; the
+// host cluster at most solves (B(C_h) + sum of K_g C_g over the groups), its host-rate contacts'
+// solves and the acceptance checks (K_g C_g laws per group judged at a solve), with at most P_max
+// solves; so the step stays within P_max (B(C_h) + sum of K_g (B(C_g) + C_g)). Scenes: six
+// sub-stepped and two host-rate keys on one segment (felt lambda 1 s/m), a random key thrown at
+// 1-61 m/s, restruck in contact or suddenly released every 7 steps, at 48 and 96 kHz; and the ten
+// top keys at the selection's K struck ff together every 24 ms. These reach the solve cap: in
+// double, the audio path, 4748 of the 19 520 steps take P_max host solves (no Newton failure); in
+// the float configuration 3385, and the clusters' Newton failures (fallbacks, 383), whose
+// evaluations count in 5.4's bound.
+TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the law-evaluation bound",
+          "[rt][T5][substep]") {
+  using T = pm::sample_t;
+  constexpr int kMaxPasses = pm::SubstepGroup<T>::kMaxPasses;
+  const auto b54 = [](int contacts) -> std::uint64_t {
+    return contacts <= 0 ? 0U : (contacts == 1 ? 29U : 139U * static_cast<std::uint64_t>(contacts) + 448U);
+  };
+  struct Tally {
+    long steps = 0;
+    long breaches = 0;         // a part over its bound
+    long at_cap = 0;           // steps with P_max host solves
+    long full_runs = 0;        // group steps with P_max runs
+    double worst_share = 0.0;  // the step's evaluations / 6.10's worst case
+    std::uint64_t worst_step = 0;
+  } t;
+  const auto run_scene = [&](pm::KeyChord<T>& ch, int steps, const auto& events) {
+    const pm::KeyChordSpec& cs = ch.spec();
+    int host_contacts = 0;
+    std::uint64_t worst_case = 0;  // P_max (B(C_h) + sum K_g (B(C_g) + C_g))
+    for (int k = 0; k < cs.keys; ++k)
+      if (cs.key[k].substeps == 0) host_contacts += cs.key[k].unison;
+    worst_case = b54(host_contacts);
+    for (int k = 0; k < cs.keys; ++k) {
+      const int K = cs.key[k].substeps;
+      if (K > 0)
+        worst_case += static_cast<std::uint64_t>(K) *
+                      (b54(cs.key[k].unison) + static_cast<std::uint64_t>(cs.key[k].unison));
+    }
+    worst_case *= kMaxPasses;
+    std::uint64_t fast0[pm::KeyChordSpec::kMaxKeys] = {};
+    float y = 0.0f;
+    for (int n = 0; n < steps; ++n) {
+      events(ch, n);
+      const std::uint64_t host0 = ch.cluster().contact_law_evaluations();
+      for (int k = 0; k < cs.keys; ++k)
+        if (cs.key[k].substeps > 0) fast0[k] = ch.contact_cluster(k).contact_law_evaluations();
+      ch.process(&y, 1);
+      const int solves = ch.cluster().substep_last_solves();
+      std::uint64_t judged = 0;  // the acceptance's laws per solve: K_g C_g per running group
+      std::uint64_t total = ch.cluster().contact_law_evaluations() - host0;
+      for (int k = 0; k < cs.keys; ++k) {
+        const int K = cs.key[k].substeps;
+        if (K == 0) continue;
+        const pm::SubstepGroup<T>& g = ch.group(k);
+        const std::uint64_t fast = ch.contact_cluster(k).contact_law_evaluations() - fast0[k];
+        total += fast;
+        t.breaches += fast > static_cast<std::uint64_t>(g.last_runs() * K) * b54(cs.key[k].unison) ? 1 : 0;
+        t.breaches += g.last_runs() > kMaxPasses ? 1 : 0;
+        t.full_runs += g.last_runs() == kMaxPasses ? 1 : 0;
+        if (g.last_active()) judged += static_cast<std::uint64_t>(K * cs.key[k].unison);
+      }
+      const std::uint64_t host = ch.cluster().contact_law_evaluations() - host0;
+      t.breaches += host > static_cast<std::uint64_t>(solves) * (b54(host_contacts) + judged) ? 1 : 0;
+      t.breaches += solves > kMaxPasses ? 1 : 0;
+      t.breaches += total > worst_case ? 1 : 0;
+      t.at_cap += solves == kMaxPasses ? 1 : 0;
+      t.worst_step = std::max(t.worst_step, total);
+      t.worst_share = std::max(t.worst_share, static_cast<double>(total) / static_cast<double>(worst_case));
+      ++t.steps;
+    }
+  };
+  // The arenas and the keys are built before the watch; nothing inside it may allocate.
+  std::unique_ptr<pm::HeapArena> arenas[3];
+  std::unique_ptr<pm::KeyChord<T>> chords[3];
+  for (int i = 0; i < 3; ++i) {
+    pm::KeyChordSpec cs;
+    cs.fs = i == 1 ? 96000.0 : 48000.0;
+    if (i < 2) {
+      const int notes[8] = {108, 107, 105, 102, 100, 97, 93, 91};
+      const int ks[8] = {3, 5, 4, 2, 8, 2, 0, 0};
+      cs.keys = 8;
+      for (int k = 0; k < 8; ++k) {
+        cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+        cs.key[k].substeps = ks[k];
+        cs.key[k].hammer.felt_lambda_s_m = 1.0;
+        cs.segment[k] = 14;
+      }
+    } else {
+      cs.keys = 10;
+      for (int k = 0; k < 10; ++k) {
+        cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
+        const int K = pm::substep_count(108 - k, cs.fs);
+        cs.key[k].substeps = K >= 2 ? K : 0;
+      }
+    }
+    arenas[i] = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
+    chords[i] = std::make_unique<pm::KeyChord<T>>();
+    REQUIRE(chords[i]->init(*arenas[i], cs) == pm::Status::ok);
+  }
+  std::uint32_t lcg = 3;  // a portable generator: no allocation, the same draws everywhere
+  const auto u = [&lcg]() {
+    lcg = lcg * 1664525U + 1013904223U;
+    return static_cast<double>(lcg >> 8) * 0x1.0p-24;
+  };
+  const auto restrikes = [&u](pm::KeyChord<T>& ch, int n) {
+    if (n % 7 != 0) return;
+    const int k = static_cast<int>(u() * 8.0) % 8;
+    if (u() < 0.5) {
+      (void)ch.strike(k, 1.0 + 60.0 * u());
+    } else {
+      for (int i = 0; i < ch.spec().key[k].unison; ++i)
+        ch.contact_cluster(k).set_contact_compression(ch.contact_id(k, i), (u() - 0.7) * 2e-4);
+    }
+  };
+  const auto top_chord = [](pm::KeyChord<T>& ch, int n) {
+    if (n % 1152 == 0)
+      for (int k = 0; k < ch.spec().keys; ++k) (void)ch.strike_velocity(k, 127.0);
+  };
+  g_allocs = 0;
+  g_watch = true;
+  run_scene(*chords[0], 4000, restrikes);
+  run_scene(*chords[1], 4000, restrikes);
+  run_scene(*chords[2], 10 * 1152, top_chord);
+  g_watch = false;
+  INFO(t.steps << " steps, " << t.at_cap << " with P_max host solves, " << t.full_runs
+               << " group steps with P_max runs; most law evaluations in a step " << t.worst_step << ", "
+               << t.worst_share << " of 6.10's worst case; " << t.breaches << " parts over their bound");
+  CHECK(g_allocs.load() == 0);
+  CHECK(t.breaches == 0);
+  CHECK(t.at_cap > 0);
+  CHECK(t.full_runs > 0);
 }
 
 // The control layer on the audio thread's path (M3 I2): process() with every MIDI kind the
