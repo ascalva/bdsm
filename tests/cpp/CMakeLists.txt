@@ -42,7 +42,10 @@ if(NOT MSVC AND PM_SIMD_LEVEL STREQUAL "native")
     if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES)
       list(LENGTH CMAKE_OSX_ARCHITECTURES _pm_arch_count)
       if(_pm_arch_count GREATER 1)
-        set(_pm_avx2_test_flags -Xarch_x86_64 -mavx2 -Xarch_x86_64 -mfma -Xarch_x86_64 -DPM_TEST_SIMD_EXPECT_AVX2)
+        # Option groups (SHELL:): CMake de-duplicates options, which would drop the repeated
+        # -Xarch_x86_64 and hand the arm64 slice -mfma and the AVX2 expectation.
+        set(_pm_avx2_test_flags "SHELL:-Xarch_x86_64 -mavx2" "SHELL:-Xarch_x86_64 -mfma"
+                                "SHELL:-Xarch_x86_64 -DPM_TEST_SIMD_EXPECT_AVX2")
       else()
         set(_pm_avx2_test_flags -mavx2 -mfma -DPM_TEST_SIMD_EXPECT_AVX2)
       endif()

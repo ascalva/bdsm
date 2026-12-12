@@ -26,9 +26,16 @@
 // simd::reduce_tree, the same tree, so the sums are those of the scalar loops these kernels
 // replaced, bit for bit, on every backend and at every width (tests/cpp/test_simd.cpp checks
 // every kernel against a frozen copy of the scalar kernels and against its own width-1
-// instantiation). The scalar tail runs the same per-mode functions on the layer's one-lane
-// reference type, its lanes taken from the vectors and summed by the same tree. The partial sums
-// stay in registers: the kernels hold their chunk's vectors in arrays indexed by constants once
+// instantiation), with one exception the source does not decide: the sign of a free increment
+// that is exactly zero (a zero product and a zero addend of opposite signs, or an exact
+// cancellation). -(c_q (q + h v) + delta v) leaves it to the compiler, which may rewrite
+// fneg(fma(a, b, c)) as fma(-a, b, -c), +0 where IEEE negation gives -0: clang's optimizer does
+// so in scalar and vector code alike, so in its optimized builds (the reference toolchain's, of
+// every shipped binary and digest) these kernels and the scalar ones agree bit for bit; clang
+// without optimization and GCC's optimizer rewrite scalar code only, so there the two agree
+// value for value (docs/PROGRESS.md, P5a, open question 2). The scalar tail runs the same per-mode functions
+// on the layer's one-lane reference type, its lanes taken from the vectors and summed by the same tree. The
+// partial sums stay in registers: the kernels hold their chunk's vectors in arrays indexed by constants once
 // the chunk loop is unrolled (PM_SIMD_UNROLL), which the generic scalar loops did not achieve in
 // double (the precision study: x2.73 of float on the three-port kernel, partial sums in memory),
 // and the padded fused step takes a chunk's vectors in passes (step_pass_vectors), so that it

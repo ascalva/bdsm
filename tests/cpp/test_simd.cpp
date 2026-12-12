@@ -9,9 +9,9 @@
 //     every port count, effort combination and tail) against a frozen copy of the scalar kernels
 //     it replaced (legacy_mode_kernels.hpp) and against its own width-1 instantiation (the
 //     scalar reference backend), over several steps, with and without flush-to-zero: ADR-0003
-//     2.1's Level 0 at the kernel level, bit for bit where the build optimizes with clang (the
-//     reference toolchain), value for value elsewhere (the sign of an exactly zero increment is
-//     the compiler's in the scalar kernels: kExactSigns below).
+//     2.1's Level 0 at the kernel level, bit for bit where nothing fuses and in the reference
+//     toolchain's optimized builds, value for value elsewhere (the sign of an exactly zero
+//     increment is the compiler's in the scalar kernels: kExactSigns below).
 // On x86-64 this file is also built as test_simd_avx2, at AVX2 and FMA (ADR-0003 6.2: AVX2
 // written and checked bit-identical to scalar in CI's x86 jobs); PM_TEST_SIMD_EXPECT_AVX2 says so.
 
@@ -418,15 +418,21 @@ struct Modes {
 // an exact cancellation) to the compiler: IEEE negation gives -0 where fmadd(-c_q, q + h v,
 // -delta v) gives +0, and compilers rewrite one as the other. clang's optimizer does so in scalar
 // and vector code alike, its unoptimized instruction selection in scalar code only (FNMADD), GCC's
-// optimizer in scalar code only (docs/PROGRESS.md, P5a). So the frozen kernels' signed zeros, and the
-// width-1 instantiation's, are each build's own. Where the build optimizes with clang (the reference
-// toolchain, whose builds every shipped binary and every digest comes from) every bit must match;
-// elsewhere every value must, and the results that differ only in the sign of a zero are counted.
-#if defined(__clang__) && defined(__OPTIMIZE__)
-constexpr bool kExactSigns = true;
+// optimizer in scalar code only (docs/PROGRESS.md, P5a). So the frozen kernels' signed zeros, and
+// the width-1 instantiation's, are each build's own. Every bit must match where nothing fuses (no
+// rewrite then changes a sign) and where the build optimizes with a clang shown to rewrite both
+// forms alike: Apple clang 21, the reference toolchain of every shipped binary and digest, and LLVM
+// clang 23. Elsewhere every value must, and the runs that differ only in the sign of a zero are
+// counted.
+#if defined(__clang__) && defined(__OPTIMIZE__) &&                  \
+    ((defined(__apple_build_version__) && __clang_major__ >= 21) || \
+     (!defined(__apple_build_version__) && __clang_major__ >= 23))
+constexpr bool kVerifiedRewrites = true;
 #else
-constexpr bool kExactSigns = false;
+constexpr bool kVerifiedRewrites = false;
 #endif
+template <class T>
+constexpr bool kExactSigns = !pm::kFastFma<T> || kVerifiedRewrites;
 
 enum class Compare { bits, values };
 
@@ -625,7 +631,7 @@ void check_kernels(bool specials) {
                       << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")"));
   CHECK(t.runs > 0);
   CHECK(t.differences == 0);
-  if (kExactSigns) {
+  if (kExactSigns<T>) {
     CHECK(t.sign_only == 0);
   } else if (t.sign_only > 0) {
     WARN(type_name<T>() << ": " << t.sign_only << " of " << t.runs

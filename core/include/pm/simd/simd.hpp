@@ -30,7 +30,10 @@
 // alike (arm64's FPCR.FZ and x86's FTZ and DAZ act on vector and scalar instructions the same
 // way), and reduce_tree makes exactly the reference tree's additions. Only a NaN's payload can
 // differ where two NaNs meet (which operand's payload survives depends on operand order, which a
-// compiler may swap in scalar code too); the tests compare a NaN as a NaN.
+// compiler may swap in scalar code too); the tests compare a NaN as a NaN. That holds operation by
+// operation. Of an expression the compiler may rewrite more than IEEE allows: compilers turn
+// fneg(fma(a, b, c)) into fma(-a, b, -c), which differs in the sign of an exact zero, in some
+// code and not in other (mode_kernels.hpp).
 //
 // fmadd is pm::fmadd's rule (pm/fp.hpp), from its one constant kFastFma<T>: the target's fused
 // multiply-add instruction (one rounding) where kFastFma<T> holds, a rounded product then a
