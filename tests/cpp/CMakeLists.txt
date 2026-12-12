@@ -106,6 +106,7 @@ else()
 endif()
 
 pm_add_test(test_modal_bank test_modal_bank.cpp)
+pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
 pm_add_test(test_string_layout test_string_layout.cpp)

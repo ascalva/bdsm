@@ -15,7 +15,10 @@
 // indexed by segment. A
 // string carved here (CBString::init(StringLayout&, ...)) is a view of this storage: its
 // ModalBank and CBString work exactly as an arena string's, so every per-bank API, the
-// per-bank Cluster path included, still applies to it.
+// per-bank Cluster path included, still applies to it. The bank reaches each of its modes
+// through its ModeColumns (mode_column.hpp: ADR-0003 6.3's strided per-string accessors), so
+// that view survives a layout that stores its modes in blocks; its mode kernels read the
+// columns' base pointers, contiguous here.
 //
 // Run kernels. free_run and apply_run advance `count` consecutive segments that all have P
 // ports, one segment after another with no per-bank call: per segment the port rows, the mode

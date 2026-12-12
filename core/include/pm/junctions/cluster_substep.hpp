@@ -897,8 +897,11 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     const auto n = static_cast<std::size_t>(st.modes);
     if (!st.engaged) {
       double x = 0.0;  // the beta-flow change of the K free sub-steps held at vhat_prev (no jump)
-      for (std::size_t i = 0; i < n; ++i)
-        x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < n; ++i)
+          x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
+                    fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
+      });
       substep_set_r0(st, x, 0.0, st.vhat);
       continue;
     }
@@ -909,16 +912,20 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     double x = st.xnext;
     if (!st.cached) {
       x = 0.0;
-      for (std::size_t i = 0; i < n; ++i)
-        x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
-      for (int j = 0; j < K; ++j) {
-        const double* pq = &st.phq[static_cast<std::size_t>(j) * n];
-        const double* pv = &st.phv[static_cast<std::size_t>(j) * n];
-        double p = 0.0;
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i)
-          p = fmadd(pq[i], static_cast<double>(b.q_[i]), fmadd(pv[i], static_cast<double>(b.v_[i]), p));
-        st.pj[j] = p;
-      }
+          x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
+                    fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
+        for (int j = 0; j < K; ++j) {
+          const double* pq = &st.phq[static_cast<std::size_t>(j) * n];
+          const double* pv = &st.phv[static_cast<std::size_t>(j) * n];
+          double p = 0.0;
+          for (std::size_t i = 0; i < n; ++i)
+            p = fmadd(pq[i], static_cast<double>(m(b.q_, i)),
+                      fmadd(pv[i], static_cast<double>(m(b.v_, i)), p));
+          st.pj[j] = p;
+        }
+      });
     }
     const double vref = st.vhat;
     double e[SubstepString<T>::kMaxSteps];
@@ -1040,10 +1047,12 @@ void Cluster<T>::substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-      st.q0[i] = b.q_[i];
-      st.v0[i] = b.v_[i];
-    }
+    b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        st.q0[i] = m(b.q_, i);
+        st.v0[i] = m(b.v_, i);
+      }
+    });
   }
   for (int b = 0; b < f.n_banks_; ++b) {
     g.bank_q0_[b] = static_cast<double>(f.banks_[static_cast<std::size_t>(b)]->q_[0]);
@@ -1066,10 +1075,12 @@ void Cluster<T>::substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-      b.q_[i] = st.q0[i];
-      b.v_[i] = st.v0[i];
-    }
+    b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        m(b.q_, i) = st.q0[i];
+        m(b.v_, i) = st.v0[i];
+      }
+    });
     b.touch();
     b.recompute_flows();
   }
@@ -1117,8 +1128,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
     st.vrun = vrun[k];
     const double dv = vrun[k] - st.vhat;  // the jump keeps v_n + c_n vhat continuous
     if (dv != 0.0) {
-      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
-        b.v_[i] = static_cast<T>(fmadd(-st.c[i], dv, static_cast<double>(b.v_[i])));
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
+          m(b.v_, i) = static_cast<T>(fmadd(-st.c[i], dv, static_cast<double>(m(b.v_, i))));
+      });
       b.touch();
       b.recompute_flows();
     }
@@ -1141,8 +1154,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
       for (int k = 0; k < g.n_str_; ++k) {
         SubstepString<T>& st = g.str_[k];
         const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-        for (std::size_t n = 0; n < static_cast<std::size_t>(st.modes); ++n)
-          st.vscr[n] = static_cast<double>(b.v_[n]);
+        b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+          for (std::size_t n = 0; n < static_cast<std::size_t>(st.modes); ++n)
+            st.vscr[n] = static_cast<double>(m(b.v_, n));
+        });
       }
     }
     if (g.runs_ > 0) {
@@ -1174,8 +1189,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
         const auto n = static_cast<std::size_t>(st.modes);
         const double* rho = &st.rho[static_cast<std::size_t>(i) * n];
         double x = st.cross;
-        for (std::size_t m = 0; m < n; ++m)
-          x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(b.v_[m])), x);
+        b.with_modes([&](auto mm) noexcept PM_NONBLOCKING {
+          for (std::size_t m = 0; m < n; ++m)
+            x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(mm(b.v_, m))), x);
+        });
         st.cross = x;
         if (st.engaged) {  // the dashpot's T c fbar^2 as the fast cluster books it, and its cross term
           const double fbar = 0.5 * (st.dash.f0 + str.flow_end(st.dport));
@@ -1323,6 +1340,8 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
           dd = fmadd(tc * fbar, fbar, dd);
         }
       }
+      // fused_idle reads the bank's columns as contiguous arrays (ModeColumn::data(): every
+      // bank's columns are contiguous today; a block layout gives it the blocks' addressing).
       substep_detail::IdleRow<T> row;
       row.n = static_cast<std::size_t>(st.modes);
       row.q = b.q_.data();
@@ -1363,23 +1382,25 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
     }
     double e = 0.0;
     [[maybe_unused]] double ej = 0.0;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-      const double q = static_cast<double>(b.q_[i]);
-      const double vj = fmadd(-st.c[i], dv, static_cast<double>(b.v_[i]));  // the jump
-      const T q1 = static_cast<T>(fmadd(st.aqq[i], q, st.aqv[i] * vj));     // A^K
-      const T v1 = static_cast<T>(fmadd(st.avq[i], q, st.avv[i] * vj));
-      b.q_[i] = q1;
-      b.v_[i] = v1;
-      const double m = static_cast<double>(b.mass_[i]);
-      const double kk = static_cast<double>(b.stiff_[i]);
-      const double qn = static_cast<double>(q1);
-      const double vn = static_cast<double>(v1);
-      e = fmadd(m * vn, vn, fmadd(kk * qn, qn, e));
-      if constexpr (Audit) ej = fmadd(m * vj, vj, fmadd(kk * q, q, ej));
-      const double dq = qn - q;
-      for (int t = 0; t < st.ports; ++t)
-        dy[k][t] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), dq, dy[k][t]);
-    }
+    b.with_modes([&](auto mm) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        const double q = static_cast<double>(mm(b.q_, i));
+        const double vj = fmadd(-st.c[i], dv, static_cast<double>(mm(b.v_, i)));  // the jump
+        const T q1 = static_cast<T>(fmadd(st.aqq[i], q, st.aqv[i] * vj));         // A^K
+        const T v1 = static_cast<T>(fmadd(st.avq[i], q, st.avv[i] * vj));
+        mm(b.q_, i) = q1;
+        mm(b.v_, i) = v1;
+        const double m = static_cast<double>(mm(b.mass_, i));
+        const double kk = static_cast<double>(mm(b.stiff_, i));
+        const double qn = static_cast<double>(q1);
+        const double vn = static_cast<double>(v1);
+        e = fmadd(m * vn, vn, fmadd(kk * qn, qn, e));
+        if constexpr (Audit) ej = fmadd(m * vj, vj, fmadd(kk * q, q, ej));
+        const double dq = qn - q;
+        for (int t = 0; t < st.ports; ++t)
+          dy[k][t] = fmadd(static_cast<double>(mm(b.w_[static_cast<std::size_t>(t)], i)), dq, dy[k][t]);
+      }
+    });
     b.touch();
     b.recompute_flows();
     st.e_rel = 0.5 * e;
@@ -1453,10 +1474,12 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
     dv[k] = v[k] - st.vrun;
     if (dv[k] != 0.0) {
-      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-        b.q_[i] = static_cast<T>(fmadd(dv[k], st.rq[i], static_cast<double>(b.q_[i])));
-        b.v_[i] = static_cast<T>(fmadd(dv[k], st.rv[i], static_cast<double>(b.v_[i])));
-      }
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+          m(b.q_, i) = static_cast<T>(fmadd(dv[k], st.rq[i], static_cast<double>(m(b.q_, i))));
+          m(b.v_, i) = static_cast<T>(fmadd(dv[k], st.rv[i], static_cast<double>(m(b.v_, i))));
+        }
+      });
       b.touch();
       b.recompute_flows();
     }
