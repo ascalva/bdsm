@@ -22,11 +22,15 @@
 # apart; digests.py compare --nan-bits on the outputs holds every bit (docs/PROGRESS.md, P5a,
 # question 2).
 #
-# Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds).
+# Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds);
+# LEVEL0_BUILD_TYPE (the tests' CMAKE_BUILD_TYPE, RelWithDebInfo by default: Release for -O3);
+# LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_OSX_ARCHITECTURES=x86_64
+# for the x86-64 build under Rosetta, CMAKE_CXX_COMPILER for another compiler); LEVEL0_RENDERS=0
+# (the test digests only, no pmcore or renders: for builds other than the reference's).
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 BASE="$1"
@@ -43,6 +47,8 @@ CFG=()
 if [ -n "${FETCHCONTENT_SOURCE_DIR_CATCH2:-}" ]; then
   CFG+=("-DFETCHCONTENT_SOURCE_DIR_CATCH2=$FETCHCONTENT_SOURCE_DIR_CATCH2")
 fi
+BUILD_TYPE="${LEVEL0_BUILD_TYPE:-RelWithDebInfo}"
+for a in ${LEVEL0_CMAKE_ARGS:-}; do CFG+=("-D$a"); done
 
 echo "=== trees: $BASE and the working tree of $REPO, in $WORK"
 rm -rf "$WORK/base" "$WORK/work"
@@ -62,7 +68,7 @@ for t in base work; do
     [ "$c" = float ] && fl=ON
     b="$WORK/build-$t-$c"
     echo "=== build $t ($c)"
-    cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
+    cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
       -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 "${CFG[@]}" > "$WORK/out/config-$t-$c.log" 2>&1 &&
       cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
     python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" || status=1
@@ -76,6 +82,10 @@ for c in double float; do
   python3 "$SCRIPTS/digests.py" compare --allow-added "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
 done
 
+if [ "${LEVEL0_RENDERS:-1}" = 0 ]; then
+  echo "=== renders: skipped (LEVEL0_RENDERS=0)"
+  exit $status
+fi
 MIDI=(--midi "$REPO/tests/python/data/t19_typical.mid" --midi "$REPO/tests/python/data/t19_dense.mid")
 for t in base work; do
   echo "=== pmcore and renders: $t"
