@@ -568,6 +568,277 @@ TEST_CASE("the run kernels are bit-identical to the per-bank path on a mixed sce
   SECTION("double") { check_mixed_scene<double>(); }
 }
 
+// ------------------------------------------------------------------ the accessors
+
+// ADR-0003 6.3: a layout that stores its modes in blocks reaches a string's modes through strided
+// per-string accessors, and every per-bank function must keep working on it. These cases pin
+// what each accessor gives on layout strings (runs and the per-bank path on the layout) against
+// arena strings, bit for bit, on the mixed scene: every per-mode read, T3's energy balance, and
+// a state round trip (the bindings hold no layout string, so it stands in for theirs).
+
+namespace {
+
+/// Every per-mode accessor of the scene's strings and what is built from them: each mode's
+/// state, coefficients and weights, Y0, each port's displacement and flows, the bank's and the
+/// string's energy.
+template <class T>
+std::vector<double> accessor_snapshot(const Scene<T>& sc) {
+  std::vector<double> x;
+  for (const auto& s : sc.strings) {
+    const pm::ModalBank<T>& b = s->bank();
+    x.push_back(b.modes());
+    x.push_back(b.ports());
+    for (int n = 0; n < b.modes(); ++n) {
+      x.push_back(b.position(n));
+      x.push_back(b.velocity(n));
+      x.push_back(b.y0(n));
+      x.push_back(b.mass(n));
+      x.push_back(b.stiffness(n));
+      for (int p = 0; p < b.ports(); ++p) x.push_back(b.weight(p, n));
+    }
+    for (int p = 0; p < b.ports(); ++p) {
+      for (int q = 0; q < b.ports(); ++q) x.push_back(b.Y0(p, q));
+      x.push_back(b.port_displacement(p));
+      x.push_back(b.flow_now(p));
+      x.push_back(b.flow_free(p));
+      x.push_back(b.flow_end(p));
+    }
+    x.push_back(b.energy());
+    x.push_back(s->energy());
+  }
+  return x;
+}
+
+/// The three storages of the mixed scene (arena strings, runs, the per-bank path on the layout).
+template <class T>
+struct ThreeScenes {
+  Scene<T> arena, runs, per_bank;
+  ThreeScenes() {
+    build_mixed(arena, Storage::arena);
+    build_mixed(runs, Storage::layout);
+    build_mixed(per_bank, Storage::layout_per_bank);
+  }
+  /// Where the layout scenes' snapshots (f) first differ from the arena scene's, or -1.
+  template <class F>
+  long first_difference_of(F f) const {
+    const std::vector<double> ref = f(arena);
+    for (const Scene<T>* other : {&runs, &per_bank}) {
+      const long d = first_difference(ref, f(*other));
+      if (d >= 0) return d;
+    }
+    return -1;
+  }
+  template <class F>
+  void each(F f) {
+    f(arena);
+    f(runs);
+    f(per_bank);
+  }
+};
+
+template <class T>
+void check_accessors() {
+  ThreeScenes<T> sc;
+  // Configured and prepared, before any step: coefficients, weights, Y0, the zero state.
+  CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
+  long diff = -1;
+  int diff_step = -1;
+  for (int k = 0; k < 6500 && diff < 0; ++k) {  // past the restrike, the state set and the retune
+    sc.each([k](Scene<T>& s) { drive_mixed(s, k); });
+    if (k % 97 == 0 || k == 3001 || k == 6002) {
+      diff = sc.first_difference_of(accessor_snapshot<T>);
+      diff_step = k;
+    }
+  }
+  INFO("first difference at step " << diff_step << ", index " << diff);
+  CHECK(diff == -1);
+}
+
+/// A state to write through set_state. With `edges`: zeros of both signs and T's subnormals among
+/// ordinary values of both signs; without: ordinary values only.
+double pattern_state(int s, int n, int which, bool edges) {
+  const int c = (s * 7 + n * 3 + which) % 6;
+  if (!edges || c >= 5) return (c % 2 ? -1e-4 : 1e-4) * (1.5 + std::cos(1.7 * n + s + which));
+  switch (c) {
+    case 0:
+      return 0.0;
+    case 1:
+      return -0.0;
+    case 2:
+      return (n % 2 ? -1.0 : 1.0) * std::sin(0.3 + s + n) * 1e-6;
+    case 3:
+      return 1e-310 * (s + 1);  // subnormal in double, zero in float
+    default:
+      return -static_cast<double>(std::numeric_limits<float>::denorm_min()) * (n + 2);  // float subnormal
+  }
+}
+
+/// Write pattern_state into every mode of every string through set_state; whether every mode
+/// reads back as T holds the written value, bit for bit (signed zeros included).
+template <class T>
+bool write_pattern(ThreeScenes<T>& sc, bool edges) {
+  bool read_back = true;
+  sc.each([&read_back, edges](Scene<T>& s) {
+    for (std::size_t i = 0; i < s.strings.size(); ++i) {
+      pm::ModalBank<T>& b = s.strings[i]->bank();
+      const int si = static_cast<int>(i);
+      for (int n = 0; n < b.modes(); ++n)
+        b.set_state(n, pattern_state(si, n, 0, edges), pattern_state(si, n, 1, edges));
+      for (int n = 0; n < b.modes(); ++n) {
+        const auto q = static_cast<double>(static_cast<T>(pattern_state(si, n, 0, edges)));
+        const auto v = static_cast<double>(static_cast<T>(pattern_state(si, n, 1, edges)));
+        read_back = read_back && same_bits(b.position(n), q) && same_bits(b.velocity(n), v);
+      }
+    }
+  });
+  return read_back;
+}
+
+/// Snapshot differences between a and b: values (beyond the sign of zero) and zero signs alone.
+struct Differences {
+  long values = 0;
+  long zero_signs = 0;
+};
+Differences differences(const std::vector<double>& a, const std::vector<double>& b) {
+  Differences d;
+  if (a.size() != b.size()) {
+    d.values = 1;
+    return d;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same_bits(a[i], b[i])) ++(a[i] == b[i] ? d.zero_signs : d.values);
+  return d;
+}
+
+template <class T>
+void check_round_trip() {
+  ThreeScenes<T> sc;
+  for (int k = 0; k < 1500; ++k) sc.each([k](Scene<T>& s) { drive_mixed(s, k); });
+  // Read every mode's state through the accessors and write it back: the state is unchanged,
+  // bit for bit, in every storage, and the three agree on everything the writes recompute.
+  bool unchanged = true;
+  sc.each([&unchanged](Scene<T>& s) {
+    for (const auto& str : s.strings) {
+      pm::ModalBank<T>& b = str->bank();
+      const auto m = static_cast<std::size_t>(b.modes());
+      std::vector<double> q(m);
+      std::vector<double> v(m);
+      for (std::size_t n = 0; n < m; ++n) {
+        q[n] = b.position(static_cast<int>(n));
+        v[n] = b.velocity(static_cast<int>(n));
+      }
+      for (std::size_t n = 0; n < m; ++n) b.set_state(static_cast<int>(n), q[n], v[n]);
+      for (std::size_t n = 0; n < m; ++n)
+        unchanged = unchanged && same_bits(b.position(static_cast<int>(n)), q[n]) &&
+                    same_bits(b.velocity(static_cast<int>(n)), v[n]);
+    }
+  });
+  CHECK(unchanged);
+  CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
+
+  // A written state of ordinary values: it reads back as T holds it, and the three storages go
+  // on from it bit for bit.
+  CHECK(write_pattern(sc, false));
+  CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
+  long diff = -1;
+  int diff_step = -1;
+  for (int k = 1500; k < 3500 && diff < 0; ++k) {
+    sc.each([k](Scene<T>& s) { drive_mixed(s, k); });
+    diff = sc.first_difference_of([](const Scene<T>& s) { return s.snapshot(); });
+    diff_step = k;
+  }
+  INFO("first difference at step " << diff_step << ", index " << diff);
+  CHECK(diff == -1);
+  CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
+
+  // A written state with zeros of both signs and subnormals: the accessors carry every bit, and
+  // the per-bank path on the layout stays bit for bit the arena strings'. The run path takes a
+  // string's last modes in a padded vector chunk where the per-bank path has its scalar tail, so
+  // from such a state an exactly zero increment can differ in sign (string_layout.hpp,
+  // mode_kernels.hpp: the compiler folds the tail's negation): runs agree up to the sign of zero.
+  CHECK(write_pattern(sc, true));
+  CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
+  Differences per_bank;
+  Differences runs;
+  for (int k = 3500; k < 4500; ++k) {
+    sc.each([k](Scene<T>& s) { drive_mixed(s, k); });
+    const std::vector<double> ref = sc.arena.snapshot();
+    const Differences p = differences(ref, sc.per_bank.snapshot());
+    const Differences r = differences(ref, sc.runs.snapshot());
+    per_bank.values += p.values;
+    per_bank.zero_signs += p.zero_signs;
+    runs.values += r.values;
+    runs.zero_signs += r.zero_signs;
+  }
+  WARN(
+      "from a state with signed zeros and subnormals, 1000 steps: the run path differs from the "
+      "per-bank path in "
+      << runs.zero_signs << " zero signs and " << runs.values << " values");
+  CHECK(per_bank.values == 0);
+  CHECK(per_bank.zero_signs == 0);
+  CHECK(runs.values == 0);
+}
+
+/// T3 (every step audited): the per-step balance error of each storage, which must agree bit for
+/// bit; returns the arena scene's worst relative error.
+template <class T>
+double check_t3() {
+  ThreeScenes<T> sc;
+  pmtest::AuditRun<T> audit[3];
+  Scene<T>* scenes[3] = {&sc.arena, &sc.runs, &sc.per_bank};
+  bool same_audit = true;
+  for (int k = 0; k < 6000; ++k) {
+    for (int i = 0; i < 3; ++i) {
+      Scene<T>& s = *scenes[i];
+      pm::Cluster<T>& cl = s.cl();
+      // drive_mixed's impulses, restrike and state set, every step audited (no retune).
+      if (k % 997 == 3) cl.external_string_effort(0, 0, 0.3);
+      if (k % 1301 == 50) cl.external_string_effort(5, 2, -0.2);
+      if (k % 1777 == 9) cl.external_string_effort(7, 4, 0.05);
+      if (k % 2003 == 77) cl.external_string_effort(12, 1, 0.1);
+      if (k % 613 == 11) cl.external_bank_effort(0, 3, 0.02);
+      if (k == 4000) s.banks[3]->bank.set_state(0, 0.0, 4.0);
+      if (k == 3001) s.strings[1]->bank().set_state(2, 1e-7, -1e-3);
+      audit[i].step(cl, 1e-12);
+    }
+    for (int i = 1; i < 3; ++i)
+      same_audit = same_audit && same_bits(audit[i].max_rel_error, audit[0].max_rel_error) &&
+                   same_bits(audit[i].cumulative_input, audit[0].cumulative_input) &&
+                   same_bits(audit[i].cumulative_dissipated, audit[0].cumulative_dissipated);
+  }
+  CHECK(same_audit);
+  CHECK(sc.first_difference_of([](const Scene<T>& s) { return s.snapshot(); }) == -1);
+  CHECK(audit[0].cumulative_dissipated > 0.0);
+  return audit[0].max_rel_error;
+}
+
+}  // namespace
+
+TEST_CASE("every per-mode accessor reads the same on layout strings as on arena strings",
+          "[layout][accessors]") {
+  SECTION("float") { check_accessors<float>(); }
+  SECTION("double") { check_accessors<double>(); }
+}
+
+TEST_CASE("a layout string's state round trip through the accessors", "[layout][accessors]") {
+  SECTION("float") { check_round_trip<float>(); }
+  SECTION("double") { check_round_trip<double>(); }
+}
+
+TEST_CASE("T3's energy balance on layout strings, through the accessors' energy",
+          "[layout][accessors][energy]") {
+  SECTION("float") {
+    const double worst = check_t3<float>();
+    WARN("T3 on the mixed scene (float): worst per-step balance error " << worst);
+    CHECK(worst < 1e-6);
+  }
+  SECTION("double") {
+    const double worst = check_t3<double>();
+    WARN("T3 on the mixed scene (double): worst per-step balance error " << worst);
+    CHECK(worst < 1e-9);
+  }
+}
+
 namespace {
 
 /// A random scene: 1-3 banks (1-8 ports), 1-12 strings with 0-4 interior ports (4 takes the
