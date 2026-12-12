@@ -113,8 +113,8 @@ TEST_CASE("P1.1a region probe: empty regions count nothing", "[rt][T5][P1.1a]") 
   REQUIRE(c.attached);
   CHECK(c.regions == 64);
   CHECK(c.wakes == 64);
-  CHECK(c.allocations == 0);
-  CHECK(c.frees == 0);
+  if (Probe::counts_allocations()) CHECK(c.allocations == 0);
+  if (Probe::counts_allocations()) CHECK(c.frees == 0);
   CHECK(c.extra_wakes == 0);
   CHECK(c.wakes_in_region == 0);
   if (Probe::exact_syscalls() && probe.measures_syscalls()) CHECK(region_syscalls(probe, 0) == 0);
@@ -214,12 +214,14 @@ TEST_CASE("P1.1a region probe: a worker's allocation in its region counts on the
   INFO(probe.describe(1));
   REQUIRE(audio.attached);
   REQUIRE(worker.attached);
-  CHECK(audio.allocations == 0);
-  CHECK(audio.frees == 0);
-  CHECK(worker.allocations == 1);
-  CHECK(worker.frees == 1);
-  CHECK(worker.first_bad_block == 2);
-  CHECK(!worker.clean());
+  if (Probe::counts_allocations()) CHECK(audio.allocations == 0);
+  if (Probe::counts_allocations()) CHECK(audio.frees == 0);
+  if (Probe::counts_allocations()) CHECK(worker.allocations == 1);
+  if (Probe::counts_allocations()) CHECK(worker.frees == 1);
+  if (Probe::counts_allocations()) {  // the worker's first bad block is its allocation's
+    CHECK(worker.first_bad_block == 2);
+    CHECK(!worker.clean());
+  }
 #if defined(__linux__)
   if (probe.measures_syscalls() && Probe::exact_syscalls()) {
     CHECK(audio.syscalls == 0);
@@ -268,9 +270,9 @@ TEST_CASE("P1.1a region probe: misuse is refused or counts nothing", "[rt][T5][P
   CHECK_FALSE(attached_again);
   CHECK(c.attached);
   CHECK(c.regions == 1);
-  CHECK(c.allocations == 1);
-  CHECK(c.frees == 1);
-  CHECK(c.first_bad_block == 0);
+  if (Probe::counts_allocations()) CHECK(c.allocations == 1);
+  if (Probe::counts_allocations()) CHECK(c.frees == 1);
+  if (Probe::counts_allocations()) CHECK(c.first_bad_block == 0);  // the allocation's block
   CHECK_FALSE(probe.counts(3).attached);
   CHECK(probe.counts(3).regions == 0);
   CHECK(probe.counts(3).attach_errno == EBUSY);
@@ -423,8 +425,8 @@ TEST_CASE("P1.1a region probe: the wake and park shim, per thread and per block 
   CHECK(worker.wakes == 1);
   CHECK(worker.extra_wakes == 1);
   CHECK(worker.first_bad_block == 1);
-  CHECK(audio.allocations == 0);
-  CHECK(worker.allocations == 0);
+  if (Probe::counts_allocations()) CHECK(audio.allocations == 0);
+  if (Probe::counts_allocations()) CHECK(worker.allocations == 0);
 }
 
 namespace {
@@ -577,8 +579,8 @@ void check_serial_step(const char* name, int blocks) {
       first.thread.wakes + first.thread.parks, fresh.thread.wakes + fresh.thread.parks);
   for (const SceneRun* run : std::initializer_list<const SceneRun*>{&first, &fresh}) {
     INFO(run->text);
-    CHECK(run->thread.allocations == 0);
-    CHECK(run->thread.frees == 0);
+    if (Probe::counts_allocations()) CHECK(run->thread.allocations == 0);
+    if (Probe::counts_allocations()) CHECK(run->thread.frees == 0);
     CHECK(run->thread.wakes == 0);
     CHECK(run->thread.parks == 0);
     const bool judged = !(run == &first && Probe::task_wide_counts());

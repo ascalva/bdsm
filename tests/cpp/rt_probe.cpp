@@ -45,6 +45,11 @@
 #if __has_feature(thread_sanitizer) && !defined(PM_PROBE_TSAN)
 #define PM_PROBE_TSAN 1
 #endif
+// Linux links TSan's runtime statically, with its own operator new and delete in the same object
+// as symbols it needs, so a replacement there is a duplicate definition: no hook, no allocation count.
+#if defined(PM_PROBE_TSAN) && defined(__linux__)
+#define PM_PROBE_NO_ALLOC_HOOK 1
+#endif
 #endif
 
 namespace pmtest::rt {
@@ -110,7 +115,7 @@ bool on_main_thread() noexcept {
 #endif
 }
 
-void count_new() noexcept {
+[[maybe_unused]] void count_new() noexcept {
   if (g_watch) g_allocs.fetch_add(1, std::memory_order_relaxed);
   if (detail::Record* r = t_self) {
     const long block = r->region_block.load(std::memory_order_relaxed);
@@ -121,7 +126,7 @@ void count_new() noexcept {
   }
 }
 
-void count_delete(const void* p) noexcept {
+[[maybe_unused]] void count_delete(const void* p) noexcept {
   if (p == nullptr) return;
   if (detail::Record* r = t_self) {
     const long block = r->region_block.load(std::memory_order_relaxed);
@@ -556,6 +561,14 @@ bool Probe::exact_faults() noexcept {
 #endif
 }
 
+bool Probe::counts_allocations() noexcept {
+#if defined(PM_PROBE_NO_ALLOC_HOOK)
+  return false;
+#else
+  return true;
+#endif
+}
+
 bool Probe::task_wide_counts() noexcept {
 #if defined(__APPLE__)
   return true;
@@ -584,6 +597,7 @@ std::string Probe::describe(int id) const {
 
 }  // namespace pmtest::rt
 
+#if !defined(PM_PROBE_NO_ALLOC_HOOK)
 // T5's hook: the test binary's only replaceable allocation functions. Every form counts, so
 // over-aligned blocks (the arenas' path) and nothrow ones are seen too.
 namespace {
@@ -636,3 +650,4 @@ void operator delete(void* p, std::size_t, std::align_val_t) noexcept { release(
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { release(p); }
 void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { release(p); }
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { release(p); }
+#endif  // !PM_PROBE_NO_ALLOC_HOOK

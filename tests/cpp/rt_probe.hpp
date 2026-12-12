@@ -159,6 +159,9 @@ class Probe {
   /// True where system calls and faults are counted task-wide over windows (macOS), so another
   /// thread of the process can land in a window; false where they are counted per thread (Linux).
   static bool task_wide_counts() noexcept;
+  /// False where T5's allocation hook cannot be linked (TSan's static runtime on Linux): there the
+  /// allocation and free counts stay zero and are not judged.
+  static bool counts_allocations() noexcept;
 
   struct State;
 
