@@ -13,8 +13,13 @@
 // Fast FMA is what <cmath> reports: FP_FAST_FMAF for float, FP_FAST_FMA for double. So arm64
 // fuses both; x86-64 fuses only when built for the FMA extension (-mfma, -march=haswell or
 // later; the macOS SDK defines the macros there, glibc only when the compiler predefines
-// __FP_FAST_FMA*, which GCC does and clang does not); a single-precision FPU (Cortex-M7 with
-// fpv5-sp-d16) fuses float and not double; MSVC's headers define neither, so MSVC never fuses.
+// __FP_FAST_FMA*, which GCC does and clang does not); MSVC's headers define neither, so MSVC
+// never fuses. The Cortex-M7 preset builds for fpv5-d16 (cmake/toolchains/
+// arm-none-eabi-cortex-m7.cmake), a double-precision FPU whose fused multiply-add takes both
+// precisions; whether float and double fuse there is whether newlib's <cmath> defines
+// FP_FAST_FMAF and FP_FAST_FMA for it, which the embedded-m7 CI job prints in its build log
+// beside GCC's __FP_FAST_FMAF and __FP_FAST_FMA (tests/embedded/firmware_smoke.cpp). A
+// single-precision unit (fpv5-sp-d16) has no double multiply-add, so double never fuses there.
 // The fmadd calls sit where Apple clang (-ffp-contract=on, the reference toolchain before this
 // rule) contracted, so on arm64 the reference output did not change.
 //

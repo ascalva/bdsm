@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Run the CI jobs (.github/workflows/ci.yml) that a macOS dev machine can run, each in its
 # own build tree, with the same presets and flags as the workflow:
-#   scripts/ci_local.sh [job...]
+#   scripts/ci_local.sh [-j N] [job...]
 #   scripts/ci_local.sh -h | --help      (this text)
-#   jobs: lint apple gcc asan rtsan float universal embedded python python-float bench
+#   -j N, --jobs N: N parallel jobs for every build and ctest run (default 8, the presets')
+#   jobs: lint apple gcc asan rtsan tsan float universal embedded python python-float bench
 #         fuzz-full plugins plugins-rtsan
-#   default: lint apple gcc asan rtsan float universal python python-float
+#   default: lint apple gcc asan rtsan tsan float universal python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
@@ -13,6 +14,8 @@
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects)
+#   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
+#              threaded tests, the planted race as an expected failure, T4 with 300 scenes)
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   universal  build-test macos-universal, then every test binary again under Rosetta
@@ -46,7 +49,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | float | universal | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
+    lint | apple | gcc | asan | rtsan | tsan | float | universal | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -57,8 +60,20 @@ for arg in "$@"; do
     -h | --help) usage; exit 0 ;;
   esac
 done
-JOBS=("$@")
-[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan float universal python python-float)
+JOBS=()
+PAR=8
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -j | --jobs) PAR="${2:-}"; shift $(($# < 2 ? 1 : 2)) ;;
+    -j*) PAR="${1#-j}"; shift ;;
+    *) JOBS+=("$1"); shift ;;
+  esac
+  if ! [[ "$PAR" =~ ^[1-9][0-9]*$ ]]; then
+    echo "-j needs a positive number of parallel jobs; nothing was run" >&2
+    exit 2
+  fi
+done
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan tsan float universal python python-float)
 for job in "${JOBS[@]}"; do
   if ! known_job "$job"; then
     echo "unknown job '$job' (scripts/ci_local.sh --help lists the jobs); nothing was run" >&2
@@ -94,31 +109,33 @@ for job in "${JOBS[@]}"; do
     lint)
       run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet 'core/src/.*' 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
-      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev && ctest --preset dev" ;;
+      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && ctest --preset dev -j $PAR" ;;
     gcc)
-      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j 8 && ctest --test-dir build/gcc -j 8 --output-on-failure --no-tests=error -LE fuzz-full" ;;
+      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE fuzz-full" ;;
     asan)
-      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan && ctest --preset asan" ;;
+      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && ctest --preset asan -j $PAR" ;;
     rtsan)
-      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan && ctest --preset rtsan" ;;
+      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && ctest --preset rtsan -j $PAR" ;;
+    tsan)
+      run tsan "CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && ctest --preset tsan -j $PAR" ;;
     float)
-      run float "cmake --preset float$CFG && cmake --build --preset float && ctest --preset float" ;;
+      run float "cmake --preset float$CFG && cmake --build --preset float -j $PAR && ctest --preset float -j $PAR" ;;
     universal)
-      run universal "cmake --preset macos-universal -DPM_WERROR=ON$CFG && cmake --build --preset macos-universal && ctest --preset macos-universal && for t in build/macos-universal/tests/cpp/test_*; do if [ -f \"\$t\" ] && [ -x \"\$t\" ]; then arch -x86_64 \"\$t\" --reporter compact || exit 1; fi; done" ;;
+      run universal "cmake --preset macos-universal -DPM_WERROR=ON$CFG && cmake --build --preset macos-universal -j $PAR && ctest --preset macos-universal -j $PAR && for t in build/macos-universal/tests/cpp/test_*; do if [ -f \"\$t\" ] && [ -x \"\$t\" ]; then arch -x86_64 \"\$t\" --reporter compact || exit 1; fi; done" ;;
     embedded)
-      run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 2>&1 | tee build/embedded-size.txt" ;;
+      run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 -j $PAR 2>&1 | tee build/embedded-size.txt" ;;
     python)
       run python "uv sync && uv run python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
     python-float) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT
       run python-float "export UV_PROJECT_ENVIRONMENT=build/venv-float && uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine && uv run --no-sync python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'float', t; print('pmcore sample type:', t)\" && uv run --no-sync pytest -q -m 'not slow'" ;;
     bench)
-      run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j 8 && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
+      run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j $PAR && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
-      run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j 8 && ctest --test-dir build/fuzz-full --output-on-failure --no-tests=error -L fuzz-full" ;;
+      run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full --output-on-failure --no-tests=error -L fuzz-full" ;;
     plugins)
-      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins && ctest --preset plugins && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
+      run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
     plugins-rtsan)
-      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan && ctest --preset plugins-rtsan" ;;
+      run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
     *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above
   esac
 done

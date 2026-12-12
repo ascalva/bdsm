@@ -1,7 +1,9 @@
 // T5 for the plugin layer (spec map B34): PM Piano's processBlock() allocates nothing,
-// checked with a global operator new hook (the same hook as tests/cpp/test_realtime.cpp),
-// and in the plugins-rtsan build it runs inside a [[clang::nonblocking]] function, where
-// RealtimeSanitizer aborts on any allocation, lock or system call, in our code or in JUCE's.
+// checked with a global operator new hook: a copy of tests/cpp/rt_probe.cpp's T5 watch
+// (g_watch, counting on the watching thread only), without the probe's per-thread regions;
+// P6 links the probe once the plugin has workers. In the plugins-rtsan build processBlock()
+// runs inside a [[clang::nonblocking]] function, where RealtimeSanitizer aborts on any
+// allocation, lock or system call, in our code or in JUCE's.
 #include <algorithm>
 #include <array>
 #include <atomic>
