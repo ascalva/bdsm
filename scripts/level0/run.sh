@@ -15,16 +15,18 @@
 #      digests.py render records the SHA-256 of each output and telemetry array;
 #   3. every pair compared (digests.py compare); the base is run twice for the test digests, so a
 #      test whose digest is not deterministic shows as such rather than as a difference.
-# Exits non-zero if any digest differs or any test fails in one tree and not in the other. The
-# test digests compare a NaN as a NaN: tests whose NaN bits alone differ (a NaN's sign or payload,
-# which no source form pins) are listed and counted apart; digests.py compare --nan-bits on the
-# outputs holds every bit (docs/PROGRESS.md, P5a, question 2).
+# Exits non-zero if any digest differs, any test fails in one tree and not in the other, or a test
+# or scene of the base is missing from the working tree (the tests the working tree adds are
+# listed: digests.py compare --allow-added). The test digests compare a NaN as a NaN: tests whose
+# NaN bits alone differ (a NaN's sign or payload, which no source form pins) are listed and counted
+# apart; digests.py compare --nan-bits on the outputs holds every bit (docs/PROGRESS.md, P5a,
+# question 2).
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds).
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 BASE="$1"
@@ -71,7 +73,7 @@ for c in double float; do
   echo "=== tests, $c: base against itself (determinism)"
   python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json"
   echo "=== tests, $c: base against the working tree"
-  python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
+  python3 "$SCRIPTS/digests.py" compare --allow-added "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
 done
 
 MIDI=(--midi "$REPO/tests/python/data/t19_typical.mid" --midi "$REPO/tests/python/data/t19_dense.mid")

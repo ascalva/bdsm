@@ -17,10 +17,13 @@ digests of every test and every render scene, before and after it, in double and
         precision, and each scene that plays MIDI with each --midi file. Records the SHA-256 of
         the float64 output and of every telemetry array, or the error a scene raised.
 
-    digests.py compare A.json B.json [--nan-bits]
-        Compare two such files key by key: exit 0 when every key both hold has the same record,
-        1 otherwise, a NaN compared as a NaN. A test whose digests differ in the raw sum alone
-        differs in NaN bits only (a NaN's sign or payload, which no source form pins: simd.hpp's
+    digests.py compare A.json B.json [--nan-bits] [--allow-added]
+        Compare two such files key by key: exit 0 when both hold the same keys and every key has
+        the same record, 1 otherwise, a NaN compared as a NaN. A key in one file only is listed
+        and fails: a test or scene that disappeared would otherwise pass. --allow-added lets the
+        keys of B alone pass, still listed (the tests a working tree adds, when A is its base);
+        a key of A alone fails always. A test whose digests differ in the raw sum alone differs
+        in NaN bits only (a NaN's sign or payload, which no source form pins: simd.hpp's
         "Bits"): such tests are listed and counted apart, and fail only with --nan-bits, which
         holds every bit (ADR-0003 2.1's letter; docs/PROGRESS.md, P5a, question 2).
 
@@ -152,7 +155,7 @@ def _record(r: dict) -> tuple[dict, str | None]:
     return rec, None
 
 
-def compare(a_path: Path, b_path: Path, nan_bits: bool = False) -> int:
+def compare(a_path: Path, b_path: Path, nan_bits: bool = False, allow_added: bool = False) -> int:
     a = json.loads(a_path.read_text())
     b = json.loads(b_path.read_text())
 
@@ -172,13 +175,14 @@ def compare(a_path: Path, b_path: Path, nan_bits: bool = False) -> int:
     for k in only_a:
         print(f"only in {a_path.name}: {k}")
     for k in only_b:
-        print(f"only in {b_path.name}: {k}")
+        print(f"only in {b_path.name}: {k}{' (added: --allow-added)' if allow_added else ''}")
+    failing_unmatched = only_a + ([] if allow_added else only_b)
     print(
         f"{len(common)} common keys, {len(differ)} differ, {len(nan_only)} differ in NaN bits"
         f" only ({'failures: --nan-bits' if nan_bits else 'a NaN compared as a NaN'}),"
-        f" {len(only_a)} + {len(only_b)} unmatched"
+        f" {len(only_a)} + {len(only_b)} unmatched ({len(failing_unmatched)} failing)"
     )
-    return 1 if differ or (nan_bits and nan_only) else 0
+    return 1 if differ or failing_unmatched or (nan_bits and nan_only) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -198,12 +202,13 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("a", type=Path)
     m.add_argument("b", type=Path)
     m.add_argument("--nan-bits", action="store_true")
+    m.add_argument("--allow-added", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "ctest":
         return ctest_digests(args.build, args.out, args.j, args.include_label)
     if args.cmd == "render":
         return render_digests(args.out, args.scenes, args.midi, args.fs)
-    return compare(args.a, args.b, args.nan_bits)
+    return compare(args.a, args.b, args.nan_bits, args.allow_added)
 
 
 if __name__ == "__main__":

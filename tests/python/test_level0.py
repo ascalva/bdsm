@@ -75,3 +75,23 @@ def test_a_digest_without_a_raw_sum_compares_its_sum(tmp_path: Path) -> None:
     assert compare(tmp_path, a, b, "--nan-bits").returncode == 0
     c = {"t": {"rc": 0, "digest": "7 00000000000000ab 00000000000000cc"}}
     assert compare(tmp_path, a, c).returncode == 1
+
+
+def test_a_key_in_one_file_only_fails(tmp_path: Path) -> None:
+    # A test or scene that one file lacks must not pass unnoticed: one that disappeared from the
+    # second file fails always, one the second file adds fails unless --allow-added (run.sh's
+    # comparison of the base with a working tree that adds tests), and both are listed.
+    rec = {"rc": 0, "digest": "7 00000000000000aa 00000000000000bb"}
+    both = {"t": rec}
+    more = {"t": rec, "u": rec}
+    for extra in ((), ("--allow-added",)):
+        lost = compare(tmp_path, more, both, *extra)
+        assert lost.returncode == 1, lost.stdout
+        assert "only in a.json: u" in lost.stdout
+        assert "1 common keys, 0 differ, 0 differ in NaN bits only" in lost.stdout
+    added = compare(tmp_path, both, more)
+    assert added.returncode == 1, added.stdout
+    assert "only in b.json: u" in added.stdout
+    allowed = compare(tmp_path, both, more, "--allow-added")
+    assert allowed.returncode == 0, allowed.stdout
+    assert "only in b.json: u" in allowed.stdout
