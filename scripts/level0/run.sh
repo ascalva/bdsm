@@ -5,8 +5,12 @@
 #
 # For the base commit and for the working tree (tracked and untracked files, without build trees),
 # each copied into WORKDIR:
-#   1. kernel_digest.patch applied (it adds the digest hook at the string kernels' call sites in
-#      StringLayout and ModalBank, which must read the same in both trees), then the test suite
+#   1. its digest patch applied: the first of kernel_digest.patch (the block layout's call sites,
+#      P5b on) and kernel_digest.contiguous.patch (the contiguous columns' call sites, e1d1bd1 and
+#      before) that applies with no fuzz. Each adds the same digest hook (kernel_digest.hpp) at the
+#      string kernels' call sites in StringLayout and ModalBank, hashing the same values in the same
+#      order (q, v and dv mode by mode, a segment's padding included), so the two trees' digests
+#      compare whichever patch each took. Then the test suite
 #      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
 #      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
 #      test's exit status and the digest of every string-kernel pass it made;
@@ -30,7 +34,7 @@
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 BASE="$1"
@@ -58,7 +62,16 @@ git -C "$REPO" archive "$BASE" | tar -x -C "$WORK/base" || exit 1
 cp -R "$WORK/base" "$WORK/base-render"
 cp -R "$WORK/work" "$WORK/work-render"
 for t in base work; do
-  patch -s -p1 -d "$WORK/$t" < "$SCRIPTS/kernel_digest.patch" || { echo "kernel_digest.patch does not apply to $t"; exit 1; }
+  applied=""
+  for p in "$SCRIPTS/kernel_digest.patch" "$SCRIPTS/kernel_digest.contiguous.patch"; do
+    if patch -s -p1 -F0 --dry-run -d "$WORK/$t" < "$p" > /dev/null 2>&1; then
+      patch -s -p1 -F0 -d "$WORK/$t" < "$p" || exit 1
+      applied="$p"
+      break
+    fi
+  done
+  [ -n "$applied" ] || { echo "no digest patch applies to $t"; exit 1; }
+  echo "=== $t: $(basename "$applied")"
 done
 
 status=0
