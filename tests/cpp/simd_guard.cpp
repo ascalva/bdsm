@@ -1,6 +1,7 @@
 // The SIMD guard (ADR-0003 6.2: "a benchmark or an instruction-count check guards every one"):
 // every string kernel the audio path runs, on contiguous columns and on StringLayout's blocks
-// (ADR-0003 6.3), compiled as the build compiles the core (the same flags, one instruction-set
+// (ADR-0003 6.3), and the dot blocks of ModalBank's generic path (a board's flow sums, one to eight
+// ports: kernels::dot_block), compiled as the build compiles the core (the same flags, one instruction-set
 // level), out of line under a fixed name, so that check_simd_guard.py can count its instructions
 // in this executable's object code. Run, the executable prints one line per kernel: its symbol,
 // the least number of vector floating-point instructions its main loops hold (one chunk: J = L / W
@@ -15,7 +16,8 @@
 // can remove one: the free increment's two multiply-adds and its product (its negation can fold
 // into a subtraction), the effort sums (P multiply-adds and the multiply-add by y0 each), the
 // state update's sum and multiply-add, the velocity's sum, and one multiply-add per port and
-// partial sum. An unfused build (no fast FMA) has more, never fewer.
+// partial sum; a dot block, one multiply-add per port and vector of its four lanes. An unfused build
+// (no fast FMA) has more, never fewer.
 
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +79,7 @@ constexpr int step_passes() {
   std::size_t n, T *q, T *v, const T *dk, const T *cq, const T *y0, const T *const *w, const T *x, \
       const T *e, T h, double *oe, double *on
 #define PM_GUARD_ARGS_STRIDE std::size_t s
+#define PM_GUARD_ARGS_DOT(T) std::size_t n, const T *const *w, const T *x, double *out
 
 // clang-format off
 #define PM_GUARD_FREE(name, T, P, E, Tail)                                                       \
@@ -193,10 +196,20 @@ constexpr int step_passes() {
   PM_GUARD_APPLY_ANY(pm_guard_apply_blkbank_##t##_p3_e1, T, 3, true)                             \
   PM_GUARD_APPLY_ANY(pm_guard_apply_blkbank_##t##_p4_e0, T, 4, false)                            \
   PM_GUARD_APPLY_ANY(pm_guard_apply_blkbank_##t##_p4_e1, T, 4, true)
+// The board's dot blocks (ModalBank::multi_dot: blocks of eight ports and one of the rest).
+#define PM_GUARD_DOT(t, T, B)                                                                    \
+  extern "C" PM_NOINLINE void pm_guard_dot_##t##_b##B(PM_GUARD_ARGS_DOT(T)) {                     \
+    kernels::dot_block<T, B>(n, w, x, out);                                                       \
+  }
+#define PM_GUARD_DOT_TYPE(t, T)                                                                  \
+  PM_GUARD_DOT(t, T, 1) PM_GUARD_DOT(t, T, 2) PM_GUARD_DOT(t, T, 3) PM_GUARD_DOT(t, T, 4)        \
+  PM_GUARD_DOT(t, T, 5) PM_GUARD_DOT(t, T, 6) PM_GUARD_DOT(t, T, 7) PM_GUARD_DOT(t, T, 8)
 // clang-format on
 
 PM_GUARD_TYPE(d, double)
 PM_GUARD_TYPE(f, float)
+PM_GUARD_DOT_TYPE(d, double)
+PM_GUARD_DOT_TYPE(f, float)
 
 namespace {
 
@@ -271,8 +284,16 @@ namespace {
       PM_APPLY_ENTRY(bank, t, T, 3, 0, true), PM_APPLY_ENTRY(bank, t, T, 3, 1, true),           \
       PM_APPLY_ENTRY(bank, t, T, 4, 0, true), PM_APPLY_ENTRY(bank, t, T, 4, 1, true)
 
-const Entry kEntries[] = {PM_ENTRIES(d, double), PM_ENTRIES(f, float), PM_BLK_ENTRIES(d, double),
-                          PM_BLK_ENTRIES(f, float)};
+// A dot block: one multiply-add per port and vector of its four lanes; it has the scalar tail.
+#define PM_DOT_ENTRY(t, T, B)                                             \
+  Entry{"pm_guard_dot_" #t "_b" #B, PM_GUARD_FN(pm_guard_dot_##t##_b##B), \
+        B * (kernels::kDotLanes / pm::simd::chunk_width<T, kernels::kDotLanes>()), -1}
+#define PM_DOT_ENTRIES(t, T)                                                                  \
+  PM_DOT_ENTRY(t, T, 1), PM_DOT_ENTRY(t, T, 2), PM_DOT_ENTRY(t, T, 3), PM_DOT_ENTRY(t, T, 4), \
+      PM_DOT_ENTRY(t, T, 5), PM_DOT_ENTRY(t, T, 6), PM_DOT_ENTRY(t, T, 7), PM_DOT_ENTRY(t, T, 8)
+
+const Entry kEntries[] = {PM_ENTRIES(d, double),    PM_ENTRIES(f, float),      PM_BLK_ENTRIES(d, double),
+                          PM_BLK_ENTRIES(f, float), PM_DOT_ENTRIES(d, double), PM_DOT_ENTRIES(f, float)};
 
 const char* arch() {
 #if defined(__aarch64__)

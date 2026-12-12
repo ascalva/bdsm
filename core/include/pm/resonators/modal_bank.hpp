@@ -775,7 +775,7 @@ class ModalBank {
   // ---- generic path (more than four ports, e.g. a 16-segment board) ----
   // Contiguous columns only: a bank in blocks has at most kMaxBlockPorts ports (init(Storage)).
   // Vectorized passes: one for the free increment, one per block of four effort ports,
-  // one for the state update, one per block of four flow ports.
+  // one for the state update, one per block of eight flow ports (kernels::dot_block).
 
   static void increment_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
                                const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
@@ -817,22 +817,12 @@ class ModalBank {
     return diss;
   }
 
+  // A block of B ports' flow sums (kernels::dot_block: each port's four lanes, the same sums
+  // whatever the block).
   template <int B>
   static void dot_block_kernel(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
                                double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
-    constexpr int L = 4;
-    const T* PM_RESTRICT w[B];
-    for (int b = 0; b < B; ++b) w[b] = wp[b];
-    T acc[B][L] = {};
-    std::size_t i = 0;
-    for (; i + L <= N; i += L)
-      for (int l = 0; l < L; ++l)
-        for (int b = 0; b < B; ++b)
-          acc[b][l] =
-              fmadd(w[b][i + static_cast<std::size_t>(l)], x[i + static_cast<std::size_t>(l)], acc[b][l]);
-    for (int l = 0; i < N; ++i, ++l)
-      for (int b = 0; b < B; ++b) acc[b][l] = fmadd(w[b][i], x[i], acc[b][l]);
-    for (int b = 0; b < B; ++b) out[b] = kernels::reduce_lanes<T, L>(acc[b]);
+    kernels::dot_block<T, B>(N, wp, x, out);
   }
 
   void add_efforts_blocked(const double* e) noexcept PM_NONBLOCKING {
@@ -868,13 +858,16 @@ class ModalBank {
     flush();
   }
 
+  // The flow sums of every port, in blocks of kernels::kDotBlockPorts (eight) ports and one block
+  // of the rest.
   void multi_dot(const T* PM_RESTRICT x, double* out) const noexcept PM_NONBLOCKING {
+    constexpr int kBlock = kernels::kDotBlockPorts;
     const auto N = static_cast<std::size_t>(n_);
-    const T* wp[4];
+    const T* wp[kBlock];
     int a0 = 0;
-    for (; a0 + 4 <= p_; a0 += 4) {
-      for (int b = 0; b < 4; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
-      dot_block_kernel<4>(N, wp, x, out + a0);
+    for (; a0 + kBlock <= p_; a0 += kBlock) {
+      for (int b = 0; b < kBlock; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
+      dot_block_kernel<kBlock>(N, wp, x, out + a0);
     }
     const int rem = p_ - a0;
     for (int b = 0; b < rem; ++b) wp[b] = w_[static_cast<std::size_t>(a0 + b)].data();
@@ -887,6 +880,18 @@ class ModalBank {
         break;
       case 3:
         dot_block_kernel<3>(N, wp, x, out + a0);
+        break;
+      case 4:
+        dot_block_kernel<4>(N, wp, x, out + a0);
+        break;
+      case 5:
+        dot_block_kernel<5>(N, wp, x, out + a0);
+        break;
+      case 6:
+        dot_block_kernel<6>(N, wp, x, out + a0);
+        break;
+      case 7:
+        dot_block_kernel<7>(N, wp, x, out + a0);
         break;
       default:
         break;

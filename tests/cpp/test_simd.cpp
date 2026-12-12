@@ -32,6 +32,7 @@
 #include "pm/rt/denormal.hpp"
 #include "pm/simd/simd.hpp"
 
+#include "legacy_dot_block.hpp"
 #include "legacy_mode_kernels.hpp"
 
 namespace {
@@ -886,5 +887,141 @@ TEST_CASE("the kernels on blocked columns equal the kernels on contiguous column
     pm::DenormalGuard guard;
     check_kernels_blocked<double>(true);
     check_kernels_blocked<float>(true);
+  }
+}
+
+// ---- The board's dot blocks (ADR-0003 6.3): eight ports through the layer ----
+
+namespace {
+
+/// One value of a dot block's columns: moderate, or (specials) a special value or a tiny one whose
+/// products underflow to a zero of either sign (so lane sums of -0 occur, IEEE or flushed);
+/// infinities and NaN only with nonfinite (else they would make most longer sums NaN).
+template <class T>
+T dot_value(Values<T>& gen, bool specials, bool nonfinite, std::size_t k, int column) {
+  if (!specials) return gen.in(T(-1), T(1));
+  switch ((k + static_cast<std::size_t>(column)) % 4) {
+    case 0: {
+      const T s = gen.next();
+      return (nonfinite || std::isfinite(s)) ? s : gen.in(T(-1), T(1));
+    }
+    case 1: {
+      using L = std::numeric_limits<T>;
+      const T tiny = std::ldexp(gen.in(T(0.5), T(1)), L::min_exponent - 4 - static_cast<int>(k % 24));
+      return (k / 4 + static_cast<std::size_t>(column)) % 2 == 0 ? tiny : -tiny;
+    }
+    case 2:
+      return (k + static_cast<std::size_t>(column)) % 3 == 0 ? -T(0) : T(0);
+    default:
+      return gen.in(T(-1), T(1));
+  }
+}
+
+/// kernels::dot_block<T, B> at the backend's width and at width 1, against the frozen four-lane
+/// block of the same B ports (legacy_dot_block.hpp) and against each port alone in a one-port
+/// frozen block: every port's sum, bit for bit (a NaN as a NaN).
+/// The values of a dot block run: moderate ones; specials (dot_value), with or without infinities
+/// and NaN; or products that all underflow to zero, negative on the even ports (x tiny and positive,
+/// the weights tiny, negative on the even ports): with a fused multiply-add every lane of those
+/// ports, and their sums, are -0, IEEE or flushed.
+enum class DotValues { moderate, specials, nonfinite, underflow };
+
+template <class T, int B>
+void run_dot(std::size_t n, std::uint64_t seed, DotValues kind, KernelTally& t, long (&zeros)[2]) {
+  Values<T> gen(seed);
+  std::vector<T> x(n + 1, T(0));
+  std::vector<T> w[B];
+  for (int b = 0; b < B; ++b) w[b].assign(n + 1, T(0));
+  const bool specials = kind != DotValues::moderate;
+  const bool nonfinite = kind == DotValues::nonfinite;
+  using L = std::numeric_limits<T>;
+  for (std::size_t k = 0; k < n; ++k) {
+    if (kind == DotValues::underflow) {
+      // A normal number whose square lies below the smallest subnormal.
+      const auto tiny = [&] {
+        return std::ldexp(gen.in(T(0.5), T(1)), (L::min_exponent - L::digits) / 2 - 3);
+      };
+      x[k] = tiny();
+      for (int b = 0; b < B; ++b) w[b][k] = b % 2 == 0 ? -tiny() : tiny();
+      continue;
+    }
+    x[k] = dot_value(gen, specials, nonfinite, k, 0);
+    for (int b = 0; b < B; ++b) w[b][k] = dot_value(gen, specials, nonfinite, k, b + 1);
+  }
+  const T* wp[B];
+  for (int b = 0; b < B; ++b) wp[b] = w[b].data();
+  double ref[B], native[B], width1[B], alone[B];
+  legacy::dot_block<T, B>(n, wp, x.data(), ref);
+  kernels::dot_block<T, B>(n, wp, x.data(), native);
+  kernels::dot_block<T, B, 1>(n, wp, x.data(), width1);
+  for (int b = 0; b < B; ++b) legacy::dot_block<T, 1>(n, wp + b, x.data(), alone + b);
+  const char* kinds[] = {"moderate", "specials", "non-finite", "underflow"};
+  const std::string where = std::string(type_name<T>()) + " dot_block B=" + std::to_string(B) +
+                            " N=" + std::to_string(n) + " " + kinds[static_cast<int>(kind)];
+  t.note(where + " (backend)", [&](Compare how) { return difference(ref, native, B, "out", how); });
+  t.note(where + " (width 1)", [&](Compare how) { return difference(ref, width1, B, "out", how); });
+  t.note(where + " (each port alone)", [&](Compare how) { return difference(ref, alone, B, "out", how); });
+  for (int b = 0; b < B; ++b)
+    if (ref[b] == 0.0) ++zeros[std::signbit(ref[b]) ? 1 : 0];
+}
+
+template <class T, int B>
+void dot_counts(bool specials, KernelTally& t, long (&zeros)[2]) {
+  for (const std::size_t n : mode_counts(false, kernels::kDotLanes))
+    for (std::uint64_t r = 0; r < 4; ++r) {
+      const DotValues kind = !specials ? DotValues::moderate
+                             : r == 2  ? DotValues::underflow
+                             : r == 3  ? DotValues::nonfinite
+                                       : DotValues::specials;
+      run_dot<T, B>(n, 5000 + n * 13 + B * 101 + r, kind, t, zeros);
+    }
+}
+
+/// Every block size multi_dot runs (eight, and one to seven for the rest of the ports). The sums
+/// hold no negation, so no compiler rewrite may change a bit: every build checks every sign.
+template <class T>
+void check_dot_blocks(bool specials) {
+  KernelTally t;
+  long zeros[2] = {0, 0};  // sums of +0 and of -0 among the frozen blocks' outputs
+  dot_counts<T, 1>(specials, t, zeros);
+  dot_counts<T, 2>(specials, t, zeros);
+  dot_counts<T, 3>(specials, t, zeros);
+  dot_counts<T, 4>(specials, t, zeros);
+  dot_counts<T, 5>(specials, t, zeros);
+  dot_counts<T, 6>(specials, t, zeros);
+  dot_counts<T, 7>(specials, t, zeros);
+  dot_counts<T, 8>(specials, t, zeros);
+  INFO(type_name<T>() << ": " << t.runs << " dot block runs compared, " << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")") << "; "
+                      << zeros[0] << " sums of +0, " << zeros[1] << " of -0");
+  CHECK(t.runs > 0);
+  CHECK(t.differences == 0);
+  CHECK(t.sign_only == 0);
+  if (specials) {  // zero sums of both signs (-0 needs a fused multiply-add: run_dot)
+    CHECK(zeros[0] > 0);
+    if (pm::kFastFma<T>) CHECK(zeros[1] > 0);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("the board's dot blocks equal the four-port blocks they replaced, bit for bit",
+          "[simd][kernels][dot]") {
+  constexpr int wd = simd::chunk_width<double, kernels::kDotLanes>();
+  constexpr int wf = simd::chunk_width<float, kernels::kDotLanes>();
+  INFO("backend " << simd::to_string(simd::kBackend) << ", dot block widths double " << wd << ", float "
+                  << wf);
+  SECTION("IEEE subnormals") {
+    check_dot_blocks<double>(false);
+    check_dot_blocks<float>(false);
+    check_dot_blocks<double>(true);
+    check_dot_blocks<float>(true);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_dot_blocks<double>(true);
+    check_dot_blocks<float>(true);
   }
 }
