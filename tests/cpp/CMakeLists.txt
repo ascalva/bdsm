@@ -56,6 +56,20 @@ if(_pm_avx2_test_flags)
   target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
 endif()
 
+# The SIMD guard (ADR-0003 6.2): every string kernel the audio path runs, its vector
+# instructions counted in the build's own machine code (simd_guard.cpp, check_simd_guard.py).
+# Optimized builds only (a Debug build inlines nothing), where CMake found objdump and nm and a
+# Python 3 interpreter is on the path.
+find_program(PM_PYTHON3 NAMES python3)
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_OBJDUMP AND CMAKE_NM AND PM_PYTHON3)
+  add_executable(simd_guard simd_guard.cpp)
+  target_link_libraries(simd_guard PRIVATE pm::core pm_warnings)
+  add_test(NAME simd_guard COMMAND "${PM_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_guard.py"
+                                   $<TARGET_FILE:simd_guard> "${CMAKE_OBJDUMP}" "${CMAKE_NM}")
+else()
+  message(STATUS "simd_guard: not registered (Debug build, or no objdump, nm or python3)")
+endif()
+
 pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
