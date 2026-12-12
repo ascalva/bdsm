@@ -413,10 +413,11 @@ void check_segments() {
   for (int g = 0; g < layout.strings(); ++g) {
     INFO("segment " << g << " with " << counts[g] << " modes");
     CHECK(layout.segment_offset(g) == expect_offset);
-    CHECK(layout.segment_offset(g) % Layout::kSegmentAlign == 0);
-    CHECK(layout.segment_slots(g) % Layout::kSegmentAlign == 0);
+    // Three ports: padded to the kernels' chunk of four slots (ADR-0003 6.3), not to eight.
+    CHECK(layout.segment_offset(g) % 4 == 0);
+    CHECK(layout.segment_slots(g) % 4 == 0);
     CHECK(layout.segment_slots(g) >= counts[g]);
-    CHECK(layout.segment_slots(g) < counts[g] + Layout::kSegmentAlign);
+    CHECK(layout.segment_slots(g) < counts[g] + 4);
     CHECK(layout.segment_modes(g) == counts[g]);
     CHECK(layout.segment_ports(g) == 3);
     // Every segment's first block starts on a 64-byte boundary (Arena::kAlign), so every column
@@ -480,6 +481,28 @@ void check_segments() {
   CHECK_FALSE(extra.initialized());
   CHECK(extra.bank().ports() == 0);
   CHECK(layout.strings() == 8);
+
+  // Each segment is padded to its kernels' chunk: 8 slots for one or two ports, 4 for three or
+  // four; the next segment follows at once.
+  typename Layout::Capacity mixed_cap{8, 8 * 9, 4};
+  pm::HeapArena mixed_arena(Layout::required_bytes(mixed_cap));
+  Layout mixed;
+  REQUIRE(mixed.init(mixed_arena, mixed_cap) == pm::Status::ok);
+  std::vector<std::unique_ptr<pm::CBString<T>>> mixed_strings;
+  const int interior[] = {0, 2, 1, 3, 2, 0, 3, 1};
+  const int expect_slots[] = {16, 12, 16, 12, 12, 16, 12, 16};
+  int offset = 0;
+  for (int i = 0; i < 8; ++i) {
+    mixed_strings.push_back(std::make_unique<pm::CBString<T>>());
+    REQUIRE(mixed_strings.back()->init(mixed, 9, interior[i], fs) == pm::Status::ok);
+    INFO("segment " << i << ", " << interior[i] + 1 << " ports");
+    CHECK(mixed.segment_slots(i) == expect_slots[i]);
+    CHECK(static_cast<std::size_t>(mixed.segment_slots(i)) % Layout::block_modes(interior[i] + 1) == 0);
+    CHECK(mixed.segment_offset(i) == offset);
+    CHECK(reinterpret_cast<std::uintptr_t>(mixed.segment_q(i)) % pm::Arena::kAlign == 0);
+    offset += expect_slots[i];
+  }
+  CHECK(mixed.slots_used() == offset);
 }
 
 }  // namespace
@@ -487,6 +510,80 @@ void check_segments() {
 TEST_CASE("layout segments are aligned and padded, and the layout keeps to its capacity", "[layout][arena]") {
   check_segments<double>();
   check_segments<float>();
+}
+
+namespace {
+
+/// Runs of P-port segments of every mode count modulo 8 whose products are subnormal (zero mode
+/// coefficients, so the state stays put; weights 1/2; velocities -1.5 times the smallest normal), so
+/// that under flush-to-zero every lane sum is -0 unless an inert slot adds +0. The runs' sums are
+/// those of eight-slot padding (StringLayout::kSegmentAlign): a segment with padding ends every
+/// step with end flows of +0, a three- or four-port segment stored one inert chunk short included
+/// (its kernels take that chunk's zero), and one without padding with -0. Each step cycles the
+/// effort kinds, so the fused step's four variants (one to three ports) or the four-port apply's
+/// two run. Returns the end flows of -0 seen on segments without padding.
+template <class T, int P>
+long check_padding_sums() {
+  const int counts[] = {1, 3, 4, 5, 8, 9, 11, 12, 13, 16, 20, 23, 24, 28, 36, 44, 48};
+  const int K = static_cast<int>(sizeof counts / sizeof counts[0]);
+  typename pm::StringLayout<T>::Capacity cap{K, 0, pm::StringLayout<T>::kMaxPorts};
+  for (const int n : counts) cap.modes += n;
+  pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap));
+  pm::StringLayout<T> layout;
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  for (const int n : counts) {
+    strings.push_back(std::make_unique<pm::CBString<T>>());
+    REQUIRE(strings.back()->init(layout, n, P - 1, 48000.0) == pm::Status::ok);
+    pm::ModalBank<T>& b = strings.back()->bank();
+    for (int m = 0; m < n; ++m) {
+      for (int a = 0; a < P; ++a) b.set_weight(a, m, 0.5);
+      b.set_state(m, 0.0, -1.5 * static_cast<double>(std::numeric_limits<T>::min()));
+    }
+  }
+  long unpadded_negative = 0;
+  std::vector<double> ext(static_cast<std::size_t>(K * 4)), eff(static_cast<std::size_t>(K * 4));
+  pm::DenormalGuard guard;
+  for (int step = 0; step < 8; ++step) {
+    for (int i = 0; i < K * 4; ++i) {
+      ext[static_cast<std::size_t>(i)] = (step & 1) != 0 ? 1e-3 * (1 + i % 3) : 0.0;
+      eff[static_cast<std::size_t>(i)] = (step & 2) != 0 ? -2e-3 * (1 + i % 5) : 0.0;
+    }
+    layout.template free_run<P, false>(0, K, P > 1 ? ext.data() : nullptr, 4, nullptr);
+    layout.template apply_run<P, false>(
+        0, K, P > 1 ? eff.data() : nullptr, 4, [](int) noexcept { return 0.0; }, nullptr);
+    for (int g = 0; g < K; ++g) {
+      const bool padded = counts[g] % pm::StringLayout<T>::kSegmentAlign != 0;
+      INFO(P << " ports, " << counts[g] << " modes (" << layout.segment_slots(g) << " slots), step " << step);
+      for (int a = 0; a < P; ++a) {
+        const double f = strings[static_cast<std::size_t>(g)]->bank().flow_end(a);
+        CHECK(f == 0.0);
+        if (padded)
+          CHECK_FALSE(std::signbit(f));
+        else if (std::signbit(f))
+          ++unpadded_negative;
+      }
+    }
+  }
+  return unpadded_negative;
+}
+
+}  // namespace
+
+TEST_CASE("segments padded to four slots give the sums of eight-slot padding, under flush-to-zero",
+          "[layout][padding]") {
+  SECTION("double") {
+    CHECK(check_padding_sums<double, 1>() > 0);
+    CHECK(check_padding_sums<double, 2>() > 0);
+    CHECK(check_padding_sums<double, 3>() > 0);
+    CHECK(check_padding_sums<double, 4>() > 0);
+  }
+  SECTION("float") {
+    CHECK(check_padding_sums<float, 1>() > 0);
+    CHECK(check_padding_sums<float, 2>() > 0);
+    CHECK(check_padding_sums<float, 3>() > 0);
+    CHECK(check_padding_sums<float, 4>() > 0);
+  }
 }
 
 TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]") {

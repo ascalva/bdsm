@@ -74,6 +74,19 @@
 // FNEG gives them and the rest as FNMADD does, above: blocks that split a tail would move modes
 // between the two). So a kernel on blocked columns gives a contiguous one's bits
 // (tests/cpp/test_simd.cpp checks it on every backend, a zero's sign included).
+//
+// Padding (ADR-0003 6.3). StringLayout's sums are those of a segment padded with inert slots to a
+// multiple of eight, but it stores a three- or four-port segment padded to its chunk of four, one
+// chunk short of that where its slots are an odd multiple of four. An inert chunk adds an exact
+// zero to every lane of each sum: +0 x +0 to the end flows (its velocity stays +0) and to the free
+// sums with an effort (its increment is then +0), +0 x -0 to the free sums without one and to the
+// next step's free sums (its increment is -0). A -0 product changes no lane; a +0 product turns a
+// lane of -0 into +0, and lanes of -0 occur: a product that underflows (IEEE) or is flushed
+// (flush-to-zero) keeps its sign. So the padded kernels (without Tail) take `dropped`: +0 from a
+// caller whose range is an inert chunk short, which they add to every lane of the sums that chunk's
+// +0 products reach, after the last chunk (fmadd(+0, +0, x) = x + 0 exactly), or -0, the default,
+// which changes nothing and compiles to nothing. A zero added after the lanes are combined would
+// not do: under flush-to-zero two lanes' sum can flush to -0 where both lanes are nonzero.
 
 #include <cstddef>
 
@@ -207,6 +220,19 @@ PM_ALWAYS_INLINE void accumulate(T& lane, simd::ref<T, 1> w, simd::ref<T, 1> d) 
   lane = simd::fmadd(w, d, simd::ref<T, 1>{{lane}}).lane[0];
 }
 
+/// Every lane of acc plus the zero `dropped` ("Padding" above): +0, as a dropped inert chunk's
+/// products +0 x +0 would have added (fmadd(+0, +0, x) = x + 0 exactly), or -0, which changes no
+/// value, so the default -0 compiles to nothing.
+template <class V, int P, int J>
+PM_ALWAYS_INLINE void take_dropped(V (&acc)[P][J], typename V::value_type dropped) noexcept PM_NONBLOCKING {
+  const V z = V::broadcast(dropped);
+  PM_SIMD_UNROLL
+  for (int a = 0; a < P; ++a) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) acc[a][j] = simd::add(acc[a][j], z);
+  }
+}
+
 }  // namespace detail
 
 /// The padded fused step's passes (step_modes without Tail) take at most this many vectors of a
@@ -244,7 +270,8 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
                                  const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
                                  [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
                                  [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
-                                 [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+                                 [[maybe_unused]] A addr = A{},
+                                 [[maybe_unused]] T dropped = -T(0)) noexcept PM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
@@ -279,6 +306,8 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
       for (int a = 0; a < P; ++a) acc[a][j] = simd::fmadd(wk[a], d, acc[a][j]);
     }
   }
+  // An inert chunk's free increment with an effort is +0, its products +0 ("Padding" above).
+  if constexpr (!Tail && HasE) detail::take_dropped(acc, dropped);
   if constexpr (Tail) {
     if (i < N) {
       using S = simd::ref<T, 1>;
@@ -313,7 +342,8 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
                                     const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
                                     [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
                                     [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
-                                    [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+                                    [[maybe_unused]] A addr = A{},
+                                    [[maybe_unused]] T dropped = -T(0)) noexcept PM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
@@ -353,6 +383,8 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       if constexpr (Audit) diss = detail::dissipation(v0, v1, dsp + k, diss);
     }
   }
+  // An inert chunk's velocity stays +0, its products +0 ("Padding" above).
+  if constexpr (!Tail) detail::take_dropped(acc, dropped);
   if constexpr (Tail) {
     if (i < N) {
       using S = simd::ref<T, 1>;
@@ -416,8 +448,8 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
                                  const T* PM_RESTRICT cq, [[maybe_unused]] const T* PM_RESTRICT y0,
                                  const T* const* PM_RESTRICT wp, [[maybe_unused]] const T* PM_RESTRICT xp,
                                  [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out_end,
-                                 double* PM_RESTRICT out_next,
-                                 [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+                                 double* PM_RESTRICT out_next, [[maybe_unused]] A addr = A{},
+                                 [[maybe_unused]] T dropped = -T(0)) noexcept PM_NONBLOCKING {
   constexpr int L = lanes_for<P>();
   static_assert(P <= 3, "the fused pass serves one to three ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
@@ -487,6 +519,9 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
         for (int a = 0; a < P; ++a) nxt[a][j] = simd::fmadd(wk[a], d1, nxt[a][j]);
       }
     }
+    // An inert chunk's velocity stays +0, its end products +0; its next increments are -0, and
+    // their products -0 change no lane ("Padding" above).
+    if constexpr (!Tail) detail::take_dropped(acc, dropped);
     if constexpr (Tail) {
       static_assert(NP == 1, "a run with the scalar tail makes one pass");
       if (i < N) {
