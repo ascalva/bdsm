@@ -113,7 +113,7 @@ PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLO
 template <class V>
 PM_ALWAYS_INLINE double dissipation(V v0, V v1, const typename V::value_type* PM_RESTRICT dsp,
                                     double diss) noexcept PM_NONBLOCKING {
-  using T = typename V::value_type;
+  using T = V::value_type;
   T a[V::width];
   T b[V::width];
   simd::store(a, v0);

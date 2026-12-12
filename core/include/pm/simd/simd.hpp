@@ -143,7 +143,8 @@ using bits_t = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
 /// a7)) for L = 8.
 template <class T, int L>
 PM_ALWAYS_INLINE T tree(const T* a) noexcept PM_NONBLOCKING {
-  static_assert(L >= 1 && (L & (L - 1)) == 0, "the reduction tree needs a power-of-two lane count");
+  static_assert(L >= 1 && std::has_single_bit(static_cast<unsigned>(L)),
+                "the reduction tree needs a power-of-two lane count");
   if constexpr (L == 1)
     return a[0];
   else
@@ -538,7 +539,7 @@ struct vec_select<float, 8> {
 }  // namespace detail
 
 template <class T, int W>
-using vec = typename detail::vec_select<T, W>::type;
+using vec = detail::vec_select<T, W>::type;
 
 /// Whether vec<T, W> is a native register (not the reference's array).
 template <class T, int W>
@@ -573,8 +574,8 @@ PM_ALWAYS_INLINE V abs(V a) noexcept PM_NONBLOCKING {
 /// The fixed pairwise tree (detail::tree) over the J * W lanes of x[0], ..., x[J - 1] in lane
 /// order; the backends' overloads above make the same additions with lane shuffles.
 template <vector_type V, int J>
-PM_ALWAYS_INLINE typename V::value_type reduce_tree(const V (&x)[J]) noexcept PM_NONBLOCKING {
-  using T = typename V::value_type;
+PM_ALWAYS_INLINE V::value_type reduce_tree(const V (&x)[J]) noexcept PM_NONBLOCKING {
+  using T = V::value_type;
   T lanes[J * V::width];
   for (int j = 0; j < J; ++j) store(lanes + j * V::width, x[j]);
   return detail::tree<T, J * V::width>(lanes);
