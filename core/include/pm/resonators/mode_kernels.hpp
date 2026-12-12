@@ -33,20 +33,21 @@
 // fneg(fma(a, b, c)) as the negated multiply-add fma(-a, b, -c) (FNMADD): +0 where IEEE
 // negation gives -0. Compilers do so in scalar code (clang at every optimization level, GCC from
 // -O1), while the vector loops of these kernels, and those clang made of the scalar kernels, keep
-// the IEEE negation; so a build's signs follow which loops it vectorizes. With clang at -O2 and
-// -O3 (Apple clang 21, the reference toolchain of every shipped binary and digest, and LLVM clang
-// 23) the scalar kernels were vectorized where these kernels use vectors, their tails folded as
-// these kernels' are, and the two agree bit for bit; under GCC at -O1 and -O2 (the scalar kernels'
-// four-lane loops stayed scalar), clang at -O1 and -Os (the scalar kernels not vectorized where
-// these kernels use vectors) and clang at -O0 (these kernels' vectors are not folded), such a zero
-// can change sign, its value unchanged (docs/PROGRESS.md, P5a, question 2). The scalar tail runs
-// the same per-mode functions on the layer's one-lane reference type, its lanes taken from the
-// vectors and summed by the same tree. The partial sums stay in registers: the kernels hold their
-// chunk's vectors in arrays indexed by constants once the chunk loop is unrolled (PM_SIMD_UNROLL),
-// which the generic scalar loops did not achieve in double (the precision study: x2.73 of float on
-// the three-port kernel, partial sums in memory), and the padded fused step takes a chunk's vectors
-// in passes (step_pass_vectors), so that it keeps them there inlined into StringLayout's runs too
-// (but for one variant, docs/PROGRESS.md, P5a).
+// the IEEE negation; so a build's signs follow which loops it vectorizes. With clang at -O2 and -O3
+// (Apple clang 21, the reference toolchain of every shipped binary and digest; LLVM clang 23 where
+// the engine and test_simd call them, not in every caller) the scalar kernels were vectorized where
+// these kernels use vectors, their tails folded as these kernels' are, and the two agree bit for
+// bit; under GCC at -O1 and -O2 (the scalar kernels' four-lane loops stayed scalar), clang at -O1
+// and -Os (the scalar kernels not vectorized where these kernels use vectors) and clang at -O0
+// (these kernels' vectors are not folded), such a zero can change sign, its value unchanged
+// (docs/PROGRESS.md, P5a, question 2). The scalar tail runs the same per-mode functions on the
+// layer's one-lane reference type, its lanes taken from the vectors and summed by the same tree.
+// The partial sums stay in registers: the kernels hold their chunk's vectors in arrays indexed by
+// constants once the chunk loop is unrolled (PM_SIMD_UNROLL), which the generic scalar loops did
+// not achieve in double (the precision study: x2.73 of float on the three-port kernel, partial sums
+// in memory), and the padded fused step takes a chunk's vectors in passes (step_pass_vectors), so
+// that it keeps them there inlined into StringLayout's runs too (but for one variant,
+// docs/PROGRESS.md, P5a).
 //
 // Every multiply-add is the layer's fmadd, pm::fmadd's rule (pm/fp.hpp): fused where the target
 // has fast FMA (arm64), a rounded product and a rounded sum where it does not (x86-64 without
