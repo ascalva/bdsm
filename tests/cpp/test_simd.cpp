@@ -415,15 +415,15 @@ struct Modes {
 
 // The scalar kernels write each free increment as -fmadd(c_q, q + h v, delta v), which leaves the
 // sign of an increment that is exactly zero (a zero product and a zero addend of opposite signs, or
-// an exact cancellation) to the compiler: IEEE negation gives -0 where fmadd(-c_q, q + h v,
-// -delta v) gives +0, and compilers rewrite one as the other. clang's optimizer does so in scalar
-// and vector code alike, its unoptimized instruction selection in scalar code only (FNMADD), GCC's
-// optimizer in scalar code only (docs/PROGRESS.md, P5a). So the frozen kernels' signed zeros, and
-// the width-1 instantiation's, are each build's own. Every bit must match where nothing fuses (no
-// rewrite then changes a sign) and where the build optimizes with a clang shown to rewrite both
-// forms alike: Apple clang 21, the reference toolchain of every shipped binary and digest, and LLVM
-// clang 23. Elsewhere every value must, and the runs that differ only in the sign of a zero are
-// counted.
+// an exact cancellation) to the compiler: IEEE negation gives -0 where the negated multiply-add
+// fmadd(-c_q, q + h v, -delta v) (FNMADD) gives +0. Compilers compute the first as the second in
+// scalar code (clang at every optimization level, GCC from -O1); the kernels' vector loops keep the
+// IEEE negation (docs/PROGRESS.md, P5a). So the frozen kernels' signed zeros, and the width-1
+// instantiation's, follow which of their loops the build vectorizes. Every bit must match where
+// nothing fuses (no rewrite then changes a sign) and where the build optimizes with a clang shown to
+// vectorize and fold the kernels alike: Apple clang 21, the reference toolchain of every shipped
+// binary and digest, and LLVM clang 23. Elsewhere every value must, and the runs that differ only in
+// the sign of a zero are counted (none at GCC 16 -O0 and -O3; some at GCC -O2 and clang -O0).
 #if defined(__clang__) && defined(__OPTIMIZE__) &&                  \
     ((defined(__apple_build_version__) && __clang_major__ >= 21) || \
      (!defined(__apple_build_version__) && __clang_major__ >= 23))

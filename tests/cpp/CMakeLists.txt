@@ -38,26 +38,18 @@ pm_add_test(test_rt test_rt.cpp)
 pm_add_test(test_simd test_simd.cpp)
 set(_pm_avx2_test_flags "")
 if(NOT MSVC AND PM_SIMD_LEVEL STREQUAL "native")
-  if(APPLE AND CMAKE_OSX_ARCHITECTURES)
-    if("x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES)
-      list(LENGTH CMAKE_OSX_ARCHITECTURES _pm_arch_count)
-      if(_pm_arch_count GREATER 1)
-        # Option groups (SHELL:): CMake de-duplicates options, which would drop the repeated
-        # -Xarch_x86_64 and hand the arm64 slice -mfma and the AVX2 expectation.
-        set(_pm_avx2_test_flags "SHELL:-Xarch_x86_64 -mavx2" "SHELL:-Xarch_x86_64 -mfma"
-                                "SHELL:-Xarch_x86_64 -DPM_TEST_SIMD_EXPECT_AVX2")
-      else()
-        set(_pm_avx2_test_flags -mavx2 -mfma -DPM_TEST_SIMD_EXPECT_AVX2)
-      endif()
-    endif()
-  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    set(_pm_avx2_test_flags -mavx2 -mfma -DPM_TEST_SIMD_EXPECT_AVX2)
-  endif()
+  # The build's x86-64 targets, as PM_SIMD_LEVEL=avx2 finds them (cmake/PmSimdLevel.cmake): in a
+  # universal build, option groups for the x86_64 slice only.
+  pm_avx2_flags(_pm_avx2_test_flags "${APPLE}" "${CMAKE_SYSTEM_PROCESSOR}" "${CMAKE_OSX_ARCHITECTURES}"
+                -DPM_TEST_SIMD_EXPECT_AVX2)
 endif()
 if(_pm_avx2_test_flags)
   pm_add_test(test_simd_avx2 test_simd.cpp)
   target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
 endif()
+# pm_avx2_flags itself, for the configurations it meets (an arm64 Mac with no architectures set
+# among them, which once reached the compiler with -mavx2).
+add_test(NAME simd_level_flags COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_level.cmake")
 
 # The SIMD guard (ADR-0003 6.2): every string kernel the audio path runs, its vector
 # instructions counted in the build's own machine code (simd_guard.cpp, check_simd_guard.py).

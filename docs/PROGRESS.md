@@ -311,13 +311,17 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 Branch `m3/p5a` from `milestone/m3` at aa0e92b (the double baseline), the engine's first step by
 open question 26: 4b1877f (the layer), 4bd70d7 (the string kernels written with it), 12dee48
 (`scripts/level0`, the digest check), 141d50b (the verification's third round: universal builds'
-flags, the sign of an exact zero stated), 97b4be3 (clang-tidy 23's notes) and this entry. ADR-0003
-6.2 designs the layer, and its 9.1, amended on 2026-12-11, puts P5 first. This is P5's first half:
-the layer, and the string kernels the audio path runs, written for double and run through the same
-code in float. 6.3's layout and kernel changes (a 4-mode chunk stored as one block, padding to 4,
-the negated columns, the board's 8-port dot blocks) and the strided per-string accessors they need
-are P5b. No bit changes in the reference toolchain's builds (Level 0, ADR-0003 2.1): every digest
+flags, the sign of an exact zero stated), 97b4be3 (clang-tidy 23's notes), this entry, and the
+fixes of the verification of 2026-12-12 (below). ADR-0003 6.2 designs the layer, and its 9.1,
+amended on 2026-12-11, puts P5 first. This is P5's first half: the layer, and the string kernels
+the audio path runs, written for double and run through the same code in float. 6.3's layout and
+kernel changes (a 4-mode chunk stored as one block, padding to 4, the negated columns, the board's
+8-port dot blocks) and the strided per-string accessors they need are P5b. Level 0 (ADR-0003 2.1)
+holds in the reference toolchain's builds (every shipped binary) and in most others: every digest
 below is the same before and after, so there was nothing to re-baseline (no golden digests exist).
+It does not hold in two kinds of unshipped build, arm64 GCC at -O1 and -O2 (the gcc job's) and
+clang at -O0 (the asan job's), where exact zeros change sign, values unchanged, in whole scenes at
+GCC -O2 (the finding below, from the verification): merging P5a needs your decision on question 2.
 
 - **The layer** (`core/include/pm/simd/simd.hpp`, 6.2). Types: `simd::ref<T, W>`, the scalar
   reference (W lanes in an array, every operation lane by lane in T; the Cortex-M7's backend and
@@ -330,7 +334,9 @@ below is the same before and after, so there was nothing to re-baseline (no gold
   fused instruction where it holds, a rounded product and a rounded sum where it does not; the
   reference's `fmadd` is `pm::fmadd`. One level per build (2.5): the CMake cache variable
   `PM_SIMD_LEVEL`, PUBLIC on `pm_core`: `native` (the default: NEON on arm64, SSE2 on x86-64,
-  scalar elsewhere), `scalar`, or `avx2` (`-mavx2 -mfma` on every target). No runtime dispatch.
+  scalar elsewhere), `scalar`, or `avx2` (`-mavx2 -mfma` on the build's x86-64 targets, the x86_64
+  slice of a universal build; with no x86-64 target the level stops at configure,
+  `cmake/PmSimdLevel.cmake`). No runtime dispatch.
 - **The string kernels** (`core/include/pm/resonators/mode_kernels.hpp`): `free_modes`,
   `apply_modes` (and its out-of-line audited form) and `step_modes`, written once with the layer.
   A chunk of L lanes (8 for one or two ports, 4 above, as before) is L / W vectors of the backend's
@@ -341,11 +347,16 @@ below is the same before and after, so there was nothing to re-baseline (no gold
   (`step_pass_vectors`; on NEON, double's 4, 4 and 2 vectors at one, two and three ports in passes
   of 2, 2 and 1, float in one pass). Inlined into StringLayout's runs, whole double chunks ran out
   of registers in every effort-carrying variant, the variants of moving strings (8, 16 and 12
-  partial-sum vectors with the efforts' terms: 6-24 stack accesses per chunk); with the passes no
-  loop touches the stack, which took the typical scene from 37.7 to 33.8 µs and the one-port
-  piano-scale proxy from 26.8 to 23.5 µs (interleaved A/B, `artifacts/p5a/bench/split*`). A lane's
-  sum takes the same modes in the same order in any pass and the passes hold whole subtrees of the
-  tree, so every bit is the one pass's. Every caller is unchanged: StringLayout's runs (the fused
+  partial-sum vectors with the efforts' terms: 6-24 stack accesses per chunk); the passes took the
+  typical scene from 37.7 to 33.8 µs and the one-port piano-scale proxy from 26.8 to 23.5 µs
+  (interleaved A/B, `artifacts/p5a/bench/split*`). With them every loop keeps its vectors in
+  registers but one, found by the verification: inlined into `StringLayout<double>::apply_run<2>`,
+  the two-port step with both effort kinds (`step_modes<double, 2, true, true>`, an undamped string
+  during hammer contact) stores and reloads three vectors per four modes in both of its passes
+  (a partial sum and two broadcasts; Release and RelWithDebInfo alike; the out-of-line guard kernel
+  has none; `artifacts/p5a/verify-r1/asm/`). It costs time only, and only then (question 8). A
+  lane's sum takes the same modes in the same order in any pass and the passes hold whole subtrees
+  of the tree, so every bit is the one pass's. Every caller is unchanged: StringLayout's runs (the fused
   step, the free pass, the four-port apply, the non-finite own-modes paths) and ModalBank's
   per-bank passes (hammers, strings outside a layout, A6's fast-cluster banks, case banks: every
   bank of up to four ports). The dampers' strings run the three-port fused step. A6's idle pass
@@ -381,22 +392,46 @@ and compares; `run.sh BASE WORKDIR` does both trees; outputs in `artifacts/p5a/l
 | AVX2 against scalar, every test scene | x86-64 under Rosetta, the macOS SDK fusing (`kFastFma` true): the whole suite with the hook at `PM_SIMD_LEVEL=avx2` against the same source at `scalar` with `-mavx2 -mfma` | 449 tests each in double and float (505 341 346 and 506 025 072 passes): every digest and exit status identical |
 | Mutants | changes to the layer and the kernels: each tree reordered (f64x2, f32x4), an unfused multiply-add, a tail lane shifted, negation as 0 - x, the passes' lanes interleaved | all six fail `test_simd` (a seventh was equivalent: `a + b + (c + d)` is the same tree) |
 
-**A finding: the sign of an exactly zero increment depends on the compiler**
-(`artifacts/p5a/probes/`). The scalar kernels write each free increment as `-fmadd(c_q, q+h*v,
-δ*v)`. When the multiply-add's exact result is zero from operands of opposite signs (a +0 product
-and a -0 addend, or an exact cancellation; decayed modes with subnormal or signed-zero state), IEEE
-negation gives -0, while `fmadd(-c_q, q+h*v, -δ*v)` gives +0, and compilers rewrite the first into
-the second: clang's optimizer in scalar and vector code alike, its unoptimized instruction selection
-in scalar code only (FNMADD), GCC 16's optimizer in scalar code only (`negfma_table.txt`). So the
-scalar kernels' signed zeros were each build's own, and the layer's kernels, whose vectors take
-other paths through these rewrites, match them bit for bit only in the reference toolchain's
-optimized builds (every shipped binary, pmcore, and every digest above). Under GCC and in
-unoptimized builds they match value for value: `test_simd` requires every bit where nothing fuses
-(no rewrite can change a sign: x86-64 without FMA) and where the build optimizes with a clang shown
-to rewrite both forms alike (Apple clang 21, LLVM clang 23), and elsewhere every value, counting the
-runs that differ only in such a sign (on its special inputs: 480 and 744 of 18 924 in double at LLVM
-23 -O0, the asan preset; 216-360 at GCC 16 -O2). The layout and per-bank suites stay exact under GCC
-(test_string_layout 66 709 assertions). Defining the sign in the source is question 2.
+**A finding: the sign of an exactly zero increment depends on the build** (`artifacts/p5a/probes/`;
+the verification's evidence in `artifacts/p5a/verify-r1/`). The scalar kernels write each free
+increment as `-fmadd(c_q, q+h*v, δ*v)`. When the multiply-add's exact result is zero from terms of
+opposite signs (a +0 product and a -0 addend, or an exact cancellation; decayed modes with
+subnormal or signed-zero state), IEEE negation gives -0, while the negated multiply-add
+`fmadd(-c_q, q+h*v, -δ*v)` (FNMADD) gives +0. Compilers compute the first as the second in scalar
+code: clang at every optimization level (its instruction selection), GCC 16 from -O1
+(`negfma_table.txt`). The kernels' vector loops keep the IEEE negation: in both trees' Release
+`StringLayout<double>::apply_run<3>` the vector loops negate with `fneg.2d` after the `fmla` (a
+probe with constant operands shows clang folding vector code too, so this is how these loops
+compile, not a rule). So a build's zero signs follow which loops it vectorizes, at aa0e92b as now,
+and the two trees agree exactly where they vectorize and fold alike:
+
+| Build | aa0e92b against `m3/p5a` |
+| --- | --- |
+| Apple clang 21, optimized (Release, RelWithDebInfo: every shipped binary, pmcore) | identical (every digest above, and the verification's): aa0e92b's loops were vectorized where the layer writes vectors, and the scalar tails fold in both |
+| LLVM clang 23 at -O2 (the rtsan job) | `test_simd`: every bit, no run differs in sign; no scene digests |
+| GCC 16 at -O3 | identical (the verification's digests); `test_simd`: no run differs in sign |
+| GCC 16 at -O0 | `test_simd`: no run differs in sign, double and float (GCC negates IEEE in scalar and vector code); no scene digests |
+| x86-64 at the SSE2 floor (nothing fuses); the scalar backend against NEON | identical (the verification's digests) |
+| arm64 GCC 16 at -O2 (the gcc job's RelWithDebInfo) and -O1 | exact zeros change sign, values identical (at -O2 in whole scenes, below; at -O1 in `test_simd`): aa0e92b's four-lane (three- and four-port) loops stayed scalar and folded (+0) where the layer's vectors negate (-0) |
+| clang at -O0 (Apple clang 21 and LLVM 23; the asan job's Debug build) | the same: aa0e92b's scalar code folds, the layer's vectors do not |
+
+In whole scenes (the verification's own harness against aa0e92b, GCC 16 at -O2: digests of every
+mode's q and v, the port flows, the energies and the outputs after every step, signed zeros and NaN
+payloads as raw bits): T4 with sub-stepped keys and natural dynamics, 1 of 100 scenes in double
+(seed 0x5ac5e03e: 14 226 against 14 232 negative zeros hashed), 1 of 100 in float (0xf1bb5045) and
+1 of 30 under flush-to-zero (0x5ad5e019); ModalBank's passes driven directly, 12 of 4 320 runs (11
+three-port, 1 four-port). In every one the digest that hashes each zero as +0 is identical, and so
+are T4's value summaries; reruns reproduce both trees' digests. At the kernel level `test_simd`
+counts the same, on its special inputs: 216-396 of 18 924 runs at GCC 16 -O2, 226-360 at -O1, 480
+and 744 in double at LLVM 23 -O0 (the asan preset), none at GCC 16 -O0 and -O3
+(`verify-r1/test_simd-gcc/`). No source form restores aa0e92b's GCC -O2 signs without changing
+GCC -O3's and clang's: they followed GCC's choice of which loops to vectorize. ADR-0003 2.1 counts a
+-0 where today has +0 as a failure, and its 2.6 makes the compiler and the flags part of the
+platform, so merging P5a is a Level-1 change of signed zeros on those builds, which needs your
+approval: question 2. `test_simd` requires every bit where nothing fuses (x86-64 without FMA) and
+where the build optimizes with a clang shown to vectorize and fold both kernels alike (Apple clang
+21, LLVM clang 23), and elsewhere every value, counting the runs that differ only in such a sign.
+The layout and per-bank suites stay exact under GCC (test_string_layout 66 709 assertions).
 
 **Benchmarks** (release preset; 7 interleaved rounds of four builds, aa0e92b and `m3/p5a`, each
 in double and in the float configuration, the order rotating; 1-minute load 2.6-5.9, 26 of the 28
@@ -425,8 +460,14 @@ runs below 4.2; real time min / median, and the after/before ratio within each r
   faster by more than 5% (BM_ModalBank/96/3 -53.9%, the damped sub-stepped keys' strike windows
   up to -42.6%, BM_StringKey/3/0 -36.9%, BM_DamperTypical/2 -27.4%), 162 within 5%, the largest
   increase +5.3% (BM_HostKernelRank1/16, code unchanged).
-- The float configuration is level within the noise of these runs (median ratios 0.94-1.04,
-  every range across 1); a focused 10-round run of the typical scene gave x1.001 [0.984-1.050].
+- The float configuration is level, and faster where its string kernels dominate: median ratios
+  0.88-1.04, the lowest the small banks (ModalBank/16/2 x0.878, /48/2 x0.928) and the string keys
+  (StringKey/1/40 x0.938, /3/0 x0.955). Seven ranges lie wholly below 1 (those four,
+  StringKey/1/0, ModalBank/96/3, DampedSubsteppedKey/60/2/2), one above (BridgeKey/1, x1.013
+  [1.005-1.035]), the rest span 1. A focused 10-round run of the typical scene gave x1.001
+  [0.984-1.050]. The verification's runs (5 rounds, 3 repetitions, minimum times) gave
+  StringKey/3/0 x0.938 [0.920-0.951] and ModalBank/96/4 x0.943 [0.925-0.947], everything else
+  0.94-1.02, and reproduced the double figures within noise.
 - The double typical scene now takes 33.8 µs of the 20.8 µs period on one core (162%), against
   45.4 µs (218%) before; ADR-0003's estimates scale from it (its section 3 gave the float times).
 
@@ -437,7 +478,8 @@ runs below 4.2; real time min / median, and the after/before ratio within each r
 | `test_simd` (new, 4 cases) | the backend is the build's level (NEON: widths 2 and 4; the pass counts); every native operation against the reference on 20 000 argument sets per type and width, IEEE and flush-to-zero: 0 differences (load/store, broadcast, zero, add, sub, mul, neg, fmadd, bit_clear, abs, widen, the tree over 1, 2 and 4 vectors); fmadd fused exactly where `kFastFma` says (a probe whose two roundings differ), the fused and unfused forms each checked; the tree's order on 4, 8 and 16 lanes of each type that a sequential, a reversed and a strided sum add differently; the kernels: 18 924 runs per type and setting, 0 differ |
 | `test_simd_avx2` (x86-64) | the universal job's x86_64 slice under Rosetta: backend avx2 with FMA, the same checks, 18 924 kernel runs per type and setting, 0 differ in value or sign |
 | `simd_guard` (new) | 76/76 kernels on NEON (Apple clang 21 at -O2; LLVM 23 under rtsan) and on x86-64 AVX2 (Rosetta); the universal job checks both slices, 152/152 (x86_64 at SSE2, arm64 NEON) |
-| ctest (dev) | 451/451 (446 at aa0e92b, + `test_simd`'s 4 cases and `simd_guard`) |
+| `simd_level_flags` (new, `cmake -P tests/cpp/check_simd_level.cmake`) | `pm_avx2_flags` on nine configurations: no x86-64 target (an arm64 Mac with no architectures set, its arm64 slice only, Linux aarch64, the Cortex-M7) gives no flags, so `PM_SIMD_LEVEL=avx2` stops at configure; x86-64 only (an Intel Mac, an arm64 Mac's x86_64 slice, Linux x86_64) the plain flags; a universal build option groups for its x86_64 slice. Against the old rule it failed three. Configured for real: avx2 on this Mac stops at configure (it compiled -mavx2 for arm64 before); avx2 with `CMAKE_OSX_ARCHITECTURES` x86_64 and with arm64;x86_64, and the native universal build's `test_simd_avx2`, get the flags they had |
+| ctest (dev) | 452/452 (446 at aa0e92b, + `test_simd`'s 4 cases, `simd_guard` and `simd_level_flags`) |
 | pytest | 543 passed, 2 skipped (unchanged) |
 | The whole suite at x86-64 AVX2 with FMA (Rosetta, `PM_SIMD_LEVEL=avx2`) | 442/449: the 7 failures (test_bridge 4, test_wire 2, test_high_band 1; 11 assertions: `invalid_board_field` reports `w_vertical`, `segment_of_note`, refused inits) are aa0e92b's too, built the same way, and the AVX2 and scalar backends' alike (question 3) |
 | ASan + UBSan (LLVM 23, the asan preset) on test_simd, test_string_layout, test_dampers_layout, test_modal_bank, test_cluster, test_substep | pass, no sanitizer report (the verification round's sanitizer job) |
@@ -448,7 +490,8 @@ its own build tree; `tsan` and `-j` are not at this base, question 6; logs in `b
 | Job | Result |
 | --- | --- |
 | asan (Homebrew LLVM 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 448/448 in 937 s; test_simd value for value at -O0, its sign-only runs counted |
-| rtsan (Homebrew LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 449/449; test_simd every bit at -O2 (LLVM 23's rewrites shown alike); simd_guard |
+| asan again, with the verification fixes of 2026-12-12 | pass: ctest 449/449 in 895 s (448 and `simd_level_flags`), no sanitizer report |
+| rtsan (Homebrew LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 449/449; test_simd every bit at -O2 (LLVM 23 shown to vectorize and fold both kernels alike); simd_guard |
 | float (the float preset, PM_FLOAT) | pass: ctest 449/449 |
 | gcc (Homebrew GCC 16, -Werror) | pass: ctest 451/451; test_simd value for value |
 | lint (clang-format, ruff, clang-tidy 23) | pass at 12dee48, 141d50b and 97b4be3 (97b4be3 removes the five notes clang-tidy 23 gave the new headers) |
@@ -470,6 +513,25 @@ clang 23; the rtsan job confirmed LLVM 23 at -O2). Both fixed and checked (unive
 again, ctest and pytest); the policy's three rounds end here, the last with defects found and
 fixed rather than none.
 
+**The verification of 2026-12-12** (its own whole-engine digests against aa0e92b, 3.36 M checks of
+the layer per configuration, the hot kernels' assembly, five interleaved benchmark rounds;
+`artifacts/p5a/verify-r1/`) confirmed Level 0 in Apple clang 21's builds, double and float, with
+IEEE subnormals and under flush-to-zero (T4 on new seeds: 990 and 992 scenes, 100 each with
+sub-stepped keys, 655 under flush-to-zero; 1 134 A6 StringKeys per configuration; 52 StringLayout
+scenes; 4 320 direct ModalBank passes; 53 render digests each), on x86-64 at the SSE2 floor, at GCC
+16 -O3 and for the scalar backend. It found: the signed zeros of GCC -O2 and clang -O0 in whole
+scenes (the defect: this entry claimed agreement value for value at the kernel level only and
+deferred question 2; now scoped above, and question 2 is a decision before the merge); the one
+variant that still spills (question 8); the float benchmarks' sentence (corrected above); the
+mechanism as this entry and the kernels' comments told it, clang folding vector code alike (it does
+not in these loops; corrected here, in `mode_kernels.hpp` and in `test_simd.cpp`); and
+`PM_SIMD_LEVEL=avx2` on an arm64 Mac without `CMAKE_OSX_ARCHITECTURES`, or on Linux aarch64, which
+configured and then failed to compile on `-mavx2`. Fixed: `cmake/PmSimdLevel.cmake` finds the
+build's x86-64 targets, an Apple build's `CMAKE_OSX_ARCHITECTURES` or else
+`CMAKE_SYSTEM_PROCESSOR`, for the core's level and for `test_simd_avx2` alike, so the level stops
+at configure there; the new ctest `simd_level_flags` (`cmake -P`) checks nine configurations, three
+of which failed against the old rule.
+
 **Open questions**
 
 1. **x86-64's floor: SSE2 types.** ADR-0003 6.2 names the scalar, NEON and AVX2 backends. P5a
@@ -478,12 +540,28 @@ fixed rather than none.
    vectorizer's loops were, in CI's x86 jobs and in an x86 build of today's floor. The other
    reading of 6.2, the scalar backend at x86-64's floor, would leave that build to the compiler's
    vectorizer. Both are bit-identical. Proposed: keep SSE2.
-2. **The sign of an exactly zero increment.** Should the source decide it, as `pm/fp.hpp` says
-   the source decides every rounding? Writing the increment and its uses so that no compiler can
-   rewrite them would make every build's bits source-determined; it changes the reference
-   build's signed zeros in these cases once (values unchanged), so it is a Level-1 change of
-   signed zeros only, which you would approve (and the gate would pass trivially: equal values).
-   Proposed: decide with P5b, which rewrites these kernels for the block layout anyway.
+2. **The sign of an exactly zero increment: your decision, needed before P5a merges.** Merging
+   P5a changes the sign of exact zeros, values unchanged, on arm64 GCC builds at -O1 and -O2 and
+   clang builds at -O0 (in whole scenes at GCC -O2; the finding above): the gcc and asan jobs
+   build them, no shipped binary is one. ADR-0003 2.1 needs your approval for each Level-1
+   change. The options:
+   - (a) Approve P5a as a Level-1 change of signed zeros only, on those builds. There are no
+     golden digests to re-baseline, and the gate passes trivially (equal values). Each build's
+     signs stay its own, as before P5a: the layer's vectors negate as IEEE does, and each compiler
+     folds the scalar tails or not.
+   - (b) Make the sign source-determined now: negate the operands instead of the result,
+     `fmadd(-c_q, q + h v, -(δ v))`, in vectors and tails alike, so that no negated result is
+     left for a compiler to fold: such a zero is +0 in every build, and `test_simd` could require
+     every bit in every build (to be shown on each, as for this entry). It changes the reference
+     build's signed zeros once, where its vector loops negate (values unchanged): a Level-1 change
+     of signed zeros in every build, the shipped ones included, with digests and benchmarks
+     before and after.
+
+   ADR-0003 6.3's negated columns ($-d_k$, $-c_q$, P5b) compute (b)'s form, so against today's
+   vector loops they are bit-identical only up to these zeros' signs (6.3 lists them as
+   bit-identical): P5b meets the same question in the reference build. Proposed: (a) for this
+   merge, and (b) with P5b's negated columns, as one Level-1 step of signed zeros with its
+   digests before and after.
 3. **The whole suite at x86-64 with FMA: 7 tests fail, the same at aa0e92b.** The synthetic
    board's and the stand-in's description checks under x86's fused rounding and libm (not the
    strings'). ADR-0003 Q9's step (x86-64-v3 as the shipped floor) will meet them. Proposed: look
@@ -499,6 +577,12 @@ fixed rather than none.
    no `tsan` job. P5a adds no thread.
 7. **`scripts/level0`** is kept for P5b and P3; its patch targets StringLayout's and ModalBank's
    call sites as they read now, so P5b, which changes them, updates the patch.
+8. **The one variant that still spills** (the verification's): inlined into
+   `StringLayout<double>::apply_run<2>`, the two-port step with both effort kinds keeps three
+   vectors on the stack, three accesses per four modes. It runs only for undamped strings during
+   hammer contact, and costs time only. Proposed: leave it to P5b, which rewrites these kernels for
+   the block layout (a pass of one vector for that variant is the likely fix, measured there),
+   rather than another kernel change now.
 
 Renders to listen to: none new (bit-identical).
 

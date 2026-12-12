@@ -43,6 +43,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(PmCompilerOptions)
+include(PmSimdLevel)
 
 # JUCE compiles C sources and requires the top-level project to enable C. Only the plugins
 # need it: the core, its tests and the Cortex-M7 build stay C++ only.
