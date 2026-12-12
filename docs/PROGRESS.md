@@ -64,8 +64,10 @@ approved the same day ("approve adr-0004"), which accepted it. A4 and A5 now fol
 of work (its 9.1: A4 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) was
 reviewed on 2026-12-08 ("install llvm again, all twelve approved, continue": every decision of the
 review brief as recommended; its entry below): the approved ADR-0001 and ADR-0002 texts are in, the
-four checks before the merge are done, and it waits for the merge into `milestone/m3` (then
-ADR-0003's P1). It took the dampers' cleanup (merge 325591e) and steps a physical damper on a
+four checks before the merge are done, and it merged into `milestone/m3` on 2026-12-11 as 5e552aa
+(PR #2; GitHub CI's first run on A6: every job that ran passed, Linux clang-18 and g++-14, clang-20
+rtsan, clang-tidy 18 included, and the two macOS arm64 jobs never started, GitHub's capacity).
+ADR-0003's P1 has begun: P1.1a and P1.1b on their branches (artifacts/m3/p1/P1-plan.md). It took the dampers' cleanup (merge 325591e) and steps a physical damper on a
 sub-stepped key exactly (the collapsed coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
 mutants it left alive are killed; its second's (a commit or prepare() made on the fast cluster
@@ -302,7 +304,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### A6 review (2026-12-08): your twelve answers, the approved texts and the four checks before the merge — branch `m3/substep`, waiting for the merge
+### A6 review (2026-12-08): your twelve answers, the approved texts and the four checks before the merge — merged as 5e552aa
 
 You reviewed A6 through the brief `artifacts/m3/a6-review/A6-review.md` (main checkout; its section 5
 lists twelve decisions with recommendations) and answered on 2026-12-08: "install llvm again, all
@@ -498,7 +500,7 @@ e2bf362's bit for bit (Level 0). No protected contract changes; no dependency.
   `substep-dampers/` with `{g2,c4,c6}_{host,k2}` and `c4_k2_ref`. They replace the worktree's
   float renders of 2026-12-06 and 2026-12-07 for listening.
 
-### A6 up to date with `milestone/m3` at 49fbec3: the double default — branch `m3/substep`, waiting for review
+### A6 up to date with `milestone/m3` at 49fbec3: the double default — merged as 5e552aa
 
 `m3/substep` at d4b90f2 took `milestone/m3` at 49fbec3 in this merge: the whole audio path in
 double (open question 23; the switch 80610cb, with its test conversions 8bb3aa1 and benchmark
@@ -631,7 +633,7 @@ the default type's cost.
   and 10, 3 at n = 3). ADR-0003's parallel step and double kernels decide this block's budget; a
   better first run (6.5 item 1's predictor, an earlier A6 item) would save runs, more in double.
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 8: a list holds a string once, and no attach takes a held string's entry — branch `m3/substep`, waiting for review
+### A6 and the dampers on sub-stepped keys, verification fixes, round 8: a list holds a string once, and no attach takes a held string's entry — merged as 5e552aa
 
 The eighth verification, of b6956ca and 74ae2c4, confirmed two defects in add_substep_string's
 choice of an entry. Each accepted an attach that no prepare() could take, and each left a stale or
@@ -756,7 +758,7 @@ build/asan/tests/cpp/test_substep_fuzz` (a failure prints its seed; `PM_SUBSTEP_
 PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it, in the case `*numbered anew` for a
 renumbered sequence).
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 7: an entry knows its cluster, a string keeps its held state — branch `m3/substep`, waiting for review
+### A6 and the dampers on sub-stepped keys, verification fixes, round 7: an entry knows its cluster, a string keeps its held state — merged as 5e552aa
 
 The seventh verification, of 5d99371 and da70bfd, confirmed two defects in the entries of a shared
 group's string list: (D1) prepare() took a list another cluster had built with its own attaches
@@ -888,7 +890,7 @@ the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract
 `PM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
 seed; `PM_SUBSTEP_FUZZ_SEED=<seed> PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it).
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 6: the string lists of shared groups, and a configuration fuzz — branch `m3/substep`, waiting for review
+### A6 and the dampers on sub-stepped keys, verification fixes, round 6: the string lists of shared groups, and a configuration fuzz — merged as 5e552aa
 
 The sixth verification, of 3a6eceb and 63c51c1, confirmed the two defects round 5 had left open,
 with public calls (its probe h12, modes 0-8): (H1) prepare() took string lists that were no longer
@@ -1023,7 +1025,7 @@ the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract
 `PM_SUBSTEP_FUZZ_SEQUENCES=20000 build/asan/tests/cpp/test_substep_fuzz` (a failure prints its
 seed; `PM_SUBSTEP_FUZZ_SEED=<seed> PM_SUBSTEP_FUZZ_SEQUENCES=1 PM_SUBSTEP_FUZZ_TRACE=1` reruns it).
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — branch `m3/substep`, waiting for review
+### A6 and the dampers on sub-stepped keys, verification fixes, round 5: sync_boundaries() on a group the cluster does not hold — merged as 5e552aa
 
 The fifth verification, of bc1d4f0 and 137df91 (asan, rtsan, double and gcc passed; 15 mutants of
 its own, 12 killed, 3 survived), confirmed one defect and found two test gaps (X3 and X5; the third
@@ -1113,7 +1115,7 @@ Commands: `cmake --preset dev && cmake --build --preset dev && ctest --preset de
 the `double` preset; `uv run pytest`; `build/dev/tests/cpp/test_substep_contract "[owned]"` and
 `build/asan/tests/cpp/test_substep_contract "[owned]"`.
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 4: a key initialized again, another cluster's calls on a held group, two retune kinds — branch `m3/substep`, waiting for review
+### A6 and the dampers on sub-stepped keys, verification fixes, round 4: a key initialized again, another cluster's calls on a held group, two retune kinds — merged as 5e552aa
 
 The fourth verification of the dampers on sub-stepped keys, of 6d1c01b and 1fbc4fa (asan, rtsan,
 double and gcc passed; 47 mutants of its own, 36 killed, 8 equivalent, 3 test gaps), confirmed two
@@ -1252,7 +1254,7 @@ no new renders. The work is bc1d4f0 (the fixes, the tests, the documentation) an
      open item 4 stands: a host destroyed without an init() leaves its groups held; the list in the
      groups' memory changes nothing there.
 
-### A6 and the dampers on sub-stepped keys, verification fixes, round 3: a state set directly, sync_boundaries(), known efforts, the held fast cluster, retunes at a commit — branch `m3/substep`, waiting for review
+### A6 and the dampers on sub-stepped keys, verification fixes, round 3: a state set directly, sync_boundaries(), known efforts, the held fast cluster, retunes at a commit — merged as 5e552aa
 
 The third verification of the dampers on sub-stepped keys, of 3a28d3b and f300111 (all four CI
 jobs passed), confirmed one defect and listed A6 gaps and test gaps. This round fixes the defect,
@@ -1494,7 +1496,7 @@ entry.
      that may already be gone (members are destroyed in reverse order), so none was added; a public
      release call would cover the standalone case if you want one.
 
-### Dampers on sub-stepped keys, verification fixes, round 2: a group's fast cluster refuses its own prepare() and host updates — branch `m3/substep`, waiting for review
+### Dampers on sub-stepped keys, verification fixes, round 2: a group's fast cluster refuses its own prepare() and host updates — merged as 5e552aa
 
 The verification of 190e727 and 37ba868 (all four CI jobs passed; Level 0 against ecac3f4 held
 over 176 configurations; 13 of its 17 new mutants killed, of the 4 survivors one a test gap and
@@ -1620,7 +1622,7 @@ renders. The work is 3a28d3b (the fix, its tests and the documentation) and this
      decision), SubstepGroup's 14.9 KB, and a dashpot changed outside the hook on a host-rate string
      reaching its cluster in parts.
 
-### Dampers on sub-stepped keys, verification fixes: one source through another string's commit — branch `m3/substep`, waiting for review
+### Dampers on sub-stepped keys, verification fixes: one source through another string's commit — merged as 5e552aa
 
 The verification of 48ba0f9 and ecac3f4 (all four CI jobs passed; Level 0 against 325591e held;
 14 of its 19 mutants killed) confirmed one defect and listed seven plausible items. This round
@@ -1786,7 +1788,7 @@ the benchmark's modes) and this entry.
      its old c until its commit; a host-rate string's still reaches its cluster in parts (the
      dampers' cleanup documents which). Only the sub-stepped side is one source.
 
-### Dampers on sub-stepped keys: the collapsed coupled map (A6 with the physical-damper decision) — branch `m3/substep`, waiting for review
+### Dampers on sub-stepped keys: the collapsed coupled map (A6 with the physical-damper decision) — merged as 5e552aa
 
 `m3/substep` at 2401d3d took `milestone/m3` at bd14aaf (the dampers' cleanup) as 325591e: the code
 merged without a conflict, PROGRESS.md conflicted (both entry sets kept), and `cluster.hpp` was
@@ -2009,7 +2011,7 @@ the contact laws are untouched; no dependency. The ADR-0002 text that describes 
   0.1315 L, decays slowly in both); the sub-stepped renders differ from the host rate's by the
   contact's resolution (A6's own difference), not by the dampers.
 
-### Sub-stepping verification fixes, round 3 (A6): what option A accepts, per scene and force level — branch `m3/substep`, waiting for review
+### Sub-stepping verification fixes, round 3 (A6): what option A accepts, per scene and force level — merged as 5e552aa
 
 The fifth verification (at a659e8b) confirmed one defect, in the docs. Round 2 said option A
 (float's epsilon in the sub-stepped acceptance) accepts "law residuals up to 1.2e4 times ADR-0001
@@ -2069,7 +2071,7 @@ and ADR-0002 are unchanged.
 - **Tests:** ctest dev 354/354; pytest 542 passed, 2 skipped; the pinned clang-format is clean.
 - **Listen:** no renders (docs only).
 
-### Sub-stepping verification fixes, round 2 (A6): the table regenerated, 9.4's missing rows, six surviving mutants — branch `m3/substep`, waiting for review
+### Sub-stepping verification fixes, round 2 (A6): the table regenerated, 9.4's missing rows, six surviving mutants — merged as 5e552aa
 
 The fourth verification (at fff2e18) re-derived the code from ADR-0002 section 6 and found gaps in
 tests, data and docs only: a stale selection table, three rows of 9.4 without a test, six mutants
@@ -2276,7 +2278,7 @@ decision of the review fixes, is measured for three options at the end of this e
 
 - **Listen:** no renders (tests, data and docs).
 
-### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — branch `m3/substep`, waiting for review
+### Sub-stepping verification fixes (A6): tests for the solve cap and the audit's least contact work — merged as 5e552aa
 
 The verification of the A6 review fixes (at 9208e5a) confirmed two gaps in their tests. The code
 was right, so both fixes are tests: three new cases in `test_substep_review` (6b989f5, e53304b),
@@ -2342,7 +2344,7 @@ benchmark; ADR-0001 and ADR-0002 are unchanged.
      decision 5; ADR-0002 6.10 and ADR-0001 section 1 say so.)
 - **Listen:** no renders (tests only).
 
-### Sub-stepping review fixes (A6): 5.4's tolerance in float, P_max host solves, the fast-thrown cluster, the audit's least contact work — branch `m3/substep`, waiting for review
+### Sub-stepping review fixes (A6): 5.4's tolerance in float, P_max host solves, the fast-thrown cluster, the audit's least contact work — merged as 5e552aa
 
 Four defects the A6 verification confirmed at 6358b7c, each reproduced first by a test that failed
 there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment text too.
@@ -2470,7 +2472,7 @@ there (`test_substep_review`, new). ADR-0002 is unchanged; ADR-0001's amendment 
   the output moves by at most 2.8e-6 of the peak (C8 at K = 4; C7 2.4e-6, the chord 4.0e-7),
   about -111 dB.
 
-### Top-octave sub-stepping and its selection table (ADR-0002 step A6) — branch `m3/substep`, waiting for review
+### Top-octave sub-stepping and its selection table (ADR-0002 step A6) — merged as 5e552aa
 
 Built on `milestone/m3` at 2400ccf. ADR-0002 section 6 as approved (Q12: the scheme of 6.2-6.6
 and 6.10's amendment, now in ADR-0001 section 1; Q8: e_tol 1 dB with integer K <= 8, a
