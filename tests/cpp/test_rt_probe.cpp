@@ -418,13 +418,15 @@ TEST_CASE("P1.1a region probe: the wake and park shim, per thread and per block 
   CHECK(audio.extra_wakes == 2);
   CHECK(audio.parks == 1);
   CHECK(audio.extra_parks == 1);
-  CHECK(audio.first_bad_block == 2);
+  // The first bad block is the shim's only where faults are exact: under TSan (Linux counts per
+  // thread) the runtime's own shadow-memory faults can come first, in block 0.
+  if (Probe::exact_faults()) CHECK(audio.first_bad_block == 2);
   CHECK(worker.parks == 7);
   CHECK(worker.parks_in_region == 1);
   CHECK(worker.extra_parks == 1);
   CHECK(worker.wakes == 1);
   CHECK(worker.extra_wakes == 1);
-  CHECK(worker.first_bad_block == 1);
+  if (Probe::exact_faults()) CHECK(worker.first_bad_block == 1);
   if (Probe::counts_allocations()) CHECK(audio.allocations == 0);
   if (Probe::counts_allocations()) CHECK(worker.allocations == 0);
 }
