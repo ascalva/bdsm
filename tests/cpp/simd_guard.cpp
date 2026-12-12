@@ -8,8 +8,8 @@
 // passes, step_pass_vectors, which together hold the same), and, for a kernel without the scalar
 // tail, the most scalar floating-point instructions it may hold (the final reduction trees and
 // widenings). A kernel the compiler turned scalar holds no vector instruction and about L times
-// its vector count in scalar ones, and fails both. Then one line per kernel on blocks naming its
-// contiguous twin, whose counts it must equal.
+// its vector count in scalar ones, and fails both. Then one line per kernel with the scalar tail
+// on blocks naming its contiguous twin, whose counts it must equal.
 //
 // The minima count the operations the source asks for per vector, where no exact transformation
 // can remove one: the free increment's two multiply-adds and its product (its negation can fold
@@ -22,7 +22,6 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <utility>
 
 #include "pm/config.hpp"
 #include "pm/resonators/mode_kernels.hpp"
@@ -295,19 +294,19 @@ int main() {
     std::printf("kernel %s %d %d %llx\n", e.symbol, e.min_vector, e.max_scalar,
                 static_cast<unsigned long long>(e.address));
   }
-  // Each kernel on blocks and its contiguous twin hold the same floating-point instructions: the
-  // same explicit vectors, and a scalar tail the compiler vectorized alike (mode_kernels.hpp,
-  // "Addressing": which tail modes run in vectors decides the sign of an exactly zero increment).
-  const std::pair<const char*, const char*> kTwinNames[] = {
-      {"_blkpad_", "_pad_"}, {"_blkbank_", "_bank_"}, {"_blk_", "_"}};
+  // Each kernel with the scalar tail on blocks and its contiguous twin hold the same
+  // floating-point instructions: the same explicit vectors, and a tail the compiler vectorized
+  // alike (mode_kernels.hpp, "Addressing": which tail modes run in vectors decides the sign of an
+  // exactly zero increment). The padded kernels hold only explicit vectors, so their bits do not
+  // depend on such a choice, and their counts may differ where the compiler unrolls or schedules
+  // the two forms apart (clang -O3: two vector adds in the two-port double step); their minima
+  // above guard them.
+  constexpr const char* kBlocked = "_blkbank_";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
-    for (const auto& [from, to] : kTwinNames) {
-      if (const std::size_t at = twin.find(from); at != std::string::npos) {
-        twin.replace(at, std::strlen(from), to);
-        std::printf("twin %s %s\n", e.symbol, twin.c_str());
-        break;
-      }
+    if (const std::size_t at = twin.find(kBlocked); at != std::string::npos) {
+      twin.replace(at, std::strlen(kBlocked), "_bank_");
+      std::printf("twin %s %s\n", e.symbol, twin.c_str());
     }
   }
   return 0;

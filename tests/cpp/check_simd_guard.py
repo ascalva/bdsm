@@ -6,13 +6,14 @@ instructions, so that no compiler turns a kernel scalar without a test failing.
 
 Runs the executable for its table (simd_guard.cpp: per kernel its symbol, the least number of
 vector floating-point instructions it must hold, and the most scalar floating-point instructions
-it may hold, or -1 for a kernel with the scalar tail; and twins, a kernel on StringLayout's blocks
-and the same kernel on contiguous columns, which must hold the same counts: the blocked kernel's
-scalar tail must be vectorized as the contiguous one's), disassembles the executable, assigns each
-instruction to the function whose symbol starts at or below its address (nm), and checks each
-kernel's counts. A universal macOS binary is checked slice by slice, each with the table of that
-slice run under `arch`; a slice that cannot run on this machine is reported and not checked. On
-the scalar backend there is nothing to guard. Exits 0 when every checked kernel passes.
+it may hold, or -1 for a kernel with the scalar tail; and twins, a kernel with the scalar tail on
+StringLayout's blocks and the same kernel on contiguous columns, which must hold the same counts:
+the blocked kernel's tail must be vectorized as the contiguous one's), disassembles the
+executable, assigns each instruction to the function whose symbol starts at or below its address
+(nm), and checks each kernel's counts. A universal macOS binary is checked slice by slice, each
+with the table of that slice run under `arch`; a slice that cannot run on this machine is reported
+and not checked. On the scalar backend there is nothing to guard. Exits 0 when every checked
+kernel passes.
 """
 
 from __future__ import annotations
