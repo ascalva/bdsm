@@ -1,15 +1,16 @@
 #pragma once
 // ModeColumn: one per-mode column of a ModalBank (q, v, dv, dk, cq, y0, mass, stiff, diss, or a
 // port's weights), as the bank and its friends address it: the strided per-string accessor of
-// ADR-0003 6.3. The modes are stored in chunks of kModeChunk consecutive modes, chunk c of the
-// column chunk_stride() elements after chunk c - 1, so mode n is at
+// ADR-0003 6.3. The modes are stored in chunks of chunk() consecutive modes (a power of two,
+// kModeChunk by default), chunk c of the column chunk_stride() elements after chunk c - 1, so
+// mode n is at
 //
-//   data()[(n / kModeChunk) chunk_stride + n % kModeChunk] = data()[n + (n / kModeChunk) gap],
+//   data()[(n / chunk) chunk_stride + n % chunk] = data()[n + (n / chunk) gap],
 //
-// gap = chunk_stride - kModeChunk. A chunk stride of kModeChunk (gap 0) is a contiguous column:
-// an arena bank's, and every StringLayout string's in the contiguous layout. A layout that stores
-// each 4-mode chunk of a segment as one block of several columns (ADR-0003 6.3, P5b) gives its
-// strings' banks the block's stride, and every per-mode access below keeps working.
+// gap = chunk_stride - chunk. A gap of 0 is a contiguous column: an arena bank's. StringLayout
+// stores each chunk of a segment (the fused kernels' chunk: 8 modes for one or two ports, 4 for
+// three or four) as one block of several columns (ADR-0003 6.3), and gives its strings' banks
+// the block's stride, so every per-mode access below keeps working on them.
 //
 // Every per-mode access of a bank's column goes through operator[]; data() is the base pointer the
 // mode kernels take, which read a contiguous column (contiguous(): mode n at data()[n]). The
@@ -20,6 +21,7 @@
 // returns simd::dot's bits on the same values, whatever the strides.
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 #include "pm/config.hpp"
@@ -28,42 +30,67 @@
 
 namespace pm {
 
-/// Modes per storage chunk of a mode column (ModeColumn): the unit of ADR-0003 6.3's block layout.
+/// Modes per storage chunk of a mode column (ModeColumn) unless it says otherwise.
 inline constexpr std::size_t kModeChunk = 4;
+
+/// A ModeColumn's addressing without its base pointer: mode n at (*this)(n) elements from it.
+/// Every column of a StringLayout string's blocks shares it.
+struct ModeOffsets {
+  std::size_t gap = 0;
+  unsigned shift = 2;  ///< log2 of the chunk
+  [[nodiscard]] constexpr std::size_t operator()(std::size_t n) const noexcept PM_NONBLOCKING {
+    return n + (n >> shift) * gap;
+  }
+};
 
 template <class T>
 class ModeColumn {
  public:
+  /// The largest gap a column takes (chunk_stride - chunk).
+  static constexpr std::size_t kMaxGap = 0xffffffffu;
+
   constexpr ModeColumn() noexcept = default;
-  /// The column at p whose chunks of kModeChunk modes lie chunk_stride elements apart
-  /// (chunk_stride >= kModeChunk; kModeChunk: contiguous).
-  constexpr explicit ModeColumn(T* p, std::size_t chunk_stride = kModeChunk) noexcept
-      : p_(p), gap_(chunk_stride - kModeChunk) {}
+  /// The column at p whose chunks of `chunk` modes (a power of two) lie chunk_stride elements
+  /// apart (chunk <= chunk_stride <= chunk + kMaxGap; chunk_stride == chunk: contiguous).
+  constexpr ModeColumn(T* p, std::size_t chunk_stride, std::size_t chunk = kModeChunk) noexcept
+      : p_(p), gap_(static_cast<std::uint32_t>(chunk_stride - chunk)), shift_(log2(chunk)) {}
   /// A contiguous column over s's elements.
   constexpr explicit ModeColumn(std::span<T> s) noexcept : p_(s.data()) {}
 
   /// Mode n's element.
   [[nodiscard]] constexpr T& operator[](std::size_t n) const noexcept PM_NONBLOCKING {
-    return p_[n + (n / kModeChunk) * gap_];
+    return p_[n + (n >> shift_) * gap_];
   }
-  /// The base pointer: mode 0's element. The mode kernels read data()[n] for mode n, which holds
-  /// only for a contiguous column.
+  /// The base pointer: mode 0's element (the mode kernels' base, with offsets()).
   [[nodiscard]] constexpr T* data() const noexcept PM_NONBLOCKING { return p_; }
-  /// Elements from one chunk of kModeChunk modes to the next.
-  [[nodiscard]] constexpr std::size_t chunk_stride() const noexcept PM_NONBLOCKING {
-    return kModeChunk + gap_;
+  /// Modes per chunk.
+  [[nodiscard]] constexpr std::size_t chunk() const noexcept PM_NONBLOCKING {
+    return std::size_t{1} << shift_;
   }
+  /// Elements from one chunk to the next.
+  [[nodiscard]] constexpr std::size_t chunk_stride() const noexcept PM_NONBLOCKING { return chunk() + gap_; }
+  /// Mode n's offset from data(), for every n.
+  [[nodiscard]] constexpr ModeOffsets offsets() const noexcept PM_NONBLOCKING { return {gap_, shift_}; }
   /// Whether mode n is at data()[n] for every n.
   [[nodiscard]] constexpr bool contiguous() const noexcept PM_NONBLOCKING { return gap_ == 0; }
 
-  /// Elements from data() to one past mode n - 1's at chunk stride s: the extent of n modes.
-  [[nodiscard]] static constexpr std::size_t extent(std::size_t n, std::size_t s) noexcept {
-    return n == 0 ? 0 : (n - 1) / kModeChunk * s + (n - 1) % kModeChunk + 1;
+  /// Elements from data() to one past mode n - 1's, in chunks of `chunk` modes at chunk stride s:
+  /// the extent of n modes.
+  [[nodiscard]] static constexpr std::size_t extent(std::size_t n, std::size_t s,
+                                                    std::size_t chunk = kModeChunk) noexcept {
+    return n == 0 ? 0 : (n - 1) / chunk * s + (n - 1) % chunk + 1;
   }
 
  private:
+  static constexpr unsigned log2(std::size_t chunk) noexcept {
+    unsigned k = 0;
+    while ((std::size_t{1} << (k + 1)) <= chunk) ++k;
+    return k;
+  }
+
   T* p_ = nullptr;
-  std::size_t gap_ = 0;
+  std::uint32_t gap_ = 0;
+  unsigned shift_ = 2;
 };
 
 /// How a loop over a bank's modes reads its columns, chosen once per loop

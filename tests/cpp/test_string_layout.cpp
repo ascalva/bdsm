@@ -419,25 +419,60 @@ void check_segments() {
     CHECK(layout.segment_slots(g) < counts[g] + Layout::kSegmentAlign);
     CHECK(layout.segment_modes(g) == counts[g]);
     CHECK(layout.segment_ports(g) == 3);
-    // Every segment starts on a 32-byte boundary in float, 64 in double: whole NEON and AVX2
-    // vectors.
-    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % (Layout::kSegmentAlign * sizeof(T)) == 0);
+    // Every segment's first block starts on a 64-byte boundary (Arena::kAlign), so every column
+    // chunk of its blocks is aligned to its size (whole NEON and AVX2 vectors, no cache line
+    // crossed), in float and double.
+    CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) % pm::Arena::kAlign == 0);
+    CHECK(Layout::block_stride(3) == 4 * (5 + 3));
+    CHECK(layout.segment_column(g, Layout::kQ).chunk_stride() == Layout::block_stride(3));
+    // Its blocks follow the previous segment's, at most one alignment unit apart.
+    if (g > 0) {
+      const auto prev = reinterpret_cast<std::uintptr_t>(layout.segment_q(g - 1));
+      const auto end = prev + static_cast<std::uintptr_t>(layout.segment_slots(g - 1) / 4) *
+                                  Layout::block_stride(3) * sizeof(T);
+      CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) >= end);
+      CHECK(reinterpret_cast<std::uintptr_t>(layout.segment_q(g)) < end + pm::Arena::kAlign);
+    }
     CHECK(strings[static_cast<std::size_t>(g)]->layout() == &layout);
     CHECK(strings[static_cast<std::size_t>(g)]->layout_segment() == g);
     expect_offset += layout.segment_slots(g);
   }
   CHECK(layout.slots_used() == expect_offset);
   CHECK(layout.modes_used() == cap.modes);
-  // The padding is inert: a configured string leaves every slot past its modes at zero.
+  // The padding is inert: a configured string leaves every slot past its modes at zero, in every
+  // column of its blocks (q, v, dk, cq, y0 and its three ports' weights).
   for (std::size_t i = 0; i < strings.size(); ++i) {
     const pm::StringPhysics sp = string_at(110.0, counts[i]);
     REQUIRE(pm::string_mode_count(sp, fs) == counts[i]);
     const double pos[2] = {0.125, 0.4};
     REQUIRE(pm::configure_cb_string(*strings[i], sp, pos) == pm::Status::ok);
+    strings[i]->bank().set_state(0, 1e-3, -0.25);  // a state in the blocks
   }
-  for (int g = 0; g < layout.strings(); ++g)
-    for (int k = layout.segment_modes(g); k < layout.segment_slots(g); ++k)
-      CHECK(layout.segment_q(g)[k] == T{0});
+  for (int g = 0; g < layout.strings(); ++g) {
+    INFO("segment " << g);
+    REQUIRE(Layout::block_columns(layout.segment_ports(g)) == Layout::kW0 + 3);
+    for (int c = 0; c < Layout::block_columns(layout.segment_ports(g)); ++c)
+      for (int k = layout.segment_modes(g); k < layout.segment_slots(g); ++k)
+        CHECK(layout.segment_column(g, c)[static_cast<std::size_t>(k)] == T{0});
+  }
+  // A string's bank views its segment's blocks: mode n of each block column is the bank's.
+  for (int g = 0; g < layout.strings(); ++g) {
+    INFO("segment " << g);
+    const pm::ModalBank<T>& b = strings[static_cast<std::size_t>(g)]->bank();
+    long nonzero = 0;
+    for (int n = 0; n < b.modes(); ++n) {
+      const auto k = static_cast<std::size_t>(n);
+      CHECK(static_cast<double>(layout.segment_column(g, Layout::kQ)[k]) == b.position(n));
+      CHECK(static_cast<double>(layout.segment_column(g, Layout::kV)[k]) == b.velocity(n));
+      CHECK(static_cast<double>(layout.segment_column(g, Layout::kY0)[k]) == b.y0(n));
+      for (int a = 0; a < b.ports(); ++a) {
+        CHECK(static_cast<double>(layout.segment_column(g, Layout::kW0 + a)[k]) == b.weight(a, n));
+        nonzero += b.weight(a, n) != 0.0 ? 1 : 0;
+      }
+      nonzero += (b.y0(n) != 0.0 ? 1 : 0) + (b.position(n) != 0.0 ? 1 : 0);
+    }
+    CHECK(nonzero > 0);
+  }
 
   // Full: a ninth string, and refused inits consume nothing.
   pm::CBString<T> extra;
@@ -1384,4 +1419,124 @@ TEST_CASE("under flush-to-zero the run path matches the per-bank path up to the 
         sign_only += check_flush<double>(interior, scale, ftz);
     }
   WARN("steps on which the run path differed only in the sign of a zero: " << sign_only);
+}
+
+// ---- A layout string's own bank in blocks: an arena bank's steps, zero signs included ----------
+
+namespace {
+
+/// Every mode's position and velocity and every port's free and end flows, as doubles.
+template <class T>
+std::vector<double> bank_snapshot(const pm::ModalBank<T>& b) {
+  std::vector<double> out;
+  for (int k = 0; k < b.modes(); ++k) {
+    out.push_back(b.position(k));
+    out.push_back(b.velocity(k));
+  }
+  for (int a = 0; a < b.ports(); ++a) {
+    out.push_back(b.flow_free(a));
+    out.push_back(b.flow_end(a));
+  }
+  return out;
+}
+
+/// The bank kernels' scalar tail takes the last n % L modes (L = 8 for one or two ports, 4 for
+/// three or four), and the compiler vectorizes some of its iterations: a free increment that is
+/// exactly zero is then stored as FNEG gives it (-0 from a zero product and a zero addend of
+/// opposite signs) in those and as FNMADD does (+0) in the rest (mode_kernels.hpp). A layout
+/// string's bank runs its blocked kernels' tail on the modes of its last block, the same loop, so
+/// it must store the same signs as an arena bank, at every tail length: here from states of zeros
+/// of both signs in every combination (q = +0, v = -0 gives the exact zero), small values,
+/// subnormals and ordinary values, through direct bank calls (free_pass and apply, without and
+/// with efforts), each step compared bit for bit.
+template <class T>
+void check_bank_tails(bool ftz, long& compared, long& minus_zero, long& plus_zero) {
+  INFO((sizeof(T) == 4 ? "float" : "double") << (ftz ? ", flush-to-zero" : ", IEEE subnormals"));
+  const double fs = 48000.0;
+  const T sub = std::numeric_limits<T>::denorm_min() * T(5);
+  for (int P = 1; P <= 4; ++P) {
+    const int L = static_cast<int>(pm::ModalBank<T>::block_modes(P));
+    for (int n = 1; n <= 3 * L; ++n) {
+      INFO("ports " << P << ", modes " << n);
+      typename pm::StringLayout<T>::Capacity cap{1, n, 4};
+      pm::HeapArena la(pm::StringLayout<T>::required_bytes(cap));
+      pm::StringLayout<T> layout;
+      REQUIRE(layout.init(la, cap) == pm::Status::ok);
+      pm::CBString<T> blocked;
+      pm::CBString<T> arena_string;
+      pm::HeapArena aa(pm::CBString<T>::required_bytes(n, P - 1));
+      REQUIRE(blocked.init(layout, n, P - 1, fs) == pm::Status::ok);
+      REQUIRE(arena_string.init(aa, n, P - 1, fs) == pm::Status::ok);
+      const pm::StringPhysics sp = string_at(110.0, n);
+      REQUIRE(pm::string_mode_count(sp, fs) == n);
+      std::vector<double> pos;
+      for (int k = 0; k < P - 1; ++k) pos.push_back(0.11 + 0.21 * k);
+      REQUIRE(pm::configure_cb_string(blocked, sp, pos) == pm::Status::ok);
+      REQUIRE(pm::configure_cb_string(arena_string, sp, pos) == pm::Status::ok);
+      pm::ModalBank<T>& b = blocked.bank();
+      pm::ModalBank<T>& a = arena_string.bank();
+      for (int step = 0; step < 8; ++step) {
+        // The state: step 0 (+0, -0) in every mode; then every sign combination, small values and
+        // subnormals by mode, shifted each step.
+        for (int k = 0; k < n; ++k) {
+          const int c = step == 0 ? 0 : (k + step) % 7;
+          const double q = c == 0 || c == 2   ? 0.0
+                           : c == 1 || c == 3 ? -0.0
+                           : c == 4           ? static_cast<double>(sub)
+                                              : 1e-4;
+          const double v = c == 0 || c == 1   ? -0.0
+                           : c == 2 || c == 3 ? 0.0
+                           : c == 5           ? -static_cast<double>(sub)
+                                              : -3e-3;
+          a.set_state(k, q, v);
+          b.set_state(k, q, v);
+        }
+        double ext[4] = {};
+        double eff[4] = {};
+        if (step % 3 == 2) ext[0] = 1e-3;
+        if (step % 4 == 3) eff[P - 1] = -2e-3;
+        const bool any_ext = step % 3 == 2;
+        const bool any_eff = step % 4 == 3;
+        for (int sub_step = 0; sub_step < 2; ++sub_step) {
+          a.free_pass(any_ext ? ext : nullptr);
+          b.free_pass(any_ext ? ext : nullptr);
+          a.apply(any_eff ? eff : nullptr);
+          b.apply(any_eff ? eff : nullptr);
+          const std::vector<double> sa = bank_snapshot(a);
+          const std::vector<double> sb = bank_snapshot(b);
+          INFO("step " << step << "." << sub_step << ", first difference at " << first_difference(sa, sb));
+          CHECK(first_difference(sa, sb) == -1);
+          ++compared;
+          if (step == 0 && sub_step == 0 && !any_ext && !any_eff) {
+            for (int k = 0; k < n; ++k) {
+              const double v = a.velocity(k);
+              if (v == 0.0) (std::signbit(v) ? minus_zero : plus_zero) += 1;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE("a layout string's own bank steps as an arena bank's at every tail length, zero signs included",
+          "[layout][blocks]") {
+  long compared = 0, minus_zero = 0, plus_zero = 0;
+  SECTION("IEEE subnormals") {
+    check_bank_tails<double>(false, compared, minus_zero, plus_zero);
+    check_bank_tails<float>(false, compared, minus_zero, plus_zero);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_bank_tails<double>(true, compared, minus_zero, plus_zero);
+    check_bank_tails<float>(true, compared, minus_zero, plus_zero);
+  }
+  // From (+0, -0) the first step's velocities show each mode's stored increment: -0 where a vector
+  // form negated it, +0 where the scalar form folded the negation (none on x86-64 without FMA).
+  INFO(compared << " steps compared; after the first step from (+0, -0): " << minus_zero << " velocities -0, "
+                << plus_zero << " +0");
+  CHECK(compared > 0);
+  CHECK(minus_zero > 0);
 }

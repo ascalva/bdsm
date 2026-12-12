@@ -18,9 +18,10 @@
 // Memory is struct-of-arrays from an Arena, or storage the caller provides (init(Storage):
 // StringLayout lays many strings' banks out in one contiguous store); the per-sample functions
 // never allocate. Each per-mode column is a ModeColumn (mode_column.hpp): every per-mode access
-// outside the mode kernels goes through its strided addressing (ADR-0003 6.3), so a layout that
-// stores its modes in blocks keeps every per-bank function below working; the kernels take the
-// columns' base pointers, which today are contiguous columns in every bank.
+// outside the mode kernels goes through its strided addressing (ADR-0003 6.3), so a StringLayout
+// string, whose q, v, dk, cq, y0 and weights are stored in blocks, keeps every per-bank function
+// below working; the kernels take the columns' base pointers and the blocks' addressing
+// (mode_kernels.hpp: contiguous on an arena bank, Blocked on a layout string's).
 //
 // One-port elements (ADR-0002 5.3, 5.7): an arena bank may also hold a sparse list of
 // synthetic modes, each with weight 1 on one port and 0 on every other (the bridge's high-band
@@ -89,11 +90,23 @@ class ModalBank {
     return b;
   }
 
-  /// Storage a caller provides for init(const Storage&, ...) instead of an arena: each mode
-  /// span (q ... diss, and w[a] for every port a) holds at least `modes` elements, Y0 at least
-  /// ports^2 and each port span at least `ports`. The bank uses the leading elements and never
-  /// touches the rest; it views each mode span as a contiguous ModeColumn. StringLayout carves
-  /// one per string from its contiguous store.
+  /// Ports a bank whose columns are stored in blocks takes at most (Storage::block_stride): the
+  /// fused kernels' range (mode_kernels.hpp); the generic path past it reads contiguous columns.
+  static constexpr int kMaxBlockPorts = 4;
+  /// Modes per block of a bank with `ports` ports (1 to kMaxBlockPorts) in blocks: the fused
+  /// kernels' chunk (kernels::lanes_for), so that a block is a chunk and the kernels' scalar tail
+  /// lies in one block.
+  static constexpr std::size_t block_modes(int ports) noexcept { return ports <= 2 ? 8 : 4; }
+
+  /// Storage a caller provides for init(const Storage&, ...) instead of an arena. With
+  /// block_stride 0 (the default) every mode span is contiguous. Otherwise the block columns q, v,
+  /// dk, cq, y0 and w[a] (for every port a) hold their modes in chunks of block_modes(ports),
+  /// block_stride elements apart (mode_column.hpp), each span covering ModeColumn<T>::extent(modes,
+  /// block_stride, block_modes(ports)) elements at least, and the bank has at most
+  /// kMaxBlockPorts ports (StringLayout carves one per string from its blocks, ADR-0003 6.3).
+  /// dv, mass, stiff and diss are contiguous, at least `modes` elements each; Y0 holds at least
+  /// ports^2 and each port span at least `ports`. The bank uses those elements and never touches
+  /// the others (a block's other columns, its padding).
   /// `fresh` (nullable): a flag the bank clears whenever its state, coefficients or weights
   /// change through any of its own functions (StringLayout keeps there whether the next free
   /// pass it precomputed still holds).
@@ -102,6 +115,7 @@ class ModalBank {
     std::span<T> w[kMaxPorts];
     std::span<double> Y0, flow_now, flow_free, flow_end, ext, eff, quiet;
     std::uint8_t* fresh = nullptr;
+    std::size_t block_stride = 0;
   };
 
   /// Carve the bank from the arena. Also resets every sleep setting and state (sleep
@@ -171,19 +185,31 @@ class ModalBank {
     if (!init_args_ok(modes, ports, fs_hz)) return Status::invalid_argument;
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
+    // In blocks: at most kMaxBlockPorts ports, a block of a chunk at least, and a gap a column
+    // takes (so n modes' extent is within std::size_t).
+    const bool blocked = s.block_stride != 0;
+    const std::size_t chunk = blocked ? block_modes(ports) : kModeChunk;
+    const std::size_t bs = blocked ? s.block_stride : chunk;
+    if (blocked && (ports > kMaxBlockPorts || bs < chunk || bs - chunk > ModeColumn<T>::kMaxGap ||
+                    (n - 1) / chunk > (std::numeric_limits<std::size_t>::max() - chunk) / bs))
+      return Status::invalid_argument;
+    const std::size_t extent = ModeColumn<T>::extent(n, bs, chunk);
     const std::span<T> mode_spans[] = {s.q, s.v, s.dv, s.dk, s.cq, s.y0, s.mass, s.stiff, s.diss};
-    for (const std::span<T>& m : mode_spans)
-      if (m.size() < n) return Status::invalid_argument;
+    constexpr bool kBlockColumn[] = {true, true, false, true, true, true, false, false, false};
+    for (std::size_t c = 0; c < std::size(mode_spans); ++c)
+      if (mode_spans[c].size() < (kBlockColumn[c] ? extent : n)) return Status::invalid_argument;
     for (std::size_t a = 0; a < p; ++a)
-      if (s.w[a].size() < n) return Status::invalid_argument;
+      if (s.w[a].size() < extent) return Status::invalid_argument;
     const std::span<double> port_spans[] = {s.flow_now, s.flow_free, s.flow_end, s.ext, s.eff, s.quiet};
     for (const std::span<double>& r : port_spans)
       if (r.size() < p) return Status::invalid_argument;
     if (s.Y0.size() < p * p) return Status::invalid_argument;
     set_rate(fs_hz);
     ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
-    for (std::size_t c = 0; c < std::size(columns); ++c) *columns[c] = ModeColumn<T>(mode_spans[c].first(n));
-    for (std::size_t a = 0; a < p; ++a) w_[a] = ModeColumn<T>(s.w[a].first(n));
+    for (std::size_t c = 0; c < std::size(columns); ++c)
+      *columns[c] = kBlockColumn[c] ? ModeColumn<T>(mode_spans[c].data(), bs, chunk)
+                                    : ModeColumn<T>(mode_spans[c].first(n));
+    for (std::size_t a = 0; a < p; ++a) w_[a] = ModeColumn<T>(s.w[a].data(), bs, chunk);
     contiguous_ = true;
     for (const ModeColumn<T>* c : columns) contiguous_ = contiguous_ && c->contiguous();
     for (std::size_t a = 0; a < p; ++a) contiguous_ = contiguous_ && w_[a].contiguous();
@@ -619,8 +645,8 @@ class ModalBank {
     return static_cast<double>(m(v_, static_cast<std::size_t>(n)));
   }
 
-  /// f(ContiguousModes{}) when every mode column is contiguous (every bank today: arena banks
-  /// and StringLayout's strings), else f(AnyModes{}) (mode_column.hpp): a loop over the modes
+  /// f(ContiguousModes{}) when every mode column is contiguous (an arena bank), else
+  /// f(AnyModes{}) (a StringLayout string's, in blocks: mode_column.hpp): a loop over the modes
   /// written once with the access it is given compiles to plain array indexing on a contiguous
   /// bank, as it did before the columns could be strided, and stays right on a strided one. Both
   /// calls are inlined (flatten): a loop left in its lambda out of line, or a lambda handed to an
@@ -685,9 +711,23 @@ class ModalBank {
   friend class Cluster;
 
   // ---- fused kernels (mode_kernels.hpp): one pass over the modes for up to four ports ----
+  // On contiguous columns (an arena bank) inline; on a StringLayout string's blocks (its own
+  // bank: the per-bank path, direct calls) out of line, the kernels with the block stride.
 
   template <int P, bool HasE>
   void free_loop() noexcept PM_NONBLOCKING {
+    if (!contiguous_) [[unlikely]] {
+      free_loop_blocked<P, HasE>();
+      return;
+    }
+    free_loop_at<P, HasE>(kernels::Contig{});
+  }
+  template <int P, bool HasE>
+  PM_NOINLINE void free_loop_blocked() noexcept PM_NONBLOCKING {
+    free_loop_at<P, HasE>(kernels::Blocked<>{q_.chunk_stride()});
+  }
+  template <int P, bool HasE, class A>
+  PM_ALWAYS_INLINE void free_loop_at(A addr) noexcept PM_NONBLOCKING {
     const T* wp[P];
     T e[P];
     double out[P];
@@ -696,13 +736,23 @@ class ModalBank {
       e[a] = static_cast<T>(ext_[static_cast<std::size_t>(a)]);
     }
     kernels::free_modes<T, P, HasE>(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(),
-                                    dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out);
+                                    dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out, addr);
     for (int a = 0; a < P; ++a)
       flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
   }
 
   template <int P, bool HasE, bool Audit>
   double apply_loop() noexcept PM_NONBLOCKING {
+    if (!contiguous_) [[unlikely]]
+      return apply_loop_blocked<P, HasE, Audit>();
+    return apply_loop_at<P, HasE, Audit>(kernels::Contig{});
+  }
+  template <int P, bool HasE, bool Audit>
+  PM_NOINLINE double apply_loop_blocked() noexcept PM_NONBLOCKING {
+    return apply_loop_at<P, HasE, Audit>(kernels::Blocked<>{q_.chunk_stride()});
+  }
+  template <int P, bool HasE, bool Audit, class A>
+  PM_ALWAYS_INLINE double apply_loop_at(A addr) noexcept PM_NONBLOCKING {
     const T* wp[P];
     T e[P];
     double out[P];
@@ -714,15 +764,16 @@ class ModalBank {
     double diss = 0.0;
     if constexpr (Audit)
       diss = kernels::apply_modes_audited<T, P, HasE>(n, q_.data(), v_.data(), dv_.data(), y0_.data(),
-                                                      diss_.data(), wp, e, half_T_, out);
+                                                      diss_.data(), wp, e, half_T_, out, addr);
     else
       kernels::apply_modes<T, P, HasE, false>(n, q_.data(), v_.data(), dv_.data(), y0_.data(), diss_.data(),
-                                              wp, e, half_T_, out);
+                                              wp, e, half_T_, out, addr);
     for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
     return diss;
   }
 
   // ---- generic path (more than four ports, e.g. a 16-segment board) ----
+  // Contiguous columns only: a bank in blocks has at most kMaxBlockPorts ports (init(Storage)).
   // Vectorized passes: one for the free increment, one per block of four effort ports,
   // one for the state update, one per block of four flow ports.
 
@@ -1098,7 +1149,8 @@ class ModalBank {
   double fs_ = 48000.0;
   double T_ = 1.0 / 48000.0;
   T half_T_ = T(0.5 / 48000.0);
-  // Per-mode columns: contiguous in every bank today; a block layout strides them (ModeColumn).
+  // Per-mode columns: contiguous in an arena bank; in a StringLayout string's, q, v, dk, cq, y0
+  // and the weights are strided by its blocks (Storage::block_stride), the rest contiguous.
   ModeColumn<T> q_, v_, dv_, dk_, cq_, y0_, mass_, stiff_, diss_;
   ModeColumn<T> w_[kMaxPorts];
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
@@ -1127,7 +1179,8 @@ class ModalBank {
   bool asleep_ = false;
   bool sleep_locked_ = false;
   bool active_ = false;  ///< a port effort exceeded its quiet threshold since the last tick
-  /// Every mode column is contiguous (with_modes); set by init. (In the padding after active_.)
+  /// Every mode column is contiguous (with_modes, and the kernels' addressing: else the block
+  /// columns share q_'s chunk stride); set by init. (In the padding after active_.)
   bool contiguous_ = true;
   double sleep_energy_ = 0.0;
   double hold_s_ = kDefaultHoldS;
