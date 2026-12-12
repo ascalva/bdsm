@@ -47,6 +47,38 @@ if(_pm_avx2_test_flags)
   pm_add_test(test_simd_avx2 test_simd.cpp)
   target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
 endif()
+# Exact zero signs (test_simd.cpp, kExactSigns): the sign of a free increment that is exactly zero
+# is the compiler's in the frozen scalar kernels, and the builds shown to fold them as the layer's
+# kernels fold are clang at -O2 and -O3, Apple clang 21 and LLVM clang 23, in Release and
+# RelWithDebInfo (docs/PROGRESS.md, P5a; at -O1 and -Os such zeros change sign). No macro tells
+# clang's -O1 from -O2, so the build says which configurations qualify: PM_TEST_EXACT_SIGNS where
+# the configuration's last -O option (CMAKE_CXX_FLAGS, then CMAKE_CXX_FLAGS_<CONFIG>; the project
+# adds none) is -O2 or -O3 and the compiler is AppleClang 21 or later or Clang 23 or later.
+# Everywhere else the test counts the runs that differ only in such a sign and warns.
+set(_pm_exact_sign_configs "")
+if((CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 21)
+   OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 23))
+  foreach(_pm_config IN ITEMS Release RelWithDebInfo)
+    string(TOUPPER "${_pm_config}" _pm_config_upper)
+    string(REGEX MATCHALL " -O[^ ]*" _pm_levels " ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_pm_config_upper}}")
+    set(_pm_level "")
+    if(_pm_levels)
+      list(GET _pm_levels -1 _pm_level)
+      string(STRIP "${_pm_level}" _pm_level)
+    endif()
+    if(_pm_level MATCHES "^-O[23]$")
+      list(APPEND _pm_exact_sign_configs ${_pm_config})
+    endif()
+  endforeach()
+endif()
+if(_pm_exact_sign_configs)
+  list(JOIN _pm_exact_sign_configs "," _pm_exact_sign_configs)
+  foreach(_pm_target IN ITEMS test_simd test_simd_avx2)
+    if(TARGET ${_pm_target})
+      target_compile_definitions(${_pm_target} PRIVATE $<$<CONFIG:${_pm_exact_sign_configs}>:PM_TEST_EXACT_SIGNS=1>)
+    endif()
+  endforeach()
+endif()
 # pm_avx2_flags itself, for the configurations it meets (an arm64 Mac with no architectures set
 # among them, which once reached the compiler with -mavx2).
 add_test(NAME simd_level_flags COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_level.cmake")

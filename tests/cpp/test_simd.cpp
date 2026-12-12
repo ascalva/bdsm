@@ -9,9 +9,10 @@
 //     every port count, effort combination and tail) against a frozen copy of the scalar kernels
 //     it replaced (legacy_mode_kernels.hpp) and against its own width-1 instantiation (the
 //     scalar reference backend), over several steps, with and without flush-to-zero: ADR-0003
-//     2.1's Level 0 at the kernel level, bit for bit where nothing fuses and in the reference
-//     toolchain's optimized builds, value for value elsewhere (the sign of an exactly zero
-//     increment is the compiler's in the scalar kernels: kExactSigns below).
+//     2.1's Level 0 at the kernel level, bit for bit where nothing fuses and with clang at -O2
+//     and -O3 (Apple clang 21, the reference toolchain, and LLVM clang 23), value for value
+//     elsewhere (the sign of an exactly zero increment is the compiler's in the scalar kernels:
+//     kExactSigns below).
 // On x86-64 this file is also built as test_simd_avx2, at AVX2 and FMA (ADR-0003 6.2: AVX2
 // written and checked bit-identical to scalar in CI's x86 jobs); PM_TEST_SIMD_EXPECT_AVX2 says so.
 
@@ -420,12 +421,20 @@ struct Modes {
 // scalar code (clang at every optimization level, GCC from -O1); the kernels' vector loops keep the
 // IEEE negation (docs/PROGRESS.md, P5a). So the frozen kernels' signed zeros, and the width-1
 // instantiation's, follow which of their loops the build vectorizes. Every bit must match where
-// nothing fuses (no rewrite then changes a sign) and where the build optimizes with a clang shown to
-// vectorize and fold the kernels alike: Apple clang 21, the reference toolchain of every shipped
-// binary and digest, and LLVM clang 23. Elsewhere every value must, and the runs that differ only in
-// the sign of a zero are counted (none at GCC 16 -O0 and -O3; some at GCC -O2 and clang -O0).
-#if defined(__clang__) && defined(__OPTIMIZE__) &&                  \
-    ((defined(__apple_build_version__) && __clang_major__ >= 21) || \
+// nothing fuses (no rewrite then changes a sign) and where the build is one shown to vectorize and
+// fold the kernels alike: clang at -O2 and -O3, Apple clang 21 (the reference toolchain of every
+// shipped binary and digest) and LLVM clang 23, in Release and RelWithDebInfo. No macro tells
+// clang's -O1 from -O2, so tests/cpp/CMakeLists.txt defines PM_TEST_EXACT_SIGNS for those builds
+// alone; -Os and -Oz (__OPTIMIZE_SIZE__) are excluded here as well. For LLVM 23 the agreement is
+// shown at this file's call sites and the engine's, not in every caller (a standalone caller of
+// both kernel sets at -O2: 15 of 26 400 double runs differed in a zero's sign). Elsewhere every
+// value must match, and the runs that differ only in the sign of a zero are counted (none at GCC 16
+// -O0 and -O3; some at GCC -O1 and -O2 and at clang -O0, -O1 and -Os).
+#if !defined(PM_TEST_EXACT_SIGNS)
+#define PM_TEST_EXACT_SIGNS 0
+#endif
+#if PM_TEST_EXACT_SIGNS && defined(__clang__) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && \
+    ((defined(__apple_build_version__) && __clang_major__ >= 21) ||                                      \
      (!defined(__apple_build_version__) && __clang_major__ >= 23))
 constexpr bool kVerifiedRewrites = true;
 #else
