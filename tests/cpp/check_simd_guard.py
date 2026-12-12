@@ -6,7 +6,9 @@ instructions, so that no compiler turns a kernel scalar without a test failing.
 
 Runs the executable for its table (simd_guard.cpp: per kernel its symbol, the least number of
 vector floating-point instructions it must hold, and the most scalar floating-point instructions
-it may hold, or -1 for a kernel with the scalar tail), disassembles the executable, assigns each
+it may hold, or -1 for a kernel with the scalar tail; and twins, a kernel on StringLayout's blocks
+and the same kernel on contiguous columns, which must hold the same counts: the blocked kernel's
+scalar tail must be vectorized as the contiguous one's), disassembles the executable, assigns each
 instruction to the function whose symbol starts at or below its address (nm), and checks each
 kernel's counts. A universal macOS binary is checked slice by slice, each with the table of that
 slice run under `arch`; a slice that cannot run on this machine is reported and not checked. On
@@ -62,17 +64,22 @@ def slices(exe: str) -> list[str | None]:
     return archs if len(archs) > 1 else [None]
 
 
-def table(exe: str, arch: str | None) -> tuple[dict[str, str], list[tuple[str, int, int]]]:
+def table(
+    exe: str, arch: str | None
+) -> tuple[dict[str, str], list[tuple[str, int, int]], list[tuple[str, str]]]:
     out = run(["arch", f"-{arch}", exe] if arch else [exe])
     head: dict[str, str] = {}
     kernels: list[tuple[str, int, int]] = []
+    twins: list[tuple[str, str]] = []
     for line in out.splitlines():
         parts = line.split()
         if parts and parts[0] == "backend":
             head = dict(zip(parts[0::2], parts[1::2], strict=False))
         elif parts and parts[0] == "kernel":
             kernels.append((parts[1], int(parts[2]), int(parts[3])))
-    return head, kernels
+        elif parts and parts[0] == "twin":
+            twins.append((parts[1], parts[2]))
+    return head, kernels, twins
 
 
 def symbols(nm: str, exe: str, arch: str | None) -> list[tuple[int, str]]:
@@ -133,7 +140,7 @@ def main(argv: list[str]) -> int:
     for arch in slices(exe):
         label = arch or "native"
         try:
-            head, kernels = table(exe, arch)
+            head, kernels, twins = table(exe, arch)
         except (OSError, subprocess.CalledProcessError) as e:
             print(f"slice {label}: not checked, it does not run here ({e})")
             continue
@@ -162,6 +169,18 @@ def main(argv: list[str]) -> int:
             print(
                 f"{verdict} {label} {symbol}: {vec} vector (at least {min_vector}), "
                 f"{sca} scalar ({limit})"
+            )
+        for blocked, contiguous in twins:
+            got = found.get(blocked, [0, 0])
+            want = found.get(contiguous, [0, 0])
+            ok = got == want and want[0] > 0
+            checked += 1
+            if not ok:
+                failures += 1
+            verdict = "ok  " if ok else "FAIL"
+            print(
+                f"{verdict} {label} {blocked}: {got[0]} vector, {got[1]} scalar, as {contiguous}: "
+                f"{want[0]} vector, {want[1]} scalar"
             )
     print(f"simd guard: {checked} kernels checked, {failures} failed")
     return 1 if failures else 0

@@ -667,3 +667,224 @@ TEST_CASE("the layer's kernels equal the scalar kernels they replaced, bit for b
     check_kernels<float>(true);
   }
 }
+
+// ---- The block layout (ADR-0003 6.3): the kernels on blocked columns against contiguous ones ----
+
+namespace {
+
+/// A Modes' columns as StringLayout stores them: q, v, dk, cq, y0 and the P weights of each chunk
+/// of the kernels' L modes in one block, `stride` elements apart (L (5 + P) in the layout; more
+/// leaves a gap, filled with a sentinel no kernel may touch), dv and dsp contiguous.
+template <class T, int P>
+struct BlockedModes {
+  static constexpr std::size_t kChunk = static_cast<std::size_t>(kernels::lanes_for<P>());
+  static constexpr int kColumns = 5 + P;
+  std::size_t stride = 0;
+  std::vector<T> blocks, dv, dsp;
+
+  static T sentinel() { return T(-1234.5); }
+
+  BlockedModes(const Modes<T>& m, std::size_t s) : stride(s), dv(m.dv), dsp(m.dsp) {
+    blocks.assign(m.q.size() / kChunk * stride, sentinel());
+    for (std::size_t k = 0; k < m.q.size(); ++k)
+      for (int c = 0; c < kColumns; ++c) at(c, k) = source(m, c)[k];
+  }
+  static const std::vector<T>& source(const Modes<T>& m, int c) {
+    const std::vector<T>* cols[] = {&m.q, &m.v, &m.dk, &m.cq, &m.y0, &m.w[0], &m.w[1], &m.w[2], &m.w[3]};
+    return *cols[c];
+  }
+  T& at(int c, std::size_t k) {
+    return blocks[k / kChunk * stride + kChunk * static_cast<std::size_t>(c) + k % kChunk];
+  }
+  T* col(int c) { return blocks.data() + kChunk * static_cast<std::size_t>(c); }
+  const T* const* weights() {
+    for (int a = 0; a < P; ++a) wp_[a] = col(5 + a);
+    return wp_;
+  }
+  /// The state and dv back in a Modes (for difference()), the rest copied from m.
+  Modes<T> gathered(const Modes<T>& m) {
+    Modes<T> out = m;
+    for (std::size_t k = 0; k < m.q.size(); ++k) {
+      out.q[k] = at(0, k);
+      out.v[k] = at(1, k);
+    }
+    out.dv = dv;
+    return out;
+  }
+  /// Whether every block element outside the columns still holds the sentinel, and every
+  /// coefficient column still holds m's values.
+  bool untouched(const Modes<T>& m) {
+    for (std::size_t i = 0; i < blocks.size(); ++i)
+      if (i % stride >= kChunk * kColumns && !same(blocks[i], sentinel())) return false;
+    for (std::size_t k = 0; k < m.q.size(); ++k)
+      for (int c = 2; c < kColumns; ++c)
+        if (!same(at(c, k), source(m, c)[k])) return false;
+    return true;
+  }
+
+ private:
+  const T* wp_[4] = {};
+};
+
+/// The four efforts of one step: random, or (nonfinite, the bank form's own steps) with one
+/// infinite or NaN effort.
+template <class T>
+void step_efforts(Values<T>& gen, bool nonfinite, int s, T (&x)[4], T (&e)[4]) {
+  for (int i = 0; i < 4; ++i) {
+    x[i] = gen.in(T(-1), T(1));
+    e[i] = gen.in(T(-1), T(1));
+  }
+  if (nonfinite && s == 2) e[s % 2] = std::numeric_limits<T>::infinity();
+  if (nonfinite && s == 4) x[0] = std::numeric_limits<T>::quiet_NaN();
+}
+
+/// free_modes then apply_modes (audited or not), kSteps times, on contiguous columns and on the
+/// same values in blocks (addressing A, stride s).
+template <class T, int P, bool HasE, bool Tail, bool Audit, class A>
+void run_two_pass_blocked(std::size_t n, std::uint64_t seed, bool specials, bool nonfinite, A addr,
+                          KernelTally& t, long& touched) {
+  Values<T> gen(seed);
+  Modes<T> a(n, gen, specials);
+  BlockedModes<T, P> b(a, addr.stride());
+  const T h = T(0.5);
+  for (int s = 0; s < kSteps; ++s) {
+    T ext[4], eff[4];
+    step_efforts(gen, nonfinite, s, ext, eff);
+    double oa[P], ob[P];
+    kernels::free_modes<T, P, HasE, Tail>(n, a.dv.data(), a.q.data(), a.v.data(), a.dk.data(), a.cq.data(),
+                                          a.y0.data(), a.weights(), ext, h, oa);
+    kernels::free_modes<T, P, HasE, Tail>(n, b.dv.data(), b.col(0), b.col(1), b.col(2), b.col(3), b.col(4),
+                                          b.weights(), ext, h, ob, addr);
+    const std::string where = std::string(type_name<T>()) + " P=" + std::to_string(P) +
+                              " HasE=" + std::to_string(HasE) + " Tail=" + std::to_string(Tail) +
+                              " stride=" + std::to_string(addr.stride()) + " N=" + std::to_string(n) +
+                              " step " + std::to_string(s);
+    t.note(where + " free (blocked)", [&](Compare how) {
+      return difference(a, b.gathered(a), how) + difference(oa, ob, P, "out", how);
+    });
+    double da = 0, db = 0;
+    if constexpr (Audit) {
+      da = kernels::apply_modes_audited<T, P, HasE>(n, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                    a.dsp.data(), a.weights(), eff, h, oa);
+      db = kernels::apply_modes_audited<T, P, HasE>(n, b.col(0), b.col(1), b.dv.data(), b.col(4),
+                                                    b.dsp.data(), b.weights(), eff, h, ob, addr);
+    } else {
+      kernels::apply_modes<T, P, HasE, false, Tail>(n, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                    a.dsp.data(), a.weights(), eff, h, oa);
+      kernels::apply_modes<T, P, HasE, false, Tail>(n, b.col(0), b.col(1), b.dv.data(), b.col(4),
+                                                    b.dsp.data(), b.weights(), eff, h, ob, addr);
+    }
+    t.note(where + (Audit ? " apply audited (blocked)" : " apply (blocked)"), [&](Compare how) {
+      return difference(a, b.gathered(a), how) + difference(oa, ob, P, "out", how) +
+             difference(&da, &db, 1, "diss", how);
+    });
+  }
+  if (!b.untouched(a)) ++touched;
+}
+
+/// step_modes, kSteps times, on contiguous and blocked columns.
+template <class T, int P, bool HasX, bool HasE, bool Tail, class A>
+void run_fused_blocked(std::size_t n, std::uint64_t seed, bool specials, bool nonfinite, A addr,
+                       KernelTally& t, long& touched) {
+  Values<T> gen(seed);
+  Modes<T> a(n, gen, specials);
+  BlockedModes<T, P> b(a, addr.stride());
+  const T h = T(0.5);
+  for (int s = 0; s < kSteps; ++s) {
+    T x[4], e[4];
+    step_efforts(gen, nonfinite, s, x, e);
+    double ea[P], eb[P], na[P], nb[P];
+    kernels::step_modes<T, P, HasX, HasE, Tail>(n, a.q.data(), a.v.data(), a.dk.data(), a.cq.data(),
+                                                a.y0.data(), a.weights(), x, e, h, ea, na);
+    kernels::step_modes<T, P, HasX, HasE, Tail>(n, b.col(0), b.col(1), b.col(2), b.col(3), b.col(4),
+                                                b.weights(), x, e, h, eb, nb, addr);
+    const std::string where = std::string(type_name<T>()) + " step_modes P=" + std::to_string(P) +
+                              " HasX=" + std::to_string(HasX) + " HasE=" + std::to_string(HasE) +
+                              " Tail=" + std::to_string(Tail) + " stride=" + std::to_string(addr.stride()) +
+                              " N=" + std::to_string(n) + " step " + std::to_string(s);
+    t.note(where + " (blocked)", [&](Compare how) {
+      return difference(a, b.gathered(a), how) + difference(ea, eb, P, "out_end", how) +
+             difference(na, nb, P, "out_next", how);
+    });
+  }
+  if (!b.untouched(a)) ++touched;
+}
+
+template <class T, int P>
+void check_port_count_blocked(bool specials, KernelTally& t, long& touched) {
+  constexpr std::size_t L = static_cast<std::size_t>(kernels::lanes_for<P>());
+  constexpr std::size_t S = L * (5 + P);  // StringLayout's block
+  using Fixed = kernels::Blocked<S>;
+  // The padded runs: the layout's stride known at compile time, no tail.
+  for (const std::size_t n : mode_counts(true, kernels::lanes_for<P>())) {
+    const std::uint64_t seed = 5000 + n * 13 + P;
+    run_two_pass_blocked<T, P, false, false, false>(n, seed, specials, false, Fixed{}, t, touched);
+    run_two_pass_blocked<T, P, true, false, false>(n, seed + 1, specials, false, Fixed{}, t, touched);
+    if constexpr (P <= 3) {
+      run_fused_blocked<T, P, false, false, false>(n, seed + 2, specials, false, Fixed{}, t, touched);
+      run_fused_blocked<T, P, false, true, false>(n, seed + 3, specials, false, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, false, false>(n, seed + 4, specials, false, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, true, false>(n, seed + 5, specials, false, Fixed{}, t, touched);
+    }
+  }
+  // The bank's form (the scalar tail): a layout string's own bank (its stride at run time, the
+  // layout's and one with a gap) and the runs' steps with a non-finite effort (stride known).
+  for (const std::size_t n : mode_counts(false, kernels::lanes_for<P>())) {
+    const std::uint64_t seed = 7000 + n * 17 + P;
+    for (const std::size_t s : {S, S + L}) {
+      const kernels::Blocked<> rt{s};
+      run_two_pass_blocked<T, P, false, true, false>(n, seed, specials, false, rt, t, touched);
+      run_two_pass_blocked<T, P, true, true, false>(n, seed + 1, specials, false, rt, t, touched);
+      run_two_pass_blocked<T, P, false, true, true>(n, seed + 2, specials, false, rt, t, touched);
+      run_two_pass_blocked<T, P, true, true, true>(n, seed + 3, specials, false, rt, t, touched);
+    }
+    run_two_pass_blocked<T, P, true, true, false>(n, seed + 4, specials, true, Fixed{}, t, touched);
+    if constexpr (P <= 3) {
+      run_fused_blocked<T, P, false, true, true>(n, seed + 5, specials, true, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, false, true>(n, seed + 6, specials, true, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, true, true>(n, seed + 7, specials, true, Fixed{}, t, touched);
+    }
+  }
+}
+
+template <class T>
+void check_kernels_blocked(bool specials) {
+  KernelTally t;
+  long touched = 0;
+  check_port_count_blocked<T, 1>(specials, t, touched);
+  check_port_count_blocked<T, 2>(specials, t, touched);
+  check_port_count_blocked<T, 3>(specials, t, touched);
+  check_port_count_blocked<T, 4>(specials, t, touched);
+  INFO(type_name<T>() << ": " << t.runs << " kernel runs compared, " << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")") << ", "
+                      << touched << " block stores touched outside their columns");
+  CHECK(t.runs > 0);
+  CHECK(t.differences == 0);
+  CHECK(touched == 0);
+  if (kExactSigns<T>) {
+    CHECK(t.sign_only == 0);
+  } else if (t.sign_only > 0) {
+    WARN(type_name<T>() << ": " << t.sign_only << " of " << t.runs
+                        << " blocked kernel runs differ from the contiguous ones only in the sign of a zero");
+  }
+}
+
+}  // namespace
+
+TEST_CASE("the kernels on blocked columns equal the kernels on contiguous columns, bit for bit",
+          "[simd][kernels][blocks]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  SECTION("IEEE subnormals") {
+    check_kernels_blocked<double>(false);
+    check_kernels_blocked<float>(false);
+    check_kernels_blocked<double>(true);
+    check_kernels_blocked<float>(true);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_kernels_blocked<double>(true);
+    check_kernels_blocked<float>(true);
+  }
+}

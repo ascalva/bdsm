@@ -1,12 +1,14 @@
 // ModalBank: pole matching, T1 accuracy, port contract (Y0, flow_free) for 1 to 16 ports,
 // per-mode energy balance, sleep and wake.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -434,6 +436,148 @@ TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short sto
   st.s.flow_end = std::span<double>(st.rows).subspan(4 + 2 * 2, 2);
   REQUIRE(bank.init(st.s, 8, 2, 48000.0) == pm::Status::ok);
   CHECK(bank.initialized());
+}
+
+namespace {
+
+/// Caller storage in blocks (ModalBank::Storage::block_stride, ADR-0003 6.3): q, v, dk, cq, y0 and
+/// the p weights of each chunk of block_modes(p) modes in one block of `stride` elements, the
+/// elements no column holds (the gap past them) poisoned with NaN; dv, mass, stiff and diss
+/// contiguous.
+template <class T>
+struct BlockedStorage {
+  std::size_t chunk, stride;
+  std::vector<T> blocks, cold;
+  std::vector<double> rows;
+  std::uint8_t fresh = 1;
+  typename pm::ModalBank<T>::Storage s;
+  BlockedStorage(int n, int p, std::size_t stride_)
+      : chunk(pm::ModalBank<T>::block_modes(p)), stride(stride_) {
+    const auto nm = static_cast<std::size_t>(n);
+    const auto np = static_cast<std::size_t>(p);
+    const std::size_t nblocks = (nm + chunk - 1) / chunk;
+    blocks.assign(nblocks * stride, std::numeric_limits<T>::quiet_NaN());
+    cold.assign(4 * nm, std::numeric_limits<T>::quiet_NaN());
+    rows.assign(np * np + 6 * np, std::numeric_limits<double>::quiet_NaN());
+    std::span<T>* const hot[] = {&s.q, &s.v, &s.dk, &s.cq, &s.y0};
+    for (std::size_t c = 0; c < 5; ++c) *hot[c] = std::span<T>(blocks).subspan(chunk * c);
+    for (std::size_t a = 0; a < np; ++a) s.w[a] = std::span<T>(blocks).subspan(chunk * (5 + a));
+    std::span<T>* const cols[] = {&s.dv, &s.mass, &s.stiff, &s.diss};
+    for (std::size_t c = 0; c < 4; ++c) *cols[c] = std::span<T>(cold).subspan(c * nm, nm);
+    s.Y0 = std::span<double>(rows).first(np * np);
+    std::span<double>* const r[] = {&s.flow_now, &s.flow_free, &s.flow_end, &s.ext, &s.eff, &s.quiet};
+    std::size_t rat = np * np;
+    for (std::span<double>* x : r) {
+      *x = std::span<double>(rows).subspan(rat, np);
+      rat += np;
+    }
+    s.fresh = &fresh;
+    s.block_stride = stride;
+  }
+  /// Whether every block element outside the columns' modes is still NaN.
+  bool gaps_poisoned(int n, int p) const {
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+      const std::size_t col = i % stride / chunk;
+      const std::size_t mode = i / stride * chunk + i % stride % chunk;
+      const bool used = col < 5 + static_cast<std::size_t>(p) && mode < static_cast<std::size_t>(n);
+      if (!used && !std::isnan(blocks[i])) return false;
+    }
+    return true;
+  }
+};
+
+template <class T>
+bool same_bits(T a, T b) {
+  return std::bit_cast<std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>>(a) ==
+         std::bit_cast<std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>>(b);
+}
+
+}  // namespace
+
+TEST_CASE("a bank on caller storage in blocks runs bit for bit as an arena bank; bad blocks are refused",
+          "[mode][arena][blocks]") {
+  const double fs = 48000.0;
+  auto run = [fs](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    for (int p = 1; p <= pm::ModalBank<T>::kMaxBlockPorts; ++p) {
+      const std::size_t chunk = pm::ModalBank<T>::block_modes(p);
+      for (const int n : {1, 5, 13, 21}) {
+        // StringLayout's block, and one with a gap of a chunk.
+        for (const std::size_t stride : {chunk * (5 + p), chunk * (6 + p)}) {
+          INFO(p << " ports, " << n << " modes, stride " << stride);
+          pmtest::OwnedBank<T> arena_bank(n, p, fs);
+          BlockedStorage<T> st(n, p, stride);
+          pm::ModalBank<T> bound;
+          REQUIRE(bound.init(st.s, n, p, fs) == pm::Status::ok);
+          configure_test_bank(arena_bank.bank, fs);
+          configure_test_bank(bound, fs);
+          for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
+            b->set_state(0, 1e-5, -2e-3);
+            b->set_state(n - 1, 0.0, -0.0);  // a mode whose free increment is an exact zero
+          }
+          double ext[4] = {}, e[4] = {};
+          long differ = 0;
+          for (int k = 0; k < 600; ++k) {
+            ext[0] = k == 10 ? 0.5 : 0.0;
+            e[p - 1] = k % 5 == 0 ? 0.0 : 1e-3 * std::sin(0.01 * k);
+            for (pm::ModalBank<T>* b : {&arena_bank.bank, &bound}) {
+              b->free_pass(k % 7 == 0 ? nullptr : ext);
+              if (k % 3 == 0)
+                b->template apply<true>(e);
+              else
+                b->template apply<false>(e);
+            }
+            for (int m = 0; m < n; ++m)
+              differ += same_bits(arena_bank.bank.position(m), bound.position(m)) &&
+                                same_bits(arena_bank.bank.velocity(m), bound.velocity(m))
+                            ? 0
+                            : 1;
+            for (int a = 0; a < p; ++a)
+              differ += same_bits(arena_bank.bank.flow_free(a), bound.flow_free(a)) &&
+                                same_bits(arena_bank.bank.flow_end(a), bound.flow_end(a))
+                            ? 0
+                            : 1;
+            differ +=
+                same_bits(arena_bank.bank.last_audit().dissipated, bound.last_audit().dissipated) ? 0 : 1;
+          }
+          CHECK(differ == 0);
+          CHECK(same_bits(arena_bank.bank.energy(), bound.energy()));
+          CHECK(st.gaps_poisoned(n, p));  // the bank touched its own modes' elements only
+        }
+      }
+    }
+    // Refused, touching nothing: more ports than the fused kernels take, a block smaller than a
+    // chunk, a gap a column cannot hold, a block column shorter than its modes' extent.
+    {
+      BlockedStorage<T> st(9, 4, 40);
+      st.s.w[4] = st.s.w[3];
+      pm::ModalBank<T> bank;
+      CHECK(bank.init(st.s, 9, 5, fs) == pm::Status::invalid_argument);
+      CHECK(st.fresh == 1);
+    }
+    {
+      BlockedStorage<T> st(9, 3, 40);
+      st.s.block_stride = 3;
+      pm::ModalBank<T> bank;
+      CHECK(bank.init(st.s, 9, 3, fs) == pm::Status::invalid_argument);
+      CHECK_FALSE(bank.initialized());
+      if constexpr (sizeof(std::size_t) == 8) {
+        st.s.block_stride = std::size_t{4} + pm::ModeColumn<T>::kMaxGap + 1;
+        CHECK(bank.init(st.s, 9, 3, fs) == pm::Status::invalid_argument);
+      }
+      st.s.block_stride = 40;
+      st.s.y0 = st.s.y0.first(pm::ModeColumn<T>::extent(9, 40, 4) - 1);
+      CHECK(bank.init(st.s, 9, 3, fs) == pm::Status::invalid_argument);
+      CHECK(st.fresh == 1);
+      CHECK(std::isnan(st.blocks[0]));
+      st.s.y0 = std::span<T>(st.blocks).subspan(4 * 4);
+      REQUIRE(bank.init(st.s, 9, 3, fs) == pm::Status::ok);
+      CHECK(st.blocks[0] == T{0});
+    }
+  };
+  run(double{});
+  run(float{});
 }
 
 // ---------------------------------------------------------------- sleep and wake

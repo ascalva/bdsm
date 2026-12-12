@@ -21,9 +21,14 @@
 
 namespace {
 
-// The chunk strides a block layout gives (ADR-0003 6.3: q v dk cq y0 and one to four weight
-// columns of four modes each), the contiguous one, and an odd one.
-constexpr std::size_t kStrides[] = {4, 5, 24, 28, 32, 36};
+// Chunks and chunk strides: StringLayout's blocks (ADR-0003 6.3: q v dk cq y0 and P weight
+// columns of one kernel chunk each, 8 modes for one or two ports, 4 for three or four), the
+// contiguous ones, and odd ones.
+struct Shape {
+  std::size_t chunk;
+  std::size_t stride;
+};
+constexpr Shape kShapes[] = {{4, 4}, {4, 5}, {4, 24}, {4, 32}, {4, 36}, {8, 8}, {8, 9}, {8, 48}, {8, 56}};
 
 /// Same bits, or both NaN (ADR-0003 2.1: a NaN is compared as a NaN).
 template <class T>
@@ -34,22 +39,26 @@ bool same(T a, T b) {
 
 template <class T>
 void check_addressing() {
-  for (const std::size_t s : kStrides) {
-    for (const std::size_t n : {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{4},
-                                std::size_t{5}, std::size_t{8}, std::size_t{13}, std::size_t{40}}) {
-      const std::size_t ext = pm::ModeColumn<T>::extent(n, s);
+  for (const auto [k, s] : kShapes) {
+    INFO("chunk " << k << ", stride " << s);
+    for (const std::size_t n :
+         {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{4}, std::size_t{5}, std::size_t{8},
+          std::size_t{13}, std::size_t{17}, std::size_t{40}}) {
+      const std::size_t ext = pm::ModeColumn<T>::extent(n, s, k);
       std::vector<T> buf(ext + 8, T(-7));
-      const pm::ModeColumn<T> c(buf.data(), s);
+      const pm::ModeColumn<T> c(buf.data(), s, k);
       CHECK(c.data() == buf.data());
+      CHECK(c.chunk() == k);
       CHECK(c.chunk_stride() == s);
-      CHECK(c.contiguous() == (s == pm::kModeChunk));
-      // Mode m at (m / 4) s + m % 4; the last mode's element is the extent's last.
+      CHECK(c.contiguous() == (s == k));
+      // Mode m at (m / k) s + m % k (offsets() too); the last mode's element is the extent's last.
       for (std::size_t m = 0; m < n; ++m) {
-        CHECK(&c[m] == buf.data() + (m / pm::kModeChunk) * s + m % pm::kModeChunk);
+        CHECK(&c[m] == buf.data() + (m / k) * s + m % k);
+        CHECK(c.offsets()(m) == (m / k) * s + m % k);
         c[m] = static_cast<T>(m + 1);
       }
       if (n > 0) CHECK(&c[n - 1] == buf.data() + ext - 1);
-      if (s == pm::kModeChunk) CHECK(ext == n);
+      if (s == k) CHECK(ext == n);
       // Every mode wrote its own element and nothing else.
       std::size_t written = 0;
       for (std::size_t e = 0; e < buf.size(); ++e)
@@ -111,13 +120,14 @@ void check_dot(bool ftz) {
       b[i] = special<T>(rng);
     }
     const T ref = pm::simd::dot(a.data(), b.data(), n);
-    for (const std::size_t s : kStrides) {
-      // The same values at stride s, the gaps poisoned with NaN (a read of a gap would show).
-      const std::size_t ext = pm::ModeColumn<T>::extent(n, s);
+    for (const auto [k, s] : kShapes) {
+      // The same values in chunks of k at stride s, the gaps poisoned with NaN (a read of a gap
+      // would show).
+      const std::size_t ext = pm::ModeColumn<T>::extent(n, s, k);
       std::vector<T> as(ext, std::numeric_limits<T>::quiet_NaN());
       std::vector<T> bs(ext, std::numeric_limits<T>::quiet_NaN());
-      const pm::ModeColumn<T> ca(as.data(), s);
-      const pm::ModeColumn<T> cb(bs.data(), s);
+      const pm::ModeColumn<T> ca(as.data(), s, k);
+      const pm::ModeColumn<T> cb(bs.data(), s, k);
       for (std::size_t i = 0; i < n; ++i) {
         ca[i] = a[i];
         cb[i] = b[i];
@@ -128,12 +138,12 @@ void check_dot(bool ftz) {
   }
   INFO((ftz ? "flush-to-zero" : "IEEE subnormals") << ": " << differ << " of " << runs << " differ");
   CHECK(differ == 0);
-  CHECK(runs == 400 * static_cast<long>(std::size(kStrides)));
+  CHECK(runs == 400 * static_cast<long>(std::size(kShapes)));
 }
 
 }  // namespace
 
-TEST_CASE("ModeColumn addresses mode n at (n / 4) stride + n % 4 and touches nothing else",
+TEST_CASE("ModeColumn addresses mode n at (n / chunk) stride + n % chunk and touches nothing else",
           "[mode_column][accessors]") {
   SECTION("float") { check_addressing<float>(); }
   SECTION("double") { check_addressing<double>(); }
