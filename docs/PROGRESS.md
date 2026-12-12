@@ -319,8 +319,8 @@ kernel changes (a 4-mode chunk stored as one block, padding to 4, the negated co
 8-port dot blocks) and the strided per-string accessors they need are P5b. Level 0 (ADR-0003 2.1)
 holds, a NaN compared as a NaN, in the reference toolchain's builds (every shipped binary) and in
 most others: every digest below is the same before and after, so there was nothing to re-baseline
-(no golden digests exist). Two kinds of sign bit escape it, and merging P5a needs your decision
-on both (question 2): in unshipped builds, arm64 GCC at -O1 and -O2 (the gcc job's), clang at
+(no golden digests exist). Two kinds of sign bit escape it, both accepted by you on 2026-12-12
+(question 2, (a) and (c)): in unshipped builds, arm64 GCC at -O1 and -O2 (the gcc job's), clang at
 -O0 (the asan job's) and clang at -O1 and -Os (no preset's or job's), exact zeros change sign,
 values unchanged, in whole scenes; and in every optimized build, the reference toolchain's
 included, the NaNs a scene holds after a non-finite effort change their sign bit in most such
@@ -439,7 +439,7 @@ clang -Os (the table), none at GCC 16 -O0 and -O3 (`verify-r1/test_simd-gcc/`). 
 restores aa0e92b's GCC -O2 signs without changing GCC -O3's and clang's: they followed GCC's choice
 of which loops to vectorize. ADR-0003 2.1 counts a -0 where today has +0 as a failure, and its 2.6
 makes the compiler and the flags part of the platform, so merging P5a is a Level-1 change of signed
-zeros on those builds, which needs your approval: question 2. `test_simd` requires every bit where
+zeros on those builds, which you approved on 2026-12-12: question 2 (a). `test_simd` requires every bit where
 nothing fuses (x86-64 without FMA) and where the build is one shown to vectorize and fold both
 kernels alike: clang at -O2 and -O3 (Apple clang 21, LLVM clang 23) in Release and RelWithDebInfo.
 No macro tells clang's -O1 from -O2, so `tests/cpp/CMakeLists.txt` defines `PM_TEST_EXACT_SIGNS` for
@@ -485,7 +485,7 @@ double's 0x7ff8000000000000 (its two sums differ in both trees; every other test
 golden digest exists yet, so nothing breaks. But ADR-0003 2.1 says bit-identical and its hashes
 compare bits, while no source form holds a NaN's sign bit, so a NaN can only be compared as a NaN,
 as every Level 0 check here does (`test_string_layout`'s `same_bits_or_nan`, `test_simd`'s
-`same`, `scripts/level0`): your decision, question 2.
+`same`, `scripts/level0`): decided on 2026-12-12 as question 2 (c), now a note in ADR-0003 2.1.
 
 **Benchmarks** (release preset; 7 interleaved rounds of four builds, aa0e92b and `m3/p5a`, each
 in double and in the float configuration, the order rotating; 1-minute load 2.6-5.9, 26 of the 28
@@ -604,7 +604,8 @@ entry counted as Level 0 in the reference builds from digests that hashed a NaN 
 (`scripts/level0`'s) or met no NaN (the first verification's). Fixed as documentation, since no
 source form pins them: the finding and the scope above; `simd.hpp`'s "Bits", `mode_kernels.hpp` and
 `test_simd.cpp`'s comparison now say a NaN's sign bit, not only its payload, is the compiler's
-(comments only); `scripts/level0` counts them with its raw sums; question 2 asks you. It also
+(comments only); `scripts/level0` counts them with its raw sums; question 2 asked you (decided:
+(c)). It also
 checked, finding nothing to change: the layer, 115.7 M checks per build against `pm::fmadd`, the
 rule written out and its own pairwise tree, 0 failures (NEON with Apple clang 21 at -O0, -O2 and
 -O3, GCC 16 and LLVM 23 at -O2; the scalar backend; x86-64 at SSE2 and at AVX2 with FMA, under
@@ -649,8 +650,7 @@ was missing from one file; fixed in cabf52a (`test_level0.py`'s fifth case faile
    vectorizer's loops were, in CI's x86 jobs and in an x86 build of today's floor. The other
    reading of 6.2, the scalar backend at x86-64's floor, would leave that build to the compiler's
    vectorizer. Both are bit-identical. Proposed: keep SSE2.
-2. **Two kinds of sign bit the source does not decide: your decisions, needed before P5a
-   merges.** ADR-0003 2.1 needs your approval for each Level-1 change; its bit-identity names
+2. **Two kinds of sign bit the source does not decide (decided 2026-12-12: (a) and (c)).** ADR-0003 2.1 needs your approval for each Level-1 change; its bit-identity names
    signed zeros and says nothing of NaN.
    - **The sign of an exactly zero increment** (the first finding above). Merging P5a changes
      the sign of exact zeros, values unchanged, on arm64 GCC builds at -O1 and -O2, clang builds
@@ -693,6 +693,15 @@ was missing from one file; fixed in cabf52a (`test_level0.py`'s fifth case faile
      The two compare alike; (c) states the rule where the standard is defined. Holding every
      NaN bit would leave P5a, and likely P5b and P3, failing Level 0 on non-finite scenes with
      nothing in the source to change. Proposed: (c).
+
+   **Decided 2026-12-12.** Your words: "yes, i accept (a) and (c)". (a): P5a merges as a Level-1
+   change of signed zeros only, on the builds above (arm64 GCC at -O1 and -O2; clang at -O0, -O1
+   and -Os), every value identical; the reference toolchain's builds are Level 0. (c): a NaN is
+   compared as a NaN, every other value bit for bit, signed zeros included; the note is in
+   ADR-0003 2.1 ("NaN"). The proposal's second half, (b) with P5b's negated columns, was not in
+   the question you answered: the negated columns change the reference build's zero signs too
+   (values unchanged), so they come to you as their own Level-1 step of signed zeros, with
+   digests before and after.
 3. **The whole suite at x86-64 with FMA: 7 tests fail, the same at aa0e92b.** The synthetic
    board's and the stand-in's description checks under x86's fused rounding and libm (not the
    strings'). ADR-0003 Q9's step (x86-64-v3 as the shipped floor) will meet them. Proposed: look
@@ -6365,7 +6374,7 @@ below.
     - **Status:** ADR-0003 carries the DESIGN.md text (ab035f8, 160c4df), and the switch merged
       as 80610cb. The benchmark baseline in double is committed (2026-12-11); the string kernels
       written for double (ADR-0003's P5, next by open question 26) are built as P5a on `m3/p5a`,
-      waiting for review. Open question 25 decided that
+      its sign question decided on 2026-12-12 (its question 2). Open question 25 decided that
       the output buffers are part of the path (with A5, A7 and A9).
 
 24. **Windows (decided 2026-12-07).** The user: "forget about windows builds, i will never be
