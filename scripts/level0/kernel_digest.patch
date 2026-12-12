@@ -1,6 +1,6 @@
 diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonators/modal_bank.hpp
---- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 17:42:56
-+++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 17:42:56
+--- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 18:19:28
++++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 18:19:28
 @@ -45,6 +45,7 @@
  #include "pm/resonators/mode_design.hpp"
  #include "pm/resonators/mode_kernels.hpp"
@@ -46,9 +46,9 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
    }
  
 diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/resonators/string_layout.hpp
---- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 17:42:56
-+++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 17:42:56
-@@ -100,6 +100,7 @@
+--- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 18:19:28
++++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 18:19:28
+@@ -105,6 +105,7 @@
  #include "pm/resonators/modal_bank.hpp"
  #include "pm/resonators/mode_kernels.hpp"
  #include "pm/rt/arena.hpp"
@@ -56,35 +56,44 @@ diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/reson
  
  namespace pm {
  
-@@ -345,6 +346,10 @@
+@@ -355,6 +356,14 @@
            free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
          for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
        }
-+      PM_KERNEL_DIGEST_FOLD(1, std::size_t{0}, static_cast<std::size_t>(offset_[g + 1] - offset_[g]),
++      PM_KERNEL_DIGEST_FOLD(1, std::size_t{0}, static_cast<std::size_t>(modes_[g]),
 +                            ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
 +                            ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)),
 +                            dv_.data() + offset_[g], ff, P, fn, P, nullptr, 0);
++      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(modes_[g]),
++                             static_cast<std::size_t>(offset_[g + 1] - offset_[g]),
++                             ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
++                             ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)));
        CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
        if constexpr (Dash) {
          const int d = dash_of(i);
-@@ -486,6 +491,10 @@
+@@ -499,6 +508,14 @@
          }
          fresh_[g] = 1;
        }
-+      PM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(offset_[g + 1] - offset_[g]),
++      PM_KERNEL_DIGEST_FOLD(2, std::size_t{0}, static_cast<std::size_t>(modes_[g]),
 +                            ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
 +                            ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)),
 +                            dv_.data() + offset_[g], fe, P, next_free_.data() + g * pw, P, ef, P);
++      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(modes_[g]),
++                             static_cast<std::size_t>(offset_[g + 1] - offset_[g]),
++                             ModeColumn<T>(block(g) + column_at(P, kQ), block_stride(P), block_modes(P)),
++                             ModeColumn<T>(block(g) + column_at(P, kV), block_stride(P), block_modes(P)));
      }
    }
  
 diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
 --- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
-+++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 17:42:56
-@@ -0,0 +1,104 @@
++++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 18:19:28
+@@ -0,0 +1,120 @@
 +#pragma once
 +// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
-+// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments,
++// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments: their
++// modes alone, and whether their padding is inert;
 +// ModalBank's fused passes and its generic ones, a board's;
 +// FNV-1a over their bits, then a finalizer; the state columns read
 +// through their accessors, mode by mode, so a block layout hashes the values a contiguous one
@@ -167,6 +176,19 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +  ++g_passes;
 +}
 +
++/// A segment's padding [first, last): one fold (site 7) of whether every q and v there is +0 (1 if
++/// so, 0 if not), so that layouts padded to different lengths compare (sites 1 and 2 hash the
++/// segment's modes alone).
++template <class Q, class V>
++inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) noexcept PM_NONBLOCKING {
++  double ok = 1.0;
++  for (std::size_t k = first; k < last; ++k)
++    if (std::bit_cast<std::uint64_t>(static_cast<double>(q[k])) != 0 ||
++        std::bit_cast<std::uint64_t>(static_cast<double>(v[k])) != 0)
++      ok = 0.0;
++  const double* const none = nullptr;
++  fold(7, 0, 0, none, none, none, &ok, 1, nullptr, 0, nullptr, 0);
++}
 +struct Writer {
 +  ~Writer() {
 +    const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
@@ -183,6 +205,8 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +}  // namespace pm::kernel_digest
 +
 +#define PM_KERNEL_DIGEST_FOLD(...) ::pm::kernel_digest::fold(__VA_ARGS__)
++#define PM_KERNEL_DIGEST_INERT(...) ::pm::kernel_digest::inert(__VA_ARGS__)
 +#else
 +#define PM_KERNEL_DIGEST_FOLD(...) ((void)0)
++#define PM_KERNEL_DIGEST_INERT(...) ((void)0)
 +#endif

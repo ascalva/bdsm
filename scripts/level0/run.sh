@@ -9,9 +9,10 @@
 #      P5b on) and kernel_digest.contiguous.patch (the contiguous columns' call sites, e1d1bd1 and
 #      before) that applies with no fuzz. Each adds the same digest hook (kernel_digest.hpp) at the
 #      string kernels' call sites in StringLayout and ModalBank and at ModalBank's generic passes (a
-#      board's), hashing the same values in the same order (q, v and dv mode by mode, a segment's
-#      padding included), so the two trees' digests compare whichever patch each took. Then the test
-#      suite
+#      board's), hashing the same values in the same order (q, v and dv mode by mode; of a layout
+#      segment its modes, and whether its padding is inert, so that trees that pad segments to
+#      different lengths compare), so the two trees' digests compare whichever patch each took. Then
+#      the test suite
 #      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
 #      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
 #      test's exit status and the digest of every string-kernel pass it made;
@@ -35,7 +36,7 @@
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 BASE="$1"

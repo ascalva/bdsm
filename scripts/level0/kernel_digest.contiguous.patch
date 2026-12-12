@@ -1,6 +1,6 @@
 diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonators/modal_bank.hpp
---- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 17:42:55
-+++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 17:42:55
+--- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 18:19:28
++++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 18:19:28
 @@ -40,6 +40,7 @@
  #include "pm/resonators/mode_design.hpp"
  #include "pm/resonators/mode_kernels.hpp"
@@ -46,8 +46,8 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
    }
  
 diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/resonators/string_layout.hpp
---- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 17:42:55
-+++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 17:42:55
+--- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 18:19:28
++++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 18:19:28
 @@ -88,6 +88,7 @@
  #include "pm/resonators/modal_bank.hpp"
  #include "pm/resonators/mode_kernels.hpp"
@@ -56,31 +56,38 @@ diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/reson
  
  namespace pm {
  
-@@ -310,6 +311,8 @@
+@@ -310,6 +311,11 @@
            free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
          for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
        }
-+      PM_KERNEL_DIGEST_FOLD(1, static_cast<std::size_t>(offset_[g]), static_cast<std::size_t>(offset_[g + 1]),
++      PM_KERNEL_DIGEST_FOLD(1, static_cast<std::size_t>(offset_[g]),
++                            static_cast<std::size_t>(offset_[g] + modes_[g]),
 +                            q_.data(), v_.data(), dv_.data(), ff, P, fn, P, nullptr, 0);
++      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(offset_[g] + modes_[g]),
++                             static_cast<std::size_t>(offset_[g + 1]), q_.data(), v_.data());
        CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
        if constexpr (Dash) {
          const int d = dash_of(i);
-@@ -442,6 +445,8 @@
+@@ -442,6 +448,11 @@
          }
          fresh_[g] = 1;
        }
-+      PM_KERNEL_DIGEST_FOLD(2, static_cast<std::size_t>(offset_[g]), static_cast<std::size_t>(offset_[g + 1]),
++      PM_KERNEL_DIGEST_FOLD(2, static_cast<std::size_t>(offset_[g]),
++                            static_cast<std::size_t>(offset_[g] + modes_[g]),
 +                            q_.data(), v_.data(), dv_.data(), fe, P, next_free_.data() + g * pw, P, ef, P);
++      PM_KERNEL_DIGEST_INERT(static_cast<std::size_t>(offset_[g] + modes_[g]),
++                             static_cast<std::size_t>(offset_[g + 1]), q_.data(), v_.data());
      }
    }
  
 diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
 --- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
-+++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 17:42:55
-@@ -0,0 +1,95 @@
++++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 18:19:28
+@@ -0,0 +1,111 @@
 +#pragma once
 +// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
-+// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments,
++// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments: their
++// modes alone, and whether their padding is inert;
 +// ModalBank's fused passes and its generic ones, a board's;
 +// FNV-1a over their bits, then a finalizer), the process adds the
 +// passes' hashes (mod 2^64, so the digest does not depend on the order of the passes, which Catch2
@@ -154,6 +161,19 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +  ++g_passes;
 +}
 +
++/// A segment's padding [first, last): one fold (site 7) of whether every q and v there is +0 (1 if
++/// so, 0 if not), so that layouts padded to different lengths compare (sites 1 and 2 hash the
++/// segment's modes alone).
++template <class Q, class V>
++inline void inert(std::size_t first, std::size_t last, const Q& q, const V& v) noexcept PM_NONBLOCKING {
++  double ok = 1.0;
++  for (std::size_t k = first; k < last; ++k)
++    if (std::bit_cast<std::uint64_t>(static_cast<double>(q[k])) != 0 ||
++        std::bit_cast<std::uint64_t>(static_cast<double>(v[k])) != 0)
++      ok = 0.0;
++  const double* const none = nullptr;
++  fold(7, 0, 0, none, none, none, &ok, 1, nullptr, 0, nullptr, 0);
++}
 +struct Writer {
 +  ~Writer() {
 +    const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
@@ -170,6 +190,8 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +}  // namespace pm::kernel_digest
 +
 +#define PM_KERNEL_DIGEST_FOLD(...) ::pm::kernel_digest::fold(__VA_ARGS__)
++#define PM_KERNEL_DIGEST_INERT(...) ::pm::kernel_digest::inert(__VA_ARGS__)
 +#else
 +#define PM_KERNEL_DIGEST_FOLD(...) ((void)0)
++#define PM_KERNEL_DIGEST_INERT(...) ((void)0)
 +#endif
