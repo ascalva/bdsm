@@ -1,6 +1,6 @@
 diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonators/modal_bank.hpp
---- a/core/include/pm/resonators/modal_bank.hpp	2026-12-11 21:47:53
-+++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-11 21:48:15
+--- a/core/include/pm/resonators/modal_bank.hpp	2026-12-12 17:42:55
++++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-12 17:42:55
 @@ -40,6 +40,7 @@
  #include "pm/resonators/mode_design.hpp"
  #include "pm/resonators/mode_kernels.hpp"
@@ -27,9 +27,27 @@ diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonato
      return diss;
    }
  
+@@ -836,6 +841,8 @@
+     if (has_ext) add_efforts_blocked(ext_.data());
+     multi_dot(dv_.data(), flow_free_.data());
+     for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) flow_free_[a] += flow_now_[a];
++    PM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++                          flow_free_.data(), p_, flow_now_.data(), p_, nullptr, 0);
+   }
+ 
+   template <bool Audit>
+@@ -844,6 +851,8 @@
+     const double diss = update_kernel<Audit>(static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
+                                              diss_.data(), half_T_);
+     multi_dot(v_.data(), flow_end_.data());
++    PM_KERNEL_DIGEST_FOLD(6, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++                          flow_end_.data(), p_, &diss, 1, nullptr, 0);
+     return diss;
+   }
+ 
 diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/resonators/string_layout.hpp
---- a/core/include/pm/resonators/string_layout.hpp	2026-12-11 21:47:53
-+++ b/core/include/pm/resonators/string_layout.hpp	2026-12-11 21:48:15
+--- a/core/include/pm/resonators/string_layout.hpp	2026-12-12 17:42:55
++++ b/core/include/pm/resonators/string_layout.hpp	2026-12-12 17:42:55
 @@ -88,6 +88,7 @@
  #include "pm/resonators/modal_bank.hpp"
  #include "pm/resonators/mode_kernels.hpp"
@@ -58,12 +76,13 @@ diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/reson
  
 diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
 --- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
-+++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-11 21:54:24
-@@ -0,0 +1,94 @@
++++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 17:42:55
+@@ -0,0 +1,95 @@
 +#pragma once
 +// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
 +// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments,
-+// ModalBank's fused passes; FNV-1a over their bits, then a finalizer), the process adds the
++// ModalBank's fused passes and its generic ones, a board's;
++// FNV-1a over their bits, then a finalizer), the process adds the
 +// passes' hashes (mod 2^64, so the digest does not depend on the order of the passes, which Catch2
 +// shuffles across the test cases of one process), and writes "<passes> <sum> <raw sum>" to the
 +// file PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
