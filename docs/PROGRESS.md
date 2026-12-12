@@ -59,7 +59,7 @@ SIMD work comes forward from M11 (ADR-0003). ADR-0003's questions 1-11 were answ
 every Level 1 (rounding-order) change gated on measured accuracy, and its question 12 the same day
 ("and i accept q12"), which accepted it. Decided 2026-12-07: the whole audio path in double (open
 question 23; ADR-0003 carries its DESIGN.md text; the switch, `m3/double`, merged as 80610cb, and
-its benchmark baseline in double waits for a quiet machine, before P1). The board's own ADR-0004 was
+its benchmark baseline in double committed on 2026-12-11). The board's own ADR-0004 was
 approved the same day ("approve adr-0004"), which accepted it. A4 and A5 now follow ADR-0003's order
 of work (its 9.1: A4 after P3, A5 after A4 and P2); A6 (top-octave sub-stepping, `m3/substep`) was
 reviewed on 2026-12-08 ("install llvm again, all twelve approved, continue": every decision of the
@@ -3024,7 +3024,13 @@ suite running beside them, load 12-42):
 - The string kernels written for double (explicit float64x2; the study's x1.69-1.72 on the
   typical scene instead of a plain recompile's x2.06-2.10), in ADR-0003's P5 (the SIMD layer,
   double first; its 9.1 puts P5 after G3, alongside P3-P4).
-- The double benchmark baseline, on a quiet machine (above), before P1 (ADR-0003 13).
+- Done (2026-12-11): the double benchmark baseline, `bench/baseline.json`: all 210 benchmarks at
+  f5390db (A6 merged), release preset, `--benchmark_min_time=0.2s --benchmark_repetitions=5`, on
+  mains power. Not quiet by the protocol: the 1-minute load was 4.06 at the start and 3.51 at the
+  end (your apps; you said "just run it anyways"). Run-to-run spread over the 5 repetitions
+  (coefficient of variation): median 2.27%, p90 3.03%, largest 3.89% (BM_EngineStub/88), none
+  above ADR-0002 7.2's 5%, so the repetition count stays 5. The file keeps Google Benchmark's
+  machine context without the host name or the executable's path.
 - GitHub Actions runs the switch from the push of 80610cb. `main` has no branch protection (the
   verification read GitHub's API), so the renamed jobs, `float` and `python-float`, replace no
   required check.
@@ -5940,8 +5946,8 @@ below.
       float32 values reaching the double path's coupling weights. The DESIGN.md lines named
       above carry ADR-0003 9.4's text as approved.
     - **Status:** ADR-0003 carries the DESIGN.md text (ab035f8, 160c4df), and the switch merged
-      as 80610cb. Still to come: the benchmark baseline in double, on a quiet machine before P1,
-      and the string kernels written for double (ADR-0003's P5). Open question 25 decided that
+      as 80610cb. The benchmark baseline in double is committed (2026-12-11); still to come: the
+      string kernels written for double (ADR-0003's P5, next by open question 26). Open question 25 decided that
       the output buffers are part of the path (with A5, A7 and A9).
 
 24. **Windows (decided 2026-12-07).** The user: "forget about windows builds, i will never be
@@ -5980,6 +5986,15 @@ below.
       from the start, A7 moves the keys' and the case's outputs with pmcore and pmrender, and
       A9 the facade and the plugin.
     - **Decided:** the proposal. The user: "I’ll go with a, your recommendation".
+
+26. **The engine first (decided 2026-12-11).** You: "i thought we were going to start building out
+    the engine sooner", then "start the engine now in this order". P5 (the SIMD layer and the
+    kernels written for double) starts after A6's merge, then P3 with its own serial-against-
+    parallel bit-identity check (every T21 scene at P = 1-8 against the same build's serial step,
+    under TSan); the rest of P1 runs between engine steps: P1.2-P1.4 before A5 runs on the
+    parallel step, P1.5 before P3's cost is measured, P1.6 before the first Level-1 step. P1.1b
+    (the dd type, built on `m3/p1-1b`, not yet verified) is parked until P1.6. ADR-0003 9.1
+    carries the amendment.
 
 ---
 
