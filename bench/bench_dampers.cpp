@@ -7,7 +7,10 @@
 //   BM_DamperStrings/v: the string kernel, 230 strings x 2 polarizations of 48 modes in one
 //     StringLayout on a 16-row, 300-mode board: v = 0 hammer port only (2 ports, the fused
 //     one-pass kernel: no damper port, as before A3), 1 hammer and damper ports with the dashpot
-//     disengaged (3 ports, c = 0), 2 the dashpot engaged.
+//     disengaged (3 ports, c = 0), 2 the dashpot engaged, 3 as 0 with a known effort on every
+//     string's hammer port at every step (Cluster::external_string_effort: strings in hammer
+//     contact, the two-port step with both effort kinds, the external and beta's; ADR-0003 P5a's
+//     question 8).
 //   BM_DamperTypical/v: a typical-playing scene on the real piano strings (88 keys, the table's
 //     unisons, 2 polarizations, the table's mode counts) on a 32-row, 300-mode board, every string
 //     awake. v = 0 pedal up: 8 keys held (their dampers lifted), every other damper engaged;
@@ -165,7 +168,7 @@ void BM_DamperStrings(benchmark::State& state) {
       s.sp.max_modes = 48;
       s.sp.tension_n = pm::string_tension_for_f0(s.sp, 27.5 * std::pow(2.0, i / 30.0));
       s.dk = pm::default_piano_damper(48);
-      s.dk.has_damper = v > 0;
+      s.dk.has_damper = v == 1 || v == 2;
       s.c_full = pm::damper_c_for_t60(s.sp, s.dk.position, s.dk.width_m, s.dk.t60_s);
       s.row = i % 16;
       s.w = pol == 0 ? 1.0 : std::sqrt(0.1);
@@ -181,7 +184,12 @@ void BM_DamperStrings(benchmark::State& state) {
   }
   std::int64_t modes = sc.board.modes();
   for (auto& s : sc.strings) modes += s->bank().modes();
+  const int struck = v == 3 ? static_cast<int>(sc.strings.size()) : 0;
+  std::uint32_t k = 0;
   for (auto _ : state) {
+    // A small force of alternating sign on each hammer port (string i: (1 + i % 7) mN).
+    const double sign = (++k & 1u) != 0 ? 1.0 : -1.0;
+    for (int i = 0; i < struck; ++i) sc.cluster.external_string_effort(i, 0, sign * 1e-3 * (1 + i % 7));
     sc.cluster.step<false>();
     benchmark::DoNotOptimize(sc.board.flow_end(0));
   }
@@ -189,7 +197,7 @@ void BM_DamperStrings(benchmark::State& state) {
   state.counters["modes"] = static_cast<double>(modes);
   state.counters["engaged"] = static_cast<double>(v == 2 ? 460 : 0);
 }
-BENCHMARK(BM_DamperStrings)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_DamperStrings)->Arg(0)->Arg(1)->Arg(2)->Arg(3)->Unit(benchmark::kMicrosecond);
 
 void BM_DamperTypical(benchmark::State& state) {
   pm::DenormalGuard guard;
