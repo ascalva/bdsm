@@ -2363,6 +2363,19 @@ Critical path: A6 → P1 → P3 (after G3) → A4 → A5 → A7 → A8 and A9, w
 before A8. S1 and S2 give identical results, so A4-A7 never wait for the quiet-machine choice
 between them. Cost is measured after P2, P3, P4 and A5, so a shortfall shows early.
 
+**Amended 2026-12-11 (your order: "start the engine now in this order").** The engine comes first:
+P5 (the SIMD layer, double first, with the string kernels written for double) right after A6's
+merge, then P3, which carries its own exactness check until P1's harness lands: every scene T21
+names (contacts, dampers and A6's sub-stepped keys included) at P = 1-8 bit for bit against the
+same build's serial step, under ThreadSanitizer (P1.1a). The rest of P1 moves between the engine
+steps: P1.2-P1.4 (`ReferenceCluster`, S2's order emulated serially, the deterministic
+interleaving executor) all land before A5 runs on the parallel step; P1.5 before P3's cost is
+measured; P1.6 (the double-double reference and the accuracy gate) before the first Level-1
+step. P1.1a is P1's first sub-step to land; P1.1b (the dd type) waits for P1.6. The trade: P3
+is checked against the serial step and TSan, not yet against the frozen reference and the
+interleaving executor, so a rare ordering bug could stay hidden until P1.4 lands, which is
+before the piano runs on the parallel step.
+
 The switch to double that your decision of 2026-12-07 makes (PROGRESS.md open question 23:
 the default build and presets in double, the float configuration kept compiling and tested as
 a non-default option, the benchmark baseline re-measured in double) is not a step of this
