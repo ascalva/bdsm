@@ -17,7 +17,10 @@
 //
 // Memory is struct-of-arrays from an Arena, or storage the caller provides (init(Storage):
 // StringLayout lays many strings' banks out in one contiguous store); the per-sample functions
-// never allocate.
+// never allocate. Each per-mode column is a ModeColumn (mode_column.hpp): every per-mode access
+// outside the mode kernels goes through its strided addressing (ADR-0003 6.3), so a layout that
+// stores its modes in blocks keeps every per-bank function below working; the kernels take the
+// columns' base pointers, which today are contiguous columns in every bank.
 //
 // One-port elements (ADR-0002 5.3, 5.7): an arena bank may also hold a sparse list of
 // synthetic modes, each with weight 1 on one port and 0 on every other (the bridge's high-band
@@ -37,6 +40,7 @@
 
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
+#include "pm/resonators/mode_column.hpp"
 #include "pm/resonators/mode_design.hpp"
 #include "pm/resonators/mode_kernels.hpp"
 #include "pm/rt/arena.hpp"
@@ -88,7 +92,8 @@ class ModalBank {
   /// Storage a caller provides for init(const Storage&, ...) instead of an arena: each mode
   /// span (q ... diss, and w[a] for every port a) holds at least `modes` elements, Y0 at least
   /// ports^2 and each port span at least `ports`. The bank uses the leading elements and never
-  /// touches the rest. StringLayout carves one per string from its contiguous store.
+  /// touches the rest; it views each mode span as a contiguous ModeColumn. StringLayout carves
+  /// one per string from its contiguous store.
   /// `fresh` (nullable): a flag the bank clears whenever its state, coefficients or weights
   /// change through any of its own functions (StringLayout keeps there whether the next free
   /// pass it precomputed still holds).
@@ -135,16 +140,10 @@ class ModalBank {
     }
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
-    q_ = arena.alloc<T>(n);
-    v_ = arena.alloc<T>(n);
-    dv_ = arena.alloc<T>(n);
-    dk_ = arena.alloc<T>(n);
-    cq_ = arena.alloc<T>(n);
-    y0_ = arena.alloc<T>(n);
-    mass_ = arena.alloc<T>(n);
-    stiff_ = arena.alloc<T>(n);
-    diss_ = arena.alloc<T>(n);
-    for (std::size_t i = 0; i < p; ++i) w_[i] = arena.alloc<T>(n);
+    ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    for (ModeColumn<T>* c : columns) *c = ModeColumn<T>(arena.alloc<T>(n));
+    for (std::size_t i = 0; i < p; ++i) w_[i] = ModeColumn<T>(arena.alloc<T>(n));
+    contiguous_ = true;
     Y0_ = arena.alloc<double>(p * p);
     flow_now_ = arena.alloc<double>(p);
     flow_free_ = arena.alloc<double>(p);
@@ -182,16 +181,12 @@ class ModalBank {
       if (r.size() < p) return Status::invalid_argument;
     if (s.Y0.size() < p * p) return Status::invalid_argument;
     set_rate(fs_hz);
-    q_ = s.q.first(n);
-    v_ = s.v.first(n);
-    dv_ = s.dv.first(n);
-    dk_ = s.dk.first(n);
-    cq_ = s.cq.first(n);
-    y0_ = s.y0.first(n);
-    mass_ = s.mass.first(n);
-    stiff_ = s.stiff.first(n);
-    diss_ = s.diss.first(n);
-    for (std::size_t a = 0; a < p; ++a) w_[a] = s.w[a].first(n);
+    ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    for (std::size_t c = 0; c < std::size(columns); ++c) *columns[c] = ModeColumn<T>(mode_spans[c].first(n));
+    for (std::size_t a = 0; a < p; ++a) w_[a] = ModeColumn<T>(s.w[a].first(n));
+    contiguous_ = true;
+    for (const ModeColumn<T>* c : columns) contiguous_ = contiguous_ && c->contiguous();
+    for (std::size_t a = 0; a < p; ++a) contiguous_ = contiguous_ && w_[a].contiguous();
     Y0_ = s.Y0.first(p * p);
     flow_now_ = s.flow_now.first(p);
     flow_free_ = s.flow_free.first(p);
@@ -200,11 +195,10 @@ class ModalBank {
     eff_ = s.eff.first(p);
     quiet_ = s.quiet.first(p);
     // What an arena hands out zeroed.
-    std::span<T>* const modes_used[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
-    for (std::span<T>* m : modes_used)
-      for (T& x : *m) x = T(0);
+    for (ModeColumn<T>* c : columns)
+      for (std::size_t i = 0; i < n; ++i) (*c)[i] = T(0);
     for (std::size_t a = 0; a < p; ++a)
-      for (T& x : w_[a]) x = T(0);
+      for (std::size_t i = 0; i < n; ++i) w_[a][i] = T(0);
     std::span<double>* const doubles_used[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
                                                &ext_, &eff_,      &quiet_};
     for (std::span<double>* r : doubles_used)
@@ -278,9 +272,11 @@ class ModalBank {
     for (std::size_t a = 0; a < P; ++a) {
       for (std::size_t b = a; b < P; ++b) {
         double s = 0.0;
-        for (std::size_t i = 0; i < N; ++i)
-          s = fmadd(static_cast<double>(w_[a][i]) * static_cast<double>(w_[b][i]),
-                    static_cast<double>(y0_[i]), s);
+        with_modes([&](auto m) noexcept {
+          for (std::size_t i = 0; i < N; ++i)
+            s = fmadd(static_cast<double>(m(w_[a], i)) * static_cast<double>(m(w_[b], i)),
+                      static_cast<double>(m(y0_, i)), s);
+        });
         Y0_[a * P + b] = s;
         Y0_[b * P + a] = s;
       }
@@ -557,18 +553,9 @@ class ModalBank {
   /// Stored energy sum m/2 (v^2 + Omega^2 q^2), accumulated in double; the one-port elements'
   /// (element_energy) included, after the modes.
   [[nodiscard]] double energy() const noexcept PM_NONBLOCKING {
-    double e = 0.0;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
-      const auto vi = static_cast<double>(v_[i]);
-      const auto qi = static_cast<double>(q_[i]);
-      e += fmadd(static_cast<double>(mass_[i]) * vi, vi, static_cast<double>(stiff_[i]) * qi * qi);
-    }
-    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
-      const auto vk = static_cast<double>(ev_[k]);
-      const auto qk = static_cast<double>(eq_[k]);
-      e += fmadd(static_cast<double>(emass_[k]) * vk, vk, static_cast<double>(estiff_[k]) * qk * qk);
-    }
-    return 0.5 * e;
+    if (!contiguous_) [[unlikely]]
+      return energy_any();
+    return energy_modes(ContiguousModes{});
   }
 
   // ---------------------------------------------------------------- one-port elements
@@ -622,15 +609,40 @@ class ModalBank {
   [[nodiscard]] double velocity(int n) const noexcept {
     return static_cast<double>(v_[static_cast<std::size_t>(n)]);
   }
+  /// position(n) and velocity(n) read with the access a with_modes loop was given.
+  template <class M>
+  [[nodiscard]] double position(int n, M m) const noexcept PM_NONBLOCKING {
+    return static_cast<double>(m(q_, static_cast<std::size_t>(n)));
+  }
+  template <class M>
+  [[nodiscard]] double velocity(int n, M m) const noexcept PM_NONBLOCKING {
+    return static_cast<double>(m(v_, static_cast<std::size_t>(n)));
+  }
+
+  /// f(ContiguousModes{}) when every mode column is contiguous (every bank today: arena banks
+  /// and StringLayout's strings), else f(AnyModes{}) (mode_column.hpp): a loop over the modes
+  /// written once with the access it is given compiles to plain array indexing on a contiguous
+  /// bank, as it did before the columns could be strided, and stays right on a strided one. Both
+  /// calls are inlined (flatten): a loop left in its lambda out of line, or a lambda handed to an
+  /// out-of-line strided form, makes the captured locals live in memory, which the column stores
+  /// may alias (measured: +5-17% on the idle sub-stepped key's and the board's loops).
+  template <class F>
+  [[gnu::flatten]] PM_ALWAYS_INLINE decltype(auto) with_modes(F&& f) const noexcept PM_NONBLOCKING {
+    if (contiguous_) [[likely]]
+      return f(ContiguousModes{});
+    return f(AnyModes{});
+  }
 
   /// Displacement at port p, sum_n w_pn q_n plus the q of the one-port elements on p,
   /// accumulated in double (the flow's integral: [m] for a point port).
   /// Cluster::sync_boundaries() reads it from host ports.
   [[nodiscard]] double port_displacement(int p) const noexcept PM_NONBLOCKING {
-    const T* w = w_[static_cast<std::size_t>(p)].data();
+    const ModeColumn<T>& w = w_[static_cast<std::size_t>(p)];
     double x = 0.0;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
-      x = fmadd(static_cast<double>(w[i]), static_cast<double>(q_[i]), x);
+    with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i)
+        x = fmadd(static_cast<double>(m(w, i)), static_cast<double>(m(q_, i)), x);
+    });
     for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k)
       if (eport_[k] == p) x += static_cast<double>(eq_[k]);
     return x;
@@ -929,17 +941,55 @@ class ModalBank {
     return au;
   }
 
-  void recompute_flows() noexcept PM_NONBLOCKING {
-    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
-      const double f = static_cast<double>(simd::dot(w_[a].data(), v_.data(), static_cast<std::size_t>(n_)));
-      flow_end_[a] = f;
-      flow_now_[a] = f;
+  // ---- strided columns (with_modes): the loops' AnyModes forms, out of line
+
+  template <class M>
+  PM_ALWAYS_INLINE double energy_modes(M m) const noexcept PM_NONBLOCKING {
+    double e = 0.0;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n_); ++i) {
+      const auto vi = static_cast<double>(m(v_, i));
+      const auto qi = static_cast<double>(m(q_, i));
+      e += fmadd(static_cast<double>(m(mass_, i)) * vi, vi, static_cast<double>(m(stiff_, i)) * qi * qi);
     }
+    for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
+      const auto vk = static_cast<double>(ev_[k]);
+      const auto qk = static_cast<double>(eq_[k]);
+      e += fmadd(static_cast<double>(emass_[k]) * vk, vk, static_cast<double>(estiff_[k]) * qk * qk);
+    }
+    return 0.5 * e;
+  }
+  PM_NOINLINE double energy_any() const noexcept PM_NONBLOCKING { return energy_modes(AnyModes{}); }
+
+  /// recompute_flows on strided columns: column_dot, simd::dot's lanes and bits.
+  PM_NOINLINE void recompute_flows_any() noexcept PM_NONBLOCKING {
+    for (int a = 0; a < p_; ++a) {
+      const auto au = static_cast<std::size_t>(a);
+      const auto f = static_cast<double>(column_dot(w_[au], v_, static_cast<std::size_t>(n_)));
+      flow_end_[au] = f;
+      flow_now_[au] = f;
+    }
+    recompute_element_flows();
+  }
+  void recompute_element_flows() noexcept PM_NONBLOCKING {
     for (std::size_t k = 0; k < static_cast<std::size_t>(ne_); ++k) {
       const auto g = static_cast<std::size_t>(eport_[k]);
       flow_end_[g] += static_cast<double>(ev_[k]);
       flow_now_[g] = flow_end_[g];
     }
+  }
+
+  // The flows sum_n w_an v_n (simd::dot; recompute_flows_any on strided columns).
+  void recompute_flows() noexcept PM_NONBLOCKING {
+    if (!contiguous_) [[unlikely]] {
+      recompute_flows_any();
+      return;
+    }
+    for (std::size_t a = 0; a < static_cast<std::size_t>(p_); ++a) {
+      const double f = static_cast<double>(simd::dot(w_[a].data(), v_.data(), static_cast<std::size_t>(n_)));
+      flow_end_[a] = f;
+      flow_now_[a] = f;
+    }
+    recompute_element_flows();
   }
 
   /// Mark a StringLayout's precomputed free pass for this bank void (Storage::fresh).
@@ -971,7 +1021,7 @@ class ModalBank {
   void finish_init(int modes, int ports) noexcept {
     n_ = modes;  // initialized from here on
     p_ = ports;
-    for (T& m : mass_) m = T(1);
+    for (int i = 0; i < modes; ++i) mass_[static_cast<std::size_t>(i)] = T(1);
     update_quiet_thresholds();
   }
 
@@ -993,9 +1043,10 @@ class ModalBank {
     n_ = 0;
     p_ = 0;
     prepared_ = false;
-    std::span<T>* const mode_arrays[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
-    for (std::span<T>* s : mode_arrays) *s = {};
-    for (std::span<T>& w : w_) w = {};
+    ModeColumn<T>* const mode_arrays[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    for (ModeColumn<T>* s : mode_arrays) *s = {};
+    for (ModeColumn<T>& w : w_) w = {};
+    contiguous_ = true;
     std::span<double>* const port_arrays[] = {&Y0_,  &flow_now_, &flow_free_, &flow_end_,
                                               &ext_, &eff_,      &quiet_};
     for (std::span<double>* s : port_arrays) *s = {};
@@ -1047,8 +1098,9 @@ class ModalBank {
   double fs_ = 48000.0;
   double T_ = 1.0 / 48000.0;
   T half_T_ = T(0.5 / 48000.0);
-  std::span<T> q_, v_, dv_, dk_, cq_, y0_, mass_, stiff_, diss_;
-  std::span<T> w_[kMaxPorts];
+  // Per-mode columns: contiguous in every bank today; a block layout strides them (ModeColumn).
+  ModeColumn<T> q_, v_, dv_, dk_, cq_, y0_, mass_, stiff_, diss_;
+  ModeColumn<T> w_[kMaxPorts];
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
   // one-port elements (ADR-0002 5.3): state, coefficients, drive gain sqrt(c), last drive, port
   int ne_ = 0;
@@ -1075,6 +1127,8 @@ class ModalBank {
   bool asleep_ = false;
   bool sleep_locked_ = false;
   bool active_ = false;  ///< a port effort exceeded its quiet threshold since the last tick
+  /// Every mode column is contiguous (with_modes); set by init. (In the padding after active_.)
+  bool contiguous_ = true;
   double sleep_energy_ = 0.0;
   double hold_s_ = kDefaultHoldS;
   int hold_ticks_ = 75;  ///< set by init from the bank's fs (75 is 50 ms at 48 kHz)
