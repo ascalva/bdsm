@@ -49,7 +49,11 @@
 // +0.0 when an inert slot adds its +0.0. A zero's sign changes no nonzero value in these
 // kernels (they add and multiply), so their values agree; tests/cpp/test_string_layout.cpp
 // compares whole clusters bitwise with flush-to-zero off and up to the sign of zero with it
-// on.
+// on. The same holds with IEEE subnormals from a state that holds a negative zero, which
+// set_state can write: an exactly zero free increment from zeros of opposite signs is -0.0 in
+// the padded chunk, which negates, and +0.0 in the bank's scalar tail, where the compiler folds
+// the negation into the multiply-add (mode_kernels.hpp); the round-trip test there compares
+// such a state's steps up to the sign of zero.
 //
 // Non-finite efforts. In an inert slot 0 * inf and 0 * NaN are NaN: a kernel that applied a
 // non-finite effort over the padded segment would leave NaN in the padding, which no reset of
