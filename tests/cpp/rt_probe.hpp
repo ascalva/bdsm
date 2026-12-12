@@ -156,6 +156,9 @@ class Probe {
   /// the thread, no ASan or TSan runtime touching shadow memory for the first time in a region.
   static bool exact_syscalls() noexcept;
   static bool exact_faults() noexcept;
+  /// True where system calls and faults are counted task-wide over windows (macOS), so another
+  /// thread of the process can land in a window; false where they are counted per thread (Linux).
+  static bool task_wide_counts() noexcept;
 
   struct State;
 

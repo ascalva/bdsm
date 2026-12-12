@@ -556,6 +556,14 @@ bool Probe::exact_faults() noexcept {
 #endif
 }
 
+bool Probe::task_wide_counts() noexcept {
+#if defined(__APPLE__)
+  return true;
+#else
+  return false;
+#endif
+}
+
 std::string Probe::describe(int id) const {
   const ThreadCounts c = counts(id);
   const WindowCounts& w = s_->win;

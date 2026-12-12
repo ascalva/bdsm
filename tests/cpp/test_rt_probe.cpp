@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <sched.h>
 #include <signal.h>
@@ -553,7 +554,19 @@ void check_serial_step(const char* name, int blocks) {
   auto first_scene = std::make_unique<Scene>();
   const SceneRun first = run_scene(*first_scene, blocks);
   auto fresh_scene = std::make_unique<Scene>();
-  const SceneRun fresh = run_scene(*fresh_scene, blocks);
+  SceneRun fresh = run_scene(*fresh_scene, blocks);
+  // macOS counts system calls and faults task-wide (rt_probe.hpp), so another thread of the process
+  // can land in a window, as on a busy CI runner (one call in one of 40 windows of a fresh instance,
+  // none in the first). A call or fault on the audio path recurs in every fresh instance, so there
+  // the check takes the smallest count over up to three fresh instances. The first instance cannot
+  // be repeated: on macOS its count is reported, and Linux's per-thread count judges it exactly.
+  for (int again = 0; Probe::task_wide_counts() && again < 2 && (fresh.syscalls > 0 || fresh.faults > 0);
+       ++again) {
+    auto scene = std::make_unique<Scene>();
+    const SceneRun rerun = run_scene(*scene, blocks);
+    if (rerun.syscalls >= 0 && rerun.syscalls < fresh.syscalls) fresh.syscalls = rerun.syscalls;
+    if (rerun.faults >= 0 && rerun.faults < fresh.faults) fresh.faults = rerun.faults;
+  }
   std::printf(
       "[P1.1a] %s, %d blocks from block one: the first instance in the process %ld system calls, %ld page "
       "faults (pages the process had not used: the step's code and tables; the first in block %ld, -1 for "
@@ -562,13 +575,14 @@ void check_serial_step(const char* name, int blocks) {
       name, blocks, first.syscalls, first.faults, first.first_bad_block, fresh.syscalls, fresh.faults,
       first.thread.allocations, fresh.thread.allocations, first.thread.frees, fresh.thread.frees,
       first.thread.wakes + first.thread.parks, fresh.thread.wakes + fresh.thread.parks);
-  for (const SceneRun* run : {&first, &fresh}) {
+  for (const SceneRun* run : std::initializer_list<const SceneRun*>{&first, &fresh}) {
     INFO(run->text);
     CHECK(run->thread.allocations == 0);
     CHECK(run->thread.frees == 0);
     CHECK(run->thread.wakes == 0);
     CHECK(run->thread.parks == 0);
-    if (Probe::exact_syscalls() && run->syscalls >= 0) CHECK(run->syscalls == 0);
+    const bool judged = !(run == &first && Probe::task_wide_counts());
+    if (Probe::exact_syscalls() && judged && run->syscalls >= 0) CHECK(run->syscalls == 0);
   }
   INFO(fresh.text);
   if (Probe::exact_faults() && fresh.faults >= 0) CHECK(fresh.faults == 0);

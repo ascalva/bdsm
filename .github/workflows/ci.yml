@@ -151,7 +151,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: vm.mmap_rnd_bits (TSan needs 28 or less)
         run: |
-          bits=$(sysctl -n vm.mmap_rnd_bits)
+          bits=$(sudo sysctl -n vm.mmap_rnd_bits)
           echo "vm.mmap_rnd_bits=$bits"
           if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
       - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
