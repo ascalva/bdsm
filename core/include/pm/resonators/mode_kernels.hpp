@@ -590,9 +590,11 @@ inline constexpr int kDotBlockPorts = 8;
 /// block of any size gives every port the same bits (tests/cpp/test_simd.cpp checks them against a
 /// frozen copy of those blocks). A port's four lanes are J = 4 / W vectors of W lanes, W =
 /// simd::chunk_width<T, 4>() (NEON: two doubles or four floats); B ports hold B J partial-sum vectors
-/// (eight ports in double on NEON: sixteen, which stay in registers), and each chunk loads x once for
-/// all B ports. Written with the layer because the compiler's vectorizer had turned the scalar
-/// eight-port block scalar (ADR-0003 6.2: 3x slower); tests/cpp/simd_guard.cpp counts its vectors.
+/// (eight ports in double on NEON: sixteen, which stay in its 32 registers; at x86-64's SSE2 floor,
+/// with 16 registers in all, three of them pass through the stack each chunk, docs/PROGRESS.md, P5b's
+/// question 10), and each chunk loads x once for all B ports. Written with the layer because the
+/// compiler's vectorizer had turned the scalar eight-port block scalar (ADR-0003 6.2: 3x slower);
+/// tests/cpp/simd_guard.cpp counts its vectors.
 /// W: lanes per vector (the backend's by default; 1 is the scalar reference, for the tests).
 template <class T, int B, int W = simd::chunk_width<T, kDotLanes>()>
 PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,

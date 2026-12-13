@@ -366,7 +366,11 @@ and 2).
   rest. Each port keeps its four lanes as before (lane l takes modes l, l + 4, ...; the last N mod 4
   modes on lanes 0, 1, ... in a scalar tail; the tree ((a0 + a1) + (a2 + a3))), so every sum and its
   order is e1d1bd1's; `effort_block_kernel` keeps its blocks of four, since eight would reorder its
-  sums. e1d1bd1's blocks are frozen in `tests/cpp/legacy_dot_block.hpp`.
+  sums. e1d1bd1's blocks are frozen in `tests/cpp/legacy_dot_block.hpp`. A port's four double
+  lanes are two vectors at 128 bits, so an eight-port block holds 16 partial-sum vectors: NEON's 32
+  registers keep them, but at x86-64's SSE2 floor, 16 registers in all, the eight-port double block
+  spills three per 4-mode chunk (question 10); float's, the blocks of one to seven ports and AVX2's
+  do not.
 - **P5a's question 8, the spill** (14b6e60). With the block layout (one block pointer for seven
   column pointers) Apple clang 21 no longer spills in `StringLayout<double>::apply_run<2>`; LLVM
   clang 23 at -O2 still did. `step_pass_vectors` now takes the effort kinds and in double keeps a
@@ -416,7 +420,7 @@ runs under `DenormalGuard`. This entry's runs are in `artifacts/m3/p5b/b4/level0
 | The renders (pmcore Release, under flush-to-zero) | the head's code | 17 records identical: 12 renders (`string_key` A0, C4 and C7 and C4 with T19's typical and dense MIDI files, in double and float; silence with both files) and `piano.json`'s four "cannot render a piano yet" |
 | Apple clang 21 at -O3 (Release: the release preset, pmcore) | the head's code | the same: 459 identical in double and float, 0 in NaN bits alone, the same pass counts |
 | LLVM clang 23.1.7 at -O2 (the rtsan job's compiler) | eb7320f (builder 3; the later commits change tests and the guard only) | 459 identical in double and float, 0 in NaN bits alone |
-| x86-64 at the SSE2 floor (Apple clang 21, `CMAKE_OSX_ARCHITECTURES=x86_64`, tests under Rosetta) | 51fac48 (builder 3) | 459 with every value identical, double and float; one test differs in raw NaN bits (`test_string_layout`'s "a non-finite effort leaves no trace in a layout string's padding", since 9caa24d: which NaN survives an addition follows the operand order the compiler picks, P5a's second finding), Level 0 by 2.1's NaN note |
+| x86-64 at the SSE2 floor (Apple clang 21, `CMAKE_OSX_ARCHITECTURES=x86_64`, tests under Rosetta) | 51fac48 (builder 3); dd2816f (the verification) | 459 with every value identical, double and float; one test differs in raw NaN bits (`test_string_layout`'s "a non-finite effort leaves no trace in a layout string's padding", since 9caa24d: which NaN survives an addition follows the operand order the compiler picks, P5a's second finding), Level 0 by 2.1's NaN note. Scenes built to reach NaNs show far more of it: in the verification's harness (below), 718 of its 1 200 StringLayout scenes with an infinite effort half-way (and 1e300 seven steps on) differ in raw NaN bits alone, at -O2 and at -O3 alike: 577 of 600 in float, 141 of 600 in double, on the per-bank path (366) and the runs (352), with IEEE subnormals and under flush-to-zero. Each is identical with a NaN as one value, and the arm64 builds differ in none of them (GCC 16, not a reference build: 145, in float). Level 0 by the same note |
 | Kernels, directly | the head | blocked against contiguous kernels (`test_simd [blocks]`; the contiguous ones are e1d1bd1's code, held to its frozen kernels by P5a's case), the dot blocks against e1d1bd1's frozen ones (`[dot]`), a run one chunk short with the zero against the full padding (`[padding]`): every bit on Apple clang 21 at -O2 and -O3 and LLVM 23 at -O2, and at clang -O0 (the asan job) |
 | The padding harness (`b3/pad/pad_ab.cpp`, built against each tree) | eb7320f | segments of one to four ports at every mode count mod 8, subnormal products, all four effort kinds, IEEE and flush-to-zero, double and float: the head against e1d1bd1, all 2 433 segment-steps identical on Apple clang 21 at -O3, LLVM 23 at -O2 and x86-64 SSE2 |
 
@@ -504,6 +508,48 @@ time, so nothing needed fixing)
 | universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | pass: ctest 479/479 (arm64), `simd_guard` 432/432 (216 per slice, x86_64 at SSE2 and arm64), all 37 test binaries under Rosetta (`test_simd` at SSE2, `test_simd_avx2` at AVX2 with FMA) |
 | not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit), bench (the measurements above), embedded-m7, fuzz-full, plugins, plugins-rtsan |
 
+**The verification of 2026-12-12** (at dd2816f; `artifacts/m3/p5b/verify-p5b-r1/`, its README: its
+own harness, independent of `scripts/level0`, built unchanged against e1d1bd1 and dd2816f, hashing
+every value an accessor shows after every step, as raw bits and with a NaN as one value: positions,
+velocities, flows, efforts, port displacements, energies, the bank and cluster audits, contacts,
+Y0, the weights, y0, mass, stiffness, the quiet thresholds, the boundary records and the outputs;
+double and float, with IEEE subnormals and under `DenormalGuard`. Its scenes: T4 on new seeds,
+with and without sub-stepped keys; A6 StringKeys at K = 0-8 with damper lifts, ramps and half
+pedal; random StringLayout scenes, segments of one to four ports at every mode count mod 8, runs on
+and off, audited or not, with non-finite efforts, (+0, -0) and subnormal states, `set_state` round
+trips and retunes through the commit hook; direct ModalBank passes, arena banks of one to four
+ports, a layout string's own bank at every tail length 1-41 and the generic path at 5-32 ports; the
+run kernels called directly with lane sums that underflow or flush to -0; the typical scene with
+pedal events; A6 groups of layout strings) confirmed Level 0. Apple clang 21 at -O2: 64 819 scenes,
+at -O3 33 388, LLVM 23 at -O2 33 388, identical in raw bits; x86-64 at the SSE2 floor under
+Rosetta, 23 681 at -O2 and 23 041 at -O3, identical with a NaN as one value (its NaN bits: the x86
+row above). The renders (pmcore Release, under `DenormalGuard`; double and float): 48 `string_key`
+renders, twelve keys with A6's top octave at K = 1-8 and two new MIDI files, 624 audio and
+telemetry digests, and 32 `BridgeKey` runs (the two-axis board's 32-port generic path, the volume
+velocity, the mics, the high band, the FDN), 1 264 digests, all identical. Its mutants were caught:
+plain four-slot padding in 38 scenes (three- and four-port segments under flush-to-zero, zero signs
+only, as the table of left-out forms says) and a layout bank's tail kept scalar in 408 (zero signs
+only). The disassembly agrees with the reasons for leaving those forms out: e1d1bd1's
+`ModalBank::free_loop` vectorizes its tail two-wide with a scalar remainder, as `free_loop_blocked`
+does with the same floating-point instruction counts for one to four ports; with x = +0 and v =
+-0, -(fma(c_q, x, d_k v)) is -0 and fma(-c_q, x, -d_k v) is +0. Every per-bank accessor on layout
+strings, KeyTelemetry and the BridgeKey telemetry match e1d1bd1; the state round trip is exact in
+all 9 600 layout lines of both trees, (+0, -0) states included; T3's records are identical; pmcore
+exposes no ModalBank, CBString, StringLayout or `set_state` (question 5). On arm64 the run kernels'
+inner mode loops (`apply_run<1-4>`, `free_run<3, 4>`, double and float) are vector with no
+vector or floating-point stack access, LLVM 23's spill in `apply_run<2>` is gone, and
+`dot_block_kernel<8>` makes 16 `fmla.2d` per chunk, with no stack access. The benchmarks
+reproduced (7 rounds in double at load 2.6-4.5, 5 in float; `bench/`): BoardBank x0.925,
+BridgeKey/0 x0.944, DamperStrings/0-2 x0.906-0.941, PianoScaleCluster/230/48 and /96 x0.937 and
+x0.942, ModalBank/300/16 x0.918, DamperTypical/2 x0.973; in float ModalBank/300/16 x0.642,
+BoardBank x0.812, BridgeKey/0 x0.875; DamperTypical/0 x1.002 [0.960-1.018] (minima 33.65 to 33.24
+µs; the table's x0.985 lies in that range), StrikeMove/0 x1.213 (question 9), and the small arena
+bank and the damped key of question 8. Its ctest (472/472; float 470/470), pytest (548 passed, 2
+skipped), `simd_guard` (216/216) and asan job (469/469, no report) passed. No defect. Two things
+this entry had not said, now in it: how widely x86's NaN bits differ (the x86 row above), and the
+eight-port double dot block's spill at the SSE2 floor (the dot blocks above and question 10;
+`mode_kernels.hpp`'s comment on the block says it too, a comment only).
+
 **Open questions**
 
 1. **Blocks of the kernels' chunk, not of four modes, for one and two ports.** 6.3's first row
@@ -554,7 +600,7 @@ time, so nothing needed fixing)
    `b3/digest/layout_real_modes.py`), so a change to a hooked call site needs all three, in that
    order. Proposed: fix both in `digests.py`, and move the generators into `scripts/level0`, before
    P3 changes the call sites.
-8. **About 1% on A6's damped sub-stepped key and the small arena banks.** The arena path runs
+8. **About 1-3% on A6's damped sub-stepped key and the small arena banks.** The arena path runs
    e1d1bd1's kernels, with one predictable branch per bank call (contiguous or blocked) and the
    accessors' choice once per loop. `BM_DampedSubsteppedKey/43/2/0` (idle, dampers engaged) is x1.011
    [1.003-1.034] in the focused 10-round A/B (x1.018 [1.006-1.045] in float, 7 rounds), its lift
@@ -562,11 +608,14 @@ time, so nothing needed fixing)
    x1.015 in an 8-round A/B, `BM_ModalBank/48/2` x1.009 [0.996-1.044]; the other sub-stepped keys
    and arena banks are level (x0.99-1.01), and the earlier
    builders' float figures (the typical scene x1.006-1.010, `BoardRadiate/1` x1.013) did not recur
-   (x0.982, x1.001 and x1.003 here). Proposed: accept it; look again if P3's profile of the fast
-   clusters points there.
+   (x0.982, x1.001 and x1.003 here). The verification's 7 rounds (load 2.6-4.5): `BM_ModalBank/48/2`
+   x1.031 [0.959-1.041] (minima 40.7 to 41.1 ns; x1.012 in float), `BM_DampedSubsteppedKey/43/2/0`
+   x1.012 [1.006-1.042]. Proposed: accept it; look again if P3's profile of the fast clusters points
+   there.
 9. **`BM_StrikeMove/0`, a strike point moved through the commit hook, is 20% slower** (the only
    benchmark above `compare.py`'s 15%: +24.9% against the baseline; against e1d1bd1, 8 rounds, 0.227
-   to 0.275 µs per update, x1.204 [1.188-1.218]; `/1`, with contacts, x1.022). Its strings are
+   to 0.275 µs per update, x1.204 [1.188-1.218]; `/1`, with contacts, x1.022; the verification's 7
+   rounds: x1.213 [1.168-1.278] and x1.043 [0.955-1.075]). Its strings are
    StringLayout strings, now on blocks, so the hook's re-prepare takes the strided paths: the Y0
    sums of `ModalBank::prepare()` in `with_modes`' general form, and `recompute_flows()`'s strided
    form, `column_dot` out of line, which reads each mode through the accessor (sampled: `column_dot`
@@ -578,6 +627,28 @@ time, so nothing needed fixing)
    modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors, and two chunks of 4
    make one), the same lanes and order and so Level 0, as its own small step with numbers before and
    after.
+10. **The eight-port double dot block spills at x86-64's SSE2 floor** (the verification's finding;
+    `artifacts/m3/p5b/sse2-dot/`). A port's four double lanes are two SSE2 vectors, so the block's
+    16 partial sums take all 16 XMM registers: Apple clang 21, at -O2 and -O3, passes three of them
+    through the stack each 4-mode chunk (a store and a reload each) and moves others with ten
+    register copies, 71 instructions per chunk of eight ports, where the four-port block takes 31
+    per chunk of four and no stack access. Float's eight-port block, the blocks of one to seven
+    ports and AVX2's (a port's four doubles in one f64x4: eight `vfmadd231pd` per chunk) do not
+    spill; the three-port run loops spill at the SSE2 floor in e1d1bd1 as here. Not measured: this
+    Mac runs x86 code under Rosetta only. llvm-mca (LLVM 23) estimates, per chunk of eight ports:
+    two four-port blocks 16.0 cycles on every core, bound by SSE2's separate multiplies and adds;
+    the eight-port block the same 16.0 on Ice Lake, but 19.0 on cores that allocate four
+    instructions a cycle (Haswell, Broadwell, Skylake to Cascade Lake; llvm-mca's Skylake model
+    assumes six and gives 16.0), where its spills and copies bound it: up to about 19% more time in
+    the double board's flow sums on most Intel Macs (the spills' store forwarding not modelled). At
+    AVX2 the eight-port block estimates 5.0-5.5 cycles against 8.0-10.0 for two four-port blocks. ADR-0003's Q9 (a), approved, makes
+    x86-64-v3 (AVX2 and FMA) the floor of shipped x86 builds, a Level-1 step still to come; until
+    it lands, the universal build's x86 slice is SSE2. Options: (a) eight ports on every backend, as
+    now; (b) the block by the register budget, four ports for double at SSE2 and eight elsewhere,
+    Level 0 by construction (a port's sums are its own whatever the block; `test_simd [dot]` checks
+    B = 1-8 at the backend's width) and arm64's code unchanged; (c) measure on an Intel Mac first.
+    Proposed: (a), since the shipped floor will be AVX2, where the eight-port block fits and is
+    estimated faster; (b) if an SSE2 build is to ship before Q9 (a) lands.
 
 Renders to listen to: none new (bit-identical).
 
