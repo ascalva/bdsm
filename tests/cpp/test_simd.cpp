@@ -1228,13 +1228,16 @@ TEST_CASE("a padded run one inert chunk short, with that chunk's zero, gives the
     check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
     check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
   }
+  // The value sets reach sums of -0 that meet the dropped chunk (the test's own check) where the
+  // multiply-add is fused: unfused (x86-64 without FMA), a product flushed or underflowed to -0 is
+  // added to a lane of +0, which stays +0, so the zero changes nothing there.
   SECTION("flush-to-zero") {
     pm::DenormalGuard guard;
     check_padding<double>(PadValues::specials, false);
     check_padding<float>(PadValues::specials, false);
-    check_padding<double>(PadValues::flushed, true);
-    check_padding<float>(PadValues::flushed, true);
-    check_padding<double>(PadValues::underflow, true);
-    check_padding<float>(PadValues::underflow, true);
+    check_padding<double>(PadValues::flushed, pm::kFastFma<double>);
+    check_padding<float>(PadValues::flushed, pm::kFastFma<float>);
+    check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
+    check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
   }
 }

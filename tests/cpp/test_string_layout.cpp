@@ -516,7 +516,8 @@ namespace {
 
 /// Runs of P-port segments of every mode count modulo 8 whose products are subnormal (zero mode
 /// coefficients, so the state stays put; weights 1/2; velocities -1.5 times the smallest normal), so
-/// that under flush-to-zero every lane sum is -0 unless an inert slot adds +0. The runs' sums are
+/// that under flush-to-zero every lane sum is -0 unless an inert slot adds +0, where the multiply-add
+/// is fused (unfused, the flushed product -0 is added to a lane of +0, which stays +0). The runs' sums are
 /// those of eight-slot padding (StringLayout::kSegmentAlign): a segment with padding ends every
 /// step with end flows of +0, a three- or four-port segment stored one inert chunk short included
 /// (its kernels take that chunk's zero), and one without padding with -0. Each step cycles the
@@ -572,17 +573,19 @@ long check_padding_sums() {
 
 TEST_CASE("segments padded to four slots give the sums of eight-slot padding, under flush-to-zero",
           "[layout][padding]") {
+  // The scene reaches end flows of -0 on the segments without padding where the multiply-add is
+  // fused (the check's own test); with an unfused one (x86-64 without FMA) every sum stays +0.
   SECTION("double") {
-    CHECK(check_padding_sums<double, 1>() > 0);
-    CHECK(check_padding_sums<double, 2>() > 0);
-    CHECK(check_padding_sums<double, 3>() > 0);
-    CHECK(check_padding_sums<double, 4>() > 0);
+    const long n[] = {check_padding_sums<double, 1>(), check_padding_sums<double, 2>(),
+                      check_padding_sums<double, 3>(), check_padding_sums<double, 4>()};
+    if (pm::kFastFma<double>)
+      for (const long k : n) CHECK(k > 0);
   }
   SECTION("float") {
-    CHECK(check_padding_sums<float, 1>() > 0);
-    CHECK(check_padding_sums<float, 2>() > 0);
-    CHECK(check_padding_sums<float, 3>() > 0);
-    CHECK(check_padding_sums<float, 4>() > 0);
+    const long n[] = {check_padding_sums<float, 1>(), check_padding_sums<float, 2>(),
+                      check_padding_sums<float, 3>(), check_padding_sums<float, 4>()};
+    if (pm::kFastFma<float>)
+      for (const long k : n) CHECK(k > 0);
   }
 }
 
