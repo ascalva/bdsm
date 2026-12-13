@@ -1247,3 +1247,61 @@ TEST_CASE("a padded run one inert chunk short gives the full padding's values", 
     check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
   }
 }
+
+namespace {
+
+/// Modes whose free increment is an exact zero, by mode k (case k % 5): 0 at rest, q = v = +0 (the
+/// terms (-c_q)(q + h v) and (-delta) v both -0); 1 q = +0, v = -0 (zero terms of opposite signs, -0
+/// and +0); 2 q = v = -0 (both +0); 3 an exact cancellation (q = -1, v = 1, h = 1/2, c_q = 3,
+/// delta = 3/2: the terms 3/2 and -3/2); 4 an inert or unset mode at rest (c_q = delta = 0, the
+/// negated columns -0: both terms -0). free_modes writes each increment to dv over two whole chunks
+/// and a scalar tail of three, at the backend's width and at width 1, and the legacy kernels,
+/// -fmadd(c_q, q + h v, delta v), on the same modes. The proposed wording of ADR-0003 6.3's third
+/// row (docs/PROGRESS.md, P5b, "Candidate for your approval"): zero terms of opposite signs or an
+/// exact cancellation give +0 in every build, where the legacy vector loops gave -0; a mode at
+/// rest, inert or not, gives -0, as the legacy kernels did in every build.
+template <class T, int P>
+void check_zero_increments() {
+  const auto n = static_cast<std::size_t>(2 * kernels::lanes_for<P>() + 3);
+  std::vector<T> q(n), v(n), ncq(n), ndk(n), cq(n), dk(n), y0(n, T(0)), w(n, T(1));
+  for (std::size_t k = 0; k < n; ++k) {
+    const std::size_t c = k % 5;
+    q[k] = c == 3 ? T(-1) : c == 2 ? T(-0.0) : T(0);
+    v[k] = c == 3 ? T(1) : c == 1 || c == 2 ? T(-0.0) : T(0);
+    cq[k] = c == 4 ? T(0) : T(3);
+    dk[k] = c == 4 ? T(0) : c == 3 ? T(1.5) : T(0.25);
+    ncq[k] = -cq[k];
+    ndk[k] = -dk[k];
+  }
+  const T* wp[4] = {w.data(), w.data(), w.data(), w.data()};
+  const T eff[4] = {};  // unread without efforts, but the legacy kernels load it
+  const T h = T(0.5);
+  std::vector<T> dv(n), dv1(n), dvl(n);
+  double out[P], out1[P], outl[P];
+  kernels::free_modes<T, P, false>(n, dv.data(), q.data(), v.data(), ndk.data(), ncq.data(), y0.data(), wp,
+                                   eff, h, out);
+  kernels::free_modes<T, P, false, true, 1>(n, dv1.data(), q.data(), v.data(), ndk.data(), ncq.data(),
+                                            y0.data(), wp, eff, h, out1);
+  legacy::free_modes<T, P, false>(n, dvl.data(), q.data(), v.data(), dk.data(), cq.data(), y0.data(), wp, eff,
+                                  h, outl);
+  for (std::size_t k = 0; k < n; ++k) {
+    const bool at_rest = k % 5 == 0 || k % 5 == 4;
+    INFO(type_name<T>() << " P=" << P << " mode " << k << " (case " << k % 5 << "): increment " << dv[k]
+                        << ", at width 1 " << dv1[k] << ", legacy " << dvl[k]);
+    CHECK(dv[k] == T(0));
+    CHECK(same(dv[k], dv1[k]));
+    CHECK(std::signbit(dv[k]) == at_rest);
+    if (at_rest) CHECK(std::signbit(dvl[k]));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("the sign of an exactly zero free increment follows its terms on every backend",
+          "[simd][kernels][signs]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  check_zero_increments<double, 1>();
+  check_zero_increments<double, 3>();
+  check_zero_increments<float, 1>();
+  check_zero_increments<float, 3>();
+}
