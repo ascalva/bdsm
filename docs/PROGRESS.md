@@ -311,7 +311,7 @@ least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
 ### P5b: the block layout, its strided accessors, four-slot padding, the board's eight-port dot blocks (ADR-0003 P5, 6.3) — waiting for review
 
-Branch `m3/p5b` from `m3/p5a` at e1d1bd1 (P5a, PR #4 into `milestone/m3`, waiting for review),
+Branch `m3/p5b` from `m3/p5a` at e1d1bd1 (P5a, merged into `milestone/m3` as 190be64, PR #4),
 fourteen commits and this entry: 38bcb68 (the accessors) with c647f23 (their tests), 9caa24d (the
 block layout), 2f0f5c1 (the board's dot blocks), c2de75c (a benchmark of struck strings) and
 14b6e60 (P5a's question 8), eb7320f (four-slot padding); `scripts/level0` for the new call sites
@@ -861,7 +861,7 @@ spread for many. The padding: level (x0.98-1.01). The four-mode blocks: above.
 13. **Four-mode blocks (4d7034c).** Proposed: drop it (a revert) and amend 6.3's first row as
     question 1 proposes, since it is slower and changes no bit.
 
-### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — waiting for review
+### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — merged as 190be64 (PR #4)
 
 Branch `m3/p5a` from `milestone/m3` at aa0e92b (the double baseline), the engine's first step by
 open question 26: 4b1877f (the layer), 4bd70d7 (the string kernels written with it), 12dee48
