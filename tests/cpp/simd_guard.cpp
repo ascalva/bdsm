@@ -320,10 +320,13 @@ int main() {
   // same floating-point instructions: the same explicit vectors, and a tail (one block's modes, on
   // moved base pointers) the compiler vectorized alike (mode_kernels.hpp, "Addressing"; since the
   // negated columns no sign depends on which tail modes run in vectors, "Signs", so this guards the
-  // blocked tail's speed). A one- or two-port tail on blocks can span two blocks and takes each
-  // mode's offset, so it is not twinned. The padded kernels hold only explicit vectors, and their
-  // counts may differ where the compiler unrolls or schedules the two forms apart (clang -O3: two
-  // vector adds in the two-port double step); their minima above guard them.
+  // blocked tail's speed). check_simd_guard.py requires it where the twins' type fuses its
+  // multiply-add (kFastFma<T>: the arm64 builds) and reports a difference elsewhere as a note
+  // (x86-64 at the SSE2 floor under CI's clang 18 and 20 and AppleClang: an instruction or two).
+  // A one- or two-port tail on blocks can span two blocks and takes each mode's offset, so it is
+  // not twinned. The padded kernels hold only explicit vectors, and their counts may differ where
+  // the compiler unrolls or schedules the two forms apart (clang -O3: two vector adds in the
+  // two-port double step); their minima above guard them.
   constexpr const char* kBlocked = "_blkbank_";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
