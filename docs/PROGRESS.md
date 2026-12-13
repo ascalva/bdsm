@@ -662,7 +662,9 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
     Level 0 by construction (a port's sums are its own whatever the block; `test_simd [dot]` checks
     B = 1-8 at the backend's width) and arm64's code unchanged; (c) measure on an Intel Mac first.
     Proposed: (a), since the shipped floor will be AVX2, where the eight-port block fits and is
-    estimated faster; (b) if an SSE2 build is to ship before Q9 (a) lands.
+    estimated faster; (b) if an SSE2 build is to ship before Q9 (a) lands. Since open question 27
+    (2026-12-13) no Mac runs x86-64 code, so the Intel Mac estimate is moot. At the SSE2 floor
+    only Linux builds remain.
 
 Renders to listen to: none new (bit-identical).
 
@@ -6786,11 +6788,30 @@ below.
     parallel step, P1.5 before P3's cost is measured, P1.6 before the first Level-1 step. P1.1b
     (the dd type, built on `m3/p1-1b`, not yet verified) is parked until P1.6. ADR-0003 9.1
     carries the amendment.
-    - **Status:** P5 is built in two halves, both waiting for review: P5a (the SIMD layer and the
-      string kernels written for double) on `m3/p5a`, PR #4 into `milestone/m3`, and P5b (6.3's
-      Level-0 layout and kernel changes, but the negated columns) on `m3/p5b`, from P5a's head.
-      P1.1a merged as 07938b4 (PR #3). P3 is next. The negated columns are their own Level-1 step
-      of signed zeros (P5b's question 4).
+    - **Status:** P5 is built in two halves. P5a (the SIMD layer and the string kernels written
+      for double) merged as 190be64 (PR #4). P5b (6.3's Level-0 layout and kernel changes, but
+      the negated columns) is on `m3/p5b`, PR #5, waiting for review. The negated columns, a
+      Level-1 step of signed zeros (P5b's questions 4 and 11-13), are on `m3/p5b-neg`, PR #6, for
+      your decision. P1.1a merged as 07938b4 (PR #3). P3 is next.
+27. **Intel Macs (decided 2026-12-13).** You: "stop focusing on the intel mac, this work will
+    never run on a non arm mac".
+    - **Decided:** macOS means Apple silicon (arm64) only. CI dropped `build-test (macos-x86_64)`.
+      `build-test (macos-universal)` became `build-test (macos-arm64)`, the release preset on
+      macos-15. The `macos-universal` presets are gone.
+    - `scripts/ci_local.sh`'s `universal` job, a universal build with every test binary run again
+      under Rosetta, became `release`: the release preset with -Werror.
+    - DESIGN.md's build matrix (L649) says so.
+    - x86-64 stays as far as Linux needs it: CI's Linux jobs, the SSE2 and AVX2 backends, and
+      ADR-0003's Q9 for Linux builds. Local verification no longer runs x86-64 code under Rosetta.
+    - Kept as they are, untested on Macs: CMake's handling of a universal build's x86_64 slice
+      (`cmake/PmSimdLevel.cmake`, `tests/cpp/CMakeLists.txt`) and `check_simd_guard.py`'s
+      slices.
+    - Moot for Macs: P5b's question 10 (its Intel Mac estimate). At the SSE2 floor only Linux
+      x86-64 builds remain, where its proposal (a) holds.
+    - Before this, two CI fixes were made for the Intel job: the job without Homebrew's ccache
+      (e1d1bd1, now gone with the job), and P1.1a's probe judging only calls that recur in the
+      same block (829f4f1). The probe fix stays, since task-wide counts are noisy on any macOS
+      runner, as PR #3's arm64 failure showed.
 
 ---
 
