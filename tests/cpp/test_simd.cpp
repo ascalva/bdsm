@@ -714,11 +714,11 @@ TEST_CASE(
 namespace {
 
 /// A Modes' columns as StringLayout stores them: q, v, ndk, ncq, y0 and the P weights of each chunk
-/// of kBlockModes = 4 modes in one block, `stride` elements apart (4 (5 + P) in the layout; more
+/// of the kernels' L modes in one block, `stride` elements apart (L (5 + P) in the layout; more
 /// leaves a gap, filled with a sentinel no kernel may touch), dv and dsp contiguous.
 template <class T, int P>
 struct BlockedModes {
-  static constexpr std::size_t kChunk = kernels::kBlockModes;
+  static constexpr std::size_t kChunk = static_cast<std::size_t>(kernels::lanes_for<P>());
   static constexpr int kColumns = 5 + P;
   std::size_t stride = 0;
   std::vector<T> blocks, dv, dsp;
@@ -853,7 +853,7 @@ void run_fused_blocked(std::size_t n, std::uint64_t seed, bool specials, bool no
 
 template <class T, int P>
 void check_port_count_blocked(bool specials, KernelTally& t, long& touched) {
-  constexpr std::size_t L = kernels::kBlockModes;
+  constexpr std::size_t L = static_cast<std::size_t>(kernels::lanes_for<P>());
   constexpr std::size_t S = L * (5 + P);  // StringLayout's block
   using Fixed = kernels::Blocked<S>;
   // The padded runs: the layout's stride known at compile time, no tail.

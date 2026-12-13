@@ -6,26 +6,28 @@
 //
 // Layout. Each string is a segment of slots [offset, offset + slots): its modes, padded with inert
 // modes (every coefficient, weight and state zero; the negated coefficients -0) up to a whole
-// number of its kernels' chunks, chunk_slots(P) slots (8 for one or two ports, 4 for three or
-// four), so that the fused kernels run over whole lane chunks without a scalar tail; the runs' sums
-// are those of the segment so padded (mode_kernels.hpp, "Padding"). The columns the fused step
-// reads are stored in blocks (ADR-0003 6.3: each 4-mode chunk of a segment as one block, one memory
-// stream): each chunk of L = block_modes(P) = 4 slots of a P-port segment is one block of
-// block_stride(P) = L (5 + P) elements, q[L] v[L] ndk[L] ncq[L] y0[L] w_0[L] ... w_{P-1}[L] (the
-// Column order; ndk = -delta and ncq = -c_q, the negated columns ModalBank stores,
+// number of its kernels' chunks, block_modes(P) slots (8 for one or two ports, 4 for three or four:
+// ADR-0003 6.3), so that the fused kernels run over whole lane chunks without a scalar tail; the
+// runs' sums are those of the segment so padded (mode_kernels.hpp, "Padding"). The columns the fused
+// step reads are stored in blocks (ADR-0003 6.3, its first row as amended on 2026-12-13: each
+// kernel chunk of a segment as one block, one memory stream): each chunk of L = block_modes(P)
+// slots of a P-port segment (the fused kernels' chunk: 8 for one or two ports, 4 for three or four)
+// is one block of block_stride(P) = L (5 + P) elements, q[L] v[L] ndk[L] ncq[L] y0[L] w_0[L] ...
+// w_{P-1}[L] (the Column order; ndk = -delta and ncq = -c_q, the negated columns ModalBank stores,
 // mode_kernels.hpp's "Signs"), the segment's blocks consecutive from its first, which starts on a
 // 64-byte boundary (Arena::kAlign; every column chunk is then aligned to its size, and no vector of
-// a chunk crosses a cache line). A three- or four-port kernel chunk is one block, a one- or
-// two-port chunk two (mode_kernels.hpp, "Addressing"). dv, mass, stiff and diss, which the fused
-// step does not read, are contiguous columns at slots [offset, offset + slots). Per segment, the
-// port quantities (flows, efforts, quiet thresholds) sit in rows of stride ports(), Y0 in a block
-// of ports()^2, the interior arrays (psi, G, ftilde) in rows of stride max(ports() - 1, 1), and the
-// boundary and dashpot records (CBBoundary, CBDashpot) in arrays indexed by segment. A string
-// carved here (CBString::init(StringLayout&, ...)) is a view of this storage: its ModalBank
-// addresses its modes through ModeColumns with the segment's block stride (mode_column.hpp:
-// ADR-0003 6.3's strided per-string accessors), and its kernels with Blocked addressing
-// (mode_kernels.hpp), so the bank and its CBString work exactly as an arena string's, and every
-// per-bank API, the per-bank Cluster path included, still applies to it.
+// a chunk crosses a cache line). A block is a kernel chunk so that a bank's scalar tail (its last
+// modes, fewer than L) lies in one block and runs the contiguous tail's loop (mode_kernels.hpp,
+// "Addressing"). dv, mass, stiff and diss, which the fused step does not read,
+// are contiguous columns at slots [offset, offset + slots). Per segment, the port quantities
+// (flows, efforts, quiet thresholds) sit in rows of stride ports(), Y0 in a block of ports()^2, the
+// interior arrays (psi, G, ftilde) in rows of stride max(ports() - 1, 1), and the boundary and
+// dashpot records (CBBoundary, CBDashpot) in arrays indexed by segment. A string carved here
+// (CBString::init(StringLayout&, ...)) is a view of this storage: its ModalBank addresses its modes
+// through ModeColumns with the segment's block stride (mode_column.hpp: ADR-0003 6.3's strided
+// per-string accessors), and its kernels with Blocked addressing (mode_kernels.hpp), so the bank
+// and its CBString work exactly as an arena string's, and every per-bank API, the per-bank Cluster
+// path included, still applies to it.
 //
 // Run kernels. free_run and apply_run advance `count` consecutive segments that all have P
 // ports, one segment after another with no per-bank call: per segment the port rows, the mode
@@ -115,7 +117,7 @@ template <class T>
 class StringLayout {
  public:
   /// The widest chunk of the fused kernels (8 slots, for one or two ports; 4 above). A segment is
-  /// stored padded to its kernels' chunk, chunk_slots(P) slots, at most this many, so every segment
+  /// stored padded to its kernels' chunk, block_modes(P) slots, at most this many, so every segment
   /// starts at a multiple of four and has at most kSegmentAlign - 1 inert slots.
   static constexpr int kSegmentAlign = kernels::lanes_for<1>();
   /// Ports per string at most: three interior ports and beta, the fused kernels' range.
@@ -134,13 +136,8 @@ class StringLayout {
   enum Column : int { kQ = 0, kV, kNdk, kNcq, kY0, kW0 };
   /// Columns per block of a segment with `ports` ports.
   static constexpr int block_columns(int ports) noexcept { return kW0 + ports; }
-  /// Slots a segment with `ports` ports is padded to a multiple of: its fused kernels' chunk, 8 for
-  /// one or two ports and 4 for three or four (kernels::lanes_for).
-  static constexpr int chunk_slots(int ports) noexcept {
-    return ports <= 2 ? kernels::lanes_for<2>() : kernels::lanes_for<3>();
-  }
-  /// Modes per block of a segment with `ports` ports: four (ModalBank::block_modes), a three- or
-  /// four-port chunk; a one- or two-port chunk is two blocks.
+  /// Modes per block of a segment with `ports` ports: the fused kernels' chunk, 8 for one or two
+  /// ports and 4 for three or four (ModalBank::block_modes).
   static constexpr std::size_t block_modes(int ports) noexcept { return ModalBank<T>::block_modes(ports); }
   /// Elements per block of a segment with `ports` ports: the stride of its block columns.
   static constexpr std::size_t block_stride(int ports) noexcept {
@@ -229,7 +226,7 @@ class StringLayout {
   }
 
   /// Segment g's first slot (a multiple of four), its padded slot count (a multiple of
-  /// chunk_slots(ports), at least its modes and fewer than its modes plus chunk_slots(ports)), its
+  /// block_modes(ports), at least its modes and fewer than its modes plus block_modes(ports)), its
   /// modes and its ports.
   [[nodiscard]] int segment_offset(int g) const noexcept { return offset_[static_cast<std::size_t>(g)]; }
   [[nodiscard]] int segment_slots(int g) const noexcept {
@@ -599,7 +596,7 @@ class StringLayout {
         modes > cap_.modes - modes_used_)
       return -1;
     const auto g = static_cast<std::size_t>(n_seg_);
-    const int chunk = chunk_slots(ports);
+    const int chunk = static_cast<int>(block_modes(ports));
     const int padded = (modes + chunk - 1) / chunk * chunk;
     // The blocks: within the store by hot_capacity's count (a check that cannot fail).
     const std::size_t first = (hot_used_ + kBlockAlign - 1) / kBlockAlign * kBlockAlign;

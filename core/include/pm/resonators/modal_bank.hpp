@@ -99,12 +99,10 @@ class ModalBank {
   /// Ports a bank whose columns are stored in blocks takes at most (Storage::block_stride): the
   /// fused kernels' range (mode_kernels.hpp); the generic path past it reads contiguous columns.
   static constexpr int kMaxBlockPorts = 4;
-  /// Modes per block of a bank with `ports` ports (1 to kMaxBlockPorts) in blocks: four
-  /// (kernels::kBlockModes, ADR-0003 6.3), the three- and four-port kernels' chunk; a one- or
-  /// two-port chunk of eight modes is two blocks (mode_kernels.hpp, "Addressing").
-  static constexpr std::size_t block_modes([[maybe_unused]] int ports) noexcept {
-    return kernels::kBlockModes;
-  }
+  /// Modes per block of a bank with `ports` ports (1 to kMaxBlockPorts) in blocks: the fused
+  /// kernels' chunk (kernels::lanes_for), so that a block is a chunk and the kernels' scalar tail
+  /// lies in one block.
+  static constexpr std::size_t block_modes(int ports) noexcept { return ports <= 2 ? 8 : 4; }
 
   /// Storage a caller provides for init(const Storage&, ...) instead of an arena. With
   /// block_stride 0 (the default) every mode span is contiguous. Otherwise the block columns q, v,
