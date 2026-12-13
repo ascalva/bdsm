@@ -27,8 +27,10 @@
 // need too), and sanitizer runtimes map shadow memory on first use, so their page faults and
 // TSan's system calls in a region are their own: exact_syscalls() and exact_faults() say which
 // builds count only the code under test.
+#include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -79,6 +81,12 @@ struct WindowCounts {
   long first_bad_block = -1;
   long baseline_syscalls = 0;  ///< the reads' own trap: one mach call on macOS 27
   long baseline_faults = 0;
+  /// The blocks whose window had a system call (call_blocks) or a fault (fault_blocks) beyond the
+  /// baseline: bit b % 64 of word b / 64, for blocks 0 to 255. Task-wide counts can take another
+  /// thread's call in any window; a call on the measured path recurs in the same block of every
+  /// instance of the same scene, so a test compares these sets across instances.
+  std::array<std::uint64_t, 4> call_blocks{};
+  std::array<std::uint64_t, 4> fault_blocks{};
 };
 
 class Probe {

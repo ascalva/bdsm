@@ -508,6 +508,20 @@ time, so nothing needed fixing)
 | universal (arm64 + x86_64, Release, -Werror; every test binary again under Rosetta) | pass: ctest 479/479 (arm64), `simd_guard` 432/432 (216 per slice, x86_64 at SSE2 and arm64), all 37 test binaries under Rosetta (`test_simd` at SSE2, `test_simd_avx2` at AVX2 with FMA) |
 | not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit), bench (the measurements above), embedded-m7, fuzz-full, plugins, plugins-rtsan |
 
+**GitHub CI** (PR #5, 2026-12-13). Two test fixes, no engine change:
+
+- `simd_guard`'s twins (2b14441). Every x86-64 build at the SSE2 floor failed them by an
+  instruction or two: clang 18 and 20, and CI's AppleClang. The twins are now required only where
+  the twins' type fuses its multiply-add. Only there can a compiler fold the increment's negation
+  and make a zero's sign depend on its vectorization; elsewhere a difference is a note.
+- P1.1a's macOS probe check. The wired key took one system call in each of three fresh instances
+  on GitHub's Intel macOS runner, on code that had passed there the run before. macOS counts
+  task-wide, and the probe's main thread joins the participant while it runs.
+  - The check now judges a call or fault only if it recurs in the same block of every fresh
+    instance; the probe records each window's block.
+  - Checked locally: an in-process thread making a system call every 37 ms is not judged, and a
+    call planted at block 7 of every instance fails.
+
 **The verification of 2026-12-12** (at dd2816f; `artifacts/m3/p5b/verify-p5b-r1/`, its README: its
 own harness, independent of `scripts/level0`, built unchanged against e1d1bd1 and dd2816f, hashing
 every value an accessor shows after every step, as raw bits and with a NaN as one value: positions,
