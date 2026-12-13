@@ -70,7 +70,7 @@
    }
 --- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
 +++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 23:45:32
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,132 @@
 +#pragma once
 +// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
 +// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments: their
@@ -130,7 +130,11 @@
 +    }
 +    word(h, x != x ? 0x7ff8000000000000ull : bits);
 +    word(raw, bits);
-+    word(zero, x != x ? 0x7ff8000000000000ull : x == 0 ? 0 : bits);
++    // A zero told by its bits, read back through a volatile so that the compiler cannot turn the
++    // test into x == 0, which under flush-to-zero holds for a subnormal too.
++    volatile std::uint64_t vbits = bits;
++    const std::uint64_t magnitude = vbits << (sizeof(T) == 8 ? 1 : 33);
++    word(zero, x != x ? 0x7ff8000000000000ull : magnitude == 0 ? 0 : bits);
 +  }
 +}
 +
