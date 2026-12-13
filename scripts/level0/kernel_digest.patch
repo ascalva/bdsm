@@ -1,0 +1,156 @@
+diff -ruN a/core/include/pm/resonators/modal_bank.hpp b/core/include/pm/resonators/modal_bank.hpp
+--- a/core/include/pm/resonators/modal_bank.hpp	2026-12-11 21:47:53
++++ b/core/include/pm/resonators/modal_bank.hpp	2026-12-11 21:48:15
+@@ -40,6 +40,7 @@
+ #include "pm/resonators/mode_design.hpp"
+ #include "pm/resonators/mode_kernels.hpp"
+ #include "pm/rt/arena.hpp"
++#include "pm/rt/kernel_digest.hpp"
+ #include "pm/simd/simd.hpp"
+ 
+ namespace pm {
+@@ -687,6 +688,8 @@
+                                     dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out);
+     for (int a = 0; a < P; ++a)
+       flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
++    PM_KERNEL_DIGEST_FOLD(3, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++                          flow_free_.data(), P, out, P, nullptr, 0);
+   }
+ 
+   template <int P, bool HasE, bool Audit>
+@@ -707,6 +710,8 @@
+       kernels::apply_modes<T, P, HasE, false>(n, q_.data(), v_.data(), dv_.data(), y0_.data(), diss_.data(),
+                                               wp, e, half_T_, out);
+     for (int a = 0; a < P; ++a) flow_end_[static_cast<std::size_t>(a)] = out[a];
++    PM_KERNEL_DIGEST_FOLD(4, std::size_t{0}, static_cast<std::size_t>(n_), q_.data(), v_.data(), dv_.data(),
++                          flow_end_.data(), P, &diss, 1, nullptr, 0);
+     return diss;
+   }
+ 
+diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/resonators/string_layout.hpp
+--- a/core/include/pm/resonators/string_layout.hpp	2026-12-11 21:47:53
++++ b/core/include/pm/resonators/string_layout.hpp	2026-12-11 21:48:15
+@@ -88,6 +88,7 @@
+ #include "pm/resonators/modal_bank.hpp"
+ #include "pm/resonators/mode_kernels.hpp"
+ #include "pm/rt/arena.hpp"
++#include "pm/rt/kernel_digest.hpp"
+ 
+ namespace pm {
+ 
+@@ -310,6 +311,8 @@
+           free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
+         for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
+       }
++      PM_KERNEL_DIGEST_FOLD(1, static_cast<std::size_t>(offset_[g]), static_cast<std::size_t>(offset_[g + 1]),
++                            q_.data(), v_.data(), dv_.data(), ff, P, fn, P, nullptr, 0);
+       CBString<T>::hybrid_terms(bd_[g], PI, psi_.data() + g * iw, ex, ff, fn, ftilde_.data() + g * iw);
+       if constexpr (Dash) {
+         const int d = dash_of(i);
+@@ -442,6 +445,8 @@
+         }
+         fresh_[g] = 1;
+       }
++      PM_KERNEL_DIGEST_FOLD(2, static_cast<std::size_t>(offset_[g]), static_cast<std::size_t>(offset_[g + 1]),
++                            q_.data(), v_.data(), dv_.data(), fe, P, next_free_.data() + g * pw, P, ef, P);
+     }
+   }
+ 
+diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
+--- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
++++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-11 21:54:24
+@@ -0,0 +1,94 @@
++#pragma once
++// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
++// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments,
++// ModalBank's fused passes; FNV-1a over their bits, then a finalizer), the process adds the
++// passes' hashes (mod 2^64, so the digest does not depend on the order of the passes, which Catch2
++// shuffles across the test cases of one process), and writes "<passes> <sum> <raw sum>" to the
++// file PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
++// arithmetic give the same digest for every test. The sum counts a NaN as one value whatever its
++// sign and payload; the raw sum hashes every bit, a NaN's sign and payload included (no source
++// form pins them: simd.hpp's "Bits"), so digests.py can tell a difference in NaN bits alone from
++// any other. Signed zeros count as different in both. Without PM_KERNEL_DIGEST the macro is empty
++// and this header adds nothing.
++
++#if defined(PM_KERNEL_DIGEST)
++
++#include <bit>
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++
++#include "pm/config.hpp"
++
++namespace pm::kernel_digest {
++
++inline std::uint64_t g_sum = 0;
++inline std::uint64_t g_raw = 0;
++inline std::uint64_t g_passes = 0;
++
++inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; }
++
++/// Hashes the values into h with every NaN as one value, and into raw with every bit.
++template <class T>
++inline void values(std::uint64_t& h, std::uint64_t& raw, const T* p, std::size_t n) noexcept PM_NONBLOCKING {
++  if (p == nullptr) return;
++  for (std::size_t i = 0; i < n; ++i) {
++    const T x = p[i];
++    std::uint64_t bits = 0;
++    if constexpr (sizeof(T) == 8) {
++      bits = std::bit_cast<std::uint64_t>(x);
++    } else {
++      bits = std::bit_cast<std::uint32_t>(x);
++    }
++    word(h, x != x ? 0x7ff8000000000000ull : bits);
++    word(raw, bits);
++  }
++}
++
++/// splitmix64's finalizer, so that sums of nearby hashes stay apart.
++inline std::uint64_t finalize(std::uint64_t h) noexcept PM_NONBLOCKING {
++  h ^= h >> 31;
++  h *= 0xbf58476d1ce4e5b9ull;
++  h ^= h >> 27;
++  return h;
++}
++
++template <class T>
++inline void fold(int site, std::size_t first, std::size_t last, const T* q, const T* v, const T* dv,
++                 const double* r1, int n1, const double* r2, int n2, const double* r3,
++                 int n3) noexcept PM_NONBLOCKING {
++  std::uint64_t h = 0xcbf29ce484222325ull;
++  word(h, static_cast<std::uint64_t>(site));
++  word(h, static_cast<std::uint64_t>(last - first));
++  std::uint64_t raw = h;
++  values(h, raw, q + first, last - first);
++  values(h, raw, v + first, last - first);
++  values(h, raw, dv + first, last - first);
++  values(h, raw, r1, static_cast<std::size_t>(n1));
++  values(h, raw, r2, static_cast<std::size_t>(n2));
++  values(h, raw, r3, static_cast<std::size_t>(n3));
++  g_sum += finalize(h);
++  g_raw += finalize(raw);
++  ++g_passes;
++}
++
++struct Writer {
++  ~Writer() {
++    const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
++    if (path == nullptr) return;
++    if (std::FILE* f = std::fopen(path, "w")) {
++      std::fprintf(f, "%llu %016llx %016llx\n", static_cast<unsigned long long>(g_passes),
++                   static_cast<unsigned long long>(g_sum), static_cast<unsigned long long>(g_raw));
++      std::fclose(f);
++    }
++  }
++};
++inline Writer g_writer;
++
++}  // namespace pm::kernel_digest
++
++#define PM_KERNEL_DIGEST_FOLD(...) ::pm::kernel_digest::fold(__VA_ARGS__)
++#else
++#define PM_KERNEL_DIGEST_FOLD(...) ((void)0)
++#endif
