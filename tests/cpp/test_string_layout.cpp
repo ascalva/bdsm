@@ -524,11 +524,11 @@ namespace {
 /// coefficients, so the state stays put; weights 1/2; velocities -1.5 times the smallest normal), so
 /// that under flush-to-zero every lane sum is -0 unless an inert slot adds +0, where the multiply-add
 /// is fused (unfused, the flushed product -0 is added to a lane of +0, which stays +0). The runs' sums are
-/// those of eight-slot padding (StringLayout::kSegmentAlign): a segment with padding ends every
-/// step with end flows of +0, a three- or four-port segment stored one inert chunk short included
-/// (its kernels take that chunk's zero), and one without padding with -0. Each step cycles the
-/// effort kinds, so the fused step's four variants (one to three ports) or the four-port apply's
-/// two run. Returns the end flows of -0 seen on segments without padding.
+/// those of the segment padded to its kernels' chunk (four slots for three or four ports, eight for
+/// one or two): a segment with padding ends every step with end flows of +0, and one without
+/// padding with -0. Each step cycles the effort kinds, so the fused step's four variants (one to
+/// three ports) or the four-port apply's two run. Returns the end flows of -0 seen on segments
+/// without padding.
 template <class T, int P>
 long check_padding_sums() {
   const int counts[] = {1, 3, 4, 5, 8, 9, 11, 12, 13, 16, 20, 23, 24, 28, 36, 44, 48};
@@ -560,7 +560,7 @@ long check_padding_sums() {
     layout.template apply_run<P, false>(
         0, K, P > 1 ? eff.data() : nullptr, 4, [](int) noexcept { return 0.0; }, nullptr);
     for (int g = 0; g < K; ++g) {
-      const bool padded = counts[g] % pm::StringLayout<T>::kSegmentAlign != 0;
+      const bool padded = layout.segment_slots(g) != counts[g];
       INFO(P << " ports, " << counts[g] << " modes (" << layout.segment_slots(g) << " slots), step " << step);
       for (int a = 0; a < P; ++a) {
         const double f = strings[static_cast<std::size_t>(g)]->bank().flow_end(a);
@@ -577,8 +577,7 @@ long check_padding_sums() {
 
 }  // namespace
 
-TEST_CASE("segments padded to four slots give the sums of eight-slot padding, under flush-to-zero",
-          "[layout][padding]") {
+TEST_CASE("a segment's padding turns its flushed end flows +0, under flush-to-zero", "[layout][padding]") {
   // The scene reaches end flows of -0 on the segments without padding where the multiply-add is
   // fused (the check's own test); with an unfused one (x86-64 without FMA) every sum stays +0.
   SECTION("double") {

@@ -7,10 +7,8 @@
 // Layout. Each string is a segment of slots [offset, offset + slots): its modes, padded with inert
 // modes (every coefficient, weight and state zero; the negated coefficients -0) up to a whole
 // number of its kernels' chunks, block_modes(P) slots (8 for one or two ports, 4 for three or four:
-// ADR-0003 6.3), so that the fused kernels run over whole lane chunks without a scalar tail. The
-// runs' sums are those of the segment padded to a multiple of kSegmentAlign = 8 slots: where a
-// three- or four-port segment's slots are an odd multiple of four, the kernels take the missing
-// inert chunk's exact zeros (mode_kernels.hpp, "Padding"; inert_chunk_zero). The columns the fused
+// ADR-0003 6.3), so that the fused kernels run over whole lane chunks without a scalar tail; the
+// runs' sums are those of the segment so padded (mode_kernels.hpp, "Padding"). The columns the fused
 // step reads are stored in blocks (ADR-0003 6.3: one memory stream): each chunk of L =
 // block_modes(P) slots of a P-port segment (the fused kernels' chunk: 8 for one or two ports, 4 for
 // three or four) is one block of block_stride(P) = L (5 + P) elements, q[L] v[L] ndk[L] ncq[L]
@@ -109,11 +107,9 @@ namespace pm {
 template <class T>
 class StringLayout {
  public:
-  /// The padding the runs' sums are those of: a segment's modes and inert slots up to a multiple of
-  /// this, the widest lane count of the fused kernels (8 for one or two ports, 4 above). A segment
-  /// is stored padded to its kernels' chunk, block_modes(P) slots, so every segment starts at a
-  /// multiple of four, and a three- or four-port segment whose slots are an odd multiple of four
-  /// holds one inert chunk fewer than this padding (inert_chunk_zero).
+  /// The widest chunk of the fused kernels (8 slots, for one or two ports; 4 above). A segment is
+  /// stored padded to its kernels' chunk, block_modes(P) slots, at most this many, so every segment
+  /// starts at a multiple of four and has at most kSegmentAlign - 1 inert slots.
   static constexpr int kSegmentAlign = kernels::lanes_for<1>();
   /// Ports per string at most: three interior ports and beta, the fused kernels' range.
   /// Strings with more interior ports use arena storage and the per-bank path.
@@ -345,10 +341,9 @@ class StringLayout {
               n, dv_.data() + off, b + column_at(P, kQ), b + column_at(P, kV), b + column_at(P, kNdk),
               b + column_at(P, kNcq), b + column_at(P, kY0), wp, e, h_[g], out, Blocks<P>{});
         else if (finite_efforts<P>(e)) [[likely]]
-          kernels::free_modes<T, P, true, false>(n, dv_.data() + off, b + column_at(P, kQ),
-                                                 b + column_at(P, kV), b + column_at(P, kNdk),
-                                                 b + column_at(P, kNcq), b + column_at(P, kY0), wp, e, h_[g],
-                                                 out, Blocks<P>{}, inert_chunk_zero<P>(g));
+          kernels::free_modes<T, P, true, false>(
+              n, dv_.data() + off, b + column_at(P, kQ), b + column_at(P, kV), b + column_at(P, kNdk),
+              b + column_at(P, kNcq), b + column_at(P, kY0), wp, e, h_[g], out, Blocks<P>{});
         else
           free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
@@ -445,13 +440,13 @@ class StringLayout {
         const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
         double out[P];
         if (!has_e)
-          kernels::apply_modes<T, P, false, false, false>(
-              n, b + column_at(P, kQ), b + column_at(P, kV), dv_.data() + off, b + column_at(P, kY0),
-              diss_.data() + off, wp, e, h_[g], out, Blocks<P>{}, inert_chunk_zero<P>(g));
+          kernels::apply_modes<T, P, false, false, false>(n, b + column_at(P, kQ), b + column_at(P, kV),
+                                                          dv_.data() + off, b + column_at(P, kY0),
+                                                          diss_.data() + off, wp, e, h_[g], out, Blocks<P>{});
         else if (finite_efforts<P>(e)) [[likely]]
-          kernels::apply_modes<T, P, true, false, false>(
-              n, b + column_at(P, kQ), b + column_at(P, kV), dv_.data() + off, b + column_at(P, kY0),
-              diss_.data() + off, wp, e, h_[g], out, Blocks<P>{}, inert_chunk_zero<P>(g));
+          kernels::apply_modes<T, P, true, false, false>(n, b + column_at(P, kQ), b + column_at(P, kV),
+                                                         dv_.data() + off, b + column_at(P, kY0),
+                                                         diss_.data() + off, wp, e, h_[g], out, Blocks<P>{});
         else
           apply_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) fe[a] = out[a];
@@ -478,21 +473,20 @@ class StringLayout {
         if (!finite_efforts<P>(x) || !finite_efforts<P>(e)) [[unlikely]] {
           step_own_modes<P>(g, has_x, has_e, wp, x, e, fe, pre);  // the bank's form, as in free_run
         } else {
-          const T z = inert_chunk_zero<P>(g);
           if (has_x) {
             if (has_e)
               kernels::step_modes<T, P, true, true, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
-                                                           pre, blocks, z);
+                                                           pre, blocks);
             else
               kernels::step_modes<T, P, true, false, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
-                                                            pre, blocks, z);
+                                                            pre, blocks);
           } else {
             if (has_e)
               kernels::step_modes<T, P, false, true, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
-                                                            pre, blocks, z);
+                                                            pre, blocks);
             else
               kernels::step_modes<T, P, false, false, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
-                                                             pre, blocks, z);
+                                                             pre, blocks);
           }
         }
         fresh_[g] = 1;
@@ -537,18 +531,6 @@ class StringLayout {
   }
   /// Segment g's first block.
   [[nodiscard]] T* block(std::size_t g) const noexcept { return hot_.data() + hot_off_[g]; }
-
-  /// The zero the padded kernels add to every lane of the sums an inert chunk's +0 products reach
-  /// (mode_kernels.hpp, "Padding"): +0 where segment g's slots are an odd multiple of four (a three-
-  /// or four-port segment stored one inert chunk short of kSegmentAlign's padding), else -0, which
-  /// changes nothing (a constant for one or two ports, whose chunk is kSegmentAlign slots).
-  template <int P>
-  [[nodiscard]] T inert_chunk_zero(std::size_t g) const noexcept {
-    if constexpr (block_modes(P) == static_cast<std::size_t>(kSegmentAlign))
-      return -T(0);
-    else
-      return (offset_[g + 1] - offset_[g]) % kSegmentAlign != 0 ? T(0) : -T(0);
-  }
 
   /// Slots the capacity needs at most: every segment padded by up to kSegmentAlign - 1. In
   /// 64 bits; capacity_fits keeps it within int.
