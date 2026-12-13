@@ -413,9 +413,11 @@ the solver-port efforts, the contact forces) is bit-identical, signed zeros incl
 number of participants (1 included), any assignment of work to them (including one that
 changes at every control tick), any block size and any timing, and equal to today's serial
 step (`Cluster::step<false>`, with A6 once merged) on the same platform (2.6). S1, S2, the
-active lists of 4.4, the sub-stepping passes of 4.6 and the SIMD changes of 6.3 are Level 0;
-S3 (4.3), the bordered step (4.5) and the resync of Q11 are Level 1, and the multi-sample
-forms of 4.10 are worse. The thread count never selects an arithmetic path.
+active lists of 4.4, the sub-stepping passes of 4.6 and the SIMD changes of 6.3 are Level 0,
+but for the negated columns and four-slot padding, which are bit-identical up to the sign of
+zero (Level 1, approved on 2026-12-13: 6.3); S3 (4.3), the bordered step (4.5) and the resync
+of Q11 are Level 1, and the multi-sample forms of 4.10 are worse. The thread count never
+selects an arithmetic path.
 
 Today's step stays in the test binaries as a frozen reference (`ReferenceCluster`) until A8,
 so the claim stays checkable after P3 replaces the step (7.3). Skipped work must write the
@@ -2017,18 +2019,29 @@ against ×2.06-2.10 as a plain recompile (6.1, section 3). The float types stay,
 rules, for the float configuration kept compiling and tested as a non-default option, and for
 any target that keeps float (the embedded build's precision is a per-target choice, 2.1).
 
-### 6.3 Bit-identical changes (Level 0)
+### 6.3 Bit-identical changes (Level 0; the negated columns and four-slot padding up to the sign of zero)
 
 Kernel-only measurements at load 4-23 (`simd/results/`), on the float kernels; in-place gains,
 in double (6.2), are measured when each is built:
 
 | Change | Measured | Status |
 | --- | --- | --- |
-| The layout stores each 4-mode chunk of a segment as one block (one memory stream) | full piano kernel 12.52 / 13.12 to 10.35 / 10.83 µs (−17%); three-port strings alone in L1 1.224 to 1.105 µs | bit-identical (`across_bench`, `aosoa_bench`) |
-| Pad three-port runs to 4 slots instead of 8 | −2.7% of slots | counted, not run |
-| Store the negated columns $-d_k$, $-c_q$ | −2.5% to −5% | bit-identical |
+| The layout stores each kernel chunk of a segment (4 or 8 modes) as one block (one memory stream) | full piano kernel 12.52 / 13.12 to 10.35 / 10.83 µs (−17%); three-port strings alone in L1 1.224 to 1.105 µs | bit-identical (`across_bench`, `aosoa_bench`; P5b's digests); 4-mode blocks for one and two ports measured x1.02-1.06 slower (P5b's candidate) |
+| Pad each segment to its kernels' chunk, four-port segments included: three and four ports to 4 slots instead of 8 | −2.7% of slots; in place, in double, about −1% on three-port strings, and level without the inert chunk's zero (P5b) | bit-identical up to the sign of zero: a lane sum of $-0$ keeps its sign where eight-slot padding's inert chunk made it $+0$ (Level 1, approved on 2026-12-13) |
+| Store the negated columns $-d_k$, $-c_q$ | −2.5% to −5%; in place, in double, x0.95-1.01 (P5b) | bit-identical up to the sign of zero: an exactly zero free increment whose two terms are zeros of opposite signs, or cancel exactly, is $+0$ in every build, where kernels that negate a result gave $-0$ in their vector loops (a mode at rest still gives $-0$, as before) (Level 1, approved on 2026-12-13) |
 | The board's dot blocks at 8 ports in explicit NEON | 1.37-1.44 to 1.13-1.16 µs (−18%) | digests identical |
 | Explicit kernels for the above through the layer | robustness (6.2) | bit-identical |
+
+**Amended 2026-12-13 (P5b's review, PROGRESS.md; your words: "every decision/recommendation looks
+good except 2, can you elaborate on that one?" and, on the second decision, "let's go with
+(a)").** The first three rows as P5b built them. A block is a kernel chunk, 8 modes for one- and
+two-port segments and 4 for three- and four-port ones, so that a bank's scalar tail lies in one
+block; 4-mode blocks for every port count changed no bit with the negated columns but were
+slower, and were dropped (option (a)). Every segment is padded to its kernels' chunk, four-port
+segments included, without the inert chunk's zero that had kept eight-slot padding's zero signs.
+The padding and the negated columns change the sign of some exact zeros and no value: Level 1 by
+2.1, approved as such. Every value is unchanged in every build checked (P5b), so their
+differences from the accuracy gate's reference are those of the computation they replace.
 
 Together about −2.5 to −3 µs per sample on the typical scene, single-threaded (estimate
 from the kernel measurements). Both block layouts break today's "a layout string is a
