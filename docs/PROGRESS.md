@@ -784,12 +784,16 @@ notes.md): its own harness (11 080 scenes per build, double and float, IEEE and 
 nine builds, `m3/p5b` against this branch: no value differs anywhere; the zero-sign counts, the
 benchmarks and the hot loops' code reproduce. No code defect; two wording defects, fixed here
 (`artifacts/m3/p5b/fix-neg-r1/`), each with a test that failed on the old claim first:
-- The run and per-bank paths agree bit for bit with IEEE subnormals only where no lane sum is -0
-  (above, the negated columns' second consequence; question 11; `string_layout.hpp`'s "Zero
-  signs", which replaces its "Flush-to-zero"; `mode_kernels.hpp`'s opening; `cluster.hpp`).
-  `test_string_layout` pins it: where the multiply-add is fused, 16 of 40 cases differ in the
-  zero's sign (double and float, one to four ports, every padded segment with a whole chunk), as
-  the probe showed at `m3/p5b` too; at the SSE2 floor (unfused) none.
+- The run and per-bank paths can differ in a zero's sign with IEEE subnormals too, but only from a
+  lane sum of -0 to which the run's padding adds an inert slot (above, the negated columns' second
+  consequence; question 11; `string_layout.hpp`'s "Zero signs", which replaces its
+  "Flush-to-zero"; `mode_kernels.hpp`'s opening; `cluster.hpp`). `test_string_layout` pins it:
+  where the multiply-add is fused, 16 of 40 cases differ in the zero's sign (double and float,
+  one to four ports, every padded segment with a whole chunk); at the SSE2 floor (unfused) none.
+  At `m3/p5b` the same scenes differ in 20 of 40 where fused (none at the SSE2 floor): also the
+  three- and four-port segments of one whole chunk, whose sums it takes padded to eight slots (the
+  dropped chunk's zero; 9bbcddb's bullet). The verification's probe (one to three ports, 9 to 17
+  modes) differs alike in both trees.
 - A mode at rest (q = v = +0) gives an increment of -0, not +0: the proposed text for 6.3's third
   row now limits +0 to zero terms of opposite signs and exact cancellations. `test_simd` pins the
   five kinds of exact zero (at rest, inert, opposite signs, both -0, a cancellation) on the backend
@@ -797,11 +801,24 @@ benchmarks and the hot loops' code reproduce. No code defect; two wording defect
 
 Its minor point, that 5 of the 17 render records are not renders, is now in "Renders and scenes".
 Runs: ctest (dev) 475/475; pytest 551 passed, 2 skipped; both tests pass in float, under GCC 16
-and at x86-64's SSE2 floor and AVX2 (Rosetta). The asan job (`scripts/ci_local.sh -j 6 asan`):
-471/472, the failure UBSan's report on the new `test_simd` case, whose null effort pointer the
-legacy kernels read; with a zero array instead, both changed binaries pass under ASan and UBSan,
-no report. `core/` changes comments only: in the dev build every binary but the two tests keeps
-its machine code byte for byte (`otool -t`).
+and at x86-64's SSE2 floor (Rosetta); `test_simd` also at AVX2 (`test_simd_avx2`, Rosetta). The
+asan job (`scripts/ci_local.sh -j 6 asan`): 471/472, the failure UBSan's report on the new
+`test_simd` case, whose null effort pointer the legacy kernels read; with a zero array instead,
+both changed binaries pass under ASan and UBSan, no report. `core/` changes comments only: in the
+dev build every binary but the two tests keeps its machine code byte for byte (`otool -t`).
+
+**Round 2** (at 30760be; `artifacts/m3/p5b/verify-neg-r2/`, its notes.md): 204 000 scene
+comparisons of its own on seven builds, 84 pmcore renders and `scripts/level0/run.sh`: no value
+differs, the head's zero signs are the same on Apple clang 21 -O2 and -O3 and LLVM 23, no hot
+loop gains a spill on Apple clang, the benchmarks reproduce. No code defect; two wording defects
+in the two paragraphs above, fixed in text alone (`artifacts/m3/p5b/fix-neg-r2/`): the first
+bullet gave the head's pattern as `m3/p5b`'s (the new case, transplanted to c204201, fails there
+in exactly the four extra cases, 10 of 20 per type, fused), and the runs gave
+`test_string_layout` an AVX2 run it has no target for. It passes in a build at
+`PM_SIMD_LEVEL=avx2` (x86-64, Rosetta: 83 477 assertions, the new case's 16 of 40 included), as
+`test_simd` does (485). Not measured: round 2's loop tables show vector loops' stack traffic
+moving both ways from `m3/p5b` at x86-64's SSE2 floor (17 functions up, 55 down) and under GCC 16
+(18 up, 36 down), which bears on questions 11 to 13.
 
 **Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal`, at the code
 head with d945e10; `logs/ci-*.log`): every job passes. asan 470/470 in 1 117 s, no report; rtsan
