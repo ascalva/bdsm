@@ -354,7 +354,7 @@ struct OwnedStorage {
     const auto np = static_cast<std::size_t>(p + slack);
     modes.assign((9 + static_cast<std::size_t>(p)) * nm, std::numeric_limits<T>::quiet_NaN());
     rows.assign(np * np + 6 * np, std::numeric_limits<double>::quiet_NaN());
-    std::span<T>* const m[] = {&s.q, &s.v, &s.dv, &s.dk, &s.cq, &s.y0, &s.mass, &s.stiff, &s.diss};
+    std::span<T>* const m[] = {&s.q, &s.v, &s.dv, &s.ndk, &s.ncq, &s.y0, &s.mass, &s.stiff, &s.diss};
     std::size_t at = 0;
     for (std::span<T>* x : m) {
       *x = std::span<T>(modes).subspan(at, nm);
@@ -438,9 +438,46 @@ TEST_CASE("a bank on caller storage runs bit for bit as an arena bank; short sto
   CHECK(bank.initialized());
 }
 
+TEST_CASE("the decay coefficients are stored negated and read back as set", "[mode][arena]") {
+  // ModalBank stores -c_q and -delta (mode_kernels.hpp, "Signs"): a mode's columns hold the
+  // negations of its coefficients rounded to T, an unset mode's -0, and c_q() and delta() give the
+  // coefficients back bit for bit (an unset mode's +0, as set_mode with zeros gives).
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double"));
+    const double fs = 48000.0;
+    const int n = 5;
+    OwnedStorage<T> st(n, 2, 0);
+    pm::ModalBank<T> bank;
+    REQUIRE(bank.init(st.s, n, 2, fs) == pm::Status::ok);
+    for (int m = 0; m < n; ++m) {
+      const auto k = static_cast<std::size_t>(m);
+      CHECK((st.s.ncq[k] == T{0} && std::signbit(st.s.ncq[k])));
+      CHECK((st.s.ndk[k] == T{0} && std::signbit(st.s.ndk[k])));
+      CHECK((bank.c_q(m) == 0.0 && !std::signbit(bank.c_q(m))));
+      CHECK((bank.delta(m) == 0.0 && !std::signbit(bank.delta(m))));
+    }
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(440.0, 3.0, 0.01, fs, c) == pm::Status::ok);
+    bank.set_mode(1, c);
+    pm::ModeCoeffs zero = c;
+    zero.c_q = 0.0;
+    zero.delta = 0.0;
+    bank.set_mode(2, zero);
+    CHECK(st.s.ncq[1] == -static_cast<T>(c.c_q));
+    CHECK(st.s.ndk[1] == -static_cast<T>(c.delta));
+    CHECK(bank.c_q(1) == static_cast<double>(static_cast<T>(c.c_q)));
+    CHECK(bank.delta(1) == static_cast<double>(static_cast<T>(c.delta)));
+    CHECK((st.s.ncq[2] == T{0} && std::signbit(st.s.ncq[2])));
+    CHECK((bank.c_q(2) == 0.0 && !std::signbit(bank.c_q(2))));
+  };
+  run(double{});
+  run(float{});
+}
+
 namespace {
 
-/// Caller storage in blocks (ModalBank::Storage::block_stride, ADR-0003 6.3): q, v, dk, cq, y0 and
+/// Caller storage in blocks (ModalBank::Storage::block_stride, ADR-0003 6.3): q, v, ndk, ncq, y0 and
 /// the p weights of each chunk of block_modes(p) modes in one block of `stride` elements, the
 /// elements no column holds (the gap past them) poisoned with NaN; dv, mass, stiff and diss
 /// contiguous.
@@ -459,7 +496,7 @@ struct BlockedStorage {
     blocks.assign(nblocks * stride, std::numeric_limits<T>::quiet_NaN());
     cold.assign(4 * nm, std::numeric_limits<T>::quiet_NaN());
     rows.assign(np * np + 6 * np, std::numeric_limits<double>::quiet_NaN());
-    std::span<T>* const hot[] = {&s.q, &s.v, &s.dk, &s.cq, &s.y0};
+    std::span<T>* const hot[] = {&s.q, &s.v, &s.ndk, &s.ncq, &s.y0};
     for (std::size_t c = 0; c < 5; ++c) *hot[c] = std::span<T>(blocks).subspan(chunk * c);
     for (std::size_t a = 0; a < np; ++a) s.w[a] = std::span<T>(blocks).subspan(chunk * (5 + a));
     std::span<T>* const cols[] = {&s.dv, &s.mass, &s.stiff, &s.diss};

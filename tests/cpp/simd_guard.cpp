@@ -15,8 +15,8 @@
 // on blocks naming its contiguous twin, whose counts it must equal.
 //
 // The minima count the operations the source asks for per vector, where no exact transformation
-// can remove one: the free increment's two multiply-adds and its product (its negation can fold
-// into a subtraction), the effort sums (P multiply-adds and the multiply-add by y0 each), the
+// can remove one: the free increment's two multiply-adds and its product (from the negated
+// columns: no negation), the effort sums (P multiply-adds and the multiply-add by y0 each), the
 // state update's sum and multiply-add, the velocity's sum, and one multiply-add per port and
 // partial sum; a dot block, one multiply-add per port and vector of its four lanes. An unfused build
 // (no fast FMA) has more, never fewer.
@@ -71,14 +71,14 @@ constexpr int step_passes() {
 
 }  // namespace
 
-#define PM_GUARD_ARGS_FREE(T)                                                                             \
-  std::size_t n, T *dv, const T *q, const T *v, const T *dk, const T *cq, const T *y0, const T *const *w, \
+#define PM_GUARD_ARGS_FREE(T)                                                                               \
+  std::size_t n, T *dv, const T *q, const T *v, const T *ndk, const T *ncq, const T *y0, const T *const *w, \
       const T *e, T h, double *out
 #define PM_GUARD_ARGS_APPLY(T)                                                                           \
   std::size_t n, T *q, T *v, const T *dv, const T *y0, const T *dsp, const T *const *w, const T *e, T h, \
       double *out
-#define PM_GUARD_ARGS_STEP(T)                                                                      \
-  std::size_t n, T *q, T *v, const T *dk, const T *cq, const T *y0, const T *const *w, const T *x, \
+#define PM_GUARD_ARGS_STEP(T)                                                                        \
+  std::size_t n, T *q, T *v, const T *ndk, const T *ncq, const T *y0, const T *const *w, const T *x, \
       const T *e, T h, double *oe, double *on
 #define PM_GUARD_ARGS_STRIDE std::size_t s
 #define PM_GUARD_ARGS_DOT(T) std::size_t n, const T *const *w, const T *x, double *out
@@ -86,7 +86,7 @@ constexpr int step_passes() {
 // clang-format off
 #define PM_GUARD_FREE(name, T, P, E, Tail)                                                       \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_FREE(T)) {                                       \
-    kernels::free_modes<T, P, E, Tail>(n, dv, q, v, dk, cq, y0, w, e, h, out);                    \
+    kernels::free_modes<T, P, E, Tail>(n, dv, q, v, ndk, ncq, y0, w, e, h, out);                    \
   }
 #define PM_GUARD_APPLY(name, T, P, E, Tail)                                                      \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_APPLY(T)) {                                      \
@@ -94,16 +94,16 @@ constexpr int step_passes() {
   }
 #define PM_GUARD_STEP(name, T, P, X, E)                                                          \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_STEP(T)) {                                       \
-    kernels::step_modes<T, P, X, E, false>(n, q, v, dk, cq, y0, w, x, e, h, oe, on);              \
+    kernels::step_modes<T, P, X, E, false>(n, q, v, ndk, ncq, y0, w, x, e, h, oe, on);              \
   }
 // The same kernels in StringLayout's blocks: its runs (Fixed) and a layout string's bank (AnyStride).
 #define PM_GUARD_STEP_BLK(name, T, P, X, E)                                                      \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_STEP(T)) {                                       \
-    kernels::step_modes<T, P, X, E, false>(n, q, v, dk, cq, y0, w, x, e, h, oe, on, Fixed<P>{});  \
+    kernels::step_modes<T, P, X, E, false>(n, q, v, ndk, ncq, y0, w, x, e, h, oe, on, Fixed<P>{});  \
   }
 #define PM_GUARD_FREE_BLK(name, T, P, E)                                                         \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_FREE(T)) {                                       \
-    kernels::free_modes<T, P, E, false>(n, dv, q, v, dk, cq, y0, w, e, h, out, Fixed<P>{});       \
+    kernels::free_modes<T, P, E, false>(n, dv, q, v, ndk, ncq, y0, w, e, h, out, Fixed<P>{});       \
   }
 #define PM_GUARD_APPLY_BLK(name, T, P, E)                                                        \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_APPLY(T)) {                                      \
@@ -111,7 +111,7 @@ constexpr int step_passes() {
   }
 #define PM_GUARD_FREE_ANY(name, T, P, E)                                                         \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_FREE(T), PM_GUARD_ARGS_STRIDE) {                 \
-    kernels::free_modes<T, P, E, true>(n, dv, q, v, dk, cq, y0, w, e, h, out, AnyStride{s});      \
+    kernels::free_modes<T, P, E, true>(n, dv, q, v, ndk, ncq, y0, w, e, h, out, AnyStride{s});      \
   }
 #define PM_GUARD_APPLY_ANY(name, T, P, E)                                                        \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_APPLY(T), PM_GUARD_ARGS_STRIDE) {                \
@@ -201,11 +201,11 @@ constexpr int step_passes() {
 // StringLayout's padded three- and four-port runs, with the inert chunk's zero z given at run time.
 #define PM_GUARD_STEP_DROP(name, T, P, X, E)                                                     \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_STEP(T), T z) {                                  \
-    kernels::step_modes<T, P, X, E, false>(n, q, v, dk, cq, y0, w, x, e, h, oe, on, Fixed<P>{}, z); \
+    kernels::step_modes<T, P, X, E, false>(n, q, v, ndk, ncq, y0, w, x, e, h, oe, on, Fixed<P>{}, z); \
   }
 #define PM_GUARD_FREE_DROP(name, T, P)                                                           \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_FREE(T), T z) {                                  \
-    kernels::free_modes<T, P, true, false>(n, dv, q, v, dk, cq, y0, w, e, h, out, Fixed<P>{}, z); \
+    kernels::free_modes<T, P, true, false>(n, dv, q, v, ndk, ncq, y0, w, e, h, out, Fixed<P>{}, z); \
   }
 #define PM_GUARD_APPLY_DROP(name, T, P, E)                                                       \
   extern "C" PM_NOINLINE void name(PM_GUARD_ARGS_APPLY(T), T z) {                                 \
@@ -358,11 +358,11 @@ int main() {
   }
   // Each kernel with the scalar tail on blocks and its contiguous twin hold the same
   // floating-point instructions: the same explicit vectors, and a tail the compiler vectorized
-  // alike (mode_kernels.hpp, "Addressing": which tail modes run in vectors decides the sign of an
-  // exactly zero increment). The padded kernels hold only explicit vectors, so their bits do not
-  // depend on such a choice, and their counts may differ where the compiler unrolls or schedules
-  // the two forms apart (clang -O3: two vector adds in the two-port double step); their minima
-  // above guard them.
+  // alike (mode_kernels.hpp, "Addressing"; since the negated columns no sign depends on which tail
+  // modes run in vectors, "Signs", so this guards the blocked tail's speed). The padded kernels hold
+  // only explicit vectors, and their counts may differ where the compiler unrolls or schedules the
+  // two forms apart (clang -O3: two vector adds in the two-port double step); their minima above
+  // guard them.
   constexpr const char* kBlocked = "_blkbank_";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
