@@ -6,8 +6,9 @@
 # For the base commit and for the working tree (tracked and untracked files, without build trees),
 # each copied into WORKDIR:
 #   1. its digest patch applied: the first of kernel_digest.patch (the block layout's call sites,
-#      P5b on) and kernel_digest.contiguous.patch (the contiguous columns' call sites, e1d1bd1 and
-#      before) that applies with no fuzz. Each adds the same digest hook (kernel_digest.hpp) at the
+#      P5b on; two lines of context, so that it applies with and without the negated columns'
+#      renamed arguments) and kernel_digest.contiguous.patch (the contiguous columns' call sites,
+#      e1d1bd1 and before) that applies with no fuzz. Each adds the same digest hook (kernel_digest.hpp) at the
 #      string kernels' call sites in StringLayout and ModalBank and at ModalBank's generic passes (a
 #      board's), hashing the same values in the same order (q, v and dv mode by mode; of a layout
 #      segment its modes, and whether its padding is inert, so that trees that pad segments to
@@ -26,13 +27,16 @@
 # listed: digests.py compare --allow-added). The test digests compare a NaN as a NaN: tests whose
 # NaN bits alone differ (a NaN's sign or payload, which no source form pins) are listed and counted
 # apart; digests.py compare --nan-bits on the outputs holds every bit (docs/PROGRESS.md, P5a,
-# question 2).
+# question 2). Every comparison also lists and counts the tests and renders whose zero signs alone
+# differ (every value equal, a zero as +0); they fail, as at Level 0, unless LEVEL0_ZERO_SIGNS=1
+# (a Level-1 step of signed zeros, docs/PROGRESS.md, P5b), which lets them pass.
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds);
 # LEVEL0_BUILD_TYPE (the tests' CMAKE_BUILD_TYPE, RelWithDebInfo by default: Release for -O3);
 # LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_OSX_ARCHITECTURES=x86_64
 # for the x86-64 build under Rosetta, CMAKE_CXX_COMPILER for another compiler); LEVEL0_RENDERS=0
-# (the test digests only, no pmcore or renders: for builds other than the reference's).
+# (the test digests only, no pmcore or renders: for builds other than the reference's);
+# LEVEL0_ZERO_SIGNS=1 (the comparisons with --zero-signs).
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
@@ -55,6 +59,8 @@ if [ -n "${FETCHCONTENT_SOURCE_DIR_CATCH2:-}" ]; then
 fi
 BUILD_TYPE="${LEVEL0_BUILD_TYPE:-RelWithDebInfo}"
 for a in ${LEVEL0_CMAKE_ARGS:-}; do CFG+=("-D$a"); done
+CMP=()
+if [ "${LEVEL0_ZERO_SIGNS:-0}" = 1 ]; then CMP+=(--zero-signs); fi
 
 echo "=== trees: $BASE and the working tree of $REPO, in $WORK"
 rm -rf "$WORK/base" "$WORK/work"
@@ -84,7 +90,7 @@ for t in base work; do
     b="$WORK/build-$t-$c"
     echo "=== build $t ($c)"
     cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
-      -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 "${CFG[@]}" > "$WORK/out/config-$t-$c.log" 2>&1 &&
+      -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-$t-$c.log" 2>&1 &&
       cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
     python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" || status=1
   done
@@ -94,7 +100,7 @@ for c in double float; do
   echo "=== tests, $c: base against itself (determinism)"
   python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json"
   echo "=== tests, $c: base against the working tree"
-  python3 "$SCRIPTS/digests.py" compare --allow-added "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
+  python3 "$SCRIPTS/digests.py" compare --allow-added ${CMP[@]+"${CMP[@]}"} "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
 done
 
 if [ "${LEVEL0_RENDERS:-1}" = 0 ]; then
@@ -109,5 +115,5 @@ for t in base work; do
       --out "$WORK/out/render-$t.json" > "$WORK/out/render-$t.log" 2>&1) || { echo "render failed: $WORK/out/render-$t.log"; status=1; }
 done
 echo "=== renders: base against the working tree"
-python3 "$SCRIPTS/digests.py" compare "$WORK/out/render-base.json" "$WORK/out/render-work.json" || status=1
+python3 "$SCRIPTS/digests.py" compare ${CMP[@]+"${CMP[@]}"} "$WORK/out/render-base.json" "$WORK/out/render-work.json" || status=1
 exit $status
