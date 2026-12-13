@@ -33,7 +33,8 @@
 // which a compiler may swap in scalar code too. That holds operation by operation. Of an
 // expression the compiler may rewrite more than IEEE allows: compilers turn fneg(fma(a, b, c))
 // into fma(-a, b, -c), which differs in the sign of an exact zero, in some code and not in other
-// (mode_kernels.hpp). And no source form pins the sign bit of a NaN an operation makes, a default
+// (mode_kernels.hpp, "Signs": its kernels negate operands, never a result, so none is left to
+// fold). And no source form pins the sign bit of a NaN an operation makes, a default
 // NaN from inf - inf or 0 * inf included: LLVM's semantics leave it unspecified, and whether a
 // negation is folded into a multiply-add (FNMADD, FMLS) or kept as FNEG is each compiler's choice
 // in each context (GCC 16's too). So the NaNs a kernel writes after a non-finite effort can
