@@ -7,8 +7,13 @@ instructions, so that no compiler turns a kernel scalar without a test failing.
 Runs the executable for its table (simd_guard.cpp: per kernel its symbol, the least number of
 vector floating-point instructions it must hold, and the most scalar floating-point instructions
 it may hold, or -1 for a kernel with the scalar tail; and twins, a kernel with the scalar tail on
-StringLayout's blocks and the same kernel on contiguous columns, which must hold the same counts:
-the blocked kernel's tail must be vectorized as the contiguous one's), disassembles the
+StringLayout's blocks and the same kernel on contiguous columns, which must hold the same counts
+where the twins' type fuses its multiply-add (the slice's fast_fma_double or fast_fma_float): the
+blocked kernel's tail must be vectorized as the contiguous one's (before the negated columns, a
+compiler could fold the free increment's negation into the multiply-add in scalar code and not
+in vector code, so which tail modes ran in vectors decided the sign of an exactly zero
+increment; with them no sign depends on it, and the rule guards the tail's speed); where the
+type does not fuse, a difference is reported as a note), disassembles the
 executable, assigns each instruction to the function whose symbol starts at or below its address
 (nm), and checks each kernel's counts. A universal macOS binary is checked slice by slice, each
 with the table of that slice run under `arch`; a slice that cannot run on this machine is reported
@@ -171,14 +176,18 @@ def main(argv: list[str]) -> int:
                 f"{verdict} {label} {symbol}: {vec} vector (at least {min_vector}), "
                 f"{sca} scalar ({limit})"
             )
+        fused = {"d": head.get("fast_fma_double") == "1", "f": head.get("fast_fma_float") == "1"}
         for blocked, contiguous in twins:
             got = found.get(blocked, [0, 0])
             want = found.get(contiguous, [0, 0])
             ok = got == want and want[0] > 0
+            # The twins' type: the symbols name it after the kernel ("_d_" double, "_f_" float).
+            kind = "d" if "_d_" in blocked else "f" if "_f_" in blocked else None
+            required = kind is None or fused[kind]
             checked += 1
-            if not ok:
+            if not ok and required:
                 failures += 1
-            verdict = "ok  " if ok else "FAIL"
+            verdict = "ok  " if ok else "FAIL" if required else "note"
             print(
                 f"{verdict} {label} {blocked}: {got[0]} vector, {got[1]} scalar, as {contiguous}: "
                 f"{want[0]} vector, {want[1]} scalar"
