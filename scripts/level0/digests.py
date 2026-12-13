@@ -7,17 +7,19 @@ digests of every test and every render scene, before and after it, in double and
         process with its registered command, working directory and environment, plus
         PM_KERNEL_DIGEST_FILE: a build made with kernel_digest.patch and -DPM_KERNEL_DIGEST=1
         writes the digest of every string-kernel pass the test made (the state and flows each
-        pass wrote, kernel_digest.hpp: "<passes> <sum> <raw sum>", the sum with every NaN as one
-        value, the raw sum with every bit). Tests labelled fuzz-full are left out, as the
-        presets do. Records each test's exit status and digest.
+        pass wrote, kernel_digest.hpp: "<passes> <sum> <raw sum> <zero sum>", the sum with every
+        NaN as one value, the raw sum with every bit, the zero sum with every NaN as one value and
+        every zero as +0). Tests labelled fuzz-full are left out, as the presets do. Records each
+        test's exit status and digest.
 
     digests.py render --out FILE.json [--scenes DIR] [--midi FILE ...] [--fs HZ]
         Render every reference scene of DIR (default: the repository's scenes/) with the pmcore
         this interpreter imports, in double and in float wherever the scene's assembly has a
         precision, and each scene that plays MIDI with each --midi file. Records the SHA-256 of
-        the float64 output and of every telemetry array, or the error a scene raised.
+        the float64 output and of every telemetry array, and of each with every zero as +0 and
+        every NaN as one value (the ".values" fields), or the error a scene raised.
 
-    digests.py compare A.json B.json [--nan-bits] [--allow-added]
+    digests.py compare A.json B.json [--nan-bits] [--allow-added] [--zero-signs]
         Compare two such files key by key: exit 0 when both hold the same keys and every key has
         the same record, 1 otherwise, a NaN compared as a NaN. A key in one file only is listed
         and fails: a test or scene that disappeared would otherwise pass. --allow-added lets the
@@ -25,7 +27,11 @@ digests of every test and every render scene, before and after it, in double and
         a key of A alone fails always. A test whose digests differ in the raw sum alone differs
         in NaN bits only (a NaN's sign or payload, which no source form pins: simd.hpp's
         "Bits"): such tests are listed and counted apart, and fail only with --nan-bits, which
-        holds every bit (ADR-0003 2.1's letter; docs/PROGRESS.md, P5a, question 2).
+        holds every bit (ADR-0003 2.1's letter; docs/PROGRESS.md, P5a, question 2). A test whose
+        sums differ while its zero sums agree, or a render whose SHA-256s differ while their
+        ".values" agree, differs in the signs of zeros alone (a render's in NaN bits too): listed
+        and counted apart, failures unless --zero-signs, which lets them pass (a Level-1 step of
+        signed zeros, docs/PROGRESS.md, P5b: its values must stay every bit).
 
 scripts/level0/run.sh builds the trees and runs these for a base commit and the working tree.
 """
@@ -111,6 +117,17 @@ def _sha(a) -> str:
     return f"{arr.dtype}{list(arr.shape)}:" + hashlib.sha256(arr.tobytes()).hexdigest()
 
 
+def _sha_values(a) -> str:
+    """_sha of a with every zero as +0 and every NaN as one value (in a floating-point array)."""
+    import numpy as np
+
+    arr = np.array(a, copy=True)
+    if np.issubdtype(arr.dtype, np.floating):
+        arr[arr == 0] = 0
+        arr[np.isnan(arr)] = np.nan
+    return _sha(arr)
+
+
 def render_digests(out: Path, scenes: Path, midis: list[Path], fs: int) -> int:
     import pmcore  # the build under test
     from pmtools.render.cli import render_scene
@@ -131,9 +148,11 @@ def render_digests(out: Path, scenes: Path, midis: list[Path], fs: int) -> int:
                 key = f"{path.name} {precision or '-'} {midi.name if midi else '-'}"
                 try:
                     audio, telemetry = render_scene(scene, midi, fs)
-                    rec = {"audio": _sha(audio), "frames": int(audio.shape[0])}
+                    rec = {"audio": _sha(audio), "audio.values": _sha_values(audio)}
+                    rec["frames"] = int(audio.shape[0])
                     for name in sorted(telemetry):
                         rec[f"telemetry.{name}"] = _sha(telemetry[name])
+                        rec[f"telemetry.{name}.values"] = _sha_values(telemetry[name])
                 except Exception as e:  # recorded: both trees must fail alike
                     rec = {"error": f"{type(e).__name__}: {e}"}
                 results[key] = rec
@@ -142,31 +161,47 @@ def render_digests(out: Path, scenes: Path, midis: list[Path], fs: int) -> int:
     return 0
 
 
-def _record(r: dict) -> tuple[dict, str | None]:
-    """A record without its timing and its test digest's raw sum, and that raw sum (None for a
-    render record, or a digest written without one)."""
-    rec = {k: v for k, v in r.items() if k != "seconds"}
+def _record(r: dict) -> tuple[dict, str | None, dict | None]:
+    """A record without its timing, its test digest's raw and zero sums and a render's ".values"
+    fields; that raw sum (None for a render record, or a digest written without one); and the
+    record with every zero as +0 (the test digest's zero sum in place of its sum, or the render's
+    ".values" fields in place of its SHA-256s), None for a record without them."""
+    rec = {k: v for k, v in r.items() if k != "seconds" and not k.endswith(".values")}
     digest = rec.get("digest")
     if isinstance(digest, str):
         fields = digest.split()
-        if len(fields) == 3:
+        if len(fields) >= 3:
             rec["digest"] = " ".join(fields[:2])
-            return rec, fields[2]
-    return rec, None
+            zeros = {**rec, "digest": f"{fields[0]} {fields[3]}"} if len(fields) == 4 else None
+            return rec, fields[2], zeros
+        return rec, None, None
+    values = {k[: -len(".values")]: v for k, v in r.items() if k.endswith(".values")}
+    return rec, None, ({**rec, **values} if values else None)
 
 
-def compare(a_path: Path, b_path: Path, nan_bits: bool = False, allow_added: bool = False) -> int:
+def compare(
+    a_path: Path,
+    b_path: Path,
+    nan_bits: bool = False,
+    allow_added: bool = False,
+    zero_signs: bool = False,
+) -> int:
     a = json.loads(a_path.read_text())
     b = json.loads(b_path.read_text())
 
     common = sorted(set(a) & set(b))
     differ: list[str] = []
     nan_only: list[str] = []
+    zero_only: list[str] = []
     for k in common:
-        (ra, raw_a), (rb, raw_b) = _record(a[k]), _record(b[k])
+        (ra, raw_a, za), (rb, raw_b, zb) = _record(a[k]), _record(b[k])
         if ra != rb:
-            differ.append(k)
-            print(f"DIFFERS {k}: {ra} != {rb}")
+            if za is not None and zb is not None and za == zb:
+                zero_only.append(k)
+                print(f"ZERO SIGNS ONLY {k}: {ra} != {rb}")
+            else:
+                differ.append(k)
+                print(f"DIFFERS {k}: {ra} != {rb}")
         elif raw_a is not None and raw_b is not None and raw_a != raw_b:
             nan_only.append(k)
             print(f"NaN BITS ONLY {k}: raw sums {raw_a} != {raw_b}")
@@ -180,9 +215,13 @@ def compare(a_path: Path, b_path: Path, nan_bits: bool = False, allow_added: boo
     print(
         f"{len(common)} common keys, {len(differ)} differ, {len(nan_only)} differ in NaN bits"
         f" only ({'failures: --nan-bits' if nan_bits else 'a NaN compared as a NaN'}),"
+        f" {len(zero_only)} in zero signs only"
+        f" ({'passing: --zero-signs' if zero_signs else 'failures'}),"
         f" {len(only_a)} + {len(only_b)} unmatched ({len(failing_unmatched)} failing)"
     )
-    return 1 if differ or failing_unmatched or (nan_bits and nan_only) else 0
+    nan_failed = nan_bits and nan_only
+    zero_failed = zero_only and not zero_signs
+    return 1 if differ or failing_unmatched or nan_failed or zero_failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -203,12 +242,13 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("b", type=Path)
     m.add_argument("--nan-bits", action="store_true")
     m.add_argument("--allow-added", action="store_true")
+    m.add_argument("--zero-signs", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "ctest":
         return ctest_digests(args.build, args.out, args.j, args.include_label)
     if args.cmd == "render":
         return render_digests(args.out, args.scenes, args.midi, args.fs)
-    return compare(args.a, args.b, args.nan_bits, args.allow_added)
+    return compare(args.a, args.b, args.nan_bits, args.allow_added, args.zero_signs)
 
 
 if __name__ == "__main__":

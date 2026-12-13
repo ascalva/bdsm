@@ -269,7 +269,7 @@ Status Cluster<T>::substep_check() const noexcept {
     for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
       const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
       if (!bank.initialized()) return Status::not_ready;
-      if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))
+      if (bank.modes() != 1 || bank.elements() != 0 || bank.c_q(0) != 0.0 || bank.delta(0) != 0.0)
         return Status::invalid_argument;
       if (substep_shared(gi, b, &bank, nullptr)) return Status::invalid_argument;
     }
@@ -511,7 +511,7 @@ void Cluster<T>::substep_tables(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKI
   for (std::size_t i = 0; i < n; ++i) {
     const double m = static_cast<double>(b.mass_[i]);
     const double cn = static_cast<double>(b.w_[static_cast<std::size_t>(P)][i]) / m;
-    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
     const ModeMap AK = mode_map_power(A, K);
     st.c[i] = cn;
     st.aqq[i] = AK.qq;
@@ -612,7 +612,7 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept PM_N
   for (int t = 0; t < st.ports; ++t) st.G0[t] = b.Y0(st.ports, t) / str.bd_->T - str.psi(t);
   for (int j = 0; j < SubstepString<T>::kMaxSteps; ++j) st.ell[j] = st.pij[j] = st.ku[j] = 0.0;
   for (std::size_t i = 0; i < n; ++i) {
-    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
     const auto w = static_cast<double>(b.w_[du][i]);
     const auto y0 = static_cast<double>(b.y0_[i]);
     const double mc = static_cast<double>(b.mass_[i]) * st.c[i];
@@ -726,7 +726,7 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOC
     for (double& y : st.Y[t]) y = 0.0;
   }
   for (std::size_t i = 0; i < n; ++i) {
-    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
     const auto dn = static_cast<double>(b.diss_[i]);  // tau times the mapped damping (the audit's)
     // The response to a unit jump, sub-step by sub-step: displacement at each interior port, the
     // audit's dissipation weights, and its state after K sub-steps.

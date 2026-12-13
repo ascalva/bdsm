@@ -83,7 +83,7 @@ diff -ruN a/core/include/pm/resonators/string_layout.hpp b/core/include/pm/reson
 diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_digest.hpp
 --- a/core/include/pm/rt/kernel_digest.hpp	1969-12-31 19:00:00
 +++ b/core/include/pm/rt/kernel_digest.hpp	2026-12-12 18:19:28
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,124 @@
 +#pragma once
 +// Verification only (scripts/level0, ADR-0003 2.1's Level 0): with PM_KERNEL_DIGEST defined,
 +// every string-kernel pass hashes the state and flows it wrote (StringLayout's segments: their
@@ -91,13 +91,15 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +// ModalBank's fused passes and its generic ones, a board's;
 +// FNV-1a over their bits, then a finalizer), the process adds the
 +// passes' hashes (mod 2^64, so the digest does not depend on the order of the passes, which Catch2
-+// shuffles across the test cases of one process), and writes "<passes> <sum> <raw sum>" to the
-+// file PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
++// shuffles across the test cases of one process), and writes "<passes> <sum> <raw sum> <zero sum>"
++// to the file PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
 +// arithmetic give the same digest for every test. The sum counts a NaN as one value whatever its
 +// sign and payload; the raw sum hashes every bit, a NaN's sign and payload included (no source
 +// form pins them: simd.hpp's "Bits"), so digests.py can tell a difference in NaN bits alone from
-+// any other. Signed zeros count as different in both. Without PM_KERNEL_DIGEST the macro is empty
-+// and this header adds nothing.
++// any other. Signed zeros count as different in both; the zero sum hashes every zero as +0 and
++// every NaN as one value, so it tells a difference in zero signs alone from one in value (a
++// Level-1 step of signed zeros, docs/PROGRESS.md, P5b). Without PM_KERNEL_DIGEST the macro is
++// empty and this header adds nothing.
 +
 +#if defined(PM_KERNEL_DIGEST)
 +
@@ -113,13 +115,16 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +
 +inline std::uint64_t g_sum = 0;
 +inline std::uint64_t g_raw = 0;
++inline std::uint64_t g_zero = 0;
 +inline std::uint64_t g_passes = 0;
 +
 +inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; }
 +
-+/// Hashes the values into h with every NaN as one value, and into raw with every bit.
++/// Hashes the values into h with every NaN as one value, into raw with every bit, and into zero
++/// with every NaN as one value and every zero as +0.
 +template <class T>
-+inline void values(std::uint64_t& h, std::uint64_t& raw, const T* p, std::size_t n) noexcept PM_NONBLOCKING {
++inline void values(std::uint64_t& h, std::uint64_t& raw, std::uint64_t& zero, const T* p,
++                   std::size_t n) noexcept PM_NONBLOCKING {
 +  if (p == nullptr) return;
 +  for (std::size_t i = 0; i < n; ++i) {
 +    const T x = p[i];
@@ -131,6 +136,11 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +    }
 +    word(h, x != x ? 0x7ff8000000000000ull : bits);
 +    word(raw, bits);
++    // A zero told by its bits, read back through a volatile so that the compiler cannot turn the
++    // test into x == 0, which under flush-to-zero holds for a subnormal too.
++    volatile std::uint64_t vbits = bits;
++    const std::uint64_t magnitude = vbits << (sizeof(T) == 8 ? 1 : 33);
++    word(zero, x != x ? 0x7ff8000000000000ull : magnitude == 0 ? 0 : bits);
 +  }
 +}
 +
@@ -150,14 +160,16 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +  word(h, static_cast<std::uint64_t>(site));
 +  word(h, static_cast<std::uint64_t>(last - first));
 +  std::uint64_t raw = h;
-+  values(h, raw, q + first, last - first);
-+  values(h, raw, v + first, last - first);
-+  values(h, raw, dv + first, last - first);
-+  values(h, raw, r1, static_cast<std::size_t>(n1));
-+  values(h, raw, r2, static_cast<std::size_t>(n2));
-+  values(h, raw, r3, static_cast<std::size_t>(n3));
++  std::uint64_t zero = h;
++  values(h, raw, zero, q + first, last - first);
++  values(h, raw, zero, v + first, last - first);
++  values(h, raw, zero, dv + first, last - first);
++  values(h, raw, zero, r1, static_cast<std::size_t>(n1));
++  values(h, raw, zero, r2, static_cast<std::size_t>(n2));
++  values(h, raw, zero, r3, static_cast<std::size_t>(n3));
 +  g_sum += finalize(h);
 +  g_raw += finalize(raw);
++  g_zero += finalize(zero);
 +  ++g_passes;
 +}
 +
@@ -179,8 +191,9 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +    const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
 +    if (path == nullptr) return;
 +    if (std::FILE* f = std::fopen(path, "w")) {
-+      std::fprintf(f, "%llu %016llx %016llx\n", static_cast<unsigned long long>(g_passes),
-+                   static_cast<unsigned long long>(g_sum), static_cast<unsigned long long>(g_raw));
++      std::fprintf(f, "%llu %016llx %016llx %016llx\n", static_cast<unsigned long long>(g_passes),
++                   static_cast<unsigned long long>(g_sum), static_cast<unsigned long long>(g_raw),
++                   static_cast<unsigned long long>(g_zero));
 +      std::fclose(f);
 +    }
 +  }

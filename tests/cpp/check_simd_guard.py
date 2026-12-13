@@ -9,11 +9,11 @@ vector floating-point instructions it must hold, and the most scalar floating-po
 it may hold, or -1 for a kernel with the scalar tail; and twins, a kernel with the scalar tail on
 StringLayout's blocks and the same kernel on contiguous columns, which must hold the same counts
 where the twins' type fuses its multiply-add (the slice's fast_fma_double or fast_fma_float): the
-blocked kernel's tail must be vectorized as the contiguous one's, since there a compiler may fold
-the free increment's negation into the multiply-add in scalar code and not in vector code, so
-which tail modes run in vectors decides the sign of an exactly zero increment; where the type does
-not fuse, the negation is an exact sign flip in scalar and vector code alike, the twins compute
-the same bits whatever their counts, and a difference is reported as a note), disassembles the
+blocked kernel's tail must be vectorized as the contiguous one's (before the negated columns, a
+compiler could fold the free increment's negation into the multiply-add in scalar code and not
+in vector code, so which tail modes ran in vectors decided the sign of an exactly zero
+increment; with them no sign depends on it, and the rule guards the tail's speed); where the
+type does not fuse, a difference is reported as a note), disassembles the
 executable, assigns each instruction to the function whose symbol starts at or below its address
 (nm), and checks each kernel's counts. A universal macOS binary is checked slice by slice, each
 with the table of that slice run under `arch`; a slice that cannot run on this machine is reported

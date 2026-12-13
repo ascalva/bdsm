@@ -19,7 +19,7 @@
 // StringLayout lays many strings' banks out in one contiguous store); the per-sample functions
 // never allocate. Each per-mode column is a ModeColumn (mode_column.hpp): every per-mode access
 // outside the mode kernels goes through its strided addressing (ADR-0003 6.3), so a StringLayout
-// string, whose q, v, dk, cq, y0 and weights are stored in blocks, keeps every per-bank function
+// string, whose q, v, ndk, ncq, y0 and weights are stored in blocks, keeps every per-bank function
 // below working; the kernels take the columns' base pointers and the blocks' addressing
 // (mode_kernels.hpp: contiguous on an arena bank, Blocked on a layout string's).
 //
@@ -32,6 +32,12 @@
 // step-mean velocity, in double): D = T u^2, so the audit's element_dissipated and whatever
 // consumes the drives (the FDN, ADR-0002 5.5) see the same numbers to the bit. The list costs
 // O(elements) per step instead of the dense kernels' O(elements x ports).
+//
+// The decay coefficients are stored negated, ncq = -c_q and ndk = -delta (the elements' too), so
+// that every kernel computes the free increment as fmadd(ncq, q + h v, ndk v) with no negation
+// of a result for a compiler to fold, and the sign of an exactly zero increment is the source's in
+// every build (mode_kernels.hpp, "Signs"). A mode or element whose coefficients are zero, set so or
+// never set, holds -0 there. c_q(n) and delta(n) read them back as set.
 
 #include <cmath>
 #include <cstddef>
@@ -93,14 +99,16 @@ class ModalBank {
   /// Ports a bank whose columns are stored in blocks takes at most (Storage::block_stride): the
   /// fused kernels' range (mode_kernels.hpp); the generic path past it reads contiguous columns.
   static constexpr int kMaxBlockPorts = 4;
-  /// Modes per block of a bank with `ports` ports (1 to kMaxBlockPorts) in blocks: the fused
-  /// kernels' chunk (kernels::lanes_for), so that a block is a chunk and the kernels' scalar tail
-  /// lies in one block.
-  static constexpr std::size_t block_modes(int ports) noexcept { return ports <= 2 ? 8 : 4; }
+  /// Modes per block of a bank with `ports` ports (1 to kMaxBlockPorts) in blocks: four
+  /// (kernels::kBlockModes, ADR-0003 6.3), the three- and four-port kernels' chunk; a one- or
+  /// two-port chunk of eight modes is two blocks (mode_kernels.hpp, "Addressing").
+  static constexpr std::size_t block_modes([[maybe_unused]] int ports) noexcept {
+    return kernels::kBlockModes;
+  }
 
   /// Storage a caller provides for init(const Storage&, ...) instead of an arena. With
   /// block_stride 0 (the default) every mode span is contiguous. Otherwise the block columns q, v,
-  /// dk, cq, y0 and w[a] (for every port a) hold their modes in chunks of block_modes(ports),
+  /// ndk, ncq, y0 and w[a] (for every port a) hold their modes in chunks of block_modes(ports),
   /// block_stride elements apart (mode_column.hpp), each span covering ModeColumn<T>::extent(modes,
   /// block_stride, block_modes(ports)) elements at least, and the bank has at most
   /// kMaxBlockPorts ports (StringLayout carves one per string from its blocks, ADR-0003 6.3).
@@ -111,7 +119,7 @@ class ModalBank {
   /// change through any of its own functions (StringLayout keeps there whether the next free
   /// pass it precomputed still holds).
   struct Storage {
-    std::span<T> q, v, dv, dk, cq, y0, mass, stiff, diss;
+    std::span<T> q, v, dv, ndk, ncq, y0, mass, stiff, diss;  // ndk, ncq: -delta, -c_q
     std::span<T> w[kMaxPorts];
     std::span<double> Y0, flow_now, flow_free, flow_end, ext, eff, quiet;
     std::uint8_t* fresh = nullptr;
@@ -143,8 +151,8 @@ class ModalBank {
       eq_ = arena.alloc<T>(e);
       ev_ = arena.alloc<T>(e);
       edv_ = arena.alloc<T>(e);
-      edk_ = arena.alloc<T>(e);
-      ecq_ = arena.alloc<T>(e);
+      endk_ = arena.alloc<T>(e);
+      encq_ = arena.alloc<T>(e);
       ey0_ = arena.alloc<T>(e);
       emass_ = arena.alloc<T>(e);
       estiff_ = arena.alloc<T>(e);
@@ -154,7 +162,7 @@ class ModalBank {
     }
     const auto n = static_cast<std::size_t>(modes);
     const auto p = static_cast<std::size_t>(ports);
-    ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &ndk_, &ncq_, &y0_, &mass_, &stiff_, &diss_};
     for (ModeColumn<T>* c : columns) *c = ModeColumn<T>(arena.alloc<T>(n));
     for (std::size_t i = 0; i < p; ++i) w_[i] = ModeColumn<T>(arena.alloc<T>(n));
     contiguous_ = true;
@@ -171,15 +179,17 @@ class ModalBank {
     }
     ne_ = elements;
     for (T& m : emass_) m = T(1);
+    for (T& x : endk_) x = -T(0);  // the negation of zero coefficients
+    for (T& x : encq_) x = -T(0);
     finish_init(modes, ports);
     return Status::ok;
   }
 
   /// Bind the bank to caller-provided storage (Storage) and initialize it there: the same
-  /// bank as init(Arena&, ...) gives, with every array zeroed and the modal masses 1, so it
-  /// runs bit for bit as an arena bank. Fails with invalid_argument, touching nothing, for the
-  /// arguments init(Arena&, ...) refuses or a span shorter than Storage asks for; every failure
-  /// leaves the bank uninitialized.
+  /// bank as init(Arena&, ...) gives, with every array zeroed, the modal masses 1 and the negated
+  /// coefficient columns -0, so it runs bit for bit as an arena bank. Fails with invalid_argument,
+  /// touching nothing, for the arguments init(Arena&, ...) refuses or a span shorter than Storage
+  /// asks for; every failure leaves the bank uninitialized.
   Status init(const Storage& s, int modes, int ports, double fs_hz) noexcept {
     reset_uninitialized();
     if (!init_args_ok(modes, ports, fs_hz)) return Status::invalid_argument;
@@ -194,7 +204,7 @@ class ModalBank {
                     (n - 1) / chunk > (std::numeric_limits<std::size_t>::max() - chunk) / bs))
       return Status::invalid_argument;
     const std::size_t extent = ModeColumn<T>::extent(n, bs, chunk);
-    const std::span<T> mode_spans[] = {s.q, s.v, s.dv, s.dk, s.cq, s.y0, s.mass, s.stiff, s.diss};
+    const std::span<T> mode_spans[] = {s.q, s.v, s.dv, s.ndk, s.ncq, s.y0, s.mass, s.stiff, s.diss};
     constexpr bool kBlockColumn[] = {true, true, false, true, true, true, false, false, false};
     for (std::size_t c = 0; c < std::size(mode_spans); ++c)
       if (mode_spans[c].size() < (kBlockColumn[c] ? extent : n)) return Status::invalid_argument;
@@ -205,7 +215,7 @@ class ModalBank {
       if (r.size() < p) return Status::invalid_argument;
     if (s.Y0.size() < p * p) return Status::invalid_argument;
     set_rate(fs_hz);
-    ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    ModeColumn<T>* const columns[] = {&q_, &v_, &dv_, &ndk_, &ncq_, &y0_, &mass_, &stiff_, &diss_};
     for (std::size_t c = 0; c < std::size(columns); ++c)
       *columns[c] = kBlockColumn[c] ? ModeColumn<T>(mode_spans[c].data(), bs, chunk)
                                     : ModeColumn<T>(mode_spans[c].first(n));
@@ -243,8 +253,8 @@ class ModalBank {
   /// Set mode n's coefficients (from mode_design). Call prepare() afterwards.
   void set_mode(int n, const ModeCoeffs& c) noexcept {
     const auto i = static_cast<std::size_t>(n);
-    dk_[i] = static_cast<T>(c.delta);
-    cq_[i] = static_cast<T>(c.c_q);
+    ndk_[i] = -static_cast<T>(c.delta);
+    ncq_[i] = -static_cast<T>(c.c_q);
     y0_[i] = static_cast<T>(c.y0);
     mass_[i] = static_cast<T>(c.mass);
     stiff_[i] = static_cast<T>(c.stiffness);
@@ -276,8 +286,8 @@ class ModalBank {
       return Status::invalid_argument;
     const auto k = static_cast<std::size_t>(i);
     eport_[k] = port;
-    edk_[k] = static_cast<T>(c.delta);
-    ecq_[k] = static_cast<T>(c.c_q);
+    endk_[k] = -static_cast<T>(c.delta);
+    encq_[k] = -static_cast<T>(c.c_q);
     ey0_[k] = static_cast<T>(c.y0);
     emass_[k] = static_cast<T>(c.mass);
     estiff_[k] = static_cast<T>(c.stiffness);
@@ -561,6 +571,13 @@ class ModalBank {
   [[nodiscard]] double y0(int n) const noexcept {
     return static_cast<double>(y0_[static_cast<std::size_t>(n)]);
   }
+  /// Mode n's c_q and delta as set (ModeCoeffs, rounded to T): the stored negations, negated.
+  [[nodiscard]] double c_q(int n) const noexcept {
+    return -static_cast<double>(ncq_[static_cast<std::size_t>(n)]);
+  }
+  [[nodiscard]] double delta(int n) const noexcept {
+    return -static_cast<double>(ndk_[static_cast<std::size_t>(n)]);
+  }
   [[nodiscard]] double mass(int n) const noexcept {
     return static_cast<double>(mass_[static_cast<std::size_t>(n)]);
   }
@@ -736,7 +753,7 @@ class ModalBank {
       e[a] = static_cast<T>(ext_[static_cast<std::size_t>(a)]);
     }
     kernels::free_modes<T, P, HasE>(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(),
-                                    dk_.data(), cq_.data(), y0_.data(), wp, e, half_T_, out, addr);
+                                    ndk_.data(), ncq_.data(), y0_.data(), wp, e, half_T_, out, addr);
     for (int a = 0; a < P; ++a)
       flow_free_[static_cast<std::size_t>(a)] = flow_now_[static_cast<std::size_t>(a)] + out[a];
   }
@@ -777,10 +794,11 @@ class ModalBank {
   // Vectorized passes: one for the free increment, one per block of four effort ports,
   // one for the state update, one per block of eight flow ports (kernels::dot_block).
 
+  // The free increment from the negated columns (mode_kernels.hpp, "Signs").
   static void increment_kernel(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
-                               const T* PM_RESTRICT v, const T* PM_RESTRICT dk, const T* PM_RESTRICT cq,
+                               const T* PM_RESTRICT v, const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
                                T h) noexcept PM_NONBLOCKING {
-    for (std::size_t i = 0; i < N; ++i) dv[i] = -fmadd(cq[i], fmadd(h, v[i], q[i]), dk[i] * v[i]);
+    for (std::size_t i = 0; i < N; ++i) dv[i] = fmadd(ncq[i], fmadd(h, v[i], q[i]), ndk[i] * v[i]);
   }
 
   template <int B>
@@ -899,7 +917,7 @@ class ModalBank {
   }
 
   void free_generic(bool has_ext) noexcept PM_NONBLOCKING {
-    increment_kernel(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), dk_.data(), cq_.data(),
+    increment_kernel(static_cast<std::size_t>(n_), dv_.data(), q_.data(), v_.data(), ndk_.data(), ncq_.data(),
                      half_T_);
     if (has_ext) add_efforts_blocked(ext_.data());
     multi_dot(dv_.data(), flow_free_.data());
@@ -943,9 +961,9 @@ class ModalBank {
     T* PM_RESTRICT dv = edv_.data();
     const T* PM_RESTRICT q = eq_.data();
     const T* PM_RESTRICT v = ev_.data();
-    const T* PM_RESTRICT dk = edk_.data();
-    const T* PM_RESTRICT cq = ecq_.data();
-    for (std::size_t k = 0; k < E; ++k) dv[k] = -fmadd(cq[k], fmadd(half_T_, v[k], q[k]), dk[k] * v[k]);
+    const T* PM_RESTRICT ndk = endk_.data();
+    const T* PM_RESTRICT ncq = encq_.data();
+    for (std::size_t k = 0; k < E; ++k) dv[k] = fmadd(ncq[k], fmadd(half_T_, v[k], q[k]), ndk[k] * v[k]);
     if (has_ext)
       for (std::size_t k = 0; k < E; ++k)
         dv[k] = fmadd(ey0_[k], static_cast<T>(ext_[static_cast<std::size_t>(eport_[k])]), dv[k]);
@@ -1077,7 +1095,12 @@ class ModalBank {
   void finish_init(int modes, int ports) noexcept {
     n_ = modes;  // initialized from here on
     p_ = ports;
-    for (int i = 0; i < modes; ++i) mass_[static_cast<std::size_t>(i)] = T(1);
+    for (int i = 0; i < modes; ++i) {
+      const auto k = static_cast<std::size_t>(i);
+      mass_[k] = T(1);
+      ndk_[k] = -T(0);  // the negation of zero coefficients
+      ncq_[k] = -T(0);
+    }
     update_quiet_thresholds();
   }
 
@@ -1099,7 +1122,7 @@ class ModalBank {
     n_ = 0;
     p_ = 0;
     prepared_ = false;
-    ModeColumn<T>* const mode_arrays[] = {&q_, &v_, &dv_, &dk_, &cq_, &y0_, &mass_, &stiff_, &diss_};
+    ModeColumn<T>* const mode_arrays[] = {&q_, &v_, &dv_, &ndk_, &ncq_, &y0_, &mass_, &stiff_, &diss_};
     for (ModeColumn<T>* s : mode_arrays) *s = {};
     for (ModeColumn<T>& w : w_) w = {};
     contiguous_ = true;
@@ -1107,7 +1130,7 @@ class ModalBank {
                                               &ext_, &eff_,      &quiet_};
     for (std::span<double>* s : port_arrays) *s = {};
     ne_ = 0;
-    std::span<T>* const element_arrays[] = {&eq_, &ev_, &edv_, &edk_, &ecq_, &ey0_, &emass_, &estiff_};
+    std::span<T>* const element_arrays[] = {&eq_, &ev_, &edv_, &endk_, &encq_, &ey0_, &emass_, &estiff_};
     for (std::span<T>* s : element_arrays) *s = {};
     egain_ = {};
     eu_ = {};
@@ -1154,15 +1177,16 @@ class ModalBank {
   double fs_ = 48000.0;
   double T_ = 1.0 / 48000.0;
   T half_T_ = T(0.5 / 48000.0);
-  // Per-mode columns: contiguous in an arena bank; in a StringLayout string's, q, v, dk, cq, y0
-  // and the weights are strided by its blocks (Storage::block_stride), the rest contiguous.
-  ModeColumn<T> q_, v_, dv_, dk_, cq_, y0_, mass_, stiff_, diss_;
+  // Per-mode columns (ndk = -delta, ncq = -c_q): contiguous in an arena bank; in a StringLayout
+  // string's, q, v, ndk, ncq, y0 and the weights are strided by its blocks (Storage::block_stride),
+  // the rest contiguous.
+  ModeColumn<T> q_, v_, dv_, ndk_, ncq_, y0_, mass_, stiff_, diss_;
   ModeColumn<T> w_[kMaxPorts];
   std::span<double> Y0_, flow_now_, flow_free_, flow_end_, ext_, eff_;
   // one-port elements (ADR-0002 5.3): state, coefficients, drive gain sqrt(c), last drive, port
   int ne_ = 0;
   std::uint32_t coeffs_ = 0;  ///< the coefficient change count (edits_, below)
-  std::span<T> eq_, ev_, edv_, edk_, ecq_, ey0_, emass_, estiff_;
+  std::span<T> eq_, ev_, edv_, endk_, encq_, ey0_, emass_, estiff_;
   std::span<double> egain_, eu_;
   std::span<int> eport_;
   BankStepAudit audit_;

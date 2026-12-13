@@ -1,10 +1,13 @@
 """scripts/level0's comparison (ADR-0003 2.1's Level 0; docs/PROGRESS.md, P5a).
 
-The digest hook (kernel_digest.patch) writes "<passes> <sum> <raw sum>" per test: the sum hashes
-every NaN as one value, the raw sum every bit. No source form pins a NaN's sign bit (simd.hpp's
-"Bits"), so `digests.py compare` compares a NaN as a NaN and lists the tests whose NaN bits
-alone differ, apart from every other difference; `--nan-bits` holds every bit. Nothing here
-builds the hook: the records stand in for its output.
+The digest hook (kernel_digest.patch) writes "<passes> <sum> <raw sum> <zero sum>" per test: the
+sum hashes every NaN as one value, the raw sum every bit, the zero sum every NaN as one value and
+every zero as +0. No source form pins a NaN's sign bit (simd.hpp's "Bits"), so `digests.py
+compare` compares a NaN as a NaN and lists the tests whose NaN bits alone differ, apart from every
+other difference; `--nan-bits` holds every bit. Tests whose zero signs alone differ (the sums
+differ, the zero sums agree; a render's SHA-256s differ, its ".values" agree) are listed apart too
+and fail unless `--zero-signs` (a Level-1 step of signed zeros, docs/PROGRESS.md, P5b). Nothing
+here builds the hook: the records stand in for its output.
 """
 
 from __future__ import annotations
@@ -95,3 +98,43 @@ def test_a_key_in_one_file_only_fails(tmp_path: Path) -> None:
     allowed = compare(tmp_path, both, more, "--allow-added")
     assert allowed.returncode == 0, allowed.stdout
     assert "only in b.json: u" in allowed.stdout
+
+
+def test_zero_signs_alone_are_listed_apart_and_pass_only_with_zero_signs(tmp_path: Path) -> None:
+    a = {"t": {"rc": 0, "digest": "7 00000000000000aa 00000000000000bb 00000000000000dd"}}
+    b = {"t": {"rc": 0, "digest": "7 00000000000000ab 00000000000000bc 00000000000000dd"}}
+    r = compare(tmp_path, a, b)
+    assert r.returncode == 1, r.stdout
+    assert "ZERO SIGNS ONLY t" in r.stdout
+    assert "1 common keys, 0 differ, 0 differ in NaN bits only" in r.stdout
+    assert "1 in zero signs only (failures)" in r.stdout
+    ok = compare(tmp_path, a, b, "--zero-signs")
+    assert ok.returncode == 0, ok.stdout
+    assert "1 in zero signs only (passing: --zero-signs)" in ok.stdout
+
+
+def test_a_value_or_status_difference_fails_with_zero_signs(tmp_path: Path) -> None:
+    base = "7 00000000000000aa 00000000000000bb 00000000000000dd"
+    a = {"value": {"rc": 0, "digest": base}, "status": {"rc": 0, "digest": base}}
+    b = {
+        "value": {"rc": 0, "digest": "7 00000000000000ab 00000000000000bc 00000000000000de"},
+        "status": {"rc": 1, "digest": "7 00000000000000ab 00000000000000bc 00000000000000dd"},
+    }
+    r = compare(tmp_path, a, b, "--zero-signs")
+    assert r.returncode == 1, r.stdout
+    assert "DIFFERS value" in r.stdout
+    assert "DIFFERS status" in r.stdout
+    assert "2 common keys, 2 differ" in r.stdout
+
+
+def test_renders_compare_their_values_apart(tmp_path: Path) -> None:
+    tel = {"telemetry.f": "p", "telemetry.f.values": "q"}
+    a = {"s": {"audio": "x", "audio.values": "v", **tel}}
+    signs = {"s": {"audio": "y", "audio.values": "v", **tel}}
+    value = {"s": {"audio": "y", "audio.values": "w", **tel}}
+    assert compare(tmp_path, a, json.loads(json.dumps(a)), "--nan-bits").returncode == 0
+    r = compare(tmp_path, a, signs)
+    assert r.returncode == 1 and "ZERO SIGNS ONLY s" in r.stdout, r.stdout
+    assert compare(tmp_path, a, signs, "--zero-signs").returncode == 0
+    v = compare(tmp_path, a, value, "--zero-signs")
+    assert v.returncode == 1 and "DIFFERS s" in v.stdout, v.stdout

@@ -4,30 +4,28 @@
 // bank call per string (PROGRESS.md open question 10; DESIGN.md "Struct-of-arrays layout,
 // float32, contiguous mode coefficients").
 //
-// Layout. Each string is a segment of slots [offset, offset + slots): its modes, padded with
-// inert modes (every coefficient, weight and state zero) up to a whole number of its kernels'
-// chunks, block_modes(P) slots (8 for one or two ports, 4 for three or four: ADR-0003 6.3), so
-// that the fused kernels run over whole lane chunks without a scalar tail. The runs' sums are
-// those of the segment padded to a multiple of kSegmentAlign = 8 slots: where a three- or
-// four-port segment's slots are an odd multiple of four, the kernels take the missing inert
-// chunk's exact zeros (mode_kernels.hpp, "Padding"; inert_chunk_zero). The
-// columns the fused step reads are stored in blocks (ADR-0003 6.3: one memory stream): each
-// chunk of L = block_modes(P) slots of a P-port segment (the fused kernels' chunk: 8 for one or
-// two ports, 4 for three or four) is one block of block_stride(P) = L (5 + P) elements,
-// q[L] v[L] dk[L] cq[L] y0[L] w_0[L] ... w_{P-1}[L] (the Column order), the segment's blocks
-// consecutive from its first, which starts on a 64-byte boundary (Arena::kAlign; every column
-// chunk is then aligned to its size, and no vector of a chunk crosses a cache line). A block is a
-// kernel chunk so that a bank's scalar tail (its last modes, fewer than L) lies in one block and
-// runs the contiguous tail's loop (mode_kernels.hpp, "Addressing"). dv, mass, stiff and diss,
-// which the fused step does not read, are contiguous columns at slots [offset, offset + slots). Per segment,
-// the port quantities (flows, efforts, quiet thresholds) sit in rows of stride ports(), Y0 in a block of
-// ports()^2, the interior arrays (psi, G, ftilde) in rows of stride max(ports() - 1, 1), and the boundary and
-// dashpot records (CBBoundary, CBDashpot) in arrays indexed by segment. A string carved here
-// (CBString::init(StringLayout&, ...)) is a view of this storage: its ModalBank addresses its
-// modes through ModeColumns with the segment's block stride (mode_column.hpp: ADR-0003 6.3's
-// strided per-string accessors), and its kernels with Blocked addressing (mode_kernels.hpp), so
-// the bank and its CBString work exactly as an arena string's, and every per-bank API, the
-// per-bank Cluster path included, still applies to it.
+// Layout. Each string is a segment of slots [offset, offset + slots): its modes, padded with inert
+// modes (every coefficient, weight and state zero; the negated coefficients -0) up to a whole
+// number of its kernels' chunks, chunk_slots(P) slots (8 for one or two ports, 4 for three or
+// four), so that the fused kernels run over whole lane chunks without a scalar tail; the runs' sums
+// are those of the segment so padded (mode_kernels.hpp, "Padding"). The columns the fused step
+// reads are stored in blocks (ADR-0003 6.3: each 4-mode chunk of a segment as one block, one memory
+// stream): each chunk of L = block_modes(P) = 4 slots of a P-port segment is one block of
+// block_stride(P) = L (5 + P) elements, q[L] v[L] ndk[L] ncq[L] y0[L] w_0[L] ... w_{P-1}[L] (the
+// Column order; ndk = -delta and ncq = -c_q, the negated columns ModalBank stores,
+// mode_kernels.hpp's "Signs"), the segment's blocks consecutive from its first, which starts on a
+// 64-byte boundary (Arena::kAlign; every column chunk is then aligned to its size, and no vector of
+// a chunk crosses a cache line). A three- or four-port kernel chunk is one block, a one- or
+// two-port chunk two (mode_kernels.hpp, "Addressing"). dv, mass, stiff and diss, which the fused
+// step does not read, are contiguous columns at slots [offset, offset + slots). Per segment, the
+// port quantities (flows, efforts, quiet thresholds) sit in rows of stride ports(), Y0 in a block
+// of ports()^2, the interior arrays (psi, G, ftilde) in rows of stride max(ports() - 1, 1), and the
+// boundary and dashpot records (CBBoundary, CBDashpot) in arrays indexed by segment. A string
+// carved here (CBString::init(StringLayout&, ...)) is a view of this storage: its ModalBank
+// addresses its modes through ModeColumns with the segment's block stride (mode_column.hpp:
+// ADR-0003 6.3's strided per-string accessors), and its kernels with Blocked addressing
+// (mode_kernels.hpp), so the bank and its CBString work exactly as an arena string's, and every
+// per-bank API, the per-bank Cluster path included, still applies to it.
 //
 // Run kernels. free_run and apply_run advance `count` consecutive segments that all have P
 // ports, one segment after another with no per-bank call: per segment the port rows, the mode
@@ -41,8 +39,8 @@
 // port, the flow sums use the same lanes in the same order: a segment starts at lane 0 as a
 // bank does, a bank's scalar tail puts mode chunk_end + l on lane l as the padded chunk does,
 // and each inert slot adds an exact zero to its lane (0 * dv with dv = +-0.0: an inert slot's
-// state stays zero, see below; a lane that starts at +0.0 becomes -0.0 only through a negative
-// product too small for a subnormal, so short of that a zero of either sign leaves it as it is).
+// state stays zero, see below), which leaves every lane as it is, but can turn a lane of -0.0
+// into +0.0 ("Zero signs" below).
 // The hybrid terms, the beta effort and the audit use
 // the same functions as the per-bank path (CBString::hybrid_terms, CBString::beta_effort,
 // ModalBank::step_audit), and an audited apply is the one out-of-line
@@ -52,21 +50,26 @@
 // fuses is an explicit pm::fmadd, fused where the target has fast FMA and unfused elsewhere,
 // in every caller alike (a contracted llvm.fmuladd was not: the loop vectorizer could split
 // it in one caller and not in another). So a cluster stepped through its runs is bit-identical
-// to one stepped string by string, its audit included; no summation order changes, and
-// tests/cpp/test_string_layout.cpp checks it bitwise on every build, and checks the rules.
+// to one stepped string by string, its audit included, but for the sign of a zero sum ("Zero
+// signs" below); no summation order changes, and tests/cpp/test_string_layout.cpp checks it
+// bitwise on every build, and checks the rules.
 //
-// Flush-to-zero. The above holds with IEEE subnormals. Under flush-to-zero (DenormalGuard,
-// with which pmcore renders) the two paths agree up to the sign of zero: a mode the bank runs
-// in its scalar tail runs in a padded vector chunk here, compiled to other instructions,
-// which can give a flushed result the opposite sign; and a lane sum flushed to -0.0 becomes
-// +0.0 when an inert slot adds its +0.0. A zero's sign changes no nonzero value in these
-// kernels (they add and multiply), so their values agree; tests/cpp/test_string_layout.cpp
-// compares whole clusters bitwise with flush-to-zero off and up to the sign of zero with it
-// on. The same holds with IEEE subnormals from a state that holds a negative zero, which
-// set_state can write: an exactly zero free increment from zeros of opposite signs is -0.0 in
-// the padded chunk, which negates, and +0.0 in the bank's scalar tail, where the compiler folds
-// the negation into the multiply-add (mode_kernels.hpp); the round-trip test there compares
-// such a state's steps up to the sign of zero.
+// Zero signs. A lane starts at +0.0 and becomes -0.0 only when a multiply-add's result is
+// negative but too small for T: at most half the smallest subnormal, it rounds to -0.0, which only
+// a fused multiply-add can give (unfused, the product rounds first and a sum that small is exact,
+// so a zero sum is +0.0), and under flush-to-zero (DenormalGuard, with which pmcore renders) it
+// is flushed to -0.0 below the smallest normal. Where an inert slot then adds its +0.0
+// (mode_kernels.hpp, "Padding") such a lane turns +0.0, while the bank's scalar tail leaves it
+// -0.0: where the per-bank path's sum is -0.0 the run path's can be +0.0, with IEEE subnormals
+// or under flush-to-zero, so the two paths agree up to the sign of zero. A zero's sign changes no
+// nonzero value in these kernels (they add and multiply), so their values agree;
+// tests/cpp/test_string_layout.cpp compares whole clusters bitwise with flush-to-zero off (on
+// scenes where no padded lane is -0.0) and up to the sign of zero with it on, and pins an end
+// flow of -0.0 per bank that the run path's padding makes +0.0, with IEEE subnormals.
+// A mode the bank runs in its scalar tail runs in a padded vector chunk here; the free increment's
+// sign is the source's in both (mode_kernels.hpp, "Signs"), from any state, one with negative
+// zeros included (set_state can write them; before the negated columns an exactly zero increment
+// from zeros of opposite signs was -0.0 in the padded chunk and +0.0 in the bank's folded tail).
 //
 // Non-finite efforts. In an inert slot 0 * inf and 0 * NaN are NaN: a kernel that applied a
 // non-finite effort over the padded segment would leave NaN in the padding, which no reset of
@@ -111,11 +114,9 @@ namespace pm {
 template <class T>
 class StringLayout {
  public:
-  /// The padding the runs' sums are those of: a segment's modes and inert slots up to a multiple of
-  /// this, the widest lane count of the fused kernels (8 for one or two ports, 4 above). A segment
-  /// is stored padded to its kernels' chunk, block_modes(P) slots, so every segment starts at a
-  /// multiple of four, and a three- or four-port segment whose slots are an odd multiple of four
-  /// holds one inert chunk fewer than this padding (inert_chunk_zero).
+  /// The widest chunk of the fused kernels (8 slots, for one or two ports; 4 above). A segment is
+  /// stored padded to its kernels' chunk, chunk_slots(P) slots, at most this many, so every segment
+  /// starts at a multiple of four and has at most kSegmentAlign - 1 inert slots.
   static constexpr int kSegmentAlign = kernels::lanes_for<1>();
   /// Ports per string at most: three interior ports and beta, the fused kernels' range.
   /// Strings with more interior ports use arena storage and the per-bank path.
@@ -128,13 +129,18 @@ class StringLayout {
   template <int P>
   static constexpr bool kFused = P <= 3;
 
-  /// The columns of a block, in their order (each a chunk of block_modes(P) modes): q, v, dk,
-  /// cq, y0, then the weights of ports 0 to P - 1.
-  enum Column : int { kQ = 0, kV, kDk, kCq, kY0, kW0 };
+  /// The columns of a block, in their order (each a chunk of block_modes(P) modes): q, v, ndk
+  /// (-delta), ncq (-c_q), y0, then the weights of ports 0 to P - 1.
+  enum Column : int { kQ = 0, kV, kNdk, kNcq, kY0, kW0 };
   /// Columns per block of a segment with `ports` ports.
   static constexpr int block_columns(int ports) noexcept { return kW0 + ports; }
-  /// Modes per block of a segment with `ports` ports: the fused kernels' chunk, 8 for one or two
-  /// ports and 4 for three or four (ModalBank::block_modes).
+  /// Slots a segment with `ports` ports is padded to a multiple of: its fused kernels' chunk, 8 for
+  /// one or two ports and 4 for three or four (kernels::lanes_for).
+  static constexpr int chunk_slots(int ports) noexcept {
+    return ports <= 2 ? kernels::lanes_for<2>() : kernels::lanes_for<3>();
+  }
+  /// Modes per block of a segment with `ports` ports: four (ModalBank::block_modes), a three- or
+  /// four-port chunk; a one- or two-port chunk is two blocks.
   static constexpr std::size_t block_modes(int ports) noexcept { return ModalBank<T>::block_modes(ports); }
   /// Elements per block of a segment with `ports` ports: the stride of its block columns.
   static constexpr std::size_t block_stride(int ports) noexcept {
@@ -223,7 +229,7 @@ class StringLayout {
   }
 
   /// Segment g's first slot (a multiple of four), its padded slot count (a multiple of
-  /// block_modes(ports), at least its modes and fewer than its modes plus block_modes(ports)), its
+  /// chunk_slots(ports), at least its modes and fewer than its modes plus chunk_slots(ports)), its
   /// modes and its ports.
   [[nodiscard]] int segment_offset(int g) const noexcept { return offset_[static_cast<std::size_t>(g)]; }
   [[nodiscard]] int segment_slots(int g) const noexcept {
@@ -266,8 +272,8 @@ class StringLayout {
 
   /// Free pass of the segments [first, first + count), each with P ports (P - 1 interior
   /// ports, beta last), then each string's free hybrid terms: what ModalBank::free_pass and
-  /// CBString::hybrid_free do for each of them, bit for bit (under flush-to-zero, up to the
-  /// sign of zero: "Flush-to-zero" above). Known efforts on the interior
+  /// CBString::hybrid_free do for each of them, bit for bit up to the sign of a zero sum ("Zero
+  /// signs" above). Known efforts on the interior
   /// ports: row i at ext + i ext_stride (P - 1 values; nullptr: none; beta's is zero). After
   /// segment first + i is done, done(i, its boundary record) runs (a Cluster adds R0 to its
   /// host there, in string order).
@@ -344,13 +350,12 @@ class StringLayout {
         }
         if (!has_ext)
           kernels::free_modes<T, P, false, false>(
-              n, dv_.data() + off, b + column_at(P, kQ), b + column_at(P, kV), b + column_at(P, kDk),
-              b + column_at(P, kCq), b + column_at(P, kY0), wp, e, h_[g], out, Blocks<P>{});
+              n, dv_.data() + off, b + column_at(P, kQ), b + column_at(P, kV), b + column_at(P, kNdk),
+              b + column_at(P, kNcq), b + column_at(P, kY0), wp, e, h_[g], out, Blocks<P>{});
         else if (finite_efforts<P>(e)) [[likely]]
-          kernels::free_modes<T, P, true, false>(n, dv_.data() + off, b + column_at(P, kQ),
-                                                 b + column_at(P, kV), b + column_at(P, kDk),
-                                                 b + column_at(P, kCq), b + column_at(P, kY0), wp, e, h_[g],
-                                                 out, Blocks<P>{}, inert_chunk_zero<P>(g));
+          kernels::free_modes<T, P, true, false>(
+              n, dv_.data() + off, b + column_at(P, kQ), b + column_at(P, kV), b + column_at(P, kNdk),
+              b + column_at(P, kNcq), b + column_at(P, kY0), wp, e, h_[g], out, Blocks<P>{});
         else
           free_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
@@ -369,7 +374,7 @@ class StringLayout {
   /// boundary velocity change delta_of(i) (beta effort CBString::beta_effort; delta_of is
   /// called once per segment, in order, before the segment's update: a Cluster computes the
   /// string's reaction there), then the mode update: what CBString::apply_modes<Audit> does
-  /// for each of them, bit for bit (under flush-to-zero, up to the sign of zero), with the
+  /// for each of them, bit for bit up to the sign of a zero sum ("Zero signs" above), with the
   /// bank's audit written as apply<true> writes it.
   /// The boundary itself is not advanced (the Cluster moves it onto the host's end-of-step
   /// velocity).
@@ -447,13 +452,13 @@ class StringLayout {
         const auto n = static_cast<std::size_t>(offset_[g + 1]) - off;
         double out[P];
         if (!has_e)
-          kernels::apply_modes<T, P, false, false, false>(
-              n, b + column_at(P, kQ), b + column_at(P, kV), dv_.data() + off, b + column_at(P, kY0),
-              diss_.data() + off, wp, e, h_[g], out, Blocks<P>{}, inert_chunk_zero<P>(g));
+          kernels::apply_modes<T, P, false, false, false>(n, b + column_at(P, kQ), b + column_at(P, kV),
+                                                          dv_.data() + off, b + column_at(P, kY0),
+                                                          diss_.data() + off, wp, e, h_[g], out, Blocks<P>{});
         else if (finite_efforts<P>(e)) [[likely]]
-          kernels::apply_modes<T, P, true, false, false>(
-              n, b + column_at(P, kQ), b + column_at(P, kV), dv_.data() + off, b + column_at(P, kY0),
-              diss_.data() + off, wp, e, h_[g], out, Blocks<P>{}, inert_chunk_zero<P>(g));
+          kernels::apply_modes<T, P, true, false, false>(n, b + column_at(P, kQ), b + column_at(P, kV),
+                                                         dv_.data() + off, b + column_at(P, kY0),
+                                                         diss_.data() + off, wp, e, h_[g], out, Blocks<P>{});
         else
           apply_own_modes<P>(g, wp, e, out);  // the bank's form: the padding never meets the effort
         for (int a = 0; a < P; ++a) fe[a] = out[a];
@@ -469,8 +474,8 @@ class StringLayout {
         double* const pre = next_free_.data() + g * pw;
         T* const qs = b + column_at(P, kQ);
         T* const vs = b + column_at(P, kV);
-        const T* const dks = b + column_at(P, kDk);
-        const T* const cqs = b + column_at(P, kCq);
+        const T* const ndks = b + column_at(P, kNdk);
+        const T* const ncqs = b + column_at(P, kNcq);
         const T* const y0s = b + column_at(P, kY0);
         constexpr Blocks<P> blocks{};
         // x and e are zero where there is no effort, so they are checked whole. Both halves
@@ -480,21 +485,20 @@ class StringLayout {
         if (!finite_efforts<P>(x) || !finite_efforts<P>(e)) [[unlikely]] {
           step_own_modes<P>(g, has_x, has_e, wp, x, e, fe, pre);  // the bank's form, as in free_run
         } else {
-          const T z = inert_chunk_zero<P>(g);
           if (has_x) {
             if (has_e)
-              kernels::step_modes<T, P, true, true, false>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], fe, pre,
-                                                           blocks, z);
+              kernels::step_modes<T, P, true, true, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
+                                                           pre, blocks);
             else
-              kernels::step_modes<T, P, true, false, false>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], fe,
-                                                            pre, blocks, z);
+              kernels::step_modes<T, P, true, false, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
+                                                            pre, blocks);
           } else {
             if (has_e)
-              kernels::step_modes<T, P, false, true, false>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], fe,
-                                                            pre, blocks, z);
+              kernels::step_modes<T, P, false, true, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
+                                                            pre, blocks);
             else
-              kernels::step_modes<T, P, false, false, false>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], fe,
-                                                             pre, blocks, z);
+              kernels::step_modes<T, P, false, false, false>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], fe,
+                                                             pre, blocks);
           }
         }
         fresh_[g] = 1;
@@ -539,18 +543,6 @@ class StringLayout {
   }
   /// Segment g's first block.
   [[nodiscard]] T* block(std::size_t g) const noexcept { return hot_.data() + hot_off_[g]; }
-
-  /// The zero the padded kernels add to every lane of the sums an inert chunk's +0 products reach
-  /// (mode_kernels.hpp, "Padding"): +0 where segment g's slots are an odd multiple of four (a three-
-  /// or four-port segment stored one inert chunk short of kSegmentAlign's padding), else -0, which
-  /// changes nothing (a constant for one or two ports, whose chunk is kSegmentAlign slots).
-  template <int P>
-  [[nodiscard]] T inert_chunk_zero(std::size_t g) const noexcept {
-    if constexpr (block_modes(P) == static_cast<std::size_t>(kSegmentAlign))
-      return -T(0);
-    else
-      return (offset_[g + 1] - offset_[g]) % kSegmentAlign != 0 ? T(0) : -T(0);
-  }
 
   /// Slots the capacity needs at most: every segment padded by up to kSegmentAlign - 1. In
   /// 64 bits; capacity_fits keeps it within int.
@@ -607,7 +599,7 @@ class StringLayout {
         modes > cap_.modes - modes_used_)
       return -1;
     const auto g = static_cast<std::size_t>(n_seg_);
-    const int chunk = static_cast<int>(block_modes(ports));
+    const int chunk = chunk_slots(ports);
     const int padded = (modes + chunk - 1) / chunk * chunk;
     // The blocks: within the store by hot_capacity's count (a check that cannot fail).
     const std::size_t first = (hot_used_ + kBlockAlign - 1) / kBlockAlign * kBlockAlign;
@@ -615,6 +607,12 @@ class StringLayout {
     if (first > hot_.size() || size > hot_.size() - first) return -1;
     hot_off_[g] = first;
     hot_used_ = first + size;
+    // Every slot's negated coefficients -0, the negation of an inert slot's zero coefficients
+    // (mode_kernels.hpp, "Signs"; ndk and ncq are adjacent in a block); the bank's init writes its
+    // modes' own.
+    const std::size_t L = block_modes(ports);
+    for (std::size_t b = first; b < first + size; b += block_stride(ports))
+      for (std::size_t k = 0; k < 2 * L; ++k) hot_[b + column_at(ports, kNdk) + k] = -T(0);
     offset_[g + 1] = offset_[g] + padded;
     modes_[g] = modes;
     ports_[g] = ports;
@@ -637,8 +635,8 @@ class StringLayout {
     const int P = ports_[g];
     s.q = blocks.subspan(column_at(P, kQ));
     s.v = blocks.subspan(column_at(P, kV));
-    s.dk = blocks.subspan(column_at(P, kDk));
-    s.cq = blocks.subspan(column_at(P, kCq));
+    s.ndk = blocks.subspan(column_at(P, kNdk));
+    s.ncq = blocks.subspan(column_at(P, kNcq));
     s.y0 = blocks.subspan(column_at(P, kY0));
     for (int a = 0; a < P; ++a) s.w[a] = blocks.subspan(column_at(P, kW0 + a));
     s.dv = dv_.subspan(off, n);
@@ -696,9 +694,10 @@ class StringLayout {
                                   double* out) noexcept PM_NONBLOCKING {
     const auto off = static_cast<std::size_t>(offset_[g]);
     const T* const b = block(g);
-    kernels::free_modes<T, P, true, true>(
-        static_cast<std::size_t>(modes_[g]), dv_.data() + off, b + column_at(P, kQ), b + column_at(P, kV),
-        b + column_at(P, kDk), b + column_at(P, kCq), b + column_at(P, kY0), wp, e, h_[g], out, Blocks<P>{});
+    kernels::free_modes<T, P, true, true>(static_cast<std::size_t>(modes_[g]), dv_.data() + off,
+                                          b + column_at(P, kQ), b + column_at(P, kV), b + column_at(P, kNdk),
+                                          b + column_at(P, kNcq), b + column_at(P, kY0), wp, e, h_[g], out,
+                                          Blocks<P>{});
   }
 
   /// apply_run's two-pass kernel (four ports) for segment g with efforts e not all
@@ -715,7 +714,7 @@ class StringLayout {
 
   /// apply_run's fused kernel (one to three ports) for segment g when its external efforts x or
   /// its efforts e are not all finite; out_next over the own modes equals the padded sums
-  /// (each inert slot adds an exact zero; under flush-to-zero, up to the sign of zero), so
+  /// (each inert slot adds an exact zero; up to the sign of a zero sum, "Zero signs" above), so
   /// the next free_run may take it.
   template <int P>
   PM_NOINLINE void step_own_modes(std::size_t g, bool has_x, bool has_e, const T* const* wp, const T* x,
@@ -724,19 +723,19 @@ class StringLayout {
     T* const b = block(g);
     T* const qs = b + column_at(P, kQ);
     T* const vs = b + column_at(P, kV);
-    const T* const dks = b + column_at(P, kDk);
-    const T* const cqs = b + column_at(P, kCq);
+    const T* const ndks = b + column_at(P, kNdk);
+    const T* const ncqs = b + column_at(P, kNcq);
     const T* const y0s = b + column_at(P, kY0);
     constexpr Blocks<P> blocks{};
     // A non-finite effort is nonzero, so has_x or has_e holds.
     if (has_x && has_e)
-      kernels::step_modes<T, P, true, true, true>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], out_end,
+      kernels::step_modes<T, P, true, true, true>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], out_end,
                                                   out_next, blocks);
     else if (has_x)
-      kernels::step_modes<T, P, true, false, true>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], out_end,
+      kernels::step_modes<T, P, true, false, true>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], out_end,
                                                    out_next, blocks);
     else
-      kernels::step_modes<T, P, false, true, true>(n, qs, vs, dks, cqs, y0s, wp, x, e, h_[g], out_end,
+      kernels::step_modes<T, P, false, true, true>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], out_end,
                                                    out_next, blocks);
   }
 
@@ -769,7 +768,7 @@ class StringLayout {
   int iw_ = 1;  // interior row stride
   int n_seg_ = 0;
   int modes_used_ = 0;
-  /// The blocks (q, v, dk, cq, y0 and the weights of each chunk of block_modes(P) slots), segment g's
+  /// The blocks (q, v, ndk, ncq, y0 and the weights of each chunk of block_modes(P) slots), segment g's
   /// from hot_off_[g], and the elements carved so far.
   std::span<T> hot_;
   std::span<std::size_t> hot_off_;

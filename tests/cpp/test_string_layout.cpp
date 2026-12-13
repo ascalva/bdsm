@@ -441,7 +441,8 @@ void check_segments() {
   CHECK(layout.slots_used() == expect_offset);
   CHECK(layout.modes_used() == cap.modes);
   // The padding is inert: a configured string leaves every slot past its modes at zero, in every
-  // column of its blocks (q, v, dk, cq, y0 and its three ports' weights).
+  // column of its blocks: +0 in q, v, y0 and its three ports' weights, and -0 in the negated
+  // coefficients ndk and ncq, the negation of zero coefficients (mode_kernels.hpp, "Signs").
   for (std::size_t i = 0; i < strings.size(); ++i) {
     const pm::StringPhysics sp = string_at(110.0, counts[i]);
     REQUIRE(pm::string_mode_count(sp, fs) == counts[i]);
@@ -453,8 +454,11 @@ void check_segments() {
     INFO("segment " << g);
     REQUIRE(Layout::block_columns(layout.segment_ports(g)) == Layout::kW0 + 3);
     for (int c = 0; c < Layout::block_columns(layout.segment_ports(g)); ++c)
-      for (int k = layout.segment_modes(g); k < layout.segment_slots(g); ++k)
-        CHECK(layout.segment_column(g, c)[static_cast<std::size_t>(k)] == T{0});
+      for (int k = layout.segment_modes(g); k < layout.segment_slots(g); ++k) {
+        const T x = layout.segment_column(g, c)[static_cast<std::size_t>(k)];
+        const bool negated = c == Layout::kNdk || c == Layout::kNcq;
+        CHECK((x == T{0} && std::signbit(x) == negated));
+      }
   }
   // A string's bank views its segment's blocks: mode n of each block column is the bank's.
   for (int g = 0; g < layout.strings(); ++g) {
@@ -466,6 +470,8 @@ void check_segments() {
       CHECK(static_cast<double>(layout.segment_column(g, Layout::kQ)[k]) == b.position(n));
       CHECK(static_cast<double>(layout.segment_column(g, Layout::kV)[k]) == b.velocity(n));
       CHECK(static_cast<double>(layout.segment_column(g, Layout::kY0)[k]) == b.y0(n));
+      CHECK(static_cast<double>(layout.segment_column(g, Layout::kNdk)[k]) == -b.delta(n));
+      CHECK(static_cast<double>(layout.segment_column(g, Layout::kNcq)[k]) == -b.c_q(n));
       for (int a = 0; a < b.ports(); ++a) {
         CHECK(static_cast<double>(layout.segment_column(g, Layout::kW0 + a)[k]) == b.weight(a, n));
         nonzero += b.weight(a, n) != 0.0 ? 1 : 0;
@@ -497,7 +503,7 @@ void check_segments() {
     REQUIRE(mixed_strings.back()->init(mixed, 9, interior[i], fs) == pm::Status::ok);
     INFO("segment " << i << ", " << interior[i] + 1 << " ports");
     CHECK(mixed.segment_slots(i) == expect_slots[i]);
-    CHECK(static_cast<std::size_t>(mixed.segment_slots(i)) % Layout::block_modes(interior[i] + 1) == 0);
+    CHECK(mixed.segment_slots(i) % Layout::chunk_slots(interior[i] + 1) == 0);
     CHECK(mixed.segment_offset(i) == offset);
     CHECK(reinterpret_cast<std::uintptr_t>(mixed.segment_q(i)) % pm::Arena::kAlign == 0);
     offset += expect_slots[i];
@@ -518,11 +524,11 @@ namespace {
 /// coefficients, so the state stays put; weights 1/2; velocities -1.5 times the smallest normal), so
 /// that under flush-to-zero every lane sum is -0 unless an inert slot adds +0, where the multiply-add
 /// is fused (unfused, the flushed product -0 is added to a lane of +0, which stays +0). The runs' sums are
-/// those of eight-slot padding (StringLayout::kSegmentAlign): a segment with padding ends every
-/// step with end flows of +0, a three- or four-port segment stored one inert chunk short included
-/// (its kernels take that chunk's zero), and one without padding with -0. Each step cycles the
-/// effort kinds, so the fused step's four variants (one to three ports) or the four-port apply's
-/// two run. Returns the end flows of -0 seen on segments without padding.
+/// those of the segment padded to its kernels' chunk (four slots for three or four ports, eight for
+/// one or two): a segment with padding ends every step with end flows of +0, and one without
+/// padding with -0. Each step cycles the effort kinds, so the fused step's four variants (one to
+/// three ports) or the four-port apply's two run. Returns the end flows of -0 seen on segments
+/// without padding.
 template <class T, int P>
 long check_padding_sums() {
   const int counts[] = {1, 3, 4, 5, 8, 9, 11, 12, 13, 16, 20, 23, 24, 28, 36, 44, 48};
@@ -554,7 +560,7 @@ long check_padding_sums() {
     layout.template apply_run<P, false>(
         0, K, P > 1 ? eff.data() : nullptr, 4, [](int) noexcept { return 0.0; }, nullptr);
     for (int g = 0; g < K; ++g) {
-      const bool padded = counts[g] % pm::StringLayout<T>::kSegmentAlign != 0;
+      const bool padded = layout.segment_slots(g) != counts[g];
       INFO(P << " ports, " << counts[g] << " modes (" << layout.segment_slots(g) << " slots), step " << step);
       for (int a = 0; a < P; ++a) {
         const double f = strings[static_cast<std::size_t>(g)]->bank().flow_end(a);
@@ -571,8 +577,7 @@ long check_padding_sums() {
 
 }  // namespace
 
-TEST_CASE("segments padded to four slots give the sums of eight-slot padding, under flush-to-zero",
-          "[layout][padding]") {
+TEST_CASE("a segment's padding turns its flushed end flows +0, under flush-to-zero", "[layout][padding]") {
   // The scene reaches end flows of -0 on the segments without padding where the multiply-add is
   // fused (the check's own test); with an unfused one (x86-64 without FMA) every sum stays +0.
   SECTION("double") {
@@ -587,6 +592,82 @@ TEST_CASE("segments padded to four slots give the sums of eight-slot padding, un
     if (pm::kFastFma<float>)
       for (const long k : n) CHECK(k > 0);
   }
+}
+
+namespace {
+
+/// The beta end flow of one layout string (P - 1 interior ports, `modes` modes, no host, no effort)
+/// after one cluster step with IEEE subnormals, through its run or (runs false) through its own bank
+/// (Cluster::set_string_runs(false)), from q = +0 and v = -copysign(denorm_min, w_beta) in every mode.
+/// The free increment is then an exact zero, so v+ = v, and every product w_beta v+ is negative and
+/// below half the smallest subnormal (|w_beta| < 1/2).
+template <class T>
+double underflowed_beta_flow(int P, int modes, bool runs) {
+  const double fs = 48000.0;
+  const typename pm::StringLayout<T>::Capacity cap{1, modes, pm::StringLayout<T>::kMaxPorts};
+  pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap));
+  pm::StringLayout<T> layout;
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  pm::CBString<T> s;
+  REQUIRE(s.init(layout, modes, P - 1, fs) == pm::Status::ok);
+  const pm::StringPhysics sp = string_at(110.0, modes);
+  REQUIRE(pm::string_mode_count(sp, fs) == modes);
+  std::vector<double> pos;
+  for (int k = 0; k < P - 1; ++k) pos.push_back(0.11 + 0.21 * k);
+  REQUIRE(pm::configure_cb_string(s, sp, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<T> oc(
+      {.banks = 1, .strings = 1, .ports = 8, .junctions = 1, .contacts = 1, .terms = 8, .host_ports = 4}, fs);
+  if (!runs) REQUIRE(oc.cluster.set_string_runs(false) == pm::Status::ok);
+  REQUIRE(oc.cluster.add_string(&s, -1, 0, 1.0) == 0);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  REQUIRE(oc.cluster.string_runs() == (runs ? 1 : 0));
+  pm::ModalBank<T>& b = s.bank();
+  const auto tiny = static_cast<double>(std::numeric_limits<T>::denorm_min());
+  for (int n = 0; n < modes; ++n) {
+    REQUIRE(std::fabs(b.weight(P - 1, n)) < 0.5);
+    b.set_state(n, 0.0, -std::copysign(tiny, b.weight(P - 1, n)));
+  }
+  oc.cluster.template step<false>();
+  for (int n = 0; n < modes; ++n) CHECK(same_bits(b.velocity(n), -std::copysign(tiny, b.weight(P - 1, n))));
+  return b.flow_end(P - 1);
+}
+
+}  // namespace
+
+// The run path agrees with the per-bank path up to the sign of a zero sum with IEEE subnormals too
+// (string_layout.hpp, "Zero signs"; the verification of 2026-12-13, its probe). Where the
+// multiply-add is fused, each lane of the beta end flow rounds to -0 once a whole chunk of modes has
+// run, and the bank's scalar tail leaves the lanes past its modes at -0, so the per-bank flow is -0;
+// the run path adds an inert slot's +0 x +0 to those lanes, which turns them, and the flow, +0. A
+// segment without padding (a whole number of chunks) gives -0 on both paths, and one shorter than
+// a chunk +0 on both (a lane no mode reaches stays +0). Unfused (x86-64 without FMA) each product
+// rounds to -0 first and a lane of +0 stays +0: +0 on both paths.
+TEST_CASE("with IEEE subnormals a padded run turns an end flow of -0 from underflowed products +0",
+          "[layout][padding]") {
+  REQUIRE_FALSE(pm::DenormalGuard::active());
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    long differ = 0;
+    for (int P = 1; P <= 4; ++P) {
+      const int L = pm::StringLayout<T>::chunk_slots(P);
+      for (const int modes : {L - 1, L, L + 1, 2 * L, 2 * L + 3}) {
+        const double per_bank = underflowed_beta_flow<T>(P, modes, false);
+        const double run_path = underflowed_beta_flow<T>(P, modes, true);
+        INFO((sizeof(T) == 4 ? "float" : "double")
+             << ", " << P << " ports, " << modes << " modes: per bank " << per_bank << ", run " << run_path);
+        const bool whole_chunk = pm::kFastFma<T> && modes >= L;
+        CHECK(per_bank == 0.0);
+        CHECK(run_path == 0.0);
+        CHECK(std::signbit(per_bank) == whole_chunk);
+        CHECK(std::signbit(run_path) == (whole_chunk && modes % L == 0));
+        differ += same_bits(per_bank, run_path) ? 0 : 1;
+      }
+    }
+    // Every padded segment with a whole chunk: modes L + 1 and 2L + 3 at each port count.
+    CHECK(differ == (pm::kFastFma<T> ? 8 : 0));
+  };
+  run(double{});
+  run(float{});
 }
 
 TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]") {
@@ -887,10 +968,11 @@ void check_round_trip() {
   CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
 
   // A written state with zeros of both signs and subnormals: the accessors carry every bit, and
-  // the per-bank path on the layout stays bit for bit the arena strings'. The run path takes a
-  // string's last modes in a padded vector chunk where the per-bank path has its scalar tail, so
-  // from such a state an exactly zero increment can differ in sign (string_layout.hpp,
-  // mode_kernels.hpp: the compiler folds the tail's negation): runs agree up to the sign of zero.
+  // the per-bank path on the layout and the run path stay bit for bit the arena strings'. The run
+  // path takes a string's last modes in a padded vector chunk where the per-bank path has its
+  // scalar tail; an exactly zero increment from zeros of opposite signs has the source's sign in
+  // both (mode_kernels.hpp, "Signs"; before the negated columns the tail folded the negation and
+  // the chunk did not, and the two differed in such signs, about one per step here).
   CHECK(write_pattern(sc, true));
   CHECK(sc.first_difference_of(accessor_snapshot<T>) == -1);
   Differences per_bank;
@@ -905,13 +987,14 @@ void check_round_trip() {
     runs.values += r.values;
     runs.zero_signs += r.zero_signs;
   }
-  WARN(
-      "from a state with signed zeros and subnormals, 1000 steps: the run path differs from the "
-      "per-bank path in "
+  INFO(
+      "from a state with signed zeros and subnormals, 1000 steps: the run path differs from the arena "
+      "strings in "
       << runs.zero_signs << " zero signs and " << runs.values << " values");
   CHECK(per_bank.values == 0);
   CHECK(per_bank.zero_signs == 0);
   CHECK(runs.values == 0);
+  CHECK(runs.zero_signs == 0);
 }
 
 /// T3 (every step audited): the per-step balance error of each storage, which must agree bit for
@@ -1444,11 +1527,12 @@ long first_difference_but_zero_sign(const std::vector<double>& a, const std::vec
 
 /// Every mode of every bank (board and strings) set to a state of size `scale` (subnormal in
 /// T for the smaller scales), the boundaries synced, then 600 steps with pulses of that size,
-/// with flush-to-zero on or off. With it off the three storages must agree bit for bit; with
-/// it on, up to the sign of zero (string_layout.hpp: a mode in the bank's scalar tail runs in
-/// a padded vector chunk on the run path, and with subnormals flushed the two can give zeros
-/// of opposite sign). Returns the number of steps on which the run path differed from the
-/// arena strings only in the sign of a zero.
+/// with flush-to-zero on or off. With it off the three storages must agree bit for bit on these
+/// scenes (with IEEE subnormals only a fused product below half the smallest subnormal makes a lane
+/// -0.0: string_layout.hpp, "Zero signs", and the padding test above); with it on, up to the sign
+/// of zero (a lane sum flushed to -0.0 becomes +0.0 when an inert slot of the run path's padding
+/// adds its +0.0). Returns the number of steps on which
+/// the run path differed from the arena strings only in the sign of a zero.
 template <class T>
 int check_flush(int interior, double scale, bool ftz) {
   Scene<T> arena, runs, per_bank;
@@ -1541,21 +1625,22 @@ std::vector<double> bank_snapshot(const pm::ModalBank<T>& b) {
 }
 
 /// The bank kernels' scalar tail takes the last n % L modes (L = 8 for one or two ports, 4 for
-/// three or four), and the compiler vectorizes some of its iterations: a free increment that is
-/// exactly zero is then stored as FNEG gives it (-0 from a zero product and a zero addend of
-/// opposite signs) in those and as FNMADD does (+0) in the rest (mode_kernels.hpp). A layout
-/// string's bank runs its blocked kernels' tail on the modes of its last block, the same loop, so
-/// it must store the same signs as an arena bank, at every tail length: here from states of zeros
-/// of both signs in every combination (q = +0, v = -0 gives the exact zero), small values,
-/// subnormals and ordinary values, through direct bank calls (free_pass and apply, without and
-/// with efforts), each step compared bit for bit.
+/// three or four), and the compiler vectorizes some of its iterations. A layout string's bank runs
+/// its blocked kernels' tail on the modes of its last block, the same loop, so it must store the
+/// same bits as an arena bank, at every tail length: here from states of zeros of both signs in
+/// every combination (q = +0, v = -0 gives an exactly zero increment from a zero product and a zero
+/// addend of opposite signs), small values, subnormals and ordinary values, through direct bank
+/// calls (free_pass and apply, without and with efforts), each step compared bit for bit. Such an
+/// increment is +0 in every mode, vector or scalar, in every build (mode_kernels.hpp, "Signs"; the
+/// scalar kernels' -fmadd had stored -0 where the compiler kept the negation and +0 where it folded
+/// it).
 template <class T>
 void check_bank_tails(bool ftz, long& compared, long& minus_zero, long& plus_zero) {
   INFO((sizeof(T) == 4 ? "float" : "double") << (ftz ? ", flush-to-zero" : ", IEEE subnormals"));
   const double fs = 48000.0;
   const T sub = std::numeric_limits<T>::denorm_min() * T(5);
   for (int P = 1; P <= 4; ++P) {
-    const int L = static_cast<int>(pm::ModalBank<T>::block_modes(P));
+    const int L = pm::StringLayout<T>::chunk_slots(P);
     for (int n = 1; n <= 3 * L; ++n) {
       INFO("ports " << P << ", modes " << n);
       typename pm::StringLayout<T>::Capacity cap{1, n, 4};
@@ -1633,10 +1718,11 @@ TEST_CASE("a layout string's own bank steps as an arena bank's at every tail len
     check_bank_tails<double>(true, compared, minus_zero, plus_zero);
     check_bank_tails<float>(true, compared, minus_zero, plus_zero);
   }
-  // From (+0, -0) the first step's velocities show each mode's stored increment: -0 where a vector
-  // form negated it, +0 where the scalar form folded the negation (none on x86-64 without FMA).
+  // From (+0, -0) the first step's velocities show each mode's stored increment: +0 in every mode
+  // (-0 + +0), whichever loop and backend ran it.
   INFO(compared << " steps compared; after the first step from (+0, -0): " << minus_zero << " velocities -0, "
                 << plus_zero << " +0");
   CHECK(compared > 0);
-  CHECK(minus_zero > 0);
+  CHECK(minus_zero == 0);
+  CHECK(plus_zero > 0);
 }
