@@ -652,6 +652,164 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
 
 Renders to listen to: none new (bit-identical).
 
+**Candidate for your approval: the negated columns (Level 1, signed zeros only)** (branch
+`m3/p5b-neg` from `m3/p5b` at c204201, not merged into it; evidence in `artifacts/m3/p5b/neg/`,
+`notes.md` first). Three code commits answer P5a's question 2 (b) and this entry's question 4,
+each its own decision: 1582418 (the negated columns), 9bbcddb and 4d7034c (the left-out table's
+third and second rows). `scripts/level0` gained a sum that hashes every zero as +0 (0d86ea2,
+d945e10). In every build checked every value stays bit for bit `m3/p5b`'s, a NaN compared as a
+NaN; only the signs of exact zeros change. ADR-0003 2.1 counts that as Level 1, so none of the
+three lands without your approval, and each can be taken without the ones after it.
+
+- **The negated columns** (1582418; 6.3's third row). ModalBank stores ncq = -c_q and ndk =
+  -delta, and so do the one-port elements; a zero coefficient (an unset mode, StringLayout's
+  padding) is stored as -0. Every kernel computes the free increment as fmadd(ncq, q + h v, ndk
+  v), with no result negated: `mode_kernels.hpp`'s increment (vectors and scalar tails), the
+  generic path's `increment_kernel` (a board's) and `free_elements` (the bridge's high band).
+  Negating an operand is exact, so every value is the same. Before, the sign of an exactly zero
+  increment (zero terms of opposite signs, or an exact cancellation) was the compiler's: -0 where
+  the loop kept the negation (the layer's vectors, the loops clang vectorized; every loop at the
+  SSE2 floor and under GCC -O0), +0 where the compiler folded it into FNMADD (scalar code under
+  clang, and under GCC from -O1). Now it is +0 in every build and every loop. Three
+  consequences:
+  - `test_simd` holds every kernel, at the backend's width and at width 1, to a frozen copy of the
+    scalar kernels with the negated columns (`negated_mode_kernels.hpp`), bit for bit, in every
+    build: `PM_TEST_EXACT_SIGNS` and its CMake detection are gone. Against the legacy kernels it
+    requires every value and counts the runs that differ in a zero's sign alone.
+  - The run path and the per-bank path agree bit for bit from a state with negative zeros
+    (question 6): the round trip's 1 000 sign differences in 1 000 steps, double and float, are
+    gone, and the test now requires that. Under flush-to-zero, `test_string_layout`'s scenes had
+    603 steps whose zero signs differed between the paths; now none.
+  - An inert slot's increment stays -0 without an effort (fmadd(-0, +0, -0 x +0)), so the dropped
+    chunk's zero works as before (question 4).
+- **Four-slot padding without the dropped chunk's zero** (9bbcddb; the table's third row). A run's
+  sums become those of its segment padded to the kernels' chunk. A lane of -0 (an underflowed
+  product, or a flushed one under flush-to-zero) stays -0 where eight-slot padding's inert chunk
+  turned it +0. Removed: `take_dropped`, the kernels' `dropped` argument, `inert_chunk_zero` and
+  the guard's 16 kernels with the zero (200 checks). It changes no test digest in the reference
+  build; `test_simd [padding]` counts 135 of 1 980 runs per type that differ in a zero's sign
+  alone with products below the subnormals, 8 with flushed ones. It costs and gains nothing
+  measurable.
+- **Four-mode blocks for every port count** (4d7034c; the table's second row, 6.3's first row as
+  worded). A one- or two-port chunk of eight modes becomes two blocks. No vector crosses a block
+  (AVX2's eight floats of such a chunk become two vectors of four), and a tail that spans two
+  blocks takes each mode's offset. With the negated columns it changes no bit, not even a zero's
+  sign. It is slower, though: x1.02-1.04 in double and x1.04-1.06 in float on the layout runs of
+  one- and two-port strings. The standalone kernels compile to the same instructions, so the cost
+  lies in the code inlined into the runs; it was not isolated. This is the measurement question 1
+  lacked.
+
+**Values and zero signs, per build** (`artifacts/m3/p5b/neg/tools/l0_tree.sh`, `l0_matrix.sh`; records
+in `level0/<build>/`). Each tree is exported, `scripts/level0`'s hook applied, the suite built in
+double and in float and every ctest test run in its own process. Each test's kernel passes are
+hashed three ways: every bit; a NaN as one value; and a NaN as one value with every zero as +0,
+the zero told by its bits (d945e10: under flush-to-zero x == 0 holds for a subnormal too). The
+table compares `m3/p5b` with the branch's code head (4d7034c) over the 467 tests both have (3
+renamed, 4 added). Over the tests all three trees share, the negated columns alone give the same
+counts in every build: the padding and the blocks change no test digest, but for one test's NaN
+bits under GCC 16. The suite's flush-to-zero sections and its IEEE ones run in every build.
+
+| Build | Tests | Zero signs alone (double; float) | NaN bits alone | Values or exit codes | `test_simd` at the head: verdict; runs differing from the legacy kernels in a zero's sign alone (`m3/p5b`'s) |
+| --- | --- | --- | --- | --- | --- |
+| Apple clang 21 -O2 (RelWithDebInfo: dev), the reference | 467 | 62; 62 | 1; 1 | none | passes; 228, 226, 360, 372 (`m3/p5b`: passes; none) |
+| Apple clang 21 -O3 (Release) | 467 | 62; 62 | 1; 1 | none | passes; 228, 226, 360, 372 (`m3/p5b`: passes; none) |
+| LLVM clang 23.1.7 -O2 | 467 | 62; 62 | 1; 1 | none | passes; 228, 226, 360, 372 (`m3/p5b`: passes; none) |
+| GCC 16 -O2 | 467 | 51; 51 | 1; 1 | none | passes; 118, 126, 180, 180 (`m3/p5b`: passes; 216, 222, 360, 384, 4) |
+| GCC 16 -O3 | 467 | 62; 62 | 1; 1 | none | passes; 228, 238, 360, 372 (`m3/p5b`: passes; none) |
+| Apple clang 21 -O0 (Debug) | 466 | 163; 163 | 1; 1 | none | passes; 240, 384 (`m3/p5b`: passes; 480, 744) |
+| Apple clang 21 -O1 | 467 | 51; 50 | 1; 1 | none | passes; 12, 12 (`m3/p5b`: passes; 226, 226, 348, 360) |
+| Apple clang 21 -Os (MinSizeRel) | 467 | 51; 50 | 1; 1 | none | passes; 60, 58, 96, 96 (`m3/p5b`: passes; 216, 216, 360, 384) |
+| x86-64 at the SSE2 floor (Apple clang 21 -O2, Rosetta) | 467 | 165; 166 | 1; 1 | none | passes; 216, 216, 724, 736 (`m3/p5b`: passes; none) |
+
+`test_simd`'s four counts are its kernel runs with special values, of 9 462 each: double and
+float with IEEE subnormals, then both under flush-to-zero (GCC -O2's fifth, at `m3/p5b`: blocked
+against contiguous kernels; at -O0 the pair is float's at the head and double's at `m3/p5b`, the
+other precision's runs agreeing in every sign). Its exact comparison, against the negated kernels at the backend's
+width and at width 1, passes in every build. `scripts/level0/run.sh` itself, run once on the
+reference build with the renders (`LEVEL0_ZERO_SIGNS=1`, `level0/runsh/`), agrees: 62 tests in
+zero signs alone and 1 in NaN bits alone per precision, the 17 render records identical. It exits
+1 only because the three renamed tests are missing under their old names.
+
+**Every build now gives the reference build's zero signs** (the head's digests of each build
+against Apple clang 21 -O2's, every bit; `tools/l0_summary.py --cross`). -O3 and LLVM 23 -O2 are
+identical in all 471 tests, in double and in float, and so they were at `m3/p5b` but for LLVM 23's
+2 tests in zero signs and 1 in NaN bits. -O1 and -Os are identical in 470; at `m3/p5b` 30
+(double) and 29 (float) more differed in zero signs. The one test left, the tail test above, differs
+in its own input in both trees: it sets a float subnormal with `set_state` under flush-to-zero,
+which the -O1 build stores as the subnormal (5 x the smallest float) and the -O2 build flushes to
++0 at run time (traced pass by pass, `notes.md`; -Os differs in the same test), so it is a value
+in the test's input, not a sign the kernels make. GCC 16 -O2 and -O3 are identical in 470, the
+last differing in NaN bits alone (`test_string_layout`'s non-finite case); at `m3/p5b` 35 more
+differed in zero signs. At -O0, 39 tests (double) and 34 (float) differ from -O2 in value, at
+`m3/p5b` and at the head alike (not examined here; the suite's Debug build, without `simd_guard`,
+has 466 tests in common); of the rest none differs in zero signs, where at `m3/p5b` 129 and 134
+did. Across compilers the suite's inputs differ (libstdc++'s random distributions), so GCC is
+compared with itself; the kernels' agreement across every build is `test_simd`'s, exact against
+the same frozen kernels in each.
+
+**Renders and scenes.** pmcore (Release, under `DenormalGuard`) renders every reference scene alike
+at `m3/p5b` and at each of the three commits: 17 records, the output and every telemetry array,
+identical in every bit. The verification harness of 2026-12-12 (above), compiled unchanged against
+each tree but for its value digest, which now tells a zero by its bits, ran at Apple clang 21
+-O2 (`verify/digests2/`). Of 43 699 scenes (T4, StringKeys, layout scenes, banks, the typical
+scene, rigs) and 19 200 padding scenes, none differs in value. Each commit's share:
+
+| Commit | Scenes differing in zero signs alone (43 699; 19 200 padding) | NaN bits alone | Negative zeros hashed |
+| --- | --- | --- | --- |
+| The negated columns, against `m3/p5b` | 7 017; 5 346 | 1 515 (the layout scenes with a non-finite effort) | 32.2 M to 27.8 M; 207 925 to 179 471 |
+| The padding, against the negated columns | 1; 37 | 0 | 27.8 M (+300); 179 471 to 179 817 |
+| The blocks, against the padding | 0; 0 (identical in every bit) | 0 | unchanged |
+
+The typical scene is identical in every bit at every commit. The changed signs concentrate in
+the bank and layout scenes, whose states hold zeros of both signs and subnormals, and in the
+sub-stepped keys: 57 of the 62 tests that change in the reference build are A6's.
+
+**Verification** (the policy of 2026-12-08; `verify/`). One round, no defect. Eight mutants, each
+caught: vectors negating the result again (`test_simd`, `test_string_layout`); +0 in the padding's
+or an unset mode's negated columns (`test_string_layout`, `test_modal_bank`); `c_q()` returning
+the stored negation (`test_modal_bank`, the sub-stepping tests); the generic increment and the
+elements' negated (`test_modal_bank`, `test_board_standin`, `test_high_band`); a blocked vector's
+offset in its block, and a two-block tail taken as one (`test_simd`, `test_string_layout`). The
+asan job's build (LLVM 23, ASan and UBSan, Debug) ran the eleven affected test binaries at
+4d7034c: all pass, no report.
+
+**Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal`, at the code
+head with d945e10; `logs/ci-*.log`): every job passes. asan 470/470 in 1 117 s, no report; rtsan
+471/471, no warning (-Wfunction-effects, -Werror); tsan 11/11; float 471/471; gcc 473/473, no
+warning; lint passes, clang-tidy 23's notes 73 (P5b's 71 and two on 4d7034c's new comparisons,
+modernize-use-integer-sign-comparison, of which the tree holds 12 more); universal 480/480 and
+every test binary again under Rosetta, `test_simd_avx2`'s exact comparison included.
+
+**Benchmarks** (release; 5 interleaved rounds per comparison, 1-minute load 2.4-7.0; each commit's
+message gives its table). The negated columns against `m3/p5b`: x0.95-1.01 on the layout runs,
+the three-port damper strings and the typical scene (DamperTypical/0 x0.994, /2 x0.984;
+PianoScaleCluster/230/48 x0.987; ModalBank/300/16, the generic path, x0.971), within the rounds'
+spread for many. The padding: level (x0.98-1.01). The four-mode blocks: above.
+
+**ADR-0003's wording, if you approve** (proposed text; the ADR is not edited):
+- 2.1, first paragraph: "and the SIMD changes of 6.3 are Level 0" becomes "and the SIMD changes of
+  6.3 are Level 0, but for the negated columns, which are bit-identical up to the sign of zero
+  (Level 1, approved on <date>)".
+- 6.3's heading: "Bit-identical changes (Level 0)" becomes "Bit-identical changes (Level 0; the
+  negated columns up to the sign of zero)".
+- 6.3's third row: status "bit-identical" becomes "bit-identical up to the sign of zero: an exactly
+  zero free increment is +0 in every build, where kernels that negate a result gave -0 in their
+  vector loops (Level 1, approved on <date>)"; measured in place, in double, x0.95-1.01.
+- With 9bbcddb, the second row: status "counted, not run" becomes "bit-identical up to the sign of
+  zero: a lane sum of -0 keeps its sign where eight-slot padding's inert chunk made it +0"; level.
+- Without 4d7034c (proposed), the first row: "each kernel chunk of a segment (4 or 8 modes) as one
+  block", as question 1 proposes; status "bit-identical; 4-mode blocks for one and two ports
+  measured x1.02-1.06 slower (P5b's candidate)".
+
+**Questions**
+11. **The negated columns (1582418).** Proposed: approve as a Level-1 change of signed zeros: every
+    value unchanged, every zero's sign then the source's in every build, `test_simd` exact in
+    every build, and the run and per-bank paths in agreement from any state (questions 4 and 6).
+12. **Four-slot padding without the dropped zero (9bbcddb).** Proposed: approve. It removes a
+    mechanism that existed only to keep eight-slot padding's zero signs, and costs nothing.
+13. **Four-mode blocks (4d7034c).** Proposed: drop it (a revert) and amend 6.3's first row as
+    question 1 proposes, since it is slower and changes no bit.
+
 ### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — waiting for review
 
 Branch `m3/p5a` from `milestone/m3` at aa0e92b (the double baseline), the engine's first step by
