@@ -4,9 +4,9 @@
 #   scripts/ci_local.sh [-j N] [job...]
 #   scripts/ci_local.sh -h | --help      (this text)
 #   -j N, --jobs N: N parallel jobs for every build and ctest run (default 8, the presets')
-#   jobs: lint apple gcc asan rtsan tsan float universal embedded python python-float bench
+#   jobs: lint apple gcc asan rtsan tsan float release embedded python python-float bench
 #         fuzz-full plugins plugins-rtsan
-#   default: lint apple gcc asan rtsan tsan float universal python python-float
+#   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
 #   lint       lint: clang-format (pinned wheel), ruff, clang-tidy (Homebrew LLVM, CI: 18)
@@ -18,8 +18,8 @@
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes)
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
-#   universal  build-test macos-universal, then every test binary again under Rosetta
-#              (the local stand-in for macos-x86_64)
+#   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
+#              Mac runs this work, PROGRESS.md open question 27)
 #   embedded   embedded-m7 (needs arm-none-eabi-gcc)
 #   python     python: uv sync, the sample-type check (double), pytest, reference renders
 #   python-float
@@ -49,7 +49,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | tsan | float | universal | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
+    lint | apple | gcc | asan | rtsan | tsan | float | release | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -73,7 +73,7 @@ while [ $# -gt 0 ]; do
     exit 2
   fi
 done
-[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan tsan float universal python python-float)
+[ ${#JOBS[@]} -eq 0 ] && JOBS=(lint apple gcc asan rtsan tsan float release python python-float)
 for job in "${JOBS[@]}"; do
   if ! known_job "$job"; then
     echo "unknown job '$job' (scripts/ci_local.sh --help lists the jobs); nothing was run" >&2
@@ -120,8 +120,8 @@ for job in "${JOBS[@]}"; do
       run tsan "CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && ctest --preset tsan -j $PAR" ;;
     float)
       run float "cmake --preset float$CFG && cmake --build --preset float -j $PAR && ctest --preset float -j $PAR" ;;
-    universal)
-      run universal "cmake --preset macos-universal -DPM_WERROR=ON$CFG && cmake --build --preset macos-universal -j $PAR && ctest --preset macos-universal -j $PAR && for t in build/macos-universal/tests/cpp/test_*; do if [ -f \"\$t\" ] && [ -x \"\$t\" ]; then arch -x86_64 \"\$t\" --reporter compact || exit 1; fi; done" ;;
+    release)
+      run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && ctest --preset release -j $PAR" ;;
     embedded)
       run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 -j $PAR 2>&1 | tee build/embedded-size.txt" ;;
     python)
