@@ -820,6 +820,8 @@ in exactly the four extra cases, 10 of 20 per type, fused), and the runs gave
 moving both ways from `m3/p5b` at x86-64's SSE2 floor (17 functions up, 55 down) and under GCC 16
 (18 up, 36 down), which bears on questions 11 to 13.
 
+**Round 3 was not run** (2026-12-13). Rounds 1 and 2 found no defect in the code, only in this entry's claims and in comments (fixed in 30760be and d4ad7ca); by the verification policy only a code defect starts another round. Instead, the questions and this subsection's summary were read once more against the builder's and the verifiers' reports before the pull request.
+
 **Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal`, at the code
 head with d945e10; `logs/ci-*.log`): every job passes. asan 470/470 in 1 117 s, no report; rtsan
 471/471, no warning (-Wfunction-effects, -Werror); tsan 11/11; float 471/471; gcc 473/473, no
