@@ -306,7 +306,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — waiting for review
+### P5a: the SIMD layer and the string kernels written for double (ADR-0003 P5) — merged as 190be64 (PR #4)
 
 Branch `m3/p5a` from `milestone/m3` at aa0e92b (the double baseline), the engine's first step by
 open question 26: 4b1877f (the layer), 4bd70d7 (the string kernels written with it), 12dee48
