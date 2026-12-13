@@ -55,7 +55,7 @@ constexpr int chunk_vectors() {
 // StringLayout's blocks for P ports (a chunk of every column it stores: its runs, the stride known
 // at compile time), and a layout string's own bank (the stride at run time).
 template <int P>
-using Fixed = kernels::Blocked<static_cast<std::size_t>(kernels::lanes_for<P>()) * (5 + P)>;
+using Fixed = kernels::Blocked<kernels::kBlockModes * (5 + P)>;
 using AnyStride = kernels::Blocked<>;
 
 // The final trees: per output sum and pass, a scalar pairwise add, then the adds joining the
@@ -316,17 +316,20 @@ int main() {
     std::printf("kernel %s %d %d %llx\n", e.symbol, e.min_vector, e.max_scalar,
                 static_cast<unsigned long long>(e.address));
   }
-  // Each kernel with the scalar tail on blocks and its contiguous twin hold the same
-  // floating-point instructions: the same explicit vectors, and a tail the compiler vectorized
-  // alike (mode_kernels.hpp, "Addressing"; since the negated columns no sign depends on which tail
-  // modes run in vectors, "Signs", so this guards the blocked tail's speed). The padded kernels hold
-  // only explicit vectors, and their counts may differ where the compiler unrolls or schedules the
-  // two forms apart (clang -O3: two vector adds in the two-port double step); their minima above
-  // guard them.
+  // Each three- or four-port kernel with the scalar tail on blocks and its contiguous twin hold the
+  // same floating-point instructions: the same explicit vectors, and a tail (one block's modes, on
+  // moved base pointers) the compiler vectorized alike (mode_kernels.hpp, "Addressing"; since the
+  // negated columns no sign depends on which tail modes run in vectors, "Signs", so this guards the
+  // blocked tail's speed). A one- or two-port tail on blocks can span two blocks and takes each
+  // mode's offset, so it is not twinned. The padded kernels hold only explicit vectors, and their
+  // counts may differ where the compiler unrolls or schedules the two forms apart (clang -O3: two
+  // vector adds in the two-port double step); their minima above guard them.
   constexpr const char* kBlocked = "_blkbank_";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
-    if (const std::size_t at = twin.find(kBlocked); at != std::string::npos) {
+    const bool one_block_tail =
+        twin.find("_p3_") != std::string::npos || twin.find("_p4_") != std::string::npos;
+    if (const std::size_t at = twin.find(kBlocked); at != std::string::npos && one_block_tail) {
       twin.replace(at, std::strlen(kBlocked), "_bank_");
       std::printf("twin %s %s\n", e.symbol, twin.c_str());
     }

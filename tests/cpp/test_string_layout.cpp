@@ -503,7 +503,7 @@ void check_segments() {
     REQUIRE(mixed_strings.back()->init(mixed, 9, interior[i], fs) == pm::Status::ok);
     INFO("segment " << i << ", " << interior[i] + 1 << " ports");
     CHECK(mixed.segment_slots(i) == expect_slots[i]);
-    CHECK(static_cast<std::size_t>(mixed.segment_slots(i)) % Layout::block_modes(interior[i] + 1) == 0);
+    CHECK(mixed.segment_slots(i) % Layout::chunk_slots(interior[i] + 1) == 0);
     CHECK(mixed.segment_offset(i) == offset);
     CHECK(reinterpret_cast<std::uintptr_t>(mixed.segment_q(i)) % pm::Arena::kAlign == 0);
     offset += expect_slots[i];
@@ -1562,7 +1562,7 @@ void check_bank_tails(bool ftz, long& compared, long& minus_zero, long& plus_zer
   const double fs = 48000.0;
   const T sub = std::numeric_limits<T>::denorm_min() * T(5);
   for (int P = 1; P <= 4; ++P) {
-    const int L = static_cast<int>(pm::ModalBank<T>::block_modes(P));
+    const int L = pm::StringLayout<T>::chunk_slots(P);
     for (int n = 1; n <= 3 * L; ++n) {
       INFO("ports " << P << ", modes " << n);
       typename pm::StringLayout<T>::Capacity cap{1, n, 4};
