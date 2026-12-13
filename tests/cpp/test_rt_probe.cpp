@@ -7,6 +7,7 @@
 // process runs also takes the faults of the step's code pages, executed there for the first time;
 // they are reported, not judged (5.8 touches buffers and stacks, not code). Misuse is refused, or
 // counts nothing, or (a thread that outlives its probe) aborts, alike on every platform.
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -517,6 +518,8 @@ struct SceneRun {
   long syscalls = -1;  // in regions: per thread (Linux) or over the windows (macOS)
   long faults = -1;
   long first_bad_block = -1;
+  std::array<std::uint64_t, 4> call_blocks{};  // macOS: the windows with a call, by block
+  std::array<std::uint64_t, 4> fault_blocks{};
   std::string text;
 };
 
@@ -544,6 +547,8 @@ SceneRun run_scene(Scene& scene, int blocks) {
   run.syscalls = region_syscalls(probe, 0);
   run.faults = region_faults(probe, 0);
   run.first_bad_block = first_bad_block(probe, 0);
+  run.call_blocks = probe.window().call_blocks;
+  run.fault_blocks = probe.window().fault_blocks;
   run.text = probe.describe(0);
   REQUIRE(run.thread.attached);
   CHECK(run.thread.regions == blocks);
@@ -560,24 +565,40 @@ void check_serial_step(const char* name, int blocks) {
   auto fresh_scene = std::make_unique<Scene>();
   SceneRun fresh = run_scene(*fresh_scene, blocks);
   // macOS counts system calls and faults task-wide (rt_probe.hpp), so another thread of the process
-  // can land in a window, as on a busy CI runner (one call in one of 40 windows of a fresh instance,
-  // none in the first). A call or fault on the audio path recurs in every fresh instance, so there
-  // the check takes the smallest count over up to three fresh instances. The first instance cannot
-  // be repeated: on macOS its count is reported, and Linux's per-thread count judges it exactly.
-  for (int again = 0; Probe::task_wide_counts() && again < 2 && (fresh.syscalls > 0 || fresh.faults > 0);
-       ++again) {
-    auto scene = std::make_unique<Scene>();
-    const SceneRun rerun = run_scene(*scene, blocks);
-    if (rerun.syscalls >= 0 && rerun.syscalls < fresh.syscalls) fresh.syscalls = rerun.syscalls;
-    if (rerun.faults >= 0 && rerun.faults < fresh.faults) fresh.faults = rerun.faults;
+  // can land in a window, as on a busy CI runner: one call in one of 40 windows of a fresh instance
+  // (PR #3), and on GitHub's Intel macOS runner one call in each of three fresh instances (PR #5
+  // and #6, where the same code had passed). A call or fault on the audio path is the same code on
+  // the same inputs, so it recurs in the same block of every fresh instance; another thread's lands
+  // where its timing puts it. So there the check runs up to three fresh instances and judges calls
+  // and faults only if some block had one in every instance. The first instance cannot be
+  // repeated: on macOS its count is reported, and Linux's per-thread count judges it exactly.
+  const auto any = [](const std::array<std::uint64_t, 4>& set) {
+    return (set[0] | set[1] | set[2] | set[3]) != 0;
+  };
+  bool calls_recur = true;  // Linux: every count is the thread's own
+  bool faults_recur = true;
+  if (Probe::task_wide_counts()) {
+    std::array<std::uint64_t, 4> calls = fresh.call_blocks;
+    std::array<std::uint64_t, 4> faults = fresh.fault_blocks;
+    for (int again = 0; again < 2 && (any(calls) || any(faults)); ++again) {
+      auto scene = std::make_unique<Scene>();
+      const SceneRun rerun = run_scene(*scene, blocks);
+      for (std::size_t i = 0; i < calls.size(); ++i) {
+        calls[i] &= rerun.call_blocks[i];
+        faults[i] &= rerun.fault_blocks[i];
+      }
+    }
+    calls_recur = any(calls);
+    faults_recur = any(faults);
   }
   std::printf(
       "[P1.1a] %s, %d blocks from block one: the first instance in the process %ld system calls, %ld page "
       "faults (pages the process had not used: the step's code and tables; the first in block %ld, -1 for "
-      "none); a fresh instance %ld system calls, %ld page faults; allocations %ld and %ld, frees %ld and "
-      "%ld, wakes and parks %ld and %ld\n",
+      "none); a fresh instance %ld system calls, %ld page faults (in a block of every fresh instance: calls "
+      "%s, faults %s); allocations %ld and %ld, frees %ld and %ld, wakes and parks %ld and %ld\n",
       name, blocks, first.syscalls, first.faults, first.first_bad_block, fresh.syscalls, fresh.faults,
-      first.thread.allocations, fresh.thread.allocations, first.thread.frees, fresh.thread.frees,
+      calls_recur ? "yes" : "no", faults_recur ? "yes" : "no", first.thread.allocations,
+      fresh.thread.allocations, first.thread.frees, fresh.thread.frees,
       first.thread.wakes + first.thread.parks, fresh.thread.wakes + fresh.thread.parks);
   for (const SceneRun* run : std::initializer_list<const SceneRun*>{&first, &fresh}) {
     INFO(run->text);
@@ -586,10 +607,11 @@ void check_serial_step(const char* name, int blocks) {
     CHECK(run->thread.wakes == 0);
     CHECK(run->thread.parks == 0);
     const bool judged = !(run == &first && Probe::task_wide_counts());
-    if (Probe::exact_syscalls() && judged && run->syscalls >= 0) CHECK(run->syscalls == 0);
+    const bool recurs = run != &fresh || calls_recur;
+    if (Probe::exact_syscalls() && judged && recurs && run->syscalls >= 0) CHECK(run->syscalls == 0);
   }
   INFO(fresh.text);
-  if (Probe::exact_faults() && fresh.faults >= 0) CHECK(fresh.faults == 0);
+  if (Probe::exact_faults() && faults_recur && fresh.faults >= 0) CHECK(fresh.faults == 0);
 }
 }  // namespace
 
