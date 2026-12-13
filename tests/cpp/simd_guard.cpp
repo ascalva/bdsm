@@ -359,7 +359,11 @@ int main() {
   // Each kernel with the scalar tail on blocks and its contiguous twin hold the same
   // floating-point instructions: the same explicit vectors, and a tail the compiler vectorized
   // alike (mode_kernels.hpp, "Addressing": which tail modes run in vectors decides the sign of an
-  // exactly zero increment). The padded kernels hold only explicit vectors, so their bits do not
+  // exactly zero increment). check_simd_guard.py requires it where the twins' type fuses its
+  // multiply-add (kFastFma<T>), the only builds where a compiler can fold the increment's negation
+  // into it; elsewhere the negation is an exact sign flip in every loop, and a difference in
+  // counts (x86-64 at the SSE2 floor under clang 18 and 20 and CI's AppleClang: an instruction or
+  // two) is a note. The padded kernels hold only explicit vectors, so their bits do not
   // depend on such a choice, and their counts may differ where the compiler unrolls or schedules
   // the two forms apart (clang -O3: two vector adds in the two-port double step); their minima
   // above guard them.
