@@ -646,7 +646,7 @@ pm-engine/
 
 **CI (GitHub Actions)**
 
-- Build and test matrix: macOS universal, Linux clang and gcc, with ccache (Windows dropped on 2026-12-07, PROGRESS.md open question 24).
+- Build and test matrix: macOS on Apple silicon (arm64), Linux clang and gcc, with ccache (Windows dropped on 2026-12-07, PROGRESS.md open question 24; Intel Macs on 2026-12-13, open question 27).
 - Jobs: ASan and UBSan tests, RealtimeSanitizer tests, ThreadSanitizer tests of the parallel step (at most 4 threads), double-precision energy audits, Cortex-M7 compile and size report, pluginval and auval, benchmarks (fail on regressions above 15% on a stable runner: the reference machine through `scripts/ci_local.sh` until a stable hosted runner exists; hosted runners report only), golden-feature regression.
 - Build artifacts: plugin binaries and renders of the reference scenes.
 
