@@ -48,8 +48,9 @@
 // bit for bit: every value as before, and such a zero is +0 in every build, where the vector loops
 // had stored -0 (a Level-1 change of signed zeros: docs/PROGRESS.md, P5b, "Candidate for your
 // approval"). The negated columns of an inert or unset mode hold -0, the negation of its zero
-// coefficients, so its increment stays -0 (fmadd(-0, +0, -0 x +0)), as before; so does a mode at
-// rest, q = v = +0, whose terms are both -0 (tests/cpp/test_simd.cpp pins these zeros and the +0).
+// coefficients, so while its state is zero (q = v = +0) its increment stays -0
+// (fmadd(-0, +0, -0 x +0)), as before; so does a designed mode at rest, whose terms are both -0
+// (tests/cpp/test_simd.cpp pins these zeros and the +0).
 // The partial sums stay in registers: the kernels hold their chunk's vectors in arrays indexed by
 // constants once the chunk loop is unrolled (PM_SIMD_UNROLL), which the generic scalar loops did
 // not achieve in double (the precision study: x2.73 of float on the three-port kernel, partial sums
