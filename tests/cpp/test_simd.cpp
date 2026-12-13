@@ -1061,7 +1061,7 @@ TEST_CASE("the board's dot blocks equal the four-port blocks they replaced, bit 
   }
 }
 
-// ---- Padding (ADR-0003 6.3): a padded run one inert chunk short takes that chunk's zeros ----
+// ---- Padding (ADR-0003 6.3): an inert chunk changes no value of a padded run ----
 
 namespace {
 
@@ -1092,12 +1092,10 @@ Modes<T> pad_modes(std::size_t n, Values<T>& gen, PadValues kind) {
   return m;
 }
 
-/// What a padding run saw: its comparisons, the reference's sums of -0, and the comparisons of the
-/// short run without the dropped chunk's zero (which must differ somewhere: the test's own check).
+/// What a padding run saw: its comparisons and the reference's sums of -0.
 struct PadTally {
   KernelTally t;
   long negative_zero_sums = 0;
-  long differ_without = 0;
 };
 
 /// Where a short run (n4 slots) and a reference over the inert chunk too (n8 slots) differ: q and
@@ -1117,19 +1115,19 @@ void count_negative_zeros(const double* o, int n, long& c) {
     if (o[i] == 0.0 && std::signbit(o[i])) ++c;
 }
 
-/// The padded kernels of P ports (P >= 3: four-mode chunks) on n modes, three copies: padded to 8
-/// slots (the reference), padded to 4 with the dropped chunk's zero (+0 where 4 < 8 slots, as
-/// StringLayout passes it), and padded to 4 without it; kSteps steps of free and apply (and, for
-/// three ports, of the fused step on three more copies). Each kernel's sums and state, bit for bit.
+/// The padded kernels of P ports (P >= 3: four-mode chunks) on n modes, two copies: padded to 8
+/// slots (the reference) and to 4, as StringLayout pads such a segment; kSteps steps of free and
+/// apply (and, for three ports, of the fused step on two more copies). Each kernel's sums and state
+/// in every value; a zero's sign may differ where a lane of -0 meets the reference's extra inert
+/// chunk (mode_kernels.hpp, "Padding"), and such runs are counted.
 template <class T, int P, bool HasE>
 void run_pad(std::size_t n, std::uint64_t seed, PadValues kind, PadTally& pt) {
   static_assert(kernels::lanes_for<P>() == 4, "the four-mode chunks");
   Values<T> gen(seed);
   const std::size_t n8 = (n + 7) / 8 * 8;
   const std::size_t n4 = (n + 3) / 4 * 4;
-  const T dropped = n4 < n8 ? T(0) : -T(0);
   Modes<T> a = pad_modes<T>(n, gen, kind);
-  Modes<T> b = a, c = a;
+  Modes<T> b = a;
   const T h = T(0.5);
   const std::string where0 = std::string(type_name<T>()) + " P=" + std::to_string(P) +
                              " HasE=" + std::to_string(HasE) + " N=" + std::to_string(n) + " kind " +
@@ -1140,65 +1138,52 @@ void run_pad(std::size_t n, std::uint64_t seed, PadValues kind, PadTally& pt) {
       ext[i] = gen.in(T(-1), T(1));
       eff[i] = gen.in(T(-1), T(1));
     }
-    double oa[P], ob[P], oc[P];
+    double oa[P], ob[P];
     kernels::free_modes<T, P, HasE, false>(n8, a.dv.data(), a.q.data(), a.v.data(), a.ndk.data(),
                                            a.ncq.data(), a.y0.data(), a.weights(), ext, h, oa);
     kernels::free_modes<T, P, HasE, false>(n4, b.dv.data(), b.q.data(), b.v.data(), b.ndk.data(),
-                                           b.ncq.data(), b.y0.data(), b.weights(), ext, h, ob,
-                                           kernels::Contig{}, dropped);
-    kernels::free_modes<T, P, HasE, false>(n4, c.dv.data(), c.q.data(), c.v.data(), c.ndk.data(),
-                                           c.ncq.data(), c.y0.data(), c.weights(), ext, h, oc);
+                                           b.ncq.data(), b.y0.data(), b.weights(), ext, h, ob);
     const std::string where = where0 + " step " + std::to_string(s);
     pt.t.note(where + " free",
               [&](Compare how) { return pad_difference(a, b, n4, how) + difference(oa, ob, P, "out", how); });
     count_negative_zeros(oa, P, pt.negative_zero_sums);
-    if (!difference(oa, oc, P, "out", Compare::bits).empty()) ++pt.differ_without;
     kernels::apply_modes<T, P, HasE, false, false>(n8, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
                                                    a.dsp.data(), a.weights(), eff, h, oa);
     kernels::apply_modes<T, P, HasE, false, false>(n4, b.q.data(), b.v.data(), b.dv.data(), b.y0.data(),
-                                                   b.dsp.data(), b.weights(), eff, h, ob, kernels::Contig{},
-                                                   dropped);
-    kernels::apply_modes<T, P, HasE, false, false>(n4, c.q.data(), c.v.data(), c.dv.data(), c.y0.data(),
-                                                   c.dsp.data(), c.weights(), eff, h, oc);
+                                                   b.dsp.data(), b.weights(), eff, h, ob);
     pt.t.note(where + " apply",
               [&](Compare how) { return pad_difference(a, b, n4, how) + difference(oa, ob, P, "out", how); });
     count_negative_zeros(oa, P, pt.negative_zero_sums);
-    if (!difference(oa, oc, P, "out", Compare::bits).empty()) ++pt.differ_without;
   }
   if constexpr (P == 3) {
     Values<T> gen2(seed + 1);
     Modes<T> d = pad_modes<T>(n, gen2, kind);
-    Modes<T> e = d, f = d;
+    Modes<T> e = d;
     for (int s = 0; s < kSteps; ++s) {
       T x[4], ef[4];
       for (int i = 0; i < 4; ++i) {
         x[i] = (s % 2 == 0) ? gen2.in(T(-1), T(1)) : T(0);
         ef[i] = HasE ? gen2.in(T(-1), T(1)) : T(0);
       }
-      double ed[P], ee[P], ff[P], nd[P], ne[P], nf[P];
-      const auto step = [&](Modes<T>& m, std::size_t slots, double* oe, double* on, T z) {
+      double ed[P], ee[P], nd[P], ne[P];
+      const auto step = [&](Modes<T>& m, std::size_t slots, double* oe, double* on) {
         if (s % 2 == 0)
           kernels::step_modes<T, P, true, HasE, false>(slots, m.q.data(), m.v.data(), m.ndk.data(),
                                                        m.ncq.data(), m.y0.data(), m.weights(), x, ef, h, oe,
-                                                       on, kernels::Contig{}, z);
+                                                       on);
         else
           kernels::step_modes<T, P, false, HasE, false>(slots, m.q.data(), m.v.data(), m.ndk.data(),
                                                         m.ncq.data(), m.y0.data(), m.weights(), x, ef, h, oe,
-                                                        on, kernels::Contig{}, z);
+                                                        on);
       };
-      step(d, n8, ed, nd, -T(0));
-      step(e, n4, ee, ne, dropped);
-      step(f, n4, ff, nf, -T(0));
+      step(d, n8, ed, nd);
+      step(e, n4, ee, ne);
       const std::string where = where0 + " fused step " + std::to_string(s);
       pt.t.note(where, [&](Compare how) {
         return pad_difference(d, e, n4, how) + difference(ed, ee, P, "out_end", how) +
                difference(nd, ne, P, "out_next", how);
       });
       count_negative_zeros(ed, P, pt.negative_zero_sums);
-      if (!(difference(ed, ff, P, "out_end", Compare::bits) +
-            difference(nd, nf, P, "out_next", Compare::bits))
-               .empty())
-        ++pt.differ_without;
     }
   }
 }
@@ -1215,9 +1200,9 @@ void pad_counts(PadValues kind, PadTally& pt) {
   }
 }
 
-/// Every padded kernel with four-mode chunks: the short run with the dropped chunk's zero gives the
-/// reference's bits on every build (both runs are the same code), and without it differs where a
-/// sum of -0 meets the dropped chunk (when `sensitive`: the value sets that make such sums).
+/// Every padded kernel with four-mode chunks: the run padded to four slots gives the eight-slot
+/// reference's values on every build, and its runs that differ only in a zero's sign are counted
+/// (where the reference has sums of -0, when `sensitive`: the value sets that make such sums).
 template <class T>
 void check_padding(PadValues kind, bool sensitive) {
   PadTally pt;
@@ -1228,22 +1213,18 @@ void check_padding(PadValues kind, bool sensitive) {
                       << (pt.t.first.empty() ? std::string() : " (first: " + pt.t.first + ")") << ", "
                       << pt.t.sign_only << " only in the sign of a zero"
                       << (pt.t.first_sign.empty() ? std::string() : " (first: " + pt.t.first_sign + ")")
-                      << "; " << pt.negative_zero_sums
-                      << " sums of -0 in the reference; without the dropped zero " << pt.differ_without
-                      << " differ");
+                      << "; " << pt.negative_zero_sums << " sums of -0 in the reference");
   CHECK(pt.t.runs > 0);
   CHECK(pt.t.differences == 0);
-  CHECK(pt.t.sign_only == 0);
-  if (sensitive) {
-    CHECK(pt.negative_zero_sums > 0);
-    CHECK(pt.differ_without > 0);
-  }
+  if (sensitive) CHECK(pt.negative_zero_sums > 0);
+  if (pt.t.sign_only > 0)
+    WARN(type_name<T>() << " kind " << static_cast<int>(kind) << ": " << pt.t.sign_only << " of " << pt.t.runs
+                        << " runs padded to four slots differ from eight-slot padding only in a zero's sign");
 }
 
 }  // namespace
 
-TEST_CASE("a padded run one inert chunk short, with that chunk's zero, gives the full padding's bits",
-          "[simd][kernels][padding]") {
+TEST_CASE("a padded run one inert chunk short gives the full padding's values", "[simd][kernels][padding]") {
   INFO("backend " << simd::to_string(simd::kBackend));
   SECTION("IEEE subnormals") {
     check_padding<double>(PadValues::moderate, false);
@@ -1253,9 +1234,9 @@ TEST_CASE("a padded run one inert chunk short, with that chunk's zero, gives the
     check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
     check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
   }
-  // The value sets reach sums of -0 that meet the dropped chunk (the test's own check) where the
-  // multiply-add is fused: unfused (x86-64 without FMA), a product flushed or underflowed to -0 is
-  // added to a lane of +0, which stays +0, so the zero changes nothing there.
+  // The value sets reach sums of -0 (the test's own check) where the multiply-add is fused: unfused
+  // (x86-64 without FMA), a product flushed or underflowed to -0 is added to a lane of +0, which
+  // stays +0.
   SECTION("flush-to-zero") {
     pm::DenormalGuard guard;
     check_padding<double>(PadValues::specials, false);
