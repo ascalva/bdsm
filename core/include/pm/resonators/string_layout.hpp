@@ -39,8 +39,8 @@
 // port, the flow sums use the same lanes in the same order: a segment starts at lane 0 as a
 // bank does, a bank's scalar tail puts mode chunk_end + l on lane l as the padded chunk does,
 // and each inert slot adds an exact zero to its lane (0 * dv with dv = +-0.0: an inert slot's
-// state stays zero, see below; a lane that starts at +0.0 becomes -0.0 only through a negative
-// product too small for a subnormal, so short of that a zero of either sign leaves it as it is).
+// state stays zero, see below), which leaves every lane as it is, but can turn a lane of -0.0
+// into +0.0 ("Zero signs" below).
 // The hybrid terms, the beta effort and the audit use
 // the same functions as the per-bank path (CBString::hybrid_terms, CBString::beta_effort,
 // ModalBank::step_audit), and an audited apply is the one out-of-line
@@ -50,14 +50,22 @@
 // fuses is an explicit pm::fmadd, fused where the target has fast FMA and unfused elsewhere,
 // in every caller alike (a contracted llvm.fmuladd was not: the loop vectorizer could split
 // it in one caller and not in another). So a cluster stepped through its runs is bit-identical
-// to one stepped string by string, its audit included; no summation order changes, and
-// tests/cpp/test_string_layout.cpp checks it bitwise on every build, and checks the rules.
+// to one stepped string by string, its audit included, but for the sign of a zero sum ("Zero
+// signs" below); no summation order changes, and tests/cpp/test_string_layout.cpp checks it
+// bitwise on every build, and checks the rules.
 //
-// Flush-to-zero. The above holds with IEEE subnormals. Under flush-to-zero (DenormalGuard,
-// with which pmcore renders) the two paths agree up to the sign of zero: a lane sum flushed to
-// -0.0 becomes +0.0 when an inert slot adds its +0.0. A zero's sign changes no nonzero value in
-// these kernels (they add and multiply), so their values agree; tests/cpp/test_string_layout.cpp
-// compares whole clusters bitwise with flush-to-zero off and up to the sign of zero with it on.
+// Zero signs. A lane starts at +0.0 and becomes -0.0 only when a multiply-add's result is
+// negative but too small for T: at most half the smallest subnormal, it rounds to -0.0, which only
+// a fused multiply-add can give (unfused, the product rounds first and a sum that small is exact,
+// so a zero sum is +0.0), and under flush-to-zero (DenormalGuard, with which pmcore renders) it
+// is flushed to -0.0 below the smallest normal. Where an inert slot then adds its +0.0
+// (mode_kernels.hpp, "Padding") such a lane turns +0.0, while the bank's scalar tail leaves it
+// -0.0: where the per-bank path's sum is -0.0 the run path's can be +0.0, with IEEE subnormals
+// or under flush-to-zero, so the two paths agree up to the sign of zero. A zero's sign changes no
+// nonzero value in these kernels (they add and multiply), so their values agree;
+// tests/cpp/test_string_layout.cpp compares whole clusters bitwise with flush-to-zero off (on
+// scenes where no padded lane is -0.0) and up to the sign of zero with it on, and pins an end
+// flow of -0.0 per bank that the run path's padding makes +0.0, with IEEE subnormals.
 // A mode the bank runs in its scalar tail runs in a padded vector chunk here; the free increment's
 // sign is the source's in both (mode_kernels.hpp, "Signs"), from any state, one with negative
 // zeros included (set_state can write them; before the negated columns an exactly zero increment
@@ -264,8 +272,8 @@ class StringLayout {
 
   /// Free pass of the segments [first, first + count), each with P ports (P - 1 interior
   /// ports, beta last), then each string's free hybrid terms: what ModalBank::free_pass and
-  /// CBString::hybrid_free do for each of them, bit for bit (under flush-to-zero, up to the
-  /// sign of zero: "Flush-to-zero" above). Known efforts on the interior
+  /// CBString::hybrid_free do for each of them, bit for bit up to the sign of a zero sum ("Zero
+  /// signs" above). Known efforts on the interior
   /// ports: row i at ext + i ext_stride (P - 1 values; nullptr: none; beta's is zero). After
   /// segment first + i is done, done(i, its boundary record) runs (a Cluster adds R0 to its
   /// host there, in string order).
@@ -366,7 +374,7 @@ class StringLayout {
   /// boundary velocity change delta_of(i) (beta effort CBString::beta_effort; delta_of is
   /// called once per segment, in order, before the segment's update: a Cluster computes the
   /// string's reaction there), then the mode update: what CBString::apply_modes<Audit> does
-  /// for each of them, bit for bit (under flush-to-zero, up to the sign of zero), with the
+  /// for each of them, bit for bit up to the sign of a zero sum ("Zero signs" above), with the
   /// bank's audit written as apply<true> writes it.
   /// The boundary itself is not advanced (the Cluster moves it onto the host's end-of-step
   /// velocity).
@@ -706,7 +714,7 @@ class StringLayout {
 
   /// apply_run's fused kernel (one to three ports) for segment g when its external efforts x or
   /// its efforts e are not all finite; out_next over the own modes equals the padded sums
-  /// (each inert slot adds an exact zero; under flush-to-zero, up to the sign of zero), so
+  /// (each inert slot adds an exact zero; up to the sign of a zero sum, "Zero signs" above), so
   /// the next free_run may take it.
   template <int P>
   PM_NOINLINE void step_own_modes(std::size_t g, bool has_x, bool has_e, const T* const* wp, const T* x,

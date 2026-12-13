@@ -676,10 +676,15 @@ three lands without your approval, and each can be taken without the ones after 
     scalar kernels with the negated columns (`negated_mode_kernels.hpp`), bit for bit, in every
     build: `PM_TEST_EXACT_SIGNS` and its CMake detection are gone. Against the legacy kernels it
     requires every value and counts the runs that differ in a zero's sign alone.
-  - The run path and the per-bank path agree bit for bit from a state with negative zeros
+  - The run path and the per-bank path agree bit for bit from states with negative zeros
     (question 6): the round trip's 1 000 sign differences in 1 000 steps, double and float, are
-    gone, and the test now requires that. Under flush-to-zero, `test_string_layout`'s scenes had
-    603 steps whose zero signs differed between the paths; now none.
+    gone (0 of 1 000), and the test now requires that. Under flush-to-zero, `test_string_layout`'s
+    scenes had 603 steps whose zero signs differed between the paths; now none. A lane sum of -0
+    (a fused product that underflows with IEEE subnormals, or a result flushed under
+    flush-to-zero) still turns +0 where the run path's padding adds an inert slot's +0, as at
+    `m3/p5b`: from q = +0 and v = -copysign(denorm_min, w_beta), a padded string's beta end flow
+    is -0 per bank and +0 in its run (`test_string_layout`, "with IEEE subnormals a padded run
+    turns an end flow of -0 from underflowed products +0").
   - An inert slot's increment stays -0 without an effort (fmadd(-0, +0, -0 x +0)), so the dropped
     chunk's zero works as before (question 4).
 - **Four-slot padding without the dropped chunk's zero** (9bbcddb; the table's third row). A run's
@@ -748,8 +753,9 @@ compared with itself; the kernels' agreement across every build is `test_simd`'s
 the same frozen kernels in each.
 
 **Renders and scenes.** pmcore (Release, under `DenormalGuard`) renders every reference scene alike
-at `m3/p5b` and at each of the three commits: 17 records, the output and every telemetry array,
-identical in every bit. The verification harness of 2026-12-12 (above), compiled unchanged against
+at `m3/p5b` and at each of the three commits: 17 records (12 renders, `piano.json`'s four "cannot
+render a piano yet" and pmcore's own), the output and every telemetry array, identical in every
+bit. The verification harness of 2026-12-12 (above), compiled unchanged against
 each tree but for its value digest, which now tells a zero by its bits, ran at Apple clang 21
 -O2 (`verify/digests2/`). Of 43 699 scenes (T4, StringKeys, layout scenes, banks, the typical
 scene, rigs) and 19 200 padding scenes, none differs in value. Each commit's share:
@@ -773,6 +779,30 @@ offset in its block, and a two-block tail taken as one (`test_simd`, `test_strin
 asan job's build (LLVM 23, ASan and UBSan, Debug) ran the eleven affected test binaries at
 4d7034c: all pass, no report.
 
+**The verification of 2026-12-13** (round 1, at 1af71dd; `artifacts/m3/p5b/verify-neg-r1/`, its
+notes.md): its own harness (11 080 scenes per build, double and float, IEEE and flush-to-zero) on
+nine builds, `m3/p5b` against this branch: no value differs anywhere; the zero-sign counts, the
+benchmarks and the hot loops' code reproduce. No code defect; two wording defects, fixed here
+(`artifacts/m3/p5b/fix-neg-r1/`), each with a test that failed on the old claim first:
+- The run and per-bank paths agree bit for bit with IEEE subnormals only where no lane sum is -0
+  (above, the negated columns' second consequence; question 11; `string_layout.hpp`'s "Zero
+  signs", which replaces its "Flush-to-zero"; `mode_kernels.hpp`'s opening; `cluster.hpp`).
+  `test_string_layout` pins it: where the multiply-add is fused, 16 of 40 cases differ in the
+  zero's sign (double and float, one to four ports, every padded segment with a whole chunk), as
+  the probe showed at `m3/p5b` too; at the SSE2 floor (unfused) none.
+- A mode at rest (q = v = +0) gives an increment of -0, not +0: the proposed text for 6.3's third
+  row now limits +0 to zero terms of opposite signs and exact cancellations. `test_simd` pins the
+  five kinds of exact zero (at rest, inert, opposite signs, both -0, a cancellation) on the backend
+  and at width 1, and the legacy kernels' -0 at rest.
+
+Its minor point, that 5 of the 17 render records are not renders, is now in "Renders and scenes".
+Runs: ctest (dev) 475/475; pytest 551 passed, 2 skipped; both tests pass in float, under GCC 16
+and at x86-64's SSE2 floor and AVX2 (Rosetta). The asan job (`scripts/ci_local.sh -j 6 asan`):
+471/472, the failure UBSan's report on the new `test_simd` case, whose null effort pointer the
+legacy kernels read; with a zero array instead, both changed binaries pass under ASan and UBSan,
+no report. `core/` changes comments only: in the dev build every binary but the two tests keeps
+its machine code byte for byte (`otool -t`).
+
 **Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint universal`, at the code
 head with d945e10; `logs/ci-*.log`): every job passes. asan 470/470 in 1 117 s, no report; rtsan
 471/471, no warning (-Wfunction-effects, -Werror); tsan 11/11; float 471/471; gcc 473/473, no
@@ -793,8 +823,10 @@ spread for many. The padding: level (x0.98-1.01). The four-mode blocks: above.
 - 6.3's heading: "Bit-identical changes (Level 0)" becomes "Bit-identical changes (Level 0; the
   negated columns up to the sign of zero)".
 - 6.3's third row: status "bit-identical" becomes "bit-identical up to the sign of zero: an exactly
-  zero free increment is +0 in every build, where kernels that negate a result gave -0 in their
-  vector loops (Level 1, approved on <date>)"; measured in place, in double, x0.95-1.01.
+  zero free increment whose two terms are zeros of opposite signs, or cancel exactly, is +0 in
+  every build, where kernels that negate a result gave -0 in their vector loops (a mode at rest
+  still gives -0, as before) (Level 1, approved on <date>)"; measured in place, in double,
+  x0.95-1.01.
 - With 9bbcddb, the second row: status "counted, not run" becomes "bit-identical up to the sign of
   zero: a lane sum of -0 keeps its sign where eight-slot padding's inert chunk made it +0"; level.
 - Without 4d7034c (proposed), the first row: "each kernel chunk of a segment (4 or 8 modes) as one
@@ -804,7 +836,9 @@ spread for many. The padding: level (x0.98-1.01). The four-mode blocks: above.
 **Questions**
 11. **The negated columns (1582418).** Proposed: approve as a Level-1 change of signed zeros: every
     value unchanged, every zero's sign then the source's in every build, `test_simd` exact in
-    every build, and the run and per-bank paths in agreement from any state (questions 4 and 6).
+    every build, and the run and per-bank paths in agreement from states with negative zeros
+    (questions 4 and 6; where a lane sum is -0 the run path's padding still makes it +0, IEEE or
+    flush-to-zero, as at `m3/p5b`).
 12. **Four-slot padding without the dropped zero (9bbcddb).** Proposed: approve. It removes a
     mechanism that existed only to keep eight-slot padding's zero signs, and costs nothing.
 13. **Four-mode blocks (4d7034c).** Proposed: drop it (a revert) and amend 6.3's first row as

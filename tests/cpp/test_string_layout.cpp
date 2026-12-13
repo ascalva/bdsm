@@ -594,6 +594,82 @@ TEST_CASE("a segment's padding turns its flushed end flows +0, under flush-to-ze
   }
 }
 
+namespace {
+
+/// The beta end flow of one layout string (P - 1 interior ports, `modes` modes, no host, no effort)
+/// after one cluster step with IEEE subnormals, through its run or (runs false) through its own bank
+/// (Cluster::set_string_runs(false)), from q = +0 and v = -copysign(denorm_min, w_beta) in every mode.
+/// The free increment is then an exact zero, so v+ = v, and every product w_beta v+ is negative and
+/// below half the smallest subnormal (|w_beta| < 1/2).
+template <class T>
+double underflowed_beta_flow(int P, int modes, bool runs) {
+  const double fs = 48000.0;
+  const typename pm::StringLayout<T>::Capacity cap{1, modes, pm::StringLayout<T>::kMaxPorts};
+  pm::HeapArena arena(pm::StringLayout<T>::required_bytes(cap));
+  pm::StringLayout<T> layout;
+  REQUIRE(layout.init(arena, cap) == pm::Status::ok);
+  pm::CBString<T> s;
+  REQUIRE(s.init(layout, modes, P - 1, fs) == pm::Status::ok);
+  const pm::StringPhysics sp = string_at(110.0, modes);
+  REQUIRE(pm::string_mode_count(sp, fs) == modes);
+  std::vector<double> pos;
+  for (int k = 0; k < P - 1; ++k) pos.push_back(0.11 + 0.21 * k);
+  REQUIRE(pm::configure_cb_string(s, sp, pos) == pm::Status::ok);
+  pmtest::OwnedCluster<T> oc(
+      {.banks = 1, .strings = 1, .ports = 8, .junctions = 1, .contacts = 1, .terms = 8, .host_ports = 4}, fs);
+  if (!runs) REQUIRE(oc.cluster.set_string_runs(false) == pm::Status::ok);
+  REQUIRE(oc.cluster.add_string(&s, -1, 0, 1.0) == 0);
+  REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+  REQUIRE(oc.cluster.string_runs() == (runs ? 1 : 0));
+  pm::ModalBank<T>& b = s.bank();
+  const auto tiny = static_cast<double>(std::numeric_limits<T>::denorm_min());
+  for (int n = 0; n < modes; ++n) {
+    REQUIRE(std::fabs(b.weight(P - 1, n)) < 0.5);
+    b.set_state(n, 0.0, -std::copysign(tiny, b.weight(P - 1, n)));
+  }
+  oc.cluster.template step<false>();
+  for (int n = 0; n < modes; ++n) CHECK(same_bits(b.velocity(n), -std::copysign(tiny, b.weight(P - 1, n))));
+  return b.flow_end(P - 1);
+}
+
+}  // namespace
+
+// The run path agrees with the per-bank path up to the sign of a zero sum with IEEE subnormals too
+// (string_layout.hpp, "Zero signs"; the verification of 2026-12-13, its probe). Where the
+// multiply-add is fused, each lane of the beta end flow rounds to -0 once a whole chunk of modes has
+// run, and the bank's scalar tail leaves the lanes past its modes at -0, so the per-bank flow is -0;
+// the run path adds an inert slot's +0 x +0 to those lanes, which turns them, and the flow, +0. A
+// segment without padding (a whole number of chunks) gives -0 on both paths, and one shorter than
+// a chunk +0 on both (a lane no mode reaches stays +0). Unfused (x86-64 without FMA) each product
+// rounds to -0 first and a lane of +0 stays +0: +0 on both paths.
+TEST_CASE("with IEEE subnormals a padded run turns an end flow of -0 from underflowed products +0",
+          "[layout][padding]") {
+  REQUIRE_FALSE(pm::DenormalGuard::active());
+  auto run = [](auto tag) {
+    using T = decltype(tag);
+    long differ = 0;
+    for (int P = 1; P <= 4; ++P) {
+      const int L = pm::StringLayout<T>::chunk_slots(P);
+      for (const int modes : {L - 1, L, L + 1, 2 * L, 2 * L + 3}) {
+        const double per_bank = underflowed_beta_flow<T>(P, modes, false);
+        const double run_path = underflowed_beta_flow<T>(P, modes, true);
+        INFO((sizeof(T) == 4 ? "float" : "double")
+             << ", " << P << " ports, " << modes << " modes: per bank " << per_bank << ", run " << run_path);
+        const bool whole_chunk = pm::kFastFma<T> && modes >= L;
+        CHECK(per_bank == 0.0);
+        CHECK(run_path == 0.0);
+        CHECK(std::signbit(per_bank) == whole_chunk);
+        CHECK(std::signbit(run_path) == (whole_chunk && modes % L == 0));
+        differ += same_bits(per_bank, run_path) ? 0 : 1;
+      }
+    }
+    // Every padded segment with a whole chunk: modes L + 1 and 2L + 3 at each port count.
+    CHECK(differ == (pm::kFastFma<T> ? 8 : 0));
+  };
+  run(double{});
+  run(float{});
+}
+
 TEST_CASE("layout capacity, refused inits and refused strings", "[layout][arena]") {
   const double fs = 48000.0;
   // Capacities init refuses, before touching the arena.
@@ -1451,9 +1527,11 @@ long first_difference_but_zero_sign(const std::vector<double>& a, const std::vec
 
 /// Every mode of every bank (board and strings) set to a state of size `scale` (subnormal in
 /// T for the smaller scales), the boundaries synced, then 600 steps with pulses of that size,
-/// with flush-to-zero on or off. With it off the three storages must agree bit for bit; with
-/// it on, up to the sign of zero (string_layout.hpp: a lane sum flushed to -0.0 becomes +0.0 when
-/// an inert slot of the run path's padding adds its +0.0). Returns the number of steps on which
+/// with flush-to-zero on or off. With it off the three storages must agree bit for bit on these
+/// scenes (with IEEE subnormals only a fused product below half the smallest subnormal makes a lane
+/// -0.0: string_layout.hpp, "Zero signs", and the padding test above); with it on, up to the sign
+/// of zero (a lane sum flushed to -0.0 becomes +0.0 when an inert slot of the run path's padding
+/// adds its +0.0). Returns the number of steps on which
 /// the run path differed from the arena strings only in the sign of a zero.
 template <class T>
 int check_flush(int interior, double scale, bool ftz) {

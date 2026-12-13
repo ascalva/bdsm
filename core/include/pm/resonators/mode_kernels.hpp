@@ -17,9 +17,11 @@
 // (every coefficient, weight and state zero: each adds an exact zero to its lane) gives the same
 // sums. StringLayout relies on that. Only with finite efforts: an inert mode's weight times an
 // infinite or NaN effort is NaN, so StringLayout runs a step with a non-finite effort on the
-// unpadded range. And only with IEEE subnormals: under flush-to-zero a flushed lane sum can be a
-// zero of either sign, and an inert mode's +0 turns a -0 into +0, so padded and unpadded sums agree
-// up to the sign of zero.
+// unpadded range. And only up to the sign of zero, with IEEE subnormals or under flush-to-zero: a
+// lane sum can be -0 (a fused multiply-add's negative result of at most half the smallest
+// subnormal, or a result flushed under flush-to-zero), and an inert mode's product of +0 turns it
+// into +0 ("Padding" below), so padded and unpadded sums agree up to the sign of zero wherever a
+// lane sum is -0.
 //
 // Written with the SIMD layer (pm/simd/simd.hpp, ADR-0003 6.2; written for double first, 6.2):
 // a chunk's L lanes are J = L / W vectors of W lanes, W = simd::chunk_width<T, L>() (NEON:
@@ -46,7 +48,8 @@
 // bit for bit: every value as before, and such a zero is +0 in every build, where the vector loops
 // had stored -0 (a Level-1 change of signed zeros: docs/PROGRESS.md, P5b, "Candidate for your
 // approval"). The negated columns of an inert or unset mode hold -0, the negation of its zero
-// coefficients, so its increment stays -0 (fmadd(-0, +0, -0 x +0)), as before.
+// coefficients, so its increment stays -0 (fmadd(-0, +0, -0 x +0)), as before; so does a mode at
+// rest, q = v = +0, whose terms are both -0 (tests/cpp/test_simd.cpp pins these zeros and the +0).
 // The partial sums stay in registers: the kernels hold their chunk's vectors in arrays indexed by
 // constants once the chunk loop is unrolled (PM_SIMD_UNROLL), which the generic scalar loops did
 // not achieve in double (the precision study: x2.73 of float on the three-port kernel, partial sums
