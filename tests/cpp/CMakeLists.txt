@@ -36,6 +36,75 @@ target_include_directories(pm_rt_probe PRIVATE ${PROJECT_SOURCE_DIR}/core/includ
 target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm_sanitizers)
 
 pm_add_test(test_rt test_rt.cpp)
+
+# The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
+# the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
+# tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked
+# in), so CI's x86 jobs check the AVX2 backend against the scalar reference whatever level the
+# build itself uses (with PM_SIMD_LEVEL=avx2, test_simd does; with scalar, neither is the
+# backend's test). It needs a CPU with AVX2 and FMA.
+pm_add_test(test_simd test_simd.cpp)
+set(_pm_avx2_test_flags "")
+if(NOT MSVC AND PM_SIMD_LEVEL STREQUAL "native")
+  # The build's x86-64 targets, as PM_SIMD_LEVEL=avx2 finds them (cmake/PmSimdLevel.cmake): in a
+  # universal build, option groups for the x86_64 slice only.
+  pm_avx2_flags(_pm_avx2_test_flags "${APPLE}" "${CMAKE_SYSTEM_PROCESSOR}" "${CMAKE_OSX_ARCHITECTURES}"
+                -DPM_TEST_SIMD_EXPECT_AVX2)
+endif()
+if(_pm_avx2_test_flags)
+  pm_add_test(test_simd_avx2 test_simd.cpp)
+  target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
+endif()
+# Exact zero signs (test_simd.cpp, kExactSigns): the sign of a free increment that is exactly zero
+# is the compiler's in the frozen scalar kernels, and the builds shown to fold them as the layer's
+# kernels fold are clang at -O2 and -O3, Apple clang 21 and LLVM clang 23, in Release and
+# RelWithDebInfo (docs/PROGRESS.md, P5a; at -O1 and -Os such zeros change sign). No macro tells
+# clang's -O1 from -O2, so the build says which configurations qualify: PM_TEST_EXACT_SIGNS where
+# the configuration's last -O option (CMAKE_CXX_FLAGS, then CMAKE_CXX_FLAGS_<CONFIG>; the project
+# adds none) is -O2 or -O3 and the compiler is AppleClang 21 or later or Clang 23 or later.
+# Everywhere else the test counts the runs that differ only in such a sign and warns.
+set(_pm_exact_sign_configs "")
+if((CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 21)
+   OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 23))
+  foreach(_pm_config IN ITEMS Release RelWithDebInfo)
+    string(TOUPPER "${_pm_config}" _pm_config_upper)
+    string(REGEX MATCHALL " -O[^ ]*" _pm_levels " ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_pm_config_upper}}")
+    set(_pm_level "")
+    if(_pm_levels)
+      list(GET _pm_levels -1 _pm_level)
+      string(STRIP "${_pm_level}" _pm_level)
+    endif()
+    if(_pm_level MATCHES "^-O[23]$")
+      list(APPEND _pm_exact_sign_configs ${_pm_config})
+    endif()
+  endforeach()
+endif()
+if(_pm_exact_sign_configs)
+  list(JOIN _pm_exact_sign_configs "," _pm_exact_sign_configs)
+  foreach(_pm_target IN ITEMS test_simd test_simd_avx2)
+    if(TARGET ${_pm_target})
+      target_compile_definitions(${_pm_target} PRIVATE $<$<CONFIG:${_pm_exact_sign_configs}>:PM_TEST_EXACT_SIGNS=1>)
+    endif()
+  endforeach()
+endif()
+# pm_avx2_flags itself, for the configurations it meets (an arm64 Mac with no architectures set
+# among them, which once reached the compiler with -mavx2).
+add_test(NAME simd_level_flags COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_level.cmake")
+
+# The SIMD guard (ADR-0003 6.2): every string kernel the audio path runs, its vector
+# instructions counted in the build's own machine code (simd_guard.cpp, check_simd_guard.py).
+# Optimized builds only (a Debug build inlines nothing), where CMake found objdump and nm and a
+# Python 3 interpreter is on the path.
+find_program(PM_PYTHON3 NAMES python3)
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_OBJDUMP AND CMAKE_NM AND PM_PYTHON3)
+  add_executable(simd_guard simd_guard.cpp)
+  target_link_libraries(simd_guard PRIVATE pm::core pm_warnings)
+  add_test(NAME simd_guard COMMAND "${PM_PYTHON3}" "${CMAKE_CURRENT_SOURCE_DIR}/check_simd_guard.py"
+                                   $<TARGET_FILE:simd_guard> "${CMAKE_OBJDUMP}" "${CMAKE_NM}")
+else()
+  message(STATUS "simd_guard: not registered (Debug build, or no objdump, nm or python3)")
+endif()
+
 pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)

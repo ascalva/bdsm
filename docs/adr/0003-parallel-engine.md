@@ -422,6 +422,16 @@ so the claim stays checkable after P3 replaces the step (7.3). Skipped work must
 same signed zeros the full loops write; hashes compare bits, so a $-0$ where today has $+0$ is
 a failure, not a tolerance.
 
+**NaN (added 2026-12-12: your approval of P5a's question 2 (c), PROGRESS.md).** A NaN is
+compared as a NaN: any two NaNs are equal, whatever their sign bits and payloads; every other
+value is compared bit for bit, signed zeros included. IEEE 754 does not specify the sign bit of
+an arithmetic NaN result, and whether a compiler folds a negation into a multiply-add follows
+the code around it, so no source form holds it: after a non-finite effort, P5a changed the NaN
+sign bits in most such scenes in every optimized build, the reference toolchain's included,
+with every finite value and every zero's sign unchanged. The digests hash a NaN as one value
+(`scripts/level0`'s first sum, and the golden digests when they come), and a change that
+differs only in NaN bits is Level 0.
+
 **Level 1: the same equations, rounded differently.** The same equations evaluated in
 another order: a re-associated sum, a block elimination instead of a dense one, a
 displacement computed instead of integrated. Differences are bounded by rounding in direct

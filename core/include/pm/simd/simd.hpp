@@ -1,17 +1,594 @@
 #pragma once
-// Thin SIMD layer. M0-M2 ship the scalar reference backend only: loops written
-// with independent accumulators so compilers can vectorize them without
-// -ffast-math, and with a fixed summation order so renders stay bit-identical
-// on one platform. NEON and AVX2 backends arrive at M11 behind the same calls.
+// The thin in-house SIMD layer (ADR-0003 6.2, DESIGN.md L544): fixed-width vector types and the
+// operations the kernels need, with one backend per build, chosen at compile time (ADR-0003 2.5:
+// no runtime dispatch, so a render never depends on the machine that ran it).
+//
+// Types. vec<T, W> holds W lanes of T (float or double).
+//   - ref<T, W>, the scalar reference, keeps its lanes in an array and evaluates every operation
+//     lane by lane in T. It is vec<T, W> wherever the backend has no register of that shape (W = 1
+//     always), and the tests check every native type against it, bit for bit
+//     (tests/cpp/test_simd.cpp).
+//   - The native types, by backend:
+//       NEON (arm64)               f64x2 = vec<double, 2>, f32x4 = vec<float, 4>
+//       x86-64 (SSE2, its floor)   f64x2, f32x4
+//       x86-64 built for AVX2      f64x2, f32x4 (VEX-encoded), f64x4 = vec<double, 4>,
+//                                  f32x8 = vec<float, 8>
+//       scalar                     none: PM_SIMD_SCALAR=1 (the CMake option PM_SIMD_LEVEL=scalar),
+//                                  the Cortex-M7, any other target
+//     kWidth<T> is the widest native width for T (1 on the scalar backend); a kernel whose chunks
+//     have L lanes uses chunk_width<T, L>() = min(kWidth<T>, L) lanes per vector.
+//
+// Operations, lane by lane unless said otherwise: V::load, V::broadcast, V::zero, store, add,
+// sub, mul, neg, fmadd, bit_clear, abs, widen_lo and widen_hi (float lanes to double), and
+// reduce_tree: the fixed pairwise tree over the lanes of J vectors, in lane order, so eight lanes
+// sum as ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7)) on every backend.
+//
+// Bits. A native operation is the IEEE operation of its reference lane: add, sub, mul and the
+// fused multiply-add round once to nearest, neg flips the sign bit (as unary minus does),
+// bit_clear and abs act on the bits, and widening is exact. So every lane of a native result
+// equals the reference's, signed zeros included, with IEEE subnormals and under flush-to-zero
+// alike (arm64's FPCR.FZ and x86's FTZ and DAZ act on vector and scalar instructions the same
+// way), and reduce_tree makes exactly the reference tree's additions. A NaN's bits are the
+// exception: where two NaNs meet, which one survives, sign and payload, depends on operand order,
+// which a compiler may swap in scalar code too. That holds operation by operation. Of an
+// expression the compiler may rewrite more than IEEE allows: compilers turn fneg(fma(a, b, c))
+// into fma(-a, b, -c), which differs in the sign of an exact zero, in some code and not in other
+// (mode_kernels.hpp). And no source form pins the sign bit of a NaN an operation makes, a default
+// NaN from inf - inf or 0 * inf included: LLVM's semantics leave it unspecified, and whether a
+// negation is folded into a multiply-add (FNMADD, FMLS) or kept as FNEG is each compiler's choice
+// in each context (GCC 16's too). So the NaNs a kernel writes after a non-finite effort can
+// change sign when the code around them changes, in every optimized build, the reference
+// toolchain's included (docs/PROGRESS.md, P5a). The tests compare a NaN as a NaN.
+//
+// fmadd is pm::fmadd's rule (pm/fp.hpp), from its one constant kFastFma<T>: the target's fused
+// multiply-add instruction (one rounding) where kFastFma<T> holds, a rounded product then a
+// rounded sum where it does not, so a kernel written with the layer rounds as the scalar code
+// it replaces on every target. The reference's fmadd is pm::fmadd itself, lane by lane.
+//
+// Kernels written with these types cannot be turned scalar by the compiler's lane-loop
+// heuristics, which happened twice (ADR-0003 6.2: the board's eight-port dot block compiled to
+// scalar code, 3x slower; four-lane chunks needed PM_LANES_AS_LOOP). tests/cpp/simd_guard.cpp
+// and its check (tests/cpp/check_simd_guard.py) count every string kernel's vector
+// instructions in the build's own object code.
 
+#include <bit>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <type_traits>
 
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
 
+#if defined(PM_SIMD_SCALAR) && PM_SIMD_SCALAR
+#define PM_SIMD_BACKEND_SCALAR 1
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#define PM_SIMD_BACKEND_NEON 1
+#include <arm_neon.h>
+#elif defined(__x86_64__) && defined(__SSE2__)
+#define PM_SIMD_BACKEND_X86 1
+#include <immintrin.h>
+#if defined(__AVX2__)
+#define PM_SIMD_X86_AVX2 1
+#endif
+#if defined(__FMA__)
+#define PM_SIMD_X86_FMA 1
+#endif
+#else
+#define PM_SIMD_BACKEND_SCALAR 1
+#endif
+
+// Before a loop whose trip count is a small constant (a chunk's vectors, the ports): unroll it
+// fully, so arrays indexed by its counter stay in registers.
+#if defined(__clang__)
+#define PM_SIMD_UNROLL _Pragma("clang loop unroll(full)")
+#elif defined(__GNUC__)
+#define PM_SIMD_UNROLL _Pragma("GCC unroll 16")
+#else
+#define PM_SIMD_UNROLL
+#endif
+
 namespace pm::simd {
 
-inline constexpr int kLanes = 8;  ///< accumulator count of the scalar backend
+/// The backends; one per build (kBackend).
+enum class Backend : std::uint8_t { scalar, neon, sse2, avx2 };
+
+#if defined(PM_SIMD_BACKEND_NEON)
+inline constexpr Backend kBackend = Backend::neon;
+#elif defined(PM_SIMD_BACKEND_X86) && defined(PM_SIMD_X86_AVX2)
+inline constexpr Backend kBackend = Backend::avx2;
+#elif defined(PM_SIMD_BACKEND_X86)
+inline constexpr Backend kBackend = Backend::sse2;
+#else
+inline constexpr Backend kBackend = Backend::scalar;
+#endif
+
+constexpr const char* to_string(Backend b) noexcept {
+  switch (b) {
+    case Backend::scalar:
+      return "scalar";
+    case Backend::neon:
+      return "neon";
+    case Backend::sse2:
+      return "sse2";
+    case Backend::avx2:
+      return "avx2";
+  }
+  return "unknown";
+}
+
+/// The widest native vector for T, in lanes (1: no native vector, the reference's scalar lanes).
+template <class T>
+inline constexpr int kWidth = 1;
+#if defined(PM_SIMD_BACKEND_NEON) || (defined(PM_SIMD_BACKEND_X86) && !defined(PM_SIMD_X86_AVX2))
+template <>
+inline constexpr int kWidth<double> = 2;
+template <>
+inline constexpr int kWidth<float> = 4;
+#elif defined(PM_SIMD_BACKEND_X86)
+template <>
+inline constexpr int kWidth<double> = 4;
+template <>
+inline constexpr int kWidth<float> = 8;
+#endif
+
+/// Lanes per vector for a kernel whose chunks hold L lanes: min(kWidth<T>, L).
+template <class T, int L>
+constexpr int chunk_width() noexcept {
+  return kWidth<T> < L ? kWidth<T> : L;
+}
+
+namespace detail {
+
+template <class T>
+using bits_t = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
+
+/// The fixed tree over the L lanes at a (L a power of two): the two halves' trees, added, which
+/// is adjacent pairs level by level in lane order: ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 +
+/// a7)) for L = 8.
+template <class T, int L>
+PM_ALWAYS_INLINE T tree(const T* a) noexcept PM_NONBLOCKING {
+  static_assert(L >= 1 && std::has_single_bit(static_cast<unsigned>(L)),
+                "the reduction tree needs a power-of-two lane count");
+  if constexpr (L == 1)
+    return a[0];
+  else
+    return tree<T, L / 2>(a) + tree<T, L / 2>(a + L / 2);
+}
+
+}  // namespace detail
+
+// ---- the scalar reference ----------------------------------------------------------------
+
+/// W lanes of T in an array; every operation lane by lane in T (the scalar reference).
+template <class T, int W>
+struct ref {
+  static_assert(std::is_floating_point_v<T> && W >= 1, "W lanes of a floating-point type");
+  using value_type = T;
+  static constexpr int width = W;
+  T lane[W];
+
+  PM_ALWAYS_INLINE static ref load(const T* p) noexcept PM_NONBLOCKING {
+    ref r;
+    for (int i = 0; i < W; ++i) r.lane[i] = p[i];
+    return r;
+  }
+  PM_ALWAYS_INLINE static ref broadcast(T x) noexcept PM_NONBLOCKING {
+    ref r;
+    for (int i = 0; i < W; ++i) r.lane[i] = x;
+    return r;
+  }
+  PM_ALWAYS_INLINE static ref zero() noexcept PM_NONBLOCKING { return broadcast(T(0)); }
+};
+
+template <class T, int W>
+PM_ALWAYS_INLINE void store(T* p, ref<T, W> a) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) p[i] = a.lane[i];
+}
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> add(ref<T, W> a, ref<T, W> b) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) a.lane[i] = a.lane[i] + b.lane[i];
+  return a;
+}
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> sub(ref<T, W> a, ref<T, W> b) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) a.lane[i] = a.lane[i] - b.lane[i];
+  return a;
+}
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> mul(ref<T, W> a, ref<T, W> b) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) a.lane[i] = a.lane[i] * b.lane[i];
+  return a;
+}
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> neg(ref<T, W> a) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) a.lane[i] = -a.lane[i];
+  return a;
+}
+/// a * b + c by pm::fmadd's rule, lane by lane: pm::fmadd itself.
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> fmadd(ref<T, W> a, ref<T, W> b, ref<T, W> c) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) c.lane[i] = pm::fmadd(a.lane[i], b.lane[i], c.lane[i]);
+  return c;
+}
+/// The bits of a with every bit set in m cleared: a & ~m.
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> bit_clear(ref<T, W> a, ref<T, W> m) noexcept PM_NONBLOCKING {
+  using U = detail::bits_t<T>;
+  for (int i = 0; i < W; ++i)
+    a.lane[i] = std::bit_cast<T>(static_cast<U>(std::bit_cast<U>(a.lane[i]) & ~std::bit_cast<U>(m.lane[i])));
+  return a;
+}
+/// The lower half of a's float lanes, widened to double (exact).
+template <int W>
+PM_ALWAYS_INLINE ref<double, W / 2> widen_lo(ref<float, W> a) noexcept PM_NONBLOCKING {
+  static_assert(W % 2 == 0, "widen splits an even lane count");
+  ref<double, W / 2> r;
+  for (int i = 0; i < W / 2; ++i) r.lane[i] = static_cast<double>(a.lane[i]);
+  return r;
+}
+/// The upper half of a's float lanes, widened to double (exact).
+template <int W>
+PM_ALWAYS_INLINE ref<double, W / 2> widen_hi(ref<float, W> a) noexcept PM_NONBLOCKING {
+  static_assert(W % 2 == 0, "widen splits an even lane count");
+  ref<double, W / 2> r;
+  for (int i = 0; i < W / 2; ++i) r.lane[i] = static_cast<double>(a.lane[W / 2 + i]);
+  return r;
+}
+
+namespace detail {
+/// a * b + c with one rounding, lane by lane (std::fma): the reference's fused instruction. Each
+/// backend's native types have theirs below; fmadd uses them where kFastFma<T> holds.
+template <class T, int W>
+PM_ALWAYS_INLINE ref<T, W> fused(ref<T, W> a, ref<T, W> b, ref<T, W> c) noexcept PM_NONBLOCKING {
+  for (int i = 0; i < W; ++i) c.lane[i] = std::fma(a.lane[i], b.lane[i], c.lane[i]);
+  return c;
+}
+}  // namespace detail
+
+// ---- the native types -----------------------------------------------------------------------
+
+#if defined(PM_SIMD_BACKEND_NEON)
+
+/// Two doubles in a NEON register.
+struct f64x2 {
+  using value_type = double;
+  static constexpr int width = 2;
+  float64x2_t v;
+  PM_ALWAYS_INLINE static f64x2 load(const double* p) noexcept PM_NONBLOCKING { return {vld1q_f64(p)}; }
+  PM_ALWAYS_INLINE static f64x2 broadcast(double x) noexcept PM_NONBLOCKING { return {vdupq_n_f64(x)}; }
+  PM_ALWAYS_INLINE static f64x2 zero() noexcept PM_NONBLOCKING { return {vdupq_n_f64(0.0)}; }
+};
+/// Four floats in a NEON register.
+struct f32x4 {
+  using value_type = float;
+  static constexpr int width = 4;
+  float32x4_t v;
+  PM_ALWAYS_INLINE static f32x4 load(const float* p) noexcept PM_NONBLOCKING { return {vld1q_f32(p)}; }
+  PM_ALWAYS_INLINE static f32x4 broadcast(float x) noexcept PM_NONBLOCKING { return {vdupq_n_f32(x)}; }
+  PM_ALWAYS_INLINE static f32x4 zero() noexcept PM_NONBLOCKING { return {vdupq_n_f32(0.0f)}; }
+};
+
+PM_ALWAYS_INLINE void store(double* p, f64x2 a) noexcept PM_NONBLOCKING { vst1q_f64(p, a.v); }
+PM_ALWAYS_INLINE void store(float* p, f32x4 a) noexcept PM_NONBLOCKING { vst1q_f32(p, a.v); }
+PM_ALWAYS_INLINE f64x2 add(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING { return {vaddq_f64(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x4 add(f32x4 a, f32x4 b) noexcept PM_NONBLOCKING { return {vaddq_f32(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x2 sub(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING { return {vsubq_f64(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x4 sub(f32x4 a, f32x4 b) noexcept PM_NONBLOCKING { return {vsubq_f32(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x2 mul(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING { return {vmulq_f64(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x4 mul(f32x4 a, f32x4 b) noexcept PM_NONBLOCKING { return {vmulq_f32(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x2 neg(f64x2 a) noexcept PM_NONBLOCKING { return {vnegq_f64(a.v)}; }
+PM_ALWAYS_INLINE f32x4 neg(f32x4 a) noexcept PM_NONBLOCKING { return {vnegq_f32(a.v)}; }
+PM_ALWAYS_INLINE f64x2 bit_clear(f64x2 a, f64x2 m) noexcept PM_NONBLOCKING {
+  return {vreinterpretq_f64_u64(vbicq_u64(vreinterpretq_u64_f64(a.v), vreinterpretq_u64_f64(m.v)))};
+}
+PM_ALWAYS_INLINE f32x4 bit_clear(f32x4 a, f32x4 m) noexcept PM_NONBLOCKING {
+  return {vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(a.v), vreinterpretq_u32_f32(m.v)))};
+}
+PM_ALWAYS_INLINE f64x2 widen_lo(f32x4 a) noexcept PM_NONBLOCKING { return {vcvt_f64_f32(vget_low_f32(a.v))}; }
+PM_ALWAYS_INLINE f64x2 widen_hi(f32x4 a) noexcept PM_NONBLOCKING { return {vcvt_high_f64_f32(a.v)}; }
+
+namespace detail {
+// The fused multiply-add instruction: c + a * b, one rounding.
+PM_ALWAYS_INLINE f64x2 fused(f64x2 a, f64x2 b, f64x2 c) noexcept PM_NONBLOCKING {
+  return {vfmaq_f64(c.v, a.v, b.v)};
+}
+PM_ALWAYS_INLINE f32x4 fused(f32x4 a, f32x4 b, f32x4 c) noexcept PM_NONBLOCKING {
+  return {vfmaq_f32(c.v, a.v, b.v)};
+}
+}  // namespace detail
+
+// The trees: vpaddq adds adjacent lanes of its two operands, (a0 + a1, a2 + a3, b0 + b1, ...).
+PM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[1]) noexcept PM_NONBLOCKING {
+  return vpaddd_f64(x[0].v);
+}
+PM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[2]) noexcept PM_NONBLOCKING {
+  return vpaddd_f64(vpaddq_f64(x[0].v, x[1].v));
+}
+PM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[4]) noexcept PM_NONBLOCKING {
+  return vpaddd_f64(vpaddq_f64(vpaddq_f64(x[0].v, x[1].v), vpaddq_f64(x[2].v, x[3].v)));
+}
+PM_ALWAYS_INLINE float reduce_tree(const f32x4 (&x)[1]) noexcept PM_NONBLOCKING {
+  return vpadds_f32(vget_low_f32(vpaddq_f32(x[0].v, x[0].v)));
+}
+PM_ALWAYS_INLINE float reduce_tree(const f32x4 (&x)[2]) noexcept PM_NONBLOCKING {
+  const float32x4_t p = vpaddq_f32(x[0].v, x[1].v);
+  return vpadds_f32(vget_low_f32(vpaddq_f32(p, p)));
+}
+
+#elif defined(PM_SIMD_BACKEND_X86)
+
+/// Two doubles in an SSE register.
+struct f64x2 {
+  using value_type = double;
+  static constexpr int width = 2;
+  __m128d v;
+  PM_ALWAYS_INLINE static f64x2 load(const double* p) noexcept PM_NONBLOCKING { return {_mm_loadu_pd(p)}; }
+  PM_ALWAYS_INLINE static f64x2 broadcast(double x) noexcept PM_NONBLOCKING { return {_mm_set1_pd(x)}; }
+  PM_ALWAYS_INLINE static f64x2 zero() noexcept PM_NONBLOCKING { return {_mm_setzero_pd()}; }
+};
+/// Four floats in an SSE register.
+struct f32x4 {
+  using value_type = float;
+  static constexpr int width = 4;
+  __m128 v;
+  PM_ALWAYS_INLINE static f32x4 load(const float* p) noexcept PM_NONBLOCKING { return {_mm_loadu_ps(p)}; }
+  PM_ALWAYS_INLINE static f32x4 broadcast(float x) noexcept PM_NONBLOCKING { return {_mm_set1_ps(x)}; }
+  PM_ALWAYS_INLINE static f32x4 zero() noexcept PM_NONBLOCKING { return {_mm_setzero_ps()}; }
+};
+
+PM_ALWAYS_INLINE void store(double* p, f64x2 a) noexcept PM_NONBLOCKING { _mm_storeu_pd(p, a.v); }
+PM_ALWAYS_INLINE void store(float* p, f32x4 a) noexcept PM_NONBLOCKING { _mm_storeu_ps(p, a.v); }
+PM_ALWAYS_INLINE f64x2 add(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING { return {_mm_add_pd(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x4 add(f32x4 a, f32x4 b) noexcept PM_NONBLOCKING { return {_mm_add_ps(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x2 sub(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING { return {_mm_sub_pd(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x4 sub(f32x4 a, f32x4 b) noexcept PM_NONBLOCKING { return {_mm_sub_ps(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x2 mul(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING { return {_mm_mul_pd(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x4 mul(f32x4 a, f32x4 b) noexcept PM_NONBLOCKING { return {_mm_mul_ps(a.v, b.v)}; }
+// Unary minus flips the sign bit: an xor with -0.0, as compilers negate scalars on x86.
+PM_ALWAYS_INLINE f64x2 neg(f64x2 a) noexcept PM_NONBLOCKING { return {_mm_xor_pd(a.v, _mm_set1_pd(-0.0))}; }
+PM_ALWAYS_INLINE f32x4 neg(f32x4 a) noexcept PM_NONBLOCKING { return {_mm_xor_ps(a.v, _mm_set1_ps(-0.0f))}; }
+PM_ALWAYS_INLINE f64x2 bit_clear(f64x2 a, f64x2 m) noexcept PM_NONBLOCKING {
+  return {_mm_andnot_pd(m.v, a.v)};
+}
+PM_ALWAYS_INLINE f32x4 bit_clear(f32x4 a, f32x4 m) noexcept PM_NONBLOCKING {
+  return {_mm_andnot_ps(m.v, a.v)};
+}
+PM_ALWAYS_INLINE f64x2 widen_lo(f32x4 a) noexcept PM_NONBLOCKING { return {_mm_cvtps_pd(a.v)}; }
+PM_ALWAYS_INLINE f64x2 widen_hi(f32x4 a) noexcept PM_NONBLOCKING {
+  return {_mm_cvtps_pd(_mm_movehl_ps(a.v, a.v))};
+}
+
+namespace detail {
+// The fused multiply-add instruction where the build has one (FMA3); fmadd uses it only where
+// kFastFma<T> holds, which on x86 implies it (pm/fp.hpp). Without it, each lane's std::fma.
+PM_ALWAYS_INLINE f64x2 fused(f64x2 a, f64x2 b, f64x2 c) noexcept PM_NONBLOCKING {
+#if defined(PM_SIMD_X86_FMA)
+  return {_mm_fmadd_pd(a.v, b.v, c.v)};
+#else
+  alignas(16) double x[2], y[2], z[2];
+  _mm_store_pd(x, a.v);
+  _mm_store_pd(y, b.v);
+  _mm_store_pd(z, c.v);
+  for (int i = 0; i < 2; ++i) z[i] = std::fma(x[i], y[i], z[i]);
+  return {_mm_load_pd(z)};
+#endif
+}
+PM_ALWAYS_INLINE f32x4 fused(f32x4 a, f32x4 b, f32x4 c) noexcept PM_NONBLOCKING {
+#if defined(PM_SIMD_X86_FMA)
+  return {_mm_fmadd_ps(a.v, b.v, c.v)};
+#else
+  alignas(16) float x[4], y[4], z[4];
+  _mm_store_ps(x, a.v);
+  _mm_store_ps(y, b.v);
+  _mm_store_ps(z, c.v);
+  for (int i = 0; i < 4; ++i) z[i] = std::fma(x[i], y[i], z[i]);
+  return {_mm_load_ps(z)};
+#endif
+}
+// (a0 + a1, b0 + b1)
+PM_ALWAYS_INLINE __m128d pairs(__m128d a, __m128d b) noexcept PM_NONBLOCKING {
+  return _mm_add_pd(_mm_unpacklo_pd(a, b), _mm_unpackhi_pd(a, b));
+}
+// (a0 + a1, a2 + a3, b0 + b1, b2 + b3)
+PM_ALWAYS_INLINE __m128 pairs(__m128 a, __m128 b) noexcept PM_NONBLOCKING {
+  return _mm_add_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)),
+                    _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+}
+// a0 + a1
+PM_ALWAYS_INLINE double first_pair(__m128d a) noexcept PM_NONBLOCKING {
+  return _mm_cvtsd_f64(_mm_add_sd(a, _mm_unpackhi_pd(a, a)));
+}
+PM_ALWAYS_INLINE float first_pair(__m128 a) noexcept PM_NONBLOCKING {
+  return _mm_cvtss_f32(_mm_add_ss(a, _mm_shuffle_ps(a, a, _MM_SHUFFLE(1, 1, 1, 1))));
+}
+}  // namespace detail
+
+PM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[1]) noexcept PM_NONBLOCKING {
+  return detail::first_pair(x[0].v);
+}
+PM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[2]) noexcept PM_NONBLOCKING {
+  return detail::first_pair(detail::pairs(x[0].v, x[1].v));
+}
+PM_ALWAYS_INLINE double reduce_tree(const f64x2 (&x)[4]) noexcept PM_NONBLOCKING {
+  return detail::first_pair(detail::pairs(detail::pairs(x[0].v, x[1].v), detail::pairs(x[2].v, x[3].v)));
+}
+PM_ALWAYS_INLINE float reduce_tree(const f32x4 (&x)[1]) noexcept PM_NONBLOCKING {
+  return detail::first_pair(detail::pairs(x[0].v, x[0].v));
+}
+PM_ALWAYS_INLINE float reduce_tree(const f32x4 (&x)[2]) noexcept PM_NONBLOCKING {
+  const __m128 p = detail::pairs(x[0].v, x[1].v);
+  return detail::first_pair(detail::pairs(p, p));
+}
+
+#if defined(PM_SIMD_X86_AVX2)
+
+/// Four doubles in an AVX register.
+struct f64x4 {
+  using value_type = double;
+  static constexpr int width = 4;
+  __m256d v;
+  PM_ALWAYS_INLINE static f64x4 load(const double* p) noexcept PM_NONBLOCKING { return {_mm256_loadu_pd(p)}; }
+  PM_ALWAYS_INLINE static f64x4 broadcast(double x) noexcept PM_NONBLOCKING { return {_mm256_set1_pd(x)}; }
+  PM_ALWAYS_INLINE static f64x4 zero() noexcept PM_NONBLOCKING { return {_mm256_setzero_pd()}; }
+};
+/// Eight floats in an AVX register.
+struct f32x8 {
+  using value_type = float;
+  static constexpr int width = 8;
+  __m256 v;
+  PM_ALWAYS_INLINE static f32x8 load(const float* p) noexcept PM_NONBLOCKING { return {_mm256_loadu_ps(p)}; }
+  PM_ALWAYS_INLINE static f32x8 broadcast(float x) noexcept PM_NONBLOCKING { return {_mm256_set1_ps(x)}; }
+  PM_ALWAYS_INLINE static f32x8 zero() noexcept PM_NONBLOCKING { return {_mm256_setzero_ps()}; }
+};
+
+PM_ALWAYS_INLINE void store(double* p, f64x4 a) noexcept PM_NONBLOCKING { _mm256_storeu_pd(p, a.v); }
+PM_ALWAYS_INLINE void store(float* p, f32x8 a) noexcept PM_NONBLOCKING { _mm256_storeu_ps(p, a.v); }
+PM_ALWAYS_INLINE f64x4 add(f64x4 a, f64x4 b) noexcept PM_NONBLOCKING { return {_mm256_add_pd(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x8 add(f32x8 a, f32x8 b) noexcept PM_NONBLOCKING { return {_mm256_add_ps(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x4 sub(f64x4 a, f64x4 b) noexcept PM_NONBLOCKING { return {_mm256_sub_pd(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x8 sub(f32x8 a, f32x8 b) noexcept PM_NONBLOCKING { return {_mm256_sub_ps(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x4 mul(f64x4 a, f64x4 b) noexcept PM_NONBLOCKING { return {_mm256_mul_pd(a.v, b.v)}; }
+PM_ALWAYS_INLINE f32x8 mul(f32x8 a, f32x8 b) noexcept PM_NONBLOCKING { return {_mm256_mul_ps(a.v, b.v)}; }
+PM_ALWAYS_INLINE f64x4 neg(f64x4 a) noexcept PM_NONBLOCKING {
+  return {_mm256_xor_pd(a.v, _mm256_set1_pd(-0.0))};
+}
+PM_ALWAYS_INLINE f32x8 neg(f32x8 a) noexcept PM_NONBLOCKING {
+  return {_mm256_xor_ps(a.v, _mm256_set1_ps(-0.0f))};
+}
+PM_ALWAYS_INLINE f64x4 bit_clear(f64x4 a, f64x4 m) noexcept PM_NONBLOCKING {
+  return {_mm256_andnot_pd(m.v, a.v)};
+}
+PM_ALWAYS_INLINE f32x8 bit_clear(f32x8 a, f32x8 m) noexcept PM_NONBLOCKING {
+  return {_mm256_andnot_ps(m.v, a.v)};
+}
+PM_ALWAYS_INLINE f64x4 widen_lo(f32x8 a) noexcept PM_NONBLOCKING {
+  return {_mm256_cvtps_pd(_mm256_castps256_ps128(a.v))};
+}
+PM_ALWAYS_INLINE f64x4 widen_hi(f32x8 a) noexcept PM_NONBLOCKING {
+  return {_mm256_cvtps_pd(_mm256_extractf128_ps(a.v, 1))};
+}
+
+namespace detail {
+PM_ALWAYS_INLINE f64x4 fused(f64x4 a, f64x4 b, f64x4 c) noexcept PM_NONBLOCKING {
+#if defined(PM_SIMD_X86_FMA)
+  return {_mm256_fmadd_pd(a.v, b.v, c.v)};
+#else
+  alignas(32) double x[4], y[4], z[4];
+  _mm256_store_pd(x, a.v);
+  _mm256_store_pd(y, b.v);
+  _mm256_store_pd(z, c.v);
+  for (int i = 0; i < 4; ++i) z[i] = std::fma(x[i], y[i], z[i]);
+  return {_mm256_load_pd(z)};
+#endif
+}
+PM_ALWAYS_INLINE f32x8 fused(f32x8 a, f32x8 b, f32x8 c) noexcept PM_NONBLOCKING {
+#if defined(PM_SIMD_X86_FMA)
+  return {_mm256_fmadd_ps(a.v, b.v, c.v)};
+#else
+  alignas(32) float x[8], y[8], z[8];
+  _mm256_store_ps(x, a.v);
+  _mm256_store_ps(y, b.v);
+  _mm256_store_ps(z, c.v);
+  for (int i = 0; i < 8; ++i) z[i] = std::fma(x[i], y[i], z[i]);
+  return {_mm256_load_ps(z)};
+#endif
+}
+}  // namespace detail
+
+// The 256-bit trees split each vector into its 128-bit halves, which hold lanes (0, 1) and
+// (2, 3) (doubles) or 0-3 and 4-7 (floats), and pair adjacent lanes as the 128-bit trees do.
+PM_ALWAYS_INLINE double reduce_tree(const f64x4 (&x)[1]) noexcept PM_NONBLOCKING {
+  return detail::first_pair(detail::pairs(_mm256_castpd256_pd128(x[0].v), _mm256_extractf128_pd(x[0].v, 1)));
+}
+PM_ALWAYS_INLINE double reduce_tree(const f64x4 (&x)[2]) noexcept PM_NONBLOCKING {
+  const __m128d p0 = detail::pairs(_mm256_castpd256_pd128(x[0].v), _mm256_extractf128_pd(x[0].v, 1));
+  const __m128d p1 = detail::pairs(_mm256_castpd256_pd128(x[1].v), _mm256_extractf128_pd(x[1].v, 1));
+  return detail::first_pair(detail::pairs(p0, p1));
+}
+PM_ALWAYS_INLINE float reduce_tree(const f32x8 (&x)[1]) noexcept PM_NONBLOCKING {
+  const __m128 p = detail::pairs(_mm256_castps256_ps128(x[0].v), _mm256_extractf128_ps(x[0].v, 1));
+  return detail::first_pair(detail::pairs(p, p));
+}
+
+#endif  // PM_SIMD_X86_AVX2
+#endif  // backends
+
+// ---- vec<T, W>: the native type where the backend has one, else the reference -----------------
+
+namespace detail {
+template <class T, int W>
+struct vec_select {
+  using type = ref<T, W>;
+};
+#if defined(PM_SIMD_BACKEND_NEON) || defined(PM_SIMD_BACKEND_X86)
+template <>
+struct vec_select<double, 2> {
+  using type = f64x2;
+};
+template <>
+struct vec_select<float, 4> {
+  using type = f32x4;
+};
+#endif
+#if defined(PM_SIMD_X86_AVX2)
+template <>
+struct vec_select<double, 4> {
+  using type = f64x4;
+};
+template <>
+struct vec_select<float, 8> {
+  using type = f32x8;
+};
+#endif
+}  // namespace detail
+
+template <class T, int W>
+using vec = detail::vec_select<T, W>::type;
+
+/// Whether vec<T, W> is a native register (not the reference's array).
+template <class T, int W>
+inline constexpr bool kNative = !std::is_same_v<vec<T, W>, ref<T, W>>;
+
+/// A vector type of the layer: the reference or a native one.
+template <class V>
+concept vector_type = requires {
+  typename V::value_type;
+  V::width;
+};
+/// A native vector type (not the reference's array).
+template <class V>
+concept native_type = vector_type<V> && !std::is_same_v<V, ref<typename V::value_type, V::width>>;
+
+/// a * b + c by pm::fmadd's rule: the fused instruction where kFastFma<T> holds, a rounded
+/// product then a rounded sum where it does not (the reference's overload above is pm::fmadd).
+template <native_type V>
+PM_ALWAYS_INLINE V fmadd(V a, V b, V c) noexcept PM_NONBLOCKING {
+  if constexpr (kFastFma<typename V::value_type>)
+    return detail::fused(a, b, c);
+  else
+    return add(mul(a, b), c);
+}
+
+/// |a|: the sign bit cleared.
+template <vector_type V>
+PM_ALWAYS_INLINE V abs(V a) noexcept PM_NONBLOCKING {
+  return bit_clear(a, V::broadcast(-typename V::value_type(0)));
+}
+
+/// The fixed pairwise tree (detail::tree) over the J * W lanes of x[0], ..., x[J - 1] in lane
+/// order; the backends' overloads above make the same additions with lane shuffles.
+template <vector_type V, int J>
+PM_ALWAYS_INLINE V::value_type reduce_tree(const V (&x)[J]) noexcept PM_NONBLOCKING {
+  using T = V::value_type;
+  T lanes[J * V::width];
+  for (int j = 0; j < J; ++j) store(lanes + j * V::width, x[j]);
+  return detail::tree<T, J * V::width>(lanes);
+}
+
+// ---- reductions on arrays (the scalar reference forms of M0-M2) ------------------------------
+
+inline constexpr int kLanes = 8;  ///< accumulators of dot and abs_sum
 
 /// sum_i a[i] * b[i], eight interleaved partial sums combined pairwise.
 template <class T>
@@ -20,9 +597,9 @@ inline T dot(const T* PM_RESTRICT a, const T* PM_RESTRICT b, std::size_t n) noex
   std::size_t i = 0;
   for (; i + kLanes <= n; i += kLanes) {
     for (int l = 0; l < kLanes; ++l)
-      acc[l] = fmadd(a[i + static_cast<std::size_t>(l)], b[i + static_cast<std::size_t>(l)], acc[l]);
+      acc[l] = pm::fmadd(a[i + static_cast<std::size_t>(l)], b[i + static_cast<std::size_t>(l)], acc[l]);
   }
-  for (int l = 0; i < n; ++i, ++l) acc[l] = fmadd(a[i], b[i], acc[l]);
+  for (int l = 0; i < n; ++i, ++l) acc[l] = pm::fmadd(a[i], b[i], acc[l]);
   const T s01 = acc[0] + acc[1];
   const T s23 = acc[2] + acc[3];
   const T s45 = acc[4] + acc[5];

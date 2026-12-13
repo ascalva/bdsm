@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Level 0 (ADR-0003 2.1): check that the working tree computes the same bits as a base commit.
+#
+#   scripts/level0/run.sh BASE WORKDIR [-j N]
+#
+# For the base commit and for the working tree (tracked and untracked files, without build trees),
+# each copied into WORKDIR:
+#   1. kernel_digest.patch applied (it adds the digest hook at the string kernels' call sites in
+#      StringLayout and ModalBank, which must read the same in both trees), then the test suite
+#      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
+#      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
+#      test's exit status and the digest of every string-kernel pass it made;
+#   2. pmcore built without the hook (uv sync, each tree its own environment) and every reference
+#      scene rendered in double and in float, the MIDI scenes with tests/python/data's T19 files:
+#      digests.py render records the SHA-256 of each output and telemetry array;
+#   3. every pair compared (digests.py compare); the base is run twice for the test digests, so a
+#      test whose digest is not deterministic shows as such rather than as a difference.
+# Exits non-zero if any digest differs, any test fails in one tree and not in the other, or a test
+# or scene of the base is missing from the working tree (the tests the working tree adds are
+# listed: digests.py compare --allow-added). The test digests compare a NaN as a NaN: tests whose
+# NaN bits alone differ (a NaN's sign or payload, which no source form pins) are listed and counted
+# apart; digests.py compare --nan-bits on the outputs holds every bit (docs/PROGRESS.md, P5a,
+# question 2).
+#
+# Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds).
+set -uo pipefail
+
+if [ $# -lt 2 ]; then
+  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+fi
+BASE="$1"
+WORK="$2"
+shift 2
+JOBS=6
+if [ "${1:-}" = "-j" ] && [ -n "${2:-}" ]; then JOBS="$2"; fi
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+SCRIPTS="$REPO/scripts/level0"
+mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
+CFG=()
+if [ -n "${FETCHCONTENT_SOURCE_DIR_CATCH2:-}" ]; then
+  CFG+=("-DFETCHCONTENT_SOURCE_DIR_CATCH2=$FETCHCONTENT_SOURCE_DIR_CATCH2")
+fi
+
+echo "=== trees: $BASE and the working tree of $REPO, in $WORK"
+rm -rf "$WORK/base" "$WORK/work"
+mkdir -p "$WORK/base" "$WORK/work" "$WORK/out"
+git -C "$REPO" archive "$BASE" | tar -x -C "$WORK/base" || exit 1
+(cd "$REPO" && git ls-files -co --exclude-standard -z | rsync -a --from0 --files-from=- ./ "$WORK/work/") || exit 1
+cp -R "$WORK/base" "$WORK/base-render"
+cp -R "$WORK/work" "$WORK/work-render"
+for t in base work; do
+  patch -s -p1 -d "$WORK/$t" < "$SCRIPTS/kernel_digest.patch" || { echo "kernel_digest.patch does not apply to $t"; exit 1; }
+done
+
+status=0
+for t in base work; do
+  for c in double float; do
+    fl=OFF
+    [ "$c" = float ] && fl=ON
+    b="$WORK/build-$t-$c"
+    echo "=== build $t ($c)"
+    cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
+      -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 "${CFG[@]}" > "$WORK/out/config-$t-$c.log" 2>&1 &&
+      cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
+    python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" || status=1
+  done
+done
+for c in double float; do
+  python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" || status=1
+  echo "=== tests, $c: base against itself (determinism)"
+  python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json"
+  echo "=== tests, $c: base against the working tree"
+  python3 "$SCRIPTS/digests.py" compare --allow-added "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
+done
+
+MIDI=(--midi "$REPO/tests/python/data/t19_typical.mid" --midi "$REPO/tests/python/data/t19_dense.mid")
+for t in base work; do
+  echo "=== pmcore and renders: $t"
+  (cd "$WORK/$t-render" && uv sync > "$WORK/out/uv-$t.log" 2>&1 &&
+    uv run --no-sync python "$SCRIPTS/digests.py" render --scenes "$REPO/scenes" "${MIDI[@]}" \
+      --out "$WORK/out/render-$t.json" > "$WORK/out/render-$t.log" 2>&1) || { echo "render failed: $WORK/out/render-$t.log"; status=1; }
+done
+echo "=== renders: base against the working tree"
+python3 "$SCRIPTS/digests.py" compare "$WORK/out/render-base.json" "$WORK/out/render-work.json" || status=1
+exit $status
