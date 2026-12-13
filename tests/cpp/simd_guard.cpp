@@ -55,7 +55,7 @@ constexpr int chunk_vectors() {
 // StringLayout's blocks for P ports (a chunk of every column it stores: its runs, the stride known
 // at compile time), and a layout string's own bank (the stride at run time).
 template <int P>
-using Fixed = kernels::Blocked<kernels::kBlockModes * (5 + P)>;
+using Fixed = kernels::Blocked<static_cast<std::size_t>(kernels::lanes_for<P>()) * (5 + P)>;
 using AnyStride = kernels::Blocked<>;
 
 // The final trees: per output sum and pass, a scalar pairwise add, then the adds joining the
@@ -316,23 +316,20 @@ int main() {
     std::printf("kernel %s %d %d %llx\n", e.symbol, e.min_vector, e.max_scalar,
                 static_cast<unsigned long long>(e.address));
   }
-  // Each three- or four-port kernel with the scalar tail on blocks and its contiguous twin hold the
-  // same floating-point instructions: the same explicit vectors, and a tail (one block's modes, on
-  // moved base pointers) the compiler vectorized alike (mode_kernels.hpp, "Addressing"; since the
-  // negated columns no sign depends on which tail modes run in vectors, "Signs", so this guards the
-  // blocked tail's speed). check_simd_guard.py requires it where the twins' type fuses its
-  // multiply-add (kFastFma<T>: the arm64 builds) and reports a difference elsewhere as a note
-  // (x86-64 at the SSE2 floor under CI's clang 18 and 20 and AppleClang: an instruction or two).
-  // A one- or two-port tail on blocks can span two blocks and takes each mode's offset, so it is
-  // not twinned. The padded kernels hold only explicit vectors, and their counts may differ where
-  // the compiler unrolls or schedules the two forms apart (clang -O3: two vector adds in the
-  // two-port double step); their minima above guard them.
+  // Each kernel with the scalar tail on blocks and its contiguous twin hold the same
+  // floating-point instructions: the same explicit vectors, and a tail (fewer than a chunk's modes,
+  // in the bank's last block: a block is a kernel chunk; on moved base pointers) the compiler
+  // vectorized alike (mode_kernels.hpp, "Addressing"; since the negated columns no sign depends on
+  // which tail modes run in vectors, "Signs", so this guards the blocked tail's speed).
+  // check_simd_guard.py requires it where the twins' type fuses its multiply-add (kFastFma<T>: arm64,
+  // and x86-64 with FMA) and reports a difference elsewhere as a note (x86-64 at the SSE2 floor under
+  // CI's clang 18 and 20 and AppleClang: an instruction or two). The padded kernels hold only explicit
+  // vectors, and their counts may differ where the compiler unrolls or schedules the two forms apart
+  // (clang -O3: two vector adds in the two-port double step); their minima above guard them.
   constexpr const char* kBlocked = "_blkbank_";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
-    const bool one_block_tail =
-        twin.find("_p3_") != std::string::npos || twin.find("_p4_") != std::string::npos;
-    if (const std::size_t at = twin.find(kBlocked); at != std::string::npos && one_block_tail) {
+    if (const std::size_t at = twin.find(kBlocked); at != std::string::npos) {
       twin.replace(at, std::strlen(kBlocked), "_bank_");
       std::printf("twin %s %s\n", e.symbol, twin.c_str());
     }
