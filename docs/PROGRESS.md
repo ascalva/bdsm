@@ -331,14 +331,14 @@ and every segment padded to its kernels' chunk, four-port segments included.
 
 **Your decisions (2026-12-13)** on the review brief's four decisions: "every decision/recommendation
 looks good except 2, can you elaborate on that one?" and, after the explanation of the second,
-"let's go with (a)". They decide all thirteen questions below; the work of decisions 3 and 4 is
-still to land.
+"let's go with (a)". They decide all thirteen questions below; decision 3's work has landed
+(50adb12, "Decision 3 on this branch" below), decision 4's (question 7) is still to land.
 
 | Decision | Questions | Landed |
 | --- | --- | --- |
 | 1. The negated columns (1582418) and four-slot padding without the dropped chunk's zero (9bbcddb), approved as Level-1 changes of signed zeros only: every value unchanged | 4, 6, 11, 12 | `m3/p5b-neg` merged (fc5f69d), with `scripts/level0`'s zero sum (0d86ea2, d945e10) and 30760be's comments and tests; ADR-0003 2.1, and 6.3's heading and second and third rows, in the approved wording (8dbe0ab) |
 | 2. Option (a): one- and two-port segments keep their 8-mode blocks, and 6.3's first two rows are amended: each kernel chunk of a segment (4 or 8 modes) as one block, and each segment padded to its kernels' chunk, four-port segments included | 1, 2, 13 | 4d7034c, which came with the merge, reverted (952ddc5); 6.3's first two rows (8dbe0ab) |
-| 3. `BM_StrikeMove/0`'s 20% fixed now, as a Level-0 step: a chunk-wise `column_dot` and a blocked form of `ModalBank::with_modes` (each chunk's modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors and two chunks of 4 make one: the same lanes and order) | 9 | next on this branch |
+| 3. `BM_StrikeMove/0`'s 20% fixed now, as a Level-0 step: a chunk-wise `column_dot` and a blocked form of `ModalBank::with_modes` (each chunk's modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors and two chunks of 4 make one: the same lanes and order) | 9 | 69ccc64 (`BM_SubstepIdleLayout`, the A6 group's idle step on layout strings) and 50adb12 (the chunk-wise `column_dot`; `ModalBank::with_mode_runs`, the blocked form, with `prepare()`'s Y0 sums through it): Level 0 against 1ff8298; `BM_StrikeMove/0` x0.84 against 1ff8298's code, x0.997-1.012 against e1d1bd1 (float x1.036-1.046) |
 | 4. The rest as proposed: 14b6e60 kept (3); the C++ round trip stands in for the bindings' (5); `scripts/level0`'s blind spots fixed and the digest-patch generators moved into it, before P3 (7); the 1-3% on the arena path accepted (8); eight-port dot blocks on every backend (10, option (a)) | 3, 5, 7, 8, 10 | 3, 5, 8 and 10 change nothing; 7's fix is next on this branch |
 
 **Decisions 1 and 2 on this branch** (`artifacts/m3/p5b/decisions/`: `logs/`, `level0/`, `bench/`
@@ -401,6 +401,97 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
   padding, no column's sign and no zero's sign, and L531's bit-identical renders are those of one
   platform for any thread count and block size.
 
+**Decision 3 on this branch** (`artifacts/m3/p5b/decisions/d3/`: `notes.md`, `profile/`, `logs/`,
+`mutants/`, `level0/`, `bench/` and `tools/`):
+
+- 69ccc64 adds `BM_SubstepIdleLayout/layout/engaged` (`bench/bench_substep.cpp`), the A6 group's
+  idle host step (one 48-sample block) of the M2 key of MIDI 60, six four-port strings sub-stepped
+  K = 2 with no hammer, its strings carved from an arena (layout 0) or from one StringLayout (1),
+  the dampers lifted (0) or resting (1): no benchmark had measured a layout string in an A6 group.
+  Against e1d1bd1, where a layout string's columns were contiguous, 69ccc64's layout rows were
+  x1.308 (lifted) and x1.594 (resting), its arena rows level: question 9's strided
+  `recompute_flows()` at the host rate (sampled: `column_dot` 30% and 43% of the time).
+- 50adb12, the fix. `column_dot` reads chunk-wise: on the columns a bank holds (contiguous, or in
+  chunks of 4 or 8 modes) a lane vector's eight modes are two runs of four consecutive elements at
+  fixed offsets, read as the SIMD layer's vectors (`simd::chunk_width<T, 4>()` lanes each) from
+  offsets moved by a constant. That is `simd::dot`'s vector loop: the same modes on the same lanes,
+  one multiply-add each in mode order, the lanes combined by `simd::reduce_tree`. The tail
+  continues the lanes from the same two runs; columns in other chunks read mode by mode, in
+  `simd::dot`'s scalar order. It is inlined into `recompute_flows_any()`.
+  `ModalBank::with_mode_runs(N, f)`, `with_modes`' blocked form, calls f(m, i0, i1) for each run
+  of modes in mode order: [0, N) once on a contiguous bank (the loop as before, its code
+  unchanged), each block's modes on a layout string's (`RunModes`: each column's run found once;
+  whole blocks with their length known at compile time). `prepare()`'s Y0 sums go through it. The
+  same operations in the same order: Level 0 by construction, and checked below.
+- Left as they were, measured: the idle commit's per-mode loop on lifted strings keeps
+  `with_modes` (through `with_mode_runs` it made the arena idle path about 10% slower in a quick
+  check: five inlined copies of the loop in `substep_idle_commit`); `fused_idle`'s Blocked reads,
+  already chunk-wise; `CBString::prepare()`'s loop through `mass(n)` and `weight(b, n)`.
+- Where the update's time goes (`sample`, `profile/`), double: at e1d1bd1 `ModalBank::prepare()`
+  25.3%, `recompute_flows()` 8.4%; at 1ff8298 `prepare()` 27.6%, `column_dot` 15.2% out of line;
+  at 50adb12 `prepare()` 24.7%, `recompute_flows_any()` 8.6%, the rest in e1d1bd1's proportions.
+  In float what is left above e1d1bd1 (about 10 ns, sampled at 50adb12) is spread thin:
+  `CBString::prepare()`'s loop through `mass(n)` and `weight(b, n)` (per-mode addressing, not a
+  `with_modes` loop) +4 ns, `prepare()` +3, the benchmark hook's `set_weight` calls +2 and
+  `recompute_flows_any()` +2. Not addressed here: a point for review.
+
+Level 0 at 50adb12's code (`scripts/level0/run.sh 1ff8298` from this worktree, builder 1's head
+as the base: every bit, a NaN compared as a NaN, no `LEVEL0_ZERO_SIGNS`; `d3/level0/<run>/`, the
+three runs on one code tree):
+
+| Build | Result |
+| --- | --- |
+| Apple clang 21 -O2 (RelWithDebInfo), with the renders | 473 tests in common identical in every bit in double and in float: 0 differ in value, 0 in NaN bits alone, 0 in zero signs alone, every test passing in both trees; 765 806 428 kernel passes hashed in double and 756 893 798 in float in each tree's 473 (the new A6 case adds 38 400); the base against itself identical; the 17 render records identical in every bit. The two new cases are listed as added |
+| Apple clang 21 -O3 (Release) | the same: 473 identical in every bit in double and in float, the same pass counts |
+| LLVM clang 23.1.7 -O2 | the same: 473 identical in every bit in double and in float, the same pass counts |
+
+- Tests (50adb12): `test_mode_column` checks `column_dot` against `simd::dot` on every pair of 15
+  shapes (chunks of 1-16 modes at several strides: the chunk-wise loop and the mode-by-mode one,
+  a and b in different shapes), 0-41 modes, special values, IEEE and flush-to-zero, float and
+  double, and `RunModes` at every mode's element. A new `test_string_layout` case compares
+  segments of 1-4 ports and 1-24 modes (every mode count mod 8) with arena strings from special
+  values in the weights, $y_0$ and the states: Y0 and the flows after `prepare()` and after a
+  `set_state` bit for bit (a NaN as a NaN), and `with_mode_runs` over every first m modes against
+  `with_modes` and the arena bank's single run, in runs that start a block and lie in it (576
+  configurations per section). A new `test_substep_dampers` case runs A6 groups of layout strings
+  against arena strings on the idle path (MIDI 43, 60 and 89; K = 2 and 4; dampers resting and
+  lifted; the board driven), states and flows bit for bit each step, in float and double. Four
+  mutants (lanes 0-3 and 4-7 swapped, the tail's second run read from the first, the lanes
+  combined in another order, the blocks' runs reversed) each fail a new test. ctest (dev)
+  477/477 and pytest 551 passed, 2 skipped, before each commit; the changed test binaries also
+  pass in the float configuration, under GCC 16 (-Werror, no warning), in the rtsan build (LLVM
+  23, RealtimeSanitizer, -Wfunction-effects with -Werror; `test_realtime` too) and under ASan +
+  UBSan (Debug). clang-format clean; clang-tidy 23 gives builder 1's 71 unique warnings.
+- Benchmarks (release, Apple clang 21; interleaved rounds of six builds, e1d1bd1 with the new
+  benchmark applied, 69ccc64 and 50adb12, each in double and in the float configuration, the
+  order rotating; each round's best of 3 repetitions; `d3/bench/`):
+
+  | Benchmark | e1d1bd1 | 69ccc64 | 50adb12 | 50adb12 / 69ccc64 | 50adb12 / e1d1bd1 |
+  | --- | --- | --- | --- | --- | --- |
+  | `BM_StrikeMove/0` (µs), 8 focused rounds | 0.2287 | 0.2748 | 0.2295 | x0.840 [0.792-0.889] | x0.997 [0.948-1.067] |
+  | the same, float | 0.2339 | 0.2770 | 0.2420 | x0.876 [0.832-0.925] | x1.036 [0.989-1.095] |
+  | `BM_StrikeMove/0` (µs), 5 rounds | 0.2276 | 0.2754 | 0.2295 | x0.838 [0.796-0.844] | x1.012 [1.002-1.020] |
+  | the same, float | 0.2323 | 0.2774 | 0.2422 | x0.879 [0.848-0.914] | x1.046 [1.033-1.081] |
+  | `BM_StrikeMove/1` (µs), 5 rounds | 3.102 | 3.171 | 3.119 | x0.983 [0.975-1.030] | x1.004 [0.958-1.047] |
+  | `BM_SubstepIdleLayout/1/0`, layout lifted (µs per block) | 82.39 | 107.9 | 85.74 | x0.798 [0.780-0.812] | x1.039 [1.021-1.089] |
+  | `BM_SubstepIdleLayout/1/1`, layout resting | 46.42 | 74.74 | 52.90 | x0.711 [0.705-0.753] | x1.137 [1.125-1.196] |
+  | the same two, float | 83.30, 47.97 | 109.7, 77.48 | 86.45, 54.55 | x0.790, x0.704 | x1.040, x1.137 |
+
+  The table's 5 rounds: 47 benchmarks, 1-minute load 2.6-4.3 (median 3.1); the focused 8: load
+  3.5-7.4 (median 4.1). The values are the minima over the rounds, the ratios the median [range]
+  of the per-round ratios. Nothing else moved against 69ccc64 in the 5 rounds: the arena rows of
+  `BM_SubstepIdleLayout` x0.996-1.004; question 8's arena path `DampedSubsteppedKey/43/2/0`
+  x1.008, `/60/2/0` x0.998, `ModalBank/48/2` x0.996, the sub-stepped keys x0.992-1.009 and the
+  arena banks x0.980-1.004 in double; the layout runs, `StringKey`, the dampers and the host
+  updates x0.983-1.007. The lift commits `/43/2/3` and `/60/2/3`, at x1.011 and x1.027 there
+  (float x0.995 and x1.033), run none of the changed functions; a focused A/B of 10 rounds (load
+  2.7-8.5) puts them and the engaged commits at x0.993-1.025, each range across 1, and
+  `ModalBank/48/2` and `/96/4` at x0.991-1.002. The layout rows that remain above e1d1bd1 are the
+  A6 idle path's: `fused_idle` on Blocked addressing compiles to about half the vector
+  instructions of its contiguous form (22 against 43 in `fused_idle_row<double, 3, 2>`), and the
+  idle commit's lifted loop keeps `with_modes`. Only the tests build layout strings in A6 groups
+  today; not addressed here: a point for review.
+
 **What is built**
 
 - **The strided per-string accessors** (6.3: both block layouts break "a layout string is a
@@ -409,12 +500,15 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
   bytes like the `std::span` it replaces: mode n at `data()[n + (n / chunk) gap]`, a chunk of 4 or 8
   modes, the gap 0 for an arena bank's contiguous column. Every per-mode access of a bank's columns
   in ModalBank, `cluster_substep.hpp` and `bridge.hpp` goes through it, and `data()` is left to the
-  kernels; `column_dot` is `simd::dot` read through it (its lanes, multiply-adds and tree). So
-  energy, `set_state`, the per-mode accessors, telemetry and the per-bank Cluster path work on a
-  layout string as on an arena string. A hot loop chooses its access once (`ModalBank::with_modes`,
+  kernels; `column_dot` is `simd::dot` read through it (its lanes, multiply-adds and tree;
+  chunk-wise since 50adb12, decision 3: each lane vector as two runs of four, the SIMD layer's
+  vectors). So energy, `set_state`, the per-mode accessors, telemetry and the per-bank Cluster
+  path work on a layout string as on an arena string. A hot loop chooses its access once (`ModalBank::with_modes`,
   both forms inlined): the plain strided address cost 6-17% on the idle sub-stepped key and the
   board's volume velocity, and clang folded a per-access branch back into it; `energy()` and
-  `recompute_flows()` keep the contiguous code inline and call strided forms out of line.
+  `recompute_flows()` keep the contiguous code inline and call strided forms out of line. Since
+  50adb12 `prepare()`'s Y0 sums run block by block through `with_mode_runs`, `with_modes`' blocked
+  form (decision 3).
 - **The block layout** (9caa24d). StringLayout stores the columns the fused step reads (q, v, the
   decay columns, ndk = $-d_k$ and ncq = $-c_q$ since 1582418, $y_0$ and the P weights) in blocks:
   each chunk of L = `block_modes(P)` modes, the fused kernels' chunk (8 for one or two ports, 4 for
@@ -745,8 +839,10 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    measures. Proposed: a chunk-wise `column_dot` and a blocked form of `with_modes` (each chunk's
    modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors, and two chunks of 4
    make one), the same lanes and order and so Level 0, as its own small step with numbers before and
-   after. **Decided** (decision 3): fix it now, as proposed, as a Level-0 step; next on this
-   branch.
+   after. **Decided** (decision 3): fix it now, as proposed, as a Level-0 step. **Landed**:
+   50adb12, with 69ccc64's benchmark of the A6 idle step ("Decision 3 on this branch"): Level 0
+   against 1ff8298; x0.84 against 1ff8298's code, x0.997-1.012 against e1d1bd1 (float
+   x1.036-1.046).
 10. **The eight-port double dot block spills at x86-64's SSE2 floor** (the verification's finding;
     `artifacts/m3/p5b/sse2-dot/`). A port's four double lanes are two SSE2 vectors, so the block's
     16 partial sums take all 16 XMM registers: Apple clang 21, at -O2 and -O3, passes three of them
@@ -7122,8 +7218,9 @@ below.
       2026-12-13 you decided its thirteen questions: the negated columns and plain four-slot
       padding, a Level-1 step of signed zeros built on `m3/p5b-neg` (PR #6), are approved and
       merged into `m3/p5b` (fc5f69d); the 4-mode blocks are dropped (952ddc5); ADR-0003 6.3 is
-      amended (8dbe0ab). `BM_StrikeMove/0`'s fix (P5b's question 9) and `scripts/level0`'s (its
-      question 7) land on `m3/p5b` next, and then P5b comes back for review. P1.1a merged as
+      amended (8dbe0ab). `BM_StrikeMove/0`'s fix (P5b's question 9) landed as 50adb12;
+      `scripts/level0`'s (its question 7) lands on `m3/p5b` next, and then P5b comes back for
+      review. P1.1a merged as
       07938b4 (PR #3). P3 is next.
 27. **Intel Macs (decided 2026-12-13).** You: "stop focusing on the intel mac, this work will
     never run on a non arm mac".
