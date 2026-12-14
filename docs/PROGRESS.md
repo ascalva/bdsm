@@ -394,8 +394,8 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
 - ADR-0003 (8dbe0ab): the approved wording (the approved step's subsection, "ADR-0003's
   wording") in 2.1, 6.3's heading and 6.3's first three rows, and after 6.3's table a note with
   your words and what the amendment records (the three rows as built, option (a), Level 1 by 2.1,
-  every value unchanged). The ADR departs from the drafted text in these points, for your review
-  (8dbe0ab's message names the first alone):
+  every value unchanged). The ADR departs from the drafted text in these points, which you
+  approved on 2026-12-14 ("yes, i approve the wording"; 8dbe0ab's message names the first alone):
   - four-slot padding named beside the negated columns in 2.1 and in 6.3's heading, since
     decision 1 approves both as Level 1 and the drafted second row says the padding is
     bit-identical up to the sign of zero; as drafted, 2.1 would still have counted it Level 0;
@@ -413,9 +413,9 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
     omits, and adds "P5b's digests" to it;
   - the zeros are typeset as math ($+0$, $-0$), as the third row's Change cell writes $-d_k$.
 
-  Not edited, being outside the approved wording: 1.3's table (the proposals' state on
-  2026-12-07) and 9.1's P5 row, whose "Level-0 kernel changes of 6.3" and level 0 now hold but
-  for these two forms.
+  With that approval, 1.3's table (row 14) and 9.1's P5 row now say the same: 6.3's changes are
+  Level 0 except the negated columns and four-slot padding, which are Level 1 (signed zeros
+  only, approved on 2026-12-13).
 - DESIGN.md: unchanged. Nothing in it contradicts the amendments: it names no block size, no
   padding, no column's sign and no zero's sign, and L531's bit-identical renders are those of one
   platform for any thread count and block size.
