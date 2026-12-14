@@ -1683,6 +1683,27 @@ the following blocks, restored after a run of clean blocks.
   `-Wfunction-effects` checks every job body (the host study's prototype compiles clean this
   way); `begin_block` is the one function outside it (5.8).
 
+**Amended 2026-12-14: several solver clusters in one job.** Your answer, "yes", was to the
+question whether P3 should handle several independent coupled systems from the start. It came
+from the drums and winds research (`artifacts/research/engine-implications.md`, 4.1, items A1-A3).
+A drum kit (7-12 solver clusters), a pool of wind voices and an organ each hold several solver
+clusters that one block advances together, while this section's units all belonged to one. So P3
+builds the protocol for several from the start. Nothing the piano computes changes, since M3 runs
+one cluster:
+
+- The job descriptor, the claims and the completion counts are keyed by solver cluster. A unit
+  names its cluster, and each cluster counts its own phases (item 5), so a job may hold several
+  clusters, each with its own sample loop and barriers.
+- A unit may span a whole sub-block, for a solver cluster that synchronizes with no other inside
+  the job: a wind voice, or a drum coupled to the others only through delays at least a sub-block
+  long. Its claim carries a scope beside item 3's sample tag.
+- One synthetic scene joins P3's own check: two clusters, one of them a sub-block unit, at P = 1-8
+  bit for bit against the serial step, under ThreadSanitizer. It joins the interleaving executor
+  and T21 later (P1.4).
+
+The couplings between clusters (delayed air between drums, an organ's chest and its pipes) and
+their exactness rules belong to M7 and M9, through their own ADRs.
+
 ### 5.3 Jobs, spinning and parking
 
 - **Wait policies.** The job function is a template on its wait policy, so every pool runs
@@ -2369,7 +2390,7 @@ any DSP change (CLAUDE.md).
 | A6 | Top-octave sub-stepping (built on `m3/substep`; as committed at 2401d3d without dampers on its sub-stepped keys): its integration, in progress, brings it up to `milestone/m3` (the dampers' speedup) and adds physical dampers on the sub-stepped keys (4.6); then your review and the merge | Q2 (approved) | — |
 | P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) | A6 | — |
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
-| P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
+| P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
 | P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7) | P3 | 0 |
 | P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the kernel changes of 6.3 (Level 0, but for the negated columns and four-slot padding: Level 1, signed zeros only, approved on 2026-12-13), each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0; 6.3's two signed-zero changes 1 |
 | P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with a parking pool | P3 | 0 |
