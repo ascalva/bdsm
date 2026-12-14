@@ -23,7 +23,7 @@ permissions:
 
 # CMAKE_CXX_COMPILER_LAUNCHER is set per job, only where ccache-action installs ccache:
 # CMake reads it from the environment even for project()'s compiler check, so a job
-# without ccache would fail at configure time (build-test's `nocache` entries unset it).
+# without ccache would fail at configure time.
 env:
   CMAKE_GENERATOR: Ninja
   UV_PYTHON: "3.12"
@@ -60,11 +60,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-universal, os: macos-15, preset: macos-universal }
-          # Homebrew pours no bottles for Intel macOS since 2026-12-11: `brew install ccache`
-          # built 24 formulae from source there and hung the job for 6 hours. This entry runs
-          # without a compiler cache and with the image's own ninja.
-          - { name: macos-x86_64, os: macos-15-intel, preset: release, nocache: true }
+          # Apple silicon only: no Intel Mac runs this work (PROGRESS.md open question 27).
+          - { name: macos-arm64, os: macos-15, preset: release }
           - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
           - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
@@ -74,7 +71,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
-        if: ${{ !matrix.nocache }}
         with:
           key: ${{ matrix.name }}
       - name: Install ninja (Linux)
@@ -85,7 +81,6 @@ jobs:
         run: command -v ninja >/dev/null || brew install ninja
       - name: Configure
         run: |
-          if [ -n "${{ matrix.nocache }}" ]; then unset CMAKE_CXX_COMPILER_LAUNCHER; fi
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
       - name: Build

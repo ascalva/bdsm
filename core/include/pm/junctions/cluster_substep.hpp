@@ -65,7 +65,9 @@ struct IdleSums {
 };
 
 /// One engaged group string's state and tables for fused_idle (spans of its SubstepString and
-/// its fast bank; uq, uv, phq and phv hold K rows of n).
+/// its fast bank; uq, uv, phq and phv hold K rows of n). q, v and w are the bank's block columns
+/// (its base pointers, addressed by fused_idle's addressing: a StringLayout string's are in
+/// blocks), mass and stiff contiguous.
 template <class T>
 struct IdleRow {
   std::size_t n = 0;
@@ -78,34 +80,43 @@ struct IdleRow {
   const double *fa = nullptr, *fb = nullptr, *uq = nullptr, *uv = nullptr, *phq = nullptr, *phv = nullptr;
 };
 
-// The per-mode work of fused_idle, mode k on lane l: written once for the chunk loop and the
-// tail, so that both do the same arithmetic.
-#define PM_SUBSTEP_IDLE_MODE(k, l)                                                              \
-  {                                                                                             \
-    const double q0 = static_cast<double>(q[k]);                                                \
-    const double vj = fmadd(-c[k], dv, static_cast<double>(v[k])); /* the jump */               \
-    double qk = fmadd(aqq[k], q0, aqv[k] * vj);                    /* A^K */                    \
-    double vk = fmadd(avq[k], q0, avv[k] * vj);                                                 \
-    for (int j = 0; j < kd; ++j) { /* + sum_j U_j e_j */                                        \
-      qk = fmadd(uq[static_cast<std::size_t>(j) * N + (k)], ed[j], qk);                         \
-      vk = fmadd(uv[static_cast<std::size_t>(j) * N + (k)], ed[j], vk);                         \
-    }                                                                                           \
-    const T q1 = static_cast<T>(qk);                                                            \
-    const T v1 = static_cast<T>(vk);                                                            \
-    q[k] = q1;                                                                                  \
-    v[k] = v1;                                                                                  \
-    const double qn = static_cast<double>(q1);                                                  \
-    const double vn = static_cast<double>(v1);                                                  \
-    const double m = static_cast<double>(mass[k]);                                              \
-    const double kk = static_cast<double>(stiff[k]);                                            \
-    ae[l] = fmadd(m * vn, vn, fmadd(kk * qn, qn, ae[l]));                                       \
-    if constexpr (Audit) aej[l] = fmadd(m * vj, vj, fmadd(kk * q0, q0, aej[l]));                \
-    const double dq = qn - q0;                                                                  \
-    for (int t = 0; t < P; ++t) ady[t][l] = fmadd(static_cast<double>(w[t][k]), dq, ady[t][l]); \
-    ax[l] = fmadd(fa[k], vn, fmadd(fb[k], qn, ax[l]));                                          \
-    for (int j = 0; j < kd; ++j)                                                                \
-      ap[j][l] = fmadd(phq[static_cast<std::size_t>(j) * N + (k)], qn,                          \
-                       fmadd(phv[static_cast<std::size_t>(j) * N + (k)], vn, ap[j][l]));        \
+// Mode k's offset in a bank's block columns (q, v and the weights): k in an arena bank's, the
+// columns' offsets in a StringLayout string's (in blocks of four or eight modes, so the four modes
+// of a chunk from a multiple of four are consecutive).
+PM_ALWAYS_INLINE std::size_t idle_at(kernels::Contig, std::size_t k) noexcept PM_NONBLOCKING { return k; }
+PM_ALWAYS_INLINE std::size_t idle_at(const ModeOffsets& o, std::size_t k) noexcept PM_NONBLOCKING {
+  return o(k);
+}
+
+// The per-mode work of fused_idle, mode k on lane l, at kb in the bank's block columns (q, v
+// and w; k elsewhere): written once for the chunk loop and the tail, so that both do the same
+// arithmetic.
+#define PM_SUBSTEP_IDLE_MODE(k, kb, l)                                                           \
+  {                                                                                              \
+    const double q0 = static_cast<double>(q[kb]);                                                \
+    const double vj = fmadd(-c[k], dv, static_cast<double>(v[kb])); /* the jump */               \
+    double qk = fmadd(aqq[k], q0, aqv[k] * vj);                     /* A^K */                    \
+    double vk = fmadd(avq[k], q0, avv[k] * vj);                                                  \
+    for (int j = 0; j < kd; ++j) { /* + sum_j U_j e_j */                                         \
+      qk = fmadd(uq[static_cast<std::size_t>(j) * N + (k)], ed[j], qk);                          \
+      vk = fmadd(uv[static_cast<std::size_t>(j) * N + (k)], ed[j], vk);                          \
+    }                                                                                            \
+    const T q1 = static_cast<T>(qk);                                                             \
+    const T v1 = static_cast<T>(vk);                                                             \
+    q[kb] = q1;                                                                                  \
+    v[kb] = v1;                                                                                  \
+    const double qn = static_cast<double>(q1);                                                   \
+    const double vn = static_cast<double>(v1);                                                   \
+    const double m = static_cast<double>(mass[k]);                                               \
+    const double kk = static_cast<double>(stiff[k]);                                             \
+    ae[l] = fmadd(m * vn, vn, fmadd(kk * qn, qn, ae[l]));                                        \
+    if constexpr (Audit) aej[l] = fmadd(m * vj, vj, fmadd(kk * q0, q0, aej[l]));                 \
+    const double dq = qn - q0;                                                                   \
+    for (int t = 0; t < P; ++t) ady[t][l] = fmadd(static_cast<double>(w[t][kb]), dq, ady[t][l]); \
+    ax[l] = fmadd(fa[k], vn, fmadd(fb[k], qn, ax[l]));                                           \
+    for (int j = 0; j < kd; ++j)                                                                 \
+      ap[j][l] = fmadd(phq[static_cast<std::size_t>(j) * N + (k)], qn,                           \
+                       fmadd(phv[static_cast<std::size_t>(j) * N + (k)], vn, ap[j][l]));         \
   }
 
 // One pass over an engaged group string's modes on the idle path (Cluster::substep_idle_commit):
@@ -118,8 +129,10 @@ struct IdleRow {
 // the per-mode path's arithmetic, Level 0; this path is Level 1 against explicit sub-steps). Every
 // array is a restrict-qualified parameter: with the pointers read from a struct, clang could not
 // rule out that the stores into q and v alias the tables and left the loop scalar (G2's idle damped
-// key 1.46 times slower per key-step).
-template <class T, int P, int KD, bool Audit>
+// key 1.46 times slower per key-step). addr: the addressing of q, v and w (idle_at): a chunk's four
+// modes are consecutive in a StringLayout string's blocks too, so blocked columns change no
+// operation (and this pass has no form whose zero signs the compiler decides: mode_kernels.hpp).
+template <class T, int P, int KD, bool Audit, class A>
 PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* PM_RESTRICT v,
                                  const T* PM_RESTRICT mass, const T* PM_RESTRICT stiff,
                                  const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
@@ -128,7 +141,8 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
                                  const double* PM_RESTRICT fa, const double* PM_RESTRICT fb,
                                  const double* PM_RESTRICT uq, const double* PM_RESTRICT uv,
                                  const double* PM_RESTRICT phq, const double* PM_RESTRICT phv, double dv,
-                                 const double* PM_RESTRICT e, IdleSums& out) noexcept PM_NONBLOCKING {
+                                 const double* PM_RESTRICT e, IdleSums& out,
+                                 [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
   constexpr int L = 4;
   constexpr int KM = KD > 0 ? KD : SubstepString<T>::kMaxSteps;
   const int kd = KD > 0 ? KD : k_run;
@@ -143,13 +157,18 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
   double ap[KM][L] = {};
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
+    const std::size_t ib = idle_at(addr, i);
     PM_LANES_AS_LOOP
     for (int l = 0; l < L; ++l) {
       const std::size_t k = i + static_cast<std::size_t>(l);
-      PM_SUBSTEP_IDLE_MODE(k, l)
+      const std::size_t kb = ib + static_cast<std::size_t>(l);
+      PM_SUBSTEP_IDLE_MODE(k, kb, l)
     }
   }
-  for (int l = 0; i < N; ++i, ++l) PM_SUBSTEP_IDLE_MODE(i, l)
+  for (int l = 0; i < N; ++i, ++l) {
+    const std::size_t kb = idle_at(addr, i);
+    PM_SUBSTEP_IDLE_MODE(i, kb, l)
+  }
   auto lanes = [](const double* a) noexcept PM_NONBLOCKING { return (a[0] + a[1]) + (a[2] + a[3]); };
   out.e2 = lanes(ae);
   out.e2j = lanes(aej);
@@ -160,51 +179,51 @@ PM_ALWAYS_INLINE void fused_idle(std::size_t N, int k_run, T* PM_RESTRICT q, T* 
 #undef PM_SUBSTEP_IDLE_MODE
 
 // fused_idle on a group string's row (the call keeps the parameters restrict-qualified).
-template <class T, int P, int KD, bool Audit>
-void fused_idle_row(const IdleRow<T>& r, int K, double dv, const double* e,
-                    IdleSums& out) noexcept PM_NONBLOCKING {
+template <class T, int P, int KD, bool Audit, class A>
+void fused_idle_row(const IdleRow<T>& r, int K, double dv, const double* e, IdleSums& out,
+                    A addr) noexcept PM_NONBLOCKING {
   fused_idle<T, P, KD, Audit>(r.n, K, r.q, r.v, r.mass, r.stiff, r.w, r.c, r.aqq, r.aqv, r.avq, r.avv, r.fa,
-                              r.fb, r.uq, r.uv, r.phq, r.phv, dv, e, out);
+                              r.fb, r.uq, r.uv, r.phq, r.phv, dv, e, out, addr);
 }
 // fused_idle for P interior ports and K sub-steps: K = 1-4 (the selection's damped keys: K = 2)
 // with the efforts' loops unrolled, larger K at run time.
-template <class T, int P, bool Audit>
-void fused_idle_k(int K, const IdleRow<T>& r, double dv, const double* e,
-                  IdleSums& out) noexcept PM_NONBLOCKING {
+template <class T, int P, bool Audit, class A>
+void fused_idle_k(int K, const IdleRow<T>& r, double dv, const double* e, IdleSums& out,
+                  A addr) noexcept PM_NONBLOCKING {
   switch (K) {
     case 1:
-      fused_idle_row<T, P, 1, Audit>(r, K, dv, e, out);
+      fused_idle_row<T, P, 1, Audit>(r, K, dv, e, out, addr);
       break;
     case 2:
-      fused_idle_row<T, P, 2, Audit>(r, K, dv, e, out);
+      fused_idle_row<T, P, 2, Audit>(r, K, dv, e, out, addr);
       break;
     case 3:
-      fused_idle_row<T, P, 3, Audit>(r, K, dv, e, out);
+      fused_idle_row<T, P, 3, Audit>(r, K, dv, e, out, addr);
       break;
     case 4:
-      fused_idle_row<T, P, 4, Audit>(r, K, dv, e, out);
+      fused_idle_row<T, P, 4, Audit>(r, K, dv, e, out, addr);
       break;
     default:
-      fused_idle_row<T, P, 0, Audit>(r, K, dv, e, out);
+      fused_idle_row<T, P, 0, Audit>(r, K, dv, e, out, addr);
       break;
   }
 }
 
-template <class T, bool Audit>
-void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e,
-                   IdleSums& out) noexcept PM_NONBLOCKING {
+template <class T, bool Audit, class A = kernels::Contig>
+void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e, IdleSums& out,
+                   A addr = A{}) noexcept PM_NONBLOCKING {
   switch (P) {
     case 1:
-      fused_idle_k<T, 1, Audit>(K, r, dv, e, out);
+      fused_idle_k<T, 1, Audit>(K, r, dv, e, out, addr);
       break;
     case 2:
-      fused_idle_k<T, 2, Audit>(K, r, dv, e, out);
+      fused_idle_k<T, 2, Audit>(K, r, dv, e, out, addr);
       break;
     case 3:
-      fused_idle_k<T, 3, Audit>(K, r, dv, e, out);
+      fused_idle_k<T, 3, Audit>(K, r, dv, e, out, addr);
       break;
     default:
-      fused_idle_k<T, 4, Audit>(K, r, dv, e, out);
+      fused_idle_k<T, 4, Audit>(K, r, dv, e, out, addr);
       break;
   }
 }
@@ -250,7 +269,7 @@ Status Cluster<T>::substep_check() const noexcept {
     for (int b = 0; b < f.n_banks_; ++b) {  // rigid bodies: their flow is constant without force
       const ModalBank<T>& bank = *f.banks_[static_cast<std::size_t>(b)];
       if (!bank.initialized()) return Status::not_ready;
-      if (bank.modes() != 1 || bank.elements() != 0 || bank.cq_[0] != T(0) || bank.dk_[0] != T(0))
+      if (bank.modes() != 1 || bank.elements() != 0 || bank.c_q(0) != 0.0 || bank.delta(0) != 0.0)
         return Status::invalid_argument;
       if (substep_shared(gi, b, &bank, nullptr)) return Status::invalid_argument;
     }
@@ -492,7 +511,7 @@ void Cluster<T>::substep_tables(SubstepGroup<T>& g, int k) noexcept PM_NONBLOCKI
   for (std::size_t i = 0; i < n; ++i) {
     const double m = static_cast<double>(b.mass_[i]);
     const double cn = static_cast<double>(b.w_[static_cast<std::size_t>(P)][i]) / m;
-    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
     const ModeMap AK = mode_map_power(A, K);
     st.c[i] = cn;
     st.aqq[i] = AK.qq;
@@ -593,7 +612,7 @@ void Cluster<T>::substep_dash_constants(SubstepGroup<T>& g, int k) noexcept PM_N
   for (int t = 0; t < st.ports; ++t) st.G0[t] = b.Y0(st.ports, t) / str.bd_->T - str.psi(t);
   for (int j = 0; j < SubstepString<T>::kMaxSteps; ++j) st.ell[j] = st.pij[j] = st.ku[j] = 0.0;
   for (std::size_t i = 0; i < n; ++i) {
-    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
     const auto w = static_cast<double>(b.w_[du][i]);
     const auto y0 = static_cast<double>(b.y0_[i]);
     const double mc = static_cast<double>(b.mass_[i]) * st.c[i];
@@ -707,7 +726,7 @@ void Cluster<T>::substep_response(SubstepGroup<T>& g, int k) noexcept PM_NONBLOC
     for (double& y : st.Y[t]) y = 0.0;
   }
   for (std::size_t i = 0; i < n; ++i) {
-    const ModeMap A = mode_step_map(static_cast<double>(b.cq_[i]), static_cast<double>(b.dk_[i]), h);
+    const ModeMap A = mode_step_map(b.c_q(static_cast<int>(i)), b.delta(static_cast<int>(i)), h);
     const auto dn = static_cast<double>(b.diss_[i]);  // tau times the mapped damping (the audit's)
     // The response to a unit jump, sub-step by sub-step: displacement at each interior port, the
     // audit's dissipation weights, and its state after K sub-steps.
@@ -897,8 +916,11 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     const auto n = static_cast<std::size_t>(st.modes);
     if (!st.engaged) {
       double x = 0.0;  // the beta-flow change of the K free sub-steps held at vhat_prev (no jump)
-      for (std::size_t i = 0; i < n; ++i)
-        x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < n; ++i)
+          x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
+                    fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
+      });
       substep_set_r0(st, x, 0.0, st.vhat);
       continue;
     }
@@ -909,16 +931,20 @@ void Cluster<T>::substep_idle_relation(SubstepGroup<T>& g) noexcept PM_NONBLOCKI
     double x = st.xnext;
     if (!st.cached) {
       x = 0.0;
-      for (std::size_t i = 0; i < n; ++i)
-        x = fmadd(st.fa[i], static_cast<double>(b.v_[i]), fmadd(st.fb[i], static_cast<double>(b.q_[i]), x));
-      for (int j = 0; j < K; ++j) {
-        const double* pq = &st.phq[static_cast<std::size_t>(j) * n];
-        const double* pv = &st.phv[static_cast<std::size_t>(j) * n];
-        double p = 0.0;
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
         for (std::size_t i = 0; i < n; ++i)
-          p = fmadd(pq[i], static_cast<double>(b.q_[i]), fmadd(pv[i], static_cast<double>(b.v_[i]), p));
-        st.pj[j] = p;
-      }
+          x = fmadd(st.fa[i], static_cast<double>(m(b.v_, i)),
+                    fmadd(st.fb[i], static_cast<double>(m(b.q_, i)), x));
+        for (int j = 0; j < K; ++j) {
+          const double* pq = &st.phq[static_cast<std::size_t>(j) * n];
+          const double* pv = &st.phv[static_cast<std::size_t>(j) * n];
+          double p = 0.0;
+          for (std::size_t i = 0; i < n; ++i)
+            p = fmadd(pq[i], static_cast<double>(m(b.q_, i)),
+                      fmadd(pv[i], static_cast<double>(m(b.v_, i)), p));
+          st.pj[j] = p;
+        }
+      });
     }
     const double vref = st.vhat;
     double e[SubstepString<T>::kMaxSteps];
@@ -1040,10 +1066,12 @@ void Cluster<T>::substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-      st.q0[i] = b.q_[i];
-      st.v0[i] = b.v_[i];
-    }
+    b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        st.q0[i] = m(b.q_, i);
+        st.v0[i] = m(b.v_, i);
+      }
+    });
   }
   for (int b = 0; b < f.n_banks_; ++b) {
     g.bank_q0_[b] = static_cast<double>(f.banks_[static_cast<std::size_t>(b)]->q_[0]);
@@ -1066,10 +1094,12 @@ void Cluster<T>::substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
   for (int k = 0; k < g.n_str_; ++k) {
     SubstepString<T>& st = g.str_[k];
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-      b.q_[i] = st.q0[i];
-      b.v_[i] = st.v0[i];
-    }
+    b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        m(b.q_, i) = st.q0[i];
+        m(b.v_, i) = st.v0[i];
+      }
+    });
     b.touch();
     b.recompute_flows();
   }
@@ -1117,8 +1147,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
     st.vrun = vrun[k];
     const double dv = vrun[k] - st.vhat;  // the jump keeps v_n + c_n vhat continuous
     if (dv != 0.0) {
-      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
-        b.v_[i] = static_cast<T>(fmadd(-st.c[i], dv, static_cast<double>(b.v_[i])));
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i)
+          m(b.v_, i) = static_cast<T>(fmadd(-st.c[i], dv, static_cast<double>(m(b.v_, i))));
+      });
       b.touch();
       b.recompute_flows();
     }
@@ -1141,8 +1173,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
       for (int k = 0; k < g.n_str_; ++k) {
         SubstepString<T>& st = g.str_[k];
         const ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
-        for (std::size_t n = 0; n < static_cast<std::size_t>(st.modes); ++n)
-          st.vscr[n] = static_cast<double>(b.v_[n]);
+        b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+          for (std::size_t n = 0; n < static_cast<std::size_t>(st.modes); ++n)
+            st.vscr[n] = static_cast<double>(m(b.v_, n));
+        });
       }
     }
     if (g.runs_ > 0) {
@@ -1174,8 +1208,10 @@ void Cluster<T>::substep_run(SubstepGroup<T>& g, const double* vrun) noexcept PM
         const auto n = static_cast<std::size_t>(st.modes);
         const double* rho = &st.rho[static_cast<std::size_t>(i) * n];
         double x = st.cross;
-        for (std::size_t m = 0; m < n; ++m)
-          x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(b.v_[m])), x);
+        b.with_modes([&](auto mm) noexcept PM_NONBLOCKING {
+          for (std::size_t m = 0; m < n; ++m)
+            x = fmadd(rho[m], 0.5 * (st.vscr[m] + static_cast<double>(mm(b.v_, m))), x);
+        });
         st.cross = x;
         if (st.engaged) {  // the dashpot's T c fbar^2 as the fast cluster books it, and its cross term
           const double fbar = 0.5 * (st.dash.f0 + str.flow_end(st.dport));
@@ -1323,6 +1359,8 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
           dd = fmadd(tc * fbar, fbar, dd);
         }
       }
+      // fused_idle reads the bank's block columns from their base pointers (ModeColumn::data()):
+      // contiguous on an arena bank, in blocks on a StringLayout string's (Blocked addressing).
       substep_detail::IdleRow<T> row;
       row.n = static_cast<std::size_t>(st.modes);
       row.q = b.q_.data();
@@ -1342,7 +1380,10 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
       row.phq = st.phq.data();
       row.phv = st.phv.data();
       substep_detail::IdleSums sums;
-      substep_detail::fused_idle_pk<T, Audit>(st.ports, K, row, dv, ed, sums);
+      if (b.contiguous_) [[likely]]
+        substep_detail::fused_idle_pk<T, Audit>(st.ports, K, row, dv, ed, sums);
+      else
+        substep_detail::fused_idle_pk<T, Audit>(st.ports, K, row, dv, ed, sums, b.q_.offsets());
       b.touch();
       b.recompute_flows();
       st.e_rel = 0.5 * sums.e2;
@@ -1363,23 +1404,25 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
     }
     double e = 0.0;
     [[maybe_unused]] double ej = 0.0;
-    for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-      const double q = static_cast<double>(b.q_[i]);
-      const double vj = fmadd(-st.c[i], dv, static_cast<double>(b.v_[i]));  // the jump
-      const T q1 = static_cast<T>(fmadd(st.aqq[i], q, st.aqv[i] * vj));     // A^K
-      const T v1 = static_cast<T>(fmadd(st.avq[i], q, st.avv[i] * vj));
-      b.q_[i] = q1;
-      b.v_[i] = v1;
-      const double m = static_cast<double>(b.mass_[i]);
-      const double kk = static_cast<double>(b.stiff_[i]);
-      const double qn = static_cast<double>(q1);
-      const double vn = static_cast<double>(v1);
-      e = fmadd(m * vn, vn, fmadd(kk * qn, qn, e));
-      if constexpr (Audit) ej = fmadd(m * vj, vj, fmadd(kk * q, q, ej));
-      const double dq = qn - q;
-      for (int t = 0; t < st.ports; ++t)
-        dy[k][t] = fmadd(static_cast<double>(b.w_[static_cast<std::size_t>(t)][i]), dq, dy[k][t]);
-    }
+    b.with_modes([&](auto mm) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+        const double q = static_cast<double>(mm(b.q_, i));
+        const double vj = fmadd(-st.c[i], dv, static_cast<double>(mm(b.v_, i)));  // the jump
+        const T q1 = static_cast<T>(fmadd(st.aqq[i], q, st.aqv[i] * vj));         // A^K
+        const T v1 = static_cast<T>(fmadd(st.avq[i], q, st.avv[i] * vj));
+        mm(b.q_, i) = q1;
+        mm(b.v_, i) = v1;
+        const double m = static_cast<double>(mm(b.mass_, i));
+        const double kk = static_cast<double>(mm(b.stiff_, i));
+        const double qn = static_cast<double>(q1);
+        const double vn = static_cast<double>(v1);
+        e = fmadd(m * vn, vn, fmadd(kk * qn, qn, e));
+        if constexpr (Audit) ej = fmadd(m * vj, vj, fmadd(kk * q, q, ej));
+        const double dq = qn - q;
+        for (int t = 0; t < st.ports; ++t)
+          dy[k][t] = fmadd(static_cast<double>(mm(b.w_[static_cast<std::size_t>(t)], i)), dq, dy[k][t]);
+      }
+    });
     b.touch();
     b.recompute_flows();
     st.e_rel = 0.5 * e;
@@ -1453,10 +1496,12 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
     ModalBank<T>& b = f.strings_[static_cast<std::size_t>(st.fast)].s->bank_;
     dv[k] = v[k] - st.vrun;
     if (dv[k] != 0.0) {
-      for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
-        b.q_[i] = static_cast<T>(fmadd(dv[k], st.rq[i], static_cast<double>(b.q_[i])));
-        b.v_[i] = static_cast<T>(fmadd(dv[k], st.rv[i], static_cast<double>(b.v_[i])));
-      }
+      b.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < static_cast<std::size_t>(st.modes); ++i) {
+          m(b.q_, i) = static_cast<T>(fmadd(dv[k], st.rq[i], static_cast<double>(m(b.q_, i))));
+          m(b.v_, i) = static_cast<T>(fmadd(dv[k], st.rv[i], static_cast<double>(m(b.v_, i))));
+        }
+      });
       b.touch();
       b.recompute_flows();
     }

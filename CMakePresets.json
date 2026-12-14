@@ -68,15 +68,6 @@
       }
     },
     {
-      "name": "macos-universal",
-      "inherits": "release",
-      "displayName": "macOS universal binary (arm64 and x86_64)",
-      "cacheVariables": {
-        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
-      },
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
-    },
-    {
       "name": "plugins",
       "inherits": "dev",
       "displayName": "Plugins: PM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
@@ -113,7 +104,6 @@
     { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
     { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "tsan", "configurePreset": "tsan", "configuration": "RelWithDebInfo", "jobs": 8 },
-    { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
     { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 },
     { "name": "plugins", "configurePreset": "plugins", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "plugins-rtsan", "configurePreset": "plugins-rtsan", "configuration": "RelWithDebInfo", "jobs": 8 }
@@ -146,7 +136,6 @@
       "description": "The tsan label only (ADR-0003 7.4): the threaded tests, the planted race as an expected failure, T4 with 300 scenes as under ASan",
       "filter": { "include": { "label": "tsan" } }
     },
-    { "name": "macos-universal", "inherits": "base-test", "configurePreset": "macos-universal", "configuration": "Release" },
     {
       "name": "plugins",
       "inherits": "base-test",

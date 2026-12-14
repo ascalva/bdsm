@@ -371,7 +371,7 @@ ADR" means it needed no answer of its own and was settled when the ADR was accep
 | 11 | An executor interface with block boundaries and a generation-tagged job protocol; a serial executor in the core; thread pools in the front ends; the wait policy a template parameter | 0 | 5.1-5.4 | Q5, Q6 | approved |
 | 12 | Workers only in the caller's scheduling class; otherwise one participant | — | 5.6 | — | with the ADR |
 | 13 | One wake system call per block on the audio thread, policed per thread | — | 5.8 | Q3 | approved |
-| 14 | An in-house SIMD layer (scalar, NEON, AVX2) and the bit-identical layout changes | 0 | 6.2-6.3 | — | with the ADR; double first, after your decision of 2026-12-07 (6.2) |
+| 14 | An in-house SIMD layer (scalar, NEON, AVX2) and the layout changes of 6.3, bit-identical but for the negated columns and four-slot padding, bit-identical up to the sign of zero | 0; those two 1, signed zeros only | 6.2-6.3 | — | with the ADR; double first, after your decision of 2026-12-07 (6.2); the two signed-zero changes approved on 2026-12-13 (6.3) |
 | 15 | The row identity for the board's load (schedule S3) | 1 | 4.3 | Q7 | adopted if a quiet machine confirms the gain; through the gate |
 | 16 | Strings across SIMD lanes; the radiation sums in eight partial sums | 1 | 6.4, 6.5 | Q8 | approved, each through the gate |
 | 17 | The x86 instruction-set floor and the fusing rule | — | 6.6 | Q9 | approved; x86 results change once, through the gate |
@@ -413,9 +413,11 @@ the solver-port efforts, the contact forces) is bit-identical, signed zeros incl
 number of participants (1 included), any assignment of work to them (including one that
 changes at every control tick), any block size and any timing, and equal to today's serial
 step (`Cluster::step<false>`, with A6 once merged) on the same platform (2.6). S1, S2, the
-active lists of 4.4, the sub-stepping passes of 4.6 and the SIMD changes of 6.3 are Level 0;
-S3 (4.3), the bordered step (4.5) and the resync of Q11 are Level 1, and the multi-sample
-forms of 4.10 are worse. The thread count never selects an arithmetic path.
+active lists of 4.4, the sub-stepping passes of 4.6 and the SIMD changes of 6.3 are Level 0,
+but for the negated columns and four-slot padding, which are bit-identical up to the sign of
+zero (Level 1, approved on 2026-12-13: 6.3); S3 (4.3), the bordered step (4.5) and the resync
+of Q11 are Level 1, and the multi-sample forms of 4.10 are worse. The thread count never
+selects an arithmetic path.
 
 Today's step stays in the test binaries as a frozen reference (`ReferenceCluster`) until A8,
 so the claim stays checkable after P3 replaces the step (7.3). Skipped work must write the
@@ -2017,18 +2019,29 @@ against ×2.06-2.10 as a plain recompile (6.1, section 3). The float types stay,
 rules, for the float configuration kept compiling and tested as a non-default option, and for
 any target that keeps float (the embedded build's precision is a per-target choice, 2.1).
 
-### 6.3 Bit-identical changes (Level 0)
+### 6.3 Bit-identical changes (Level 0; the negated columns and four-slot padding up to the sign of zero)
 
 Kernel-only measurements at load 4-23 (`simd/results/`), on the float kernels; in-place gains,
 in double (6.2), are measured when each is built:
 
 | Change | Measured | Status |
 | --- | --- | --- |
-| The layout stores each 4-mode chunk of a segment as one block (one memory stream) | full piano kernel 12.52 / 13.12 to 10.35 / 10.83 µs (−17%); three-port strings alone in L1 1.224 to 1.105 µs | bit-identical (`across_bench`, `aosoa_bench`) |
-| Pad three-port runs to 4 slots instead of 8 | −2.7% of slots | counted, not run |
-| Store the negated columns $-d_k$, $-c_q$ | −2.5% to −5% | bit-identical |
+| The layout stores each kernel chunk of a segment (4 or 8 modes) as one block (one memory stream) | full piano kernel 12.52 / 13.12 to 10.35 / 10.83 µs (−17%); three-port strings alone in L1 1.224 to 1.105 µs | bit-identical (`across_bench`, `aosoa_bench`; P5b's digests); 4-mode blocks for one and two ports measured x1.02-1.06 slower (P5b's candidate) |
+| Pad each segment to its kernels' chunk, four-port segments included: three and four ports to 4 slots instead of 8 | −2.7% of slots; in place, in double, about −1% on three-port strings, and level without the inert chunk's zero (P5b) | bit-identical up to the sign of zero: a lane sum of $-0$ keeps its sign where eight-slot padding's inert chunk made it $+0$ (Level 1, approved on 2026-12-13) |
+| Store the negated columns $-d_k$, $-c_q$ | −2.5% to −5%; in place, in double, x0.95-1.01 (P5b) | bit-identical up to the sign of zero: an exactly zero free increment whose two terms are zeros of opposite signs, or cancel exactly, is $+0$ in every build, where kernels that negate a result gave $-0$ in their vector loops (a mode at rest still gives $-0$, as before) (Level 1, approved on 2026-12-13) |
 | The board's dot blocks at 8 ports in explicit NEON | 1.37-1.44 to 1.13-1.16 µs (−18%) | digests identical |
 | Explicit kernels for the above through the layer | robustness (6.2) | bit-identical |
+
+**Amended 2026-12-13 (P5b's review, PROGRESS.md; your words: "every decision/recommendation looks
+good except 2, can you elaborate on that one?" and, on the second decision, "let's go with
+(a)").** The first three rows as P5b built them. A block is a kernel chunk, 8 modes for one- and
+two-port segments and 4 for three- and four-port ones, so that a bank's scalar tail lies in one
+block; 4-mode blocks for every port count changed no bit with the negated columns but were
+slower, and were dropped (option (a)). Every segment is padded to its kernels' chunk, four-port
+segments included, without the inert chunk's zero that had kept eight-slot padding's zero signs.
+The padding and the negated columns change the sign of some exact zeros and no value: Level 1 by
+2.1, approved as such. Every value is unchanged in every build checked (P5b), so their
+differences from the accuracy gate's reference are those of the computation they replace.
 
 Together about −2.5 to −3 µs per sample on the typical scene, single-threaded (estimate
 from the kernel measurements). Both block layouts break today's "a layout string is a
@@ -2358,7 +2371,7 @@ any DSP change (CLAUDE.md).
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
 | P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
 | P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7) | P3 | 0 |
-| P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the Level-0 kernel changes of 6.3, each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0 |
+| P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the kernel changes of 6.3 (Level 0, but for the negated columns and four-slot padding: Level 1, signed zeros only, approved on 2026-12-13), each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0; 6.3's two signed-zero changes 1 |
 | P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with a parking pool | P3 | 0 |
 | ADR-0004 | The full modal board, in ADR-0004's own steps once it is accepted: its L0 as items of P3's jobs (S1) and P4's events (S2), with P5's kernels; the elements and the FDN leave the board's path when its tests pass; its Level-1 forms only as ADR-0004 decides, each through the gate | P3, P4, P5 | 0 (L0) |
 | A4 | String sleep on the parallel step (4.7); extends T21 | P3 | — |

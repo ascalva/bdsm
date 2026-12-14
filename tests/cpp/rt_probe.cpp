@@ -456,6 +456,11 @@ void Probe::end_window([[maybe_unused]] long block) noexcept {
   if (sys > 0) w.syscalls += sys;
   if (faults > 0) w.faults += faults;
   if ((sys > 0 || faults > 0) && w.first_bad_block < 0) w.first_bad_block = block;
+  if (block >= 0 && block < 256) {
+    const std::uint64_t bit = std::uint64_t{1} << (block % 64);
+    if (sys > 0) w.call_blocks[static_cast<std::size_t>(block / 64)] |= bit;
+    if (faults > 0) w.fault_blocks[static_cast<std::size_t>(block / 64)] |= bit;
+  }
   s_->w0.ok = false;
 #endif
 }

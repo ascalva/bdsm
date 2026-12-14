@@ -1775,3 +1775,56 @@ TEST_CASE("Damped sub-stepping: StringKey's contact_cluster() refuses its own pr
   CHECK(h.key->contact_cluster().update_string_impedances(list) == pm::Status::ok);
   CHECK(h.key->cluster().last_host_update().strings == 2);
 }
+
+// A6 groups of layout strings (in blocks: the idle commit's fused pass on Blocked addressing, its
+// loops through with_modes, and recompute_flows' column_dot, chunk-wise since P5b's question 9,
+// decided on 2026-12-13) run the idle path bit for bit as groups of the same strings in an arena:
+// damped keys (unison 3, four-port strings, 4-mode blocks) with no hammer, their dampers resting
+// (the dashpot's fused pass) or lifted (the per-mode map), the strings ringing and the board
+// driven, every state and every string's flows (recompute_flows after each idle commit, which
+// the next steps of the idle path do not read) compared each step, in double and in float.
+TEST_CASE("Damped sub-stepping: layout strings take the idle path bit for bit as arena strings",
+          "[substep][dampers][layout]") {
+  auto run = [](auto tag, int note, int K, bool lifted) {
+    using T = decltype(tag);
+    INFO((sizeof(T) == 4 ? "float" : "double")
+         << ", note " << note << ", K " << K << (lifted ? ", lifted" : ", resting"));
+    auto x = make_rig<T>(damped_spec(note, 3, K), false, false, false);
+    auto y = make_rig<T>(damped_spec(note, 3, K), false, false, true);
+    for (Rig<T>* r : {x.get(), y.get()}) {
+      for (int k = 0; k < r->strings(); ++k) CHECK(r->layout.holds(r->str[k]) == (r == y.get()));
+      if (lifted) REQUIRE(r->drv.lift_now(0) == pm::Status::ok);
+      for (int k = 0; k < r->strings(); ++k)
+        for (int n = 0; n < r->str[k].bank().modes(); ++n)
+          r->str[k].bank().set_state(n, 1e-5 / (n + 1), 1e-2 * std::cos(n));
+      r->host.sync_boundaries();
+    }
+    long differ = 0;
+    for (int n = 0; n < 400; ++n) {
+      for (Rig<T>* r : {x.get(), y.get()}) {
+        r->host.external_bank_effort(0, 0, 30.0 * std::sin(2.0 * pmtest::kPi * 460.0 * n / kFs));
+        r->template step<false>();
+      }
+      const auto state = [](const Rig<T>& r) {
+        std::vector<double> out = r.snapshot();
+        for (int k = 0; k < r.strings(); ++k)
+          for (int p = 0; p < r.str[k].bank().ports(); ++p) {
+            out.push_back(r.str[k].bank().flow_end(p));
+            out.push_back(r.str[k].bank().flow_now(p));
+          }
+        return out;
+      };
+      differ += same(state(*x), state(*y)) ? 0 : 1;
+    }
+    INFO(differ << " of 400 steps differ");
+    CHECK(differ == 0);
+    CHECK(y->group.idle_steps() == 400);
+    CHECK(y->group.active_steps() == 0);
+  };
+  for (int note : {43, 60, 89})
+    for (int K : {2, 4})
+      for (bool lifted : {false, true}) {
+        run(double{}, note, K, lifted);
+        run(float{}, note, K, lifted);
+      }
+}

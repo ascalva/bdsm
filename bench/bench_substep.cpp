@@ -43,19 +43,37 @@
 //     (DamperDriver::lift_now applies every staged change; the key's one damper keeps its frame):
 //     for a sub-stepped string also the unit response's K efforts (O(K^2)), x_r and the predicate's
 //     term, which a lift skips.
+// BM_SubstepIdleLayout/layout/engaged: the A6 group's idle host step (ADR-0002 6.6, the collapsed
+//   map: Cluster::substep_idle_relation and substep_idle_commit, each string's flows recomputed after
+//   it) of the M2 key of MIDI 60 (the table's unison: 6 strings with hammer, pickup and damper ports,
+//   four-port banks, 4-mode blocks in a layout), sub-stepped K = 2 in one group on a one-mode board,
+//   with no hammer (no contact can close: every step is idle), the strings ringing at the start.
+//   layout 0: the strings carved from an arena (contiguous mode columns); 1: from one StringLayout
+//   (in blocks, ADR-0003 6.3: the strided paths, the idle commit's fused pass on Blocked addressing
+//   or its loop through with_modes, and recompute_flows' strided form), which only the tests built
+//   before. engaged 1: the damper resting on every string (the dashpot's fused pass); 0: lifted (the
+//   per-mode map). One iteration = one 48-sample block, ns_per_key_step = time / 48; idle_share =
+//   the group's idle host steps per host step (1: every step idle).
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <memory>
+#include <span>
 
 #include <benchmark/benchmark.h>
 
+#include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/substep_table.hpp"
 #include "pm/config.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_layout.hpp"
+#include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 
@@ -206,5 +224,128 @@ void BM_DampedSubsteppedKey(benchmark::State& state) {
 BENCHMARK(BM_DampedSubsteppedKey)
     ->ArgsProduct({{43, 60, 84, 89}, {0, 2, 4}, {0, 1, 2, 3, 4}})
     ->Unit(benchmark::kNanosecond);
+
+/// The A6 group of BM_SubstepIdleLayout: a key's strings (hammer, pickup and damper ports, the
+/// table's damper on each) sub-stepped in one group on a one-mode board, carved from an arena or
+/// from one StringLayout; no hammer (tests/cpp/test_substep_dampers.cpp's Rig without it).
+struct IdleGroup {
+  static constexpr int kMaxStrings = 6;
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::HeapArena> sarena;  // the layout's store
+  pm::ModalBank<S> board;
+  pm::StringLayout<S> layout;
+  pm::CBString<S> str[kMaxStrings];
+  pm::Cluster<S> host;
+  pm::Cluster<S> fast;
+  pm::SubstepGroup<S> group;
+  int strings = 0;
+  bool ok = false;
+
+  IdleGroup(const pm::StringKeySpec& s, bool use_layout, bool engaged) { ok = build(s, use_layout, engaged); }
+
+  bool build(const pm::StringKeySpec& s, bool use_layout, bool engaged) {
+    const int K = s.substeps;
+    const double fs = s.fs;
+    strings = 2 * s.unison;
+    if (K < 1 || strings > kMaxStrings || !s.damper.has_damper) return false;
+    int modes[kMaxStrings] = {};
+    int total = 0;
+    for (int k = 0; k < strings; ++k) {
+      modes[k] = pm::string_mode_count(pm::StringKey<S>::polarized(s, k / 2, k % 2), fs);
+      total += modes[k];
+    }
+    typename pm::Cluster<S>::Capacity hc;
+    hc.banks = 1;
+    hc.strings = strings;
+    hc.ports = 0;
+    hc.junctions = 0;
+    hc.contacts = 0;
+    hc.terms = 0;
+    hc.host_ports = 1;
+    hc.substep_groups = 1;
+    typename pm::Cluster<S>::Capacity fc;
+    fc.banks = 1;
+    fc.strings = strings;
+    fc.ports = 1;
+    fc.junctions = 0;
+    fc.contacts = 0;
+    fc.terms = 0;
+    fc.host_ports = 0;
+    std::size_t bytes = pm::ModalBank<S>::required_bytes(1, 1) + 2 * pm::Cluster<S>::required_bytes(hc) +
+                        pm::Cluster<S>::required_bytes(fc) +
+                        pm::SubstepGroup<S>::required_bytes(total, K, total) + 32 * pm::Arena::kAlign;
+    for (int k = 0; k < strings; ++k) bytes += pm::CBString<S>::required_bytes(modes[k], 3);
+    arena = std::make_unique<pm::HeapArena>(bytes);
+    pm::ModeCoeffs bc;
+    if (board.init(*arena, 1, 1, fs) != pm::Status::ok ||
+        pm::design_physical_mode(s.board.mass_kg, s.board.resistance_kg_s, s.board.stiffness_n_m, fs, bc) !=
+            pm::Status::ok)
+      return false;
+    board.set_mode(0, bc);
+    board.set_weight(0, 0, 1.0);
+    board.prepare();
+    if (use_layout) {
+      const typename pm::StringLayout<S>::Capacity lc{strings, total, 4};
+      sarena = std::make_unique<pm::HeapArena>(pm::StringLayout<S>::required_bytes(lc));
+      if (layout.init(*sarena, lc) != pm::Status::ok) return false;
+    }
+    const double pos[3] = {s.hammer.strike_position, s.pickup_position, s.damper.position};
+    for (int k = 0; k < strings; ++k) {
+      const pm::StringPhysics sp = pm::StringKey<S>::polarized(s, k / 2, k % 2);
+      const pm::Status st =
+          use_layout ? str[k].init(layout, modes[k], 3, K * fs) : str[k].init(*arena, modes[k], 3, K * fs);
+      if (st != pm::Status::ok ||
+          pm::configure_cb_string(str[k], sp, std::span<const double>(pos, 3)) != pm::Status::ok)
+        return false;
+      if (s.hammer.width_m > 0.0 &&
+          pm::set_span_port(str[k], sp, 0, s.hammer.strike_position, s.hammer.width_m) != pm::Status::ok)
+        return false;
+      const double c_full = pm::damper_c_for_t60(sp, s.damper.position, s.damper.width_m, s.damper.t60_s);
+      if (pm::configure_damper(str[k], sp, 2, s.damper, c_full) != pm::Status::ok) return false;
+      if (!engaged && str[k].set_dashpot(0.0) != pm::Status::ok) return false;
+    }
+    if (host.init(*arena, hc, fs) != pm::Status::ok || host.add_bank(&board) != 0 ||
+        fast.init(*arena, fc, K * fs) != pm::Status::ok ||
+        group.init(*arena, &fast, K, total, total) != pm::Status::ok)
+      return false;
+    const int gi = host.add_substep_group(&group);
+    const double wh = std::sqrt(s.horizontal_admittance_factor);
+    for (int k = 0; k < strings; ++k)
+      if (host.add_substep_string(gi, fast.add_string(&str[k]), 0, 0, k % 2 == 0 ? 1.0 : wh) < 0)
+        return false;
+    if (host.prepare() != pm::Status::ok) return false;
+    // The strings ringing (set directly; sync_boundaries takes them in).
+    for (int k = 0; k < strings; ++k)
+      for (int n = 0; n < str[k].bank().modes(); ++n)
+        str[k].bank().set_state(n, 1e-5 / (n + 1), 1e-2 * std::cos(n));
+    host.sync_boundaries();
+    return true;
+  }
+};
+
+// BM_SubstepIdleLayout: the A6 group's idle host step (the header comment).
+void BM_SubstepIdleLayout(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+  spec.substeps = 2;
+  spec.damper = pm::default_piano_damper(60);
+  auto g = std::make_unique<IdleGroup>(spec, state.range(0) != 0, state.range(1) != 0);
+  if (!g->ok) {
+    state.SkipWithError("the group did not build");
+    return;
+  }
+  const std::uint64_t idle0 = g->group.idle_steps();
+  std::uint64_t steps = 0;
+  for (auto _ : state) {
+    for (int t = 0; t < 48; ++t) g->host.step();
+    steps += 48;
+    benchmark::DoNotOptimize(g->board.velocity(0));
+  }
+  state.counters["ns_per_key_step"] = per_sample(state, 48.0 * 1e-9);
+  state.counters["idle_share"] =
+      steps > 0 ? static_cast<double>(g->group.idle_steps() - idle0) / static_cast<double>(steps) : 0.0;
+  if (!g->host.prepared()) state.SkipWithError("the host is not prepared");
+}
+BENCHMARK(BM_SubstepIdleLayout)->ArgsProduct({{0, 1}, {0, 1}})->Unit(benchmark::kNanosecond);
 
 }  // namespace
