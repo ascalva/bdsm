@@ -7385,6 +7385,20 @@ below.
       (e1d1bd1, now gone with the job), and P1.1a's probe judging only calls that recur in the
       same block (829f4f1). The probe fix stays, since task-wide counts are noisy on any macOS
       runner, as PR #3's arm64 failure showed.
+28. **P3 with several solver clusters (decided 2026-12-14).** On 2026-12-13 you asked to start
+    researching drums and winds, "since the core engine and parallel work will be used by all".
+    The research is in `artifacts/research/` (gitignored), reviewed twice:
+    `engine-implications.md`, `drums/drums-roadmap.md` and `winds/winds-roadmap.md`, with four
+    surveys and their checks. Its one item for now was whether P3 should handle several
+    independent coupled systems from the start, since a drum kit (7-12 solver clusters), wind
+    voices and an organ need it. You: "to your last question: yes".
+    - **Decided:** P3 keys the job descriptor, the claims and the completion counts by solver
+      cluster, and allows units spanning a whole sub-block for a cluster that synchronizes with
+      no other. One synthetic two-cluster scene joins P3's own check. ADR-0003 5.2 carries the
+      amendment, and 9.1's P3 row names it. Nothing the piano computes changes.
+    - **Waiting for M7 and M9's ADRs:** the research's other questions (drums 15, winds 16, the
+      core 11). DESIGN.md's milestone order is unchanged ("keep design and order for now",
+      2026-12-13).
 
 ---
 
