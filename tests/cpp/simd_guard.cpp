@@ -1,7 +1,8 @@
 // The SIMD guard (ADR-0003 6.2: "a benchmark or an instruction-count check guards every one"):
 // every string kernel the audio path runs, on contiguous columns and on StringLayout's blocks
-// (ADR-0003 6.3), and the dot blocks of ModalBank's generic path (a board's flow sums, one to eight
-// ports: kernels::dot_block), compiled as the build compiles the core (the same flags, one
+// (ADR-0003 6.3), the dot blocks of ModalBank's generic path (a board's flow sums, one to eight
+// ports: kernels::dot_block), and the A6 idle commit's passes (pm/junctions/substep_idle.hpp:
+// fused_idle, lifted_idle), compiled as the build compiles the core (the same flags, one
 // instruction-set level), out of line under a fixed name, so that check_simd_guard.py can count its
 // instructions in this executable's object code. Run, the executable prints one line per kernel:
 // its symbol, the least number of vector floating-point instructions its main loops hold (one
@@ -26,6 +27,8 @@
 #include <string>
 
 #include "pm/config.hpp"
+#include "pm/junctions/substep_idle.hpp"
+#include "pm/resonators/mode_column.hpp"
 #include "pm/resonators/mode_kernels.hpp"
 #include "pm/simd/simd.hpp"
 
@@ -65,6 +68,17 @@ constexpr int scalar_budget(int sums, int passes = 1) { return 2 * passes * sums
 template <class T, int P, bool X, bool E>
 constexpr int step_passes() {
   return kernels::lanes_for<P>() / kernels::kWidthFor<T, P> / kernels::step_pass_vectors<T, P, X, E>();
+}
+
+// fused_idle's vector operations per chunk (two vectors of two doubles), at least: per vector the
+// jump (1), the map (2 + 2), the efforts (2 per effort; one loop body at run-time K), 2E (4), the
+// jumped state's 2E (4, audited), dq (1), one multiply-add per port, x (2) and p_j (2 per effort);
+// in float also per chunk q, v, mass, stiff and each weight widened (2 each), and q and v narrowed
+// and widened back (4 each).
+constexpr int idle_ops(bool is_float, int P, int KD, bool audit) {
+  const int k = KD > 0 ? KD : 1;
+  const int per_vector = 1 + 4 + 2 * k + 4 + (audit ? 4 : 0) + 1 + P + 2 + 2 * k;
+  return 2 * per_vector + (is_float ? 2 * (4 + P) + 8 : 0);
 }
 
 }  // namespace
@@ -196,6 +210,52 @@ constexpr int step_passes() {
   PM_GUARD_APPLY_ANY(pm_guard_apply_blkbank_##t##_p3_e1, T, 3, true)                             \
   PM_GUARD_APPLY_ANY(pm_guard_apply_blkbank_##t##_p4_e0, T, 4, false)                            \
   PM_GUARD_APPLY_ANY(pm_guard_apply_blkbank_##t##_p4_e1, T, 4, true)
+// The A6 idle commit's passes (substep_idle.hpp), on contiguous columns (Contig, an arena bank's) and
+// on a layout string's blocks (its ModeOffsets): fused_idle at P interior ports and KD efforts (0:
+// K at run time), audited or not; lifted_idle at P ports (0 to 4), audited or not.
+#define PM_GUARD_ARGS_IDLE(T) const pm::substep_detail::IdleRow<T>* r, int k, double dv, const double* e, void* out
+#define PM_GUARD_IDLE_CALL(T, P, KD, A, addr)                                                                \
+  pm::substep_detail::fused_idle<T, P, KD, A>(r->n, k, r->q, r->v, r->mass, r->stiff, r->w, r->c, r->aqq,    \
+                                              r->aqv, r->avq, r->avv, r->fa, r->fb, r->uq, r->uv, r->phq,    \
+                                              r->phv, dv, e, *static_cast<pm::substep_detail::IdleSums*>(out), \
+                                              addr)
+#define PM_GUARD_IDLE(t, T, P, KD, A)                                                                     \
+  extern "C" PM_NOINLINE void pm_guard_idle_##t##_p##P##_k##KD##_a##A(PM_GUARD_ARGS_IDLE(T)) {            \
+    PM_GUARD_IDLE_CALL(T, P, KD, (A) != 0, kernels::Contig{});                                            \
+  }                                                                                                       \
+  extern "C" PM_NOINLINE void pm_guard_idle_blk_##t##_p##P##_k##KD##_a##A(PM_GUARD_ARGS_IDLE(T),          \
+                                                                          std::size_t gap, unsigned sh) { \
+    PM_GUARD_IDLE_CALL(T, P, KD, (A) != 0, (pm::ModeOffsets{gap, sh}));                                   \
+  }
+#define PM_GUARD_LIFTED_CALL(T, P, A, addr)                                                                    \
+  pm::substep_detail::lifted_idle<T, P, A>(r->n, r->q, r->v, r->mass, r->stiff, r->w, r->c, r->aqq, r->aqv,    \
+                                           r->avq, r->avv, dv, *static_cast<pm::substep_detail::LiftedSums*>(out), \
+                                           addr)
+#define PM_GUARD_LIFTED(t, T, P, A)                                                                         \
+  extern "C" PM_NOINLINE void pm_guard_lifted_##t##_p##P##_a##A(PM_GUARD_ARGS_IDLE(T)) {                    \
+    (void)k;                                                                                                \
+    (void)e;                                                                                                \
+    PM_GUARD_LIFTED_CALL(T, P, (A) != 0, kernels::Contig{});                                                \
+  }                                                                                                         \
+  extern "C" PM_NOINLINE void pm_guard_lifted_blk_##t##_p##P##_a##A(PM_GUARD_ARGS_IDLE(T), std::size_t gap, \
+                                                                    unsigned sh) {                          \
+    (void)k;                                                                                                \
+    (void)e;                                                                                                \
+    PM_GUARD_LIFTED_CALL(T, P, (A) != 0, (pm::ModeOffsets{gap, sh}));                                       \
+  }
+#define PM_GUARD_IDLE_TYPE(t, T)                                                                             \
+  PM_GUARD_IDLE(t, T, 1, 1, 0) PM_GUARD_IDLE(t, T, 1, 2, 0) PM_GUARD_IDLE(t, T, 1, 3, 0)                    \
+  PM_GUARD_IDLE(t, T, 1, 4, 0) PM_GUARD_IDLE(t, T, 1, 0, 0) PM_GUARD_IDLE(t, T, 2, 1, 0)                    \
+  PM_GUARD_IDLE(t, T, 2, 2, 0) PM_GUARD_IDLE(t, T, 2, 3, 0) PM_GUARD_IDLE(t, T, 2, 4, 0)                    \
+  PM_GUARD_IDLE(t, T, 2, 0, 0) PM_GUARD_IDLE(t, T, 3, 1, 0) PM_GUARD_IDLE(t, T, 3, 2, 0)                    \
+  PM_GUARD_IDLE(t, T, 3, 3, 0) PM_GUARD_IDLE(t, T, 3, 4, 0) PM_GUARD_IDLE(t, T, 3, 0, 0)                    \
+  PM_GUARD_IDLE(t, T, 4, 1, 0) PM_GUARD_IDLE(t, T, 4, 2, 0) PM_GUARD_IDLE(t, T, 4, 3, 0)                    \
+  PM_GUARD_IDLE(t, T, 4, 4, 0) PM_GUARD_IDLE(t, T, 4, 0, 0) PM_GUARD_IDLE(t, T, 1, 2, 1)                    \
+  PM_GUARD_IDLE(t, T, 2, 2, 1) PM_GUARD_IDLE(t, T, 3, 2, 1) PM_GUARD_IDLE(t, T, 4, 2, 1)                    \
+  PM_GUARD_LIFTED(t, T, 0, 0) PM_GUARD_LIFTED(t, T, 1, 0) PM_GUARD_LIFTED(t, T, 2, 0)                       \
+  PM_GUARD_LIFTED(t, T, 3, 0) PM_GUARD_LIFTED(t, T, 4, 0) PM_GUARD_LIFTED(t, T, 0, 1)                       \
+  PM_GUARD_LIFTED(t, T, 1, 1) PM_GUARD_LIFTED(t, T, 2, 1) PM_GUARD_LIFTED(t, T, 3, 1)                       \
+  PM_GUARD_LIFTED(t, T, 4, 1)
 // The board's dot blocks (ModalBank::multi_dot: blocks of eight ports and one of the rest).
 #define PM_GUARD_DOT(t, T, B)                                                                    \
   extern "C" PM_NOINLINE void pm_guard_dot_##t##_b##B(PM_GUARD_ARGS_DOT(T)) {                     \
@@ -210,6 +270,8 @@ PM_GUARD_TYPE(d, double)
 PM_GUARD_TYPE(f, float)
 PM_GUARD_DOT_TYPE(d, double)
 PM_GUARD_DOT_TYPE(f, float)
+PM_GUARD_IDLE_TYPE(d, double)
+PM_GUARD_IDLE_TYPE(f, float)
 
 namespace {
 
@@ -293,8 +355,36 @@ namespace {
   PM_DOT_ENTRY(t, T, 1), PM_DOT_ENTRY(t, T, 2), PM_DOT_ENTRY(t, T, 3), PM_DOT_ENTRY(t, T, 4), \
       PM_DOT_ENTRY(t, T, 5), PM_DOT_ENTRY(t, T, 6), PM_DOT_ENTRY(t, T, 7), PM_DOT_ENTRY(t, T, 8)
 
-const Entry kEntries[] = {PM_ENTRIES(d, double),    PM_ENTRIES(f, float),      PM_BLK_ENTRIES(d, double),
-                          PM_BLK_ENTRIES(f, float), PM_DOT_ENTRIES(d, double), PM_DOT_ENTRIES(f, float)};
+// The idle passes: fused_idle with its minimum (it has the scalar tail), on both addressings;
+// lifted_idle, whose sums are chains in mode order (scalar by design: its benchmark guards it, and
+// its twins below its form), with no minimum.
+#define PM_IDLE_ENTRY(t, T, P, KD, A)                                                                       \
+  Entry{"pm_guard_idle_" #t "_p" #P "_k" #KD "_a" #A, PM_GUARD_FN(pm_guard_idle_##t##_p##P##_k##KD##_a##A), \
+        idle_ops(sizeof(T) == 4, P, KD, (A) != 0), -1},                                                     \
+      Entry{"pm_guard_idle_blk_" #t "_p" #P "_k" #KD "_a" #A,                                               \
+            PM_GUARD_FN(pm_guard_idle_blk_##t##_p##P##_k##KD##_a##A),                                       \
+            idle_ops(sizeof(T) == 4, P, KD, (A) != 0), -1}
+#define PM_LIFTED_ENTRY(t, T, P, A)                                                                        \
+  Entry{"pm_guard_lifted_" #t "_p" #P "_a" #A, PM_GUARD_FN(pm_guard_lifted_##t##_p##P##_a##A), 0, -1},     \
+      Entry{"pm_guard_lifted_blk_" #t "_p" #P "_a" #A, PM_GUARD_FN(pm_guard_lifted_blk_##t##_p##P##_a##A), \
+            0, -1}
+#define PM_IDLE_ENTRIES(t, T)                                                                   \
+  PM_IDLE_ENTRY(t, T, 1, 1, 0), PM_IDLE_ENTRY(t, T, 1, 2, 0), PM_IDLE_ENTRY(t, T, 1, 3, 0),     \
+      PM_IDLE_ENTRY(t, T, 1, 4, 0), PM_IDLE_ENTRY(t, T, 1, 0, 0), PM_IDLE_ENTRY(t, T, 2, 1, 0), \
+      PM_IDLE_ENTRY(t, T, 2, 2, 0), PM_IDLE_ENTRY(t, T, 2, 3, 0), PM_IDLE_ENTRY(t, T, 2, 4, 0), \
+      PM_IDLE_ENTRY(t, T, 2, 0, 0), PM_IDLE_ENTRY(t, T, 3, 1, 0), PM_IDLE_ENTRY(t, T, 3, 2, 0), \
+      PM_IDLE_ENTRY(t, T, 3, 3, 0), PM_IDLE_ENTRY(t, T, 3, 4, 0), PM_IDLE_ENTRY(t, T, 3, 0, 0), \
+      PM_IDLE_ENTRY(t, T, 4, 1, 0), PM_IDLE_ENTRY(t, T, 4, 2, 0), PM_IDLE_ENTRY(t, T, 4, 3, 0), \
+      PM_IDLE_ENTRY(t, T, 4, 4, 0), PM_IDLE_ENTRY(t, T, 4, 0, 0), PM_IDLE_ENTRY(t, T, 1, 2, 1), \
+      PM_IDLE_ENTRY(t, T, 2, 2, 1), PM_IDLE_ENTRY(t, T, 3, 2, 1), PM_IDLE_ENTRY(t, T, 4, 2, 1), \
+      PM_LIFTED_ENTRY(t, T, 0, 0), PM_LIFTED_ENTRY(t, T, 1, 0), PM_LIFTED_ENTRY(t, T, 2, 0),    \
+      PM_LIFTED_ENTRY(t, T, 3, 0), PM_LIFTED_ENTRY(t, T, 4, 0), PM_LIFTED_ENTRY(t, T, 0, 1),    \
+      PM_LIFTED_ENTRY(t, T, 1, 1), PM_LIFTED_ENTRY(t, T, 2, 1), PM_LIFTED_ENTRY(t, T, 3, 1),    \
+      PM_LIFTED_ENTRY(t, T, 4, 1)
+
+const Entry kEntries[] = {PM_ENTRIES(d, double),      PM_ENTRIES(f, float),      PM_BLK_ENTRIES(d, double),
+                          PM_BLK_ENTRIES(f, float),   PM_DOT_ENTRIES(d, double), PM_DOT_ENTRIES(f, float),
+                          PM_IDLE_ENTRIES(d, double), PM_IDLE_ENTRIES(f, float)};
 
 const char* arch() {
 #if defined(__aarch64__)
@@ -332,6 +422,21 @@ int main() {
     if (const std::size_t at = twin.find(kBlocked); at != std::string::npos) {
       twin.replace(at, std::strlen(kBlocked), "_bank_");
       std::printf("twin %s %s\n", e.symbol, twin.c_str());
+    }
+  }
+  // The idle passes on a layout string's blocks and on contiguous columns: the same instructions,
+  // their chunk loops differing only in where they load and store, their tails one loop on moved
+  // base pointers (substep_idle.hpp). fused_idle's twins as the kernels' above; lifted_idle's
+  // ("twin_scalar": its sums are chains, so its forms need not hold a vector instruction) the same
+  // floating-point instructions, vector or scalar, as its contiguous form.
+  for (const Entry& e : kEntries) {
+    std::string twin = e.symbol;
+    for (const char* kind : {"_idle_blk_", "_lifted_blk_"}) {
+      if (const std::size_t at = twin.find(kind); at != std::string::npos) {
+        const bool lifted = std::strcmp(kind, "_lifted_blk_") == 0;
+        twin.replace(at, std::strlen(kind), lifted ? "_lifted_" : "_idle_");
+        std::printf("%s %s %s\n", lifted ? "twin_scalar" : "twin", e.symbol, twin.c_str());
+      }
     }
   }
   return 0;
