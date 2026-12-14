@@ -39,7 +39,9 @@ digests of every test and every render scene, before and after it, in double and
         and counted apart, failures unless --zero-signs, which lets them pass (a Level-1 step of
         signed zeros, docs/PROGRESS.md, P5b: its values must stay every bit).
 
-scripts/level0/run.sh builds the trees and runs these for a base commit and the working tree.
+scripts/level0/run.sh builds the trees and runs these for a base commit and the working tree;
+scripts/level0/make_patch.py makes the digest patch (kernel_digest.patch) for the current call
+sites.
 """
 
 from __future__ import annotations

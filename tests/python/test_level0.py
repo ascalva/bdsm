@@ -11,19 +11,28 @@ here builds the hook: the records stand in for its output.
 
 P5b's question 7 (its blind spots): a test the working tree adds fails the comparison when it
 fails; two binaries that register the same test names (`test_simd` and `test_simd_avx2` on x86)
-keep a record each, `digests.py ctest` run on a stand-in for ctest.
+keep a record each, `digests.py ctest` run on a stand-in for ctest; and `make_patch.py`, the one
+generator of kernel_digest.patch, gives the committed patch's hooks on this tree.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "level0" / "digests.py"
+GENERATOR = REPO / "scripts" / "level0" / "make_patch.py"
+HOOKED = (
+    "core/include/pm/resonators/modal_bank.hpp",
+    "core/include/pm/resonators/string_layout.hpp",
+)
 
 
 def compare(tmp_path: Path, a: dict, b: dict, *extra: str) -> subprocess.CompletedProcess:
@@ -252,3 +261,61 @@ def test_one_test_name_in_two_binaries_of_one_file_name_is_refused(tmp_path: Pat
     assert r.returncode != 0, r.stdout
     assert "case" in r.stderr and "test_x" in r.stderr, r.stderr
     assert not out.exists()
+
+
+def generator(*args: str) -> subprocess.CompletedProcess:
+    cmd = [sys.executable, str(GENERATOR), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+
+needs_patch = pytest.mark.skipif(shutil.which("patch") is None, reason="no patch(1)")
+
+
+@needs_patch
+def test_the_committed_digest_patch_hooks_this_tree_as_the_generator_does() -> None:
+    # kernel_digest.patch is make_patch.py's: applied to this tree with no fuzz, as run.sh applies
+    # it, it gives the files the generator gives (each hook at its call site, the same
+    # kernel_digest.hpp). A change to a hooked call site fails here until the patch is
+    # regenerated (`scripts/level0/make_patch.py`), rather than hooking another line in a run.
+    r = generator("--check")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@needs_patch
+def test_the_generator_places_each_hook_once_or_stops(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    for rel in HOOKED:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, tree / rel)
+    one, two = tmp_path / "1.patch", tmp_path / "2.patch"
+    assert generator("--tree", str(tree), "--out", str(one)).returncode == 0
+    assert generator("--tree", str(tree), "--out", str(two)).returncode == 0
+    assert one.read_bytes() == two.read_bytes()  # no timestamps: a regeneration is the same file
+    assert generator("--check", "--tree", str(tree), "--patch", str(one)).returncode == 0
+    # A patch that applies but writes another hook is not the generator's.
+    other = tmp_path / "other.patch"
+    other.write_text(
+        one.read_text().replace("PM_KERNEL_DIGEST_FOLD(6,", "PM_KERNEL_DIGEST_FOLD(9,")
+    )
+    r = generator("--check", "--tree", str(tree), "--patch", str(other))
+    assert r.returncode == 1 and HOOKED[0] in r.stdout, r.stdout + r.stderr
+    bank = tree / HOOKED[0]
+    text = bank.read_text()
+    # A patch made before one of its context lines changed does not apply with no fuzz.
+    include = '#include "pm/resonators/mode_kernels.hpp"\n'
+    assert text.count(include) == 1
+    bank.write_text(text.replace(include, include[:-1] + "  // moved\n"))
+    r = generator("--check", "--tree", str(tree), "--patch", str(one))
+    assert r.returncode == 1 and "does not apply" in r.stdout, r.stdout + r.stderr
+    # A call site the generator cannot place exactly once stops it, naming the hook.
+    site = "    multi_dot(v_.data(), flow_end_.data());\n    return diss;\n"
+    assert text.count(site) == 1
+    for broken, times in (
+        (text.replace(site, site.replace("\n", "\n    (void)0;\n", 1)), 0),
+        (text + site, 2),
+    ):
+        bank.write_text(broken)
+        r = generator("--tree", str(tree), "--out", str(tmp_path / "3.patch"))
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert f"site 6: found {times} times, not once" in r.stderr, r.stderr
+        assert not (tmp_path / "3.patch").exists()
