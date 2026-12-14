@@ -46,6 +46,8 @@ ARM_FP = {
     "fcvt",
     "fcvtl",
     "fcvtl2",
+    "fcvtn",
+    "fcvtn2",
 }
 # x86: packed (pd, ps) or scalar (sd, ss) arithmetic, AT&T or Intel syntax alike
 X86_FP = re.compile(

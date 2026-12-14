@@ -126,8 +126,11 @@ int first_difference(N n, R r) {
 /// Counts the operations whose native result differs from the reference's, per operation.
 struct OpTally {
   long checked = 0;
-  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, bit_clear = 0, abs = 0, widen = 0, tree = 0, memory = 0;
-  long total() const { return add + sub + mul + neg + fmadd + bit_clear + abs + widen + tree + memory; }
+  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, bit_clear = 0, abs = 0, widen = 0, narrow = 0, tree = 0,
+       memory = 0;
+  long total() const {
+    return add + sub + mul + neg + fmadd + bit_clear + abs + widen + narrow + tree + memory;
+  }
 };
 
 /// The reference tree over n lanes (n a power of two), written out as a recursion here.
@@ -191,6 +194,22 @@ OpTally check_ops(std::uint64_t seed, int count) {
       if (first_difference(simd::widen_lo(na), simd::widen_lo(ra)) >= 0) ++t.widen;
       if (first_difference(simd::widen_hi(na), simd::widen_hi(ra)) >= 0) ++t.widen;
     }
+    if constexpr (std::is_same_v<T, double> && simd::kNative<float, 2 * W>) {
+      // narrow rounds two vectors' doubles to float: on the random values (rounded, overflowing
+      // to infinity, underflowing to float subnormals or flushed, NaN), on values a float holds
+      // (narrow then widen gives them back), and on values in float's subnormal range
+      if (first_difference(simd::narrow(na, nb), simd::narrow(ra, rb)) >= 0) ++t.narrow;
+      T f[W], s[W];
+      for (int i = 0; i < W; ++i) {
+        f[i] = static_cast<T>(static_cast<float>(a[i]));
+        s[i] = std::ldexp(b[i] - std::trunc(b[i]), -126 - (it + 7 * i) % 30);
+      }
+      const N nf = N::load(f), ns = N::load(s);
+      const R rf = R::load(f), rs = R::load(s);
+      if (first_difference(simd::narrow(nf, ns), simd::narrow(rf, rs)) >= 0) ++t.narrow;
+      if (first_difference(simd::narrow(ns, nf), simd::narrow(rs, rf)) >= 0) ++t.narrow;
+      if (first_difference(simd::widen_lo(simd::narrow(nf, nf)), nf) >= 0) ++t.narrow;
+    }
     check_tree<T, W, 1>(gen, t);
     check_tree<T, W, 2>(gen, t);
     check_tree<T, W, 4>(gen, t);
@@ -241,8 +260,8 @@ void check_type(bool ftz) {
     const OpTally t = check_ops<T, W>(ftz ? 2024 : 1203, 20000);
     INFO("argument sets " << t.checked << "; differences: add " << t.add << ", sub " << t.sub << ", mul "
                           << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", bit_clear "
-                          << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen << ", tree " << t.tree
-                          << ", load/store " << t.memory);
+                          << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen << ", narrow "
+                          << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
     CHECK(t.checked == 20000);
     CHECK(t.total() == 0);
     if (!ftz) check_fmadd_rule<T, W>();
