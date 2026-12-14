@@ -73,7 +73,9 @@ merged into `milestone/m3` as 190be64 (PR #4; its entry below). P5b, the rest of
 (the block layout with its strided per-string accessors, four-slot padding, the negated columns, the
 board's eight-port dot blocks), merged as b3aa86e (PR #5; its entry below), after your
 decisions of 2026-12-13 (its Level-1 step of signed zeros approved) and your approval of
-ADR-0003's wording on 2026-12-14. A6 took the dampers'
+ADR-0003's wording on 2026-12-14. P5b's follow-up (`m3/p5-idle`, its entry below) brings the A6
+idle path on layout strings back below P5a's time at Level 0, with explicit kernels; its
+verification's round 1 found no defect in the code: back for review. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -310,6 +312,228 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — on `m3/p5-idle`, back for review
+
+Branch `m3/p5-idle` from `milestone/m3` at 947a227: 0f8f2a4 (`simd::narrow`), 07e8125 (the
+kernels), bf4159c (`lifted_idle`'s map on the layer, after the local CI's rtsan job); the commits'
+messages have the details (their "nothing else moved" is corrected under Benchmarks below). P5b
+left one regression ("Decision 3 on this branch" in its entry): the A6 group's idle host step on
+layout strings, `BM_SubstepIdleLayout/1/x`, x1.04 with the dampers lifted and x1.14 resting against
+P5a (e1d1bd1). Only the tests build layout strings in A6 groups today; A5's piano builder may.
+Evidence in `artifacts/m3/p5-idle/` (`notes.md`, `asm/`, `profile/`, `level0/`, `bench/`, `logs/`,
+`tools/`; the verification's round 1 in `verify-r1/`).
+
+**Why** (Apple clang 21 -O3; -O2 the same counts):
+- `fused_idle`, the engaged dashpot's pass, was scalar code written for the vectorizer. In both
+  addressings its four-lane loop compiled to a two-iteration loop at two lanes whose partial sums
+  were stored and reloaded every chunk. On blocked columns the chunk loop also computed its offset
+  and reloaded spilled pointers (175 instructions per four modes against 160), and the tail stayed
+  scalar where the contiguous one was vectorized: 26 vector floating-point instructions against 49
+  in `fused_idle_row<double, 3, 2>` (builder 2 counted 22 and 43), 37 against 71 in float.
+- The lifted commit's loop (`with_modes`) read each weight of a layout string through its
+  `ModeColumn` (the column's fields and address per mode and port), and in both forms accumulated
+  the port sums in memory.
+- Sampled (`sample`), the shares of the step stayed e1d1bd1's (resting: the pass 59%, the flows
+  21%; lifted: the commit's loop 61.5% against 58.8%), of a step 14% and 4% longer.
+
+**What**:
+- `simd::narrow` (0f8f2a4): two vectors' double lanes rounded to float, `widen_lo` and `widen_hi`'s
+  inverse, on NEON, x86 (SSE2, AVX2) and the reference, so that a kernel in double stores the
+  float configuration's states through the layer.
+- `core/include/pm/junctions/substep_idle.hpp`, the idle commit's passes, out of
+  `cluster_substep.hpp`. `fused_idle` is written with the SIMD layer: a chunk's four lanes are two
+  vectors of two doubles, the partial sums stay in registers, the efforts' loops are unrolled where
+  K is known (K <= 4; GCC 16 had kept three or four as a loop); each lane makes the scalar code's
+  operations in its order, T's rounding through `simd::narrow`, the lanes combined by
+  `simd::reduce_tree`, and the tail is one scalar loop on base pointers moved to its chunk, the same
+  in both addressings. Its chunk loop: 98 instructions on contiguous columns and 109 on blocks,
+  from 160 and 175. `lifted_idle` (bf4159c): the same map on the layer, with the products its sums
+  take, and the sums as scalar chains in mode order taken lane by lane (their order is the per-mode
+  path's); the chunk's offset found once, the sums in registers, out of line per port count.
+  07e8125 had left its map to the vectorizer, which LLVM 23 vectorized one way on contiguous
+  columns and another on blocks in one float form (the rtsan job's `simd_guard`: 14 vector and 74
+  scalar instructions against 34 and 48). `substep_idle_commit` calls both with `kernels::Contig`
+  on an arena bank and with a layout string's `ModeOffsets`.
+- Tried and dropped: the block size at compile time for the blocked forms (the chunk loop grew to
+  132 instructions, no gain).
+
+**Level 0** (ADR-0003 2.1, a NaN compared as a NaN, no `LEVEL0_ZERO_SIGNS`; `scripts/level0/run.sh
+947a227` from this branch, the code tree bf4159c's; `level0/<run>/`; 07e8125's tree gave the same,
+`level0/07e8125-*`):
+
+| Build | Result |
+| --- | --- |
+| Apple clang 21 -O2 (RelWithDebInfo), with the renders | 475 tests in common identical in every bit in double and in float: 0 differ in value, 0 in NaN bits alone, 0 in zero signs alone, every test passing in both trees; 765 844 828 kernel passes hashed in double and 756 932 198 in float in each tree; the base against itself identical; the 3 new cases added and passing; the 17 render records identical in every bit |
+| Apple clang 21 -O3 (Release) | the same: 475 identical in every bit in double and in float, the same pass counts |
+| LLVM clang 23.1.7 -O2 | the same: 475 identical in every bit in double and in float, the same pass counts |
+
+A first run (`level0/first-*`) differed in one record alone, in every build: `simd_guard`'s, which
+gained the digest hook's empty record ("0 passes") because `substep_idle.hpp` then included
+`substep.hpp` and with it the hooked `modal_bank.hpp`. The header now keeps its own limits
+(`cluster_substep.hpp` checks them against `SubstepString`'s) and includes only the kernels'
+headers; the release build's idle passes, commit and relation were instruction for instruction
+what they had been (64 functions, double and float), so the 5-round benchmarks below stand.
+
+**Tests**:
+- `test_substep_idle` (new; 3 cases, 154 028 assertions): (1) the passes on blocks laid out as
+  StringLayout's (4 and 8 modes per block, the layout's stride and an odd one) against contiguous
+  columns, against a frozen copy of 947a227's code (`legacy_substep_idle.hpp`) on both
+  addressings, and against their reference-type instantiations, bit for bit: P = 1-4
+  (`fused_idle`) and 0-4 (`lifted_idle`), N = 0-25 (every N mod 8), K = 1-4 and 6, audited or not,
+  from random, signed-zero, subnormal and non-finite values, IEEE and flush-to-zero, double and
+  float: 149 760 cases, 0 differ, no block element outside the modes' q and v written; (2) two zero
+  states by hand; (3) A6 groups of StringLayout segments against arena strings in the cluster,
+  every state, flow and audit each host step: interior ports 0-3 (8-mode blocks for 0 and 1, 4-mode
+  for 2 and 3), N = 1-24, engaged and lifted, K = 2 and 5, from random, all-zero (either sign) and
+  all-subnormal states, IEEE and flush-to-zero, double and float: 4 032 configurations, 96 768
+  steps, 0 differ, every step idle.
+- `test_simd`: `narrow` against the reference on every native double type, IEEE and flush-to-zero.
+- `simd_guard`: 384 checks (200 before), 0 failed, under Apple clang 21, GCC 16 and LLVM 23 (the
+  rtsan build): `fused_idle` at P = 1-4, K = 1-4 and run-time K, K = 2 audited, contiguous and
+  blocked (twins), with its minimum vector instructions per chunk; `lifted_idle` at P = 0-4,
+  audited or not, with its minimum on both forms and no twin (its chains are scalar code, which
+  the compiler may vectorize in part, alike or not in its two forms). The checker counts NEON's
+  narrowing conversions as it counts the widening ones.
+- Mutants, each build forced (make compares whole seconds here): 19 of the kernels each fail
+  `test_substep_idle`, 5 at the cluster's call sites and chunk offsets its cluster case
+  (`tools/mutants.py`, `mutants_cluster.py`).
+- ctest (dev) 480/480 and pytest 556 passed, 2 skipped, before each commit (0f8f2a4's on a tree
+  with 07e8125's changes too); clang -fsyntax-only -Werror for x86-64 (SSE2, AVX2 + FMA), the
+  scalar backend and float; `test_substep_idle` and `test_simd` pass on the scalar backend.
+
+**Verification** (the policy of 2026-12-08: adversarial checks of the numerics on used paths, at
+most three rounds, another only for a defect in the code). The builder's own checks came first: the
+frozen-copy comparisons, the cluster case, the mutants, Level 0 in three builds, and a reading of
+every lane's operations against the frozen copy (operand order, a negation folded into FMLS or
+VFNMADD, the rounding through `narrow`, the tree). No defect in a value; two findings in the code,
+each fixed and checked again: the first Level-0 run's record (above: a header's includes), and the
+first local CI's rtsan job, whose `simd_guard` found 07e8125's `lifted_idle` compiled one way on
+contiguous columns and another on blocks by LLVM 23 (its map left to the vectorizer; bf4159c puts
+it on the layer). Round 1, an independent verifier at 83c315a (bf4159c's code; `verify-r1/`),
+found no defect in the code:
+- Level 0 by its own harness (`verify-r1/l0h/`): A6 groups of StringLayout strings and of arena
+  strings with 1-4 bank ports (no interior port; the hammer, the damper, or both; the two and a
+  pickup), four interior ports on arena strings, K = 1-6 and 16, 1-35 modes per string and the
+  physical counts of the 43, 60, 84 and 89 keys, the dampers resting and lifted with their
+  transitions, restrikes, from signed-zero, subnormal, moderate, ringing and non-finite states,
+  audited and plain steps, 600 host steps each; per configuration a digest of every bit of every
+  mode's q and v, every port's flows, each bank's energy, every group string's step record, the
+  contacts, the audit and the host energy at every host step (a NaN hashed as one value). Built
+  from 947a227 and from this branch with Apple clang 21 -O2 and -O3, LLVM clang 23 -O2 and GCC 16
+  -O2, and run in double and float with IEEE subnormals, with flush-to-zero, and with
+  flush-to-zero set after subnormal states were stored: 24 combinations of 9 260 configurations
+  each, 0 differ. Its first version (8 360 configurations) caught each of five mutants of the
+  kernels (another reduction tree, the lifted energy chain reordered, the jump unfused, a partial
+  sum started at -0, the lifted tail's offset contiguous on blocks): 37 to 7 960 configurations
+  differ.
+- The asan job (LLVM 23, ASan + UBSan, Debug): 477/477, no report. The dev preset's ctest 480/480;
+  pytest 556 passed, 2 skipped.
+- `simd_guard` 384/384 under Apple clang 21 -O2 (dev) and -O3 (release), LLVM clang 23 -O2 and GCC
+  16 -O2 (`test_simd` and `test_substep_idle` passing in the last three), and sensitive to a
+  scalarized kernel: `fused_idle` and `lifted_idle` instantiated on the reference type fail 21
+  checks, 184 with auto-vectorization off, where the kernels as committed pass all 384.
+- The benchmarks reproduced, and the whole suite measured at the final code (below).
+- Its write-up findings, fixed together afterwards: the benchmarks' "nothing else moved", which
+  rested on 103 rows measured at 07e8125 (below); a comment in `test_substep_contract.cpp` that still
+  placed `fused_idle` in `cluster_substep.hpp`; and this paragraph, which said no separate verifier
+  had run.
+
+**Benchmarks** (release, Apple clang 21; minima, and the per-round ratio's median [range]; load
+from other work on the machine too). Which code each row was measured at: the builder measured 25
+idle rows at bf4159c's code (the table and the first two items below) and 103 rows of 13 families at
+07e8125's (the third); the verification's round 1 measured the whole suite at the final code (the
+fourth). The idle rows of the final code: 6 interleaved rounds of eight builds, 947a227, e1d1bd1
+with `BM_SubstepIdleLayout` applied, 07e8125 and bf4159c, each in double and float, load 2.7-4.0
+(`bench/focus3-table.txt`):
+
+| Benchmark (µs per block) | 947a227 | e1d1bd1 | After | After / 947a227 | After / e1d1bd1 |
+| --- | --- | --- | --- | --- | --- |
+| `BM_SubstepIdleLayout/1/0`, layout, lifted | 86.58 | 83.08 | 63.85 | x0.732 [0.703-0.746] | x0.765 [0.751-0.802] |
+| `BM_SubstepIdleLayout/1/1`, layout, resting | 52.96 | 46.55 | 39.19 | x0.746 [0.715-0.767] | x0.837 [0.820-0.874] |
+| the same two, float | 86.14, 54.35 | 83.16, 48.37 | 67.23, 43.49 | x0.784, x0.799 | x0.806, x0.895 |
+| `/0/0` and `/0/1`, arena, lifted and resting | 83.16, 47.40 | 83.45, 46.94 | 62.14, 35.22 | x0.750, x0.743 | x0.750, x0.756 |
+| the same two, float | 83.40, 48.52 | 83.43, 47.54 | 65.46, 39.06 | x0.789, x0.808 | x0.786, x0.821 |
+
+- The damped sub-stepped keys (arena strings) against 947a227: idle, dampers resting
+  (`DampedSubsteppedKey/note/K/0`) x0.768-0.908, float x0.805-0.973; lifted (`/1`) x0.746-0.860,
+  float x0.776-0.874; the undamped C7 key's idle block (`SubsteppedKey/K/0`) x0.950-0.971, float
+  x0.919-0.925.
+- bf4159c against 07e8125: double level (the lifted rows x0.985-1.010); float x1.045-1.061 on the
+  43 and 60 keys' lifted blocks and `BM_SubstepIdleLayout/x/0`, level on the others (question 4).
+- At 07e8125's code only, against 947a227 and e1d1bd1 (5 interleaved rounds of six builds, 103
+  rows of 13 families, load 2.8-5.9; `bench/table.txt`): the strike windows
+  (`DampedSubsteppedKey/.../2`) x0.959-0.996; the lift and engaged commits (`/3`, `/4`), which run
+  no changed function, x0.972-1.025, and x0.976-1.016 in a focused A/B of 10 rounds
+  (`bench/focus-table.txt`), every range across 1; `ModalBank` x0.978-1.014, the layout runs
+  x0.989-0.998, `StringKey` x0.972-1.005, `DamperStrings` x0.969-0.994, `DamperTypical/0` x0.981
+  and `/2` x0.977, the pedal, the release, `StrikeMove` and `JunctionPrepare` x0.961-0.998; float
+  rows at x1.014-1.026 in code this branch does not change are level in a focused A/B of 8 rounds
+  (x0.996-1.012, `bench/focus2-table.txt`). The "nothing else moved" this entry first gave here,
+  and the commit messages' (07e8125's and 83c315a's, left as they are), rested on these rows alone:
+  `BM_TopChordFF`, whose sub-stepped top keys are undamped and run `lifted_idle` (the pass bf4159c
+  rewrote), and the other families (`BridgeKey`, `EngineStub`, `JunctionCluster`, `HostUpdate*`,
+  `HostKernel*`, `PianoScaleTwoAxis*`, `Board*`, `Case*`, `FdnTail` and others) were not measured.
+  The next item replaces that claim.
+- The whole suite at the final code (the verification's round 1: 83c315a's tree, which is
+  bf4159c's code, against 947a227, double and float, each round's best of 2 or 3 repetitions;
+  `verify-r1/bench/`):
+  - `BM_SubstepIdleLayout` again (`A`, 7 rounds of six builds with e1d1bd1's, load 4.0-4.8):
+    layout lifted x0.740 of 947a227 and x0.771 of e1d1bd1, resting x0.748 and x0.834; float x0.777
+    and x0.807, x0.801 and x0.897; the arena rows x0.744-0.748, float x0.787-0.796, of 947a227.
+  - The sub-stepped families (`B`: `DampedSubsteppedKey` and `SubsteppedKey`, 72 rows, 5 rounds,
+    load 2.5-4.3), sub-stepped (K >= 1): the damped keys' idle blocks x0.732-0.919, float
+    x0.771-0.970; the C7 key's (`SubsteppedKey/K/0`) x0.934-0.959, float x0.921-0.949; the strike
+    windows (`/2`, and the C7 key's `SubsteppedKey/K/1`) x0.965-1.021, float x0.960-1.021; the lift
+    and engaged commits (`/3`, `/4`) x0.971-1.021, float x0.983-1.036; at the host rate (K = 0),
+    every mode, x0.966-1.026, float x0.978-1.033. Three rows had all five rounds above 1
+    (`DampedSubsteppedKey/43/0/0` and `/43/4/4` in double, `/60/0/4` in float); in an 8-round A/B
+    run with this correction (`F`, each in both types, load 4.3-5.2) they are level: medians
+    x0.997-1.004, the three x0.999-1.003, every range across 1.
+  - Every other row (`C`: the 139 rows outside the idle and sub-stepped families, 4 rounds, load
+    2.5-3.8): medians x0.967-1.036 in double and x0.969-1.038 in float, the median of medians
+    x0.999 and x1.001; `BM_TopChordFF` x0.988-1.017 and x0.993-1.008. Twelve rows had all four
+    rounds above 1 (five in double, seven in float). In 8-round A/Bs they are level, every range
+    across 1: eight of them in the round's `D` (with four more of the highest medians, its twelve
+    rows in both types: medians x0.986-1.020, the eight x0.996-1.008; load 2.5-3.3), and the four
+    `D` left out in `E`, run with this correction (`HostKernelWoodbury/32/32` in double;
+    `PianoScaleCluster/230/48`, `JunctionCluster32Proxy/0/300/48` and `PedalLiftCompat/0` in float;
+    each in both types: medians x0.996-1.000, the four x0.996-0.999; load 4.0-5.2).
+
+**Local CI** (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint release`, at bf4159c, each job
+in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed every job but rtsan
+(`ci-first/`: the `simd_guard` finding above).
+
+| Job | Result |
+| --- | --- |
+| asan (LLVM 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 477/477 in 1 054 s, no sanitizer report |
+| rtsan (LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 478/478, 0 warnings; `simd_guard` 384/384 |
+| tsan (LLVM 23, the tsan label) | pass: 11/11 in 536 s |
+| float (the float preset, PM_FLOAT) | pass: ctest 478/478; `simd_guard` 384/384 |
+| gcc (GCC 16, -Werror) | pass: ctest 480/480, 0 warnings; `simd_guard` 384/384 |
+| lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings, P5b's set (the five of the moved idle code now in `substep_idle.hpp`) |
+| release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 480/480, 0 warnings; `simd_guard` 384/384 |
+| not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit; the reference renders in the Level-0 run), bench (the measurements above), embedded-m7, fuzz-full, plugins, plugins-rtsan |
+
+**GitHub CI** (PR #7, 2026-12-14): `python-float` failed in `apt-get update` on the runner image's packages.microsoft.com source (403, "no longer signed"), as `embedded-m7` had on PR #3 and #6. Every `apt-get update` in `.github/workflows/ci.yml` now deletes that source first; nothing here installs from it.
+
+**Questions**
+1. ADR-0003 6.2 lists the layer's operations ("load, store, broadcast, add, sub, mul, neg, fmadd,
+   widen, bit-clear and a fixed reduction tree"); `narrow` is new. Proposed: add it to the list.
+   **Decided 2026-12-14** (your answer: "yes"): added to 6.2's list.
+2. On layout strings the resting step still takes x1.11 of the arena's (39.19 against 35.22 µs;
+   947a227: 52.96 against 47.40, x1.12): the blocked chunk loop (109 instructions against 98) and
+   the blocks' other columns in the cache. Both are well below P5a. Left.
+3. Not done, a possible next step: the lifted idle relation (`substep_idle_relation`) runs a second
+   chain over the modes each step (fa . v + fb . q, about a quarter of the lifted step); the idle
+   commit could form it as the engaged path does (`xnext`), the same operations in the same order.
+   It changes A6's cached sums and their invalidation, which eight verification rounds covered.
+4. In float, `lifted_idle`'s chains: the compiler's SLP vectorizer packs the energy chain with a
+   port chain into one vector (an insert and an extract on the loop-carried chain each chunk), x1.05
+   on the bigger keys' lifted blocks against 07e8125, where the map was the vectorizer's. Making
+   the chains explicit vectors (the two energy chains as a pair, the port chains across ports) would
+   fix it; it needs lane zips in the layer. Proposed: a later step, with the layer's operations of
+   question 1.
 
 ### P5b: the block layout, its strided accessors, four-slot padding, the negated columns, the board's eight-port dot blocks (ADR-0003 P5, 6.3) — merged as b3aa86e (PR #5)
 

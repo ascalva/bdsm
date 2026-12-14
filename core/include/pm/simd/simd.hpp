@@ -19,13 +19,15 @@
 //     have L lanes uses chunk_width<T, L>() = min(kWidth<T>, L) lanes per vector.
 //
 // Operations, lane by lane unless said otherwise: V::load, V::broadcast, V::zero, store, add,
-// sub, mul, neg, fmadd, bit_clear, abs, widen_lo and widen_hi (float lanes to double), and
-// reduce_tree: the fixed pairwise tree over the lanes of J vectors, in lane order, so eight lanes
-// sum as ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7)) on every backend.
+// sub, mul, neg, fmadd, bit_clear, abs, widen_lo and widen_hi (float lanes to double), narrow
+// (two vectors' double lanes to float, widen's inverse), and reduce_tree: the fixed pairwise tree
+// over the lanes of J vectors, in lane order, so eight lanes sum as ((x0 + x1) + (x2 + x3)) +
+// ((x4 + x5) + (x6 + x7)) on every backend.
 //
 // Bits. A native operation is the IEEE operation of its reference lane: add, sub, mul and the
 // fused multiply-add round once to nearest, neg flips the sign bit (as unary minus does),
-// bit_clear and abs act on the bits, and widening is exact. So every lane of a native result
+// bit_clear and abs act on the bits, widening is exact, and narrowing is the IEEE conversion
+// (rounded to nearest, as static_cast<float> rounds a double). So every lane of a native result
 // equals the reference's, signed zeros included, with IEEE subnormals and under flush-to-zero
 // alike (arm64's FPCR.FZ and x86's FTZ and DAZ act on vector and scalar instructions the same
 // way), and reduce_tree makes exactly the reference tree's additions. A NaN's bits are the
@@ -236,6 +238,17 @@ PM_ALWAYS_INLINE ref<double, W / 2> widen_hi(ref<float, W> a) noexcept PM_NONBLO
   for (int i = 0; i < W / 2; ++i) r.lane[i] = static_cast<double>(a.lane[W / 2 + i]);
   return r;
 }
+/// a's and b's double lanes rounded to float, a's in the lower half: widen_lo and widen_hi's
+/// inverse on values a float holds.
+template <int W>
+PM_ALWAYS_INLINE ref<float, 2 * W> narrow(ref<double, W> a, ref<double, W> b) noexcept PM_NONBLOCKING {
+  ref<float, 2 * W> r;
+  for (int i = 0; i < W; ++i) {
+    r.lane[i] = static_cast<float>(a.lane[i]);
+    r.lane[W + i] = static_cast<float>(b.lane[i]);
+  }
+  return r;
+}
 
 namespace detail {
 /// a * b + c with one rounding, lane by lane (std::fma): the reference's fused instruction. Each
@@ -288,6 +301,9 @@ PM_ALWAYS_INLINE f32x4 bit_clear(f32x4 a, f32x4 m) noexcept PM_NONBLOCKING {
 }
 PM_ALWAYS_INLINE f64x2 widen_lo(f32x4 a) noexcept PM_NONBLOCKING { return {vcvt_f64_f32(vget_low_f32(a.v))}; }
 PM_ALWAYS_INLINE f64x2 widen_hi(f32x4 a) noexcept PM_NONBLOCKING { return {vcvt_high_f64_f32(a.v)}; }
+PM_ALWAYS_INLINE f32x4 narrow(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING {
+  return {vcvt_high_f32_f64(vcvt_f32_f64(a.v), b.v)};
+}
 
 namespace detail {
 // The fused multiply-add instruction: c + a * b, one rounding.
@@ -358,6 +374,10 @@ PM_ALWAYS_INLINE f32x4 bit_clear(f32x4 a, f32x4 m) noexcept PM_NONBLOCKING {
 PM_ALWAYS_INLINE f64x2 widen_lo(f32x4 a) noexcept PM_NONBLOCKING { return {_mm_cvtps_pd(a.v)}; }
 PM_ALWAYS_INLINE f64x2 widen_hi(f32x4 a) noexcept PM_NONBLOCKING {
   return {_mm_cvtps_pd(_mm_movehl_ps(a.v, a.v))};
+}
+// _mm_cvtpd_ps rounds two doubles into the lower two lanes (the upper two zero).
+PM_ALWAYS_INLINE f32x4 narrow(f64x2 a, f64x2 b) noexcept PM_NONBLOCKING {
+  return {_mm_movelh_ps(_mm_cvtpd_ps(a.v), _mm_cvtpd_ps(b.v))};
 }
 
 namespace detail {
@@ -468,6 +488,9 @@ PM_ALWAYS_INLINE f64x4 widen_lo(f32x8 a) noexcept PM_NONBLOCKING {
 }
 PM_ALWAYS_INLINE f64x4 widen_hi(f32x8 a) noexcept PM_NONBLOCKING {
   return {_mm256_cvtps_pd(_mm256_extractf128_ps(a.v, 1))};
+}
+PM_ALWAYS_INLINE f32x8 narrow(f64x4 a, f64x4 b) noexcept PM_NONBLOCKING {
+  return {_mm256_insertf128_ps(_mm256_castps128_ps256(_mm256_cvtpd_ps(a.v)), _mm256_cvtpd_ps(b.v), 1)};
 }
 
 namespace detail {
