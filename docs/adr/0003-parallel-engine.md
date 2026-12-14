@@ -2018,7 +2018,8 @@ Shape:
 
 - Fixed-width types: scalar (the reference and the Cortex-M7), NEON `f32x4`/`f64x2`, AVX2
   `f32x8`/`f64x4`. About 15 operations: load, store, broadcast, add, sub, mul, neg, fmadd,
-  widen, bit-clear and a fixed reduction tree.
+  widen, narrow (widen's inverse, added 2026-12-14 with your OK), bit-clear and a fixed
+  reduction tree.
 - Its `fmadd` is `pm::fmadd`'s rule exactly, derived from one definition: fused if and only
   if `kFastFma<T>`.
 - The backend is chosen at compile time, one instruction-set level per build (2.5).
