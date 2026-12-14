@@ -839,6 +839,11 @@ the first time, so nothing needed fixing)
     instance; the probe records each window's block.
   - Checked locally: an in-process thread making a system call every 37 ms is not judged, and a
     call planted at block 7 of every instance fails.
+  - The probe's own controls got the same rule after GitHub's Apple silicon runner counted two
+    calls for one planted `sched_yield` (2026-12-14). On macOS, a planted call or fault is judged
+    by its own window, not by the total. The empty-regions control runs up to three times and fails
+    only on a window with a call or fault in every run. Linux's exact per-thread checks are
+    unchanged.
 
 **The verification of 2026-12-12** (at dd2816f; `artifacts/m3/p5b/verify-p5b-r1/`, its README: its
 own harness, independent of `scripts/level0`, built unchanged against e1d1bd1 and dd2816f, hashing
