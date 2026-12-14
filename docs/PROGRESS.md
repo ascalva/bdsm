@@ -520,6 +520,7 @@ in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed 
 **Questions**
 1. ADR-0003 6.2 lists the layer's operations ("load, store, broadcast, add, sub, mul, neg, fmadd,
    widen, bit-clear and a fixed reduction tree"); `narrow` is new. Proposed: add it to the list.
+   **Decided 2026-12-14** (your answer: "yes"): added to 6.2's list.
 2. On layout strings the resting step still takes x1.11 of the arena's (39.19 against 35.22 µs;
    947a227: 52.96 against 47.40, x1.12): the blocked chunk loop (109 instructions against 98) and
    the blocks' other columns in the cache. Both are well below P5a. Left.
