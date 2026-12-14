@@ -10,7 +10,11 @@ digests of every test and every render scene, before and after it, in double and
         pass wrote, kernel_digest.hpp: "<passes> <sum> <raw sum> <zero sum>", the sum with every
         NaN as one value, the raw sum with every bit, the zero sum with every NaN as one value and
         every zero as +0). Tests labelled fuzz-full are left out, as the presets do. Records each
-        test's exit status and digest.
+        test's exit status and digest under its name; a name that more than one binary registers
+        (test_simd and test_simd_avx2 on x86: the same sources at two levels) is recorded as
+        "<name> [<binary>]" for each, so no record replaces another, and two tests that would
+        still share a key (one name from two binaries of one file name) stop the run with no file
+        written.
 
     digests.py render --out FILE.json [--scenes DIR] [--midi FILE ...] [--fs HZ]
         Render every reference scene of DIR (default: the repository's scenes/) with the pmcore
@@ -23,8 +27,10 @@ digests of every test and every render scene, before and after it, in double and
         Compare two such files key by key: exit 0 when both hold the same keys and every key has
         the same record, 1 otherwise, a NaN compared as a NaN. A key in one file only is listed
         and fails: a test or scene that disappeared would otherwise pass. --allow-added lets the
-        keys of B alone pass, still listed (the tests a working tree adds, when A is its base);
-        a key of A alone fails always. A test whose digests differ in the raw sum alone differs
+        keys of B alone pass, still listed (the tests a working tree adds, when A is its base),
+        unless their record shows a failure: a test's exit status other than 0 (a skip too: the
+        test did not run) or a scene's error, which fails as in a common key; a key of A alone
+        fails always. A test whose digests differ in the raw sum alone differs
         in NaN bits only (a NaN's sign or payload, which no source form pins: simd.hpp's
         "Bits"): such tests are listed and counted apart, and fail only with --nan-bits, which
         holds every bit (ADR-0003 2.1's letter; docs/PROGRESS.md, P5a, question 2). A test whose
@@ -39,6 +45,7 @@ scripts/level0/run.sh builds the trees and runs these for a base commit and the 
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
 import hashlib
 import json
@@ -52,6 +59,22 @@ from pathlib import Path
 
 def _properties(test: dict) -> dict:
     return {p["name"]: p["value"] for p in test.get("properties", [])}
+
+
+def _keys(tests: list[tuple[str, list[str], dict]]) -> list[str] | None:
+    """Each test's record key: its name, or "<name> [<binary>]" (the file name of its command's
+    program) for a name that more than one test registers. None, with each clash on stderr, if
+    two keys are still one."""
+    names = collections.Counter(name for name, _, _ in tests)
+    keys = [n if names[n] == 1 else f"{n} [{Path(cmd[0]).name}]" for n, cmd, _ in tests]
+    clashes = sorted(k for k, count in collections.Counter(keys).items() if count > 1)
+    for k in clashes:
+        print(
+            f"digests.py: more than one test would be recorded as {k!r} (one test name from"
+            " binaries of one file name): no record written",
+            file=sys.stderr,
+        )
+    return None if clashes else keys
 
 
 def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) -> int:
@@ -72,10 +95,13 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
         if not t.get("command"):
             continue
         tests.append((t["name"], t["command"], props))
+    keys = _keys(tests)
+    if keys is None:
+        return 1
     results: dict[str, dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
 
-        def run_one(index: int, name: str, command: list[str], props: dict) -> tuple[str, dict]:
+        def run_one(index: int, key: str, command: list[str], props: dict) -> tuple[str, dict]:
             env = dict(os.environ)
             for kv in props.get("ENVIRONMENT", []):
                 k, _, v = kv.partition("=")
@@ -92,17 +118,21 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
                 check=False,
             )
             digest = digest_file.read_text().strip() if digest_file.exists() else None
-            return name, {
+            return key, {
                 "rc": proc.returncode,
                 "digest": digest,
                 "seconds": round(time.monotonic() - start, 2),
             }
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = [pool.submit(run_one, i, *t) for i, t in enumerate(tests)]
+            futures = [
+                pool.submit(run_one, i, keys[i], cmd, props)
+                for i, (_, cmd, props) in enumerate(tests)
+            ]
             for f in concurrent.futures.as_completed(futures):
-                name, rec = f.result()
-                results[name] = rec
+                key, rec = f.result()
+                assert key not in results, key  # _keys made them unique
+                results[key] = rec
     out.write_text(json.dumps(dict(sorted(results.items())), indent=1) + "\n")
     failed = sum(1 for r in results.values() if r["rc"] != 0)
     hooked = sum(1 for r in results.values() if r["digest"] and not r["digest"].startswith("0 "))
@@ -179,6 +209,15 @@ def _record(r: dict) -> tuple[dict, str | None, dict | None]:
     return rec, None, ({**rec, **values} if values else None)
 
 
+def _failure(r: dict) -> str | None:
+    """What a record shows failing: a test's exit status other than 0 (a skip too: the test did
+    not run) or the error a scene raised; None if nothing."""
+    if "error" in r:
+        return str(r["error"])
+    rc = r.get("rc", 0)
+    return None if rc == 0 else f"exit status {rc}"
+
+
 def compare(
     a_path: Path,
     b_path: Path,
@@ -209,9 +248,17 @@ def compare(
     only_b = sorted(set(b) - set(a))
     for k in only_a:
         print(f"only in {a_path.name}: {k}")
+    failing_added: list[str] = []
     for k in only_b:
-        print(f"only in {b_path.name}: {k}{' (added: --allow-added)' if allow_added else ''}")
-    failing_unmatched = only_a + ([] if allow_added else only_b)
+        why = _failure(b[k])
+        if allow_added:
+            note = f" (added, failing: {why})" if why else " (added: --allow-added)"
+        else:
+            note = f" (failing: {why})" if why else ""
+        if why or not allow_added:
+            failing_added.append(k)
+        print(f"only in {b_path.name}: {k}{note}")
+    failing_unmatched = only_a + failing_added
     print(
         f"{len(common)} common keys, {len(differ)} differ, {len(nan_only)} differ in NaN bits"
         f" only ({'failures: --nan-bits' if nan_bits else 'a NaN compared as a NaN'}),"

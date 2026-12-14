@@ -8,12 +8,12 @@
 #   1. its digest patch applied: the first of kernel_digest.patch (the block layout's call sites,
 #      P5b on; two lines of context, so that it applies with and without the negated columns'
 #      renamed arguments) and kernel_digest.contiguous.patch (the contiguous columns' call sites,
-#      e1d1bd1 and before) that applies with no fuzz. Each adds the same digest hook (kernel_digest.hpp) at the
-#      string kernels' call sites in StringLayout and ModalBank and at ModalBank's generic passes (a
-#      board's), hashing the same values in the same order (q, v and dv mode by mode; of a layout
-#      segment its modes, and whether its padding is inert, so that trees that pad segments to
-#      different lengths compare), so the two trees' digests compare whichever patch each took. Then
-#      the test suite
+#      e1d1bd1 and before) that applies with no fuzz. Each adds the same digest hook
+#      (kernel_digest.hpp) at the string kernels' call sites in StringLayout and ModalBank and at
+#      ModalBank's generic passes (a board's), hashing the same values in the same order (q, v and
+#      dv mode by mode; of a layout segment its modes, and whether its padding is inert, so that
+#      trees that pad segments to different lengths compare), so the two trees' digests compare
+#      whichever patch each took. Then the test suite
 #      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
 #      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
 #      test's exit status and the digest of every string-kernel pass it made;
@@ -21,10 +21,12 @@
 #      scene rendered in double and in float, the MIDI scenes with tests/python/data's T19 files:
 #      digests.py render records the SHA-256 of each output and telemetry array;
 #   3. every pair compared (digests.py compare); the base is run twice for the test digests, so a
-#      test whose digest is not deterministic shows as such rather than as a difference.
-# Exits non-zero if any digest differs, any test fails in one tree and not in the other, or a test
-# or scene of the base is missing from the working tree (the tests the working tree adds are
-# listed: digests.py compare --allow-added). The test digests compare a NaN as a NaN: tests whose
+#      test whose digest is not deterministic shows as such rather than as a difference, and
+#      fails the run.
+# Exits non-zero if any digest differs (the base's two runs included), any test fails in one tree
+# and not in the other, a test the working tree adds fails, or a test or scene of the base is
+# missing from the working tree (the tests the working tree adds are listed: digests.py compare
+# --allow-added). The test digests compare a NaN as a NaN: tests whose
 # NaN bits alone differ (a NaN's sign or payload, which no source form pins) are listed and counted
 # apart; digests.py compare --nan-bits on the outputs holds every bit (docs/PROGRESS.md, P5a,
 # question 2). Every comparison also lists and counts the tests and renders whose zero signs alone
@@ -33,14 +35,13 @@
 #
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds);
 # LEVEL0_BUILD_TYPE (the tests' CMAKE_BUILD_TYPE, RelWithDebInfo by default: Release for -O3);
-# LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_OSX_ARCHITECTURES=x86_64
-# for the x86-64 build under Rosetta, CMAKE_CXX_COMPILER for another compiler); LEVEL0_RENDERS=0
-# (the test digests only, no pmcore or renders: for builds other than the reference's);
-# LEVEL0_ZERO_SIGNS=1 (the comparisons with --zero-signs).
+# LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_CXX_COMPILER for another
+# compiler); LEVEL0_RENDERS=0 (the test digests only, no pmcore or renders: for builds other
+# than the reference's); LEVEL0_ZERO_SIGNS=1 (the comparisons with --zero-signs).
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
   exit 2
 fi
 BASE="$1"
@@ -92,13 +93,15 @@ for t in base work; do
     cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
       -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-$t-$c.log" 2>&1 &&
       cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
-    python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" || status=1
+    python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" ||
+      { echo "digests.py ctest failed: $b"; exit 1; }
   done
 done
 for c in double float; do
-  python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" || status=1
+  python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" ||
+    { echo "digests.py ctest failed: $WORK/build-base-$c"; exit 1; }
   echo "=== tests, $c: base against itself (determinism)"
-  python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json"
+  python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" || status=1
   echo "=== tests, $c: base against the working tree"
   python3 "$SCRIPTS/digests.py" compare --allow-added ${CMP[@]+"${CMP[@]}"} "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
 done
