@@ -72,7 +72,8 @@ SIMD layer and the string kernels written for double (the engine's first step, o
 merged into `milestone/m3` as 190be64 (PR #4; its entry below). P5b, the rest of ADR-0003 6.3
 (the block layout with its strided per-string accessors, four-slot padding, the negated columns, the
 board's eight-port dot blocks), is on `m3/p5b` from P5a's head (PR #5), waiting for review (its
-entry below); its Level-1 step of signed zeros was approved on 2026-12-13. A6 took the dampers'
+entry below); its Level-1 step of signed zeros was approved on 2026-12-13, and the work of that
+day's decisions has landed. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -331,15 +332,16 @@ and every segment padded to its kernels' chunk, four-port segments included.
 
 **Your decisions (2026-12-13)** on the review brief's four decisions: "every decision/recommendation
 looks good except 2, can you elaborate on that one?" and, after the explanation of the second,
-"let's go with (a)". They decide all thirteen questions below; decision 3's work has landed
-(50adb12, "Decision 3 on this branch" below), decision 4's (question 7) is still to land.
+"let's go with (a)". They decide all thirteen questions below, and the work they asked for has
+landed: decision 3's in 50adb12, decision 4's (question 7) in 0c8ff15 and 00164f3 ("Decision 3
+on this branch" and "Question 7 on this branch" below).
 
 | Decision | Questions | Landed |
 | --- | --- | --- |
 | 1. The negated columns (1582418) and four-slot padding without the dropped chunk's zero (9bbcddb), approved as Level-1 changes of signed zeros only: every value unchanged | 4, 6, 11, 12 | `m3/p5b-neg` merged (fc5f69d), with `scripts/level0`'s zero sum (0d86ea2, d945e10) and 30760be's comments and tests; ADR-0003 2.1, and 6.3's heading and second and third rows, in the approved wording (8dbe0ab) |
 | 2. Option (a): one- and two-port segments keep their 8-mode blocks, and 6.3's first two rows are amended: each kernel chunk of a segment (4 or 8 modes) as one block, and each segment padded to its kernels' chunk, four-port segments included | 1, 2, 13 | 4d7034c, which came with the merge, reverted (952ddc5); 6.3's first two rows (8dbe0ab) |
 | 3. `BM_StrikeMove/0`'s 20% fixed now, as a Level-0 step: a chunk-wise `column_dot` and a blocked form of `ModalBank::with_modes` (each chunk's modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors and two chunks of 4 make one: the same lanes and order) | 9 | 69ccc64 (`BM_SubstepIdleLayout`, the A6 group's idle step on layout strings) and 50adb12 (the chunk-wise `column_dot`; `ModalBank::with_mode_runs`, the blocked form, with `prepare()`'s Y0 sums through it): Level 0 against 1ff8298; `BM_StrikeMove/0` x0.84 against 1ff8298's code, x0.997-1.012 against e1d1bd1 (float x1.036-1.046) |
-| 4. The rest as proposed: 14b6e60 kept (3); the C++ round trip stands in for the bindings' (5); `scripts/level0`'s blind spots fixed and the digest-patch generators moved into it, before P3 (7); the 1-3% on the arena path accepted (8); eight-port dot blocks on every backend (10, option (a)) | 3, 5, 7, 8, 10 | 3, 5, 8 and 10 change nothing; 7's fix is next on this branch |
+| 4. The rest as proposed: 14b6e60 kept (3); the C++ round trip stands in for the bindings' (5); `scripts/level0`'s blind spots fixed and the digest-patch generators moved into it, before P3 (7); the 1-3% on the arena path accepted (8); eight-port dot blocks on every backend (10, option (a)) | 3, 5, 7, 8, 10 | 3, 5, 8 and 10 change nothing; 7: 0c8ff15 (`digests.py`: an added test that fails fails the comparison; a test name two binaries register keeps a record per binary) and 00164f3 (`make_patch.py`, the one generator of `kernel_digest.patch`; its `--check` runs first in `run.sh` and in pytest) |
 
 **Decisions 1 and 2 on this branch** (`artifacts/m3/p5b/decisions/`: `logs/`, `level0/`, `bench/`
 and `tools/`):
@@ -492,6 +494,84 @@ three runs on one code tree):
   idle commit's lifted loop keeps `with_modes`. Only the tests build layout strings in A6 groups
   today; not addressed here: a point for review.
 
+**Question 7 on this branch** (0c8ff15 and 00164f3; `artifacts/m3/p5b/decisions/q7/`: `logs/`,
+`level0/` and `tools/`). Tooling only: no engine change, so no benchmark.
+
+- 0c8ff15: `digests.py`'s two blind spots.
+  - `compare --allow-added` lets a key that only the working tree has pass only if its record
+    shows no failure. An added test that exits non-zero (a skip too, since the test did not run)
+    or an added scene that raised now fails the run, listed as "(added, failing: exit status 1)".
+    Before, only the build lines ("N tests, M failed") showed it.
+  - `ctest` records a test under its name, and a name that more than one binary registers as
+    "<name> [<binary>]" for each. On x86, `test_simd` and `test_simd_avx2` register the same
+    names, and one binary's records used to replace the other's. A clash that remains (one name
+    from two binaries with the same file name) stops the run with no file written. No name repeats
+    on Apple silicon, so every key there is as before.
+  - `run.sh` now fails when the base's two runs differ (that comparison printed but never set the
+    exit status), and stops when `digests.py ctest` fails.
+- 00164f3: `make_patch.py`, one entry point that makes `kernel_digest.patch` for a tree's call
+  sites.
+  - It replaces the three layered generators in P5b's artifacts (`b2/digest/make_patch.py`,
+    `b3/digest/add_generic_hooks.py`, `b3/digest/layout_real_modes.py`) and the negated-columns
+    step's hand edits (the zero sum, two lines of context).
+  - Each hook goes between the code that must come before it and the code that must come after
+    it, found exactly once at the start of a line. Otherwise the script names the hook and writes
+    nothing.
+  - The hook header is now tracked as `scripts/level0/kernel_digest.hpp`. It is clang-format clean
+    (one function body on three lines) and its opening comment is reworded: whitespace and
+    comments change, the code does not.
+  - The patch has no timestamps (the new file comes from `/dev/null`), so the same tree gives the
+    same file.
+  - `make_patch.py --check` applies the patch with no fuzz, as `run.sh` does, and compares the
+    three files with the generator's. `run.sh` runs it first and stops on a stale patch; pytest
+    runs it on the tree.
+- The committed patch, reproduced.
+  - Given the committed header, `make_patch.py` on c204201 (the tree that patch was made from)
+    gives the committed patch byte for byte, except its `---` and `+++` lines.
+  - The regenerated patch (00164f3) has the same 58 hunk lines, at line numbers moved by 1 to 40
+    (by the six commits since c204201 that changed the two files, 1582418 to 50adb12), and the
+    header's new comment and format.
+  - Both patches apply with no fuzz to c204201, 9eff653, 830b552, fc5f69d, 952ddc5, 1ff8298,
+    69ccc64, 50adb12 and 1f94b6e. On each they give the same two hooked headers byte for byte and
+    the same `kernel_digest.hpp` code. Neither applies to e1d1bd1, which takes the contiguous patch,
+    unchanged (`logs/patch-equiv.txt`).
+- Tests: `test_level0.py` has 13 cases. Each of the 5 new ones failed before the fix
+  (`logs/pytest-level0-before.log`):
+  - an added test that exits 1, 4 or -11, or an added scene that raised, fails the comparison;
+  - `digests.py ctest`, run on a stand-in for ctest, keeps a record per binary for a name that
+    `test_simd` and `test_simd_avx2` both register;
+  - it refuses one name from two binaries with the same file name;
+  - the committed patch is the generator's on this tree;
+  - the generator gives the same file twice and stops at a call site found 0 or 2 times, and
+    `--check` fails a patch that no longer applies with no fuzz or that writes another hook.
+- Level 0, the check of this tooling (`run.sh 1f94b6e` from this worktree; Apple clang 21 -O2,
+  with the renders; `level0/1f9-o2/`):
+  - the digest patch was checked first, and both trees took it;
+  - 475 tests are identical in every bit in double and in float: 0 differ, 0 in NaN bits or zero
+    signs alone (`--nan-bits` too), with 765 844 828 and 756 932 198 kernel passes in each tree;
+  - the base against itself is identical, every test passes in both trees, and the 17 render
+    records are identical;
+  - the working tree's records also equal builder 2's records of the same code in every bit
+    (50adb12's, made with the previous scripts and patch: `d3/level0/1ff-o2/`;
+    `logs/records-vs-builder2.txt`).
+
+**The hand-back (2026-12-13)**, at 00164f3's code. Before each of builder 3's commits: ctest (dev)
+477/477 and pytest 554, then 556 passed, 2 skipped (551 before question 7's five cases). The
+local CI, run once (`scripts/ci_local.sh -j 6 asan rtsan tsan float gcc lint release`, each job in
+its own build tree, 2 326 s; `build/ci-*.log`, `q7/logs/ci-local.txt`): every job passed the
+first time, so nothing needed fixing.
+
+| Job | Result |
+| --- | --- |
+| asan (LLVM 23, ASan + UBSan, Debug; T4 at 300 scenes) | pass: ctest 474/474 in 1 014 s, no sanitizer report |
+| rtsan (LLVM 23, RealtimeSanitizer, -Werror with -Wfunction-effects) | pass: ctest 475/475, 0 warnings |
+| tsan (LLVM 23, the tsan label) | pass: 11/11 in 543 s (T4_fuzz_tsan 529 s; the planted race as its expected failure) |
+| float (the float preset, PM_FLOAT) | pass: ctest 475/475 |
+| gcc (GCC 16, -Werror) | pass: ctest 477/477, 0 warnings |
+| lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings (checks newer than CI's clang-tidy 18, none an error) are builder 2's set after 50adb12 (`d3/logs/lint-tidy2.log`) |
+| release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 477/477, 0 warnings |
+| not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit; the reference renders in the Level-0 run), bench (decision 3's measurements), embedded-m7, fuzz-full, plugins, plugins-rtsan |
+
 **What is built**
 
 - **The strided per-string accessors** (6.3: both block layouts break "a layout string is a
@@ -560,7 +640,11 @@ three runs on one code tree):
   and whether to render from the environment (`LEVEL0_BUILD_TYPE`, `LEVEL0_CMAKE_ARGS`,
   `LEVEL0_RENDERS`). Since 0d86ea2 and d945e10 every test digest also carries a sum that hashes each
   zero as +0, the zero told by its bits, and `LEVEL0_ZERO_SIGNS=1` passes the tests and renders
-  whose zero signs alone differ: the check for a Level-1 step of signed zeros.
+  whose zero signs alone differ: the check for a Level-1 step of signed zeros. Since question 7
+  (0c8ff15, 00164f3) a test the working tree adds that fails fails the comparison, a test name two
+  binaries register keeps a record per binary, and `make_patch.py` makes `kernel_digest.patch`
+  for the current call sites; `run.sh` first checks the patch against them
+  (`make_patch.py --check`).
 - **The guard** (`simd_guard`): 200 checks, P5a's 76 kernels and 124 new: the same 76 on blocks
   (the runs' fixed stride, a layout string's bank's run-time stride), the 16 dot blocks (one to
   eight ports, double and float), and 32 twins: each blocked kernel with the scalar tail holds
@@ -811,8 +895,8 @@ eight-port double dot block's spill at the SSE2 floor (the dot blocks above and 
    (`b2/digest/make_patch.py`, then `b3/digest/add_generic_hooks.py`, then
    `b3/digest/layout_real_modes.py`), so a change to a hooked call site needs all three, in that
    order. Proposed: fix both in `digests.py`, and move the generators into `scripts/level0`, before
-   P3 changes the call sites. **Decided** (decision 4): as proposed, before P3; next on this
-   branch.
+   P3 changes the call sites. **Decided** (decision 4): as proposed, before P3. **Landed**:
+   0c8ff15 and 00164f3 ("Question 7 on this branch").
 8. **About 1-3% on A6's damped sub-stepped key and the small arena banks.** The arena path runs
    e1d1bd1's kernels, with one predictable branch per bank call (contiguous or blocked) and the
    accessors' choice once per loop. `BM_DampedSubsteppedKey/43/2/0` (idle, dampers engaged) is x1.011
@@ -7218,10 +7302,9 @@ below.
       2026-12-13 you decided its thirteen questions: the negated columns and plain four-slot
       padding, a Level-1 step of signed zeros built on `m3/p5b-neg` (PR #6), are approved and
       merged into `m3/p5b` (fc5f69d); the 4-mode blocks are dropped (952ddc5); ADR-0003 6.3 is
-      amended (8dbe0ab). `BM_StrikeMove/0`'s fix (P5b's question 9) landed as 50adb12;
-      `scripts/level0`'s (its question 7) lands on `m3/p5b` next, and then P5b comes back for
-      review. P1.1a merged as
-      07938b4 (PR #3). P3 is next.
+      amended (8dbe0ab). `BM_StrikeMove/0`'s fix (P5b's question 9) landed as 50adb12, and
+      `scripts/level0`'s (its question 7) as 0c8ff15 and 00164f3: P5b is back for review. P1.1a
+      merged as 07938b4 (PR #3). P3 is next.
 27. **Intel Macs (decided 2026-12-13).** You: "stop focusing on the intel mac, this work will
     never run on a non arm mac".
     - **Decided:** macOS means Apple silicon (arm64) only. CI dropped `build-test (macos-x86_64)`.
