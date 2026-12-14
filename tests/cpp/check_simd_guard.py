@@ -7,9 +7,7 @@ instructions, so that no compiler turns a kernel scalar without a test failing.
 Runs the executable for its table (simd_guard.cpp: per kernel its symbol, the least number of
 vector floating-point instructions it must hold, and the most scalar floating-point instructions
 it may hold, or -1 for a kernel with the scalar tail; and twins, a kernel with the scalar tail on
-StringLayout's blocks and the same kernel on contiguous columns (or "twin_scalar": a pass whose sums
-are serial chains, the A6 idle commit's lifted_idle, which need not hold a vector instruction but
-holds the same floating-point instructions as its contiguous form), which must hold the same counts
+StringLayout's blocks and the same kernel on contiguous columns, which must hold the same counts
 where the twins' type fuses its multiply-add (the slice's fast_fma_double or fast_fma_float): the
 blocked kernel's tail must be vectorized as the contiguous one's (before the negated columns, a
 compiler could fold the free increment's negation into the multiply-add in scalar code and not
@@ -48,6 +46,8 @@ ARM_FP = {
     "fcvt",
     "fcvtl",
     "fcvtl2",
+    "fcvtn",
+    "fcvtn2",
 }
 # x86: packed (pd, ps) or scalar (sd, ss) arithmetic, AT&T or Intel syntax alike
 X86_FP = re.compile(
@@ -74,20 +74,19 @@ def slices(exe: str) -> list[str | None]:
 
 def table(
     exe: str, arch: str | None
-) -> tuple[dict[str, str], list[tuple[str, int, int]], list[tuple[str, str, bool]]]:
+) -> tuple[dict[str, str], list[tuple[str, int, int]], list[tuple[str, str]]]:
     out = run(["arch", f"-{arch}", exe] if arch else [exe])
     head: dict[str, str] = {}
     kernels: list[tuple[str, int, int]] = []
-    # (blocked, contiguous, whether the contiguous one must hold a vector instruction)
-    twins: list[tuple[str, str, bool]] = []
+    twins: list[tuple[str, str]] = []
     for line in out.splitlines():
         parts = line.split()
         if parts and parts[0] == "backend":
             head = dict(zip(parts[0::2], parts[1::2], strict=False))
         elif parts and parts[0] == "kernel":
             kernels.append((parts[1], int(parts[2]), int(parts[3])))
-        elif parts and parts[0] in ("twin", "twin_scalar"):
-            twins.append((parts[1], parts[2], parts[0] == "twin"))
+        elif parts and parts[0] == "twin":
+            twins.append((parts[1], parts[2]))
     return head, kernels, twins
 
 
@@ -180,10 +179,10 @@ def main(argv: list[str]) -> int:
                 f"{sca} scalar ({limit})"
             )
         fused = {"d": head.get("fast_fma_double") == "1", "f": head.get("fast_fma_float") == "1"}
-        for blocked, contiguous, vector in twins:
+        for blocked, contiguous in twins:
             got = found.get(blocked, [0, 0])
             want = found.get(contiguous, [0, 0])
-            ok = got == want and (want[0] > 0 if vector else want[0] + want[1] > 0)
+            ok = got == want and want[0] > 0
             # The twins' type: the symbols name it after the kernel ("_d_" double, "_f_" float).
             kind = "d" if "_d_" in blocked else "f" if "_f_" in blocked else None
             required = kind is None or fused[kind]
