@@ -3,8 +3,11 @@
 #
 #   scripts/level0/run.sh BASE WORKDIR [-j N]
 #
-# For the base commit and for the working tree (tracked and untracked files, without build trees),
-# each copied into WORKDIR:
+# First, kernel_digest.patch must be make_patch.py's for the working tree's call sites
+# (make_patch.py --check: applied with no fuzz it gives the files make_patch.py gives); if not, the
+# run stops: regenerate it (make_patch.py) after a change to a hooked call site, rather than let
+# a stale patch hook another line. Then, for the base commit and for the working tree (tracked
+# and untracked files, without build trees), each copied into WORKDIR:
 #   1. its digest patch applied: the first of kernel_digest.patch (the block layout's call sites,
 #      P5b on; two lines of context, so that it applies with and without the negated columns'
 #      renamed arguments) and kernel_digest.contiguous.patch (the contiguous columns' call sites,
@@ -63,6 +66,8 @@ for a in ${LEVEL0_CMAKE_ARGS:-}; do CFG+=("-D$a"); done
 CMP=()
 if [ "${LEVEL0_ZERO_SIGNS:-0}" = 1 ]; then CMP+=(--zero-signs); fi
 
+echo "=== the digest patch against the working tree's call sites"
+python3 "$SCRIPTS/make_patch.py" --check --tree "$REPO" || exit 1
 echo "=== trees: $BASE and the working tree of $REPO, in $WORK"
 rm -rf "$WORK/base" "$WORK/work"
 mkdir -p "$WORK/base" "$WORK/work" "$WORK/out"
