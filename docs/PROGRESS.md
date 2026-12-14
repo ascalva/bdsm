@@ -71,9 +71,9 @@ ADR-0003's P1 has begun: P1.1a and P1.1b on their branches (artifacts/m3/p1/P1-p
 SIMD layer and the string kernels written for double (the engine's first step, open question 26),
 merged into `milestone/m3` as 190be64 (PR #4; its entry below). P5b, the rest of ADR-0003 6.3
 (the block layout with its strided per-string accessors, four-slot padding, the negated columns, the
-board's eight-port dot blocks), is on `m3/p5b` from P5a's head (PR #5), waiting for review (its
-entry below); its Level-1 step of signed zeros was approved on 2026-12-13, and the work of that
-day's decisions has landed. A6 took the dampers'
+board's eight-port dot blocks), merged as b3aa86e (PR #5; its entry below), after your
+decisions of 2026-12-13 (its Level-1 step of signed zeros approved) and your approval of
+ADR-0003's wording on 2026-12-14. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -311,7 +311,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P5b: the block layout, its strided accessors, four-slot padding, the negated columns, the board's eight-port dot blocks (ADR-0003 P5, 6.3) — waiting for review
+### P5b: the block layout, its strided accessors, four-slot padding, the negated columns, the board's eight-port dot blocks (ADR-0003 P5, 6.3) — merged as b3aa86e (PR #5)
 
 Branch `m3/p5b` from `m3/p5a` at e1d1bd1 (P5a, merged into `milestone/m3` as 190be64, PR #4),
 PR #5. It is P5's second half: the rest of ADR-0003 6.3, with the strided per-string accessors 6.3
@@ -7306,7 +7306,7 @@ below.
       as 80610cb. The benchmark baseline in double is committed (2026-12-11); the string kernels
       written for double (ADR-0003's P5, next by open question 26) are built as P5a, merged as
       190be64 (PR #4), its sign question decided on 2026-12-12 (its question 2), and 6.3's layout
-      and kernel changes as P5b on `m3/p5b`, from P5a's head, waiting for review. 6.3's negated
+      and kernel changes as P5b, merged as b3aa86e (PR #5). 6.3's negated
       columns change zero signs in the reference build too, so they came as their own Level-1
       step of signed zeros (P5b's question 4), approved on 2026-12-13 with plain four-slot padding
       and merged into `m3/p5b`. Open question 25 decided that
@@ -7363,8 +7363,9 @@ below.
       padding, a Level-1 step of signed zeros built on `m3/p5b-neg` (PR #6), are approved and
       merged into `m3/p5b` (fc5f69d); the 4-mode blocks are dropped (952ddc5); ADR-0003 6.3 is
       amended (8dbe0ab). `BM_StrikeMove/0`'s fix (P5b's question 9) landed as 50adb12, and
-      `scripts/level0`'s (its question 7) as 0c8ff15 and 00164f3: P5b is back for review. P1.1a
-      merged as 07938b4 (PR #3). P3 is next.
+      `scripts/level0`'s (its question 7) as 0c8ff15 and 00164f3; you approved ADR-0003's
+      wording on 2026-12-14, and P5b merged as b3aa86e (PR #5). P1.1a merged as 07938b4 (PR #3).
+      P3 is next.
 27. **Intel Macs (decided 2026-12-13).** You: "stop focusing on the intel mac, this work will
     never run on a non arm mac".
     - **Decided:** macOS means Apple silicon (arm64) only. CI dropped `build-test (macos-x86_64)`.
