@@ -313,7 +313,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — on `m3/p5-idle`, back for review
+### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as 38ca162 (PR #7)
 
 Branch `m3/p5-idle` from `milestone/m3` at 947a227: 0f8f2a4 (`simd::narrow`), 07e8125 (the
 kernels), bf4159c (`lifted_idle`'s map on the layer, after the local CI's rtsan job); the commits'
