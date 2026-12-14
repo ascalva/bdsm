@@ -7,6 +7,7 @@
 // process runs also takes the faults of the step's code pages, executed there for the first time;
 // they are reported, not judged (5.8 touches buffers and stacks, not code). Misuse is refused, or
 // counts nothing, or (a thread that outlives its probe) aborts, alike on every platform.
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -91,35 +92,60 @@ long first_bad_block(const Probe& probe, int id) {
   if (c.syscalls >= 0 || c.faults >= 0) return c.first_bad_block;
   return probe.window().first_bad_block;
 }
+// Window sets (WindowCounts::call_blocks, fault_blocks): whether block b's window had one, and
+// whether any window did. On macOS the counts are the task's, so another thread's call can land in
+// any window, as on GitHub's runners; the checks judge a planted call by its own window, and a
+// call that should not be there only if it recurs in the same window of every run.
+bool window_had(const std::array<std::uint64_t, 4>& set, long b) {
+  return b >= 0 && b < 256 && ((set[static_cast<std::size_t>(b / 64)] >> (b % 64)) & 1U) != 0;
+}
+bool any_window(const std::array<std::uint64_t, 4>& set) { return (set[0] | set[1] | set[2] | set[3]) != 0; }
 }  // namespace
 
 TEST_CASE("P1.1a region probe: empty regions count nothing", "[rt][T5][P1.1a]") {
   warm_probe();
-  Probe probe;
-  require_measuring(probe);
-  REQUIRE(probe.spawn(0, [&probe] {
-    for (long b = 0; b < 64; ++b) {
-      Probe::note_wake(b);  // one wake per block, outside the region: allowed on the audio thread
-      probe.begin_window();
-      {
-        Probe::Region region(b);
+  // Where the counts are the task's (macOS), up to three runs, judging only windows that had a
+  // call or fault in every run: a miscalibrated baseline recurs, another thread's call does not.
+  std::array<std::uint64_t, 4> calls{};
+  std::array<std::uint64_t, 4> faults{};
+  for (int run = 0; run < 3; ++run) {
+    Probe probe;
+    require_measuring(probe);
+    REQUIRE(probe.spawn(0, [&probe] {
+      for (long b = 0; b < 64; ++b) {
+        Probe::note_wake(b);  // one wake per block, outside the region: allowed on the audio thread
+        probe.begin_window();
+        {
+          Probe::Region region(b);
+        }
+        probe.end_window(b);
       }
-      probe.end_window(b);
+    }));
+    probe.join_all();
+    const ThreadCounts c = probe.counts(0);
+    INFO(probe.describe(0));
+    REQUIRE(c.attached);
+    CHECK(c.regions == 64);
+    CHECK(c.wakes == 64);
+    if (Probe::counts_allocations()) CHECK(c.allocations == 0);
+    if (Probe::counts_allocations()) CHECK(c.frees == 0);
+    CHECK(c.extra_wakes == 0);
+    CHECK(c.wakes_in_region == 0);
+    if (Probe::exact_syscalls() && Probe::exact_faults()) CHECK(c.clean());
+    if (!Probe::task_wide_counts()) {
+      if (Probe::exact_syscalls() && probe.measures_syscalls()) CHECK(region_syscalls(probe, 0) == 0);
+      if (Probe::exact_faults() && probe.measures_faults()) CHECK(region_faults(probe, 0) == 0);
+      break;
     }
-  }));
-  probe.join_all();
-  const ThreadCounts c = probe.counts(0);
-  INFO(probe.describe(0));
-  REQUIRE(c.attached);
-  CHECK(c.regions == 64);
-  CHECK(c.wakes == 64);
-  if (Probe::counts_allocations()) CHECK(c.allocations == 0);
-  if (Probe::counts_allocations()) CHECK(c.frees == 0);
-  CHECK(c.extra_wakes == 0);
-  CHECK(c.wakes_in_region == 0);
-  if (Probe::exact_syscalls() && probe.measures_syscalls()) CHECK(region_syscalls(probe, 0) == 0);
-  if (Probe::exact_faults() && probe.measures_faults()) CHECK(region_faults(probe, 0) == 0);
-  if (Probe::exact_syscalls() && Probe::exact_faults()) CHECK(c.clean());
+    const WindowCounts w = probe.window();
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+      calls[i] = run == 0 ? w.call_blocks[i] : (calls[i] & w.call_blocks[i]);
+      faults[i] = run == 0 ? w.fault_blocks[i] : (faults[i] & w.fault_blocks[i]);
+    }
+    if (!any_window(calls) && !any_window(faults)) break;
+  }
+  if (Probe::task_wide_counts() && Probe::exact_syscalls()) CHECK_FALSE(any_window(calls));
+  if (Probe::task_wide_counts() && Probe::exact_faults()) CHECK_FALSE(any_window(faults));
 }
 
 TEST_CASE("P1.1a region probe: a sched_yield in a region is a system call in that block", "[rt][T5][P1.1a]") {
@@ -144,7 +170,9 @@ TEST_CASE("P1.1a region probe: a sched_yield in a region is a system call in tha
     return;
   }
   CHECK(region_syscalls(probe, 0) >= 1);
-  if (Probe::exact_syscalls()) {
+  if (Probe::exact_syscalls() && Probe::task_wide_counts()) {
+    CHECK(window_had(probe.window().call_blocks, 5));  // another thread's call may add to the count
+  } else if (Probe::exact_syscalls()) {
     CHECK(region_syscalls(probe, 0) == 1);
     CHECK(first_bad_block(probe, 0) == 5);
   }
@@ -179,7 +207,9 @@ TEST_CASE("P1.1a region probe: a first-touch page in a region is a page fault in
   REQUIRE(probe.counts(0).attached);
   REQUIRE(probe.measures_faults());
   CHECK(region_faults(probe, 0) >= 1);
-  if (Probe::exact_faults()) {
+  if (Probe::exact_faults() && Probe::task_wide_counts()) {
+    CHECK(window_had(probe.window().fault_blocks, 3));  // another thread's fault may add to the count
+  } else if (Probe::exact_faults()) {
     CHECK(region_faults(probe, 0) == 1);
     CHECK(first_bad_block(probe, 0) == 3);
   }
@@ -517,6 +547,8 @@ struct SceneRun {
   long syscalls = -1;  // in regions: per thread (Linux) or over the windows (macOS)
   long faults = -1;
   long first_bad_block = -1;
+  std::array<std::uint64_t, 4> call_blocks{};  // macOS: the windows with a call, by block
+  std::array<std::uint64_t, 4> fault_blocks{};
   std::string text;
 };
 
@@ -544,6 +576,8 @@ SceneRun run_scene(Scene& scene, int blocks) {
   run.syscalls = region_syscalls(probe, 0);
   run.faults = region_faults(probe, 0);
   run.first_bad_block = first_bad_block(probe, 0);
+  run.call_blocks = probe.window().call_blocks;
+  run.fault_blocks = probe.window().fault_blocks;
   run.text = probe.describe(0);
   REQUIRE(run.thread.attached);
   CHECK(run.thread.regions == blocks);
@@ -560,24 +594,40 @@ void check_serial_step(const char* name, int blocks) {
   auto fresh_scene = std::make_unique<Scene>();
   SceneRun fresh = run_scene(*fresh_scene, blocks);
   // macOS counts system calls and faults task-wide (rt_probe.hpp), so another thread of the process
-  // can land in a window, as on a busy CI runner (one call in one of 40 windows of a fresh instance,
-  // none in the first). A call or fault on the audio path recurs in every fresh instance, so there
-  // the check takes the smallest count over up to three fresh instances. The first instance cannot
-  // be repeated: on macOS its count is reported, and Linux's per-thread count judges it exactly.
-  for (int again = 0; Probe::task_wide_counts() && again < 2 && (fresh.syscalls > 0 || fresh.faults > 0);
-       ++again) {
-    auto scene = std::make_unique<Scene>();
-    const SceneRun rerun = run_scene(*scene, blocks);
-    if (rerun.syscalls >= 0 && rerun.syscalls < fresh.syscalls) fresh.syscalls = rerun.syscalls;
-    if (rerun.faults >= 0 && rerun.faults < fresh.faults) fresh.faults = rerun.faults;
+  // can land in a window, as on a busy CI runner: one call in one of 40 windows of a fresh instance
+  // (PR #3), and on GitHub's Intel macOS runner one call in each of three fresh instances (PR #5
+  // and #6, where the same code had passed). A call or fault on the audio path is the same code on
+  // the same inputs, so it recurs in the same block of every fresh instance; another thread's lands
+  // where its timing puts it. So there the check runs up to three fresh instances and judges calls
+  // and faults only if some block had one in every instance. The first instance cannot be
+  // repeated: on macOS its count is reported, and Linux's per-thread count judges it exactly.
+  const auto any = [](const std::array<std::uint64_t, 4>& set) {
+    return (set[0] | set[1] | set[2] | set[3]) != 0;
+  };
+  bool calls_recur = true;  // Linux: every count is the thread's own
+  bool faults_recur = true;
+  if (Probe::task_wide_counts()) {
+    std::array<std::uint64_t, 4> calls = fresh.call_blocks;
+    std::array<std::uint64_t, 4> faults = fresh.fault_blocks;
+    for (int again = 0; again < 2 && (any(calls) || any(faults)); ++again) {
+      auto scene = std::make_unique<Scene>();
+      const SceneRun rerun = run_scene(*scene, blocks);
+      for (std::size_t i = 0; i < calls.size(); ++i) {
+        calls[i] &= rerun.call_blocks[i];
+        faults[i] &= rerun.fault_blocks[i];
+      }
+    }
+    calls_recur = any(calls);
+    faults_recur = any(faults);
   }
   std::printf(
       "[P1.1a] %s, %d blocks from block one: the first instance in the process %ld system calls, %ld page "
       "faults (pages the process had not used: the step's code and tables; the first in block %ld, -1 for "
-      "none); a fresh instance %ld system calls, %ld page faults; allocations %ld and %ld, frees %ld and "
-      "%ld, wakes and parks %ld and %ld\n",
+      "none); a fresh instance %ld system calls, %ld page faults (in a block of every fresh instance: calls "
+      "%s, faults %s); allocations %ld and %ld, frees %ld and %ld, wakes and parks %ld and %ld\n",
       name, blocks, first.syscalls, first.faults, first.first_bad_block, fresh.syscalls, fresh.faults,
-      first.thread.allocations, fresh.thread.allocations, first.thread.frees, fresh.thread.frees,
+      calls_recur ? "yes" : "no", faults_recur ? "yes" : "no", first.thread.allocations,
+      fresh.thread.allocations, first.thread.frees, fresh.thread.frees,
       first.thread.wakes + first.thread.parks, fresh.thread.wakes + fresh.thread.parks);
   for (const SceneRun* run : std::initializer_list<const SceneRun*>{&first, &fresh}) {
     INFO(run->text);
@@ -586,10 +636,11 @@ void check_serial_step(const char* name, int blocks) {
     CHECK(run->thread.wakes == 0);
     CHECK(run->thread.parks == 0);
     const bool judged = !(run == &first && Probe::task_wide_counts());
-    if (Probe::exact_syscalls() && judged && run->syscalls >= 0) CHECK(run->syscalls == 0);
+    const bool recurs = run != &fresh || calls_recur;
+    if (Probe::exact_syscalls() && judged && recurs && run->syscalls >= 0) CHECK(run->syscalls == 0);
   }
   INFO(fresh.text);
-  if (Probe::exact_faults() && fresh.faults >= 0) CHECK(fresh.faults == 0);
+  if (Probe::exact_faults() && faults_recur && fresh.faults >= 0) CHECK(fresh.faults == 0);
 }
 }  // namespace
 

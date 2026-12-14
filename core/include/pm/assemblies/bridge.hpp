@@ -484,8 +484,10 @@ class TwoAxisBridge {
   /// (0 without volume weights): a radiation proxy. O(N), accumulated in double.
   [[nodiscard]] double volume_velocity() const noexcept PM_NONBLOCKING {
     double u = 0.0;
-    for (std::size_t n = 0; n < volume_.size(); ++n)
-      u = fmadd(volume_[n], board_.velocity(static_cast<int>(n)), u);
+    board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t n = 0; n < volume_.size(); ++n)
+        u = fmadd(volume_[n], board_.velocity(static_cast<int>(n), m), u);
+    });
     return u;
   }
 
@@ -503,11 +505,13 @@ class TwoAxisBridge {
       const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
       const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
       double a = 0.0, b = 0.0;
-      for (std::size_t i = 0; i < n; ++i) {
-        const double v = board_.velocity(static_cast<int>(i));
-        a = fmadd(now[i], v, a);
-        b = fmadd(prev[i], v, b);
-      }
+      board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < n; ++i) {
+          const double v = board_.velocity(static_cast<int>(i), m);
+          a = fmadd(now[i], v, a);
+          b = fmadd(prev[i], v, b);
+        }
+      });
       p[j] = a - mic_carry_[j];
       mic_carry_[j] = b;
     }
@@ -524,10 +528,12 @@ class TwoAxisBridge {
     for (int j = 0; j < mics_; ++j) {
       const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
       double b = 0.0;
-      for (std::size_t i = 0; i < n; ++i) {
-        const double v = board_.velocity(static_cast<int>(i));
-        b = fmadd(prev[i], v, b);
-      }
+      board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+        for (std::size_t i = 0; i < n; ++i) {
+          const double v = board_.velocity(static_cast<int>(i), m);
+          b = fmadd(prev[i], v, b);
+        }
+      });
       mic_carry_[j] = b;
     }
   }
