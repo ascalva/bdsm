@@ -1814,9 +1814,10 @@ TEST_CASE("Sub-stepping contract: a retuning hook that leaves the string unprepa
 
 // ------------------------------------------------------------------ the fused pass's shapes
 
-// The fused idle pass (cluster_substep.hpp: fused_idle, dispatched on the interior ports P and K) at
-// the shapes StringKey does not build: P = 1, 2 and 4 interior ports, the dashpot on each port, the
-// hammer's contact on another port (or none), K = 2 (its efforts' loop unrolled) and 5 (at run time).
+// The fused idle pass (substep_idle.hpp: fused_idle, dispatched on the interior ports P and K; called
+// from cluster_substep.hpp's substep_idle_commit) at the shapes StringKey does not build: P = 1, 2 and
+// 4 interior ports, the dashpot on each port, the hammer's contact on another port (or none), K = 2
+// (its efforts' loop unrolled) and 5 (at run time).
 // In lockstep with the explicit reference (the dampers lifted, then engaged at 0.6 and ramped to
 // full, the board driven, a strike where there is a hammer), within 1e-11 of the peaks, and T3. A P = 2
 // string taken as P = 1 (mutant N16b) or a P = 4 one as P = 3 (N16c) drops the last port's
