@@ -18,11 +18,13 @@
 //
 // column_dot(a, b, n) is simd::dot over two columns: the same eight lanes (mode i on lane i % 8, the
 // tail's modes continuing the lanes), the same multiply-adds and the same pairwise tree, so it
-// returns simd::dot's bits on the same values, whatever the strides. It reads chunk-wise (decided
-// on 2026-12-13, docs/PROGRESS.md, P5b's question 9): a bank's columns hold each lane vector's
-// eight modes as two runs of four consecutive elements at fixed offsets (a chunk of eight is one
-// lane vector, two chunks of four make one), so its loop is simd::dot's vector loop, where reading
-// each mode through the addressing had left it scalar.
+// returns simd::dot's bits on the same values, whatever the strides, a NaN compared as a NaN (where
+// two NaNs meet, which one survives, sign and payload, depends on operand order, which a compiler
+// may swap: pm/simd/simd.hpp, "Bits"). It reads chunk-wise (decided on 2026-12-13,
+// docs/PROGRESS.md, P5b's question 9): a bank's columns hold each lane vector's eight modes as two
+// runs of four consecutive elements at fixed offsets (a chunk of eight is one lane vector, two
+// chunks of four make one), so its loop is simd::dot's vector loop, where reading each mode
+// through the addressing had left it scalar.
 
 #include <cstddef>
 #include <cstdint>
@@ -134,8 +136,9 @@ struct RunModes {
 
 /// sum_i a[i] * b[i] over modes [0, n): simd::dot's eight interleaved partial sums (mode i on
 /// lane i % 8) and its pairwise combination, through the columns' addressing. Equal to simd::dot
-/// on the same values, bit for bit. Chunk-wise, on the columns a bank holds (contiguous, or in
-/// chunks of four or eight modes): the eight modes of a lane vector (from a multiple of eight) lie
+/// on the same values, bit for bit but for a NaN's sign and payload (a NaN compared as a NaN:
+/// pm/simd/simd.hpp, "Bits"). Chunk-wise, on the columns a bank holds (contiguous, or in chunks
+/// of four or eight modes): the eight modes of a lane vector (from a multiple of eight) lie
 /// as two runs of four consecutive elements, the second offsets()(4) after the first, and each
 /// lane vector offsets()(8) after the one before, so the loop reads lanes 0-3 and 4-7 as the SIMD
 /// layer's vectors (pm/simd/simd.hpp: W lanes each, simd::chunk_width<T, 4>()) from two pointers it

@@ -21,10 +21,13 @@
 // outside the mode kernels goes through its strided addressing (ADR-0003 6.3), so a StringLayout
 // string, whose q, v, ndk, ncq, y0 and weights are stored in blocks, keeps every per-bank function
 // below working; the kernels take the columns' base pointers and the blocks' addressing
-// (mode_kernels.hpp: contiguous on an arena bank, Blocked on a layout string's). The sums over a
+// (mode_kernels.hpp: contiguous on an arena bank, Blocked on a layout string's). Two sums over a
 // layout string's modes outside the kernels read its blocks chunk-wise, in the contiguous forms'
-// order: prepare()'s Y0 run by run (with_mode_runs), recompute_flows' dots lane vector by lane
-// vector (column_dot).
+// order: prepare()'s Y0 run by run (with_mode_runs) and recompute_flows' dots lane vector by lane
+// vector (column_dot). The others read mode by mode through the addressing, among them energy()
+// and port_displacement() (AnyModes), CBString::prepare()'s coupled mass (mass(n), weight(b, n))
+// and the A6 group's sums in cluster_substep.hpp (with_modes; its fused_idle pass takes the
+// blocks' addressing, as the kernels do).
 //
 // One-port elements (ADR-0002 5.3, 5.7): an arena bank may also hold a sparse list of
 // synthetic modes, each with weight 1 on one port and 0 on every other (the bridge's high-band
@@ -1065,7 +1068,8 @@ class ModalBank {
     if (i0 < N) f(RunModes{i0}, i0, N);
   }
 
-  /// recompute_flows on strided columns: column_dot (chunk-wise), simd::dot's lanes and bits.
+  /// recompute_flows on strided columns: column_dot (chunk-wise), simd::dot's lanes and bits, a NaN
+  /// compared as a NaN (mode_column.hpp).
   PM_NOINLINE void recompute_flows_any() noexcept PM_NONBLOCKING {
     for (int a = 0; a < p_; ++a) {
       const auto au = static_cast<std::size_t>(a);

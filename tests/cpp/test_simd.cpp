@@ -445,11 +445,12 @@ struct Modes {
 // the negated columns and compute fmadd(ncq, q + h v, ndk v) (mode_kernels.hpp, "Signs"), must
 // equal them in every value, a zero's sign aside: the runs that differ only in such a sign are
 // counted (in the reference builds, where the legacy vector loops negate: the Level-1 change of
-// signed zeros, docs/PROGRESS.md, P5b, "Candidate for your approval"). negated_mode_kernels.hpp is
-// the legacy kernels with that increment, no result negated: no compiler can change a sign of
-// theirs, so the layer's kernels, at the backend's width and at width 1, must give its bits, signed
-// zeros included, in every build (tests/cpp/CMakeLists.txt's PM_TEST_EXACT_SIGNS, which had named
-// the builds where the legacy kernels fold as the layer's, is gone with that).
+// signed zeros approved on 2026-12-13, ADR-0003 6.3's third row; docs/PROGRESS.md, P5b, "The
+// negated columns and plain four-slot padding"). negated_mode_kernels.hpp is the legacy kernels
+// with that increment, no result negated: no compiler can change a sign of theirs, so the layer's
+// kernels, at the backend's width and at width 1, must give its bits, signed zeros included, in
+// every build (tests/cpp/CMakeLists.txt's PM_TEST_EXACT_SIGNS, which had named the builds where the
+// legacy kernels fold as the layer's, is gone with that).
 enum class Compare { bits, values };
 
 /// The same value: the same bits, both NaN, or (Compare::values) both zero whatever their signs.
@@ -1256,10 +1257,10 @@ namespace {
 /// delta = 3/2: the terms 3/2 and -3/2); 4 an inert or unset mode at rest (c_q = delta = 0, the
 /// negated columns -0: both terms -0). free_modes writes each increment to dv over two whole chunks
 /// and a scalar tail of three, at the backend's width and at width 1, and the legacy kernels,
-/// -fmadd(c_q, q + h v, delta v), on the same modes. The proposed wording of ADR-0003 6.3's third
-/// row (docs/PROGRESS.md, P5b, "Candidate for your approval"): zero terms of opposite signs or an
-/// exact cancellation give +0 in every build, where the legacy vector loops gave -0; a mode at
-/// rest, inert or not, gives -0, as the legacy kernels did in every build.
+/// -fmadd(c_q, q + h v, delta v), on the same modes. ADR-0003 6.3's third row (approved on
+/// 2026-12-13; docs/PROGRESS.md, P5b): zero terms of opposite signs or an exact cancellation give
+/// +0 in every build, where the legacy vector loops gave -0; a mode at rest, inert or not, gives
+/// -0, as the legacy kernels did in every build.
 template <class T, int P>
 void check_zero_increments() {
   const auto n = static_cast<std::size_t>(2 * kernels::lanes_for<P>() + 3);

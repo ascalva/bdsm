@@ -338,7 +338,7 @@ on this branch" and "Question 7 on this branch" below).
 
 | Decision | Questions | Landed |
 | --- | --- | --- |
-| 1. The negated columns (1582418) and four-slot padding without the dropped chunk's zero (9bbcddb), approved as Level-1 changes of signed zeros only: every value unchanged | 4, 6, 11, 12 | `m3/p5b-neg` merged (fc5f69d), with `scripts/level0`'s zero sum (0d86ea2, d945e10) and 30760be's comments and tests; ADR-0003 2.1, and 6.3's heading and second and third rows, in the approved wording (8dbe0ab) |
+| 1. The negated columns (1582418) and four-slot padding without the dropped chunk's zero (9bbcddb), approved as Level-1 changes of signed zeros only: every value unchanged | 4, 6, 11, 12 | `m3/p5b-neg` merged (fc5f69d), with `scripts/level0`'s zero sum (0d86ea2, d945e10) and 30760be's comments and tests; ADR-0003 2.1, and 6.3's heading and second and third rows, in the approved wording with the additions listed below (8dbe0ab) |
 | 2. Option (a): one- and two-port segments keep their 8-mode blocks, and 6.3's first two rows are amended: each kernel chunk of a segment (4 or 8 modes) as one block, and each segment padded to its kernels' chunk, four-port segments included | 1, 2, 13 | 4d7034c, which came with the merge, reverted (952ddc5); 6.3's first two rows (8dbe0ab) |
 | 3. `BM_StrikeMove/0`'s 20% fixed now, as a Level-0 step: a chunk-wise `column_dot` and a blocked form of `ModalBank::with_modes` (each chunk's modes are contiguous, so a chunk of 8 is one of `simd::dot`'s lane vectors and two chunks of 4 make one: the same lanes and order) | 9 | 69ccc64 (`BM_SubstepIdleLayout`, the A6 group's idle step on layout strings) and 50adb12 (the chunk-wise `column_dot`; `ModalBank::with_mode_runs`, the blocked form, with `prepare()`'s Y0 sums through it): Level 0 against 1ff8298; `BM_StrikeMove/0` x0.84 against 1ff8298's code, x0.997-1.012 against e1d1bd1 (float x1.036-1.046) |
 | 4. The rest as proposed: 14b6e60 kept (3); the C++ round trip stands in for the bindings' (5); `scripts/level0`'s blind spots fixed and the digest-patch generators moved into it, before P3 (7); the 1-3% on the arena path accepted (8); eight-port dot blocks on every backend (10, option (a)) | 3, 5, 7, 8, 10 | 3, 5, 8 and 10 change nothing; 7: 0c8ff15 (`digests.py`: an added test that fails fails the comparison; a test name two binaries register keeps a record per binary) and 00164f3 (`make_patch.py`, the one generator of `kernel_digest.patch`; its `--check` runs first in `run.sh` and in pytest) |
@@ -393,10 +393,27 @@ a NaN compared as a NaN, the base run twice; the renders under `DenormalGuard`; 
   x0.989-0.998; DamperStrings x0.980-1.008.
 - ADR-0003 (8dbe0ab): the approved wording (the approved step's subsection, "ADR-0003's
   wording") in 2.1, 6.3's heading and 6.3's first three rows, and after 6.3's table a note with
-  your words. One addition to the drafted text: 2.1 and the heading name four-slot padding beside
-  the negated columns, since decision 1 approves both as Level 1 and the drafted second row says
-  the padding is bit-identical up to the sign of zero; as drafted, 2.1 would still have counted it
-  Level 0. Not edited, being outside the approved wording: 1.3's table (the proposals' state on
+  your words and what the amendment records (the three rows as built, option (a), Level 1 by 2.1,
+  every value unchanged). The ADR departs from the drafted text in these points, for your review
+  (8dbe0ab's message names the first alone):
+  - four-slot padding named beside the negated columns in 2.1 and in 6.3's heading, since
+    decision 1 approves both as Level 1 and the drafted second row says the padding is
+    bit-identical up to the sign of zero; as drafted, 2.1 would still have counted it Level 0;
+  - 2.1's parenthesis ends ": 6.3" ("(Level 1, approved on 2026-12-13: 6.3)");
+  - "(Level 1, approved on 2026-12-13)" after the second row's status (decision 1), as after the
+    third's;
+  - the second row's Change cell is decision 2's wording with the row's slot counts ("Pad each
+    segment to its kernels' chunk, four-port segments included: three and four ports to 4 slots
+    instead of 8");
+  - the Measured cells cite P5b's in-place numbers: the second row's "about −1% on three-port
+    strings, and level without the inert chunk's zero (P5b)", where the draft had "level" (the −1%
+    is four-slot padding's share with eb7320f: "Benchmarks" of the Level-0 part below); the third
+    row's "x0.95-1.01 (P5b)", the draft's number with its source;
+  - the first row's status keeps its "(`across_bench`, `aosoa_bench`)", which the drafted status
+    omits, and adds "P5b's digests" to it;
+  - the zeros are typeset as math ($+0$, $-0$), as the third row's Change cell writes $-d_k$.
+
+  Not edited, being outside the approved wording: 1.3's table (the proposals' state on
   2026-12-07) and 9.1's P5 row, whose "Level-0 kernel changes of 6.3" and level 0 now hold but
   for these two forms.
 - DESIGN.md: unchanged. Nothing in it contradicts the amendments: it names no block size, no
@@ -571,6 +588,37 @@ first time, so nothing needed fixing.
 | lint (clang-format, ruff, clang-tidy 23) | pass; clang-tidy's 71 unique warnings (checks newer than CI's clang-tidy 18, none an error) are builder 2's set after 50adb12 (`d3/logs/lint-tidy2.log`) |
 | release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 477/477, 0 warnings |
 | not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit; the reference renders in the Level-0 run), bench (decision 3's measurements), embedded-m7, fuzz-full, plugins, plugins-rtsan |
+
+**Write-up fixes after the hand-back's review (2026-12-13)**, one batch, comments and this entry
+only: no code line changed (every changed line in `core/` and `tests/` is a whole-line comment,
+and `core/` has no `__LINE__`, `__COUNTER__` or `source_location`), so no benchmark;
+`artifacts/m3/p5b/decisions/writeup/`.
+- `modal_bank.hpp`'s header said the sums over a layout string's modes outside the kernels read
+  its blocks chunk-wise. Two do, `prepare()`'s Y0 (`with_mode_runs`) and `recompute_flows`' dots
+  (`column_dot`); it now says so, and names others that read mode by mode through the addressing:
+  `energy()`, `port_displacement()`, `CBString::prepare()`'s coupled mass and the A6 group's sums
+  (some of them in "Left as they were", "Decision 3 on this branch" above).
+- `column_dot`'s comments (`mode_column.hpp`, twice, and `recompute_flows_any()`'s) said it gives
+  `simd::dot`'s bits; they now add "a NaN compared as a NaN", as `simd.hpp`'s "Bits" and
+  `test_mode_column` have it. On the verifier's NaN-rich probe
+  (`decisions/verify-r1/harness/nanprobe.cpp`, Apple clang 21 -O2) the raw bits differ in 81 661 of
+  200 000 calls in double and 83 698 in float, and in none with a NaN compared as a NaN; in none
+  either when every NaN input has one sign, or when the only NaNs are those the sums make from
+  infinities: where NaNs of both signs meet, which survives depends on operand order.
+- `test_simd.cpp` cited the candidate subsection by its old name twice; it now cites ADR-0003
+  6.3's third row and this entry.
+- Every departure of the ADR from the drafted wording is now listed, in both places ("Decisions 1
+  and 2 on this branch" above, the approved step's "ADR-0003's wording" below), where one was.
+- Builds before and after. Release (Apple clang 21 -O3): of the 193 objects and 38 executables all
+  but `test_simd`'s object and executable are byte-identical, and those differ only in the line
+  numbers below `test_simd.cpp`'s longer comment: 75a17f4's file, and the new one with a `#line`
+  restoring the old numbering, compiled with the build's command under the same name, both give the
+  previous object byte for byte. In the dev and float presets (Apple clang 21 -O2 -g), a tree of the
+  dev preset with LLVM 23 (-O2 -g) and the rtsan job's (LLVM 23), every object's and executable's
+  code (`__TEXT,__text`) is unchanged but `test_simd`'s; in the first three the renumbered copy
+  gives its previous code, and it and 75a17f4's file, compiled alike, differ only in their debug
+  sections (which move the zero-fill section's address). ctest (dev) 477/477, pytest 556 passed, 2
+  skipped; clang-format (the lint job's 23.1.5) clean; `make_patch.py --check` passes.
 
 **What is built**
 
@@ -1140,9 +1188,16 @@ the three-port damper strings and the typical scene (DamperTypical/0 x0.994, /2 
 PianoScaleCluster/230/48 x0.987; ModalBank/300/16, the generic path, x0.971), within the rounds'
 spread for many. The padding: level (x0.98-1.01). The four-mode blocks: above.
 
-**ADR-0003's wording, approved on 2026-12-13** (applied in 8dbe0ab, with your words in 6.3's
-amendment note and one addition: 2.1 and 6.3's heading name four-slot padding too, since
-decision 1 approved it as Level 1 and the second row's status says so; the text as drafted):
+**ADR-0003's wording, approved on 2026-12-13** (applied in 8dbe0ab, with a note after 6.3's table
+that gives your words and what the amendment records). The ADR departs from the drafted text in:
+four-slot padding named in 2.1 and 6.3's heading (decision 1 approved it as Level 1 and the second
+row's status says so); ": 6.3" at the end of 2.1's parenthesis; "(Level 1, approved on 2026-12-13)"
+after the second row's status (decision 1); the second row's Change cell in decision 2's wording;
+P5b's in-place numbers in the Measured cells (the second row's about −1% on three-port strings, with
+eb7320f, and level without the inert chunk's zero, where the draft had "level"; the third row's
+x0.95-1.01, the draft's, marked "(P5b)"); in the first row's status, "(`across_bench`,
+`aosoa_bench`)" kept and "P5b's digests" added; the zeros typeset as math. Each is listed in
+"Decisions 1 and 2 on this branch" above. The text as drafted:
 - 2.1, first paragraph: "and the SIMD changes of 6.3 are Level 0" becomes "and the SIMD changes of
   6.3 are Level 0, but for the negated columns, which are bit-identical up to the sign of zero
   (Level 1, approved on 2026-12-13)".
