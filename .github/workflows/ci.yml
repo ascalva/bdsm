@@ -28,6 +28,9 @@ env:
   CMAKE_GENERATOR: Ninja
   UV_PYTHON: "3.12"
 
+# Every apt-get update first deletes the runner image's packages.microsoft.com sources: their
+# 403s failed apt-get update on PR #3, #6 and #7, and nothing here installs from them.
+
 # bash -eo pipefail on every OS: a command that fails inside a pipe (cmake | tee,
 # git ls-files | xargs, sha256sum -c after echo) fails its step instead of taking the last
 # command's status.
@@ -42,7 +45,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install clang-tidy and ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
       - name: clang-format (pinned wheel)
         run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
       - name: ruff
@@ -75,7 +78,7 @@ jobs:
           key: ${{ matrix.name }}
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Install ninja (macOS)
         if: runner.os == 'macOS'
         run: command -v ninja >/dev/null || brew install ninja
@@ -100,7 +103,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: asan
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
       - run: cmake --build --preset asan
       - run: ctest --preset asan
@@ -127,7 +130,7 @@ jobs:
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-20 main" |
             sudo tee /etc/apt/sources.list.d/llvm-20.list
-          sudo apt-get update
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
           sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev
       # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
       - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
@@ -149,7 +152,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: tsan
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - name: vm.mmap_rnd_bits (TSan needs 28 or less)
         run: |
           bits=$(sudo sysctl -n vm.mmap_rnd_bits)
@@ -171,7 +174,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: float
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset float
       - run: cmake --build --preset float
       - run: ctest --preset float
@@ -180,7 +183,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
       - run: cmake --preset embedded-m7
       - name: Build and size report
         run: cmake --build --preset embedded-m7 2>&1 | tee embedded-size.txt
@@ -209,7 +212,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: uv sync
       - name: Check that pmcore is the default build (double)
         run: uv run python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
@@ -235,7 +238,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Build pmcore with PM_FLOAT
         run: uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine
       # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT.
@@ -248,7 +251,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_TESTS=OFF
       - run: cmake --build --preset release --target pm_bench
       - name: Run benchmarks
@@ -272,7 +275,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_BENCH=OFF
       - run: cmake --build --preset release
       - run: ctest --preset fuzz-full
@@ -307,7 +310,7 @@ jobs:
       - name: Install ninja, JUCE's build dependencies and Xvfb (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libfreetype-dev libfontconfig1-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
             libxrender-dev libxi-dev xvfb
@@ -394,7 +397,7 @@ jobs:
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-20 main" |
             sudo tee /etc/apt/sources.list.d/llvm-20.list
-          sudo apt-get update
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
           sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev libasound2-dev \
             libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
             libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev xvfb

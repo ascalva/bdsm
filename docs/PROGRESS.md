@@ -515,6 +515,8 @@ in its own build tree, 2 393 s; `ci-final/`). The first run, at 07e8125, passed 
 | release (the release preset, -Werror; Apple clang 21 -O3) | pass: ctest 480/480, 0 warnings; `simd_guard` 384/384 |
 | not run here | apple (the dev preset's ctest before every commit), python and python-float (pytest before every commit; the reference renders in the Level-0 run), bench (the measurements above), embedded-m7, fuzz-full, plugins, plugins-rtsan |
 
+**GitHub CI** (PR #7, 2026-12-14): `python-float` failed in `apt-get update` on the runner image's packages.microsoft.com source (403, "no longer signed"), as `embedded-m7` had on PR #3 and #6. Every `apt-get update` in `.github/workflows/ci.yml` now deletes that source first; nothing here installs from it.
+
 **Questions**
 1. ADR-0003 6.2 lists the layer's operations ("load, store, broadcast, add, sub, mul, neg, fmadd,
    widen, bit-clear and a fixed reduction tree"); `narrow` is new. Proposed: add it to the list.
