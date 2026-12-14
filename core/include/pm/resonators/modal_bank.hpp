@@ -21,7 +21,10 @@
 // outside the mode kernels goes through its strided addressing (ADR-0003 6.3), so a StringLayout
 // string, whose q, v, ndk, ncq, y0 and weights are stored in blocks, keeps every per-bank function
 // below working; the kernels take the columns' base pointers and the blocks' addressing
-// (mode_kernels.hpp: contiguous on an arena bank, Blocked on a layout string's).
+// (mode_kernels.hpp: contiguous on an arena bank, Blocked on a layout string's). The sums over a
+// layout string's modes outside the kernels read its blocks chunk-wise, in the contiguous forms'
+// order: prepare()'s Y0 run by run (with_mode_runs), recompute_flows' dots lane vector by lane
+// vector (column_dot).
 //
 // One-port elements (ADR-0002 5.3, 5.7): an arena bank may also hold a sparse list of
 // synthetic modes, each with weight 1 on one port and 0 on every other (the bridge's high-band
@@ -305,9 +308,9 @@ class ModalBank {
     const auto N = static_cast<std::size_t>(n_);
     for (std::size_t a = 0; a < P; ++a) {
       for (std::size_t b = a; b < P; ++b) {
-        double s = 0.0;
-        with_modes([&](auto m) noexcept {
-          for (std::size_t i = 0; i < N; ++i)
+        double s = 0.0;  // in mode order, run by run (with_mode_runs)
+        with_mode_runs(N, [&](auto m, std::size_t i0, std::size_t i1) noexcept {
+          for (std::size_t i = i0; i < i1; ++i)
             s = fmadd(static_cast<double>(m(w_[a], i)) * static_cast<double>(m(w_[b], i)),
                       static_cast<double>(m(y0_, i)), s);
         });
@@ -674,6 +677,27 @@ class ModalBank {
     return f(AnyModes{});
   }
 
+  /// The blocked form of with_modes, over modes [0, N) (N <= modes()): f(m, i0, i1) for each run
+  /// of modes [i0, i1), in mode order, whose modes lie at consecutive elements of every column:
+  /// [0, N) once with ContiguousModes on a contiguous bank; on a StringLayout string's, in blocks,
+  /// each block's modes (block_modes(ports()), the last block's fewer) with RunModes
+  /// (mode_column.hpp), which finds a column's run once where AnyModes finds every mode's block. A
+  /// loop over [i0, i1) that reads mode n as m(column, n) visits the modes in the order of
+  /// with_modes' loop over [0, N), so it makes the same operations on the same values (Level 0);
+  /// written so, a loop over a bank's modes in blocks no longer computes each mode's block
+  /// (decided on 2026-12-13: docs/PROGRESS.md, P5b's question 9).
+  template <class F>
+  [[gnu::flatten]] PM_ALWAYS_INLINE void with_mode_runs(std::size_t N, F&& f) const noexcept PM_NONBLOCKING {
+    if (contiguous_) [[likely]] {
+      f(ContiguousModes{}, std::size_t{0}, N);
+      return;
+    }
+    if (q_.chunk() == block_modes(1))
+      block_runs<block_modes(1)>(f, N);
+    else
+      block_runs<block_modes(kMaxBlockPorts)>(f, N);
+  }
+
   /// Displacement at port p, sum_n w_pn q_n plus the q of the one-port elements on p,
   /// accumulated in double (the flow's integral: [m] for a point port).
   /// Cluster::sync_boundaries() reads it from host ports.
@@ -1032,7 +1056,16 @@ class ModalBank {
   }
   PM_NOINLINE double energy_any() const noexcept PM_NONBLOCKING { return energy_modes(AnyModes{}); }
 
-  /// recompute_flows on strided columns: column_dot, simd::dot's lanes and bits.
+  /// with_mode_runs in blocks of L modes: each whole block as a run whose length the compiler
+  /// knows (its loop unrolled), then the last block's modes, if fewer.
+  template <std::size_t L, class F>
+  PM_ALWAYS_INLINE void block_runs(F& f, std::size_t N) const noexcept PM_NONBLOCKING {
+    std::size_t i0 = 0;
+    for (; N - i0 >= L; i0 += L) f(RunModes{i0}, i0, i0 + L);
+    if (i0 < N) f(RunModes{i0}, i0, N);
+  }
+
+  /// recompute_flows on strided columns: column_dot (chunk-wise), simd::dot's lanes and bits.
   PM_NOINLINE void recompute_flows_any() noexcept PM_NONBLOCKING {
     for (int a = 0; a < p_; ++a) {
       const auto au = static_cast<std::size_t>(a);

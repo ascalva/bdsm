@@ -1,8 +1,10 @@
 // ModeColumn (pm/resonators/mode_column.hpp): the strided per-string accessor of ADR-0003 6.3.
 // Its addressing on contiguous columns and on block strides (every mode at its own element, the
-// gaps untouched), its extent, and column_dot against simd::dot bit for bit on strided copies of
-// the same values (signed zeros, subnormals, infinities and NaN among them; a NaN compared as a
-// NaN), with IEEE subnormals and under flush-to-zero, in float and double.
+// gaps untouched; RunModes, with_mode_runs' access, at the same elements), its extent, and
+// column_dot against simd::dot bit for bit on strided copies of the same values (signed zeros,
+// subnormals, infinities and NaN among them; a NaN compared as a NaN), with IEEE subnormals and
+// under flush-to-zero, in float and double: on every pair of shapes, the chunk-wise loop's (a
+// bank's: contiguous, or chunks of four or eight) and the mode-by-mode one's (other chunks).
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,12 +25,14 @@ namespace {
 
 // Chunks and chunk strides: StringLayout's blocks (ADR-0003 6.3: q v dk cq y0 and P weight
 // columns of one kernel chunk each, 8 modes for one or two ports, 4 for three or four), the
-// contiguous ones, and odd ones.
+// contiguous ones, and odd ones; chunks of one, two and sixteen modes, which no bank uses, take
+// column_dot's mode-by-mode loop when strided.
 struct Shape {
   std::size_t chunk;
   std::size_t stride;
 };
-constexpr Shape kShapes[] = {{4, 4}, {4, 5}, {4, 24}, {4, 32}, {4, 36}, {8, 8}, {8, 9}, {8, 48}, {8, 56}};
+constexpr Shape kShapes[] = {{4, 4},  {4, 5}, {4, 24}, {4, 32}, {4, 36}, {8, 8},   {8, 9},  {8, 48},
+                             {8, 56}, {1, 1}, {1, 3},  {2, 2},  {2, 7},  {16, 16}, {16, 20}};
 
 /// Same bits, or both NaN (ADR-0003 2.1: a NaN is compared as a NaN).
 template <class T>
@@ -51,10 +55,12 @@ void check_addressing() {
       CHECK(c.chunk() == k);
       CHECK(c.chunk_stride() == s);
       CHECK(c.contiguous() == (s == k));
-      // Mode m at (m / k) s + m % k (offsets() too); the last mode's element is the extent's last.
+      // Mode m at (m / k) s + m % k (offsets() too; RunModes from its chunk's first mode, as
+      // ModalBank::with_mode_runs reads a block's run); the last mode's element is the extent's last.
       for (std::size_t m = 0; m < n; ++m) {
         CHECK(&c[m] == buf.data() + (m / k) * s + m % k);
         CHECK(c.offsets()(m) == (m / k) * s + m % k);
+        CHECK(&pm::RunModes{m / k * k}(c, m) == &c[m]);
         c[m] = static_cast<T>(m + 1);
       }
       if (n > 0) CHECK(&c[n - 1] == buf.data() + ext - 1);
@@ -120,25 +126,32 @@ void check_dot(bool ftz) {
       b[i] = special<T>(rng);
     }
     const T ref = pm::simd::dot(a.data(), b.data(), n);
+    // The same values in chunks of k at stride s, the gaps poisoned with NaN (a read of a gap
+    // would show): a's and b's columns in every pair of shapes.
+    std::vector<std::vector<T>> as;
+    std::vector<std::vector<T>> bs;
     for (const auto [k, s] : kShapes) {
-      // The same values in chunks of k at stride s, the gaps poisoned with NaN (a read of a gap
-      // would show).
       const std::size_t ext = pm::ModeColumn<T>::extent(n, s, k);
-      std::vector<T> as(ext, std::numeric_limits<T>::quiet_NaN());
-      std::vector<T> bs(ext, std::numeric_limits<T>::quiet_NaN());
-      const pm::ModeColumn<T> ca(as.data(), s, k);
-      const pm::ModeColumn<T> cb(bs.data(), s, k);
+      as.emplace_back(ext, std::numeric_limits<T>::quiet_NaN());
+      bs.emplace_back(ext, std::numeric_limits<T>::quiet_NaN());
+      const pm::ModeColumn<T> ca(as.back().data(), s, k);
+      const pm::ModeColumn<T> cb(bs.back().data(), s, k);
       for (std::size_t i = 0; i < n; ++i) {
         ca[i] = a[i];
         cb[i] = b[i];
       }
-      ++runs;
-      if (!same(ref, pm::column_dot(ca, cb, n))) ++differ;
     }
+    for (std::size_t x = 0; x < std::size(kShapes); ++x)
+      for (std::size_t y = 0; y < std::size(kShapes); ++y) {
+        const pm::ModeColumn<T> ca(as[x].data(), kShapes[x].stride, kShapes[x].chunk);
+        const pm::ModeColumn<T> cb(bs[y].data(), kShapes[y].stride, kShapes[y].chunk);
+        ++runs;
+        if (!same(ref, pm::column_dot(ca, cb, n))) ++differ;
+      }
   }
   INFO((ftz ? "flush-to-zero" : "IEEE subnormals") << ": " << differ << " of " << runs << " differ");
   CHECK(differ == 0);
-  CHECK(runs == 400 * static_cast<long>(std::size(kShapes)));
+  CHECK(runs == 400 * static_cast<long>(std::size(kShapes) * std::size(kShapes)));
 }
 
 }  // namespace

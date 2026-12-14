@@ -18,7 +18,11 @@
 //
 // column_dot(a, b, n) is simd::dot over two columns: the same eight lanes (mode i on lane i % 8, the
 // tail's modes continuing the lanes), the same multiply-adds and the same pairwise tree, so it
-// returns simd::dot's bits on the same values, whatever the strides.
+// returns simd::dot's bits on the same values, whatever the strides. It reads chunk-wise (decided
+// on 2026-12-13, docs/PROGRESS.md, P5b's question 9): a bank's columns hold each lane vector's
+// eight modes as two runs of four consecutive elements at fixed offsets (a chunk of eight is one
+// lane vector, two chunks of four make one), so its loop is simd::dot's vector loop, where reading
+// each mode through the addressing had left it scalar.
 
 #include <cstddef>
 #include <cstdint>
@@ -99,6 +103,7 @@ class ModeColumn {
 /// AnyModes reads through each column's chunk stride. The compiler cannot keep a per-access
 /// fast path: it folds `contiguous() ? data()[n] : c[n]` into the strided form, which equals
 /// the first when the stride is kModeChunk (measured: +7-11% on the sub-stepped keys' loops).
+/// RunModes, the blocked form's (ModalBank::with_mode_runs), reads one run of a chunk's modes.
 struct ContiguousModes {
   template <class T>
   PM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
@@ -113,23 +118,78 @@ struct AnyModes {
     return c[n];
   }
 };
+/// The access of with_modes' blocked form (ModalBank::with_mode_runs) in one run of modes that
+/// starts at mode i0 and lies at consecutive elements of every column (in one chunk of a column in
+/// blocks): mode n at n - i0 elements past the run's first, which each column gives once, so that
+/// a loop over the run reads every column from one element, as ContiguousModes does, instead of
+/// finding each mode's chunk (AnyModes).
+struct RunModes {
+  std::size_t i0 = 0;  ///< the run's first mode
+  template <class T>
+  PM_ALWAYS_INLINE constexpr T& operator()(const ModeColumn<T>& c,
+                                           std::size_t n) const noexcept PM_NONBLOCKING {
+    return (&c[i0])[n - i0];
+  }
+};
 
 /// sum_i a[i] * b[i] over modes [0, n): simd::dot's eight interleaved partial sums (mode i on
 /// lane i % 8) and its pairwise combination, through the columns' addressing. Equal to simd::dot
-/// on the same values, bit for bit.
+/// on the same values, bit for bit. Chunk-wise, on the columns a bank holds (contiguous, or in
+/// chunks of four or eight modes): the eight modes of a lane vector (from a multiple of eight) lie
+/// as two runs of four consecutive elements, the second offsets()(4) after the first, and each
+/// lane vector offsets()(8) after the one before, so the loop reads lanes 0-3 and 4-7 as the SIMD
+/// layer's vectors (pm/simd/simd.hpp: W lanes each, simd::chunk_width<T, 4>()) from two pointers it
+/// moves by a constant: the vector loop simd::dot compiles to, the same modes on the same lanes,
+/// one multiply-add each in mode order, the lanes combined by simd::reduce_tree, simd::dot's tree.
+/// The tail (n % 8 modes) continues the lanes in scalar code from the same two runs. A column in
+/// other chunks (fewer than four modes, or more than eight with a gap) reads every mode through
+/// the addressing, in simd::dot's scalar order.
 template <class T>
-[[nodiscard]] inline T column_dot(ModeColumn<T> a, ModeColumn<T> b, std::size_t n) noexcept PM_NONBLOCKING {
+[[nodiscard]] PM_ALWAYS_INLINE T column_dot(ModeColumn<T> a, ModeColumn<T> b,
+                                            std::size_t n) noexcept PM_NONBLOCKING {
   constexpr std::size_t L = simd::kLanes;
-  T acc[L] = {};
+  constexpr std::size_t H = L / 2;  // a half lane vector: four modes, consecutive in each column
+  constexpr int W = simd::chunk_width<T, static_cast<int>(H)>();
+  constexpr int J = static_cast<int>(H) / W;  // vectors per half
+  using V = simd::vec<T, W>;
+  const auto in_halves = [](const ModeColumn<T>& c) noexcept PM_NONBLOCKING {
+    return c.contiguous() || c.chunk() == H || c.chunk() == L;
+  };
+  T lanes[L];
   std::size_t i = 0;
-  for (; i + L <= n; i += L)
-    for (std::size_t l = 0; l < L; ++l) acc[l] = pm::fmadd(a[i + l], b[i + l], acc[l]);
-  for (std::size_t l = 0; i < n; ++i, ++l) acc[l] = pm::fmadd(a[i], b[i], acc[l]);
-  const T s01 = acc[0] + acc[1];
-  const T s23 = acc[2] + acc[3];
-  const T s45 = acc[4] + acc[5];
-  const T s67 = acc[6] + acc[7];
-  return (s01 + s23) + (s45 + s67);
+  if (in_halves(a) && in_halves(b)) [[likely]] {
+    const T* const pa = a.data();
+    const T* const pb = b.data();
+    const std::size_t ha = a.offsets()(H);  // lanes 4-7 from lanes 0-3
+    const std::size_t hb = b.offsets()(H);
+    const std::size_t sa = a.offsets()(L);  // one lane vector to the next
+    const std::size_t sb = b.offsets()(L);
+    std::size_t oa = 0;  // mode i's element in each column
+    std::size_t ob = 0;
+    V acc[2 * J];
+    PM_SIMD_UNROLL
+    for (int j = 0; j < 2 * J; ++j) acc[j] = V::zero();
+    for (; i + L <= n; i += L, oa += sa, ob += sb) {
+      PM_SIMD_UNROLL
+      for (int j = 0; j < J; ++j)
+        acc[j] = simd::fmadd(V::load(pa + oa + j * W), V::load(pb + ob + j * W), acc[j]);
+      PM_SIMD_UNROLL
+      for (int j = 0; j < J; ++j)
+        acc[J + j] = simd::fmadd(V::load(pa + oa + ha + j * W), V::load(pb + ob + hb + j * W), acc[J + j]);
+    }
+    if (i == n) return simd::reduce_tree(acc);
+    PM_SIMD_UNROLL
+    for (int j = 0; j < 2 * J; ++j) simd::store(lanes + j * W, acc[j]);
+    std::size_t l = 0;
+    for (; l < H && i < n; ++l, ++i) lanes[l] = pm::fmadd(pa[oa + l], pb[ob + l], lanes[l]);
+    for (; i < n; ++l, ++i) lanes[l] = pm::fmadd(pa[oa + ha + (l - H)], pb[ob + hb + (l - H)], lanes[l]);
+  } else {
+    for (T& x : lanes) x = T(0);
+    for (; i + L <= n; i += L)
+      for (std::size_t l = 0; l < L; ++l) lanes[l] = pm::fmadd(a[i + l], b[i + l], lanes[l]);
+    for (std::size_t l = 0; i < n; ++i, ++l) lanes[l] = pm::fmadd(a[i], b[i], lanes[l]);
+  }
+  return simd::detail::tree<T, static_cast<int>(L)>(lanes);
 }
 
 }  // namespace pm

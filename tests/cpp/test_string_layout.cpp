@@ -1726,3 +1726,161 @@ TEST_CASE("a layout string's own bank steps as an arena bank's at every tail len
   CHECK(minus_zero == 0);
   CHECK(plus_zero > 0);
 }
+
+namespace {
+
+/// A value of every class the sums meet: ordinary values of both signs and wide range, zeros of
+/// both signs, subnormals, the extremes, and rarely an infinity or NaN.
+double special_value(std::mt19937_64& rng, double tiny, double huge) {
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  switch (rng() % 12) {
+    case 0:
+      return 0.0;
+    case 1:
+      return -0.0;
+    case 2:
+      return u(rng) * tiny * 64.0;  // subnormal in T
+    case 3:
+      return u(rng) * huge;
+    case 4:
+      return rng() % 32 == 0 ? (rng() % 2 ? 1.0 : -1.0) * std::numeric_limits<double>::infinity() : 1.0;
+    case 5:
+      return rng() % 64 == 0 ? std::numeric_limits<double>::quiet_NaN() : -1.0;
+    default:
+      return u(rng) * std::ldexp(1.0, static_cast<int>(rng() % 40) - 20);
+  }
+}
+
+/// Bitwise equality, or both NaN (ADR-0003 2.1: a NaN is compared as a NaN).
+bool same_value_bits(double a, double b) { return (std::isnan(a) && std::isnan(b)) || same_bits(a, b); }
+
+/// The blocked forms of decision 3 (2026-12-13, docs/PROGRESS.md, P5b's question 9) on a layout
+/// string's bank, against an arena string's: ModalBank::with_mode_runs, with_modes' blocked form
+/// (each block's modes as one run, read from the run's first element), and column_dot, which
+/// recompute_flows takes on strided columns (each lane vector read as two halves of four). From
+/// the same weights, coefficients and states, values of every class among them, a segment's Y0
+/// (prepare(): sums in mode order through with_mode_runs) and its flows (recompute_flows, after
+/// prepare() and after a set_state: column_dot against simd::dot) must hold an arena bank's bits,
+/// a NaN compared as a NaN; and a sum through with_mode_runs over any first m modes must visit
+/// them in with_modes' order, in runs that start a block and lie in it, and hold the bits of the
+/// same sum through with_modes (AnyModes on the blocks) and through an arena bank's single run. On
+/// segments of one to four ports (blocks of 8 modes for one or two, 4 for three or four) and every
+/// mode count mod 8, up to three lane vectors.
+template <class T>
+void check_blocked_forms(bool ftz, long& compared, long& differ) {
+  INFO((sizeof(T) == 4 ? "float" : "double") << (ftz ? ", flush-to-zero" : ", IEEE subnormals"));
+  const double fs = 48000.0;
+  const double tiny = static_cast<double>(std::numeric_limits<T>::denorm_min());
+  const double huge = 0.5 * static_cast<double>(std::numeric_limits<T>::max());
+  std::mt19937_64 rng(0x5b10c3dull + sizeof(T) + (ftz ? 1u : 0u));
+  for (int P = 1; P <= 4; ++P) {
+    const std::size_t L = pm::ModalBank<T>::block_modes(P);
+    for (int n = 1; n <= 24; ++n) {
+      INFO("ports " << P << ", modes " << n);
+      typename pm::StringLayout<T>::Capacity cap{1, n, 4};
+      pm::HeapArena la(pm::StringLayout<T>::required_bytes(cap));
+      pm::StringLayout<T> layout;
+      REQUIRE(layout.init(la, cap) == pm::Status::ok);
+      pm::CBString<T> blocked;
+      pm::CBString<T> arena_string;
+      pm::HeapArena aa(pm::CBString<T>::required_bytes(n, P - 1));
+      REQUIRE(blocked.init(layout, n, P - 1, fs) == pm::Status::ok);
+      REQUIRE(arena_string.init(aa, n, P - 1, fs) == pm::Status::ok);
+      pm::ModalBank<T>& b = blocked.bank();
+      pm::ModalBank<T>& a = arena_string.bank();
+      for (int trial = 0; trial < 3; ++trial) {
+        for (int k = 0; k < n; ++k) {
+          pm::ModeCoeffs c;
+          c.y0 = special_value(rng, tiny, huge);
+          c.mass = 1.0 + k;
+          c.stiffness = 1e3 * (k + 1);
+          a.set_mode(k, c);
+          b.set_mode(k, c);
+          for (int p = 0; p < P; ++p) {
+            const double w = special_value(rng, tiny, huge);
+            a.set_weight(p, k, w);
+            b.set_weight(p, k, w);
+          }
+          const double q = special_value(rng, tiny, huge);
+          const double v = special_value(rng, tiny, huge);
+          a.set_state(k, q, v);
+          b.set_state(k, q, v);
+        }
+        a.prepare();
+        b.prepare();
+        // Y0 and the flows prepare() recomputed; then the flows of a set_state.
+        for (int p = 0; p < P; ++p) {
+          for (int r = 0; r < P; ++r) differ += same_value_bits(a.Y0(p, r), b.Y0(p, r)) ? 0 : 1;
+          differ +=
+              same_value_bits(a.flow_end(p), b.flow_end(p)) && same_value_bits(a.flow_now(p), b.flow_now(p))
+                  ? 0
+                  : 1;
+        }
+        const int k = static_cast<int>(rng() % static_cast<unsigned>(n));
+        const double q = special_value(rng, tiny, huge);
+        const double v = special_value(rng, tiny, huge);
+        a.set_state(k, q, v);
+        b.set_state(k, q, v);
+        for (int p = 0; p < P; ++p)
+          differ +=
+              same_value_bits(a.flow_end(p), b.flow_end(p)) && same_value_bits(a.flow_now(p), b.flow_now(p))
+                  ? 0
+                  : 1;
+        // with_mode_runs over the first m modes, against with_modes and the arena bank's one run.
+        for (int m = 0; m <= n; ++m) {
+          const auto M = static_cast<std::size_t>(m);
+          double s_runs = 0.0;
+          double s_any = 0.0;
+          double s_arena = 0.0;
+          std::size_t next = 0;
+          bool in_blocks = true;
+          b.with_mode_runs(M, [&](auto acc, std::size_t i0, std::size_t i1) {
+            in_blocks = in_blocks && i0 == next && i0 % L == 0 && i0 < i1 && i1 - i0 <= L;
+            next = i1;
+            for (std::size_t i = i0; i < i1; ++i)
+              s_runs = pm::fmadd(b.position(static_cast<int>(i), acc), b.velocity(static_cast<int>(i), acc),
+                                 s_runs);
+          });
+          b.with_modes([&](auto acc) {
+            for (std::size_t i = 0; i < M; ++i)
+              s_any = pm::fmadd(b.position(static_cast<int>(i), acc), b.velocity(static_cast<int>(i), acc),
+                                s_any);
+          });
+          int arena_runs = 0;
+          a.with_mode_runs(M, [&](auto acc, std::size_t i0, std::size_t i1) {
+            arena_runs += i0 == 0 && i1 == M ? 1 : 100;
+            for (std::size_t i = i0; i < i1; ++i)
+              s_arena = pm::fmadd(a.position(static_cast<int>(i), acc), a.velocity(static_cast<int>(i), acc),
+                                  s_arena);
+          });
+          differ += in_blocks && next == M && arena_runs == 1 && same_value_bits(s_runs, s_any) &&
+                            same_value_bits(s_runs, s_arena)
+                        ? 0
+                        : 1;
+        }
+        ++compared;
+      }
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE(
+    "the blocked forms give the contiguous forms' bits on segments of every port count and mode count mod 8",
+    "[layout][blocks]") {
+  long compared = 0;
+  long differ = 0;
+  SECTION("IEEE subnormals") {
+    check_blocked_forms<double>(false, compared, differ);
+    check_blocked_forms<float>(false, compared, differ);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_blocked_forms<double>(true, compared, differ);
+    check_blocked_forms<float>(true, compared, differ);
+  }
+  INFO(compared << " configurations compared, " << differ << " differences");
+  CHECK(compared == 2 * 4 * 24 * 3);
+  CHECK(differ == 0);
+}
