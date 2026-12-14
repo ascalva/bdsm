@@ -31,15 +31,20 @@
 // code made, in its order (a NaN's sign and payload aside, simd.hpp's "Bits"): the jump, the map and
 // each sum's multiply-adds as written in the scalar tail below, T's rounding by simd::narrow (float)
 // and the lanes combined by simd::reduce_tree, (a0 + a1) + (a2 + a3). The tail (N % 4 modes)
-// continues the lanes in scalar code from the chunk's block. tests/cpp/test_substep_idle.cpp checks
-// both passes against a frozen copy of that code and against their reference-type instantiation
-// (Ref), bit for bit, on contiguous and blocked columns, and simd_guard.cpp counts fused_idle's
-// vector instructions.
+// continues the lanes in scalar code from the chunk's block.
 //
-// lifted_idle's sums are serial chains (mode order), so it stays scalar: blocked, it reads each
-// chunk's elements from the chunk's offset, found once per chunk, where with_modes' strided form
-// found every mode's block (and its sums stay in registers, where the loop it replaced, inlined into
-// substep_idle_commit, accumulated the port sums in memory, in both addressings).
+// lifted_idle's sums are serial chains (mode order), which no vector can take without reordering
+// them: it runs the map on the layer as fused_idle does (the jump, A^K, T's rounding, and the
+// products the sums take, per chunk of four modes as two vectors) and the chains lane by lane from
+// the chunk's vectors, in mode order. The loop it replaced (with_modes, inlined into
+// substep_idle_commit) left the map to the vectorizer, which LLVM 23 vectorized one way on
+// contiguous columns and another on blocks, read a layout string's columns mode by mode through
+// their addressing, and accumulated the port sums in memory in both addressings.
+//
+// tests/cpp/test_substep_idle.cpp checks both passes against a frozen copy of the code they
+// replaced and against their reference-type instantiation (Ref), bit for bit, on contiguous and
+// blocked columns, and A6 groups of StringLayout strings against arena strings in the cluster;
+// simd_guard.cpp counts both passes' vector instructions.
 
 #include <cstddef>
 #include <type_traits>
@@ -358,8 +363,9 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
   }
 }
 
-// The per-mode work of lifted_idle, mode k at kb in the bank's block columns (q, v and w; k
-// elsewhere): the per-mode path's arithmetic, each sum one chain in mode order.
+// The per-mode work of lifted_idle's tail, mode k at kb in the bank's block columns (q, v and w; k
+// elsewhere): the per-mode path's arithmetic, each sum one chain in mode order, as the chunk loop's
+// lanes make it.
 #define PM_SUBSTEP_LIFTED_MODE(k, kb)                                                    \
   {                                                                                      \
     const double q0 = static_cast<double>(q[kb]);                                        \
@@ -380,9 +386,14 @@ void fused_idle_pk(int P, int K, const IdleRow<T>& r, double dv, const double* e
   }
 
 /// One pass over a lifted (or undamped) group string's modes on the idle path (the header comment):
-/// P interior ports (0 to kMaxPorts). Its sums are chains in mode order; per chunk of four modes the
-/// block columns' offset is found once (addr: idle_at), and the chunk's modes read from it.
-template <class T, int P, bool Audit, class A>
+/// P interior ports (0 to kIdleMaxPorts). The map runs on the SIMD layer as fused_idle's does (a
+/// chunk's four modes as two vectors of two doubles, T's rounding through simd::narrow), with the
+/// products its sums take (m v, k q, and m v_j, k q_0 audited) and each mode's displacement change;
+/// the sums are chains in mode order, taken lane by lane from the chunk's vectors (scalar: their
+/// order is the per-mode path's). The tail runs the per-mode code on base pointers moved to its
+/// chunk. addr: the addressing of q, v and w (idle_at); Ref: the scalar reference types for the
+/// chunk's vectors (the tests' twin).
+template <class T, int P, bool Audit, class A, bool Ref = false>
 PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
                                   const T* PM_RESTRICT mass, const T* PM_RESTRICT stiff,
                                   const T* const* PM_RESTRICT wp, const double* PM_RESTRICT c,
@@ -390,22 +401,62 @@ PM_ALWAYS_INLINE void lifted_idle(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRIC
                                   const double* PM_RESTRICT avq, const double* PM_RESTRICT avv, double dv,
                                   LiftedSums& out, [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
   static_assert(P >= 0 && P <= kIdleMaxPorts, "a group string's interior ports");
+  using D = std::conditional_t<Ref, simd::ref<double, 2>, simd::vec<double, 2>>;
+  using F = std::conditional_t<Ref, simd::ref<float, 4>, simd::vec<float, 4>>;
   constexpr int PW = P > 0 ? P : 1;
   constexpr int L = kIdleLanes;
+  constexpr int J = L / D::width;  // vectors per chunk
+  static_assert(J == 2, "a chunk's four lanes are two vectors of two doubles");
   const T* PM_RESTRICT w[PW] = {};
   PM_SIMD_UNROLL
   for (int t = 0; t < P; ++t) w[t] = wp[t];
   double e2 = 0.0;
   [[maybe_unused]] double e2j = 0.0;
   double dy[PW] = {};
+  const D dvb = D::broadcast(dv);
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
     const std::size_t ib = idle_at(addr, i);
+    D q0[J], v0[J], vj[J], qk[J], vk[J], qn[J], vn[J], m[J], kk[J];
+    idle_load<D, F>(q + ib, q0);
+    idle_load<D, F>(v + ib, v0);
+    PM_SIMD_UNROLL
+    for (int h = 0; h < J; ++h) {
+      const std::size_t k = i + static_cast<std::size_t>(h * D::width);
+      vj[h] = simd::fmadd(simd::neg(D::load(c + k)), dvb, v0[h]);                        // the jump
+      qk[h] = simd::fmadd(D::load(aqq + k), q0[h], simd::mul(D::load(aqv + k), vj[h]));  // A^K
+      vk[h] = simd::fmadd(D::load(avq + k), q0[h], simd::mul(D::load(avv + k), vj[h]));
+    }
+    idle_store<D, F>(q + ib, qk, qn);
+    idle_store<D, F>(v + ib, vk, vn);
+    idle_load<D, F>(mass + i, m);
+    idle_load<D, F>(stiff + i, kk);
+    // The chains' terms, mode i + l on lane l: m vn, kk qn, vn, qn and qn - q0 (and audited m vj,
+    // kk q0, vj and q0).
+    double tv[L], tq[L], xv[L], xq[L], dq[L];
+    [[maybe_unused]] double tvj[L], tqj[L], xvj[L], xq0[L];
+    PM_SIMD_UNROLL
+    for (int h = 0; h < J; ++h) {
+      const int o = h * D::width;
+      simd::store(tv + o, simd::mul(m[h], vn[h]));
+      simd::store(tq + o, simd::mul(kk[h], qn[h]));
+      simd::store(xv + o, vn[h]);
+      simd::store(xq + o, qn[h]);
+      simd::store(dq + o, simd::sub(qn[h], q0[h]));
+      if constexpr (Audit) {
+        simd::store(tvj + o, simd::mul(m[h], vj[h]));
+        simd::store(tqj + o, simd::mul(kk[h], q0[h]));
+        simd::store(xvj + o, vj[h]);
+        simd::store(xq0 + o, q0[h]);
+      }
+    }
     PM_SIMD_UNROLL
     for (int l = 0; l < L; ++l) {
-      const std::size_t k = i + static_cast<std::size_t>(l);
+      e2 = fmadd(tv[l], xv[l], fmadd(tq[l], xq[l], e2));
+      if constexpr (Audit) e2j = fmadd(tvj[l], xvj[l], fmadd(tqj[l], xq0[l], e2j));
       const std::size_t kb = ib + static_cast<std::size_t>(l);
-      PM_SUBSTEP_LIFTED_MODE(k, kb)
+      PM_SIMD_UNROLL
+      for (int t = 0; t < P; ++t) dy[t] = fmadd(static_cast<double>(w[t][kb]), dq[l], dy[t]);
     }
   }
   if (i < N) {  // the tail, from base pointers moved to its first mode (fused_idle's tail says why)

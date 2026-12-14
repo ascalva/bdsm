@@ -11,7 +11,7 @@
 //     modes and no other element of the blocks.
 //   - Against a frozen copy of the code they replaced (legacy_substep_idle.hpp, 947a227's), on
 //     both addressings, bit for bit: Level 0 (ADR-0003 2.1).
-//   - fused_idle against its reference-type instantiation (Ref: simd::ref lanes), bit for bit.
+//   - Each pass against its reference-type instantiation (Ref: simd::ref lanes), bit for bit.
 //   - In the cluster: A6 groups whose strings are StringLayout segments (in blocks) against the same
 //     groups of arena strings, every state, flow and audit bit for bit each host step, at every
 //     interior port count a layout holds (0-3: blocks of eight modes for 0 and 1, of four for 2 and
@@ -314,6 +314,28 @@ void ref_pk(int P, int K, const sd::IdleRow<T>& r, double dv, const double* e, s
   }
 }
 
+// lifted_idle's reference-type instantiation, dispatched as lifted_idle_p dispatches the native one.
+template <class T, int P, bool Audit, class A>
+void ref_lifted_row(const sd::IdleRow<T>& r, double dv, sd::LiftedSums& out, A addr) {
+  sd::lifted_idle<T, P, Audit, A, true>(r.n, r.q, r.v, r.mass, r.stiff, r.w, r.c, r.aqq, r.aqv, r.avq, r.avv,
+                                        dv, out, addr);
+}
+template <class T, bool Audit, class A>
+void ref_lifted_p(int P, const sd::IdleRow<T>& r, double dv, sd::LiftedSums& out, A addr) {
+  switch (P) {
+    case 0:
+      return ref_lifted_row<T, 0, Audit>(r, dv, out, addr);
+    case 1:
+      return ref_lifted_row<T, 1, Audit>(r, dv, out, addr);
+    case 2:
+      return ref_lifted_row<T, 2, Audit>(r, dv, out, addr);
+    case 3:
+      return ref_lifted_row<T, 3, Audit>(r, dv, out, addr);
+    default:
+      return ref_lifted_row<T, 4, Audit>(r, dv, out, addr);
+  }
+}
+
 // The frozen copy, dispatched alike.
 template <class T, int P, int KD, bool Audit, class A>
 void legacy_row(const sd::IdleRow<T>& r, int K, double dv, const double* e, legacy::IdleSums& out, A addr) {
@@ -391,7 +413,10 @@ Out<T> run(Case<T> cs, bool engaged, bool blocked, Pass pass, long& untouched) {
         for (int t = 0; t < cs.P; ++t) out.dy[t] = s.dy[t];
       } else {
         sd::LiftedSums s;
-        sd::lifted_idle_p<T, Audit>(cs.P, r, cs.dv, s, addr);
+        if (pass == Pass::ref)
+          ref_lifted_p<T, Audit>(cs.P, r, cs.dv, s, addr);
+        else
+          sd::lifted_idle_p<T, Audit>(cs.P, r, cs.dv, s, addr);
         out.e2 = s.e2;
         out.e2j = s.e2j;
         for (int t = 0; t < cs.P; ++t) out.dy[t] = s.dy[t];
@@ -422,7 +447,7 @@ struct Tally {
   long cases = 0;
   long blocked = 0;   // blocked against contiguous
   long legacy = 0;    // against the frozen copy (both addressings)
-  long ref = 0;       // fused_idle against its Ref instantiation
+  long ref = 0;       // against the pass's Ref instantiation
   long written = 0;   // block elements outside the modes' q and v that a pass changed
   long nan_out = 0;   // cases whose outputs hold a NaN (the specials)
   long sub_out = 0;   // ... a subnormal (the subnormal kind, IEEE)
@@ -469,12 +494,10 @@ void check_case(Case<T>& cs, bool engaged, Tally& t) {
   note(t.blocked, "blocked vs contiguous", compare(b, c, cs.P, cs.K, engaged));
   note(t.legacy, "frozen copy, contiguous", compare(lc, c, cs.P, cs.K, engaged));
   note(t.legacy, "frozen copy, blocked", compare(lb, b, cs.P, cs.K, engaged));
-  if (engaged) {
-    const Out<T> rc = run<T, Audit>(cs, engaged, false, Pass::ref, written);
-    const Out<T> rb = run<T, Audit>(cs, engaged, true, Pass::ref, written);
-    note(t.ref, "Ref, contiguous", compare(rc, c, cs.P, cs.K, engaged));
-    note(t.ref, "Ref, blocked", compare(rb, b, cs.P, cs.K, engaged));
-  }
+  const Out<T> rc = run<T, Audit>(cs, engaged, false, Pass::ref, written);
+  const Out<T> rb = run<T, Audit>(cs, engaged, true, Pass::ref, written);
+  note(t.ref, "Ref, contiguous", compare(rc, c, cs.P, cs.K, engaged));
+  note(t.ref, "Ref, blocked", compare(rb, b, cs.P, cs.K, engaged));
 }
 
 template <class T>

@@ -80,6 +80,13 @@ constexpr int idle_ops(bool is_float, int P, int KD, bool audit) {
   const int per_vector = 1 + 4 + 2 * k + 4 + (audit ? 4 : 0) + 1 + P + 2 + 2 * k;
   return 2 * per_vector + (is_float ? 2 * (4 + P) + 8 : 0);
 }
+// lifted_idle's, at least (its sums are scalar chains): per vector the jump (1), the map (2 + 2),
+// the products m v and k q (2), dq where a port takes it (1), and m v_j and k q_0 audited (2); in
+// float also per chunk q, v, mass and stiff widened (2 each), and q and v narrowed and widened back
+// (4 each).
+constexpr int lifted_ops(bool is_float, int P, bool audit) {
+  return 2 * (7 + (P > 0 ? 1 : 0) + (audit ? 2 : 0)) + (is_float ? 16 : 0);
+}
 
 }  // namespace
 
@@ -355,9 +362,7 @@ namespace {
   PM_DOT_ENTRY(t, T, 1), PM_DOT_ENTRY(t, T, 2), PM_DOT_ENTRY(t, T, 3), PM_DOT_ENTRY(t, T, 4), \
       PM_DOT_ENTRY(t, T, 5), PM_DOT_ENTRY(t, T, 6), PM_DOT_ENTRY(t, T, 7), PM_DOT_ENTRY(t, T, 8)
 
-// The idle passes: fused_idle with its minimum (it has the scalar tail), on both addressings;
-// lifted_idle, whose sums are chains in mode order (scalar by design: its benchmark guards it, and
-// its twins below its form), with no minimum.
+// The idle passes, each with its minimum on both addressings (both have the scalar tail).
 #define PM_IDLE_ENTRY(t, T, P, KD, A)                                                                       \
   Entry{"pm_guard_idle_" #t "_p" #P "_k" #KD "_a" #A, PM_GUARD_FN(pm_guard_idle_##t##_p##P##_k##KD##_a##A), \
         idle_ops(sizeof(T) == 4, P, KD, (A) != 0), -1},                                                     \
@@ -365,9 +370,10 @@ namespace {
             PM_GUARD_FN(pm_guard_idle_blk_##t##_p##P##_k##KD##_a##A),                                       \
             idle_ops(sizeof(T) == 4, P, KD, (A) != 0), -1}
 #define PM_LIFTED_ENTRY(t, T, P, A)                                                                        \
-  Entry{"pm_guard_lifted_" #t "_p" #P "_a" #A, PM_GUARD_FN(pm_guard_lifted_##t##_p##P##_a##A), 0, -1},     \
+  Entry{"pm_guard_lifted_" #t "_p" #P "_a" #A, PM_GUARD_FN(pm_guard_lifted_##t##_p##P##_a##A),             \
+        lifted_ops(sizeof(T) == 4, P, (A) != 0), -1},                                                      \
       Entry{"pm_guard_lifted_blk_" #t "_p" #P "_a" #A, PM_GUARD_FN(pm_guard_lifted_blk_##t##_p##P##_a##A), \
-            0, -1}
+            lifted_ops(sizeof(T) == 4, P, (A) != 0), -1}
 #define PM_IDLE_ENTRIES(t, T)                                                                   \
   PM_IDLE_ENTRY(t, T, 1, 1, 0), PM_IDLE_ENTRY(t, T, 1, 2, 0), PM_IDLE_ENTRY(t, T, 1, 3, 0),     \
       PM_IDLE_ENTRY(t, T, 1, 4, 0), PM_IDLE_ENTRY(t, T, 1, 0, 0), PM_IDLE_ENTRY(t, T, 2, 1, 0), \
@@ -424,19 +430,17 @@ int main() {
       std::printf("twin %s %s\n", e.symbol, twin.c_str());
     }
   }
-  // The idle passes on a layout string's blocks and on contiguous columns: the same instructions,
-  // their chunk loops differing only in where they load and store, their tails one loop on moved
-  // base pointers (substep_idle.hpp). fused_idle's twins as the kernels' above; lifted_idle's
-  // ("twin_scalar": its sums are chains, so its forms need not hold a vector instruction) the same
-  // floating-point instructions, vector or scalar, as its contiguous form.
+  // fused_idle on a layout string's blocks and on contiguous columns: the same instructions, its
+  // chunk loops differing only in where they load and store, its tails one loop on moved base
+  // pointers (substep_idle.hpp). lifted_idle has no twin: its chains are scalar code, which the
+  // compiler may vectorize in part, and alike or not in its two forms (LLVM 23 did not, in one
+  // float form); its minimum above guards its explicit vectors in both.
+  constexpr const char* kIdleBlocked = "_idle_blk_";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
-    for (const char* kind : {"_idle_blk_", "_lifted_blk_"}) {
-      if (const std::size_t at = twin.find(kind); at != std::string::npos) {
-        const bool lifted = std::strcmp(kind, "_lifted_blk_") == 0;
-        twin.replace(at, std::strlen(kind), lifted ? "_lifted_" : "_idle_");
-        std::printf("%s %s %s\n", lifted ? "twin_scalar" : "twin", e.symbol, twin.c_str());
-      }
+    if (const std::size_t at = twin.find(kIdleBlocked); at != std::string::npos) {
+      twin.replace(at, std::strlen(kIdleBlocked), "_idle_");
+      std::printf("twin %s %s\n", e.symbol, twin.c_str());
     }
   }
   return 0;
