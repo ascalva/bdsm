@@ -22,10 +22,13 @@
 //   8. damped_key_<m>_k<K> StringKey, MIDI m in {43, 60, 84, 89}, sub-stepped at K = 2 and 4,
 //                          with the table's damper: the note-on lift, a strike, the catch, a ramp
 //                          down, half pedal, a lift and restrike, the damper down;
+//      shared_keys         four damped sub-stepped keys on one host (A5's shape), struck staggered,
+//                          dampers engaged and lifted mid-run;
 //   9. typical_efforts     external string and board efforts at random samples; with one NaN;
 //      typical_nonfinite
-//      proxy_8_efforts     the same on the proxy.
-// Still to come: several damped sub-stepped keys on one host, the subnormal scene and the retune.
+//      proxy_8_efforts     the same on the proxy;
+//  10. subnormal           a small cluster at 64 x min(): results underflowing into subnormals;
+//      retune              a host update whose commit hook changes tensions: parametric work.
 // Not here: the two-cluster scenes (3.5) and the large bank (row 12) come with P3.5's and the
 // board's units; T4's random scenes (row 13) are T4's. The seeded schedules draw from mt19937_64's
 // raw output (Draw), so a seed gives one schedule with every standard library.
@@ -667,6 +670,544 @@ class ProxyScene final : public Scene<T> {
   std::unique_ptr<ProxyPiano<T>> piano_;
 };
 
+// ---- several damped sub-stepped keys on one host (A5's shape) ----------------------------------------
+
+/// Four damped sub-stepped keys on one host, built on the Cluster API as test_substep_dampers.cpp
+/// builds its groups, on KeyChord's shape (the board stand-in's two-axis bridge with its high-band
+/// elements; each key's strings on its segment, each polarization on its own row, weight 1): MIDI
+/// 43, 60, 72 and 89 (G2-F6, the damped and sub-stepped set at 48 kHz, ADR-0003 4.6), each at the
+/// selection table's K, its hammer, strings (hammer, pickup and damper ports), contacts and fast
+/// cluster in its SubstepGroup, the table's damper on every string, one DamperDriver on the host
+/// (damper k: key k's strings). KeyChord refuses a damper; today only T4's random scenes have this.
+/// One cycle of 2,880 samples: key k lifted at once and struck at 24 k (velocity 80 + 10 k), so
+/// that their contacts overlap and one host step runs several groups; key 0's damper engaged at 96
+/// and key 1's half at 160, while the others are in contact; keys lifted and struck again at
+/// 1,440 + 12 k, key 2's damper engaged at 1,500 mid-run; every damper down at 2,400 + 16 k. Quick:
+/// one cycle; full: ten. TSan: 864 samples: the strikes and the engagements of 0-160, the catches
+/// (at 237, 313, 410 and 693, MIDI 89 to 43), the restrikes at 720 + 12 k, key 2 engaged at 768,
+/// every damper down at 800 + 16 k.
+template <class T>
+class SharedKeysScene final : public Scene<T> {
+ public:
+  static constexpr int kKeys = 4;
+  static constexpr int kNotes[kKeys] = {43, 60, 72, 89};
+  static constexpr int kPorts = 3;  // hammer, pickup, damper
+
+  static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t /*seed*/) {
+    auto s = std::unique_ptr<SharedKeysScene>(new SharedKeysScene());
+    if (!s->init()) return nullptr;
+    s->length_ = length;
+    if (length == Length::tsan) {
+      s->samples_ = 864;
+      s->opening(0);
+      for (int k = 0; k < kKeys; ++k) s->lift_strike(720 + 12 * k, k, 100.0 - 10.0 * k);
+      s->events_.push_back(Event{768, EventKind::damper, 2, 0, 1.0});
+      for (int k = 0; k < kKeys; ++k) s->events_.push_back(Event{800 + 16 * k, EventKind::damper, k, 0, 1.0});
+    } else {
+      const int cycles = length == Length::full ? 10 : 1;
+      s->samples_ = 2880 * cycles;
+      for (int c = 0; c < cycles; ++c) {
+        const std::int64_t t0 = 2880 * c;
+        s->opening(t0);
+        for (int k = 0; k < kKeys; ++k) s->lift_strike(t0 + 1440 + 12 * k, k, 100.0 - 10.0 * k);
+        s->events_.push_back(Event{t0 + 1500, EventKind::damper, 2, 0, 1.0});
+        for (int k = 0; k < kKeys; ++k)
+          s->events_.push_back(Event{t0 + 2400 + 16 * k, EventKind::damper, k, 0, 1.0});
+      }
+    }
+    sort_events(s->events_);
+    return s;
+  }
+
+  [[nodiscard]] const char* name() const noexcept override { return "shared_keys"; }
+  bool apply(const Event& e) noexcept override {
+    if (e.a < 0 || e.a >= kKeys) return false;
+    switch (e.kind) {
+      case EventKind::strike:
+        return strike(e.a, spec_[e.a].hammer.speed_for_velocity(e.value));
+      case EventKind::damper:
+        (void)drv_.set_engagement(e.a, e.value);
+        return true;
+      case EventKind::damper_lift:
+        return drv_.lift_now(e.a) == Status::ok;
+      default:
+        return false;
+    }
+  }
+  void step(bool audit) noexcept override {
+    if (audit)
+      host_.template step<true>();
+    else
+      host_.template step<false>();
+    for (int k = 0; k < kKeys; ++k) catch_hammer(k);
+    const double v = br_.volume_velocity_available() ? br_.volume_velocity() : br_.board().flow_end(0);
+    out_ = static_cast<float>(4.0 * v);
+  }
+
+  [[nodiscard]] const Cluster<T>& host() const noexcept { return host_; }
+  [[nodiscard]] int substeps(int k) const noexcept { return spec_[k].substeps; }
+
+ private:
+  SharedKeysScene() = default;
+
+  bool init() {
+    const BoardStandinSpec standin = default_board_standin();
+    HeapArena probe(StandinBoard::required_bytes(standin));
+    StandinBoard sizing;
+    if (sizing.init(probe, standin) != Status::ok) return false;
+    const BoardDescription d0 = sizing.description();
+    HighBandElement el[2 * ModalBank<T>::kMaxPorts];
+    const int ne = default_high_band(d0, kSceneFs, el);
+    typename Cluster<T>::Capacity hc;
+    hc.banks = 1;
+    hc.strings = 0;
+    hc.ports = 0;
+    hc.junctions = 0;
+    hc.contacts = 0;
+    hc.terms = 0;
+    hc.host_ports = 2 * ModalBank<T>::kMaxPorts;
+    hc.substep_groups = kKeys;
+    std::size_t bytes = StandinBoard::required_bytes(standin) + TwoAxisBridge<T>::required_bytes(d0, ne);
+    int strings = 0;
+    for (int k = 0; k < kKeys; ++k) {
+      StringKeySpec& ks = spec_[k];
+      ks = default_piano_key(kNotes[k], kSceneFs);
+      ks.damper = default_piano_damper(kNotes[k]);
+      ks.substeps = substep_count(kNotes[k], kSceneFs);
+      if (ks.substeps < 2 || !ks.damper.has_damper) return false;
+      const int ns = 2 * ks.unison;
+      hc.strings += ns;
+      strings += ns;
+      int modes = 0;
+      for (int i = 0; i < ns; ++i) {
+        const int m = string_mode_count(StringKey<T>::polarized(ks, i / 2, i % 2), kSceneFs);
+        bytes += CBString<T>::required_bytes(m, kPorts);
+        modes += m;
+      }
+      typename Cluster<T>::Capacity fc;
+      fc.banks = 1;
+      fc.strings = ns;
+      fc.ports = 1 + ns;
+      fc.junctions = 0;
+      fc.contacts = ks.unison;
+      fc.terms = 3 * ks.unison;
+      fc.host_ports = 0;
+      fast_cap_[k] = fc;
+      modes_[k] = modes;
+      bytes += ModalBank<T>::required_bytes(1, 1) + Cluster<T>::required_bytes(fc) +
+               SubstepGroup<T>::required_bytes(modes, ks.substeps, modes) + 8 * Arena::kAlign;
+    }
+    bytes +=
+        Cluster<T>::required_bytes(hc) + DamperDriver<T>::required_bytes(strings, kKeys) + 16 * Arena::kAlign;
+    arena_ = std::make_unique<HeapArena>(bytes);
+    if (standin_.init(*arena_, standin) != Status::ok) return false;
+    const BoardDescription d = standin_.description();
+    if (br_.init(*arena_, d, kSceneFs, std::span<const HighBandElement>(el, static_cast<std::size_t>(ne))) !=
+        Status::ok)
+      return false;
+    if (host_.init(*arena_, hc, kSceneFs) != Status::ok) return false;
+    const int ib = host_.add_bank(&br_.board());
+    if (drv_.init(*arena_, host_, strings, kKeys) != Status::ok) return false;
+    for (int k = 0; k < kKeys; ++k)
+      if (!build_key(k, ib, d)) return false;
+    drv_.attach();
+    if (host_.prepare() != Status::ok) return false;  // prepares the fast clusters too
+    for (int k = 0; k < kKeys; ++k)
+      for (int i = 0; i < spec_[k].unison; ++i)
+        fast_[k].set_contact_compression(contacts_[k][i], -spec_[k].hammer.catch_distance_m);
+    Parts<T>& p = this->parts_;
+    p.clusters.push_back(&host_);
+    for (int k = 0; k < kKeys; ++k) p.clusters.push_back(&fast_[k]);
+    for (int k = 0; k < kKeys; ++k) {
+      p.banks.push_back(&hammers_[k]);
+      p.hammers.push_back(&hammers_[k]);
+      p.key_hammers.push_back(&hammers_[k]);
+    }
+    for (int k = 0; k < kKeys; ++k)
+      for (int i = 0; i < 2 * spec_[k].unison; ++i) p.strings.push_back(&strings_[k][i]);
+    p.bridges = {&br_};
+    p.dampers = {DamperPart<T>{&drv_, strings}};
+    p.float_outputs = {std::span<const float>(&out_, 1)};
+    return true;
+  }
+
+  bool build_key(int k, int ib, const BoardDescription& d) {
+    const StringKeySpec& ks = spec_[k];
+    const int K = ks.substeps;
+    const double fs_fast = K * kSceneFs;
+    ModalBank<T>& hammer = hammers_[k];
+    if (hammer.init(*arena_, 1, 1, fs_fast) != Status::ok) return false;
+    ModeCoeffs hc;
+    if (design_rigid_body(ks.hammer.mass_kg, fs_fast, hc) != Status::ok) return false;
+    hammer.set_mode(0, hc);
+    hammer.set_weight(0, 0, 1.0);
+    hammer.prepare();
+    const double pos[kPorts] = {ks.hammer.strike_position, ks.pickup_position, ks.damper.position};
+    for (int i = 0; i < 2 * ks.unison; ++i) {
+      const StringPhysics sp = StringKey<T>::polarized(ks, i / 2, i % 2);
+      CBString<T>& str = strings_[k][i];
+      if (str.init(*arena_, string_mode_count(sp, kSceneFs), kPorts, fs_fast) != Status::ok) return false;
+      if (configure_cb_string(str, sp, std::span<const double>(pos, kPorts)) != Status::ok) return false;
+      if (ks.hammer.width_m > 0.0 &&
+          set_span_port(str, sp, 0, ks.hammer.strike_position, ks.hammer.width_m) != Status::ok)
+        return false;
+      c_full_[k][i] = damper_c_for_t60(sp, ks.damper.position, ks.damper.width_m, ks.damper.t60_s);
+      if (configure_damper(str, sp, 2, ks.damper, c_full_[k][i]) != Status::ok) return false;
+    }
+    Cluster<T>& fast = fast_[k];
+    if (fast.init(*arena_, fast_cap_[k], fs_fast) != Status::ok) return false;
+    if (groups_[k].init(*arena_, &fast, K, modes_[k], modes_[k]) != Status::ok) return false;
+    const int ph = fast.bank_port(fast.add_bank(&hammer), 0);
+    const int gi = host_.add_substep_group(&groups_[k]);
+    if (gi < 0) return false;
+    const int seg = board_segment_of_note(d, ks.midi_note);
+    for (int i = 0; i < ks.unison; ++i) {
+      const int sv = fast.add_string(&strings_[k][2 * i]);
+      const int sh = fast.add_string(&strings_[k][2 * i + 1]);
+      if (sv < 0 || sh < 0) return false;
+      const int ov = host_.add_substep_string(gi, sv, ib, br_.vertical_port(seg), 1.0);
+      const int oh = host_.add_substep_string(gi, sh, ib, br_.horizontal_port(seg), 1.0);
+      if (ov < 0 || oh < 0) return false;
+      if (drv_.add_string(k, ov, &strings_[k][2 * i], c_full_[k][2 * i]) != Status::ok ||
+          drv_.add_string(k, oh, &strings_[k][2 * i + 1], c_full_[k][2 * i + 1]) != Status::ok)
+        return false;
+      Term row[3];
+      TwoAxisBridge<T>::hammer_row(ph, fast.string_port(sv, 0), fast.string_port(sh, 0),
+                                   ks.hammer.horizontal_fraction, row);
+      contacts_[k][i] = fast.add_contact(row, ks.hammer.felt_law());
+      if (contacts_[k][i] < 0) return false;
+    }
+    return true;
+  }
+
+  // The schedule's opening: key k lifted and struck at t0 + 24 k; key 0's damper engaged at
+  // t0 + 96 and key 1's half at t0 + 160.
+  void opening(std::int64_t t0) {
+    for (int k = 0; k < kKeys; ++k) lift_strike(t0 + 24 * k, k, 80.0 + 10.0 * k);
+    this->events_.push_back(Event{t0 + 96, EventKind::damper, 0, 0, 1.0});
+    this->events_.push_back(Event{t0 + 160, EventKind::damper, 1, 0, 0.5});
+  }
+  void lift_strike(std::int64_t t, int k, double velocity) {
+    this->events_.push_back(Event{t, EventKind::damper_lift, k, 0, 0.0});
+    this->events_.push_back(strike_at(t, k, velocity));
+  }
+
+  // KeyChord::strike on key k's fast cluster.
+  bool strike(int k, double speed) noexcept {
+    if (!(speed > 0.0 && speed <= HammerSpec::kMaxSpeedMps)) return false;
+    Cluster<T>& cc = fast_[k];
+    const double gap = 2.0 * speed / kSceneFs;
+    double dmax = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < spec_[k].unison; ++i)
+      dmax = std::fmax(dmax, cc.contact_state(contacts_[k][i]).compression);
+    for (int i = 0; i < spec_[k].unison; ++i) {
+      const double dd = cc.contact_state(contacts_[k][i]).compression;
+      cc.set_contact_compression(contacts_[k][i], dd - dmax - gap);
+    }
+    hammers_[k].set_state(0, 0.0, speed);
+    caught_[k] = false;
+    return true;
+  }
+  // KeyChord's backcheck.
+  void catch_hammer(int k) noexcept {
+    if (caught_[k]) return;
+    if (hammers_[k].velocity(0) >= 0.0) return;
+    for (int i = 0; i < spec_[k].unison; ++i)
+      if (fast_[k].contact_state(contacts_[k][i]).compression > -spec_[k].hammer.catch_distance_m) return;
+    hammers_[k].set_state(0, 0.0, 0.0);
+    caught_[k] = true;
+  }
+
+  std::unique_ptr<HeapArena> arena_;
+  StringKeySpec spec_[kKeys];
+  typename Cluster<T>::Capacity fast_cap_[kKeys];
+  int modes_[kKeys] = {};
+  StandinBoard standin_;
+  TwoAxisBridge<T> br_;
+  Cluster<T> host_;
+  ModalBank<T> hammers_[kKeys];
+  CBString<T> strings_[kKeys][2 * StringKeySpec::kMaxUnison];
+  double c_full_[kKeys][2 * StringKeySpec::kMaxUnison] = {};
+  Cluster<T> fast_[kKeys];
+  SubstepGroup<T> groups_[kKeys];
+  DamperDriver<T> drv_;
+  int contacts_[kKeys][StringKeySpec::kMaxUnison] = {};
+  bool caught_[kKeys] = {true, true, true, true};
+  float out_ = 0.0f;
+};
+
+// ---- a retune: parametric work at a host update ------------------------------------------------------
+
+/// A host update whose commit hook changes strings' tensions, so that it books nonzero parametric
+/// work (ADR-0002 3.6; a damper's update books none and leaves the energy as it was: cluster.hpp's
+/// ClusterAudit::parametric_work), and only this scene can show an energy taken on the wrong side
+/// of the host update. Twelve keys from A1 to D#7 (every 6th note from 33, their first unison
+/// string's two polarizations: 24 strings, rows 0-7 vertical, the horizontal polarizations on the
+/// vertical rows at weight sqrt(0.1)) in one StringLayout on a 64-mode, 8-row board, every string's
+/// first mode at velocity 1e-3. A retune event (string a's tension times `value`, 1 +- 0.5-2%)
+/// designs the string's new modes and K_bb at once and stages its commit; the scene's commit hook
+/// sets them and re-prepares the string at the next tick. The cluster's clock starts at 1, so that
+/// its ticks fall on odd samples, which Leg B's digest audits: their parametric work is booked.
+/// Retunes at random samples (mean gap 160; 96 in the TSan cut): quick 4,800 samples, TSan 256,
+/// full 24,000.
+template <class T>
+class RetuneScene final : public Scene<T> {
+ public:
+  static constexpr int kRows = 8;
+  static constexpr int kBoardModes = 64;
+  static constexpr int kStrings = 24;
+
+  static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t seed) {
+    auto s = std::unique_ptr<RetuneScene>(new RetuneScene());
+    if (!s->init()) return nullptr;
+    s->length_ = length;
+    s->samples_ = length == Length::quick ? 4800 : length == Length::tsan ? 256 : 24000;
+    Draw d(seed);
+    const std::int64_t gap = length == Length::tsan ? 32 : 64;  // the cut's retunes compressed
+    for (std::int64_t t = 1 + static_cast<std::int64_t>(d.below(static_cast<std::uint64_t>(gap)));
+         t < s->samples_;
+         t += gap + static_cast<std::int64_t>(d.below(static_cast<std::uint64_t>(2 * gap + 65)))) {
+      const int str = static_cast<int>(d.below(kStrings));
+      s->events_.push_back(Event{t, EventKind::retune, str, 0, 1.0 + d.sign() * (0.005 + 0.015 * d.unit())});
+    }
+    return s;
+  }
+
+  [[nodiscard]] const char* name() const noexcept override { return "retune"; }
+  bool apply(const Event& e) noexcept override {
+    if (e.kind != EventKind::retune || e.a < 0 || e.a >= kStrings || !(e.value > 0.5 && e.value < 2.0))
+      return false;
+    const auto i = static_cast<std::size_t>(e.a);
+    StringPhysics sp = sp_[i];
+    sp.tension_n *= e.value;
+    CBString<T>& str = *strings_[i];
+    const double m = 0.5 * string_mu(sp) * sp.length_m;
+    for (int k = 0; k < str.bank().modes(); ++k) {
+      const int n = k + 1;
+      if (design_resonant_mode(string_mode_freq(sp, n), string_mode_decay(sp, n), m, kSceneFs,
+                               coeffs_[i][static_cast<std::size_t>(k)]) != Status::ok)
+        return false;
+    }
+    sp_[i] = sp;
+    kbb_[i] = sp.tension_n / sp.length_m;
+    pending_[i] = 1;
+    return cluster_.stage_string_update(e.a) == Status::ok;
+  }
+  void step(bool audit) noexcept override {
+    if (audit)
+      cluster_.template step<true>();
+    else
+      cluster_.template step<false>();
+  }
+
+ private:
+  RetuneScene() = default;
+
+  bool init() {
+    typename StringLayout<T>::Capacity lc{kStrings, 0, 2};
+    for (int i = 0; i < kStrings; ++i) {
+      const StringKeySpec ks = default_piano_key(33 + 6 * (i / 2), kSceneFs);
+      sp_.push_back(ks.strings[0]);
+      lc.modes += string_mode_count(ks.strings[0], kSceneFs);
+    }
+    typename Cluster<T>::Capacity cap{.banks = 1,
+                                      .strings = kStrings,
+                                      .ports = 1,
+                                      .junctions = 0,
+                                      .contacts = 0,
+                                      .terms = 1,
+                                      .host_ports = kRows};
+    arena_ = std::make_unique<HeapArena>(ModalBank<T>::required_bytes(kBoardModes, kRows) +
+                                         StringLayout<T>::required_bytes(lc) +
+                                         Cluster<T>::required_bytes(cap) + 65536);
+    if (board_.init(*arena_, kBoardModes, kRows, kSceneFs) != Status::ok ||
+        layout_.init(*arena_, lc) != Status::ok || cluster_.init(*arena_, cap, kSceneFs) != Status::ok)
+      return false;
+    make_damper_board(board_, kBoardModes, kRows, false);
+    (void)cluster_.add_bank(&board_);
+    for (int i = 0; i < kStrings; ++i) {
+      auto str = std::make_unique<CBString<T>>();
+      const auto si = static_cast<std::size_t>(i);
+      if (str->init(layout_, string_mode_count(sp_[si], kSceneFs), 1, kSceneFs) != Status::ok) return false;
+      const double pos[1] = {0.125};
+      if (configure_cb_string(*str, sp_[si], pos) != Status::ok) return false;
+      if (cluster_.add_string(str.get(), 0, (i / 2) % kRows, i % 2 == 0 ? 1.0 : std::sqrt(0.1)) != i)
+        return false;
+      coeffs_.emplace_back(static_cast<std::size_t>(str->bank().modes()));
+      strings_.push_back(std::move(str));
+    }
+    kbb_.assign(kStrings, 0.0);
+    pending_.assign(kStrings, 0);
+    cluster_.set_string_commit_hook(&RetuneScene::commit, this);
+    if (cluster_.prepare() != Status::ok) return false;
+    cluster_.set_sample_time(1);
+    for (auto& str : strings_) str->bank().set_state(0, 0.0, 1e-3);
+    Parts<T>& p = this->parts_;
+    p.clusters = {&cluster_};
+    p.banks = {&board_};
+    for (const auto& str : strings_) p.strings.push_back(str.get());
+    return true;
+  }
+
+  // The commit hook: string s takes its pending retune (its modes and K_bb, designed by apply()),
+  // re-prepared as every hook leaves it.
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<RetuneScene*>(ctx);
+    const auto i = static_cast<std::size_t>(s);
+    if (self->pending_.data()[i] == 0) return;
+    CBString<T>& str = *self->strings_.data()[i];
+    const ModeCoeffs* c = self->coeffs_.data()[i].data();
+    for (int k = 0; k < str.bank().modes(); ++k) str.bank().set_mode(k, c[k]);
+    str.set_boundary(str.boundary_mass(), self->kbb_.data()[i]);
+    (void)str.prepare();
+    self->pending_.data()[i] = 0;
+  }
+
+  std::unique_ptr<HeapArena> arena_;
+  ModalBank<T> board_;
+  StringLayout<T> layout_;
+  std::vector<std::unique_ptr<CBString<T>>> strings_;
+  std::vector<StringPhysics> sp_;
+  std::vector<std::vector<ModeCoeffs>> coeffs_;
+  std::vector<double> kbb_;
+  std::vector<std::uint8_t> pending_;
+  Cluster<T> cluster_;
+};
+
+// ---- 10: subnormal -----------------------------------------------------------------------------------
+
+/// A small cluster whose states and efforts sit near 64 x numeric_limits<T>::min(), so that its
+/// results underflow into subnormals (for the floating-point state a worker copies: P3's FTZ and
+/// DAZ; a natural decay never gets there in a test). Eight strings (MIDI 30 + 10 i, their first
+/// unison string, one polarization; two of them damped, the dashpot engaged) in one StringLayout
+/// on a 16-mode, 4-row board; every mode of every string and of the board starts at +-(1..4) x 64
+/// min() in position and velocity (the strings' boundaries put on the board), and efforts of
+/// +-(1..4) x 64 min() N land on random string and board ports at random samples (one in four).
+/// Quick 960 samples, TSan 256, full 960 (read-tests.md 3.4: no full run of its own).
+template <class T>
+class SubnormalScene final : public Scene<T> {
+ public:
+  static constexpr int kRows = 4;
+  static constexpr int kBoardModes = 16;
+  static constexpr int kStrings = 8;
+
+  static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t seed) {
+    auto s = std::unique_ptr<SubnormalScene>(new SubnormalScene());
+    if (!s->init()) return nullptr;
+    s->length_ = length;
+    s->samples_ = length == Length::tsan ? 256 : 960;
+    const double tiny = 64.0 * static_cast<double>(std::numeric_limits<T>::min());
+    Draw d(seed);
+    for (std::int64_t k = 0; k < s->samples_; ++k) {
+      if (d.below(4) != 0) continue;
+      const double v = d.sign() * static_cast<double>(1 + d.below(4)) * tiny;
+      if (d.below(2) == 0) {
+        const int str = static_cast<int>(d.below(kStrings));
+        const int port = static_cast<int>(d.below(
+            static_cast<std::uint64_t>(s->strings_[static_cast<std::size_t>(str)]->interior_ports())));
+        s->events_.push_back(Event{k, EventKind::string_effort, str, port, v});
+      } else {
+        s->events_.push_back(Event{k, EventKind::bank_effort, 0, static_cast<int>(d.below(kRows)), v});
+      }
+    }
+    return s;
+  }
+
+  [[nodiscard]] const char* name() const noexcept override { return "subnormal"; }
+  bool apply(const Event& e) noexcept override {
+    switch (e.kind) {
+      case EventKind::bank_effort:
+        if (e.a != 0 || e.b < 0 || e.b >= kRows) return false;
+        cluster_.external_bank_effort(0, e.b, e.value);
+        return true;
+      case EventKind::string_effort:
+        if (e.a < 0 || e.a >= kStrings || e.b < 0 ||
+            e.b >= strings_[static_cast<std::size_t>(e.a)]->interior_ports())
+          return false;
+        cluster_.external_string_effort(e.a, e.b, e.value);
+        return true;
+      default:
+        return false;
+    }
+  }
+  void step(bool audit) noexcept override {
+    if (audit)
+      cluster_.template step<true>();
+    else
+      cluster_.template step<false>();
+  }
+
+ private:
+  SubnormalScene() = default;
+
+  bool init() {
+    std::vector<StringPhysics> sp;
+    std::vector<DamperKeySpec> dk;
+    typename StringLayout<T>::Capacity lc{kStrings, 0, 3};
+    for (int i = 0; i < kStrings; ++i) {
+      const int note = 30 + 10 * i;
+      sp.push_back(default_piano_key(note, kSceneFs).strings[0]);
+      DamperKeySpec dmp = default_piano_damper(note);
+      dmp.has_damper = dmp.has_damper && (i == 2 || i == 5);
+      dk.push_back(dmp);
+      lc.modes += string_mode_count(sp.back(), kSceneFs);
+    }
+    typename Cluster<T>::Capacity cap{.banks = 1,
+                                      .strings = kStrings,
+                                      .ports = 1,
+                                      .junctions = 0,
+                                      .contacts = 0,
+                                      .terms = 1,
+                                      .host_ports = kRows};
+    arena_ = std::make_unique<HeapArena>(ModalBank<T>::required_bytes(kBoardModes, kRows) +
+                                         StringLayout<T>::required_bytes(lc) +
+                                         Cluster<T>::required_bytes(cap) + 65536);
+    if (board_.init(*arena_, kBoardModes, kRows, kSceneFs) != Status::ok ||
+        layout_.init(*arena_, lc) != Status::ok || cluster_.init(*arena_, cap, kSceneFs) != Status::ok)
+      return false;
+    make_damper_board(board_, kBoardModes, kRows, false);
+    (void)cluster_.add_bank(&board_);
+    for (int i = 0; i < kStrings; ++i) {
+      const auto si = static_cast<std::size_t>(i);
+      const bool damped = dk[si].has_damper;
+      auto str = std::make_unique<CBString<T>>();
+      if (str->init(layout_, string_mode_count(sp[si], kSceneFs), damped ? 2 : 1, kSceneFs) != Status::ok)
+        return false;
+      const double pos[2] = {0.125, dk[si].position};
+      if (configure_cb_string(*str, sp[si], std::span<const double>(pos, damped ? 2 : 1)) != Status::ok)
+        return false;
+      if (cluster_.add_string(str.get(), 0, i % kRows, 1.0) != i) return false;
+      if (damped) {
+        const double c = damper_c_for_t60(sp[si], dk[si].position, dk[si].width_m, dk[si].t60_s);
+        if (configure_damper(*str, sp[si], 1, dk[si], c) != Status::ok) return false;
+      }
+      strings_.push_back(std::move(str));
+    }
+    if (cluster_.prepare() != Status::ok) return false;
+    const double tiny = 64.0 * static_cast<double>(std::numeric_limits<T>::min());
+    const auto at = [tiny](int n, int salt) {
+      return ((n + salt) % 2 == 0 ? 1.0 : -1.0) * static_cast<double>(1 + (n + 3 * salt) % 4) * tiny;
+    };
+    for (int n = 0; n < board_.modes(); ++n) board_.set_state(n, at(n, 0), at(n, 1));
+    for (int i = 0; i < kStrings; ++i) {
+      ModalBank<T>& b = strings_[static_cast<std::size_t>(i)]->bank();
+      for (int n = 0; n < b.modes(); ++n) b.set_state(n, at(n, 2 + i), at(n, 3 + i));
+    }
+    cluster_.sync_boundaries();
+    Parts<T>& p = this->parts_;
+    p.clusters = {&cluster_};
+    p.banks = {&board_};
+    for (const auto& str : strings_) p.strings.push_back(str.get());
+    return true;
+  }
+
+  std::unique_ptr<HeapArena> arena_;
+  ModalBank<T> board_;
+  StringLayout<T> layout_;
+  std::vector<std::unique_ptr<CBString<T>>> strings_;
+  Cluster<T> cluster_;
+};
+
 // ---- the library ------------------------------------------------------------------------------------
 
 /// Every scene, in a fixed order (the digests' and the driver's).
@@ -734,6 +1275,9 @@ template <class T>
        [](Length l, std::uint64_t s) {
          return ProxyScene<T>::build(ProxyVariant::top88, "proxy_88_top", l, s);
        }},
+      {"shared_keys", &SharedKeysScene<T>::build},
+      {"retune", &RetuneScene<T>::build},
+      {"subnormal", &SubnormalScene<T>::build},
   };
   return entries;
 }
