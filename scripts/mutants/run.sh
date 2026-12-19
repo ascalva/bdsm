@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# The protocol mutants' table (the P3 plan, P3.2; local, per adversarial round). Each mutant is a patch in
+# this directory, applied at build time to a copy of the core header it changes (apply_patch.py: no
+# offset, no fuzz), first on the include path of mutant_NAME, built from tests/cpp/test_mutants.cpp
+# (M6b: test_executor.cpp); the core carries no mutant switch. A mutant must fail the checks named for
+# it, run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
+# twin's bits; the watchdog) and under ThreadSanitizer; the real headers' checks must pass in both.
+#
+#   scripts/mutants/run.sh [-o FILE] [-w SECONDS]
+#     -o FILE     also write the table (Markdown) to FILE
+#     -w SECONDS  the watchdog's timeout in the mutants' runs (PM_P3_WATCHDOG_S; default 10)
+#
+# Build trees: build/dev (the dev preset) and build/tsan (the tsan preset, Homebrew clang as
+# scripts/ci_local.sh tsan configures it: LLVM_PREFIX, default /opt/homebrew/opt/llvm), each configured
+# here if it is not yet. Logs: build/mutants/<mutant>-<build>.log. Exit 0 if every mutant was caught in
+# every run and every control passed.
+set -uo pipefail
+
+OUT=""
+WATCH=10
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT="${2:-}"; shift 2 ;;
+    -w) WATCH="${2:-}"; shift 2 ;;
+    -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+    *) echo "unknown argument '$1' (--help)" >&2; exit 2 ;;
+  esac
+done
+cd "$(dirname "$0")/../.." || exit 1
+LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
+LOGS=build/mutants
+mkdir -p "$LOGS"
+
+[ -f build/dev/CMakeCache.txt ] || cmake --preset dev > "$LOGS/configure-dev.log" 2>&1 || { echo "dev: configure failed"; exit 1; }
+[ -f build/tsan/CMakeCache.txt ] || CXX="$LLVM/bin/clang++" cmake --preset tsan > "$LOGS/configure-tsan.log" 2>&1 ||
+  { echo "tsan: configure failed"; exit 1; }
+for b in dev tsan; do # configured again: a tree configured before the mutants has no mutant targets
+  cmake "build/$b" > "$LOGS/reconfigure-$b.log" 2>&1 || { echo "$b: configure failed"; exit 1; }
+done
+
+# mutant | build | test spec | P | policy | form
+ROWS=(
+  "M5|tsan|[M5]|2 to min(4, cores)|SpinWait|a count stored relaxed (advance(): the owner's release store made relaxed)"
+  "M6a|dev|[M6]|2 to min(4, cores)|hooked spin; the straggler held at every job and worker|a claim without its generation: try_claim takes a word holding any other ticket, a newer job's included (the ticket's order unchecked)"
+  "M6a|tsan|[M6]|2 to min(4, cores)|hooked spin; the straggler held at every job and worker|(the same)"
+  "M6b|dev|[slots]|1 (a reader held between its field loads); 3 readers at full rate|none (JobSlots alone)|the sequence lock's re-check removed (JobSlots::read)"
+  "M7|dev|[M7]|2 to min(4, cores)|SpinWait|completion counts shared across clusters (every cluster's units count, and every driver sums, row 0)"
+  "M7|tsan|[M7]|2 to min(4, cores)|SpinWait|(the same)"
+  "M8|dev|[M8]|2 to min(4, cores)|SpinWait|a sub-block claim without its scope (a worker's ticket per sample of the main cluster)"
+  "M8|tsan|[M8]|2 to min(4, cores)|SpinWait|(the same)"
+  "M9|dev|[M9]|2 to min(4, cores)|SpinWait|run() returning before the sub-block units finish (participant 0 waits for none)"
+  "M9|tsan|[M9]|2 to min(4, cores)|SpinWait|(the same)"
+  "M14|dev|[M14]|min(4, cores)|SpinWait; every worker dropped, then the caller first|a barrier that counts participants (the job ends once each of the cap's workers has left fn)"
+  "M22a|dev|[M22a][serial]|1|SerialSync (the serial executor)|a trailing unit claimable before its driver (R8b removed, R8c's order unchecked, sub-block units in plan order)"
+  "M22a|dev|[M22a][spin]|min(4, cores)|SpinWait; every worker dropped|(the same)"
+  "M22b|dev|[M22b]|3|hooked spin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (R8a broken; R8b kept)"
+)
+
+build_target() { # build target -> status
+  cmake --build "build/$1" --target "$2" > "$LOGS/build-$2-$1.log" 2>&1
+}
+run_capped() { # seconds log command... : the command's status, 124 after the cap
+  local cap="$1" log="$2"
+  shift 2
+  perl -e 'my $c = shift; my $pid = fork(); if ($pid == 0) { exec @ARGV or exit 127 }
+           local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid($pid, 0); exit 124 }; alarm $c;
+           waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$cap" "$@" > "$log" 2>&1
+}
+how() { # log -> how the run failed, or "nothing"
+  local log="$1" what="" reports first
+  reports=$(grep -c 'WARNING: ThreadSanitizer' "$log")
+  [ "$reports" -gt 0 ] && what="ThreadSanitizer, $reports reports"
+  if grep -q 'PM watchdog: no progress' "$log"; then
+    what="${what:+$what; }the watchdog ($(grep -m1 -o 'no progress for [0-9]* s in [^,]*' "$log"))"
+  fi
+  first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
+  case "$first" in
+    *leg_a*) what="${what:+$what; }Leg A (the serial twin's bits: $first)" ;;
+    *straggler_units*) what="${what:+$what; }a straggler's unit ($first)" ;;
+    *torn_accepted* | *rejected* | *t.torn*) what="${what:+$what; }torn reads accepted ($first)" ;;
+    "") ;;
+    *) what="${what:+$what; }$first" ;;
+  esac
+  echo "${what:-nothing}"
+}
+
+declare -a TABLE=()
+status=0
+TABLE+=("| mutant | form | how caught | P | policy | build | result |")
+TABLE+=("| --- | --- | --- | --- | --- | --- | --- |")
+for b in dev tsan; do # the controls: the real headers' checks pass
+  for t in test_mutants test_executor; do
+    if ! build_target "$b" "$t"; then
+      echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
+    fi
+    spec=""
+    [ "$t" = test_executor ] && spec="[slots]"
+    log="$LOGS/control-$t-$b.log"
+    TSAN_OPTIONS="abort_on_error=0" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
+    rc=$?
+    n=$(grep -c 'WARNING: ThreadSanitizer' "$log")
+    if [ $rc -eq 0 ] && [ "$n" -eq 0 ]; then
+      echo "control $t ($b): passed ($(grep -m1 -oE 'All tests passed[^)]*\)' "$log"))"
+    else
+      echo "control $t ($b): FAILED, status $rc, $n TSan reports ($log)"; status=1
+    fi
+  done
+done
+for row in "${ROWS[@]}"; do
+  IFS='|' read -r name build spec p policy form <<< "$row"
+  target="mutant_$name"
+  log="$LOGS/$name-$build.log"
+  if ! build_target "$build" "$target"; then
+    result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
+  else
+    start=$(date +%s)
+    PM_P3_WATCHDOG_S="$WATCH" TSAN_OPTIONS="abort_on_error=0" ASAN_OPTIONS="abort_on_error=0" \
+      run_capped 1800 "$log" "build/$build/tests/cpp/$target" "$spec"
+    rc=$?
+    secs=$(($(date +%s) - start))
+    caught=$(how "$log")
+    if [ $rc -ne 0 ] && [ "$caught" != nothing ]; then
+      result="caught (status $rc, ${secs} s)"
+    elif [ $rc -ne 0 ]; then
+      result="failed with status $rc, unclassified (${secs} s)"; status=1
+    else
+      result="SURVIVED (${secs} s)"; status=1
+    fi
+  fi
+  echo "$name ($build): $result: $caught"
+  TABLE+=("| $name | $form | $caught | $p | $policy | $build | $result |")
+done
+printf '%s\n' "${TABLE[@]}"
+if [ -n "$OUT" ]; then printf '%s\n' "${TABLE[@]}" > "$OUT"; fi
+exit $status

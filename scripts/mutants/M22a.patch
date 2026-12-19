@@ -1,0 +1,47 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -495,7 +495,7 @@
+             const SubBlockSpec& d = spec.subblocks[i];
+             if (d.kind == SubBlockKind::driver && d.cluster == sb.cluster) driver_before = true;
+           }
+-          if (!driver_before) return Status::invalid_argument;  // a trailing unit before its driver
++          (void)driver_before;  // M22a: R8c's order not checked
+           break;
+         }
+         default:
+@@ -640,7 +640,7 @@
+     if (!plan_.clusters_.empty()) drive_serial(0);
+     for (int pass = 0; pass < 2; ++pass) {
+       for (const SubBlock& sb : plan_.subblocks_) {
+-        if ((sb.kind == SubBlockKind::driver) != (pass == 0)) continue;
++        if (pass == 1) continue;  // M22a: plan order, drivers not first
+         const int n = plan_.inputs_->samples;
+         if (sb.kind == SubBlockKind::driver) {
+           drive_serial(sb.cluster);
+@@ -669,15 +669,10 @@
+       for (int pass = 0; pass < 2; ++pass) {
+         for (std::uint32_t j = 0; j < count; ++j) {
+           const SubBlock& sb = plan_.subblocks_[j];
+-          if ((sb.kind == SubBlockKind::driver) != (pass == 0)) continue;
++          if (pass == 1) continue;  // M22a: plan order, drivers not first
+           TicketWord& w = plan_.claims_[plan_.units_.size() + j];
+           if (w.ticket.load(std::memory_order_relaxed) >= t) continue;
+-          // R8b: a trailing unit only once its driver is claimed (a driver the policy made it skip
+-          // above may still be unclaimed).
+-          if (sb.kind == SubBlockKind::trailing && !driver_claimed(sb.cluster)) {
+-            passed_over = true;
+-            continue;
+-          }
++          // M22a: R8b removed: a trailing unit claimable before its driver
+           if (wait_.before_claim(site(Switch::claim_subblock, cluster_of(sb), static_cast<std::int32_t>(j),
+                                       -1, t)) == ClaimAdvice::skip) {
+             passed_over = true;  // participant 0 never leaves a job: it comes back for the unit
+@@ -982,7 +977,7 @@
+       TicketWord& w = plan_.claims_[plan_.units_.size() + j];
+       if (w.ticket.load(std::memory_order_relaxed) >= t) continue;
+       const SubBlock& sb = plan_.subblocks_[j];
+-      if (sb.kind == SubBlockKind::trailing && !driver_claimed(sb.cluster)) continue;  // R8b
++      // M22a: R8b removed: a trailing unit claimable before its driver
+       const ClaimAdvice a = wait_.before_claim(
+           site(Switch::claim_subblock, cluster_of(sb), static_cast<std::int32_t>(j), -1, t));
+       if (a == ClaimAdvice::skip) {

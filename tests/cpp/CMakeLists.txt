@@ -89,6 +89,58 @@ if("realtime" IN_LIST PM_SANITIZE)
                        PASS_REGULAR_EXPRESSION "RealtimeSanitizer" TIMEOUT 120)
 endif()
 
+# The protocol mutants (the P3 plan, P3.2; scripts/mutants). test_mutants.cpp's checks pass on the real
+# headers: the real build runs them, threaded, in the tsan label. Each mutant is a patch, checked as it is
+# applied (scripts/mutants/apply_patch.py: every hunk exactly where it says, no fuzz, or the build stops)
+# to a copy of the core header it changes, which goes first on the include path of its test binary,
+# mutant_NAME: the core carries no mutant switch. Its checks must fail; scripts/mutants/run.sh builds the
+# binaries (outside `all`) and runs the table. M6a's runs here too, in the tsan label, as an expected
+# failure (WILL_FAIL): the straggler injection makes it fail on every run (its watchdog lowered to 5 s,
+# and the sanitizers told not to abort, so that a report ends in an exit status, which WILL_FAIL inverts).
+pm_pools_test_executable(test_mutants test_mutants.cpp)
+target_link_libraries(test_mutants PRIVATE pm_rt_probe)  # test_pool.hpp's shim
+catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+find_program(PM_PYTHON3 NAMES python3)
+if(PM_PYTHON3)
+  set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
+  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers.
+  function(pm_add_mutant name source)
+    set(patch ${PM_MUTANTS_DIR}/${name}.patch)
+    set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name})
+    file(STRINGS ${patch} heads REGEX "^\\+\\+\\+ b/")
+    set(generated "")
+    set(originals "")
+    foreach(head IN LISTS heads)
+      string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
+      list(APPEND generated ${out}/${rel})
+      list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
+    add_custom_command(OUTPUT ${generated}
+                       COMMAND ${PM_PYTHON3} ${PM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
+                               --out ${out} ${patch}
+                       DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
+                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the core headers it changes" VERBATIM)
+    pm_pools_test_executable(mutant_${name} ${source} ${generated})
+    target_link_libraries(mutant_${name} PRIVATE pm_rt_probe)
+    target_include_directories(mutant_${name} BEFORE PRIVATE ${out}/core/include)
+    if(NOT "ALL" IN_LIST ARGN)
+      set_target_properties(mutant_${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
+  endfunction()
+  pm_add_mutant(M6a test_mutants.cpp ALL)
+  add_test(NAME mutant_M6a_straggler COMMAND mutant_M6a "[M6]")
+  set_tests_properties(mutant_M6a_straggler PROPERTIES
+                       WILL_FAIL TRUE LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600
+                       ENVIRONMENT "PM_P3_WATCHDOG_S=5;TSAN_OPTIONS=abort_on_error=0;ASAN_OPTIONS=abort_on_error=0")
+  foreach(m M5 M7 M8 M9 M14 M22a M22b)
+    pm_add_mutant(${m} test_mutants.cpp)
+  endforeach()
+  pm_add_mutant(M6b test_executor.cpp)
+else()
+  message(STATUS "protocol mutants: not built (no python3 to apply their patches)")
+endif()
+
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
 # tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked

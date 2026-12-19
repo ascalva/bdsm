@@ -147,6 +147,9 @@ struct Controls {
   double stop = 0.0;      ///< per claim attempt holding nothing (workers): leave, and sit out the block
   double shuffle = 0.0;   ///< per claim attempt: pass over the unit for now (a perturbed claim order)
   double straggle = 0.0;  ///< per worker and job: held at its first claim attempt until the next publish
+  /// Sub-block units (bit j: unit j in plan order) a worker holding nothing passes over, every time: a
+  /// claim order steered (M22b's check puts the drivers on the workers, the trailing units on the caller).
+  std::uint64_t pass_over_subblocks = 0;
 };
 
 /// Every control of a job on (the elastic tests), with seed `seed`.
@@ -247,6 +250,11 @@ class TestHooks {
       me_->stop_requested = true;  // the job code honours a leave only where it holds nothing
       bump(me_->counts.stops);
       return pm::rt::ClaimAdvice::leave;
+    }
+    if (at.what == pm::rt::Switch::claim_subblock && at.participant != 0 && !at.holding && at.unit >= 0 &&
+        at.unit < 64 && ((c.pass_over_subblocks >> static_cast<unsigned>(at.unit)) & 1U) != 0) {
+      bump(me_->counts.shuffles);
+      return pm::rt::ClaimAdvice::skip;  // steered: left for another participant
     }
     if (me_->rng.chance(c.shuffle)) {
       bump(me_->counts.shuffles);
@@ -750,7 +758,7 @@ class Watchdog {
         std::fprintf(stderr, "PM watchdog: no progress for %.0f s in %s, after %llu steps: a hang\n",
                      timeout_, what_.c_str(), static_cast<unsigned long long>(now));
         dump_(stderr);
-        std::fflush(stderr);
+        std::fflush(nullptr);  // every stream: the test's own report so far (stdout is buffered in a file)
         std::_Exit(3);
       }
     }
