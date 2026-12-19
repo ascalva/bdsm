@@ -52,6 +52,25 @@ endfunction()
 pm_add_threaded_test(test_executor test_executor.cpp)
 pm_add_threaded_test(test_protocol test_protocol.cpp)
 
+# Tests of pools/ (pm::pools, header-only, outside the core). pm_test_executable's settings, with the
+# core linked once, through pm::pools: given directly as well, libpm_core.a lands twice on the link
+# line, which Apple's linker warns about.
+function(pm_pools_test_executable name)
+  add_executable(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE pm::pools pm_warnings Catch2::Catch2WithMain Threads::Threads)
+  if(PM_HAS_WFUNCTION_EFFECTS)
+    target_compile_options(${name} PRIVATE -Werror=function-effects)
+  endif()
+endfunction()
+
+# ParkWait alone (pools/include/pm/pools/park_wait.hpp): its facts and hooks, and waiters that park on
+# every round of a signaler. The threaded case is in the tsan label, RUN_SERIAL; a lost wake hangs it
+# into the TIMEOUT.
+pm_pools_test_executable(test_park_wait test_park_wait.cpp)
+catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]")
+catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
+
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
 # tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked
