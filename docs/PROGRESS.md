@@ -7665,6 +7665,16 @@ below.
         before P5; against that one, A's typical scene is x0.711. `compare.py` passes A2 against it.
       - *A quieter session* needs Spotlight's indexing paused, or the project folder added to
         Spotlight's privacy list in System Settings, which only you can do.
+    - **Follow-ups A-C (decided 2026-12-19).** The plan's second review raised three. You: "yes i
+      approve the follow ups".
+      - (A) Question 1's ADR-0003 note also carries:
+        - the claim order R8a-R8c;
+        - ending a job only after its last output capture;
+        - `begin_block` declared real-time safe, with its wake the one exempted call;
+        - `Cluster::init()` among the calls that quiesce the executor.
+      - (B) Question 4's note carries the corrected join count, 8 per sample with the board split,
+        and 4(e)'s phase graph.
+      - (C) P3.5's range kernels come to you as their own PR at the start of P3.5.
 
 ---
 
