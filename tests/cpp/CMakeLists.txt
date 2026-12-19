@@ -37,10 +37,11 @@ target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm
 
 pm_add_test(test_rt test_rt.cpp)
 
-# The executor interface and the job protocol's words (core/include/pm/rt/{executor,sync}.hpp;
-# ADR-0003 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged
-# [tsan] run threads (JobSlots under a publisher at full rate): in the tsan label, RUN_SERIAL (their
-# workers spin, so they want the cores to themselves), with a TIMEOUT for a hang.
+# The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
+# 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
+# threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
+# refusal and the misuse fuzz through job_fixture.hpp's SpinHarness): in the tsan label, RUN_SERIAL
+# (their workers spin, so they want the cores to themselves), with a TIMEOUT for a hang.
 function(pm_add_threaded_test name)
   pm_test_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE Threads::Threads)
@@ -49,6 +50,7 @@ function(pm_add_threaded_test name)
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 endfunction()
 pm_add_threaded_test(test_executor test_executor.cpp)
+pm_add_threaded_test(test_protocol test_protocol.cpp)
 
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same

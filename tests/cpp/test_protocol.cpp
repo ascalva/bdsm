@@ -1,0 +1,738 @@
+// The job plan (core/include/pm/rt/job.hpp; ADR-0003 5.2 with its protocol note of 2026-12-19; the
+// P3 plan, P3.2), the API tier: validation written with the code, a misuse fuzz, one check.
+// - The plan builder's refusals: every rule the plan checks when it is built, R8c's claim order
+//   among them (a trailing unit before its driver), each refused and leaving a built plan as it was.
+// - required_bytes is exact; the ticket and tick limits (the generations spent, a driver step beyond
+//   its phase bound, R10's job crossing a tick); the preference maps' refusals (a map missing or
+//   repeating a unit) and their order at P = 1.
+// - The synthetic job (job_fixture.hpp: three per-sample clusters, two of them driven by claimed
+//   drivers, trailing units, a voice, a data-dependent pass count, all three scopes) gives its serial
+//   twin's bits at every participant count, under SerialSync, SpinWait at P = 1 and SpinHarness's
+//   threads; no continuing part runs off its unit's holder (the sample scope).
+// - R9: workers run the caller's floating-point control and restore their own.
+// - Rebinding while a worker is still inside fn (an executor whose quiesce did not wait) is refused
+//   in debug builds.
+// - The misuse fuzz: random begin_block, end_block and run with caps and lengths in and out of range,
+//   preference maps valid and broken, strikes between jobs, rebinding and a re-init with a null hook;
+//   each refusal as documented and leaving the state as it was, every job that runs its serial
+//   twin's bits; no crash and no hang (ctest's TIMEOUT).
+// Cases tagged [tsan] run threads: in the tsan label, RUN_SERIAL.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <random>
+#include <span>
+#include <thread>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/config.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/job.hpp"
+#include "pm/rt/sync.hpp"
+
+#include "job_fixture.hpp"
+
+namespace {
+
+using pm::Status;
+using pm::rt::ClaimScope;
+using pm::rt::ClusterSpec;
+using pm::rt::JobPlan;
+using pm::rt::JobSpec;
+using pm::rt::PhaseRole;
+using pm::rt::PhaseSpec;
+using pm::rt::SerialExecutor;
+using pm::rt::SerialSync;
+using pm::rt::SpinWait;
+using pm::rt::SubBlockKind;
+using pm::rt::SubBlockSpec;
+using pm::rt::TableSpec;
+using pm::rt::UnitSpec;
+using pmtest::job::Shape;
+using pmtest::job::SpinHarness;
+using pmtest::job::SynthJob;
+
+int env_int(const char* name, int fallback) {
+  const char* v = std::getenv(name);
+  return v != nullptr && *v != '\0' ? std::atoi(v) : fallback;
+}
+
+// ---- A minimal plan for the builder's refusals and the map order --------------------------------
+
+// The units in the order they ran (a fixed buffer: unit functions are nonblocking).
+struct Order {
+  std::uint32_t ran[4096] = {};
+  int participant[4096] = {};
+  std::size_t count = 0;
+};
+void order_unit(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+  auto& o = *static_cast<Order*>(ctx);
+  if (o.count < std::size(o.ran)) {
+    o.ran[o.count] = u;
+    o.participant[o.count] = participant;
+    ++o.count;
+  }
+}
+int one_phase(void* /*ctx*/, int /*sample*/, int stage, int /*participant*/) noexcept PM_NONBLOCKING {
+  return stage == 0 ? 0 : pm::rt::kSampleEnd;
+}
+void plain_fn(void* /*ctx*/, int /*samples*/, int /*participant*/) noexcept PM_NONBLOCKING {}
+void trail_fn(void* /*ctx*/, int /*sample*/, int /*participant*/) noexcept PM_NONBLOCKING {}
+
+// A valid spec to break one rule at a time: three clusters (rows 6, 4 and 4), each a row table, a
+// sample-scope table opened and continued; claimable drivers for 1 and 2 with trailing units after
+// them; a plain unit and a trailing unit of cluster 0.
+// (std::array where a test writes an element of a copy: GCC's -Wnull-dereference cannot rule out
+// an empty vector's null data there.)
+struct Base {
+  Order order;
+  std::array<UnitSpec, 6> rows6{{{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}};
+  std::array<UnitSpec, 2> rows4{{{0, 2}, {2, 4}}};
+  std::array<UnitSpec, 3> sample3{{{0, 1}, {1, 2}, {2, 3}}};
+  std::array<TableSpec, 2> tables0{}, tables1{};
+  std::array<PhaseSpec, 3> phases0{}, phases1{};
+  std::array<ClusterSpec, 3> clusters{};
+  std::array<SubBlockSpec, 6> subblocks{};
+  JobSpec spec;
+  Base() {
+    tables0 = {{{ClaimScope::phase, rows6}, {ClaimScope::sample, sample3}}};
+    tables1 = {{{ClaimScope::phase, rows4}, {ClaimScope::sample, sample3}}};
+    phases0 = {{{0, &order_unit, &order, PhaseRole::claims},
+                {1, &order_unit, &order, PhaseRole::claims},
+                {1, &order_unit, &order, PhaseRole::continues}}};
+    phases1 = phases0;
+    clusters = {{{&one_phase, nullptr, 6, 3, tables0, phases0},
+                 {&one_phase, nullptr, 4, 3, tables1, phases1},
+                 {&one_phase, nullptr, 4, 3, tables1, phases1}}};
+    subblocks = {{{SubBlockKind::driver, 1, nullptr, nullptr, nullptr},
+                  {SubBlockKind::trailing, 1, nullptr, &trail_fn, nullptr},
+                  {SubBlockKind::driver, 2, nullptr, nullptr, nullptr},
+                  {SubBlockKind::trailing, 2, nullptr, &trail_fn, nullptr},
+                  {SubBlockKind::plain, 0, &plain_fn, nullptr, nullptr},
+                  {SubBlockKind::trailing, 0, nullptr, &trail_fn, nullptr}}};
+    spec = {4, clusters, subblocks};
+  }
+  // The sub-block units as a vector (for the cases that add or remove one).
+  std::vector<SubBlockSpec> subblock_vector() const { return {subblocks.begin(), subblocks.end()}; }
+  // The spec with its arrays re-pointed (after a test edits a copy of them).
+  JobSpec with(std::span<const ClusterSpec> c, std::span<const SubBlockSpec> s,
+               int max_participants = 4) const {
+    return {max_participants, c, s};
+  }
+};
+
+Status build(const JobSpec& spec) {
+  pm::HeapArena arena(JobPlan::required_bytes(spec) + 4096);
+  JobPlan plan;
+  return plan.init(arena, spec);
+}
+
+// ---- The serial twin -----------------------------------------------------------------------------
+
+// The SUT's jobs replayed on a SerialExecutor with SerialSync, at P = 1.
+struct Twin {
+  SerialExecutor ex;
+  SynthJob job;
+  explicit Twin(const Shape& shape) : job(shape) {
+    REQUIRE(job.init() == Status::ok);
+    REQUIRE(job.bind<SerialSync>(ex) == Status::ok);
+  }
+  void run(int n) {
+    REQUIRE(ex.begin_block(1, 1) == Status::ok);
+    REQUIRE(job.run(n, 1) == Status::ok);
+    ex.end_block();
+  }
+};
+
+}  // namespace
+
+TEST_CASE("the plan builder refuses a spec that breaks the plan's rules, leaving a built plan as it was",
+          "[protocol][plan]") {
+  Base b;
+  REQUIRE(build(b.spec) == Status::ok);
+
+  SECTION("the participant bound") {
+    CHECK(build(b.with(b.clusters, b.subblocks, 0)) == Status::invalid_argument);
+    CHECK(build(b.with(b.clusters, b.subblocks, -1)) == Status::invalid_argument);
+    CHECK(build(b.with(b.clusters, b.subblocks, JobPlan::kMaxParticipants + 1)) == Status::invalid_argument);
+    CHECK(build(b.with(b.clusters, b.subblocks, JobPlan::kMaxParticipants)) == Status::ok);
+    CHECK(build(b.with(b.clusters, b.subblocks, 1)) == Status::ok);
+  }
+  SECTION("a null hook: a driver's step, a phase's function, a plain or trailing unit's") {
+    auto c = b.clusters;
+    c[1].step = nullptr;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    auto p = b.phases0;
+    p[2].fn = nullptr;
+    auto c2 = b.clusters;
+    c2[0].phases = p;
+    CHECK(build(b.with(c2, b.subblocks)) == Status::invalid_argument);
+    auto s = b.subblocks;
+    s[4].fn = nullptr;
+    CHECK(build(b.with(b.clusters, s)) == Status::invalid_argument);
+    s = b.subblocks;
+    s[5].trail = nullptr;
+    CHECK(build(b.with(b.clusters, s)) == Status::invalid_argument);
+  }
+  SECTION("the ticket's instance limit: max_phases_per_sample in 1 .. kMaxPhasesPerSample") {
+    STATIC_REQUIRE(JobPlan::kMaxPhasesPerSample * pm::kControlPeriod < pm::rt::kMaxInstance);
+    auto c = b.clusters;
+    c[0].max_phases_per_sample = 0;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    c[0].max_phases_per_sample = JobPlan::kMaxPhasesPerSample + 1;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    c[0].max_phases_per_sample = JobPlan::kMaxPhasesPerSample;
+    CHECK(build(b.with(c, b.subblocks)) == Status::ok);
+  }
+  SECTION("the kinds: at most kMaxPhaseKinds phases a cluster") {
+    std::vector<PhaseSpec> many(pm::rt::kMaxPhaseKinds + 1,
+                                PhaseSpec{0, &order_unit, &b.order, PhaseRole::claims});
+    many.at(1) = {1, &order_unit, &b.order, PhaseRole::claims};  // the sample table's one opener
+    auto c = b.clusters;
+    c[0].phases = many;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    many.pop_back();
+    c[0].phases = many;
+    CHECK(build(b.with(c, b.subblocks)) == Status::ok);
+  }
+  SECTION("rows: within the cluster, never two units of one table on a row (R2's disjoint writes)") {
+    const std::vector<UnitSpec> out{{0, 1}, {1, 7}};  // the cluster has 6 rows
+    const std::vector<UnitSpec> backwards{{3, 2}};
+    const std::vector<UnitSpec> overlap{{0, 3}, {2, 4}};
+    // Adjacent ranges and an empty one (an idle unit owning no row) are fine, and the other table
+    // names rows 0-2 again (another phase).
+    const std::vector<UnitSpec> adjacent_and_empty{{0, 3}, {3, 6}, {2, 2}};
+    for (const auto* units : {&out, &backwards, &overlap}) {
+      auto t = b.tables0;
+      t[0].units = *units;
+      auto c = b.clusters;
+      c[0].tables = t;
+      CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    }
+    auto t = b.tables0;
+    t[0].units = adjacent_and_empty;
+    auto c = b.clusters;
+    c[0].tables = t;
+    CHECK(build(b.with(c, b.subblocks)) == Status::ok);
+  }
+  SECTION("phases: a table in range; continues only on a sample-scope table, which one phase opens") {
+    auto p = b.phases0;
+    p[0].table = 2;
+    auto c = b.clusters;
+    c[0].phases = p;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    p = b.phases0;
+    p[0].role = PhaseRole::continues;  // a phase-scope table
+    c[0].phases = p;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    p = b.phases0;
+    p[1].role = PhaseRole::continues;  // the sample table opened by none
+    c[0].phases = p;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+    p = b.phases0;
+    p[2].role = PhaseRole::claims;  // opened by two
+    c[0].phases = p;
+    CHECK(build(b.with(c, b.subblocks)) == Status::invalid_argument);
+  }
+  SECTION("the claim order (R8c): each claimable cluster's one driver, before its trailing units") {
+    auto s = b.subblocks;
+    std::swap(s[0], s[1]);  // cluster 1's trailing unit before its driver
+    CHECK(build(b.with(b.clusters, s)) == Status::invalid_argument);
+    s = b.subblocks;
+    std::swap(s[3], s[5]);  // cluster 0's trailing unit may come anywhere; cluster 2's still after its driver
+    CHECK(build(b.with(b.clusters, s)) == Status::ok);
+    s = b.subblocks;
+    s[0].cluster = 3;  // a driver for no cluster
+    CHECK(build(b.with(b.clusters, s)) == Status::invalid_argument);
+    auto v = b.subblock_vector();
+    v.erase(v.begin() + 2);  // cluster 2 without a driver
+    CHECK(build(b.with(b.clusters, v)) == Status::invalid_argument);
+    v = b.subblock_vector();
+    v.push_back({SubBlockKind::driver, 1, nullptr, nullptr, nullptr});  // two drivers for cluster 1
+    CHECK(build(b.with(b.clusters, v)) == Status::invalid_argument);
+    v = b.subblock_vector();
+    v.push_back(
+        {SubBlockKind::driver, 0, nullptr, nullptr, nullptr});  // the main cluster's is participant 0's
+    CHECK(build(b.with(b.clusters, v)) == Status::invalid_argument);
+    v = b.subblock_vector();
+    v.push_back({SubBlockKind::trailing, 3, nullptr, &trail_fn, nullptr});  // no cluster 3
+    CHECK(build(b.with(b.clusters, v)) == Status::invalid_argument);
+  }
+  SECTION("a refused spec leaves a built plan as it was") {
+    SerialExecutor ex;  // outlives the plan, whose destructor quiesces it
+    pm::HeapArena arena(2 * JobPlan::required_bytes(b.spec));
+    JobPlan plan;
+    REQUIRE(plan.init(arena, b.spec) == Status::ok);
+    REQUIRE(plan.bind<SerialSync>(ex) == Status::ok);
+    auto c = b.clusters;
+    c[0].step = nullptr;
+    CHECK(plan.init(arena, b.with(c, b.subblocks)) == Status::invalid_argument);
+    CHECK(plan.ready());
+    CHECK(plan.bound());
+    REQUIRE(ex.begin_block(1, 1) == Status::ok);
+    b.order.count = 0;
+    CHECK(plan.run(1, 1, 0) == Status::ok);
+    ex.end_block();
+    // Each driver's step opens its row table's phase alone: cluster 0's six units, then clusters 1
+    // and 2's two each (their drivers, run by participant 0 before the other sub-block units).
+    CHECK(b.order.count == 6 + 2 + 2);
+  }
+  SECTION("required_bytes is exact: one byte less is out_of_memory, and the plan is not ready") {
+    const std::size_t need = JobPlan::required_bytes(b.spec);
+    {
+      pm::HeapArena arena(need);
+      JobPlan plan;
+      CHECK(plan.init(arena, b.spec) == Status::ok);
+      CHECK(arena.used() == need);
+    }
+    SerialExecutor ex;
+    pm::HeapArena small(need - 1);
+    JobPlan plan;
+    CHECK(plan.init(small, b.spec) == Status::out_of_memory);
+    CHECK_FALSE(plan.ready());
+    CHECK(plan.bind<SerialSync>(ex) == Status::not_ready);
+    CHECK(plan.run(1, 1, 0) == Status::not_ready);
+  }
+}
+
+TEST_CASE(
+    "run refuses a job crossing a tick (R10), a cap out of range, or no executor; refusals change nothing",
+    "[protocol][refusals]") {
+  const Shape shape{3, true, true, 4};
+  SerialExecutor ex;  // outlives the plan, whose destructor quiesces it
+  SpinHarness pair({1, 0, nullptr});
+  SynthJob job(shape);
+  CHECK(job.plan().run(1, 1, 0) == Status::not_ready);  // unbuilt
+  CHECK(job.bind<SerialSync>(ex) == Status::not_ready);
+  REQUIRE(job.init() == Status::ok);
+  CHECK(job.run(1, 1) == Status::not_ready);  // unbound
+  REQUIRE(job.bind<SerialSync>(ex) == Status::ok);
+  CHECK(job.bind<SerialSync>(pair) == Status::invalid_argument);  // SerialSync needs one participant
+  const auto before = job.digest();
+  CHECK(job.run(1, 1) == Status::not_ready);  // outside a block (the executor's refusal)
+  REQUIRE(ex.begin_block(1, 1) == Status::ok);
+  CHECK(job.run(0, 1) == Status::invalid_argument);
+  CHECK(job.run(-2, 1) == Status::invalid_argument);
+  CHECK(job.run(pm::kControlPeriod + 1, 1) == Status::invalid_argument);  // crosses the tick
+  CHECK(job.run(1, 0) == Status::invalid_argument);
+  CHECK(job.run(1, 2) == Status::invalid_argument);  // above the executor's maximum
+  CHECK(job.run(1, 5) == Status::invalid_argument);  // above the plan's bound
+  CHECK(job.digest() == before);
+  // R10 at the tick's edge: from sample 30, two samples fit and three cross.
+  REQUIRE(job.run(30, 1) == Status::ok);
+  CHECK(job.left_in_tick() == 2);
+  const auto mid = job.digest();
+  CHECK(job.run(3, 1) == Status::invalid_argument);
+  CHECK(job.digest() == mid);
+  CHECK(job.run(2, 1) == Status::ok);
+  CHECK(job.left_in_tick() == pm::kControlPeriod);
+  CHECK(job.plan().run(1, 1, 31) == Status::ok);  // the plan checks the time it is given
+  CHECK(job.plan().run(2, 1, 31) == Status::invalid_argument);
+  ex.end_block();
+}
+
+TEST_CASE("preference maps: a map missing or repeating a unit is refused; a valid one sets the order",
+          "[protocol][maps]") {
+  Base b;
+  SerialExecutor ex;  // outlives the plan, whose destructor quiesces it
+  pm::HeapArena arena(JobPlan::required_bytes(b.spec));
+  JobPlan plan;
+  REQUIRE(plan.init(arena, b.spec) == Status::ok);
+  // The default: identity order, contiguous shares.
+  for (std::uint32_t i = 0; i < 6; ++i) CHECK(plan.preference(0, 0, 3, i) == i);
+  CHECK(plan.preference(0, 0, 3, 6) == ~std::uint32_t{0});
+  CHECK(plan.preference(9, 0, 3, 0) == ~std::uint32_t{0});
+
+  using V = std::vector<std::uint32_t>;
+  const V good{5, 4, 3, 2, 1, 0};
+  const V starts2{0, 3, 6};
+  CHECK(plan.set_preference(0, 0, 2, V{5, 4, 3, 2, 1}, starts2) ==
+        Status::invalid_argument);  // a unit missing
+  CHECK(plan.set_preference(0, 0, 2, V{5, 4, 3, 2, 1, 1}, starts2) == Status::invalid_argument);  // repeated
+  CHECK(plan.set_preference(0, 0, 2, V{5, 4, 3, 2, 1, 6}, starts2) ==
+        Status::invalid_argument);  // out of range
+  CHECK(plan.set_preference(0, 0, 2, V{5, 4, 3, 2, 1, 0, 0}, starts2) == Status::invalid_argument);
+  CHECK(plan.set_preference(0, 0, 2, good, V{1, 3, 6}) == Status::invalid_argument);  // starts[0] != 0
+  CHECK(plan.set_preference(0, 0, 2, good, V{0, 3, 5}) == Status::invalid_argument);  // starts[cap] != units
+  CHECK(plan.set_preference(0, 0, 2, good, V{0, 4, 3, 6}) == Status::invalid_argument);  // cap + 1 entries
+  CHECK(plan.set_preference(0, 0, 3, good, V{0, 4, 3, 6}) == Status::invalid_argument);  // decreasing
+  CHECK(plan.set_preference(0, 0, 0, good, V{0}) == Status::invalid_argument);           // cap 0
+  CHECK(plan.set_preference(0, 0, 5, good, V{0, 1, 2, 3, 4, 6}) ==
+        Status::invalid_argument);                                                 // above the bound
+  CHECK(plan.set_preference(0, 2, 2, good, starts2) == Status::invalid_argument);  // no table 2
+  CHECK(plan.set_preference(3, 0, 2, good, starts2) == Status::invalid_argument);  // no cluster 3
+  for (std::uint32_t i = 0; i < 6; ++i) CHECK(plan.preference(0, 0, 2, i) == i);   // unchanged
+
+  REQUIRE(plan.set_preference(0, 0, 1, good, V{0, 6}) == Status::ok);
+  for (std::uint32_t i = 0; i < 6; ++i) CHECK(plan.preference(0, 0, 1, i) == 5 - i);
+  // At P = 1 the rows run in the map's order (which must change no bit, 2.2).
+  REQUIRE(plan.bind<SerialSync>(ex) == Status::ok);
+  REQUIRE(ex.begin_block(1, 1) == Status::ok);
+  b.order.count = 0;
+  REQUIRE(plan.run(1, 1, 0) == Status::ok);
+  REQUIRE(b.order.count >= 6);
+  for (std::uint32_t i = 0; i < 6; ++i) CHECK(b.order.ran[i] == 5 - i);
+  // SpinWait at P = 1 takes the same order through its claims.
+  REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
+  b.order.count = 0;
+  REQUIRE(plan.run(1, 1, 1) == Status::ok);
+  REQUIRE(b.order.count >= 6);
+  for (std::uint32_t i = 0; i < 6; ++i) CHECK(b.order.ran[i] == 5 - i);
+  ex.end_block();
+}
+
+TEST_CASE("the generations spent: run refused, nothing changed", "[protocol][limits]") {
+  const Shape shape{3, true, true, 2};
+  SerialExecutor late(pm::rt::kMaxGeneration - 1);
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<SpinWait>(late) == Status::ok);  // tickets of the last generation, at P = 1
+  REQUIRE(late.begin_block(1, 1) == Status::ok);
+  CHECK(job.run(4, 1) == Status::ok);  // generation kMaxGeneration: end_ticket is all ones
+  const auto after = job.digest();
+  CHECK(job.run(4, 1) == Status::not_ready);
+  CHECK(job.digest() == after);
+  late.end_block();
+  Twin twin(shape);
+  twin.run(4);
+  CHECK(twin.job.digest() == after);
+}
+
+TEST_CASE("a driver step beyond its phase bound runs alone, the same at P = 1 and in serial, and is reported",
+          "[protocol][limits]") {
+  const Shape shape{3, true, true, 2};
+  Twin twin(shape);
+  SerialExecutor ex;
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<SpinWait>(ex) == Status::ok);
+  job.cluster(1).set_overrun(true);
+  twin.job.cluster(1).set_overrun(true);
+  REQUIRE(ex.begin_block(1, 1) == Status::ok);
+  for (int k = 0; k < 4; ++k) {
+    REQUIRE(job.run(8, 1) == Status::ok);  // the job ran
+    CHECK(job.plan().last_fault() == Status::invalid_argument);
+    twin.run(8);
+    CHECK(twin.job.plan().last_fault() == Status::invalid_argument);
+    CHECK(job.digest() == twin.job.digest());
+  }
+  job.cluster(1).set_overrun(false);
+  twin.job.cluster(1).set_overrun(false);
+  REQUIRE(job.run(8, 1) == Status::ok);
+  CHECK(job.plan().last_fault() == Status::ok);
+  twin.run(8);
+  CHECK(job.digest() == twin.job.digest());
+  ex.end_block();
+}
+
+TEST_CASE("the synthetic job gives its serial twin's bits under every policy at P = 1",
+          "[protocol][identity]") {
+  // SerialSync and SpinWait through the serial executor: the same machine code for the arithmetic,
+  // the protocol's words used or not.
+  const Shape shape{3, true, true, 4};
+  Twin twin(shape);
+  SerialExecutor ex;
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<SpinWait>(ex) == Status::ok);
+  std::mt19937 rng(7);
+  REQUIRE(ex.begin_block(1, 1) == Status::ok);
+  for (int k = 0; k < 60; ++k) {
+    const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
+    REQUIRE(job.run(n, 1) == Status::ok);
+    twin.run(n);
+    REQUIRE(job.digest() == twin.job.digest());
+    if (k % 7 == 3) {
+      job.cluster(k % 3).strike(0.5);
+      twin.job.cluster(k % 3).strike(0.5);
+    }
+  }
+  ex.end_block();
+  CHECK(job.scope_violations() == 0);
+}
+
+TEST_CASE("the synthetic job gives its serial twin's bits with threads, every cap, every job",
+          "[protocol][identity][tsan]") {
+  const Shape shape{3, true, true, 4};
+  Twin twin(shape);
+  SpinHarness pool({3, 0, nullptr});
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+  const int jobs = env_int("PM_PROTOCOL_JOBS", 150);
+#else
+  const int jobs = env_int("PM_PROTOCOL_JOBS", 1500);
+#endif
+#else
+  const int jobs = env_int("PM_PROTOCOL_JOBS", 1500);
+#endif
+  std::mt19937 rng(11);
+  int worker_units = 0;
+  for (int k = 0; k < jobs; ++k) {
+    const int cap = 1 + static_cast<int>(rng() % 4);
+    const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
+    REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), cap) == Status::ok);
+    REQUIRE(job.run(n, cap) == Status::ok);
+    pool.end_block();
+    twin.run(n);
+    REQUIRE(job.digest() == twin.job.digest());  // read right after run: an early return is a race
+    for (int c = 0; c < 3; ++c) {
+      for (const int p : job.cluster(c).who()) worker_units += p > 0 ? 1 : 0;
+    }
+    if (k % 11 == 5) {
+      job.cluster(k % 3).strike(-0.25);
+      twin.job.cluster(k % 3).strike(-0.25);
+    }
+    if (k % 13 == 7) {  // a new map for cap 2 (a tick's re-plan): the order of attempts only
+      const std::vector<std::uint32_t> order{3, 1, 0, 2};
+      REQUIRE(job.plan().set_preference(0, 0, 2, order, std::vector<std::uint32_t>{0, 1, 4}) == Status::ok);
+    }
+  }
+  CHECK(job.scope_violations() == 0);
+  // Not vacuous: workers ran phase units, claimed drivers, trailing units (which wait on captures),
+  // sample-scope units (held through their continuing phase) and the voice.
+  const std::int64_t driven = job.cluster(1).driven_by_workers() + job.cluster(2).driven_by_workers();
+  std::int64_t opened = 0;
+  std::int64_t trailed = 0;
+  for (int c = 0; c < 3; ++c) {
+    opened += job.cluster(c).opened_by_workers();
+    trailed += job.trailer(c).by_workers;
+  }
+  WARN("coverage over " << jobs << " jobs: phase units last run by workers " << worker_units
+                        << "; samples driven by workers " << driven
+                        << "; sample-scope units opened by workers " << opened
+                        << "; trailing samples on workers " << trailed << "; voice jobs on workers "
+                        << job.voice().by_workers << "; jobs entered by workers 1-3: " << pool.entered(1)
+                        << ", " << pool.entered(2) << ", " << pool.entered(3));
+  CHECK(worker_units > 0);
+  CHECK(driven > 0);
+  CHECK(opened > 0);
+  CHECK(trailed > 0);
+  for (int w = 1; w <= 3; ++w) CHECK(pool.fp_restored(w));
+}
+
+TEST_CASE("R9: workers run the caller's floating-point control and restore their own",
+          "[protocol][fp][tsan]") {
+  // The caller flushes denormals; the workers do not. Every unit, on any participant, must run under
+  // the caller's control, and each worker's own is back after the job.
+  const Shape shape{3, true, true, 4};
+  SpinHarness pool({3, 0, nullptr});
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
+  Twin twin(shape);
+  pm::DenormalGuard guard;
+  if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
+  const std::uint64_t caller = pm::rt::fp_control_copy();
+  int worker_units = 0;
+  for (int k = 0; k < 200; ++k) {
+    REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), 4) == Status::ok);
+    REQUIRE(job.run(8, 4) == Status::ok);
+    pool.end_block();
+    twin.run(8);
+    REQUIRE(job.digest() == twin.job.digest());
+    for (int c = 0; c < 3; ++c) {
+      const auto& who = job.cluster(c).who();
+      const auto& flushed = job.cluster(c).flushed();
+      for (std::size_t u = 0; u < who.size(); ++u) {
+        REQUIRE(flushed[u] == 1);  // every unit ran under the caller's control
+        worker_units += who[u] > 0 ? 1 : 0;
+      }
+    }
+  }
+  CHECK(worker_units > 0);                     // workers ran units under it
+  CHECK(pm::rt::fp_control_copy() == caller);  // participant 0 touches nothing
+  for (int w = 1; w <= 3; ++w) CHECK(pool.fp_restored(w));
+}
+
+TEST_CASE("rebinding while a worker is still inside fn is refused in debug builds",
+          "[protocol][bind][tsan]") {
+#if defined(NDEBUG)
+  SKIP("the inside count is a debug build's (NDEBUG is defined)");
+#else
+  // A worker held at its first claim attempt (holding nothing) while participant 0 completes the job
+  // alone: after run() it is still inside fn. A pool whose quiesce does not wait leaves it there.
+  pmtest::job::HoldControl hold;
+  SpinHarness pool({1, 0, &hold});
+  const Shape shape{1, false, false, 2};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<pmtest::job::HoldWait>(pool) == Status::ok);
+  job.cluster(0).set_gate(&hold.held);  // participant 0's first row unit waits until the worker is held
+  hold.armed.store(true);
+  REQUIRE(pool.begin_block(1, 2) == Status::ok);
+  REQUIRE(job.run(1, 2) == Status::ok);
+  pool.end_block();
+  CHECK(hold.held.load());
+  job.cluster(0).set_gate(nullptr);
+  const auto after = job.digest();
+  pool.set_quiesce_waits(false);
+  CHECK(job.bind<pmtest::job::HoldWait>(pool) == Status::not_ready);  // a worker inside fn: refused
+  CHECK(job.digest() == after);
+  hold.release.store(true);
+  pool.set_quiesce_waits(true);
+  CHECK(job.bind<pmtest::job::HoldWait>(pool) == Status::ok);  // quiesce waited for it
+  // The released straggler claimed nothing: the state is the serial twin's.
+  Twin twin(shape);
+  twin.run(1);
+  CHECK(job.digest() == twin.job.digest());
+#endif
+}
+
+namespace {
+
+// The misuse fuzz's step: an operation, its expected status from the documented rules, and the
+// state (unchanged on a refusal; the twin's after a job).
+template <class Wait>
+void fuzz(pm::rt::Executor& ex, unsigned seed, int steps) {
+  const Shape shape{3, true, true, 4};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<Wait>(ex) == Status::ok);
+  Twin twin(shape);
+  std::mt19937 rng(seed);
+  const int max = ex.max_participants();
+  bool in_block = false;
+  int jobs = 0;
+  int refusals = 0;
+  // A broken spec for the re-init: the main cluster's step a null hook.
+  REQUIRE(job.spec().clusters.size() == 3);
+  std::array<ClusterSpec, 3> broken{};
+  std::copy(job.spec().clusters.begin(), job.spec().clusters.end(), broken.begin());
+  broken[0].step = nullptr;
+  const JobSpec broken_spec{job.spec().max_participants, broken, job.spec().subblocks};
+  auto pick_cap = [&] {
+    static constexpr int kCaps[] = {-3, -1, 0, 1, 1, 2, 2, 3, 4, 5, 9};
+    return kCaps[rng() % std::size(kCaps)];
+  };
+  for (int i = 0; i < steps; ++i) {
+    INFO("seed " << seed << ", step " << i);
+    const auto before = job.digest();
+    const unsigned op = rng() % 100;
+    if (op < 12) {
+      const int p = pick_cap();
+      const Status want = p < 1 || p > max ? Status::invalid_argument
+                          : in_block       ? Status::not_ready
+                                           : Status::ok;
+      REQUIRE(ex.begin_block(static_cast<std::uint64_t>(i), p) == want);
+      if (want == Status::ok) in_block = true;
+      if (want != Status::ok) ++refusals;
+    } else if (op < 22) {
+      ex.end_block();
+      in_block = false;
+    } else if (op < 70) {
+      const int left = job.left_in_tick();
+      const int n = static_cast<int>(rng() % 3) == 0 ? left + static_cast<int>(rng() % 3) - 1
+                                                     : static_cast<int>(rng() % 36) - 2;
+      const int p = pick_cap();
+      Status want = Status::ok;
+      if (n < 1 || n > left) {
+        want = Status::invalid_argument;  // R10
+      } else if (p < 1 || p > shape.max_participants || p > max) {
+        want = Status::invalid_argument;
+      } else if (!in_block) {
+        want = Status::not_ready;
+      }
+      REQUIRE(job.run(n, p) == want);
+      if (want == Status::ok) {
+        ++jobs;
+        twin.run(n);
+        REQUIRE(job.digest() == twin.job.digest());
+      } else {
+        ++refusals;
+        REQUIRE(job.digest() == before);
+      }
+    } else if (op < 82) {
+      // A preference map, valid or broken (a unit missing or repeated, out of range, bad shares).
+      const auto cluster = static_cast<std::uint32_t>(rng() % 4);
+      const auto table = static_cast<std::uint32_t>(rng() % 4);
+      const int cap = pick_cap();
+      const std::uint32_t units =
+          cluster < 3 && table < 3
+              ? static_cast<std::uint32_t>(job.spec().clusters[cluster].tables[table].units.size())
+              : 3;
+      std::vector<std::uint32_t> order(units);
+      for (std::uint32_t u = 0; u < units; ++u) order[u] = u;
+      std::shuffle(order.begin(), order.end(), rng);
+      std::vector<std::uint32_t> starts;
+      const int shares = cap >= 1 && cap <= 8 ? cap : 1;
+      for (int p = 0; p <= shares; ++p) starts.push_back(static_cast<std::uint32_t>(units * p / shares));
+      const unsigned breakage = rng() % 4;
+      if (breakage == 1 && units > 1) order[0] = order[1];   // repeated, so one missing
+      if (breakage == 2 && units > 0) order.back() = units;  // out of range
+      if (breakage == 3 && starts.size() > 2) std::swap(starts[1], starts[2]);
+      const bool broken_map = (breakage == 1 && units > 1) || (breakage == 2 && units > 0) ||
+                              (breakage == 3 && starts.size() > 2 && starts[1] > starts[2]);
+      const bool valid = cluster < 3 && table < 3 && cap >= 1 && cap <= shape.max_participants && !broken_map;
+      REQUIRE(job.plan().set_preference(cluster, table, cap, order, starts) ==
+              (valid ? Status::ok : Status::invalid_argument));
+      if (!valid) ++refusals;
+      REQUIRE(job.digest() == before);
+    } else if (op < 92) {
+      const int c = static_cast<int>(rng() % 3);
+      const double amount = 0.125 * static_cast<double>(static_cast<int>(rng() % 9) - 4);
+      job.cluster(c).strike(amount);
+      twin.job.cluster(c).strike(amount);
+    } else if (op < 96) {
+      REQUIRE(job.bind<Wait>(ex) == Status::ok);  // a rebinding: quiesce, words zeroed
+      REQUIRE(job.digest() == before);
+    } else {
+      REQUIRE(job.plan().init(*std::make_unique<pm::HeapArena>(1 << 16), broken_spec) ==
+              Status::invalid_argument);
+      ++refusals;
+      REQUIRE(job.plan().ready());
+      REQUIRE(job.digest() == before);
+    }
+  }
+  if (in_block) ex.end_block();
+  CHECK(jobs > 0);
+  CHECK(refusals > 0);
+  CHECK(job.scope_violations() == 0);
+}
+
+}  // namespace
+
+TEST_CASE("misuse fuzz through the serial executor: refusals as documented, otherwise the serial twin's bits",
+          "[protocol][fuzz]") {
+  const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
+  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+  for (int s = 0; s < seeds; ++s) {
+    SerialExecutor serial;
+    fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps);
+    SerialExecutor spin;
+    fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps);
+  }
+}
+
+TEST_CASE("misuse fuzz with threads: refusals as documented, otherwise the serial twin's bits",
+          "[protocol][fuzz][tsan]") {
+  const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 150);
+#else
+  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+#endif
+#else
+  const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+#endif
+  for (int s = 0; s < seeds; ++s) {
+    {
+      SpinHarness pair({1, 0, nullptr});  // the minimal two-thread harness
+      fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps);
+    }
+    {
+      SpinHarness four({3, 0, nullptr});
+      fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps);
+    }
+  }
+}
