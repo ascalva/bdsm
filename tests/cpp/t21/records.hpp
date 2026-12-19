@@ -10,22 +10,34 @@
 //     slot's reaction, start velocity and dashpot port; the host blocks' update counts and pivots;
 //     the update service's pending lists; the clock, the tick and every counter; the last host
 //     update; A6's per-group records (runs, host solves, the held flows, the slow records, the
-//     relation, the runs' contact records) through the groups' public accessors;
-//   - every bank (each once: a cluster's, Parts', an assembly's): its port flows, external efforts,
-//     displacements and elements; its modes too for a hammer or a board behind outputs (the states
-//     behind the outputs until P3.3 gives the doubles), every bank's modes with full records;
+//     relation, the runs' contact records, the strings' snapshots q0 and v0) through the groups'
+//     public accessors;
+//   - every bank (each once: a cluster's, Parts', an assembly's): its modes (q and v, in T's own
+//     bits: a float that holds a subnormal is not read through a conversion flush-to-zero
+//     flushes), port flows, external efforts and elements. Every bank's modes: a string's, a board
+//     no output reads, a hammer's. Level 0 asks for every state bit for bit, and a mode a stepper
+//     got wrong may show in no other quantity, or only samples later;
 //   - every string: its boundary record, interior flows, dashpot record, and its bank as above;
 //   - the assemblies' private states behind their outputs (ClusterTestAccess): the catch flags, the
 //     balance's carried gross work, the mics' radiation carry, a StringKey's dashpot targets;
-//   - the FDN tails' outputs and stored energy, the dampers' tables, the scene's outputs (float
-//     until P3.3) and telemetry.
+//   - the FDN tails' outputs, the dampers' tables, the scene's outputs (float until P3.3) and
+//     telemetry;
+//   - last, under each object's own name, what the accessors compute from the states on access:
+//     every bank's port displacements, a bridge's volume velocity, an FDN tail's stored energy,
+//     and on an audited sample every cluster's, assembly's, bank's and string's energy. So the
+//     first difference of a sample is a state or a stored record where one differs, not an energy
+//     or a displacement computed from it.
 // On audited samples also every audit (the clusters', the banks', the FDN's), the scene's audit
-// outputs, and T3's energies: every top-level cluster's and assembly's energy() before the sample
-// (the observer's begin_sample, after the sample's events) and after it, and every bank's and
-// string's after it.
-// At the end every state, hashed per quantity: the walk of a sample with full records (every bank's
-// and string's modes, the groups' snapshots), compared by hash. A hash that differs is localized by
-// running the configuration again with full records (driver.hpp).
+// outputs, and T3's energies before the sample: every top-level cluster's and assembly's energy()
+// at the observer's begin_sample (after the sample's events).
+// At the end every state again, hashed per quantity: a plain sample's walk. The last sample's record
+// holds the same states, so the hashes add what a stepper changes after its last sample's records
+// (in its end_block, say).
+// Every mode every sample costs little (2026-12-19, -O2, interleaved): the library's runs at the
+// TSan cut and the quick length take x1.07 the time of records with only the hammers' and the
+// boards' behind outputs (x0.94-1.25 per run) at 1.0-2.7 times the words (the 88-hammer proxy's
+// record 71,338 words, its lockstep buffer 18.3 MB). A mode's word costs about 0.35 ns to fill; a
+// hash word (mix64, as HashSink) would cost about 5.8 ns.
 //
 // How: a RecordPlan lists the scene's objects once (every cluster and the groups' fast clusters,
 // each cluster's banks and strings, then Parts' own and the assemblies' members not reached yet,
@@ -403,6 +415,10 @@ struct Layout {
 
 // ---- the sinks ---------------------------------------------------------------------------------
 
+/// The real type a reals_n getter returns (float or double): its words are that type's own bits.
+template <class G>
+using real_of = std::remove_cvref_t<std::invoke_result_t<G&, int>>;
+
 /// Builds a layout: every quantity the walker visits, named "<path>.<field>". Allocates (once per
 /// recorder).
 class LayoutSink {
@@ -426,6 +442,10 @@ class LayoutSink {
   template <class F>
   void reals(const char* field, std::span<const F> s) {
     add(field, std::is_same_v<F, float> ? Word::f32 : Word::f64, s.size());
+  }
+  template <class G>
+  void reals_n(const char* field, int n, G&& /*get*/) {
+    add(field, std::is_same_v<real_of<G>, float> ? Word::f32 : Word::f64, count(n));
   }
 
  private:
@@ -483,6 +503,21 @@ class CheckedSink {
     } else {
       if (open(Word::f64, s.size()))
         for (const double x : s) put(Word::f64, std::bit_cast<std::uint64_t>(x));
+    }
+    close();
+  }
+  /// n values get(i), each in its own type's bits (float: f32 words; double: f64): no conversion.
+  template <class G>
+  void reals_n(const char* /*field*/, int n, G&& get) noexcept {
+    using F = real_of<G>;
+    static_assert(std::is_same_v<F, float> || std::is_same_v<F, double>);
+    const std::size_t count = n > 0 ? static_cast<std::size_t>(n) : 0;
+    if constexpr (std::is_same_v<F, float>) {
+      if (open(Word::f32, count))
+        for (int i = 0; i < n; ++i) put(Word::f32, std::uint64_t{std::bit_cast<std::uint32_t>(get(i))});
+    } else {
+      if (open(Word::f64, count))
+        for (int i = 0; i < n; ++i) put(Word::f64, std::bit_cast<std::uint64_t>(get(i)));
     }
     close();
   }
@@ -610,7 +645,7 @@ class RecordPlan {
       if (!ch.ready()) continue;
       for (int k = 0; k < ch.spec().keys; ++k) {
         const std::string key = "chord" + std::to_string(i) + ".key" + std::to_string(k);
-        mark(add_bank(&A::hammer(ch, k), key + ".hammer"));
+        add_bank(&A::hammer(ch, k), key + ".hammer");
         for (int u = 0; u < 2 * ch.spec().key[k].unison; ++u)
           add_string(&A::string(ch, k, u), key + ".string" + std::to_string(u));
       }
@@ -618,7 +653,7 @@ class RecordPlan {
     for (std::size_t i = 0; i < p.bridge_keys.size(); ++i) {
       const BridgeKey<T>& key = *p.bridge_keys[i];
       const std::string name = "bridge_key" + std::to_string(i);
-      mark(add_bank(&A::hammer(key), name + ".hammer"));
+      add_bank(&A::hammer(key), name + ".hammer");
       if (key.ready())
         for (int u = 0; u < 2 * key.spec().key.unison; ++u)
           add_string(&A::string(key, u), name + ".string" + std::to_string(u));
@@ -626,16 +661,15 @@ class RecordPlan {
     for (std::size_t i = 0; i < p.string_keys.size(); ++i) {
       const StringKey<T>& key = *p.string_keys[i];
       const std::string name = "string_key" + std::to_string(i);
-      mark(add_bank(&key.hammer(), name + ".hammer"));
-      mark(add_bank(&key.board(), name + ".board"));
+      add_bank(&key.hammer(), name + ".hammer");
+      add_bank(&key.board(), name + ".board");
       if (key.ready())
         for (int u = 0; u < key.spec().unison; ++u)
           for (int q = 0; q < 2; ++q)
             add_string(&key.string(u, q), name + ".string" + std::to_string(2 * u + q));
     }
-    for (const ModalBank<T>* b : p.hammers) mark(add_bank(b, "hammer" + std::to_string(banks_.size())));
-    for (const ModalBank<T>* b : p.key_hammers)
-      mark(add_bank(b, "key_hammer" + std::to_string(banks_.size())));
+    for (const ModalBank<T>* b : p.hammers) add_bank(b, "hammer" + std::to_string(banks_.size()));
+    for (const ModalBank<T>* b : p.key_hammers) add_bank(b, "key_hammer" + std::to_string(banks_.size()));
     // The assemblies; the bridges, tails and dampers, Parts' and the assemblies'.
     chords_ = p.chords;
     bridge_keys_.assign(p.bridge_keys.begin(), p.bridge_keys.end());
@@ -662,11 +696,6 @@ class RecordPlan {
   [[nodiscard]] std::size_t clusters() const noexcept { return clusters_.size(); }
   [[nodiscard]] std::size_t banks() const noexcept { return banks_.size(); }
   [[nodiscard]] std::size_t strings() const noexcept { return strings_.size(); }
-  [[nodiscard]] std::size_t banks_with_modes() const noexcept {
-    std::size_t n = 0;
-    for (const BankEntry& e : banks_) n += e.modes ? 1 : 0;
-    return n;
-  }
   /// The top-level clusters (not a group's fast cluster): the ones whose clocks bound a job.
   template <class F>
   void for_each_top_cluster(F&& f) const {
@@ -702,23 +731,22 @@ class RecordPlan {
     }
   }
 
-  /// A sample's records after its step and tail; full: every bank's modes and the groups'
-  /// snapshots too (the final states, and a localizing run).
+  /// A sample's records after its step and tail (a plain sample's are the final states too).
   template <class S>
-  void walk_end(S& s, bool audited, bool full) const {
+  void walk_end(S& s, bool audited) const {
     for (const ClusterEntry& e : clusters_) {
       s.push(e.name);
-      cluster(s, e, audited, full);
+      cluster(s, e, audited);
       s.pop();
     }
     for (const BankEntry& e : banks_) {
       s.push(e.name);
-      bank(s, *e.b, audited, full || e.modes);
+      bank(s, *e.b, audited);
       s.pop();
     }
     for (const StringEntry& e : strings_) {
       s.push(e.name);
-      string(s, *e.s, audited, full);
+      string(s, *e.s, audited);
       s.pop();
     }
     for (std::size_t i = 0; i < chords_.size(); ++i) {
@@ -769,9 +797,73 @@ class RecordPlan {
         s.pop();
       }
     s.pop();
+    computed(s, audited);
   }
 
  private:
+  /// What the accessors compute from the states on access (the energies, a bank's port
+  /// displacements, a bridge's volume velocity), under each object's own name but after every
+  /// state and stored record: a state that differs is named as itself, not as an energy or a
+  /// displacement computed from it at the same sample.
+  template <class S>
+  void computed(S& s, bool audited) const {
+    for (const ClusterEntry& e : clusters_)
+      if (audited && !e.c->owned_by_host()) {  // a fast cluster's energy is its host's
+        s.push(e.name);
+        s.f64("energy_after", e.c->energy());
+        s.pop();
+      }
+    for (const BankEntry& e : banks_) {
+      s.push(e.name);
+      bank_computed(s, *e.b, audited);
+      s.pop();
+    }
+    for (const StringEntry& e : strings_) {
+      if (!e.s->initialized()) continue;
+      s.push(e.name);
+      if (audited) s.f64("energy", e.s->energy());
+      s.push("bank");
+      bank_computed(s, e.s->bank(), audited);
+      s.pop();
+      s.pop();
+    }
+    if (audited) {
+      for (std::size_t i = 0; i < chords_.size(); ++i)
+        if (chords_[i]->ready()) {
+          s.push("chord", static_cast<int>(i));
+          s.f64("energy_after", chords_[i]->energy());
+          s.pop();
+        }
+      for (std::size_t i = 0; i < bridge_keys_.size(); ++i)
+        if (bridge_keys_[i]->ready()) {
+          s.push("bridge_key", static_cast<int>(i));
+          s.f64("energy_after", bridge_keys_[i]->energy());
+          s.f64("fdn_energy_after", bridge_keys_[i]->fdn_energy());
+          s.pop();
+        }
+      for (std::size_t i = 0; i < string_keys_.size(); ++i)
+        if (string_keys_[i]->ready()) {
+          s.push("string_key", static_cast<int>(i));
+          s.f64("energy_after", string_keys_[i]->energy());
+          s.pop();
+        }
+    }
+    for (const BridgeEntry& e : bridges_)
+      if (e.b->ready() && e.b->volume_velocity_available()) {
+        s.push(e.name);
+        s.f64("volume_velocity", e.b->volume_velocity());
+        s.pop();
+      }
+    for (const TailEntry& e : tails_)
+      if (e.t->ready()) {
+        s.push(e.name);
+        // The network's stored energy: a sum over every line slot and section store, the FDN's
+        // state as far as an accessor shows it (FdnTail's lines are private and not befriended).
+        s.f64("energy", e.t->energy());
+        s.pop();
+      }
+  }
+
   struct ClusterEntry {
     const Cluster<T>* c;
     std::string name;
@@ -781,7 +873,6 @@ class RecordPlan {
   struct BankEntry {
     const ModalBank<T>* b;
     std::string name;
-    bool modes;  // its modes every sample: a hammer, or a board behind outputs
   };
   struct StringEntry {
     const CBString<T>* s;
@@ -822,16 +913,11 @@ class RecordPlan {
     for (int g = 0; g < c->substep_groups(); ++g)
       add_cluster(c->substep_group(g).fast(), name + ".group" + std::to_string(g) + ".fast");
   }
-  // The bank's index in banks_ (added if new).
-  std::size_t add_bank(const ModalBank<T>* b, const std::string& name) {
-    if (b == nullptr) return banks_.size();
-    for (std::size_t i = 0; i < banks_.size(); ++i)
-      if (banks_[i].b == b) return i;
-    banks_.push_back(BankEntry{b, name, false});
-    return banks_.size() - 1;
-  }
-  void mark(std::size_t i) {
-    if (i < banks_.size()) banks_[i].modes = true;
+  void add_bank(const ModalBank<T>* b, const std::string& name) {
+    if (b == nullptr) return;
+    for (const BankEntry& e : banks_)
+      if (e.b == b) return;
+    banks_.push_back(BankEntry{b, name});
   }
   void add_string(const CBString<T>* s, const std::string& name) {
     if (s == nullptr) return;
@@ -844,7 +930,7 @@ class RecordPlan {
     for (const BridgeEntry& e : bridges_)
       if (e.b == b) return;
     bridges_.push_back(BridgeEntry{b, name});
-    if (b->ready()) mark(add_bank(&b->board(), name + ".board"));
+    if (b->ready()) add_bank(&b->board(), name + ".board");
   }
   void add_tail(const HighBandTail<T>* t, const std::string& name) {
     if (t == nullptr) return;
@@ -860,7 +946,7 @@ class RecordPlan {
   }
 
   template <class S>
-  static void cluster(S& s, const ClusterEntry& e, bool audited, bool full) {
+  static void cluster(S& s, const ClusterEntry& e, bool audited) {
     const Cluster<T>& c = *e.c;
     const int C = c.contacts();
     const int J = A::junctions(c);
@@ -968,17 +1054,16 @@ class RecordPlan {
       s.f64("audit.high_band_dissipated", au.high_band_dissipated);
       s.f64("audit.damper_dissipated", au.damper_dissipated);
       s.f64("audit.parametric_work", au.parametric_work);
-      if (!c.owned_by_host()) s.f64("energy_after", c.energy());
     }
     for (int g = 0; g < c.substep_groups(); ++g) {
       s.push("group", g);
-      group(s, c.substep_group(g), audited, full);
+      group(s, c.substep_group(g), audited);
       s.pop();
     }
   }
 
   template <class S>
-  static void group(S& s, const SubstepGroup<T>& g, bool audited, bool full) {
+  static void group(S& s, const SubstepGroup<T>& g, bool audited) {
     s.i64("initialized", g.initialized() ? 1 : 0);
     if (!g.initialized()) return;
     const int K = std::clamp(g.substeps(), 1, SubstepString<T>::kMaxSteps);
@@ -1053,10 +1138,8 @@ class RecordPlan {
       s.f64("dash.G_d", st.dash.G_d);
       s.f64("dash.f0", st.dash.f0);
       s.f64("dash.s", st.dash.s);
-      if (full) {
-        s.reals("snapshot.q0", std::span<const T>(st.q0));
-        s.reals("snapshot.v0", std::span<const T>(st.v0));
-      }
+      s.reals("snapshot.q0", std::span<const T>(st.q0));
+      s.reals("snapshot.v0", std::span<const T>(st.v0));
       if (audited) {
         s.f64("audit.qd", st.qd);
         s.f64("audit.drun", st.drun);
@@ -1097,25 +1180,43 @@ class RecordPlan {
     }
   }
 
+  // A mode's position and velocity as stored, in T: position(n, m) and velocity(n, m) hand the
+  // column to m, which reads it as it is. position(n) converts a float to double, a conversion
+  // flush-to-zero flushes (FPCR.FZ), so a float subnormal would read as 0.
+  static T mode_q(const ModalBank<T>& b, int n) noexcept {
+    T x{};
+    (void)b.position(n, [&x](const auto& col, std::size_t i) noexcept -> T {
+      x = col[i];
+      return x;
+    });
+    return x;
+  }
+  static T mode_v(const ModalBank<T>& b, int n) noexcept {
+    T x{};
+    (void)b.velocity(n, [&x](const auto& col, std::size_t i) noexcept -> T {
+      x = col[i];
+      return x;
+    });
+    return x;
+  }
+
   template <class S>
-  static void bank(S& s, const ModalBank<T>& b, bool audited, bool modes) {
+  static void bank(S& s, const ModalBank<T>& b, bool audited) {
     s.i64("initialized", b.initialized() ? 1 : 0);
     if (!b.initialized()) return;
     const int P = b.ports();
     const int E = b.elements();
     s.i64("asleep", b.asleep() ? 1 : 0);
+    // The states first: a difference in a mode is named as the mode.
+    s.reals_n("q", b.modes(), [&](int n) { return mode_q(b, n); });
+    s.reals_n("v", b.modes(), [&](int n) { return mode_v(b, n); });
     s.f64n("flow_now", P, [&](int p) { return b.flow_now(p); });
     s.f64n("flow_free", P, [&](int p) { return b.flow_free(p); });
     s.f64n("flow_end", P, [&](int p) { return b.flow_end(p); });
     s.f64n("external_effort", P, [&](int p) { return b.external_effort(p); });
-    s.f64n("port_displacement", P, [&](int p) { return b.port_displacement(p); });
     s.f64n("element.position", E, [&](int i) { return b.element_position(i); });
     s.f64n("element.velocity", E, [&](int i) { return b.element_velocity(i); });
     s.f64n("element.drive", E, [&](int i) { return b.element_drive(i); });
-    if (modes) {
-      s.f64n("q", b.modes(), [&](int n) { return b.position(n); });
-      s.f64n("v", b.modes(), [&](int n) { return b.velocity(n); });
-    }
     if (audited) {
       const BankStepAudit& au = b.last_audit();
       s.f64("audit.dissipated", au.dissipated);
@@ -1124,13 +1225,20 @@ class RecordPlan {
       s.f64("audit.gross_work", au.gross_work);
       s.f64("audit.discarded", au.discarded);
       s.f64("audit.element_dissipated", au.element_dissipated);
+    }
+  }
+  template <class S>
+  static void bank_computed(S& s, const ModalBank<T>& b, bool audited) {
+    if (!b.initialized()) return;
+    s.f64n("port_displacement", b.ports(), [&](int p) { return b.port_displacement(p); });
+    if (audited) {
       s.f64("energy", b.energy());
-      s.f64n("element.energy", E, [&](int i) { return b.element_energy(i); });
+      s.f64n("element.energy", b.elements(), [&](int i) { return b.element_energy(i); });
     }
   }
 
   template <class S>
-  static void string(S& s, const CBString<T>& x, bool audited, bool full) {
+  static void string(S& s, const CBString<T>& x, bool audited) {
     s.i64("initialized", x.initialized() ? 1 : 0);
     if (!x.initialized()) return;
     const int I = x.interior_ports();
@@ -1154,9 +1262,8 @@ class RecordPlan {
     s.f64("dash.G_d", d.G_d);
     s.f64("dash.f0", d.f0);
     s.f64("dash.s", d.s);
-    if (audited) s.f64("energy", x.energy());
     s.push("bank");
-    bank(s, x.bank(), audited, full);
+    bank(s, x.bank(), audited);
     s.pop();
   }
 
@@ -1167,10 +1274,7 @@ class RecordPlan {
     s.i64("newton_failures", static_cast<long long>(ch.newton_failures()));
     s.i64n("caught", ch.spec().keys, [&](int k) { return A::caught(ch, k) ? 1 : 0; });
     s.f64("prev_gross", A::prev_gross(ch));
-    if (audited) {
-      s.f64("energy_after", ch.energy());
-      s.f64("max_balance_error", ch.max_balance_error());
-    }
+    if (audited) s.f64("max_balance_error", ch.max_balance_error());
   }
 
   template <class S>
@@ -1181,11 +1285,7 @@ class RecordPlan {
     s.i64("caught", A::caught(k) ? 1 : 0);
     s.i64("radiating", A::radiating(k) ? 1 : 0);
     s.f64("prev_gross", A::prev_gross(k));
-    if (audited) {
-      s.f64("energy_after", k.energy());
-      s.f64("fdn_energy_after", k.fdn_energy());
-      s.f64("max_balance_error", k.max_balance_error());
-    }
+    if (audited) s.f64("max_balance_error", k.max_balance_error());
   }
 
   template <class S>
@@ -1199,10 +1299,7 @@ class RecordPlan {
     s.f64("prev_gross", A::prev_gross(k));
     s.f64n("c_full", n, [&](int i) { return A::c_full(k, i); });
     s.i64n("outer", n, [&](int i) { return A::outer(k, i); });
-    if (audited) {
-      s.f64("energy_after", k.energy());
-      s.f64("max_balance_error", k.max_balance_error());
-    }
+    if (audited) s.f64("max_balance_error", k.max_balance_error());
   }
 
   template <class S>
@@ -1210,7 +1307,6 @@ class RecordPlan {
     s.i64("ready", b.ready() ? 1 : 0);
     if (!b.ready()) return;
     s.i64("volume_available", b.volume_velocity_available() ? 1 : 0);
-    if (b.volume_velocity_available()) s.f64("volume_velocity", b.volume_velocity());
     s.f64("drive.last_energy", b.drive().last_energy());
     s.reals("mic_carry", A::mic_carry(b));
   }
@@ -1220,9 +1316,6 @@ class RecordPlan {
     s.i64("ready", t.ready() ? 1 : 0);
     if (!t.ready()) return;
     s.f64n("out", fdn::kMics, [&](int m) { return t.out(m); });
-    // The network's stored energy: a sum over every line slot and section store, the FDN's state
-    // as far as an accessor shows it (FdnTail's lines are private and not befriended).
-    s.f64("energy", t.energy());
     if (audited) {
       const FdnAudit& au = t.last_audit();
       s.f64("audit.input", au.input);
@@ -1269,47 +1362,42 @@ inline constexpr std::uint64_t kSlotEnded = 4;    ///< end_sample filled it
 inline constexpr std::uint64_t kSlotBad = 8;      ///< a fill met a quantity the layout did not have
 
 /// One scene's records: its plan and layouts (built once, allocating) and the fills of a record
-/// slot and of the final hashes (never allocating). full: every bank's modes and the groups'
-/// snapshots in every sample's record (a localizing run); the final hashes always have them.
+/// slot and of the final hashes (never allocating). Every sample's record holds every bank's modes
+/// and the groups' snapshots; the final hashes are a plain sample's walk.
 template <class T>
 class Recorder {
  public:
-  Recorder(const Parts<T>& p, bool full) : plan_(p), full_(full) {
+  explicit Recorder(const Parts<T>& p) : plan_(p) {
     {
       LayoutSink s(begin_);
       plan_.walk_begin(s);
     }
     {
       LayoutSink s(plain_);
-      plan_.walk_end(s, false, full);
+      plan_.walk_end(s, false);
     }
     {
       LayoutSink s(audited_);
-      plan_.walk_end(s, true, full);
-    }
-    {
-      LayoutSink s(final_);
-      plan_.walk_end(s, false, true);
+      plan_.walk_end(s, true);
     }
   }
   Recorder(const Recorder&) = delete;
   Recorder& operator=(const Recorder&) = delete;
 
   [[nodiscard]] const RecordPlan<T>& plan() const noexcept { return plan_; }
-  [[nodiscard]] bool full() const noexcept { return full_; }
   [[nodiscard]] const Layout& begin_layout() const noexcept { return begin_; }
   [[nodiscard]] const Layout& end_layout(bool audited) const noexcept { return audited ? audited_ : plain_; }
-  [[nodiscard]] const Layout& final_layout() const noexcept { return final_; }
+  /// The final states' layout: a plain sample's.
+  [[nodiscard]] const Layout& final_layout() const noexcept { return plain_; }
   /// Words of a record slot (the header, the begin part, the larger end part).
   [[nodiscard]] std::size_t slot_words() const noexcept {
     return kSlotHeader + begin_.words + std::max(plain_.words, audited_.words);
   }
   /// Words of the final hashes (two per quantity of the final layout).
-  [[nodiscard]] std::size_t final_words() const noexcept { return 2 * final_.quantities.size(); }
+  [[nodiscard]] std::size_t final_words() const noexcept { return 2 * plain_.quantities.size(); }
   /// Whether another recorder's layouts are this one's (the same scene built twice).
   [[nodiscard]] bool same_layouts(const Recorder& o) const noexcept {
-    return begin_.same_as(o.begin_) && plain_.same_as(o.plain_) && audited_.same_as(o.audited_) &&
-           final_.same_as(o.final_);
+    return begin_.same_as(o.begin_) && plain_.same_as(o.plain_) && audited_.same_as(o.audited_);
   }
 
   /// Opens slot for sample k: its header, and on an audited sample T3's energies before the step.
@@ -1330,22 +1418,21 @@ class Recorder {
       slot[1] |= kSlotBad;
     const Layout& l = end_layout(audited);
     FillSink s(l, slot.subspan(kSlotHeader + begin_.words, l.words));
-    plan_.walk_end(s, audited, full_);
+    plan_.walk_end(s, audited);
     slot[1] |= kSlotEnded | (s.ok() ? 0 : kSlotBad);
   }
   /// The final states' hashes (final_words() words: nan1 and raw per quantity). False if the walk
   /// did not match the final layout.
   bool hash_final(std::span<std::uint64_t> out) const noexcept {
     if (out.size() < final_words()) return false;
-    HashSink s(final_, out);
-    plan_.walk_end(s, false, true);
+    HashSink s(plain_, out);
+    plan_.walk_end(s, false);
     return s.ok();
   }
 
  private:
   RecordPlan<T> plan_;
-  bool full_;
-  Layout begin_, plain_, audited_, final_;
+  Layout begin_, plain_, audited_;
 };
 
 // ---- the comparison ------------------------------------------------------------------------------
