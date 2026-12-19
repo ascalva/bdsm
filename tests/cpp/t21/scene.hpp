@@ -1,0 +1,156 @@
+#pragma once
+// T21's scene library: the interface (ADR-0003 7.3 and 7.4; the P3 plan, P3.1). A scene builds its
+// objects with the public API of the tree before P3 only, so that scripts/level0/scene_digest.cpp
+// (Leg B) compiles it unchanged against the base tree and the working tree, and steps them serially
+// one sample at a time: every cluster's step<Audit>(), every assembly's process<Audit>(..., 1).
+// Each scene comes in three lengths (quick, tsan, full), each with its own event schedule (the TSan
+// cut compresses the events, so that every event kind of the scene falls inside it).
+//
+// Consumers:
+//   - Leg B's scene digest steps a scene serially (step<true> on odd samples) and hashes every
+//     value the public accessors of Parts' objects show, after every sample;
+//   - Leg A's driver (tests/cpp/t21: the records, the lockstep driver) steps it as the reference
+//     and as the candidates, and records Parts' objects through ClusterTestAccess.
+// A scene's events are data (Event), so that a driver can count them inside the threaded part of
+// a run and apply them where a job's hooks fall. Templates on the sample type T: every scene runs
+// in double and in float in one build.
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/key_chord.hpp"
+#include "pm/assemblies/string_key.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+
+namespace pm::t21 {
+
+/// A scene's length: quick (ctest's default), the TSan cut and full (read-tests.md 3.4).
+enum class Length : std::uint8_t { quick, tsan, full };
+
+[[nodiscard]] constexpr const char* length_name(Length l) noexcept {
+  switch (l) {
+    case Length::quick:
+      return "quick";
+    case Length::tsan:
+      return "tsan";
+    case Length::full:
+      return "full";
+  }
+  return "?";
+}
+
+/// "quick", "tsan" or "full" into l; false (l unchanged) for anything else.
+[[nodiscard]] inline bool parse_length(std::string_view s, Length& l) noexcept {
+  for (const Length x : {Length::quick, Length::tsan, Length::full}) {
+    if (s == length_name(x)) {
+      l = x;
+      return true;
+    }
+  }
+  return false;
+}
+
+/// What an event does. Its arguments (Event::a, b and value) are the kind's; each scene applies
+/// the kinds it schedules (Scene::apply).
+enum class EventKind : std::uint8_t {
+  strike,         ///< key a struck at MIDI velocity `value` (a restrike too)
+  damper,         ///< damper b of key a: engagement `value` in [0, 1] (Cluster host updates)
+  damper_lift,    ///< damper b of key a lifted at once (DamperDriver::lift_now: one host update now)
+  bank_effort,    ///< external effort `value` [N] on port b of bank a of the scene's own cluster
+  string_effort,  ///< external effort `value` [N] on interior port b of string a of its own cluster
+  retune,         ///< string a's tension times `value`, through the cluster's commit hook
+};
+inline constexpr int kEventKinds = 6;
+
+[[nodiscard]] constexpr const char* event_name(EventKind k) noexcept {
+  switch (k) {
+    case EventKind::strike:
+      return "strike";
+    case EventKind::damper:
+      return "damper";
+    case EventKind::damper_lift:
+      return "damper_lift";
+    case EventKind::bank_effort:
+      return "bank_effort";
+    case EventKind::string_effort:
+      return "string_effort";
+    case EventKind::retune:
+      return "retune";
+  }
+  return "?";
+}
+
+/// One event of a scene's schedule, applied just before the step of sample `sample`.
+struct Event {
+  std::int64_t sample = 0;
+  EventKind kind = EventKind::strike;
+  int a = 0;
+  int b = 0;
+  double value = 0.0;
+};
+
+/// The objects a scene shows, each list in a fixed order. Clusters, banks and strings are those
+/// the scene built itself; an assembly's own objects are reached through the assembly. The
+/// assemblies whose accessors include non-const ones only (BridgeKey::string,
+/// StringKey::substep_group) are held non-const. Outputs: the last sample's values of every
+/// output and telemetry buffer the scene renders into; audit_outputs those an audited sample
+/// alone writes (a key's balance error: stale after a plain sample, like last_audit()).
+template <class T>
+struct Parts {
+  std::vector<const Cluster<T>*> clusters;
+  std::vector<const ModalBank<T>*> banks;
+  std::vector<const CBString<T>*> strings;
+  std::vector<const KeyChord<T>*> chords;
+  std::vector<BridgeKey<T>*> bridge_keys;
+  std::vector<StringKey<T>*> string_keys;
+  std::vector<std::span<const float>> float_outputs;
+  std::vector<std::span<const double>> double_outputs;
+  std::vector<std::span<const double>> audit_outputs;
+};
+
+/// A built scene: its length's samples and events, its serial step, and its parts.
+template <class T>
+class Scene {
+ public:
+  Scene() = default;
+  Scene(const Scene&) = delete;
+  Scene& operator=(const Scene&) = delete;
+  virtual ~Scene() = default;
+
+  /// The scene's name (the digests and the driver's reports key on it): its entry's.
+  [[nodiscard]] virtual const char* name() const noexcept = 0;
+  /// Applies one of events() (the step of e.sample has not run yet). Returns whether the scene
+  /// took it (a strike the key refused, for instance, returns false).
+  virtual bool apply(const Event& e) noexcept = 0;
+  /// One sample of the serial step: every cluster's step<Audit>(), every assembly's
+  /// process<Audit>(..., 1), Audit = audit, writing the outputs Parts shows.
+  virtual void step(bool audit) noexcept = 0;
+
+  [[nodiscard]] Length length() const noexcept { return length_; }
+  [[nodiscard]] std::int64_t samples() const noexcept { return samples_; }
+  /// The schedule, in sample order (events of one sample in the order they apply).
+  [[nodiscard]] std::span<const Event> events() const noexcept { return events_; }
+  [[nodiscard]] const Parts<T>& parts() const noexcept { return parts_; }
+
+ protected:
+  Length length_ = Length::quick;
+  std::int64_t samples_ = 0;
+  std::vector<Event> events_;
+  Parts<T> parts_;
+};
+
+/// One entry of the library: a scene's name and its builder (nullptr if the scene could not be
+/// built: a builder failing is a defect of the library, which its own test reports).
+template <class T>
+struct SceneEntry {
+  const char* name;
+  std::unique_ptr<Scene<T>> (*build)(Length length, std::uint64_t seed);
+};
+
+}  // namespace pm::t21
