@@ -3,7 +3,8 @@
 // this header as pm/rt/kernel_digest.hpp, with a hook at each string-kernel call site. With
 // PM_KERNEL_DIGEST defined, every string-kernel pass (StringLayout's segments: their modes alone,
 // and whether their padding is inert; ModalBank's fused passes and its generic ones, a board's)
-// hashes the state and flows it wrote: FNV-1a over their bits, then a finalizer, the state
+// hashes the state and flows it wrote: FNV-1a over their bits (each product's high half folded
+// into its low half: word() below), then a finalizer, the state
 // columns read through their accessors mode by mode, so a block layout hashes the values a
 // contiguous one does, in the same order. The process adds the passes' hashes (mod 2^64, so the
 // digest does not depend on the order of the passes, which Catch2 shuffles across the test cases
@@ -40,8 +41,13 @@ inline std::atomic<std::uint64_t> g_zero{0};
 inline std::atomic<std::uint64_t> g_passes{0};
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "the hook runs inside nonblocking kernels");
 
+/// One word into h: FNV-1a's step, then the high half folded into the low half. FNV-1a alone
+/// carries a difference only toward the high bits, so one in the sign bit alone stayed there and
+/// two in one pass cancelled: two zeros whose signs alone differ, or x and -x with a zero, hashed
+/// alike (found in P3.1). The fold sends it down, and the next word's product spreads it.
 inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING {
   h = (h ^ x) * 0x100000001b3ull;
+  h ^= h >> 32;
 }
 
 /// Hashes c[first], ..., c[first + n - 1] (a pointer, or a ModeColumn) into h with every NaN

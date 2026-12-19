@@ -118,7 +118,7 @@ diff -ruN a/core/include/pm/rt/kernel_digest.hpp b/core/include/pm/rt/kernel_dig
 +inline std::uint64_t g_zero = 0;
 +inline std::uint64_t g_passes = 0;
 +
-+inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; }
++inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING { h = (h ^ x) * 0x100000001b3ull; h ^= h >> 32; }
 +
 +/// Hashes the values into h with every NaN as one value, into raw with every bit, and into zero
 +/// with every NaN as one value and every zero as +0.
