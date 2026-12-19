@@ -69,8 +69,9 @@ enum class EventKind : std::uint8_t {
   string_effort,  ///< external effort `value` [N] on interior port b of string a of its own cluster
   retune,         ///< string a's tension times `value`, through the cluster's commit hook
   pedal,          ///< the damper of every key not held: engagement `value` (at the next tick)
+  impedance,      ///< string a's port impedance Z times `value` (set_string_impedance: next tick)
 };
-inline constexpr int kEventKinds = 7;
+inline constexpr int kEventKinds = 8;
 
 [[nodiscard]] constexpr const char* event_name(EventKind k) noexcept {
   switch (k) {
@@ -88,6 +89,8 @@ inline constexpr int kEventKinds = 7;
       return "retune";
     case EventKind::pedal:
       return "pedal";
+    case EventKind::impedance:
+      return "impedance";
   }
   return "?";
 }
