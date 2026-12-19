@@ -5,7 +5,8 @@
 // it reports the race (and here the threads lose additions). The hook is compiled into this file
 // alone (PM_KERNEL_DIGEST defined here; run.sh's builds define it everywhere). Its fold is called
 // from a PM_NONBLOCKING function, as at the kernels' call sites, so -Werror=function-effects
-// checks that the atomics keep the hook nonblocking.
+// checks that the atomics keep the hook nonblocking. And signs alone: FNV-1a without its fold
+// hashed two sign-bit differences in one pass alike (kernel_digest.hpp, word()).
 #ifndef PM_KERNEL_DIGEST
 #define PM_KERNEL_DIGEST 1
 #endif
@@ -59,7 +60,42 @@ void fold_passes(int t) noexcept PM_NONBLOCKING {
   }
 }
 
+/// The sums' change from one pass that hashes `values` alone (no modes).
+template <std::size_t N>
+Sums fold_values(const double (&values)[N]) {
+  const Sums before = now();
+  const double* const none = nullptr;
+  PM_KERNEL_DIGEST_FOLD(5, std::size_t{0}, std::size_t{0}, none, none, none, &values[0], static_cast<int>(N),
+                        nullptr, 0, nullptr, 0);
+  return since(before);
+}
+
 }  // namespace
+
+TEST_CASE("kernel digest: signs alone tell, two in one pass too", "[level0]") {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double plain[] = {1.5, 0.0, 2.0, 0.0, nan, nan};
+  const double two_zero_signs[] = {1.5, -0.0, 2.0, -0.0, nan, nan};
+  const double negated_and_zero[] = {-1.5, -0.0, 2.0, 0.0, nan, nan};
+  const double two_nan_signs[] = {1.5, 0.0, 2.0, 0.0, -nan, -nan};
+  const Sums p = fold_values(plain);
+  const Sums z = fold_values(two_zero_signs);
+  const Sums n = fold_values(negated_and_zero);
+  const Sums s = fold_values(two_nan_signs);
+  CHECK(fold_values(plain).sum == p.sum);  // deterministic
+  // Two zeros' signs alone: the sum and the raw sum, not the zero sum.
+  CHECK(z.sum != p.sum);
+  CHECK(z.raw != p.raw);
+  CHECK(z.zero == p.zero);
+  // A value's sign and a zero's: every sum.
+  CHECK(n.sum != p.sum);
+  CHECK(n.raw != p.raw);
+  CHECK(n.zero != p.zero);
+  // Two NaNs' signs alone: the raw sum only.
+  CHECK(s.sum == p.sum);
+  CHECK(s.zero == p.zero);
+  CHECK(s.raw != p.raw);
+}
 
 TEST_CASE("kernel digest: passes folded on threads give the serial digest", "[level0]") {
   const Sums before_serial = now();
