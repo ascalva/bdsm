@@ -10,9 +10,11 @@
 //     threaded part and asserted;
 //   - changes injected mid-run are caught at the sample where each is injected, in a recorded
 //     quantity (a solver port's f_end, a contact's force) and in a state (the hammer's velocity
-//     before a step, a caught hammer's velocity and a damper's engagement): a one-ulp change and a
-//     signed-zero flip fail there; NaNs of other payloads are listed apart and pass; a change only
-//     the final states hold fails by hash and is localized by the run with full records;
+//     before a step, a caught hammer's velocity, a damper's engagement, a string's or a board's
+//     mode written in place, which no other recorded quantity shows until a step reads it, and a
+//     group's snapshot): a one-ulp change and a signed-zero flip fail there, under flush-to-zero
+//     too, and so does a subnormal a float mode holds under flush-to-zero; NaNs of other payloads
+//     are listed apart and pass; a change after the last step fails there and in the final hashes;
 //   - the driver's rules: the lockstep buffer of 32 samples, jobs that never cross a tick, a
 //     stepper that skips a sample or miscounts its events, scenes that differ, and the sizes from
 //     the environment.
@@ -253,7 +255,7 @@ TEST_CASE("t21 records: a slot compares in record order, its header checked", "[
   REQUIRE(e != nullptr);
   const std::unique_ptr<Scene<double>> s = e->build(Length::tsan, 1);
   REQUIRE(s != nullptr);
-  const pm::t21::Recorder<double> rec(s->parts(), false);
+  const pm::t21::Recorder<double> rec(s->parts());
   REQUIRE(rec.begin_layout().words > 0);
   std::vector<std::uint64_t> a(rec.slot_words(), 0);
   (void)s->apply(s->events().front());
@@ -309,7 +311,7 @@ TEST_CASE("t21 records: filling, comparing and hashing allocate nothing", "[t21]
     REQUIRE(e != nullptr);
     const std::unique_ptr<Scene<double>> s = e->build(Length::tsan, 1);
     REQUIRE(s != nullptr);
-    const pm::t21::Recorder<double> rec(s->parts(), false);
+    const pm::t21::Recorder<double> rec(s->parts());
     std::vector<std::uint64_t> a(rec.slot_words(), 0), b(rec.slot_words(), 0), h(rec.final_words(), 0);
     Comparison c;
     const std::span<const pm::t21::Event> ev = s->events();
@@ -420,6 +422,7 @@ struct Injection {
   void (*fn)(Scene<T>&, const Injection&) = nullptr;
   std::uint64_t arg = 0;
   bool* found = nullptr;
+  std::int64_t* out = nullptr;  ///< what fn found, where it reports it (a mode's index)
 };
 
 template <class T>
@@ -534,6 +537,83 @@ void snapshot_ulp(Scene<T>& s, const Injection<T>& inj) {
   *inj.found = true;
 }
 
+/// A mode's position storage, reached through position(n, m)'s column access and written in
+/// place: no set_state, so no recompute_flows and no edit(). Until a step reads the mode, nothing
+/// recorded but the mode itself differs (the independent check's planted change of 2026-12-19).
+template <class T>
+T* mode_position(const pm::ModalBank<T>& b, int n) {
+  T* p = nullptr;
+  (void)b.position(n, [&p](const auto& col, std::size_t i) noexcept -> T {
+    p = &col[i];
+    return col[i];
+  });
+  return p;
+}
+
+/// The string a scene's first strike reaches first: the bridge key's cluster's slot 0
+/// (wired_key), the string key's first (the damped keys), or Parts' first (typical, subnormal).
+template <class T>
+const pm::CBString<T>* first_string(Scene<T>& s) {
+  if (!s.parts().bridge_keys.empty()) return ClusterTestAccess::string(bridge_key(s).cluster(), 0);
+  if (!s.parts().string_keys.empty()) return &std::as_const(*s.parts().string_keys.front()).string(0, 0);
+  return s.parts().strings.empty() ? nullptr : s.parts().strings.front();
+}
+
+/// The unsigned word of T's bits.
+template <class T>
+using Bits = std::conditional_t<std::is_same_v<T, float>, std::uint32_t, std::uint64_t>;
+
+/// A state no other recorded quantity shows until a step reads it: the first string's mode arg,
+/// its position one ulp up in T, in place (after the step).
+template <class T>
+void string_mode_ulp(Scene<T>& s, const Injection<T>& inj) {
+  const pm::CBString<T>* str = first_string(s);
+  if (str == nullptr || inj.arg >= static_cast<std::uint64_t>(str->bank().modes())) return;
+  T* q = mode_position(str->bank(), static_cast<int>(inj.arg));
+  *q = std::nextafter(*q, std::numeric_limits<T>::infinity());
+  *inj.found = true;
+}
+
+/// The same in a board no output reads: the scene's first cluster's bank 0 (typical's board, a
+/// plain bank of Parts), mode arg.
+template <class T>
+void board_mode_ulp(Scene<T>& s, const Injection<T>& inj) {
+  if (s.parts().clusters.empty()) return;
+  const pm::ModalBank<T>* b = ClusterTestAccess::bank(*s.parts().clusters.front(), 0);
+  if (b == nullptr || inj.arg >= static_cast<std::uint64_t>(b->modes())) return;
+  T* q = mode_position(*b, static_cast<int>(inj.arg));
+  *q = std::nextafter(*q, std::numeric_limits<T>::infinity());
+  *inj.found = true;
+}
+
+/// A zero mode state's sign flipped in place (after the step): Parts' strings in order, each from
+/// its last mode down, the first mode whose position is a zero (under flush-to-zero the subnormal
+/// scene's modes reach zero); its index goes to *out.
+template <class T>
+void string_mode_zero_flip(Scene<T>& s, const Injection<T>& inj) {
+  constexpr Bits<T> sign = Bits<T>{1} << (8 * sizeof(T) - 1);
+  for (const pm::CBString<T>* str : s.parts().strings)
+    for (int n = str->bank().modes() - 1; n >= 0; --n) {
+      T* q = mode_position(str->bank(), n);
+      const Bits<T> bits = std::bit_cast<Bits<T>>(*q);
+      if ((bits & ~sign) != 0) continue;
+      *q = std::bit_cast<T>(static_cast<Bits<T>>(bits ^ sign));
+      *inj.found = true;
+      *inj.out = n;
+      return;
+    }
+}
+
+/// A state that holds a subnormal under flush-to-zero (a step reads it as 0; loads and stores keep
+/// it): the first string's mode 9, its position set in place to the subnormal of bits arg.
+template <class T>
+void string_mode_subnormal(Scene<T>& s, const Injection<T>& inj) {
+  const pm::CBString<T>* str = first_string(s);
+  if (str == nullptr || str->bank().modes() <= 9) return;
+  *mode_position(str->bank(), 9) = std::bit_cast<T>(static_cast<Bits<T>>(inj.arg));
+  *inj.found = true;
+}
+
 RunConfig injection_config(const char* scene, const char* precision) {
   RunConfig cfg;
   cfg.scene = scene;
@@ -548,11 +628,12 @@ RunConfig injection_config(const char* scene, const char* precision) {
 /// the reference, if it has a function).
 template <class T>
 RunReport injected(const char* scene, const Injection<T>& inj, const Injection<T>& ref_inj = {},
-                   pm::t21::Audits audits = pm::t21::Audits::drawn) {
+                   pm::t21::Audits audits = pm::t21::Audits::drawn, bool ftz = false) {
   const SceneEntry<T>* e = entry<T>(scene);
   REQUIRE(e != nullptr);
   RunConfig cfg = injection_config(scene, precision_name<T>());
   cfg.audits = audits;
+  cfg.ftz = ftz;
   const StepperFactory<T> ref = ref_inj.fn != nullptr ? injecting(*e, Length::tsan, ref_inj)
                                                       : pm::t21::reference_of(*e, Length::tsan, 1);
   const RunReport r = pm::t21::run_lockstep<T>(ref, injecting(*e, Length::tsan, inj), cfg);
@@ -665,8 +746,102 @@ void injections() {
     CHECK(r.samples.first_nan.sample == 250);
     CHECK(r.nan_name == "bridge_key0.cluster.f_end");
   }
-  // A change only the final states hold (a group's snapshot after the last step, plain samples so
-  // that no energy reads it): the final hash differs and the run with full records localizes it.
+  // A state mid-run that no other quantity shows until a step reads it: a string's mode, one ulp
+  // in its position, in place after sample 100's step, plain samples. Every bank's modes are in
+  // every sample's records, ahead of the displacements computed from them, so each is caught at
+  // 100 and named, mode and all. While only hammers and boards behind outputs were recorded per
+  // sample, in double, wired_key's mode 9, typical's 6 and damped_key_60_k2's 10 passed, wired_key's
+  // 20 and 43 were first reported at 110 (f_end[1]) and 248 (phi[1]), and its 0 as a displacement
+  // (the independent check found these, 2026-12-19).
+  {
+    struct Case {
+      const char* scene;
+      std::uint64_t mode;
+      const char* prefix;  // the string's record name begins so
+    };
+    for (const Case& k : {Case{"wired_key", 0, "bridge_key0.cluster.string0."},
+                          Case{"wired_key", 9, "bridge_key0.cluster.string0."},
+                          Case{"wired_key", 20, "bridge_key0.cluster.string0."},
+                          Case{"wired_key", 43, "bridge_key0.cluster.string0."}, Case{"typical", 6, ""},
+                          Case{"damped_key_60_k2", 10, "string_key0."}}) {
+      bool found = false;
+      const RunReport r = injected<T>(k.scene, Injection<T>{100, true, &string_mode_ulp<T>, k.mode, &found},
+                                      {}, pm::t21::Audits::plain);
+      INFO(k.scene << " mode " << k.mode << ": " << r.summary());
+      REQUIRE(found);
+      CHECK_FALSE(r.ok);
+      CHECK(r.samples.first.sample == 100);
+      CHECK(r.first_name.starts_with(k.prefix));
+      CHECK(r.first_name.ends_with(".bank.q"));
+      CHECK(r.samples.first.index == k.mode);
+      CHECK(r.samples.first.word == (std::is_same_v<T, float> ? Word::f32 : Word::f64));
+      CHECK(contains(r.failure, "sample 100 (end, plain) "));
+    }
+  }
+  // The same in a board no output reads (typical's, a plain bank of its cluster): caught at 100.
+  {
+    bool found = false;
+    const RunReport r = injected<T>("typical", Injection<T>{100, true, &board_mode_ulp<T>, 5, &found}, {},
+                                    pm::t21::Audits::plain);
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 100);
+    CHECK(r.first_name == "cluster0.bank0.q");
+    CHECK(r.samples.first.index == 5);
+  }
+  // A state mid-run, a signed zero: under flush-to-zero the subnormal scene's string modes reach
+  // zero; the first zero position found after sample 100's step has its sign flipped in place.
+  // Nothing else showed it while only hammers and boards behind outputs were recorded per sample
+  // (the run passed; the independent check's, 2026-12-19).
+  {
+    bool found = false;
+    std::int64_t mode = -1;
+    const RunReport r =
+        injected<T>("subnormal", Injection<T>{100, true, &string_mode_zero_flip<T>, 0, &found, &mode}, {},
+                    pm::t21::Audits::plain, true);
+    REQUIRE(found);
+    INFO("mode " << mode << ": " << r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 100);
+    CHECK(r.first_name.ends_with(".bank.q"));
+    CHECK(static_cast<std::int64_t>(r.samples.first.index) == mode);
+    CHECK(zero_flip(r.samples.first.reference, r.samples.first.candidate, r.samples.first.word));
+    CHECK(contains(r.failure, "fp=ftz"));
+  }
+  // A state that holds a subnormal under flush-to-zero: the first string's mode 9 set in place to
+  // the subnormal of bits 3 in the reference and 5 in the candidate, after sample 100's step. A
+  // step reads both as 0, so only sample 100 differs; a mode is recorded in T's own bits, since a
+  // float converted to double under flush-to-zero reads as 0 (FPCR.FZ flushes the conversion).
+  {
+    bool found = false;
+    bool ref_found = false;
+    const RunReport r = injected<T>(
+        "wired_key", Injection<T>{100, true, &string_mode_subnormal<T>, 5, &found},
+        Injection<T>{100, true, &string_mode_subnormal<T>, 3, &ref_found}, pm::t21::Audits::plain, true);
+    REQUIRE(found);
+    REQUIRE(ref_found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 100);
+    CHECK(r.first_name == "bridge_key0.cluster.string0.bank.q");
+    CHECK(r.samples.first.index == 9);
+    CHECK(r.samples.first.reference == 3);
+    CHECK(r.samples.first.candidate == 5);
+    CHECK(r.samples.differing_samples == 1);
+  }
+  // A group's snapshot mid-run (plain samples, so that no energy reads it): caught at its sample.
+  {
+    bool found = false;
+    const RunReport r = injected<T>("damped_key_60_k2", Injection<T>{300, true, &snapshot_ulp<T>, 0, &found},
+                                    {}, pm::t21::Audits::plain);
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 300);
+    CHECK(r.first_name == "string_key0.cluster.group0.string0.snapshot.v0");
+  }
+  // The same after the last step: caught in the last sample's records, and the final hashes differ.
   {
     const SceneEntry<T>* e = entry<T>("damped_key_60_k2");
     REQUIRE(e != nullptr);
@@ -677,12 +852,11 @@ void injections() {
     REQUIRE(found);
     INFO(r.summary());
     CHECK_FALSE(r.ok);
-    CHECK(r.samples.differing_words == 0);
+    CHECK(r.samples.differing_samples == 1);
+    CHECK(r.samples.first.sample == last);
+    CHECK(r.first_name == "string_key0.cluster.group0.string0.snapshot.v0");
     CHECK(r.final_differences == 1);
     CHECK(r.final_first == "string_key0.cluster.group0.string0.snapshot.v0");
-    CHECK(contains(r.localized, "sample " + std::to_string(last) +
-                                    " (end, plain) "
-                                    "string_key0.cluster.group0.string0.snapshot.v0["));
   }
 }
 
@@ -728,6 +902,22 @@ class MiscountingStepper final : public pm::t21::ReferenceStepper<T> {
 
  private:
   mutable EventCounts fake_;
+};
+
+/// A candidate that changes a state after its last sample's records: the first string's mode 0, one
+/// ulp, in its end_block once the run is done.
+template <class T>
+class LateStepper final : public pm::t21::ReferenceStepper<T> {
+ public:
+  using pm::t21::ReferenceStepper<T>::ReferenceStepper;
+  [[nodiscard]] const char* policy() const noexcept override { return "reference+late-change"; }
+  void end_block() noexcept override {
+    if (this->position() != this->scene().samples()) return;
+    const pm::CBString<T>* str = first_string(this->scene_for_test());
+    if (str == nullptr) return;
+    T* q = mode_position(str->bank(), 0);
+    *q = std::nextafter(*q, std::numeric_limits<T>::infinity());
+  }
 };
 
 TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
@@ -830,6 +1020,21 @@ TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
     CHECK_FALSE(pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
                                               pm::t21::reference_of(*w, Length::tsan, 1), bad)
                     .ok);
+  }
+  // A change after the last sample's records (in the candidate's last end_block): every sample's
+  // records agree, and the final hashes fail the run.
+  {
+    RunConfig cfg = injection_config("wired_key", "double");
+    const StepperFactory<double> late = [w]() -> std::unique_ptr<Stepper<double>> {
+      return std::make_unique<LateStepper<double>>(w->build(Length::tsan, 1));
+    };
+    const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1), late, cfg);
+    print(r);
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.passed());
+    CHECK(r.final_differences >= 1);  // the mode, and what is computed from it (its displacement)
+    CHECK(r.final_first == "bridge_key0.cluster.string0.bank.q");
+    CHECK(contains(r.failure, "every sample's records agreed"));
   }
   // The threaded part starting mid-run: its events counted from there, kind by kind.
   {

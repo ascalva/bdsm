@@ -15,7 +15,7 @@
 //     same interface, so they join this driver instead of a second harness.
 //   - Lockstep: for each job the reference steps the job's samples first and its observer keeps
 //     their records in a LockstepBuffer, preallocated for kMaxJob = 32 samples (the records of a
-//     whole run do not fit in memory: about 40 KB a sample on the 88-hammer proxy); the candidate
+//     whole run do not fit in memory: 571 KB a sample on the 88-hammer proxy); the candidate
 //     then steps the same job and its observer fills its own record per sample and compares it
 //     with the buffer's, keeping the first difference. Neither observer allocates.
 //   - Segmentation (seeded; the seed is in every report): executor blocks of a fixed length (1, 7,
@@ -28,11 +28,12 @@
 //   - Events are counted inside the threaded part (from RunConfig::threaded_from) and asserted:
 //     the candidate took or refused every scheduled event of the part, kind by kind, took the
 //     same as the reference, and the part holds every kind the run's schedule has.
-//   - The final states are compared per quantity by hash (records.hpp: nan1 and raw); a hash that
-//     differs is localized by running the configuration again with full records (every bank's
-//     modes every sample), which names the first sample and value that differ.
+//   - Every sample's records hold every state an accessor shows, every bank's modes included
+//     (records.hpp), so the first difference is named at its sample, mode and all. The final
+//     states are compared again per quantity by hash (nan1 and raw), which adds what a stepper
+//     changes after its last sample's records (in end_block, say).
 //   - A failure is named in full: scene, length, precision, FTZ or IEEE, P, policy, seed,
-//     segmentation, records, then the sample, part, quantity, index and both values in hex. NaN
+//     segmentation and audits, then the sample, part, quantity, index and both values in hex. NaN
 //     payload differences are listed apart and do not fail.
 //
 // Sizes come from the environment, as PM_FUZZ_SCENES does: PM_T21_SIZE (quick, tsan or full; the
@@ -356,9 +357,7 @@ struct RunConfig {
   std::uint64_t seed = 1;
   Segmentation segmentation;
   Audits audits = Audits::drawn;
-  bool full = false;               ///< full records: every bank's modes every sample
   std::int64_t threaded_from = 0;  ///< the threaded part: [threaded_from, samples)
-  bool localize = true;            ///< a final-state difference runs again with full records
   // Filled from the candidate by run_lockstep.
   int participants = 0;
   std::string policy;
@@ -367,7 +366,7 @@ struct RunConfig {
     return "scene=" + scene + " length=" + length_name(length) + " precision=" + precision +
            " fp=" + (ftz ? "ftz" : "ieee") + " P=" + std::to_string(participants) + " policy=" + policy +
            " seed=" + std::to_string(seed) + " segmentation=" + segmentation.name() +
-           " audits=" + audits_name(audits) + " records=" + (full ? "full" : "normal");
+           " audits=" + audits_name(audits);
   }
 };
 
@@ -385,7 +384,6 @@ struct RunReport {
   std::size_t final_differences = 0;      ///< quantities whose nan1 hashes differ
   std::size_t final_nan_differences = 0;  ///< quantities whose raw hashes alone differ (listed apart)
   std::string final_first;                ///< the first differing final quantity
-  std::string localized;                  ///< the full-records run's first difference
   std::int64_t samples_run = 0;
   std::int64_t blocks = 0;
   std::int64_t jobs = 0;
@@ -493,8 +491,8 @@ RunReport run_lockstep(const StepperFactory<T>& make_reference, const StepperFac
     fail("threaded_from outside the run");
     return r;
   }
-  const Recorder<T> rrec(rs.parts(), config.full);
-  const Recorder<T> crec(cs.parts(), config.full);
+  const Recorder<T> rrec(rs.parts());
+  const Recorder<T> crec(cs.parts());
   if (!rrec.same_layouts(crec)) {
     const Layout& a = rrec.end_layout(true);
     const Layout& b = crec.end_layout(true);
@@ -623,21 +621,10 @@ RunReport run_lockstep(const StepperFactory<T>& make_reference, const StepperFac
           ++r.final_nan_differences;
         }
       }
-      if (r.final_differences > 0) {
-        std::string why =
-            std::to_string(r.final_differences) + " final states differ by hash, the first " + r.final_first;
-        if (!config.full && config.localize) {
-          RunConfig full = config;
-          full.full = true;
-          full.localize = false;
-          const RunReport fr = run_lockstep(make_reference, make_candidate, full);
-          r.localized = !fr.first_text.empty() ? fr.first_text
-                        : !fr.failure.empty()  ? fr.failure
-                                               : "not reproduced by the run with full records";
-          why += "; localized with full records: " + r.localized;
-        }
-        fail(why);
-      }
+      if (r.final_differences > 0)
+        fail(
+            std::to_string(r.final_differences) + " final states differ by hash, the first " + r.final_first +
+            (r.samples.passed() ? " (every sample's records agreed: a change after the last sample's)" : ""));
       if (r.final_nan_differences > 0)
         r.nan_listing += std::string(r.nan_listing.empty() ? "" : "; ") +
                          std::to_string(r.final_nan_differences) + " final states differ in NaN bits alone";
