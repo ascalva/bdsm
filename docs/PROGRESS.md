@@ -7623,6 +7623,29 @@ below.
     - **Waiting for M7 and M9's ADRs:** the research's other questions (drums 15, winds 16, the
       core 11). DESIGN.md's milestone order is unchanged ("keep design and order for now",
       2026-12-13).
+29. **P3's plan (decided 2026-12-18).** The plan (`artifacts/m3/p3/P3-plan.md`, gitignored) has six
+    sub-steps and seven questions. You: "i agree with the recommendations, but for q4 i say just
+    start building out the kernels code for the common 1-4 port strings, and you can run the
+    quiet machine sessions tonight".
+    - **Q1:** one ADR-0003 note on the protocol, as recommended: 64-bit claim tickets, `JobCall`,
+      `Executor::quiesce()`, `begin_block` with the participant count, "touches, reads
+      included", and rows claimed per sample and phase under S1. It lands before P3.2's code.
+    - **Q2:** as recommended. Parking inside jobs is a named escape in the non-real-time wait
+      policies only, and `ParkWait` lives in a small header-only target outside `core/`
+      (`pools/`, a departure from 5.1's placement that the note records).
+    - **Q3:** as recommended. Today's `step()` stays beside the job path as the reference until
+      P1.2.
+    - **Q4:** the ADR note correcting the schedule's texts (a)-(d) and (f) as recommended, but
+      (e) as the alternative. A string's mode ranges are built now for the strings the fused
+      kernels step (one to four ports), as kernels of their own in P3.5 (about 1,300 more
+      lines, with tests and benchmarks), so every string can be split at Level 0.
+    - **Q5-Q6:** as recommended. P3 builds P1.2's scene library, the proxy's port and the T21
+      driver, and P1.5's threaded runner. The quick check runs in the default ctest; TSan runs
+      at P <= 4 in CI and at 1-8 locally before every merge.
+    - **Q7:** a quiet-machine session tonight, 2026-12-18 to 19. P3 is not built yet, so it
+      re-takes `bench/baseline.json` in double on the quiet machine and measures the existing
+      single-threaded benchmarks behind P1.5's list. P3's threaded cost of record needs one more
+      quiet session after P3.
 
 ---
 
