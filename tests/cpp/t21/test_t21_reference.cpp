@@ -1,8 +1,22 @@
-// T21's records (t21/records.hpp: Leg A's frame), their self-test (ADR-0003 7.3 and 7.4; the P3 plan,
-// P3.1): the comparator on bit patterns (a one-ulp change and a signed-zero flip fail, NaNs of other
-// bits are listed apart, a NaN against a number fails, in f64, f32 and integer words); the sinks check
-// every quantity's kind and count; the hashes tell NaN bits apart; a slot compares in record order,
-// its header checked; filling, comparing and hashing records allocate nothing (T5's hook).
+// T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp), their self-test (ADR-0003
+// 7.3 and 7.4; the P3 plan, P3.1):
+//   - the comparator on bit patterns: a one-ulp change and a signed-zero flip fail, NaNs of other
+//     bits are listed apart, a NaN against a number fails, in f64, f32 and integer words; the
+//     sinks check every quantity's kind and count; the hashes tell NaN bits apart;
+//   - filling, comparing and hashing records allocate nothing (T5's hook);
+//   - the reference driven twice in lockstep gives 0 differences, per sample and in the final
+//     states, on every scene of the library, in double and float, IEEE and flush-to-zero, at the
+//     check's size (PM_T21_SIZE; quick by default) and at the TSan cut, its events counted in the
+//     threaded part and asserted;
+//   - changes injected mid-run are caught at the sample where each is injected, in a recorded
+//     quantity (a solver port's f_end, a contact's force) and in a state (the hammer's velocity
+//     before a step, a caught hammer's velocity and a damper's engagement): a one-ulp change and a
+//     signed-zero flip fail there; NaNs of other payloads are listed apart and pass; a change only
+//     the final states hold fails by hash and is localized by the run with full records;
+//   - the driver's rules: the lockstep buffer of 32 samples, jobs that never cross a tick, a
+//     stepper that skips a sample or miscounts its events, scenes that differ, and the sizes from
+//     the environment.
+// Each run prints its report, one line (the test log is the record).
 
 #include <algorithm>
 #include <bit>
@@ -20,17 +34,56 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "rt_probe.hpp"
-#include "t21/records.hpp"
+#include "t21/driver.hpp"
 #include "t21/scenes.hpp"
 
 namespace {
 
+using pm::ClusterTestAccess;
 using pm::t21::Comparison;
+using pm::t21::EventCounts;
 using pm::t21::Layout;
 using pm::t21::Length;
+using pm::t21::RunConfig;
+using pm::t21::RunReport;
 using pm::t21::Scene;
 using pm::t21::SceneEntry;
+using pm::t21::Segmentation;
+using pm::t21::Stepper;
+using pm::t21::StepperFactory;
 using pm::t21::Word;
+
+/// Under a sanitizer the check runs the TSan cuts (test_t21_scenes.cpp's rule); under TSan the
+/// participant bound defaults to 4.
+constexpr bool kTsan =
+#if defined(__SANITIZE_THREAD__)
+    true;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    true;
+#else
+    false;
+#endif
+#else
+    false;
+#endif
+constexpr bool kSanitized =
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+    true;
+#else
+    false;
+#endif
+#else
+    false;
+#endif
+
+const pm::t21::Sizes& sizes() {
+  static const pm::t21::Sizes z = pm::t21::sizes_from_env(kSanitized, kTsan);
+  return z;
+}
 
 template <class T>
 const SceneEntry<T>* entry(std::string_view name) {
@@ -38,6 +91,13 @@ const SceneEntry<T>* entry(std::string_view name) {
     if (name == e.name) return &e;
   return nullptr;
 }
+
+template <class T>
+const char* precision_name() {
+  return std::is_same_v<T, float> ? "float" : "double";
+}
+
+void print(const RunReport& r) { std::printf("[t21-ref] %s\n", r.summary().c_str()); }
 
 bool contains(const std::string& s, std::string_view part) { return s.find(part) != std::string::npos; }
 
@@ -277,6 +337,548 @@ TEST_CASE("t21 records: filling, comparing and hashing allocate nothing", "[t21]
     CHECK(c.passed());
     CHECK(c.nan_words == 0);
   }
+}
+
+// ---- the reference driven twice ----------------------------------------------------------------------
+
+/// The segmentation and the FP mode a seed draws for the determinism runs: blocks drawn, of 7, 32,
+/// 1, 128 or 1024 samples; jobs drawn on odd seeds; flush-to-zero on even seeds.
+Segmentation segmentation_of(std::uint64_t seed) {
+  constexpr int kBlocks[] = {0, 7, 32, 1, 128, 1024};
+  return Segmentation{kBlocks[(seed - 1) % 6], seed % 2 == 1};
+}
+
+/// The determinism runs of the library's scenes of one half (entries i with i % 2 == half; ctest's
+/// parallel jobs share the four cases), or of PM_T21_SCENE's scene (in half 0).
+template <class T>
+void reference_twice(Length length, std::size_t half) {
+  const pm::t21::Sizes& z = sizes();
+  INFO(z.error);
+  REQUIRE(z.error.empty());
+  int runs = 0;
+  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  for (std::size_t i = 0; i < lib.size(); ++i) {
+    const SceneEntry<T>& e = lib[i];
+    if (z.scene.empty() ? i % 2 != half : (z.scene != e.name || half != 0)) continue;
+    for (std::uint64_t seed = 1; seed <= static_cast<std::uint64_t>(z.seeds); ++seed) {
+      RunConfig cfg;
+      cfg.scene = e.name;
+      cfg.length = length;
+      cfg.precision = precision_name<T>();
+      cfg.seed = seed;
+      cfg.ftz = seed % 2 == 0;
+      cfg.segmentation = segmentation_of(seed);
+      const RunReport r = pm::t21::run_lockstep<T>(pm::t21::reference_of(e, length, seed),
+                                                   pm::t21::reference_of(e, length, seed), cfg);
+      print(r);
+      INFO(r.summary());
+      CHECK(r.ok);
+      CHECK(r.samples.samples == r.samples_run);
+      CHECK(r.samples.differing_words == 0);
+      CHECK(r.samples.nan_words == 0);  // one build twice: not even NaN bits differ
+      CHECK(r.final_differences == 0);
+      CHECK(r.final_nan_differences == 0);
+      CHECK(r.final_quantities > 0);
+      CHECK(r.longest_job <= pm::t21::kMaxJob);
+      CHECK(r.taken.total() + r.refused.total() == r.scheduled.total());
+      ++runs;
+    }
+  }
+  INFO("PM_T21_SCENE=" << z.scene << " names no scene of the library");
+  CHECK((runs > 0 || (!z.scene.empty() && half != 0)));
+}
+
+/// The lengths of the determinism runs: the check's size and the TSan cut.
+std::vector<Length> twice_lengths() {
+  std::vector<Length> l{sizes().length};
+  if (sizes().length != Length::tsan) l.push_back(Length::tsan);
+  return l;
+}
+
+TEST_CASE("t21 reference: driven twice, the library's first half, double", "[t21]") {
+  for (const Length l : twice_lengths()) reference_twice<double>(l, 0);
+}
+TEST_CASE("t21 reference: driven twice, the library's second half, double", "[t21]") {
+  for (const Length l : twice_lengths()) reference_twice<double>(l, 1);
+}
+TEST_CASE("t21 reference: driven twice, the library's first half, float", "[t21]") {
+  for (const Length l : twice_lengths()) reference_twice<float>(l, 0);
+}
+TEST_CASE("t21 reference: driven twice, the library's second half, float", "[t21]") {
+  for (const Length l : twice_lengths()) reference_twice<float>(l, 1);
+}
+
+// ---- injections ---------------------------------------------------------------------------------------
+
+/// A change the self-test makes at one sample: before the step (a state: its events applied,
+/// begin_sample not called) or after it (end_sample not called yet). fn sets *found when it found
+/// its target.
+template <class T>
+struct Injection {
+  std::int64_t sample = -1;
+  bool after = true;
+  void (*fn)(Scene<T>&, const Injection&) = nullptr;
+  std::uint64_t arg = 0;
+  bool* found = nullptr;
+};
+
+template <class T>
+class InjectingStepper final : public pm::t21::ReferenceStepper<T> {
+ public:
+  InjectingStepper(std::unique_ptr<Scene<T>> s, const Injection<T>& inj)
+      : pm::t21::ReferenceStepper<T>(std::move(s)), inj_(inj) {}
+  [[nodiscard]] const char* policy() const noexcept override { return "reference+injection"; }
+
+ protected:
+  void before_step(std::int64_t k) noexcept override {
+    if (!inj_.after && k == inj_.sample && inj_.fn != nullptr) inj_.fn(this->scene_for_test(), inj_);
+  }
+  void after_step(std::int64_t k) noexcept override {
+    if (inj_.after && k == inj_.sample && inj_.fn != nullptr) inj_.fn(this->scene_for_test(), inj_);
+  }
+
+ private:
+  Injection<T> inj_;
+};
+
+template <class T>
+StepperFactory<T> injecting(const SceneEntry<T>& e, Length length, const Injection<T>& inj) {
+  return [&e, length, inj]() -> std::unique_ptr<Stepper<T>> {
+    return std::make_unique<InjectingStepper<T>>(e.build(length, 1), inj);
+  };
+}
+
+template <class T>
+pm::BridgeKey<T>& bridge_key(Scene<T>& s) {
+  return *s.parts().bridge_keys.front();
+}
+
+/// v one ulp up in T.
+template <class T>
+double up(double v) {
+  if constexpr (std::is_same_v<T, float>)
+    return static_cast<double>(std::nextafter(static_cast<float>(v), std::numeric_limits<float>::infinity()));
+  else
+    return std::nextafter(v, std::numeric_limits<double>::infinity());
+}
+
+/// A recorded quantity: solver port 0's f_end one ulp up.
+template <class T>
+void f_end_ulp(Scene<T>& s, const Injection<T>& inj) {
+  const std::span<double> f = ClusterTestAccess::f_end_for_test(bridge_key(s).cluster());
+  if (f.empty()) return;
+  f[0] = std::nextafter(f[0], std::numeric_limits<double>::infinity());
+  *inj.found = true;
+}
+
+/// A recorded quantity: solver port 0's f_end a quiet NaN with payload bit arg.
+template <class T>
+void f_end_nan(Scene<T>& s, const Injection<T>& inj) {
+  const std::span<double> f = ClusterTestAccess::f_end_for_test(bridge_key(s).cluster());
+  if (f.empty()) return;
+  f[0] = std::bit_cast<double>(nan64(static_cast<int>(inj.arg)));
+  *inj.found = true;
+}
+
+/// A recorded quantity: contact 0's force, a zero, its sign flipped.
+template <class T>
+void contact_force_flip(Scene<T>& s, const Injection<T>& inj) {
+  pm::ContactState& cs = ClusterTestAccess::contact_state_for_test(bridge_key(s).cluster(), 0);
+  const auto bits = std::bit_cast<std::uint64_t>(cs.force);
+  if ((bits & ~0x8000000000000000ULL) != 0) return;  // not a zero
+  cs.force = std::bit_cast<double>(bits ^ 0x8000000000000000ULL);
+  *inj.found = true;
+}
+
+/// A state: the hammer's velocity one ulp up (before the step: the step carries it).
+template <class T>
+void hammer_ulp(Scene<T>& s, const Injection<T>& inj) {
+  pm::ModalBank<T>& h = bridge_key(s).hammer();
+  h.set_state(0, h.position(0), up<T>(h.velocity(0)));
+  *inj.found = true;
+}
+
+/// A state: a caught hammer's velocity (+0) set to -0 (after the step: the next step adds +0).
+template <class T>
+void hammer_zero_flip(Scene<T>& s, const Injection<T>& inj) {
+  pm::ModalBank<T>& h = bridge_key(s).hammer();
+  if (std::bit_cast<std::uint64_t>(h.position(0)) != 0 || std::bit_cast<std::uint64_t>(h.velocity(0)) != 0)
+    return;
+  h.set_state(0, h.position(0), -0.0);
+  *inj.found = true;
+}
+
+/// A state: the hammer's velocity a quiet NaN with payload bit arg (29 or more: a float keeps it).
+template <class T>
+void hammer_nan(Scene<T>& s, const Injection<T>& inj) {
+  pm::ModalBank<T>& h = bridge_key(s).hammer();
+  h.set_state(0, h.position(0), std::bit_cast<double>(nan64(static_cast<int>(inj.arg))));
+  *inj.found = true;
+}
+
+/// A state: a damped key's damper lifted with +0 (arg 0) or -0 (arg 1), before the step.
+template <class T>
+void damper_lift(Scene<T>& s, const Injection<T>& inj) {
+  (void)s.parts().string_keys.front()->damper().set_engagement(0, inj.arg != 0 ? -0.0 : 0.0);
+  *inj.found = true;
+}
+
+/// A state only the final records hold: the group's snapshot of its first string's last mode's
+/// velocity, one ulp up, after the last step.
+template <class T>
+void snapshot_ulp(Scene<T>& s, const Injection<T>& inj) {
+  const pm::SubstepString<T>& st = s.parts().string_keys.front()->substep_group().string(0);
+  if (st.v0.empty()) return;
+  T& v = st.v0[st.v0.size() - 1];
+  v = std::nextafter(v, std::numeric_limits<T>::infinity());
+  *inj.found = true;
+}
+
+RunConfig injection_config(const char* scene, const char* precision) {
+  RunConfig cfg;
+  cfg.scene = scene;
+  cfg.length = Length::tsan;
+  cfg.precision = precision;
+  cfg.seed = 1;
+  cfg.segmentation = Segmentation{0, true};
+  return cfg;
+}
+
+/// The run of the scene's reference against itself with `inj` in the candidate (and `ref_inj` in
+/// the reference, if it has a function).
+template <class T>
+RunReport injected(const char* scene, const Injection<T>& inj, const Injection<T>& ref_inj = {},
+                   pm::t21::Audits audits = pm::t21::Audits::drawn) {
+  const SceneEntry<T>* e = entry<T>(scene);
+  REQUIRE(e != nullptr);
+  RunConfig cfg = injection_config(scene, precision_name<T>());
+  cfg.audits = audits;
+  const StepperFactory<T> ref = ref_inj.fn != nullptr ? injecting(*e, Length::tsan, ref_inj)
+                                                      : pm::t21::reference_of(*e, Length::tsan, 1);
+  const RunReport r = pm::t21::run_lockstep<T>(ref, injecting(*e, Length::tsan, inj), cfg);
+  print(r);
+  return r;
+}
+
+/// Bits that differ in the sign alone, between two zeros.
+bool zero_flip(std::uint64_t a, std::uint64_t b, Word w) {
+  const std::uint64_t sign = w == Word::f32 ? 0x80000000ULL : 0x8000000000000000ULL;
+  return (a ^ b) == sign && (a & ~sign) == 0;
+}
+
+template <class T>
+void injections() {
+  // A recorded quantity, one ulp: f_end[0] after sample 100's step.
+  {
+    bool found = false;
+    const RunReport r = injected<T>("wired_key", Injection<T>{100, true, &f_end_ulp<T>, 0, &found});
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 100);
+    CHECK(r.first_name == "bridge_key0.cluster.f_end");
+    CHECK(r.samples.first.index == 0);
+    CHECK(r.samples.first.part == std::string_view("end"));
+    // One ulp toward +inf: the bits move by one, up for a positive value, down for a negative one.
+    CHECK((r.samples.first.candidate - r.samples.first.reference == 1 ||
+           r.samples.first.reference - r.samples.first.candidate == 1));
+    CHECK(contains(r.failure, "seed=1"));
+    CHECK(contains(r.failure, "policy=reference+injection"));
+    CHECK(contains(r.failure, "sample 100"));
+  }
+  // A recorded quantity, a signed zero: contact 0's force after the catch (329) and before the
+  // cut's restrike (400).
+  {
+    bool found = false;
+    const RunReport r = injected<T>("wired_key", Injection<T>{380, true, &contact_force_flip<T>, 0, &found});
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 380);
+    CHECK(r.first_name == "bridge_key0.cluster.contact.force");
+    CHECK(zero_flip(r.samples.first.reference, r.samples.first.candidate, r.samples.first.word));
+  }
+  // A state mid-run, one ulp: the hammer's velocity before sample 24's step (in flight).
+  {
+    bool found = false;
+    const RunReport r = injected<T>("wired_key", Injection<T>{24, false, &hammer_ulp<T>, 0, &found});
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 24);
+    CHECK(r.samples.differing_samples > 1);  // a state: it carries on
+  }
+  // A state mid-run, a signed zero: the caught hammer's velocity after sample 380's step; the next
+  // step adds +0, so that sample alone differs.
+  {
+    bool found = false;
+    const RunReport r = injected<T>("wired_key", Injection<T>{380, true, &hammer_zero_flip<T>, 0, &found});
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 380);
+    CHECK(zero_flip(r.samples.first.reference, r.samples.first.candidate, r.samples.first.word));
+  }
+  // A state mid-run, a signed zero: a damped key's damper lifted with -0 against +0 before sample
+  // 300's step.
+  {
+    bool found = false;
+    bool ref_found = false;
+    const RunReport r = injected<T>("damped_key_60_k2", Injection<T>{300, false, &damper_lift<T>, 1, &found},
+                                    Injection<T>{300, false, &damper_lift<T>, 0, &ref_found});
+    REQUIRE(found);
+    REQUIRE(ref_found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == 300);
+    CHECK(zero_flip(r.samples.first.reference, r.samples.first.candidate, r.samples.first.word));
+  }
+  // NaN payloads, in a state mid-run: the hammer's velocity a NaN of payload bit 29 in the
+  // reference and 30 in the candidate before sample 200's step: listed apart, the run passes.
+  {
+    bool found = false;
+    bool ref_found = false;
+    const RunReport r = injected<T>("wired_key", Injection<T>{200, false, &hammer_nan<T>, 30, &found},
+                                    Injection<T>{200, false, &hammer_nan<T>, 29, &ref_found});
+    REQUIRE(found);
+    REQUIRE(ref_found);
+    INFO(r.summary());
+    CHECK(r.ok);
+    CHECK(r.samples.differing_words == 0);
+    CHECK(r.samples.nan_words > 0);
+    CHECK(r.samples.first_nan.sample == 200);
+    CHECK(r.final_differences == 0);
+    CHECK(r.final_nan_differences > 0);
+    CHECK_FALSE(r.nan_listing.empty());
+  }
+  // NaN payloads, in a recorded quantity: f_end[0] after sample 250's step.
+  {
+    bool found = false;
+    bool ref_found = false;
+    const RunReport r = injected<T>("wired_key", Injection<T>{250, true, &f_end_nan<T>, 30, &found},
+                                    Injection<T>{250, true, &f_end_nan<T>, 29, &ref_found});
+    REQUIRE(found);
+    REQUIRE(ref_found);
+    INFO(r.summary());
+    CHECK(r.ok);
+    CHECK(r.samples.differing_words == 0);
+    CHECK(r.samples.first_nan.sample == 250);
+    CHECK(r.nan_name == "bridge_key0.cluster.f_end");
+  }
+  // A change only the final states hold (a group's snapshot after the last step, plain samples so
+  // that no energy reads it): the final hash differs and the run with full records localizes it.
+  {
+    const SceneEntry<T>* e = entry<T>("damped_key_60_k2");
+    REQUIRE(e != nullptr);
+    const std::int64_t last = e->build(Length::tsan, 1)->samples() - 1;
+    bool found = false;
+    const RunReport r = injected<T>("damped_key_60_k2", Injection<T>{last, true, &snapshot_ulp<T>, 0, &found},
+                                    {}, pm::t21::Audits::plain);
+    REQUIRE(found);
+    INFO(r.summary());
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.differing_words == 0);
+    CHECK(r.final_differences == 1);
+    CHECK(r.final_first == "string_key0.cluster.group0.string0.snapshot.v0");
+    CHECK(contains(r.localized, "sample " + std::to_string(last) +
+                                    " (end, plain) "
+                                    "string_key0.cluster.group0.string0.snapshot.v0["));
+  }
+}
+
+TEST_CASE("t21 reference: injected changes caught at their sample, double", "[t21]") { injections<double>(); }
+TEST_CASE("t21 reference: injected changes caught at their sample, float", "[t21]") { injections<float>(); }
+
+// ---- the driver's rules ---------------------------------------------------------------------------------
+
+/// A candidate whose observer misses one sample's end_sample.
+template <class T>
+class SkippingStepper final : public pm::t21::ReferenceStepper<T> {
+ public:
+  SkippingStepper(std::unique_ptr<Scene<T>> s, std::int64_t skip)
+      : pm::t21::ReferenceStepper<T>(std::move(s)), skip_(skip) {}
+  [[nodiscard]] bool step_block(int n, bool audit, pm::t21::Observer<T>& obs) noexcept override {
+    Filter f(obs, skip_);
+    return pm::t21::ReferenceStepper<T>::step_block(n, audit, f);
+  }
+
+ private:
+  struct Filter final : pm::t21::Observer<T> {
+    Filter(pm::t21::Observer<T>& o, std::int64_t s) : inner(o), skip(s) {}
+    void begin_sample(std::int64_t k, bool a) noexcept override { inner.begin_sample(k, a); }
+    void end_sample(std::int64_t k, bool a) noexcept override {
+      if (k != skip) inner.end_sample(k, a);
+    }
+    pm::t21::Observer<T>& inner;
+    std::int64_t skip;
+  };
+  std::int64_t skip_;
+};
+
+/// A candidate that reports one strike fewer than it took.
+template <class T>
+class MiscountingStepper final : public pm::t21::ReferenceStepper<T> {
+ public:
+  using pm::t21::ReferenceStepper<T>::ReferenceStepper;
+  [[nodiscard]] const EventCounts& taken() const noexcept override {
+    fake_ = pm::t21::ReferenceStepper<T>::taken();
+    if (fake_.n[0] > 0) --fake_.n[0];
+    return fake_;
+  }
+
+ private:
+  mutable EventCounts fake_;
+};
+
+TEST_CASE("t21 driver: the lockstep buffer, jobs and ticks", "[t21]") {
+  // The buffer: 32 slots, refused outside.
+  pm::t21::LockstepBuffer buf(5);
+  CHECK(pm::t21::LockstepBuffer::kSamples == 32);
+  CHECK(buf.bytes() == 32 * 5 * sizeof(std::uint64_t));
+  CHECK(buf.slot(31).size() == 5);
+  CHECK(buf.slot(32).empty());
+  CHECK(buf.slot(-1).empty());
+
+  // A job never crosses a tick: retune's cluster starts its clock at 1, so its first tick is at
+  // sample 31.
+  const SceneEntry<double>* e = entry<double>("retune");
+  REQUIRE(e != nullptr);
+  pm::t21::ReferenceStepper<double> st(e->build(Length::tsan, 1));
+  REQUIRE(st.error() == nullptr);
+  CHECK(st.max_job() == 31);
+  struct Count final : pm::t21::Observer<double> {
+    void begin_sample(std::int64_t, bool) noexcept override { ++begun; }
+    void end_sample(std::int64_t, bool) noexcept override { ++ended; }
+    int begun = 0;
+    int ended = 0;
+  } obs;
+  CHECK_FALSE(st.step_block(32, false, obs));
+  CHECK_FALSE(st.step_block(0, false, obs));
+  CHECK(obs.begun == 0);
+  CHECK(st.step_block(31, false, obs));
+  CHECK(obs.ended == 31);
+  CHECK(st.position() == 31);
+  CHECK(st.max_job() == 32);
+  CHECK_FALSE(st.step_block(33, true, obs));
+  CHECK(st.step_block(32, true, obs));
+  CHECK(st.max_job() == 32);
+
+  // The driver's jobs: the longest allowed fills the buffer.
+  RunConfig cfg = injection_config("wired_key", "double");
+  cfg.segmentation = Segmentation{1024, false};
+  const SceneEntry<double>* w = entry<double>("wired_key");
+  REQUIRE(w != nullptr);
+  const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
+                                                    pm::t21::reference_of(*w, Length::tsan, 1), cfg);
+  print(r);
+  CHECK(r.ok);
+  CHECK(r.longest_job == 32);
+  CHECK(r.buffer_bytes == 32 * r.slot_words * sizeof(std::uint64_t));
+  // wired_key's TSan cut: 512 samples in jobs of 32, but for the restrike at 400, which a job may
+  // not straddle: [384, 400) and [400, 416).
+  CHECK(r.jobs == 17);
+  CHECK(r.shortest_job == 16);
+}
+
+TEST_CASE("t21 driver: refusals and event counts", "[t21]") {
+  const SceneEntry<double>* w = entry<double>("wired_key");
+  const SceneEntry<double>* d = entry<double>("damped_key_60_k2");
+  const SceneEntry<double>* tp = entry<double>("typical_efforts");
+  REQUIRE(w != nullptr);
+  REQUIRE(d != nullptr);
+  REQUIRE(tp != nullptr);
+  // A candidate that misses a sample's end.
+  {
+    RunConfig cfg = injection_config("wired_key", "double");
+    const StepperFactory<double> skipping = [w]() -> std::unique_ptr<Stepper<double>> {
+      return std::make_unique<SkippingStepper<double>>(w->build(Length::tsan, 1), 77);
+    };
+    const RunReport r =
+        pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1), skipping, cfg);
+    print(r);
+    CHECK_FALSE(r.ok);
+    CHECK(contains(r.failure, "the candidate refused or broke the job"));
+  }
+  // A candidate that miscounts its events.
+  {
+    RunConfig cfg = injection_config("wired_key", "double");
+    const StepperFactory<double> miscounting = [w]() -> std::unique_ptr<Stepper<double>> {
+      return std::make_unique<MiscountingStepper<double>>(w->build(Length::tsan, 1));
+    };
+    const RunReport r =
+        pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1), miscounting, cfg);
+    print(r);
+    CHECK_FALSE(r.ok);
+    CHECK(contains(r.failure, "events in the threaded part"));
+  }
+  // Scenes that differ, and schedules that differ (one scene, two seeds).
+  {
+    RunConfig cfg = injection_config("wired_key", "double");
+    const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
+                                                      pm::t21::reference_of(*d, Length::tsan, 1), cfg);
+    CHECK_FALSE(r.ok);
+    CHECK(contains(r.failure, "scenes differ"));
+    RunConfig cfg2 = injection_config("typical_efforts", "double");
+    const RunReport r2 = pm::t21::run_lockstep<double>(pm::t21::reference_of(*tp, Length::tsan, 1),
+                                                       pm::t21::reference_of(*tp, Length::tsan, 2), cfg2);
+    CHECK_FALSE(r2.ok);
+    CHECK(contains(r2.failure, "scenes differ"));
+    CHECK(pm::t21::run_lockstep<double>(nullptr, pm::t21::reference_of(*w, Length::tsan, 1), cfg)
+              .failure.size() > 0);
+    RunConfig bad = cfg;
+    bad.threaded_from = -1;
+    CHECK_FALSE(pm::t21::run_lockstep<double>(pm::t21::reference_of(*w, Length::tsan, 1),
+                                              pm::t21::reference_of(*w, Length::tsan, 1), bad)
+                    .ok);
+  }
+  // The threaded part starting mid-run: its events counted from there, kind by kind.
+  {
+    const SceneEntry<double>* pedal = entry<double>("typical_pedal");
+    REQUIRE(pedal != nullptr);
+    RunConfig cfg = injection_config("typical_pedal", "double");
+    cfg.threaded_from = 100;
+    const RunReport r = pm::t21::run_lockstep<double>(pm::t21::reference_of(*pedal, Length::tsan, 1),
+                                                      pm::t21::reference_of(*pedal, Length::tsan, 1), cfg);
+    print(r);
+    CHECK(r.ok);
+    const std::unique_ptr<Scene<double>> s = pedal->build(Length::tsan, 1);
+    const EventCounts want = pm::t21::count_events(s->events(), 100, s->samples());
+    for (int k = 0; k < pm::t21::kEventKinds; ++k) {
+      CHECK(r.scheduled.n[k] == want.n[k]);
+      CHECK(r.taken.n[k] + r.refused.n[k] == want.n[k]);
+    }
+    CHECK(r.scheduled.total() < pm::t21::count_events(s->events()).total());
+  }
+}
+
+TEST_CASE("t21 driver: the sizes from the environment", "[t21]") {
+  using pm::t21::parse_sizes;
+  const pm::t21::Sizes d = parse_sizes(nullptr, nullptr, nullptr, nullptr, false, false);
+  CHECK(d.error.empty());
+  CHECK(d.length == Length::quick);
+  CHECK(d.max_p == 8);
+  CHECK(d.seeds == 2);
+  CHECK(d.scene.empty());
+  const pm::t21::Sizes t = parse_sizes(nullptr, nullptr, nullptr, nullptr, true, true);
+  CHECK(t.length == Length::tsan);
+  CHECK(t.max_p == 4);
+  CHECK(t.seeds == 1);
+  const pm::t21::Sizes f = parse_sizes("full", "6", nullptr, "wired_key", false, false);
+  CHECK(f.error.empty());
+  CHECK(f.length == Length::full);
+  CHECK(f.seeds == 8);
+  CHECK(f.max_p == 6);
+  CHECK(f.scene == "wired_key");
+  for (const auto& [size, p, seeds] :
+       {std::tuple{"long", "4", "2"}, std::tuple{"quick", "0", "2"}, std::tuple{"quick", "17", "2"},
+        std::tuple{"quick", "4x", "2"}, std::tuple{"quick", "4", "0"}, std::tuple{"quick", "4", ""}}) {
+    INFO(size << " " << p << " " << seeds);
+    CHECK_FALSE(parse_sizes(size, p, seeds, nullptr, false, false).error.empty());
+  }
+  CHECK_FALSE(parse_sizes(nullptr, nullptr, nullptr, "", false, false).error.empty());
+  // This process's own variables parse (the scene runs above require it too).
+  INFO(sizes().error);
+  CHECK(sizes().error.empty());
 }
 
 }  // namespace
