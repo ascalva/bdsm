@@ -7646,6 +7646,25 @@ below.
       re-takes `bench/baseline.json` in double on the quiet machine and measures the existing
       single-threaded benchmarks behind P1.5's list. P3's threaded cost of record needs one more
       quiet session after P3.
+      **Done on 2026-12-19.** The files are in `artifacts/m3/quiet-2026-12-18/` (gitignored:
+      `run.sh`, `session.log`, the three passes, `analyze.py`, `focus.py`).
+      - *Load.* The machine never reached the protocol's load below 2. Over the 120 minutes of
+        waiting the 1-minute load stayed at 2.7-3.8, from macOS's own background work:
+        `spotlightknowledged` at 84-95% of a core, `mediaanalysisd` at 40-70%, and a WebKit page.
+        So the session ran anyway, at 3.48 (A) and 4.62 (A2) at their starts, against 4.2 for the
+        old baseline.
+      - *A*, the whole suite at 5 repetitions: 215 benchmarks, spread (CV) median 1.89%, p90 2.50%,
+        max 3.79%.
+      - *A2*, the same again: 1.83%, 2.27% and 3.99%. The two passes' minima agree at the median to
+        x1.002, and to x0.990-1.028 between p5 and p95.
+      - *B*, P1.5's single-threaded benchmarks at 10 repetitions and 0.5 s: CV median 1.45%, max
+        2.67%. Minima (medians): the typical scene 32.48 us (32.59), pedal down 30.54 (30.86),
+        `StringKey/1/0` 10.00 (10.22).
+      - *The new baseline.* `bench/baseline.json` is now A: after P5, at 1872d14's code, 215
+        benchmarks, with the host name and executable removed. It replaces aa0e92b's baseline from
+        before P5; against that one, A's typical scene is x0.711. `compare.py` passes A2 against it.
+      - *A quieter session* needs Spotlight's indexing paused, or the project folder added to
+        Spotlight's privacy list in System Settings, which only you can do.
 
 ---
 
