@@ -7,7 +7,9 @@
 //   fixed folds, so the protocol must keep the serial order's bits at every participant count:
 //   cluster 0 driven by participant 0, clusters 1 and 2 by claimed drivers; per cluster a row table
 //   (phase scope), a data-dependent pass count (phase scope) and a sample-scope table opened and
-//   continued every sample; a trailing unit per cluster and a plain sub-block unit (a voice).
+//   continued every sample; a trailing unit per cluster and a plain sub-block unit (a voice). With
+//   Shape::scale in the subnormal range its clusters compute there (the fp_control test: flushed
+//   and unflushed results differ); every unit counts the participant that ran it (coverage).
 // - HoldWait: SpinWait plus a hold at a worker's first claim attempt, for the rebinding test.
 #include <algorithm>
 #include <atomic>
@@ -184,17 +186,22 @@ class SynthCluster {
   static constexpr int kMaxPhases = 3 + kMaxPasses;
   static constexpr int kRing = pm::kControlPeriod;
 
-  explicit SynthCluster(int index)
+  /// `scale` multiplies the state and the step's offset (1: the values as they were; a subnormal
+  /// scale keeps the cluster's values in the subnormal range). `ran`: per participant, the units
+  /// and driver samples run (null: not counted).
+  explicit SynthCluster(int index, double scale = 1.0, std::int64_t* ran = nullptr)
       : index_(index),
         rows_(4 + index),
+        scale_(scale),
+        ran_(ran),
         x_(static_cast<std::size_t>(rows_)),
         v_(static_cast<std::size_t>(rows_)),
         who_(static_cast<std::size_t>(rows_ + kPassUnits + 2 * kSampleUnits), -1),
         flushed_(who_.size(), -1),
         opener_(kSampleUnits, -1) {
     for (int r = 0; r < rows_; ++r) {
-      x_[static_cast<std::size_t>(r)] = 0.25 * (r + 1) + 0.125 * index;
-      v_[static_cast<std::size_t>(r)] = -0.0625 * r;
+      x_[static_cast<std::size_t>(r)] = (0.25 * (r + 1) + 0.125 * index) * scale;  // exact at scale 1
+      v_[static_cast<std::size_t>(r)] = -0.0625 * r * scale;
     }
     for (int u = 0; u < rows_; ++u)
       row_units_.push_back({static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)});
@@ -272,7 +279,8 @@ class SynthCluster {
     switch (stage) {
       case 0:
         if (participant != 0) ++c.driven_by_workers_;
-        c.a_ = fold(x, c.rows_) * 1e-3 + 0.1;
+        c.count(participant);
+        c.a_ = fold(x, c.rows_) * 1e-3 + 0.1 * c.scale_;
         return kRows;
       case 1:
         c.b_ = fold(v, c.rows_) * 0.5;
@@ -315,6 +323,11 @@ class SynthCluster {
   void mark(std::size_t i, int participant) noexcept {
     who_.data()[i] = participant;
     flushed_.data()[i] = pm::DenormalGuard::active() ? 1 : 0;
+    count(participant);
+  }
+  // Each participant's element is written on its own thread only.
+  void count(int participant) noexcept {
+    if (ran_ != nullptr) ++ran_[participant];
   }
   static void pass(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
@@ -337,6 +350,8 @@ class SynthCluster {
 
   const int index_;
   const int rows_;
+  const double scale_;
+  std::int64_t* const ran_;
   std::vector<double> x_, v_;
   std::array<double, kPassUnits> w_{};
   std::array<double, kSampleUnits> y_{}, z_{};
@@ -370,12 +385,14 @@ struct Trailer {
   std::array<double, pm::kControlPeriod> out{};
   int last_participant = -1;
   std::int64_t by_workers = 0;  ///< samples read on a worker
+  std::int64_t* ran = nullptr;  ///< per participant, samples read (SynthJob's counts)
   static void run(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING {
     auto& t = *static_cast<Trailer*>(ctx);
     t.state = t.state * 0.5 + t.cluster->capture(sample);
     t.out[static_cast<std::size_t>(sample)] = t.state;
     t.last_participant = participant;
     if (participant != 0) ++t.by_workers;
+    if (t.ran != nullptr) ++t.ran[participant];
   }
   static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
     auto& t = *static_cast<Trailer*>(ctx);
@@ -392,6 +409,7 @@ struct Voice {
   std::array<double, pm::kControlPeriod> out{};
   int last_participant = -1;
   std::int64_t by_workers = 0;  ///< jobs stepped on a worker
+  std::int64_t* ran = nullptr;  ///< per participant, jobs stepped (SynthJob's counts)
   static void run(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING {
     auto& v = *static_cast<Voice*>(ctx);
     for (int i = 0; i < samples; ++i) {
@@ -400,6 +418,7 @@ struct Voice {
     }
     v.last_participant = participant;
     if (participant != 0) ++v.by_workers;
+    if (v.ran != nullptr) ++v.ran[participant];
   }
   static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
     auto& v = *static_cast<Voice*>(ctx);
@@ -415,6 +434,7 @@ struct Shape {
   bool trailing = true;      ///< a trailing unit per cluster
   bool voice = true;         ///< a plain sub-block unit
   int max_participants = 4;  ///< the plan's bound
+  double scale = 1.0;        ///< the clusters' scale (SynthCluster): subnormal for the fp_control test
 };
 
 /// The synthetic job and its plan; sub-block units in plan order: per claimable cluster its driver
@@ -422,13 +442,17 @@ struct Shape {
 class SynthJob {
  public:
   explicit SynthJob(const Shape& shape) : shape_(shape) {
-    for (int c = 0; c < shape.clusters; ++c) clusters_.push_back(std::make_unique<SynthCluster>(c));
+    for (int c = 0; c < shape.clusters; ++c) {
+      clusters_.push_back(std::make_unique<SynthCluster>(c, shape.scale, ran_.data()));
+    }
     for (int c = 0; c < shape.clusters; ++c) {
       trailers_.push_back(std::make_unique<Trailer>());
       trailers_.back()->cluster = clusters_[static_cast<std::size_t>(c)].get();
       trailers_.back()->mixed = &mixed_;
+      trailers_.back()->ran = ran_.data();
     }
     voice_.mixed = &mixed_;
+    voice_.ran = ran_.data();
     for (auto& c : clusters_) cluster_specs_.push_back(c->spec());
     for (int c = 1; c < shape.clusters; ++c) {
       subblocks_.push_back(
@@ -493,9 +517,13 @@ class SynthJob {
     for (const auto& c : clusters_) v += c->scope_violations();
     return v;
   }
+  /// Units, continuing parts, driver samples, trailing samples and voice jobs participant p has run
+  /// (read once its jobs are over: each unit's writes reach participant 0 through its count).
+  [[nodiscard]] std::int64_t units_run(int p) const noexcept { return ran_[static_cast<std::size_t>(p)]; }
 
  private:
   Shape shape_;
+  std::array<std::int64_t, pm::rt::JobPlan::kMaxParticipants> ran_{};  // units_run()
   std::vector<std::unique_ptr<SynthCluster>> clusters_;
   std::vector<std::unique_ptr<Trailer>> trailers_;
   Voice voice_;

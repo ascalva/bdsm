@@ -39,6 +39,7 @@
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
 
+#include "job_check.hpp"
 #include "job_fixture.hpp"
 
 namespace {
@@ -136,22 +137,7 @@ Status build(const JobSpec& spec) {
   return plan.init(arena, spec);
 }
 
-// ---- The serial twin -----------------------------------------------------------------------------
-
-// The SUT's jobs replayed on a SerialExecutor with SerialSync, at P = 1.
-struct Twin {
-  SerialExecutor ex;
-  SynthJob job;
-  explicit Twin(const Shape& shape) : job(shape) {
-    REQUIRE(job.init() == Status::ok);
-    REQUIRE(job.bind<SerialSync>(ex) == Status::ok);
-  }
-  void run(int n) {
-    REQUIRE(ex.begin_block(1, 1) == Status::ok);
-    REQUIRE(job.run(n, 1) == Status::ok);
-    ex.end_block();
-  }
-};
+using pmtest::job::Twin;  // the serial twin (job_check.hpp)
 
 }  // namespace
 
@@ -479,7 +465,26 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
 #endif
   std::mt19937 rng(11);
   int worker_units = 0;
-  for (int k = 0; k < jobs; ++k) {
+  // Not vacuous: workers ran phase units, claimed drivers, trailing units (which wait on captures),
+  // sample-scope units (held through their continuing phase) and the voice. Read between jobs: each
+  // unit's writes reach participant 0 through its count.
+  auto driven = [&] { return job.cluster(1).driven_by_workers() + job.cluster(2).driven_by_workers(); };
+  auto opened = [&] {
+    std::int64_t n = 0;
+    for (int c = 0; c < 3; ++c) n += job.cluster(c).opened_by_workers();
+    return n;
+  };
+  auto trailed = [&] {
+    std::int64_t n = 0;
+    for (int c = 0; c < 3; ++c) n += job.trailer(c).by_workers;
+    return n;
+  };
+  auto covered = [&] { return worker_units > 0 && driven() > 0 && opened() > 0 && trailed() > 0; };
+  // The planned jobs, then, on a machine so loaded that its workers got little time (Leg B runs the
+  // tests in parallel, RUN_SERIAL or not), more of them, checked alike, until the workers have done
+  // each kind of unit: at most 20 times as many.
+  int k = 0;
+  for (; k < jobs || (!covered() && k < 20 * jobs); ++k) {
     const int cap = 1 + static_cast<int>(rng() % 4);
     const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), cap) == Status::ok);
@@ -500,25 +505,16 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
     }
   }
   CHECK(job.scope_violations() == 0);
-  // Not vacuous: workers ran phase units, claimed drivers, trailing units (which wait on captures),
-  // sample-scope units (held through their continuing phase) and the voice.
-  const std::int64_t driven = job.cluster(1).driven_by_workers() + job.cluster(2).driven_by_workers();
-  std::int64_t opened = 0;
-  std::int64_t trailed = 0;
-  for (int c = 0; c < 3; ++c) {
-    opened += job.cluster(c).opened_by_workers();
-    trailed += job.trailer(c).by_workers;
-  }
-  WARN("coverage over " << jobs << " jobs: phase units last run by workers " << worker_units
-                        << "; samples driven by workers " << driven
-                        << "; sample-scope units opened by workers " << opened
-                        << "; trailing samples on workers " << trailed << "; voice jobs on workers "
+  WARN("coverage over " << k << " jobs: phase units last run by workers " << worker_units
+                        << "; samples driven by workers " << driven()
+                        << "; sample-scope units opened by workers " << opened()
+                        << "; trailing samples on workers " << trailed() << "; voice jobs on workers "
                         << job.voice().by_workers << "; jobs entered by workers 1-3: " << pool.entered(1)
                         << ", " << pool.entered(2) << ", " << pool.entered(3));
   CHECK(worker_units > 0);
-  CHECK(driven > 0);
-  CHECK(opened > 0);
-  CHECK(trailed > 0);
+  CHECK(driven() > 0);
+  CHECK(opened() > 0);
+  CHECK(trailed() > 0);
   for (int w = 1; w <= 3; ++w) CHECK(pool.fp_restored(w));
 }
 
@@ -536,7 +532,8 @@ TEST_CASE("R9: workers run the caller's floating-point control and restore their
   if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
   const std::uint64_t caller = pm::rt::fp_control_copy();
   int worker_units = 0;
-  for (int k = 0; k < 200; ++k) {
+  // 200 jobs, then more until workers have run units (a loaded machine: Leg B runs tests in parallel).
+  for (int k = 0; k < 200 || (worker_units == 0 && k < 20000); ++k) {
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), 4) == Status::ok);
     REQUIRE(job.run(8, 4) == Status::ok);
     pool.end_block();
@@ -590,128 +587,15 @@ TEST_CASE("rebinding while a worker is still inside fn is refused in debug build
 #endif
 }
 
-namespace {
-
-// The misuse fuzz's step: an operation, its expected status from the documented rules, and the
-// state (unchanged on a refusal; the twin's after a job).
-template <class Wait>
-void fuzz(pm::rt::Executor& ex, unsigned seed, int steps) {
-  const Shape shape{3, true, true, 4};
-  SynthJob job(shape);
-  REQUIRE(job.init() == Status::ok);
-  REQUIRE(job.bind<Wait>(ex) == Status::ok);
-  Twin twin(shape);
-  std::mt19937 rng(seed);
-  const int max = ex.max_participants();
-  bool in_block = false;
-  int jobs = 0;
-  int refusals = 0;
-  // A broken spec for the re-init: the main cluster's step a null hook.
-  REQUIRE(job.spec().clusters.size() == 3);
-  std::array<ClusterSpec, 3> broken{};
-  std::copy(job.spec().clusters.begin(), job.spec().clusters.end(), broken.begin());
-  broken[0].step = nullptr;
-  const JobSpec broken_spec{job.spec().max_participants, broken, job.spec().subblocks};
-  auto pick_cap = [&] {
-    static constexpr int kCaps[] = {-3, -1, 0, 1, 1, 2, 2, 3, 4, 5, 9};
-    return kCaps[rng() % std::size(kCaps)];
-  };
-  for (int i = 0; i < steps; ++i) {
-    INFO("seed " << seed << ", step " << i);
-    const auto before = job.digest();
-    const unsigned op = rng() % 100;
-    if (op < 12) {
-      const int p = pick_cap();
-      const Status want = p < 1 || p > max ? Status::invalid_argument
-                          : in_block       ? Status::not_ready
-                                           : Status::ok;
-      REQUIRE(ex.begin_block(static_cast<std::uint64_t>(i), p) == want);
-      if (want == Status::ok) in_block = true;
-      if (want != Status::ok) ++refusals;
-    } else if (op < 22) {
-      ex.end_block();
-      in_block = false;
-    } else if (op < 70) {
-      const int left = job.left_in_tick();
-      const int n = static_cast<int>(rng() % 3) == 0 ? left + static_cast<int>(rng() % 3) - 1
-                                                     : static_cast<int>(rng() % 36) - 2;
-      const int p = pick_cap();
-      Status want = Status::ok;
-      if (n < 1 || n > left) {
-        want = Status::invalid_argument;  // R10
-      } else if (p < 1 || p > shape.max_participants || p > max) {
-        want = Status::invalid_argument;
-      } else if (!in_block) {
-        want = Status::not_ready;
-      }
-      REQUIRE(job.run(n, p) == want);
-      if (want == Status::ok) {
-        ++jobs;
-        twin.run(n);
-        REQUIRE(job.digest() == twin.job.digest());
-      } else {
-        ++refusals;
-        REQUIRE(job.digest() == before);
-      }
-    } else if (op < 82) {
-      // A preference map, valid or broken (a unit missing or repeated, out of range, bad shares).
-      const auto cluster = static_cast<std::uint32_t>(rng() % 4);
-      const auto table = static_cast<std::uint32_t>(rng() % 4);
-      const int cap = pick_cap();
-      const std::uint32_t units =
-          cluster < 3 && table < 3
-              ? static_cast<std::uint32_t>(job.spec().clusters[cluster].tables[table].units.size())
-              : 3;
-      std::vector<std::uint32_t> order(units);
-      for (std::uint32_t u = 0; u < units; ++u) order[u] = u;
-      std::shuffle(order.begin(), order.end(), rng);
-      std::vector<std::uint32_t> starts;
-      const int shares = cap >= 1 && cap <= 8 ? cap : 1;
-      for (int p = 0; p <= shares; ++p) starts.push_back(static_cast<std::uint32_t>(units * p / shares));
-      const unsigned breakage = rng() % 4;
-      if (breakage == 1 && units > 1) order[0] = order[1];   // repeated, so one missing
-      if (breakage == 2 && units > 0) order.back() = units;  // out of range
-      if (breakage == 3 && starts.size() > 2) std::swap(starts[1], starts[2]);
-      const bool broken_map = (breakage == 1 && units > 1) || (breakage == 2 && units > 0) ||
-                              (breakage == 3 && starts.size() > 2 && starts[1] > starts[2]);
-      const bool valid = cluster < 3 && table < 3 && cap >= 1 && cap <= shape.max_participants && !broken_map;
-      REQUIRE(job.plan().set_preference(cluster, table, cap, order, starts) ==
-              (valid ? Status::ok : Status::invalid_argument));
-      if (!valid) ++refusals;
-      REQUIRE(job.digest() == before);
-    } else if (op < 92) {
-      const int c = static_cast<int>(rng() % 3);
-      const double amount = 0.125 * static_cast<double>(static_cast<int>(rng() % 9) - 4);
-      job.cluster(c).strike(amount);
-      twin.job.cluster(c).strike(amount);
-    } else if (op < 96) {
-      REQUIRE(job.bind<Wait>(ex) == Status::ok);  // a rebinding: quiesce, words zeroed
-      REQUIRE(job.digest() == before);
-    } else {
-      REQUIRE(job.plan().init(*std::make_unique<pm::HeapArena>(1 << 16), broken_spec) ==
-              Status::invalid_argument);
-      ++refusals;
-      REQUIRE(job.plan().ready());
-      REQUIRE(job.digest() == before);
-    }
-  }
-  if (in_block) ex.end_block();
-  CHECK(jobs > 0);
-  CHECK(refusals > 0);
-  CHECK(job.scope_violations() == 0);
-}
-
-}  // namespace
-
 TEST_CASE("misuse fuzz through the serial executor: refusals as documented, otherwise the serial twin's bits",
           "[protocol][fuzz]") {
   const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
   const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
   for (int s = 0; s < seeds; ++s) {
     SerialExecutor serial;
-    fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps);
+    pmtest::job::misuse_fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps);
     SerialExecutor spin;
-    fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps);
+    pmtest::job::misuse_fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps);
   }
 }
 
@@ -730,11 +614,11 @@ TEST_CASE("misuse fuzz with threads: refusals as documented, otherwise the seria
   for (int s = 0; s < seeds; ++s) {
     {
       SpinHarness pair({1, 0, nullptr});  // the minimal two-thread harness
-      fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps);
+      pmtest::job::misuse_fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps);
     }
     {
       SpinHarness four({3, 0, nullptr});
-      fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps);
+      pmtest::job::misuse_fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps);
     }
   }
 }

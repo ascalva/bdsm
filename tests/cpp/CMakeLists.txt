@@ -71,6 +71,17 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]")
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
 
+# The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
+# straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
+# synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
+# case is in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), and a hang
+# ends in the watchdog's report well before the TIMEOUT. The range of participants is PM_P3_MAX_P:
+# by default 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8 elsewhere, never above the
+# cores for the spinning policies; scripts/ci_local.sh tsan sets 8.
+pm_pools_test_executable(test_pool test_pool.cpp)
+target_link_libraries(test_pool PRIVATE pm_rt_probe)
+catch_discover_tests(test_pool DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
 # tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked
