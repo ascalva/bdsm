@@ -1,7 +1,14 @@
 #pragma once
 // T21's scene library (scene.hpp's interface): the scenes, and library(), the list every consumer
-// walks. Public API of the tree before P3 only (scene.hpp). The first scenes, written with Leg B's
-// scene digest (P3.1): read-tests.md 3.4's
+// walks (read-tests.md 3.4's table; the P3 plan, P3.1). Public API of the tree before P3 only
+// (scene.hpp). Templates on the sample type; each scene in three lengths with its own schedule:
+//   1. typical             bench_dampers' typical scene (builders.hpp: DampedStrings): 468 piano
+//                          strings, 32 rows, 308 dashpots engaged;
+//      typical_rows        the same strings ordered by host row at build time (9.1);
+//   2. typical_pedal       pedal ramps through the DamperDriver: host updates at every ramp tick;
+//   3. wired               bench_core's wired scene (builders.hpp: PianoScaleWired): 460 strings,
+//                          32 high-band elements, the FDN tail and the mics;
+//      wired_rows          the same strings ordered by host row;
 //   4. wired_key           BridgeKey, MIDI 60: a contact, a restrike, the FDN, the mics,
 //                          telemetry, audited samples;
 //   7. top_chord_ff_<n>    KeyChord's top octave struck ff, n = 2, 5 and 10 (BM_TopChordFF's
@@ -9,25 +16,44 @@
 //                          re-solves, the restrike at block 24, catches;
 //   8. damped_key_<m>_k<K> StringKey, MIDI m in {43, 60, 84, 89}, sub-stepped at K = 2 and 4,
 //                          with the table's damper: the note-on lift, a strike, the catch, a ramp
-//                          down, half pedal, a lift and restrike, the damper down.
-// The rest of the table (typical, wired, the proxy, the shared-host keys, the pedal ramp, the
-// retune, external efforts, the subnormal scene, the row-ordered variants) joins library() as it
-// is written. These schedules draw nothing: their builders take the seed and leave it unused.
+//                          down, half pedal, a lift and restrike, the damper down;
+//   9. typical_efforts     external string and board efforts at random samples; with one NaN.
+//      typical_nonfinite
+// Still to come: the proxy (8 keys, 88 hammers), several damped sub-stepped keys on one host, the
+// subnormal scene and the retune.
+// Not here: the two-cluster scenes (3.5) and the large bank (row 12) come with P3.5's and the
+// board's units; T4's random scenes (row 13) are T4's. The seeded schedules draw from mt19937_64's
+// raw output (Draw), so a seed gives one schedule with every standard library.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <random>
 #include <span>
+#include <vector>
 
+#include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/assemblies/substep_table.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/junctions/substep.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_layout.hpp"
+#include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 
+#include "t21/builders.hpp"
 #include "t21/scene.hpp"
 
 namespace pm::t21 {
@@ -86,6 +112,7 @@ class WiredKeyScene final : public Scene<T> {
     s->tel_.fdn_energy = &s->fdn_energy_;
     Parts<T>& p = s->parts_;
     p.bridge_keys = {s->key_.get()};
+    p.key_hammers = {&std::as_const(s->key_->hammer())};
     p.float_outputs = {std::span<const float>(s->out_),
                        std::span<const float>(&s->vertical_, 1),
                        std::span<const float>(&s->horizontal_, 1),
@@ -230,6 +257,7 @@ class DampedKeyScene final : public Scene<T> {
     s->tel_ = KeyTelemetry{&s->tf_[0], &s->tf_[1], &s->tf_[2],  &s->tf_[3],  &s->tf_[4],
                            &s->tf_[5], &s->tf_[6], &s->energy_, &s->balance_};
     s->parts_.string_keys = {s->key_.get()};
+    s->parts_.key_hammers = {&std::as_const(*s->key_).hammer()};
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1), std::span<const float>(s->tf_)};
     s->parts_.double_outputs = {std::span<const double>(&s->energy_, 1)};
     s->parts_.audit_outputs = {std::span<const double>(&s->balance_, 1)};
@@ -287,6 +315,221 @@ class DampedKeyScene final : public Scene<T> {
   double balance_ = 0.0;
 };
 
+// ---- schedules' draws ----------------------------------------------------------------------------
+
+/// A schedule's seeded draws, from mt19937_64's raw output: the standard fixes the engine but not
+/// its distributions, so a schedule is the same with every standard library.
+class Draw {
+ public:
+  explicit Draw(std::uint64_t seed) : rng_(seed) {}
+  /// Uniform in [0, n), n > 0 (the modulo's bias is immaterial here).
+  std::uint64_t below(std::uint64_t n) { return rng_() % n; }
+  /// Uniform in [0, 1), a multiple of 2^-53.
+  double unit() { return static_cast<double>(rng_() >> 11) * 0x1.0p-53; }
+  double sign() { return (rng_() & 1U) != 0 ? 1.0 : -1.0; }
+
+ private:
+  std::mt19937_64 rng_;
+};
+
+/// Sorts a schedule by sample, stably (events of one sample keep the order they were made in).
+inline void sort_events(std::vector<Event>& ev) {
+  std::stable_sort(ev.begin(), ev.end(), [](const Event& a, const Event& b) { return a.sample < b.sample; });
+}
+
+/// External efforts at random samples in [begin, end) (read-tests.md 3.4's row 9): each sample with
+/// probability 1/8 takes one to three, each on a string (seven in ten: port 0, the hammer's, or a
+/// damped string's port 1, the felt's) or on a board row (port b of bank 0), (1..10) mN of either
+/// sign. two_ports(s): whether string s has a second interior port. (No hammer takes one: an effort
+/// on a caught hammer would move it, and a scene's restrikes throw caught hammers.)
+template <class TwoPorts>
+void effort_events(std::vector<Event>& ev, Draw& d, std::int64_t begin, std::int64_t end, int strings,
+                   int rows, TwoPorts two_ports) {
+  for (std::int64_t k = begin; k < end; ++k) {
+    if (d.below(8) != 0) continue;
+    const int n = 1 + static_cast<int>(d.below(3));
+    for (int i = 0; i < n; ++i) {
+      const std::uint64_t what = d.below(10);
+      const double v = d.sign() * (1.0 + 9.0 * d.unit()) * 1e-3;
+      if (what < 7) {
+        const int s = static_cast<int>(d.below(static_cast<std::uint64_t>(strings)));
+        const int port = two_ports(s) ? static_cast<int>(d.below(2)) : 0;
+        ev.push_back(Event{k, EventKind::string_effort, s, port, v});
+      } else {
+        ev.push_back(Event{k, EventKind::bank_effort, 0,
+                           static_cast<int>(d.below(static_cast<std::uint64_t>(rows))), v});
+      }
+    }
+  }
+}
+
+// ---- 1, 2, 9: typical and its variants -------------------------------------------------------------
+
+/// What a typical scene adds to typical's cluster.
+enum class TypicalVariant : std::uint8_t {
+  plain,      ///< typical alone (read-tests.md 3.4's row 1)
+  rows,       ///< its strings ordered by host row at build time (9.1's "strings ordered by row")
+  pedal,      ///< pedal ramps: host updates at every tick of a ramp (row 2)
+  efforts,    ///< external efforts at random samples (row 9)
+  nonfinite,  ///< the same, and one non-finite effort (row 9's NaN run)
+};
+
+/// bench_dampers' typical scene (BM_DamperTypical/0, DampedStrings): the piano's 468 strings (88
+/// keys, the table's unisons, two polarizations) in one StringLayout on a 300-mode, 32-row board
+/// (two axes), the 8 held keys' dampers lifted and the other 308 dashpots engaged, every string's
+/// first mode at velocity 1e-3. Quick 4,800 samples, TSan 256, full 24,000. Variants:
+///   - rows: the same strings sorted by host row (four layout runs instead of two);
+///   - pedal: the pedal pressed over 4 ticks (engagement 0.75, 0.5, 0.25, 0 for every key not
+///     held) and released from 960 over 16 ticks (1/16 .. 1), every 2,400 samples; each ramp's tick
+///     commits a host update on the 26 rows with damped strings. TSan: pressed at 0 and 32,
+///     released over the 6 ticks from 64 to 224, so all 8 ticks of the cut update;
+///   - efforts: string and board efforts at random samples (effort_events), seeded;
+///   - nonfinite: the same, and a NaN effort on one string's hammer port at 3/4 of the run (quick
+///     3,600, TSan 192, full 18,000): every value of the cluster is NaN from then on (the layout's
+///     per-segment path for a non-finite effort; Level 0 compares a NaN as a NaN).
+template <class T>
+class TypicalScene final : public Scene<T> {
+ public:
+  static std::unique_ptr<Scene<T>> build(TypicalVariant v, const char* name, Length length,
+                                         std::uint64_t seed) {
+    auto s = std::unique_ptr<TypicalScene>(new TypicalScene());
+    s->name_ = name;
+    s->ds_ = std::make_unique<DampedStrings<T>>(
+        piano_strings(true), kRows, true, 0.0,
+        v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source);
+    DampedStrings<T>& ds = *s->ds_;
+    if (!ds.ok || !ds.cluster.prepared()) return nullptr;
+    s->length_ = length;
+    s->samples_ = length == Length::quick ? 4800 : length == Length::tsan ? 256 : 24000;
+    std::vector<Event>& ev = s->events_;
+    if (v == TypicalVariant::pedal) {
+      if (length == Length::tsan) {
+        ev.push_back(Event{0, EventKind::pedal, 0, 0, 0.5});
+        ev.push_back(Event{32, EventKind::pedal, 0, 0, 0.0});
+        for (int j = 0; j < 6; ++j) ev.push_back(Event{64 + 32 * j, EventKind::pedal, 0, 0, (j + 1) / 6.0});
+      } else {
+        for (std::int64_t t0 = 0; t0 < s->samples_; t0 += 2400) {
+          for (int j = 0; j < 4; ++j)
+            ev.push_back(Event{t0 + 32 * j, EventKind::pedal, 0, 0, 0.75 - 0.25 * j});
+          for (int j = 0; j < 16; ++j)
+            ev.push_back(Event{t0 + 960 + 32 * j, EventKind::pedal, 0, 0, (j + 1) / 16.0});
+        }
+      }
+    } else if (v == TypicalVariant::efforts || v == TypicalVariant::nonfinite) {
+      Draw d(seed);
+      const auto damped = [&ds](int str) { return ds.placed[static_cast<std::size_t>(str)].dk.has_damper; };
+      const int n = static_cast<int>(ds.strings.size());
+      effort_events(ev, d, 0, s->samples_, n, kRows, damped);
+      if (v == TypicalVariant::nonfinite)
+        ev.push_back(Event{s->samples_ * 3 / 4, EventKind::string_effort, static_cast<int>(d.below(n)), 0,
+                           std::numeric_limits<double>::quiet_NaN()});
+      sort_events(ev);
+    }
+    Parts<T>& p = s->parts_;
+    p.clusters = {&ds.cluster};
+    p.banks = {&ds.board};
+    for (const auto& str : ds.strings) p.strings.push_back(str.get());
+    p.dampers = {DamperPart<T>{&ds.drv, static_cast<int>(ds.strings.size())}};
+    return s;
+  }
+
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
+  bool apply(const Event& e) noexcept override {
+    DampedStrings<T>& ds = *ds_;
+    switch (e.kind) {
+      case EventKind::pedal:
+        for (int note = 21; note <= 108; ++note)
+          if (default_piano_damper(note).has_damper && !held_key(note))
+            (void)ds.drv.set_engagement(note - 21, e.value);
+        return true;
+      case EventKind::bank_effort:
+        if (e.a != 0 || e.b < 0 || e.b >= kRows) return false;
+        ds.cluster.external_bank_effort(e.a, e.b, e.value);
+        return true;
+      case EventKind::string_effort:
+        if (e.a < 0 || e.a >= static_cast<int>(ds.strings.size()) || e.b < 0 ||
+            e.b >= ds.strings[static_cast<std::size_t>(e.a)]->interior_ports())
+          return false;
+        ds.cluster.external_string_effort(e.a, e.b, e.value);
+        return true;
+      default:
+        return false;
+    }
+  }
+  void step(bool audit) noexcept override {
+    if (audit)
+      ds_->cluster.template step<true>();
+    else
+      ds_->cluster.template step<false>();
+  }
+
+  /// The scene's cluster and its strings' specs (the library's own tests).
+  [[nodiscard]] const DampedStrings<T>& strings() const noexcept { return *ds_; }
+
+ private:
+  static constexpr int kRows = 32;
+  TypicalScene() = default;
+
+  const char* name_ = "";
+  std::unique_ptr<DampedStrings<T>> ds_;
+};
+
+// ---- 3: wired and its row-ordered variant ----------------------------------------------------------
+
+/// bench_core's wired scene (BM_PianoScaleTwoAxisWired/230/48/1, PianoScaleWired): 230 synthetic
+/// strings x 2 polarizations at a 48-mode cap (14,093 modes with the board's 227) on the board
+/// stand-in's two-axis bridge with its 32 high-band elements, the 32-line FDN tail and the two mics,
+/// every string's first mode at velocity 1e-3. A sample: the cluster's step, the elements' drive
+/// into the FDN, its step, the mics' radiation. Quick 4,800, TSan 256, full 24,000; no events.
+/// wired_rows: the same strings sorted by host row (the vertical rows', then the horizontal ones').
+template <class T>
+class WiredScene final : public Scene<T> {
+ public:
+  static std::unique_ptr<Scene<T>> build(bool by_row, const char* name, Length length,
+                                         std::uint64_t /*seed*/) {
+    auto s = std::unique_ptr<WiredScene>(new WiredScene());
+    s->name_ = name;
+    s->w_ = std::make_unique<PianoScaleWired<T>>(230, 48, true,
+                                                 by_row ? StringOrder::by_row : StringOrder::source);
+    PianoScaleWired<T>& w = *s->w_;
+    if (!w.ok || !w.tail.ready() || w.br.mics() < 1) return nullptr;
+    s->length_ = length;
+    s->samples_ = length == Length::quick ? 4800 : length == Length::tsan ? 256 : 24000;
+    Parts<T>& p = s->parts_;
+    p.clusters = {&w.cluster};
+    for (const auto& str : w.strings) p.strings.push_back(str.get());
+    p.bridges = {&w.br};
+    p.tails = {&w.tail};
+    p.double_outputs = {std::span<const double>(s->mics_, static_cast<std::size_t>(w.br.mics()))};
+    return s;
+  }
+
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
+  bool apply(const Event& /*e*/) noexcept override { return false; }
+  void step(bool audit) noexcept override {
+    PianoScaleWired<T>& w = *w_;
+    if (audit) {
+      w.cluster.template step<true>();
+      w.br.drive_fdn(w.tail);
+      w.tail.template step<true>();
+    } else {
+      w.cluster.template step<false>();
+      w.br.drive_fdn(w.tail);
+      w.tail.template step<false>();
+    }
+    w.br.radiate(mics_);
+  }
+
+  [[nodiscard]] const PianoScaleWired<T>& wired() const noexcept { return *w_; }
+
+ private:
+  WiredScene() = default;
+
+  const char* name_ = "";
+  std::unique_ptr<PianoScaleWired<T>> w_;
+  double mics_[kMaxBoardMics] = {};
+};
+
 // ---- the library ------------------------------------------------------------------------------------
 
 /// Every scene, in a fixed order (the digests' and the driver's).
@@ -313,6 +556,29 @@ template <class T>
        [](Length l, std::uint64_t) { return DampedKeyScene<T>::build(89, 2, "damped_key_89_k2", l); }},
       {"damped_key_89_k4",
        [](Length l, std::uint64_t) { return DampedKeyScene<T>::build(89, 4, "damped_key_89_k4", l); }},
+      {"typical",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::plain, "typical", l, s);
+       }},
+      {"typical_rows",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::rows, "typical_rows", l, s);
+       }},
+      {"typical_pedal",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::pedal, "typical_pedal", l, s);
+       }},
+      {"typical_efforts",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::efforts, "typical_efforts", l, s);
+       }},
+      {"typical_nonfinite",
+       [](Length l, std::uint64_t s) {
+         return TypicalScene<T>::build(TypicalVariant::nonfinite, "typical_nonfinite", l, s);
+       }},
+      {"wired", [](Length l, std::uint64_t s) { return WiredScene<T>::build(false, "wired", l, s); }},
+      {"wired_rows",
+       [](Length l, std::uint64_t s) { return WiredScene<T>::build(true, "wired_rows", l, s); }},
   };
   return entries;
 }

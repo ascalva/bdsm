@@ -1,0 +1,321 @@
+// T21's scene library, its own test (ADR-0003 7.3 and 7.4; the P3 plan, P3.1): every scene builds
+// at every length in double and in float, its schedules sorted and inside the run; each TSan cut
+// holds every event kind of its scene's other lengths, and, run serially, every phenomenon its quick
+// run has (contacts, sub-stepped runs, several groups in one host step, re-solves, catches, host
+// updates, parametric work, restrikes, non-finite values), every event taken and no hammer thrown
+// again before its catch; and the scenes' own facts: the pedal's host updates, the NaN run, the
+// row-ordered strings.
+//
+// PM_T21_SCENE=<name> runs the scene-wise cases for that scene alone (localizing). Each run prints
+// its census, one line per scene and length (the test log is the record).
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/rt/denormal.hpp"
+
+#include "t21/census.hpp"
+#include "t21/scenes.hpp"
+
+namespace {
+
+using pm::t21::Census;
+using pm::t21::EventKind;
+using pm::t21::Length;
+
+/// Under a sanitizer the library runs the TSan cuts and the quick lengths only.
+constexpr bool kSanitized =
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+    true;
+#else
+    false;
+#endif
+#else
+    false;
+#endif
+
+/// The scene PM_T21_SCENE names, or every scene (an empty name).
+std::string only_scene() {
+  const char* s = std::getenv("PM_T21_SCENE");
+  return s != nullptr ? std::string(s) : std::string();
+}
+
+template <class T>
+const pm::t21::SceneEntry<T>* entry(std::string_view name) {
+  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+    if (name == e.name) return &e;
+  return nullptr;
+}
+
+std::string kind_names(std::uint32_t kinds) {
+  std::string s;
+  for (int k = 0; k < pm::t21::kEventKinds; ++k)
+    if ((kinds >> k) & 1U)
+      s += std::string(s.empty() ? "" : ",") + pm::t21::event_name(static_cast<EventKind>(k));
+  return s.empty() ? "-" : s;
+}
+
+std::string phenomenon_names(std::uint32_t bits) {
+  std::string s;
+  for (int k = 0; k < pm::t21::kPhenomena; ++k)
+    if ((bits >> k) & 1U) s += std::string(s.empty() ? "" : ",") + pm::t21::phenomenon_name(k);
+  return s.empty() ? "-" : s;
+}
+
+template <class T>
+void print_census(const char* tn, const char* name, Length l, const Census<T>& c) {
+  std::printf(
+      "[t21] %s %-18s %-5s samples %6lld events %5lld refused %lld contact_samples %5lld max_live %3d a6 "
+      "%5lld "
+      "several %4lld resolves %4lld host_updates %4lld parametric %3lld catches %3lld restrikes %3lld (in "
+      "flight "
+      "%lld) nonfinite %5lld: %s\n",
+      tn, name, pm::t21::length_name(l), static_cast<long long>(c.samples),
+      static_cast<long long>(c.applied.total()), static_cast<long long>(c.refused),
+      static_cast<long long>(c.contact_samples), c.max_live, static_cast<long long>(c.a6_samples),
+      static_cast<long long>(c.a6_several_samples), static_cast<long long>(c.resolve_samples),
+      static_cast<long long>(c.host_updates), static_cast<long long>(c.parametric_updates),
+      static_cast<long long>(c.catches), static_cast<long long>(c.restrikes),
+      static_cast<long long>(c.restrikes_in_flight), static_cast<long long>(c.nonfinite_samples),
+      phenomenon_names(c.phenomena()).c_str());
+}
+
+template <class T>
+void library_builds(const char* tn) {
+  std::set<std::string> names;
+  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+    INFO(tn << " " << e.name);
+    CHECK(names.insert(e.name).second);
+    std::int64_t tsan_samples = 0;
+    for (const Length l : {Length::tsan, Length::quick, Length::full}) {
+      INFO(pm::t21::length_name(l));
+      const std::unique_ptr<pm::t21::Scene<T>> s = e.build(l, 1);
+      REQUIRE(s != nullptr);
+      CHECK(std::strcmp(s->name(), e.name) == 0);
+      CHECK(s->length() == l);
+      CHECK(s->samples() > 0);
+      if (l == Length::tsan) tsan_samples = s->samples();
+      if (l != Length::tsan) CHECK(s->samples() > tsan_samples);
+      const std::span<const pm::t21::Event> ev = s->events();
+      bool sorted = true;
+      bool inside = true;
+      for (std::size_t i = 0; i < ev.size(); ++i) {
+        sorted = sorted && (i == 0 || ev[i - 1].sample <= ev[i].sample);
+        inside = inside && ev[i].sample >= 0 && ev[i].sample < s->samples();
+      }
+      CHECK(sorted);
+      CHECK(inside);
+    }
+  }
+}
+
+template <class T>
+void cut_kinds(const char* tn) {
+  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+    std::uint32_t kinds[3] = {};
+    int i = 0;
+    for (const Length l : {Length::tsan, Length::quick, Length::full}) {
+      const std::unique_ptr<pm::t21::Scene<T>> s = e.build(l, 1);
+      REQUIRE(s != nullptr);
+      kinds[i++] = pm::t21::count_events(s->events()).kinds();
+    }
+    INFO(tn << " " << e.name << ": the TSan cut's kinds " << kind_names(kinds[0]) << ", quick's "
+            << kind_names(kinds[1]) << ", full's " << kind_names(kinds[2]));
+    CHECK((kinds[1] & ~kinds[0]) == 0);
+    CHECK((kinds[2] & ~kinds[0]) == 0);
+  }
+}
+
+/// The TSan cut and the quick run of every scene (or PM_T21_SCENE's), serially: every event taken,
+/// and the cut has every phenomenon the quick run has.
+template <class T>
+void cut_phenomena(const char* tn) {
+  const std::string only = only_scene();
+  for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>()) {
+    if (!only.empty() && only != e.name) continue;
+    const std::unique_ptr<pm::t21::Scene<T>> cut = e.build(Length::tsan, 1);
+    REQUIRE(cut != nullptr);
+    const Census<T> a = pm::t21::run_census(*cut);
+    print_census(tn, e.name, Length::tsan, a);
+    if (kSanitized) {  // the TSan cut alone: every event taken, no hammer thrown in flight
+      CHECK(a.refused == 0);
+      CHECK(a.restrikes_in_flight == 0);
+      continue;
+    }
+    const std::unique_ptr<pm::t21::Scene<T>> quick = e.build(Length::quick, 1);
+    REQUIRE(quick != nullptr);
+    const Census<T> b = pm::t21::run_census(*quick);
+    print_census(tn, e.name, Length::quick, b);
+    INFO(tn << " " << e.name << ": the TSan cut's phenomena " << phenomenon_names(a.phenomena())
+            << ", quick's " << phenomenon_names(b.phenomena()));
+    CHECK(a.refused == 0);
+    CHECK(b.refused == 0);
+    CHECK(a.restrikes_in_flight == 0);
+    CHECK(b.restrikes_in_flight == 0);
+    CHECK(a.applied.total() == static_cast<std::int64_t>(cut->events().size()));
+    CHECK(b.applied.total() == static_cast<std::int64_t>(quick->events().size()));
+    CHECK((b.phenomena() & ~a.phenomena()) == 0);
+  }
+}
+
+/// Builds scene `name` at length l (seed 1); null if it is not in the library.
+template <class T>
+std::unique_ptr<pm::t21::Scene<T>> make(std::string_view name, Length l) {
+  const pm::t21::SceneEntry<T>* e = entry<T>(name);
+  return e != nullptr ? e->build(l, 1) : nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("T21 library: every scene builds at every length, its schedules sorted and inside the run",
+          "[t21][library]") {
+  library_builds<double>("double");
+  library_builds<float>("float");
+}
+
+TEST_CASE("T21 library: each TSan cut holds every event kind of its scene", "[t21][library]") {
+  cut_kinds<double>("double");
+}
+
+TEST_CASE("T21 library: each TSan cut has every phenomenon of its quick run, every event taken (double)",
+          "[t21][library][census]") {
+  cut_phenomena<double>("double");
+}
+
+TEST_CASE("T21 library: each TSan cut has every phenomenon of its quick run, every event taken (float)",
+          "[t21][library][census]") {
+  cut_phenomena<float>("float");
+}
+
+TEST_CASE("T21 library: EventCounts counts a schedule's events by kind over a range of samples",
+          "[t21][library]") {
+  const pm::t21::Event ev[] = {{0, EventKind::strike, 0, 0, 1.0},
+                               {5, EventKind::damper, 0, 0, 0.5},
+                               {5, EventKind::strike, 1, 0, 1.0},
+                               {9, EventKind::retune, 2, 0, 1.01},
+                               {12, EventKind::pedal, 0, 0, 0.0}};
+  const pm::t21::EventCounts all = pm::t21::count_events(ev);
+  CHECK(all.total() == 5);
+  CHECK(all.of(EventKind::strike) == 2);
+  CHECK(all.kinds() == (pm::t21::kind_bit(EventKind::strike) | pm::t21::kind_bit(EventKind::damper) |
+                        pm::t21::kind_bit(EventKind::retune) | pm::t21::kind_bit(EventKind::pedal)));
+  const pm::t21::EventCounts mid = pm::t21::count_events(ev, 5, 12);  // [5, 12)
+  CHECK(mid.total() == 3);
+  CHECK(mid.of(EventKind::pedal) == 0);
+  CHECK(mid.of(EventKind::strike) == 1);
+  CHECK(pm::t21::count_events(ev, 13, 20).total() == 0);
+}
+
+TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows at every ramp tick",
+          "[t21][typical]") {
+  // Every pedal event lands on a tick; the step at that tick commits the 308 strings of the keys not
+  // held, on the 26 rows that carry damped strings, with no parametric work (a damper's change).
+  for (const Length l : {Length::tsan, Length::quick}) {
+    const auto s = make<double>("typical_pedal", l);
+    REQUIRE(s != nullptr);
+    const pm::Cluster<double>& c = *s->parts().clusters.front();
+    const std::span<const pm::t21::Event> ev = s->events();
+    std::size_t next = 0;
+    int updates = 0;
+    for (std::int64_t k = 0; k < s->samples(); ++k) {
+      bool pedal = false;
+      for (; next < ev.size() && ev[next].sample == k; ++next) {
+        REQUIRE(s->apply(ev[next]));
+        pedal = pedal || ev[next].kind == EventKind::pedal;
+      }
+      if (pedal) REQUIRE(k % pm::kControlPeriod == 0);
+      s->step(true);
+      if (pedal) {
+        const pm::HostUpdateReport& r = c.last_host_update();
+        INFO(pm::t21::length_name(l) << " sample " << k);
+        CHECK(r.sample == k);
+        CHECK(r.strings == 308);
+        CHECK(r.rows == 26);
+        CHECK(r.parametric_work == 0.0);
+        ++updates;
+      }
+    }
+    CHECK(updates == static_cast<int>(pm::t21::count_events(ev).of(EventKind::pedal)));
+    CHECK(updates == (l == Length::tsan ? 8 : 40));
+  }
+}
+
+TEST_CASE("T21 library: typical_nonfinite is NaN from its non-finite effort on, finite before",
+          "[t21][typical]") {
+  for (const Length l : {Length::tsan, Length::quick}) {
+    const auto s = make<double>("typical_nonfinite", l);
+    REQUIRE(s != nullptr);
+    std::int64_t nan_at = -1;
+    for (const pm::t21::Event& e : s->events())
+      if (!std::isfinite(e.value)) {
+        CHECK(nan_at < 0);
+        nan_at = e.sample;
+      }
+    REQUIRE(nan_at == s->samples() * 3 / 4);
+    const Census<double> c = pm::t21::run_census(*s);
+    CHECK(c.nonfinite_samples == s->samples() - nan_at);
+    // typical_efforts is the same run with every effort finite
+    const auto f = make<double>("typical_efforts", l);
+    REQUIRE(f != nullptr);
+    CHECK(pm::t21::run_census(*f).nonfinite_samples == 0);
+  }
+}
+
+TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered by host row", "[t21][rows]") {
+  // typical's source order puts the damped strings first (two layout runs), wired's goes string by
+  // string; the _rows variants sort them by host row at build time, the order A5's builder emits.
+  struct Pair {
+    const char* source;
+    const char* rows;
+    int source_runs;
+    int rows_runs;
+  };
+  for (const Pair& pr : {Pair{"typical", "typical_rows", 2, 4}, Pair{"wired", "wired_rows", 1, 1}}) {
+    const auto a = make<double>(pr.source, Length::tsan);
+    const auto b = make<double>(pr.rows, Length::tsan);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    const pm::Cluster<double>& ca = *a->parts().clusters.front();
+    const pm::Cluster<double>& cb = *b->parts().clusters.front();
+    REQUIRE(a->parts().strings.size() == b->parts().strings.size());
+    using Key = std::pair<int, std::pair<int, double>>;  // (row, (modes, Z))
+    std::vector<Key> ka;
+    std::vector<Key> kb;
+    bool sorted_a = true;
+    bool sorted_b = true;
+    for (std::size_t s = 0; s < a->parts().strings.size(); ++s) {
+      const int i = static_cast<int>(s);
+      ka.push_back(
+          {ca.string_host_row(i), {a->parts().strings[s]->bank().modes(), a->parts().strings[s]->Z()}});
+      kb.push_back(
+          {cb.string_host_row(i), {b->parts().strings[s]->bank().modes(), b->parts().strings[s]->Z()}});
+      if (s > 0) {
+        sorted_a = sorted_a && ka[s - 1].first <= ka[s].first;
+        sorted_b = sorted_b && kb[s - 1].first <= kb[s].first;
+      }
+    }
+    INFO(pr.source << " / " << pr.rows);
+    CHECK(!sorted_a);
+    CHECK(sorted_b);
+    std::sort(ka.begin(), ka.end());
+    std::sort(kb.begin(), kb.end());
+    CHECK(ka == kb);
+    CHECK(ca.string_runs() == pr.source_runs);
+    CHECK(cb.string_runs() == pr.rows_runs);
+  }
+}
