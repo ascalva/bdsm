@@ -12,6 +12,8 @@
 // - R9: workers run the caller's floating-point control and restore their own.
 // - Rebinding while a worker is still inside fn (an executor whose quiesce did not wait) is refused
 //   in debug builds.
+// - Participant 0 comes back for every sub-block unit it passed over, while workers drive and leave
+//   (a policy that passes over claims and leaves at random).
 // - The misuse fuzz: random begin_block, end_block and run with caps and lengths in and out of range,
 //   preference maps valid and broken, strikes between jobs, rebinding and a re-init with a null hook;
 //   each refusal as documented and leaving the state as it was, every job that runs its serial
@@ -735,4 +737,90 @@ TEST_CASE("misuse fuzz with threads: refusals as documented, otherwise the seria
       fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps);
     }
   }
+}
+
+namespace {
+
+// A policy that passes over claim attempts (skip) and, on a worker holding nothing, leaves the job,
+// at random: wait_ctx is an array of states, one per participant, each used by its participant
+// alone (no synchronization: SpinWait's edges only).
+struct Fickle {
+  struct alignas(pm::rt::kSharingGranule) State {
+    std::uint64_t rng = 1;
+    std::uint64_t skips = 0, leaves = 0;
+  };
+  static constexpr bool kSerial = false;
+  static constexpr bool kRealtime = false;
+  explicit Fickle(void* wait_ctx) noexcept : states_(static_cast<State*>(wait_ctx)) {}
+  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
+    if (states_ == nullptr) return pm::rt::ClaimAdvice::claim;
+    State& s = states_[at.participant];
+    s.rng = s.rng * 6364136223846793005ULL + 1442695040888963407ULL;  // an LCG: its top bits
+    const unsigned r = static_cast<unsigned>(s.rng >> 58U);           // 0 .. 63
+    if (at.participant != 0 && !at.holding && r < 16) {
+      ++s.leaves;
+      return pm::rt::ClaimAdvice::leave;
+    }
+    if (r >= 32) {
+      ++s.skips;
+      return pm::rt::ClaimAdvice::skip;
+    }
+    return pm::rt::ClaimAdvice::claim;
+  }
+  void unit_boundary(const pm::rt::SwitchPoint& /*at*/) noexcept {}
+  template <class Done>
+  void wait_for(const pm::rt::SwitchPoint& /*at*/, Done&& done, pm::rt::Progress& /*progress*/) noexcept {
+    while (!done()) pm::rt::cpu_relax();
+  }
+  void signal(pm::rt::Progress& /*progress*/) noexcept {}
+  void relax() noexcept { pm::rt::cpu_relax(); }
+
+ private:
+  State* states_;
+};
+static_assert(pm::rt::WaitPolicy<Fickle>);
+
+}  // namespace
+
+TEST_CASE("participant 0 comes back for every sub-block unit it passed over, while workers drive and leave",
+          "[protocol][claim][tsan]") {
+  // Participant 0 passes over a trailing unit, then runs another trailing unit that waits on a worker's
+  // driver; the drivers and trailing units it runs use the phase loops' own flag, which must not end its
+  // round over the sub-block units early. Workers leave at random, so the unit passed over is often
+  // left to it. Before the fix the job hung within about 50 jobs here (ctest's TIMEOUT).
+  std::array<Fickle::State, 4> states{};
+  for (std::size_t p = 0; p < states.size(); ++p) states[p].rng = 0x9E3779B97F4A7C15ULL * (p + 1);
+  const Shape shape{3, true, true, 4};
+  SpinHarness pool({3, 0, states.data()});
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<Fickle>(pool) == Status::ok);
+  Twin twin(shape);
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+  const int jobs = env_int("PM_PROTOCOL_JOBS", 300);
+#else
+  const int jobs = env_int("PM_PROTOCOL_JOBS", 3000);
+#endif
+#else
+  const int jobs = env_int("PM_PROTOCOL_JOBS", 3000);
+#endif
+  std::mt19937 rng(19);
+  for (int k = 0; k < jobs; ++k) {
+    const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
+    REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), 4) == Status::ok);
+    REQUIRE(job.run(n, 4) == Status::ok);
+    pool.end_block();
+    twin.run(n);
+    REQUIRE(job.digest() == twin.job.digest());
+  }
+  pool.quiesce();
+  std::uint64_t skips = 0, leaves = 0;
+  for (const Fickle::State& s : states) {
+    skips += s.skips;
+    leaves += s.leaves;
+  }
+  WARN("over " << jobs << " jobs: claim attempts passed over " << skips << ", workers that left " << leaves);
+  CHECK(skips > 0);
+  CHECK(leaves > 0);
 }

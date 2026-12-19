@@ -661,8 +661,11 @@ class JobPlan::Participant {
     if (!plan_.clusters_.empty()) drive(0);
     const Ticket t = subblock_ticket(g_);
     const auto count = static_cast<std::uint32_t>(plan_.subblocks_.size());
+    // A unit passed over brings participant 0 back for another round. The flag is this loop's own:
+    // the drivers and trailing units it runs in the round use skipped_ for their phases.
+    bool passed_over = false;
     do {
-      skipped_ = false;
+      passed_over = false;
       for (int pass = 0; pass < 2; ++pass) {
         for (std::uint32_t j = 0; j < count; ++j) {
           const SubBlock& sb = plan_.subblocks_[j];
@@ -672,12 +675,12 @@ class JobPlan::Participant {
           // R8b: a trailing unit only once its driver is claimed (a driver the policy made it skip
           // above may still be unclaimed).
           if (sb.kind == SubBlockKind::trailing && !driver_claimed(sb.cluster)) {
-            skipped_ = true;
+            passed_over = true;
             continue;
           }
           if (wait_.before_claim(site(Switch::claim_subblock, cluster_of(sb), static_cast<std::int32_t>(j),
                                       -1, t)) == ClaimAdvice::skip) {
-            skipped_ = true;  // participant 0 never leaves a job: it comes back for the unit
+            passed_over = true;  // participant 0 never leaves a job: it comes back for the unit
             continue;
           }
           if (!try_claim(w, t)) continue;
@@ -685,7 +688,7 @@ class JobPlan::Participant {
           run_subblock(j, t);
         }
       }
-    } while (skipped_);
+    } while (passed_over);
     const std::uint32_t target = plan_.inputs_->subblock_base + count;
     wait_.wait_for(
         site(Switch::wait_subblock, -1, -1, -1, t), [&] { return subblock_sum() == target; },
@@ -699,8 +702,12 @@ class JobPlan::Participant {
   // claims nothing (R4, R5).
   void worker() noexcept PM_NONBLOCKING {
     for (;;) {
+      // The words' sum before anything is decided from them, the holds' end included: a change
+      // after it ends the wait below, and refresh_holds sees every capture the sum saw (the same
+      // words, read again). Taken after refresh_holds, a capture that ends a hold could land between
+      // the two: the hold kept, the sum already final, and the wait would never end.
+      const Ticket seen = state_sum();
       refresh_holds();
-      const Ticket seen = state_sum();  // before the scan: a change after it ends the wait below
       bool ran = false;
       skipped_ = false;
       for (std::uint32_t c = 0; c < plan_.clusters_.size() && !left_; ++c) {
