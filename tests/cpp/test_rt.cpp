@@ -1,10 +1,15 @@
 // Real-time building blocks: arena, SPSC queue, floating-point control and denormal guard, SIMD
 // helpers.
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <span>
 #include <type_traits>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -83,6 +88,198 @@ TEST_CASE("arena refuses a request whose byte count overflows", "[rt]") {
   REQUIRE_FALSE(arena.failed());
   REQUIRE(arena.alloc<char>(1).empty());
   REQUIRE(arena.failed());
+}
+
+namespace {
+
+// A type aligned to the sharing granule, as a claim word or a participant's count is.
+struct alignas(pm::rt::kSharingGranule) Granule {
+  std::uint64_t word;
+  friend bool operator==(const Granule&, const Granule&) = default;
+};
+
+// An arena on memory the test owns (Arena's protected constructor), which aligns its start to
+// kAlign only: here at 64 mod 128, unlike StaticArena's and HeapArena's storage.
+class BufferArena final : public pm::Arena {
+ public:
+  BufferArena(void* p, std::size_t bytes) noexcept : pm::Arena(p, bytes) {}
+};
+
+bool aligned_to(const void* p, std::size_t a) { return reinterpret_cast<std::uintptr_t>(p) % a == 0; }
+
+// Six blocks, granule-aligned ones among 64-byte ones: the first two Granule blocks follow an
+// odd number of 64-byte units (their first object needs 64 bytes of padding), the third an even
+// number (it needs none, and the 64 bytes it counts lie after its objects).
+struct Carving {
+  static constexpr std::size_t required_bytes() noexcept {
+    using A = pm::Arena;
+    return A::bytes_for<char>(1) + A::bytes_for<Granule>(3) + A::bytes_for<double>(8) +
+           A::bytes_for<Granule>(1) + A::bytes_for<float>(17) + A::bytes_for<Granule>(2);
+  }
+
+  bool ok = false;                  // every block carved
+  const std::byte* base = nullptr;  // the first block's first byte: the arena's start
+  std::array<std::size_t, 6> at{};  // each block's offset from it
+
+  // Carves the six blocks from a fresh arena, checking after each what alloc promises: the
+  // block aligned (to kAlign, a Granule block to its granule), zeroed, and inside the bytes it
+  // consumed, which are exactly bytes_for. Stops at the first refusal, which consumes nothing.
+  explicit Carving(pm::Arena& a) {
+    REQUIRE(a.used() == 0);
+    ok = take<char>(a, 1, 0) && take<Granule>(a, 3, 1) && take<double>(a, 8, 2) && take<Granule>(a, 1, 3) &&
+         take<float>(a, 17, 4) && take<Granule>(a, 2, 5);
+  }
+
+ private:
+  template <class T>
+  bool take(pm::Arena& a, std::size_t n, std::size_t i) {
+    const std::size_t before = a.used();
+    const std::span<T> s = a.alloc<T>(n);
+    if (s.empty()) {
+      CHECK(a.used() == before);
+      return false;
+    }
+    const auto* first = reinterpret_cast<const std::byte*>(s.data());
+    if (i == 0) base = first;
+    at[i] = static_cast<std::size_t>(first - base);
+    CHECK(a.used() == before + pm::Arena::bytes_for<T>(n));
+    CHECK(aligned_to(first, alignof(T) > pm::Arena::kAlign ? alignof(T) : pm::Arena::kAlign));
+    CHECK(at[i] >= before);
+    CHECK(at[i] + n * sizeof(T) <= a.used());
+    for (const T& x : s) CHECK(x == T{});
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("the arena keeps its 64-byte alignment and gives a granule-aligned type granules of its own",
+          "[rt][arena]") {
+  using A = pm::Arena;
+  STATIC_REQUIRE(A::kAlign == 64);
+  STATIC_REQUIRE(A::kAlign == pm::kCacheLine);
+  STATIC_REQUIRE(pm::rt::kSharingGranule == 128);
+  STATIC_REQUIRE(A::kMaxAlign == pm::rt::kSharingGranule);
+  STATIC_REQUIRE(sizeof(Granule) == 128);
+  STATIC_REQUIRE(alignof(Granule) == 128);
+  // A type aligned to at most kAlign counts as before: n sizeof(T) rounded up to 64.
+  STATIC_REQUIRE(A::bytes_for<double>(0) == 0);
+  STATIC_REQUIRE(A::bytes_for<double>(1) == 64);
+  STATIC_REQUIRE(A::bytes_for<double>(8) == 64);
+  STATIC_REQUIRE(A::bytes_for<double>(9) == 128);
+  STATIC_REQUIRE(A::bytes_for<char>(65) == 128);
+  // A granule-aligned type counts the 64 bytes its first object can need, and nothing for none.
+  STATIC_REQUIRE(A::bytes_for<Granule>(0) == 0);
+  STATIC_REQUIRE(A::bytes_for<Granule>(1) == 192);
+  STATIC_REQUIRE(A::bytes_for<Granule>(3) == 448);
+  STATIC_REQUIRE(alignof(pm::StaticArena<1024>) == 128);
+  STATIC_REQUIRE(Carving::required_bytes() == 64 + 448 + 64 + 192 + 128 + 320);
+}
+
+TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding depends on the blocks before it",
+          "[rt][arena]") {
+  constexpr std::size_t kNeed = Carving::required_bytes();
+  // The offsets on 128-aligned storage: the first two Granule blocks are padded by 64 bytes, the
+  // third is not (its 64 counted bytes follow it).
+  constexpr std::array<std::size_t, 6> kAt{0, 128, 512, 640, 768, 896};
+
+  for (const std::size_t bytes : {kNeed, std::size_t{4096}, std::size_t{100000}, std::size_t{1} << 20}) {
+    INFO("HeapArena of " << bytes << " bytes");
+    pm::HeapArena heap(bytes);
+    REQUIRE(heap.capacity() == bytes / pm::Arena::kAlign * pm::Arena::kAlign);
+    const Carving c(heap);
+    REQUIRE(c.ok);
+    CHECK(aligned_to(c.base, 128));
+    CHECK(c.at == kAt);
+    CHECK(heap.used() == kNeed);
+  }
+  {
+    // 64 HeapArenas alive at once, 64 bytes to 4 KB. macOS's allocator put each of 6,000 blocks
+    // asked at 64 bytes (256 B to 4 MB) on 128 bytes as well, so there this holds either way; an
+    // allocator that puts a block asked at 64 bytes at 64 mod 128 now and then fails it unless
+    // HeapArena asks for 128.
+    std::vector<std::unique_ptr<pm::HeapArena>> heaps;
+    for (std::size_t i = 1; i <= 64; ++i) {
+      heaps.push_back(std::make_unique<pm::HeapArena>(64 * i));
+      const std::span<char> first = heaps.back()->alloc<char>(1);
+      REQUIRE(first.size() == 1);
+      CHECK(aligned_to(first.data(), 128));
+    }
+  }
+  {
+    pm::StaticArena<kNeed> fixed;
+    REQUIRE(fixed.capacity() == kNeed);
+    const Carving c(fixed);
+    REQUIRE(c.ok);
+    CHECK(aligned_to(c.base, 128));
+    CHECK(c.at == kAt);
+    CHECK(fixed.used() == kNeed);
+  }
+  {
+    // Storage at 64 mod 128 (an arena on the caller's memory): every Granule block is still on
+    // its own granules and the same bytes are consumed, but the padding goes elsewhere: before
+    // the third block rather than the first two.
+    alignas(128) std::byte memory[kNeed + 128];
+    BufferArena buffer(memory + 64, kNeed);
+    REQUIRE(buffer.capacity() == kNeed);
+    const Carving c(buffer);
+    REQUIRE(c.ok);
+    CHECK_FALSE(aligned_to(c.base, 128));
+    CHECK(c.at == std::array<std::size_t, 6>{0, 64, 512, 576, 768, 960});
+    CHECK(buffer.used() == kNeed);
+  }
+}
+
+TEST_CASE("a required_bytes summed from bytes_for is exact with granule-aligned blocks", "[rt][arena]") {
+  constexpr std::size_t kNeed = Carving::required_bytes();
+  pm::HeapArena exact(kNeed);
+  const Carving fits(exact);
+  CHECK(fits.ok);
+  CHECK(exact.used() == kNeed);
+  CHECK(exact.used() == exact.capacity());
+  CHECK_FALSE(exact.failed());
+  // One byte less is one kAlign unit less: the last block, two Granules at an offset that needs
+  // no padding, is refused although its objects would fit, since it consumes its bytes_for.
+  pm::HeapArena short_by_one(kNeed - 1);
+  REQUIRE(short_by_one.capacity() == kNeed - 64);
+  const Carving refused(short_by_one);
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.at[4] == 768);
+  CHECK(short_by_one.failed());
+  CHECK(short_by_one.used() == kNeed - pm::Arena::bytes_for<Granule>(2));
+}
+
+TEST_CASE("the arena refuses a granule-aligned request that does not fit, or whose byte count overflows",
+          "[rt][arena]") {
+  {
+    pm::HeapArena a(128);  // the object fits, its counted padding does not
+    CHECK(a.alloc<Granule>(1).empty());
+    CHECK(a.failed());
+    CHECK(a.used() == 0);
+  }
+  {
+    pm::HeapArena a(192);
+    const std::span<Granule> g = a.alloc<Granule>(1);
+    REQUIRE(g.size() == 1);
+    CHECK(aligned_to(g.data(), 128));
+    CHECK(a.used() == 192);
+    CHECK(a.alloc<char>(1).empty());  // nothing left
+    CHECK(a.failed());
+  }
+  {
+    pm::HeapArena a(4096);
+    CHECK(a.alloc<Granule>(32).empty());  // 4096 bytes of objects, 4160 counted
+    CHECK(a.used() == 0);
+    a.reset();
+    CHECK(a.alloc<Granule>(31).size() == 31);  // 3968 + 64
+    CHECK(a.used() == 4032);
+    a.reset();
+    // n sizeof(Granule) wraps to 128 bytes: refused, nothing consumed.
+    const std::size_t wraps = std::numeric_limits<std::size_t>::max() / sizeof(Granule) + 2;
+    CHECK(a.alloc<Granule>(wraps).empty());
+    CHECK(a.failed());
+    CHECK(a.used() == 0);
+  }
 }
 
 TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {

@@ -50,6 +50,17 @@ constexpr const char* to_string(Status s) noexcept {
 
 }  // namespace pm
 
+namespace pm::rt {
+
+/// The memory that words written by different participants must not share: Apple silicon's
+/// cache line. A claim word, a count or a participant's block is alone in its granules; kCacheLine
+/// stays the arena's alignment, and the arena gives a type aligned to this granule granules of its
+/// own (ADR-0003 5.2). One atomic update took 7.6-11.8 ns with another thread's word in its
+/// 128-byte line and 2.0 ns on lines of its own (ADR-0003 3.7).
+inline constexpr std::size_t kSharingGranule = 128;
+
+}  // namespace pm::rt
+
 // [[clang::nonblocking]] marks audio-path functions for clang's function-effect
 // analysis (-Wfunction-effects, which pm_warnings enables where the compiler has it) and
 // RealtimeSanitizer (the rtsan preset). It is a no-op on compilers without it.
