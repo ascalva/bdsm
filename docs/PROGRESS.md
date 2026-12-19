@@ -7860,6 +7860,8 @@ below.
     - **Q1:** one ADR-0003 note on the protocol, as recommended: 64-bit claim tickets, `JobCall`,
       `Executor::quiesce()`, `begin_block` with the participant count, "touches, reads
       included", and rows claimed per sample and phase under S1. It lands before P3.2's code.
+      **Landed on 2026-12-19** as ADR-0003 5.2's protocol note, which also carries Q2 and
+      follow-up A; 2.4 item 10, 5.1, 5.8, 7.2 and 9.1's P3 row point to it.
     - **Q2:** as recommended. Parking inside jobs is a named escape in the non-real-time wait
       policies only, and `ParkWait` lives in a small header-only target outside `core/`
       (`pools/`, a departure from 5.1's placement that the note records).
