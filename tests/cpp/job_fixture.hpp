@@ -480,8 +480,9 @@ class SynthJob {
   pm::Status bind(pm::rt::Executor& e) {
     return plan_.bind<Wait>(e);
   }
-  /// One job of n samples at this job's sample time (advanced when the job ran: ok).
-  pm::Status run(int n, int participants) {
+  /// One job of n samples at this job's sample time (advanced when the job ran: ok). Nonblocking, as
+  /// the plan's run is: a block function (the RealtimeSanitizer check's) calls it.
+  pm::Status run(int n, int participants) noexcept PM_NONBLOCKING {
     const pm::Status s = plan_.run(n, participants, sample_time_);
     if (s == pm::Status::ok) sample_time_ += static_cast<std::uint64_t>(n);
     return s;
