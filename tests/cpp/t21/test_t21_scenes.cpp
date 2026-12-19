@@ -5,7 +5,8 @@
 // updates, parametric work, restrikes, non-finite values), every event taken and no hammer thrown
 // again before its catch; and the scenes' own facts: the proxy's (1,702 contact samples and up to 23
 // live contacts over the review's 24,000 samples: artifacts/m3/p3/p3-1, the re-check), the pedal's
-// host updates, the NaN run, the row-ordered strings.
+// host updates, the retune's parametric work, the NaN run, the subnormals, the row-ordered strings,
+// the shared host's runs.
 //
 // PM_T21_SCENE=<name> runs the scene-wise cases for that scene alone (localizing). Each run prints
 // its census, one line per scene and length (the test log is the record).
@@ -353,4 +354,118 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
     CHECK(c.max_live == 23);
     CHECK(c.restrikes_in_flight == 0);
   }
+}
+
+TEST_CASE("T21 library: shared_keys runs several damped sub-stepped groups in one host step", "[t21][a6]") {
+  for (const Length l : {Length::tsan, Length::quick}) {
+    const auto s = make<double>("shared_keys", l);
+    REQUIRE(s != nullptr);
+    const pm::Cluster<double>& host = *s->parts().clusters.front();
+    REQUIRE(host.substep_groups() == 4);
+    for (int g = 0; g < 4; ++g) {
+      CHECK(host.substep_group(g).substeps() >= 2);
+      for (int i = 0; i < host.substep_group(g).strings(); ++i)
+        CHECK(host.substep_group(g).string(i).dport >= 0);
+    }
+    const Census<double> c = pm::t21::run_census(*s);
+    INFO(pm::t21::length_name(l));
+    CHECK(c.a6_several_samples > 0);
+    CHECK(c.catches == (l == Length::tsan ? 4 : 8));  // the first throws (and in quick the restrikes')
+    CHECK(c.restrikes == 4);
+    CHECK(c.restrikes_in_flight == 0);
+    CHECK(c.host_updates >= 10);  // the lifts at once, the engagements at ticks
+    CHECK(host.newton_failures() == 0);
+  }
+}
+
+TEST_CASE("T21 library: retune's host updates book parametric work, and the balance holds", "[t21][retune]") {
+  // Each retune commits at the next tick, an odd sample (the cluster's clock starts at 1), audited
+  // here: the update books nonzero parametric work, and E(k+1) - E(k) = ext - dissipated + W_p.
+  const auto s = make<double>("retune", Length::quick);
+  REQUIRE(s != nullptr);
+  const pm::Cluster<double>& c = *s->parts().clusters.front();
+  const std::span<const pm::t21::Event> ev = s->events();
+  std::size_t next = 0;
+  int booked = 0;
+  int staged = 0;
+  double worst = 0.0;
+  double prev_gross = 0.0;
+  for (std::int64_t k = 0; k < s->samples(); ++k) {
+    for (; next < ev.size() && ev[next].sample == k; ++next) {
+      REQUIRE(s->apply(ev[next]));
+      ++staged;
+    }
+    const double e0 = c.energy();
+    s->step(true);
+    const double e1 = c.energy();
+    const pm::ClusterAudit& au = c.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated + au.parametric_work);
+    const double den =
+        std::max({e0, e1, std::fabs(au.ext_work) + au.dissipated, au.gross_work, prev_gross, 1e-30});
+    prev_gross = au.gross_work;
+    worst = std::max(worst, std::fabs(err) / den);
+    if (au.parametric_work != 0.0) {
+      CHECK((k + 1) % pm::kControlPeriod == 0);
+      ++booked;
+    }
+  }
+  std::printf("[t21] retune: %d retunes staged, %d ticks booked parametric work, worst relative T3 %.2e\n",
+              staged, booked, worst);
+  CHECK(staged > 20);
+  CHECK(booked > 20);
+  CHECK(booked <= staged);
+  CHECK(worst < 1e-9);
+}
+
+namespace {
+
+/// Subnormal values among the positions and velocities of the scene's banks and strings.
+template <class T>
+std::int64_t subnormals(const pm::t21::Parts<T>& p) {
+  std::int64_t n = 0;
+  const auto bank = [&n](const pm::ModalBank<T>& b) {
+    for (int m = 0; m < b.modes(); ++m)
+      for (const T x : {static_cast<T>(b.position(m)), static_cast<T>(b.velocity(m))})
+        n += std::fpclassify(x) == FP_SUBNORMAL ? 1 : 0;
+  };
+  for (const pm::ModalBank<T>* b : p.banks) bank(*b);
+  for (const pm::CBString<T>* s : p.strings) bank(s->bank());
+  return n;
+}
+
+template <class T>
+void subnormal_scene(const char* tn) {
+  for (const bool ftz : {false, true}) {
+    const auto s = make<T>("subnormal", Length::quick);
+    REQUIRE(s != nullptr);
+    std::unique_ptr<pm::DenormalGuard> guard;
+    if (ftz) guard = std::make_unique<pm::DenormalGuard>();
+    std::int64_t seen = 0;
+    std::int64_t samples_with = 0;
+    const std::span<const pm::t21::Event> ev = s->events();
+    std::size_t next = 0;
+    for (std::int64_t k = 0; k < s->samples(); ++k) {
+      for (; next < ev.size() && ev[next].sample == k; ++next) REQUIRE(s->apply(ev[next]));
+      s->step(k % 2 == 1);
+      const std::int64_t n = subnormals(s->parts());
+      seen += n;
+      samples_with += n > 0 ? 1 : 0;
+    }
+    std::printf("[t21] subnormal %s %s: %lld subnormal states over %lld samples (%lld of them)\n", tn,
+                ftz ? "ftz" : "ieee", static_cast<long long>(seen), static_cast<long long>(s->samples()),
+                static_cast<long long>(samples_with));
+    INFO(tn << (ftz ? " ftz" : " ieee"));
+    if (ftz)
+      CHECK(seen == 0);
+    else
+      CHECK(samples_with > s->samples() / 2);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("T21 library: the subnormal scene's states underflow into subnormals (IEEE), none flushed (FTZ)",
+          "[t21][subnormal]") {
+  subnormal_scene<double>("double");
+  subnormal_scene<float>("float");
 }
