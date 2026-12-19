@@ -11,16 +11,21 @@
 //      wired_rows          the same strings ordered by host row;
 //   4. wired_key           BridgeKey, MIDI 60: a contact, a restrike, the FDN, the mics,
 //                          telemetry, audited samples;
+//   5. proxy_8             the review's piano proxy (proxy.hpp), hammers on the 8 held keys (23
+//      proxy_8_detuned     contacts), undetuned and detuned, the chord struck ff, catches after
+//                          every sample, string impedance changes committed at ticks;
+//   6. proxy_88_chord      the proxy with 88 hammers (234 contacts, 556 solver ports): the ff
+//      proxy_88_top        chord, and the top ten keys struck ff;
 //   7. top_chord_ff_<n>    KeyChord's top octave struck ff, n = 2, 5 and 10 (BM_TopChordFF's
 //                          chord at the selection table's K): A6 runs of several keys in one pass,
 //                          re-solves, the restrike at block 24, catches;
 //   8. damped_key_<m>_k<K> StringKey, MIDI m in {43, 60, 84, 89}, sub-stepped at K = 2 and 4,
 //                          with the table's damper: the note-on lift, a strike, the catch, a ramp
 //                          down, half pedal, a lift and restrike, the damper down;
-//   9. typical_efforts     external string and board efforts at random samples; with one NaN.
+//   9. typical_efforts     external string and board efforts at random samples; with one NaN;
 //      typical_nonfinite
-// Still to come: the proxy (8 keys, 88 hammers), several damped sub-stepped keys on one host, the
-// subnormal scene and the retune.
+//      proxy_8_efforts     the same on the proxy.
+// Still to come: several damped sub-stepped keys on one host, the subnormal scene and the retune.
 // Not here: the two-cluster scenes (3.5) and the large bank (row 12) come with P3.5's and the
 // board's units; T4's random scenes (row 13) are T4's. The seeded schedules draw from mt19937_64's
 // raw output (Draw), so a seed gives one schedule with every standard library.
@@ -54,6 +59,7 @@
 #include "pm/rt/arena.hpp"
 
 #include "t21/builders.hpp"
+#include "t21/proxy.hpp"
 #include "t21/scene.hpp"
 
 namespace pm::t21 {
@@ -530,6 +536,137 @@ class WiredScene final : public Scene<T> {
   double mics_[kMaxBoardMics] = {};
 };
 
+// ---- 5, 6, 9: the piano proxy ------------------------------------------------------------------------
+
+/// Which proxy scene.
+enum class ProxyVariant : std::uint8_t {
+  keys8,          ///< hammers on the 8 held keys, the profile study's undetuned strings
+  keys8_detuned,  ///< the same with the review's detuned strings
+  keys8_efforts,  ///< keys8_detuned with string and board efforts at random samples
+  chord88,        ///< hammers on all 88 keys (detuned), the 8 held keys struck: the ff chord
+  top88,          ///< hammers on all 88 keys (detuned), the top ten (C8 down) struck
+};
+
+/// The review's piano proxy (proxy.hpp: ProxyPiano), its struck keys thrown at velocity 127 (ff)
+/// together, the backcheck after every sample, and a string's port impedance changed by +-0.2% at
+/// random samples (mean gap 64; set_string_impedance, committed at the next tick: the review's
+/// impedance changes at ticks). The 8-key scenes: quick 4,800 samples, struck at 0 and 2,400; full
+/// 24,000, struck every 2,400 (the review's runs: 1,702 contact samples detuned, 1,648 not, at most
+/// 23 live contacts); TSan 512, struck at 0 and again at 448, after the first throw's last catch (at
+/// 360; the first at 196). The 88-hammer scenes: quick 2,400, struck at 0 and 1,200; full 24,000,
+/// every 2,400; TSan: the chord's as the 8-key ones', the top ten's 256, struck at 0 and 160 (caught
+/// at 115-118). keys8_efforts adds string and board efforts at random samples (effort_events).
+template <class T>
+class ProxyScene final : public Scene<T> {
+ public:
+  static constexpr int kTop[10] = {99, 100, 101, 102, 103, 104, 105, 106, 107, 108};
+
+  static std::unique_ptr<Scene<T>> build(ProxyVariant v, const char* name, Length length,
+                                         std::uint64_t seed) {
+    auto s = std::unique_ptr<ProxyScene>(new ProxyScene());
+    s->name_ = name;
+    const bool all = v == ProxyVariant::chord88 || v == ProxyVariant::top88;
+    s->piano_ = std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8);
+    ProxyPiano<T>& pp = *s->piano_;
+    if (!pp.ok) return nullptr;
+    s->length_ = length;
+    std::int64_t period = 2400;
+    std::int64_t restrike = 2400;
+    if (length == Length::tsan) {
+      s->samples_ = v == ProxyVariant::top88 ? 256 : 512;
+      restrike = v == ProxyVariant::top88 ? 160 : 448;
+    } else if (length == Length::quick) {
+      s->samples_ = all ? 2400 : 4800;
+      restrike = all ? 1200 : 2400;
+    } else {
+      s->samples_ = 24000;
+    }
+    std::vector<Event>& ev = s->events_;
+    const auto strike_set = [&](std::int64_t t) {
+      if (v == ProxyVariant::top88) {
+        for (const int note : kTop) ev.push_back(strike_at(t, note - 21, 127.0));
+      } else {
+        for (const int note : kHeldKeys) ev.push_back(strike_at(t, note - 21, 127.0));
+      }
+    };
+    if (length == Length::full) {
+      for (std::int64_t t = 0; t < s->samples_; t += period) strike_set(t);
+    } else {
+      strike_set(0);
+      strike_set(restrike);
+    }
+    Draw d(seed);
+    const int n = static_cast<int>(pp.strings.size());
+    for (std::int64_t t = static_cast<std::int64_t>(d.below(64)); t < s->samples_;
+         t += 16 + static_cast<std::int64_t>(d.below(97)))
+      ev.push_back(Event{t, EventKind::impedance, static_cast<int>(d.below(static_cast<std::uint64_t>(n))), 0,
+                         1.0 + 0.002 * d.sign()});
+    if (v == ProxyVariant::keys8_efforts) {
+      const auto two = [&pp](int str) {
+        return pp.strings[static_cast<std::size_t>(str)]->interior_ports() > 1;
+      };
+      effort_events(ev, d, 0, s->samples_, n, pp.br.board().ports(), two);
+    }
+    sort_events(ev);
+    Parts<T>& p = s->parts_;
+    p.clusters = {&pp.cluster};
+    for (const auto& h : pp.hammers) {
+      p.banks.push_back(h.get());
+      p.hammers.push_back(h.get());
+    }
+    for (const auto& k : pp.keys) p.key_hammers.push_back(k.hammer);
+    for (const auto& str : pp.strings) p.strings.push_back(str.get());
+    p.bridges = {&pp.br};
+    return s;
+  }
+
+  [[nodiscard]] const char* name() const noexcept override { return name_; }
+  bool apply(const Event& e) noexcept override {
+    ProxyPiano<T>& pp = *piano_;
+    switch (e.kind) {
+      case EventKind::strike: {
+        typename ProxyPiano<T>::Key* k = pp.key(e.a);
+        if (k == nullptr) return false;
+        const double speed = k->spec.speed_for_velocity(e.value);
+        if (!(speed > 0.0 && speed <= HammerSpec::kMaxSpeedMps)) return false;
+        pp.strike(*k, speed);
+        return true;
+      }
+      case EventKind::impedance:
+        if (e.a < 0 || e.a >= static_cast<int>(pp.strings.size())) return false;
+        return pp.cluster.set_string_impedance(
+                   e.a, pp.strings[static_cast<std::size_t>(e.a)]->Z() * e.value) == Status::ok;
+      case EventKind::bank_effort:
+        if (e.a != pp.board_bank || e.b < 0 || e.b >= pp.br.board().ports()) return false;
+        pp.cluster.external_bank_effort(e.a, e.b, e.value);
+        return true;
+      case EventKind::string_effort:
+        if (e.a < 0 || e.a >= static_cast<int>(pp.strings.size()) || e.b < 0 ||
+            e.b >= pp.strings[static_cast<std::size_t>(e.a)]->interior_ports())
+          return false;
+        pp.cluster.external_string_effort(e.a, e.b, e.value);
+        return true;
+      default:
+        return false;
+    }
+  }
+  void step(bool audit) noexcept override {
+    if (audit)
+      piano_->cluster.template step<true>();
+    else
+      piano_->cluster.template step<false>();
+    piano_->catch_all();
+  }
+
+  [[nodiscard]] const ProxyPiano<T>& piano() const noexcept { return *piano_; }
+
+ private:
+  ProxyScene() = default;
+
+  const char* name_ = "";
+  std::unique_ptr<ProxyPiano<T>> piano_;
+};
+
 // ---- the library ------------------------------------------------------------------------------------
 
 /// Every scene, in a fixed order (the digests' and the driver's).
@@ -579,6 +716,24 @@ template <class T>
       {"wired", [](Length l, std::uint64_t s) { return WiredScene<T>::build(false, "wired", l, s); }},
       {"wired_rows",
        [](Length l, std::uint64_t s) { return WiredScene<T>::build(true, "wired_rows", l, s); }},
+      {"proxy_8",
+       [](Length l, std::uint64_t s) { return ProxyScene<T>::build(ProxyVariant::keys8, "proxy_8", l, s); }},
+      {"proxy_8_detuned",
+       [](Length l, std::uint64_t s) {
+         return ProxyScene<T>::build(ProxyVariant::keys8_detuned, "proxy_8_detuned", l, s);
+       }},
+      {"proxy_8_efforts",
+       [](Length l, std::uint64_t s) {
+         return ProxyScene<T>::build(ProxyVariant::keys8_efforts, "proxy_8_efforts", l, s);
+       }},
+      {"proxy_88_chord",
+       [](Length l, std::uint64_t s) {
+         return ProxyScene<T>::build(ProxyVariant::chord88, "proxy_88_chord", l, s);
+       }},
+      {"proxy_88_top",
+       [](Length l, std::uint64_t s) {
+         return ProxyScene<T>::build(ProxyVariant::top88, "proxy_88_top", l, s);
+       }},
   };
   return entries;
 }

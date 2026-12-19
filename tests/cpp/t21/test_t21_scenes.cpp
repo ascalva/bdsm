@@ -3,8 +3,9 @@
 // holds every event kind of its scene's other lengths, and, run serially, every phenomenon its quick
 // run has (contacts, sub-stepped runs, several groups in one host step, re-solves, catches, host
 // updates, parametric work, restrikes, non-finite values), every event taken and no hammer thrown
-// again before its catch; and the scenes' own facts: the pedal's host updates, the NaN run, the
-// row-ordered strings.
+// again before its catch; and the scenes' own facts: the proxy's (1,702 contact samples and up to 23
+// live contacts over the review's 24,000 samples: artifacts/m3/p3/p3-1, the re-check), the pedal's
+// host updates, the NaN run, the row-ordered strings.
 //
 // PM_T21_SCENE=<name> runs the scene-wise cases for that scene alone (localizing). Each run prints
 // its census, one line per scene and length (the test log is the record).
@@ -317,5 +318,39 @@ TEST_CASE("T21 library: the row-ordered variants hold the same strings, ordered 
     CHECK(ka == kb);
     CHECK(ca.string_runs() == pr.source_runs);
     CHECK(cb.string_runs() == pr.rows_runs);
+  }
+}
+
+TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on today's tree", "[t21][proxy]") {
+  // ADR-0003's review (s2emu over piano_proxy.inc, 24,000 samples, the held keys struck ff every
+  // 2,400): 1,702 contact samples detuned and 1,648 undetuned, at most 23 live contacts, with 8
+  // hammers and with 88; over 4,800 samples 319 and 318. Re-checked on today's tree with that
+  // driver's own draws (artifacts/m3/p3/p3-1/b2/facts: every count and Newton iteration count the
+  // same). The library's proxy scenes strike the same and change impedances on their own schedule,
+  // which moves no contact sample (the review found the same counts at every seed); the 88-hammer
+  // chord's quick run strikes at 0 and 1,200 (335).
+  struct Fact {
+    const char* scene;
+    Length length;
+    std::int64_t contact_samples;
+  };
+  const Fact facts[] = {{"proxy_8", Length::quick, 318},         {"proxy_8_detuned", Length::quick, 319},
+                        {"proxy_8_efforts", Length::quick, 319}, {"proxy_88_chord", Length::quick, 335},
+                        {"proxy_8", Length::full, 1648},         {"proxy_8_detuned", Length::full, 1702},
+                        {"proxy_88_chord", Length::full, 1702}};
+  const char* size = std::getenv("PM_T21_SIZE");
+  const bool all = size != nullptr && std::string_view(size) == "full";
+  for (const Fact& f : facts) {
+    // The full runs: the 8-key ones but under a sanitizer; the 88-hammer one (11 s) with PM_T21_SIZE=full.
+    if (f.length == Length::full && (kSanitized || (!all && std::strcmp(f.scene, "proxy_88_chord") == 0)))
+      continue;
+    const auto s = make<double>(f.scene, f.length);
+    REQUIRE(s != nullptr);
+    const Census<double> c = pm::t21::run_census(*s);
+    print_census("double", f.scene, f.length, c);
+    INFO(f.scene << " " << pm::t21::length_name(f.length));
+    CHECK(c.contact_samples == f.contact_samples);
+    CHECK(c.max_live == 23);
+    CHECK(c.restrikes_in_flight == 0);
   }
 }
