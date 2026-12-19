@@ -8,8 +8,9 @@
 // host updates, the retune's parametric work, the NaN run, the subnormals, the row-ordered strings,
 // the shared host's runs.
 //
-// PM_T21_SCENE=<name> runs the scene-wise cases for that scene alone (localizing). Each run prints
-// its census, one line per scene and length (the test log is the record).
+// PM_T21_SCENE=<name> runs the census cases for that scene alone (localizing); PM_T21_SIZE=full adds
+// the 88-hammer proxy's full run to the facts. Each run prints its census, one line per scene and
+// length (the test log is the record).
 
 #include <bit>
 #include <cmath>
@@ -37,7 +38,8 @@ using pm::t21::Census;
 using pm::t21::EventKind;
 using pm::t21::Length;
 
-/// Under a sanitizer the library runs the TSan cuts and the quick lengths only.
+/// Under a sanitizer (the CI asan job: Debug, about 20 times slower) the library's cases run the
+/// TSan cuts, and of the long runs one quick run alone.
 constexpr bool kSanitized =
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
     true;
@@ -50,6 +52,12 @@ constexpr bool kSanitized =
 #else
     false;
 #endif
+
+/// The lengths a scene's own case runs: the TSan cut, and the quick run but under a sanitizer.
+std::vector<Length> cut_and_quick() {
+  if (kSanitized) return {Length::tsan};
+  return {Length::tsan, Length::quick};
+}
 
 /// The scene PM_T21_SCENE names, or every scene (an empty name).
 std::string only_scene() {
@@ -227,7 +235,7 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
           "[t21][typical]") {
   // Every pedal event lands on a tick; the step at that tick commits the 308 strings of the keys not
   // held, on the 26 rows that carry damped strings, with no parametric work (a damper's change).
-  for (const Length l : {Length::tsan, Length::quick}) {
+  for (const Length l : cut_and_quick()) {
     const auto s = make<double>("typical_pedal", l);
     REQUIRE(s != nullptr);
     const pm::Cluster<double>& c = *s->parts().clusters.front();
@@ -259,7 +267,7 @@ TEST_CASE("T21 library: typical_pedal commits a host update on the damped rows a
 
 TEST_CASE("T21 library: typical_nonfinite is NaN from its non-finite effort on, finite before",
           "[t21][typical]") {
-  for (const Length l : {Length::tsan, Length::quick}) {
+  for (const Length l : cut_and_quick()) {
     const auto s = make<double>("typical_nonfinite", l);
     REQUIRE(s != nullptr);
     std::int64_t nan_at = -1;
@@ -342,9 +350,10 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
   const char* size = std::getenv("PM_T21_SIZE");
   const bool all = size != nullptr && std::string_view(size) == "full";
   for (const Fact& f : facts) {
-    // The full runs: the 8-key ones but under a sanitizer; the 88-hammer one (11 s) with PM_T21_SIZE=full.
-    if (f.length == Length::full && (kSanitized || (!all && std::strcmp(f.scene, "proxy_88_chord") == 0)))
-      continue;
+    // The full runs: the 8-key ones, the 88-hammer one (11 s) with PM_T21_SIZE=full. Under a
+    // sanitizer one quick run alone.
+    if (kSanitized && (f.length == Length::full || std::strcmp(f.scene, "proxy_8_detuned") != 0)) continue;
+    if (f.length == Length::full && !all && std::strcmp(f.scene, "proxy_88_chord") == 0) continue;
     const auto s = make<double>(f.scene, f.length);
     REQUIRE(s != nullptr);
     const Census<double> c = pm::t21::run_census(*s);
@@ -357,7 +366,7 @@ TEST_CASE("T21 library: the proxy's facts (contact samples, live contacts) on to
 }
 
 TEST_CASE("T21 library: shared_keys runs several damped sub-stepped groups in one host step", "[t21][a6]") {
-  for (const Length l : {Length::tsan, Length::quick}) {
+  for (const Length l : cut_and_quick()) {
     const auto s = make<double>("shared_keys", l);
     REQUIRE(s != nullptr);
     const pm::Cluster<double>& host = *s->parts().clusters.front();
