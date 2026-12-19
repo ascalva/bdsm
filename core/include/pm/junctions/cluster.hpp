@@ -205,6 +205,11 @@ inline int lcp_least_index(int n, const double* M, const double* reg, const doub
   }
 }
 
+/// Tests' access to a cluster's per-sample quantities and to the states behind an assembly's
+/// outputs (defined by tests only: P3's check records them bit for bit, tests/cpp/t21; ADR-0003
+/// 7.3). Cluster, TwoAxisBridge, KeyChord, BridgeKey and StringKey befriend it.
+struct ClusterTestAccess;
+
 template <class T>
 class Cluster {
  public:
@@ -1159,6 +1164,8 @@ class Cluster {
   }
 
  private:
+  friend struct ClusterTestAccess;
+
   // A sum of arena byte counts that stops (ok false) once a count, a product of counts, a
   // byte count or the sum would pass max.
   struct ByteSum {
