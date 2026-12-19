@@ -77,7 +77,8 @@ ADR-0003's wording on 2026-12-14. P5b's follow-up (`m3/p5-idle`, its entry below
 idle path on layout strings back below P5a's time at Level 0, with explicit kernels; its
 verification's round 1 found no defect in the code: back for review. P3 has begun on `m3/p3`
 (question 29): P3.1, the check's harness (Leg B's tools, T21's scene library of 27 scenes, the
-records and the lockstep driver), is done (its entry below); P3.2 follows, and their PR comes
+records and the lockstep driver), is done (its entry below); P3.2, the executor and the job
+protocol on synthetic jobs, is built (its entry below) and waits for its one check; their PR comes
 after it. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
@@ -542,6 +543,219 @@ c5b41b1 changes tests only.
   only if it shows the same `Cluster<T>` objects, or if `RecordPlan` becomes generic over the
   cluster type.
 - Renders: none (P3.1 adds no sound).
+
+### P3.2: the executor and the job protocol, on synthetic jobs (ADR-0003 5.1-5.4, 5.7, 5.8; P3's plan) — on `m3/p3`, waiting for its check
+
+On `m3/p3` after P3.1, built by five builders in turn (the plan, `artifacts/m3/p3/P3-plan.md`, its
+P3.2; question 29 and follow-ups A-C decided it). The API tier: validation written with the code, a
+fuzz test, and one check, with TSan and the mutants, whose findings are fixed in one batch; no
+adversarial loop, since no physics runs on the protocol yet (P3.3-P3.5's rounds exercise it under
+physics). The commits:
+- b5df28c: ADR-0003 5.2's protocol note (question 1, follow-up A, question 2's placement of
+  `ParkWait`), docs only;
+- 8478d7b: `read_fp_control()` and `write_fp_control()` lifted out of `DenormalGuard`;
+- 5c83335: the arena's 128-byte path and `kSharingGranule`;
+- 486b79b: the executor interface, `JobSlots`, the claim tickets and the wait policies;
+- 5ceede4: the job plan (drivers, phases, sub-block and trailing units, the three scopes);
+- 55f1638: two hangs in the job plan, fixed (found by the test pool);
+- 7117a62: `ParkWait`, in `pools/`;
+- 9bfb30c: the test pool, the hooked spin policy and the synthetic job's threaded checks;
+- 25a2b28: the real-time checks (the probe and RealtimeSanitizer);
+- 7eafc38: the protocol mutants as checked patches, M6a in the tsan label as an expected failure;
+- 9fb2b76: the M7's job smoke and its symbol check;
+- 86f601c: CI and `scripts/ci_local.sh`.
+
+Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-2/`
+(gitignored): each builder's `notes-agent<n>.md`, `logs/`, Leg B's runs (`legb-fp/`, `legb-arena/`,
+`legb-fix/`), the arena's A/B (`ab-arena/`) and `mutants.md`. Three commits change existing lines of
+core code: 8478d7b, an extraction; 5c83335, which moves memory; and 55f1638, job code no core source
+calls. Each ran Leg B against its parent: 0 digests differ (55f1638's one status difference, a flake
+of a coverage check, is in the table below). Today's `step()` and everything it calls are unchanged.
+
+**What:**
+- *The interface* (`core/include/pm/rt/executor.hpp`, the note's names where it has them):
+  `JobKind`, `JobCall` (context, the policy's state, generation, `fp_control`, participant, cap,
+  kind), `JobFn` (nonblocking), `Job`; `Executor` (`max_participants`, `begin_block(block_id, P)`,
+  `end_block`, `run(job, P)`, `quiesce`; a protected non-virtual destructor). `BlockGate` holds the
+  refusals every executor makes. `SerialExecutor`: P = 1, `fn` on the caller, no atomic. `JobSlots`:
+  the descriptor's two slots and their sequence lock (a release fence and relaxed stores, then the
+  generation released; an acquire load, relaxed loads, an acquire fence, the generation re-checked),
+  the one implementation every pool shares.
+- *The words and policies* (`sync.hpp`): 64-bit tickets, generation(44) | instance(14) | kind(6),
+  kind 62 the sub-block scope and 63 `end`; `TicketWord` and `CountWord`, one per 128-byte granule;
+  `try_claim` succeeds only over an older ticket; `advance`, the owner's release store; `Progress`
+  (the parking policies' word and sleeper count); the switch points (`Switch`, `SwitchPoint`,
+  `ClaimAdvice`); the `WaitPolicy` concept; `SpinWait` and `SerialSync`.
+- *The job plan* (`job.hpp`): `JobPlan::init(arena, spec)` checks the spec (R8c's claim order among
+  its refusals) and carves exactly `required_bytes`; `bind<Wait>`, `set_preference` (LPT maps,
+  relaxed atomics), `run(samples, P, sample_time)`, `last_fault`. Drivers are step functions; the
+  main cluster's is participant 0's, the others are claimable sub-block units; three claim scopes
+  (phase instance, sample, sub-block); release, captured and per-(cluster, participant) count words;
+  trailing units; the end-of-job rule; R9's `fp_control` on workers. Each rule R1-R12 is named where
+  the code keeps it.
+- *`ParkWait`* (`pools/include/pm/pools/park_wait.hpp`, the header-only target `pm::pools`): spins,
+  then parks on the progress word under the sleeper count, both relaxed, the lost wake ruled out by
+  seq_cst fences; its park and wake are its two named escapes; `kRealtime` false.
+- *The test pool* (`tests/cpp/test_pool.hpp`): `TestPool<Wait>`, workers parked on a 32-bit block
+  word between blocks, woken by `begin_block` (nonblocking, the pool's one escape, with the fence
+  pairing), one probe region per block; `quiesce`; the seeded controls (skip, late, serialized,
+  caller first, delays, stops, shuffles, the straggler); per-participant counts and records; the
+  watchdog; `HookedSpinWait` and `HookedParkWait`.
+- *Departures from the plan's interface*, for code review: `begin_block` and `run` return `Status`
+  (the sketch has `void`); `max_participants` is nonblocking (`run` calls it); the policies gain
+  `unit_boundary`, `SwitchPoint` and `ClaimAdvice`; drivers are step functions (P3.3 must write the
+  cluster's step this way); sub-block units have an optional `mix`; a driver step that breaks the
+  plan's bounds is reported by `last_fault()` and runs that phase alone; `bind` and `init` quiesce
+  the executor themselves, and debug builds then refuse a rebinding while a worker is inside `fn`.
+
+**Level 0** (no physics runs on the protocol yet: synthetic jobs whose units compute in floating
+point with fixed folds, three per-sample clusters, one driven by participant 0 and two by claimed
+drivers, each with a trailing unit, a plain sub-block unit, a pass count the data decide and all
+three scopes, each job against its serial twin, `SerialSync` on a `SerialExecutor`, as `run()`
+returns):
+
+| Check | Result |
+| --- | --- |
+| Leg B, 8478d7b against b5df28c (the `fp_control` lift, 20 min) | tests: 505 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes. Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ. `DenormalGuard`'s machine code is identical at -O2 and -O3 (Apple clang 21 arm64 and x86_64, LLVM 23, GCC 16) |
+| Leg B, 5c83335 against 8478d7b (the arena's 128-byte path) | tests: 507 in common, 0 differ in double and float; scenes 108 runs, 14,675,589,760 values, 0 differ; renders 17, 0 differ |
+| Leg B, 55f1638 against 5ceede4 (the two hangs) | tests: 529 in common in double, 0 differ; in float 0 digests differ, one status: R9's coverage check under Leg B's parallel load (`digests.py` ignores `RUN_SERIAL`), a flake reproduced on the base (8 of 40 runs under 8 copies) and on the work build (12 of 40), made robust in 9bfb30c; the work tree's float tests re-run: 0 differ. Scenes 108, renders 17: 0 differ |
+| The synthetic job, `SpinWait` in the test pool (dev) | the twin's bits at P = 1-8, 400 jobs per P, every worker claiming units: workers ran 13-53% of units at P = 2-8 |
+| The same under TSan, P = 1-8 (`ci_local.sh tsan`) | 0 reports; workers ran 24-36% of units at P = 2-8 |
+| `ParkWait` in the test pool | the twin's bits at every P (plain), at P = 2 and 4 under TSan, 0 reports; with delays, about 93,000-96,000 parks inside jobs. No lost wake above the cores (P = 13 and 26, the seeded controls): 40,462 parks, 43 straggler holds |
+| The elastic controls and the straggler (the hooked spin policy, P = 2-8, three serializations) | the twin's bits, no deadlock: 116 straggler holds and 0 straggler units, 262 stops, 142,377 claims passed over, 422 jobs skipped, 1,435 late entries, 78 jobs retired by quiesce |
+| The straggler at every job and worker (`straggle = 1.0`, P = 2-4; test_mutants `[M6]`) | participant 0 runs each job alone; the stragglers start no unit; the twin's bits |
+| The claim order (R8-R8c) | at P = 1 (`SerialExecutor`, and the pool with `SerialSync` and `SpinWait`), with every worker dropped, serialized and caller first: no hang, every trailing unit its twin's; the builder refuses a trailing unit before its driver |
+| R9, `fp_control` (the caller under `DenormalGuard`, units in the subnormal range) | 0 jobs differ; with the copy defeated, 299 of 300 differ |
+| `JobSlots` | the positive control: 1,000 reads held between their field loads over two publishes, each torn, each rejected (the build without the re-check accepts all 1,000); 400,000 publishes at full rate against 3 readers (40,000 under TSan), no torn tuple accepted, 0 TSan reports |
+
+**The real-time checks** (25a2b28; `test_pool.cpp`, every build):
+- *The probe* from block one, at P = 2 and min(4, the cores) (2 and 4 here, 2 and 3 on macos-arm64's
+  3 vCPUs): a first instance and a fresh one, each a new probe, pool and job built off the
+  participants' threads, 48 blocks of 3 jobs with every block at P. `SpinWait` in jobs, parking
+  between blocks. Participant 0, a probe thread, opens each block, then a macOS window and its
+  region around the block's jobs. Per thread: no allocation, free or page fault in a region (the
+  fresh instance for faults; on Linux no system call, per thread, in both). Per block id: at most
+  one wake on the audio thread and one park per worker, outside regions. The macOS windows open
+  after `begin_block`'s wake, once every worker has joined the block, and close before `end_block`;
+  P1.1a's rule judges a window's call or fault only if it recurs in its block in up to three fresh
+  instances.
+  - Here (dev, macOS): every worker in every block's region (48 of 48), 0 allocations and frees, 0
+    wakes or parks in regions or over one per block, the twin's bits; the fresh instances' windows 0
+    system calls and 0 faults; the first instance's 0-2 faults in block 0 at P = 2 (the job code's
+    first execution: reported, not judged). Participant 0 woke the parked workers in 1-6 of 48
+    blocks at P = 2 and 22-28 at P = 4. 20 runs, and 40 more under 8 copies at once: 0 failures.
+  - The windows open only once every worker has joined the block: a test's wait, outside the windows
+    and regions. Without it, the first run here (load 6.6) failed: a worker woken late after block 0
+    parked in block 1's window, in each of three fresh instances, so the recurrence rule judged it.
+    A worker in a block parks only after `end_block`, so no worker parks in a window.
+  - The same in rtsan, tsan, asan and gcc16 builds (the counts each build measures).
+- *RealtimeSanitizer at P = 1, 2 and 4 with `SpinWait`*: the job runs from one nonblocking block
+  function (`begin_block`, the block's jobs, `end_block`), as the plugin's will; RealtimeSanitizer
+  checks all it calls and every job function a worker runs. 120 blocks per P (rtsan build, LLVM 23):
+  0 reports, the twin's bits; workers ran 46,280 of 117,218 units at P = 2 and 76,163 of 127,419 at
+  P = 4. `rtsan_pool_canary` (in rtsan builds) passes only if a worker's allocation inside a job
+  function is reported: it is.
+
+**The protocol mutants** (7eafc38; each a checked patch, `scripts/mutants/`; the table in
+`artifacts/m3/p3/p3-2/mutants.md`, from `scripts/mutants/run.sh`). Every mutant is caught, in each
+build it runs in, under `SpinWait`, the hooked spin policy or `SerialSync`, never `ParkWait`:
+
+| Mutant | Form | Caught (build) |
+| --- | --- | --- |
+| M5 | a count stored relaxed | TSan, 550 reports (tsan; a plain build gives identical bits) |
+| M6a | a claim without its generation: `try_claim` takes any other ticket, a newer job's too | the watchdog (dev: a stale count past its target); TSan, 5 reports, and the straggler's unit (tsan) |
+| M6b | `JobSlots`' re-check removed | torn tuples accepted: all 1,000 held reads, and 8, 1 and 2 by the stress test's readers (dev) |
+| M7 | counts shared across clusters | the watchdog (dev and tsan) |
+| M8 | a sub-block claim per sample of the main cluster | the watchdog (dev and tsan) |
+| M9 | `run()` returning before the sub-block units finish | Leg A (dev); TSan, 12 reports, and Leg A (tsan) |
+| M14 | a barrier that counts participants (the job ends once each of the cap's workers has left `fn`) | the watchdog, every worker dropped (dev) |
+| M22a | a trailing unit claimable before its driver (R8b removed, R8c unchecked, plan order) | Leg A under `SerialSync` at P = 1; the watchdog under `SpinWait`, every worker dropped (dev) |
+| M22b | a driver that claims another cluster's trailing unit while it waits | the watchdog, the drivers steered onto two workers at P = 3 (dev) |
+
+The real headers' checks pass in both builds (the controls). M6a runs in the tsan label as an
+expected failure (`mutant_M6a_straggler`, WILL_FAIL, its watchdog at 5 s): it fails on every run.
+
+**The M7** (9fb2b76): `tests/embedded/firmware_job.cpp` runs a synthetic job (two per-sample
+clusters, one driven by a claimed driver, a trailing unit, a plain unit, the three scopes and a
+data-dependent pass count) through `SerialExecutor` with `SerialSync` on a static arena.
+`check_symbols.cmake` runs after each firmware link (the toolchain's nm): no pthread, `std::thread`,
+atomic-wait or 64-bit atomic library symbol. No arm-none-eabi-gcc here: CI's embedded-m7 job is its
+first compile (and `ci_local.sh embedded` says SKIP without it). Locally:
+- the host builds the same file with `PM_EMBEDDED` for it alone (`embedded_job_host`, every build)
+  and runs it: 256 jobs, each the bits of its units run directly in `SerialSync`'s order;
+- its symbols pass the M7's check (33 in dev, 32 with GCC 16); `test_pool`'s binary, which uses
+  threads and atomic waits, fails it;
+- its LLVM IR (`-DPM_EMBEDDED=1 -O2`): 0 64-bit atomic operations, 3 32-bit (the preference maps),
+  no fence.
+
+**Tests** at 86f601c:
+- ctest (dev) 552/552 in 76 s, 0 warnings (507 in 64 s at P3.2's start); pytest 582 passed, 2
+  skipped (561 before: `test_mutants.py`, 21 cases, checks every mutant's patch against the tree).
+- New: `test_rt` 6 cases (`[fp]` 2, `[arena]` 4); `test_executor` 7; `test_protocol` 12 (the
+  rebinding case runs in Debug only); `test_park_wait` 2; `test_pool` 9, and the RealtimeSanitizer
+  canary in rtsan builds; `test_mutants` 6; `mutant_M6a_straggler` (WILL_FAIL); `embedded_job_host`
+  and `embedded_job_host_symbols`. Every threaded case is in the tsan label, `RUN_SERIAL`, with a
+  `TIMEOUT`.
+- `scripts/ci_local.sh gcc asan rtsan tsan float release`, one job at a time (47 min, all PASS): gcc
+  (g++-16, -Werror) 552/552 in 84 s; asan (Debug ASan+UBSan) 549/549 in 1,282 s, 0 reports; rtsan
+  (LLVM 23, -Werror) 551/551 in 178 s (the Debug-only case skipped); tsan (LLVM 23, -Werror, P =
+  1-8) 36/36 in 556 s (two skipped by design), 0 reports; float 550/550 in 75 s; release (-Werror)
+  552/552 in 80 s. `ci_local.sh embedded`: SKIP (no arm-none-eabi-gcc).
+- clang-format (the pinned wheel) and ruff clean; clang-tidy found nothing new in the new core
+  headers (builders 3 and 4).
+
+**Benchmarks:** the arena's 128-byte path (5c83335) moves every cluster's memory, so it was measured
+before and after (report-only, the machine not quiet): 8 interleaved rounds, 23 benchmarks × 3
+repetitions × 0.5 s, load 3.15-5.47. Minima x0.994-1.007 (geomean 1.000), medians x0.989-1.008
+(geomean 0.999); for example `BM_DamperTypical/0` 32.556 → 32.520 us (minimum), `TopChordFF/10/1`
+3,892 → 3,887 us, `PianoScaleCluster/230/48` 21.918 → 21.967 us. The two binaries' machine code
+differs only in 114 `mov w1, #64` → `#128` (the alignment `HeapArena` gives operator new and
+delete), and macOS's allocator already put every block asked at 64 bytes on 128 (0 of 6,000 moved),
+so on this Mac it is a null result. The whole suite once per binary against `bench/baseline.json`:
+215 compared, median +0.9% for both, none above +15%. No other commit changes the step's code.
+
+**Open questions and what to watch:**
+- *The interface's departures* (above, "What"), for code review, the names too.
+- *55f1638's fixes to job code* want review. Its second (a worker's sum of the protocol's words
+  taken before `refresh_holds`) has no deterministic test: no switch point falls between the two
+  statements. Its evidence is the debugger's state of the hang, the argument, and the Debug ASan
+  reruns (1 hang in 20 with the first fix only, 0 in 40 with both). Nobody has re-run 55f1638's Leg
+  B end to end after its float status difference (above).
+- *Leg B runs tests in parallel* (`digests.py` ignores `RUN_SERIAL`), so a threaded check of the
+  form "the workers did something" must run more jobs until it holds, as the test pool's checks and
+  test_protocol's two do; a new one must too.
+- *The real-time check's windows open once every worker has joined the block* (a test's wait,
+  outside windows and regions), not right after `begin_block`'s wake as the plan has it: a worker
+  woken late parks after the block before inside the next block's window, which counts the task's
+  calls (above).
+- *Linux runs the real-time check's per-thread counts for the first time in CI*: system calls (the
+  seccomp supervisor) and page faults in the workers' regions. The test pool's spin cap reads
+  `steady_clock` every 1,024 spins in a region; that is the vDSO's on Linux, no system call, unless
+  a runner's clock source has none.
+- *The mutants' forms* where the plan's words needed a choice (M6a, M6b, M14, M22a's order, M22b's
+  steering): `mutants.md`. M5 is caught only under TSan (a plain build gives identical bits); M7 and
+  M8 hang before TSan reports anything. M6a's expected failure costs 5 s of every ctest run outside
+  TSan (a hang that its watchdog ends); under TSan it fails in about a second.
+- *The M7*: no local arm-none-eabi-gcc, so CI's embedded-m7 job is the first compile of the job
+  headers, of `StaticArena`'s 128-byte storage and of the nm check (`ci_local.sh embedded` reports
+  SKIP here). If newlib's libstdc++ brings a pthread or atomic symbol into an ELF, the check names
+  it and fails the build.
+- *Not run here:* CI's Linux jobs (libstdc++'s atomic wait, which TSan instruments, under ParkWait's
+  TSan runs; the probe's seccomp supervisor; the x86-64 branch of the `fp_control` test), the
+  linux-gcc job's g++-14 (GCC 16 here: `-Wnull-dereference`'s reports differ between versions),
+  clang 18's TSan and clang 20's RealtimeSanitizer, and the 3-vCPU macOS runner (`SpinWait` at P <=
+  3).
+- *On this Mac the arena's heap alignment moves nothing* (the allocator already gives 128): its A/B
+  is a null result here, and its mutant (a heap block asked at 64) survives here; the 64-arena check
+  catches it only on an allocator that does not over-align (glibc), not run here.
+- *ADR-0003 7.4's "Elastic participation" row* still says a late worker "joins at the next sample
+  barrier", item 4's rule, which 5.2's note keeps for S2 only; under S1's per-phase claims a late
+  worker can join at a phase. The tests assert identical results, not where a late worker joins.
+  Left for you. 5.8 and 7.2 still say RealtimeSanitizer runs "with a parking pool", read as parking
+  between blocks, as here.
+- *The test budget:* dev ctest went from 507 tests in 64 s at the start of P3.2 to 552 in 76-81 s
+  (`test_pool` about 8 s of it, serially, and M6a's 5 s).
+- Renders: none (P3.2 adds no sound).
 
 ### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as 38ca162 (PR #7)
 
@@ -7913,6 +8127,14 @@ below.
       recorded only the hammers' and some boards' modes every sample, so a change confined to
       another bank's modes could pass; fixed in c5b41b1 (every mode every sample). P3.2 waits for
       Q1's ADR-0003 note.
+    - **P3.2 built on 2026-12-19** on `m3/p3` (its entry under M3, above; b5df28c, the note, to
+      86f601c): the executor, `JobSlots`, the tickets and the job plan in the core; `ParkWait` in
+      `pools/`; the test pool. The synthetic job keeps its serial twin's bits at P = 1-8 under
+      `SpinWait` (TSan too), `ParkWait` and `SerialSync`; the three commits that change core lines
+      give 0 digest differences in Leg B; the real-time checks and RealtimeSanitizer find nothing;
+      every protocol mutant is caught (M6a also in CI's tsan label, as an expected failure); the M7's
+      job smoke and nm check wait for CI's embedded-m7 job, the first M7 compile. Next: P3.2's one
+      check, with its findings fixed in one batch, then the PR of P3.1-P3.2.
 
 ---
 
