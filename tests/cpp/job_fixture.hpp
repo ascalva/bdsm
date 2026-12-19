@@ -1,0 +1,511 @@
+#pragma once
+// Test fixtures for the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; the P3 plan, P3.2):
+// - SpinHarness: a minimal threaded Executor, the caller and N workers that spin between jobs on
+//   JobSlots (no parking, no blocks of their own), for the API tier's tests. The full test pool
+//   (parking between blocks, the probe, the seeded controls) is TestPool's.
+// - SynthJob: a synthetic job of one to three per-sample clusters, computing in floating point with
+//   fixed folds, so the protocol must keep the serial order's bits at every participant count:
+//   cluster 0 driven by participant 0, clusters 1 and 2 by claimed drivers; per cluster a row table
+//   (phase scope), a data-dependent pass count (phase scope) and a sample-scope table opened and
+//   continued every sample; a trailing unit per cluster and a plain sub-block unit (a voice).
+// - HoldWait: SpinWait plus a hold at a worker's first claim attempt, for the rebinding test.
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include "pm/config.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/job.hpp"
+#include "pm/rt/sync.hpp"
+
+namespace pmtest::job {
+
+// ---- SpinHarness ---------------------------------------------------------------------------------
+
+/// The caller and `workers` threads. Each worker spins on the job slots and calls fn for every job
+/// whose cap includes it (it may miss jobs published while it was busy: an absent participant). It
+/// records its floating-point control before and after each fn (R9's restore).
+class SpinHarness final : public pm::rt::Executor {
+ public:
+  struct Options {
+    int workers = 1;
+    std::uint64_t last_generation = 0;  ///< JobSlots' start (tests of the generation limit)
+    void* wait_ctx = nullptr;           ///< passed to every participant's policy
+  };
+
+  explicit SpinHarness(const Options& o)
+      : workers_(o.workers), wait_ctx_(o.wait_ctx), slots_(o.last_generation), done_(new Done[o.workers]) {
+    for (int w = 0; w < workers_; ++w) {
+      done_[w].generation.store(o.last_generation, std::memory_order_relaxed);
+      done_[w].fp_restored.store(true, std::memory_order_relaxed);
+    }
+    threads_.reserve(static_cast<std::size_t>(workers_));
+    for (int w = 0; w < workers_; ++w) threads_.emplace_back([this, w] { loop(w + 1); });
+  }
+  ~SpinHarness() {
+    stop_.store(true, std::memory_order_release);
+    for (std::thread& t : threads_) t.join();
+  }
+  SpinHarness(const SpinHarness&) = delete;
+  SpinHarness& operator=(const SpinHarness&) = delete;
+
+  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return workers_ + 1; }
+  [[nodiscard]] pm::Status begin_block(std::uint64_t /*block_id*/,
+                                       int participants) noexcept PM_NONBLOCKING override {
+    return gate_.begin(participants, workers_ + 1);
+  }
+  void end_block() noexcept PM_NONBLOCKING override {
+    if (!running_) gate_.end();
+  }
+  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
+    const pm::Status s = gate_.admit(job, participants, workers_ + 1);
+    if (s != pm::Status::ok) return s;
+    if (running_) return pm::Status::not_ready;  // R12
+    const std::uint64_t g = slots_.publish(job, participants, wait_ctx_);
+    if (g == 0) return pm::Status::not_ready;  // the generations are spent
+    running_ = true;
+    job.fn(pm::rt::JobCall{job.ctx, wait_ctx_, g, job.fp_control, 0, participants, job.kind});
+    running_ = false;
+    return pm::Status::ok;
+  }
+  /// Waits until every worker has finished the latest published job (left fn, or skipped it). The
+  /// acquire loads give the caller every worker's accesses inside fn (TSan sees the edge). With
+  /// set_quiesce_waits(false) it returns at once: a pool whose quiesce does not wait.
+  void quiesce() noexcept override {
+    if (!quiesce_waits_) return;
+    const std::uint64_t target = slots_.generation();
+    for (int w = 0; w < workers_; ++w) {
+      while (done_[w].generation.load(std::memory_order_acquire) < target) pm::rt::cpu_relax();
+    }
+  }
+
+  void set_quiesce_waits(bool waits) noexcept { quiesce_waits_ = waits; }
+  /// Jobs worker w (1 .. workers) entered fn for.
+  [[nodiscard]] std::uint64_t entered(int w) const noexcept {
+    return done_[w - 1].entered.load(std::memory_order_acquire);
+  }
+  /// Whether worker w's floating-point control was its own again after each fn it ran.
+  [[nodiscard]] bool fp_restored(int w) const noexcept {
+    return done_[w - 1].fp_restored.load(std::memory_order_acquire);
+  }
+
+ private:
+  struct alignas(pm::rt::kSharingGranule) Done {
+    std::atomic<std::uint64_t> generation{0};
+    std::atomic<std::uint64_t> entered{0};
+    std::atomic<bool> fp_restored{true};
+  };
+
+  void loop(int participant) {
+    Done& me = done_[participant - 1];
+    std::uint64_t done = me.generation.load(std::memory_order_relaxed);
+    const std::uint64_t own_fp = pm::rt::read_fp_control();
+    pm::rt::PublishedJob d;
+    while (!stop_.load(std::memory_order_acquire)) {
+      if (slots_.read(d) && d.generation > done) {
+        if (participant < d.participants && d.fn != nullptr) {
+          me.entered.store(me.entered.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+          d.fn(d.call(participant));
+          if (pm::rt::read_fp_control() != own_fp) me.fp_restored.store(false, std::memory_order_relaxed);
+        }
+        done = d.generation;
+        me.generation.store(done, std::memory_order_release);
+      } else {
+        pm::rt::cpu_relax();
+      }
+    }
+  }
+
+  const int workers_;
+  void* const wait_ctx_;
+  pm::rt::JobSlots slots_;
+  pm::rt::BlockGate gate_;
+  std::unique_ptr<Done[]> done_;
+  std::vector<std::thread> threads_;
+  std::atomic<bool> stop_{false};
+  bool running_ = false;
+  bool quiesce_waits_ = true;
+};
+
+// ---- HoldWait --------------------------------------------------------------------------------------
+
+/// The hold's controls: armed, a worker's next claim attempt holds there (holding no claim) until
+/// release; held tells the test it is there.
+struct HoldControl {
+  std::atomic<bool> armed{false};
+  std::atomic<bool> held{false};
+  std::atomic<bool> release{false};
+};
+
+/// SpinWait with one hold (wait_ctx: a HoldControl, or null for none).
+struct HoldWait {
+  static constexpr bool kSerial = false;
+  static constexpr bool kRealtime = false;
+  explicit HoldWait(void* wait_ctx) noexcept : ctl_(static_cast<HoldControl*>(wait_ctx)) {}
+  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
+    if (ctl_ != nullptr && at.participant != 0 && ctl_->armed.exchange(false, std::memory_order_acq_rel)) {
+      ctl_->held.store(true, std::memory_order_release);
+      while (!ctl_->release.load(std::memory_order_acquire)) pm::rt::cpu_relax();
+    }
+    return pm::rt::ClaimAdvice::claim;
+  }
+  void unit_boundary(const pm::rt::SwitchPoint& /*at*/) noexcept {}
+  template <class Done>
+  void wait_for(const pm::rt::SwitchPoint& /*at*/, Done&& done, pm::rt::Progress& /*progress*/) noexcept {
+    while (!done()) pm::rt::cpu_relax();
+  }
+  void signal(pm::rt::Progress& /*progress*/) noexcept {}
+  void relax() noexcept { pm::rt::cpu_relax(); }
+
+ private:
+  HoldControl* ctl_;
+};
+static_assert(pm::rt::WaitPolicy<HoldWait>);
+
+// ---- The synthetic job -----------------------------------------------------------------------------
+
+/// One per-sample cluster. Its driver's step: rows (phase 0), the sample-scope table opened (phase 2)
+/// and continued (phase 3), then 1-3 passes (phase 1) as its data decide, each followed by a serial
+/// reduction, then the capture. Every unit writes only its own entries; the step folds in index
+/// order. `overrun`: the step asks for more passes than max_phases_per_sample allows (a fault).
+class SynthCluster {
+ public:
+  enum Kind : int { kRows = 0, kPass = 1, kOpen = 2, kContinue = 3 };
+  static constexpr int kPassUnits = 2;
+  static constexpr int kSampleUnits = 3;
+  static constexpr int kMaxPasses = 3;
+  static constexpr int kMaxPhases = 3 + kMaxPasses;
+  static constexpr int kRing = pm::kControlPeriod;
+
+  explicit SynthCluster(int index)
+      : index_(index),
+        rows_(4 + index),
+        x_(static_cast<std::size_t>(rows_)),
+        v_(static_cast<std::size_t>(rows_)),
+        who_(static_cast<std::size_t>(rows_ + kPassUnits + 2 * kSampleUnits), -1),
+        flushed_(who_.size(), -1),
+        opener_(kSampleUnits, -1) {
+    for (int r = 0; r < rows_; ++r) {
+      x_[static_cast<std::size_t>(r)] = 0.25 * (r + 1) + 0.125 * index;
+      v_[static_cast<std::size_t>(r)] = -0.0625 * r;
+    }
+    for (int u = 0; u < rows_; ++u)
+      row_units_.push_back({static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)});
+    for (int u = 0; u < kPassUnits; ++u)
+      pass_units_.push_back({static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)});
+    for (int u = 0; u < kSampleUnits; ++u)
+      sample_units_.push_back({static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u + 1)});
+    tables_[0] = {pm::rt::ClaimScope::phase, row_units_};
+    tables_[1] = {pm::rt::ClaimScope::phase, pass_units_};
+    tables_[2] = {pm::rt::ClaimScope::sample, sample_units_};
+    phases_[kRows] = {0, &SynthCluster::rows, this, pm::rt::PhaseRole::claims};
+    phases_[kPass] = {1, &SynthCluster::pass, this, pm::rt::PhaseRole::claims};
+    phases_[kOpen] = {2, &SynthCluster::open, this, pm::rt::PhaseRole::claims};
+    phases_[kContinue] = {2, &SynthCluster::cont, this, pm::rt::PhaseRole::continues};
+  }
+  SynthCluster(const SynthCluster&) = delete;
+  SynthCluster& operator=(const SynthCluster&) = delete;
+
+  [[nodiscard]] pm::rt::ClusterSpec spec() noexcept {
+    return {&SynthCluster::step, this, static_cast<std::uint32_t>(rows_), kMaxPhases, tables_, phases_};
+  }
+  [[nodiscard]] int index() const noexcept { return index_; }
+  [[nodiscard]] int rows() const noexcept { return rows_; }
+  /// Participant 0's first row unit waits for `gate` (the rebinding test's hold), when set.
+  void set_gate(std::atomic<bool>* gate) noexcept { gate_ = gate; }
+  void set_overrun(bool overrun) noexcept { overrun_ = overrun; }
+  /// An event between jobs (a strike): changes the state the next job starts from.
+  void strike(double amount) noexcept { x_[0] += amount; }
+  /// Continuing parts run by a participant other than the unit's opener (the sample scope broken).
+  [[nodiscard]] int scope_violations() const noexcept {
+    int v = 0;
+    for (const int n : violations_) v += n;
+    return v;
+  }
+  /// The participant that last ran unit u of the row, pass, open and continue tables, in that order.
+  [[nodiscard]] const std::vector<int>& who() const noexcept { return who_; }
+  /// For the same units: 1 if the participant flushed denormals when it ran the unit, else 0 (R9).
+  [[nodiscard]] const std::vector<int>& flushed() const noexcept { return flushed_; }
+  [[nodiscard]] double capture(int s) const noexcept { return ring_[s]; }
+  /// Coverage: samples this cluster's driver ran on a worker; sample-scope units a worker opened
+  /// (and so continued: scope_violations() counts any other).
+  [[nodiscard]] std::int64_t driven_by_workers() const noexcept { return driven_by_workers_; }
+  [[nodiscard]] std::int64_t opened_by_workers() const noexcept {
+    std::int64_t n = 0;
+    for (const std::int64_t k : opened_by_workers_) n += k;
+    return n;
+  }
+
+  /// Every double of the state, as bits (signed zeros and NaN payloads count).
+  void digest(std::vector<std::uint64_t>& out) const {
+    auto put = [&out](double d) { out.push_back(std::bit_cast<std::uint64_t>(d)); };
+    for (const double d : x_) put(d);
+    for (const double d : v_) put(d);
+    for (const double d : w_) put(d);
+    for (const double d : y_) put(d);
+    for (const double d : z_) put(d);
+    put(a_);
+    put(b_);
+    put(c_);
+    put(d_);
+    for (const double d : ring_) put(d);
+    out.push_back(static_cast<std::uint64_t>(passes_seen_));
+  }
+
+ private:
+  static double fold(const double* a, int n) noexcept {
+    double s = 0.0;
+    for (int i = 0; i < n; ++i) s += a[i];
+    return s;
+  }
+  static int step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
+    auto& c = *static_cast<SynthCluster*>(ctx);
+    double* x = c.x_.data();
+    double* v = c.v_.data();
+    switch (stage) {
+      case 0:
+        if (participant != 0) ++c.driven_by_workers_;
+        c.a_ = fold(x, c.rows_) * 1e-3 + 0.1;
+        return kRows;
+      case 1:
+        c.b_ = fold(v, c.rows_) * 0.5;
+        return kOpen;
+      case 2:
+        c.c_ = fold(c.y_.data(), kSampleUnits) * 0.25;
+        return kContinue;
+      case 3: {
+        c.d_ = fold(c.z_.data(), kSampleUnits) + fold(c.w_.data(), kPassUnits) * 0.125;
+        const auto bits = std::bit_cast<std::uint64_t>(c.d_);
+        c.passes_target_ = c.overrun_ ? kMaxPasses + 2 : 1 + static_cast<int>((bits >> 20) % kMaxPasses);
+        c.passes_done_ = 0;
+        break;
+      }
+      default:
+        c.d_ = c.d_ * 0.5 + fold(c.w_.data(), kPassUnits) * 1e-2;  // the pass's serial reduction
+        break;
+    }
+    if (c.passes_done_ < c.passes_target_) {
+      ++c.passes_done_;
+      ++c.passes_seen_;
+      return kPass;
+    }
+    c.ring_[sample] = fold(x, c.rows_) + fold(v, c.rows_) * 0.5 + fold(c.y_.data(), kSampleUnits) * 0.25 +
+                      fold(c.z_.data(), kSampleUnits) * 0.125 + fold(c.w_.data(), kPassUnits) * 0.0625;
+    return pm::rt::kSampleEnd;
+  }
+  static void rows(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+    auto& c = *static_cast<SynthCluster*>(ctx);
+    if (participant == 0 && c.gate_ != nullptr) {
+      while (!c.gate_->load(std::memory_order_acquire)) pm::rt::cpu_relax();
+    }
+    double* x = c.x_.data();
+    double* v = c.v_.data();
+    x[u] = x[u] * 0.999 + c.a_ * (u + 1) * 1e-3;
+    v[u] = v[u] * 0.5 + x[u] * c.a_;
+    c.mark(u, participant);
+  }
+  // Unit i of the row, pass, open and continue tables, in that order: who ran it, and flushing?
+  void mark(std::size_t i, int participant) noexcept {
+    who_.data()[i] = participant;
+    flushed_.data()[i] = pm::DenormalGuard::active() ? 1 : 0;
+  }
+  static void pass(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+    auto& c = *static_cast<SynthCluster*>(ctx);
+    c.w_[u] = c.w_[u] * 0.75 + c.d_ * (u + 1) * 1e-3;
+    c.mark(static_cast<std::size_t>(c.rows_) + u, participant);
+  }
+  static void open(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+    auto& c = *static_cast<SynthCluster*>(ctx);
+    c.y_[u] = c.b_ * (u + 1) + c.z_[u] * 0.25;
+    c.opener_.data()[u] = participant;
+    if (participant != 0) ++c.opened_by_workers_[u];
+    c.mark(static_cast<std::size_t>(c.rows_ + kPassUnits) + u, participant);
+  }
+  static void cont(void* ctx, std::uint32_t u, int participant) noexcept PM_NONBLOCKING {
+    auto& c = *static_cast<SynthCluster*>(ctx);
+    c.z_[u] = c.y_[u] * 0.5 + c.c_ * 1e-2 * (u + 1);
+    if (c.opener_.data()[u] != participant) ++c.violations_[u];  // per unit: its holder's alone
+    c.mark(static_cast<std::size_t>(c.rows_ + kPassUnits + kSampleUnits) + u, participant);
+  }
+
+  const int index_;
+  const int rows_;
+  std::vector<double> x_, v_;
+  std::array<double, kPassUnits> w_{};
+  std::array<double, kSampleUnits> y_{}, z_{};
+  double a_ = 0.0, b_ = 0.0, c_ = 0.0, d_ = 0.0;
+  int passes_target_ = 0, passes_done_ = 0;
+  std::int64_t passes_seen_ = 0;
+  std::array<double, kRing> ring_{};
+  std::vector<int> who_;
+  std::vector<int> flushed_;
+  std::vector<int> opener_;
+  std::array<int, kSampleUnits> violations_{};
+  std::array<std::int64_t, kSampleUnits> opened_by_workers_{};
+  std::int64_t driven_by_workers_ = 0;
+  std::atomic<bool>* gate_ = nullptr;
+  bool overrun_ = false;
+  std::vector<pm::rt::UnitSpec> row_units_, pass_units_, sample_units_;
+  pm::rt::TableSpec tables_[3];
+  pm::rt::PhaseSpec phases_[4];
+};
+
+/// The job's output, which participant 0 mixes the sub-block units' outputs into in plan order.
+struct Mix {
+  std::array<double, pm::kControlPeriod> out{};
+};
+
+/// A trailing unit: reads its cluster's captures in sample order.
+struct Trailer {
+  const SynthCluster* cluster = nullptr;
+  Mix* mixed = nullptr;
+  double state = 0.0;
+  std::array<double, pm::kControlPeriod> out{};
+  int last_participant = -1;
+  std::int64_t by_workers = 0;  ///< samples read on a worker
+  static void run(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING {
+    auto& t = *static_cast<Trailer*>(ctx);
+    t.state = t.state * 0.5 + t.cluster->capture(sample);
+    t.out[static_cast<std::size_t>(sample)] = t.state;
+    t.last_participant = participant;
+    if (participant != 0) ++t.by_workers;
+  }
+  static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+    auto& t = *static_cast<Trailer*>(ctx);
+    for (int i = 0; i < samples; ++i) {
+      t.mixed->out[static_cast<std::size_t>(i)] += t.out[static_cast<std::size_t>(i)];
+    }
+  }
+};
+
+/// A plain sub-block unit: a voice that synchronizes with no other cluster.
+struct Voice {
+  Mix* mixed = nullptr;
+  double phase = 0.0;
+  std::array<double, pm::kControlPeriod> out{};
+  int last_participant = -1;
+  std::int64_t by_workers = 0;  ///< jobs stepped on a worker
+  static void run(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING {
+    auto& v = *static_cast<Voice*>(ctx);
+    for (int i = 0; i < samples; ++i) {
+      v.phase = v.phase * 0.999 + 0.01;
+      v.out[static_cast<std::size_t>(i)] = v.phase * 0.5;
+    }
+    v.last_participant = participant;
+    if (participant != 0) ++v.by_workers;
+  }
+  static void mix(void* ctx, int samples, int /*participant*/) noexcept PM_NONBLOCKING {
+    auto& v = *static_cast<Voice*>(ctx);
+    for (int i = 0; i < samples; ++i) {
+      v.mixed->out[static_cast<std::size_t>(i)] += v.out[static_cast<std::size_t>(i)] * 0.5;
+    }
+  }
+};
+
+/// The synthetic job's shape.
+struct Shape {
+  int clusters = 3;          ///< 1-3: cluster 0 driven by participant 0, the others by claimed drivers
+  bool trailing = true;      ///< a trailing unit per cluster
+  bool voice = true;         ///< a plain sub-block unit
+  int max_participants = 4;  ///< the plan's bound
+};
+
+/// The synthetic job and its plan; sub-block units in plan order: per claimable cluster its driver
+/// then its trailing unit, then the voice, then cluster 0's trailing unit.
+class SynthJob {
+ public:
+  explicit SynthJob(const Shape& shape) : shape_(shape) {
+    for (int c = 0; c < shape.clusters; ++c) clusters_.push_back(std::make_unique<SynthCluster>(c));
+    for (int c = 0; c < shape.clusters; ++c) {
+      trailers_.push_back(std::make_unique<Trailer>());
+      trailers_.back()->cluster = clusters_[static_cast<std::size_t>(c)].get();
+      trailers_.back()->mixed = &mixed_;
+    }
+    voice_.mixed = &mixed_;
+    for (auto& c : clusters_) cluster_specs_.push_back(c->spec());
+    for (int c = 1; c < shape.clusters; ++c) {
+      subblocks_.push_back(
+          {pm::rt::SubBlockKind::driver, static_cast<std::uint32_t>(c), nullptr, nullptr, nullptr});
+      if (shape.trailing) {
+        subblocks_.push_back({pm::rt::SubBlockKind::trailing, static_cast<std::uint32_t>(c), nullptr,
+                              &Trailer::run, trailers_[static_cast<std::size_t>(c)].get(), &Trailer::mix});
+      }
+    }
+    if (shape.voice) {
+      subblocks_.push_back({pm::rt::SubBlockKind::plain, 0, &Voice::run, nullptr, &voice_, &Voice::mix});
+    }
+    if (shape.trailing) {
+      subblocks_.push_back(
+          {pm::rt::SubBlockKind::trailing, 0, nullptr, &Trailer::run, trailers_[0].get(), &Trailer::mix});
+    }
+    spec_ = {shape.max_participants, cluster_specs_, subblocks_};
+    arena_ = std::make_unique<pm::HeapArena>(pm::rt::JobPlan::required_bytes(spec_));
+  }
+  SynthJob(const SynthJob&) = delete;
+  SynthJob& operator=(const SynthJob&) = delete;
+
+  pm::Status init() { return plan_.init(*arena_, spec_); }
+  template <class Wait>
+  pm::Status bind(pm::rt::Executor& e) {
+    return plan_.bind<Wait>(e);
+  }
+  /// One job of n samples at this job's sample time (advanced when the job ran: ok).
+  pm::Status run(int n, int participants) {
+    const pm::Status s = plan_.run(n, participants, sample_time_);
+    if (s == pm::Status::ok) sample_time_ += static_cast<std::uint64_t>(n);
+    return s;
+  }
+  /// The samples left before the next control tick.
+  [[nodiscard]] int left_in_tick() const noexcept {
+    return pm::kControlPeriod - static_cast<int>(sample_time_ % pm::kControlPeriod);
+  }
+
+  [[nodiscard]] std::vector<std::uint64_t> digest() const {
+    std::vector<std::uint64_t> out;
+    for (const auto& c : clusters_) c->digest(out);
+    for (const auto& t : trailers_) {
+      out.push_back(std::bit_cast<std::uint64_t>(t->state));
+      for (const double d : t->out) out.push_back(std::bit_cast<std::uint64_t>(d));
+    }
+    out.push_back(std::bit_cast<std::uint64_t>(voice_.phase));
+    for (const double d : voice_.out) out.push_back(std::bit_cast<std::uint64_t>(d));
+    for (const double d : mixed_.out) out.push_back(std::bit_cast<std::uint64_t>(d));
+    out.push_back(sample_time_);
+    return out;
+  }
+
+  pm::rt::JobPlan& plan() noexcept { return plan_; }
+  const Shape& shape() const noexcept { return shape_; }
+  const pm::rt::JobSpec& spec() const noexcept { return spec_; }
+  SynthCluster& cluster(int c) noexcept { return *clusters_[static_cast<std::size_t>(c)]; }
+  Trailer& trailer(int c) noexcept { return *trailers_[static_cast<std::size_t>(c)]; }
+  Voice& voice() noexcept { return voice_; }
+  [[nodiscard]] std::uint64_t sample_time() const noexcept { return sample_time_; }
+  [[nodiscard]] int scope_violations() const noexcept {
+    int v = 0;
+    for (const auto& c : clusters_) v += c->scope_violations();
+    return v;
+  }
+
+ private:
+  Shape shape_;
+  std::vector<std::unique_ptr<SynthCluster>> clusters_;
+  std::vector<std::unique_ptr<Trailer>> trailers_;
+  Voice voice_;
+  Mix mixed_;
+  std::vector<pm::rt::ClusterSpec> cluster_specs_;
+  std::vector<pm::rt::SubBlockSpec> subblocks_;
+  pm::rt::JobSpec spec_;
+  std::unique_ptr<pm::HeapArena> arena_;
+  pm::rt::JobPlan plan_;
+  std::uint64_t sample_time_ = 0;
+};
+
+}  // namespace pmtest::job
