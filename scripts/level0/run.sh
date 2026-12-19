@@ -20,16 +20,23 @@
 #      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
 #      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
 #      test's exit status and the digest of every string-kernel pass it made;
-#   2. pmcore built without the hook (uv sync, each tree its own environment) and every reference
+#   2. Leg B's scene digest (scene_digest.cpp, P3.1) built without the hook against each tree's
+#      core (CMakeLists.txt here), from the working tree's sources and T21's scene library
+#      (tests/cpp/t21) for both, so it is compiled unchanged against both trees: every scene of the
+#      library stepped serially in double and in float, IEEE and flush-to-zero, audited on odd
+#      samples, every value the public accessors show hashed after every sample (digests.py
+#      scenes); where the trees differ, digests.py localize names the first value that differs;
+#   3. pmcore built without the hook (uv sync, each tree its own environment) and every reference
 #      scene rendered in double and in float, the MIDI scenes with tests/python/data's T19 files:
 #      digests.py render records the SHA-256 of each output and telemetry array;
-#   3. every pair compared (digests.py compare); the base is run twice for the test digests, so a
-#      test whose digest is not deterministic shows as such rather than as a difference, and
-#      fails the run.
+#   4. every pair compared (digests.py compare); the base is run twice for the test digests and the
+#      scene digests, so a test or scene whose digest is not deterministic shows as such rather
+#      than as a difference, and fails the run.
 # Exits non-zero if any digest differs (the base's two runs included), any test fails in one tree
-# and not in the other, a test the working tree adds fails, or a test or scene of the base is
-# missing from the working tree (the tests the working tree adds are listed: digests.py compare
-# --allow-added). The test digests compare a NaN as a NaN: tests whose
+# and not in the other, a test the working tree adds fails, a scene run fails, or a test or scene of
+# the base is missing from the working tree (the tests the working tree adds are listed: digests.py
+# compare --allow-added; the scene digest runs one library in both trees, so no scene is added).
+# The test digests compare a NaN as a NaN: tests whose
 # NaN bits alone differ (a NaN's sign or payload, which no source form pins) are listed and counted
 # apart; digests.py compare --nan-bits on the outputs holds every bit (docs/PROGRESS.md, P5a,
 # question 2). Every comparison also lists and counts the tests and renders whose zero signs alone
@@ -39,8 +46,10 @@
 # Environment: FETCHCONTENT_SOURCE_DIR_CATCH2 (pre-fetched Catch2 sources, for offline builds);
 # LEVEL0_BUILD_TYPE (the tests' CMAKE_BUILD_TYPE, RelWithDebInfo by default: Release for -O3);
 # LEVEL0_CMAKE_ARGS (more configure arguments, split at spaces: CMAKE_CXX_COMPILER for another
-# compiler); LEVEL0_RENDERS=0 (the test digests only, no pmcore or renders: for builds other
-# than the reference's); LEVEL0_ZERO_SIGNS=1 (the comparisons with --zero-signs).
+# compiler); LEVEL0_RENDERS=0 (no pmcore or renders: for builds other than the reference's);
+# LEVEL0_TESTS=0 (no test digests: the scene digests and renders alone); LEVEL0_SCENES=0 (no scene
+# digests); LEVEL0_SCENE_LENGTH (the scenes' length: quick, the default, tsan or full);
+# LEVEL0_ZERO_SIGNS=1 (the comparisons with --zero-signs).
 set -uo pipefail
 
 if [ $# -lt 2 ]; then
@@ -89,27 +98,60 @@ for t in base work; do
 done
 
 status=0
-for t in base work; do
-  for c in double float; do
-    fl=OFF
-    [ "$c" = float ] && fl=ON
-    b="$WORK/build-$t-$c"
-    echo "=== build $t ($c)"
-    cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
-      -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-$t-$c.log" 2>&1 &&
-      cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
-    python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" ||
-      { echo "digests.py ctest failed: $b"; exit 1; }
+if [ "${LEVEL0_TESTS:-1}" = 1 ]; then
+  for t in base work; do
+    for c in double float; do
+      fl=OFF
+      [ "$c" = float ] && fl=ON
+      b="$WORK/build-$t-$c"
+      echo "=== build $t ($c)"
+      cmake -S "$WORK/$t" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DPM_BUILD_TESTS=ON -DPM_BUILD_BENCH=OFF \
+        -DPM_FLOAT=$fl -DCMAKE_CXX_FLAGS=-DPM_KERNEL_DIGEST=1 ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-$t-$c.log" 2>&1 &&
+        cmake --build "$b" -j "$JOBS" > "$WORK/out/build-$t-$c.log" 2>&1 || { echo "build failed: $WORK/out/build-$t-$c.log"; exit 1; }
+      python3 "$SCRIPTS/digests.py" ctest --build "$b" --out "$WORK/out/ctest-$t-$c.json" -j "$JOBS" ||
+        { echo "digests.py ctest failed: $b"; exit 1; }
+    done
   done
-done
-for c in double float; do
-  python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" ||
-    { echo "digests.py ctest failed: $WORK/build-base-$c"; exit 1; }
-  echo "=== tests, $c: base against itself (determinism)"
-  python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" || status=1
-  echo "=== tests, $c: base against the working tree"
-  python3 "$SCRIPTS/digests.py" compare --allow-added ${CMP[@]+"${CMP[@]}"} "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
-done
+  for c in double float; do
+    python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" ||
+      { echo "digests.py ctest failed: $WORK/build-base-$c"; exit 1; }
+    echo "=== tests, $c: base against itself (determinism)"
+    python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" || status=1
+    echo "=== tests, $c: base against the working tree"
+    python3 "$SCRIPTS/digests.py" compare --allow-added ${CMP[@]+"${CMP[@]}"} "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
+  done
+else
+  echo "=== test digests: skipped (LEVEL0_TESTS=0)"
+fi
+
+if [ "${LEVEL0_SCENES:-1}" = 1 ]; then
+  LENGTH="${LEVEL0_SCENE_LENGTH:-quick}"
+  for t in base work; do
+    b="$WORK/build-scenes-$t"
+    echo "=== scene digest: built against $t"
+    cmake -S "$SCRIPTS" -B "$b" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DLEVEL0_TREE="$WORK/$t-render" \
+      -DLEVEL0_LIBRARY="$WORK/work-render/tests/cpp" ${CFG[@]+"${CFG[@]}"} > "$WORK/out/config-scenes-$t.log" 2>&1 &&
+      cmake --build "$b" --target scene_digest -j "$JOBS" > "$WORK/out/build-scenes-$t.log" 2>&1 ||
+      { echo "scene digest build failed: $WORK/out/build-scenes-$t.log"; exit 1; }
+  done
+  for r in base base2 work; do
+    t="${r%2}"
+    python3 "$SCRIPTS/digests.py" scenes --binary "$WORK/build-scenes-$t/scene_digest" --length "$LENGTH" \
+      --out "$WORK/out/scenes-$r.json" -j "$JOBS" > "$WORK/out/scenes-$r.log" 2>&1 ||
+      { echo "scene runs failed ($r): $WORK/out/scenes-$r.log"; status=1; }
+    tail -1 "$WORK/out/scenes-$r.log"
+  done
+  echo "=== scenes ($LENGTH): base against itself (determinism)"
+  python3 "$SCRIPTS/digests.py" compare "$WORK/out/scenes-base.json" "$WORK/out/scenes-base2.json" || status=1
+  echo "=== scenes ($LENGTH): base against the working tree"
+  if ! python3 "$SCRIPTS/digests.py" compare ${CMP[@]+"${CMP[@]}"} "$WORK/out/scenes-base.json" "$WORK/out/scenes-work.json"; then
+    status=1
+    python3 "$SCRIPTS/digests.py" localize "$WORK/out/scenes-base.json" "$WORK/out/scenes-work.json" \
+      --a-binary "$WORK/build-scenes-base/scene_digest" --b-binary "$WORK/build-scenes-work/scene_digest"
+  fi
+else
+  echo "=== scene digests: skipped (LEVEL0_SCENES=0)"
+fi
 
 if [ "${LEVEL0_RENDERS:-1}" = 0 ]; then
   echo "=== renders: skipped (LEVEL0_RENDERS=0)"
