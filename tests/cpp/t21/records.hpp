@@ -1314,7 +1314,7 @@ class Recorder {
 
   /// Opens slot for sample k: its header, and on an audited sample T3's energies before the step.
   void fill_begin(std::span<std::uint64_t> slot, std::int64_t k, bool audited) const noexcept {
-    if (slot.size() < slot_words()) return;
+    if (slot.data() == nullptr || slot.size() < slot_words()) return;
     slot[0] = static_cast<std::uint64_t>(k);
     slot[1] = kSlotBegun | (audited ? kSlotAudited : 0);
     if (!audited) return;
@@ -1324,7 +1324,7 @@ class Recorder {
   }
   /// Fills slot's end part for sample k (after the step); a slot not opened for k is marked bad.
   void fill_end(std::span<std::uint64_t> slot, std::int64_t k, bool audited) const noexcept {
-    if (slot.size() < slot_words()) return;
+    if (slot.data() == nullptr || slot.size() < slot_words()) return;
     const std::uint64_t want = kSlotBegun | (audited ? kSlotAudited : 0);
     if (slot[0] != static_cast<std::uint64_t>(k) || (slot[1] & (kSlotBegun | kSlotAudited)) != want)
       slot[1] |= kSlotBad;
