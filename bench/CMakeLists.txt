@@ -5,6 +5,8 @@ add_executable(pm_bench bench_main.cpp bench_rt.cpp bench_core.cpp bench_control
                         bench_board.cpp bench_output.cpp bench_case.cpp bench_fdn.cpp
                         bench_host_updates.cpp bench_dampers.cpp bench_substep.cpp)
 target_link_libraries(pm_bench PRIVATE pm::core pm_warnings benchmark::benchmark)
+# T21's scene library (tests/cpp/t21) builds the typical and wired clusters the benchmarks run.
+target_include_directories(pm_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests/cpp)
 
 # bench_counters: the derived counters (core_share_48k and _96k, modes_per_sample_48k, items
 # per second) agree with the CPU time each benchmark measured (one run of at least 50 ms per
