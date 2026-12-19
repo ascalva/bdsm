@@ -5,7 +5,7 @@
 #   scripts/ci_local.sh -h | --help      (this text)
 #   -j N, --jobs N: N parallel jobs for every build and ctest run (default 8, the presets')
 #   jobs: lint apple gcc asan rtsan tsan float release embedded python python-float bench
-#         fuzz-full plugins plugins-rtsan
+#         fuzz-full plugins plugins-rtsan mutants
 #   default: lint apple gcc asan rtsan tsan float release python python-float
 #   Every job name is checked before anything runs: an unknown one exits 2.
 #
@@ -13,16 +13,21 @@
 #   apple      build-test dev entries (linux-clang, linux-gcc): dev preset, -Werror
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
-#   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects)
+#   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects); the job protocol's
+#              block function at P = 1, 2 and 4 with SpinWait, and the pool's canary (a worker's
+#              allocation in a job function must be reported)
 #   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
 #              job protocol's threaded checks at P = 1-8 (PM_P3_MAX_P=8 unless set: the 8
-#              performance cores; CI's 4-vCPU runner keeps the tests' default under TSan, P <= 4)
+#              performance cores; CI's 4-vCPU runner sets 4), the mutants' checks, and mutant M6a
+#              as an expected failure
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
 #              Mac runs this work, PROGRESS.md open question 27)
-#   embedded   embedded-m7 (needs arm-none-eabi-gcc)
+#   embedded   embedded-m7: the firmware ELFs, their sizes and each one's nm check (no pthread,
+#              std::thread, atomic wait or 64-bit atomic symbol). Needs arm-none-eabi-gcc: without
+#              it the job is skipped and says so (SKIP in the summary)
 #   python     python: uv sync, the sample-type check (double), pytest, reference renders
 #   python-float
 #              python-float: pmcore with PM_FLOAT in build/venv-float (built in
@@ -38,6 +43,9 @@
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
+#   mutants    the protocol mutants' table (scripts/mutants/run.sh: each mutant built from its
+#              patch and run in build/dev and build/tsan; the table in build/mutants-table.md).
+#              Local only, per adversarial round: CI runs only M6a's expected failure (tsan)
 #
 # Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
 # PM_CMAKE_ARGS (extra configure arguments for every CMake job), and
@@ -51,7 +59,7 @@ usage() { # the header comment above, without its '#' marks
 }
 known_job() {
   case "$1" in
-    lint | apple | gcc | asan | rtsan | tsan | float | release | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan) return 0 ;;
+    lint | apple | gcc | asan | rtsan | tsan | float | release | embedded | python | python-float | bench | fuzz-full | plugins | plugins-rtsan | mutants) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -125,7 +133,12 @@ for job in "${JOBS[@]}"; do
     release)
       run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && ctest --preset release -j $PAR" ;;
     embedded)
-      run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 -j $PAR 2>&1 | tee build/embedded-size.txt" ;;
+      if command -v arm-none-eabi-g++ > /dev/null; then
+        run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 -j $PAR 2>&1 | tee build/embedded-size.txt"
+      else
+        echo "=== embedded"
+        SUMMARY+=("SKIP embedded (no arm-none-eabi-g++ on the path: CI's embedded-m7 job builds it)")
+      fi ;;
     python)
       run python "uv sync && uv run python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
     python-float) # --no-sync after the build: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT
@@ -138,6 +151,8 @@ for job in "${JOBS[@]}"; do
       run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
     plugins-rtsan)
       run plugins-rtsan "CC=$LLVM/bin/clang CXX=$LLVM/bin/clang++ cmake --preset plugins-rtsan -DPM_WERROR=ON$CFG && cmake --build --preset plugins-rtsan -j $PAR && ctest --preset plugins-rtsan -j $PAR" ;;
+    mutants)
+      run mutants "LLVM_PREFIX=$LLVM scripts/mutants/run.sh -o build/mutants-table.md" ;;
     *) echo "unknown job $job"; exit 2 ;; # unreachable: known_job checked every name above
   esac
 done

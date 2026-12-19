@@ -135,13 +135,24 @@ jobs:
       # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
       - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
-      - run: ctest --preset rtsan
+      # The whole suite under RealtimeSanitizer. The job protocol (the P3 plan, P3.2): the synthetic job
+      # from a nonblocking block function at P = 1, 2 and 4 with SpinWait (this runner's 4 vCPUs; test_pool
+      # "[rtsan]"), and rtsan_pool_canary, which passes only if a worker's allocation inside a job function
+      # is reported.
+      - name: Test (nproc printed)
+        run: |
+          echo "nproc: $(nproc)"
+          ctest --preset rtsan
 
   # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
   # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on
-  # TSan's report) and T4 with 300 scenes, as under ASan. P1.2 and P1.4 add T21-quick at up to 4
-  # participants. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a runner's
-  # kernel may exceed.
+  # TSan's report) and T4 with 300 scenes, as under ASan. The job protocol's (the P3 plan, P3.2):
+  # JobSlots at full rate, the synthetic job's threaded checks, ParkWait, the test pool (identity, the
+  # elastic controls and the straggler, the real-time probe) and the mutants' checks, each RUN_SERIAL
+  # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
+  # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
+  # (WILL_FAIL). P1.2 and P1.4 add T21-quick at up to 4 participants. TSan's shadow layout needs
+  # vm.mmap_rnd_bits of at most 28, which a runner's kernel may exceed.
   tsan:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -160,7 +171,12 @@ jobs:
           if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
       - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
       - run: cmake --build --preset tsan
-      - run: ctest --preset tsan
+      - name: Test (nproc printed)
+        env:
+          PM_P3_MAX_P: "4"
+        run: |
+          echo "nproc: $(nproc)"
+          ctest --preset tsan
 
   # The float configuration (PM_FLOAT, the float preset): float in the audio path. Double is the
   # default (decided 2026-12-07), so every other job builds double; this one keeps float compiling
@@ -193,6 +209,14 @@ jobs:
       - name: FP_FAST_FMA and FP_FAST_FMAF
         run: |
           grep -o "#pragma message: fp.hpp on the Cortex-M7: [^']*" embedded-size.txt | sed 's/^#pragma message: //' | sort -u
+      # The nm check (the P3 plan, P3.2): the build ran tests/embedded/check_symbols.cmake after each
+      # link, failing on a pthread, std::thread, atomic-wait or 64-bit atomic library symbol. The job
+      # smoke (firmware_job.cpp: a synthetic job through SerialExecutor with SerialSync, the only policy
+      # the M7 instantiates) must be among the ELFs it passed. No line found fails the step.
+      - name: nm check (no pthread, std::thread, atomic wait or 64-bit atomic)
+        run: |
+          grep "none of pthread, std::thread, atomic wait or a 64-bit atomic" embedded-size.txt
+          grep -q "pm_firmware_job.elf: .* none of pthread" embedded-size.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded-size
