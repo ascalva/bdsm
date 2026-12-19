@@ -141,6 +141,28 @@ else()
   message(STATUS "protocol mutants: not built (no python3 to apply their patches)")
 endif()
 
+# The Cortex-M7's job smoke (tests/embedded/firmware_job.cpp: a synthetic job through SerialExecutor with
+# SerialSync, the only policy PM_EMBEDDED instantiates) built on the host with PM_EMBEDDED defined for its
+# own translation unit, as the M7 build defines it for the core; header-only code, so no core object is
+# linked. It runs: the job's bits are its units run directly in SerialSync's order (exit status 0). And
+# its symbols get the M7's check (check_symbols.cmake): no pthread, std::thread, atomic wait or 64-bit
+# atomic library call, as embedded-m7 checks the ELF it links. Not in Linux's sanitizer builds, which
+# link their runtimes, pthread interceptors and all, into the binary; macOS's are libraries, and there a
+# ThreadSanitizer build's every atomic is a call, so a 64-bit one (__tsan_atomic64_*) would show.
+add_executable(embedded_job_host ${PROJECT_SOURCE_DIR}/tests/embedded/firmware_job.cpp)
+target_include_directories(embedded_job_host PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
+target_compile_definitions(embedded_job_host PRIVATE PM_EMBEDDED=1 $<$<BOOL:${PM_FLOAT}>:PM_FLOAT=1>)
+target_link_libraries(embedded_job_host PRIVATE pm_warnings pm_core_rules pm_fp_rules pm_sanitizers)
+if(PM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(embedded_job_host PRIVATE -Werror=function-effects)
+endif()
+add_test(NAME embedded_job_host COMMAND embedded_job_host)
+if(CMAKE_NM AND (NOT PM_SANITIZE OR APPLE))
+  add_test(NAME embedded_job_host_symbols
+           COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DFILE=$<TARGET_FILE:embedded_job_host>
+                   -P ${PROJECT_SOURCE_DIR}/tests/embedded/check_symbols.cmake)
+endif()
+
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
 # tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked
