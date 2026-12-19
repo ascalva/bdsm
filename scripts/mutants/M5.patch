@@ -1,0 +1,11 @@
+--- a/core/include/pm/rt/sync.hpp
++++ b/core/include/pm/rt/sync.hpp
+@@ -115,7 +115,7 @@
+ /// The owner's advance of its count: its value plus one, stored with release, so the unit's writes
+ /// happen before the driver's acquire load that sees the count (R7).
+ inline void advance(CountWord& w) noexcept {
+-  w.count.store(w.count.load(std::memory_order_relaxed) + 1, std::memory_order_release);
++  w.count.store(w.count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);  // M5: relaxed
+ }
+ 
+ /// The word that policies which park sleep on, and their sleeper count, each in its own granule

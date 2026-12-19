@@ -1,0 +1,11 @@
+--- a/core/include/pm/rt/sync.hpp
++++ b/core/include/pm/rt/sync.hpp
+@@ -108,7 +108,7 @@
+ /// write a ticket older than t over the value it read (R2, R4).
+ [[nodiscard]] inline bool try_claim(TicketWord& w, Ticket t) noexcept {
+   Ticket v = w.ticket.load(std::memory_order_acquire);
+-  if (v >= t) return false;
++  if (v == t) return false;  // M6a: the ticket's order unchecked: any other ticket, a newer job's too
+   return w.ticket.compare_exchange_strong(v, t, std::memory_order_acq_rel, std::memory_order_acquire);
+ }
+ 

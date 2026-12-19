@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -476,6 +477,11 @@ class SynthJob {
   SynthJob& operator=(const SynthJob&) = delete;
 
   pm::Status init() { return plan_.init(*arena_, spec_); }
+  /// The plan built with the sub-block units in `order`, a permutation of spec().subblocks (the claim
+  /// order's checks), instead of the job's own order. The arena fits either: it depends on the counts.
+  pm::Status init(std::span<const pm::rt::SubBlockSpec> order) {
+    return plan_.init(*arena_, pm::rt::JobSpec{shape_.max_participants, cluster_specs_, order});
+  }
   template <class Wait>
   pm::Status bind(pm::rt::Executor& e) {
     return plan_.bind<Wait>(e);

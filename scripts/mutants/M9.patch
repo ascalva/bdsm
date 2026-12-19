@@ -1,0 +1,11 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -691,7 +691,7 @@
+     } while (passed_over);
+     const std::uint32_t target = plan_.inputs_->subblock_base + count;
+     wait_.wait_for(
+-        site(Switch::wait_subblock, -1, -1, -1, t), [&] { return subblock_sum() == target; },
++        site(Switch::wait_subblock, -1, -1, -1, t), [&] { return subblock_sum() + count >= target; },  // M9
+         plan_.progress());
+     mix();  // after the counts' acquire loads: every unit's output is visible here (R7)
+   }
