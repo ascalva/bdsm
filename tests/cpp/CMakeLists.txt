@@ -169,3 +169,8 @@ set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0")
 # cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
 pm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
 target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# T21's records (t21/records.hpp: Leg A's frame), their self-test: the comparator on bit patterns, a
+# slot's parts in record order, records filled without allocating (T5's hook).
+pm_add_test(test_t21_reference t21/test_t21_reference.cpp)
+target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
