@@ -40,6 +40,7 @@
 // at every length, its TSan cut's events all apply, a one-key scene's cut catches the hammer before
 // it restrikes, two runs give one digest); exit status 1 on any failure.
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -537,8 +538,10 @@ class Hasher {
     d_.add_int(g.max_runs());
     d_.add_int(static_cast<long long>(g.commits()));
     d_.add_bool(g.explicit_reference());
-    const int K = g.substeps();
-    for (int s = 0; s < g.strings(); ++s) {
+    // The group's own bounds (add_substep_group refuses more), so that a scene can never make the
+    // digest read past its arrays.
+    const int K = std::min(g.substeps(), pm::SubstepString<T>::kMaxSteps);
+    for (int s = 0; s < g.strings() && s < pm::SubstepGroup<T>::kMaxStrings; ++s) {
       Scope ss(d_, "string", s);
       d_.label("held");
       d_.add(g.impedance(s));
@@ -627,7 +630,7 @@ class Hasher {
     }
     const pm::Cluster<T>* fast = g.fast();
     const int contacts = fast != nullptr ? fast->contacts() : 0;
-    for (int c = 0; c < contacts; ++c) {
+    for (int c = 0; c < contacts && c < pm::SubstepGroup<T>::kMaxContacts; ++c) {
       Scope sc(d_, "contact", c);
       d_.label("run");
       d_.add(g.mean_force(c));
