@@ -7,8 +7,11 @@
 // columns read through their accessors mode by mode, so a block layout hashes the values a
 // contiguous one does, in the same order. The process adds the passes' hashes (mod 2^64, so the
 // digest does not depend on the order of the passes, which Catch2 shuffles across the test cases
-// of one process), and writes "<passes> <sum> <raw sum> <zero sum>" to the file
-// PM_KERNEL_DIGEST_FILE names when it exits. Two builds whose kernels make the same
+// of one process, and on threads in any order), and writes "<passes> <sum> <raw sum> <zero sum>"
+// to the file PM_KERNEL_DIGEST_FILE names when it exits. The four accumulators are atomics, added
+// to with relaxed fetch_add: a sum mod 2^64 is the same in any order, so a test whose passes run
+// on several threads (P3's executor, ADR-0003 5) gets the digest a serial run gets, and the hook
+// adds no data race for ThreadSanitizer to report. Two builds whose kernels make the same
 // arithmetic give the same digest for every test. The sum counts a NaN as one value whatever its
 // sign and payload; the raw sum hashes every bit, a NaN's sign and payload included (no source
 // form pins them: simd.hpp's "Bits"), so digests.py can tell a difference in NaN bits alone from
@@ -19,6 +22,7 @@
 
 #if defined(PM_KERNEL_DIGEST)
 
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -30,10 +34,11 @@
 
 namespace pm::kernel_digest {
 
-inline std::uint64_t g_sum = 0;
-inline std::uint64_t g_raw = 0;
-inline std::uint64_t g_zero = 0;
-inline std::uint64_t g_passes = 0;
+inline std::atomic<std::uint64_t> g_sum{0};
+inline std::atomic<std::uint64_t> g_raw{0};
+inline std::atomic<std::uint64_t> g_zero{0};
+inline std::atomic<std::uint64_t> g_passes{0};
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "the hook runs inside nonblocking kernels");
 
 inline void word(std::uint64_t& h, std::uint64_t x) noexcept PM_NONBLOCKING {
   h = (h ^ x) * 0x100000001b3ull;
@@ -91,10 +96,10 @@ inline void fold(int site, std::size_t first, std::size_t last, const Q& q, cons
   values(h, raw, zero, r1, 0, static_cast<std::size_t>(n1));
   values(h, raw, zero, r2, 0, static_cast<std::size_t>(n2));
   values(h, raw, zero, r3, 0, static_cast<std::size_t>(n3));
-  g_sum += finalize(h);
-  g_raw += finalize(raw);
-  g_zero += finalize(zero);
-  ++g_passes;
+  g_sum.fetch_add(finalize(h), std::memory_order_relaxed);
+  g_raw.fetch_add(finalize(raw), std::memory_order_relaxed);
+  g_zero.fetch_add(finalize(zero), std::memory_order_relaxed);
+  g_passes.fetch_add(1, std::memory_order_relaxed);
 }
 
 /// A segment's padding [first, last): one fold (site 7) of whether every q and v there is +0 (1 if
@@ -115,9 +120,12 @@ struct Writer {
     const char* path = std::getenv("PM_KERNEL_DIGEST_FILE");
     if (path == nullptr) return;
     if (std::FILE* f = std::fopen(path, "w")) {
-      std::fprintf(f, "%llu %016llx %016llx %016llx\n", static_cast<unsigned long long>(g_passes),
-                   static_cast<unsigned long long>(g_sum), static_cast<unsigned long long>(g_raw),
-                   static_cast<unsigned long long>(g_zero));
+      // At exit every thread that ran a pass has been joined: relaxed loads see every addition.
+      std::fprintf(f, "%llu %016llx %016llx %016llx\n",
+                   static_cast<unsigned long long>(g_passes.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(g_sum.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(g_raw.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(g_zero.load(std::memory_order_relaxed)));
       std::fclose(f);
     }
   }

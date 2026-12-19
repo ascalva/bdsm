@@ -30,6 +30,8 @@ lines the negated columns renamed, so the patch applies to the trees before them
 kernel_digest.contiguous.patch, for trees whose StringLayout keeps contiguous columns (e1d1bd1 and
 before), is not made here: those trees do not change. Its kernel_digest.hpp is this one's
 pointer-only form, hashing the same values in the same order; a change to the hash goes in both.
+Its accumulators stay plain integers: those trees run no kernel on more than one thread, and the
+sums are the same either way (this one's are relaxed atomics, for P3's threads).
 
 This script replaces the three that made the patch in layers in P5b's artifacts
 (b2/digest/make_patch.py, b3/digest/add_generic_hooks.py, b3/digest/layout_real_modes.py) and the

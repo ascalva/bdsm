@@ -148,3 +148,10 @@ pm_add_test(test_dampers_review_r4 test_dampers_review_r4.cpp)
 pm_add_test(test_host_updates_review test_host_updates_review.cpp)
 pm_add_test(test_host_updates_rt test_host_updates_rt.cpp)
 target_link_libraries(test_host_updates_rt PRIVATE pm_rt_probe)
+
+# Level 0's tools (scripts/level0; ADR-0003 2.1, the P3 plan, P3.1). The digest hook's atomic
+# accumulators: threads fold the serial digest, and under TSan the hook adds no race (tsan label).
+pm_test_executable(test_kernel_digest test_kernel_digest.cpp)
+target_include_directories(test_kernel_digest PRIVATE ${PROJECT_SOURCE_DIR}/scripts/level0)
+target_link_libraries(test_kernel_digest PRIVATE Threads::Threads)
+catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
