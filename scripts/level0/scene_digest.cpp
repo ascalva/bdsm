@@ -883,6 +883,18 @@ class Hasher {
       Scope s(d_, "string_key", static_cast<int>(i));
       string_key(*p.string_keys[i], w);
     }
+    for (std::size_t i = 0; i < p.bridges.size(); ++i) {
+      Scope s(d_, "bridge", static_cast<int>(i));
+      bridge(*p.bridges[i], w);
+    }
+    for (std::size_t i = 0; i < p.tails.size(); ++i) {
+      Scope s(d_, "tail", static_cast<int>(i));
+      tail(*p.tails[i], w);
+    }
+    for (std::size_t i = 0; i < p.dampers.size(); ++i) {
+      Scope s(d_, "dampers", static_cast<int>(i));
+      damper(*p.dampers[i].driver, p.dampers[i].strings);
+    }
     d_.label("outputs");
     for (const std::span<const float> o : p.float_outputs)
       for (const float x : o) d_.add(x);
@@ -1084,8 +1096,9 @@ void self_test_library(const char* tn) {
     std::string what = std::string(tn) + " " + e.name + ": builds and runs (" + a.error + ")";
     check(a.ok, what.c_str());
     if (!a.ok) continue;
+    // (typical and wired schedule none: their steady ringing is the scene)
     what = std::string(tn) + " " + e.name + ": every event of the TSan cut applies";
-    check(a.events > 0 && a.applied == a.events, what.c_str());
+    check(a.applied == a.events, what.c_str());
     const Result b = run(e, Length::tsan, 1, false, Trace::none);
     what = std::string(tn) + " " + e.name + ": two runs give one digest";
     check(b.ok && a.digest.nan1() == b.digest.nan1() && a.digest.raw() == b.digest.raw() &&

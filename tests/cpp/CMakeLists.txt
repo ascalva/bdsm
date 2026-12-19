@@ -165,3 +165,7 @@ target_include_directories(scene_digest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(scene_digest PRIVATE pm::core pm_warnings)
 add_test(NAME scene_digest_self_test COMMAND scene_digest --self-test)
 set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0")
+# T21's scene library, its own test (t21/test_t21_scenes.cpp): every scene at every length, each TSan
+# cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
+pm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
+target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -21,7 +21,10 @@
 #include <string_view>
 #include <vector>
 
+#include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/dampers.hpp"
+#include "pm/assemblies/high_band_tail.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/junctions/cluster.hpp"
@@ -65,8 +68,9 @@ enum class EventKind : std::uint8_t {
   bank_effort,    ///< external effort `value` [N] on port b of bank a of the scene's own cluster
   string_effort,  ///< external effort `value` [N] on interior port b of string a of its own cluster
   retune,         ///< string a's tension times `value`, through the cluster's commit hook
+  pedal,          ///< the damper of every key not held: engagement `value` (at the next tick)
 };
-inline constexpr int kEventKinds = 6;
+inline constexpr int kEventKinds = 7;
 
 [[nodiscard]] constexpr const char* event_name(EventKind k) noexcept {
   switch (k) {
@@ -82,6 +86,8 @@ inline constexpr int kEventKinds = 6;
       return "string_effort";
     case EventKind::retune:
       return "retune";
+    case EventKind::pedal:
+      return "pedal";
   }
   return "?";
 }
@@ -95,12 +101,25 @@ struct Event {
   double value = 0.0;
 };
 
-/// The objects a scene shows, each list in a fixed order. Clusters, banks and strings are those
-/// the scene built itself; an assembly's own objects are reached through the assembly. The
-/// assemblies whose accessors include non-const ones only (BridgeKey::string,
-/// StringKey::substep_group) are held non-const. Outputs: the last sample's values of every
-/// output and telemetry buffer the scene renders into; audit_outputs those an audited sample
-/// alone writes (a key's balance error: stale after a plain sample, like last_audit()).
+/// A DamperDriver a scene built, and the count of its cluster's strings (the driver's per-string
+/// tables are read over them).
+template <class T>
+struct DamperPart {
+  const DamperDriver<T>* driver = nullptr;
+  int strings = 0;
+};
+
+/// The objects a scene shows, each list in a fixed order. Clusters, banks, strings, bridges, tails
+/// and dampers are those the scene built itself (a sub-stepped group's fast cluster too, and a
+/// bridge's board through the bridge); an assembly's own objects are reached through the
+/// assembly. hammers lists the banks among them that are hammers (the census reads their
+/// catches; they are hashed as banks), key_hammers the hammer a strike event's key a throws, by a
+/// (nullptr, or a missing entry: not shown; the census tells a restrike of a caught hammer from one
+/// in flight). The assemblies whose accessors include non-const ones only
+/// (BridgeKey::string, StringKey::substep_group) are held non-const. Outputs: the last sample's
+/// values of every output and telemetry buffer the scene renders into; audit_outputs those an
+/// audited sample alone writes (a key's balance error: stale after a plain sample, like
+/// last_audit()).
 template <class T>
 struct Parts {
   std::vector<const Cluster<T>*> clusters;
@@ -109,6 +128,11 @@ struct Parts {
   std::vector<const KeyChord<T>*> chords;
   std::vector<BridgeKey<T>*> bridge_keys;
   std::vector<StringKey<T>*> string_keys;
+  std::vector<const TwoAxisBridge<T>*> bridges;
+  std::vector<const HighBandTail<T>*> tails;
+  std::vector<DamperPart<T>> dampers;
+  std::vector<const ModalBank<T>*> hammers;
+  std::vector<const ModalBank<T>*> key_hammers;
   std::vector<std::span<const float>> float_outputs;
   std::vector<std::span<const double>> double_outputs;
   std::vector<std::span<const double>> audit_outputs;
