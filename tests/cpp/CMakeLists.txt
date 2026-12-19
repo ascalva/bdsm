@@ -81,6 +81,13 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 pm_pools_test_executable(test_pool test_pool.cpp)
 target_link_libraries(test_pool PRIVATE pm_rt_probe)
 catch_discover_tests(test_pool DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+# In a RealtimeSanitizer build the pool's canary must be reported (a worker's allocation inside a job
+# function), or the checks do not reach the workers' jobs (test_pool.cpp, "[.rtsan-canary]").
+if("realtime" IN_LIST PM_SANITIZE)
+  add_test(NAME rtsan_pool_canary COMMAND test_pool "[.rtsan-canary]")
+  set_tests_properties(rtsan_pool_canary PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
+                       PASS_REGULAR_EXPRESSION "RealtimeSanitizer" TIMEOUT 120)
+endif()
 
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same

@@ -352,6 +352,11 @@ using HookedSpinWait = HookedSpin<TestHooks>;
 using HookedParkWait = pm::pools::ParkWait<TestHooks, 16>;
 static_assert(pm::rt::WaitPolicy<HookedSpinWait> && pm::rt::WaitPolicy<HookedParkWait>);
 
+/// A nonblocking call with nothing in it. RealtimeSanitizer makes a thread's state at its first
+/// nonblocking call: each worker makes one as it starts, as attach() touches its stack (5.8's prepare()),
+/// so that the sanitizer's own allocation does not fall in the worker's first region.
+[[gnu::noinline]] inline void touch_realtime_state() noexcept PM_NONBLOCKING {}
+
 /// The test pool (the file comment). Wait is the policy its jobs run (`using Wait`): a test binds
 /// its job plan with it.
 template <pm::rt::WaitPolicy W>
@@ -561,6 +566,7 @@ class TestPool final : public pm::rt::Executor {
   void worker_main(int w) {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     if (probe_ != nullptr) me.attached.store(probe_->attach(w), std::memory_order_release);
+    touch_realtime_state();
     std::uint64_t done = 0;     // the last job it entered or passed over
     std::uint32_t handled = 0;  // the block word of the last block it joined or declined
     started_.fetch_add(1, std::memory_order_release);
