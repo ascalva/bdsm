@@ -829,8 +829,9 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
 - *ADR-0003 7.4's "Elastic participation" row* still says a late worker "joins at the next sample
   barrier", item 4's rule, which 5.2's note keeps for S2 only; under S1's per-phase claims a late
   worker can join at a phase. The tests assert identical results, not where a late worker joins.
-  Left for you. 5.8 and 7.2 still say RealtimeSanitizer runs "with a parking pool", read as parking
-  between blocks, as here.
+  5.8 and 7.2 said RealtimeSanitizer runs "with a parking pool", read as parking between blocks, as
+  here. All three aligned with decisions 1(f) and 2(a) on 2026-12-19, with your OK ("yes, correct
+  and move on to the next phase of implementation"); 5.2's protocol note records it.
 - *R12 through the plan* (3ab8b42): the plan's flag is the caller's, a plain bool, as each executor's
   own R12 flag is; a call to `run()` from a worker's unit breaks R11 as well and is not detected.
   `bind` and `init` are not nonblocking, so job code cannot call them under `-Werror=function-effects`;
