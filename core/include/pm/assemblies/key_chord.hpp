@@ -210,6 +210,8 @@ class KeyChord {
   [[nodiscard]] int segment(int k) const noexcept { return segments_[k]; }
 
  private:
+  friend struct ClusterTestAccess;
+
   static int segment_of(const KeyChordSpec& spec, int k, const BoardDescription& d) noexcept {
     return spec.segment[k] >= 0 ? spec.segment[k] : board_segment_of_note(d, spec.key[k].midi_note);
   }

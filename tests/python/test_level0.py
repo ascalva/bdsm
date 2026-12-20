@@ -319,3 +319,169 @@ def test_the_generator_places_each_hook_once_or_stops(tmp_path: Path) -> None:
         assert r.returncode == 1, r.stdout + r.stderr
         assert f"site 6: found {times} times, not once" in r.stderr, r.stderr
         assert not (tmp_path / "3.patch").exists()
+
+
+# Leg B's scene digest (scripts/level0/scene_digest.cpp; the P3 plan, P3.1): `digests.py scenes`
+# runs it per scene, precision and mode and records its lines; `compare` reads a scene run's digest
+# as a test digest's (nan1 as the sum, the raw and zero digests beside it); `localize` names the
+# first value two traces differ in. A stand-in binary plays the digest here; ctest runs the real
+# one's self-test (scene_digest_self_test).
+
+
+def fake_scene_digest(path: Path, lines: dict[str, str], trace: list[str] | None = None) -> Path:
+    """A stand-in for scene_digest: `--list` prints the scenes of `lines`; a run of one scene,
+    precision and mode prints that scene's line with the configuration filled in ({cfg}), or exits
+    3 with nothing for a line "crash"; with --trace it prints `trace` first."""
+    script = path.with_suffix(".py")
+    script.write_text(
+        "import sys\n"
+        f"lines = {lines!r}\n"
+        f"trace = {trace!r}\n"
+        "args = sys.argv[1:]\n"
+        "if args == ['--list']:\n"
+        "    print('\\n'.join(lines))\n"
+        "    sys.exit(0)\n"
+        "opt = dict(zip(args[::2], args[1::2]))\n"
+        "line = lines[opt['--scene']]\n"
+        "if line == 'crash':\n"
+        "    sys.exit(3)\n"
+        "if '--trace' in opt:\n"
+        "    print('\\n'.join(trace or []))\n"
+        "cfg = ' '.join(opt[k] for k in ('--scene', '--length', '--precision', '--fp'))\n"
+        "print('SCENE ' + cfg + ' ' + line.format(p=opt['--precision'], m=opt['--fp']))\n"
+    )
+    path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def run_scenes(tmp_path: Path, binary: Path, name: str = "scenes.json") -> tuple:
+    out = tmp_path / name
+    cmd = [sys.executable, str(SCRIPT), "scenes", "--binary", str(binary), "--out", str(out)]
+    return subprocess.run([*cmd, "-j", "2"], capture_output=True, text=True, check=False), out
+
+
+LINE = "samples=480 events=11/11 digest=2202340:{n}:{r}:{z} nans=0 negz=288 subn=0"
+
+
+def test_scene_digest_lines_become_one_record_per_scene_precision_and_mode(tmp_path: Path) -> None:
+    line = LINE.format(n="aa", r="bb", z="cc")
+    binary = fake_scene_digest(tmp_path / "sd", {"wired_key": line, "damped_key": line})
+    r, out = run_scenes(tmp_path, binary)
+    assert r.returncode == 0, r.stdout + r.stderr
+    records = json.loads(out.read_text())
+    assert sorted(records) == sorted(
+        f"{s} quick {p} {m}"
+        for s in ("wired_key", "damped_key")
+        for p in ("double", "float")
+        for m in ("ieee", "ftz")
+    )
+    rec = records["wired_key quick float ftz"]
+    assert rec["rc"] == 0
+    assert rec["digest"] == "2202340 aa bb cc"  # a test digest's four fields: compare reads them
+    assert (rec["samples"], rec["events"]) == ("480", "11/11")
+    assert rec["stats"] == "nans=0 negz=288 subn=0"
+    assert "8 scene runs, 0 failed" in r.stdout
+
+
+def test_a_scene_run_that_fails_fails_the_scene_digests(tmp_path: Path) -> None:
+    # An error line (a scene that did not build), a crash with no line, and a line of another
+    # configuration are recorded as errors, and the run fails: a scene that fails in both trees
+    # would compare equal, yet nothing of it was compared.
+    good = LINE.format(n="aa", r="bb", z="cc")
+    binary = fake_scene_digest(
+        tmp_path / "sd", {"ok": good, "unbuilt": "error=build", "crash": "crash"}
+    )
+    r, out = run_scenes(tmp_path, binary)
+    assert r.returncode == 1, r.stdout
+    records = json.loads(out.read_text())
+    assert records["unbuilt quick double ieee"] == {
+        "rc": 0,
+        "error": "build",
+        "seconds": records["unbuilt quick double ieee"]["seconds"],
+    }
+    assert records["crash quick float ftz"]["rc"] == 3
+    assert "no digest line" in records["crash quick float ftz"]["error"]
+    assert "FAILED unbuilt quick double ieee: build" in r.stdout
+    assert "12 scene runs, 8 failed" in r.stdout
+
+
+def test_scene_records_compare_as_test_digests(tmp_path: Path) -> None:
+    def records(n: str, r: str, z: str, events: str = "11/11", negz: str = "288") -> dict:
+        return {
+            "k quick double ieee": {
+                "rc": 0,
+                "digest": f"2202340 {n} {r} {z}",
+                "samples": "480",
+                "events": events,
+                "stats": f"nans=0 negz={negz} subn=0",
+                "seconds": 0.1,
+            }
+        }
+
+    base = records("aa", "bb", "cc")
+    # The same digests pass every bit; the counts and the timing do not count.
+    same = records("aa", "bb", "cc", negz="290")
+    assert compare(tmp_path, base, same, "--nan-bits").returncode == 0
+    # The raw digest alone: NaN bits only, listed apart, failing only with --nan-bits.
+    nan = compare(tmp_path, base, records("aa", "b2", "cc"))
+    assert nan.returncode == 0 and "NaN BITS ONLY k quick double ieee" in nan.stdout, nan.stdout
+    assert compare(tmp_path, base, records("aa", "b2", "cc"), "--nan-bits").returncode == 1
+    # nan1 and raw with the zero digest equal: zero signs only, failing unless --zero-signs.
+    signs = compare(tmp_path, base, records("a2", "b2", "cc"))
+    assert signs.returncode == 1 and "ZERO SIGNS ONLY k quick double ieee" in signs.stdout
+    assert compare(tmp_path, base, records("a2", "b2", "cc"), "--zero-signs").returncode == 0
+    # A value: every digest.
+    value = compare(tmp_path, base, records("a2", "b2", "c2"), "--zero-signs")
+    assert value.returncode == 1 and "DIFFERS k quick double ieee" in value.stdout
+    # The events a run applied are compared too.
+    events = compare(tmp_path, base, records("aa", "bb", "cc", events="10/11"))
+    assert events.returncode == 1 and "DIFFERS" in events.stdout
+
+
+def test_localize_names_the_first_value_two_traces_differ_in(tmp_path: Path) -> None:
+    a_line, b_line = LINE.format(n="aa", r="bb", z="cc"), LINE.format(n="a2", r="b2", z="c2")
+    common = ["V -1 key.hammer.modes 0 0000000000000000", "V 0 key.hammer.modes 0 3ff0000000000000"]
+    a_trace = [*common, "V 7 key.cluster.contacts 3 4000000000000000", "V 7 x 0 0"]
+    b_trace = [*common, "V 7 key.cluster.contacts 3 4000000000000001", "V 7 x 0 0"]
+    a_bin = fake_scene_digest(tmp_path / "a", {"k": a_line}, a_trace)
+    b_bin = fake_scene_digest(tmp_path / "b", {"k": b_line}, b_trace)
+    _, a_json = run_scenes(tmp_path, a_bin, "a.json")
+    _, b_json = run_scenes(tmp_path, b_bin, "b.json")
+    cmd = [sys.executable, str(SCRIPT), "localize", str(a_json), str(b_json)]
+    cmd += ["--a-binary", str(a_bin), "--b-binary", str(b_bin), "--limit", "1"]
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "LOCALIZE k quick double ftz: first difference at trace line 3:" in r.stdout, r.stdout
+    assert "a.json: sample 7, key.cluster.contacts[3] = 4000000000000000" in r.stdout
+    assert "b.json: sample 7, key.cluster.contacts[3] = 4000000000000001" in r.stdout
+    assert "3 more differing records not traced (--limit)" in r.stdout
+
+
+needs_cmake = pytest.mark.skipif(shutil.which("cmake") is None, reason="no cmake")
+
+
+@needs_cmake
+def test_the_scene_digest_project_configures_against_a_tree_or_names_what_is_missing(
+    tmp_path: Path,
+) -> None:
+    # run.sh builds the scene digest against each tree with scripts/level0/CMakeLists.txt: the
+    # tree's own core (its CMakeLists.txt, no tests or benchmarks), the working tree's library.
+    project = REPO / "scripts" / "level0"
+    library = REPO / "tests" / "cpp"
+
+    def configure(build: str, tree: Path, lib: Path) -> subprocess.CompletedProcess:
+        cmd = ["cmake", "-S", str(project), "-B", str(tmp_path / build)]
+        cmd += [f"-DLEVEL0_TREE={tree}", f"-DLEVEL0_LIBRARY={lib}"]
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    ok = configure("ok", REPO, library)
+    assert ok.returncode == 0, ok.stdout[-2000:] + ok.stderr[-2000:]
+    cache = (tmp_path / "ok" / "CMakeCache.txt").read_text()
+    assert "PM_BUILD_TESTS" not in cache or "PM_BUILD_TESTS:BOOL=ON" not in cache
+    no_library = configure("no-library", REPO, tmp_path)
+    assert no_library.returncode != 0
+    assert "LEVEL0_LIBRARY must name a directory holding t21/scenes.hpp" in no_library.stderr
+    no_tree = configure("no-tree", tmp_path, library)
+    assert no_tree.returncode != 0
+    assert "LEVEL0_TREE must name a tree with core/CMakeLists.txt" in no_tree.stderr
