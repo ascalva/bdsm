@@ -29,7 +29,9 @@
 //     segment's);
 //   - per bank, blocked: the same layout's middle string stepped per bank (ModalBank's units; the scalar
 //     tail in its last chunk, the padding left alone);
-//   - per bank, contiguous: an arena string of 7 chunks and a tail.
+//   - per bank, contiguous: an arena string of 7 chunks and a tail;
+//   - and, for the constructed lanes below, the three forms on 8 whole chunks: a layout segment with no
+//     padding and banks with no scalar tail, where the end flows themselves are -0.
 // The scenario, every rig and partition: 23 steps that take every decision a pass makes: no effort; a solved
 // effort alone, then the precomputed free pass a fused apply leaves (fresh byte set); known and solved
 // efforts; a row of known efforts that are all zero, two of them -0; audited steps (the free pass in full,
@@ -46,7 +48,8 @@
 // stepped per bank: the fresh byte its fused apply set must be cleared by the per-bank pass); and constructed
 // lanes of -0 (string_layout.hpp, "Zero signs"; test_mode_ranges.cpp's negative_zeros: every product of a
 // weight and an increment or a velocity rounds to -0 where the multiply-add fuses), where only the padding's
-// +0 makes the padded sums +0.
+// +0 makes the padded sums +0, and where, with no padding, the end flows are -0 (so a unit that turned a
+// -0 sum into +0 differs).
 //
 // The partitions, on each rig: every partition of the 8 pieces (128), and every port partition (1, 2,
 // 4 and 8 for one to four ports). Four mode partitions (the whole range, one range per piece, and the
@@ -56,19 +59,27 @@
 // decisions read m0 alone and a port-range unit's its ports alone, and a pass's mode-range units leave
 // one state whatever the partition, which the comparison after the pass would show otherwise; and it
 // cost 213 s for this case under ASan and UBSan here, against 74 s for the file now (2026-12-20).
-// Random partitions of long strings (37 chunks): the whole range and one range per chunk with every
-// port partition, 6 others in turn. IEEE subnormals and flush-to-zero; float and double.
+// The constructed lanes on 8 whole chunks: the whole range and one range per piece with every port
+// partition, 6 random partitions with one in turn. Random partitions of long strings (37 chunks): the
+// whole range and one range per chunk with every port partition, 6 others in turn. IEEE subnormals and
+// flush-to-zero; float and double.
 //
 // Mutants, planted by hand in string_layout.hpp and modal_bank.hpp and caught here
 // (artifacts/m3/p3/p3-5k/mutants-b2/): a port-range unit that sums the segment's own modes and skips
 // its padding (the P3 plan's M23: it differs only in a zero's sign, where a lane is -0, so the
-// constructed lanes catch it; on a target without fast FMA no lane of -0 forms, and it is not caught
-// there); a fused apply's mode-range unit that reads dv (M24: dv is stale after a precomputed free
-// pass, so the scenario's precomputed steps catch it); and the decisions' own: the variant taken from
-// the efforts rounded to T (in float, at the step of 1e-50), the fresh byte not set,
-// the precomputed sums never taken or taken by an audited step, a non-finite or audited step split,
-// beta's slot of the row read or left, a per-bank free pass that does not touch(), every unit running
-// the audited apply.
+// constructed lanes catch it where the multiply-add fuses; unfused, each of their products rounds to a
+// zero on its own and no lane of -0 forms, with IEEE subnormals or under flush-to-zero, so this file
+// does not catch it on x86-64 below AVX2 and FMA; flush-to-zero does form lanes of -0 unfused, from a
+// sum of two products, which test_mode_ranges.cpp's "a port-range unit sums the padding: ..." builds
+// for the kernels on every target, and no rig here); a fused apply's mode-range unit that reads dv
+// (M24: dv is stale after a precomputed free pass, so the scenario's precomputed steps catch it); the
+// decisions' own: the variant taken from the efforts rounded to T (in float, at the step of 1e-50),
+// the fresh byte not set, the precomputed sums never taken or taken by an audited step, a non-finite or
+// audited step split, beta's slot of the row read or left, a per-bank free pass that does not
+// touch(), every unit running the audited apply; and, from the range form's first adversarial round
+// (artifacts/m3/p3/p3-5k/fix-r1/mutants/), a port-range unit whose end flows or sums lose a -0 (+0.0
+// added: its K4b and K4c, caught on the rigs with no padding; the next free sums' K4a is
+// test_mode_ranges.cpp's).
 
 #include <bit>
 #include <cmath>
@@ -612,6 +623,9 @@ struct Tally {
   long stale_dv = 0;     ///< of them, those whose dv was not the state's increment (M24's witness)
   long whole_free = 0;   ///< reference free passes run whole by the first unit (a non-finite effort)
   long whole_apply = 0;  ///< reference applies run whole by the first unit (audited, or non-finite)
+  /// reference end flows of -0 on the layout form (constructed lanes on a segment with no padding):
+  /// a port-range unit that turned a -0 sum into +0 differs from the run there
+  long negative_end = 0;
 };
 
 /// Compares a snapshot with the reference's; on a difference, names its first value (a second
@@ -723,6 +737,11 @@ Trace reference(Form form, Config cfg, int n, const std::vector<Step>& steps, Ta
     tr.after_free.push_back(snap);
     r.whole_apply(st);
     if (form == Form::layout) note_apply(r, st, t);
+    if (form == Form::layout && cfg == Config::negative_zeros)
+      for (int a = 0; a < P; ++a) {
+        const double f = r.split().bank().flow_end(a);
+        if (f == 0.0 && std::signbit(f)) ++t.negative_end;
+      }
     r.snapshot(snap, nullptr);
     tr.after_apply.push_back(snap);
   }
@@ -814,6 +833,14 @@ void check_ports(Set set, Tally& t) {
       check_form<T, P>(Form::bank_blocked, cfg, padded, every, t);
       check_form<T, P>(Form::bank_contig, cfg, 7 * L + 3, every, t);
     }
+    // The constructed lanes of -0 on 8 whole chunks: no padding on the layout segment and no scalar
+    // tail per bank, so the end flows are -0 on every form (where the multiply-add fuses) and a unit
+    // that turned a -0 sum into +0 differs. The whole range and one range per piece with every port
+    // partition, 6 random partitions with one in turn.
+    const std::vector<std::uint64_t> some = random_masks(8, 6, 7300 + 10 * static_cast<std::uint64_t>(P));
+    check_form<T, P>(Form::layout, Config::negative_zeros, 8 * L, some, t);
+    check_form<T, P>(Form::bank_blocked, Config::negative_zeros, 8 * L, some, t);
+    check_form<T, P>(Form::bank_contig, Config::negative_zeros, 8 * L, some, t);
   } else {
     const int padded = 37 * L - 3;
     const int bank = 37 * L + 5 % L;
@@ -839,20 +866,24 @@ void check_set(Set set, const char* section) {
        << " checks; " << t.differences << " differ in value, " << t.sign_only << " only in a zero's sign"
        << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << "; the reference took "
        << t.precomputed << " precomputed free passes (" << t.stale_dv << " with a stale dv), " << t.whole_free
-       << " whole free passes, " << t.whole_apply << " whole applies");
+       << " whole free passes, " << t.whole_apply << " whole applies, " << t.negative_end
+       << " end flows of -0 on the run path");
   CHECK(t.checks > 0);
   CHECK(t.differences == 0);
   CHECK(t.sign_only == 0);
   // Coverage, so that a loop or a scenario that ran nothing cannot pass, per form and configuration.
   // every: 4 mode partitions with every port partition and 124 with one, for one to four ports (4 x 15
-  // + 124 x 4), on 3 forms in 2 configurations; random: 2 with every port partition and 6 with one
-  // (2 x 15 + 6 x 4), on 3 forms.
-  if (set == Set::every) CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2);
+  // + 124 x 4), on 3 forms in 2 configurations, and the constructed lanes on 8 whole chunks: 2 with
+  // every port partition and 6 with one (2 x 15 + 6 x 4) on 3 forms; random: the same 54 on 3 forms.
+  if (set == Set::every) CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2 + (2L * 15 + 6 * 4) * 3);
   if (set == Set::random) CHECK(t.runs == (2L * 15 + 6 * 4) * 3);
   CHECK(t.precomputed > 0);
   CHECK(t.stale_dv > 0);
   CHECK(t.whole_free > 0);
   CHECK(t.whole_apply > 0);
+  // The run path's end flows of -0 (the segment with no padding) exist where the multiply-add fuses,
+  // and only there (the constructed lanes: test_mode_ranges.cpp's RangeValues).
+  if (set == Set::every) CHECK((pm::kFastFma<T> ? t.negative_end > 0 : t.negative_end == 0));
 }
 
 }  // namespace
@@ -894,7 +925,8 @@ namespace {
 /// M23's witness on the constructed lanes of -0, one step with both effort kinds (the scenario's first):
 /// the run's end flows, summed over the padded segment, are +0 on every port, while the same string
 /// stepped per bank, its sums over its own modes (what a port-range unit that skipped the padding would
-/// sum), gives -0 wherever the multiply-add fuses (+0 unfused: no lane of -0 forms). The units' end flows
+/// sum), gives -0 wherever the multiply-add fuses (+0 unfused: each of these products rounds to a zero on
+/// its own, and no lane of -0 forms, with IEEE subnormals or under flush-to-zero). The units' end flows
 /// equal the run's in every partition (the cases above), so a unit that skipped the padding differs.
 template <class T, int P>
 void check_padding_witness(long& sums, long& shown) {

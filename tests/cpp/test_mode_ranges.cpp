@@ -21,12 +21,19 @@
 //   - on a layout segment's padded blocks (no tail) and on a bank's own modes, contiguous and
 //     blocked, with the scalar tail; with and without each effort kind; the two-pass kernels for one
 //     to four ports and the fused apply for one to three; IEEE subnormals and flush-to-zero; float
-//     and double; non-finite efforts on a bank's own modes; constructed lanes of -0;
+//     and double; non-finite efforts on a bank's own modes; and constructed lanes of -0, so that the
+//     whole kernels' sums are -0 on every sum path (the free sums, the two-pass and fused end flows,
+//     the next free sums; padded segments with and without padding, banks with and without the
+//     scalar tail), counted, where the multiply-add fuses;
 //   - each range kernel against its width-1 instantiation, the scalar reference (the twins: NEON on
 //     arm64; on x86-64 this file is also built at AVX2 and FMA as test_mode_ranges_avx2, as
 //     test_simd.cpp is; and the scalar backend's build, where the backend's width is 1);
 //   - a port-range unit that skips the padding is caught: on constructed lanes of -0 its sums are -0
-//     where the padded kernels' are +0 (the P3 plan's mutant M23).
+//     where the padded kernels' are +0 (the P3 plan's mutant M23), where the multiply-add fuses; and,
+//     under flush-to-zero, on lanes of -0 that a sum of two products forms, on every target.
+// Mutants caught here, besides the builders' (artifacts/m3/p3/p3-5k/mutants/): from the range form's
+// first adversarial round (artifacts/m3/p3/p3-5k/fix-r1/mutants/), a port-range unit that adds +0.0
+// to its sums, turning a -0 into +0, on each sum path (its K4a to K4d).
 // Its own file, not test_simd.cpp's: the range form's instantiations (every port count, effort
 // kind, addressing and width) doubled test_simd.cpp's compile time; apart, the two compile in
 // parallel. They share kernel_fixtures.hpp; the partitions are range_partitions.hpp's, which
@@ -188,7 +195,7 @@ struct RangeWhere {
   bool has_e = false;
   const char* shape = "";
   std::size_t n = 0;
-  bool negative_zeros = false;
+  const char* lanes = "";  // the constructed lanes of -0 (RangeValues), or empty for specials
   bool nonfinite = false;
   const std::vector<Span>* ranges = nullptr;
   int width = 0;
@@ -205,9 +212,9 @@ PM_NOINLINE std::string describe(const RangeWhere& w) {
   std::string out = std::string(w.type) + " P=" + std::to_string(w.ports) +
                     (w.fused ? " fused" : " two-pass") + " HasX=" + std::to_string(w.has_x) +
                     " HasE=" + std::to_string(w.has_e) + " " + w.shape + " n=" + std::to_string(w.n) +
-                    (w.negative_zeros ? " (lanes of -0)" : "") + (w.nonfinite ? " (non-finite)" : "") +
-                    " mode ranges " + r + " W=" + std::to_string(w.width) + " step " +
-                    std::to_string(w.step) + " " + w.pass;
+                    (*w.lanes != 0 ? std::string(" (") + w.lanes + ")" : std::string()) +
+                    (w.nonfinite ? " (non-finite)" : "") + " mode ranges " + r +
+                    " W=" + std::to_string(w.width) + " step " + std::to_string(w.step) + " " + w.pass;
   if (w.a0 >= 0) out += " ports [" + std::to_string(w.a0) + ", " + std::to_string(w.a1) + ")";
   return out;
 }
@@ -221,6 +228,12 @@ struct RangeTally {
   long partitions = 0;  // mode partitions run, each over every step
   long port_units = 0;  // port-range units checked
   long twins = 0;       // mode partitions also run at width 1
+  /// The whole kernels' sums of -0 on the constructed lanes, per sum path: [tail][kind], tail 1 where
+  /// the sum ends in the scalar tail (a bank whose n is not a multiple of L), kind 0 the free sums,
+  /// 1 the two-pass end flows, 2 the fused end flows, 3 the fused next free sums. A range form that
+  /// turned a -0 into +0 on one path (a sum plus +0.0, say) differs from the whole kernels only where
+  /// that path's sum is -0, so every path must hold some (check_range_set).
+  long negative[2][4] = {};
   std::string first;
   std::string first_sign;
   /// One check: diff(how) names where it differs, or is empty.
@@ -243,14 +256,27 @@ struct RangeTally {
 constexpr int kRangeSteps = 4;
 
 /// The values of a range test. specials: Modes' moderate values with subnormal and signed-zero
-/// states (Modes(n, gen, true)) and random efforts. negative_zeros: lanes of -0, constructed (the
-/// kernels' "Padding"; string_layout.hpp, "Zero signs"): every mode with q = +0, v = -tiny, no decay
-/// (ndk = ncq = -0), y0 = 1 and every weight tiny (tiny a normal number whose square, times four, is
-/// below half the smallest subnormal), the known efforts -1 and the solved ones +1. With a fused
-/// multiply-add every product of a weight and a free increment or a velocity then rounds to -0, so
-/// every lane of the end flows and of the free sums with a known effort is -0 until an inert slot
-/// adds its +0 product (the case "a port-range unit sums the padding: ..." below works it through).
-enum class RangeValues { specials, negative_zeros };
+/// states (Modes(n, gen, true)) and random efforts. The other two construct lanes of -0 (the kernels'
+/// "Padding"; string_layout.hpp, "Zero signs"): every mode with q = +0, c_q = 0 (ncq = -0), y0 = 1
+/// and every weight tiny (tiny a normal number whose square, times four, is below half the smallest
+/// subnormal), the known efforts -1 and the solved ones +1. The increments and velocities are then
+/// small multiples of tiny, exact, and with a fused multiply-add every product of a weight and one of
+/// them rounds to a zero of its sign (flush-to-zero flushes it alike):
+///   negative_zeros  v = -tiny and no decay (ndk = -0). The free increment is +0, and -P tiny with
+///                   the known efforts, which the solved ones cancel exactly: v+ stays -tiny, or
+///                   -(P + 1) tiny with the known efforts alone. So the lanes of the end flows and of
+///                   the free sums with a known effort are -0 until an inert slot adds its +0 product
+///                   (the case "a port-range unit sums the padding: ..." below works it through).
+///   negative_free   v = +tiny and decay 1/2 (ndk = -1/2). The free increment is -tiny / 2, so the
+///                   free sums without a known effort are -0, padded too (an inert slot adds +0 x -0
+///                   to them). v+ is tiny / 2 or (P + 1/2) tiny, and the next increment -v+ / 2, so
+///                   the fused apply's next free sums are -0, padded or not; with the known efforts
+///                   alone v+ = -(P - 1/2) tiny, and the end flows' lanes are -0.
+/// Between them the whole kernels' sums are -0 on every sum path (the free sums, the two-pass and the
+/// fused end flows, the next free sums; with the scalar tail and without: check_range_set counts
+/// them), so a range form that turned one of those -0 into +0 differs. Unfused (x86-64 without FMA)
+/// each product rounds to a zero first and a lane that starts at +0 stays +0: no sum is -0.
+enum class RangeValues { specials, negative_zeros, negative_free };
 
 /// The efforts of one step: x the known (external) efforts, e the solved ones; a kernel reads the
 /// first P of each.
@@ -290,11 +316,12 @@ struct RangeCase {
       efforts[2].e[0] = std::numeric_limits<T>::infinity();
       efforts[3].x[0] = std::numeric_limits<T>::quiet_NaN();
     }
-    if (kind == RangeValues::negative_zeros) {
+    if (kind != RangeValues::specials) {
+      const bool decay = kind == RangeValues::negative_free;
       for (std::size_t k = 0; k < n; ++k) {
         modes.q[k] = T(0);
-        modes.v[k] = -range_tiny<T>();
-        modes.ndk[k] = -T(0);
+        modes.v[k] = decay ? range_tiny<T>() : -range_tiny<T>();
+        modes.ndk[k] = decay ? T(-0.5) : -T(0);
         modes.ncq[k] = -T(0);
         modes.y0[k] = T(1);
         for (auto& wa : modes.w) wa[k] = range_tiny<T>();
@@ -457,6 +484,21 @@ PM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeVal
     }
     whole.after_apply.push_back(st);
   }
+  // The whole kernels' sums of -0 on the constructed lanes, per sum path (RangeTally::negative).
+  if (kind != RangeValues::specials) {
+    const int tail = Tail && N % L != 0 ? 1 : 0;
+    const auto negative = [](double x) { return x == 0.0 && std::signbit(x) ? 1 : 0; };
+    for (int s = 0; s < kRangeSteps; ++s)
+      for (int a = 0; a < P; ++a) {
+        if constexpr (Fused) {
+          t.negative[tail][2] += negative(whole.end_sums[s][a]);
+          t.negative[tail][3] += negative(whole.next_sums[s][a]);
+        } else {
+          t.negative[tail][0] += negative(whole.free_sums[s][a]);
+          t.negative[tail][1] += negative(whole.end_sums[s][a]);
+        }
+      }
+  }
   // 2. The range form, for each mode partition (and at width 1 with twin).
   RangeWhere where;
   where.type = type_name<T>();
@@ -466,7 +508,9 @@ PM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeVal
   where.has_e = HasE;
   where.shape = Sh::name();
   where.n = n;
-  where.negative_zeros = kind == RangeValues::negative_zeros;
+  where.lanes = kind == RangeValues::negative_zeros  ? "lanes of -0"
+                : kind == RangeValues::negative_free ? "free and next lanes of -0"
+                                                     : "";
   where.nonfinite = nonfinite;
   for (const std::uint64_t mask : masks) {
     const std::vector<Span> ranges = partition(N, L, mask);
@@ -504,12 +548,15 @@ enum class RangeSet { every, random, twins };
 ///   every:  every partition of short strings: padded segments of 8 chunks (128 partitions; 3 slots
 ///           of padding), of 3 chunks and of 2 chunks with no padding; banks (contiguous and
 ///           blocked) of 7 chunks and a tail (128), of a tail alone, of 2 chunks and a tail and of 3
-///           chunks; the same banks of 3 chunks and a tail with non-finite efforts (8); and padded
-///           segments of 8 chunks of constructed lanes of -0 (128);
+///           chunks; the same banks of 3 chunks and a tail with non-finite efforts (8); padded
+///           segments of 8 chunks of constructed lanes of -0 (128); and both constructions of lanes
+///           of -0 (RangeValues) on 5 chunks (16 each), with the padding and without it on a padded
+///           segment, with the scalar tail and without it on each bank shape, so that every sum path
+///           has sums of -0;
 ///   random: random partitions of long strings, 37 chunks (padded, 3 slots of padding; banks with a
 ///           tail of 5 mod L): 12 random partitions, the whole range and one range per chunk;
-///   twins:  every partition of 5 chunks (padded, with constructed lanes of -0 too) and of 4 chunks
-///           and a tail (banks), each also at width 1.
+///   twins:  every partition of 5 chunks (padded, with both constructions of lanes of -0 too) and of
+///           4 chunks and a tail (banks), each also at width 1.
 template <class T, int P>
 void check_range_ports(RangeSet set, RangeTally& t) {
   constexpr auto L = static_cast<std::size_t>(kernels::lanes_for<P>());
@@ -530,6 +577,14 @@ void check_range_ports(RangeSet set, RangeTally& t) {
                                                    RangeValues::specials, true, false, t);
       check_range_shape<T, P, Shape::padded>(8 * L - 3, every(8 * L - 3), seed + 11,
                                              RangeValues::negative_zeros, false, false, t);
+      for (const RangeValues kind : {RangeValues::negative_zeros, RangeValues::negative_free}) {
+        for (const std::size_t n : {5 * L - 3, 5 * L})
+          check_range_shape<T, P, Shape::padded>(n, every(n), seed + 41 + n, kind, false, false, t);
+        for (const std::size_t n : {4 * L + 3, 5 * L}) {
+          check_range_shape<T, P, Shape::bank>(n, every(n), seed + 51 + n, kind, false, false, t);
+          check_range_shape<T, P, Shape::bank_blocked>(n, every(n), seed + 61 + n, kind, false, false, t);
+        }
+      }
       break;
     case RangeSet::random: {
       const std::size_t padded = 37 * L - 3;
@@ -551,6 +606,8 @@ void check_range_ports(RangeSet set, RangeTally& t) {
                                                    RangeValues::specials, false, true, t);
       check_range_shape<T, P, Shape::padded>(5 * L - 1, every(5 * L - 1), seed + 34,
                                              RangeValues::negative_zeros, false, true, t);
+      check_range_shape<T, P, Shape::padded>(5 * L - 1, every(5 * L - 1), seed + 35,
+                                             RangeValues::negative_free, false, true, t);
       break;
   }
 }
@@ -568,17 +625,27 @@ void check_range_set(RangeSet set, const char* section) {
                       << " checks; " << t.differences << " differ in value"
                       << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
                       << t.sign_only << " only in the sign of a zero"
-                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")"));
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")")
+                      << "; the whole kernels' sums of -0, no tail / tail: free " << t.negative[0][0] << " / "
+                      << t.negative[1][0] << ", end " << t.negative[0][1] << " / " << t.negative[1][1]
+                      << ", fused end " << t.negative[0][2] << " / " << t.negative[1][2] << ", next "
+                      << t.negative[0][3] << " / " << t.negative[1][3]);
   CHECK(t.checks > 0);
   CHECK(t.differences == 0);
   CHECK(t.sign_only == 0);
   // Coverage, so that a loop that ran nothing cannot pass. 28 variants per type: 8 for each of one
   // to three ports, 4 for four. every: per variant 134 padded partitions, 137 per bank shape, 8 per
-  // bank shape with non-finite efforts and 128 constructed; random: 14 per shape; twins: 16 per
-  // shape and 16 constructed, every one also at width 1.
-  if (set == RangeSet::every) CHECK(t.partitions == (134 + 2 * 137 + 2 * 8 + 128) * 28);
+  // bank shape with non-finite efforts, 128 constructed, and 6 shapes of 16 for each of the two
+  // constructions; random: 14 per shape; twins: 16 per shape and 16 for each construction, every
+  // one also at width 1.
+  if (set == RangeSet::every) CHECK(t.partitions == (134 + 2 * 137 + 2 * 8 + 128 + 2 * 6 * 16) * 28);
   if (set == RangeSet::random) CHECK(t.partitions == 3 * 14 * 28);
-  if (set == RangeSet::twins) CHECK((t.partitions == 4 * 16 * 28 && t.twins == t.partitions));
+  if (set == RangeSet::twins) CHECK((t.partitions == 5 * 16 * 28 && t.twins == t.partitions));
+  // Every sum path, with the scalar tail and without, has whole-kernel sums of -0 on the constructed
+  // lanes where the multiply-add fuses, and none where it does not (RangeValues).
+  if (set == RangeSet::every)
+    for (const auto& path : t.negative)
+      for (const long count : path) CHECK((pm::kFastFma<T> ? count > 0 : count == 0));
 }
 
 }  // namespace
@@ -647,8 +714,10 @@ bool zero_of_sign(double x, bool s) { return x == 0.0 && std::signbit(x) == s; }
 /// every slot give the whole kernels' +0, bit for bit; the same units over the own modes alone (n
 /// slots, with the scalar tail: a unit that skips the padding, the P3 plan's mutant M23) give -0
 /// where the multiply-add is fused, so these lanes catch that mutant. Unfused (x86-64 without FMA)
-/// every product rounds to -0 first and a lane of +0 stays +0: no lane of -0 forms, and the skipping
-/// unit gives +0 too. The fused apply's next free sums are +0 either way (the next increment is +0).
+/// each of these products rounds to -0 on its own, with IEEE subnormals or under flush-to-zero, and a
+/// lane of +0 stays +0: no lane of -0 forms, and the skipping unit gives +0 too (check_flushed_lanes
+/// below makes lanes of -0 that flush-to-zero forms unfused as well). The fused apply's next free sums
+/// are +0 either way (the next increment is +0).
 template <class T, int P>
 void check_padding_lanes(RangeTally& t, long& sums, long& shown) {
   using Sh = ShapeOf<T, P, Shape::padded>;
@@ -668,7 +737,7 @@ void check_padding_lanes(RangeTally& t, long& sums, long& shown) {
   where.has_e = true;
   where.shape = Sh::name();
   where.n = n;
-  where.negative_zeros = true;
+  where.lanes = "lanes of -0";
   where.width = W;
   const Span all{0, N};
   // Each port: the whole kernel's padded sum is +0, the range form's equals it, and the sum that
@@ -753,6 +822,139 @@ void check_padding_lanes_all() {
   CHECK(shown == (pm::kFastFma<T> ? 26 : 0));
 }
 
+/// Lanes of -0 that flush-to-zero forms whether the multiply-add fuses or not, on a padded segment of
+/// n = 2 L + L / 2 modes whose last chunk is half padding, one step with no effort (min below is T's
+/// smallest normal number). Every mode has q = +0, c_q = 0 and decay 1/2 (ncq = -0, ndk = -1/2), so
+/// its free increment is -v / 2 and v+ = v / 2, exactly, in the two-pass apply and the fused one.
+/// Chunk 0 holds v = 3 min and every weight 1; chunk 1 v = -3.5 min and every weight 1; chunk 2 v =
+/// -3 min and every weight +0. So each lane of the end flows adds w v+ = 1.5 min, then -1.75 min: both
+/// products exact and normal, their exact sum -0.25 min subnormal, which flush-to-zero flushes to -0
+/// whether the multiply-add fused or rounded its product first (an unfused build's sum of two
+/// rounded products: the route a single tiny product cannot take). Then chunk 2 adds +0 x (-1.5 min)
+/// = -0, and an inert slot +0 x +0 = +0. Under flush-to-zero the own modes' lanes are all -0 and
+/// those that meet an inert slot +0, so the padded end flows are +0 and a unit that skipped the
+/// padding (M23) would give -0 on every target, x86-64's SSE2 floor included. With IEEE subnormals the
+/// lanes hold -0.25 min and the padding changes no bit. The free sums (-1.5 min + 1.75 min, flushed
+/// to +0) and the fused apply's next free sums show nothing; the range form must give their bits too.
+template <class T, int P>
+void check_flushed_lanes(RangeTally& t, long& sums, long& shown) {
+  using Sh = ShapeOf<T, P, Shape::padded>;
+  using A = typename Sh::Addr;
+  constexpr int W = kernels::kWidthFor<T, P>;
+  constexpr std::size_t L = Sh::kL;
+  const std::size_t n = 2 * L + L / 2;
+  const std::size_t N = Sh::slots(n);
+  const bool flush = pm::DenormalGuard::active();
+  RangeCase<T> rc(n, 4343 + P, RangeValues::specials, false);
+  const T min = std::numeric_limits<T>::min();
+  for (std::size_t k = 0; k < n; ++k) {
+    const std::size_t chunk = k / L;
+    rc.modes.q[k] = T(0);
+    rc.modes.v[k] = chunk == 0 ? T(3) * min : chunk == 1 ? T(-3.5) * min : T(-3) * min;
+    rc.modes.ndk[k] = T(-0.5);
+    rc.modes.ncq[k] = -T(0);
+    rc.modes.y0[k] = T(1);
+    for (auto& wa : rc.modes.w) wa[k] = chunk < 2 ? T(1) : T(0);
+  }
+  const T none[4] = {};
+  const T h = T(0.5);
+  const A addr{};
+  RangeWhere where;
+  where.type = type_name<T>();
+  where.ports = P;
+  where.shape = Sh::name();
+  where.n = n;
+  where.lanes = "lanes that flush to -0";
+  where.width = W;
+  const Span all{0, N};
+  // Each port: the range form's sum equals the whole kernel's; flushing, the padded sum is +0 and the
+  // sum that skips the padding -0; else both are the same nonzero sum.
+  const auto judge = [&](const char* pass, const double* whole, const double* range, const double* skip) {
+    where.pass = pass;
+    for (int a = 0; a < P; ++a) {
+      where.a0 = a;
+      where.a1 = a + 1;
+      t.note(where, [&](Compare how) {
+        if (!matches(range[a], whole[a], how)) return std::string("the range form's sum");
+        if (flush && !zero_of_sign(whole[a], false)) return std::string("the padded sum is not +0");
+        if (flush && !zero_of_sign(skip[a], true))
+          return std::string("the sum without the padding is not -0");
+        if (!flush && (whole[a] == 0.0 || !matches(skip[a], whole[a], how)))
+          return std::string("with IEEE subnormals: a zero sum, or one the padding changed");
+        return std::string();
+      });
+      ++sums;
+      if (zero_of_sign(skip[a], true) && zero_of_sign(whole[a], false)) ++shown;
+    }
+  };
+  const auto same_sums = [&](const char* pass, const double* whole, const double* range) {
+    where.pass = pass;
+    for (int a = 0; a < P; ++a) {
+      where.a0 = a;
+      where.a1 = a + 1;
+      t.note(where, [&](Compare how) {
+        return matches(range[a], whole[a], how) ? std::string() : std::string("the range form's sum");
+      });
+    }
+  };
+  {  // The free pass and the two-pass apply, no effort.
+    typename Sh::Store whole = Sh::make(rc.modes);
+    typename Sh::Store range = whole;
+    const Cols<T> cw = cols(whole);
+    const Cols<T> cr = cols(range);
+    double free_w[P], end_w[P], free_r[P], end_r[P], end_s[P];
+    free_whole<T, P, false, false, W>(N, cw, none, h, free_w, addr);
+    apply_whole<T, P, false, false, W>(N, cw, none, h, end_w, addr);
+    free_modes_unit<T, P, false, false, W>(all, cr, none, h, addr);
+    port_unit<T, P, PortPass::free, false, W>(N, 0, P, cr, h, free_r, nullptr, addr);
+    apply_modes_unit<T, P, false, false, W>(all, cr, none, h, addr);
+    port_unit<T, P, PortPass::apply, false, W>(N, 0, P, cr, h, end_r, nullptr, addr);
+    port_unit<T, P, PortPass::apply, true, W>(n, 0, P, cr, h, end_s, nullptr, addr);
+    where.fused = false;
+    same_sums("free sums", free_w, free_r);
+    judge("end flows", end_w, end_r, end_s);
+  }
+  if constexpr (P <= 3) {  // The fused apply, no effort.
+    typename Sh::Store whole = Sh::make(rc.modes);
+    typename Sh::Store range = whole;
+    const Cols<T> cw = cols(whole);
+    const Cols<T> cr = cols(range);
+    double end_w[P], next_w[P], end_r[P], next_r[P], end_s[P], next_s[P];
+    step_whole<T, P, false, false, false, W>(N, cw, none, none, h, end_w, next_w, addr);
+    step_modes_unit<T, P, false, false, false, W>(all, cr, none, none, h, addr);
+    port_unit<T, P, PortPass::fused, false, W>(N, 0, P, cr, h, end_r, next_r, addr);
+    port_unit<T, P, PortPass::fused, true, W>(n, 0, P, cr, h, end_s, next_s, addr);
+    where.fused = true;
+    judge("fused apply's end flows", end_w, end_r, end_s);
+    same_sums("fused apply's next free sums", next_w, next_r);
+  }
+}
+
+template <class T>
+void check_flushed_lanes_all() {
+  RangeTally t;
+  long sums = 0;
+  long shown = 0;
+  check_flushed_lanes<T, 1>(t, sums, shown);
+  check_flushed_lanes<T, 2>(t, sums, shown);
+  check_flushed_lanes<T, 3>(t, sums, shown);
+  check_flushed_lanes<T, 4>(t, sums, shown);
+  const bool flush = pm::DenormalGuard::active();
+  INFO(type_name<T>() << (flush ? ", flushing" : ", IEEE subnormals") << ": " << t.checks << " checks, "
+                      << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")") << "; "
+                      << sums << " end flows, " << shown << " of them +0 padded and -0 without the padding");
+  CHECK(t.checks > 0);
+  CHECK(t.differences == 0);
+  CHECK(t.sign_only == 0);
+  // One end flow per port, two-pass (4 port counts: 10) and fused (one to three ports: 6); flushing,
+  // all of them show the padding's +0 on every target, fused or not.
+  CHECK(sums == 16);
+  CHECK(shown == (flush ? 16 : 0));
+}
+
 }  // namespace
 
 TEST_CASE("a port-range unit sums the padding: constructed lanes of -0 show the inert slots' +0",
@@ -762,10 +964,14 @@ TEST_CASE("a port-range unit sums the padding: constructed lanes of -0 show the 
   SECTION("IEEE subnormals") {
     check_padding_lanes_all<double>();
     check_padding_lanes_all<float>();
+    check_flushed_lanes_all<double>();
+    check_flushed_lanes_all<float>();
   }
   SECTION("flush-to-zero") {
     pm::DenormalGuard guard;
     check_padding_lanes_all<double>();
     check_padding_lanes_all<float>();
+    check_flushed_lanes_all<double>();
+    check_flushed_lanes_all<float>();
   }
 }
