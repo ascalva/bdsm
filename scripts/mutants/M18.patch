@@ -1,0 +1,12 @@
+--- a/core/include/pm/junctions/cluster.hpp
++++ b/core/include/pm/junctions/cluster.hpp
+@@ -4339,7 +4339,8 @@
+       dissipated += dd;
+       damper += dd;
+     }
+-    gross = fmadd(T_ * std::fabs(ss.reaction), std::fmax(std::fabs(ss.vb0), std::fabs(vb1)), gross);
++    const double m18_term = T_ * std::fabs(ss.reaction) * std::fmax(std::fabs(ss.vb0), std::fabs(vb1));
++    gross = gross + m18_term;  // M18: a rounded product, then the add
+     // External work at interior ports includes the constraint-mode motion psi * vbar_b.
+     double ext_psi = 0.0;
+     for (int i = 0; i < ss.pi; ++i) ext_psi = fmadd(ss.s->bank().external_effort(i), ss.s->psi(i), ext_psi);

@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# The protocol mutants' table (the P3 plan, P3.2; local, per adversarial round). Each mutant is a patch in
+# The mutants' table (the P3 plan, P3.2 and P3.3; local, per adversarial round). Each mutant is a patch in
 # this directory, applied at build time to a copy of the core header it changes (apply_patch.py: no
 # offset, no fuzz), first on the include path of mutant_NAME, built from tests/cpp/test_mutants.cpp
-# (M6b: test_executor.cpp); the core carries no mutant switch. A mutant must fail the checks named for
-# it, run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
-# twin's bits; the watchdog) and under ThreadSanitizer; the real headers' checks must pass in both.
+# (M6b: test_executor.cpp; P3.3's, M1-M19: t21/test_t21_mutants.cpp); the core carries no mutant
+# switch. A mutant must fail the checks named for it, run under SpinWait or the hooked spin policy (never
+# ParkWait), in a plain build (Leg A: the serial twin's bits; the watchdog) and under ThreadSanitizer;
+# the real headers' checks must pass in both. A row marked "pass" is a control the mutant must pass:
+# P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and M18 and M19, which change code both the
+# serial step and the job path call, so Leg A passes them and only Leg B (scripts/level0/run.sh with the
+# patch applied to a copy of the tree) sees them. A T21 run that fails names its first difference (its
+# "[t21-mut]" report line), which the table keeps.
 #
 #   scripts/mutants/run.sh [-o FILE] [-w SECONDS]
 #     -o FILE     also write the table (Markdown) to FILE
@@ -38,7 +43,7 @@ for b in dev tsan; do # configured again: a tree configured before the mutants h
   cmake "build/$b" > "$LOGS/reconfigure-$b.log" 2>&1 || { echo "$b: configure failed"; exit 1; }
 done
 
-# mutant | build | test spec | P | policy | form
+# mutant | build | test spec | P | policy | form | expected (fail by default; pass: a control)
 ROWS=(
   "M5|tsan|[M5]|2 to min(4, cores)|SpinWait|a count stored relaxed (advance(): the owner's release store made relaxed)"
   "M6a|dev|[M6]|2 to min(4, cores)|hooked spin; the straggler held at every job and worker|a claim without its generation: try_claim takes a word holding any other ticket, a newer job's included (the ticket's order unchecked)"
@@ -54,6 +59,23 @@ ROWS=(
   "M22a|dev|[M22a][serial]|1|SerialSync (the serial executor)|a trailing unit claimable before its driver (R8b removed, R8c's order unchecked, sub-block units in plan order)"
   "M22a|dev|[M22a][spin]|min(4, cores)|SpinWait; every worker dropped|(the same)"
   "M22b|dev|[M22b]|3|hooked spin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (R8a broken; R8b kept)"
+  "M1|dev|[M1]|2 to min(4, cores)|SpinWait; LPT's maps|R0H summed in per-participant partials (the free phase's units the plan's pieces, each participant chaining its pieces into its own partial of the row, the partials added in participant order)"
+  "M1|dev|[M1p1]|1|SerialSync; LPT's maps|(the same: one participant chains every piece of a row in string order)|pass"
+  "M2|dev|[M2]|2 to min(4, cores)|SpinWait; LPT's maps; every job audited|the audited boundary terms (F5) folded in arrival order (the order the advance units ran their strings)"
+  "M2|dev|[M2p1]|1|SerialSync; LPT's maps; every job audited|(the same: on typical_rows the units' order is string order)|pass"
+  "M3|dev|[M3]|2 to min(4, cores)|SpinWait; the caller under flush-to-zero|workers without the caller's floating-point control (rule R9's copy removed)"
+  "M3|dev|[M3ieee]|2 to min(4, cores)|SpinWait; an IEEE caller|(the same: with an IEEE caller the workers' own control is the caller's)|pass"
+  "M4|tsan|[M4]|2 to min(4, cores)|SpinWait|a missing join: the driver's solve starts before the free phase's units are complete"
+  "M4|dev|[M4delays]|2 to min(4, cores)|hooked spin; delays inside units|(the same)"
+  "M11|tsan|[M11]|2 to min(4, cores)|SpinWait|a cluster scratch array (scratch_[0]) shared by two participants' units as the free phase's chain"
+  "M11|dev|[M11]|2 to min(4, cores)|SpinWait|(the same)"
+  "M12a|dev|[M12a]|1|SerialSync|the catch (after_tail) between X6 and the sub-stepped groups' commit"
+  "M12b|dev|[M12b]|1|SerialSync|at_sample_begin after X0's host updates"
+  "M13|dev|[M13]|1|SerialSync|a staged input added a sample late (one staged for a job's last sample dropped)"
+  "M15|dev|[M15]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|a plan-fixed split of a row's R0H chain (two halves of its pieces, added in order)"
+  "M16|dev|[M16]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|the audited boundary fold (F5) in reverse string order"
+  "M18|dev|[M18]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|boundary_audit's gross fmadd split into a rounded product and an add (code both paths call)|pass"
+  "M19|dev|[M19]|1, then 2 to min(4, cores)|SerialSync, then SpinWait|string_reaction_step's fmadd onto the board's row effort split (code both paths call)|pass"
 )
 
 build_target() { # build target -> status
@@ -67,14 +89,20 @@ run_capped() { # seconds log command... : the command's status, 124 after the ca
            waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$cap" "$@" > "$log" 2>&1
 }
 how() { # log -> how the run failed, or "nothing"
-  local log="$1" what="" reports first
+  local log="$1" what="" reports first t21
   reports=$(grep -c 'WARNING: ThreadSanitizer' "$log")
   [ "$reports" -gt 0 ] && what="ThreadSanitizer, $reports reports"
   if grep -q 'PM watchdog: no progress' "$log"; then
     what="${what:+$what; }the watchdog ($(grep -m1 -o 'no progress for [0-9]* s in [^,]*' "$log"))"
   fi
   first=$(grep -m1 -A1 'FAILED:' "$log" | tail -1 | sed -E 's/^ +//')
+  # A T21 run's report names its first difference (scene, P, policy, then sample, quantity, index).
+  t21=$(grep -m1 '^\[t21-mut\].*FAILED' "$log")
+  if [ -n "$t21" ]; then
+    first="Leg A: $(echo "$t21" | sed -E 's/^\[t21-mut\] scene=([^ ]+) .* P=([0-9]+) policy=([^ ]+) .*the first at (.*)$/\1, P = \2, \3: first difference at \4/' | cut -c1-400)"
+  fi
   case "$first" in
+    "Leg A: "*) what="${what:+$what; }$first" ;;
     *leg_a*) what="${what:+$what; }Leg A (the serial twin's bits: $first)" ;;
     *straggler_units*) what="${what:+$what; }a straggler's unit ($first)" ;;
     *torn_accepted* | *rejected* | *t.torn*) what="${what:+$what; }torn reads accepted ($first)" ;;
@@ -86,10 +114,10 @@ how() { # log -> how the run failed, or "nothing"
 
 declare -a TABLE=()
 status=0
-TABLE+=("| mutant | form | how caught | P | policy | build | result |")
-TABLE+=("| --- | --- | --- | --- | --- | --- | --- |")
+TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
+TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
 for b in dev tsan; do # the controls: the real headers' checks pass
-  for t in test_mutants test_executor; do
+  for t in test_mutants test_executor test_t21_mutants; do
     if ! build_target "$b" "$t"; then
       echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
     fi
@@ -107,7 +135,8 @@ for b in dev tsan; do # the controls: the real headers' checks pass
   done
 done
 for row in "${ROWS[@]}"; do
-  IFS='|' read -r name build spec p policy form <<< "$row"
+  IFS='|' read -r name build spec p policy form expect <<< "$row"
+  expect="${expect:-fail}"
   target="mutant_$name"
   log="$LOGS/$name-$build.log"
   if ! build_target "$build" "$target"; then
@@ -119,7 +148,13 @@ for row in "${ROWS[@]}"; do
     rc=$?
     secs=$(($(date +%s) - start))
     caught=$(how "$log")
-    if [ $rc -ne 0 ] && [ "$caught" != nothing ]; then
+    if [ "$expect" = pass ]; then # a control: the mutant must pass this check
+      if [ $rc -eq 0 ]; then
+        result="passed, as expected (${secs} s)"; caught="nothing, as expected"
+      else
+        result="FAILED a check it must pass (status $rc, ${secs} s)"; status=1
+      fi
+    elif [ $rc -ne 0 ] && [ "$caught" != nothing ]; then
       result="caught (status $rc, ${secs} s)"
     elif [ $rc -ne 0 ]; then
       result="failed with status $rc, unclassified (${secs} s)"; status=1
@@ -128,7 +163,7 @@ for row in "${ROWS[@]}"; do
     fi
   fi
   echo "$name ($build): $result: $caught"
-  TABLE+=("| $name | $form | $caught | $p | $policy | $build | $result |")
+  TABLE+=("| $name | $form | $expect | $caught | $p | $policy | $build | $result |")
 done
 printf '%s\n' "${TABLE[@]}"
 if [ -n "$OUT" ]; then printf '%s\n' "${TABLE[@]}" > "$OUT"; fi

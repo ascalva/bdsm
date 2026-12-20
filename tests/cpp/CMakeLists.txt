@@ -140,6 +140,14 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} test_mutants.cpp)
   endforeach()
   pm_add_mutant(M6b test_executor.cpp)
+  # P3.3's mutants of the cluster's job path, the protocol's join and R9, and the code both paths call
+  # (the P3 plan, P3.3, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases pass on the
+  # real headers (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass: Leg B,
+  # scripts/level0, catches those). scripts/mutants/run.sh runs them.
+  foreach(m M1 M2 M3 M4 M11 M12a M12b M13 M15 M16 M18 M19)
+    pm_add_mutant(${m} t21/test_t21_mutants.cpp)
+    target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
 else()
   message(STATUS "protocol mutants: not built (no python3 to apply their patches)")
 endif()
@@ -358,3 +366,11 @@ pm_pools_test_executable(test_t21_rt t21/test_t21_rt.cpp)
 target_include_directories(test_t21_rt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_rt PRIVATE pm_rt_probe)
 catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+# The checks of P3.3's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's lockstep where
+# each mutant must be caught, every case passing here; the threaded ones in the tsan label, RUN_SERIAL.
+pm_pools_test_executable(test_t21_mutants t21/test_t21_mutants.cpp)
+target_include_directories(test_t21_mutants PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_mutants PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
