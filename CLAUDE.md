@@ -18,6 +18,13 @@ docs/adr/NNNN-title.md that I approve.
 - No unit delays inside a cluster.
 - Every resonator, exciter and junction: energy or power reporting, unit tests, a benchmark.
 
+## Code documentation
+- Document code as docs/CODE-DOCS.md says, after my mind palace project, so I can read a file
+  top to bottom and understand what happens: a header (OBJECT, INVARIANT, ENFORCED, SEE) and an
+  overview of the model, the math and the flow on every file; section banners; a doc on every type,
+  field and function; a "why" comment at every step that is not plain from the code.
+- New or changed code is documented in the same commit, and its docs must be true to the code.
+
 ## Evidence
 - Never claim a sound is right without numbers from tools/analysis.
 - Put WAVs and spectrogram PNGs for listening in artifacts/ (gitignored) and list them in PROGRESS.md.
