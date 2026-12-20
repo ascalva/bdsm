@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -194,17 +195,26 @@ TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding dep
     CHECK(heap.used() == kNeed);
   }
   {
-    // 64 HeapArenas alive at once, 64 bytes to 4 KB. macOS's allocator put each of 6,000 blocks
-    // asked at 64 bytes (256 B to 4 MB) on 128 bytes as well, so there this holds either way; an
-    // allocator that puts a block asked at 64 bytes at 64 mod 128 now and then fails it unless
-    // HeapArena asks for 128.
-    std::vector<std::unique_ptr<pm::HeapArena>> heaps;
-    for (std::size_t i = 1; i <= 64; ++i) {
-      heaps.push_back(std::make_unique<pm::HeapArena>(64 * i));
-      const std::span<char> first = heaps.back()->alloc<char>(1);
-      REQUIRE(first.size() == 1);
-      CHECK(aligned_to(first.data(), 128));
+    // HeapArenas of 64 B to 4 KB in 20 rounds, each size kept in the even rounds and freed in the odd
+    // ones: a heap with frees in between. An allocator may put a block asked at 64 bytes at 64 mod
+    // 128. macOS's put none of a fresh process's first 64 there (round 0 alone, this check before
+    // P3.2's check), but on such a heap it put about half of those of 64, 320 and 448 B there (P3.2's
+    // check: 100, 99 and 100 of 200), every other size on 128. HeapArena asks for 128, so no arena
+    // here starts off 128; one that asked for 64 had 30 of these 1,280 off 128 on this Mac.
+    std::vector<std::unique_ptr<pm::HeapArena>> kept;
+    std::vector<std::size_t> off;  // the sizes of the arenas that start off 128
+    for (int round = 0; round < 20; ++round) {
+      for (std::size_t i = 1; i <= 64; ++i) {
+        auto heap = std::make_unique<pm::HeapArena>(64 * i);
+        const std::span<char> first = heap->alloc<char>(1);
+        REQUIRE(first.size() == 1);
+        if (!aligned_to(first.data(), 128)) off.push_back(64 * i);
+        if (round % 2 == 0) kept.push_back(std::move(heap));
+      }
     }
+    INFO("1,280 HeapArenas; off 128: "
+         << off.size() << (off.empty() ? "" : ", the first of " + std::to_string(off[0]) + " B"));
+    CHECK(off.empty());
   }
   {
     pm::StaticArena<kNeed> fixed;
