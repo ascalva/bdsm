@@ -13,6 +13,8 @@
 //   its twin's; the plan builder refuses a trailing unit before its driver.
 // - fp_control (R9): the caller under DenormalGuard, units in the subnormal range: the twin's bits;
 //   with the copy defeated (a pool control) they differ.
+// - The counts across their 2^32 wrap (seeded near it): the twin's bits with SpinWait at P = 1 up to
+//   the cores, every participant's count across it.
 // - The real-time checks: the probe from block one in a fresh instance at P = 2 and min(4, the cores),
 //   SpinWait in jobs and parking between blocks: per thread nothing in a region (no allocation, free or
 //   page fault; on Linux no system call), per block id at most one wake on the audio thread and one park
@@ -948,5 +950,19 @@ TEST_CASE(
     Watchdog wd = guard("R12 through the plan", pool);
     pmtest::job::nested_run_check<SpinWait>(pool, p, 600U + static_cast<unsigned>(p), 24,
                                             [&wd] { wd.tick(); });
+  }
+}
+
+TEST_CASE(
+    "the counts across their 2^32 wrap in the test pool: the twin's bits with SpinWait at P = 1 up to the "
+    "cores",
+    "[pool][wrap][tsan]") {
+  // The check's finding: no test took a count across 2^32 (job_check.hpp's wrap_check: the counts
+  // seeded 16 and 8 below it, every participant's count taken across it).
+  for (int p = 1; p <= max_spin_p(); ++p) {
+    INFO("P = " << p);
+    TestPool<SpinWait> pool({p - 1});
+    Watchdog wd = guard("the counts across their wrap", pool);
+    pmtest::job::wrap_check<SpinWait>(pool, p, 800U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
   }
 }
