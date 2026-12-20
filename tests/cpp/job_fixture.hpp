@@ -11,6 +11,10 @@
 //   Shape::scale in the subnormal range its clusters compute there (the fp_control test: flushed
 //   and unflushed results differ); every unit counts the participant that ran it (coverage).
 // - HoldWait: SpinWait plus a hold at a worker's first claim attempt, for the rebinding test.
+// - NestedRun: a call to the plan's run() from inside one of its jobs (R12), made by the main
+//   cluster's step.
+// - pm::rt::JobPlanTestAccess, the seam job.hpp declares: a plan's completion counts seeded and read
+//   (their 2^32 wrap), and its protocol words printed in a watchdog's report.
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -241,6 +245,13 @@ class SynthCluster {
   /// Participant 0's first row unit waits for `gate` (the rebinding test's hold), when set.
   void set_gate(std::atomic<bool>* gate) noexcept { gate_ = gate; }
   void set_overrun(bool overrun) noexcept { overrun_ = overrun; }
+  /// Called by the driver's step as each stage starts, before its work, with (sample, stage,
+  /// participant): the tests' hook for a call from inside a job (NestedRun). Null: none.
+  using StepHook = void (*)(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  void set_hook(StepHook hook, void* ctx) noexcept {
+    hook_ = hook;
+    hook_ctx_ = ctx;
+  }
   /// An event between jobs (a strike): changes the state the next job starts from.
   void strike(double amount) noexcept { x_[0] += amount; }
   /// Continuing parts run by a participant other than the unit's opener (the sample scope broken).
@@ -287,6 +298,7 @@ class SynthCluster {
   }
   static int step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
     auto& c = *static_cast<SynthCluster*>(ctx);
+    if (c.hook_ != nullptr) c.hook_(c.hook_ctx_, sample, stage, participant);
     double* x = c.x_.data();
     double* v = c.v_.data();
     switch (stage) {
@@ -380,6 +392,8 @@ class SynthCluster {
   std::int64_t driven_by_workers_ = 0;
   std::atomic<bool>* gate_ = nullptr;
   bool overrun_ = false;
+  StepHook hook_ = nullptr;
+  void* hook_ctx_ = nullptr;
   std::vector<pm::rt::UnitSpec> row_units_, pass_units_, sample_units_;
   pm::rt::TableSpec tables_[3];
   pm::rt::PhaseSpec phases_[4];
@@ -539,6 +553,16 @@ class SynthJob {
   /// Units, continuing parts, driver samples, trailing samples and voice jobs participant p has run
   /// (read once its jobs are over: each unit's writes reach participant 0 through its count).
   [[nodiscard]] std::int64_t units_run(int p) const noexcept { return ran_[static_cast<std::size_t>(p)]; }
+  /// Sub-block units completed on workers: claimed drivers' samples, trailing samples and voice jobs
+  /// (read between jobs). Nonzero: some worker's sub-block count has advanced.
+  [[nodiscard]] std::int64_t subblock_work_on_workers() const noexcept {
+    std::int64_t n = voice_.by_workers;
+    for (const auto& c : clusters_) n += c->driven_by_workers();
+    for (const auto& t : trailers_) n += t->by_workers;
+    return n;
+  }
+  /// The plan's protocol words, for a watchdog's report (JobPlanTestAccess::dump).
+  void dump(std::FILE* f) const;
 
  private:
   Shape shape_;
@@ -555,4 +579,112 @@ class SynthJob {
   std::uint64_t sample_time_ = 0;
 };
 
+// ---- NestedRun -------------------------------------------------------------------------------------
+
+/// A call to the plan's run() from inside one of its jobs (R12), made by the main cluster's step:
+/// armed, it is made once, on participant 0 as stage 0 of sample `at_sample` starts, with `samples`
+/// and `participants` at the job's sample time, and what run() returned is recorded. With
+/// `clear_overrun`, cluster 0's overrun (a fault in each sample that has it) ends there, just before
+/// the call, so a fault recorded before the call must survive it. `call` false makes no call: the
+/// twin's side, which ends its overrun at the same sample.
+struct NestedRun {
+  pm::rt::JobPlan* plan = nullptr;
+  SynthCluster* main = nullptr;
+  const SynthJob* job = nullptr;
+  int at_sample = 1;
+  int samples = 1;
+  int participants = 1;
+  bool armed = false;
+  bool call = true;
+  bool clear_overrun = false;
+  int calls = 0;
+  pm::Status status = pm::Status::ok;
+
+  void attach(SynthJob& j) noexcept {
+    plan = &j.plan();
+    main = &j.cluster(0);
+    job = &j;
+    main->set_hook(&NestedRun::hook, this);
+  }
+  static void hook(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
+    auto& n = *static_cast<NestedRun*>(ctx);
+    if (!n.armed || participant != 0 || sample != n.at_sample || stage != 0) return;
+    n.armed = false;
+    if (n.clear_overrun) n.main->set_overrun(false);
+    if (!n.call) return;
+    ++n.calls;
+    n.status = n.plan->run(n.samples, n.participants, n.job->sample_time());
+  }
+};
+
 }  // namespace pmtest::job
+
+// ---- The seam job.hpp declares ---------------------------------------------------------------------
+
+namespace pm::rt {
+
+/// Tests' access to a JobPlan's protocol words (job.hpp declares it; defined here, for tests only).
+struct JobPlanTestAccess {
+  /// Off the audio thread, between jobs: quiesces the bound executor (no worker inside fn), then sets
+  /// every (cluster, participant) completion count to `counts` and every participant's sub-block
+  /// count to `subblock`. Participant 0 reads them after these stores; a worker, after it has read
+  /// the next job's descriptor (JobSlots' release and acquire).
+  static void seed_counts(JobPlan& plan, std::uint32_t counts, std::uint32_t subblock) noexcept {
+    plan.quiesce();
+    for (CountWord& w : plan.counts_) w.count.store(counts, std::memory_order_relaxed);
+    for (CountWord& w : plan.subblock_counts_) w.count.store(subblock, std::memory_order_relaxed);
+  }
+  /// Participant p's completion count of cluster c (between jobs: every unit's store has been seen).
+  [[nodiscard]] static std::uint32_t count(const JobPlan& plan, std::uint32_t c, int p) noexcept {
+    return plan.counts_[c * static_cast<std::size_t>(plan.max_participants_) + static_cast<std::size_t>(p)]
+        .count.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] static std::uint32_t subblock_count(const JobPlan& plan, int p) noexcept {
+    return plan.subblock_counts_[static_cast<std::size_t>(p)].count.load(std::memory_order_acquire);
+  }
+  /// The protocol's words (relaxed loads: a diagnostic, any time): per cluster its release and
+  /// captured tickets as (generation, instance, kind) and its participants' counts; each sub-block
+  /// unit's claim ticket; the participants' sub-block counts.
+  static void dump(const JobPlan& plan, std::FILE* f) {
+    auto ticket = [f](Ticket t) {
+      std::fprintf(f, "(%llu, %u, %u)", static_cast<unsigned long long>(ticket_generation(t)),
+                   ticket_instance(t), ticket_kind(t));
+    };
+    const auto bound = static_cast<std::size_t>(plan.max_participants_);
+    std::fprintf(f, "job plan: %zu clusters, %zu sub-block units, %zu participants at most\n",
+                 plan.clusters_.size(), plan.subblocks_.size(), bound);
+    if (plan.release_.empty()) return;  // no words (the Cortex-M7)
+    for (std::size_t c = 0; c < plan.clusters_.size(); ++c) {
+      std::fprintf(f, "  cluster %zu: release ", c);
+      ticket(plan.release_[c].ticket.load(std::memory_order_relaxed));
+      std::fprintf(f, ", captured ");
+      ticket(plan.captured_[c].ticket.load(std::memory_order_relaxed));
+      std::fprintf(f, ", counts");
+      for (std::size_t q = 0; q < bound; ++q) {
+        std::fprintf(
+            f, " %u",
+            static_cast<unsigned>(plan.counts_[c * bound + q].count.load(std::memory_order_relaxed)));
+      }
+      std::fprintf(f, "\n");
+    }
+    static constexpr const char* kKind[] = {"plain", "driver", "trailing"};
+    for (std::size_t j = 0; j < plan.subblocks_.size(); ++j) {
+      const auto& sb = plan.subblocks_[j];
+      std::fprintf(f, "  sub-block unit %zu (%s, cluster %u): claim ", j,
+                   kKind[std::min<std::size_t>(static_cast<std::size_t>(sb.kind), 2)],
+                   static_cast<unsigned>(sb.cluster));
+      ticket(plan.claims_[plan.units_.size() + j].ticket.load(std::memory_order_relaxed));
+      std::fprintf(f, "\n");
+    }
+    std::fprintf(f, "  sub-block counts");
+    for (std::size_t q = 0; q < bound; ++q) {
+      std::fprintf(f, " %u",
+                   static_cast<unsigned>(plan.subblock_counts_[q].count.load(std::memory_order_relaxed)));
+    }
+    std::fprintf(f, "\n");
+  }
+};
+
+}  // namespace pm::rt
+
+inline void pmtest::job::SynthJob::dump(std::FILE* f) const { pm::rt::JobPlanTestAccess::dump(plan_, f); }

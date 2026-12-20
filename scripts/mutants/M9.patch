@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -691,7 +691,7 @@
+@@ -704,7 +704,7 @@
      } while (passed_over);
      const std::uint32_t target = plan_.inputs_->subblock_base + count;
      wait_.wait_for(

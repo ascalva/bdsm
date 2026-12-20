@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -837,6 +837,7 @@
+@@ -850,6 +850,7 @@
            skipped_ = false;
            (void)work_phase(c, r, s);
          } while (skipped_);
@@ -8,7 +8,7 @@
          wait_.wait_for(
              site(Switch::wait_count, ci, -1, s, r), [&] { return sum(c) - base == expected; },
              plan_.progress());
-@@ -996,6 +997,28 @@
+@@ -1009,6 +1010,28 @@
        if (!try_claim(w, t)) continue;
        // A claim can close the job for a parked worker, and a driver's makes its trailing units
        // claimable (R8b): either may end someone's wait.

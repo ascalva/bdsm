@@ -47,7 +47,8 @@
 // exceeded) or does not fit the arena (out_of_memory); set_preference refuses a map that is not a
 // permutation of the table's units (a row map missing or repeating a row); run refuses a job that
 // crosses a tick or a cap outside 1 .. the bound and the executor's maximum (invalid_argument),
-// runs nothing unbound or unbuilt (not_ready), and passes on the executor's refusals; a driver step
+// runs nothing unbound or unbuilt (not_ready), refuses a call from inside one of its own jobs (R12,
+// not_ready) before it writes anything, and passes on the executor's refusals; a driver step
 // that breaks the plan's bounds is no refusal (the job runs, the same at every participant count)
 // and is reported by last_fault(). bind and init
 // quiesce the bound executor first; debug builds then refuse (not_ready) if a worker is still inside
@@ -150,6 +151,11 @@ struct JobSpec {
 };
 
 // ---- The job plan -------------------------------------------------------------------------------
+
+/// Tests' access to a plan's protocol words (defined by tests only, as ClusterTestAccess is:
+/// tests/cpp/job_fixture.hpp): its completion counts seeded and read (their 2^32 wrap), and its
+/// words printed in a watchdog's report. JobPlan befriends it.
+struct JobPlanTestAccess;
 
 class JobPlan {
  public:
@@ -303,8 +309,10 @@ class JobPlan {
   /// `sample_time`, as one job on the bound executor with `participants` participants at most.
   /// ok: the job ran. Refused, running nothing: unbuilt or unbound (not_ready); samples < 1 or
   /// crossing the next control tick, which R10 checks here (invalid_argument); participants outside
-  /// 1 .. min(the plan's bound, the executor's maximum) (invalid_argument); whatever the executor
-  /// refuses (Executor::run's list); a call the job function finds invalid (invalid_argument).
+  /// 1 .. min(the plan's bound, the executor's maximum) (invalid_argument); a call from inside one of
+  /// this plan's jobs, R12 (not_ready), refused before anything is written, since the job running
+  /// reads the inputs and faults written here until it ends; whatever the executor refuses
+  /// (Executor::run's list); a call the job function finds invalid (invalid_argument).
   Status run(int samples, int participants, std::uint64_t sample_time) noexcept PM_NONBLOCKING {
     if (!ready_ || executor_ == nullptr) return Status::not_ready;
     const int left_in_tick = kControlPeriod - static_cast<int>(sample_time % kControlPeriod);
@@ -313,6 +321,7 @@ class JobPlan {
         participants > executor_->max_participants()) {
       return Status::invalid_argument;
     }
+    if (running_) return Status::not_ready;  // R12: fn called run; refused before any write
     inputs_->samples = samples;
     inputs_->entry_fault = Status::ok;
     for (Status& f : faults_) f = Status::ok;
@@ -326,7 +335,9 @@ class JobPlan {
       }
       inputs_->subblock_base = base;
     }
+    running_ = true;
     const Status s = executor_->run(Job{fn_, this, JobKind::step, fp_control_copy()}, participants);
+    running_ = false;
     if (s != Status::ok) return s;
     if (inputs_->entry_fault != Status::ok) return inputs_->entry_fault;  // nothing ran
     last_fault_ = Status::ok;
@@ -348,6 +359,7 @@ class JobPlan {
   [[nodiscard]] int max_participants() const noexcept { return max_participants_; }
 
  private:
+  friend struct JobPlanTestAccess;
   template <WaitPolicy Wait>
   class Participant;
 
@@ -611,6 +623,7 @@ class JobPlan {
   std::size_t held_blocks_ = 0;
   int max_participants_ = 0;
   bool ready_ = false;
+  bool running_ = false;  // inside executor_->run: R12's check (the caller's alone, R11)
   Status last_fault_ = Status::ok;
   // The binding.
   Executor* executor_ = nullptr;
