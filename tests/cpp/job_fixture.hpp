@@ -563,6 +563,13 @@ class SynthJob {
   }
   /// The plan's protocol words, for a watchdog's report (JobPlanTestAccess::dump).
   void dump(std::FILE* f) const;
+  /// Between jobs: every completion count set to `counts` and every sub-block count to `subblock`
+  /// (JobPlanTestAccess::seed_counts: the executor quiesced first), to take them across 2^32.
+  void seed_counts(std::uint32_t counts, std::uint32_t subblock) noexcept;
+  /// Whether participant p's counts have passed 2^32 since seed_counts(counts, subblock): one of its
+  /// completion counts below `counts`, or its sub-block count below `subblock` (each only grows, by
+  /// far less than 2^32 in a test, so a value below its seed has wrapped).
+  [[nodiscard]] bool wrapped(int p, std::uint32_t counts, std::uint32_t subblock) const noexcept;
 
  private:
   Shape shape_;
@@ -688,3 +695,14 @@ struct JobPlanTestAccess {
 }  // namespace pm::rt
 
 inline void pmtest::job::SynthJob::dump(std::FILE* f) const { pm::rt::JobPlanTestAccess::dump(plan_, f); }
+inline void pmtest::job::SynthJob::seed_counts(std::uint32_t counts, std::uint32_t subblock) noexcept {
+  pm::rt::JobPlanTestAccess::seed_counts(plan_, counts, subblock);
+}
+inline bool pmtest::job::SynthJob::wrapped(int p, std::uint32_t counts,
+                                           std::uint32_t subblock) const noexcept {
+  if (pm::rt::JobPlanTestAccess::subblock_count(plan_, p) < subblock) return true;
+  for (std::size_t c = 0; c < clusters_.size(); ++c) {
+    if (pm::rt::JobPlanTestAccess::count(plan_, static_cast<std::uint32_t>(c), p) < counts) return true;
+  }
+  return false;
+}

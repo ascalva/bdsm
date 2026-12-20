@@ -14,6 +14,8 @@
 //   in debug builds.
 // - Participant 0 comes back for every sub-block unit it passed over, while workers drive and leave
 //   (a policy that passes over claims and leaves at random).
+// - The counts across their 2^32 wrap (seeded near it through JobPlanTestAccess): the twin's bits at
+//   P = 1 (the serial executor, SpinWait) and with SpinHarness's threads at P = 2 and 4.
 // - R12 through the plan: run() called from inside one of its jobs is refused before it writes
 //   anything (the serial executor with SerialSync and SpinWait; threads at P = 2 once the worker's
 //   sub-block count is not zero): the twin's bits, and a fault recorded before the call reported.
@@ -616,6 +618,27 @@ TEST_CASE("rebinding while a worker is still inside fn is refused in debug build
   twin.run(1);
   CHECK(job.digest() == twin.job.digest());
 #endif
+}
+
+TEST_CASE("the counts across their 2^32 wrap: the twin's bits at P = 1 (the serial executor, SpinWait)",
+          "[protocol][wrap]") {
+  // The check's finding: no test took a count across 2^32, so a driver's wait without the modulo
+  // (sum(c) == base + expected in 64 bits) passed the suite. A participant's count advances once per
+  // unit it runs, tens of times a sample: at 48 kHz it wraps within an hour or two of use. Seeded 16
+  // and 8 below 2^32 (job_check.hpp's wrap_check), every participant's count crosses it.
+  SerialExecutor ex;
+  Watchdog wd = watch("the counts across their wrap, P = 1");
+  pmtest::job::wrap_check<SpinWait>(ex, 1, 701, 40, [&wd] { wd.tick(); });
+}
+
+TEST_CASE("the counts across their 2^32 wrap with threads: the twin's bits at P = 2 and 4 (SpinHarness)",
+          "[protocol][wrap][tsan]") {
+  for (const int p : {2, 4}) {
+    INFO("P = " << p);
+    SpinHarness pool({p - 1, 0, nullptr});
+    Watchdog wd = watch("the counts across their wrap, with threads", &pool);
+    pmtest::job::wrap_check<SpinWait>(pool, p, 702U + static_cast<unsigned>(p), 60, [&wd] { wd.tick(); });
+  }
 }
 
 TEST_CASE("R12 through the plan: run called from inside one of its jobs is refused before it writes anything",

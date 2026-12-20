@@ -1,6 +1,6 @@
 #pragma once
 // Catch2 checks the job protocol's tests share (test_protocol.cpp, test_pool.cpp): the serial twin, the
-// misuse fuzz and R12's check through the plan, on job_fixture.hpp's synthetic job.
+// misuse fuzz, R12's check through the plan and the counts' wrap, on job_fixture.hpp's synthetic job.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -251,6 +251,63 @@ void nested_run_check(pm::rt::Executor& ex, int participants, unsigned seed, int
     if (fault) CHECK(job.plan().last_fault() == Status::invalid_argument);  // sample 0's fault, kept
     same();
   }
+  CHECK(job.scope_violations() == 0);
+}
+
+/// Where wrap_check seeds the counts: 16 and 8 below 2^32, so that a participant's completion count
+/// wraps within its 16th unit of a cluster and its sub-block count within its 8th sub-block unit.
+inline constexpr std::uint32_t kWrapCounts = 0xFFFF'FFF0U;
+inline constexpr std::uint32_t kWrapSubblock = 0xFFFF'FFF8U;
+
+/// The counts across their 2^32 wrap (the check's finding: a driver's wait without the modulo,
+/// sum(c) == base + expected in 64 bits, passed every other test). The plan bound to `ex` with
+/// policy Wait, its counts seeded near 2^32 (kWrapCounts, kWrapSubblock), then `jobs` jobs at caps 1 ..
+/// `participants` (a third of them below the top), one block each, each against the twin; then
+/// more, checked alike, until every participant 0 .. participants - 1 has taken one of its counts
+/// across the wrap, at most 20 times as many (a loaded machine). The drivers' waits
+/// (sum(c) - base == expected) and participant 0's (the sub-block counts' sum == base + count) are
+/// compared modulo 2^32, so the job stays the twin's. `tick` per job.
+template <class Wait>
+void wrap_check(pm::rt::Executor& ex, int participants, unsigned seed, int jobs,
+                const std::function<void()>& tick = {}) {
+  using pm::Status;
+  const Shape shape{3, true, true, std::max(participants, 2)};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<Wait>(ex) == Status::ok);
+  job.seed_counts(kWrapCounts, kWrapSubblock);
+  Twin twin(shape);
+  std::mt19937 rng(seed);
+  auto all_wrapped = [&] {
+    for (int p = 0; p < participants; ++p) {
+      if (!job.wrapped(p, kWrapCounts, kWrapSubblock)) return false;
+    }
+    return true;
+  };
+  int k = 0;
+  for (; k < jobs || (k < 20 * jobs && !all_wrapped()); ++k) {
+    INFO("seed " << seed << ", P = " << participants << ", job " << k);
+    const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
+    const int cap = participants > 1 && rng() % 3 == 0
+                        ? 1 + static_cast<int>(rng() % static_cast<unsigned>(participants))
+                        : participants;
+    REQUIRE(ex.begin_block(static_cast<std::uint64_t>(k), participants) == Status::ok);
+    REQUIRE(job.run(n, cap) == Status::ok);
+    ex.end_block();
+    if (tick) tick();
+    twin.run(n);
+    REQUIRE(job.digest() == twin.job.digest());
+    if (k % 11 == 5) {
+      job.cluster(k % 3).strike(0.25);
+      twin.job.cluster(k % 3).strike(0.25);
+    }
+  }
+  for (int p = 0; p < participants; ++p) {
+    INFO("participant " << p << " of P = " << participants << ", after " << k << " jobs");
+    CHECK(job.wrapped(p, kWrapCounts, kWrapSubblock));  // not vacuous: every participant's count wrapped
+  }
+  WARN("the counts' wrap at P = " << participants << ": " << k
+                                  << " jobs, every participant's count across 2^32");
   CHECK(job.scope_violations() == 0);
 }
 
