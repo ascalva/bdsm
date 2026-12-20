@@ -186,6 +186,14 @@ if(_pm_avx2_test_flags)
   pm_add_test(test_simd_avx2 test_simd.cpp)
   target_compile_options(test_simd_avx2 PRIVATE ${_pm_avx2_test_flags})
 endif()
+# The kernels' range form (mode_kernels.hpp, "The range form": mode-range and port-range units)
+# against the whole kernels and against its width-1 instantiation, in its own file so that it
+# compiles beside test_simd.cpp; at AVX2 and FMA too, as test_simd is (header-only code as well).
+pm_add_test(test_mode_ranges test_mode_ranges.cpp)
+if(_pm_avx2_test_flags)
+  pm_add_test(test_mode_ranges_avx2 test_mode_ranges.cpp)
+  target_compile_options(test_mode_ranges_avx2 PRIVATE ${_pm_avx2_test_flags})
+endif()
 # Exact zero signs: test_simd holds the kernels to the frozen negated kernels bit for bit, signed
 # zeros included, in every build and configuration (test_simd.cpp, "Signs"; the negated columns
 # left the compiler no sign of zero to choose), so no build needs a definition here.
