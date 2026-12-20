@@ -259,12 +259,21 @@ void nested_run_check(pm::rt::Executor& ex, int participants, unsigned seed, int
 inline constexpr std::uint32_t kWrapCounts = 0xFFFF'FFF0U;
 inline constexpr std::uint32_t kWrapSubblock = 0xFFFF'FFF8U;
 
+/// How many times its planned jobs wrap_check may run, at most, until every participant's count has
+/// wrapped. A worker wraps only after it has completed 16 units of one cluster (or 8 sub-block
+/// units), and a spinning worker on a machine with no core to spare can be descheduled for the whole
+/// planned run: on macos-arm64 CI (3 vCPUs, P = 3, ctest running other tests beside it) participant 1
+/// had not wrapped after 20 times the 60 planned jobs, about 0.2 s (2026-12-19). 1,000 times is at most
+/// 60,000 jobs, about ten seconds here, and runs only while some participant has not wrapped; the identity
+/// check runs on every one of them.
+inline constexpr int kWrapMoreJobs = 1000;
+
 /// The counts across their 2^32 wrap (the check's finding: a driver's wait without the modulo,
 /// sum(c) == base + expected in 64 bits, passed every other test). The plan bound to `ex` with
 /// policy Wait, its counts seeded near 2^32 (kWrapCounts, kWrapSubblock), then `jobs` jobs at caps 1 ..
 /// `participants` (a third of them below the top), one block each, each against the twin; then
 /// more, checked alike, until every participant 0 .. participants - 1 has taken one of its counts
-/// across the wrap, at most 20 times as many (a loaded machine). The drivers' waits
+/// across the wrap, at most kWrapMoreJobs times as many (a loaded machine: see there). The drivers' waits
 /// (sum(c) - base == expected) and participant 0's (the sub-block counts' sum == base + count) are
 /// compared modulo 2^32, so the job stays the twin's. `tick` per job.
 template <class Wait>
@@ -285,7 +294,7 @@ void wrap_check(pm::rt::Executor& ex, int participants, unsigned seed, int jobs,
     return true;
   };
   int k = 0;
-  for (; k < jobs || (k < 20 * jobs && !all_wrapped()); ++k) {
+  for (; k < jobs || (k < kWrapMoreJobs * jobs && !all_wrapped()); ++k) {
     INFO("seed " << seed << ", P = " << participants << ", job " << k);
     const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
     const int cap = participants > 1 && rng() % 3 == 0
