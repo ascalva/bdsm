@@ -1792,6 +1792,10 @@ plan.
   and the plugin's offline bounces reuse. 5.1 keeps atomic wait out of the core and names
   `bindings/` and the test pools, so a new top-level target departs from 5.1's placement; this
   note records it, and 5.1 points here.
+- **Aligned on 2026-12-19, after P3.2.** Three sentences written before these decisions now say
+  what they imply: 5.8's and 7.2's RealtimeSanitizer runs use `SpinWait` inside jobs, parking only
+  between blocks (2(a)), and 7.4's elastic row has a late worker join at the next phase under S1
+  (1(f)). Your words: "yes, correct and move on to the next phase of implementation".
 
 ### 5.3 Jobs, spinning and parking
 
@@ -2038,7 +2042,8 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
     every other system call precisely. Inside a job, the park and its wake are named escapes of
     the non-real-time wait policies only, which the real-time pool cannot instantiate (5.2's
     protocol note of 2026-12-19). The core RealtimeSanitizer suite and the `plugins-rtsan`
-    harness run with a parking pool at 1, 2 and 4 participants.
+    harness run the real-time pool's instantiation at 1, 2 and 4 participants: `SpinWait` inside
+    jobs, its workers parking only between blocks (aligned 2026-12-19: 5.2's protocol note).
   - Linux CI installs a seccomp filter on the audio thread and the workers for the
     per-sample region.
   - On macOS, task counters are read only over windows in which no worker can park, and a
@@ -2312,8 +2317,10 @@ harness's own pool and work interval).
 
 ### 7.2 RealtimeSanitizer, function effects and system calls
 
-- RealtimeSanitizer runs the parallel step with the test pool and with a parking pool at 1, 2
-  and 4 participants, in the core suite and in the `plugins-rtsan` harness of ADR-0002's T18;
+- RealtimeSanitizer runs the parallel step with the test pool at 1, 2 and 4 participants, in the
+  real-time pool's instantiation: `SpinWait` inside jobs, its workers parking only between blocks
+  (the parking wait policies are not real-time: decision 2(a), 5.2's protocol note). It runs in the
+  core suite and in the `plugins-rtsan` harness of ADR-0002's T18;
   job bodies are `[[clang::nonblocking]]`, so it checks them on every thread, and the one wake
   runs under `__rtsan::ScopedDisabler` (5.8).
 - `-Wfunction-effects` (already `-Werror` in the local `apple` job and in CI's Linux clang 20
@@ -2379,7 +2386,7 @@ harness's own pool and work interval).
 | T21 thread-count invariance (DESIGN.md's T21 since the acceptance, 9.4) | A list of scenes that each piano step extends: typical, wired, the piano proxy, the ff chord, the review's detuned scenes, `BM_TopChordFF`'s chords (A6, from the start), sub-stepped keys with their dampers engaged once A6's integration adds them (4.6), sleep transitions (A4), restrikes of caught hammers (A5), pedal ramps, host updates, external efforts in multi-sample jobs, the full board's scenes once it lands (ADR-0004: `BridgeKey` with contacts and rows at zero effort, the wired cluster, its items in every partition); 1, 2, 3, 4, 6 and 8 participants (real threads up to the runner's core count, the interleaving executor above it); random row assignments, changed at random ticks; float and double: every output, the final state and, per sample, a hash of the double intermediates bit-identical to the reference of 7.3 |
 | Accuracy gate (each Level-1 change) | 2.1's rule against 7.3's references, on the scenes that exercise the change, contact scenes included: for every scene and quantity (outputs, the board's end flows, contact forces, final state, T3's balance, and any the change adds) the change's largest and RMS differences from the reference over the whole run are no larger than the replaced computation's, with no more counted Newton failures or fallbacks. Reported beside that judgement, not judged: the samples whose iteration counts or branches differ from the reference's, the iteration counts, and the runs restarted from the reference's state. Run once before the change lands, in the commit that re-baselines the digests; a failure stops the change and goes back to you |
 | P2 on/off | The amended active lists against the full loops, with restrikes of ringing, detuned keys and catches: bit-identical, signed zeros included |
-| Elastic participation | The test pool delays, drops and re-orders participants, stops one mid-block (it returns at the next block), lets a late worker arrive mid-sample (it joins at the next sample barrier) and runs a host-pool emulation that serializes participants: identical results, no deadlock |
+| Elastic participation | The test pool delays, drops and re-orders participants, stops one mid-block (it returns at the next block), lets a late worker arrive mid-sample (under S1 it joins at the next phase, since rows are claimed per sample and phase, decision 1(f) of 5.2's protocol note; under S2, at the next sample barrier, item 4) and runs a host-pool emulation that serializes participants: identical results, no deadlock |
 | Deterministic interleaving | Participants as threads that run one at a time, handing a token at every synchronization point in an order drawn from a seed: every adversarial order reachable on a 2-vCPU runner, with the same job code |
 | Mutants, each caught | per-part partial sums for a row; an arrival-order reduction; a worker without the floating-point state copy; a shared buffer without double buffering; a row chain split across participants; a skipped contact whose "cannot close" bound is violated; a frozen idle contact compression; a late external-row clear; a late or non-participating worker that reads or claims in a newer job; with the full board, a port chain split across port-range items and a phase-2 item started before phase 1's count |
 | Items and phases | Jobs whose units are of several kinds with more than one completion count per sample, under the interleaving executor and the elastic-participation tests: identical results. M3 work whatever Q12's answer, built in P1 and P3: rows, the board's mode-range and port-range units with L0's second completion count (4.4 item 3, 5.2), A6's runs (4.6) and the trailing output units (4.9). With Q12 also strings and a string's mode ranges as units, and jobs of more than one kind (15.4). Each later kind adds scenes, not a harness |
