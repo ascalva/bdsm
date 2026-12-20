@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -1104,7 +1104,8 @@
+@@ -1189,7 +1189,8 @@
      // 3. Every sub-block unit counted, the workers' included: this job's sum from run()'s baseline,
      //    compared modulo 2^32. (The mutant M9 waits for none: the serial twin's bits and
      //    ThreadSanitizer catch it.)
@@ -10,7 +10,7 @@
      wait_.wait_for(
          site(Switch::wait_subblock, -1, -1, -1, t), [&] { return subblock_sum() == target; },
          plan_.progress());
-@@ -1154,6 +1155,8 @@
+@@ -1239,6 +1240,8 @@
            site(Switch::wait_work, -1, -1, -1, 0), [&] { return state_sum() != seen || closed(); },
            plan_.progress());
      }

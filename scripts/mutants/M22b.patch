@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -1295,6 +1295,7 @@
+@@ -1380,6 +1380,7 @@
            skipped_ = false;
            (void)work_phase(c, r, s);
          } while (skipped_);
@@ -8,7 +8,7 @@
          // 7. Every unit of every phase opened so far, counted: sum()'s acquire loads give the driver
          //    every unit's writes (R7) before its next stage reads them. The difference is exact
          //    modulo 2^32 (the "counts across their 2^32 wrap" cases).
-@@ -1490,6 +1491,28 @@
+@@ -1575,6 +1576,28 @@
        if (!try_claim(w, t)) continue;
        // A claim can close the job for a parked worker, and a driver's makes its trailing units
        // claimable (R8b): either may end someone's wait.

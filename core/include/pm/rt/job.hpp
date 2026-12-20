@@ -348,10 +348,12 @@ struct JobPlanTestAccess;
 /// Life cycle: init(arena, spec) (off the audio thread: the spec checked, the records and the words
 /// carved); bind<Wait>(executor) (off the audio thread); then run(samples, P, sample_time) once per
 /// sub-block on the audio thread, inside the executor's block, with set_preference between jobs at a
-/// tick; quiesce() or the destructor at teardown (off the audio thread). The plan owns no memory: its
-/// records and words are views of the arena, which must outlive it, as must the executor. Threads:
-/// init, bind and quiesce never run while run() runs; run and set_preference are the caller's (R11);
-/// the job function (entry) runs on every participant.
+/// tick; quiesce() or the destructor at teardown (off the audio thread); unbind() lets the executor
+/// go first, and reset() forgets the plan too, so its arena may be freed or carved again. The plan
+/// owns no memory: its records and words are views of the arena, which must outlive it (or a
+/// reset()), as must the executor (or an unbind()). Threads: init, bind, quiesce, unbind and reset
+/// never run while run() runs; run and set_preference are the caller's (R11); the job function
+/// (entry) runs on every participant.
 class JobPlan {
  public:
   /// The sanity bound on JobSpec::max_participants (read-protocol 3.12; no compile-time cap below it).
@@ -385,15 +387,54 @@ class JobPlan {
   }
 
   // =========================================================================================================
-  // Plan time: sizes, init, bind, quiesce
+  // Plan time: sizes, init, bind, quiesce, unbind, reset
   // =========================================================================================================
 
-  /// The bytes init(spec) carves from its arena, the arena's padding included.
-  /// Exactly: test_protocol.cpp's section "required_bytes is exact: one byte less is out_of_memory,
-  /// and the plan is not ready". A spec that init would refuse is sized as best it can be (an
-  /// invalid participant bound counts as one). Plan time; allocates nothing.
-  [[nodiscard]] static std::size_t required_bytes(const JobSpec& spec) noexcept {
-    const Sizes z = sizes(spec);
+  /// What a plan's carving depends on: its counts (required_bytes(const Shape&)). A spec's own are
+  /// shape(spec). An owner that must size its arena before it knows its spec passes the most of
+  /// each count its specs can reach: the bytes never shrink as a count grows, so every spec within
+  /// that shape fits. (A cluster carves at its init() the plan its every prepare() builds: its
+  /// capacity bounds the counts. Cluster::prepare().)
+  struct Shape {
+    std::size_t clusters = 0;         ///< per-sample clusters (JobSpec::clusters)
+    std::size_t tables = 0;           ///< unit tables, over every cluster
+    std::size_t units = 0;            ///< units, over every table
+    std::size_t phases = 0;           ///< phase kinds, over every cluster
+    std::size_t subblocks = 0;        ///< sub-block units (JobSpec::subblocks)
+    std::size_t max_table_units = 0;  ///< the units of the largest table
+    std::size_t sample_units = 0;     ///< the most units one cluster's sample-scope tables hold together
+    int max_participants = 1;         ///< the participant bound; outside 1 .. kMaxParticipants counted as 1
+  };
+
+  /// The counts spec carves by: its clusters, tables, units, phases and sub-block units, its largest
+  /// table, its most sample-scope units of one cluster, and its participant bound. Plan time.
+  [[nodiscard]] static constexpr Shape shape(const JobSpec& spec) noexcept {
+    Shape s;
+    s.max_participants = spec.max_participants;
+    s.clusters = spec.clusters.size();
+    s.subblocks = spec.subblocks.size();
+    for (const ClusterSpec& c : spec.clusters) {
+      s.tables += c.tables.size();
+      s.phases += c.phases.size();
+      std::size_t held = 0;
+      for (const TableSpec& t : c.tables) {
+        s.units += t.units.size();
+        if (t.units.size() > s.max_table_units) s.max_table_units = t.units.size();
+        if (t.scope == ClaimScope::sample) held += t.units.size();
+      }
+      if (held > s.sample_units) s.sample_units = held;
+    }
+    return s;
+  }
+
+  /// The bytes init carves for a spec of shape s, the arena's padding included: required_bytes(spec)
+  /// is required_bytes(shape(spec)), and every term grows with its count, so a shape that bounds
+  /// a spec's counts one by one sizes an arena that spec fits (test_protocol.cpp's "a plan sized by
+  /// a shape that bounds its spec fits, and a shape's bytes never shrink as a count grows"). It
+  /// does not guard against overflow: the counts are the caller's to bound (JobPlan::kMaxEntries
+  /// each, as validate refuses past it). Plan time; allocates nothing.
+  [[nodiscard]] static constexpr std::size_t required_bytes(const Shape& s) noexcept {
+    const Sizes z = sizes(s);
     std::size_t b = Arena::bytes_for<Cluster>(z.clusters) + Arena::bytes_for<Table>(z.tables) +
                     Arena::bytes_for<Unit>(z.units) + Arena::bytes_for<Phase>(z.phases) +
                     Arena::bytes_for<SubBlock>(z.subblocks) +
@@ -408,6 +449,14 @@ class JobPlan {
            Arena::bytes_for<CountWord>(1) + Arena::bytes_for<HeldBlock>(z.participants * z.held_blocks);
     }
     return b;
+  }
+
+  /// The bytes init(spec) carves from its arena, the arena's padding included: those of its shape.
+  /// Exactly: test_protocol.cpp's section "required_bytes is exact: one byte less is out_of_memory,
+  /// and the plan is not ready". A spec that init would refuse is sized as best it can be (an
+  /// invalid participant bound counts as one). Plan time; allocates nothing.
+  [[nodiscard]] static constexpr std::size_t required_bytes(const JobSpec& spec) noexcept {
+    return required_bytes(shape(spec));
   }
 
   /// Builds the plan from `spec`, checking it (the class comment's refusals; R8c's order among
@@ -427,7 +476,7 @@ class JobPlan {
     if (v != Status::ok) return v;
     // 3. Not ready from here until the plan is whole: a failure below leaves it unready.
     ready_ = false;
-    const Sizes z = sizes(spec);
+    const Sizes z = sizes(shape(spec));
     // 4. The records, the preference maps, set_preference's scratch, the faults and the inputs; then
     //    the protocol's words (none on the Cortex-M7). The arena zeroes every one, and a zeroed word
     //    is older than every ticket.
@@ -493,6 +542,48 @@ class JobPlan {
   /// Blocking; never while run() runs. Nothing to do when unbound.
   void quiesce() noexcept {
     if (executor_ != nullptr) executor_->quiesce();
+  }
+
+  /// Off the audio thread: the binding forgotten, after the bound executor's quiesce(), so the
+  /// executor may go before the plan: run() refuses (not_ready) until the next bind. The plan stays
+  /// built. Blocking; never while run() runs. Test: test_protocol.cpp's "unbind and reset forget the
+  /// executor after its quiesce; reset reads nothing of the plan's arena".
+  void unbind() noexcept {
+    quiesce();
+    executor_ = nullptr;
+    fn_ = nullptr;
+    serial_ = false;
+  }
+
+  /// Off the audio thread: the plan and its binding forgotten, after the bound executor's
+  /// quiesce(), reading nothing of the arena the last init carved from: not ready and not bound, as
+  /// a plan never built. The owner may then free that arena, or carve it again: a cluster's init()
+  /// calls it first, since its caller may have freed or reset the arena the cluster's last init()
+  /// carved, and init(), bind and settle() would read the words there (settle()'s debug check reads
+  /// the inside count). Blocking; never while run() runs. Test: as unbind's.
+  void reset() noexcept {
+    unbind();
+    ready_ = false;
+    max_participants_ = 0;
+    held_blocks_ = 0;
+    last_fault_ = Status::ok;
+    clusters_ = {};
+    tables_ = {};
+    units_ = {};
+    phases_ = {};
+    subblocks_ = {};
+    maps_ = {};
+    scratch_ = {};
+    faults_ = {};
+    inputs_ = nullptr;
+    claims_ = {};
+    release_ = {};
+    captured_ = {};
+    counts_ = {};
+    subblock_counts_ = {};
+    progress_ = {};
+    inside_ = {};
+    held_ = {};
   }
 
   // =========================================================================================================
@@ -725,27 +816,21 @@ class JobPlan {
 
   // -- Building: sizes, the checks, the copy ----------------------------------------------------------------
 
-  /// The counts the spec needs carved (required_bytes and init use the same).
-  [[nodiscard]] static Sizes sizes(const JobSpec& spec) noexcept {
+  /// The counts a plan of shape s needs carved (required_bytes and init use the same).
+  /// Each table's maps take participants (units + participants + 1) words (map()), so the maps of
+  /// every table together take participants units + tables participants (participants + 1).
+  [[nodiscard]] static constexpr Sizes sizes(const Shape& s) noexcept {
     Sizes z;
-    const int pm = spec.max_participants;
+    const int pm = s.max_participants;
     z.participants = pm >= 1 && pm <= kMaxParticipants ? static_cast<std::size_t>(pm) : 1;
-    z.clusters = spec.clusters.size();
-    z.subblocks = spec.subblocks.size();
-    std::size_t most_held = 0;
-    for (const ClusterSpec& c : spec.clusters) {
-      z.tables += c.tables.size();
-      z.phases += c.phases.size();
-      std::size_t held = 0;
-      for (const TableSpec& t : c.tables) {
-        z.units += t.units.size();
-        z.map_words += z.participants * (t.units.size() + z.participants + 1);
-        if (t.units.size() > z.max_table_units) z.max_table_units = t.units.size();
-        if (t.scope == ClaimScope::sample) held += t.units.size();
-      }
-      if (held > most_held) most_held = held;
-    }
-    z.held_blocks = (most_held + kHeldPerBlock - 1) / kHeldPerBlock;
+    z.clusters = s.clusters;
+    z.tables = s.tables;
+    z.units = s.units;
+    z.phases = s.phases;
+    z.subblocks = s.subblocks;
+    z.map_words = z.participants * s.units + s.tables * z.participants * (z.participants + 1);
+    z.max_table_units = s.max_table_units;
+    z.held_blocks = (s.sample_units + kHeldPerBlock - 1) / kHeldPerBlock;
     return z;
   }
 

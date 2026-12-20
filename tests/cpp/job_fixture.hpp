@@ -10,6 +10,8 @@
 //   continued every sample; a trailing unit per cluster and a plain sub-block unit (a voice). With
 //   Shape::scale in the subnormal range its clusters compute there (the fp_control test: flushed
 //   and unflushed results differ); every unit counts the participant that ran it (coverage).
+// - LoneExecutor: an executor of up to N participants whose workers never come, run on the caller
+//   alone (the threaded path on one thread), counting its quiesce() calls.
 // - HoldWait: SpinWait plus a hold at a worker's first claim attempt, for the rebinding test.
 // - NestedRun: a call to the plan's run() from inside one of its jobs (R12), made by the main
 //   cluster's step.
@@ -155,6 +157,48 @@ class SpinHarness final : public pm::rt::Executor {
   std::atomic<bool> stop_{false};
   bool running_ = false;
   bool quiesce_waits_ = true;
+};
+
+// ---- LoneExecutor ----------------------------------------------------------------------------------
+
+/// An executor of up to `max` participants whose workers never come (all absent, ADR-0003 5.4): run()
+/// calls fn on the caller alone, with the job's cap, so the job code takes its threaded path (claims,
+/// counts, under SpinWait) on one thread, participant 0 claiming every unit. It refuses as BlockGate
+/// does (and R12, from inside a job) and counts its quiesce() calls, so a test can see who quiesces
+/// and when. One thread: no worker is ever inside fn, so its quiesce has nothing to wait for.
+class LoneExecutor final : public pm::rt::Executor {
+ public:
+  explicit LoneExecutor(int max) noexcept : max_(max) {}
+  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return max_; }
+  [[nodiscard]] pm::Status begin_block(std::uint64_t /*block_id*/,
+                                       int participants) noexcept PM_NONBLOCKING override {
+    return gate_.begin(participants, max_);
+  }
+  void end_block() noexcept PM_NONBLOCKING override {
+    if (!running_) gate_.end();
+  }
+  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
+    const pm::Status s = gate_.admit(job, participants, max_);
+    if (s != pm::Status::ok) return s;
+    if (running_) return pm::Status::not_ready;  // R12
+    ++generation_;
+    running_ = true;
+    job.fn(pm::rt::JobCall{job.ctx, nullptr, generation_, job.fp_control, 0, participants, job.kind});
+    running_ = false;
+    return pm::Status::ok;
+  }
+  void quiesce() noexcept override { ++quiesces_; }
+  /// quiesce() calls so far.
+  [[nodiscard]] int quiesces() const noexcept { return quiesces_; }
+  /// Jobs run so far (the last generation).
+  [[nodiscard]] std::uint64_t jobs() const noexcept { return generation_; }
+
+ private:
+  const int max_;
+  pm::rt::BlockGate gate_;
+  std::uint64_t generation_ = 0;
+  int quiesces_ = 0;
+  bool running_ = false;
 };
 
 // ---- HoldWait --------------------------------------------------------------------------------------

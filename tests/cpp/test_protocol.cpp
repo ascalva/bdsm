@@ -2,9 +2,11 @@
 // P3 plan, P3.2), the API tier: validation written with the code, a misuse fuzz, one check.
 // - The plan builder's refusals: every rule the plan checks when it is built, R8c's claim order
 //   among them (a trailing unit before its driver), each refused and leaving a built plan as it was.
-// - required_bytes is exact; the ticket and tick limits (the generations spent, a driver step beyond
-//   its phase bound, R10's job crossing a tick); the preference maps' refusals (a map missing or
-//   repeating a unit) and their order at P = 1.
+// - required_bytes is exact, and a plan sized by a shape that bounds its spec fits (a shape's bytes
+//   never shrink as a count grows); unbind and reset forget the executor after its quiesce, and reset
+//   the plan too, reading nothing of its arena; the ticket and tick limits (the generations spent, a
+//   driver step beyond its phase bound, R10's job crossing a tick); the preference maps' refusals (a
+//   map missing or repeating a unit) and their order at P = 1.
 // - The synthetic job (job_fixture.hpp: three per-sample clusters, two of them driven by claimed
 //   drivers, trailing units, a voice, a data-dependent pass count, all three scopes) gives its serial
 //   twin's bits at every participant count, under SerialSync, SpinWait at P = 1 and SpinHarness's
@@ -35,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <random>
 #include <span>
 #include <thread>
@@ -313,6 +316,127 @@ TEST_CASE("the plan builder refuses a spec that breaks the plan's rules, leaving
     CHECK(plan.bind<SerialSync>(ex) == Status::not_ready);
     CHECK(plan.run(1, 1, 0) == Status::not_ready);
   }
+}
+
+// Claim: a plan's bytes are its shape's (shape(spec) holds the spec's counts), every count's growth
+// keeps or grows them, and a spec fits an arena sized by any shape that bounds its counts: what a
+// cluster relies on when its init() carves the block its every prepare() builds the plan in. Method:
+// the Base spec's shape read back count by count; each count grown by 1, 7 and 100 (the bound 1 ..
+// kMaxParticipants), the bytes compared; the spec built in arenas of a bounding shape's bytes, and of
+// the spec's own bytes less one granule-padded word (refused). Exact counts and bytes, no tolerance.
+TEST_CASE(
+    "a plan sized by a shape that bounds its spec fits, and a shape's bytes never shrink as a count grows",
+    "[protocol][plan][shape]") {
+  Base b;
+  const JobPlan::Shape s = JobPlan::shape(b.spec);
+  CHECK(s.clusters == 3);
+  CHECK(s.tables == 6);
+  CHECK(s.units == 6 + 3 + 2 + 3 + 2 + 3);
+  CHECK(s.phases == 9);
+  CHECK(s.subblocks == 6);
+  CHECK(s.max_table_units == 6);
+  CHECK(s.sample_units == 3);
+  CHECK(s.max_participants == 4);
+  const std::size_t need = JobPlan::required_bytes(s);
+  CHECK(need == JobPlan::required_bytes(b.spec));
+  // Each count grown alone: the bytes never shrink.
+  for (const std::size_t d : {std::size_t{1}, std::size_t{7}, std::size_t{100}}) {
+    INFO("grown by " << d);
+    std::size_t JobPlan::Shape::* const counts[] = {
+        &JobPlan::Shape::clusters,    &JobPlan::Shape::tables,    &JobPlan::Shape::units,
+        &JobPlan::Shape::phases,      &JobPlan::Shape::subblocks, &JobPlan::Shape::max_table_units,
+        &JobPlan::Shape::sample_units};
+    for (std::size_t JobPlan::Shape::* const c : counts) {
+      JobPlan::Shape g = s;
+      g.*c += d;
+      CHECK(JobPlan::required_bytes(g) >= need);
+    }
+  }
+  std::size_t last = 0;
+  for (int pm = 1; pm <= JobPlan::kMaxParticipants; ++pm) {
+    JobPlan::Shape g = s;
+    g.max_participants = pm;
+    const std::size_t bytes = JobPlan::required_bytes(g);
+    CHECK(bytes >= last);
+    last = bytes;
+  }
+  // A bound outside 1 .. kMaxParticipants counts as 1, as for a spec init refuses.
+  JobPlan::Shape one = s;
+  one.max_participants = 1;
+  for (const int bad : {0, -3, JobPlan::kMaxParticipants + 1}) {
+    JobPlan::Shape g = s;
+    g.max_participants = bad;
+    CHECK(JobPlan::required_bytes(g) == JobPlan::required_bytes(one));
+  }
+  // A bounding shape: every count larger. The spec fits, and uses exactly its own bytes.
+  JobPlan::Shape big = s;
+  big.clusters += 1;
+  big.tables += 2;
+  big.units += 40;
+  big.phases += 3;
+  big.subblocks += 1;
+  big.max_table_units += 10;
+  big.sample_units += 33;
+  big.max_participants = 8;
+  REQUIRE(JobPlan::required_bytes(big) > need);
+  {
+    pm::HeapArena arena(JobPlan::required_bytes(big));
+    JobPlan plan;
+    CHECK(plan.init(arena, b.spec) == Status::ok);
+    CHECK(arena.used() == need);
+  }
+  pm::HeapArena small(need - 64);
+  JobPlan plan;
+  CHECK(plan.init(small, b.spec) == Status::out_of_memory);
+}
+
+// Claim: unbind() forgets the executor after its quiesce() (the plan stays built, run refuses
+// until the next bind, which works); reset() also forgets the plan, reading nothing of its arena, so
+// the arena may be freed before the next init (a cluster's init(), whose caller may have freed the
+// arena its last init carved). Method: a LoneExecutor counting quiesce() calls; a job before, between
+// and after; the arena freed before the next init (the asan build reports a read of it).
+TEST_CASE("unbind and reset forget the executor after its quiesce; reset reads nothing of the plan's arena",
+          "[protocol][bind]") {
+  Base b;
+  pmtest::job::LoneExecutor ex(4);  // outlives the plan, whose destructor quiesces it
+  JobPlan plan;
+  int jobs = 0;
+  const auto one_job = [&](int cap) {
+    REQUIRE(ex.begin_block(static_cast<std::uint64_t>(jobs), cap) == Status::ok);
+    const Status st = plan.run(1, cap, static_cast<std::uint64_t>(jobs));
+    ex.end_block();
+    ++jobs;
+    return st;
+  };
+  {
+    auto arena = std::make_unique<pm::HeapArena>(JobPlan::required_bytes(b.spec));
+    REQUIRE(plan.init(*arena, b.spec) == Status::ok);
+    REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
+    CHECK(one_job(4) == Status::ok);
+    int q = ex.quiesces();
+    plan.unbind();
+    CHECK(ex.quiesces() == q + 1);
+    CHECK_FALSE(plan.bound());
+    CHECK(plan.ready());
+    CHECK(one_job(1) == Status::not_ready);
+    plan.unbind();  // unbound: nothing to quiesce
+    CHECK(ex.quiesces() == q + 1);
+    REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
+    CHECK(one_job(2) == Status::ok);
+    q = ex.quiesces();
+    plan.reset();
+    CHECK(ex.quiesces() == q + 1);
+    CHECK_FALSE(plan.bound());
+    CHECK_FALSE(plan.ready());
+    CHECK(plan.max_participants() == 0);
+    CHECK(one_job(1) == Status::not_ready);
+    CHECK(plan.bind<SpinWait>(ex) == Status::not_ready);  // no plan to bind
+  }  // the arena is freed here: nothing of the plan may read it any more
+  pm::HeapArena arena(JobPlan::required_bytes(b.spec));
+  REQUIRE(plan.init(arena, b.spec) == Status::ok);
+  REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
+  CHECK(one_job(3) == Status::ok);
+  CHECK(plan.last_fault() == Status::ok);
 }
 
 TEST_CASE(

@@ -2,8 +2,9 @@
 // -- Runtime / Arena: the one block of memory a plan carves all its parts from ------------------------------
 // OBJECT:    a bump allocator over one block of memory, sized when a plan is built, from which every
 //            component's init() carves the arrays the audio path touches; Arena is the interface
-//            those init()s take, and StaticArena (a static buffer, for the Cortex-M7) and HeapArena
-//            (one heap block) own the storage.
+//            those init()s take, StaticArena (a static buffer, for the Cortex-M7) and HeapArena
+//            (one heap block) own the storage, and SubArena carves again inside a block another
+//            arena handed out (a cluster's job plan, rebuilt at every prepare()).
 // INVARIANT: an allocation of n objects of T consumes exactly bytes_for<T>(n) bytes wherever it
 //            falls, so a required_bytes summed from bytes_for is exact; each block is aligned to
 //            kAlign (64 bytes), or to alignof(T) for a type aligned beyond it (at most kMaxAlign,
@@ -16,9 +17,10 @@
 //            overflows", "the arena keeps its 64-byte alignment and gives a granule-aligned type
 //            granules of its own", "both arenas' storage is 128-aligned, so a granule block's padding
 //            depends on the blocks before it", "a required_bytes summed from bytes_for is exact with
-//            granule-aligned blocks" and "the arena refuses a granule-aligned request that does not
-//            fit, or whose byte count overflows"; the components' own exactness checks, such as
-//            test_modal_bank.cpp's "ModalBank::required_bytes is exactly what init uses".
+//            granule-aligned blocks", "the arena refuses a granule-aligned request that does not
+//            fit, or whose byte count overflows" and "a sub-arena carves inside its block, exactly
+//            as the arenas do"; the components' own exactness checks, such as test_modal_bank.cpp's
+//            "ModalBank::required_bytes is exactly what init uses".
 // SEE:       DESIGN.md "Rules" (all memory from an arena sized when the plan compiles); ADR-0003 5.2
 //            (the 128-byte granule: why the protocol's words need it) and 5.8 (memory touched at
 //            prepare()); config.hpp (kCacheLine, kSharingGranule); job.hpp (the largest user of the
@@ -35,8 +37,9 @@
 // (it sums bytes_for over the allocations its init makes, in any order).
 //
 // Arena is the interface every component's init() takes; StaticArena and HeapArena own
-// the storage. Nothing is destroyed through an Arena*, so Arena has no virtual destructor
-// (no vtable: the static-arena firmware links no heap release code).
+// the storage, and SubArena carves again inside a block one of them handed out, for a part a
+// component rebuilds at plan time. Nothing is destroyed through an Arena*, so Arena has no virtual
+// destructor (no vtable: the static-arena firmware links no heap release code).
 //
 // Alignment, and the 128-byte path. Every allocation is kAlign-aligned (one cache line, 64 bytes). A
 // type aligned to the sharing granule (rt::kSharingGranule, 128 bytes: a claim word, a participant's
@@ -73,10 +76,10 @@ namespace pm {
 // ===========================================================================================================
 
 /// One block of memory and the bytes used of it. Not constructible itself (its constructors are
-/// protected): StaticArena and HeapArena below own the storage. Plan time only: init()s carve from it
-/// off the audio thread, one thread at a time (it has no synchronization); the audio path only uses
-/// what was carved. The objects it hands out live as long as the arena's storage and are never
-/// destroyed.
+/// protected): StaticArena and HeapArena below own the storage, and SubArena views a block of one. Plan time
+/// only: init()s carve from it off the audio thread, one thread at a time (it has no synchronization); the
+/// audio path only uses what was carved. The objects it hands out live as long as the arena's storage and are
+/// never destroyed.
 class Arena {
  public:
   /// The alignment of every allocation, in bytes: one cache line (kCacheLine, 64).
@@ -159,7 +162,7 @@ class Arena {
   }
 
  protected:
-  // Only the owning arenas below construct and destroy one.
+  // Only the arenas below construct and destroy one.
   /// No storage: every alloc fails.
   Arena() noexcept = default;
   /// The arena over `bytes` bytes at `buffer` (reset_storage).
@@ -209,6 +212,20 @@ class StaticArena final : public Arena {
 
  private:
   alignas(kMaxAlign) std::byte storage_[Bytes];  ///< 128-aligned: the 128-byte path's padding is fixed
+};
+
+/// An arena over a block that another arena handed out: for a component that keeps no arena after
+/// its init() and must still carve a part of itself again at plan time. Its init() carves the block
+/// at the most that part can need; each rebuild carves the part from a SubArena over the block anew
+/// (a cluster's job plan: Cluster::init() carves the block, every Cluster::prepare() builds the plan
+/// in it). It owns nothing: the block's owner keeps it alive. Its start is aligned up to kAlign, as
+/// every arena's; a block carved as 128-byte granules starts on one, so the 128-byte path's padding
+/// inside it depends on its own allocations alone, as in the two arenas above. Plan time. Test:
+/// test_rt.cpp's "a sub-arena carves inside its block, exactly as the arenas do".
+class SubArena final : public Arena {
+ public:
+  /// The arena over `block`, nothing used; an empty block gives no storage (every alloc fails).
+  explicit SubArena(std::span<std::byte> block) noexcept : Arena(block.data(), block.size()) {}
 };
 
 #if !defined(PM_EMBEDDED)
