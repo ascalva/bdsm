@@ -13,7 +13,14 @@ from typing import Any
 import numpy as np
 from scipy import signal
 
-from .scene import COUPLING_FIELDS, UNISON_DEFAULT, SceneError, SceneEvent, frame_index
+from .scene import (
+    COUPLING_FIELDS,
+    NOTE_RANGE,
+    UNISON_DEFAULT,
+    SceneError,
+    SceneEvent,
+    frame_index,
+)
 
 Renderer = Callable[
     [dict, Sequence[SceneEvent], int, float, int], tuple[np.ndarray, dict[str, np.ndarray]]
@@ -102,6 +109,8 @@ def build_string_key_spec(assembly: dict, fs: int):
     spec.unison = int(assembly.get("unison", UNISON_DEFAULT))
     if "output_gain" in assembly:
         spec.output_gain = float(assembly["output_gain"])
+    if "substeps" in assembly:
+        spec.substeps = int(assembly["substeps"])
     if "string" in assembly:
         strings = spec.strings
         for s in strings:
@@ -123,7 +132,13 @@ def build_string_key_spec(assembly: dict, fs: int):
 def unplayed_notes(scene: dict, events: Iterable[SceneEvent]) -> list[SceneEvent]:
     """The strikes and note-ons (velocity above 0) the scene's assembly does not play: a
     string_key scene plays one key before M3, its assembly.note, and _render_string_key
-    skips the others. A silence scene plays nothing by design, so none of its events count."""
+    skips the others; a piano plays the keys 21-108 and ignores notes outside them (ADR-0002
+    B25, keyboard.py). A silence scene plays nothing by design, so none of its events count."""
+    if scene["assembly"]["type"] == "piano":
+        lo, hi = NOTE_RANGE
+        return [
+            e for e in events if e.kind == "note_on" and e.velocity > 0 and not lo <= e.note <= hi
+        ]
     if scene["assembly"]["type"] != "string_key":
         return []
     note = int(scene["assembly"]["note"])
@@ -132,6 +147,15 @@ def unplayed_notes(scene: dict, events: Iterable[SceneEvent]) -> list[SceneEvent
         for e in events
         if e.note != note and (e.kind == "strike" or (e.kind == "note_on" and e.velocity > 0))
     ]
+
+
+def key_class(pmcore: Any, precision: str | None) -> Any:
+    """The pmcore key class for a string_key scene's precision: StringKeyF for "float",
+    StringKeyD for "double", and without one pmcore's audio-path key (StringKey: double, or
+    float when pmcore is the float configuration)."""
+    if precision is None:
+        return pmcore.StringKey
+    return {"float": pmcore.StringKeyF, "double": pmcore.StringKeyD}[precision]
 
 
 TELEMETRY_CHANNELS = (
@@ -153,7 +177,7 @@ def _render_string_key(
 
     assembly = scene["assembly"]
     spec = build_string_key_spec(assembly, fs)
-    key_cls = pmcore.StringKeyD if assembly.get("precision") == "double" else pmcore.StringKey
+    key_cls = key_class(pmcore, assembly.get("precision"))
     try:
         key = key_cls(spec)
     except (ValueError, RuntimeError) as e:  # a field out of range, or init failed
@@ -176,6 +200,9 @@ def _render_string_key(
         pos += n
 
     for ev in events:
+        if ev.kind == "control":
+            continue  # no pedals before M3; skipped before advance(), so the key renders in
+            # the same runs as when scene_events dropped control changes
         advance(frame_index(ev.time_s, fs))
         if ev.note != note:
             continue  # another key's event: a scene plays one key before M3 (unplayed_notes)
@@ -210,6 +237,11 @@ def render(
     scene: dict, events: Sequence[SceneEvent], fs: int, duration_s: float, channels: int
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     kind = scene["assembly"]["type"]
+    if kind == "piano" and kind not in RENDERERS:
+        raise SceneError(
+            "$.assembly.type: pmrender cannot render a piano yet: the engine's piano and its "
+            "bindings come with ADR-0002 steps A5 and A7"
+        )
     try:
         renderer = RENDERERS[kind]
     except KeyError:

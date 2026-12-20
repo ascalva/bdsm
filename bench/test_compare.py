@@ -83,15 +83,25 @@ def _aggregates(name: str, times: tuple[float, ...]) -> list[dict]:
 
 
 def _run(
-    baseline: list[dict] | None, current: list[dict], *, strict: bool, threshold: float = 0.15
+    baseline: list[dict] | None,
+    current: list[dict],
+    *,
+    strict: bool,
+    threshold: float = 0.15,
+    sample_types: tuple[str | None, str | None] = ("double", "double"),
 ) -> tuple[int, str]:
-    """compare.main on the two files (no baseline file when baseline is None)."""
+    """compare.main on the two files (no baseline file when baseline is None), each with
+    pm_bench's pm_sample_type in its context (none for None)."""
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
-        for name, rows in (("baseline.json", baseline), ("current.json", current)):
+        for (name, rows), sample_type in zip(
+            (("baseline.json", baseline), ("current.json", current)), sample_types, strict=True
+        ):
             path = Path(tmp) / name
             if rows is not None:
                 context = {"library_version": "v1.10.0", "json_schema_version": 1}
+                if sample_type is not None:
+                    context["pm_sample_type"] = sample_type
                 path.write_text(json.dumps({"context": context, "benchmarks": rows}))
             paths.append(str(path))
         saved = os.environ.get("PM_BENCH_STRICT")
@@ -156,6 +166,23 @@ def test_no_common_benchmark_warns_and_fails_only_in_strict_mode() -> None:
     assert rc == 1 and "::warning::" in out, out
     rc, out = _run(base, [], strict=True)  # the current run measured nothing
     assert rc == 1 and "::warning::" in out, out
+
+
+def test_two_sample_types_are_not_compared() -> None:
+    # The names say pm::sample_t, so a float-configuration run (PM_FLOAT) against the double
+    # baseline would set float times against double ones under the same names.
+    name = "BM_A<pm::sample_t>"
+    base, current = [_iteration(name, 100.0)], [_iteration(name, 50.0)]
+    for types in (("double", "float"), ("float", "double")):
+        rc, out = _run(base, current, strict=False, sample_types=types)
+        assert rc == 0 and "::warning::" in out and "nothing compared" in out, out
+        assert f"a {types[0]} build" in out and "-50.0%" not in out, out
+        rc, out = _run(base, current, strict=True, sample_types=types)
+        assert rc == 1 and "nothing compared" in out, out
+    # One type, or a file without the context entry (written before it): compared.
+    for types in (("float", "float"), (None, "double"), ("double", None)):
+        rc, out = _run(base, current, strict=True, sample_types=types)
+        assert rc == 0 and "-50.0%" in out and "1 benchmark(s) compared" in out, (types, out)
 
 
 def test_a_missing_baseline_warns_and_fails_only_in_strict_mode() -> None:

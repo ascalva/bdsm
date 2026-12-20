@@ -11,6 +11,7 @@
 #include <cmath>
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 
 namespace pm {
 
@@ -63,7 +64,7 @@ struct ContactLaw {
       const double ma2 = std::pow(m, a - 2.0);  // m^(a-2)
       const double ma = ma2 * m * m;
       f = k * (ma + a * (a - 1.0) * ma2 * h * h / 6.0);
-      df = k * (0.5 * a * ma2 * m + a * (a - 1.0) * (a - 2.0) * (ma2 / m) * h * h / 12.0 +
+      df = k * (fmadd(0.5 * a * ma2, m, a * (a - 1.0) * (a - 2.0) * (ma2 / m) * h * h / 12.0) +
                 a * (a - 1.0) * ma2 * h / 6.0);
       return;
     }
@@ -71,7 +72,7 @@ struct ContactLaw {
     const double w1 = d1 > 0.0 ? std::pow(d1, a + 1.0) / (a + 1.0) : 0.0;
     const double dw1 = d1 > 0.0 ? std::pow(d1, a) : 0.0;
     f = k * (w1 - w0) / h2;
-    df = (k * dw1 - f) / h2;
+    df = fmadd(k, dw1, -f) / h2;
   }
 
   /// Phi(d0, d1) with its slope dPhi/dd1 = dphi_el + F_el (c/k) / T, where dphi_el is
@@ -163,7 +164,7 @@ inline constexpr double kContactEps = 2.220446049250313e-16;
 /// half_T_b f, as in the cluster's joint residual). Since R' >= 1, |f - F*| <= |r|.
 [[nodiscard]] inline bool solve_contact_confirmed(double f, double r, double dphi, double x_scale,
                                                   double rel_tol) noexcept PM_NONBLOCKING {
-  return std::fabs(r) <= rel_tol * std::fmax(f, kContactTinyForce) + 8.0 * kContactEps * dphi * x_scale;
+  return std::fabs(r) <= fmadd(rel_tol, std::fmax(f, kContactTinyForce), 8.0 * kContactEps * dphi * x_scale);
 }
 
 namespace detail {
@@ -182,7 +183,7 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
   out.iterations = first;
   out.converged = false;
   for (int it = 0; it < max_iter; ++it) {
-    const double x = c - half_T_b * f;
+    const double x = fmadd(-half_T_b, f, c);
     const ContactLaw::Eval ev = law.eval(d0, x, T);
     const double r = f - ev.phi;  // increasing in f
     if (r > 0.0)
@@ -228,7 +229,8 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
       // This evaluation confirms the last step or refutes it. Confirmed: one more Newton
       // step from here (the polish every converged result gets), kept in the bracket.
       confirm = false;
-      if (solve_contact_confirmed(f, r, ev.dphi, std::fabs(d0) + std::fabs(ddf) + half_T_b * f, rel_tol)) {
+      if (solve_contact_confirmed(f, r, ev.dphi, fmadd(half_T_b, f, std::fabs(d0) + std::fabs(ddf)),
+                                  rel_tol)) {
         if (std::isfinite(f_new)) f = std::fmin(std::fmax(f_new, lo), hi);
         out.converged = true;
         break;
@@ -249,7 +251,8 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
         confirm = true;
         continue;
       }
-      if (solve_contact_confirmed(f, r, ev.dphi, std::fabs(d0) + std::fabs(ddf) + half_T_b * f, rel_tol)) {
+      if (solve_contact_confirmed(f, r, ev.dphi, fmadd(half_T_b, f, std::fabs(d0) + std::fabs(ddf)),
+                                  rel_tol)) {
         out.converged = true;  // the step does not move f: this evaluation is the confirmation
         break;
       }
@@ -268,9 +271,9 @@ inline ContactSolve contact_iterate(const ContactLaw& law, double d0, double ddf
     // either sign of ddf, so ddf / half_T_b could be negative (adhesive) or above Phi(c).
     // That happens only where the compressions underflow (below about 1e-150 m), so the
     // clamp changes the work by less than 1e-280 J and keeps 0 <= F <= Phi(c) always.
-    if (c - half_T_b * hi > d0)
+    if (fmadd(-half_T_b, hi, c) > d0)
       f = hi;
-    else if (c - half_T_b * lo < d0)
+    else if (fmadd(-half_T_b, lo, c) < d0)
       f = lo;
     else
       f = std::fmin(std::fmax(ddf / half_T_b, lo), hi);

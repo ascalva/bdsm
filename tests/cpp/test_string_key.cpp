@@ -109,6 +109,9 @@ struct PartsKey {
         pm::CBString<double>& str = strings[2 * i + pol];
         REQUIRE(str.init(*arena, pm::string_mode_count(sp, fs), 2, fs) == pm::Status::ok);
         REQUIRE(pm::configure_cb_string(str, sp, pos) == pm::Status::ok);
+        if (s.hammer.width_m > 0.0)  // the hammer's width, as StringKey spans its port (ADR-0002 B7)
+          REQUIRE(pm::set_span_port(str, sp, 0, s.hammer.strike_position, s.hammer.width_m) ==
+                  pm::Status::ok);
       }
     }
     const pm::Cluster<double>::Capacity cap{.banks = 2,
@@ -297,7 +300,8 @@ TEST_CASE("init rejects out-of-range spec fields before touching the arena", "[s
       {"hammer.strike_position", [](pm::StringKeySpec& s) { s.hammer.strike_position = 0.0; }},
       {"hammer.strike_position", [](pm::StringKeySpec& s) { s.hammer.strike_position = 1.0; }},
       {"hammer.strike_position", [](pm::StringKeySpec& s) { s.hammer.strike_position = kNaN; }},
-      {"hammer.horizontal_fraction", [](pm::StringKeySpec& s) { s.hammer.horizontal_fraction = -0.1; }},
+      {"hammer.horizontal_fraction", [](pm::StringKeySpec& s) { s.hammer.horizontal_fraction = -1.1; }},
+      {"hammer.horizontal_fraction", [](pm::StringKeySpec& s) { s.hammer.horizontal_fraction = 1.1; }},
       {"hammer.horizontal_fraction", [](pm::StringKeySpec& s) { s.hammer.horizontal_fraction = kNaN; }},
       {"hammer.v_min_mps", [](pm::StringKeySpec& s) { s.hammer.v_min_mps = 0.0; }},
       {"hammer.v_max_mps", [](pm::StringKeySpec& s) { s.hammer.v_max_mps = kInf; }},
@@ -477,6 +481,7 @@ TEST_CASE("specs at the magnitude bounds render finite output and no default key
   const pm::StringKeySpec fastest = pm::default_piano_key(60, Spec::kMaxFsHz);
   REQUIRE(invalid_field(fastest) == "(valid)");
   CHECK(renders_finite<float>(fastest, 127.0, 0.005));
+  CHECK(renders_finite<double>(fastest, 127.0, 0.005));
 }
 
 // ------------------------------------------------------------------ strike guards (conf19)
@@ -790,9 +795,11 @@ struct KeySignals {
   std::vector<float> out, pickup;
 };
 
-/// Strike a float key at a MIDI velocity and render seconds of its output and string pickup.
+/// Strike a key of sample type T at a MIDI velocity and render seconds of its output and string
+/// pickup.
+template <class T>
 KeySignals render_key(const pm::StringKeySpec& spec, double velocity, double seconds) {
-  OwnedKey<float> k(spec);
+  OwnedKey<T> k(spec);
   REQUIRE(k.status == pm::Status::ok);
   pm::DenormalGuard guard;
   REQUIRE(k.key->strike_velocity(velocity));
@@ -831,39 +838,45 @@ TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression b
       {.note = 21, .pickup_cents = -6.65, .out_cents = -7.42, .band_cents = 0.25, .physics_cents = 0.05},
       {.note = 60, .pickup_cents = -0.15, .out_cents = -0.51, .band_cents = 0.10, .physics_cents = 0.02},
   };
-  for (const Band& b : bands) {
-    pm::StringKeySpec spec = pm::default_piano_key(b.note, fs);
-    spec.unison = 1;  // as the M2 renders
-    const double et = pm::midi_note_hz(b.note);
-    const auto pitch = [&](const std::vector<float>& x) {
-      return pmtest::cents(partial_freq_hz(x, fs, et, i0), et);
-    };
+  auto run = [&](auto tag) {
+    using T = decltype(tag);
+    for (const Band& b : bands) {
+      pm::StringKeySpec spec = pm::default_piano_key(b.note, fs);
+      spec.unison = 1;  // as the M2 renders
+      const double et = pm::midi_note_hz(b.note);
+      const auto pitch = [&](const std::vector<float>& x) {
+        return pmtest::cents(partial_freq_hz(x, fs, et, i0), et);
+      };
 
-    pm::StringKeySpec rigid = spec;
-    rigid.attach_to_board = false;
-    const double c_rigid = pitch(render_key(rigid, 64.0, seconds).pickup);
+      pm::StringKeySpec rigid = spec;
+      rigid.attach_to_board = false;
+      const double c_rigid = pitch(render_key<T>(rigid, 64.0, seconds).pickup);
 
-    pm::StringKeySpec vertical = spec;
-    vertical.horizontal_admittance_factor = 0.0;
-    pm::ModeCoeffs board;
-    REQUIRE(pm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s, spec.board.stiffness_n_m,
-                                     fs, board) == pm::Status::ok);
-    const double c_predicted = bridge_shift_cents(spec.strings[0], board);
-    const double c_vertical = pitch(render_key(vertical, 64.0, seconds).pickup);
+      pm::StringKeySpec vertical = spec;
+      vertical.horizontal_admittance_factor = 0.0;
+      pm::ModeCoeffs board;
+      REQUIRE(pm::design_physical_mode(spec.board.mass_kg, spec.board.resistance_kg_s,
+                                       spec.board.stiffness_n_m, fs, board) == pm::Status::ok);
+      const double c_predicted = bridge_shift_cents(spec.strings[0], board);
+      const double c_vertical = pitch(render_key<T>(vertical, 64.0, seconds).pickup);
 
-    const KeySignals key = render_key(spec, 64.0, seconds);
-    const double c_pickup = pitch(key.pickup);
-    const double c_out = pitch(key.out);
+      const KeySignals key = render_key<T>(spec, 64.0, seconds);
+      const double c_pickup = pitch(key.pickup);
+      const double c_out = pitch(key.out);
 
-    INFO("note " << b.note << ": rigid end " << c_rigid << " c; vertical only " << c_vertical
-                 << " c, predicted " << c_predicted << " c; default key pickup " << c_pickup << " c, output "
-                 << c_out << " c");
-    CHECK(std::fabs(c_rigid) < 0.005);
-    CHECK(c_predicted < 0.0);
-    CHECK(c_vertical == Catch::Approx(c_predicted).margin(b.physics_cents));
-    CHECK(c_pickup == Catch::Approx(b.pickup_cents).margin(b.band_cents));
-    CHECK(c_out == Catch::Approx(b.out_cents).margin(b.band_cents));
-  }
+      INFO((sizeof(T) == 4 ? "float" : "double")
+           << ", note " << b.note << ": rigid end " << c_rigid << " c; vertical only " << c_vertical
+           << " c, predicted " << c_predicted << " c; default key pickup " << c_pickup << " c, output "
+           << c_out << " c");
+      CHECK(std::fabs(c_rigid) < 0.005);
+      CHECK(c_predicted < 0.0);
+      CHECK(c_vertical == Catch::Approx(c_predicted).margin(b.physics_cents));
+      CHECK(c_pickup == Catch::Approx(b.pickup_cents).margin(b.band_cents));
+      CHECK(c_out == Catch::Approx(b.out_cents).margin(b.band_cents));
+    }
+  };
+  run(double{});
+  run(float{});
 }
 
 // ------------------------------------------------------------------ board mobility (ADR-0001 2.3)

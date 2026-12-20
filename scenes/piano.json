@@ -1,0 +1,7 @@
+{
+  "schema": "pm-scene/2",
+  "name": "piano",
+  "description": "M3: the placeholder grand with every default (keys from the piano table, the board stand-in, case, FDN, two virtual mics, string sleep), for --midi renders: no scripted events, so the render lasts to the last MIDI event plus tail_s. pmrender renders it once ADR-0002 steps A5 and A7 have built and bound the piano.",
+  "assembly": { "type": "piano" },
+  "render": { "tail_s": 3.0, "channels": 2 }
+}

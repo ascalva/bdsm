@@ -436,7 +436,7 @@ FzRun run_fuzz_scene(const FzScene& sc, int steps) {
       // (|free_increment| + |half_T_b F|), and the work F dd - (V(d+) - V(d)) up to
       // (|F| + |F_el| + |Phi|) times that (16 times, for margin). In scene 497 (a k = 3e26 wall
       // on a 2.5 ug body tied to a 0.76 kg one: A = 3e8) the floor reaches 6e-5 of the step
-      // scale; the compiler's rounding (FMA contraction, libm) decides how much of it shows,
+      // scale; the build's rounding (fused multiply-adds, libm) decides how much of it shows,
       // up to 3e-6 so far. The freeze's energy-creating mutants leave -1.1e-3 there.
       for (int c = 0; c < nc; ++c) {
         const pm::ContactState& st = cl.contact_state(c);
@@ -1929,7 +1929,7 @@ TEST_CASE("control-rate setters validate like add_spring_damper and add_contact"
 // contact-freeze D0: the freeze LCP of review fuzz scene 481 (8 contacts: opposed, duplicate and
 // scaled rows, so M is singular up to the regularization 1e-12). Murty's least-index method
 // 2-cycled in floating point: on the basis {0 1 3 5 7}, where z_3 = -z_7 = 1.06e10, the
-// rounding left w_2 = -9.1e-9 (arm64 with FMA contraction), which flipped 2 in; the re-solve gave
+// rounding left w_2 = -9.1e-9 (arm64, where pm::fmadd fuses), which flipped 2 in; the re-solve gave
 // z_2 = -0.65, which flipped it out; the cap of 2^C pivots ended it (48 us here; 150 ms with 12
 // open contacts added).
 // Complementarity is now judged no finer than the regularization changes the basic equations
@@ -2052,9 +2052,9 @@ TEST_CASE(
                                                      << " us");
   }
   // Without the regularization's scale the method cycles on index 2 where rounding makes it
-  // (arm64 with FMA contraction, where w_2 = -9.1e-9): the repeated basis stops it at its 7th
-  // pivot (-2) instead of the budget (-1, after 2^20 pivots here). Rounded without FMA (x86_64,
-  // or -ffp-contract=off), w_2 = +1.67e-8, and the same problem does not cycle and solves in 6
+  // (arm64, where pm::fmadd fuses: w_2 = -9.1e-9): the repeated basis stops it at its 7th
+  // pivot (-2) instead of the budget (-1, after 2^20 pivots here). Rounded without FMA (x86-64
+  // without FMA, MSVC), w_2 = +1.67e-8, and the same problem does not cycle and solves in 6
   // pivots. Either way it never runs to the budget.
   std::vector<double> z(k8), L(k8 * k8), r(k8);
   std::vector<int> basic(k8), idx(k8);

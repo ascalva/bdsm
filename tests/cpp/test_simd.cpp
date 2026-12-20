@@ -1,0 +1,1327 @@
+// The SIMD layer (core/include/pm/simd/simd.hpp; ADR-0003 6.2) and the string kernels written
+// with it (core/include/pm/resonators/mode_kernels.hpp):
+//   - every native operation against the scalar reference (simd::ref), bit for bit, on random
+//     and special values (signed zeros, subnormals, infinities, NaN), with IEEE subnormals and
+//     under flush-to-zero;
+//   - fmadd fused exactly where kFastFma<T> says;
+//   - the reduction tree's fixed order, on lanes that every other order sums differently;
+//   - every kernel the audio path runs (free_modes, apply_modes and its audited form, step_modes;
+//     every port count, effort combination and tail) against a frozen copy of the scalar kernels
+//     it replaced (legacy_mode_kernels.hpp), every value, against the same frozen kernels with the
+//     negated columns (negated_mode_kernels.hpp), bit for bit, and against its own width-1
+//     instantiation (the scalar reference backend), bit for bit, over several steps, with and
+//     without flush-to-zero, in every build (the negated columns leave no sign of zero to the
+//     compiler: "Signs" below).
+// On x86-64 this file is also built as test_simd_avx2, at AVX2 and FMA (ADR-0003 6.2: AVX2
+// written and checked bit-identical to scalar in CI's x86 jobs); PM_TEST_SIMD_EXPECT_AVX2 says so.
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <random>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/fp.hpp"
+#include "pm/resonators/mode_kernels.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/simd/simd.hpp"
+
+#include "legacy_dot_block.hpp"
+#include "legacy_mode_kernels.hpp"
+#include "negated_mode_kernels.hpp"
+
+namespace {
+
+namespace simd = pm::simd;
+namespace kernels = pm::kernels;
+namespace legacy = pm::legacy_kernels;
+namespace negated = pm::negated_kernels;
+
+template <class T>
+using Bits = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
+
+/// The same bits, or both NaN (a NaN's sign and payload are outside the layer's contract, simd.hpp).
+template <class T>
+bool same(T a, T b) {
+  if (std::isnan(a) && std::isnan(b)) return true;
+  return std::bit_cast<Bits<T>>(a) == std::bit_cast<Bits<T>>(b);
+}
+
+template <class T>
+const char* type_name() {
+  return sizeof(T) == 8 ? "double" : "float";
+}
+
+/// Random values, a fifth of them special: signed zeros, subnormals, infinities, NaN, the
+/// extremes, and values near 1 whose products round.
+template <class T>
+class Values {
+ public:
+  explicit Values(std::uint64_t seed) : rng_(seed) {}
+
+  T next() {
+    using L = std::numeric_limits<T>;
+    const int kind = static_cast<int>(rng_() % 40);
+    const T sign = (rng_() & 1) != 0 ? T(-1) : T(1);
+    switch (kind) {
+      case 0:
+        return T(0);
+      case 1:
+        return -T(0);
+      case 2:
+        return sign * L::denorm_min();
+      case 3: {  // a random subnormal
+        const Bits<T> mant = static_cast<Bits<T>>(rng_()) & ((Bits<T>(1) << (L::digits - 1)) - 1);
+        return sign * std::bit_cast<T>(static_cast<Bits<T>>(mant | 1));
+      }
+      case 4:
+        return sign * L::infinity();
+      case 5:
+        return L::quiet_NaN();
+      case 6:
+        return sign * L::max();
+      case 7:
+        return sign * L::min();
+      case 8:
+        return sign * (T(1) + T(static_cast<int>(rng_() % 64)) * L::epsilon());
+      default:
+        break;
+    }
+    // A random significand at a moderate exponent (the kernels' range), or anywhere.
+    const int emax = kind < 12 ? L::max_exponent - 2 : 30;
+    const int e = static_cast<int>(rng_() % static_cast<std::uint64_t>(2 * emax + 1)) - emax;
+    return sign * std::ldexp(uniform(), e);
+  }
+
+  /// A value in [lo, hi).
+  T in(T lo, T hi) { return lo + (hi - lo) * uniform(); }
+
+ private:
+  T uniform() { return std::uniform_real_distribution<T>(T(0.5), T(1))(rng_); }
+  std::mt19937_64 rng_;
+};
+
+template <class V>
+std::vector<typename V::value_type> lanes_of(V x) {
+  std::vector<typename V::value_type> out(static_cast<std::size_t>(V::width));
+  simd::store(out.data(), x);
+  return out;
+}
+
+/// The first lane where the native result and the reference's differ, or -1.
+template <class N, class R>
+int first_difference(N n, R r) {
+  const auto a = lanes_of(n);
+  const auto b = lanes_of(r);
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (!same(a[i], b[i])) return static_cast<int>(i);
+  return -1;
+}
+
+/// Counts the operations whose native result differs from the reference's, per operation.
+struct OpTally {
+  long checked = 0;
+  long add = 0, sub = 0, mul = 0, neg = 0, fmadd = 0, bit_clear = 0, abs = 0, widen = 0, narrow = 0, tree = 0,
+       memory = 0;
+  long total() const {
+    return add + sub + mul + neg + fmadd + bit_clear + abs + widen + narrow + tree + memory;
+  }
+};
+
+/// The reference tree over n lanes (n a power of two), written out as a recursion here.
+template <class T>
+T tree_of(const T* x, int n) {
+  return n == 1 ? x[0] : tree_of(x, n / 2) + tree_of(x + n / 2, n / 2);
+}
+
+template <class T, int W, int J>
+void check_tree(Values<T>& gen, OpTally& t) {
+  using N = simd::vec<T, W>;
+  using R = simd::ref<T, W>;
+  T x[J * W];
+  for (T& v : x) v = gen.next();
+  N n[J];
+  R r[J];
+  for (int j = 0; j < J; ++j) {
+    n[j] = N::load(x + j * W);
+    r[j] = R::load(x + j * W);
+  }
+  const T expect = tree_of(x, J * W);
+  if (!same(simd::reduce_tree(n), expect) || !same(simd::reduce_tree(r), expect)) ++t.tree;
+}
+
+/// Every operation of the native type vec<T, W> against simd::ref<T, W> on `count` random
+/// argument sets.
+template <class T, int W>
+OpTally check_ops(std::uint64_t seed, int count) {
+  using N = simd::vec<T, W>;
+  using R = simd::ref<T, W>;
+  static_assert(simd::kNative<T, W>, "a native type");
+  static_assert(N::width == W && std::is_same_v<typename N::value_type, T>, "its shape");
+  Values<T> gen(seed);
+  OpTally t;
+  for (int it = 0; it < count; ++it) {
+    T a[W], b[W], c[W];
+    for (int i = 0; i < W; ++i) {
+      a[i] = gen.next();
+      b[i] = gen.next();
+      c[i] = gen.next();
+    }
+    const N na = N::load(a), nb = N::load(b), nc = N::load(c);
+    const R ra = R::load(a), rb = R::load(b), rc = R::load(c);
+    // load and store keep every bit (NaN payloads included), broadcast and zero fill every lane
+    T back[W];
+    simd::store(back, na);
+    for (int i = 0; i < W; ++i)
+      if (std::bit_cast<Bits<T>>(back[i]) != std::bit_cast<Bits<T>>(a[i])) ++t.memory;
+    for (const T z : lanes_of(N::zero()))
+      if (std::bit_cast<Bits<T>>(z) != 0) ++t.memory;
+    for (const T z : lanes_of(N::broadcast(a[0])))
+      if (std::bit_cast<Bits<T>>(z) != std::bit_cast<Bits<T>>(a[0])) ++t.memory;
+    if (first_difference(simd::add(na, nb), simd::add(ra, rb)) >= 0) ++t.add;
+    if (first_difference(simd::sub(na, nb), simd::sub(ra, rb)) >= 0) ++t.sub;
+    if (first_difference(simd::mul(na, nb), simd::mul(ra, rb)) >= 0) ++t.mul;
+    if (first_difference(simd::neg(na), simd::neg(ra)) >= 0) ++t.neg;
+    if (first_difference(simd::fmadd(na, nb, nc), simd::fmadd(ra, rb, rc)) >= 0) ++t.fmadd;
+    if (first_difference(simd::bit_clear(na, nb), simd::bit_clear(ra, rb)) >= 0) ++t.bit_clear;
+    if (first_difference(simd::abs(na), simd::abs(ra)) >= 0) ++t.abs;
+    if constexpr (std::is_same_v<T, float> && W >= 4) {
+      if (first_difference(simd::widen_lo(na), simd::widen_lo(ra)) >= 0) ++t.widen;
+      if (first_difference(simd::widen_hi(na), simd::widen_hi(ra)) >= 0) ++t.widen;
+    }
+    if constexpr (std::is_same_v<T, double> && simd::kNative<float, 2 * W>) {
+      // narrow rounds two vectors' doubles to float: on the random values (rounded, overflowing
+      // to infinity, underflowing to float subnormals or flushed, NaN), on values a float holds
+      // (narrow then widen gives them back), and on values in float's subnormal range
+      if (first_difference(simd::narrow(na, nb), simd::narrow(ra, rb)) >= 0) ++t.narrow;
+      T f[W], s[W];
+      for (int i = 0; i < W; ++i) {
+        f[i] = static_cast<T>(static_cast<float>(a[i]));
+        s[i] = std::ldexp(b[i] - std::trunc(b[i]), -126 - (it + 7 * i) % 30);
+      }
+      const N nf = N::load(f), ns = N::load(s);
+      const R rf = R::load(f), rs = R::load(s);
+      if (first_difference(simd::narrow(nf, ns), simd::narrow(rf, rs)) >= 0) ++t.narrow;
+      if (first_difference(simd::narrow(ns, nf), simd::narrow(rs, rf)) >= 0) ++t.narrow;
+      if (first_difference(simd::widen_lo(simd::narrow(nf, nf)), nf) >= 0) ++t.narrow;
+    }
+    check_tree<T, W, 1>(gen, t);
+    check_tree<T, W, 2>(gen, t);
+    check_tree<T, W, 4>(gen, t);
+    ++t.checked;
+  }
+  return t;
+}
+
+/// Values where a fused multiply-add and a rounded product then sum differ: a = b = 1 + 2^-k,
+/// c = -(1 + 2^(1-k)), so a b + c = 2^-2k exactly and the rounded product loses it.
+template <class T>
+struct FmaProbe {
+  static constexpr int k = std::numeric_limits<T>::digits / 2 + 1;
+  static T a() { return T(1) + std::ldexp(T(1), -k); }
+  static T c() { return -(T(1) + std::ldexp(T(1), 1 - k)); }
+};
+
+template <class T, int W>
+void check_fmadd_rule() {
+  using N = simd::vec<T, W>;
+  const T a = FmaProbe<T>::a(), c = FmaProbe<T>::c();
+  const T fused = std::fma(a, a, c);
+  const T unfused = a * a + c;
+  REQUIRE(fused != unfused);  // the probe tells the two apart
+  const T expect = pm::kFastFma<T> ? fused : unfused;
+  for (const T x : lanes_of(simd::fmadd(N::broadcast(a), N::broadcast(a), N::broadcast(c))))
+    CHECK(x == expect);
+  // the layer's fused instruction is std::fma, and fmadd's other form is a rounded product then sum
+  for (const T x : lanes_of(simd::detail::fused(N::broadcast(a), N::broadcast(a), N::broadcast(c))))
+    CHECK(x == fused);
+  for (const T x : lanes_of(simd::add(simd::mul(N::broadcast(a), N::broadcast(a)), N::broadcast(c))))
+    CHECK(x == unfused);
+  // the reference is pm::fmadd lane by lane, and its fused form std::fma
+  using R = simd::ref<T, W>;
+  for (const T x : lanes_of(simd::fmadd(R::broadcast(a), R::broadcast(a), R::broadcast(c))))
+    CHECK(x == expect);
+  for (const T x : lanes_of(simd::detail::fused(R::broadcast(a), R::broadcast(a), R::broadcast(c))))
+    CHECK(x == fused);
+  CHECK(pm::fmadd(a, a, c) == expect);
+}
+
+template <class T, int W>
+void check_type(bool ftz) {
+  if constexpr (!simd::kNative<T, W>) {
+    SUCCEED("no native vec<" << type_name<T>() << ", " << W << "> on this backend");
+  } else {
+    INFO(type_name<T>() << " x" << W << (ftz ? ", flush-to-zero" : ", IEEE subnormals"));
+    const OpTally t = check_ops<T, W>(ftz ? 2024 : 1203, 20000);
+    INFO("argument sets " << t.checked << "; differences: add " << t.add << ", sub " << t.sub << ", mul "
+                          << t.mul << ", neg " << t.neg << ", fmadd " << t.fmadd << ", bit_clear "
+                          << t.bit_clear << ", abs " << t.abs << ", widen " << t.widen << ", narrow "
+                          << t.narrow << ", tree " << t.tree << ", load/store " << t.memory);
+    CHECK(t.checked == 20000);
+    CHECK(t.total() == 0);
+    if (!ftz) check_fmadd_rule<T, W>();
+  }
+}
+
+template <class T>
+void check_all_types(bool ftz) {
+  check_type<T, 2>(ftz);
+  check_type<T, 4>(ftz);
+  check_type<T, 8>(ftz);
+}
+
+}  // namespace
+
+TEST_CASE("the SIMD backend is the build's instruction-set level", "[simd]") {
+  INFO("backend " << simd::to_string(simd::kBackend) << "; fast FMA: float "
+                  << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+#if defined(PM_SIMD_SCALAR) && PM_SIMD_SCALAR
+  CHECK(simd::kBackend == simd::Backend::scalar);
+#elif defined(__aarch64__)
+  CHECK(simd::kBackend == simd::Backend::neon);
+  CHECK(simd::kWidth<double> == 2);
+  CHECK(simd::kWidth<float> == 4);
+#elif defined(__x86_64__) && defined(__AVX2__)
+  CHECK(simd::kBackend == simd::Backend::avx2);
+  CHECK(simd::kWidth<double> == 4);
+  CHECK(simd::kWidth<float> == 8);
+#elif defined(__x86_64__)
+  CHECK(simd::kBackend == simd::Backend::sse2);
+  CHECK(simd::kWidth<double> == 2);
+  CHECK(simd::kWidth<float> == 4);
+#else
+  CHECK(simd::kBackend == simd::Backend::scalar);
+#endif
+#if defined(PM_TEST_SIMD_EXPECT_AVX2)
+  STATIC_REQUIRE(simd::kBackend == simd::Backend::avx2);
+#endif
+  // The kernels' widths: a chunk of L lanes is L / W whole vectors.
+  CHECK(kernels::kWidthFor<double, 1> == simd::chunk_width<double, 8>());
+  CHECK(kernels::kWidthFor<double, 3> == simd::chunk_width<double, 4>());
+  CHECK(kernels::kWidthFor<float, 3> == simd::chunk_width<float, 4>());
+  CHECK(simd::kNative<double, kernels::kWidthFor<double, 3>> == (simd::kWidth<double> > 1));
+  CHECK(simd::kNative<float, kernels::kWidthFor<float, 3>> == (simd::kWidth<float> > 1));
+  // The padded fused step's passes take at most kStepPassVectors vectors and kStepPassSums
+  // partial-sum vectors each.
+  CHECK(kernels::step_pass_vectors<double, 1>() <= kernels::kStepPassVectors);
+  CHECK(2 * 1 * kernels::step_pass_vectors<double, 1>() <= kernels::kStepPassSums);
+  CHECK(2 * 2 * kernels::step_pass_vectors<double, 2>() <= kernels::kStepPassSums);
+  CHECK(2 * 3 * kernels::step_pass_vectors<double, 3>() <= kernels::kStepPassSums);
+  CHECK(2 * 2 * kernels::step_pass_vectors<float, 2>() <= kernels::kStepPassSums);
+  // In double, a pass's partial sums and effort broadcasts stay within kStepPassLiveDouble.
+  CHECK(2 * 1 * kernels::step_pass_vectors<double, 1, true, true>() + 2 <= kernels::kStepPassLiveDouble);
+  CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, true, true>() + 4 <= kernels::kStepPassLiveDouble);
+  CHECK(2 * 2 * kernels::step_pass_vectors<double, 2, false, true>() + 2 <= kernels::kStepPassLiveDouble);
+#if defined(__aarch64__) && !(defined(PM_SIMD_SCALAR) && PM_SIMD_SCALAR)
+  // NEON: double takes its chunks' 4, 4 and 2 vectors (one, two, three ports) in passes of 2, 2
+  // and 1, the two-port step with both effort kinds in passes of 1; float its 2, 2 and 1 in one
+  // pass.
+  CHECK(kernels::step_pass_vectors<double, 1>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 1, true, true>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2, true, false>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2, false, true>() == 2);
+  CHECK(kernels::step_pass_vectors<double, 2, true, true>() == 1);
+  CHECK(kernels::step_pass_vectors<double, 3>() == 1);
+  CHECK(kernels::step_pass_vectors<double, 3, true, true>() == 1);
+  CHECK(kernels::step_pass_vectors<float, 1>() == 2);
+  CHECK(kernels::step_pass_vectors<float, 2>() == 2);
+  CHECK(kernels::step_pass_vectors<float, 2, true, true>() == 2);
+  CHECK(kernels::step_pass_vectors<float, 3>() == 1);
+#endif
+}
+
+TEST_CASE("every native operation equals the scalar reference bit for bit", "[simd]") {
+  SECTION("IEEE subnormals") {
+    check_all_types<double>(false);
+    check_all_types<float>(false);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_all_types<double>(true);
+    check_all_types<float>(true);
+  }
+}
+
+namespace {
+
+template <class V, int J>
+typename V::value_type tree_from(const typename V::value_type* x) {
+  V v[J];
+  for (int j = 0; j < J; ++j) v[j] = V::load(x + j * V::width);
+  return simd::reduce_tree(v);
+}
+
+/// On lanes that a sequential sum, a reversed one and a strided pairing (lane i with lane
+/// i + L/2) all sum differently from the tree, every backend's reduce_tree gives the tree's sum.
+template <class T, int L>
+void check_tree_order() {
+  INFO(type_name<T>() << ", " << L << " lanes");
+  Values<T> gen(77 + L);
+  T x[L];
+  T tree = 0, seq = 0, rev = 0, strided = 0;
+  int tries = 0;
+  for (; tries < 100000; ++tries) {
+    for (T& v : x) v = std::ldexp(gen.in(T(-1), T(1)), static_cast<int>(gen.in(T(0), T(1)) * 40));
+    tree = tree_of(x, L);
+    seq = 0;
+    rev = 0;
+    for (int i = 0; i < L; ++i) {
+      seq += x[i];
+      rev += x[L - 1 - i];
+    }
+    T half[L];
+    for (int i = 0; i < L; ++i) half[i] = x[i];
+    for (int n = L; n > 1; n /= 2)
+      for (int i = 0; i < n / 2; ++i) half[i] = half[i] + half[i + n / 2];
+    strided = half[0];
+    if (tree != seq && tree != rev && tree != strided) break;
+  }
+  REQUIRE(tries < 100000);
+  CHECK(simd::detail::tree<T, L>(x) == tree);
+  if constexpr (L == 8) CHECK(tree == ((x[0] + x[1]) + (x[2] + x[3])) + ((x[4] + x[5]) + (x[6] + x[7])));
+  if constexpr (L == 4) CHECK(tree == (x[0] + x[1]) + (x[2] + x[3]));
+  if constexpr (L == 4 || L == 8) CHECK(kernels::reduce_lanes<T, L>(x) == static_cast<double>(tree));
+  // every way the layer holds L lanes: one-lane references, and each native width
+  CHECK(tree_from<simd::ref<T, 1>, L>(x) == tree);
+  if constexpr (simd::kNative<T, 2> && L % 2 == 0) CHECK(tree_from<simd::vec<T, 2>, L / 2>(x) == tree);
+  if constexpr (simd::kNative<T, 4> && L % 4 == 0) CHECK(tree_from<simd::vec<T, 4>, L / 4>(x) == tree);
+  if constexpr (simd::kNative<T, 8> && L % 8 == 0) CHECK(tree_from<simd::vec<T, 8>, L / 8>(x) == tree);
+}
+
+}  // namespace
+
+TEST_CASE("the reduction tree has one fixed order on every backend", "[simd]") {
+  check_tree_order<double, 4>();
+  check_tree_order<double, 8>();
+  check_tree_order<double, 16>();
+  check_tree_order<float, 4>();
+  check_tree_order<float, 8>();
+  check_tree_order<float, 16>();
+}
+
+// ---- the kernels ------------------------------------------------------------------------------
+
+namespace {
+
+/// One bank's mode columns for N modes, padded with inert zeros to whole chunks of 8.
+template <class T>
+struct Modes {
+  std::size_t n = 0;
+  // dk and cq (delta and c_q) for the legacy kernels, ndk and ncq (their negations: -0 in the
+  // padding) for the layer's kernels and the negated ones.
+  std::vector<T> q, v, dv, dk, cq, ndk, ncq, y0, dsp, w[4];
+
+  Modes(std::size_t count, Values<T>& gen, bool specials) : n(count) {
+    const std::size_t slots = (count + 7) / 8 * 8 + 8;
+    for (std::vector<T>* c : {&q, &v, &dv, &dk, &cq, &y0, &dsp, &w[0], &w[1], &w[2], &w[3]})
+      c->assign(slots, T(0));
+    for (std::size_t k = 0; k < count; ++k) {
+      q[k] = gen.in(T(-1e-3), T(1e-3));
+      v[k] = gen.in(T(-1), T(1));
+      dk[k] = gen.in(T(0), T(0.05));
+      cq[k] = gen.in(T(0), T(0.9));
+      y0[k] = gen.in(T(0), T(2));
+      dsp[k] = gen.in(T(0), T(3));
+      for (auto& wa : w) wa[k] = gen.in(T(-1), T(1));
+      if (specials && k % 5 == 2) {  // subnormal and signed-zero state, as decayed modes hold
+        q[k] = gen.next();
+        v[k] = (k % 2 == 0) ? -T(0) : std::numeric_limits<T>::denorm_min() * T(3);
+        if (!std::isfinite(q[k]) || std::abs(q[k]) > T(1)) q[k] = -T(0);
+      }
+    }
+    ndk.resize(slots);
+    ncq.resize(slots);
+    for (std::size_t k = 0; k < slots; ++k) {
+      ndk[k] = -dk[k];
+      ncq[k] = -cq[k];
+    }
+  }
+  const T* const* weights() const {
+    ptr_[0] = w[0].data();
+    ptr_[1] = w[1].data();
+    ptr_[2] = w[2].data();
+    ptr_[3] = w[3].data();
+    return ptr_;
+  }
+
+ private:
+  mutable const T* ptr_[4] = {};
+};
+
+// Signs. The frozen scalar kernels write each free increment as -fmadd(c_q, q + h v, delta v),
+// which leaves the sign of an increment that is exactly zero (a zero product and a zero addend of
+// opposite signs, or an exact cancellation) to the compiler: IEEE negation gives -0 where the
+// negated multiply-add fmadd(-c_q, q + h v, -delta v) (FNMADD) gives +0, and compilers compute the
+// first as the second in scalar code (clang at every optimization level, GCC from -O1) but not in
+// the vector loops they make of it (docs/PROGRESS.md, P5a's first finding). So the legacy kernels'
+// zero signs follow which of their loops the build vectorizes, and the layer's kernels, which read
+// the negated columns and compute fmadd(ncq, q + h v, ndk v) (mode_kernels.hpp, "Signs"), must
+// equal them in every value, a zero's sign aside: the runs that differ only in such a sign are
+// counted (in the reference builds, where the legacy vector loops negate: the Level-1 change of
+// signed zeros approved on 2026-12-13, ADR-0003 6.3's third row; docs/PROGRESS.md, P5b, "The
+// negated columns and plain four-slot padding"). negated_mode_kernels.hpp is the legacy kernels
+// with that increment, no result negated: no compiler can change a sign of theirs, so the layer's
+// kernels, at the backend's width and at width 1, must give its bits, signed zeros included, in
+// every build (tests/cpp/CMakeLists.txt's PM_TEST_EXACT_SIGNS, which had named the builds where the
+// legacy kernels fold as the layer's, is gone with that).
+enum class Compare { bits, values };
+
+/// The same value: the same bits, both NaN, or (Compare::values) both zero whatever their signs.
+template <class T>
+bool matches(T a, T b, Compare how) {
+  return same(a, b) || (how == Compare::values && a == T(0) && b == T(0));
+}
+
+/// Where two runs differ: a column's first differing slot, or an output's index; empty if none.
+template <class T>
+std::string difference(const Modes<T>& a, const Modes<T>& b, Compare how) {
+  const std::vector<T> Modes<T>::* columns[] = {&Modes<T>::q, &Modes<T>::v, &Modes<T>::dv};
+  const char* names[] = {"q", "v", "dv"};
+  for (int c = 0; c < 3; ++c) {
+    const auto& x = a.*columns[c];
+    const auto& y = b.*columns[c];
+    for (std::size_t k = 0; k < x.size(); ++k)
+      if (!matches(x[k], y[k], how)) return std::string(names[c]) + "[" + std::to_string(k) + "]";
+  }
+  return {};
+}
+
+std::string difference(const double* a, const double* b, int n, const char* what, Compare how) {
+  for (int i = 0; i < n; ++i)
+    if (!matches(a[i], b[i], how)) return std::string(what) + "[" + std::to_string(i) + "]";
+  return {};
+}
+
+struct KernelTally {
+  long runs = 0;
+  long differences = 0;  // in value
+  long sign_only = 0;    // only in the sign of a zero
+  std::string first;
+  std::string first_sign;
+  template <class F>
+  void note(const std::string& where, F&& diff) {
+    ++runs;
+    const std::string values = diff(Compare::values);
+    const std::string bits = diff(Compare::bits);
+    if (!values.empty()) {
+      ++differences;
+      if (first.empty()) first = where + ": " + values;
+    } else if (!bits.empty()) {
+      ++sign_only;
+      if (first_sign.empty()) first_sign = where + ": " + bits;
+    }
+  }
+};
+
+constexpr int kSteps = 6;
+
+/// The comparisons of one kernel set: the legacy kernels (every value: `legacy`) and the negated
+/// ones (every bit: `exact`).
+struct KernelTallies {
+  KernelTally legacy;
+  KernelTally exact;
+};
+
+/// free_modes then apply_modes, kSteps times, by the legacy kernels, the negated ones, the layer's
+/// at the backend's width and the layer's at width 1, on four copies of one bank.
+template <class T, int P, bool HasE, bool Tail, bool Audit>
+void run_two_pass(std::size_t n, std::uint64_t seed, bool specials, KernelTallies& t) {
+  Values<T> gen(seed);
+  Modes<T> a(n, gen, specials);
+  Modes<T> b = a, c = a, d = a;
+  const T h = T(0.5);
+  for (int s = 0; s < kSteps; ++s) {
+    T ext[4], eff[4];
+    for (int i = 0; i < 4; ++i) {
+      ext[i] = gen.in(T(-1), T(1));
+      eff[i] = gen.in(T(-1), T(1));
+    }
+    double oa[P], ob[P], oc[P], od[P];
+    legacy::free_modes<T, P, HasE, Tail>(n, a.dv.data(), a.q.data(), a.v.data(), a.dk.data(), a.cq.data(),
+                                         a.y0.data(), a.weights(), ext, h, oa);
+    kernels::free_modes<T, P, HasE, Tail>(n, b.dv.data(), b.q.data(), b.v.data(), b.ndk.data(), b.ncq.data(),
+                                          b.y0.data(), b.weights(), ext, h, ob);
+    kernels::free_modes<T, P, HasE, Tail, 1>(n, c.dv.data(), c.q.data(), c.v.data(), c.ndk.data(),
+                                             c.ncq.data(), c.y0.data(), c.weights(), ext, h, oc);
+    negated::free_modes<T, P, HasE, Tail>(n, d.dv.data(), d.q.data(), d.v.data(), d.ndk.data(), d.ncq.data(),
+                                          d.y0.data(), d.weights(), ext, h, od);
+    const std::string where = std::string(type_name<T>()) + " P=" + std::to_string(P) +
+                              " HasE=" + std::to_string(HasE) + " Tail=" + std::to_string(Tail) +
+                              " N=" + std::to_string(n) + " step " + std::to_string(s);
+    t.legacy.note(where + " free (backend, legacy)",
+                  [&](Compare how) { return difference(a, b, how) + difference(oa, ob, P, "out", how); });
+    t.exact.note(where + " free (backend)",
+                 [&](Compare how) { return difference(d, b, how) + difference(od, ob, P, "out", how); });
+    t.exact.note(where + " free (width 1)",
+                 [&](Compare how) { return difference(d, c, how) + difference(od, oc, P, "out", how); });
+    double da = 0, db = 0, dc = 0, dd = 0;
+    if constexpr (Audit) {
+      da = legacy::apply_modes_audited<T, P, HasE>(n, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                   a.dsp.data(), a.weights(), eff, h, oa);
+      db = kernels::apply_modes_audited<T, P, HasE>(n, b.q.data(), b.v.data(), b.dv.data(), b.y0.data(),
+                                                    b.dsp.data(), b.weights(), eff, h, ob);
+      dc = kernels::apply_modes<T, P, HasE, true, Tail, 1>(
+          n, c.q.data(), c.v.data(), c.dv.data(), c.y0.data(), c.dsp.data(), c.weights(), eff, h, oc);
+      dd = negated::apply_modes_audited<T, P, HasE>(n, d.q.data(), d.v.data(), d.dv.data(), d.y0.data(),
+                                                    d.dsp.data(), d.weights(), eff, h, od);
+    } else {
+      legacy::apply_modes<T, P, HasE, false, Tail>(n, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                   a.dsp.data(), a.weights(), eff, h, oa);
+      kernels::apply_modes<T, P, HasE, false, Tail>(n, b.q.data(), b.v.data(), b.dv.data(), b.y0.data(),
+                                                    b.dsp.data(), b.weights(), eff, h, ob);
+      kernels::apply_modes<T, P, HasE, false, Tail, 1>(n, c.q.data(), c.v.data(), c.dv.data(), c.y0.data(),
+                                                       c.dsp.data(), c.weights(), eff, h, oc);
+      negated::apply_modes<T, P, HasE, false, Tail>(n, d.q.data(), d.v.data(), d.dv.data(), d.y0.data(),
+                                                    d.dsp.data(), d.weights(), eff, h, od);
+    }
+    const std::string audit = Audit ? " audited" : "";
+    t.legacy.note(where + " apply" + audit + " (backend, legacy)", [&](Compare how) {
+      return difference(a, b, how) + difference(oa, ob, P, "out", how) + difference(&da, &db, 1, "diss", how);
+    });
+    t.exact.note(where + " apply" + audit + " (backend)", [&](Compare how) {
+      return difference(d, b, how) + difference(od, ob, P, "out", how) + difference(&dd, &db, 1, "diss", how);
+    });
+    t.exact.note(where + " apply" + audit + " (width 1)", [&](Compare how) {
+      return difference(d, c, how) + difference(od, oc, P, "out", how) + difference(&dd, &dc, 1, "diss", how);
+    });
+  }
+}
+
+/// step_modes, kSteps times, by the four implementations.
+template <class T, int P, bool HasX, bool HasE, bool Tail>
+void run_fused(std::size_t n, std::uint64_t seed, bool specials, KernelTallies& t) {
+  Values<T> gen(seed);
+  Modes<T> a(n, gen, specials);
+  Modes<T> b = a, c = a, d = a;
+  const T h = T(0.5);
+  for (int s = 0; s < kSteps; ++s) {
+    T x[4], e[4];
+    for (int i = 0; i < 4; ++i) {
+      x[i] = gen.in(T(-1), T(1));
+      e[i] = gen.in(T(-1), T(1));
+    }
+    double ea[P], eb[P], ec[P], ed[P], na[P], nb[P], nc[P], nd[P];
+    legacy::step_modes<T, P, HasX, HasE, Tail>(n, a.q.data(), a.v.data(), a.dk.data(), a.cq.data(),
+                                               a.y0.data(), a.weights(), x, e, h, ea, na);
+    kernels::step_modes<T, P, HasX, HasE, Tail>(n, b.q.data(), b.v.data(), b.ndk.data(), b.ncq.data(),
+                                                b.y0.data(), b.weights(), x, e, h, eb, nb);
+    kernels::step_modes<T, P, HasX, HasE, Tail, 1>(n, c.q.data(), c.v.data(), c.ndk.data(), c.ncq.data(),
+                                                   c.y0.data(), c.weights(), x, e, h, ec, nc);
+    negated::step_modes<T, P, HasX, HasE, Tail>(n, d.q.data(), d.v.data(), d.ndk.data(), d.ncq.data(),
+                                                d.y0.data(), d.weights(), x, e, h, ed, nd);
+    const std::string where = std::string(type_name<T>()) + " step_modes P=" + std::to_string(P) +
+                              " HasX=" + std::to_string(HasX) + " HasE=" + std::to_string(HasE) +
+                              " Tail=" + std::to_string(Tail) + " N=" + std::to_string(n) + " step " +
+                              std::to_string(s);
+    t.legacy.note(where + " (backend, legacy)", [&](Compare how) {
+      return difference(a, b, how) + difference(ea, eb, P, "out_end", how) +
+             difference(na, nb, P, "out_next", how);
+    });
+    t.exact.note(where + " (backend)", [&](Compare how) {
+      return difference(d, b, how) + difference(ed, eb, P, "out_end", how) +
+             difference(nd, nb, P, "out_next", how);
+    });
+    t.exact.note(where + " (width 1)", [&](Compare how) {
+      return difference(d, c, how) + difference(ed, ec, P, "out_end", how) +
+             difference(nd, nc, P, "out_next", how);
+    });
+  }
+}
+
+/// Mode counts: every tail length around one, two and three chunks, and longer runs.
+std::vector<std::size_t> mode_counts(bool padded, int lanes) {
+  std::vector<std::size_t> out;
+  if (padded) {
+    for (int c = 0; c <= 6; ++c) out.push_back(static_cast<std::size_t>(c * lanes));
+    out.push_back(static_cast<std::size_t>(12 * lanes));
+  } else {
+    for (std::size_t k = 0; k <= 3 * 8 + 3; ++k) out.push_back(k);
+    for (const std::size_t k : {37u, 48u, 95u, 96u, 97u}) out.push_back(k);
+  }
+  return out;
+}
+
+template <class T, int P, bool HasE, bool Tail>
+void two_pass_counts(bool specials, KernelTallies& t) {
+  for (const std::size_t n : mode_counts(!Tail, kernels::lanes_for<P>())) {
+    run_two_pass<T, P, HasE, Tail, false>(n, 1000 + n * 7 + P, specials, t);
+    if constexpr (Tail) run_two_pass<T, P, HasE, Tail, true>(n, 2000 + n * 7 + P, specials, t);
+  }
+}
+
+template <class T, int P, bool HasX, bool HasE, bool Tail>
+void fused_counts(bool specials, KernelTallies& t) {
+  for (const std::size_t n : mode_counts(!Tail, kernels::lanes_for<P>()))
+    run_fused<T, P, HasX, HasE, Tail>(n, 3000 + n * 11 + P, specials, t);
+}
+
+template <class T, int P>
+void check_port_count(bool specials, KernelTallies& t) {
+  two_pass_counts<T, P, false, true>(specials, t);
+  two_pass_counts<T, P, true, true>(specials, t);
+  two_pass_counts<T, P, false, false>(specials, t);
+  two_pass_counts<T, P, true, false>(specials, t);
+  if constexpr (P <= 3) {
+    fused_counts<T, P, false, false, false>(specials, t);
+    fused_counts<T, P, false, true, false>(specials, t);
+    fused_counts<T, P, true, false, false>(specials, t);
+    fused_counts<T, P, true, true, false>(specials, t);
+    fused_counts<T, P, false, true, true>(specials, t);
+    fused_counts<T, P, true, false, true>(specials, t);
+    fused_counts<T, P, true, true, true>(specials, t);
+  }
+}
+
+template <class T>
+void check_kernels(bool specials) {
+  KernelTallies t;
+  check_port_count<T, 1>(specials, t);
+  check_port_count<T, 2>(specials, t);
+  check_port_count<T, 3>(specials, t);
+  check_port_count<T, 4>(specials, t);
+  const KernelTally& x = t.exact;
+  const KernelTally& l = t.legacy;
+  INFO(type_name<T>() << ": " << x.runs << " kernel runs against the negated kernels, " << x.differences
+                      << " differ in value" << (x.first.empty() ? std::string() : " (first: " + x.first + ")")
+                      << ", " << x.sign_only << " only in the sign of a zero"
+                      << (x.first_sign.empty() ? std::string() : " (first: " + x.first_sign + ")") << "; "
+                      << l.runs << " against the legacy kernels, " << l.differences << " differ in value"
+                      << (l.first.empty() ? std::string() : " (first: " + l.first + ")"));
+  CHECK(x.runs > 0);
+  CHECK(x.differences == 0);
+  CHECK(x.sign_only == 0);
+  CHECK(l.runs > 0);
+  CHECK(l.differences == 0);
+  // The Level-1 change of signed zeros against the legacy kernels, where this build's legacy
+  // loops kept the IEEE negation ("Signs" above): counted, not judged.
+  if (l.sign_only > 0)
+    WARN(type_name<T>() << ": " << l.sign_only << " of " << l.runs
+                        << " kernel runs differ from the legacy kernels only in the sign of a zero (first: "
+                        << l.first_sign << ")");
+}
+
+}  // namespace
+
+TEST_CASE(
+    "the layer's kernels equal the scalar kernels they replaced in value, and with the negated columns bit "
+    "for bit",
+    "[simd][kernels]") {
+  constexpr int wd1 = kernels::kWidthFor<double, 1>, wd3 = kernels::kWidthFor<double, 3>;
+  constexpr int wf1 = kernels::kWidthFor<float, 1>, wf3 = kernels::kWidthFor<float, 3>;
+  INFO("backend " << simd::to_string(simd::kBackend) << ", widths double " << wd1 << "/" << wd3 << ", float "
+                  << wf1 << "/" << wf3);
+  SECTION("IEEE subnormals") {
+    check_kernels<double>(false);
+    check_kernels<float>(false);
+    check_kernels<double>(true);
+    check_kernels<float>(true);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_kernels<double>(true);
+    check_kernels<float>(true);
+  }
+}
+
+// ---- The block layout (ADR-0003 6.3): the kernels on blocked columns against contiguous ones ----
+
+namespace {
+
+/// A Modes' columns as StringLayout stores them: q, v, ndk, ncq, y0 and the P weights of each chunk
+/// of the kernels' L modes in one block, `stride` elements apart (L (5 + P) in the layout; more
+/// leaves a gap, filled with a sentinel no kernel may touch), dv and dsp contiguous.
+template <class T, int P>
+struct BlockedModes {
+  static constexpr std::size_t kChunk = static_cast<std::size_t>(kernels::lanes_for<P>());
+  static constexpr int kColumns = 5 + P;
+  std::size_t stride = 0;
+  std::vector<T> blocks, dv, dsp;
+
+  static T sentinel() { return T(-1234.5); }
+
+  BlockedModes(const Modes<T>& m, std::size_t s) : stride(s), dv(m.dv), dsp(m.dsp) {
+    blocks.assign(m.q.size() / kChunk * stride, sentinel());
+    for (std::size_t k = 0; k < m.q.size(); ++k)
+      for (int c = 0; c < kColumns; ++c) at(c, k) = source(m, c)[k];
+  }
+  static const std::vector<T>& source(const Modes<T>& m, int c) {
+    const std::vector<T>* cols[] = {&m.q, &m.v, &m.ndk, &m.ncq, &m.y0, &m.w[0], &m.w[1], &m.w[2], &m.w[3]};
+    return *cols[c];
+  }
+  T& at(int c, std::size_t k) {
+    return blocks[k / kChunk * stride + kChunk * static_cast<std::size_t>(c) + k % kChunk];
+  }
+  T* col(int c) { return blocks.data() + kChunk * static_cast<std::size_t>(c); }
+  const T* const* weights() {
+    for (int a = 0; a < P; ++a) wp_[a] = col(5 + a);
+    return wp_;
+  }
+  /// The state and dv back in a Modes (for difference()), the rest copied from m.
+  Modes<T> gathered(const Modes<T>& m) {
+    Modes<T> out = m;
+    for (std::size_t k = 0; k < m.q.size(); ++k) {
+      out.q[k] = at(0, k);
+      out.v[k] = at(1, k);
+    }
+    out.dv = dv;
+    return out;
+  }
+  /// Whether every block element outside the columns still holds the sentinel, and every
+  /// coefficient column still holds m's values.
+  bool untouched(const Modes<T>& m) {
+    for (std::size_t i = 0; i < blocks.size(); ++i)
+      if (i % stride >= kChunk * kColumns && !same(blocks[i], sentinel())) return false;
+    for (std::size_t k = 0; k < m.q.size(); ++k)
+      for (int c = 2; c < kColumns; ++c)
+        if (!same(at(c, k), source(m, c)[k])) return false;
+    return true;
+  }
+
+ private:
+  const T* wp_[4] = {};
+};
+
+/// The four efforts of one step: random, or (nonfinite, the bank form's own steps) with one
+/// infinite or NaN effort.
+template <class T>
+void step_efforts(Values<T>& gen, bool nonfinite, int s, T (&x)[4], T (&e)[4]) {
+  for (int i = 0; i < 4; ++i) {
+    x[i] = gen.in(T(-1), T(1));
+    e[i] = gen.in(T(-1), T(1));
+  }
+  if (nonfinite && s == 2) e[s % 2] = std::numeric_limits<T>::infinity();
+  if (nonfinite && s == 4) x[0] = std::numeric_limits<T>::quiet_NaN();
+}
+
+/// free_modes then apply_modes (audited or not), kSteps times, on contiguous columns and on the
+/// same values in blocks (addressing A, stride s).
+template <class T, int P, bool HasE, bool Tail, bool Audit, class A>
+void run_two_pass_blocked(std::size_t n, std::uint64_t seed, bool specials, bool nonfinite, A addr,
+                          KernelTally& t, long& touched) {
+  Values<T> gen(seed);
+  Modes<T> a(n, gen, specials);
+  BlockedModes<T, P> b(a, addr.stride());
+  const T h = T(0.5);
+  for (int s = 0; s < kSteps; ++s) {
+    T ext[4], eff[4];
+    step_efforts(gen, nonfinite, s, ext, eff);
+    double oa[P], ob[P];
+    kernels::free_modes<T, P, HasE, Tail>(n, a.dv.data(), a.q.data(), a.v.data(), a.ndk.data(), a.ncq.data(),
+                                          a.y0.data(), a.weights(), ext, h, oa);
+    kernels::free_modes<T, P, HasE, Tail>(n, b.dv.data(), b.col(0), b.col(1), b.col(2), b.col(3), b.col(4),
+                                          b.weights(), ext, h, ob, addr);
+    const std::string where = std::string(type_name<T>()) + " P=" + std::to_string(P) +
+                              " HasE=" + std::to_string(HasE) + " Tail=" + std::to_string(Tail) +
+                              " stride=" + std::to_string(addr.stride()) + " N=" + std::to_string(n) +
+                              " step " + std::to_string(s);
+    t.note(where + " free (blocked)", [&](Compare how) {
+      return difference(a, b.gathered(a), how) + difference(oa, ob, P, "out", how);
+    });
+    double da = 0, db = 0;
+    if constexpr (Audit) {
+      da = kernels::apply_modes_audited<T, P, HasE>(n, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                    a.dsp.data(), a.weights(), eff, h, oa);
+      db = kernels::apply_modes_audited<T, P, HasE>(n, b.col(0), b.col(1), b.dv.data(), b.col(4),
+                                                    b.dsp.data(), b.weights(), eff, h, ob, addr);
+    } else {
+      kernels::apply_modes<T, P, HasE, false, Tail>(n, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                    a.dsp.data(), a.weights(), eff, h, oa);
+      kernels::apply_modes<T, P, HasE, false, Tail>(n, b.col(0), b.col(1), b.dv.data(), b.col(4),
+                                                    b.dsp.data(), b.weights(), eff, h, ob, addr);
+    }
+    t.note(where + (Audit ? " apply audited (blocked)" : " apply (blocked)"), [&](Compare how) {
+      return difference(a, b.gathered(a), how) + difference(oa, ob, P, "out", how) +
+             difference(&da, &db, 1, "diss", how);
+    });
+  }
+  if (!b.untouched(a)) ++touched;
+}
+
+/// step_modes, kSteps times, on contiguous and blocked columns.
+template <class T, int P, bool HasX, bool HasE, bool Tail, class A>
+void run_fused_blocked(std::size_t n, std::uint64_t seed, bool specials, bool nonfinite, A addr,
+                       KernelTally& t, long& touched) {
+  Values<T> gen(seed);
+  Modes<T> a(n, gen, specials);
+  BlockedModes<T, P> b(a, addr.stride());
+  const T h = T(0.5);
+  for (int s = 0; s < kSteps; ++s) {
+    T x[4], e[4];
+    step_efforts(gen, nonfinite, s, x, e);
+    double ea[P], eb[P], na[P], nb[P];
+    kernels::step_modes<T, P, HasX, HasE, Tail>(n, a.q.data(), a.v.data(), a.ndk.data(), a.ncq.data(),
+                                                a.y0.data(), a.weights(), x, e, h, ea, na);
+    kernels::step_modes<T, P, HasX, HasE, Tail>(n, b.col(0), b.col(1), b.col(2), b.col(3), b.col(4),
+                                                b.weights(), x, e, h, eb, nb, addr);
+    const std::string where = std::string(type_name<T>()) + " step_modes P=" + std::to_string(P) +
+                              " HasX=" + std::to_string(HasX) + " HasE=" + std::to_string(HasE) +
+                              " Tail=" + std::to_string(Tail) + " stride=" + std::to_string(addr.stride()) +
+                              " N=" + std::to_string(n) + " step " + std::to_string(s);
+    t.note(where + " (blocked)", [&](Compare how) {
+      return difference(a, b.gathered(a), how) + difference(ea, eb, P, "out_end", how) +
+             difference(na, nb, P, "out_next", how);
+    });
+  }
+  if (!b.untouched(a)) ++touched;
+}
+
+template <class T, int P>
+void check_port_count_blocked(bool specials, KernelTally& t, long& touched) {
+  constexpr std::size_t L = static_cast<std::size_t>(kernels::lanes_for<P>());
+  constexpr std::size_t S = L * (5 + P);  // StringLayout's block
+  using Fixed = kernels::Blocked<S>;
+  // The padded runs: the layout's stride known at compile time, no tail.
+  for (const std::size_t n : mode_counts(true, kernels::lanes_for<P>())) {
+    const std::uint64_t seed = 5000 + n * 13 + P;
+    run_two_pass_blocked<T, P, false, false, false>(n, seed, specials, false, Fixed{}, t, touched);
+    run_two_pass_blocked<T, P, true, false, false>(n, seed + 1, specials, false, Fixed{}, t, touched);
+    if constexpr (P <= 3) {
+      run_fused_blocked<T, P, false, false, false>(n, seed + 2, specials, false, Fixed{}, t, touched);
+      run_fused_blocked<T, P, false, true, false>(n, seed + 3, specials, false, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, false, false>(n, seed + 4, specials, false, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, true, false>(n, seed + 5, specials, false, Fixed{}, t, touched);
+    }
+  }
+  // The bank's form (the scalar tail): a layout string's own bank (its stride at run time, the
+  // layout's and one with a gap) and the runs' steps with a non-finite effort (stride known).
+  for (const std::size_t n : mode_counts(false, kernels::lanes_for<P>())) {
+    const std::uint64_t seed = 7000 + n * 17 + P;
+    for (const std::size_t s : {S, S + L}) {
+      const kernels::Blocked<> rt{s};
+      run_two_pass_blocked<T, P, false, true, false>(n, seed, specials, false, rt, t, touched);
+      run_two_pass_blocked<T, P, true, true, false>(n, seed + 1, specials, false, rt, t, touched);
+      run_two_pass_blocked<T, P, false, true, true>(n, seed + 2, specials, false, rt, t, touched);
+      run_two_pass_blocked<T, P, true, true, true>(n, seed + 3, specials, false, rt, t, touched);
+    }
+    run_two_pass_blocked<T, P, true, true, false>(n, seed + 4, specials, true, Fixed{}, t, touched);
+    if constexpr (P <= 3) {
+      run_fused_blocked<T, P, false, true, true>(n, seed + 5, specials, true, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, false, true>(n, seed + 6, specials, true, Fixed{}, t, touched);
+      run_fused_blocked<T, P, true, true, true>(n, seed + 7, specials, true, Fixed{}, t, touched);
+    }
+  }
+}
+
+template <class T>
+void check_kernels_blocked(bool specials) {
+  KernelTally t;
+  long touched = 0;
+  check_port_count_blocked<T, 1>(specials, t, touched);
+  check_port_count_blocked<T, 2>(specials, t, touched);
+  check_port_count_blocked<T, 3>(specials, t, touched);
+  check_port_count_blocked<T, 4>(specials, t, touched);
+  INFO(type_name<T>() << ": " << t.runs << " kernel runs compared, " << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")") << ", "
+                      << touched << " block stores touched outside their columns");
+  CHECK(t.runs > 0);
+  CHECK(t.differences == 0);
+  CHECK(touched == 0);
+  CHECK(t.sign_only == 0);
+}
+
+}  // namespace
+
+TEST_CASE("the kernels on blocked columns equal the kernels on contiguous columns, bit for bit",
+          "[simd][kernels][blocks]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  SECTION("IEEE subnormals") {
+    check_kernels_blocked<double>(false);
+    check_kernels_blocked<float>(false);
+    check_kernels_blocked<double>(true);
+    check_kernels_blocked<float>(true);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_kernels_blocked<double>(true);
+    check_kernels_blocked<float>(true);
+  }
+}
+
+// ---- The board's dot blocks (ADR-0003 6.3): eight ports through the layer ----
+
+namespace {
+
+/// One value of a dot block's columns: moderate, or (specials) a special value or a tiny one whose
+/// products underflow to a zero of either sign (so lane sums of -0 occur, IEEE or flushed);
+/// infinities and NaN only with nonfinite (else they would make most longer sums NaN).
+template <class T>
+T dot_value(Values<T>& gen, bool specials, bool nonfinite, std::size_t k, int column) {
+  if (!specials) return gen.in(T(-1), T(1));
+  switch ((k + static_cast<std::size_t>(column)) % 4) {
+    case 0: {
+      const T s = gen.next();
+      return (nonfinite || std::isfinite(s)) ? s : gen.in(T(-1), T(1));
+    }
+    case 1: {
+      using L = std::numeric_limits<T>;
+      const T tiny = std::ldexp(gen.in(T(0.5), T(1)), L::min_exponent - 4 - static_cast<int>(k % 24));
+      return (k / 4 + static_cast<std::size_t>(column)) % 2 == 0 ? tiny : -tiny;
+    }
+    case 2:
+      return (k + static_cast<std::size_t>(column)) % 3 == 0 ? -T(0) : T(0);
+    default:
+      return gen.in(T(-1), T(1));
+  }
+}
+
+/// kernels::dot_block<T, B> at the backend's width and at width 1, against the frozen four-lane
+/// block of the same B ports (legacy_dot_block.hpp) and against each port alone in a one-port
+/// frozen block: every port's sum, bit for bit (a NaN as a NaN).
+/// The values of a dot block run: moderate ones; specials (dot_value), with or without infinities
+/// and NaN; or products that all underflow to zero, negative on the even ports (x tiny and positive,
+/// the weights tiny, negative on the even ports): with a fused multiply-add every lane of those
+/// ports, and their sums, are -0, IEEE or flushed.
+enum class DotValues { moderate, specials, nonfinite, underflow };
+
+template <class T, int B>
+void run_dot(std::size_t n, std::uint64_t seed, DotValues kind, KernelTally& t, long (&zeros)[2]) {
+  Values<T> gen(seed);
+  std::vector<T> x(n + 1, T(0));
+  std::vector<T> w[B];
+  for (int b = 0; b < B; ++b) w[b].assign(n + 1, T(0));
+  const bool specials = kind != DotValues::moderate;
+  const bool nonfinite = kind == DotValues::nonfinite;
+  using L = std::numeric_limits<T>;
+  for (std::size_t k = 0; k < n; ++k) {
+    if (kind == DotValues::underflow) {
+      // A normal number whose square lies below the smallest subnormal.
+      const auto tiny = [&] {
+        return std::ldexp(gen.in(T(0.5), T(1)), (L::min_exponent - L::digits) / 2 - 3);
+      };
+      x[k] = tiny();
+      for (int b = 0; b < B; ++b) w[b][k] = b % 2 == 0 ? -tiny() : tiny();
+      continue;
+    }
+    x[k] = dot_value(gen, specials, nonfinite, k, 0);
+    for (int b = 0; b < B; ++b) w[b][k] = dot_value(gen, specials, nonfinite, k, b + 1);
+  }
+  const T* wp[B];
+  for (int b = 0; b < B; ++b) wp[b] = w[b].data();
+  double ref[B], native[B], width1[B], alone[B];
+  legacy::dot_block<T, B>(n, wp, x.data(), ref);
+  kernels::dot_block<T, B>(n, wp, x.data(), native);
+  kernels::dot_block<T, B, 1>(n, wp, x.data(), width1);
+  for (int b = 0; b < B; ++b) legacy::dot_block<T, 1>(n, wp + b, x.data(), alone + b);
+  const char* kinds[] = {"moderate", "specials", "non-finite", "underflow"};
+  const std::string where = std::string(type_name<T>()) + " dot_block B=" + std::to_string(B) +
+                            " N=" + std::to_string(n) + " " + kinds[static_cast<int>(kind)];
+  t.note(where + " (backend)", [&](Compare how) { return difference(ref, native, B, "out", how); });
+  t.note(where + " (width 1)", [&](Compare how) { return difference(ref, width1, B, "out", how); });
+  t.note(where + " (each port alone)", [&](Compare how) { return difference(ref, alone, B, "out", how); });
+  for (int b = 0; b < B; ++b)
+    if (ref[b] == 0.0) ++zeros[std::signbit(ref[b]) ? 1 : 0];
+}
+
+template <class T, int B>
+void dot_counts(bool specials, KernelTally& t, long (&zeros)[2]) {
+  for (const std::size_t n : mode_counts(false, kernels::kDotLanes))
+    for (std::uint64_t r = 0; r < 4; ++r) {
+      const DotValues kind = !specials ? DotValues::moderate
+                             : r == 2  ? DotValues::underflow
+                             : r == 3  ? DotValues::nonfinite
+                                       : DotValues::specials;
+      run_dot<T, B>(n, 5000 + n * 13 + B * 101 + r, kind, t, zeros);
+    }
+}
+
+/// Every block size multi_dot runs (eight, and one to seven for the rest of the ports). The sums
+/// hold no negation, so no compiler rewrite may change a bit: every build checks every sign.
+template <class T>
+void check_dot_blocks(bool specials) {
+  KernelTally t;
+  long zeros[2] = {0, 0};  // sums of +0 and of -0 among the frozen blocks' outputs
+  dot_counts<T, 1>(specials, t, zeros);
+  dot_counts<T, 2>(specials, t, zeros);
+  dot_counts<T, 3>(specials, t, zeros);
+  dot_counts<T, 4>(specials, t, zeros);
+  dot_counts<T, 5>(specials, t, zeros);
+  dot_counts<T, 6>(specials, t, zeros);
+  dot_counts<T, 7>(specials, t, zeros);
+  dot_counts<T, 8>(specials, t, zeros);
+  INFO(type_name<T>() << ": " << t.runs << " dot block runs compared, " << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")") << "; "
+                      << zeros[0] << " sums of +0, " << zeros[1] << " of -0");
+  CHECK(t.runs > 0);
+  CHECK(t.differences == 0);
+  CHECK(t.sign_only == 0);
+  if (specials) {  // zero sums of both signs (-0 needs a fused multiply-add: run_dot)
+    CHECK(zeros[0] > 0);
+    if (pm::kFastFma<T>) CHECK(zeros[1] > 0);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("the board's dot blocks equal the four-port blocks they replaced, bit for bit",
+          "[simd][kernels][dot]") {
+  constexpr int wd = simd::chunk_width<double, kernels::kDotLanes>();
+  constexpr int wf = simd::chunk_width<float, kernels::kDotLanes>();
+  INFO("backend " << simd::to_string(simd::kBackend) << ", dot block widths double " << wd << ", float "
+                  << wf);
+  SECTION("IEEE subnormals") {
+    check_dot_blocks<double>(false);
+    check_dot_blocks<float>(false);
+    check_dot_blocks<double>(true);
+    check_dot_blocks<float>(true);
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_dot_blocks<double>(true);
+    check_dot_blocks<float>(true);
+  }
+}
+
+// ---- Padding (ADR-0003 6.3): an inert chunk changes no value of a padded run ----
+
+namespace {
+
+/// The values of a padding run: Modes' moderate ones or specials; or states and weights whose
+/// products are subnormal (flushed: a zero of their sign under flush-to-zero) or too small for a
+/// subnormal (underflow: a zero of their sign with a fused multiply-add), negative for most modes,
+/// so that lane sums of -0 occur.
+enum class PadValues { moderate, specials, flushed, underflow };
+
+template <class T>
+Modes<T> pad_modes(std::size_t n, Values<T>& gen, PadValues kind) {
+  Modes<T> m(n, gen, kind == PadValues::specials);
+  if (kind == PadValues::flushed || kind == PadValues::underflow) {
+    using L = std::numeric_limits<T>;
+    const T tiny = std::ldexp(T(1), (L::min_exponent - L::digits) / 2 - 3);
+    for (std::size_t k = 0; k < n; ++k) {
+      const T sign = k % 7 == 3 ? T(1) : T(-1);
+      m.q[k] = T(0);
+      if (kind == PadValues::flushed) {
+        m.v[k] = sign * L::min() * gen.in(T(1.5), T(2));
+        for (auto& wa : m.w) wa[k] = gen.in(T(0.25), T(0.5));
+      } else {
+        m.v[k] = sign * tiny * gen.in(T(0.5), T(1));
+        for (auto& wa : m.w) wa[k] = tiny * gen.in(T(0.5), T(1));
+      }
+    }
+  }
+  return m;
+}
+
+/// What a padding run saw: its comparisons and the reference's sums of -0.
+struct PadTally {
+  KernelTally t;
+  long negative_zero_sums = 0;
+};
+
+/// Where a short run (n4 slots) and a reference over the inert chunk too (n8 slots) differ: q and
+/// v over every slot, dv over the short run's (the reference also writes the inert chunk's).
+template <class T>
+std::string pad_difference(const Modes<T>& a, const Modes<T>& b, std::size_t n4, Compare how) {
+  for (std::size_t k = 0; k < a.q.size(); ++k) {
+    if (!matches(a.q[k], b.q[k], how)) return "q[" + std::to_string(k) + "]";
+    if (!matches(a.v[k], b.v[k], how)) return "v[" + std::to_string(k) + "]";
+    if (k < n4 && !matches(a.dv[k], b.dv[k], how)) return "dv[" + std::to_string(k) + "]";
+  }
+  return {};
+}
+
+void count_negative_zeros(const double* o, int n, long& c) {
+  for (int i = 0; i < n; ++i)
+    if (o[i] == 0.0 && std::signbit(o[i])) ++c;
+}
+
+/// The padded kernels of P ports (P >= 3: four-mode chunks) on n modes, two copies: padded to 8
+/// slots (the reference) and to 4, as StringLayout pads such a segment; kSteps steps of free and
+/// apply (and, for three ports, of the fused step on two more copies). Each kernel's sums and state
+/// in every value; a zero's sign may differ where a lane of -0 meets the reference's extra inert
+/// chunk (mode_kernels.hpp, "Padding"), and such runs are counted.
+template <class T, int P, bool HasE>
+void run_pad(std::size_t n, std::uint64_t seed, PadValues kind, PadTally& pt) {
+  static_assert(kernels::lanes_for<P>() == 4, "the four-mode chunks");
+  Values<T> gen(seed);
+  const std::size_t n8 = (n + 7) / 8 * 8;
+  const std::size_t n4 = (n + 3) / 4 * 4;
+  Modes<T> a = pad_modes<T>(n, gen, kind);
+  Modes<T> b = a;
+  const T h = T(0.5);
+  const std::string where0 = std::string(type_name<T>()) + " P=" + std::to_string(P) +
+                             " HasE=" + std::to_string(HasE) + " N=" + std::to_string(n) + " kind " +
+                             std::to_string(static_cast<int>(kind));
+  for (int s = 0; s < kSteps; ++s) {
+    T ext[4], eff[4];
+    for (int i = 0; i < 4; ++i) {
+      ext[i] = gen.in(T(-1), T(1));
+      eff[i] = gen.in(T(-1), T(1));
+    }
+    double oa[P], ob[P];
+    kernels::free_modes<T, P, HasE, false>(n8, a.dv.data(), a.q.data(), a.v.data(), a.ndk.data(),
+                                           a.ncq.data(), a.y0.data(), a.weights(), ext, h, oa);
+    kernels::free_modes<T, P, HasE, false>(n4, b.dv.data(), b.q.data(), b.v.data(), b.ndk.data(),
+                                           b.ncq.data(), b.y0.data(), b.weights(), ext, h, ob);
+    const std::string where = where0 + " step " + std::to_string(s);
+    pt.t.note(where + " free",
+              [&](Compare how) { return pad_difference(a, b, n4, how) + difference(oa, ob, P, "out", how); });
+    count_negative_zeros(oa, P, pt.negative_zero_sums);
+    kernels::apply_modes<T, P, HasE, false, false>(n8, a.q.data(), a.v.data(), a.dv.data(), a.y0.data(),
+                                                   a.dsp.data(), a.weights(), eff, h, oa);
+    kernels::apply_modes<T, P, HasE, false, false>(n4, b.q.data(), b.v.data(), b.dv.data(), b.y0.data(),
+                                                   b.dsp.data(), b.weights(), eff, h, ob);
+    pt.t.note(where + " apply",
+              [&](Compare how) { return pad_difference(a, b, n4, how) + difference(oa, ob, P, "out", how); });
+    count_negative_zeros(oa, P, pt.negative_zero_sums);
+  }
+  if constexpr (P == 3) {
+    Values<T> gen2(seed + 1);
+    Modes<T> d = pad_modes<T>(n, gen2, kind);
+    Modes<T> e = d;
+    for (int s = 0; s < kSteps; ++s) {
+      T x[4], ef[4];
+      for (int i = 0; i < 4; ++i) {
+        x[i] = (s % 2 == 0) ? gen2.in(T(-1), T(1)) : T(0);
+        ef[i] = HasE ? gen2.in(T(-1), T(1)) : T(0);
+      }
+      double ed[P], ee[P], nd[P], ne[P];
+      const auto step = [&](Modes<T>& m, std::size_t slots, double* oe, double* on) {
+        if (s % 2 == 0)
+          kernels::step_modes<T, P, true, HasE, false>(slots, m.q.data(), m.v.data(), m.ndk.data(),
+                                                       m.ncq.data(), m.y0.data(), m.weights(), x, ef, h, oe,
+                                                       on);
+        else
+          kernels::step_modes<T, P, false, HasE, false>(slots, m.q.data(), m.v.data(), m.ndk.data(),
+                                                        m.ncq.data(), m.y0.data(), m.weights(), x, ef, h, oe,
+                                                        on);
+      };
+      step(d, n8, ed, nd);
+      step(e, n4, ee, ne);
+      const std::string where = where0 + " fused step " + std::to_string(s);
+      pt.t.note(where, [&](Compare how) {
+        return pad_difference(d, e, n4, how) + difference(ed, ee, P, "out_end", how) +
+               difference(nd, ne, P, "out_next", how);
+      });
+      count_negative_zeros(ed, P, pt.negative_zero_sums);
+    }
+  }
+}
+
+template <class T, int P>
+void pad_counts(PadValues kind, PadTally& pt) {
+  for (std::size_t n = 1; n <= 3 * 8 + 4; ++n) {
+    run_pad<T, P, false>(n, 7000 + n * 17 + P, kind, pt);
+    run_pad<T, P, true>(n, 8000 + n * 17 + P, kind, pt);
+  }
+  for (const std::size_t n : {36u, 44u, 47u, 92u, 100u}) {
+    run_pad<T, P, false>(n, 7000 + n * 17 + P, kind, pt);
+    run_pad<T, P, true>(n, 8000 + n * 17 + P, kind, pt);
+  }
+}
+
+/// Every padded kernel with four-mode chunks: the run padded to four slots gives the eight-slot
+/// reference's values on every build, and its runs that differ only in a zero's sign are counted
+/// (where the reference has sums of -0, when `sensitive`: the value sets that make such sums).
+template <class T>
+void check_padding(PadValues kind, bool sensitive) {
+  PadTally pt;
+  pad_counts<T, 3>(kind, pt);
+  pad_counts<T, 4>(kind, pt);
+  INFO(type_name<T>() << " kind " << static_cast<int>(kind) << ": " << pt.t.runs << " runs compared, "
+                      << pt.t.differences << " differ in value"
+                      << (pt.t.first.empty() ? std::string() : " (first: " + pt.t.first + ")") << ", "
+                      << pt.t.sign_only << " only in the sign of a zero"
+                      << (pt.t.first_sign.empty() ? std::string() : " (first: " + pt.t.first_sign + ")")
+                      << "; " << pt.negative_zero_sums << " sums of -0 in the reference");
+  CHECK(pt.t.runs > 0);
+  CHECK(pt.t.differences == 0);
+  if (sensitive) CHECK(pt.negative_zero_sums > 0);
+  if (pt.t.sign_only > 0)
+    WARN(type_name<T>() << " kind " << static_cast<int>(kind) << ": " << pt.t.sign_only << " of " << pt.t.runs
+                        << " runs padded to four slots differ from eight-slot padding only in a zero's sign");
+}
+
+}  // namespace
+
+TEST_CASE("a padded run one inert chunk short gives the full padding's values", "[simd][kernels][padding]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  SECTION("IEEE subnormals") {
+    check_padding<double>(PadValues::moderate, false);
+    check_padding<float>(PadValues::moderate, false);
+    check_padding<double>(PadValues::specials, false);
+    check_padding<float>(PadValues::specials, false);
+    check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
+    check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
+  }
+  // The value sets reach sums of -0 (the test's own check) where the multiply-add is fused: unfused
+  // (x86-64 without FMA), a product flushed or underflowed to -0 is added to a lane of +0, which
+  // stays +0.
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_padding<double>(PadValues::specials, false);
+    check_padding<float>(PadValues::specials, false);
+    check_padding<double>(PadValues::flushed, pm::kFastFma<double>);
+    check_padding<float>(PadValues::flushed, pm::kFastFma<float>);
+    check_padding<double>(PadValues::underflow, pm::kFastFma<double>);
+    check_padding<float>(PadValues::underflow, pm::kFastFma<float>);
+  }
+}
+
+namespace {
+
+/// Modes whose free increment is an exact zero, by mode k (case k % 5): 0 at rest, q = v = +0 (the
+/// terms (-c_q)(q + h v) and (-delta) v both -0); 1 q = +0, v = -0 (zero terms of opposite signs, -0
+/// and +0); 2 q = v = -0 (both +0); 3 an exact cancellation (q = -1, v = 1, h = 1/2, c_q = 3,
+/// delta = 3/2: the terms 3/2 and -3/2); 4 an inert or unset mode at rest (c_q = delta = 0, the
+/// negated columns -0: both terms -0). free_modes writes each increment to dv over two whole chunks
+/// and a scalar tail of three, at the backend's width and at width 1, and the legacy kernels,
+/// -fmadd(c_q, q + h v, delta v), on the same modes. ADR-0003 6.3's third row (approved on
+/// 2026-12-13; docs/PROGRESS.md, P5b): zero terms of opposite signs or an exact cancellation give
+/// +0 in every build, where the legacy vector loops gave -0; a mode at rest, inert or not, gives
+/// -0, as the legacy kernels did in every build.
+template <class T, int P>
+void check_zero_increments() {
+  const auto n = static_cast<std::size_t>(2 * kernels::lanes_for<P>() + 3);
+  std::vector<T> q(n), v(n), ncq(n), ndk(n), cq(n), dk(n), y0(n, T(0)), w(n, T(1));
+  for (std::size_t k = 0; k < n; ++k) {
+    const std::size_t c = k % 5;
+    q[k] = c == 3 ? T(-1) : c == 2 ? T(-0.0) : T(0);
+    v[k] = c == 3 ? T(1) : c == 1 || c == 2 ? T(-0.0) : T(0);
+    cq[k] = c == 4 ? T(0) : T(3);
+    dk[k] = c == 4 ? T(0) : c == 3 ? T(1.5) : T(0.25);
+    ncq[k] = -cq[k];
+    ndk[k] = -dk[k];
+  }
+  const T* wp[4] = {w.data(), w.data(), w.data(), w.data()};
+  const T eff[4] = {};  // unread without efforts, but the legacy kernels load it
+  const T h = T(0.5);
+  std::vector<T> dv(n), dv1(n), dvl(n);
+  double out[P], out1[P], outl[P];
+  kernels::free_modes<T, P, false>(n, dv.data(), q.data(), v.data(), ndk.data(), ncq.data(), y0.data(), wp,
+                                   eff, h, out);
+  kernels::free_modes<T, P, false, true, 1>(n, dv1.data(), q.data(), v.data(), ndk.data(), ncq.data(),
+                                            y0.data(), wp, eff, h, out1);
+  legacy::free_modes<T, P, false>(n, dvl.data(), q.data(), v.data(), dk.data(), cq.data(), y0.data(), wp, eff,
+                                  h, outl);
+  for (std::size_t k = 0; k < n; ++k) {
+    const bool at_rest = k % 5 == 0 || k % 5 == 4;
+    INFO(type_name<T>() << " P=" << P << " mode " << k << " (case " << k % 5 << "): increment " << dv[k]
+                        << ", at width 1 " << dv1[k] << ", legacy " << dvl[k]);
+    CHECK(dv[k] == T(0));
+    CHECK(same(dv[k], dv1[k]));
+    CHECK(std::signbit(dv[k]) == at_rest);
+    if (at_rest) CHECK(std::signbit(dvl[k]));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("the sign of an exactly zero free increment follows its terms on every backend",
+          "[simd][kernels][signs]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  check_zero_increments<double, 1>();
+  check_zero_increments<double, 3>();
+  check_zero_increments<float, 1>();
+  check_zero_increments<float, 3>();
+}

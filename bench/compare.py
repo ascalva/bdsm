@@ -7,9 +7,13 @@ benchmark's time is the median of its iteration rows (one row per repetition). A
 with no iteration rows (--benchmark_report_aggregates_only) uses its median aggregate
 instead. Rows that errored or were skipped are not compared.
 
+pm_bench's names give the audio path's type as pm::sample_t, not as float or double, so two
+files whose contexts name different sample types (pm_sample_type: a float-configuration run,
+PM_FLOAT, against the default double build) are not compared: that is an empty comparison.
+
 Without PM_BENCH_STRICT=1 it only reports. With PM_BENCH_STRICT=1 (a stable, dedicated
 runner) it exits non-zero on a regression above the threshold, and also when nothing could
-be compared: no baseline file, or no benchmark name in both files.
+be compared: no baseline file, no benchmark name in both files, or two sample types.
 """
 
 from __future__ import annotations
@@ -27,6 +31,11 @@ NS_PER_UNIT = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
 
 def _real_time_ns(row: dict) -> float:
     return float(row["real_time"]) * NS_PER_UNIT[row.get("time_unit", "ns")]
+
+
+def _sample_type(path: Path) -> str | None:
+    """The audio path's sample type pm_bench records in the file's context, if any."""
+    return json.loads(path.read_text()).get("context", {}).get("pm_sample_type")
 
 
 def _load(path: Path) -> dict[str, float]:
@@ -64,6 +73,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.baseline.exists():
         _warn(f"no baseline at {args.baseline}: nothing compared")
+        return nothing_compared
+    types = (_sample_type(args.baseline), _sample_type(args.current))
+    if None not in types and types[0] != types[1]:
+        _warn(
+            f"{args.baseline} is a {types[0]} build and {args.current} a {types[1]} one: "
+            "nothing compared"
+        )
         return nothing_compared
     base = _load(args.baseline)
     cur = _load(args.current)

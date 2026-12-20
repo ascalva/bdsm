@@ -15,10 +15,46 @@ ctest --preset dev
 uv sync && uv run pytest
 ```
 
-Other presets: `release`, `double` (double-precision audio path for energy audits),
-`asan`, `rtsan` (needs upstream clang 20 or newer, for example
+The audio path computes in double. Other presets: `release`, `float` (the float
+configuration, `PM_FLOAT`: float in the audio path, kept compiling and tested), `asan`,
+`rtsan` (needs upstream clang 20 or newer, for example
 `CXX=/opt/homebrew/opt/llvm/bin/clang++`), `macos-universal`, `embedded-m7`
-(needs `arm-none-eabi-gcc`).
+(needs `arm-none-eabi-gcc`), and `plugins` and `plugins-rtsan` (below).
+
+## Plugins
+
+PM Piano builds as VST3, AU (macOS) and Standalone with JUCE 9.0.6, which CMake fetches
+when it configures, pinned by SHA-256 (`cmake/PmDependencies.cmake`). Only the `plugins`
+presets turn on `PM_BUILD_PLUGINS`; the core never includes JUCE.
+
+```bash
+cmake --preset plugins && cmake --build --preset plugins
+ctest --preset plugins          # the plugin-layer tests (tests/plugin)
+scripts/pluginval.sh "build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3"
+```
+
+- The bundles stay in `build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/`
+  (`VST3/`, `AU/`, `Standalone/`). The build never copies a plugin into a system plug-in
+  folder: to try one in a host, add that folder to the host's search paths.
+- `scripts/pluginval.sh` gets pluginval v1.0.4 for this OS (macOS, Linux or Windows) into
+  `build/pluginval/` (once), checks the archive against the SHA-256 pinned in the script,
+  and validates at strictness 8; options after the plugin go to pluginval (for example
+  `--skip-gui-tests`). CI's `plugins` job runs it on the VST3 on all three, under Xvfb on
+  Linux, and fails unless pluginval ran and passed.
+- pluginval and auval find an AU only through the system's component registry, so CI's
+  `plugins` job installs the AU on its runner and runs `auval -v aumu Pmpn Pmen` and
+  pluginval on it. Locally only the VST3 is validated.
+- RealtimeSanitizer: `plugins-rtsan` (upstream clang 20 or newer as both C and C++
+  compiler, for example `CC=/opt/homebrew/opt/llvm/bin/clang
+  CXX=/opt/homebrew/opt/llvm/bin/clang++`) builds the tests but no plugin binaries, and
+  `ctest --preset plugins-rtsan` runs `processBlock` in a real-time context;
+  `rtsan_canary` checks that a violation there is reported.
+- Offline: pass `-DFETCHCONTENT_SOURCE_DIR_JUCE=<extracted JUCE 9.0.6>` (and
+  `-DFETCHCONTENT_SOURCE_DIR_CATCH2=...`). Linux needs JUCE's development packages: the
+  `plugins` job in `.github/workflows/ci.yml` lists them.
+- `scripts/ci_local.sh plugins plugins-rtsan` runs the CI jobs locally (the VST3 only).
+- The plugin's names, AU codes and bundle ID are placeholders, all in
+  `plugin/identity.cmake`: they become permanent at the first release.
 
 ## Render
 
@@ -34,6 +70,13 @@ Before M3 a scene plays one key: a string_key scene plays only its `assembly.not
 notes for other keys, from `--midi` or scripted, are dropped and reported on stderr.
 `string_key_c4_midi.json` is the C4 key without scripted events, for MIDI renders; the
 other `string_key_*` scenes strike their key at 10 ms, with or without `--midi`.
+
+Scenes are versioned by their `schema` field. `pm-scene/1` (silence and string_key) is
+frozen. `pm-scene/2` adds the piano assembly (`scenes/piano.json`, every block optional with
+the defaults the schema states), `control` events (pedals, CC88, CC120-127, any controller)
+and event channels; `--midi` passes a file's control changes through, which string_key
+scenes ignore (they have no pedals). A piano plays notes 21-108 and reports the others.
+`pmrender` renders a piano once the engine has one (ADR-0002 steps A5 and A7).
 
 With `--midi` the render lasts at least to the last MIDI event plus the scene's `tail_s`
 (`--duration` sets an exact length; events too close to the end to sound are reported on
@@ -70,6 +113,20 @@ loudness-normalized C4 ladder, spectrograms and a feature table (see docs/PROGRE
 | `bindings/python/` | pybind11 module `pmcore` |
 | `tools/pmtools/` | Python tools: render, analysis, fem, impedance, calibrate |
 | `scenes/` | reference JSON scenes; `scenes/schema/` holds a copy of the schema, whose source is `tools/pmtools/render/scene.schema.json` (it ships with the package) |
-| `tests/cpp`, `tests/python` | Catch2 and pytest suites |
+| `plugin/` | JUCE plugins: the shared template in `plugin/common` (with `cmake/PmPlugin.cmake`), PM Piano in `plugin/piano` |
+| `tests/cpp`, `tests/python`, `tests/plugin` | Catch2 and pytest suites; the plugin-layer tests |
 | `bench/` | Google Benchmark |
 | `artifacts/` | renders for listening (gitignored) |
+
+## License
+
+Copyright (C) 2026 the pm-engine contributors.
+
+pm-engine is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version (SPDX
+`AGPL-3.0-or-later`). It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+The plugins link JUCE 9.0.6, which they use under its AGPLv3 option.

@@ -6,12 +6,16 @@
 
 namespace pm {
 
-#if defined(PM_DOUBLE) && PM_DOUBLE
-inline constexpr bool kDoubleBuild = true;
-using sample_t = double;  ///< audio-path type in the PM_DOUBLE (energy-audit) build
-#else
+// The audio path is double (decided 2026-12-07: "the whole path in double"). PM_FLOAT=1, from
+// the CMake option PM_FLOAT, selects the non-default float configuration. Every core class is a
+// template on its sample type, so a configuration only chooses the instantiation sample_t
+// names; real_t below is double in both.
+#if defined(PM_FLOAT) && PM_FLOAT
 inline constexpr bool kDoubleBuild = false;
-using sample_t = float;  ///< audio-path type
+using sample_t = float;  ///< audio-path type in the float configuration (PM_FLOAT)
+#else
+inline constexpr bool kDoubleBuild = true;
+using sample_t = double;  ///< audio-path type
 #endif
 
 using real_t = double;  ///< coefficient math, junction and contact solves, audits
@@ -62,4 +66,14 @@ constexpr const char* to_string(Status s) noexcept {
 #define PM_RESTRICT __restrict
 #else
 #define PM_RESTRICT __restrict__
+#endif
+
+// Inline a small kernel into every caller, or keep one out of line so that every caller runs
+// the same machine code.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define PM_ALWAYS_INLINE __forceinline
+#define PM_NOINLINE __declspec(noinline)
+#else
+#define PM_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define PM_NOINLINE [[gnu::noinline]]
 #endif

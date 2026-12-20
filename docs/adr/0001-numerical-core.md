@@ -1,9 +1,13 @@
 # ADR-0001: Numerical core
 
-- Status: proposed (awaiting review; M1 and M2 implemented against it, with the
-  amendments marked "amended during M1", "amended during/after the M2 review",
-  "amended after the third review" and "amended after its verification": 2.1, 2.3, 3.3, 3.4,
-  5.4, 7, 8 and questions 15 and 18-23)
+- Status: accepted on 2026-12-01 (merged to `main` in PR #1) and amended by ADR-0005: 2.2,
+  2.3, section 10's decision on heavily damped modes, and sentences of 3.2, 3.3 and
+  question 10; and on 2026-12-08 by your A6 review (section 1's sub-stepped components: the
+  sentence that bounds the passes, in place, and the note after them, which marks it). M1 and
+  M2 were implemented against it, with the amendments marked "amended during M1", "amended
+  during/after the M2 review", "amended after the third review" and "amended after its
+  verification": 2.1, 2.3, 3.3, 3.4, 5.4, 7, 8 and questions 15 and 18-23. Section 10 records
+  the decisions on its open questions.
 - Date: 2026-11-29
 - Scope: port contract, mode discretization, Craig-Bampton boundary coupling, linear
   junctions, Hunt-Crossley contact, energy audits, sleep and wake
@@ -53,6 +57,60 @@ Two consequences shape the rest of this ADR:
    maps above, fixes the efforts. Because every bank is passive (Y0 is PSD and $D \ge 0$)
    and every junction law below has non-negative dissipation, any interconnection is
    passive and cannot go unstable.
+
+**Sub-stepped components (ADR-0002).** A component may advance its state in $K \ge 2$
+equal sub-steps $\tau = T/K$ per host step. Its modes are designed by 2.2 at $Kf_s$; its
+mode set is the host rate's.
+
+Toward the host, each host step still ends with one effort per host port, paired with the
+host's step-mean flow (question 9.1). Each string boundary of the component, on host port
+$h$ with weight $w$, presents the hybrid relation $\bar R = Z^{(K)}\delta + R_0^{(K)}$ with
+$\delta = w\Delta_h$, and the host eliminates it as a Craig-Bampton string (3.4), with
+$v_b = wf_h$ and $u_b = wx_h$ at every host node. While none of the component's contacts is
+live or can close within the step, the relation is affine and the host solves the step
+once; otherwise the component is not affine in $\hat v$, and the host solves the step once
+per pass (below), each time with that pass's contact forces frozen in $R_0^{(K)}$.
+
+Inside the step the component sees the current host step's mean flow
+$\hat v = v_b + \delta/2$, held over all $K$ sub-steps; there is no unit delay. At each
+host node its fixed-interface modes take the impulse
+$v_n \leftarrow v_n - c_n(\hat v - \hat v_\text{prev})$, $c_n = M_{qb,n}/m_n$, which keeps
+$v_n + c_n\hat v$ continuous. Inside the step they receive no $\beta$ effort, and its
+interior port flows are $f_i = \sum_n w_{in}v_n + \psi_i\hat v$. Its boundary obeys
+$\bar R = S\delta/T + K_{bb}(u_b + \tfrac T2v_b + \tfrac T4\delta) - \langle F_B\rangle - \sum_i\kappa_i\langle e_i\rangle$
+(ADR-0002 6.2). Its stored energy at host nodes is
+$H_s = \sum_n\big(\tfrac12m_n(v_n + c_n\hat v)^2 + \tfrac12m_n\Omega_n^2q_n^2\big) + \tfrac12Sv_b^2 + \tfrac12K_{bb}u_b^2$,
+and its power balance over the host step is exact for the committed state, which is
+superposed onto the host's solved $\hat v$; a pass held at any other flow leaves the
+defect $T(\bar v_b - \hat v)(\langle F_B\rangle + \sum_i\kappa_i\langle e_i\rangle)$ of
+ADR-0002 6.3 and is never committed. Here
+$F_B = \sum_n c_n(m_n\Omega_n^2\bar q_n + 2\Sigma_nm_n\bar v_n)$ per sub-step,
+$\kappa_i = \psi_i - \sum_n c_nw_{in}$, and $\langle x\rangle$ is the host-step mean of
+sub-step means.
+
+While none of its contacts is live or can close within the step, $Z^{(K)}$ and $R_0^{(K)}$
+are those of ADR-0002 6.4. Otherwise the step is solved by passes: (1) starting from the
+predicted $\hat v^\circ$ (ADR-0002 6.5), solve the contacts of every sub-step by 5.4 at step
+$\tau$ with the component's own admittances, the host held at $\hat v$; (2) solve the host
+step with those contact forces frozen, re-solving its host-rate contacts; (3) superpose the
+component's state onto the host's $\hat v$. The step is accepted when every contact meets
+5.4's joint tolerance at the superposed motion in every sub-step; otherwise the next pass
+starts from that $\hat v$, up to $P_\text{max} = 4$ host solves (passes), plus at most one per
+sub-stepped key first found closable at the $P_\text{max}$-th solve or a later one. A step
+that still misses, or whose inner solve fell back, counts as a Newton failure; it is
+committed with the superposed motion once $\hat v$ has converged to $10^{-12}$ relative or
+after $P_\text{max}$ passes, and its contacts' actual work is checked and reported as in 5.4.
+
+At $K = 1$ this is the contract above, to $10^{-12}$ relative (measured $1.2\cdot10^{-13}$).
+
+**Amended (2026-12-08, your A6 review: decisions 3 and 5).** In double a pass is accepted
+while another can follow only when every contact meets $10^{-12}$ of its force (plus 5.4's
+rounding term), and the last pass by 5.4's joint tolerance, whose miss is the Newton failure
+above (ADR-0002 6.5 item 5; the optional float build judges every pass by 5.4's tolerance).
+Decision 5 amends in place the sentence above that bounds the passes, which read "up to
+$P_\text{max} = 4$ passes" (ADR-0002 6.10 quotes it as amended): a contact first found able
+to close at the last solve still runs, and the host is solved once more for all keys so
+found; a key first found closable at that extra solve adds one more.
 
 ---
 
@@ -161,6 +219,23 @@ The free-decay frequency and $T_{60}$ are exact by construction (T1 tests the fl
 rounding, not the method). The price of the bilinear map is a warped frequency response
 between the poles; the poles themselves are exact.
 
+**Amended by ADR-0005.** The mass and the weights do not enter the poles: $c_q = p/T$,
+$\delta = s - p$ and $c_v$ depend on $s$ and $p$ only; the mass enters only
+$y_0 = T(4 - 2s + p)/(4m)$ and the energy's coefficients, and the weights only the port
+quantities (2.4). So a mode's level is chosen after its poles, by its role's exactness anchor:
+plain (the modal mass and plain weights, this section's design), resonance (the modal mass;
+port weights multiplied by $\sqrt{1 + (T\Omega/2)^2}$, which is $1/\cos x$ in the lossless
+limit, $x = \omega T/2$ with $\omega^2 = \omega_d^2 + \sigma^2$; weights read through an
+acceleration multiplied by $x_d/\sin x_d$, $x_d = \omega_dT/2$, ADR-0004's
+$x_n = \pi f_n/f_s$) or static (the mass $m' = m\omega^2/\Omega^2$). Each makes the mode
+exact at one frequency only: far above resonance relative to a trapezoidal mass, the ratio
+tending to $u/\tan u$ there ($u = \omega_\text{drive}T/2$; plain); at its peak in the lossless
+limit, the peak ratio being $\sigma T/\tanh\sigma T$ with loss (resonance); or at DC, for any
+damping (static). One mode cannot carry two: with $m'$ its conductance at resonance is
+$(\sin x/x)^2$ of the continuous one, and with compensated weights its static compliance is
+$(x/\sin x)^2$ of it. ADR-0005 assigns the anchors by the mode's role and adds the ports'
+static correction.
+
 ### 2.3 Energy and the exact discrete balance
 
 With $H = \tfrac{m}{2}\left(v^2 + \Omega^2 q^2\right)$, multiply the velocity equation by
@@ -175,6 +250,16 @@ $H^+ - H = T\sum_p e_p \bar f_p - D$, with $D = T\sum_n 2\Sigma_n m_n \bar v_n^2
 **The conserved quantity uses the mapped stiffness $m\Omega^2$**, not $m\omega^2$; it is
 the discrete system's energy and the one every audit uses. It differs from the physical
 energy by $O((\omega T)^2)$, negligible for low modes.
+
+**Amended by ADR-0005.** With the static anchor the mass is $m' = k/\Omega^2$,
+$k = m(\omega_d^2 + \sigma^2)$, computed from the same $s$ and $p$ as
+$m' = kT^2(4 - 2s + p)/(4p)$. Then $m'\Omega^2 = k$, the discrete static compliance
+$y_0/c_q$ is $1/k$, and the conserved quantity is $\tfrac12(m'v^2 + kq^2)$: the physical energy
+under a static load and when ringing at the mode's resonance. The audits use it as stored, and
+the balance above holds term by term with $m'$ in place of $m$. A port spring that carries the
+kept modes' static correction (ADR-0005; ADR-0004's residual compliance) stores
+$\tfrac12e_s^\mathsf TCe_s$ and balances exactly for any symmetric $C$, positive semidefinite or
+not, so its passivity is checked at plan time, not by the audit.
 
 **Amended during the M2 review: heavily damped physical modes.** Read $\omega$ above as
 the fastest pole of the mode, not its resonance. For a mode designed from a physical
@@ -195,6 +280,18 @@ input. It is accepted here. Tables for stiff, heavily damped elements must there
 checked against their mobility, not only their poles. A mass correction that restores
 the level, at the cost of moving the error into the mass-controlled band, would need its
 own ADR.
+
+**Amended by ADR-0005**, which is that ADR. Its static anchor is this mass correction, given to
+the modes a table names static: modes driven far below resonance through an internal
+coupling. The M2 lumped board keeps this section's design, as accepted on 2026-12-01 (section
+10). Heavily damped physical elements built from M6 on, those with two real poles (a fast real
+pole as above), take the bilinear design instead (ADR-0002 5.4's, for synthetic elements;
+ADR-0005 Q6): mass, damping and stiffness exact, each real pole's decay rate
+$\mathrm{atanh}(x)/x$ of the physical ($x = |s|T/2$; within 1% up to $x = 0.17$, so T1 covers
+the slow pole), the fast pole frequency-warped; for the 2 g element above, 1.000 of the
+physical mobility to 3 kHz and 0.999 at 10 kHz at 48 kHz, its fast pole at $z = -0.82$. An
+element with an underdamped resonance, however damped, keeps pole matching with its role's
+anchor. Every table is tested by mobility at its anchors.
 
 ### 2.4 Port quantities
 
@@ -283,7 +380,8 @@ $$
 H_s^+ - H_s = T\sum_i e_i \bar f_i + T\,\bar R\,\bar v_b - T\sum_n c_n \bar v_n^2 .
 $$
 
-$H_s$ uses $k_n = m_n\Omega_n^2$ (mapped), consistent with the bank.
+$H_s$ uses $k_n = m_n\Omega_n^2$ (mapped), consistent with the bank (a static-anchored mode:
+$m'_n$ and the physical $k_n$; ADR-0005).
 
 ### 3.3 The string seen from the bridge: hybrid relation
 
@@ -335,8 +433,10 @@ itself ($9.9\cdot10^{-6}$ kg against $S = 1.03\cdot10^{-5}$ kg for a 220 Hz, 0.6
 with 72 modes), and a component with $S \le 0$ inside the slack passes a $Z_s$ check, then
 diverges on a light host. `CBString::prepare()` therefore requires
 $S > 10^{-6}M_{bb}$ (computed from the weights and masses the bank stores), every
-$m_n > 0$, $K_{bb} \ge 0$ and $Z_s > 0$. The analytic string constants always pass: across
-the piano table, $S/M_{bb} \ge 6\cdot10^{-3}$.
+$m_n > 0$, $K_{bb} \ge 0$ and $Z_s > 0$. An anchor that lightens a mode (static) or raises
+its coupling weight (resonance: ADR-0004 Q9's $x_n/\sin x_n$, $x_n = \pi f_n/f_s$) lowers
+$S$; prepare() judges the stored values, so it judges every anchor (ADR-0005). The analytic
+string constants always pass: across the piano table, $S/M_{bb} \ge 6\cdot10^{-3}$.
 
 For the string, $S$ equals $(2\mu L/\pi^2)\sum_{n > N} n^{-2} \approx 2\mu L/(\pi^2 N)$: the
 mass the truncated modes leave at the boundary. It tends to zero as $N \to \infty$, which
@@ -845,8 +945,9 @@ root in the bracket $[0, \Phi(\Delta d_\text{free})]$: $R(0) \le 0 \le R(\Phi(\D
     whose rounding left $w_2 = -9.1\cdot10^{-9}$ and flipped 2 in; the re-solve gave
     $z_2 = -0.65$ and flipped it out, index 2 cycling to the cap of $2^{\min(n,20)}$ pivots (41 µs
     for that step, 150 ms with 12 open contacts added). That $w_2$ is the value with FMA
-    contraction, as arm64 clang compiles it (amended after its verification): without it
-    (x86_64, or `-ffp-contract=off`) $w_2 = +1.67\cdot10^{-8}$, and the same problem does not
+    contraction, as arm64 builds compute it (amended after its verification; since the explicit
+    fused multiply-adds of ADR-0002's floating-point rules, every arm64 build fuses it): without
+    FMA (x86-64 without `-mfma`, or MSVC) $w_2 = +1.67\cdot10^{-8}$, and the same problem does not
     cycle and solves in 6 pivots. With the regularization's scale (0.01 on that basis) it ends
     in 6 pivots on every build. A basis that repeats one of the last 16 (a 64-bit hash of each)
     also stops it at once, and the budget is $2n^2 + 8$ pivots; a failed LCP leaves the glue.
@@ -1278,7 +1379,10 @@ sleep (PROGRESS.md, open question 2). Proposal, for your decision:
    constants by the time the hammer arrives.
 
 Please confirm this direction, or say whether string sleep should wait for the
-contiguous-mode layout of PROGRESS.md open question 2.
+contiguous-mode layout of PROGRESS.md open question 10.
+
+**Decided on 2026-12-01 (section 10):** approved, with each string and each host owning its
+own sleep state, so that they can also be tested as separate items. ADR-0002 gives the design.
 
 ---
 
@@ -1306,12 +1410,14 @@ marked as an interpretation.
 5. **Horizontal bridge admittance.** Implemented as weight $\sqrt{0.1}$ on the vertical
    segment degree of freedom (section 5.2). The alternative, a separate horizontal bridge
    degree of freedom, doubles the segment system to 32 x 32 at M3. Which one?
+   **Decided on 2026-12-01:** the separate horizontal degree of freedom (section 10).
 6. **Board loading above the modal range (affects M3).** DESIGN.md drives the high-band
    FDN with the segment forces but does not say whether the FDN loads the bridge. If it
    does not, treble strings (whose partials sit above about 1.5 kHz) lose almost no energy
    to the board and ring too long. Proposal: a passive per-segment resistance at the
    infinite-plate impedance $8\sqrt{D\rho h}$ (about 400 kg/s for 9 mm spruce), whose
-   absorbed power drives the FDN.
+   absorbed power drives the FDN. **Decided on 2026-12-01:** the proposal, kept as a
+   parameter (section 10).
 7. **The M2 lumped board.** One overdamped mode: 20 g local mass, 500 kg/s resistance,
    200 kN/m stiffness. This puts the bridge admittance near $2\cdot10^{-3}$ s/kg over
    100 Hz to 3 kHz, which gives C4 a vertical $T_{60}$ near 3 s. These are placeholders
@@ -1323,9 +1429,10 @@ marked as an interpretation.
    different exponents mixes units. Proposal: per-key tables give $\alpha$ and the force at
    1 mm compression, $F_1$; then $k = F_1/(10^{-3})^\alpha$. M2 values are literature-scale
    placeholders, refined at M10.
-10. **Mapped energy.** Audits use $m\Omega^2$ (section 2.3). Fine for T2/T3. Physical-energy
-    readouts (such as tension modulation's $E(t)$ at M7) should use the same quantity so
-    the modulation stays consistent with the discrete energy.
+10. **Mapped energy.** Audits use $m\Omega^2$ (section 2.3) (a static-anchored mode: $m'$
+    and the physical $k$; ADR-0005). Fine for T2/T3. Physical-energy readouts (such as
+    tension modulation's $E(t)$ at M7) should use the same quantity so the modulation stays
+    consistent with the discrete energy.
 11. **T4 runtime.** 10k scenes of 1 s is several CPU-minutes. Proposal: 1k scenes in the
     default `ctest`, the full 10k in a labeled job (`ctest -L fuzz`) run by CI and
     recorded in PROGRESS.md.
@@ -1513,3 +1620,38 @@ marked as an interpretation.
     of always-failing scenes acceptable (tens of periods per failing step from about 32
     contacts), and recurring, passive failures in the undamped regime until an instrument needs
     it?
+
+## 10. Decisions (2026-12-01)
+
+The ADR was accepted when PR #1 merged. The answers to its open questions:
+
+- **Accepted as written:** every proposal in sections 1-9 not listed below. That includes the
+  contact solver of 5.4 with questions 18-21 and 23 (the checked fallback, 16 joint
+  evaluations, the two joint-Newton rules of round 4, counting a lone contact by the joint
+  residual, the scalar-solve refinements and their testing aids), the T4 bound and
+  impulse-step rule of question 22, heavily damped modes as in 2.3 (accepted for the board;
+  later tables are checked by mobility) (amended by ADR-0005 Q6: heavily damped physical
+  elements with two real poles built from M6 on take the bilinear design, still checked by
+  mobility; the board keeps 2.3's design), and the tooling of question 15.
+- **Section 8, sleep for Craig-Bampton strings:** the proposal is approved. Each string and
+  each host owns its own sleep state. The group rule of item 4 (a host sleeps only with its
+  strings) is the default policy. An independent policy, where host and strings each sleep by
+  their own tests, stays available so that the two can be tested as separate items.
+- **Question 5, horizontal bridge admittance:** the alternative. Each bridge segment gets a
+  separate horizontal degree of freedom, so the segment system grows from 16 to 32 rows. It
+  was chosen for physical accuracy over cost. ADR-0002 gives the model and the new default
+  of `polarization_detune_cents`, which the $\sqrt{0.1}$ weighting needed to break the dark
+  mode.
+- **Question 6, board loading above the modal range:** the proposal. Each bridge segment gets
+  a passive resistance, by default the infinite-plate impedance $8\sqrt{D\rho h}$ (about
+  400 kg/s for 9 mm spruce), whose absorbed power drives the high-band FDN. It stays a
+  parameter per segment, with the plate values behind the default, for later tuning.
+- **Beyond this ADR** (PROGRESS.md questions 10, 12 and 18; ADR-0002 designs them):
+  - The piano's cost: the contiguous-mode layout, benchmarked before the keyboard is built
+    on it.
+  - The top octave at 48 kHz: the user asked for the most accurate picture of reality, so
+    keys whose contact is under-resolved at the host rate run internally at a higher rate.
+    That couples a sub-stepped subsystem to a host-rate cluster, a change to the port
+    contract of section 1, so it is built only after ADR-0002 is approved.
+  - The benchmark gate: the baseline comes from the M2 Pro and `scripts/ci_local.sh`
+    enforces it. GitHub Actions only reports until a stable runner exists.

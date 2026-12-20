@@ -943,6 +943,25 @@ def test_a_strike_the_key_rejects_is_a_scene_error(monkeypatch) -> None:
         render_scene(scene, None, FS)
 
 
+def test_the_scene_precision_picks_the_key() -> None:
+    """A string_key scene's precision picks pmcore's float or double key, in every build;
+    without one the scene renders in the audio path's type (pmcore.StringKey: double, or
+    float when pmcore is the float configuration). Before the switch to double, "float"
+    meant StringKey, which a double pmcore aliased to the double key."""
+    import pmcore
+
+    assert engine.key_class(pmcore, None) is pmcore.StringKey
+    assert engine.key_class(pmcore, "float") is pmcore.StringKeyF
+    assert engine.key_class(pmcore, "double") is pmcore.StringKeyD
+    renders = {}
+    for precision in (None, "float", "double"):
+        extra = {} if precision is None else {"precision": precision}
+        renders[precision], _ = render_scene(json.loads(_c4_text(0.05, **extra)), None, FS)
+    assert np.max(np.abs(renders["double"])) > 0.0  # the strike at 10 ms sounds
+    assert not np.array_equal(renders["float"], renders["double"])
+    np.testing.assert_array_equal(renders[None], renders[pmcore.sample_type()])
+
+
 @pytest.mark.parametrize("time_s", [1e300, 1e306])
 def test_a_render_past_the_engine_limit_is_a_scene_error(time_s: float, capsys) -> None:
     """A valid event time of 1e300 s asked numpy for an impossible array, and 1e306 s times

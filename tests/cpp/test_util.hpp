@@ -26,9 +26,9 @@ template <class T>
 struct OwnedBank {
   std::unique_ptr<pm::HeapArena> arena;
   pm::ModalBank<T> bank;
-  OwnedBank(int modes, int ports, double fs) {
-    arena = std::make_unique<pm::HeapArena>(pm::ModalBank<T>::required_bytes(modes, ports));
-    (void)bank.init(*arena, modes, ports, fs);
+  OwnedBank(int modes, int ports, double fs, int elements = 0) {
+    arena = std::make_unique<pm::HeapArena>(pm::ModalBank<T>::required_bytes(modes, ports, elements));
+    (void)bank.init(*arena, modes, ports, fs, elements);
   }
 };
 

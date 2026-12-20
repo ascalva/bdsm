@@ -31,11 +31,11 @@
       }
     },
     {
-      "name": "double",
+      "name": "float",
       "inherits": "dev",
-      "displayName": "Double-precision audio path (energy audits)",
+      "displayName": "Float configuration: float in the audio path (the default is double)",
       "cacheVariables": {
-        "PM_DOUBLE": "ON",
+        "PM_FLOAT": "ON",
         "PM_BUILD_BENCH": "OFF"
       }
     },
@@ -59,13 +59,30 @@
       }
     },
     {
-      "name": "macos-universal",
-      "inherits": "release",
-      "displayName": "macOS universal binary (arm64 and x86_64)",
+      "name": "tsan",
+      "inherits": "dev",
+      "displayName": "ThreadSanitizer, the tsan label (needs upstream clang: set CXX; Linux: vm.mmap_rnd_bits <= 28)",
       "cacheVariables": {
-        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
-      },
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+        "PM_SANITIZE": "thread",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
+      "name": "plugins",
+      "inherits": "dev",
+      "displayName": "Plugins: PM Piano (VST3, AU, Standalone) with JUCE 9, and the plugin tests",
+      "cacheVariables": {
+        "PM_BUILD_PLUGINS": "ON",
+        "PM_BUILD_BENCH": "OFF"
+      }
+    },
+    {
+      "name": "plugins-rtsan",
+      "inherits": "rtsan",
+      "displayName": "Plugin tests under RealtimeSanitizer (no plugin binaries; upstream clang >= 20: set CC and CXX)",
+      "cacheVariables": {
+        "PM_BUILD_PLUGINS": "ON"
+      }
     },
     {
       "name": "embedded-m7",
@@ -83,11 +100,13 @@
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "release", "configurePreset": "release", "configuration": "Release", "jobs": 8 },
-    { "name": "double", "configurePreset": "double", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "float", "configurePreset": "float", "configuration": "RelWithDebInfo", "jobs": 8 },
     { "name": "asan", "configurePreset": "asan", "configuration": "Debug", "jobs": 8 },
     { "name": "rtsan", "configurePreset": "rtsan", "configuration": "RelWithDebInfo", "jobs": 8 },
-    { "name": "macos-universal", "configurePreset": "macos-universal", "configuration": "Release", "jobs": 8 },
-    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 }
+    { "name": "tsan", "configurePreset": "tsan", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "embedded-m7", "configurePreset": "embedded-m7", "configuration": "Release", "jobs": 8 },
+    { "name": "plugins", "configurePreset": "plugins", "configuration": "RelWithDebInfo", "jobs": 8 },
+    { "name": "plugins-rtsan", "configurePreset": "plugins-rtsan", "configuration": "RelWithDebInfo", "jobs": 8 }
   ],
   "testPresets": [
     {
@@ -99,17 +118,39 @@
     },
     { "name": "dev", "inherits": "base-test", "configurePreset": "dev", "configuration": "RelWithDebInfo" },
     { "name": "release", "inherits": "base-test", "configurePreset": "release", "configuration": "Release" },
-    { "name": "double", "inherits": "base-test", "configurePreset": "double", "configuration": "RelWithDebInfo" },
+    { "name": "float", "inherits": "base-test", "configurePreset": "float", "configuration": "RelWithDebInfo" },
     {
       "name": "asan",
       "inherits": "base-test",
       "configurePreset": "asan",
       "configuration": "Debug",
-      "description": "T4 runs 300 scenes here: the full 1000 take about 25 minutes under Debug ASan",
+      "description": "T4 runs 300 scenes here, in double (the audio path), and 30 in float, and with sub-stepped keys 30 and 3: about 16 minutes under Debug ASan; the full 1000 would take about three times that",
       "environment": { "PM_FUZZ_SCENES": "300" }
     },
     { "name": "rtsan", "inherits": "base-test", "configurePreset": "rtsan", "configuration": "RelWithDebInfo" },
-    { "name": "macos-universal", "inherits": "base-test", "configurePreset": "macos-universal", "configuration": "Release" },
+    {
+      "name": "tsan",
+      "inherits": "base-test",
+      "configurePreset": "tsan",
+      "configuration": "RelWithDebInfo",
+      "description": "The tsan label only (ADR-0003 7.4): the threaded tests, the planted race as an expected failure, T4 with 300 scenes as under ASan",
+      "filter": { "include": { "label": "tsan" } }
+    },
+    {
+      "name": "plugins",
+      "inherits": "base-test",
+      "configurePreset": "plugins",
+      "configuration": "RelWithDebInfo",
+      "description": "The plugin-layer tests only: the core's run in the dev preset",
+      "filter": { "include": { "label": "plugin" } }
+    },
+    {
+      "name": "plugins-rtsan",
+      "inherits": "base-test",
+      "configurePreset": "plugins-rtsan",
+      "configuration": "RelWithDebInfo",
+      "filter": { "include": { "label": "plugin" } }
+    },
     {
       "name": "fuzz-full",
       "configurePreset": "release",

@@ -7,6 +7,8 @@ name = "pm-engine"
 version = "0.1.0"
 description = "Physical-modeling instrument engine: pmcore bindings and offline tools"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
   "numpy>=2.0",

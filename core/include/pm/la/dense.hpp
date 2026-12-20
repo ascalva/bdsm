@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "pm/config.hpp"
+#include "pm/fp.hpp"
 
 namespace pm::la {
 
@@ -16,13 +17,13 @@ inline bool cholesky_factor(double* a, int n) noexcept PM_NONBLOCKING {
   const double tol = 1e-13 * (max_diag > 0.0 ? max_diag : 1.0);
   for (int j = 0; j < n; ++j) {
     double d = a[j * n + j];
-    for (int k = 0; k < j; ++k) d -= a[j * n + k] * a[j * n + k];
+    for (int k = 0; k < j; ++k) d = fmadd(-a[j * n + k], a[j * n + k], d);
     if (!(d > tol)) return false;
     const double ljj = std::sqrt(d);
     a[j * n + j] = ljj;
     for (int i = j + 1; i < n; ++i) {
       double s = a[i * n + j];
-      for (int k = 0; k < j; ++k) s -= a[i * n + k] * a[j * n + k];
+      for (int k = 0; k < j; ++k) s = fmadd(-a[i * n + k], a[j * n + k], s);
       a[i * n + j] = s / ljj;
     }
     for (int i = 0; i < j; ++i) a[i * n + j] = 0.0;  // keep the upper triangle clean
@@ -34,12 +35,12 @@ inline bool cholesky_factor(double* a, int n) noexcept PM_NONBLOCKING {
 inline void cholesky_solve(const double* l, int n, double* b) noexcept PM_NONBLOCKING {
   for (int i = 0; i < n; ++i) {
     double s = b[i];
-    for (int k = 0; k < i; ++k) s -= l[i * n + k] * b[k];
+    for (int k = 0; k < i; ++k) s = fmadd(-l[i * n + k], b[k], s);
     b[i] = s / l[i * n + i];
   }
   for (int i = n - 1; i >= 0; --i) {
     double s = b[i];
-    for (int k = i + 1; k < n; ++k) s -= l[k * n + i] * b[k];
+    for (int k = i + 1; k < n; ++k) s = fmadd(-l[k * n + i], b[k], s);
     b[i] = s / l[i * n + i];
   }
 }
@@ -69,7 +70,7 @@ inline bool lu_factor(double* a, int n, int* piv) noexcept PM_NONBLOCKING {
     for (int i = k + 1; i < n; ++i) {
       const double f = a[i * n + k] * inv;
       a[i * n + k] = f;
-      for (int j = k + 1; j < n; ++j) a[i * n + j] -= f * a[k * n + j];
+      for (int j = k + 1; j < n; ++j) a[i * n + j] = fmadd(-f, a[k * n + j], a[i * n + j]);
     }
   }
   return true;
@@ -86,12 +87,12 @@ inline void lu_solve(const double* lu, const int* piv, int n, double* b) noexcep
   }
   for (int i = 0; i < n; ++i) {
     double s = b[i];
-    for (int k = 0; k < i; ++k) s -= lu[i * n + k] * b[k];
+    for (int k = 0; k < i; ++k) s = fmadd(-lu[i * n + k], b[k], s);
     b[i] = s;
   }
   for (int i = n - 1; i >= 0; --i) {
     double s = b[i];
-    for (int k = i + 1; k < n; ++k) s -= lu[i * n + k] * b[k];
+    for (int k = i + 1; k < n; ++k) s = fmadd(-lu[i * n + k], b[k], s);
     b[i] = s / lu[i * n + i];
   }
 }
