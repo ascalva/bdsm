@@ -15,6 +15,7 @@
 #include <limits>
 #include <span>
 
+#include "pm/assemblies/assembly_process.hpp"
 #include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/standin_board.hpp"
@@ -180,29 +181,21 @@ class KeyChord {
   /// Render n samples of the board's volume velocity (or segment 0's vertical velocity on a
   /// board without volume weights) times output_gain into out (nullable). With Audit, each
   /// step's balance is tracked (max_balance_error).
-  template <bool Audit = false>
-  void process(float* out, int n) noexcept PM_NONBLOCKING {
+  ///
+  /// Per sample: the energy before the step (with Audit: sample_energy), the cluster's step, every
+  /// key's catch in key order (catch_hammers), then the output and the balance (end_sample). obs
+  /// (nullable; the default NoSampleObserver sees nothing, at no cost) sees each sample
+  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after
+  /// its balance, y the output in double before its cast (one value; computed for an observer even
+  /// where out is null). Audio thread; real-time safe.
+  template <bool Audit = false, class Observer = NoSampleObserver>
+  void process(float* out, int n, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
     for (int s = 0; s < n; ++s) {
-      [[maybe_unused]] double e0 = 0.0;
-      if constexpr (Audit) e0 = cluster_.energy();
+      [[maybe_unused]] const double e0 = sample_energy<Audit>();
+      observe_begin(obs, s, Audit);
       cluster_.template step<Audit>();
-      double caught = 0.0;
-      for (int k = 0; k < spec_.keys; ++k) catch_hammer(k, caught);
-      if (out != nullptr) {
-        const double v =
-            board_.volume_velocity_available() ? board_.volume_velocity() : board_.board().flow_end(0);
-        out[s] = static_cast<float>(spec_.output_gain * v);
-      }
-      if constexpr (Audit) {
-        const double e1 = cluster_.energy();
-        const ClusterAudit& au = cluster_.last_audit();
-        const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught);
-        const double denom =
-            std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught),
-                      std::fmax(std::fmax(au.gross_work, prev_gross_), 1e-30));
-        prev_gross_ = au.gross_work;
-        max_balance_error_ = std::fmax(max_balance_error_, std::fabs(err) / denom);
-      }
+      const double caught = catch_hammers();
+      end_sample<Audit>(out, s, e0, caught, obs);
     }
   }
 
@@ -329,6 +322,72 @@ class KeyChord {
       if (contacts_[k][i] < 0) return Status::out_of_memory;
     }
     return Status::ok;
+  }
+
+  // -- The per-sample work around the cluster's step --------------------------------------------------------
+  // process() runs, per sample: sample_energy (with Audit), the cluster's step, catch_hammers, then
+  // end_sample (the output and the balance). Each is a function so that every caller runs the same
+  // statements in the same order; audio thread, real-time safe, allocating nothing.
+
+  /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
+  /// energy() (its banks, strings, groups, junctions and contacts) with Audit, 0 without (not read).
+  template <bool Audit>
+  [[nodiscard]] double sample_energy() const noexcept PM_NONBLOCKING {
+    if constexpr (Audit) {
+      return cluster_.energy();
+    } else {
+      return 0.0;
+    }
+  }
+
+  /// The catch after the step: every key's backcheck (catch_hammer) in key order. Returns the kinetic
+  /// energy of the hammers caught this sample [J], summed in key order, which the balance books as
+  /// dissipated.
+  [[nodiscard]] double catch_hammers() noexcept PM_NONBLOCKING {
+    double caught = 0.0;
+    for (int k = 0; k < spec_.keys; ++k) catch_hammer(k, caught);
+    return caught;
+  }
+
+  /// The sample's output in double, before its cast to float: the board's volume velocity [m^3/s]
+  /// (segment 0's vertical velocity [m/s] on a board without volume weights) times output_gain.
+  /// Reads the board's end-of-step state; changes nothing.
+  [[nodiscard]] double output() const noexcept PM_NONBLOCKING {
+    const double v =
+        board_.volume_velocity_available() ? board_.volume_velocity() : board_.board().flow_end(0);
+    return spec_.output_gain * v;
+  }
+
+  /// The audited balance of the sample just stepped (process<true>): the error of E+ - E = ext_work -
+  /// dissipated - caught, relative to the step's scale max(E, E+, |ext_work| + dissipated + caught,
+  /// this and the last sample's gross work, 1e-30), into max_balance_error_; the gross work carried
+  /// to the next sample (prev_gross_). e0 is sample_energy<true>(), caught catch_hammers()'s.
+  void balance(double e0, double caught) noexcept PM_NONBLOCKING {
+    const double e1 = cluster_.energy();
+    const ClusterAudit& au = cluster_.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught);
+    const double denom =
+        std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught),
+                  std::fmax(std::fmax(au.gross_work, prev_gross_), 1e-30));
+    prev_gross_ = au.gross_work;
+    max_balance_error_ = std::fmax(max_balance_error_, std::fabs(err) / denom);
+  }
+
+  /// The sample's work after its step and catch: the output (computed where out is not null or obs
+  /// observes) cast into out[k], with Audit the balance (e0 and caught as balance() takes them), then
+  /// obs->end_sample(k, Audit, {output}). The order is process()'s: the output before the balance,
+  /// which reads no output.
+  template <bool Audit, class Observer>
+  void end_sample(float* out, int k, [[maybe_unused]] double e0, [[maybe_unused]] double caught,
+                  Observer* obs) noexcept PM_NONBLOCKING {
+    const bool observed = observing(obs);
+    double y = 0.0;
+    if (out != nullptr || observed) {
+      y = output();
+      if (out != nullptr) out[k] = static_cast<float>(y);
+    }
+    if constexpr (Audit) balance(e0, caught);
+    if (observed) obs->end_sample(k, Audit, std::span<const double>(&y, 1));
   }
 
   // The backcheck of key k (StringKey's): the hammer's kinetic energy is booked as dissipated.
