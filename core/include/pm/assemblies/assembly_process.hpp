@@ -9,11 +9,12 @@
 // ENFORCED:  structural (an observer only reads: process() hands it its sample index, its Audit and
 //            a view of doubles already computed; with NoSampleObserver every call compiles away); test:
 //            test_assembly_process.cpp's "KeyChord: the observer sees each output in double, the bits
-//            process() casts, and changes nothing" and its StringKey twin.
-// SEE:       key_chord.hpp (KeyChord::process), string_key.hpp (StringKey::process); the P3 plan, P3.3
-//            ("the per-sample outputs in double", which T21's records compare: tests/cpp/t21/
-//            records.hpp); ADR-0003 2.1 (Level 0: every output and double intermediate bit for bit) and
-//            2.4 item 9 (the float cast hides differences, so the doubles are compared).
+//            process() casts, and changes nothing" and its StringKey and BridgeKey twins.
+// SEE:       key_chord.hpp (KeyChord::process), string_key.hpp (StringKey::process), bridge_key.hpp
+//            (BridgeKey::process); the P3 plan, P3.3 ("the per-sample outputs in double", which T21's
+//            records compare: tests/cpp/t21/records.hpp); ADR-0003 2.1 (Level 0: every output and
+//            double intermediate bit for bit) and 2.4 item 9 (the float cast hides differences, so the
+//            doubles are compared).
 //
 // An assembly (a piano key, a chord of keys) owns one cluster (junctions/cluster.hpp) and does its
 // own work around each of the cluster's steps: before the step, with Audit, it takes the stored
@@ -41,7 +42,8 @@
 //                                  balance (and telemetry)                       in double, before the cast
 //
 // k counts the call's samples from 0 (out[k] is sample k's output); `audited` is process()'s Audit.
-// What y holds is each assembly's: its output channels, in the order process() writes them.
+// What y holds is each assembly's: KeyChord's and StringKey's one output channel; BridgeKey's two
+// channels, then the output path's double intermediates (BridgeKey::ObservedValue).
 //
 // Not here: the outputs themselves and their order (each assembly's file).
 
