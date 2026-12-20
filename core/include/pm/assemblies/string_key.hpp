@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 
+#include "pm/assemblies/assembly_process.hpp"
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/dampers.hpp"
 #include "pm/config.hpp"
@@ -389,34 +391,27 @@ class StringKey {
 
   /// Render n samples into out (nullable) and the telemetry buffers (nullable). A key that
   /// is not ready() renders silence into out and leaves the telemetry untouched.
-  template <bool Audit = false>
-  void process(float* out, int n, const KeyTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
+  ///
+  /// Per sample: the energy before the step (with Audit: sample_energy), the cluster's step, the
+  /// catch (catch_hammers), then the output, the balance and the telemetry (end_sample). obs
+  /// (nullable; the default NoSampleObserver sees nothing, at no cost) sees each sample
+  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after its
+  /// telemetry, y the output in double before its cast (one value; computed for an observer even
+  /// where out is null). A key that is not ready() calls no observer. Audio thread; real-time safe.
+  template <bool Audit = false, class Observer = NoSampleObserver>
+  void process(float* out, int n, const KeyTelemetry* tel = nullptr,
+               Observer* obs = nullptr) noexcept PM_NONBLOCKING {
     if (!ready_) {
       if (out != nullptr)
         for (int k = 0; k < n; ++k) out[k] = 0.0f;
       return;
     }
     for (int k = 0; k < n; ++k) {
-      [[maybe_unused]] double e0 = 0.0;  // read only by the audit
-      if constexpr (Audit) e0 = cluster_.energy();
+      [[maybe_unused]] const double e0 = sample_energy<Audit>();  // read only by the audit
+      observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
-      double caught = 0.0;
-      catch_hammer(caught);
-      const double vb = board_.flow_end(0);
-      if (out != nullptr) out[k] = static_cast<float>(spec_.output_gain * vb);
-      if constexpr (Audit) {
-        const double e1 = cluster_.energy();
-        const ClusterAudit& au = cluster_.last_audit();
-        const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + au.parametric_work);
-        const double denom =
-            std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught),
-                      std::fmax(std::fmax(au.gross_work, prev_gross_), 1e-30));
-        prev_gross_ = au.gross_work;
-        const double rel = std::fabs(err) / denom;
-        max_balance_error_ = std::fmax(max_balance_error_, rel);
-        if (tel != nullptr && tel->balance_error != nullptr) tel->balance_error[k] = rel;
-      }
-      if (tel != nullptr) write_telemetry(*tel, k, vb);
+      const double caught = catch_hammers();
+      end_sample<Audit>(out, k, tel, e0, caught, obs);
     }
   }
 
@@ -533,6 +528,71 @@ class StringKey {
     for (int i = 0; i < spec.unison; ++i)
       for (int pol = 0; pol < 2; ++pol) n += string_mode_count(polarized(spec, i, pol), spec.fs);
     return n;
+  }
+
+  // -- The per-sample work around the cluster's step --------------------------------------------------------
+  // process() runs, per sample: sample_energy (with Audit), the cluster's step, catch_hammers, then
+  // end_sample (the output, the balance and the telemetry). Each is a function so that every caller
+  // runs the same statements in the same order; audio thread, real-time safe, allocating nothing.
+
+  /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
+  /// energy() (its banks, strings, group and contacts) with Audit, 0 without (not read).
+  template <bool Audit>
+  [[nodiscard]] double sample_energy() const noexcept PM_NONBLOCKING {
+    if constexpr (Audit) {
+      return cluster_.energy();
+    } else {
+      return 0.0;
+    }
+  }
+
+  /// The catch after the step (catch_hammer): the kinetic energy of the hammer if it is caught this
+  /// sample [J], else 0, which the balance books as dissipated.
+  [[nodiscard]] double catch_hammers() noexcept PM_NONBLOCKING {
+    double caught = 0.0;
+    catch_hammer(caught);
+    return caught;
+  }
+
+  /// The audited balance of the sample just stepped (process<true>): the error of E+ - E = ext_work -
+  /// dissipated - caught + parametric_work, relative to the step's scale max(E, E+, |ext_work| +
+  /// dissipated + caught, this and the last sample's gross work, 1e-30), into max_balance_error_; the
+  /// gross work carried to the next sample (prev_gross_). e0 is sample_energy<true>(), caught
+  /// catch_hammers()'s. Returns the relative error (the telemetry's balance_error).
+  double balance(double e0, double caught) noexcept PM_NONBLOCKING {
+    const double e1 = cluster_.energy();
+    const ClusterAudit& au = cluster_.last_audit();
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + au.parametric_work);
+    const double denom =
+        std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught),
+                  std::fmax(std::fmax(au.gross_work, prev_gross_), 1e-30));
+    prev_gross_ = au.gross_work;
+    const double rel = std::fabs(err) / denom;
+    max_balance_error_ = std::fmax(max_balance_error_, rel);
+    return rel;
+  }
+
+  /// The sample's work after its step and catch, in process()'s order: the output in double (the
+  /// board's velocity at the segment times output_gain; computed where out is not null or obs
+  /// observes) cast into out[k]; with Audit the balance (e0 and caught as balance() takes them) and
+  /// its error into tel's balance_error[k]; the telemetry's sample k (write_telemetry); then
+  /// obs->end_sample(k, Audit, {output}).
+  template <bool Audit, class Observer>
+  void end_sample(float* out, int k, const KeyTelemetry* tel, [[maybe_unused]] double e0,
+                  [[maybe_unused]] double caught, Observer* obs) noexcept PM_NONBLOCKING {
+    const double vb = board_.flow_end(0);
+    const bool observed = observing(obs);
+    double y = 0.0;
+    if (out != nullptr || observed) {
+      y = spec_.output_gain * vb;
+      if (out != nullptr) out[k] = static_cast<float>(y);
+    }
+    if constexpr (Audit) {
+      const double rel = balance(e0, caught);
+      if (tel != nullptr && tel->balance_error != nullptr) tel->balance_error[k] = rel;
+    }
+    if (tel != nullptr) write_telemetry(*tel, k, vb);
+    if (observed) obs->end_sample(k, Audit, std::span<const double>(&y, 1));
   }
 
   // The backcheck: once every contact is open by more than catch_distance and the
