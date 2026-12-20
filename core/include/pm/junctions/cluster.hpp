@@ -36,7 +36,10 @@
 //            the T3 matrix"; test_realtime.cpp's "T5 no allocation in bank, string and cluster
 //            processing"; test_cluster_plan.cpp's "a job gives the serial step's bits at every
 //            participant count and audit pattern" and "a bound cluster refuses a topology that uses a
-//            part twice; the serial step keeps accepting it"; property: test_fuzz.cpp's "T4
+//            part twice; the serial step keeps accepting it"; test_cluster_job.cpp's "the job path gives
+//            the serial step's bits on PlanScene, serial executors", "the job path gives the serial
+//            step's bits with sub-stepped keys, serial executors" and "the job path gives the serial
+//            step's bits with the test pool's threads"; property: test_fuzz.cpp's "T4
 //            stability fuzz, double with per-step balance and contact passivity"; static:
 //            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
 //            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
@@ -292,14 +295,20 @@
 // capacity sizes everything that needs at init(): the plan's records, the job protocol's words, each
 // participant's scratch and the input log (a cluster keeps no arena after init()). Every successful
 // prepare() builds the plan (a unit per host row, its strings as pieces in string order, a unit per
-// piece of the strings on no row, and each phase's preferred owners per participant cap) and the
-// protocol's words in that memory. bind_executor() binds one executor (off the audio thread), and
-// run_job<Audit>() runs up to one control period's samples on it (the audio thread). A bound cluster's
-// prepare(), init() and destructor, and its assembly's init() and destructor, quiesce the executor
-// first, so that no worker is inside a job function while the plan, the words or the memory change
-// (the assemblies' specs take the bound: StringKeySpec::max_participants, KeyChordSpec's); and a
-// bound cluster refuses a topology that uses one part twice, which two units would step at once (the
-// serial step of an unbound cluster keeps accepting it, unchanged).
+// piece of the strings on no row, a unit per host bank's free pass, and each phase's preferred owners
+// per participant cap) and the protocol's words in that memory. bind_executor() binds one executor
+// (off the audio thread), and run_job<Audit>() runs up to one control period's samples on it (the
+// audio thread). Each sample runs ADR-0003 4.3's schedule S1: the solver and every reduction across
+// rows stay serial on participant 0, between three phases of row units (the free terms, the applies,
+// the boundary advance), and the bound hooks run where an assembly's process() runs its per-sample
+// work around step() (cluster_job.hpp's table). The known efforts of a job's later samples are staged
+// with their sample (stage_bank_effort and the rest), and the job adds them at that sample through
+// the per-step calls. A job gives the bits of as many step() calls. A bound cluster's prepare(),
+// init() and destructor, and its assembly's init() and destructor, quiesce the executor first, so
+// that no worker is inside a job function while the plan, the words or the memory change (the
+// assemblies' specs take the bound: StringKeySpec::max_participants, KeyChordSpec's); and a bound
+// cluster refuses a topology that uses one part twice, which two units would step at once (the serial
+// step of an unbound cluster keeps accepting it, unchanged).
 //
 // Tests' seam (ADR-0003 7.3; the parallel step's check, P3). ClusterTestAccess, declared below and
 // defined by tests only (tests/cpp/t21/records.hpp), is a friend of Cluster (and of TwoAxisBridge,
@@ -1610,17 +1619,21 @@ class Cluster {
 
   /// One job: `samples` samples, as many calls of step<Audit>() with the bound hooks around each, run on
   /// the bound executor with at most `participants` participants; the caller is participant 0 and runs
-  /// the serial steps (the audio thread, inside the executor's block). Returns when the samples are
-  /// done. A job's samples are all audited or all plain: split a run where Audit changes.
+  /// the serial steps (the audio thread, inside the executor's block), the other participants claim
+  /// the row units (cluster_job.hpp's schedule). Before each sample's step the job adds that sample's
+  /// staged inputs (stage_bank_effort and the rest), as the per-step calls made before step() would;
+  /// the log is empty once the job has run. Returns when the samples are done. A job's samples are all
+  /// audited or all plain: split a run where Audit changes.
   ///
-  /// Refused, running nothing: invalid_argument on a sub-stepped group's fast cluster, for samples < 1
-  /// or more than are left before the next control tick (sample_time() a multiple of kControlPeriod:
-  /// a job never crosses one), and for participants outside 1 .. min(the bound, the executor's
-  /// maximum); not_ready when unbound, from inside one of its own jobs, and whatever the executor
-  /// refuses (a call outside a block). On an unprepared cluster each sample does what step() does
-  /// there (only the clock and, with Audit, a zeroed audit) with the hooks around it. Real-time safe
-  /// (PM_NONBLOCKING). Test: test_cluster_plan.cpp's "a job gives the serial step's bits at every
-  /// participant count and audit pattern".
+  /// Refused, running nothing and keeping the staged inputs: invalid_argument on a sub-stepped group's
+  /// fast cluster, for samples < 1 or more than are left before the next control tick (sample_time() a
+  /// multiple of kControlPeriod: a job never crosses one), for an input staged at a sample the job does
+  /// not reach (sample >= samples), and for participants outside 1 .. min(the bound, the executor's
+  /// maximum); not_ready when unbound, from inside one of its own jobs (a hook), and whatever the
+  /// executor refuses (a call outside a block). On an unprepared cluster each sample does what step()
+  /// does there (only the clock, the inputs into their rows and, with Audit, a zeroed audit) with the
+  /// hooks around it. Real-time safe (PM_NONBLOCKING). Tests: test_cluster_plan.cpp's "a job gives the
+  /// serial step's bits at every participant count and audit pattern"; test_cluster_job.cpp.
   template <bool Audit = false>
   Status run_job(int samples, int participants) noexcept PM_NONBLOCKING;
   /// The last job's fault: invalid_argument if its driver broke the plan's bounds (rt::JobPlan's
@@ -1646,6 +1659,53 @@ class Cluster {
   }
   /// The input log's capacity (Capacity::input_log, or its default): the known efforts one job may stage.
   [[nodiscard]] std::size_t input_log_capacity() const noexcept { return plan_.log_capacity(); }
+
+  // -- The job's inputs: known efforts staged for its samples -----------------------------------------------
+  // A job runs up to a control period's samples in one call, so the known efforts of its later samples cannot
+  // be added before each sample's step as the per-step calls (external_bank_effort, external_string_effort)
+  // are. They are staged here, each with the job's sample it acts in, into the input log (job_plan.hpp's
+  // JobInput; Capacity::input_log entries), and the job's driver adds each at its sample, before the sample's
+  // step, with the per-step call itself (ADR-0003 4.8): so the efforts sum as the per-step calls sum them, in
+  // the order they were staged, and a -0.0 or a NaN lands as it does today. The efforts on a sub-stepped
+  // group's fast cluster (a hammer's bank, a group string's interior port: the stability fuzz, test_fuzz.cpp,
+  // puts per-sample efforts there) are staged through its host, since the host steps the fast cluster inside
+  // its own step: the driver adds them to the fast cluster's rows before the groups begin, as a caller's
+  // per-step calls on the fast cluster land before the host's step(). Inputs are staged in sample order (a
+  // sample before the last staged one is refused), between jobs, on the audio thread; run_job consumes them.
+  // Per-step calls made before run_job still act at the job's first sample, before its staged inputs. step()
+  // reads and clears nothing of the log.
+  //
+  // Each staging call refuses, staging nothing: invalid_argument on a sub-stepped group's fast cluster
+  // (its host stages for it), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
+  // input's, and for an index out of range (a bank, its port below the bank's ports(); a string, its
+  // port below the string's interior ports; a group); not_ready from inside a job (a hook: the running
+  // job reads the log), and for a fast target, a group this cluster does not hold (from its prepare()
+  // until its init()); out_of_memory when the log is full (or carved empty: Capacity::max_participants
+  // 0). Real-time safe, O(1). Tests: test_cluster_job.cpp.
+
+  /// Stage known effort e [N at a point port] on bank `bank`'s port `port` for sample `sample` of the
+  /// next job: there it is added as external_bank_effort(bank, port, e) adds it (the section comment).
+  Status stage_bank_effort(int sample, int bank, int port, double e) noexcept PM_NONBLOCKING;
+  /// Stage known effort e on string `string`'s interior port `port` for sample `sample` of the next job:
+  /// there it is added as external_string_effort(string, port, e) adds it (the section comment).
+  Status stage_string_effort(int sample, int string, int port, double e) noexcept PM_NONBLOCKING;
+  /// Stage known effort e on bank `bank`'s port `port` of group `group`'s fast cluster (its own bank
+  /// index), for sample `sample` of the next job: added there as the fast cluster's
+  /// external_bank_effort adds it, so it acts in every sub-step of that host step.
+  Status stage_fast_bank_effort(int group, int sample, int bank, int port, double e) noexcept PM_NONBLOCKING;
+  /// Stage known effort e on string `string`'s interior port `port` of group `group`'s fast cluster (its
+  /// own string index), for sample `sample` of the next job: added there as the fast cluster's
+  /// external_string_effort adds it.
+  Status stage_fast_string_effort(int group, int sample, int string, int port,
+                                  double e) noexcept PM_NONBLOCKING;
+  /// Inputs staged for the next job.
+  [[nodiscard]] std::size_t staged_inputs() const noexcept { return plan_.inputs().size(); }
+  /// Withdraw every staged input. not_ready from inside a job (a hook), else ok.
+  Status drop_staged_inputs() noexcept PM_NONBLOCKING {
+    if (job_running_) return Status::not_ready;
+    plan_.clear_inputs();
+    return Status::ok;
+  }
 
   // =========================================================================================================
   // Audits and reporting: queries (any time; indices not checked)
@@ -4670,6 +4730,13 @@ class Cluster {
   JobDriveFn job_drive_[2] = {nullptr, nullptr};  ///< the driver per Audit (false, true), set by binding
   void* job_hooks_ = nullptr;                     ///< the bound hooks (bind_executor), or null
   bool job_audit_ = false;                        ///< the running job's Audit, read by its driver
+  /// run_job is inside the executor's run: a nested run_job or staging call (from a hook) is refused.
+  bool job_running_ = false;
+  /// The running sample's Newton-failure count before its first solve (X2), which A6's passes and its
+  /// commit read (step()'s failures0); written and read by the driver alone.
+  std::uint64_t job_failures0_ = 0;
+  /// The next staged input the running job adds (the driver's cursor into the input log).
+  std::size_t job_input_next_ = 0;
   /// The job protocol's plan, built in plan_'s block at every prepare() and bound to the executor
   /// (bind_executor). Declared last, so that it is destroyed first: its destructor quiesces the bound
   /// executor before anything else of the cluster goes.
@@ -4827,6 +4894,36 @@ class Cluster {
   /// A unit of phase K (rt::UnitFn): unit `unit` of the plan, on participant `participant`.
   template <JobPhase K>
   static void job_unit(void* ctx, std::uint32_t unit, int participant) noexcept PM_NONBLOCKING;
+  // The driver's serial stages and the units' work (cluster_job.hpp's table).
+  /// X0: the host updates at a tick, the clock, the sample's staged inputs; unprepared, a zeroed audit.
+  template <bool Audit>
+  void job_start(int sample) noexcept PM_NONBLOCKING;
+  /// X2 (the other banks' free passes, the start flows, the host elimination, the solve), A6's passes,
+  /// X3 (the host deltas, the effort rows cleared, the solver efforts scattered).
+  template <bool Audit>
+  void job_solve() noexcept PM_NONBLOCKING;
+  /// B4: every bank's apply, in bank order.
+  template <bool Audit>
+  void job_banks() noexcept PM_NONBLOCKING;
+  /// The audited folds (F3, B4's, F5), X6 (the end flows, the junctions, the contacts' tails, the
+  /// clears, the audit), A6's commit and X7 (the tick).
+  template <bool Audit>
+  void job_finish() noexcept PM_NONBLOCKING;
+  /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), or a host bank's free pass.
+  template <bool Audit>
+  void unit_free(int u) noexcept PM_NONBLOCKING;
+  /// R3's unit u: its strings' dashpot efforts, reactions and modal passes.
+  template <bool Audit>
+  void unit_apply(int u) noexcept PM_NONBLOCKING;
+  /// R5's unit u: its strings' boundaries advanced onto their hosts.
+  void unit_advance(int u) noexcept PM_NONBLOCKING;
+  /// The run slot of a run piece's strings alone (a sub-range of its run's segments).
+  [[nodiscard]] RunSlot piece_run(const PlanPiece& pc) const noexcept;
+  /// One staging call's common part, after the target's checks: the cluster's, the sample's (in.sample
+  /// set from it), the order's and the room's, then the input into the log.
+  Status stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING;
+  /// One staged input added to its row by the per-step call it names.
+  void replay_input(const JobInput& in) noexcept PM_NONBLOCKING;
 };
 
 }  // namespace pm
