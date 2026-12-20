@@ -219,6 +219,17 @@ target_link_libraries(test_cluster_plan PRIVATE pm_rt_probe)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# The cluster's job path (cluster_job.hpp: schedule S1's driver and row units, the staged inputs, the
+# hooks; the P3 plan, P3.3), Leg A's smoke test: twins in lockstep, compared by T21's records after
+# every job (so the t21 headers), through the serial executor and, in the tsan label (RUN_SERIAL,
+# under the watchdog), the test pool's threads; the input log's API; the hooks' places; the
+# unprepared cluster.
+pm_pools_test_executable(test_cluster_job test_cluster_job.cpp)
+target_include_directories(test_cluster_job PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cluster_job PRIVATE pm_rt_probe)
+catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 target_link_libraries(test_realtime PRIVATE pm_rt_probe)

@@ -9,6 +9,7 @@
 // - snapshot(): every state a step changes, as doubles, compared bit for bit.
 // - HookLog: hooks that log each call (which hook, the sample, Audit), checked against the samples
 //   a job ran.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -142,6 +143,12 @@ struct PlanScene {
   int bound_ = 1;                                ///< build()'s participant bound
   bool runs_ = true;                             ///< build()'s runs
   int extra_ = 0;                                ///< build()'s room for extra strings
+  /// The strings build() gives a dashpot (on their one interior port, c = kDashC) when asked: two of
+  /// run A (so its pieces take the dashpot path), one of run B, a per-bank string on a row and the
+  /// rowless per-bank one. None of them carries a contact (strings 0, 3 and 7 do: a dashpot's port is
+  /// no solver port).
+  static constexpr int kDashed[5] = {1, 4, 9, 8, 11};
+  static constexpr double kDashC = 0.4;  ///< their dashpots' c [kg/s]
 
   pm::Cluster<T>& cl() { return oc->cluster; }
 
@@ -160,8 +167,9 @@ struct PlanScene {
 
   /// Build the scene: the banks, the strings (layout strings carved in segment order), the cluster
   /// with participant bound `bound` and room for `extra_strings` more strings, prepared; runs off
-  /// with runs = false. The hammer flies at its three strings.
-  void build(int bound, bool runs = true, int extra_strings = 0) {
+  /// with runs = false; with dashpots, the kDashed strings' dashpots engaged. The hammer flies at its
+  /// three strings.
+  void build(int bound, bool runs = true, int extra_strings = 0, bool dashpots = false) {
     bound_ = bound;
     runs_ = runs;
     extra_ = extra_strings;
@@ -203,6 +211,12 @@ struct PlanScene {
       }
       const double pos[1] = {0.11 + 0.013 * static_cast<double>(i)};
       REQUIRE(pm::configure_cb_string(s, ph, pos) == pm::Status::ok);
+      if (dashpots &&
+          std::find(std::begin(kDashed), std::end(kDashed), static_cast<int>(i)) != std::end(kDashed)) {
+        REQUIRE(s.set_dashpot_port(0) == pm::Status::ok);  // then prepare(), then c (CBString's order)
+        REQUIRE(s.prepare() == pm::Status::ok);
+        REQUIRE(s.set_dashpot(kDashC) == pm::Status::ok);
+      }
     }
     oc = std::make_unique<pmtest::OwnedCluster<T>>(capacity(bound, extra_strings), fs);
     add_parts();

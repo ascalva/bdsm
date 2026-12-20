@@ -1,0 +1,906 @@
+// The cluster's job path (core/include/pm/junctions/cluster_job.hpp: schedule S1's driver and row
+// units, the inputs staged for a job's samples, the hooks; ADR-0003 2.1, 4.3, 4.8, 5.2; the P3 plan,
+// P3.3), Leg A's smoke test at a few participant counts. The full matrix (every T21 scene at P = 1-8,
+// both precisions, flush-to-zero, every segmentation) is the check's, tests/cpp/t21; this file shows
+// the job path's identity on two scenes built to reach every piece and stage, and its API.
+// - Identity (Level 0: bit for bit, signed zeros included). Twins in lockstep: a reference stepped
+//   serially (step<Audit>(), each sample's known efforts through the per-step calls before its step)
+//   and a candidate in jobs (run_job<Audit>, the same efforts staged in its input log), jobs of random
+//   length (never across a tick or an event), cap and Audit. After every job both are recorded with
+//   T21's records (tests/cpp/t21/records.hpp: every bank's modes and flows, every string, the
+//   per-sample vectors R0H_, rhs_h_, delta0_, delta_, ge_, phi_, f_start_, f_end_, e_S_, the
+//   junctions', the contacts', the groups' snapshots, the audit) and compared on bit patterns; a job
+//   of one sample compares that sample. Scenes:
+//   - PlanScene (cluster_job_fixture.hpp): two hosts whose rows hold run pieces of one and of two
+//     strings, per-bank strings and rows with a junction's port alone, strings on no row, a hammer in
+//     contact with three strings, a rigid and a spring-damper junction; with dashpots on five strings
+//     (two runs take the dashpot path), switched at control ticks through the commit hook inside the
+//     jobs, and the hammer struck again; efforts on every bank and string row.
+//   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin,
+//     passes and commit on the driver), struck and struck again, efforts on its rows and on the
+//     sub-stepped keys' fast clusters (staged through the host).
+//   Executors: the serial executor with SerialSync and with SpinWait, one of 8 whose workers never
+//   come (participant 0 claims every unit, in each cap's preferred order), and, in the tsan label, the
+//   test pool's threads at P = 2 .. 8 (4 under ThreadSanitizer, as test_pool.hpp's max_spin_p says)
+//   with the hooked spin policy and every seeded control (late, absent and delayed workers, a perturbed
+//   claim order, the straggler).
+// - The input log (the API tier): each refusal as documented, staging nothing; a job refused for an
+//   input beyond its samples, the log kept; several efforts on one row in one sample, -0.0 and NaN
+//   land as the per-step calls land them.
+// - The hooks' places: at_sample_begin before the sample's host update and clock (the energy and the
+//   clock the reference shows before step()), after_tail and at_sample_end after the commit and the
+//   tick (those after step()), at every sample; calls from a hook into run_job or the log refused.
+// - The unprepared cluster: a host update that fails at a tick inside a job leaves the cluster
+//   unprepared, and the job then does at each sample what step() does (the clock, the inputs into
+//   their rows, a zeroed audit) with the hooks around it, as its serial twin; prepared again, the
+//   twins go on alike.
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <random>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_template_test_macros.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/key_chord.hpp"
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/config.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/junctions/job_plan.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/job.hpp"
+#include "pm/rt/sync.hpp"
+
+#include "cluster_job_fixture.hpp"
+#include "job_fixture.hpp"
+#include "t21/records.hpp"
+#include "test_pool.hpp"
+#include "watchdog.hpp"
+
+namespace {
+
+using pm::ClusterTestAccess;
+using pm::rt::SerialExecutor;
+using pm::rt::SerialSync;
+using pm::rt::SpinWait;
+using pmtest::job::LoneExecutor;
+using pmtest::plan::PlanScene;
+
+// ---------------------------------------------------------------------------------------------------
+// Jobs, efforts and records
+// ---------------------------------------------------------------------------------------------------
+
+/// One job of n samples on executor ex, in a block of its own (cap participants).
+template <class T>
+pm::Status one_job(pm::rt::Executor& ex, pm::Cluster<T>& c, int n, int cap, bool audit) {
+  static std::uint64_t block = 0;
+  REQUIRE(ex.begin_block(++block, cap <= ex.max_participants() ? cap : 1) == pm::Status::ok);
+  const pm::Status st = audit ? c.template run_job<true>(n, cap) : c.template run_job<false>(n, cap);
+  ex.end_block();
+  return st;
+}
+
+/// Samples left before the cluster's next control tick.
+template <class T>
+int left_in_tick(const pm::Cluster<T>& c) {
+  const auto t = static_cast<std::uint64_t>(c.sample_time());
+  return pm::kControlPeriod - static_cast<int>(t % pm::kControlPeriod);
+}
+
+/// A known effort of one sample: on a row of the host (a bank's port, a string's interior port) or of
+/// a sub-stepped group's fast cluster (group >= 0), value [N].
+struct Effort {
+  std::int64_t sample = 0;
+  pm::JobInputTarget target = pm::JobInputTarget::bank;
+  int group = -1;
+  int index = 0;
+  int port = 0;
+  double value = 0.0;
+};
+
+/// The rows an effort may land on: the cluster's banks' ports and its strings' interior ports (the
+/// host's), and per group its fast cluster's (cluster_of(g)).
+struct Rows {
+  std::vector<int> bank_ports;                                       ///< per bank, its ports
+  std::vector<int> string_ports;                                     ///< per string, its interior ports
+  std::vector<std::vector<int>> fast_bank_ports, fast_string_ports;  ///< per group
+};
+
+template <class T>
+void rows_of(const pm::Cluster<T>& c, std::vector<int>& banks, std::vector<int>& strings) {
+  banks.clear();
+  strings.clear();
+  for (int b = 0; b < ClusterTestAccess::banks(c); ++b)
+    banks.push_back(ClusterTestAccess::bank(c, b)->ports());
+  for (int s = 0; s < ClusterTestAccess::strings(c); ++s)
+    strings.push_back(ClusterTestAccess::string(c, s)->interior_ports());
+}
+
+/// The reference's per-step call for effort e, before the step of its sample.
+template <class T, class Fast>
+void apply_effort(pm::Cluster<T>& host, Fast&& fast, const Effort& e) {
+  switch (e.target) {
+    case pm::JobInputTarget::bank:
+      host.external_bank_effort(e.index, e.port, e.value);
+      break;
+    case pm::JobInputTarget::string:
+      host.external_string_effort(e.index, e.port, e.value);
+      break;
+    case pm::JobInputTarget::fast_bank:
+      fast(e.group).external_bank_effort(e.index, e.port, e.value);
+      break;
+    case pm::JobInputTarget::fast_string:
+      fast(e.group).external_string_effort(e.index, e.port, e.value);
+      break;
+  }
+}
+
+/// The candidate's staging of effort e for the job's sample `offset`.
+template <class T>
+pm::Status stage_effort(pm::Cluster<T>& host, const Effort& e, int offset) {
+  switch (e.target) {
+    case pm::JobInputTarget::bank:
+      return host.stage_bank_effort(offset, e.index, e.port, e.value);
+    case pm::JobInputTarget::string:
+      return host.stage_string_effort(offset, e.index, e.port, e.value);
+    case pm::JobInputTarget::fast_bank:
+      return host.stage_fast_bank_effort(e.group, offset, e.index, e.port, e.value);
+    case pm::JobInputTarget::fast_string:
+      return host.stage_fast_string_effort(e.group, offset, e.index, e.port, e.value);
+  }
+  return pm::Status::invalid_argument;
+}
+
+/// The efforts of sample k: none mostly; else one to three on random rows, a second effort on the same
+/// row now and then (their order is the sum's), values in +-0.05 N with -0.0 among them.
+inline void draw_efforts(std::mt19937_64& rng, std::int64_t k, double rate, const Rows& r,
+                         std::vector<Effort>& out) {
+  const auto below = [&rng](std::size_t n) {
+    return n == 0 ? std::size_t{0} : static_cast<std::size_t>(rng() % n);
+  };
+  if (static_cast<double>(rng() >> 11U) * 0x1.0p-53 >= rate) return;
+  const int n = 1 + static_cast<int>(rng() % 3U);
+  for (int i = 0; i < n; ++i) {
+    Effort e;
+    e.sample = k;
+    const std::size_t groups = r.fast_bank_ports.size();
+    const int kind = static_cast<int>(rng() % (groups > 0 ? 4U : 2U));
+    e.target = static_cast<pm::JobInputTarget>(kind);
+    const std::vector<int>* ports = nullptr;
+    if (kind >= 2) {
+      e.group = static_cast<int>(below(groups));
+      ports = kind == 2 ? &r.fast_bank_ports[static_cast<std::size_t>(e.group)]
+                        : &r.fast_string_ports[static_cast<std::size_t>(e.group)];
+    } else {
+      ports = kind == 0 ? &r.bank_ports : &r.string_ports;
+    }
+    if (ports->empty()) continue;
+    e.index = static_cast<int>(below(ports->size()));
+    const int np = (*ports)[static_cast<std::size_t>(e.index)];
+    if (np < 1) continue;
+    e.port = static_cast<int>(below(static_cast<std::size_t>(np)));
+    const int v = static_cast<int>(rng() % 21U);
+    e.value = v == 0 ? -0.0 : 0.005 * static_cast<double>(v - 10);
+    out.push_back(e);
+    if ((rng() & 7U) == 0) {  // the same row again: the per-step calls' sum order
+      e.value = 0.0031 * static_cast<double>(static_cast<int>(rng() % 9U) - 4);
+      out.push_back(e);
+    }
+  }
+}
+
+/// Records of a and b (T21's records: every state and per-sample vector) as of sample k, compared on
+/// bit patterns; an empty string when equal, else the first difference named in full.
+template <class T>
+std::string compare_records(const pm::t21::Recorder<T>& ra, const pm::t21::Recorder<T>& rb, std::int64_t k,
+                            bool audit) {
+  std::vector<std::uint64_t> sa(ra.slot_words(), 0);
+  std::vector<std::uint64_t> sb(rb.slot_words(), 0);
+  ra.fill_begin(sa, k, audit);
+  ra.fill_end(sa, k, audit);
+  rb.fill_begin(sb, k, audit);
+  rb.fill_end(sb, k, audit);
+  pm::t21::Comparison c;
+  pm::t21::compare_slot(ra, sa, sb, c);
+  if (c.structure_errors > 0) return std::string("records that do not line up: ") + c.structure;
+  if (c.differing_words > 0) return pm::t21::describe(c.first);
+  return {};
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The scenes
+// ---------------------------------------------------------------------------------------------------
+
+/// PlanScene's commit hook (Cluster::set_string_commit_hook): per string, 0 nothing, 1 its dashpot
+/// switched (engaged at PlanScene::kDashC, or lifted to c = 0), 2 a boundary that fails the commit
+/// (M_bb far below Y_bb / T: Z < 0, test_host_updates_review.cpp's failing hook). commits counts.
+template <class T>
+struct PlanHook {
+  PlanScene<T>* scene = nullptr;
+  int mode[16] = {};
+  int commits = 0;
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<PlanHook*>(ctx);
+    pm::CBString<T>& st = *self->scene->strings.data()[static_cast<std::size_t>(s)];
+    const int md = s >= 0 && s < 16 ? self->mode[s] : 0;
+    if (md == 1) {
+      (void)st.set_dashpot(st.dashpot_engaged() ? 0.0 : PlanScene<T>::kDashC);
+    } else if (md == 2) {
+      st.set_boundary(1e-9 * st.boundary_mass(), st.boundary_stiffness());
+    }
+    (void)st.prepare();
+    ++self->commits;
+  }
+};
+
+/// A twin of the PlanScene lockstep: the scene, its hook, its records' parts.
+template <class T>
+struct PlanTwin {
+  PlanScene<T> sc;
+  PlanHook<T> hook;
+  pm::t21::Parts<T> parts;
+  void build(int bound, bool dashpots) {
+    sc.build(bound, true, 0, dashpots);
+    hook.scene = &sc;
+    for (const int s : PlanScene<T>::kDashed) hook.mode[s] = 1;
+    sc.cl().set_string_commit_hook(&PlanHook<T>::commit, &hook);
+    parts.clusters = {&sc.cl()};
+    for (const auto& b : sc.banks) parts.banks.push_back(&b->bank);
+    for (const auto& s : sc.strings) parts.strings.push_back(s.get());
+  }
+  pm::Cluster<T>& cl() { return sc.cl(); }
+  pm::Cluster<T>& fast(int) { return sc.cl(); }  // no groups
+  /// The between-job events of sample k: the hammer struck again; a dashpot switched or a string's
+  /// impedance moved, committed at the next tick (inside a job).
+  void events(std::int64_t k) {
+    if (k == 1100 || k == 2300) sc.strike(k == 1100 ? 3.5 : 1.8);
+    if (k % 300 == 7)
+      REQUIRE(cl().stage_string_update(PlanScene<T>::kDashed[(k / 300) % 5]) == pm::Status::ok);
+    if (k % 410 == 5) {
+      const int s = static_cast<int>((k / 410) % 13);
+      if (s != 1 && s != 4 && s != 8 && s != 9 && s != 11)
+        REQUIRE(cl().set_string_impedance(s, sc.strings[static_cast<std::size_t>(s)]->Z() * 1.003) ==
+                pm::Status::ok);
+    }
+  }
+  [[nodiscard]] static bool event_at(std::int64_t k) {
+    return k == 1100 || k == 2300 || k % 300 == 7 || k % 410 == 5;
+  }
+};
+
+/// A twin of the chord lockstep: a KeyChord of three keys on the board stand-in's bridge, MIDI 84 at
+/// the host rate, 96 sub-stepped at K = 3 and 103 at K = 2 (two unison strings each), its cluster
+/// stepped alone (no catch, no output: the hammers fly on after their rebound).
+template <class T>
+struct ChordTwin {
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::KeyChord<T>> chord;
+  std::vector<int> group_key;  ///< the key of each sub-stepped group, in group order
+  pm::t21::Parts<T> parts;
+  void build(int bound) {
+    pm::KeyChordSpec cs;
+    cs.keys = 3;
+    const int notes[3] = {84, 96, 103};
+    const int ks[3] = {0, 3, 2};
+    for (int k = 0; k < 3; ++k) {
+      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k].unison = 2;
+      cs.key[k].substeps = ks[k];
+      if (ks[k] > 0) group_key.push_back(k);
+    }
+    cs.max_participants = bound;
+    arena = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
+    chord = std::make_unique<pm::KeyChord<T>>();
+    REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
+    parts.chords = {chord.get()};
+  }
+  pm::Cluster<T>& cl() { return chord->cluster(); }
+  pm::Cluster<T>& fast(int g) { return chord->contact_cluster(group_key[static_cast<std::size_t>(g)]); }
+  void events(std::int64_t k) {
+    if (k == 0)
+      for (int key = 0; key < 3; ++key) REQUIRE(chord->strike_velocity(key, 90.0 + 10.0 * key));
+    if (k == 1500) REQUIRE(chord->strike_velocity(1, 70.0));
+    if (k == 1530) REQUIRE(chord->strike_velocity(2, 120.0));
+  }
+  [[nodiscard]] static bool event_at(std::int64_t k) { return k == 0 || k == 1500 || k == 1530; }
+};
+
+/// What one lockstep run covered.
+struct Covered {
+  int jobs = 0;
+  int audited = 0;
+  int efforts = 0;
+  int max_cap = 0;
+  int one_sample_jobs = 0;
+};
+
+/// Twins in lockstep (the file comment) for `samples` samples: a stepped serially, b in jobs on ex
+/// (bound by the caller) with caps 1 .. max_cap; the efforts at `rate` per sample; every job compared
+/// by records. `tick` feeds a watchdog.
+template <class T, class Twin, class Tick>
+Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
+                 std::uint64_t seed, double rate, Tick&& tick) {
+  std::mt19937_64 rng(seed);
+  Rows rows;
+  rows_of(a.cl(), rows.bank_ports, rows.string_ports);
+  for (int g = 0; g < a.cl().substep_groups(); ++g) {
+    std::vector<int> fb, fs;
+    rows_of(a.fast(g), fb, fs);
+    rows.fast_bank_ports.push_back(fb);
+    rows.fast_string_ports.push_back(fs);
+  }
+  const pm::t21::Recorder<T> ra(a.parts);
+  const pm::t21::Recorder<T> rb(b.parts);
+  REQUIRE(ra.same_layouts(rb));
+  Covered cov;
+  std::vector<Effort> efforts;
+  std::int64_t k = 0;
+  while (k < samples) {
+    tick();
+    REQUIRE(a.cl().sample_time() == b.cl().sample_time());
+    a.events(k);
+    b.events(k);
+    int n = std::min<int>(left_in_tick(b.cl()), static_cast<int>(samples - k));
+    for (int i = 1; i < n; ++i)
+      if (Twin::event_at(k + i)) {
+        n = i;
+        break;
+      }
+    n = 1 + static_cast<int>(rng() % static_cast<unsigned>(n));
+    const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_cap));
+    const bool audit = (rng() & 1U) != 0;
+    efforts.clear();
+    for (int i = 0; i < n; ++i) draw_efforts(rng, k + i, rate, rows, efforts);
+    // a: serially, each sample's efforts through the per-step calls before its step.
+    std::size_t e = 0;
+    for (int i = 0; i < n; ++i) {
+      for (; e < efforts.size() && efforts[e].sample == k + i; ++e)
+        apply_effort<T>(a.cl(), [&a](int g) -> pm::Cluster<T>& { return a.fast(g); }, efforts[e]);
+      if (audit)
+        a.cl().template step<true>();
+      else
+        a.cl().template step<false>();
+    }
+    // b: the same efforts staged with their offsets, then one job.
+    for (const Effort& x : efforts)
+      REQUIRE(stage_effort(b.cl(), x, static_cast<int>(x.sample - k)) == pm::Status::ok);
+    REQUIRE(b.cl().staged_inputs() == efforts.size());
+    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == pm::Status::ok);
+    REQUIRE(b.cl().last_job_fault() == pm::Status::ok);
+    REQUIRE(b.cl().staged_inputs() == 0);
+    const std::string diff = compare_records(ra, rb, k + n - 1, audit);
+    INFO("job at sample " << k << ", " << n << " samples, cap " << cap << ", audit " << audit << ", "
+                          << efforts.size() << " efforts; " << diff);
+    REQUIRE(diff.empty());
+    ++cov.jobs;
+    cov.audited += audit ? 1 : 0;
+    cov.efforts += static_cast<int>(efforts.size());
+    cov.max_cap = std::max(cov.max_cap, cap);
+    cov.one_sample_jobs += n == 1 ? 1 : 0;
+    k += n;
+  }
+  return cov;
+}
+
+/// Binds c to executor ex: SerialSync on the serial executor when sync, else the executor's policy.
+template <class T, class Wait>
+void bind(pm::Cluster<T>& c, pm::rt::Executor& ex) {
+  REQUIRE(c.template bind_executor<Wait>(ex) == pm::Status::ok);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------
+// Identity: the job path against the serial step
+// ---------------------------------------------------------------------------------------------------
+
+// Claim: a job's samples are the serial step's, bit for bit, every state and per-sample vector the
+// records show, after every job: on PlanScene (run sub-ranges, per-bank and rowless strings, two
+// hosts' rows and bank units, the contact solve, junctions), with and without dashpots (switched at
+// ticks inside the jobs by the commit hook, so a run's dashpot path changes between samples), with
+// strings' impedances moved at ticks, the hammer struck again, efforts on every kind of row staged
+// for random samples of each job (two on one row now and then, -0.0 among them); through the serial
+// executor with SerialSync and with SpinWait (P = 1) and one of 8 whose workers never come (caps
+// 1-8: participant 0 runs every unit, in each cap's preferred order). Method: lockstep(), 3,000
+// samples a run, in float and double. Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, serial executors",
+                   "[cluster][job]", float, double) {
+  for (const bool dashpots : {false, true})
+    for (int mode = 0; mode < 3; ++mode) {
+      INFO("dashpots " << dashpots << ", mode " << mode);
+      SerialExecutor serial;
+      LoneExecutor lone(8);
+      PlanTwin<TestType> a;
+      PlanTwin<TestType> b;
+      a.build(8, dashpots);
+      b.build(8, dashpots);
+      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      if (mode == 0)
+        bind<TestType, SerialSync>(b.cl(), serial);
+      else
+        bind<TestType, SpinWait>(b.cl(), ex);
+      const Covered cov =
+          lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, 3000,
+                             41U + static_cast<unsigned>(mode) + (dashpots ? 7U : 0U), 0.08, [] {});
+      CHECK(cov.jobs > 100);
+      CHECK(cov.audited > 20);
+      CHECK(cov.efforts > 100);
+      CHECK(cov.one_sample_jobs > 0);
+      CHECK(a.hook.commits > 0);
+      CHECK(a.hook.commits == b.hook.commits);
+      if (mode == 2) CHECK(cov.max_cap == 8);
+    }
+}
+
+// Claim: the same with sub-stepped groups (A6: each group's begin, its runs and the host solves of
+// the passes, and its commit on the driver, between the row phases): a KeyChord's cluster with a
+// host-rate key and two sub-stepped ones (K = 3 and 2), every key struck and two struck again while
+// the others ring, efforts on the host's rows (the board, the hammers, the strings, the sub-stepped
+// strings' host rows) and on the groups' fast clusters (a sub-stepped hammer's bank, its strings'
+// interior ports: staged through the host, added before the groups begin). Method: lockstep() over
+// 2,400 samples through the serial executor (SerialSync, SpinWait) and one of 8 whose workers never
+// come, float and double.
+TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped keys, serial executors",
+                   "[cluster][job]", float, double) {
+  for (int mode = 0; mode < 3; ++mode) {
+    INFO("mode " << mode);
+    SerialExecutor serial;
+    LoneExecutor lone(8);
+    ChordTwin<TestType> a;
+    ChordTwin<TestType> b;
+    a.build(8);
+    b.build(8);
+    REQUIRE(a.cl().substep_groups() == 2);
+    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    if (mode == 0)
+      bind<TestType, SerialSync>(b.cl(), serial);
+    else
+      bind<TestType, SpinWait>(b.cl(), ex);
+    const Covered cov =
+        lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, 2400, 71U + static_cast<unsigned>(mode), 0.1, [] {});
+    CHECK(cov.jobs > 80);
+    CHECK(cov.efforts > 100);
+  }
+}
+
+// Claim: with the test pool's threads (participants 1 .. P - 1 claiming units beside the caller), the hooked
+// spin policy and every seeded control on (workers late, absent, delayed inside units and before claims, a
+// perturbed claim order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which
+// the workers take from it (rt/job.hpp's rule R9), the job path still gives the serial step's bits on both
+// scenes, at P = 2 .. pmtest::pool::max_spin_p() (8, or 4 under ThreadSanitizer unless PM_P3_MAX_P says more;
+// never above the cores) with a random cap per job; and the workers ran units. No race (ThreadSanitizer, in
+// the tsan label), no hang (the watchdog). Method: lockstep() as above, 1,200 samples per scene and P, float
+// and double.
+TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool's threads",
+                   "[cluster][job][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int max_p = pmtest::pool::max_spin_p();  // 4 under TSan, PM_P3_MAX_P = 8 under ci_local.sh tsan
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  for (int P = 2; P <= max_p; ++P) {
+    INFO("P " << P);
+    typename Pool::Options o;
+    o.workers = P - 1;
+    o.controls = pmtest::pool::all_controls(500U + static_cast<std::uint64_t>(P));
+    Pool pool(o);  // before the twins: the clusters quiesce it as they go
+    pmtest::Watchdog wd("the job path with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
+    if (P % 2 == 1) ftz.emplace();
+    {
+      PlanTwin<TestType> a;
+      PlanTwin<TestType> b;
+      a.build(8, true);
+      b.build(8, true);
+      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+      (void)lockstep<TestType>(a, b, pool, P, 1200, 300U + static_cast<unsigned>(P), 0.08,
+                               [&wd] { wd.tick(); });
+    }
+    {
+      ChordTwin<TestType> a;
+      ChordTwin<TestType> b;
+      a.build(8);
+      b.build(8);
+      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+      (void)lockstep<TestType>(a, b, pool, P, 1200, 400U + static_cast<unsigned>(P), 0.1,
+                               [&wd] { wd.tick(); });
+    }
+    pool.quiesce();
+    std::uint64_t units = 0;
+    for (int w = 1; w < P; ++w) units += pool.counts(w).units.load(std::memory_order_relaxed);
+    WARN("job path with threads, P " << P << ": worker units " << units);
+    CHECK(units > 0);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The input log
+// ---------------------------------------------------------------------------------------------------
+
+// Claim: each staging call refuses as Cluster documents, staging nothing: invalid_argument for a
+// sample outside 0-31 (an int that would wrap into one included) or before the last staged one, an
+// index out of range (bank, its port, string, its interior port, group), and on a group's fast
+// cluster; not_ready for a fast target on a group the cluster does not hold; out_of_memory when the
+// log is full (Capacity::input_log) or carved empty (a participant bound of 0). A job refuses an input
+// staged beyond its samples (invalid_argument, running nothing and keeping the log); drop_staged_inputs
+// empties it. Method: the calls in turn on PlanScene's cluster with a log of 6 entries, on a cluster
+// of bound 0, and on a KeyChord's (its groups, its fast cluster).
+TEMPLATE_TEST_CASE("the input log refuses as documented, staging nothing", "[cluster][job][inputs]", float,
+                   double) {
+  using Cl = pm::Cluster<TestType>;
+  // The executor before the scene: the scene's cluster quiesces it as it goes (the asan build caught
+  // the reverse order: the cluster's destructor read the executor gone before it).
+  SerialExecutor serial;
+  PlanScene<TestType> sc;
+  sc.build(2);
+  Cl& c = sc.cl();
+  CHECK(c.input_log_capacity() > 0);
+  CHECK(c.staged_inputs() == 0);
+  CHECK(c.stage_bank_effort(-1, 0, 0, 1.0) == pm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(32, 0, 0, 1.0) == pm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(256 + 3, 0, 0, 1.0) == pm::Status::invalid_argument);  // no wrap into 3
+  CHECK(c.stage_bank_effort(0, -1, 0, 1.0) == pm::Status::invalid_argument);
+  CHECK(c.stage_bank_effort(0, 4, 0, 1.0) == pm::Status::invalid_argument);     // 4 banks
+  CHECK(c.stage_bank_effort(0, 0, 6, 1.0) == pm::Status::invalid_argument);     // the board's 6 ports
+  CHECK(c.stage_bank_effort(0, 1, 2, 1.0) == pm::Status::invalid_argument);     // the bar's 2
+  CHECK(c.stage_string_effort(0, 13, 0, 1.0) == pm::Status::invalid_argument);  // 13 strings
+  CHECK(c.stage_string_effort(0, 0, 1, 1.0) == pm::Status::invalid_argument);   // one interior port
+  CHECK(c.stage_string_effort(0, -1, 0, 1.0) == pm::Status::invalid_argument);
+  CHECK(c.stage_fast_bank_effort(0, 0, 0, 0, 1.0) == pm::Status::invalid_argument);  // no group
+  CHECK(c.stage_fast_string_effort(-1, 0, 0, 0, 1.0) == pm::Status::invalid_argument);
+  CHECK(c.staged_inputs() == 0);
+  // In sample order: a later sample, the same again, then an earlier one refused.
+  REQUIRE(c.stage_bank_effort(5, 0, 1, 0.1) == pm::Status::ok);
+  REQUIRE(c.stage_string_effort(5, 2, 0, 0.2) == pm::Status::ok);
+  CHECK(c.stage_bank_effort(4, 0, 1, 0.1) == pm::Status::invalid_argument);
+  CHECK(c.staged_inputs() == 2);
+  // A job too short for the inputs: refused, nothing run, the log kept.
+  REQUIRE(c.template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  const std::int64_t t0 = c.sample_time();
+  const int n = left_in_tick(c);
+  if (n > 5) {
+    REQUIRE(serial.begin_block(1, 1) == pm::Status::ok);
+    CHECK(c.template run_job<false>(5, 1) == pm::Status::invalid_argument);
+    CHECK(c.sample_time() == t0);
+    CHECK(c.staged_inputs() == 2);
+    CHECK(c.template run_job<false>(6, 1) == pm::Status::ok);
+    serial.end_block();
+    CHECK(c.staged_inputs() == 0);
+  }
+  // drop_staged_inputs empties the log.
+  REQUIRE(c.stage_bank_effort(0, 0, 0, 0.1) == pm::Status::ok);
+  CHECK(c.drop_staged_inputs() == pm::Status::ok);
+  CHECK(c.staged_inputs() == 0);
+  // A full log: Capacity::input_log entries, then out_of_memory, nothing staged.
+  {
+    pmtest::OwnedBank<TestType> bank(4, 2, 48000.0);
+    pmtest::plan::fill_bank(bank.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
+    typename Cl::Capacity cap{
+        .banks = 1, .strings = 0, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 0};
+    cap.input_log = 6;
+    pmtest::OwnedCluster<TestType> oc(cap, 48000.0);
+    REQUIRE(oc.cluster.add_bank(&bank.bank) == 0);
+    REQUIRE(oc.cluster.prepare() == pm::Status::ok);
+    CHECK(oc.cluster.input_log_capacity() == 6);
+    for (int i = 0; i < 6; ++i) REQUIRE(oc.cluster.stage_bank_effort(i, 0, i % 2, 0.01) == pm::Status::ok);
+    CHECK(oc.cluster.stage_bank_effort(6, 0, 0, 0.01) == pm::Status::out_of_memory);
+    CHECK(oc.cluster.staged_inputs() == 6);
+    // A participant bound of 0 carves no log.
+    typename Cl::Capacity none = cap;
+    none.max_participants = 0;
+    pmtest::OwnedCluster<TestType> z(none, 48000.0);
+    REQUIRE(z.cluster.add_bank(&bank.bank) == 0);
+    CHECK(z.cluster.input_log_capacity() == 0);
+    CHECK(z.cluster.stage_bank_effort(0, 0, 0, 0.01) == pm::Status::out_of_memory);
+    CHECK(z.cluster.staged_inputs() == 0);
+  }
+  // A KeyChord: its groups' fast clusters through the host; the fast cluster itself refuses.
+  ChordTwin<TestType> ch;
+  ch.build(2);
+  Cl& host = ch.cl();
+  CHECK(host.stage_fast_bank_effort(0, 0, 0, 0, 0.1) == pm::Status::ok);
+  CHECK(host.stage_fast_bank_effort(1, 0, 0, 0, 0.1) == pm::Status::ok);
+  CHECK(host.stage_fast_bank_effort(2, 0, 0, 0, 0.1) == pm::Status::invalid_argument);  // two groups
+  CHECK(host.stage_fast_bank_effort(0, 0, 1, 0, 0.1) == pm::Status::invalid_argument);  // one fast bank
+  CHECK(host.stage_fast_bank_effort(0, 0, 0, 1, 0.1) == pm::Status::invalid_argument);  // one port
+  CHECK(host.stage_fast_string_effort(0, 0, 3, 1, 0.1) == pm::Status::ok);              // 4 strings, 2 ports
+  CHECK(host.stage_fast_string_effort(0, 0, 4, 0, 0.1) == pm::Status::invalid_argument);
+  CHECK(host.stage_fast_string_effort(0, 0, 0, 2, 0.1) == pm::Status::invalid_argument);
+  CHECK(host.staged_inputs() == 3);
+  CHECK(ch.fast(0).stage_bank_effort(0, 0, 0, 0.1) == pm::Status::invalid_argument);  // a held fast cluster
+  CHECK(ch.fast(0).staged_inputs() == 0);
+}
+
+// Claim: staged inputs land as the per-step calls land them, exactly: a NaN effort (and the NaNs it
+// spreads), -0.0, and several efforts on one row in one sample summed in the order staged; on an
+// unprepared cluster too, where the rows accumulate until a step runs. Method: twins, one fed by the
+// per-step calls before each step, the other by the log in jobs of 8 samples; every job compared by
+// records, bit patterns (a NaN of the same bits equals itself).
+TEMPLATE_TEST_CASE("staged inputs land as the per-step calls: NaN, -0.0, order within a sample",
+                   "[cluster][job][inputs]", float, double) {
+  SerialExecutor serial;
+  PlanTwin<TestType> a;
+  PlanTwin<TestType> b;
+  a.build(2, false);
+  b.build(2, false);
+  bind<TestType, SerialSync>(b.cl(), serial);
+  const pm::t21::Recorder<TestType> ra(a.parts);
+  const pm::t21::Recorder<TestType> rb(b.parts);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  // Per job: (offset, bank or string, index, port, value), in staging order.
+  struct In {
+    int offset;
+    bool bank;
+    int index;
+    int port;
+    double value;
+  };
+  const std::vector<std::vector<In>> jobs = {
+      {{0, true, 0, 2, 0.3}, {0, true, 0, 2, -0.3}, {0, true, 0, 2, 1e-17}, {3, false, 5, 0, -0.0}},
+      {{1, false, 1, 0, 0.25}, {1, false, 1, 0, 1e-18}, {1, false, 1, 0, -0.25}, {7, true, 1, 1, 0.01}},
+      {{2, true, 3, 0, -0.0}, {2, true, 3, 0, -0.0}, {4, false, 9, 0, 0.125}},
+      {{6, false, 11, 0, nan}},  // a NaN on the rowless per-bank string: it spreads into its own state
+      {{0, true, 2, 0, 0.5}},
+  };
+  for (std::size_t j = 0; j < jobs.size(); ++j) {
+    INFO("job " << j);
+    const int n = std::min(8, left_in_tick(b.cl()));
+    for (const In& x : jobs[j]) {
+      if (x.offset >= n) continue;
+      REQUIRE((x.bank ? b.cl().stage_bank_effort(x.offset, x.index, x.port, x.value)
+                      : b.cl().stage_string_effort(x.offset, x.index, x.port, x.value)) == pm::Status::ok);
+    }
+    for (int i = 0; i < n; ++i) {
+      for (const In& x : jobs[j])
+        if (x.offset == i) {
+          if (x.bank)
+            a.cl().external_bank_effort(x.index, x.port, x.value);
+          else
+            a.cl().external_string_effort(x.index, x.port, x.value);
+        }
+      a.cl().template step<true>();
+    }
+    REQUIRE(one_job(serial, b.cl(), n, 1, true) == pm::Status::ok);
+    const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, true);
+    INFO(diff);
+    REQUIRE(diff.empty());
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The hooks and the unprepared cluster
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Hooks that note, at each call, the cluster's clock and energy (and the call), into fixed arrays; and
+/// optionally try the calls a hook must not make (run_job, staging, dropping), noting their statuses.
+template <class T>
+struct NotingHooks {
+  struct Note {
+    int hook = -1;
+    int sample = -1;
+    std::int64_t clock = 0;
+    double energy = 0.0;
+  };
+  pm::Cluster<T>* c = nullptr;
+  Note notes[3 * pm::kControlPeriod] = {};
+  int n = 0;
+  bool misuse = false;
+  pm::Status nested_run = pm::Status::ok, nested_stage = pm::Status::ok, nested_drop = pm::Status::ok;
+  void note(int hook, int sample) noexcept PM_NONBLOCKING {
+    if (n < static_cast<int>(std::size(notes)))
+      notes[n++] = Note{hook, sample, c->sample_time(), c->energy()};
+  }
+  template <bool Audit>
+  void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+    note(0, sample);
+    if (misuse) {
+      nested_run = c->template run_job<Audit>(1, 1);
+      nested_stage = c->stage_bank_effort(31, 0, 0, 1.0);
+      nested_drop = c->drop_staged_inputs();
+    }
+  }
+  template <bool Audit>
+  void after_tail(int sample) noexcept PM_NONBLOCKING {
+    note(1, sample);
+  }
+  template <bool Audit>
+  void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+    note(2, sample);
+  }
+};
+
+}  // namespace
+
+// Claim: the hooks run where an assembly's serial process() runs its per-sample work around step():
+// at_sample_begin before anything of the sample (the clock and the energy the reference shows before its
+// step: a hook placed after X0's host update and clock would see the clock one sample on, on every sample,
+// and on a tick sample whose update switches a dashpot the same energy, since c stores none), after_tail and
+// then at_sample_end after the whole sample, the commit and the tick included (the clock and the energy the
+// reference shows after its step), at every sample in order; and a hook's calls into run_job, the staging or
+// drop_staged_inputs are refused (not_ready) without disturbing the job: the twins stay equal. Method:
+// PlanScene twins (dashpots switched at ticks), the reference's clock and energy noted around each step; jobs
+// of up to 32 samples through the serial executor.
+TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's nested calls are refused",
+                   "[cluster][job][hooks]", float, double) {
+  NotingHooks<TestType> hooks;
+  SerialExecutor serial;
+  PlanTwin<TestType> a;
+  PlanTwin<TestType> b;
+  a.build(2, true);
+  b.build(2, true);
+  hooks.c = &b.cl();
+  REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == pm::Status::ok);
+  const pm::t21::Recorder<TestType> ra(a.parts);
+  const pm::t21::Recorder<TestType> rb(b.parts);
+  int ticks_with_update = 0;
+  for (int j = 0; j < 40; ++j) {
+    const std::int64_t k = a.cl().sample_time();
+    if (j % 3 == 1) {  // a dashpot switched at the next tick, inside the job
+      REQUIRE(a.cl().stage_string_update(PlanScene<TestType>::kDashed[j % 5]) == pm::Status::ok);
+      REQUIRE(b.cl().stage_string_update(PlanScene<TestType>::kDashed[j % 5]) == pm::Status::ok);
+    }
+    if (k % pm::kControlPeriod == 0 && a.cl().staged_strings() > 0) ++ticks_with_update;
+    const int n = left_in_tick(a.cl());
+    const bool audit = (j & 1) != 0;
+    hooks.misuse = j == 7;
+    if (j == 7) REQUIRE(b.cl().stage_bank_effort(n - 1, 0, 0, 0.02) == pm::Status::ok);
+    std::vector<std::int64_t> clock_before, clock_after;
+    std::vector<double> energy_before, energy_after;
+    for (int i = 0; i < n; ++i) {
+      if (j == 7 && i == n - 1) a.cl().external_bank_effort(0, 0, 0.02);
+      clock_before.push_back(a.cl().sample_time());
+      energy_before.push_back(a.cl().energy());
+      if (audit)
+        a.cl().template step<true>();
+      else
+        a.cl().template step<false>();
+      clock_after.push_back(a.cl().sample_time());
+      energy_after.push_back(a.cl().energy());
+    }
+    hooks.n = 0;
+    REQUIRE(one_job(serial, b.cl(), n, 1, audit) == pm::Status::ok);
+    INFO("job " << j << " at " << k);
+    REQUIRE(hooks.n == 3 * n);
+    for (int i = 0; i < 3 * n; ++i) {
+      const auto& x = hooks.notes[i];
+      const auto s = static_cast<std::size_t>(i / 3);
+      CHECK(x.hook == i % 3);
+      CHECK(x.sample == i / 3);
+      CHECK(x.clock == (x.hook == 0 ? clock_before[s] : clock_after[s]));
+      CHECK(std::bit_cast<std::uint64_t>(x.energy) ==
+            std::bit_cast<std::uint64_t>(x.hook == 0 ? energy_before[s] : energy_after[s]));
+    }
+    if (j == 7) {
+      CHECK(hooks.nested_run == pm::Status::not_ready);
+      CHECK(hooks.nested_stage == pm::Status::not_ready);
+      CHECK(hooks.nested_drop == pm::Status::not_ready);
+    }
+    const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, audit);
+    INFO(diff);
+    REQUIRE(diff.empty());
+  }
+  CHECK(ticks_with_update > 5);
+}
+
+// Claim: a host update that fails at a tick inside a job (a commit hook leaving a string's Z < 0)
+// leaves the cluster unprepared from that sample on, as step() does, and the job then does at each
+// sample what step() does there: the clock moves, the staged inputs land in their rows (accumulating:
+// no step clears them), an audited job zeroes the audit, no phase runs, and the hooks still run
+// around every sample (at_sample_begin, after_tail, at_sample_end); a cluster never prepared runs its
+// jobs alike. Prepared again (the string fixed), the twins step on alike, the accumulated efforts
+// acting at the first step. Method: PlanScene twins (b in jobs through SerialSync, with noting hooks),
+// the failing hook staged on string 2, compared by records after every job; then a fresh cluster,
+// never prepared.
+TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock, the inputs, the hooks",
+                   "[cluster][job][unprepared]", float, double) {
+  NotingHooks<TestType> hooks;
+  SerialExecutor serial;
+  PlanTwin<TestType> a;
+  PlanTwin<TestType> b;
+  a.build(2, false);
+  b.build(2, false);
+  hooks.c = &b.cl();
+  REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == pm::Status::ok);
+  const pm::t21::Recorder<TestType> ra(a.parts);
+  const pm::t21::Recorder<TestType> rb(b.parts);
+  // Run to the sample before a tick, then stage the failing commit on string 2 in both.
+  const int n0 = left_in_tick(a.cl());
+  for (int i = 0; i < n0; ++i) a.cl().template step<false>();
+  REQUIRE(one_job(serial, b.cl(), n0, 1, false) == pm::Status::ok);
+  a.hook.mode[2] = b.hook.mode[2] = 2;
+  REQUIRE(a.cl().stage_string_update(2) == pm::Status::ok);
+  REQUIRE(b.cl().stage_string_update(2) == pm::Status::ok);
+  for (int j = 0; j < 4; ++j) {
+    INFO("job " << j);
+    const int n = std::min(1 + (j * 11) % pm::kControlPeriod, left_in_tick(b.cl()));  // never across a tick
+    const bool audit = j % 2 == 0;
+    // Efforts on a bank row and a string row at two samples, accumulating while unprepared.
+    const std::vector<int> at = n > 1 ? std::vector<int>{0, n - 1} : std::vector<int>{0};  // the samples
+    for (const int i : at) {
+      REQUIRE(b.cl().stage_bank_effort(i, 0, 1, 0.01 * (j + 1)) == pm::Status::ok);
+      REQUIRE(b.cl().stage_string_effort(i, 12, 0, -0.02) == pm::Status::ok);
+    }
+    for (int i = 0; i < n; ++i) {
+      if (i == 0 || i == n - 1) {
+        a.cl().external_bank_effort(0, 1, 0.01 * (j + 1));
+        a.cl().external_string_effort(12, 0, -0.02);
+      }
+      if (audit)
+        a.cl().template step<true>();
+      else
+        a.cl().template step<false>();
+    }
+    hooks.n = 0;
+    REQUIRE(one_job(serial, b.cl(), n, 1, audit) == pm::Status::ok);
+    CHECK_FALSE(a.cl().prepared());
+    CHECK_FALSE(b.cl().prepared());
+    CHECK(hooks.n == 3 * n);
+    CHECK(b.cl().sample_time() == a.cl().sample_time());
+    if (audit) CHECK(b.cl().last_audit().dissipated == 0.0);
+    const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, audit);
+    INFO(diff);
+    REQUIRE(diff.empty());
+  }
+  // Fixed (the string configured again, as build() configured it) and prepared again: the twins step
+  // on alike, the accumulated efforts acting at their first step.
+  for (PlanTwin<TestType>* t : {&a, &b}) {
+    t->hook.mode[2] = 0;
+    const pmtest::plan::StringPlan& p = pmtest::plan::scene_strings()[2];
+    const double pos[1] = {0.11 + 0.013 * 2.0};
+    REQUIRE(pm::configure_cb_string(*t->sc.strings[2], pmtest::plan::string_at(p.f0, p.max_modes), pos) ==
+            pm::Status::ok);
+    REQUIRE(t->cl().prepare() == pm::Status::ok);
+  }
+  for (int j = 0; j < 20; ++j) {
+    const int n = left_in_tick(a.cl());
+    for (int i = 0; i < n; ++i) a.cl().template step<true>();
+    REQUIRE(one_job(serial, b.cl(), n, 1, true) == pm::Status::ok);
+    const std::string diff = compare_records(ra, rb, a.cl().sample_time() - 1, true);
+    INFO("after the fix, job " << j << ": " << diff);
+    REQUIRE(diff.empty());
+  }
+  // A cluster never prepared: its jobs advance the clock, add the inputs and run the hooks.
+  {
+    NotingHooks<TestType> h2;
+    pmtest::OwnedBank<TestType> b1(4, 2, 48000.0), b2(4, 2, 48000.0);
+    pmtest::plan::fill_bank(b1.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
+    pmtest::plan::fill_bank(b2.bank, 90.0, 5.0, 0.1, 48000.0, 0.2);
+    typename pm::Cluster<TestType>::Capacity cap{
+        .banks = 1, .strings = 0, .ports = 0, .junctions = 0, .contacts = 0, .terms = 0, .host_ports = 0};
+    pmtest::OwnedCluster<TestType> x(cap, 48000.0);
+    pmtest::OwnedCluster<TestType> y(cap, 48000.0);
+    REQUIRE(x.cluster.add_bank(&b1.bank) == 0);
+    REQUIRE(y.cluster.add_bank(&b2.bank) == 0);
+    h2.c = &y.cluster;
+    REQUIRE(y.cluster.template bind_executor<SerialSync>(serial, &h2) == pm::Status::ok);
+    REQUIRE(y.cluster.stage_bank_effort(3, 0, 1, 0.5) == pm::Status::ok);
+    x.cluster.template step<true>();
+    x.cluster.template step<true>();
+    x.cluster.template step<true>();
+    x.cluster.external_bank_effort(0, 1, 0.5);
+    for (int i = 0; i < 2; ++i) x.cluster.template step<true>();
+    REQUIRE(one_job(serial, y.cluster, 5, 1, true) == pm::Status::ok);
+    CHECK(y.cluster.sample_time() == x.cluster.sample_time());
+    CHECK(h2.n == 15);
+    // The efforts wait in the row: both clusters, prepared now, step with them at their next sample.
+    REQUIRE(x.cluster.prepare() == pm::Status::ok);
+    REQUIRE(y.cluster.prepare() == pm::Status::ok);
+    for (int i = 0; i < 27; ++i) x.cluster.template step<false>();
+    REQUIRE(one_job(serial, y.cluster, 27, 1, false) == pm::Status::ok);
+    for (int m = 0; m < 4; ++m) {
+      CHECK(b1.bank.position(m) == b2.bank.position(m));
+      CHECK(b1.bank.velocity(m) == b2.bank.velocity(m));
+    }
+    CHECK(b1.bank.velocity(0) != 0.0);
+  }
+}

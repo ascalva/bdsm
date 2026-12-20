@@ -222,11 +222,12 @@ void check_cover(const pm::ClusterPlan& p, int strings) {
   }
 }
 
-/// LPT as the plan documents it, written again here: the units by (cost desc, index asc), each to
-/// the least-loaded participant (lowest on a tie); each participant's units in ascending order.
+/// LPT as the plan documents it, written again here: phase k's units (its table: the free phase's
+/// holds the host banks' units too) by (cost desc, index asc), each to the least-loaded participant
+/// (lowest on a tie); each participant's units in ascending order.
 std::vector<std::uint32_t> lpt_order(const pm::ClusterPlan& p, pm::JobPhase k, int cap,
                                      std::vector<std::uint32_t>& starts) {
-  const int n = p.units();
+  const int n = p.table_units(k);
   std::vector<int> idx(static_cast<std::size_t>(n));
   for (int u = 0; u < n; ++u) idx[static_cast<std::size_t>(u)] = u;
   std::sort(idx.begin(), idx.end(), [&](int a, int b) {
@@ -332,9 +333,11 @@ TEMPLATE_TEST_CASE("strings on no row get units of their own, after the rows", "
 // Claim: each phase's preferred owners per cap (1 .. the bound) are LPT's on the plan's cost
 // estimates, set in the job protocol's maps at prepare(): the units by cost, longest first, each to
 // the least-loaded participant; each participant's share in ascending unit order; a permutation of
-// the units. The estimates: in R1 and R3 a unit's strings' modes plus 16 per string, in R5 one per
-// string. set_job_preference replaces a map (and refuses one that is not a permutation), and the
-// next prepare() restores LPT's. Method: LPT computed again in the test from the plan's costs.
+// the phase's units (the free phase's table holds a unit per host bank after the row and rowless
+// units). The estimates: in R1 and R3 a unit's strings' modes plus 16 per string, in R5 one per
+// string; a host bank's unit its modes times its ports plus one. set_job_preference replaces a map
+// (and refuses one that is not a permutation), and the next prepare() restores LPT's. Method: LPT
+// computed again in the test from the plan's costs.
 TEMPLATE_TEST_CASE("the preferred owners are LPT's, a permutation for every phase and cap", "[cluster][plan]",
                    float, double) {
   PlanScene<TestType> sc;
@@ -350,20 +353,29 @@ TEMPLATE_TEST_CASE("the preferred owners are LPT's, a permutation for every phas
   CHECK(p.cost(pm::JobPhase::advance, 0) == 3.0);
   CHECK(p.cost(pm::JobPhase::advance, 4) == 0.0);  // board p5: no string
   CHECK(p.cost(pm::JobPhase::free, p.rows()) == (modes(5) + 16.0) + (modes(6) + 16.0));
+  // The host banks' units in the free phase, in bank order: the board (12 modes, 6 ports) and the
+  // bar (3 modes, 2 ports); the plate and the hammer host no string.
+  REQUIRE(p.bank_units() == 2);
+  CHECK(p.table_units(pm::JobPhase::free) == p.units() + 2);
+  CHECK(p.table_units(pm::JobPhase::apply) == p.units());
+  CHECK(p.table_units(pm::JobPhase::advance) == p.units());
+  CHECK(p.cost(pm::JobPhase::free, p.units()) == 12.0 * 7.0);
+  CHECK(p.cost(pm::JobPhase::free, p.units() + 1) == 3.0 * 3.0);
   for (int k = 0; k < pm::kJobPhases; ++k) {
     const auto kind = static_cast<pm::JobPhase>(k);
+    const int units = p.table_units(kind);
     for (int cap = 1; cap <= c.participant_bound(); ++cap) {
       INFO("phase " << k << ", cap " << cap);
       std::vector<std::uint32_t> starts;
       const std::vector<std::uint32_t> order = lpt_order(p, kind, cap, starts);
-      std::vector<int> seen(static_cast<std::size_t>(p.units()), 0);
-      for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(p.units()); ++i) {
+      std::vector<int> seen(static_cast<std::size_t>(units), 0);
+      for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(units); ++i) {
         const std::uint32_t u = c.job_preference(kind, cap, i);
         CHECK(u == order[i]);
-        if (u < static_cast<std::uint32_t>(p.units())) ++seen[u];
+        if (u < static_cast<std::uint32_t>(units)) ++seen[u];
       }
       for (const int s : seen) CHECK(s == 1);
-      CHECK(c.job_preference(kind, cap, static_cast<std::uint32_t>(p.units())) == ~std::uint32_t{0});
+      CHECK(c.job_preference(kind, cap, static_cast<std::uint32_t>(units)) == ~std::uint32_t{0});
     }
   }
   // A map replaced at a tick, a broken one refused, LPT's back at the next prepare().
@@ -699,10 +711,10 @@ TEMPLATE_TEST_CASE("a re-prepare rebuilds the plan after a topology change", "[c
 }
 
 // Claim: a plan with fewer units than participants, none at all included, shares them out: every
-// cap's map is a permutation of the units, the participants past them with empty shares, and a job at
-// the bound's cap steps the cluster as step() does. (Before the fix, LPT kept a share's cursor in an
-// array of one entry per unit, and wrote past it when the cap passed the units: pm_bench's junction
-// cluster, with no host row and no string, crashed at init().) Method: two clusters at a bound of 8,
+// cap's map is LPT's, a permutation of the phase's units, the participants past them with empty
+// shares, and a job at the bound's cap steps the cluster as step() does. (Before the fix, LPT kept a share's
+// cursor in an array of one entry per unit, and wrote past it when the cap passed the units: pm_bench's
+// junction cluster, with no host row and no string, crashed at init().) Method: two clusters at a bound of 8,
 // one with two host rows (a string's and a spring's port), one with no string and no host row
 // (BM_JunctionCluster's shape); their maps through job_preference; jobs at cap 8 on an executor of 8
 // whose workers never come, against twins stepped serially.
@@ -742,16 +754,21 @@ TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, e
       if (with_string) c.sync_boundaries();
     }
     pm::Cluster<TestType>& c = b.cluster;
-    const int units = c.job_plan().units();
-    CHECK(units == (with_string ? 2 : 0));  // with a string: its row, and the spring's other port's
-    for (int k = 0; k < pm::kJobPhases; ++k)
+    const pm::ClusterPlan& p = c.job_plan();
+    CHECK(p.units() == (with_string ? 2 : 0));       // with a string: its row, and the spring's other port's
+    CHECK(p.bank_units() == (with_string ? 1 : 0));  // the bank hosts the string
+    for (int k = 0; k < pm::kJobPhases; ++k) {
+      const auto kind = static_cast<pm::JobPhase>(k);
+      const int units = p.table_units(kind);
       for (int capn = 1; capn <= 8; ++capn) {
+        std::vector<std::uint32_t> starts;
+        const std::vector<std::uint32_t> order = lpt_order(p, kind, capn, starts);
         for (int i = 0; i < units; ++i)
-          CHECK(c.job_preference(static_cast<pm::JobPhase>(k), capn, static_cast<std::uint32_t>(i)) ==
-                static_cast<std::uint32_t>(i));
-        CHECK(c.job_preference(static_cast<pm::JobPhase>(k), capn, static_cast<std::uint32_t>(units)) ==
-              ~std::uint32_t{0});
+          CHECK(c.job_preference(kind, capn, static_cast<std::uint32_t>(i)) ==
+                order[static_cast<std::size_t>(i)]);
+        CHECK(c.job_preference(kind, capn, static_cast<std::uint32_t>(units)) == ~std::uint32_t{0});
       }
+    }
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     for (int j = 0; j < 40; ++j) {
       const int n = left_in_tick(c);
@@ -1025,17 +1042,23 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
         ++n.topology;
       }
     } else if (op < 81) {
-      // A preference map: a random permutation in random shares, or one with a unit repeated.
+      // A preference map: a random permutation in random shares, or one with a unit repeated. The row
+      // and rowless units are shuffled; the free phase's table also holds the host banks' units after
+      // them, which go last, unshuffled, into the last share: so the fuzz draws the random numbers it
+      // drew before those units existed, and steps what it stepped then (Leg B compares its kernel
+      // digest across that change).
       const int units = cb.job_plan().units();
       const auto kind = static_cast<pm::JobPhase>(draw(pm::kJobPhases));
+      const int table = cb.job_plan().table_units(kind);
       const int capn = 1 + draw(kBound);
       std::vector<std::uint32_t> order(static_cast<std::size_t>(units));
       for (int u = 0; u < units; ++u) order[static_cast<std::size_t>(u)] = static_cast<std::uint32_t>(u);
       std::shuffle(order.begin(), order.end(), rng);
+      for (int u = units; u < table; ++u) order.push_back(static_cast<std::uint32_t>(u));
       std::vector<std::uint32_t> starts(static_cast<std::size_t>(capn) + 1, 0);
       for (int q = 1; q < capn; ++q)
         starts[static_cast<std::size_t>(q)] = static_cast<std::uint32_t>(draw(units + 1));
-      starts[static_cast<std::size_t>(capn)] = static_cast<std::uint32_t>(units);
+      starts[static_cast<std::size_t>(capn)] = static_cast<std::uint32_t>(table);
       std::sort(starts.begin(), starts.end());
       const bool broken = units >= 2 && draw(3) == 0;
       if (broken) order[1] = order[0];
