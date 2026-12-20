@@ -544,6 +544,8 @@ class TwoAxisBridge {
   [[nodiscard]] double loss_factor() const noexcept { return loss_factor_; }
 
  private:
+  friend struct ClusterTestAccess;
+
   ModalBank<T> board_;
   HighBandDrive<T> drive_;
   std::span<double> volume_;

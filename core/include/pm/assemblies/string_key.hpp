@@ -466,6 +466,8 @@ class StringKey {
   }
 
  private:
+  friend struct ClusterTestAccess;
+
   static bool finite_positive(double x) noexcept { return std::isfinite(x) && x > 0.0; }
   /// x in (0, hi]: false for NaN and infinity as well.
   static bool positive_at_most(double x, double hi) noexcept PM_NONBLOCKING { return x > 0.0 && x <= hi; }

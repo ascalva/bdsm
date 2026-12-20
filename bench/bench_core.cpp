@@ -32,6 +32,8 @@
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 
+#include "t21/builders.hpp"
+
 namespace {
 constexpr double kFs = 48000.0;
 constexpr double kPi = 3.14159265358979323846;
@@ -163,10 +165,7 @@ struct PianoScale {
   }
 
   static pm::StringPhysics physics(int i, int modes_per_string) {
-    pm::StringPhysics sp;
-    sp.max_modes = modes_per_string;
-    sp.tension_n = pm::string_tension_for_f0(sp, 27.5 * std::pow(2.0, i / 30.0));
-    return sp;
+    return pm::t21::scale_physics(i, modes_per_string);
   }
 };
 
@@ -327,84 +326,14 @@ BENCHMARK(BM_PianoScaleTwoAxisHighBand<pm::sample_t>)->Args({230, 48, 1500})->Un
 // elements and their drive's high-pass on every sample, 230 strings x 2 polarizations as in
 // BM_PianoScaleTwoAxis. Arg 2: 0 drops the drive into a sink (BM_PianoScaleTwoAxisHighBand on
 // the stand-in); 1 runs BridgeKey's output path as well: the 32-line FDN tail (one line per
-// element) and both mics' radiation from the 227 modes. One iteration = one sample.
-template <class T>
-struct PianoScaleWired {
-  std::unique_ptr<pm::HeapArena> arena;
-  pm::StandinBoard sb;
-  pm::TwoAxisBridge<T> br;
-  pm::HighBandTail<T> tail;
-  pm::StringLayout<T> layout;
-  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
-  pm::Cluster<T> cluster;
-  bool ok = false;
-  int elements = 0;
-
-  PianoScaleWired(int n_strings, int modes_per_string, bool fdn) {
-    const pm::BoardStandinSpec spec = pm::default_board_standin();
-    std::vector<int> mode_counts;
-    for (int i = 0; i < n_strings; ++i)
-      mode_counts.push_back(std::min(
-          modes_per_string, pm::string_mode_count(PianoScale<T>::physics(i, modes_per_string), kFs)));
-    typename pm::Cluster<T>::Capacity cap{.banks = 1,
-                                          .strings = 2 * n_strings,
-                                          .ports = 1,
-                                          .junctions = 0,
-                                          .contacts = 0,
-                                          .terms = 1,
-                                          .host_ports = 32};
-    typename pm::StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
-    for (const int m : mode_counts) lcap.modes += 2 * m;
-    pm::HeapArena probe(pm::StandinBoard::required_bytes(spec));
-    pm::StandinBoard sizing;
-    if (sizing.init(probe, spec) != pm::Status::ok) return;
-    const pm::BoardDescription d0 = sizing.description();
-    const std::size_t bytes =
-        pm::StandinBoard::required_bytes(spec) + pm::TwoAxisBridge<T>::required_bytes(d0, 32) +
-        pm::HighBandTail<T>::required_bytes(d0.modal_density_per_hz, kFs) +
-        pm::Cluster<T>::required_bytes(cap) + pm::StringLayout<T>::required_bytes(lcap) + 8192;
-    arena = std::make_unique<pm::HeapArena>(bytes);
-    if (sb.init(*arena, spec) != pm::Status::ok) return;
-    const pm::BoardDescription d = sb.description();
-    pm::HighBandElement el[64];
-    elements = pm::default_high_band(d, kFs, el);
-    if (br.init(*arena, d, kFs,
-                std::span<const pm::HighBandElement>(el, static_cast<std::size_t>(elements))) !=
-        pm::Status::ok)
-      return;
-    if (fdn) {
-      pm::FdnTailParams p = pm::bridge_key_fdn_defaults();
-      p.board.modal_density_per_hz = d.modal_density_per_hz;
-      p.board.loss_factor = d.loss_factor;
-      p.board.modal_cutoff_hz = d.band_edge_hz;
-      if (tail.init(*arena, elements, kFs, p) != pm::Status::ok) return;
-    }
-    (void)layout.init(*arena, lcap);
-    (void)cluster.init(*arena, cap, kFs);
-    const int b = cluster.add_bank(&br.board());
-    for (int i = 0; i < n_strings; ++i) {
-      const pm::StringPhysics sp = PianoScale<T>::physics(i, modes_per_string);
-      const int k = sb.segment_of_note(21 + (88 * i) / n_strings);
-      for (int pol = 0; pol < 2; ++pol) {
-        auto s = std::make_unique<pm::CBString<T>>();
-        (void)s->init(layout, mode_counts[static_cast<std::size_t>(i)], 1, kFs);
-        const double pos[1] = {0.125};
-        (void)pm::configure_cb_string(*s, sp, pos);
-        (void)cluster.add_string(s.get(), b, pol == 0 ? br.vertical_port(k) : br.horizontal_port(k), 1.0);
-        strings.push_back(std::move(s));
-      }
-    }
-    ok = cluster.prepare() == pm::Status::ok && cluster.host_ports() == 32 && cluster.string_runs() == 1 &&
-         elements == 32;
-    for (auto& s : strings) s->bank().set_state(0, 0.0, 1e-3);
-  }
-};
-
+// element) and both mics' radiation from the 227 modes. One iteration = one sample. The builder
+// is T21's scene library's (tests/cpp/t21/builders.hpp: PianoScaleWired), whose wired scenes build
+// the same cluster.
 template <class T>
 void BM_PianoScaleTwoAxisWired(benchmark::State& state) {
   pm::DenormalGuard guard;
   const bool fdn = state.range(2) != 0;
-  PianoScaleWired<T> ps(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)), fdn);
+  pm::t21::PianoScaleWired<T> ps(static_cast<int>(state.range(0)), static_cast<int>(state.range(1)), fdn);
   if (!ps.ok || (fdn && !ps.tail.ready())) {
     state.SkipWithError("the wired two-axis cluster did not build");
     return;

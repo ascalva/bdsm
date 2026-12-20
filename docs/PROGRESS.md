@@ -75,7 +75,10 @@ board's eight-port dot blocks), merged as b3aa86e (PR #5; its entry below), afte
 decisions of 2026-12-13 (its Level-1 step of signed zeros approved) and your approval of
 ADR-0003's wording on 2026-12-14. P5b's follow-up (`m3/p5-idle`, its entry below) brings the A6
 idle path on layout strings back below P5a's time at Level 0, with explicit kernels; its
-verification's round 1 found no defect in the code: back for review. A6 took the dampers'
+verification's round 1 found no defect in the code: back for review. P3 has begun on `m3/p3`
+(question 29): P3.1, the check's harness (Leg B's tools, T21's scene library of 27 scenes, the
+records and the lockstep driver), is done (its entry below); P3.2 follows, and their PR comes
+after it. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -312,6 +315,233 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — on `m3/p3`, waiting for P3.2
+
+Branch `m3/p3` from `milestone/m3` at 2de9fec, built by three builders in turn (the plan,
+`artifacts/m3/p3/P3-plan.md`, its P3.1; question 29 decided it):
+- Leg B's tools and the core seams: a5f88f8, 3143cd5, 5fbeaf9, 5fb2c87, 0a68b55, 6d5ee8b;
+- the scene library: 356d877, 2856523, c560a01, 1c74f7d, 53c2fed;
+- the records and the driver: 79b8cfd, be02319, 49be53c;
+- the independent check's finding, fixed: c5b41b1 (every bank's modes in every sample's records;
+  "The check's finding", below).
+
+Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-1/`
+(gitignored): `notes-builder1.md`, `notes-builder2.md`, `b2/` (the facts, probes, Leg B, the
+benchmark A/B), `b3/` (the driver's runs), `level0/` and `logs/`; the check's in `check/`, the fix's
+in `fix1/`. P3.1 changes nothing in the audio path: its one change to `core/` is a friend
+declaration in five classes.
+
+**What:**
+- *The core seams* (a5f88f8): `friend struct ClusterTestAccess;` in `Cluster` (declared before it,
+  as `SubstepTestAccess` is), `TwoAxisBridge`, `KeyChord`, `BridgeKey` and `StringKey`. The struct
+  is defined once, in `tests/cpp/t21/records.hpp`.
+- *Leg B's tools* (`scripts/level0`):
+  - `kernel_digest.hpp`'s four sums are `std::atomic<uint64_t>` with relaxed `fetch_add`, and the
+    patch was regenerated with `make_patch.py`. In a scratch program of 8 threads × 1,000 folds,
+    the old header lost 3,883 of 8,000 passes and drew 4 TSan races; the new one gives the serial
+    digest. `test_kernel_digest` (tsan label) keeps the check.
+  - A defect, found on the way and fixed (5fbeaf9). The hook's `word()` was FNV-1a alone, which
+    leaves a difference in a value's sign bit in bit 63, so two such differences in one kernel
+    pass cancelled. It now folds the high half down (`h ^= h >> 32`). A test fails 5 of its checks
+    on the old `word()`.
+    - So P5a's and P5b's kernel digests could miss an even number of sign-only differences in one
+      pass. `test_simd` checks the kernels' signs bit for bit, so P5b's signed-zero findings stand.
+    - Kernel digests saved before 5fbeaf9 do not compare with later ones. `run.sh` builds both
+      trees with the working tree's header, so its comparisons are unaffected.
+  - `scene_digest.cpp`, the public-API scene digest in the form of P5b's harness, compiled
+    unchanged against both trees.
+    - It steps every scene serially, in double and float, IEEE and FTZ, with `step<true>` on odd
+      samples. After every sample it hashes every accessor value as raw bits into three digests
+      (nan1, raw and zero), and the audits only after an audited sample.
+    - `--trace` gives per-sample hashes or values; `--self-test` is ctest's
+      `scene_digest_self_test`.
+    - `run.sh` builds it against each tree; `digests.py` gains `scenes` and `localize`;
+      `LEVEL0_TESTS`, `LEVEL0_SCENES` and `LEVEL0_SCENE_LENGTH` select the parts.
+- *T21's scene library* (`tests/cpp/t21/`: `scene.hpp`, `scenes.hpp`, `builders.hpp`, `proxy.hpp`,
+  `census.hpp`). There are 27 scenes, each a template on T, using only 2de9fec's public API:
+  - `wired_key`;
+  - `top_chord_ff_{2,5,10}`;
+  - `damped_key_{43,60,84,89}_k{2,4}`;
+  - `typical`, `typical_rows`, `typical_pedal`, `typical_efforts`, `typical_nonfinite`;
+  - `wired`, `wired_rows`;
+  - `proxy_8`, `proxy_8_detuned`, `proxy_8_efforts`, `proxy_88_chord`, `proxy_88_top` (the review's
+    `piano_proxy.inc`, ported);
+  - `shared_keys` (four damped sub-stepped keys on one host: A5's shape);
+  - `retune` (a commit hook that books parametric work);
+  - `subnormal`.
+
+  Each scene has a quick, a TSan and a full length, each with its own schedule drawn from
+  mt19937_64's raw output. Every TSan cut holds every event kind of its scene and every phenomenon
+  of its quick run, and restrikes only caught hammers. The typical and wired builders moved out of
+  `bench/` (356d877). `census.hpp` counts a schedule's events and a run's phenomena.
+- *The records* (`t21/records.hpp`):
+  - What they hold per sample: every cluster's step vectors through `ClusterTestAccess` (R0H,
+    rhs_h, delta0, Delta, ge and Z_H per host row; phi, f_start, f_end and e_S per solver port;
+    lambda, frel and x per junction; F, d, F_prev and F_prev2 with every `ContactState` field per
+    contact). Also its effort rows and external rows, string slots, host blocks, pending lists,
+    clock, tick, counters and last host update, and A6's per-group records.
+  - Every bank's modes (q and v, in T's own bits), a string's, a hammer's and any board's, with its
+    port flows, efforts, displacements and elements; every string's boundary, interior and dashpot
+    records; A6's groups' snapshots (q0, v0).
+  - The assemblies' states behind their outputs (catch flags, the balance's carried gross work, the
+    mics' radiation carry, a `StringKey`'s dashpot targets), the FDN tails' outputs and energy, the
+    dampers' tables, and the scene's outputs.
+  - On audited samples, every audit, and T3's energies before the sample (after its events) and
+    after it.
+  - At the end, every state again, hashed per quantity. The last sample's records hold the same
+    states, so the hashes add what a stepper changes after its last sample (in its `end_block`).
+  - How they are kept: a `RecordPlan` lists each object once, named by the first path that reaches
+    it. One walker serves three sinks: `LayoutSink` names the quantities and allocates once;
+    `FillSink` and `HashSink` allocate nothing and check every quantity's kind and count against
+    the layout. What the accessors compute on access (energies, port displacements, the volume
+    velocity) comes after every state, so a sample's first difference is a state where one
+    differs.
+  - How they compare: on bit patterns. Equal bits pass, two NaNs of other bits are listed apart,
+    anything else fails, and the first difference keeps its sample, part, quantity, index and both
+    words.
+- *The driver* (`t21/driver.hpp`):
+  - `Stepper` is the one interface references and candidates implement. `step_block(n)` is one job
+    of 1-32 samples that never crosses a host-update tick of any top-level cluster (by the
+    cluster's own `sample_time()`), with the seed's events and an observer around every sample.
+    `ReferenceStepper` is the serial step; P3.3-P3.5's candidates and P1.2's `ReferenceCluster`
+    join through the same interface.
+  - `run_lockstep` advances job by job. The reference steps first, into a `LockstepBuffer` of 32
+    record slots allocated once; the candidate follows, and its observer compares each sample as it
+    goes.
+  - Segmentation: blocks of 1, 7, 32, 128 or 1024 samples, or drawn; jobs of the longest length
+    allowed, or drawn. Events other than the external efforts fall between jobs. Audits are drawn
+    per job (or plain, audited, alternate).
+  - The events of the threaded part are counted and asserted kind by kind. The final states are
+    compared again by hash.
+  - A failure names scene, length, precision, FTZ or IEEE, P, policy, seed, segmentation and
+    audits, then the sample, quantity, index and both values in hex.
+  - Sizes come from `PM_T21_SIZE`, `PM_T21_MAX_P`, `PM_T21_SEEDS` and `PM_T21_SCENE`. A value that
+    does not parse is an error the test reports.
+
+**Level 0** (nothing in the audio path changes, so this shows the harness, not a change):
+
+| Check | Result |
+| --- | --- |
+| Leg B, `run.sh 2de9fec` at 0a68b55 (Apple clang 21 -O2, 18 min) | tests: 478 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone, the base against itself 0; 766,231,900 kernel passes in the base. Scenes (quick, the 12 scenes then): 48 runs per tree, 808,323,896 values, 0 differ both ways. Renders: 17, 0 differ |
+| Leg B, scenes only, all 27 scenes, against 2de9fec (builder 2) | the TSan cut and quick: 108 runs per tree, 14.7 G values hashed at quick, 0 differ base against itself and base against the branch |
+| Leg B's own mutant (2de9fec's `Cluster::energy()` summing strings before banks) | all 48 scene runs differ; `localize` names sample 2, `string_key0.fast.energy[0]`, …5129 against …5128 |
+| Leg A, the reference driven twice (`test_t21_reference`, default ctest) | 216 runs (27 scenes, double and float, 2 seeds of which the second under flush-to-zero, the quick length and the TSan cut): 488,576 samples and 15.9 G recorded words compared (7.6 G before every mode was recorded every sample), 0 differ, not even in NaN bits; final states 0 differ |
+| Leg A at full length (`PM_T21_SIZE=full PM_T21_SEEDS=2`, by hand) | 216 runs (full and TSan cut), 0 differ per sample and at the end; 2.69 M samples in the full runs, 82.9 G words; 170 s at 4 ctest jobs (158 s before every mode was recorded), the longest run `proxy_88_chord` in double, 29 s |
+| Leg A, injected changes (wired_key's and damped_key_60_k2's cuts, double and float) | one ulp in `f_end[0]` after sample 100's step: caught at 100 as `bridge_key0.cluster.f_end[0]`, that sample only. A contact force's zero sign at 380: caught at 380, that sample only. One ulp in the hammer's velocity before sample 24's step: caught at 24 (in double first in `phi[0]`; in float already in T3's energy before the step), then 488 samples, and 115 (double) and 119 (float) final states. A caught hammer's velocity set to -0 at 380: caught at 380, that sample only (the next step adds +0). A damper lifted with -0 against +0 at 300: caught at 300. NaNs of payload bits 29 and 30 in the hammer's velocity at 200 and in `f_end[0]` at 250: listed apart (312 samples and 3 final states, then 1 sample), and the runs pass. A group's snapshot one ulp up at 300, and after the last step (671): caught there (and the latter in the final hashes too). A mode changed in a candidate's last `end_block`: every sample agrees, the final hashes fail the run |
+| Leg A, a mode changed in place (the check's finding, fixed in c5b41b1; double and float) | One ulp in q, written in place after sample 100's step (no `set_state`, so nothing else recorded differs at 100), plain audits. Before the fix, in double: wired_key's string 0 mode 9, typical's mode 6 and damped_key_60_k2's mode 10 passed; wired_key's 20 and 43 were first reported at 110 (`f_end[1]`) and 248 (`phi[1]`); typical's board mode 5 at 101. Now each is caught at 100 and named, as `bridge_key0.cluster.string0.bank.q[9]` say. The check's scan, every mode of string 0 of wired_key (44), typical (96) and damped_key_60_k2 (44) and of typical's board (300), plain and drawn audits: 1,936 runs, each caught at 100 and named as the mode (before, in double and plain: 16, 38 and 15 never reported, 11, 7 and 6 later). Under flush-to-zero: a zero mode state's sign flipped (subnormal, all 6 zeros at 100), and a float mode set to a subnormal of bits 3 against 5, which a step reads as 0, both caught at 100, the latter only because a mode is read in T's own bits (read through the double accessor, it passes: FPCR.FZ flushes the conversion) |
+
+**The check's finding** (the independent check of 2e5ba6a, 2026-12-19; fixed in c5b41b1). Leg A
+recorded a bank's modes every sample only for the hammers and the boards behind outputs (a bridge's
+or a `StringKey`'s: not typical's, `retune`'s or `subnormal`'s board, plain banks of their scenes).
+Every other bank's modes were in the final hashes alone, and a run with full records started only
+when a final hash differed. So a change mid-run confined to a string's modes, or to such a board's,
+could pass Leg A, or be first reported samples later in another quantity (the table above). The
+plan compared the final per-mode states through hashes to keep the records small; but the lockstep
+buffer holds 32 samples, and every mode every sample costs x1.07 the time (x0.94-1.25 per run, the records
+1.0-2.7 times the words). Copying a mode's word costs about 0.35 ns; hashing a word as `HashSink`
+does (mix64), the check's other option, about 5.8 ns. So:
+- every sample's records hold every bank's modes, read in T's own bits (through the double
+  accessor, flush-to-zero flushed a float subnormal to 0), and the groups' snapshots;
+- what the accessors compute on access comes after every state, so a sample's first difference is
+  the state where one differs, mode and all;
+- the run with full records is gone. The final hashes stay, and catch a change after the last
+  sample's records.
+
+**The proxy's facts, re-checked** (builder 2: the review's driver ported, the same mt19937_64
+draws; `b2/facts/`). All 24 configurations equal the review's records:
+- 1,702 contact samples detuned and 1,648 undetuned, at most 23 live contacts;
+- Newton iterations 98,937 and 97,180, and the same job counts.
+
+The library's own scenes agree: full `proxy_8` 1,648, `proxy_8_detuned` and `proxy_88_chord` 1,702;
+quick 318 and 319. `test_t21_scenes` checks these numbers.
+
+**Tests** (ctest 480/480 at 2de9fec; pytest 556 passed, 2 skipped):
+- `test_kernel_digest` (2 cases, tsan label), `scene_digest_self_test` (level0).
+- `test_t21_scenes` (12 cases): every scene builds at every length in double and float; each TSan
+  cut's event kinds and phenomena against its quick run; and the scenes' facts (the proxy's, the
+  pedal's host updates, the retune's parametric work and balance, the NaN run, the subnormals, the
+  row-ordered strings, the shared host's runs).
+- `test_t21_reference` (12 cases):
+  - the comparator on bit patterns (one ulp, a zero's sign, NaN payloads, a NaN against a number,
+    in f64, f32 and integer words; the checked sinks; the hashes);
+  - a slot's parts compare in record order, and headers that do not line up are refused;
+  - filling, comparing and hashing allocate nothing (T5's hook, four scenes);
+  - the reference twice, four cases that ctest runs in parallel;
+  - the injections, double and float: in recorded quantities; in states (the hammer's, a damper's,
+    a group's snapshot); in modes written in place (strings' and a board's, a zero's sign and a
+    subnormal under flush-to-zero). Each is caught at its sample;
+  - the driver's rules: the buffer, jobs and ticks (`retune`'s clock starts at 1: a first job of
+    31), a stepper that skips a sample or miscounts its events, scenes or schedules that differ,
+    a change after the last sample's records (the final hashes), a threaded part from sample 100,
+    and the sizes' parsing.
+- `test_level0.py`: 13 cases became 18.
+- Now (c5b41b1): ctest (dev) 507/507 in 66 s (the four determinism cases take 30-33 s each, in
+  parallel; 27-30 s before every mode was recorded every sample); pytest 561 passed, 2 skipped; 0
+  warnings.
+- GCC 16 -Werror and the float preset build every new target clean and pass (again at c5b41b1).
+  Debug ASan+UBSan passes with no report (again at c5b41b1).
+
+**Benchmarks:** nothing in the step changed. The one move that touched benchmark code, the bench
+builders' (356d877), was measured before and after, interleaved, 10 repetitions: minima x0.998-1.006,
+medians x0.992-1.012, the typical scene 32.67 → 32.68 us, every counter identical. That A/B left out
+the families whose builder the move changed too: `bench_core`'s `PianoScale::physics` now returns
+`t21::scale_physics`, which builds `BM_PianoScaleCluster` (/230/48, /230/96),
+`BM_PianoScaleClusterPerBank`, `BM_PianoScaleTwoAxisProxy` (/48, /96), `BM_PianoScaleTwoAxis`
+(/1500, /2300, /96/1500) and `BM_PianoScaleTwoAxisHighBand`. The independent check measured them
+with the dampers' and `BM_PianoScaleTwoAxisWired`, 18 benchmarks, 2de9fec against 2e5ba6a (Release,
+3 interleaved rounds of 5 repetitions of 0.3 s; `check/bench/ab_summary.txt`):
+- every structural counter identical (modes, board_modes, engaged, runs, strings, rows;
+  `refactor_share` is a timing ratio, 0.333 in both);
+- minima x0.995-1.010, medians x0.998-1.024; for example `BM_PianoScaleCluster/230/48` 21.81 → 21.98
+  us and `BM_DamperTypical/0` 32.48 → 32.59 us.
+
+c5b41b1 changes tests only.
+
+**Open questions and what to watch:**
+- *The CI asan job's time grows.* Under Debug ASan+UBSan, locally:
+  - `scene_digest_self_test`: 7.5 min;
+  - `test_t21_scenes`: 3.1 min of CPU;
+  - `test_t21_reference`: 6.6 min single-threaded, at the TSan cuts with one seed (a sanitizer's
+    default); 5.3 min before c5b41b1, which records every mode every sample and adds 21 runs.
+  
+  If the job's wall time matters, the digest's determinism pass could skip under sanitizers.
+- *The FDN's lines are not recorded.* `FdnTail` is not among the five befriended classes, so the
+  records hold the network's outputs and its stored energy (a sum over every line slot and section
+  store), not its lines. P3.4's trailing units may want `friend struct ClusterTestAccess;` in
+  `FdnTail` (and `HighBandDrive`), a core change the plan does not list. Your call.
+- *A6's private step state is not recorded:* the fast banks' snapshot, the warm starts and the
+  last run's audit terms. The groups' public accessors cover the plan's list (runs, host solves,
+  the held flows, the slow records), and the fast clusters' internals go through
+  `ClusterTestAccess`. `SubstepTestAccess` stays defined in `test_substep_fuzz.cpp` alone, so no
+  test binary gets two definitions.
+- *For P3.3:*
+  - `Scene::step()` bundles each scene's per-sample tail with its cluster step; the job path needs
+    the tail as a per-sample hook.
+  - The observer reads accessors that compute (`energy()`, the volume velocity), so it must run
+    under the job's FP mode and stays out of `[[clang::nonblocking]]` checks until P3.3 decides.
+  - Filling a record costs about 1.5 ns a word (a mode's word 0.35 ns), twice a sample, for the
+    reference and the candidate. The 88-hammer proxy's record is 71,338 words (571 KB) a sample and
+    its buffer 18.3 MB, so P3.3's matrix (P = 1-8, three policies, seeds) will need subsets for the
+    default ctest.
+  - `PM_T21_MAX_P` parses, but nothing uses it until P3.2.
+- *Numbers the plan and `read-tests.md` will take:*
+  - The pedal ramp updates 26 rows (308 strings), not 30 of 32.
+  - Some TSan cuts are longer than 3.4's table, so that each restrikes after its last catch:
+    the damped keys 672 samples, `proxy_8*` and `proxy_88_chord` 512, `shared_keys` 864,
+    `wired_key` 512 with the restrike at 400.
+- *Every mode every sample* (c5b41b1, the check's finding, above): this departs from the plan's
+  design, which compared the final per-mode states through hashes and localized a difference by a
+  run with full records. `top_chord_ff_*`'s catches (KeyChord's private hammers) show in Leg A's
+  records too.
+- *Read through a double accessor:* an element's state (T) and the other float states the
+  accessors convert. Under flush-to-zero a float subnormal there reads as 0; the modes and the
+  snapshots are read in T's own bits. No scene puts a subnormal in an element.
+- *P1.2's `ReferenceCluster`* (the check's forward risk): it joins through `Stepper`, but the
+  records read `Cluster<T>` through `ClusterTestAccess` and `Parts<T>`. It can share this harness
+  only if it shows the same `Cluster<T>` objects, or if `RecordPlan` becomes generic over the
+  cluster type.
+- Renders: none (P3.1 adds no sound).
 
 ### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as 38ca162 (PR #7)
 
@@ -7675,6 +7905,12 @@ below.
       - (B) Question 4's note carries the corrected join count, 8 per sample with the board split,
         and 4(e)'s phase graph.
       - (C) P3.5's range kernels come to you as their own PR at the start of P3.5.
+    - **P3.1 done on 2026-12-19** on `m3/p3` (its entry under M3, above): Leg B's tools, the scene
+      library, the records and the lockstep driver. Leg B and the reference driven twice give 0
+      differences, and the proxy's facts are unchanged. Its independent check found that Leg A
+      recorded only the hammers' and some boards' modes every sample, so a change confined to
+      another bank's modes could pass; fixed in c5b41b1 (every mode every sample). P3.2 waits for
+      Q1's ADR-0003 note.
 
 ---
 

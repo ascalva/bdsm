@@ -23,6 +23,21 @@ digests of every test and every render scene, before and after it, in double and
         the float64 output and of every telemetry array, and of each with every zero as +0 and
         every NaN as one value (the ".values" fields), or the error a scene raised.
 
+    digests.py scenes --binary BIN --out FILE.json [--length quick|tsan|full] [-j N]
+        Run Leg B's scene digest (scene_digest.cpp, built against one tree) once per scene of T21's
+        library (BIN --list), precision (double, float) and mode (ieee, ftz), in parallel, and
+        record each run under "<scene> <length> <precision> <mode>": its exit status, its digest
+        as a test digest's four fields ("<values> <nan1> <raw> <zero>": compare reads nan1 as the
+        sum), its samples and the events it applied of those scheduled; a run that printed no
+        digest records its error. Exit status 1 if any run failed: a scene that fails in both trees
+        would compare equal, yet nothing of it was compared.
+
+    digests.py localize A.json B.json --a-binary BIN_A --b-binary BIN_B [--limit N]
+        For the first N (default 3) scene records of A and B that differ in any bit, run both
+        binaries on that configuration with --trace values and print the first value they
+        disagree on: the sample, the quantity, its index and both values in hex (P3.1: "a hash
+        mismatch is localized by re-running that configuration with full records").
+
     digests.py compare A.json B.json [--nan-bits] [--allow-added] [--zero-signs]
         Compare two such files key by key: exit 0 when both hold the same keys and every key has
         the same record, 1 otherwise, a NaN compared as a NaN. A key in one file only is listed
@@ -41,7 +56,7 @@ digests of every test and every render scene, before and after it, in double and
 
 scripts/level0/run.sh builds the trees and runs these for a base commit and the working tree;
 scripts/level0/make_patch.py makes the digest patch (kernel_digest.patch) for the current call
-sites.
+sites; scripts/level0/CMakeLists.txt builds the scene digest against a tree.
 """
 
 from __future__ import annotations
@@ -193,12 +208,139 @@ def render_digests(out: Path, scenes: Path, midis: list[Path], fs: int) -> int:
     return 0
 
 
+SCENE_PRECISIONS = ("double", "float")
+SCENE_MODES = ("ieee", "ftz")
+
+
+def parse_scene_line(line: str) -> tuple[str, dict] | None:
+    """A scene digest's "SCENE <name> <length> <precision> <mode> k=v ..." line: its key
+    "<name> <length> <precision> <mode>" and its record; None for any other line."""
+    fields = line.split()
+    if len(fields) < 6 or fields[0] != "SCENE":
+        return None
+    key = " ".join(fields[1:5])
+    values = dict(f.split("=", 1) for f in fields[5:] if "=" in f)
+    if "error" in values:
+        return key, {"error": values["error"]}
+    digest = values.get("digest", "").split(":")
+    if len(digest) != 4:
+        return key, {"error": f"unreadable line: {line.strip()}"}
+    stats = " ".join(f"{k}={values[k]}" for k in ("nans", "negz", "subn") if k in values)
+    return key, {
+        "digest": " ".join(digest),
+        "samples": values.get("samples"),
+        "events": values.get("events"),
+        "stats": stats,
+    }
+
+
+def scene_digests(binary: Path, out: Path, length: str, jobs: int) -> int:
+    listing = subprocess.run([str(binary), "--list"], check=True, capture_output=True, text=True)
+    names = listing.stdout.split()
+    if not names:
+        print(f"digests.py: {binary} --list names no scene", file=sys.stderr)
+        return 1
+    configs = [(n, p, m) for n in names for p in SCENE_PRECISIONS for m in SCENE_MODES]
+
+    def run_one(config: tuple[str, str, str]) -> tuple[str, dict]:
+        name, precision, mode = config
+        key = f"{name} {length} {precision} {mode}"
+        args = ["--length", length, "--scene", name, "--precision", precision, "--fp", mode]
+        start = time.monotonic()
+        proc = subprocess.run([str(binary), *args], capture_output=True, text=True, check=False)
+        seconds = round(time.monotonic() - start, 2)
+        parsed = [parse_scene_line(line) for line in proc.stdout.splitlines()]
+        found = [p for p in parsed if p is not None]
+        if len(found) != 1 or found[0][0] != key:
+            tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or ["no output"]
+            return key, {
+                "rc": proc.returncode,
+                "error": f"no digest line: {tail[0]}",
+                "seconds": seconds,
+            }
+        return key, {"rc": proc.returncode, **found[0][1], "seconds": seconds}
+
+    results: dict[str, dict] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        for key, rec in pool.map(run_one, configs):
+            results[key] = rec
+    out.write_text(json.dumps(dict(sorted(results.items())), indent=1) + "\n")
+    failed = sorted(k for k, r in results.items() if _failure(r))
+    for k in failed:
+        print(f"FAILED {k}: {_failure(results[k])}")
+    print(f"{binary}: {len(results)} scene runs, {len(failed)} failed -> {out}")
+    return 1 if failed else 0
+
+
+def _trace(binary: Path, key: str) -> subprocess.Popen:
+    name, length, precision, mode = key.split()
+    args = ["--length", length, "--scene", name, "--precision", precision, "--fp", mode]
+    return subprocess.Popen(
+        [str(binary), *args, "--trace", "values"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+
+
+def first_difference(a_lines, b_lines) -> tuple[int, str | None, str | None] | None:
+    """The first line (1-based) where two traces differ, with both lines (None past an end);
+    None if they agree to the end."""
+    import itertools
+
+    for n, (x, y) in enumerate(itertools.zip_longest(a_lines, b_lines), start=1):
+        if x != y:
+            return n, x, y
+    return None
+
+
+def _describe(line: str | None) -> str:
+    """A trace line "V <sample> <label> <index> <bits>" in words."""
+    if line is None:
+        return "(the trace ended)"
+    f = line.split()
+    if len(f) == 5 and f[0] == "V":
+        where = {"-1": "after the build", "-2": "at the end"}.get(f[1], f"sample {f[1]}")
+        return f"{where}, {f[2]}[{f[3]}] = {f[4]}"
+    return line.strip()
+
+
+def localize(a_path: Path, b_path: Path, a_binary: Path, b_binary: Path, limit: int) -> int:
+    a = json.loads(a_path.read_text())
+    b = json.loads(b_path.read_text())
+    differing = [k for k in sorted(set(a) & set(b)) if _record(a[k])[0:2] != _record(b[k])[0:2]]
+    for key in differing[:limit]:
+        pa, pb = _trace(a_binary, key), _trace(b_binary, key)
+        try:
+            found = first_difference(pa.stdout, pb.stdout)
+        finally:
+            for proc in (pa, pb):
+                proc.kill()
+                proc.wait()
+        if found is None:
+            print(
+                f"LOCALIZE {key}: the traces agree (the digests differ in a run, not in a value?)"
+            )
+            continue
+        line, x, y = found
+        print(f"LOCALIZE {key}: first difference at trace line {line}:")
+        print(f"  {a_path.name}: {_describe(x)}")
+        print(f"  {b_path.name}: {_describe(y)}")
+    if len(differing) > limit:
+        print(f"LOCALIZE: {len(differing) - limit} more differing records not traced (--limit)")
+    return 0
+
+
 def _record(r: dict) -> tuple[dict, str | None, dict | None]:
-    """A record without its timing, its test digest's raw and zero sums and a render's ".values"
-    fields; that raw sum (None for a render record, or a digest written without one); and the
-    record with every zero as +0 (the test digest's zero sum in place of its sum, or the render's
-    ".values" fields in place of its SHA-256s), None for a record without them."""
-    rec = {k: v for k, v in r.items() if k != "seconds" and not k.endswith(".values")}
+    """A record without its timing (and a scene run's counts of NaNs, negative zeros and
+    subnormals, which a NaN's bits or a zero's sign move), its test digest's raw and zero sums and
+    a render's ".values" fields; that raw sum (None for a render record, or a digest written
+    without one); and the record with every zero as +0 (the test digest's zero sum in place of its
+    sum, or the render's ".values" fields in place of its SHA-256s), None for a record without
+    them."""
+    rec = {
+        k: v for k, v in r.items() if k not in ("seconds", "stats") and not k.endswith(".values")
+    }
     digest = rec.get("digest")
     if isinstance(digest, str):
         fields = digest.split()
@@ -286,6 +428,17 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--scenes", type=Path, default=Path(__file__).resolve().parents[2] / "scenes")
     r.add_argument("--midi", type=Path, action="append", default=[])
     r.add_argument("--fs", type=int, default=48000)
+    s = sub.add_parser("scenes")
+    s.add_argument("--binary", type=Path, required=True)
+    s.add_argument("--out", type=Path, required=True)
+    s.add_argument("--length", choices=("quick", "tsan", "full"), default="quick")
+    s.add_argument("-j", type=int, default=6)
+    lo = sub.add_parser("localize")
+    lo.add_argument("a", type=Path)
+    lo.add_argument("b", type=Path)
+    lo.add_argument("--a-binary", type=Path, required=True)
+    lo.add_argument("--b-binary", type=Path, required=True)
+    lo.add_argument("--limit", type=int, default=3)
     m = sub.add_parser("compare")
     m.add_argument("a", type=Path)
     m.add_argument("b", type=Path)
@@ -297,6 +450,10 @@ def main(argv: list[str] | None = None) -> int:
         return ctest_digests(args.build, args.out, args.j, args.include_label)
     if args.cmd == "render":
         return render_digests(args.out, args.scenes, args.midi, args.fs)
+    if args.cmd == "scenes":
+        return scene_digests(args.binary, args.out, args.length, args.j)
+    if args.cmd == "localize":
+        return localize(args.a, args.b, args.a_binary, args.b_binary, args.limit)
     return compare(args.a, args.b, args.nan_bits, args.allow_added, args.zero_signs)
 
 

@@ -450,6 +450,8 @@ class BridgeKey {
   }
 
  private:
+  friend struct ClusterTestAccess;
+
   [[nodiscard]] bool has_volume() const noexcept { return board_.volume_velocity_available(); }
 
   Status build(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {

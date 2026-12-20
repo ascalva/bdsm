@@ -148,3 +148,31 @@ pm_add_test(test_dampers_review_r4 test_dampers_review_r4.cpp)
 pm_add_test(test_host_updates_review test_host_updates_review.cpp)
 pm_add_test(test_host_updates_rt test_host_updates_rt.cpp)
 target_link_libraries(test_host_updates_rt PRIVATE pm_rt_probe)
+
+# Level 0's tools (scripts/level0; ADR-0003 2.1, the P3 plan, P3.1). The digest hook: its atomic
+# accumulators (threads fold the serial digest; under TSan the hook adds no race: the tsan label),
+# and its words (signs alone tell, two in one pass too).
+pm_test_executable(test_kernel_digest test_kernel_digest.cpp)
+target_include_directories(test_kernel_digest PRIVATE ${PROJECT_SOURCE_DIR}/scripts/level0)
+target_link_libraries(test_kernel_digest PRIVATE Threads::Threads)
+catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
+# Leg B's scene digest (scripts/level0/scene_digest.cpp), built here against this tree so that every
+# build compiles it, and its self-test: the hashing (a one-ulp change, a zero's sign, a NaN's payload,
+# flush-to-zero) and T21's scene library (t21/: every scene builds at every length, applies its TSan
+# cut's events, and gives one digest twice). scripts/level0/run.sh builds it against a base tree.
+add_executable(scene_digest ${PROJECT_SOURCE_DIR}/scripts/level0/scene_digest.cpp)
+target_include_directories(scene_digest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(scene_digest PRIVATE pm::core pm_warnings)
+add_test(NAME scene_digest_self_test COMMAND scene_digest --self-test)
+set_tests_properties(scene_digest_self_test PROPERTIES LABELS "level0")
+# T21's scene library, its own test (t21/test_t21_scenes.cpp): every scene at every length, each TSan
+# cut's event kinds and phenomena against its scene's quick run, and the scenes' own facts.
+pm_add_test(test_t21_scenes t21/test_t21_scenes.cpp)
+target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# T21's records and lockstep driver (t21/records.hpp, t21/driver.hpp: Leg A's frame), their self-test:
+# the comparator on bit patterns, a slot's parts in record order, records filled without allocating
+# (T5's hook), the reference driven twice on every scene (PM_T21_SIZE, PM_T21_SEEDS, PM_T21_SCENE),
+# changes injected mid-run caught at their sample, and the driver's rules.
+pm_add_test(test_t21_reference t21/test_t21_reference.cpp)
+target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
