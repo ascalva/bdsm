@@ -26,6 +26,7 @@
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/denormal.hpp"
 
+#include "approx_util.hpp"
 #include "test_util.hpp"
 
 namespace {
@@ -597,10 +598,12 @@ TEST_CASE("strike moves the one rigid hammer and keeps the unison strings' offse
   double after[3];
   for (int i = 0; i < 3; ++i) after[i] = d(i);
   CHECK(*std::max_element(after, after + 3) == Catch::Approx(-2.0 * v2 / spec->fs).epsilon(1e-9));
+  // The strike adds the same amount to every string, so their differences change by rounding only,
+  // which stays under 1e-15 (absolute).
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) {
       INFO("strings " << i << ", " << j);
-      CHECK(after[i] - after[j] == Catch::Approx(before[i] - before[j]).margin(1e-15));
+      CHECK(after[i] - after[j] == pmtest::within(before[i] - before[j], 1e-15));
     }
   CHECK(key.hammer().velocity(0) == v2);
 }
@@ -689,8 +692,8 @@ TEST_CASE("stiff-string tuning helpers put the first partial exactly where asked
   for (double c : {-3.0, -1.0, 0.3, 1.0, 3.0, 100.0}) {
     INFO("cents " << c);
     const pm::StringPhysics d = pm::string_detuned(s, c);
-    CHECK(pmtest::cents(pm::string_mode_freq(d, 1), pm::string_mode_freq(s, 1)) ==
-          Catch::Approx(c).margin(1e-9));
+    // Exact but for the rounding of the tension and of the logarithm: 1e-9 cents (absolute).
+    CHECK(pmtest::cents(pm::string_mode_freq(d, 1), pm::string_mode_freq(s, 1)) == pmtest::within(c, 1e-9));
     CHECK(pm::string_bending_term_n(d) == pm::string_bending_term_n(s));
   }
   CHECK(pm::string_detuned(s, 0.0).tension_n == s.tension_n);
@@ -870,9 +873,9 @@ TEST_CASE("the board flattens the rendered first partial: A0 and C4 regression b
            << c_out << " c");
       CHECK(std::fabs(c_rigid) < 0.005);
       CHECK(c_predicted < 0.0);
-      CHECK(c_vertical == Catch::Approx(c_predicted).margin(b.physics_cents));
-      CHECK(c_pickup == Catch::Approx(b.pickup_cents).margin(b.band_cents));
-      CHECK(c_out == Catch::Approx(b.out_cents).margin(b.band_cents));
+      CHECK(c_vertical == pmtest::within(c_predicted, b.physics_cents));
+      CHECK(c_pickup == pmtest::within(b.pickup_cents, b.band_cents));
+      CHECK(c_out == pmtest::within(b.out_cents, b.band_cents));
     }
   };
   run(double{});
@@ -927,8 +930,10 @@ TEST_CASE("the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (AD
   pm::ModeCoeffs realized;
   REQUIRE(pm::design_physical_mode(board.mass_kg, board.resistance_kg_s, board.stiffness_n_m, fs, realized) ==
           pm::Status::ok);
-  CHECK(realized.damping == Catch::Approx(489.5).margin(0.05));
-  CHECK(realized.stiffness == Catch::Approx(1.957e5).margin(50.0));
+  // The realized values are stated to four significant figures; each margin is half a unit in the
+  // last place (absolute, in kg/s and N/m).
+  CHECK(realized.damping == pmtest::within(489.5, 0.05));
+  CHECK(realized.stiffness == pmtest::within(1.957e5, 50.0));
   struct Element {
     const char* name;
     double mass_kg, damping_kg_s, stiffness_n_m;
@@ -960,6 +965,6 @@ TEST_CASE("the key's board is 2.0-2.2% too mobile to 1 kHz and 0.9% at 3 kHz (AD
       CHECK(r >= e.lo);
       CHECK(r <= e.hi);
     }
-    if (e.at_3k > 0.0) CHECK(ratio(3000.0) == Catch::Approx(e.at_3k).margin(0.0005));
+    if (e.at_3k > 0.0) CHECK(ratio(3000.0) == pmtest::within(e.at_3k, 0.0005));
   }
 }

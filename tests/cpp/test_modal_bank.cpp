@@ -19,6 +19,7 @@
 #include "pm/resonators/mode_design.hpp"
 #include "pm/rt/arena.hpp"
 
+#include "approx_util.hpp"
 #include "test_util.hpp"
 
 using pmtest::kPi;
@@ -106,15 +107,15 @@ void check_port_contract(int P, int N, double tol) {
     double pred[pm::ModalBank<T>::kMaxPorts];
     for (int p = 0; p < P; ++p) {
       if (step > 0) CHECK(ob.bank.flow_now(p) == prev_end[p]);
-      CHECK(ob.bank.flow_free(p) == Catch::Approx(ref_free[static_cast<std::size_t>(p)]).margin(tol));
+      CHECK(ob.bank.flow_free(p) == pmtest::within(ref_free[static_cast<std::size_t>(p)], tol));
       pred[p] = ob.bank.flow_free(p);
       for (int q = 0; q < P; ++q) pred[p] += ob.bank.Y0(p, q) * eff[static_cast<std::size_t>(q)];
     }
     ob.bank.apply(eff.data());
     for (int p = 0; p < P; ++p) {
       INFO("P=" << P << " N=" << N << " step " << step << " port " << p);
-      CHECK(ob.bank.flow_end(p) == Catch::Approx(ref_end[static_cast<std::size_t>(p)]).margin(tol));
-      CHECK(ob.bank.flow_end(p) == Catch::Approx(pred[p]).margin(tol));
+      CHECK(ob.bank.flow_end(p) == pmtest::within(ref_end[static_cast<std::size_t>(p)], tol));
+      CHECK(ob.bank.flow_end(p) == pmtest::within(pred[p], tol));
       prev_end[p] = ob.bank.flow_end(p);
     }
   }
@@ -171,8 +172,9 @@ TEST_CASE("pole matching puts the discrete poles on the targets", "[mode][design
       const pm::PolePair pp = pm::discrete_poly(c, fs);
       const double r = std::exp(-sigma * T);
       const double th = 2.0 * kPi * f * T;
-      CHECK(pp.a1 == Catch::Approx(-2.0 * r * std::cos(th)).margin(1e-13));
-      CHECK(pp.a2 == Catch::Approx(r * r).margin(1e-13));
+      // a1 and a2 are of order 1; the worst errors measured over these cases: 1.3e-15 and 3.3e-16.
+      CHECK(pp.a1 == pmtest::within(-2.0 * r * std::cos(th), 1e-13));
+      CHECK(pp.a2 == pmtest::within(r * r, 1e-13));
       CHECK(c.y0 > 0.0);
       CHECK(c.damping >= 0.0);
     }
@@ -189,8 +191,9 @@ TEST_CASE("overdamped, physical and rigid-body modes match their poles", "[mode]
   const double disc = std::sqrt(cd * cd - 4 * m * k);
   const double s1 = (-cd + disc) / (2 * m), s2 = (-cd - disc) / (2 * m);
   pm::PolePair pp = pm::discrete_poly(c, fs);
-  CHECK(pp.a1 == Catch::Approx(-(std::exp(s1 * T) + std::exp(s2 * T))).margin(1e-13));
-  CHECK(pp.a2 == Catch::Approx(std::exp((s1 + s2) * T)).margin(1e-13));
+  // Measured: 0 for a1, 1.1e-16 for a2.
+  CHECK(pp.a1 == pmtest::within(-(std::exp(s1 * T) + std::exp(s2 * T)), 1e-13));
+  CHECK(pp.a2 == pmtest::within(std::exp((s1 + s2) * T), 1e-13));
   // Underdamped physical mode equals the resonant design.
   pm::ModeCoeffs c2, c3;
   REQUIRE(pm::design_physical_mode(0.01, 0.2, 4e4, fs, c2) == pm::Status::ok);
@@ -282,6 +285,9 @@ TEST_CASE("port contract for 1 to 16 ports: flows match a reference, f+ = flow_f
           "[mode][port]") {
   const int P = GENERATE(1, 2, 3, 4, 5, 8, 13, 16);
   const int N = GENERATE(12, 37);
+  // Absolute tolerances (pmtest::within) on flows of up to 25 m/s here. The worst errors measured
+  // over these P and N on 2026-12-19: 7.1e-15 in double (2 ulps of the largest flow), so 1e-13 leaves
+  // a factor of 14; 3.0e-6 in float (about 1.5 float ulps), so 1e-5 leaves a factor of 3.4.
   check_port_contract<double>(P, N, 1e-13);
   check_port_contract<float>(P, N, 1e-5);
 }
