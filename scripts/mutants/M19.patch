@@ -1,0 +1,12 @@
+--- a/core/include/pm/junctions/cluster.hpp
++++ b/core/include/pm/junctions/cluster.hpp
+@@ -3198,7 +3198,8 @@
+     if (ss.hidx >= 0) {
+       double& eff = bank_eff_[static_cast<std::size_t>(ss.host) * kMaxBankPorts +
+                               static_cast<std::size_t>(ss.host_port)];
+-      eff = fmadd(-ss.w, ss.reaction, eff);
++      const double m19_term = -ss.w * ss.reaction;
++      eff = eff + m19_term;  // M19: a rounded product, then the add
+     }
+     ss.vb0 = ss.bd->v_b;
+     return delta;
