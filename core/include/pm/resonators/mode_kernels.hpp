@@ -1,101 +1,189 @@
 #pragma once
-// The fused per-mode kernels of ModalBank (up to four ports), shared with StringLayout's run
-// kernels so that both run the same arithmetic. ADR-0001 sections 2.1 and 2.4. At the end, the
-// dot blocks of ModalBank's generic path (more than four ports: a board), dot_block.
+// -- Resonators / mode kernels: the loops over a bank's modes, written once for every backend ---------------
+// OBJECT:    the loops that advance a bank's modes one sample and form its port flows: for one to four
+//            ports the free pass (free_modes), the apply (apply_modes, and its one out-of-line
+//            audited copy apply_modes_audited) and, for one to three, both fused in one pass
+//            (step_modes); for more ports the flow sums (dot_block). ModalBank runs them on its own
+//            modes, StringLayout's run kernels on many strings' modes at once: one set of loops, so
+//            both compute the same values.
+// INVARIANT: every sum has one order, written in the source: a flow sum in chunks of L modes, lane l
+//            taking the modes l, l + L, l + 2L, ... in order, one multiply-add each, the lanes
+//            combined by a fixed pairwise tree; the dissipation one chain in mode order; so, in a
+//            build, every vector width and either addressing, contiguous or blocked, gives the same
+//            bits (a NaN compared as a NaN); the free increment negates no result, so the sign of
+//            an exact zero is the source's in every build (-0 for a mode at rest; +0 for zero terms
+//            of opposite signs, or an exact cancellation); inert padding changes no value of a sum
+//            (with finite efforts), at most a zero's sign; the kernels never allocate, lock or call
+//            the system (PM_NONBLOCKING).
+// ENFORCED:  test: test_simd.cpp's "the layer's kernels equal the scalar kernels they replaced in
+//            value, and with the negated columns bit for bit" (every kernel, port count, effort
+//            combination and tail against frozen copies, and at width 1), "the kernels on blocked
+//            columns equal the kernels on contiguous columns, bit for bit", "a padded run one inert
+//            chunk short gives the full padding's values", "the sign of an exactly zero free
+//            increment follows its terms on every backend", "the board's dot blocks equal the
+//            four-port blocks they replaced, bit for bit", "the reduction tree has one fixed order on
+//            every backend" and "the SIMD backend is the build's instruction-set level" (kWidthFor,
+//            step_pass_vectors), on x86-64 also built at AVX2 as test_simd_avx2;
+//            test_string_layout.cpp (the run kernels against the per-bank path); the simd_guard test
+//            (tests/cpp/simd_guard.cpp, check_simd_guard.py: each kernel's vector instructions
+//            counted in the build's object code); static: the static_asserts on the lane counts, and
+//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+// SEE:       ADR-0003 2.1, 2.2, 2.5 (Level 0, results bit for bit; the source order of a sum), 6.2
+//            (the SIMD layer), 6.3 (blocks, padding, the negated columns); ADR-0001 2.1, 2.4 (the
+//            update, the port contract); modal_bank.hpp (the model these loops run);
+//            string_layout.hpp (the padded runs); pm/simd/simd.hpp (the vector types, "Bits");
+//            pm/fp.hpp (fmadd).
 //
-// Free pass (no effort applied yet):
-//   dv = (-c_q) (q + h v) + (-delta) v [+ y0 u_ext],   out[a] = sum_n w_an dv_n
-// Apply pass (efforts e known):
-//   d = dv [+ y0 u],  v+ = v + d,  q+ = q + h (v + v+),  out[a] = sum_n w_an v+_n
-// with u = sum_a w_an e_a. The kernels read the decay coefficients negated: the columns ncq = -c_q
-// and ndk = -delta (ModalBank stores them so, "Signs" below). Each loop works in chunks of L modes
-// with one partial sum per lane and port (L = 8 for one or two ports, 4 above, for register
-// pressure), and the summation order is fixed: lane l accumulates the modes l, l + L, l + 2L, ...
-// in order, and the lanes are combined pairwise, ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7)).
-// A run of N modes that is not a whole number of chunks ends in a scalar tail that puts mode
-// chunk_end + l on lane l, the lane a longer run would use, so a range padded with inert modes
-// (every coefficient, weight and state zero: each adds an exact zero to its lane) gives the same
-// sums. StringLayout relies on that. Only with finite efforts: an inert mode's weight times an
-// infinite or NaN effort is NaN, so StringLayout runs a step with a non-finite effort on the
-// unpadded range. And only up to the sign of zero, with IEEE subnormals or under flush-to-zero: a
-// lane sum can be -0 (a fused multiply-add's negative result of at most half the smallest
-// subnormal, or a result flushed under flush-to-zero), and an inert mode's product of +0 turns it
-// into +0 ("Padding" below), so padded and unpadded sums agree up to the sign of zero wherever a
-// lane sum is -0.
+// A modal bank advances its modes one sample in two phases (modal_bank.hpp, "One step, phase by
+// phase"). The free pass computes each mode's increment with no solved effort, and the port flows
+// that increment alone would give; once the junction solve has found the efforts, the apply adds
+// their term and moves the state. These are the loops over the modes that do it.
 //
-// Written with the SIMD layer (pm/simd/simd.hpp, ADR-0003 6.2; written for double first, 6.2):
-// a chunk's L lanes are J = L / W vectors of W lanes, W = simd::chunk_width<T, L>() (NEON:
-// two doubles or four floats; AVX2: four doubles or eight floats; the scalar backend: one), so
-// lane l of a chunk is lane l % W of vector l / W, and each vector holds the partial sums of its
-// lanes. Every operation is the layer's lane-wise IEEE operation and the lanes are combined by
-// simd::reduce_tree, the same tree, so the sums are those of the scalar loops these kernels
-// replaced, on every backend and at every width, every value bit for bit and a NaN compared as a
-// NaN (no source form pins a NaN's sign bit: simd.hpp's "Bits"), and bit for bit, signed zeros
-// included, as a frozen copy of those kernels with the negated columns computes them
-// (tests/cpp/test_simd.cpp checks every kernel against both copies and against its own width-1
-// instantiation, in every build). The scalar tail runs the same per-mode functions on the layer's
-// one-lane reference type, its lanes taken from the vectors and summed by the same tree.
+// The update, in the kernels' names (ADR-0001 2.1; modal_bank.hpp derives it). Per mode the columns
+// hold the state q [m] and v [m/s], ncq = -c_q and ndk = -delta (stored negated: "Signs" below),
+// y0, and one weight w_a per port a; h = T/2, rounded to T. u_x = sum_a w_a x_a is the known
+// efforts' generalized force, u = sum_a w_a e_a the solved efforts', each summed from +0 in port
+// order.
 //
-// Signs. The free increment is fmadd(ncq, q + h v, ndk v), with no negation of a result left for
-// a compiler to fold, so the sign of an increment that is exactly zero (a zero product and a zero
-// addend of opposite signs, or an exact cancellation) is the source's in every build and every
-// loop. Written as -(c_q (q + h v) + delta v), as the scalar kernels and P5a's had it, that sign
-// was the compiler's: it may compute fneg(fma(a, b, c)) as the negated multiply-add
-// fma(-a, b, -c) (FNMADD), +0 where IEEE negation gives -0, and compilers did so in scalar code
-// (clang at every optimization level, GCC from -O1) while the vector loops kept the IEEE negation,
-// so a build's zero signs followed which loops it vectorized (docs/PROGRESS.md, P5a's first
-// finding). Negating an operand is exact, so fmadd(ncq, x, ndk v) is that negated multiply-add
-// bit for bit: every value as before, and such a zero is +0 in every build, where the vector loops
-// had stored -0 (a Level-1 change of signed zeros, approved on 2026-12-13: ADR-0003 6.3, its third
-// row; docs/PROGRESS.md, P5b). The negated columns of an inert or unset mode hold -0, the negation
-// of its zero coefficients, so while its state is zero (q = v = +0) its increment stays -0
-// (fmadd(-0, +0, -0 x +0)), as before; so does a designed mode at rest, whose terms are both -0
-// (tests/cpp/test_simd.cpp pins these zeros and the +0).
-// The partial sums stay in registers: the kernels hold their chunk's vectors in arrays indexed by
-// constants once the chunk loop is unrolled (PM_SIMD_UNROLL), which the generic scalar loops did
-// not achieve in double (the precision study: x2.73 of float on the three-port kernel, partial sums
-// in memory), and the padded fused step takes a chunk's vectors in passes (step_pass_vectors), so
-// that it keeps them there inlined into StringLayout's runs too (but for one variant,
-// docs/PROGRESS.md, P5a).
+//   free_modes    dv     = fmadd(ncq, fmadd(h, v, q), ndk v)   = -c_q (q + h v) - delta v
+//                 dv     = fmadd(y0, u_x, dv)                   with known efforts (HasE)
+//                 out[a] = sum_n w_an dv_n                      the free flow sums
+//   apply_modes   d      = fmadd(y0, u, dv)                     with solved efforts (HasE); else dv
+//                 v+     = v + d,   q+ = fmadd(h, v + v+, q)    the trapezoidal step
+//                 out[a] = sum_n w_an v+_n                      the end flows
+//                 diss   = sum_n dsp_n vbar_n^2, in double      Audit: the losses the audit books
+//   step_modes    apply_modes' update, its dv recomputed from q and v (and x) instead of loaded;
+//                 out_next[a] = sum_n w_an dv'_n, dv' the next step's free increment from q+ and v+
+//   dot_block     out[b] = sum_n w_b[n] x[n], for B <= 8 ports  a board's flows (x: dv, or v+)
 //
-// Every multiply-add is the layer's fmadd, pm::fmadd's rule (pm/fp.hpp): fused where the target
-// has fast FMA (arm64), a rounded product and a rounded sum where it does not (x86-64 without
-// FMA), the same in every caller and on every compiler. The free increment is
-// fmadd(ncq, fmadd(h, v, q), ndk v): the product (-c_q) (q + h v) fused, (-delta) v rounded first,
-// the negation of the form clang contracted before, c_q (q + h v) + delta v.
+// with vbar = (v + v+) / 2 and dsp_n = 2 Sigma_n m_n T [kg], the bank's diss column. Each flow sum
+// is formed in T and widened to double once. Who runs what, and when:
 //
-// The kernels are free functions with restrict-qualified parameters: the stores to dv, q and v
-// must not alias the coefficient columns the loads read.
+//   phase     kernel                            caller
+//   2 free    free_modes<T, P, HasE>            ModalBank::free_pass; StringLayout::free_run
+//   4 apply   apply_modes<T, P, HasE, false>    ModalBank::apply; StringLayout::apply_run (four ports)
+//   4 apply   apply_modes_audited<T, P, HasE>   ModalBank::apply<true>; StringLayout::apply_run<P, true>
+//   4 apply   step_modes<T, P, HasX, HasE>      StringLayout::apply_run (one to three ports)
+//   2 and 4   dot_block<T, B>                   ModalBank's generic path (more than four ports)
 //
-// Addressing (ADR-0003 6.3). The kernels take each column's base pointer and an addressing
-// policy for q, v, ndk, ncq, y0 and the weights: Contig (the default), mode n at p[n], an arena
-// bank's columns; Blocked<S>, StringLayout's block layout, where each chunk of L modes (L =
-// lanes_for<P>(): 8 for one or two ports, 4 for three or four) of every such column lies in one
-// block of S elements, mode n at p[(n / L) S + n % L] (S known at compile time in its runs, given
-// at run time, Blocked<>{S}, on a layout string's own bank). dv and the dissipation coefficients
-// are contiguous columns in every caller (the layout keeps them out of the blocks). Only the loads
-// and stores change: a chunk is a block, so its vectors hold the same modes on the same lanes,
-// every lane makes the same operations in the same order, and the lanes are combined by the same
-// tree. The scalar tail takes the same modes, which lie in one block, contiguous in each column:
-// it runs the contiguous tail's loop on base pointers moved to that block, the same loop, which
-// the compiler vectorizes alike. So a kernel on blocked columns gives a contiguous one's bits
-// (tests/cpp/test_simd.cpp checks it on every backend, a zero's sign included: no sign depends on
-// which tail modes the compiler vectorizes, "Signs"). A block is the kernels' chunk, not four modes
-// for every port count (ADR-0003 6.3's first row, amended on 2026-12-13): 4-mode blocks for one and
-// two ports gave the same bits but slowed the runs of such strings (docs/PROGRESS.md, P5b).
+// Lanes: the one order of every flow sum. A kernel walks the modes in chunks of L, L =
+// lanes_for<P>(): 8 for one or two ports, 4 for three or four (register pressure). Mode i + l of a
+// chunk goes on lane l, and each port's sum keeps one partial sum per lane: lane l accumulates the
+// modes l, l + L, l + 2L, ... in order, one multiply-add each. At the end the lanes are combined by
+// the fixed pairwise tree, ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7)) for eight lanes, in T,
+// and the sum is widened to double once. A run that is not a whole number of chunks ends in a scalar
+// tail, which puts mode chunk_end + l on lane l, the lane a longer run would give it. (The audited
+// dissipation is no lane sum: one chain over the modes in mode order, in double, as the scalar
+// kernels summed it; detail::dissipation.)
 //
-// Padding (ADR-0003 6.3). StringLayout pads a segment with inert slots to its kernels' chunk, 4
-// slots for three or four ports and 8 for one or two, and its runs' sums are those of the segment
-// so padded. An inert slot adds an exact zero to every lane of each sum: +0 x +0 to the end flows
-// (its velocity stays +0) and to the free sums with an effort (its increment is then +0), +0 x -0
-// to the free sums without one and to the next step's free sums (its increment is -0: its negated
-// columns hold -0, "Signs" above). A -0 product changes no lane; a +0 product turns a lane of -0
-// into +0, and lanes of -0 occur: a product that underflows (IEEE) or is flushed (flush-to-zero)
-// keeps its sign. So the sums of the same modes padded to four and to eight slots agree in every
-// value, and can differ in the sign of a zero (P5b first kept eight-slot padding's signs for three-
-// and four-port segments stored four slots short of them, adding that chunk's +0 to the lanes;
-// dropping it was a Level-1 change of signed zeros, approved on 2026-12-13: ADR-0003 6.3, its
-// second row; docs/PROGRESS.md, P5b).
+//   L = 4, N = 10 modes, one port    lane 0   lane 1   lane 2   lane 3
+//                         chunk 0    m0       m1       m2       m3
+//                         chunk 1    m4       m5       m6       m7
+//                         tail       m8       m9
+//   out = (a0 + a1) + (a2 + a3), a_l lane l's chain: fmadd(w_m, x_m, a_l) for its modes m in order
+//
+// Why one fixed order (Level 0). Floating-point addition is not associative: (a + b) + c and
+// a + (b + c) can differ in the last bit, so a sum is reproducible only if its order is fixed.
+// Level 0 (ADR-0003 2.1) is every result bit for bit, signed zeros included (a NaN compared as a
+// NaN), whatever the thread count and the assignment of work; ADR-0003 2.5 holds the SIMD backends
+// to it, and 2.2 makes "the modes in the kernel's fixed lane order" the source order of a port
+// flow. So the order is written here, and every operation is one IEEE operation whose rounding the
+// source decides. Every multiply-add is the layer's fmadd, pm::fmadd's rule (pm/fp.hpp): fused where
+// the target has fast FMA (arm64), a rounded product then a rounded sum where it does not (x86-64
+// without FMA), the same in every caller and on every compiler, and the build turns off the
+// compiler's own contraction. Where fmadd fuses, the free increment fmadd(ncq, fmadd(h, v, q), ndk v)
+// fuses the product (-c_q) (q + h v) and rounds (-delta) v first: the negation of the form clang
+// contracted before, c_q (q + h v) + delta v. A sum's bits then follow from its values, the source's
+// order and the build's fusing rule alone.
+//
+// Vectors (the SIMD layer: pm/simd/simd.hpp; ADR-0003 6.2, written for double first). A chunk's L
+// lanes are J = L / W vectors of W lanes, W = simd::chunk_width<T, L>(), the backend's widest vector
+// capped at L (NEON and SSE2: two doubles or four floats; AVX2: four doubles, or eight floats when
+// L = 8; the scalar backend: one). Lane l of a chunk is lane l % W of vector l / W, and each vector
+// holds its lanes' partial sums. Every vector operation is the IEEE operation lane by lane
+// (simd.hpp, "Bits"), and simd::reduce_tree adds the lanes by the same tree, so a kernel gives, at
+// every width, the bits of its own width-1 instantiation, the scalar reference: every value of the
+// scalar loops these kernels replaced, and every bit, signed zeros included, of a frozen copy of
+// those loops that reads the negated columns (test_simd.cpp checks every kernel against both copies
+// and at width 1, in every build). The scalar tail runs the same per-mode functions on the layer's
+// one-lane reference type, its lanes spilled from the vectors and added by the same tree.
+//
+// Why the partial sums stay in registers. The kernels hold a chunk's vectors in small arrays
+// indexed by loop counters that PM_SIMD_UNROLL unrolls fully, so every index is a constant and the
+// arrays can live in registers. The generic scalar loops did not achieve that in double: the
+// precision study measured the three-port kernel at x2.73 of float's time, its partial sums in
+// memory (artifacts/precision/precision-report.md). Inlined into StringLayout's runs, whole double
+// chunks of the padded fused step still ran out of registers, so it takes a chunk's vectors in
+// passes (step_pass_vectors, step_modes); the one variant that still spilled after that, the
+// two-port double step with both effort kinds, takes one vector per pass since P5b, the step of
+// ADR-0003's plan that built the block layout (kStepPassLiveDouble; docs/PROGRESS.md, question 8 of
+// P5a, the step that wrote these kernels with the SIMD layer).
+//
+// Signs: why the decay coefficients are read negated (ncq = -c_q, ndk = -delta; ModalBank stores
+// them so). The free increment is fmadd(ncq, q + h v, ndk v): no result is negated, so nothing is
+// left for a compiler to fold, and the sign of an increment that is exactly zero (a zero product
+// and a zero addend of opposite signs, or an exact cancellation) is the source's in every build and
+// in every loop. Written -(c_q (q + h v) + delta v), as the scalar kernels and the first SIMD
+// kernels (P5a's) had it, that sign was the compiler's: it may compute fneg(fma(a, b, c)) as the
+// negated multiply-add fma(-a, b, -c) (FNMADD), +0 where IEEE negation gives -0, and compilers did
+// so in scalar code (clang at every optimization level, GCC from -O1) while the vector loops kept
+// the IEEE negation, so a build's zero signs followed which loops it vectorized (docs/PROGRESS.md,
+// P5a's first finding). Negating an operand is exact, so fmadd(ncq, x, ndk v) is that negated
+// multiply-add bit for bit: every value as before, and such a zero is +0 in every build, where the
+// vector loops had stored -0 (a Level-1 change, the same equations rounded differently, here in the
+// sign of some exact zeros only: approved on 2026-12-13, ADR-0003 6.3's third row;
+// docs/PROGRESS.md, P5b). The negated columns of an inert or unset mode hold -0, the negation of
+// its zero coefficients, so while its state is zero (q = v = +0) its increment stays -0,
+// fmadd(-0, +0, -0 x +0), as before; so does a designed mode at rest, whose two terms are both -0
+// (test_simd.cpp's "the sign of an exactly zero free increment follows its terms on every backend"
+// pins these zeros and the +0).
+//
+// Padding (ADR-0003 6.3). StringLayout pads each segment with inert slots (every coefficient, weight
+// and state +0, the negated coefficients -0) to its kernels' chunk, 4 slots for three or four ports
+// and 8 for one or two, and its runs' sums are those of the segment so padded. They equal the
+// unpadded segment's sums in value, because an inert slot adds an exact zero to every lane of each
+// sum:
+//   +0 x +0   to the end flows (its velocity stays +0), and to the free sums with a known effort
+//             (its increment is then fmadd(+0, +0, -0) = +0);
+//   +0 x -0   to the free sums without one, and to the next step's free sums (its increment is -0:
+//             "Signs").
+// A -0 product changes no lane. A +0 product turns a lane of -0 into +0, and lanes of -0 occur: with
+// IEEE subnormals, a fused multiply-add whose exact result is negative but at most half the
+// smallest subnormal rounds to -0 (unfused, the product rounds first, and a lane of +0 stays +0);
+// under flush-to-zero, a result below the smallest normal is flushed to a zero of its sign. So the
+// padded and unpadded sums agree in every value and may differ in the sign of a zero: the end flows
+// and the free sums with a known effort, never the others. The same holds between padding to four
+// and to eight slots. (P5b first kept eight-slot padding's zero signs for three- and four-port
+// segments stored four slots short of them, by adding that chunk's +0 to the lanes; dropping it was
+// a Level-1 change of signed zeros, approved on 2026-12-13: ADR-0003 6.3's second row;
+// docs/PROGRESS.md, P5b.) Only with finite efforts: an inert slot's zero weight times an infinite
+// or NaN effort is NaN, so StringLayout runs a step with a non-finite effort on the segment's own
+// modes, with the scalar tail (string_layout.hpp, "Non-finite efforts").
+//
+// Addressing (ADR-0003 6.3): the same kernels on a layout string's blocks. Each kernel takes the base
+// pointer of every column and an addressing policy for q, v, ndk, ncq, y0 and the weights:
+//   Contig        mode n at p[n]: an arena bank's columns (the default).
+//   Blocked<S>    StringLayout's blocks: each chunk of L modes of every such column lies in one block
+//                 of S elements, mode n at p[(n / L) S + n % L]; S known at compile time in the runs,
+//                 given at run time (Blocked<>{S}) on a layout string's own bank.
+// dv and the dissipation coefficients dsp are contiguous in every caller (the layout keeps them out
+// of the blocks). Only the loads and stores move: a chunk is a block, so its vectors hold the same
+// modes on the same lanes, every lane makes the same operations in the same order, and the lanes are
+// combined by the same tree. The scalar tail's modes lie in one block, contiguous in each column, so
+// the tail runs the contiguous tail's loop on base pointers moved to that block: the same loop,
+// which the compiler vectorizes alike. So a kernel on blocked columns gives a contiguous one's bits
+// (test_simd.cpp checks it on every backend, a zero's sign included: no sign depends on which tail
+// modes the compiler vectorizes, "Signs"). A block is the kernels' chunk, not four modes for every
+// port count (ADR-0003 6.3's first row, amended on 2026-12-13): 4-mode blocks for one and two ports
+// gave the same bits but slowed the runs of such strings (docs/PROGRESS.md, P5b).
+//
+// The kernels are free functions with restrict-qualified (PM_RESTRICT) parameters: the stores to dv,
+// q and v must not alias the coefficient columns the loads read.
+//
+// Not here: the model and the bank's phases (modal_bank.hpp); a bank's generic path for more than
+// four ports, all but its flow sums (ModalBank: increment_kernel, effort_block_kernel, update_kernel);
+// which strings run padded, and how a layout stores its blocks (string_layout.hpp); the vector types
+// and their bits (pm/simd/simd.hpp); the sub-stepped keys' idle passes (substep_idle.hpp).
 
 #include <cstddef>
 
@@ -104,12 +192,14 @@
 #include "pm/resonators/mode_column.hpp"
 #include "pm/simd/simd.hpp"
 
-// Before a four-lane chunk's lane loop in scalar code written for the compiler's vectorizer (the
-// sub-stepped idle pass, cluster_substep.hpp): keep it a loop. clang unrolls a four-trip lane loop
-// fully before its loop vectorizer runs, and its SLP vectorizer rebuilt the unrolled chunk from
-// two-lane pieces with lane shuffles (about twice the instructions per mode in StringLayout's
-// three-port runs before they used the SIMD layer); kept a loop, each operation is one four-lane
-// vector.
+// PM_LANES_AS_LOOP, before a four-lane chunk's lane loop in scalar code written for the compiler's
+// vectorizer: keep it a loop. clang unrolls a four-trip lane loop fully before its loop vectorizer
+// runs, and its SLP vectorizer rebuilt the unrolled chunk from two-lane pieces with lane shuffles
+// (about twice the instructions per mode in StringLayout's three-port runs before they used the SIMD
+// layer); kept a loop, each operation is one four-lane vector. No core loop needs it now: the kernels
+// below and the sub-stepped keys' idle passes (substep_idle.hpp) are written with the SIMD layer. The
+// frozen copy of the idle pass that test_substep_idle.cpp checks against
+// (tests/cpp/legacy_substep_idle.hpp) still uses it.
 #if defined(__clang__)
 #define PM_LANES_AS_LOOP _Pragma("clang loop unroll(disable)")
 #else
@@ -118,19 +208,26 @@
 
 namespace pm::kernels {
 
-/// Accumulator lanes per port: eight for one or two ports, four above (register pressure).
+// ===========================================================================================================
+// Lanes, widths and addressing
+// ===========================================================================================================
+
+/// Accumulator lanes per port, L: eight for one or two ports, four above (register pressure: each
+/// port keeps L partial sums, the fused step twice that). It is also the mode count of a layout
+/// block (ModalBank::block_modes).
 template <int P>
 constexpr int lanes_for() noexcept {
   return P <= 2 ? 8 : 4;
 }
 
-/// Lanes per vector of the P-port kernels in T on this build's backend.
+/// Lanes per vector of the P-port kernels in T on this build's backend: simd::chunk_width<T,
+/// lanes_for<P>()>(), the backend's widest vector capped at the chunk's L lanes.
 template <class T, int P>
 inline constexpr int kWidthFor = simd::chunk_width<T, lanes_for<P>()>();
 
-/// Contiguous columns: mode n at p[n] (the kernels' default addressing).
+/// Contiguous columns: mode n at p[n] (the kernels' default addressing: an arena bank's columns).
 struct Contig {
-  static constexpr bool kContiguous = true;
+  static constexpr bool kContiguous = true;  ///< the policy's kind, read at compile time
 };
 
 /// Columns stored in blocks of one chunk each (the kernel's L = lanes_for<P>() modes): mode n at
@@ -138,8 +235,9 @@ struct Contig {
 /// Blocked<>{s} takes it at run time (a layout string's own bank). The stride is at least L.
 template <std::size_t S = 0>
 struct Blocked {
-  static constexpr bool kContiguous = false;
-  std::size_t s = S;
+  static constexpr bool kContiguous = false;  ///< the policy's kind, read at compile time
+  std::size_t s = S;                          ///< the stride, given at run time when S is 0
+  /// The block stride in elements: S when known at compile time, else s.
   [[nodiscard]] constexpr std::size_t stride() const noexcept {
     if constexpr (S > 0)
       return S;
@@ -148,8 +246,10 @@ struct Blocked {
   }
 };
 
-/// The lanes' partial sums combined pairwise in T, then widened to double (scalar code's form;
-/// the kernels below use simd::reduce_tree, the same tree).
+/// The lanes' partial sums combined by the fixed pairwise tree in T, then widened to double: the
+/// scalar kernels' form, for L = 8 or 4. The kernels below use simd::reduce_tree, the same tree,
+/// and none calls this one now; test_simd.cpp's "the reduction tree has one fixed order on every
+/// backend" checks it against the tree.
 template <class T, int L>
 PM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept PM_NONBLOCKING {
   if constexpr (L == 8) {
@@ -162,8 +262,13 @@ PM_ALWAYS_INLINE double reduce_lanes(const T (&acc)[L]) noexcept PM_NONBLOCKING 
 
 namespace detail {
 
-/// The offset of vector j (W lanes) of the chunk of L modes that starts at mode i (a multiple of
-/// L) in a column addressed by a: its first mode, i + j W.
+// -- The per-vector pieces every kernel shares --------------------------------------------------------------
+// One definition each, so that free_modes, apply_modes and step_modes, in their vector loops and in
+// their scalar tails, evaluate every per-mode expression identically.
+
+/// The element of vector j (W lanes) of the chunk of L modes that starts at mode i (a multiple of
+/// L), in a column addressed by a: contiguous, its first mode i + j W itself; blocked, the chunk's
+/// block, (i / L) stride, plus j W.
 template <int L, int W, class A>
 PM_ALWAYS_INLINE std::size_t vector_at(const A& a, std::size_t i, int j) noexcept PM_NONBLOCKING {
   const auto o = static_cast<std::size_t>(j * W);
@@ -173,9 +278,9 @@ PM_ALWAYS_INLINE std::size_t vector_at(const A& a, std::size_t i, int j) noexcep
     return i / static_cast<std::size_t>(L) * a.stride() + o;
 }
 
-/// For the scalar tail from mode i (a multiple of L, so its modes lie in one chunk): the shift
-/// that moves a column's base pointer so that mode k of the tail is at base + shift + k, as in a
-/// contiguous column (0 there).
+/// For the scalar tail from mode i (a multiple of L, so its modes lie in one chunk): the shift that
+/// moves a column's base pointer so that mode k of the tail is at base + shift + k, as in a
+/// contiguous column (0 there). The difference cannot wrap: the stride is at least L.
 template <int L, class A>
 PM_ALWAYS_INLINE std::size_t tail_shift(const A& a, std::size_t i) noexcept PM_NONBLOCKING {
   if constexpr (A::kContiguous)
@@ -185,13 +290,15 @@ PM_ALWAYS_INLINE std::size_t tail_shift(const A& a, std::size_t i) noexcept PM_N
 }
 
 /// The free increment of W modes from the negated columns ncq = -c_q and ndk = -delta:
-/// (-c_q) (q + h v) + (-delta) v, no result negated ("Signs" above).
+/// (-c_q) (q + h v) + (-delta) v, as fmadd(ncq, fmadd(h, v, q), ndk v), no result negated ("Signs"
+/// above).
 template <class V>
 PM_ALWAYS_INLINE V increment(V q, V v, V ndk, V ncq, V h) noexcept PM_NONBLOCKING {
   return simd::fmadd(ncq, simd::fmadd(h, v, q), simd::mul(ndk, v));
 }
 
-/// sum_a w_a e_a from +0, in port order.
+/// sum_a w_a e_a over the P ports, from +0 in port order, one multiply-add per port: P efforts'
+/// generalized force on each of W modes.
 template <class V, int P>
 PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLOCKING {
   V u = V::zero();
@@ -200,7 +307,10 @@ PM_ALWAYS_INLINE V port_sum(const V (&w)[P], const V (&e)[P]) noexcept PM_NONBLO
   return u;
 }
 
-/// The dissipation sum diss_n vbar_n^2 over W modes, added to diss in mode order in double.
+/// diss_n vbar_n^2 of W modes added to diss, mode by mode in lane order, in double: vbar =
+/// (v0 + v1) / 2 formed in double from the T values, then fmadd(dsp vbar, vbar, diss). Called
+/// vector by vector in mode order, it makes the dissipation one chain over the modes in mode order,
+/// as the scalar kernels summed it (a sum by lanes would reorder it).
 template <class V>
 PM_ALWAYS_INLINE double dissipation(V v0, V v1, const typename V::value_type* PM_RESTRICT dsp,
                                     double diss) noexcept PM_NONBLOCKING {
@@ -216,7 +326,8 @@ PM_ALWAYS_INLINE double dissipation(V v0, V v1, const typename V::value_type* PM
   return diss;
 }
 
-/// Each port's J vectors of partial sums, spilled to lanes in lane order (the scalar tail's form).
+/// Each port's J vectors of partial sums, stored to its L lanes in lane order: the scalar tail's
+/// starting point.
 template <class T, int P, int L, class V, int J>
 PM_ALWAYS_INLINE void spill(const V (&acc)[P][J], T (&lanes)[P][L]) noexcept PM_NONBLOCKING {
   static_assert(J * V::width == L, "a chunk's vectors hold its lanes");
@@ -224,7 +335,8 @@ PM_ALWAYS_INLINE void spill(const V (&acc)[P][J], T (&lanes)[P][L]) noexcept PM_
     for (int j = 0; j < J; ++j) simd::store(&lanes[a][j * V::width], acc[a][j]);
 }
 
-/// lanes[l] = fmadd(w, d, lanes[l]) for the one-lane reference values of the scalar tail.
+/// One lane's multiply-add in the scalar tail, lane = fmadd(w, d, lane), on the layer's one-lane
+/// reference values (pm::fmadd itself).
 template <class T>
 PM_ALWAYS_INLINE void accumulate(T& lane, simd::ref<T, 1> w, simd::ref<T, 1> d) noexcept PM_NONBLOCKING {
   lane = simd::fmadd(w, d, simd::ref<T, 1>{{lane}}).lane[0];
@@ -232,9 +344,14 @@ PM_ALWAYS_INLINE void accumulate(T& lane, simd::ref<T, 1> w, simd::ref<T, 1> d) 
 
 }  // namespace detail
 
-/// The padded fused step's passes (step_modes without Tail) take at most this many vectors of a
-/// chunk, and hold at most kStepPassSums partial-sum vectors; in double, their partial sums and
-/// effort broadcasts together at most kStepPassLiveDouble vectors.
+// ===========================================================================================================
+// The string kernels: one to four ports, per sample (PM_NONBLOCKING)
+// ===========================================================================================================
+
+/// Bounds of the padded fused step's passes (step_modes without Tail; step_pass_vectors), the
+/// measured ones: a pass takes at most kStepPassVectors vectors of a chunk and holds at most
+/// kStepPassSums partial-sum vectors; in double, its partial sums and effort broadcasts together at
+/// most kStepPassLiveDouble vectors.
 inline constexpr int kStepPassVectors = 2;
 inline constexpr int kStepPassSums = 8;
 inline constexpr int kStepPassLiveDouble = 10;
@@ -247,32 +364,42 @@ inline constexpr int kStepPassLiveDouble = 10;
 /// pass over every chunk of the run (step_modes says why). On NEON: double 2, 2 and 1 for one, two
 /// and three ports (of 4, 4 and 2), but 1 for the two-port step with both effort kinds; float one
 /// pass. That step's two vectors per pass had spilled a partial sum to the stack in every chunk,
-/// inlined into StringLayout's runs (Apple clang 21 before the block layout, LLVM clang 23 with
-/// it: docs/PROGRESS.md, P5a's question 8).
+/// inlined into StringLayout's runs (Apple clang 21 before the block layout, LLVM clang 23 with it:
+/// docs/PROGRESS.md, P5a's question 8). Compile time. Test: "the SIMD backend is the build's
+/// instruction-set level" pins the bounds, and on NEON these values.
 template <class T, int P, bool HasX = false, bool HasE = false, int W = kWidthFor<T, P>>
 constexpr int step_pass_vectors() noexcept {
-  int jp = lanes_for<P>() / W;
+  int jp = lanes_for<P>() / W;  // the whole chunk's vectors: one pass
+  // Halve while above kStepPassVectors, or while the 2 P jp partial-sum vectors pass kStepPassSums.
   while (jp > 1 && (jp > kStepPassVectors || 2 * P * jp > kStepPassSums)) jp /= 2;
-  const int broadcasts = P * ((HasX ? 1 : 0) + (HasE ? 1 : 0));
+  const int broadcasts = P * ((HasX ? 1 : 0) + (HasE ? 1 : 0));  // P vectors per effort kind
+  // In double, halve while the partial sums and the broadcasts pass kStepPassLiveDouble.
   while (sizeof(T) == 8 && jp > 1 && 2 * P * jp + broadcasts > kStepPassLiveDouble) jp /= 2;
   return jp;
 }
 
-/// Free pass over N modes with P ports (P <= 4): writes dv and out[0..P). Without Tail, N
-/// must be a multiple of the lane count (a padded StringLayout segment). W: lanes per vector
-/// (the backend's by default; 1 is the scalar reference, for the tests). addr: the addressing of
-/// q, v, ndk, ncq, y0 and the weights (dv is contiguous). ndk and ncq: the negated columns, -delta
-/// and -c_q.
+/// The free pass over N modes with P ports (P <= 4; phase 2, per sample): writes each mode's free
+/// increment to dv and each port's free flow sum, sum_n w_an dv_n, to out[0..P) (the overview's
+/// table). With HasE the known efforts ep (P values, in T) enter each increment as y0 sum_a w_a
+/// e_a; without, ep is not read. ndk and ncq: the negated columns, -delta and -c_q ("Signs"); h is
+/// T/2, rounded to T. Without Tail, N must be a multiple of the lane count (a padded StringLayout
+/// segment), and no scalar tail is compiled. W: lanes per vector (the backend's by default; 1 is the
+/// scalar reference, for the tests). addr: the addressing of q, v, ndk, ncq, y0 and the weights (dv
+/// is contiguous). Real-time safe; per vector of W modes, at least 3 + P vector operations, P + 1
+/// more with HasE (the simd_guard test's minima).
 template <class T, int P, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
 PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_RESTRICT q,
                                  const T* PM_RESTRICT v, const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
                                  [[maybe_unused]] const T* PM_RESTRICT y0, const T* const* PM_RESTRICT wp,
                                  [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
                                  [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+  // 1. A chunk's L lanes are J vectors of W lanes.
   constexpr int L = lanes_for<P>();
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
   using V = simd::vec<T, W>;
+  // 2. The loop's constants, outside it: the weight columns, each port's effort broadcast to every
+  //    lane (0 without HasE, and then never read), and h.
   const T* PM_RESTRICT w[P];
   V e[P];
   PM_SIMD_UNROLL
@@ -281,12 +408,16 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
   }
   const V hv = V::broadcast(h);
+  // 3. One partial sum per port and lane, from +0: J vectors per port, held in registers (the loops
+  //    over them are unrolled, so every index is a constant).
   V acc[P][J];
   PM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     PM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[a][j] = V::zero();
   }
+  // 4. The whole chunks. Vector j of the chunk from mode i holds modes i + j W to i + j W + W - 1:
+  //    k is its place in the contiguous dv, m its element in the addressed columns.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
     PM_SIMD_UNROLL
@@ -296,13 +427,19 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
       V wk[P];
       PM_SIMD_UNROLL
       for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
+      // The free increment from the negated columns, then the known efforts' term.
       V d = detail::increment(V::load(q + m), V::load(v + m), V::load(ndk + m), V::load(ncq + m), hv);
       if constexpr (HasE) d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
       simd::store(dv + k, d);
+      // Each port's lanes: lane l takes this chunk's mode i + l after the earlier chunks'.
       PM_SIMD_UNROLL
       for (int a = 0; a < P; ++a) acc[a][j] = simd::fmadd(wk[a], d, acc[a][j]);
     }
   }
+  // 5. The scalar tail (N % L modes; Tail only): the lanes spilled in lane order, then mode i + l
+  //    onto lane l by the same per-mode functions on the one-lane reference type, then each port's
+  //    tree over its L lanes, the tree reduce_tree makes. tail_shift moves the base pointers to the
+  //    tail's block, where its modes lie as in a contiguous column.
   if constexpr (Tail) {
     if (i < N) {
       using S = simd::ref<T, 1>;
@@ -324,20 +461,25 @@ PM_ALWAYS_INLINE void free_modes(std::size_t N, T* PM_RESTRICT dv, const T* PM_R
       return;
     }
   }
+  // 6. No tail: each port's L lanes by the fixed tree, in T, widened to double once.
   PM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) out[a] = static_cast<double>(simd::reduce_tree(acc[a]));
 }
 
-/// Apply pass over N modes with P ports (P <= 4): advances q and v, writes out[0..P) and
-/// returns the dissipation sum diss_n vbar_n^2 (Audit only; 0 otherwise), accumulated in
-/// double in mode order. Without Tail, N must be a multiple of the lane count. W and addr as in
-/// free_modes (dv and dsp are contiguous).
+/// The apply over N modes with P ports (P <= 4; phase 4, per sample): with HasE adds the solved
+/// efforts' term y0 sum_a w_a e_a to this step's dv (ep: P values in T; without HasE not read),
+/// advances q and v by the trapezoidal step, writes each port's end flow, sum_n w_an v+_n, to
+/// out[0..P), and returns the dissipation sum_n dsp_n vbar_n^2 [J] (Audit only; 0 otherwise), one
+/// multiply-add per mode in mode order, in double. Reads the dv this step's free pass stored, and
+/// does not write it. dv and dsp are contiguous. Without Tail, N must be a multiple of the lane
+/// count. W and addr as in free_modes. Real-time safe.
 template <class T, int P, bool HasE, bool Audit, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
 PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
                                     const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
                                     [[maybe_unused]] const T* PM_RESTRICT dsp, const T* const* PM_RESTRICT wp,
                                     [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out,
                                     [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+  // 1. The chunk's shape and the loop's constants, as in free_modes.
   constexpr int L = lanes_for<P>();
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
   constexpr int J = L / W;
@@ -350,6 +492,7 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
   }
   const V hv = V::broadcast(h);
+  // 2. The end flows' partial sums, one per port and lane, from +0; the dissipation, one chain.
   V acc[P][J];
   PM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
@@ -357,6 +500,9 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
     for (int j = 0; j < J; ++j) acc[a][j] = V::zero();
   }
   double diss = 0.0;
+  // 3. The whole chunks, vector by vector (k in the contiguous dv and dsp, m in the addressed
+  //    columns): the solved efforts' term, the trapezoidal step, the end-flow lanes, and with Audit
+  //    each mode's dissipation in mode order.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
     PM_SIMD_UNROLL
@@ -368,6 +514,7 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
       V d = V::load(dv + k);
       if constexpr (HasE) d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
+      // v+ = v + d, then q+ = q + h (v + v+), the trapezoidal rule's q+ - q = T vbar.
       const V v0 = V::load(v + m);
       const V v1 = simd::add(v0, d);
       simd::store(q + m, simd::fmadd(hv, simd::add(v0, v1), V::load(q + m)));
@@ -377,6 +524,8 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       if constexpr (Audit) diss = detail::dissipation(v0, v1, dsp + k, diss);
     }
   }
+  // 4. The scalar tail (Tail only), as in free_modes: the same per-mode functions on the one-lane
+  //    type, mode i + l onto lane l, the dissipation continuing its chain.
   if constexpr (Tail) {
     if (i < N) {
       using S = simd::ref<T, 1>;
@@ -402,18 +551,20 @@ PM_ALWAYS_INLINE double apply_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTR
       return diss;
     }
   }
+  // 5. No tail: each port's tree, widened to double once.
   PM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) out[a] = static_cast<double>(simd::reduce_tree(acc[a]));
   return diss;
 }
 
-/// The audited apply (apply_modes with Audit), kept out of line: ModalBank and StringLayout
-/// call this one function, so they run the same machine code. Its dissipation is a double sum
-/// over the modes in order. Written as a contracted a * b + c it was an llvm.fmuladd
-/// reduction, which the loop vectorizer could split (unfused) in one caller and keep fused in
-/// another; as pm::fmadd it rounds alike in any caller, and the one copy keeps that certain.
-/// On blocked columns (addr: a layout string, whose bank and runs both call this one copy) it is
-/// the same arithmetic on the same lanes, so it gives the contiguous copy's bits.
+/// The audited apply (apply_modes with Audit; phase 4 of an audited step), kept out of line:
+/// ModalBank and StringLayout call this one function, so they run the same machine code. Its
+/// dissipation is a double sum over the modes in order. Written as a contracted a * b + c it was an
+/// llvm.fmuladd reduction, which the loop vectorizer could split (unfused) in one caller and keep
+/// fused in another; as pm::fmadd it rounds alike in any caller, and the one copy keeps that
+/// certain. On blocked columns (addr: a layout string, whose bank and runs both call this one copy
+/// with the stride given at run time) it is the same arithmetic on the same lanes, so it gives the
+/// contiguous copy's bits. Real-time safe.
 template <class T, int P, bool HasE, class A = Contig>
 PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v,
                                        const T* PM_RESTRICT dv, const T* PM_RESTRICT y0,
@@ -423,18 +574,26 @@ PM_NOINLINE double apply_modes_audited(std::size_t N, T* PM_RESTRICT q, T* PM_RE
   return apply_modes<T, P, HasE, true, true, kWidthFor<T, P>, A>(N, q, v, dv, y0, dsp, wp, ep, h, out, addr);
 }
 
-/// One fused pass for StringLayout's run kernels: this step's apply, then the next step's free
-/// increment and its flow sums, so the next free pass has no mode work. Per mode it evaluates
-/// the expressions of free_modes and apply_modes on the same values: the free increment is
-/// recomputed from q and v (with this step's external efforts x when HasX) instead of loaded
-/// from dv, which is the value free_modes stored; then the efforts e are applied as
+/// One fused pass for StringLayout's run kernels (phase 4, per sample): this step's apply, then the
+/// next step's free increment and its flow sums, so that the next free pass has no mode work. Per
+/// mode it evaluates the expressions of free_modes and apply_modes on the same values: the free
+/// increment is recomputed from q and v (with this step's external efforts x when HasX) instead of
+/// loaded from dv, which is the value free_modes stored; then the efforts e are applied as
 /// apply_modes applies them. out_end[a] = sum w v+ (this step's flow_end) and out_next[a] =
 /// sum w dv' with dv' = (-c_q) (q+ + h v+) + (-delta) v+, the free sums of the next step if it has
-/// no external effort. Lanes and their order are free_modes' and apply_modes'. dv is not
-/// written. Without Tail, N must be a multiple of the lane count L (a padded StringLayout
-/// segment), and the scalar tail is not compiled. One to three ports: the fused pass reads each
-/// mode once where the two passes read it twice. Four ports keep the two passes (no string has
-/// four). W and addr as in free_modes.
+/// no external effort. Lanes and their order are free_modes' and apply_modes'. dv is not written.
+/// Without Tail, N must be a multiple of the lane count L (a padded StringLayout segment), the
+/// scalar tail is not compiled, and a chunk's vectors are taken in passes (step_pass_vectors); with
+/// Tail (a step with a non-finite effort, on a segment's own modes) the run makes one pass. W and
+/// addr as in free_modes. Real-time safe.
+///
+/// One to three ports: the fused pass reads each mode once where the two passes read it twice. Three
+/// ports had once measured slower fused than in two passes (13.2 against 9.8 us per 48 samples on the
+/// three-port strings of milestone M2's key; M2 is the milestone of contact and the first string),
+/// while clang unrolled the scalar kernels' four-lane loop and rebuilt it from two-lane pieces
+/// (PM_LANES_AS_LOOP above; the frozen copy, tests/cpp/legacy_mode_kernels.hpp, keeps the account);
+/// written with the SIMD layer, each lane loop is vectors. Four ports keep the two passes (no string
+/// has four).
 template <class T, int P, bool HasX, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
 PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT v, const T* PM_RESTRICT ndk,
                                  const T* PM_RESTRICT ncq, [[maybe_unused]] const T* PM_RESTRICT y0,
@@ -442,6 +601,8 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
                                  [[maybe_unused]] const T* PM_RESTRICT ep, T h, double* PM_RESTRICT out_end,
                                  double* PM_RESTRICT out_next,
                                  [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+  // 1. The chunk's shape and the loop's constants, as in free_modes, with both effort kinds'
+  //    broadcasts (0 where absent, and then never read).
   constexpr int L = lanes_for<P>();
   static_assert(P <= 3, "the fused pass serves one to three ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
@@ -457,25 +618,27 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
     e[a] = V::broadcast(HasE ? ep[a] : T(0));
   }
   const V hv = V::broadcast(h);
-  // Passes. A padded run takes its chunks' vectors in passes of JP (step_pass_vectors), each pass
-  // over every chunk: at most two vectors and eight partial-sum vectors at once. Inlined into
-  // StringLayout's runs, larger chunks ran out of registers: in double on NEON the one-, two- and
-  // three-port steps' 4, 4 and 2 vectors (8, 16 and 12 partial-sum vectors) spilled to the stack in
-  // every effort-carrying variant, the variants of moving strings, which carry a beta effort; the
-  // two-port step with both effort kinds (strings in hammer contact) holds four effort broadcasts
-  // more and takes one vector per pass in double. The bounds are the measured ones (in float a
-  // two-port chunk's 2 vectors run best in one pass). A
-  // lane's sum takes the same modes in the same order in whichever pass makes it, each mode is
-  // updated once, and the tree over the L lanes is the tree over the passes' trees (the passes
-  // hold whole subtrees, in order), so every bit is the one pass's. A run with the scalar tail (the
-  // non-finite steps' own modes) makes one pass.
+  // 2. Passes. A padded run takes its chunks' vectors in passes of JP (step_pass_vectors), each pass
+  //    over every chunk: at most two vectors and eight partial-sum vectors at once. Inlined into
+  //    StringLayout's runs, larger chunks ran out of registers: in double on NEON the one-, two- and
+  //    three-port steps' 4, 4 and 2 vectors (8, 16 and 12 partial-sum vectors) spilled to the stack
+  //    in every effort-carrying variant, the variants of moving strings, which carry a beta effort;
+  //    the two-port step with both effort kinds (strings in hammer contact) holds four effort
+  //    broadcasts more and takes one vector per pass in double. The bounds are the measured ones (in
+  //    float a two-port chunk's 2 vectors run best in one pass). No bit changes: a lane's sum takes
+  //    the same modes in the same order in whichever pass makes it, each mode is updated once, and
+  //    the tree over the L lanes is the tree over the passes' trees (the passes hold whole subtrees,
+  //    in order), so every bit is the one pass's. A run with the scalar tail (the non-finite steps'
+  //    own modes) makes one pass.
   constexpr int JP = Tail ? J : step_pass_vectors<T, P, HasX, HasE, W>();
   constexpr int NP = J / JP;
+  // Each pass's tree of its lanes, per port: this step's end flows and the next step's free sums.
   T part_end[P][NP];
   T part_next[P][NP];
   std::size_t i = 0;
   PM_SIMD_UNROLL
   for (int pass = 0; pass < NP; ++pass) {
+    // The pass's partial sums from +0: acc for this step's end flows, nxt for the next free sums.
     V acc[P][JP];
     V nxt[P][JP];
     PM_SIMD_UNROLL
@@ -483,6 +646,8 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
       PM_SIMD_UNROLL
       for (int j = 0; j < JP; ++j) acc[a][j] = nxt[a][j] = V::zero();
     }
+    // 3. Every chunk, the pass's vectors of it: vector (pass JP + j) of the chunk, at element k of
+    //    the addressed columns (the fused step reads no contiguous column).
     for (i = 0; i + L <= N; i += L) {
       PM_SIMD_UNROLL
       for (int j = 0; j < JP; ++j) {
@@ -494,16 +659,21 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
         const V v0 = V::load(v + k);
         const V ndkk = V::load(ndk + k);
         const V ncqk = V::load(ncq + k);
+        // This step's increment, recomputed as the free pass would have stored it: the free
+        // increment, the known efforts' term, then the solved efforts' (apply_modes' order).
         V d = detail::increment(q0, v0, ndkk, ncqk, hv);
         if constexpr (HasX || HasE) {
           const V y = V::load(y0 + k);
           if constexpr (HasX) d = simd::fmadd(y, detail::port_sum(wk, x), d);
           if constexpr (HasE) d = simd::fmadd(y, detail::port_sum(wk, e), d);
         }
+        // The trapezoidal step, as apply_modes takes it.
         const V v1 = simd::add(v0, d);
         const V q1 = simd::fmadd(hv, simd::add(v0, v1), q0);
         simd::store(q + k, q1);
         simd::store(v + k, v1);
+        // This step's end-flow lanes; then the next step's free increment from the new state (no
+        // external effort) and its lanes.
         PM_SIMD_UNROLL
         for (int a = 0; a < P; ++a) acc[a][j] = simd::fmadd(wk[a], v1, acc[a][j]);
         const V d1 = detail::increment(q1, v1, ndkk, ncqk, hv);
@@ -511,6 +681,8 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
         for (int a = 0; a < P; ++a) nxt[a][j] = simd::fmadd(wk[a], d1, nxt[a][j]);
       }
     }
+    // 4. The scalar tail (Tail only, in the one pass): as free_modes' and apply_modes' tails, both
+    //    sums continuing their lanes, then both trees.
     if constexpr (Tail) {
       static_assert(NP == 1, "a run with the scalar tail makes one pass");
       if (i < N) {
@@ -552,12 +724,15 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
         return;
       }
     }
+    // 5. This pass's tree per port, over its JP vectors' lanes: one whole subtree of the L lanes'.
     PM_SIMD_UNROLL
     for (int a = 0; a < P; ++a) {
       part_end[a][pass] = simd::reduce_tree(acc[a]);
       part_next[a][pass] = simd::reduce_tree(nxt[a]);
     }
   }
+  // 6. The passes' trees by the tree over NP, in pass order: the tree over the L lanes, widened to
+  //    double once.
   PM_SIMD_UNROLL
   for (int a = 0; a < P; ++a) {
     out_end[a] = static_cast<double>(simd::detail::tree<T, NP>(part_end[a]));
@@ -565,29 +740,35 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   }
 }
 
+// ===========================================================================================================
+// The dot blocks: a board's flow sums (ModalBank's generic path, more than four ports)
+// ===========================================================================================================
+
 /// Lanes per port of the dot blocks (dot_block): four, as ModalBank's generic path has summed them.
 inline constexpr int kDotLanes = 4;
 /// Ports per dot block in ModalBank's generic path (ADR-0003 6.3: eight, from four).
 inline constexpr int kDotBlockPorts = 8;
 
 /// The flow sums of B ports over N modes, for ModalBank's generic path (more than four ports: a
-/// board): out[b] = sum_n w_b[n] x[n] (x the free increments dv or the velocities v+), on contiguous
-/// columns. Each port's sum is its own, whatever the ports beside it: four lanes (kDotLanes), lane l
-/// accumulating the modes l, l + 4, l + 8, ... in order with a multiply-add each, a run's last N % 4
-/// modes on lanes 0, 1, ... in a scalar tail, and the lanes combined as ((a0 + a1) + (a2 + a3)) in T,
-/// widened to double: the sums the scalar blocks of four ports made before, in the same order, so a
-/// block of any size gives every port the same bits (tests/cpp/test_simd.cpp checks them against a
-/// frozen copy of those blocks). A port's four lanes are J = 4 / W vectors of W lanes, W =
-/// simd::chunk_width<T, 4>() (NEON: two doubles or four floats); B ports hold B J partial-sum vectors
-/// (eight ports in double on NEON: sixteen, which stay in its 32 registers; at x86-64's SSE2 floor,
-/// with 16 registers in all, three of them pass through the stack each chunk, docs/PROGRESS.md, P5b's
-/// question 10), and each chunk loads x once for all B ports. Written with the layer because the
-/// compiler's vectorizer had turned the scalar eight-port block scalar (ADR-0003 6.2: 3x slower);
-/// tests/cpp/simd_guard.cpp counts its vectors.
-/// W: lanes per vector (the backend's by default; 1 is the scalar reference, for the tests).
+/// board; phases 2 and 4, per sample): out[b] = sum_n w_b[n] x[n] (x the free increments dv or the
+/// velocities v+), on contiguous columns. Each port's sum is its own, whatever the ports beside it:
+/// four lanes (kDotLanes), lane l accumulating the modes l, l + 4, l + 8, ... in order with a
+/// multiply-add each, a run's last N % 4 modes on lanes 0, 1, ... in a scalar tail, and the lanes
+/// combined as ((a0 + a1) + (a2 + a3)) in T, widened to double: the sums the scalar blocks of four
+/// ports made before, in the same order, so a block of any size gives every port the same bits
+/// (test_simd.cpp's "the board's dot blocks equal the four-port blocks they replaced, bit for bit"
+/// checks them against a frozen copy of those blocks). A port's four lanes are J = 4 / W vectors of
+/// W lanes, W = simd::chunk_width<T, 4>() (NEON: two doubles or four floats); B ports hold B J
+/// partial-sum vectors (eight ports in double on NEON: sixteen, which stay in its 32 registers; at
+/// x86-64's SSE2 floor, with 16 registers in all, three of them pass through the stack each chunk,
+/// docs/PROGRESS.md, P5b's question 10), and each chunk loads x once for all B ports. Written with
+/// the layer because the compiler's vectorizer had turned the scalar eight-port block scalar
+/// (ADR-0003 6.2: 3x slower); the simd_guard test counts its vectors. W: lanes per vector (the
+/// backend's by default; 1 is the scalar reference, for the tests). Real-time safe.
 template <class T, int B, int W = simd::chunk_width<T, kDotLanes>()>
 PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, const T* PM_RESTRICT x,
                                 double* PM_RESTRICT out) noexcept PM_NONBLOCKING {
+  // 1. A port's four lanes in J vectors of W lanes; B ports, B J partial-sum vectors from +0.
   constexpr int L = kDotLanes;
   static_assert(B >= 1 && B <= kDotBlockPorts, "a dot block holds one to eight ports");
   static_assert(L % W == 0, "a chunk is a whole number of vectors");
@@ -602,6 +783,8 @@ PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, c
     PM_SIMD_UNROLL
     for (int j = 0; j < J; ++j) acc[b][j] = V::zero();
   }
+  // 2. Whole chunks of four modes: each chunk's x loaded once for all B ports; lane l of every port
+  //    takes the modes l, l + 4, ... in order.
   std::size_t i = 0;
   for (; i + L <= N; i += L) {
     PM_SIMD_UNROLL
@@ -612,6 +795,7 @@ PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, c
       for (int b = 0; b < B; ++b) acc[b][j] = simd::fmadd(V::load(w[b] + k), xk, acc[b][j]);
     }
   }
+  // 3. The tail (N % 4 modes) on lanes 0, 1, ... in scalar code, then each port's tree.
   if (i < N) {
     using S = simd::ref<T, 1>;
     T lanes[B][L];
@@ -621,6 +805,7 @@ PM_ALWAYS_INLINE void dot_block(std::size_t N, const T* const* PM_RESTRICT wp, c
     for (int b = 0; b < B; ++b) out[b] = static_cast<double>(simd::detail::tree<T, L>(lanes[b]));
     return;
   }
+  // 4. No tail: each port's tree, ((a0 + a1) + (a2 + a3)), widened to double once.
   PM_SIMD_UNROLL
   for (int b = 0; b < B; ++b) out[b] = static_cast<double>(simd::reduce_tree(acc[b]));
 }
