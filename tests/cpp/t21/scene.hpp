@@ -14,6 +14,25 @@
 // A scene's events are data (Event), so that a driver can count them inside the threaded part of
 // a run and apply them where a job's hooks fall. Templates on the sample type T: every scene runs
 // in double and in float in one build.
+//
+// The job path's seams (the P3 plan, P3.3: Leg A's candidates, tests/cpp/t21/candidates.hpp). A
+// candidate steps a scene's samples as jobs of up to kControlPeriod samples on an executor, so it
+// needs what step() does split where a job's hooks fall, still written with the pre-P3 API:
+//   - a cluster scene (stepped_cluster() not null): step() is that cluster's step<Audit>() and then
+//     after_step(), the scene's own work around it (a catch, the FDN and the mics, an output); a
+//     candidate binds the cluster and runs after_step() in the job's hook after each sample. An
+//     external effort (an inside-job event) is staged for its sample rather than applied before
+//     the job: takes_effort() says whether apply() would take it, applying nothing;
+//   - an assembly scene (assembly() names it): step() is one process(..., 1) call into the scene's
+//     call buffers, which hold kCallSamples samples, so that a candidate can make one process() call
+//     per job; show(k) puts sample k of the last call where Parts' outputs read a sample, and its
+//     observed doubles (process()'s observer: the outputs before their cast, P3.3 on) where
+//     Parts::observed reads them.
+// step() itself keeps its arithmetic: the same calls on the same objects in the same order, so Leg
+// B's scene digest of it (which compiles this library against a tree from before P3) is unchanged.
+// The scenes give their top-level clusters and assemblies a participant bound of
+// kSceneParticipants (builders.hpp's set_participant_bound: a no-op on a tree whose Capacity has
+// none), so that a candidate can bind an executor of up to that many participants.
 
 #include <cstdint>
 #include <memory>
@@ -27,11 +46,21 @@
 #include "pm/assemblies/high_band_tail.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/modal_bank.hpp"
 
 namespace pm::t21 {
+
+/// The longest process() call an assembly scene's buffers hold: a job's samples at most (a job never
+/// crosses a control tick, so it runs at most kControlPeriod samples).
+inline constexpr int kCallSamples = kControlPeriod;
+
+/// The participant bound of every scene's top-level clusters and assemblies: the most participants
+/// a candidate's executor may have (PM_T21_MAX_P allows up to 16). builders.hpp's
+/// set_participant_bound sets it.
+inline constexpr int kSceneParticipants = 16;
 
 /// A scene's length: quick (ctest's default), the TSan cut and full (read-tests.md 3.4).
 enum class Length : std::uint8_t { quick, tsan, full };
@@ -122,7 +151,11 @@ struct DamperPart {
 /// (BridgeKey::string, StringKey::substep_group) are held non-const. Outputs: the last sample's
 /// values of every output and telemetry buffer the scene renders into; audit_outputs those an
 /// audited sample alone writes (a key's balance error: stale after a plain sample, like
-/// last_audit()).
+/// last_audit()); observed the last sample's doubles an assembly's process() hands its observer (its
+/// outputs before their cast to float: ADR-0003 2.4 item 9, a cast hides the differences of the
+/// doubles it rounds), on a tree whose process() takes an observer (P3.3 on; zeros before). T21's
+/// records compare observed; Leg B's scene digest does not hash it, since a tree from before P3.3
+/// leaves it zero.
 template <class T>
 struct Parts {
   std::vector<const Cluster<T>*> clusters;
@@ -139,6 +172,25 @@ struct Parts {
   std::vector<std::span<const float>> float_outputs;
   std::vector<std::span<const double>> double_outputs;
   std::vector<std::span<const double>> audit_outputs;
+  std::vector<std::span<const double>> observed;
+};
+
+/// The assembly an assembly scene steps, mutable (Scene::assembly()): one of the three, or none (a
+/// cluster scene).
+template <class T>
+struct AssemblyRef {
+  BridgeKey<T>* bridge_key = nullptr;  ///< a BridgeKey's process(out0, out1, n, tel, ...)
+  KeyChord<T>* chord = nullptr;        ///< a KeyChord's process(out, n, ...)
+  StringKey<T>* string_key = nullptr;  ///< a StringKey's process(out, n, tel, ...)
+};
+
+/// The arguments of one process() call of an assembly scene, into the scene's call buffers
+/// (kCallSamples samples each; Scene::begin_call()). Null where the scene's call passes null.
+struct CallBuffers {
+  float* out0 = nullptr;                                 ///< the output (a BridgeKey's channel 0)
+  float* out1 = nullptr;                                 ///< a BridgeKey's channel 1
+  const BridgeKeyTelemetry* bridge_telemetry = nullptr;  ///< a BridgeKey's telemetry
+  const KeyTelemetry* key_telemetry = nullptr;           ///< a StringKey's telemetry
 };
 
 /// A built scene: its length's samples and events, its serial step, and its parts.
@@ -158,6 +210,27 @@ class Scene {
   /// One sample of the serial step: every cluster's step<Audit>(), every assembly's
   /// process<Audit>(..., 1), Audit = audit, writing the outputs Parts shows.
   virtual void step(bool audit) noexcept = 0;
+
+  // -- The job path's seams (the file comment) --------------------------------------------------------------
+  /// A cluster scene's cluster, mutable: step() is its step<Audit>() and then after_step(audit).
+  /// nullptr for an assembly scene.
+  [[nodiscard]] virtual Cluster<T>* stepped_cluster() noexcept { return nullptr; }
+  /// A cluster scene's work after its cluster's step, as step() runs it (the catch, the FDN, the
+  /// mics, the outputs); nothing by default.
+  virtual void after_step(bool /*audit*/) noexcept {}
+  /// Whether apply(e) would take e, an external effort (bank_effort or string_effort: its target's
+  /// indices checked as apply() checks them), applying nothing; false for any other kind.
+  [[nodiscard]] virtual bool takes_effort(const Event& /*e*/) const noexcept { return false; }
+  /// An assembly scene's assembly, mutable; none for a cluster scene.
+  [[nodiscard]] virtual AssemblyRef<T> assembly() noexcept { return {}; }
+  /// An assembly scene's call buffers for one process() call of up to kCallSamples samples, made
+  /// ready for the call (its drive buffer rewound, as step() rewinds it before each call).
+  [[nodiscard]] virtual CallBuffers begin_call() noexcept { return {}; }
+  /// Sample k (0 <= k < kCallSamples) of the last process() call, an `audited` one or not, shown
+  /// where Parts' outputs read a sample (its audit outputs only when audited, which alone writes
+  /// them), and y, its observed doubles (empty: none, a tree from before P3.3), where Parts::observed
+  /// reads them.
+  virtual void show(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept {}
 
   [[nodiscard]] Length length() const noexcept { return length_; }
   [[nodiscard]] std::int64_t samples() const noexcept { return samples_; }
