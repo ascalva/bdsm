@@ -82,8 +82,11 @@ idle path on layout strings back below P5a's time at Level 0, with explicit kern
 verification's round 1 found no defect in the code: back for review. P3 has begun (question
 29): P3.1, the check's harness (Leg B's tools, T21's scene library of 27 scenes, the records and
 the lockstep driver), merged into `main` as aaa1f50 (PR #9; its entry below); P3.2, the executor
-and the job protocol on synthetic jobs, is built and checked on `m3/p3`, its check's findings
-fixed (its entry below), and its PR into `main` is next. A6 took the dampers'
+and the job protocol on synthetic jobs, merged as 90fec46 (PR #10; its entry below). The code
+documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the explicit test
+tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
+standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
+(your OK of 2026-12-20). A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -548,7 +551,58 @@ c5b41b1 changes tests only.
   cluster type.
 - Renders: none (P3.1 adds no sound).
 
-### P3.2: the executor and the job protocol, on synthetic jobs (ADR-0003 5.1-5.4, 5.7, 5.8; P3's plan) — on `m3/p3`, checked, its findings fixed
+### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — on `docs/core-1`
+
+Your request of 2026-12-19: "i expect code docs like in mind palace, so that i can read through and
+clearly understand what happens in the code". The standard and its sample (`modal_bank.hpp`) merged
+as PR #11. This pass documents the 27 code files under the cluster, the strings and P3's protocol,
+comments only, before P3.3 changes them:
+- `junctions/`: `cluster.hpp` (3,694 to 4,561 lines), `cluster_substep.hpp`, `substep_idle.hpp`,
+  `substep.hpp`, `contact.hpp`, `host_update.hpp`;
+- `resonators/`: `cb_string.hpp`, `string_modes.hpp` and `.cpp`, `mode_design.hpp` and `.cpp`,
+  `orthotropic_plate.hpp` and `.cpp`, `string_layout.hpp`, `mode_kernels.hpp`, `mode_column.hpp`,
+  `fdn_tail.hpp` and `.cpp`;
+- `rt/` and `pools/`: `job.hpp`, `executor.hpp`, `sync.hpp`, `arena.hpp`, `denormal.hpp`,
+  `spsc_queue.hpp`, `park_wait.hpp`; and `config.hpp`, `fp.hpp`.
+
+Each file has the header block (OBJECT, INVARIANT, ENFORCED with real test names, SEE), an
+overview that teaches the model and its math in the code's names, banners, a doc on every type,
+member and function, and numbered why-comments in the step functions. Six writers worked on
+disjoint files; two independent reviewers checked every statement against the code, the tests and
+the ADRs and read each file as a newcomer (0 code changes found; 34 write-up findings, all fixed in
+one batch). The writers corrected 75 stale or false statements of the old comments (each listed in
+the workflow's report). The nine protocol mutant patches (`scripts/mutants/*.patch`) were
+re-anchored to the documented headers' line numbers; each still applies (`apply_patch.py
+--check`).
+
+Evidence: `scripts/docs_check.py --base main` gives OK for all 27 code files (the nine patches
+excluded as OTHER); clang-format is clean; the build has 0 warnings; ctest and pytest pass (numbers
+in the commit messages).
+
+**Code observations for a later cleanup** (code changes, so not in this pass):
+- `cluster.hpp`: `iscratch_` is carved and counted but never read; `a_c_` is written every step
+  but never read; `scratch_` is sized max(P, J, C, H)^2 though only `factor_host`'s H x H block
+  uses it; `add_bank` and `add_string` refuse no duplicate (P3.3's plan refuses them for a bound
+  cluster); `external_bank_effort` and `external_string_effort` check no index.
+- `cluster_substep.hpp`: `substep_active_commit` books cmin = 0 for a group with no contacts;
+  `substep_check` does not refuse a sleep-enabled fast rigid body; `SubstepGroup::required_bytes`
+  accepts `total_modes = 0`, which `init` refuses.
+- `mode_design.cpp`: the `design_*` functions accept an infinite fs or mass; `d4` cancels near
+  z = -1 (relative error 1.4e-12 at 0.499 fs, measured). `plate_far_field_1d` does not check
+  m >= 1. `host_update_method`'s Woodbury and rebuild branches are reachable only by forcing.
+- `rt/`: `SpscQueue`'s indices are aligned to 64, not `kSharingGranule` (128: false sharing on
+  Apple silicon), and it has no concurrent test; `config.hpp`'s `real_t` is unused.
+- Dead helpers: `fdn::fwht16`, `kernels::reduce_lanes`, `ModalBank::add_efforts`;
+  `PM_LANES_AS_LOOP` is defined in a core header for a test's use. `FdnTail::validate` can return
+  ok where `capacity_for` returns 0 (n fs from 1e8); `line_lengths` uses a literal for
+  `kMaxLengthSpread`.
+- Tests: `SpinHarness` and the test pool's order sections run `SpinWait` at 4 participants on any
+  core count (CI's macOS runners have 3), a possible source of flakes.
+- Docs outside this pass, for the next one: `case_noise.hpp`, `high_band_tail.hpp` and
+  `fdn_drive.hpp` keep three stale phrases; ADR-0003 2.6 still says `fp.hpp` describes the
+  single-precision FPU.
+
+### P3.2: the executor and the job protocol, on synthetic jobs (ADR-0003 5.1-5.4, 5.7, 5.8; P3's plan) — merged into `main` as 90fec46 (PR #10)
 
 On `m3/p3` after P3.1, built by five builders in turn (the plan, `artifacts/m3/p3/P3-plan.md`, its
 P3.2; question 29 and follow-ups A-C decided it). The API tier: validation written with the code, a
@@ -8224,7 +8278,9 @@ below.
       every protocol mutant is caught (M6a also in CI's tsan label, as an expected failure); the M7's
       job smoke and nm check pass here with GCC 14.3.1 (CI's embedded-m7 job still to come). Its one
       check (at 15f25cb) found four code defects and three errors in the write-up, fixed in one batch
-      (d7fd2fe to b8e3b6f and this entry). Next: its PR into `main`, merged once CI is green.
+      (d7fd2fe to b8e3b6f and this entry). Merged into `main` as 90fec46 (PR #10) once CI passed
+      (16 checks, after three Linux and macOS test fixes: x86's MXCSR flags, Linux's inherited
+      flush-to-zero, the wrap check's coverage bound on 3 vCPUs).
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
