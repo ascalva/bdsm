@@ -25,8 +25,8 @@
 //   caller, or the caller first) are the pool's and work under any policy. The controls inside a job
 //   (delays, stops, a perturbed claim order, the straggler's hold) need switch points: TestHooks
 //   gives them to the hooked spin policy (HookedSpinWait) and to ParkWait (HookedParkWait).
-// - Per-participant coverage counts, records of each participant's last switch point, and a
-//   watchdog that prints them and exits instead of hanging.
+// - Per-participant coverage counts, and records of each participant's last switch point, which
+//   the watchdog (watchdog.hpp) prints, through dump(), instead of hanging.
 //
 // Nothing the pool or the hooks add orders the job's data: the hooks' state is per participant, their
 // records and every control word are relaxed atomics, and the hooks make no acquire or release
@@ -59,6 +59,7 @@
 #include "pm/rt/sync.hpp"
 
 #include "rt_probe.hpp"
+#include "watchdog.hpp"
 
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
@@ -723,53 +724,7 @@ class TestPool final : public pm::rt::Executor {
   std::vector<std::thread> threads_;
 };
 
-/// Prints the pool's state and exits (status 3) when the test has not ticked for `timeout_s`, instead
-/// of letting a hang run into ctest's TIMEOUT: "PM watchdog: no progress" names the hang. The default
-/// timeout is PM_P3_WATCHDOG_S, else 300 s under ThreadSanitizer and 60 s elsewhere.
-class Watchdog {
- public:
-  explicit Watchdog(std::string what, std::function<void(std::FILE*)> dump,
-                    double timeout_s = default_timeout())
-      : what_(std::move(what)), dump_(std::move(dump)), timeout_(timeout_s), thread_([this] { loop(); }) {}
-  ~Watchdog() {
-    done_.store(true, std::memory_order_release);
-    thread_.join();
-  }
-  Watchdog(const Watchdog&) = delete;
-  Watchdog& operator=(const Watchdog&) = delete;
-
-  /// The test's progress (after each job or step).
-  void tick() noexcept { beats_.fetch_add(1, std::memory_order_relaxed); }
-
-  static double default_timeout() { return env_int("PM_P3_WATCHDOG_S", kTsan ? 300 : 60); }
-
- private:
-  void loop() {
-    using Clock = std::chrono::steady_clock;
-    std::uint64_t seen = beats_.load(std::memory_order_relaxed);
-    Clock::time_point since = Clock::now();
-    while (!done_.load(std::memory_order_acquire)) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      const std::uint64_t now = beats_.load(std::memory_order_relaxed);
-      if (now != seen) {
-        seen = now;
-        since = Clock::now();
-      } else if (std::chrono::duration<double>(Clock::now() - since).count() > timeout_) {
-        std::fprintf(stderr, "PM watchdog: no progress for %.0f s in %s, after %llu steps: a hang\n",
-                     timeout_, what_.c_str(), static_cast<unsigned long long>(now));
-        dump_(stderr);
-        std::fflush(nullptr);  // every stream: the test's own report so far (stdout is buffered in a file)
-        std::_Exit(3);
-      }
-    }
-  }
-
-  std::string what_;
-  std::function<void(std::FILE*)> dump_;
-  double timeout_;
-  std::atomic<std::uint64_t> beats_{0};
-  std::atomic<bool> done_{false};
-  std::thread thread_;
-};
+/// The watchdog (watchdog.hpp), under the name the pool's tests use.
+using pmtest::Watchdog;
 
 }  // namespace pmtest::pool

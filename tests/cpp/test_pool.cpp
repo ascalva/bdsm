@@ -346,12 +346,15 @@ TEST_CASE(
     REQUIRE(job.init() == Status::ok);
     REQUIRE(job.bind<SpinWait>(ex) == Status::ok);
     Twin twin(shape);
+    Watchdog wd("order, the serial executor",
+                [](std::FILE* f) { std::fprintf(f, "the serial executor: participant 0 alone\n"); });
     std::mt19937 rng(17);
     for (int k = 0; k < jobs; ++k) {
       const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
       REQUIRE(ex.begin_block(1, 1) == Status::ok);
       REQUIRE(job.run(n, 1) == Status::ok);
       ex.end_block();
+      wd.tick();
       twin.run(n);
       REQUIRE(job.digest() == twin.job.digest());
     }

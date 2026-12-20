@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <span>
 #include <thread>
@@ -97,6 +98,17 @@ class SpinHarness final : public pm::rt::Executor {
   /// Whether worker w's floating-point control was its own again after each fn it ran.
   [[nodiscard]] bool fp_restored(int w) const noexcept {
     return done_[w - 1].fp_restored.load(std::memory_order_acquire);
+  }
+  /// The harness's state, for a watchdog's report: the latest generation published, and each
+  /// worker's last job finished (left fn, or skipped) and jobs entered (relaxed: a diagnostic).
+  void dump(std::FILE* f) const {
+    std::fprintf(f, "spin harness: %d workers; published %llu\n", workers_,
+                 static_cast<unsigned long long>(slots_.generation()));
+    for (int w = 0; w < workers_; ++w) {
+      std::fprintf(f, "  worker %d: last job finished %llu, jobs entered %llu\n", w + 1,
+                   static_cast<unsigned long long>(done_[w].generation.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(done_[w].entered.load(std::memory_order_relaxed)));
+    }
   }
 
  private:
