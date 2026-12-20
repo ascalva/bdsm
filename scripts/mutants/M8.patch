@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -977,7 +977,9 @@
+@@ -990,7 +990,9 @@
    // A worker holding nothing: the first sub-block unit in plan order it can claim (a trailing unit
    // once its driver is claimed, R8b), run whole and counted. True if it ran one.
    bool claim_subblock() noexcept {

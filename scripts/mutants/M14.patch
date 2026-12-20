@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -689,7 +689,8 @@
+@@ -702,7 +702,8 @@
          }
        }
      } while (passed_over);
@@ -10,7 +10,7 @@
      wait_.wait_for(
          site(Switch::wait_subblock, -1, -1, -1, t), [&] { return subblock_sum() == target; },
          plan_.progress());
-@@ -726,6 +727,8 @@
+@@ -739,6 +740,8 @@
            site(Switch::wait_work, -1, -1, -1, 0), [&] { return state_sum() != seen || closed(); },
            plan_.progress());
      }

@@ -1,6 +1,6 @@
 #pragma once
-// Catch2 checks the job protocol's tests share (test_protocol.cpp, test_pool.cpp): the serial twin and
-// the misuse fuzz, on job_fixture.hpp's synthetic job.
+// Catch2 checks the job protocol's tests share (test_protocol.cpp, test_pool.cpp): the serial twin, the
+// misuse fuzz and R12's check through the plan, on job_fixture.hpp's synthetic job.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -40,10 +40,12 @@ struct Twin {
 };
 
 /// The misuse fuzz (the API tier): random begin_block, end_block and run with caps and lengths in and
-/// out of range, preference maps valid and broken, strikes between jobs, rebinding (quiesce, words
-/// zeroed) and a re-init with a null hook, on executor `ex` with policy Wait. Each step's expected
-/// status follows the documented rules; a refusal leaves the state as it was, and every job that runs
-/// gives its serial twin's bits. `tick` (optional) is called after each step: a watchdog's progress.
+/// out of range, every second job that runs calling run() from inside (R12, NestedRun: at a random
+/// sample, random arguments, refused as documented), preference maps valid and broken, strikes between jobs,
+/// rebinding (quiesce, words zeroed) and a re-init with a null hook, on executor `ex` with policy
+/// Wait. Each step's expected status follows the documented rules; a refusal leaves the state as it
+/// was, and every job that runs gives its serial twin's bits. `tick` (optional) is called after each
+/// step: a watchdog's progress.
 template <class Wait>
 void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::function<void()>& tick = {}) {
   using pm::Status;
@@ -54,8 +56,11 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<Wait>(ex) == Status::ok);
   Twin twin(shape);
+  NestedRun nest;
+  nest.attach(job);
   std::mt19937 rng(seed);
   const int max = ex.max_participants();
+  int nested = 0;
   bool in_block = false;
   int jobs = 0;
   int refusals = 0;
@@ -98,7 +103,30 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
       } else if (!in_block) {
         want = Status::not_ready;
       }
+      // Every second job that runs calls run() from inside, at a random sample, with arguments in and
+      // out of range: refused, the arguments first (R10 at the job's time, the cap), else R12.
+      Status want_nested = Status::not_ready;
+      const bool nest_now = want == Status::ok && jobs % 2 == 1;
+      if (nest_now) {
+        nest.at_sample = static_cast<int>(rng() % static_cast<unsigned>(n));
+        nest.samples = static_cast<int>(rng() % 3) == 0 ? left + 1 : static_cast<int>(rng() % 4);
+        nest.participants = pick_cap();
+        if (nest.samples < 1 || nest.samples > left || nest.participants < 1 ||
+            nest.participants > shape.max_participants || nest.participants > max) {
+          want_nested = Status::invalid_argument;
+        }
+        nest.armed = true;
+      }
+      const int calls = nest.calls;
       REQUIRE(job.run(n, p) == want);
+      nest.armed = false;
+      if (nest_now) {
+        ++nested;
+        REQUIRE(nest.calls == calls + 1);
+        REQUIRE(nest.status == want_nested);
+      } else {
+        REQUIRE(nest.calls == calls);  // armed only for a job that runs
+      }
       if (want == Status::ok) {
         ++jobs;
         twin.run(n);
@@ -152,6 +180,77 @@ void misuse_fuzz(pm::rt::Executor& ex, unsigned seed, int steps, const std::func
   if (in_block) ex.end_block();
   CHECK(jobs > 0);
   CHECK(refusals > 0);
+  CHECK(nested == jobs / 2);
+  CHECK(job.scope_violations() == 0);
+}
+
+/// R12 through the plan (the check's finding: Executor::run refused a nested call, but the plan had
+/// already rewritten the running job's length, its faults and, threaded, its sub-block baseline).
+/// Jobs at cap `participants` on `ex` (one block each, policy Wait) until, at a cap above 1, a worker
+/// has completed a sub-block unit, so its sub-block count is not zero (at most 20,000 jobs); then
+/// `nested` jobs, each calling run() from inside at a random sample after its first: refused
+/// (not_ready), and nothing changed: the twin's bits, the same last_fault() as the twin's, and every
+/// other job a fault recorded before the call that must be reported after it. `tick` per job.
+template <class Wait>
+void nested_run_check(pm::rt::Executor& ex, int participants, unsigned seed, int nested,
+                      const std::function<void()>& tick = {}) {
+  using pm::Status;
+  const Shape shape{3, true, true, 4};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<Wait>(ex) == Status::ok);
+  Twin twin(shape);
+  NestedRun nest;
+  nest.attach(job);
+  NestedRun twin_nest;  // the twin's: its overrun ends at the same sample; no call
+  twin_nest.call = false;
+  twin_nest.attach(twin.job);
+  std::mt19937 rng(seed);
+  std::uint64_t block = 0;
+  auto one = [&](int n) {
+    REQUIRE(ex.begin_block(block++, participants) == Status::ok);
+    REQUIRE(job.run(n, participants) == Status::ok);
+    ex.end_block();
+    if (tick) tick();
+    twin.run(n);
+  };
+  auto same = [&] {
+    REQUIRE(job.plan().last_fault() == twin.job.plan().last_fault());
+    REQUIRE(job.digest() == twin.job.digest());
+  };
+  if (participants > 1) {
+    for (int k = 0; k < 20000 && job.subblock_work_on_workers() == 0; ++k) {
+      one(1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick())));
+      same();
+    }
+    REQUIRE(job.subblock_work_on_workers() > 0);
+  }
+  for (int k = 0; k < nested; ++k) {
+    INFO("seed " << seed << ", P = " << participants << ", nested job " << k);
+    if (job.left_in_tick() < 2) {  // to the tick: the next job has room for a call after sample 0
+      one(job.left_in_tick());
+      same();
+    }
+    const int left = job.left_in_tick();
+    const int n = 2 + static_cast<int>(rng() % static_cast<unsigned>(left - 1));  // 2 .. left
+    const bool fault = k % 2 == 0;
+    const int at = 1 + static_cast<int>(rng() % static_cast<unsigned>(n - 1));  // 1 .. n - 1
+    for (NestedRun* s : {&nest, &twin_nest}) {
+      s->at_sample = at;
+      s->samples = 1;
+      s->participants = 1;
+      s->clear_overrun = fault;
+      s->armed = true;
+    }
+    job.cluster(0).set_overrun(fault);
+    twin.job.cluster(0).set_overrun(fault);
+    const int calls = nest.calls;
+    one(n);
+    CHECK(nest.calls == calls + 1);
+    CHECK(nest.status == Status::not_ready);  // R12, before anything was written
+    if (fault) CHECK(job.plan().last_fault() == Status::invalid_argument);  // sample 0's fault, kept
+    same();
+  }
   CHECK(job.scope_violations() == 0);
 }
 

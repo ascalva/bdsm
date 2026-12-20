@@ -19,7 +19,8 @@
 //   per worker, outside regions; the macOS windows from after begin_block's wake to before end_block.
 //   RealtimeSanitizer at P = 1, 2 and 4 with SpinWait, the jobs run from a nonblocking block function
 //   (and its canary: a worker's allocation in a job is reported).
-// - The misuse fuzz through the test pool, its seeded controls on; R12 refused.
+// - The misuse fuzz through the test pool, its seeded controls on; R12 refused by the executor, and
+//   through the plan (a call to run() from inside a job at P = 1 and 2: refused before it writes).
 // Every case runs threads: in the tsan label, RUN_SERIAL, with a TIMEOUT (tests/cpp/CMakeLists.txt).
 // The participant range is PM_P3_MAX_P (test_pool.hpp, max_p()); job counts PM_P3_JOBS; the
 // watchdog's timeout PM_P3_WATCHDOG_S. Seeds are printed with every failure.
@@ -134,10 +135,13 @@ int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, Watchdog& wd, C
   return k;
 }
 
-/// A watchdog on `pool`'s records.
+/// A watchdog on `pool`'s records, and on the job's protocol words when given.
 template <class Pool>
-Watchdog guard(const char* what, Pool& pool) {
-  return Watchdog(what, [&pool](std::FILE* f) { pool.dump(f); });
+Watchdog guard(const char* what, Pool& pool, const SynthJob* job = nullptr) {
+  return Watchdog(what, [&pool, job](std::FILE* f) {
+    pool.dump(f);
+    if (job != nullptr) job->dump(f);
+  });
 }
 
 /// One configuration: a pool of `participants` (spin cap `spin_cap_s`, 0: the pool's default), the
@@ -159,7 +163,7 @@ void check_pool(const char* what, int participants, const Controls& controls, co
   Twin twin(shape);
   int jobs = 0;
   {
-    Watchdog wd = guard(what, pool);
+    Watchdog wd = guard(what, pool, &job);
     jobs = drive(pool, job, twin, d, wd, covered);
   }
   pool.quiesce();
@@ -346,8 +350,10 @@ TEST_CASE(
     REQUIRE(job.init() == Status::ok);
     REQUIRE(job.bind<SpinWait>(ex) == Status::ok);
     Twin twin(shape);
-    Watchdog wd("order, the serial executor",
-                [](std::FILE* f) { std::fprintf(f, "the serial executor: participant 0 alone\n"); });
+    Watchdog wd("order, the serial executor", [&job](std::FILE* f) {
+      std::fprintf(f, "the serial executor: participant 0 alone\n");
+      job.dump(f);
+    });
     std::mt19937 rng(17);
     for (int k = 0; k < jobs; ++k) {
       const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
@@ -374,7 +380,7 @@ TEST_CASE(
     REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
     Twin twin(shape);
     {
-      Watchdog wd = guard("order, cap 1", pool);
+      Watchdog wd = guard("order, cap 1", pool, &job);
       std::mt19937 rng(23);
       for (int k = 0; k < jobs; ++k) {
         REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), 4) == Status::ok);  // workers awake
@@ -480,7 +486,7 @@ TEST_CASE(
     REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
     Twin twin(tiny);
     {
-      Watchdog wd = guard("fp_control", pool);
+      Watchdog wd = guard("fp_control", pool, &job);
       std::mt19937 jr(43);
       // The planned jobs, then more (a loaded machine) until workers have run units, and with the
       // copy defeated until a job differs: at most 20 times as many.
@@ -812,7 +818,7 @@ TEST_CASE(
       return true;
     };
     {
-      Watchdog wd = guard("RealtimeSanitizer's check", pool);
+      Watchdog wd = guard("RealtimeSanitizer's check", pool, &job);
       for (; b < blocks || (b < 20 * blocks && !workers_ran()); ++b) {
         // The block's jobs, planned outside the block function: each within the samples left in its tick.
         const int jobs = 1 + static_cast<int>(rng() % 4U);
@@ -926,4 +932,21 @@ TEST_CASE(
   CHECK(pool.begin_block(2, 3) == Status::invalid_argument);
   CHECK(pool.begin_block(2, 0) == Status::invalid_argument);
   CHECK(pool.run(pm::rt::Job{&Nested::fn, &nested}, 1) == Status::not_ready);  // no block open
+}
+
+TEST_CASE(
+    "R12 through the plan: run called from inside a job at P = 1 and 2 is refused before it writes anything",
+    "[pool][r12][tsan]") {
+  // The check's finding: the plan rewrote the running job (its length, faults and sub-block baseline)
+  // before the executor refused the call; at P = 2, once the worker had run sub-block units,
+  // participant 0's end-of-job wait then never ended. job_check.hpp's nested_run_check: the twin's
+  // bits, last_fault() kept, the watchdog on guard.
+  for (const int p : {1, 2}) {
+    if (p > max_spin_p()) break;
+    INFO("P = " << p);
+    TestPool<SpinWait> pool({p - 1});
+    Watchdog wd = guard("R12 through the plan", pool);
+    pmtest::job::nested_run_check<SpinWait>(pool, p, 600U + static_cast<unsigned>(p), 24,
+                                            [&wd] { wd.tick(); });
+  }
 }
