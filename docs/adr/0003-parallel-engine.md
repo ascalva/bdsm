@@ -1741,11 +1741,11 @@ plan.
   is exempt from `-Wfunction-effects` and runs under `__rtsan::ScopedDisabler`. This replaces the
   sketch's `begin_block` and, in the bullet on function effects above, "`begin_block` is the one
   function outside it". It wakes only when a worker sleeps, with the fence pairing `ParkWait`
-  (below) uses for its waiter count, so a worker that parks just as the block starts is not
-  skipped: `begin_block` advances the block word, makes a seq_cst fence, then reads the sleeper
-  count; a worker counts itself as a sleeper, makes a seq_cst fence, reloads the block word and
-  waits only on the value it loaded. Either the worker sees the new block or `begin_block` sees
-  the sleeper.
+  uses for its waiter count, so a worker that parks just as the block starts is not skipped:
+  `begin_block` advances the block word, makes a seq_cst fence, then reads the sleeper count; a
+  worker counts itself as a sleeper, makes a seq_cst fence, reloads the block word and waits
+  only on the value it loaded. Either the worker sees the new block or `begin_block` sees the
+  sleeper.
 - **2.4 item 10 extended to reads** (1(e)): a participant touches a job's shared state, reads
   included, only through a unit it has claimed. Before its first claim it reads only four things
   (R1): the validated descriptor, immutable plan data, the protocol's words, and the preference
@@ -1780,13 +1780,13 @@ plan.
   open phase as a ticket, and a ticket of kind `end` closes it. Every wait leaves on a newer
   generation or on `end` (R5), so `end` is released only after the job's last sample has been
   captured: released earlier, it would let a trailing unit leave before the captures it reads.
-- **One `JobFn` type and one `run()`** (2(a)), as the sketch has them. Parking inside a job is a
-  named escape of the non-real-time wait policies only: declared nonblocking, its body exempt from
-  `-Wfunction-effects`, and run under `ScopedDisabler`. The real-time pool cannot instantiate
-  those policies, because it static-asserts `Wait::kRealtime`; RealtimeSanitizer and the probe's
-  regions run `SpinWait` inside jobs. So 5.8 and 7.2 now call the wake the one escape on the
-  real-time path. The alternative, an attribute conditional on the policy, needed a second
-  job-pointer type and a second `run()`.
+- **One `JobFn` type and one `run()`** (2(a)), as the sketch has them. Inside a job, the park and
+  its wake are named escapes of the non-real-time wait policies only: each declared nonblocking,
+  its body exempt from `-Wfunction-effects`, and run under `ScopedDisabler`. The real-time pool
+  cannot instantiate those policies, because it static-asserts `Wait::kRealtime`;
+  RealtimeSanitizer and the probe's regions run `SpinWait` inside jobs. So 5.8 and 7.2 now call
+  the wake the one escape on the real-time path. The alternative, an attribute conditional on the
+  policy, needed a second job-pointer type and a second `run()`.
 - **Where `ParkWait` lives** (2(c)). `ParkWait`, 5.3's spin-then-park policy, lives in a small
   header-only target outside `core/` (working name `pools/`), which P3 creates and P6's bindings
   and the plugin's offline bounces reuse. 5.1 keeps atomic wait out of the core and names
@@ -2035,8 +2035,8 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   - The wake is the one annotated `-Wfunction-effects` escape on the real-time path and is
     wrapped in `__rtsan::ScopedDisabler` (`sanitizer/rtsan_interface.h`; a no-op without
     `-fsanitize=realtime`), so RealtimeSanitizer on Linux, which sees `syscall()`, polices
-    every other system call precisely. Parking inside a job is a named escape of the
-    non-real-time wait policies only, which the real-time pool cannot instantiate (5.2's
+    every other system call precisely. Inside a job, the park and its wake are named escapes of
+    the non-real-time wait policies only, which the real-time pool cannot instantiate (5.2's
     protocol note of 2026-12-19). The core RealtimeSanitizer suite and the `plugins-rtsan`
     harness run with a parking pool at 1, 2 and 4 participants.
   - Linux CI installs a seccomp filter on the audio thread and the workers for the
@@ -2318,9 +2318,9 @@ harness's own pool and work interval).
   runs under `__rtsan::ScopedDisabler` (5.8).
 - `-Wfunction-effects` (already `-Werror` in the local `apple` job and in CI's Linux clang 20
   jobs) checks job bodies at compile time; the wake is the one escape on the real-time path,
-  and review checks that no other appears there (parking inside a job is a named escape of the
-  non-real-time wait policies, which the real-time pool cannot instantiate: 5.2's protocol note
-  of 2026-12-19). P6 verifies which macOS CI compiler runs it (5.8).
+  and review checks that no other appears there (inside a job, the park and its wake are named
+  escapes of the non-real-time wait policies, which the real-time pool cannot instantiate: 5.2's
+  protocol note of 2026-12-19). P6 verifies which macOS CI compiler runs it (5.8).
 - System calls per thread: a seccomp filter on Linux CI for the per-sample regions; on macOS a
   wake-count shim per block id and task counters over windows in which no worker can park;
   page faults counted (5.8).
