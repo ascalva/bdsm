@@ -26,8 +26,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/assemblies/assembly_process.hpp"
+#include "pm/assemblies/dampers.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/rt/arena.hpp"
 
@@ -104,18 +106,123 @@ bool same_float(double x, float f) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// KeyChord
+// The lockstep
+// ---------------------------------------------------------------------------------------------------
+
+/// Bit patterns of two float buffers' first n values equal.
+bool same_floats(std::span<const float> a, std::span<const float> b, std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i)
+    if (std::bit_cast<std::uint32_t>(a[i]) != std::bit_cast<std::uint32_t>(b[i])) return false;
+  return true;
+}
+/// Bit patterns of two double buffers' first n values equal.
+bool same_doubles(std::span<const double> a, std::span<const double> b, std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i)
+    if (std::bit_cast<std::uint64_t>(a[i]) != std::bit_cast<std::uint64_t>(b[i])) return false;
+  return true;
+}
+
+/// What one lockstep covered.
+struct Covered {
+  int blocks = 0;
+  int audited = 0;
+  int catches = 0;  ///< hammers caught inside the compared blocks
+};
+
+/// The observer lockstep (the file comment) of three parts built alike: a processed without an
+/// observer, b with one, both writing their outputs and telemetry; c with one and no output or
+/// telemetry buffer. Blocks of 1 .. max_block samples (cut at the parts' events), audited at random,
+/// for `samples` samples. A Part has: parts (T21's), events(k) and event_at(k) (between blocks),
+/// run<Audit>(n, buffers, obs) (process() into its own buffers, or into none), same_outputs(other,
+/// n) (its outputs and telemetry on bit patterns), out_at(k, j) (output channel j at sample k),
+/// keys() and caught(key), max_balance_error(); kWidth, the observer's values per sample.
+template <class T, class Part>
+Covered observer_lockstep(Part& a, Part& b, Part& c, std::int64_t samples, int max_block,
+                          std::uint64_t seed) {
+  const pm::t21::Recorder<T> ra(a.parts), rb(b.parts), rc(c.parts);
+  REQUIRE(ra.same_layouts(rb));
+  REQUIRE(ra.same_layouts(rc));
+  NotingObserver ob, oc;
+  ob.width = oc.width = Part::kWidth;
+  std::mt19937_64 rng(seed);
+  Covered cov;
+  std::vector<char> was(static_cast<std::size_t>(a.keys()), 0);
+  std::int64_t k = 0;
+  while (k < samples) {
+    a.events(k);
+    b.events(k);
+    c.events(k);
+    for (int key = 0; key < a.keys(); ++key) was[static_cast<std::size_t>(key)] = a.caught(key) ? 1 : 0;
+    int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_block));
+    for (int i = 1; i < n; ++i)
+      if (a.event_at(k + i)) {
+        n = i;
+        break;
+      }
+    n = static_cast<int>(std::min<std::int64_t>(n, samples - k));
+    const bool audit = (rng() & 1U) != 0;
+    ob.start(audit, n);
+    oc.start(audit, n);
+    if (audit) {
+      a.template run<true>(n, true, static_cast<pm::NoSampleObserver*>(nullptr));
+      b.template run<true>(n, true, &ob);
+      c.template run<true>(n, false, &oc);
+    } else {
+      a.template run<false>(n, true, static_cast<pm::NoSampleObserver*>(nullptr));
+      b.template run<false>(n, true, &ob);
+      c.template run<false>(n, false, &oc);
+    }
+    INFO("block at " << k << ", " << n << " samples, audit " << audit);
+    REQUIRE(ob.fault == nullptr);
+    REQUIRE(oc.fault == nullptr);
+    REQUIRE(ob.begun == n);
+    REQUIRE(ob.ended == n);
+    REQUIRE(oc.begun == n);
+    REQUIRE(oc.ended == n);
+    REQUIRE(ob.used == static_cast<std::size_t>(n * Part::kWidth));
+    REQUIRE(oc.used == static_cast<std::size_t>(n * Part::kWidth));
+    REQUIRE(a.same_outputs(b, n));
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < Part::kWidth; ++j) {
+        INFO("sample " << i << ", value " << j);
+        if (j < Part::kChannels) REQUIRE(same_float(ob.at(i, j), a.out_at(i, j)));
+        REQUIRE(std::bit_cast<std::uint64_t>(ob.at(i, j)) == std::bit_cast<std::uint64_t>(oc.at(i, j)));
+      }
+    const std::string ab = compare_records(ra, rb, k + n - 1, audit);
+    const std::string ac = compare_records(ra, rc, k + n - 1, audit);
+    INFO(ab << " / " << ac);
+    REQUIRE(ab.empty());
+    REQUIRE(ac.empty());
+    REQUIRE(std::bit_cast<std::uint64_t>(a.max_balance_error()) ==
+            std::bit_cast<std::uint64_t>(b.max_balance_error()));
+    REQUIRE(std::bit_cast<std::uint64_t>(a.max_balance_error()) ==
+            std::bit_cast<std::uint64_t>(c.max_balance_error()));
+    for (int key = 0; key < a.keys(); ++key)
+      cov.catches += was[static_cast<std::size_t>(key)] == 0 && a.caught(key) ? 1 : 0;
+    ++cov.blocks;
+    cov.audited += audit ? 1 : 0;
+    k += n;
+  }
+  return cov;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The assemblies
 // ---------------------------------------------------------------------------------------------------
 
 /// A KeyChord of three keys on the board stand-in's bridge: MIDI 84 at the host rate, 96 sub-stepped at
 /// K = 3 and 103 at K = 2, two unison strings each (test_cluster_job.cpp's chord), so that a catch can
-/// happen on a host-rate key and on a sub-stepped one.
+/// happen on a host-rate key and on a sub-stepped one. Every key struck at 0, key 1 again at 1,500 and
+/// key 2 at 1,530.
 template <class T>
 struct ChordPart {
+  static constexpr int kWidth = 1;     ///< the observer's values per sample: the output
+  static constexpr int kChannels = 1;  ///< of which output channels
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::KeyChord<T>> chord;
   pm::t21::Parts<T> parts;
-  void build() {
+  std::vector<float> out;
+  void build(int max_block) {
     pm::KeyChordSpec cs;
     cs.keys = 3;
     const int notes[3] = {84, 96, 103};
@@ -129,15 +236,103 @@ struct ChordPart {
     chord = std::make_unique<pm::KeyChord<T>>();
     REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
     parts.chords = {chord.get()};
+    out.assign(static_cast<std::size_t>(max_block), 0.0f);
   }
-  /// The strikes before sample k: every key at 0, key 1 again at 1,500 and key 2 at 1,530.
   void events(std::int64_t k) {
     if (k == 0)
       for (int key = 0; key < 3; ++key) REQUIRE(chord->strike_velocity(key, 90.0 + 10.0 * key));
     if (k == 1500) REQUIRE(chord->strike_velocity(1, 70.0));
     if (k == 1530) REQUIRE(chord->strike_velocity(2, 120.0));
   }
-  [[nodiscard]] static bool event_at(std::int64_t k) { return k == 0 || k == 1500 || k == 1530; }
+  [[nodiscard]] bool event_at(std::int64_t k) const { return k == 0 || k == 1500 || k == 1530; }
+  template <bool Audit, class Obs>
+  void run(int n, bool buffers, Obs* obs) {
+    chord->template process<Audit>(buffers ? out.data() : nullptr, n, obs);
+  }
+  [[nodiscard]] bool same_outputs(const ChordPart& o, int n) const {
+    return same_floats(out, o.out, static_cast<std::size_t>(n));
+  }
+  [[nodiscard]] float out_at(int k, int /*j*/) const { return out[static_cast<std::size_t>(k)]; }
+  [[nodiscard]] int keys() const { return 3; }
+  [[nodiscard]] bool caught(int key) const { return pm::ClusterTestAccess::caught(*chord, key); }
+  [[nodiscard]] double max_balance_error() const { return chord->max_balance_error(); }
+};
+
+/// A StringKey of MIDI `note` (default_piano_key, unison 3) at the host rate (K = 0) or sub-stepped at K,
+/// with the piano table's damper or none, every KeyTelemetry output recorded: T21's damped key's cycle
+/// (the note-on lift and a strike at velocity 100 at 0, the damper ramped down from 960 over 320
+/// samples one engagement per control tick, half pedal at 1,600, a lift and a restrike at 60 at 1,920,
+/// the damper down at 2,400); without a damper, the strikes alone.
+template <class T>
+struct StringKeyPart {
+  static constexpr int kWidth = 1;
+  static constexpr int kChannels = 1;
+  static constexpr int kFloats = 7;  ///< KeyTelemetry's float outputs
+  int note = 60;
+  int substeps = 0;
+  bool damper = false;
+  std::unique_ptr<pm::HeapArena> arena;
+  std::unique_ptr<pm::StringKey<T>> key;
+  pm::t21::Parts<T> parts;
+  std::vector<float> out, tf;
+  std::vector<double> energy, balance;
+  pm::KeyTelemetry tel;
+  void build(int max_block) {
+    pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+    spec.substeps = substeps;
+    if (damper) spec.damper = pm::default_piano_damper(note);
+    arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
+    key = std::make_unique<pm::StringKey<T>>();
+    REQUIRE(key->init(*arena, spec) == pm::Status::ok);
+    parts.string_keys = {key.get()};
+    const auto m = static_cast<std::size_t>(max_block);
+    out.assign(m, 0.0f);
+    tf.assign(kFloats * m, 0.0f);
+    energy.assign(m, 0.0);
+    balance.assign(m, 0.0);
+    float* f = tf.data();
+    tel = pm::KeyTelemetry{f,         f + m,     f + 2 * m,     f + 3 * m,     f + 4 * m,
+                           f + 5 * m, f + 6 * m, energy.data(), balance.data()};
+  }
+  void events(std::int64_t k) {
+    const bool d = damper;
+    if ((k == 0 || k == 1920) && d) REQUIRE(key->damper().lift_now(0) == pm::Status::ok);
+    if (k == 0) REQUIRE(key->strike_velocity(100.0));
+    if (k == 1920) REQUIRE(key->strike_velocity(60.0));
+    if (!d) return;
+    if (k >= 960 && k <= 1280 && (k - 960) % pm::kControlPeriod == 0) {
+      const double x = static_cast<double>(k - 960) / 320.0;
+      (void)key->damper().set_engagement(0, x * x * (3.0 - 2.0 * x));
+    }
+    if (k == 1600) (void)key->damper().set_engagement(0, 0.5);
+    if (k == 2400) (void)key->damper().set_engagement(0, 1.0);
+  }
+  [[nodiscard]] bool event_at(std::int64_t k) const {
+    if (k == 0 || k == 1920) return true;
+    return damper &&
+           ((k >= 960 && k <= 1280 && (k - 960) % pm::kControlPeriod == 0) || k == 1600 || k == 2400);
+  }
+  template <bool Audit, class Obs>
+  void run(int n, bool buffers, Obs* obs) {
+    if (buffers)
+      key->template process<Audit>(out.data(), n, &tel, obs);
+    else
+      key->template process<Audit>(nullptr, n, nullptr, obs);
+  }
+  [[nodiscard]] bool same_outputs(const StringKeyPart& o, int n) const {
+    const auto c = static_cast<std::size_t>(n);
+    bool ok = same_floats(out, o.out, c) && same_doubles(energy, o.energy, c) &&
+              same_doubles(balance, o.balance, c);
+    const std::size_t m = out.size();
+    for (std::size_t j = 0; j < kFloats; ++j)
+      ok = ok && same_floats(std::span<const float>(tf).subspan(j * m),
+                             std::span<const float>(o.tf).subspan(j * m), c);
+    return ok;
+  }
+  [[nodiscard]] float out_at(int k, int /*j*/) const { return out[static_cast<std::size_t>(k)]; }
+  [[nodiscard]] int keys() const { return 1; }
+  [[nodiscard]] bool caught(int /*key*/) const { return pm::ClusterTestAccess::caught(*key); }
+  [[nodiscard]] double max_balance_error() const { return key->max_balance_error(); }
 };
 
 }  // namespace
@@ -146,79 +341,42 @@ struct ChordPart {
 // bit, and leaves every state the same (the observer changes nothing, nor does the output computed for
 // an observer where out is null); the observer sees begin_sample and end_sample at every sample, in
 // order, with the call's sample index and Audit, and end_sample's one value is the output in double
-// whose cast process() writes. Method: three chords stepped alike over 2,400 samples (every key struck,
-// two struck again, the hammers caught) in blocks of 1-97 samples, audited at random: a without an
-// observer, b with one, c with one and no output buffer; after every block a's and b's outputs and the
-// observer's values compared on bit patterns, and the three chords' records (T21's) compared. Exact
-// bits, no tolerance.
+// whose cast process() writes. Method: observer_lockstep() of three chords over 2,400 samples (every
+// key struck, two struck again, the hammers caught) in blocks of 1-97 samples, audited at random; after
+// every block the outputs and the observer's values compared on bit patterns, and the three chords'
+// records (T21's) compared. Exact bits, no tolerance.
 TEMPLATE_TEST_CASE(
     "KeyChord: the observer sees each output in double, the bits process() casts, and changes nothing",
     "[assembly][observer]", float, double) {
   ChordPart<TestType> a, b, c;
-  a.build();
-  b.build();
-  c.build();
-  const pm::t21::Recorder<TestType> ra(a.parts), rb(b.parts), rc(c.parts);
-  REQUIRE(ra.same_layouts(rb));
-  REQUIRE(ra.same_layouts(rc));
-  NotingObserver ob, oc;
-  std::mt19937_64 rng(97);
-  std::vector<float> outa(97), outb(97);
-  std::int64_t k = 0;
-  int audited = 0;
-  int catches = 0;
-  bool was_caught[3] = {};
-  while (k < 2400) {
-    a.events(k);
-    b.events(k);
-    c.events(k);
-    for (int key = 0; key < 3; ++key) was_caught[key] = pm::ClusterTestAccess::caught(*a.chord, key);
-    int n = 1 + static_cast<int>(rng() % 97U);
-    for (int i = 1; i < n; ++i)
-      if (ChordPart<TestType>::event_at(k + i)) {
-        n = i;
-        break;
-      }
-    n = static_cast<int>(std::min<std::int64_t>(n, 2400 - k));
-    const bool audit = (rng() & 1U) != 0;
-    audited += audit ? 1 : 0;
-    ob.start(audit, n);
-    oc.start(audit, n);
-    if (audit) {
-      a.chord->template process<true>(outa.data(), n);
-      b.chord->template process<true>(outb.data(), n, &ob);
-      c.chord->template process<true>(nullptr, n, &oc);
-    } else {
-      a.chord->template process<false>(outa.data(), n);
-      b.chord->template process<false>(outb.data(), n, &ob);
-      c.chord->template process<false>(nullptr, n, &oc);
-    }
-    INFO("block at " << k << ", " << n << " samples, audit " << audit);
-    REQUIRE(ob.fault == nullptr);
-    REQUIRE(oc.fault == nullptr);
-    REQUIRE(ob.begun == n);
-    REQUIRE(ob.ended == n);
-    REQUIRE(oc.ended == n);
-    REQUIRE(ob.used == static_cast<std::size_t>(n));
-    REQUIRE(oc.used == static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) {
-      const auto s = static_cast<std::size_t>(i);
-      REQUIRE(std::bit_cast<std::uint32_t>(outa[s]) == std::bit_cast<std::uint32_t>(outb[s]));
-      REQUIRE(same_float(ob.at(i), outa[s]));
-      REQUIRE(std::bit_cast<std::uint64_t>(ob.at(i)) == std::bit_cast<std::uint64_t>(oc.at(i)));
-    }
-    const std::string ab = compare_records(ra, rb, k + n - 1, audit);
-    const std::string ac = compare_records(ra, rc, k + n - 1, audit);
-    INFO(ab << " / " << ac);
-    REQUIRE(ab.empty());
-    REQUIRE(ac.empty());
-    REQUIRE(std::bit_cast<std::uint64_t>(a.chord->max_balance_error()) ==
-            std::bit_cast<std::uint64_t>(b.chord->max_balance_error()));
-    for (int key = 0; key < 3; ++key)
-      catches += !was_caught[key] && pm::ClusterTestAccess::caught(*a.chord, key) ? 1 : 0;
-    k += n;
-  }
-  CHECK(audited > 10);
+  a.build(97);
+  b.build(97);
+  c.build(97);
+  const Covered cov = observer_lockstep<TestType>(a, b, c, 2400, 97, 97);
+  CHECK(cov.audited > 10);
   // The catch ran inside the compared blocks: every throw (three strikes, two restrikes) was caught.
-  CHECK(catches == 5);
+  CHECK(cov.catches == 5);
+}
+
+// Claim: the same of StringKey::process, its telemetry included (every KeyTelemetry output, the
+// balance error of audited samples): at the host rate without a damper (MIDI 60, unison 3: the M2 key),
+// and sub-stepped at K = 2 with the piano table's damper through T21's damped-key cycle (the note-on
+// lift, the ramp committed at ticks, half pedal, the restrike, the damper down). Method:
+// observer_lockstep() over 2,880 samples in blocks of 1-97, audited at random; both throws caught.
+TEMPLATE_TEST_CASE(
+    "StringKey: the observer sees each output in double, the bits process() casts, and changes nothing",
+    "[assembly][observer]", float, double) {
+  for (const bool sub : {false, true}) {
+    INFO("sub-stepped and damped " << sub);
+    StringKeyPart<TestType> a, b, c;
+    for (StringKeyPart<TestType>* p : {&a, &b, &c}) {
+      p->note = sub ? 84 : 60;
+      p->substeps = sub ? 2 : 0;
+      p->damper = sub;
+      p->build(97);
+    }
+    const Covered cov = observer_lockstep<TestType>(a, b, c, 2880, 97, 31U + (sub ? 1U : 0U));
+    CHECK(cov.audited > 10);
+    CHECK(cov.catches == 2);
+  }
 }
