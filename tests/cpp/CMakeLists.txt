@@ -336,3 +336,17 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 pm_add_test(test_t21_reference t21/test_t21_reference.cpp)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
+# the serial step on every scene of the library, every sample and at the end. The serial executors'
+# cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
+# PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
+# candidate under the watchdog. fuzz-full runs the full length and 8 seeds (T21_leg_a_full).
+pm_pools_test_executable(test_t21 t21/test_t21.cpp)
+target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21 PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+add_test(NAME T21_leg_a_full COMMAND test_t21 "[leg-a]")
+set_tests_properties(T21_leg_a_full PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
+                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 36000)
