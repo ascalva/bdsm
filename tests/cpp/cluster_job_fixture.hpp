@@ -1,0 +1,328 @@
+#pragma once
+// Test fixtures for a cluster's job plan and job path (core/include/pm/junctions/{job_plan,
+// cluster_job}.hpp; the P3 plan, P3.3):
+// - PlanScene: a hand-built cluster whose plan has every kind of unit and piece: host rows of two
+//   hosts holding run pieces of one and of two strings, per-bank pieces, rows that carry only a
+//   junction's port, strings on no row (a run piece of two, a per-bank string); a hammer with
+//   contacts on three strings, a rigid and a spring-damper junction. Its expected plan is written
+//   out by hand (expected_rows, expected_rowless). Templated on the sample type T.
+// - snapshot(): every state a step changes, as doubles, compared bit for bit.
+// - HookLog: hooks that log each call (which hook, the sample, Audit), checked against the samples
+//   a job ran.
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/config.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/junctions/contact.hpp"
+#include "pm/junctions/job_plan.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/string_layout.hpp"
+#include "pm/resonators/string_modes.hpp"
+#include "pm/rt/arena.hpp"
+
+#include "test_util.hpp"
+
+namespace pmtest::plan {
+
+/// A string of fundamental f0 with at most max_modes modes.
+inline pm::StringPhysics string_at(double f0, int max_modes) {
+  pm::StringPhysics s;
+  s.max_modes = max_modes;
+  s.tension_n = pm::string_tension_for_f0(s, f0);
+  return s;
+}
+
+/// Resonant modes with weights on every port of a bank.
+template <class T>
+void fill_bank(pm::ModalBank<T>& bank, double f1, double decay, double mass, double fs, double seed) {
+  for (int n = 0; n < bank.modes(); ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(f1 * (1.0 + 0.83 * n), decay * (1.0 + 0.1 * n), mass, fs, c) ==
+            pm::Status::ok);
+    bank.set_mode(n, c);
+    for (int p = 0; p < bank.ports(); ++p) bank.set_weight(p, n, std::sin((n + 1) * (0.37 + seed) * (p + 1)));
+  }
+  bank.prepare();
+}
+
+/// One string of the scene: its host (bank index, -1: none), host port, weight, and its storage
+/// (layout 0 or 1, or -1: an arena of its own, the per-bank path).
+struct StringPlan {
+  int host = 0;
+  int port = 0;
+  double weight = 1.0;
+  int layout = 0;
+  double f0 = 110.0;
+  int max_modes = 12;
+};
+
+/// The scene's strings, in cluster order. Layout 0 holds strings 0-6 and 12 on segments 0-7 (one
+/// port count: one interior port), so 0-6 form one run and 12 a run of its own (string 11, an arena
+/// string, breaks the order); layout 1 holds 9 and 10, a run. Hosts: bank 0 (the board, 6 ports)
+/// and bank 1 (the bar, 2 ports).
+inline const std::vector<StringPlan>& scene_strings() {
+  static const std::vector<StringPlan> plans = {
+      {0, 0, 1.0, 0, 110.0, 12},   // 0  board p0, run A
+      {0, 0, 0.7, 0, 110.4, 10},   // 1  board p0, run A: extends 0's piece
+      {0, 1, 1.0, 0, 147.0, 9},    // 2  board p1, run A
+      {0, 0, 1.0, 0, 196.0, 8},    // 3  board p0, run A: a new piece (2 sits on p1)
+      {0, 1, 0.5, 0, 220.0, 7},    // 4  board p1, run A: a new piece
+      {-1, 0, 1.0, 0, 262.0, 6},   // 5  no row, run A: a rowless piece
+      {-1, 0, 1.0, 0, 294.0, 6},   // 6  no row, run A: extends 5's rowless piece
+      {0, 2, 1.0, -1, 330.0, 9},   // 7  board p2, per-bank
+      {0, 2, 0.8, -1, 349.0, 9},   // 8  board p2, per-bank: a piece of its own
+      {1, 0, 1.0, 1, 392.0, 8},    // 9  bar p0, run B
+      {1, 0, 0.6, 1, 440.0, 8},    // 10 bar p0, run B: extends 9's piece
+      {-1, 0, 1.0, -1, 494.0, 5},  // 11 no row, per-bank: a rowless unit
+      {0, 3, 1.0, 0, 523.0, 7},    // 12 board p3, run C (layout 0, segment 7)
+  };
+  return plans;
+}
+
+/// The expected plan, by hand. The host rows, in build_hosts' order: per host in bank order, its
+/// rows that carry strings in bank-port order, then the others (here junction ports). Each row's
+/// pieces as {first string, count, is a run piece}.
+struct PieceView {
+  int first;
+  int count;
+  bool run;
+  friend bool operator==(const PieceView&, const PieceView&) = default;
+};
+/// Rows with runs on (prepare()'s default) and with set_string_runs(false).
+inline std::vector<std::vector<PieceView>> expected_rows(bool runs) {
+  if (runs)
+    return {
+        {{0, 2, true}, {3, 1, true}},    // 0: board p0
+        {{2, 1, true}, {4, 1, true}},    // 1: board p1
+        {{7, 1, false}, {8, 1, false}},  // 2: board p2
+        {{12, 1, true}},                 // 3: board p3
+        {},                              // 4: board p5, the spring-damper's port only
+        {{9, 2, true}},                  // 5: bar p0
+        {},                              // 6: bar p1, the rigid junction's port only
+    };
+  return {
+      {{0, 1, false}, {1, 1, false}, {3, 1, false}},
+      {{2, 1, false}, {4, 1, false}},
+      {{7, 1, false}, {8, 1, false}},
+      {{12, 1, false}},
+      {},
+      {{9, 1, false}, {10, 1, false}},
+      {},
+  };
+}
+/// The units on no row, in string order: one piece each.
+inline std::vector<PieceView> expected_rowless(bool runs) {
+  if (runs) return {{5, 2, true}, {11, 1, false}};
+  return {{5, 1, false}, {6, 1, false}, {11, 1, false}};
+}
+
+/// The scene (the file comment). Its banks: 0 board (12 modes, 6 ports), 1 bar (3 modes, 2 ports),
+/// 2 plate (5 modes, 1 port), 3 hammer (a rigid body, 1 port).
+template <class T>
+struct PlanScene {
+  double fs = 48000.0;
+  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;
+  std::vector<std::unique_ptr<pm::HeapArena>> arenas;
+  std::vector<std::unique_ptr<pm::StringLayout<T>>> layouts;
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  std::vector<int> contacts;
+
+  pm::Cluster<T>& cl() { return oc->cluster; }
+
+  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`.
+  static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0) {
+    typename pm::Cluster<T>::Capacity c{.banks = 6,
+                                        .strings = 13 + extra_strings,
+                                        .ports = 16,
+                                        .junctions = 2,
+                                        .contacts = 4,
+                                        .terms = 24,
+                                        .host_ports = 8};
+    c.max_participants = bound;
+    return c;
+  }
+
+  /// Build the scene: the banks, the strings (layout strings carved in segment order), the cluster
+  /// with participant bound `bound` and room for `extra_strings` more strings, prepared; runs off
+  /// with runs = false. The hammer flies at its three strings.
+  void build(int bound, bool runs = true, int extra_strings = 0) {
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 6, fs));  // 0: board
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 3: hammer
+    fill_bank(banks[0]->bank, 55.0, 15.0, 0.4, fs, 0.0);
+    fill_bank(banks[1]->bank, 140.0, 8.0, 0.05, fs, 0.21);
+    fill_bank(banks[2]->bank, 310.0, 4.0, 0.02, fs, 0.47);
+    pm::ModeCoeffs hc;
+    REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+    banks[3]->bank.set_mode(0, hc);
+    banks[3]->bank.set_weight(0, 0, 1.0);
+    banks[3]->bank.prepare();
+    const std::vector<StringPlan>& plans = scene_strings();
+    for (int l = 0; l < 2; ++l) {
+      typename pm::StringLayout<T>::Capacity cap{0, 0, pm::StringLayout<T>::kMaxPorts};
+      for (const StringPlan& p : plans)
+        if (p.layout == l) {
+          ++cap.strings;
+          cap.modes += pm::string_mode_count(string_at(p.f0, p.max_modes), fs);
+        }
+      arenas.push_back(std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap)));
+      layouts.push_back(std::make_unique<pm::StringLayout<T>>());
+      REQUIRE(layouts.back()->init(*arenas.back(), cap) == pm::Status::ok);
+    }
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+      const StringPlan& p = plans[i];
+      const pm::StringPhysics ph = string_at(p.f0, p.max_modes);
+      const int modes = pm::string_mode_count(ph, fs);
+      strings.push_back(std::make_unique<pm::CBString<T>>());
+      pm::CBString<T>& s = *strings.back();
+      if (p.layout >= 0) {
+        REQUIRE(s.init(*layouts[static_cast<std::size_t>(p.layout)], modes, 1, fs) == pm::Status::ok);
+      } else {
+        arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
+        REQUIRE(s.init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+      }
+      const double pos[1] = {0.11 + 0.013 * static_cast<double>(i)};
+      REQUIRE(pm::configure_cb_string(s, ph, pos) == pm::Status::ok);
+    }
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(capacity(bound, extra_strings), fs);
+    pm::Cluster<T>& c = cl();
+    if (!runs) REQUIRE(c.set_string_runs(false) == pm::Status::ok);
+    for (auto& b : banks) REQUIRE(c.add_bank(&b->bank) >= 0);
+    for (std::size_t i = 0; i < plans.size(); ++i)
+      REQUIRE(c.add_string(strings[i].get(), plans[i].host, plans[i].port, plans[i].weight) ==
+              static_cast<int>(i));
+    const int ph = c.bank_port(3, 0);
+    const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+    for (const int s : {0, 3, 7}) {  // one hammer on three strings: the joint contact solve
+      const pm::Term row[2] = {{ph, 1.0}, {c.string_port(s, 0), -1.0}};
+      contacts.push_back(c.add_contact(row, felt));
+      REQUIRE(contacts.back() >= 0);
+    }
+    const int pp = c.bank_port(2, 0);
+    const pm::Term rigid[2] = {{c.bank_port(1, 1), 1.0}, {pp, -1.0}};
+    REQUIRE(c.add_rigid(rigid) >= 0);
+    const pm::Term spring[2] = {{c.bank_port(0, 5), 1.0}, {pp, -1.0}};
+    REQUIRE(c.add_spring_damper(spring, 3e4, 2.0) >= 0);
+    REQUIRE(c.prepare() == pm::Status::ok);
+    strike(2.5);
+  }
+
+  /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).
+  void strike(double v) {
+    for (const int k : contacts) cl().set_contact_compression(k, -2e-5);
+    banks[3]->bank.set_state(0, 0.0, v);
+  }
+
+  /// The known efforts and restrikes of sample k (called before that sample on both twins).
+  void events(std::int64_t k) {
+    pm::Cluster<T>& c = cl();
+    if (k % 97 == 3) c.external_string_effort(1, 0, 0.3);
+    if (k % 131 == 50) c.external_string_effort(11, 0, -0.2);
+    if (k % 61 == 11) c.external_bank_effort(0, 3, 0.02);
+    if (k == 1500) strike(4.0);
+  }
+
+  /// Every state a step changes, as doubles (float widens exactly).
+  [[nodiscard]] std::vector<double> snapshot() const {
+    std::vector<double> x;
+    const auto bank = [&x](const pm::ModalBank<T>& b) {
+      for (int n = 0; n < b.modes(); ++n) {
+        x.push_back(b.position(n));
+        x.push_back(b.velocity(n));
+      }
+      for (int p = 0; p < b.ports(); ++p) {
+        x.push_back(b.flow_now(p));
+        x.push_back(b.flow_free(p));
+        x.push_back(b.flow_end(p));
+        x.push_back(b.external_effort(p));
+      }
+    };
+    for (const auto& s : strings) {
+      bank(s->bank());
+      x.push_back(s->u_b());
+      x.push_back(s->v_b());
+      x.push_back(s->R0());
+    }
+    for (const auto& b : banks) bank(b->bank);
+    const pm::Cluster<T>& c = oc->cluster;
+    for (int k = 0; k < c.contacts(); ++k) {
+      x.push_back(c.contact_state(k).force);
+      x.push_back(c.contact_state(k).compression);
+    }
+    x.push_back(c.energy());
+    x.push_back(static_cast<double>(c.sample_time()));
+    const pm::ClusterAudit& a = c.last_audit();
+    for (const double v : {a.dissipated, a.ext_work, a.constraint_work, a.contact_dissipated,
+                           a.contact_actual_dissipated, a.gross_work, a.prediction_error, a.parametric_work})
+      x.push_back(v);
+    return x;
+  }
+};
+
+/// Bitwise equality of two snapshots (+0 and -0 differ; a NaN equals a NaN of the same bits).
+inline bool same_bits(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    std::uint64_t x = 0;
+    std::uint64_t y = 0;
+    std::memcpy(&x, &a[i], sizeof x);
+    std::memcpy(&y, &b[i], sizeof y);
+    if (x != y) return false;
+  }
+  return true;
+}
+
+/// Hooks that log their calls: which hook (0 at_sample_begin, 1 after_tail, 2 at_sample_end), the
+/// job's sample and Audit, into a fixed buffer (the hooks are nonblocking).
+struct HookLog {
+  struct Call {
+    int hook;
+    int sample;
+    bool audit;
+  };
+  Call calls[3 * pm::kControlPeriod] = {};
+  int n = 0;
+  int dropped = 0;
+  void clear() noexcept { n = dropped = 0; }
+  void add(int hook, int sample, bool audit) noexcept PM_NONBLOCKING {
+    if (n < static_cast<int>(std::size(calls)))
+      calls[n++] = Call{hook, sample, audit};
+    else
+      ++dropped;
+  }
+  template <bool Audit>
+  void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+    add(0, sample, Audit);
+  }
+  template <bool Audit>
+  void after_tail(int sample) noexcept PM_NONBLOCKING {
+    add(1, sample, Audit);
+  }
+  template <bool Audit>
+  void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+    add(2, sample, Audit);
+  }
+  /// The log of a job of `samples` samples with Audit `audit`: begin, tail, end per sample, in order.
+  [[nodiscard]] bool is_job(int samples, bool audit) const noexcept {
+    if (dropped != 0 || n != 3 * samples) return false;
+    for (int i = 0; i < n; ++i) {
+      const Call& c = calls[i];
+      if (c.hook != i % 3 || c.sample != i / 3 || c.audit != audit) return false;
+    }
+    return true;
+  }
+};
+
+}  // namespace pmtest::plan

@@ -211,6 +211,8 @@ pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
+# A cluster's job plan and its memory (junctions/job_plan.hpp; the P3 plan, P3.3), the API tier.
+pm_add_test(test_cluster_plan test_cluster_plan.cpp)
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 target_link_libraries(test_realtime PRIVATE pm_rt_probe)
