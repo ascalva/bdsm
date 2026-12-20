@@ -87,7 +87,8 @@ documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the e
 tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
 standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
 (your OK of 2026-12-20); P3.5's range kernels are built on `m3/p3-5-kernels` (their entry below),
-for your review as their own PR. A6 took the dampers'
+for your review as their own PR; the first of their adversarial rounds found three defects in the
+code and three in the write-up, all fixed on the branch. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -907,23 +908,41 @@ Branch `m3/p3-5-kernels` from `main` at f53a70a, built by two builders in turn (
 `artifacts/m3/p3/P3-plan.md`, its P3.5, "Builds: the fused kernels' range form"; question 4(e),
 decided on 2026-12-18; follow-up C, approved on 2026-12-19: these kernels come to you as their own
 PR at the start of P3.5, since they need nothing from P3.1-P3.4 and are checked against the whole
-kernels alone). The adversarial tier for the range form, at most three rounds; this is the build,
-before its rounds. The commits:
+kernels alone). The adversarial tier for the range form, at most three rounds: round 1, at 7174bd7,
+found three code defects and three in the write-up, fixed in one batch ("Round 1" below). The
+commits:
 - the kernels (builder 1): 80e7169 (the range form in `mode_kernels.hpp`, its tests and twins, the
   guard), e2f149f (`BM_RangeKernels`, report only);
 - the string-level forms (builder 2): f816d43 (StringLayout's segment units, with the decisions and
   the rows), 828f357 (ModalBank's range units and `CBString::keep_efforts`), b117363
   (`BM_StringRanges`, report only), 27931e5 (`test_string_ranges`' partitions: every mode partition
-  and every port partition, four of the first crossed with all of the second), and this entry.
+  and every port partition, four of the first crossed with all of the second), and this entry;
+- round 1's fixes: 694854f (the tests: whole-kernel sums of -0 on every sum path, and lanes of -0
+  that flush-to-zero forms unfused, at the kernel level), 737c72c (`simd_guard`: scalar budgets for
+  the per-bank range units), 056973d (a pass's first unit is the one whose range holds slot 0, so an
+  empty range runs nothing; the bounds admit empty ranges; the labels glossed), 724be70 (the string
+  level's lanes that flush-to-zero forms unfused) and this entry's update.
 
 Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-5k/`
 (gitignored): `notes-builder1.md` and `notes-builder2.md`; builder 1's `logs/`, `ab/`, `legb/` and
 `mutants/`; builder 2's `logs-b2/`, `ab-b2/` (each core commit's A/B), `legb-c1/`, `legb-c2/` and
-`mutants-b2/`. The messages of f816d43 and 828f357 were rewritten after their checks to carry their
-numbers (the trees unchanged), so the logs name them 142fde2 and 3ded866. No core source calls the
-range form yet: P3.5 proper's cluster units will, after P3.4. The whole kernels' code does not
-change, nor do `free_run`, `apply_run`, `free_pass` and `apply`: every A/B below found the whole
-kernels' binaries byte-identical.
+`mutants-b2/`; round 1's `notes-check-r1.md` and `check-r1/`; its fixes' `notes-fix-r1.md`,
+`fix-r1/` (the mutants, the guard's plants, the x86-64 compile-only check, the A/B and Leg B of
+056973d) and `logs/fix-r1/`. The messages of f816d43 and 828f357 were rewritten after their checks
+to carry their numbers (the trees unchanged), so the logs name them 142fde2 and 3ded866. Round 1's
+056973d and 724be70 were first committed as 45d6007 and d2bae94; the bounds' docs of
+`modal_bank.hpp` and `mode_kernels.hpp` were then amended into the first (comments only:
+`docs_check.py` finds the same code) before its Leg B, and its message was rewritten after its
+checks to carry their numbers (the tree unchanged), so the logs name the two commits 45d6007 and
+d2bae94 (`c3-*`, `c3b-*`), then 8bbc378 and 3beabb9 (`c3p-*`, `c3bp-*`, `ab-c3/`, `legb-c3`). No
+core source calls the range form yet: P3.5 proper's cluster units will, after P3.4. The whole
+kernels' code does not change, nor do `free_run`, `apply_run`, `free_pass` and `apply`: every A/B
+below found the whole kernels' instructions unchanged, the binaries byte-identical but for
+056973d's, where only the range units and `BM_StringRanges` differ. Builder 2's A/B head builds had
+kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written;
+make's timestamps are whole seconds); rebuilt in round 1's fixes with the changed files touched
+after each checkout, f816d43's and 828f357's binaries are byte-identical to their bases'
+(`fix-r1/ab-b2-recheck/`).
 
 **What:**
 - *The kernels' range form* (`mode_kernels.hpp`, "The range form"; 80e7169): a pass split into
@@ -939,25 +958,28 @@ kernels' binaries byte-identical.
   unit's), `segment_apply_modes` and `segment_apply_ports`. Every unit makes its pass's decision
   alike, from values no unit of the pass writes: the variant from the double efforts' `!= 0.0`, then
   rounded to T; the precomputed handshake (`kFused && !Full && !has_ext && fresh_`); and the
-  whole-segment cases, run by the first mode-range unit while the pass's other units do nothing: an
-  audited apply (`apply_run`'s audited body) and an effort not finite in T (`free_own_modes`,
-  `apply_own_modes` or `step_own_modes`, with the rows, `next_free_` and the fresh byte). The fused
-  apply's first port-range unit sets the fresh byte, its one writer there; four ports keep their two
-  passes, and the byte 0.
+  whole-segment cases, run by the first mode-range unit (the one whose range holds slot 0; an empty
+  range does nothing, since round 1) while the pass's other units do nothing: an audited apply
+  (`apply_run`'s audited body) and an effort not finite in T (`free_own_modes`, `apply_own_modes` or
+  `step_own_modes`, with the rows, `next_free_` and the fresh byte). The fused apply's first
+  port-range unit (the one holding port 0) sets the fresh byte, its one writer there; four ports
+  keep their two passes, and the byte 0.
 - *ModalBank's range units* (`modal_bank.hpp`, "The range form"; 828f357): a string bank stepped per
   bank (an arena string, contiguous; a layout string off the runs, blocked) as `free_modes_range`,
   `free_ports_range`, `keep_efforts`, `apply_modes_range` and `apply_ports_range`, on its own modes
-  with the scalar tail. The first mode-range unit of each pass calls `touch()`. The caller's row of
-  known efforts is read at the ports [0, nx) only (a string passes its interior ports: beta's effort
-  is zero), and the unit that holds beta zeroes beta's slot, as `Cluster::free_phase` does before
-  `free_pass`. An audited apply runs whole in the first unit (`apply<true>` on the kept efforts).
+  with the scalar tail. The first mode-range unit of each pass (the one whose range holds mode 0)
+  calls `touch()`. The caller's row of known efforts is read at the ports [0, nx) only (a string
+  passes its interior ports: beta's effort is zero), and the unit that holds beta zeroes beta's
+  slot, as `Cluster::free_phase` does before `free_pass`. An audited apply runs whole in the first
+  unit (`apply<true>` on the kept efforts).
   `CBString::keep_efforts` keeps `apply_modes`' efforts, beta's -delta / T included.
 - *Queries for the tests*: `StringLayout::segment_dv`, `segment_next_free`, `segment_fresh`;
   `ModalBank::solved_effort`, `free_increment`.
 - *Tests*: `test_mode_ranges.cpp` (the kernels) and `test_string_ranges.cpp` (the string-level
   forms), each also built at AVX2 and FMA on x86-64 (`_avx2`); the partitions they share in
   `range_partitions.hpp`, the kernel fixtures in `kernel_fixtures.hpp`. `simd_guard`: 644 checks
-  (from 384), the range kernels' minima and 32 twins.
+  (from 384), the range kernels' minima, 32 twins and, since round 1, a scalar budget on every range
+  entry.
 - *Benchmarks*: `BM_RangeKernels` (the kernels) and `BM_StringRanges` (the string-level forms),
   report only (below).
 
@@ -966,14 +988,18 @@ IEEE subnormals and flush-to-zero, float and double, one to four ports):
 
 | Check | Result |
 | --- | --- |
-| The kernels, every partition of short strings (`test_mode_ranges`) | per type and section 15,456 mode partitions (up to 8 pieces: 128) x every port partition (671,232 port-range units), on padded blocks and a bank's own modes, contiguous and blocked, with and without each effort kind, non-finite efforts, constructed lanes of -0: 0 differences; random partitions of 37-chunk strings: 1,176, 0; the width-1 twins: 1,792 partitions, 0 |
-| The string-level forms, every partition (`test_string_ranges`) | per type and section 3,336 runs on three rigs (a layout segment, the same string per bank, an arena string): every mode partition (128) and every port partition (1, 2, 4, 8), four mode partitions crossed with every port partition and the others with one in turn, through a 23-step scenario (every decision: the precomputed pass and its handshake, a touch in between, audited steps, NaN, infinite and 1e39 efforts, a reset, efforts of 1e-50 that float rounds to zero) and a 5-step one on constructed lanes of -0, each pass's whole state compared: 93,408 checks, 0 differences (the full cross, before 27931e5: 11,520 runs, 322,560 checks, 0); random partitions of 37-chunk strings: 162 runs, 7,452 checks, 0 |
-| The padding's +0 (M23's witness) | kernels: 26 of 26 padded sums +0 where the own modes give -0 (NEON); string level: 10 of 10 end flows |
-| Mutants | the kernels: 12 of 12 caught; the string level: 17 of 17, M23 (a port-range unit skipping the padding: free and apply) and M24 (a fused apply's mode-range unit reading dv) among them |
+| The kernels, every partition of short strings (`test_mode_ranges`) | per type and section 20,832 mode partitions (up to 8 pieces: 128) x every port partition (1,392,160 port-range units, an empty one at every port among them; 1,527,680 checks), with a partition with empty mode ranges per variant, on padded blocks and a bank's own modes, contiguous and blocked, with and without each effort kind, non-finite efforts, and two constructions of lanes of -0 whose whole-kernel sums are -0 on every sum path (no tail / the tail: free sums 800 / 480, two-pass end flows 480 / 320 or in float with IEEE subnormals 468 / 312, fused end flows 288 / 192, next free sums 288 / 144): 0 differences; random partitions of 37-chunk strings: 1,176, 0; the width-1 twins: 2,240 partitions, 0. Before round 1: 15,456 partitions (671,232 port-range units), 1,176 and 1,792, with no -0 sum on three of the four paths |
+| The string-level forms, every partition (`test_string_ranges`) | per type and section 3,336 runs on three rigs (a layout segment, the same string per bank, an arena string): every mode partition (128) and every port partition (1, 2, 4, 8), four mode partitions crossed with every port partition and the others with one in turn, through a 23-step scenario (every decision: the precomputed pass and its handshake, a touch in between, audited steps, NaN, infinite and 1e39 efforts, a reset, efforts of 1e-50 that float rounds to zero) and a 5-step one on constructed lanes of -0, each pass's whole state compared: 93,408 checks, 0 differences (the full cross, before 27931e5: 11,520 runs, 322,560 checks, 0); random partitions of 37-chunk strings: 162 runs, 7,452 checks, 0. Since round 1 (694854f, 056973d, 724be70), with partitions with empty ranges on every rig (an empty first range before the whole range and before one range per piece, empty ranges inside and at the end, each with every port partition; empty port ranges first and last), the constructed lanes on 8 whole chunks with no padding (33 end flows of -0 on the run path, fused) and lanes that flush-to-zero forms: 4,296 runs, 106,806 checks, 0 differences; random, 321 runs, 14,766 checks, 0 |
+| The padding's +0 (M23's witness) | kernels: 26 of 26 padded sums +0 where the own modes give -0 (NEON); string level: 10 of 10 end flows. Since round 1, lanes that flush-to-zero forms from two products, fused or not: under flush-to-zero, per type, the padded end flows +0 and the own modes' -0, 16 of 16 at the kernel level and 10 of 10 at the string level; with IEEE subnormals the same sums equal and nonzero |
+| Mutants | the kernels: 12 of 12 caught; the string level: 17 of 17, M23 (a port-range unit skipping the padding: free and apply) and M24 (a fused apply's mode-range unit reading dv) among them. Round 1's (`fix-r1/mutants/`): a port-range sum plus +0.0 on each sum path, K4a-d, caught (K4a-c since 694854f, by `test_mode_ranges`: 9,216, 9,216 and 64,576-65,536 sign-only differences per type and section in its every set; K4b-d by `test_string_ranges` too); M23 in the apply's port-range units shows 321 more sign-only differences per type under flush-to-zero since 724be70 (4,850 against 4,529 with IEEE subnormals); the first unit taken as m0 == 0 in the layout's apply (E1) and in the bank's audited apply (E2), and the whole body run by the last unit (round 1's S10), caught since 056973d (822, 1,744 and 411 differences per type and section in the every set); the same in the free pass's non-finite body (E3) and every port unit setting the fresh byte (S2) survive: serially they write the same values again, a race only threads show |
+| Round 1's guard (`simd_guard`; `fix-r1/guard_plants.sh`) | native: 644 of 644 with Apple clang 21 at -O2 and -O3 and with GCC 16 at -O2. Planted at width 1 (a scalar main loop), Apple clang 21 (-O2 and -O3): `free_port_range`'s per-bank entries fail, 24 of 40 (clang's SLP pass rebuilds the other 16, their counts the native ones), `free_mode_range`'s 32 of 32 and `apply_mode_range`'s 32 of 32 (2 and 10 before the budgets); `apply_port_range`'s plant is re-vectorized whole. GCC 16 (-O2) re-vectorizes most of them; those it leaves scalar fail (per-bank: 8 of 40 of each port-range kind, 3 of 32 of each mode-range kind, and the twins of all 16 blocked ones). x86-64, compile-only (Apple clang 21 and clang 23; SSE2, and AVX2 with FMA; -O2 and -O3): the 144 per-bank range entries within their budgets, the closest 4 instructions under |
+| Round 1's empty first range (`test_string_ranges`) | the partitions with empty ranges on the code before 056973d: every set 3,975 runs, 2,566 of 105,522 checks differ per type and section (the first at the first audited step, in the partition [0, 0), [0, 64)); random set 321 runs, 2,410 of 14,766; after it: 0 |
 | Leg B, 80e7169 against f53a70a | tests: 558 in common, 0 differ in double and in float; scenes 108, 0; renders 17, 0 |
 | Leg B, f816d43 against e2f149f (22 min) | tests: 562 in common, 0 digests differ in double and in float, the base against itself 0, the 3 added tests pass in both; scenes (quick) 108, 0 differ both ways; renders 17, 0. The one entry listed as differing is `mutant_M6a_straggler`'s exit status (3 in the base, 42 here), the protocol mutant that is an expected failure, with no digest and none of the changed files in its sources: rerun four times from each tree's build it gave 3, 3, 42, 3 (base) and 3, 3, 3, 3 |
 | Leg B, 828f357 against f816d43 | tests: 565 in common; the 562 this commit leaves alone: 0 digests differ in double and in float; the two `test_string_ranges` cases it extends differ, as they must (its per-bank rigs and the step of 1e-50 add whole-step passes: 63,360 to 203,520 and 5,440 to 14,720), and M6a's exit status again; scenes 108, 0 differ; renders 17, 0 |
+| Leg B, 056973d against 737c72c (round 1) | tests: 565 in common, 563 with the same digests in double and in float, the base against itself 0; the two `test_string_ranges` cases it extends differ, as they must (its partitions with empty ranges add kernel passes to their digests: 62,736 to 68,672 and 8,384 to 13,472); both trees fail the same two entries (M6a's expected failure, the debug-only test); scenes (quick) 108, 0 differ; renders 17, 0 (23 min) |
 | A/B (the whole kernels' 16 benchmarks; release, double) | 80e7169: binaries byte-identical, ratios min 0.993-1.007, median 0.980-1.011; f816d43: binaries byte-identical, ratios min 0.991-1.004, median 0.972-1.028 (load 3.0-4.2); 828f357: binaries byte-identical, ratios min 0.993-1.005, median 0.983-1.028 (load 2.6-3.8). 4 interleaved rounds each, 3 repetitions of 0.3 s; the noise floor |
+| A/B, 056973d against 737c72c (round 1; the whole kernels' 16 benchmarks and `BM_StringRanges`) | the 14 objects of `libpm_core.a` byte-identical; in `pm_bench` only `BM_StringRanges`' four instantiations and the layout's `segment_apply_ports` and `segment_apply_modes` differ in their instructions. 3 interleaved rounds in one hold of the lock, 3 repetitions of 0.3 s: the 16 whole-kernel benchmarks' ratios min 0.986-1.002, median 0.959-1.047; the 22 `BM_StringRanges` min 0.994-1.011, median 0.961-1.060 (load 4.5-11.4); the noise floor. A first A/B read `pm_bench` byte-identical: its head build kept the base's `bench_core.cpp.o` (checked out in the same second as that object was written; make's timestamps are whole seconds). These builds touch the changed files two seconds after each checkout; builder 2's A/B binaries, rebuilt so, are byte-identical (`fix-r1/ab-b2-recheck/`) |
 
 **Tests:** before each commit, the dev preset's ctest (567 tests: 566 passed, 1 skipped, the
 debug-only test) and `uv run pytest` (612 passed, 2 skipped). On this tree's code,
@@ -987,7 +1013,13 @@ the three firmware ELFs build, and the nm check finds no pthread, `std::thread`,
 The scalar backend (`PM_SIMD_LEVEL=scalar`): `test_string_ranges` and `test_mode_ranges` pass.
 x86-64: both compile clean at SSE2 and at AVX2 with FMA (`-Werror`), not run here.
 `test_string_ranges` takes 1.3 s in the dev build and 74 s under ASan and UBSan; `test_mode_ranges`
-0.4 s and 27 s.
+0.4 s and 27 s. Round 1's fixes: before each commit the same (ctest 567: 566 passed, 1 skipped;
+pytest 612 passed, 2 skipped); on the final code `scripts/ci_local.sh`: gcc (GCC 16, `-Werror`) 567
+tests, release (`-Werror`) 567, float 565 and asan (ASan and UBSan, Debug) 564, all passed;
+embedded: the three firmware ELFs build, and the nm check finds no pthread, `std::thread`, atomic
+wait or 64-bit atomic in any; lint: clang-format clean, clang-tidy warnings only, none on round 1's
+lines. The scalar backend: both range tests pass. `test_string_ranges` now takes 1.8 s in the dev
+build and 101 s under ASan and UBSan; `test_mode_ranges` 0.6 s and 36 s.
 
 **Benchmarks** (report only; release, double, Apple clang 21, M2 Pro, the machine shared with P3.3's
 workflow; the split run one unit after another on one core, against the whole step): the whole
@@ -1026,7 +1058,9 @@ tail.
   elements on blocked columns, and ranges that do not cover the slots (a layout segment's padded
   length, a bank's `modes()`) or ports that a port partition leaves out go unstepped. P3.5 proper's
   job plan must refuse them when it is built, with a string bank that has one-port elements, sleep
-  enabled or more than four ports, and a sub-stepped string.
+  enabled or more than four ports, and a sub-stepped string. Empty ranges, mode or port, are allowed
+  since round 1 (056973d): they do nothing, wherever they lie, and a pass's first unit is the one
+  whose range holds slot 0.
 - *The API beyond the plan's list, for code review* (the plan settles names there): the string-wide
   helpers a fold unit calls (`StringLayout::segment_free_terms`, `segment_apply_efforts`;
   `CBString::keep_efforts` and `ModalBank::keep_efforts`); the per-bank units' `nx`, which states
@@ -1040,17 +1074,38 @@ tail.
 - *What a serial test cannot see.* A whole-segment body run by every mode-range unit writes the same
   values several times (idempotent serially, a race when threaded), and the per-bank apply's
   `touch()` is unobservable when the free pass's has already cleared the byte: P3.5 proper's TSan
-  runs see the first.
-- *M23 needs fast FMA to show* (as at the kernel level): without it no lane of -0 forms, and a unit
-  that skipped the padding would give the same bits (x86-64 below AVX2+FMA).
+  runs see the first. Round 1's mutants E3 (the free pass's non-finite body by any unit with
+  m0 = 0) and S2 (every port unit setting the fresh byte) survive the serial tests for that reason.
+- *Where M23 shows* (corrected in round 1): the constructed lanes of -0 need fast FMA (unfused, each
+  tiny product rounds to -0 on its own, and +0 plus -0 is +0, with IEEE subnormals or under
+  flush-to-zero); under flush-to-zero, though, two products whose exact sum is a negative
+  subnormal form a lane of -0 fused or not, and the lanes built so (`check_flushed_lanes` in
+  `test_mode_ranges`, 694854f; `Config::flushed_lanes` in `test_string_ranges`, 724be70) show the
+  padding's +0 on any target, x86-64's SSE2 floor included, where M23 is then caught under
+  flush-to-zero only. With IEEE subnormals and no fast FMA no lane of -0 forms.
 - *x86-64 was compile-checked only* (SSE2 and AVX2+FMA, `-Werror`): CI's Linux jobs are the first to
-  run `test_string_ranges` and `test_mode_ranges` there, and their `_avx2` builds.
+  run `test_string_ranges` and `test_mode_ranges` there, and their `_avx2` builds. The same for the
+  guard's scalar budgets of round 1 (737c72c): checked here natively with Apple clang 21 (-O2, -O3)
+  and GCC 16 (-O2), and on x86-64 objects built here with Apple clang 21 and clang 23 (the closest
+  entry 4 instructions under its budget); CI's compilers (macOS 15's Apple clang, clang 18 and 20,
+  GCC 14) run them first.
 - *The tests' files* (builder 1's point): `test_mode_ranges.cpp` and `test_string_ranges.cpp`, not
   `test_simd.cpp` as the plan's Files list says (inlined there, the range form's instantiations made
   `test_simd.cpp` compile in 198 s against 65 s).
 - *The port-range units have no exact twins in `simd_guard`* (builder 1's point): GCC 16 and clang
   vary a few scalar tail instructions between their blocked and contiguous forms; their minimum
-  vector counts guard them.
+  vector counts and, since round 1, their scalar budgets guard them (the minima alone passed a
+  scalar main loop in the per-bank units).
+- *The whole kernels' per-bank guard entries have no scalar budget* (found in round 1's fixes; it
+  predates the range form): planted at width 1 (Apple clang 21, -O2), the float per-bank entries of
+  `free_modes` and `apply_modes` kept about half their vector instructions, enough for their minima,
+  with 4-12 times their scalar ones, and passed (16 of 32 per-bank `free` entries, 12 of 32
+  `apply`). The range form's units have budgets now (`tail_sums_budget`, `tail_modes_budget`); the
+  same for `free_modes` and `apply_modes` is a small follow-up, left for you since it changes the
+  guard of kernels this PR does not touch.
+- *The kernel tests' h = 0.5* (round 1's note): a power of two, so h v is exact there, and a mutant
+  that fixed h to 0.5 in the next increment (round 1's K13) is caught by `test_string_ranges` (a
+  real h) and not by `test_mode_ranges`.
 - *The fused apply's port-range units hold a chunk's vectors in one pass* (builder 1's point), not
   `step_modes`' register-bounded passes: no spill on NEON; at x86-64's SSE2 floor (16 registers) the
   two-port double sums may spill, speed only, unmeasured.
@@ -1061,6 +1116,46 @@ tail.
 - *What a split costs on one core* (above): its units take 1.06-2.50 times the string's whole step
   when they run one after another; a split pays only when its units run on several participants,
   which P3.5 proper's cluster units measure.
+
+**Round 1** (adversarial, at 7174bd7, 2026-12-20; `notes-check-r1.md`, `check-r1/`): three code
+defects and three in the write-up, fixed in one batch, a failing test first for each code defect
+(`notes-fix-r1.md`, `fix-r1/`, `logs/fix-r1/`):
+- *An empty first mode range made two units "first"* (code): the first unit was tested as m0 == 0,
+  while every documented bound admits [0, 0) (builder 1's `range_bounds` gives one first when a
+  string has fewer chunks than ranges), so in {[0, 0), [0, L), [L, slots)} the audited apply ran
+  twice (12-19 of 26 checks differed in round 1's scenario), and the fused non-finite apply too.
+  Fixed in 056973d: the first unit is the one whose range holds slot 0 (m0 = 0 < m1), the fresh
+  byte's writer the port-range unit holding port 0 (a0 = 0 < a1); an empty range, mode or port,
+  does nothing wherever it lies, as the three headers' bounds now say. The new partitions with
+  empty ranges failed on the code before it (2,566 of 105,522 checks per type and section; 2,410 of
+  14,766 in the random set) and pass after it.
+- *Three of the four sum paths never gave a whole-kernel -0 in the tests* (code): a port-range unit
+  that added +0.0 to its next free sums, its fused end flows or its sums with no tail passed both
+  test files (K4a, K4b, K4c). Fixed in 694854f: a second construction of lanes of -0 (q = +0,
+  v = +tiny, ndk = -1/2, ncq = -0, x = -1) beside the first, on padded segments with and without
+  padding and on banks with and without the tail; every sum path's whole-kernel sums of -0 counted,
+  and required where the multiply-add fuses; at the string level the constructed lanes on 8 whole
+  chunks with no padding. K4a-c are caught.
+- *`simd_guard` passed a scalar main loop in the per-bank port-range units* (code): their entries
+  had no scalar budget. Fixed in 737c72c: `tail_sums_budget` on the per-bank port-range entries and
+  `tail_modes_budget` on the per-bank mode-range ones, whose plants at width 1 passed as well
+  (`free_mode_range` 30 of 32 per-bank entries, `apply_mode_range` 22 of 32); the plants now fail
+  (the table above).
+- *"Without fast FMA no lane of -0 forms"* (write-up): false under flush-to-zero, where two products
+  whose exact sum is a negative subnormal give -0, fused or not. Corrected in this entry, in
+  `test_string_ranges.cpp` and in builder 2's notes; such lanes are built at the kernel level
+  (694854f) and the string level (724be70), so M23 shows under flush-to-zero on every target.
+- *Coverage claims beyond the tests* (write-up): `simd_guard.cpp`'s "fails both" and "their minima
+  guard them" (737c72c), and the range form's ENFORCED lines on "signed zeros included", which now
+  name what checks the zero signs (694854f, 056973d).
+- *Plan labels unglossed in the core docs* (write-up): `mode_kernels.hpp`'s "L0" and
+  `string_layout.hpp`'s "P3's question 4(e)", glossed in 056973d.
+- The batch's checks: before each commit (ctest 567: 566 passed, 1 skipped; pytest 612 passed, 2
+  skipped); 056973d's Leg B and A/B (the table); on the final code, `scripts/ci_local.sh`: gcc (GCC
+  16, `-Werror`) 567 tests, release (`-Werror`) 567, float 565 and asan (ASan and UBSan, Debug) 564,
+  all passed; embedded: the three firmware ELFs build, and the nm check finds no pthread,
+  `std::thread`, atomic wait or 64-bit atomic in any; lint: clang-format clean, clang-tidy warnings
+  only, none on round 1's lines.
 
 Renders: none (the range form adds no sound).
 
@@ -8452,9 +8547,13 @@ below.
       partition of short strings and random ones of long strings give the whole kernels' and the
       whole steps' bits (0 differences, NEON and the scalar backend here; x86-64 compile-checked, CI
       runs it); the mutants are caught (12 of the kernels, 17 of the string-level forms, the plan's
-      M23 and M24 among them); Leg B finds 0 digest differences for each commit that changes core
-      lines; the whole kernels' binaries are byte-identical in every A/B. No core source calls the
-      range form yet: P3.5 proper builds the cluster's phases on it, after P3.4.
+      M23 and M24 among them); Leg B finds no digest difference for each commit that changes core
+      lines but in the test cases the commit extends; the whole kernels' instructions are unchanged
+      in every A/B (the binaries byte-identical but for 056973d's range units and their benchmark).
+      No core source calls the range form yet: P3.5 proper builds the cluster's phases on it, after
+      P3.4. Its first adversarial round found three code defects (an empty first range run as a
+      second first unit, untested -0 on three sum paths, a guard gap) and three in the write-up,
+      fixed in one batch (694854f, 737c72c, 056973d, 724be70).
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
