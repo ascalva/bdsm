@@ -11,7 +11,9 @@
 //   threads; no continuing part runs off its unit's holder (the sample scope).
 // - R9: workers run the caller's floating-point control and restore their own.
 // - Rebinding while a worker is still inside fn (an executor whose quiesce did not wait) is refused
-//   in debug builds.
+//   in debug builds. A used plan bound to a fresh executor, whose generations start again, runs its
+//   twin's bits (bind zeroes the claim, release and captured words): the serial executor, and from
+//   one SpinHarness to a fresh one.
 // - Participant 0 comes back for every sub-block unit it passed over, while workers drive and leave
 //   (a policy that passes over claims and leaves at random).
 // - The counts across their 2^32 wrap (seeded near it through JobPlanTestAccess): the twin's bits at
@@ -668,6 +670,60 @@ TEST_CASE(
   SpinHarness pool({1, 0, nullptr});
   Watchdog wd = watch("R12 through the plan, with threads", &pool);
   pmtest::job::nested_run_check<SpinWait>(pool, 2, 503, 24, [&wd] { wd.tick(); });
+}
+
+namespace {
+
+/// A used plan bound to a fresh executor: `used` jobs on `first`, then the plan bound to `fresh`, whose
+/// generations start again at 1, and `again` jobs there; caps 1 .. `participants`, one block per job,
+/// every job against the twin. Without bind's zeroing every word would still hold a ticket of a later
+/// generation than the fresh executor's: no claim could succeed, and the first job would hang.
+template <class Ex>
+void fresh_executor_check(Ex& first, Ex& fresh, int participants, unsigned seed, int used, int again,
+                          Watchdog& wd) {
+  const Shape shape{3, true, true, 4};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  Twin twin(shape);
+  std::mt19937 rng(seed);
+  auto jobs = [&](pm::rt::Executor& ex, int count) {
+    for (int k = 0; k < count; ++k) {
+      const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
+      const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(participants));
+      REQUIRE(ex.begin_block(static_cast<std::uint64_t>(k), participants) == Status::ok);
+      REQUIRE(job.run(n, cap) == Status::ok);
+      ex.end_block();
+      wd.tick();
+      twin.run(n);
+      REQUIRE(job.digest() == twin.job.digest());
+    }
+  };
+  REQUIRE(job.bind<SpinWait>(first) == Status::ok);
+  jobs(first, used);
+  REQUIRE(job.bind<SpinWait>(fresh) == Status::ok);  // quiesces `first`, zeroes the words
+  jobs(fresh, again);
+  CHECK(job.scope_violations() == 0);
+}
+
+}  // namespace
+
+TEST_CASE(
+    "a used plan bound to a fresh executor runs its twin's bits: bind zeroes the words (serial executor)",
+    "[protocol][bind]") {
+  // The check's finding: every rebinding in the suite went back to the same executor, whose
+  // generations keep counting up, so bind's zeroing never mattered (a bind without it passed).
+  SerialExecutor first;
+  SerialExecutor fresh;  // generations start again at 1
+  Watchdog wd = watch("a used plan on a fresh serial executor");
+  fresh_executor_check(first, fresh, 1, 711, 20, 20, wd);
+}
+
+TEST_CASE("a used plan bound to a fresh executor runs its twin's bits: from one SpinHarness to a fresh one",
+          "[protocol][bind][fresh][tsan]") {
+  SpinHarness first({3, 0, nullptr});
+  SpinHarness fresh({3, 0, nullptr});  // its JobSlots start again at generation 1
+  Watchdog wd = watch("a used plan on a fresh SpinHarness", &fresh);
+  fresh_executor_check(first, fresh, 4, 712, 40, 40, wd);
 }
 
 TEST_CASE("misuse fuzz through the serial executor: refusals as documented, otherwise the serial twin's bits",
