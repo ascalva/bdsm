@@ -1,0 +1,886 @@
+// The range form at the string level (string_layout.hpp's "The range form"): one string's step split
+// into mode-range units, port-range units and the string-wide work, each unit deciding its pass as the
+// whole step decides it and writing its own rows.
+//
+// The property: a step made of the units gives every value the whole step gives, bit for bit, signed
+// zeros included and a NaN as a NaN, whatever the partition of the string's slots into mode ranges and
+// of its ports into port ranges, and whatever the order of the units within a phase. The whole step is
+// StringLayout::free_run and apply_run for a layout string in a run. It matters for the reason the kernels'
+// range form matters (test_mode_ranges.cpp): the parallel step must give the serial step's bits whatever the
+// thread count and the plan's cut of a string (Level 0, ADR-0003 2.1). And the units decide more than the
+// kernels: which kernel a pass runs (the variant, the precomputed free pass and its fresh byte, the
+// whole-segment cases of an audited step and of an effort that is not finite) and which rows each writes.
+//
+// The method. A rig stepped whole is the reference: its state after every pass is kept. Then, for each
+// partition, a rig built alike is stepped by the units: each pass's mode-range units back to front, its
+// port-range units in a rotated order, the string-wide work once (the free terms after the free pass's
+// port ranges; the efforts before the apply's mode ranges), and after every pass its whole state is
+// compared with the reference's, value by value: every segment's block columns over every slot (the
+// padding and the coefficients included), dv over every slot, the port rows, the solved efforts, the
+// precomputed sums and the fresh byte, the boundary records, the interior rows, the dashpot's state and
+// the bank's audit, and the caller's row. No tolerance.
+//
+// The rig, for one to four ports: a StringLayout of three P-port strings, the middle one split, its
+// segment padded (8 chunks of L = lanes_for<P>(), 3 inert slots); its neighbours are not stepped, so a
+// unit that wrote outside its segment would change them (the row stride is P: a row written past P
+// lands in the next segment's). The same string stepped per bank (ModalBank::free_pass and
+// CBString::apply_modes, its own modes and no padding) is the padding witness's other side.
+// The scenario, every rig and partition: 23 steps that take every decision a pass makes: no effort; a
+// solved effort alone, then the precomputed free pass a fused apply leaves (fresh byte set); known and
+// solved efforts; a row of known efforts that are all zero, two of them -0; audited steps (the free pass
+// in full, the apply whole in its first unit); a change through the bank between steps (touch: the next
+// free pass runs the kernel); a NaN known effort, an infinite solved one, an infinite boundary velocity
+// change (beta's effort) and, audited, 1e39 (infinite once rounded to float), so the whole-segment
+// bodies run; then a reset of the bank, and steps again, bit for bit after it. Two configurations:
+// designed modes with states that include -0 and subnormals, a dashpot engaged from two ports on, and
+// twice one step of the layout's run kernels before a step; and constructed lanes of -0
+// (string_layout.hpp, "Zero signs"; test_mode_ranges.cpp's negative_zeros: every product of a weight and
+// an increment or a velocity rounds to -0 where the multiply-add fuses), where only the padding's +0
+// makes the padded sums +0.
+//
+// The partitions: every partition of the 8 chunks (128) crossed with every port partition (1, 2, 4 and
+// 8 for one to four ports); and random partitions of long strings (37 chunks). IEEE subnormals and
+// flush-to-zero; float and double.
+//
+// Mutants, planted by hand in string_layout.hpp and caught here (artifacts/m3/p3/p3-5k/mutants-b2/): a
+// port-range unit that sums the segment's own modes and skips its padding (the P3 plan's M23: it differs
+// only in a zero's sign, where a lane is -0, so the constructed lanes catch it; on a target without fast
+// FMA no lane of -0 forms, and it is not caught there); and a fused apply's mode-range unit that reads dv
+// (M24: dv is stale after a precomputed free pass, so the scenario's precomputed steps catch it).
+
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/config.hpp"
+#include "pm/fp.hpp"
+#include "pm/resonators/cb_string.hpp"
+#include "pm/resonators/modal_bank.hpp"
+#include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/mode_kernels.hpp"
+#include "pm/resonators/string_layout.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/simd/simd.hpp"
+
+#include "range_partitions.hpp"
+
+namespace {
+
+constexpr double kFs = 48000.0;
+/// What a per-bank free pass finds in beta's slot of its known-effort row: a NaN, which would turn the
+/// pass's variant and every flow it reached if the pass read it.
+const double kBetaSlot = std::numeric_limits<double>::quiet_NaN();
+
+/// The same bits, or both NaN (a NaN's sign and payload are outside the kernels' contract, simd.hpp).
+bool same_bits(double a, double b) {
+  if (std::isnan(a) && std::isnan(b)) return true;
+  return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+}
+
+/// A tiny normal number of T whose square, times four, is below half the smallest subnormal
+/// (test_mode_ranges.cpp's range_tiny): products of two such round to a zero of their sign.
+template <class T>
+double tiny() {
+  using L = std::numeric_limits<T>;
+  return static_cast<double>(std::ldexp(T(1), (L::min_exponent - L::digits) / 2 - 3));
+}
+
+// -- The scenario -------------------------------------------------------------------------------------------
+
+/// What is done to the split string's bank before a step.
+enum class Before {
+  nothing,  ///< nothing
+  touch,    ///< a state set through the bank (ModalBank::set_state): it voids the precomputed free pass
+  reset,    ///< the bank cleared (ModalBank::clear) and the boundary at rest
+  /// one step of the layout's run kernels first, no effort (a layout string that ran in a run before it
+  /// was stepped per bank): the fused apply sets the fresh byte, which a per-bank pass must clear
+  run_step,
+};
+
+/// One step: the known efforts on the interior ports (x; passed as a row, or none), the solved ones (e),
+/// the boundary velocity change (delta; beta's effort is -delta / T), whether it is audited.
+struct Step {
+  double x[3] = {0.0, 0.0, 0.0};
+  bool x_row = false;  ///< pass x as the known-effort row (else nullptr: none, as a Cluster passes)
+  double e[3] = {0.0, 0.0, 0.0};
+  double delta = 0.0;
+  bool audit = false;
+  Before before = Before::nothing;
+};
+
+/// The two configurations of the split string.
+enum class Config {
+  designed,        ///< designed modes, states with -0 and subnormals, a dashpot from two ports on
+  negative_zeros,  ///< constructed lanes of -0: only the padding's +0 makes the padded sums +0
+};
+
+/// The steps of a configuration (the file's comment). For the designed modes the efforts are moderate
+/// (known 0.3 N, solved 0.2 N, delta 1e-6 m/s), the non-finite ones in the middle, then a reset.
+std::vector<Step> scenario(Config cfg) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  std::vector<Step> s;
+  const auto add = [&](Step st) { s.push_back(st); };
+  if (cfg == Config::negative_zeros) {
+    // Known efforts -1 and solved +1 on every interior port, delta 0: the solved term cancels the known
+    // one exactly, so v+ = v = -tiny and every product rounds to -0 (the file's comment).
+    Step k;
+    k.x_row = true;
+    for (int a = 0; a < 3; ++a) {
+      k.x[a] = -1.0;
+      k.e[a] = 1.0;
+    }
+    add(k);
+    add(k);
+    add(Step{});  // no effort: precomputed with one to three ports
+    Step e_only;
+    for (double& v : e_only.e) v = 1.0;
+    add(e_only);
+    Step audited = k;
+    audited.audit = true;
+    add(audited);
+    return s;
+  }
+  Step none;
+  Step solved;
+  solved.e[0] = 0.2;
+  solved.e[1] = -0.15;
+  solved.e[2] = 0.05;
+  solved.delta = 1e-6;
+  Step both = solved;
+  both.x_row = true;
+  both.x[0] = 0.3;
+  both.x[1] = -0.1;
+  both.x[2] = 0.07;
+  Step known;
+  known.x_row = true;
+  known.x[0] = -0.25;
+  known.x[1] = 0.12;
+  known.x[2] = -0.04;
+  Step zero_row;  // a row of known efforts, all zero: two -0, which the rows keep
+  zero_row.x_row = true;
+  zero_row.x[0] = -0.0;
+  zero_row.x[2] = -0.0;
+  Step beta_only;
+  beta_only.delta = -2e-6;
+
+  Step r0 = none;                // 0: after a run step: the precomputed sums (layout);
+  r0.before = Before::run_step;  //    per bank, the first unit clears the fresh byte
+  add(r0);
+  add(solved);       // 1: precomputed free pass (1-3 ports); solved efforts
+  add(both);         // 2: known and solved
+  add(known);        // 3: known alone
+  add(none);         // 4: precomputed
+  Step a5 = solved;  // 5: audited: the free kernel in full, the apply whole
+  a5.audit = true;
+  add(a5);
+  add(none);         // 6: the kernel again (the audited apply cleared the byte)
+  Step t7 = solved;  // 7: a state set through the bank first: the kernel
+  t7.before = Before::touch;
+  add(t7);
+  add(beta_only);  // 8: precomputed; beta's effort alone
+  Step a9 = both;  // 9: audited, both efforts
+  a9.audit = true;
+  add(a9);
+  add(zero_row);      // 10: a zero row: no known effort; -0 kept in the rows
+  add(none);          // 11: precomputed
+  Step r12 = solved;  // 12: a run step first; then precomputed, solved
+  r12.before = Before::run_step;
+  add(r12);
+  Step t13 = none;  // 13: touch, then the kernel
+  t13.before = Before::touch;
+  add(t13);
+  Step n14 = both;  // 14: a NaN known effort: the own modes, whole
+  n14.x[0] = nan;
+  add(n14);
+  Step n15 = solved;  // 15: an infinite solved effort
+  n15.e[1] = inf;
+  add(n15);
+  Step n16 = none;  // 16: an infinite delta: beta's effort -inf, every P
+  n16.delta = inf;
+  add(n16);
+  Step n17 = both;  // 17: audited, 1e39 (inf as float)
+  n17.audit = true;
+  n17.e[0] = 1e39;
+  add(n17);
+  Step r18 = none;  // 18: the bank reset, then no effort
+  r18.before = Before::reset;
+  add(r18);
+  add(solved);       // 19
+  add(both);         // 20
+  add(none);         // 21: precomputed
+  Step a22 = known;  // 22: audited, known alone
+  a22.audit = true;
+  add(a22);
+  return s;
+}
+
+// -- The rigs -----------------------------------------------------------------------------------------------
+
+/// Where the split string lives and how it is stepped.
+enum class Form {
+  layout,        ///< a layout string in a run: StringLayout's segment units (the padded segment)
+  bank_blocked,  ///< a layout string stepped per bank, on its own modes (its blocks)
+  bank_contig,   ///< an arena string stepped per bank (contiguous columns)
+};
+
+const char* form_name(Form f) {
+  switch (f) {
+    case Form::layout:
+      return "layout segment";
+    case Form::bank_blocked:
+      return "per bank, blocked";
+    case Form::bank_contig:
+      return "per bank, contiguous";
+  }
+  return "";
+}
+
+/// Designed modes for string s of a rig (s picks the frequencies and weights), a valid Craig-Bampton
+/// string: resonant modes 60 Hz to about 13 kHz, interior weights of a sine, beta's alternating and
+/// small, M_bb above the coupled mass, psi on each interior port; prepared. Then its state: every mode
+/// moving, every seventh at -0 or a subnormal (as decayed modes hold), the boundary moving.
+template <class T>
+void design_string(pm::CBString<T>& str, int s) {
+  pm::ModalBank<T>& b = str.bank();
+  const int pi = str.interior_ports();
+  double coupled = 0.0;
+  bool designed = true;  // one REQUIRE per string: the rigs are built thousands of times
+  for (int n = 0; n < b.modes(); ++n) {
+    pm::ModeCoeffs c;
+    designed = designed && pm::design_resonant_mode(60.0 * (1.0 + 0.71 * n) + 3.0 * s, 2.0 + 0.3 * n,
+                                                    0.002 * (1.0 + 0.01 * n), kFs, c) == pm::Status::ok;
+    b.set_mode(n, c);
+    for (int a = 0; a < pi; ++a) b.set_weight(a, n, std::sin((n + 1) * (0.37 + 0.11 * a + 0.05 * s)));
+    const double wb = 0.003 * ((n % 2 == 0) ? 1.0 : -1.0) / (n + 1);
+    b.set_weight(pi, n, wb);
+    coupled += wb * wb / b.mass(n);
+  }
+  str.set_boundary(2.0 * coupled + 1e-3, 400.0);
+  for (int i = 0; i < pi; ++i) str.set_psi(i, 0.1 * (i + 1));
+  REQUIRE((designed && str.prepare() == pm::Status::ok));
+  for (int n = 0; n < b.modes(); ++n) {
+    double q = 1e-6 * std::cos(n + 0.7 * s);
+    double v = 1e-3 * std::sin(2.0 * n + s);
+    if (n % 7 == 3) {
+      q = -0.0;
+      v = (n % 2 == 0) ? -0.0 : 3.0 * static_cast<double>(std::numeric_limits<T>::denorm_min());
+    }
+    b.set_state(n, q, v);
+  }
+  str.set_boundary_state(2e-7 * (s + 1), -3e-5);
+  // A dashpot on interior port 0 (two ports and more): its free terms run in the free pass's fold.
+  if (pi >= 1) {
+    REQUIRE(str.set_dashpot_port(0) == pm::Status::ok);
+    REQUIRE(str.set_dashpot(4.0) == pm::Status::ok);
+  }
+}
+
+/// The constructed lanes of -0 on string str (the file's comment): every mode with no decay and no
+/// coupling (c_q = delta = 0, so the negated columns hold -0), y0 = 1, every weight tiny, q = +0, v =
+/// -tiny. Its free increment is +0; with known efforts -1 it is -P_i tiny; the solved efforts +1 cancel
+/// that exactly; every product w dv and w v+ then rounds to -0 where the multiply-add fuses.
+template <class T>
+void construct_negative_zeros(pm::CBString<T>& str) {
+  pm::ModalBank<T>& b = str.bank();
+  pm::ModeCoeffs c;
+  c.y0 = 1.0;
+  c.mass = 1.0;
+  for (int n = 0; n < b.modes(); ++n) {
+    b.set_mode(n, c);
+    for (int a = 0; a < b.ports(); ++a) b.set_weight(a, n, tiny<T>());
+    b.set_state(n, 0.0, -tiny<T>());
+  }
+}
+
+/// One rig: the split string in its form, with what the whole step and the units need. Built alike
+/// for the reference and for every partition.
+template <class T, int P>
+struct Rig {
+  static constexpr int kL = pm::kernels::lanes_for<P>();  ///< the kernels' chunk
+  static constexpr int kSplit = 1;                        ///< the split string's segment in a layout
+
+  Form form;
+  Config cfg;
+  int dash = -1;  ///< the split string's dashpot port, or -1
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::StringLayout<T> layout;
+  pm::CBString<T> str[3];  ///< the layout's three strings, or the arena string in str[0]
+  double row[4] = {};      ///< the caller's known-effort row (per bank: beta's slot too)
+
+  /// The split string of n modes in form f and configuration c; a layout's neighbours have 13 and 21.
+  Rig(Form f, Config c, int n) : form(f), cfg(c) {
+    if (form == Form::bank_contig) {
+      arena = std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(n, P - 1));
+      REQUIRE(str[0].init(*arena, n, P - 1, kFs) == pm::Status::ok);
+      design_string(str[0], 1);
+    } else {
+      const int modes[3] = {13, n, 21};
+      typename pm::StringLayout<T>::Capacity cap{3, modes[0] + modes[1] + modes[2], P};
+      arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
+      REQUIRE(layout.init(*arena, cap) == pm::Status::ok);
+      for (int s = 0; s < 3; ++s) {
+        REQUIRE(str[s].init(layout, modes[s], P - 1, kFs) == pm::Status::ok);
+        REQUIRE(str[s].layout_segment() == s);
+        design_string(str[s], s);
+      }
+    }
+    if (cfg == Config::negative_zeros) {
+      construct_negative_zeros(split());
+      if (P >= 2) REQUIRE(split().set_dashpot_port(-1) == pm::Status::ok);
+    }
+    dash = split().dashpot_engaged() ? split().dashpot_port() : -1;
+  }
+  Rig(const Rig&) = delete;
+  Rig& operator=(const Rig&) = delete;
+
+  pm::CBString<T>& split() { return str[form == Form::bank_contig ? 0 : kSplit]; }
+  const pm::CBString<T>& split() const { return str[form == Form::bank_contig ? 0 : kSplit]; }
+  /// The slots a mode partition cuts: a layout segment's padded slots, or the bank's own modes.
+  int slots() const { return form == Form::layout ? layout.segment_slots(kSplit) : split().bank().modes(); }
+
+  /// The change before a step, on the split string.
+  void before(const Step& st) {
+    if (st.before == Before::run_step && form != Form::bank_contig) {
+      const auto at_rest = [](int) noexcept PM_NONBLOCKING { return 0.0; };
+      layout.template free_run<P, false>(kSplit, 1, nullptr, 0, nullptr);
+      layout.template apply_run<P, false>(kSplit, 1, nullptr, 0, at_rest, nullptr);
+    }
+    if (st.before == Before::touch) split().bank().set_state(3, 2e-7, -1e-4);
+    if (st.before == Before::reset) {
+      split().bank().clear();
+      split().reset_boundary();
+    }
+  }
+  /// The caller's known-effort row of a step: the interior ports' x, the rest +0; per bank, beta's slot
+  /// holds kBetaSlot until the pass zeroes it.
+  void fill_row(const Step& st) {
+    for (double& r : row) r = 0.0;
+    for (int a = 0; a < P - 1; ++a) row[a] = st.x[a];
+    if (form != Form::layout) row[P - 1] = kBetaSlot;
+  }
+
+  // -- The whole step: the reference ------------------------------------------------------------------------
+
+  void whole_free(const Step& st) {
+    fill_row(st);
+    if (form == Form::layout) {
+      const double* xr = st.x_row ? row : nullptr;
+      if (st.audit)
+        whole_free_run<true>(xr);
+      else
+        whole_free_run<false>(xr);
+    } else {
+      row[P - 1] = 0.0;  // as Cluster::free_phase, before the bank's free pass
+      split().bank().free_pass(row);
+      split().hybrid_free();
+    }
+  }
+  template <bool Full>
+  void whole_free_run(const double* xr) {
+    if constexpr (P >= 2) {
+      const int d = dash;
+      const auto dash_of = [d](int) noexcept PM_NONBLOCKING { return d; };
+      layout.template free_run<P, Full, true>(kSplit, 1, xr, 0, nullptr,
+                                              typename pm::StringLayout<T>::NoCallback{}, dash_of);
+    } else {
+      layout.template free_run<P, Full>(kSplit, 1, xr, 0, nullptr);
+    }
+  }
+  void whole_apply(const Step& st) {
+    if (form == Form::layout) {
+      const double delta = st.delta;
+      const auto delta_of = [delta](int) noexcept PM_NONBLOCKING { return delta; };
+      if (st.audit)
+        layout.template apply_run<P, true>(kSplit, 1, st.e, 0, delta_of, nullptr);
+      else
+        layout.template apply_run<P, false>(kSplit, 1, st.e, 0, delta_of, nullptr);
+    } else {
+      if (st.audit)
+        split().template apply_modes<true>(st.e, st.delta);
+      else
+        split().template apply_modes<false>(st.e, st.delta);
+    }
+  }
+
+  // -- The units --------------------------------------------------------------------------------------------
+
+  /// The free pass by the units: mode ranges back to front, port ranges in a rotated order, then the
+  /// string-wide terms.
+  void split_free(const Step& st, const std::vector<Span>& modes, const std::vector<Span>& ports) {
+    fill_row(st);
+    if (form == Form::layout) {
+      const double* xr = st.x_row ? row : nullptr;
+      if (st.audit)
+        split_free_layout<true>(xr, modes, ports);
+      else
+        split_free_layout<false>(xr, modes, ports);
+      layout.template segment_free_terms<P>(kSplit, dash);
+    }
+  }
+  template <bool Full>
+  void split_free_layout(const double* xr, const std::vector<Span>& modes, const std::vector<Span>& ports) {
+    for (auto r = modes.rbegin(); r != modes.rend(); ++r)
+      layout.template segment_free_modes<P, Full>(kSplit, static_cast<int>(r->begin),
+                                                  static_cast<int>(r->end), xr);
+    for (std::size_t k = 0; k < ports.size(); ++k) {
+      const Span& q = ports[(k + ports.size() / 2) % ports.size()];
+      layout.template segment_free_ports<P, Full>(kSplit, static_cast<int>(q.begin), static_cast<int>(q.end),
+                                                  xr);
+    }
+  }
+  /// The apply by the units: the string-wide efforts, then mode ranges back to front, port ranges
+  /// rotated.
+  void split_apply(const Step& st, const std::vector<Span>& modes, const std::vector<Span>& ports) {
+    layout.template segment_apply_efforts<P>(kSplit, st.e, st.delta);
+    if (st.audit)
+      split_apply_units<true>(modes, ports);
+    else
+      split_apply_units<false>(modes, ports);
+  }
+  template <bool Audit>
+  void split_apply_units(const std::vector<Span>& modes, const std::vector<Span>& ports) {
+    for (auto r = modes.rbegin(); r != modes.rend(); ++r)
+      layout.template segment_apply_modes<P, Audit>(kSplit, static_cast<int>(r->begin),
+                                                    static_cast<int>(r->end));
+    for (std::size_t k = 0; k < ports.size(); ++k) {
+      const Span& q = ports[(k + ports.size() / 2) % ports.size()];
+      layout.template segment_apply_ports<P, Audit>(kSplit, static_cast<int>(q.begin),
+                                                    static_cast<int>(q.end));
+    }
+  }
+
+  // -- The state --------------------------------------------------------------------------------------------
+
+  /// Every value of the rig a step may change, or must leave, in a fixed order, T's widened to double
+  /// (exactly); with names, each value's name too.
+  void snapshot(std::vector<double>& out, std::vector<std::string>* names) const {
+    out.clear();
+    if (names != nullptr) names->clear();
+    const auto put = [&](const char* what, int s, int k, double x) {
+      out.push_back(x);
+      if (names != nullptr)
+        names->push_back(std::string(what) + " of string " + std::to_string(s) + " [" + std::to_string(k) +
+                         "]");
+    };
+    const int strings = form == Form::bank_contig ? 1 : 3;
+    for (int s = 0; s < strings; ++s) {
+      const pm::CBString<T>& st = str[s];
+      const pm::ModalBank<T>& b = st.bank();
+      if (form == Form::bank_contig) {
+        for (int n = 0; n < b.modes(); ++n) {
+          put("q", s, n, b.position(n));
+          put("v", s, n, b.velocity(n));
+          put("dv", s, n, b.free_increment(n));
+          put("c_q", s, n, b.c_q(n));
+          put("delta", s, n, b.delta(n));
+          put("y0", s, n, b.y0(n));
+          for (int a = 0; a < P; ++a) put("w", s, a * 1000 + n, b.weight(a, n));
+        }
+      } else {
+        const char* const cols[] = {"q", "v", "ndk", "ncq", "y0", "w0", "w1", "w2", "w3"};
+        for (int c = 0; c < 5 + P; ++c) {
+          const pm::ModeColumn<const T> col = layout.segment_column(s, c);
+          for (int k = 0; k < layout.segment_slots(s); ++k)
+            put(cols[c], s, k, static_cast<double>(col[static_cast<std::size_t>(k)]));
+        }
+        const std::span<const T> dv = layout.segment_dv(s);
+        for (std::size_t k = 0; k < dv.size(); ++k)
+          put("dv", s, static_cast<int>(k), static_cast<double>(dv[k]));
+        for (int a = 0; a < P; ++a) put("next_free", s, a, layout.segment_next_free(s, a));
+        put("fresh", s, 0, layout.segment_fresh(s) ? 1.0 : 0.0);
+      }
+      for (int a = 0; a < P; ++a) {
+        put("flow_now", s, a, b.flow_now(a));
+        put("flow_free", s, a, b.flow_free(a));
+        put("flow_end", s, a, b.flow_end(a));
+        put("ext", s, a, b.external_effort(a));
+        put("eff", s, a, b.solved_effort(a));
+      }
+      for (int i = 0; i < st.interior_ports(); ++i) put("ftilde", s, i, st.ftilde(i));
+      put("R0", s, 0, st.R0());
+      put("v_b_now", s, 0, st.v_b_start());
+      put("u_b", s, 0, st.u_b());
+      put("v_b", s, 0, st.v_b());
+      put("dashpot f0", s, 0, st.dashpot_state().f0);
+      put("dashpot s", s, 0, st.dashpot_state().s);
+      const pm::BankStepAudit& au = b.last_audit();
+      put("audit dissipated", s, 0, au.dissipated);
+      put("audit port_work", s, 0, au.port_work);
+      put("audit ext_work", s, 0, au.ext_work);
+      put("audit gross_work", s, 0, au.gross_work);
+      put("audit discarded", s, 0, au.discarded);
+      put("audit element_dissipated", s, 0, au.element_dissipated);
+    }
+    for (int a = 0; a < P; ++a) put("the caller's row", -1, a, row[a]);
+  }
+};
+
+// -- The comparison -----------------------------------------------------------------------------------------
+
+/// What a failing check names.
+struct Where {
+  const char* type = "";
+  int ports = 0;
+  Form form = Form::layout;
+  Config cfg = Config::designed;
+  int n = 0;
+  const std::vector<Span>* modes = nullptr;
+  const std::vector<Span>* ports_ranges = nullptr;
+  int step = 0;
+  const char* pass = "";
+};
+
+std::string ranges_text(const std::vector<Span>* r) {
+  std::string out;
+  if (r != nullptr)
+    for (const Span& x : *r) out += "[" + std::to_string(x.begin) + "," + std::to_string(x.end) + ")";
+  return out;
+}
+
+std::string describe(const Where& w) {
+  return std::string(w.type) + " P=" + std::to_string(w.ports) + " " + form_name(w.form) +
+         (w.cfg == Config::negative_zeros ? " (lanes of -0)" : "") + " n=" + std::to_string(w.n) + " modes " +
+         ranges_text(w.modes) + " ports " + ranges_text(w.ports_ranges) + " step " + std::to_string(w.step) +
+         " " + w.pass;
+}
+
+/// The tallies of a set of runs: the checks and the differences (the first named), the partitions and
+/// port partitions run, and the reference's decisions (so that a scenario that took none fails).
+struct Tally {
+  long checks = 0;
+  long differences = 0;
+  long sign_only = 0;
+  std::string first;
+  long runs = 0;         ///< (mode partition, port partition) pairs stepped through the scenario
+  long precomputed = 0;  ///< reference free passes that took the precomputed sums (layout)
+  long stale_dv = 0;     ///< of them, those whose dv was not the state's increment (M24's witness)
+  long whole_free = 0;   ///< reference free passes run whole by the first unit (a non-finite effort)
+  long whole_apply = 0;  ///< reference applies run whole by the first unit (audited, or non-finite)
+};
+
+/// Compares a snapshot with the reference's; on a difference, names its first value (a second
+/// snapshot with names) and whether only a zero's sign differs.
+template <class T, int P>
+void compare(const Rig<T, P>& rig, const std::vector<double>& ref, const std::vector<double>& got,
+             const Where& where, Tally& t) {
+  ++t.checks;
+  if (ref.size() != got.size()) {
+    ++t.differences;
+    if (t.first.empty()) t.first = describe(where) + ": snapshot sizes differ";
+    return;
+  }
+  for (std::size_t i = 0; i < ref.size(); ++i) {
+    if (same_bits(ref[i], got[i])) continue;
+    const bool sign = ref[i] == 0.0 && got[i] == 0.0;
+    if (sign)
+      ++t.sign_only;
+    else
+      ++t.differences;
+    if (t.first.empty()) {
+      std::vector<double> again;
+      std::vector<std::string> names;
+      rig.snapshot(again, &names);
+      t.first = describe(where) + ": " + names[i] + " is " + std::to_string(got[i]) +
+                (std::signbit(got[i]) ? " (-)" : "") + ", the whole step's " + std::to_string(ref[i]) +
+                (std::signbit(ref[i]) ? " (-)" : "");
+    }
+    return;
+  }
+}
+
+// -- The runs -----------------------------------------------------------------------------------------------
+
+/// The reference's snapshots after every pass of the scenario, with its decisions counted.
+struct Trace {
+  std::vector<std::vector<double>> after_free;
+  std::vector<std::vector<double>> after_apply;
+};
+
+/// M24's witness, before a free pass of the layout form that takes the precomputed sums: whether the
+/// split segment's dv differs from this state's free increment in some mode (the expression the free
+/// kernel stores, fmadd(ncq, fmadd(h, v, q), ndk v) in T, evaluated here on the columns), so that an
+/// apply that read dv would go wrong.
+template <class T, int P>
+bool dv_is_stale(const Rig<T, P>& r) {
+  constexpr int g = Rig<T, P>::kSplit;
+  const pm::ModeColumn<const T> q = r.layout.segment_column(g, 0);
+  const pm::ModeColumn<const T> v = r.layout.segment_column(g, 1);
+  const pm::ModeColumn<const T> ndk = r.layout.segment_column(g, 2);
+  const pm::ModeColumn<const T> ncq = r.layout.segment_column(g, 3);
+  const std::span<const T> dv = r.layout.segment_dv(g);
+  const auto h = static_cast<T>(0.5 * r.split().bank().step());
+  for (std::size_t n = 0; n < static_cast<std::size_t>(r.layout.segment_modes(g)); ++n) {
+    const T d = pm::fmadd(ncq[n], pm::fmadd(h, v[n], q[n]), ndk[n] * v[n]);
+    if (!same_bits(static_cast<double>(d), static_cast<double>(dv[n]))) return true;
+  }
+  return false;
+}
+
+/// The reference's free pass as free_run decides it, counted before it runs (layout form): the
+/// precomputed sums, with whether dv is stale then; or the whole segment for a known effort that is
+/// not finite in T.
+template <class T, int P>
+void note_free(const Rig<T, P>& r, const Step& st, Tally& t) {
+  bool has_ext = false;
+  bool finite = true;
+  for (int a = 0; a < P - 1; ++a) {
+    const double x = st.x_row ? st.x[a] : 0.0;
+    has_ext = has_ext || x != 0.0;
+    finite = finite && std::isfinite(static_cast<T>(x));
+  }
+  if (P <= 3 && !st.audit && !has_ext && r.layout.segment_fresh(Rig<T, P>::kSplit)) {
+    ++t.precomputed;
+    if (dv_is_stale(r)) ++t.stale_dv;
+  }
+  if (has_ext && !finite) ++t.whole_free;
+}
+
+/// The reference's apply as apply_run decides it, counted after it ran (layout form, from the rows it
+/// kept): whole in the first unit when audited, or with an effort not finite in T (x or e fused, e
+/// with four ports).
+template <class T, int P>
+void note_apply(const Rig<T, P>& r, const Step& st, Tally& t) {
+  const pm::ModalBank<T>& b = r.split().bank();
+  bool has_e = false;
+  bool finite_e = true;
+  bool finite_x = true;
+  for (int a = 0; a < P; ++a) {
+    has_e = has_e || b.solved_effort(a) != 0.0;
+    finite_e = finite_e && std::isfinite(static_cast<T>(b.solved_effort(a)));
+    finite_x = finite_x && std::isfinite(static_cast<T>(b.external_effort(a)));
+  }
+  if (st.audit || (P <= 3 ? (!finite_x || !finite_e) : (has_e && !finite_e))) ++t.whole_apply;
+}
+
+/// The whole step through the scenario: the reference trace, and in the tally the decisions it took
+/// (counted on the layout form, where the precomputed pass and the whole segments exist).
+template <class T, int P>
+Trace reference(Form form, Config cfg, int n, const std::vector<Step>& steps, Tally& t) {
+  Trace tr;
+  Rig<T, P> r(form, cfg, n);
+  std::vector<double> snap;
+  for (const Step& st : steps) {
+    r.before(st);
+    if (form == Form::layout) note_free(r, st, t);
+    r.whole_free(st);
+    r.snapshot(snap, nullptr);
+    tr.after_free.push_back(snap);
+    r.whole_apply(st);
+    if (form == Form::layout) note_apply(r, st, t);
+    r.snapshot(snap, nullptr);
+    tr.after_apply.push_back(snap);
+  }
+  return tr;
+}
+
+/// One (mode partition, port partition): a fresh rig stepped by the units through the scenario,
+/// against the trace after every pass.
+template <class T, int P>
+void run_partition(Form form, Config cfg, int n, const std::vector<Step>& steps, const Trace& tr,
+                   const std::vector<Span>& modes, const std::vector<Span>& ports, Where where, Tally& t) {
+  Rig<T, P> r(form, cfg, n);
+  ++t.runs;
+  where.modes = &modes;
+  where.ports_ranges = &ports;
+  std::vector<double> snap;
+  for (std::size_t s = 0; s < steps.size(); ++s) {
+    const Step& st = steps[s];
+    where.step = static_cast<int>(s);
+    r.before(st);
+    r.split_free(st, modes, ports);
+    r.snapshot(snap, nullptr);
+    where.pass = "after the free pass";
+    compare(r, tr.after_free[s], snap, where, t);
+    r.split_apply(st, modes, ports);
+    r.snapshot(snap, nullptr);
+    where.pass = "after the apply";
+    compare(r, tr.after_apply[s], snap, where, t);
+  }
+}
+
+/// Every port partition of P ports.
+std::vector<std::vector<Span>> port_partitions(int P) {
+  std::vector<std::vector<Span>> out;
+  for (std::uint64_t m = 0; m < (std::uint64_t{1} << (P - 1)); ++m)
+    out.push_back(partition(static_cast<std::size_t>(P), 1, m));
+  return out;
+}
+
+/// One rig form and configuration: the reference, then every mode partition in masks crossed with
+/// every port partition.
+template <class T, int P>
+void check_form(Form form, Config cfg, int n, const std::vector<std::uint64_t>& masks, Tally& t) {
+  const std::vector<Step> steps = scenario(cfg);
+  const Trace tr = reference<T, P>(form, cfg, n, steps, t);
+  Where where;
+  where.type = sizeof(T) == 8 ? "double" : "float";
+  where.ports = P;
+  where.form = form;
+  where.cfg = cfg;
+  where.n = n;
+  const Rig<T, P> shape(form, cfg, n);
+  const auto slots = static_cast<std::size_t>(shape.slots());
+  const auto L = static_cast<std::size_t>(Rig<T, P>::kL);
+  for (const std::uint64_t mask : masks) {
+    const std::vector<Span> modes = partition(slots, L, mask);
+    for (const std::vector<Span>& ports : port_partitions(P))
+      run_partition<T, P>(form, cfg, n, steps, tr, modes, ports, where, t);
+  }
+}
+
+/// The sets of a test case.
+enum class Set {
+  every,   ///< every partition of 8 pieces, every form and configuration
+  random,  ///< random partitions of long strings (37 chunks)
+};
+
+template <class T, int P>
+void check_ports(Set set, Tally& t) {
+  constexpr int L = Rig<T, P>::kL;
+  if (set == Set::every) {
+    // The padded segment: 8 chunks, 3 inert slots; per bank: 7 chunks and a tail of L - 3 (blocked: the
+    // same string) or of 3 (contiguous).
+    const int padded = 8 * L - 3;
+    const std::vector<std::uint64_t> every = every_mask(8);
+    for (const Config cfg : {Config::designed, Config::negative_zeros})
+      check_form<T, P>(Form::layout, cfg, padded, every, t);
+  } else {
+    const int padded = 37 * L - 3;
+    const std::uint64_t seed = 7100 + 10 * static_cast<std::uint64_t>(P);
+    check_form<T, P>(Form::layout, Config::designed, padded,
+                     random_masks(pieces_of(static_cast<std::size_t>(padded), L), 6, seed), t);
+  }
+}
+
+template <class T>
+void check_set(Set set, const char* section) {
+  Tally t;
+  check_ports<T, 1>(set, t);
+  check_ports<T, 2>(set, t);
+  check_ports<T, 3>(set, t);
+  check_ports<T, 4>(set, t);
+  INFO((sizeof(T) == 8 ? "double" : "float")
+       << ", " << section << ": " << t.runs << " (mode partition, port partition) runs, " << t.checks
+       << " checks; " << t.differences << " differ in value, " << t.sign_only << " only in a zero's sign"
+       << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << "; the reference took "
+       << t.precomputed << " precomputed free passes (" << t.stale_dv << " with a stale dv), " << t.whole_free
+       << " whole free passes, " << t.whole_apply << " whole applies");
+  CHECK(t.checks > 0);
+  CHECK(t.differences == 0);
+  CHECK(t.sign_only == 0);
+  // Coverage, so that a loop or a scenario that ran nothing cannot pass. every: 128 mode partitions,
+  // crossed with 1 + 2 + 4 + 8 port partitions, in 2 configurations; random: 8.
+  if (set == Set::every) CHECK(t.runs == 128L * 15 * 2);
+  if (set == Set::random) CHECK(t.runs == 8L * 15);
+  CHECK(t.precomputed > 0);
+  CHECK(t.stale_dv > 0);
+  CHECK(t.whole_free > 0);
+  CHECK(t.whole_apply > 0);
+}
+
+}  // namespace
+
+TEST_CASE("a string's step in units gives the whole step's bits in every partition of a short string",
+          "[ranges][layout][bank]") {
+  INFO("backend " << pm::simd::to_string(pm::simd::kBackend));
+#if defined(PM_TEST_SIMD_EXPECT_AVX2)
+  // test_string_ranges_avx2: the units at AVX2's widths (four doubles, eight floats).
+  STATIC_REQUIRE(pm::simd::kBackend == pm::simd::Backend::avx2);
+#endif
+  SECTION("IEEE subnormals") {
+    check_set<double>(Set::every, "IEEE subnormals");
+    check_set<float>(Set::every, "IEEE subnormals");
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_set<double>(Set::every, "flush-to-zero");
+    check_set<float>(Set::every, "flush-to-zero");
+  }
+}
+
+TEST_CASE("a string's step in units gives the whole step's bits in random partitions of long strings",
+          "[ranges][layout][bank]") {
+  INFO("backend " << pm::simd::to_string(pm::simd::kBackend));
+  SECTION("IEEE subnormals") {
+    check_set<double>(Set::random, "IEEE subnormals");
+    check_set<float>(Set::random, "IEEE subnormals");
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_set<double>(Set::random, "flush-to-zero");
+    check_set<float>(Set::random, "flush-to-zero");
+  }
+}
+
+namespace {
+
+/// M23's witness on the constructed lanes of -0, one step with both effort kinds (the scenario's first):
+/// the run's end flows, summed over the padded segment, are +0 on every port, while the same string
+/// stepped per bank, its sums over its own modes (what a port-range unit that skipped the padding would
+/// sum), gives -0 wherever the multiply-add fuses (+0 unfused: no lane of -0 forms). The units' end flows
+/// equal the run's in every partition (the cases above), so a unit that skipped the padding differs.
+template <class T, int P>
+void check_padding_witness(long& sums, long& shown) {
+  const int n = 8 * Rig<T, P>::kL - 3;
+  const Step st = scenario(Config::negative_zeros)[0];
+  Rig<T, P> run(Form::layout, Config::negative_zeros, n);
+  Rig<T, P> bank(Form::bank_blocked, Config::negative_zeros, n);
+  for (Rig<T, P>* r : {&run, &bank}) {
+    r->before(st);
+    r->whole_free(st);
+    r->whole_apply(st);
+  }
+  for (int a = 0; a < P; ++a) {
+    const double padded = run.split().bank().flow_end(a);
+    const double own = bank.split().bank().flow_end(a);
+    INFO((sizeof(T) == 8 ? "double" : "float")
+         << " P=" << P << " port " << a << ": padded " << padded << (std::signbit(padded) ? " (-)" : "")
+         << ", own modes " << own << (std::signbit(own) ? " (-)" : ""));
+    CHECK((padded == 0.0 && !std::signbit(padded)));
+    CHECK((own == 0.0 && std::signbit(own) == pm::kFastFma<T>));
+    ++sums;
+    if (std::signbit(own) && !std::signbit(padded)) ++shown;
+  }
+}
+
+template <class T>
+void check_padding_witness_all() {
+  long sums = 0;
+  long shown = 0;
+  check_padding_witness<T, 1>(sums, shown);
+  check_padding_witness<T, 2>(sums, shown);
+  check_padding_witness<T, 3>(sums, shown);
+  check_padding_witness<T, 4>(sums, shown);
+  INFO((sizeof(T) == 8 ? "double" : "float")
+       << ": " << sums << " end flows of +0 padded, " << shown << " of them -0 on the own modes");
+  CHECK(sums == 10);
+  CHECK(shown == (pm::kFastFma<T> ? 10 : 0));
+}
+
+}  // namespace
+
+TEST_CASE(
+    "a split segment's port-range units must sum its padding: constructed lanes of -0 show the inert "
+    "slots' +0",
+    "[ranges][layout][padding]") {
+  INFO("backend " << pm::simd::to_string(pm::simd::kBackend) << "; fast FMA: float "
+                  << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+  SECTION("IEEE subnormals") {
+    check_padding_witness_all<double>();
+    check_padding_witness_all<float>();
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_padding_witness_all<double>();
+    check_padding_witness_all<float>();
+  }
+}

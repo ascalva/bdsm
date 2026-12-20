@@ -988,6 +988,8 @@ class ModalBank {
   [[nodiscard]] double flow_end(int p) const noexcept { return flow_end_[static_cast<std::size_t>(p)]; }
   /// Port p's known external effort this step (free_pass's ext).
   [[nodiscard]] double external_effort(int p) const noexcept { return ext_[static_cast<std::size_t>(p)]; }
+  /// Port p's solved effort of the last apply (apply's e).
+  [[nodiscard]] double solved_effort(int p) const noexcept { return eff_[static_cast<std::size_t>(p)]; }
   /// Y0(p, q) [m/(N s) between point ports]: port p's end-of-step flow per unit solved effort at
   /// port q, the port contract's admittance. Symmetric, positive semidefinite; prepare() sets it.
   [[nodiscard]] double Y0(int p, int q) const noexcept {
@@ -1004,6 +1006,10 @@ class ModalBank {
   /// Mode n's y0 [m/(N s)], as stored.
   [[nodiscard]] double y0(int n) const noexcept {
     return static_cast<double>(y0_[static_cast<std::size_t>(n)]);
+  }
+  /// Mode n's free increment dv [m/s] as the last free pass stored it (apply reads it), widened from T.
+  [[nodiscard]] double free_increment(int n) const noexcept {
+    return static_cast<double>(dv_[static_cast<std::size_t>(n)]);
   }
   /// Mode n's c_q and delta as set (ModeCoeffs, rounded to T): the stored negations, negated.
   /// A mode never set (its columns -0) reads +0, as set_mode with zeros gives.

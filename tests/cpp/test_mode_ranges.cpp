@@ -29,7 +29,8 @@
 //     where the padded kernels' are +0 (the P3 plan's mutant M23).
 // Its own file, not test_simd.cpp's: the range form's instantiations (every port count, effort
 // kind, addressing and width) doubled test_simd.cpp's compile time; apart, the two compile in
-// parallel. They share kernel_fixtures.hpp.
+// parallel. They share kernel_fixtures.hpp; the partitions are range_partitions.hpp's, which
+// test_string_ranges.cpp runs too.
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,7 @@
 #include "pm/simd/simd.hpp"
 
 #include "kernel_fixtures.hpp"
+#include "range_partitions.hpp"
 
 namespace {
 
@@ -60,50 +62,6 @@ namespace kernels = pm::kernels;
 }  // namespace
 
 namespace {
-
-/// A range [begin, end) of slots or of ports.
-struct Span {
-  std::size_t begin = 0;
-  std::size_t end = 0;
-};
-
-/// The partition of [0, n) into consecutive ranges given by mask. The pieces are [b L, (b + 1) L)
-/// and, when n is not a multiple of L, the last partial piece (the scalar tail); bit b of mask set
-/// cuts between piece b and piece b + 1, so c pieces have 2^(c - 1) partitions. For mode ranges L
-/// is the kernels' chunk, so every range starts on a chunk and only the last may end in the tail;
-/// for port ranges L is 1.
-std::vector<Span> partition(std::size_t n, std::size_t L, std::uint64_t mask) {
-  std::vector<Span> out;
-  const std::size_t pieces = (n + L - 1) / L;
-  std::size_t begin = 0;
-  for (std::size_t b = 0; b < pieces; ++b) {
-    const std::size_t end = std::min(n, (b + 1) * L);
-    if (b + 1 == pieces || ((mask >> b) & 1u) != 0) {
-      out.push_back({begin, end});
-      begin = end;
-    }
-  }
-  return out;
-}
-
-/// Pieces of [0, n) in chunks of L, the last one partial when L does not divide n.
-std::size_t pieces_of(std::size_t n, std::size_t L) { return (n + L - 1) / L; }
-
-/// Every partition of c pieces: the masks 0 to 2^(c - 1) - 1.
-std::vector<std::uint64_t> every_mask(std::size_t c) {
-  std::vector<std::uint64_t> out;
-  for (std::uint64_t m = 0; m < (std::uint64_t{1} << (c - 1)); ++m) out.push_back(m);
-  return out;
-}
-
-/// The whole range (mask 0), one range per piece, and `count` random partitions of c pieces.
-std::vector<std::uint64_t> random_masks(std::size_t c, int count, std::uint64_t seed) {
-  std::mt19937_64 rng(seed);
-  const std::uint64_t all = (std::uint64_t{1} << (c - 1)) - 1;
-  std::vector<std::uint64_t> out = {0, all};
-  for (int i = 0; i < count; ++i) out.push_back(rng() & all);
-  return out;
-}
 
 /// Where a range test's columns are and how its units address them (mode_kernels.hpp,
 /// "Addressing"): a layout segment's padded blocks, the stride known at compile time and no tail

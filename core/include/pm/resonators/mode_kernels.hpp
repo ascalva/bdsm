@@ -76,8 +76,8 @@
 //   4 apply   apply_modes_audited<T, P, HasE>   ModalBank::apply<true>; StringLayout::apply_run<P, true>
 //   4 apply   step_modes<T, P, HasX, HasE>      StringLayout::apply_run (one to three ports)
 //   2 and 4   dot_block<T, B>                   ModalBank's generic path (more than four ports)
-//   2 and 4   the range form ("The range form") no caller in the core yet: the parallel step's
-//                                               split strings, built next on these entry points
+//   2 and 4   the range form ("The range form") StringLayout's segment units (a layout string
+//                                               in a run); a string bank's, built next
 //
 // Lanes: the one order of every flow sum. A kernel walks the modes in chunks of L, L =
 // lanes_for<P>(): 8 for one or two ports, 4 for three or four (register pressure). Mode i + l of a
@@ -236,15 +236,16 @@
 // to the end flows and to the free sums with a known effort, which turns a lane of -0 into +0
 // ("Padding"), so a sum that skipped the padding could differ in a zero's sign.
 //
-// What stays with the caller: the variant (HasX and HasE, from whether the double efforts are
-// nonzero, as the whole kernels' callers decide it, the values then cast to T: with zero efforts the
-// variant without the effort term, since fmadd(y0, +0, -0) would turn an increment of -0 into +0);
-// the completion count between the two phases; the precomputed free sums (StringLayout's next_free
-// and its fresh flag); the audited apply, whose dissipation is one chain in mode order and so runs
-// whole (apply_modes_audited); and a non-finite effort on a padded segment, which runs the whole
-// kernel on the segment's own modes ("Padding"). The fused apply's units read and write no dv, as
-// step_modes writes none: after a precomputed free pass dv is stale, and step_mode_range does not
-// take it.
+// What stays with the caller (StringLayout's segment units: string_layout.hpp, "The range form"):
+// the variant (HasX and HasE, from whether
+// the double efforts are nonzero, as the whole kernels' callers decide it, the values then cast to T:
+// with zero efforts the variant without the effort term, since fmadd(y0, +0, -0) would turn an
+// increment of -0 into +0); the completion count between the two phases; the precomputed free sums
+// (StringLayout's next_free and its fresh flag); the audited apply, whose dissipation is one chain in
+// mode order and so runs whole (apply_modes_audited); and a non-finite effort on a padded segment,
+// which runs the whole kernel on the segment's own modes ("Padding"). The fused apply's units read and
+// write no dv, as step_modes writes none: after a precomputed free pass dv is stale, and
+// step_mode_range does not take it.
 //
 // Not here: the model and the bank's phases (modal_bank.hpp); a bank's generic path for more than
 // four ports, all but its flow sums (ModalBank: increment_kernel, effort_block_kernel, update_kernel);
