@@ -25,6 +25,8 @@
 //
 // Every run prints its report on a line starting "[t21-mut]"; a failing one names its first difference
 // (records.hpp's describe: sample, quantity, index, both values in hex), which the runner's table keeps.
+// The threaded checks (the tsan label) skip under AddressSanitizer (skip_under_asan); the cases at
+// P = 1 run in every build.
 
 #include <algorithm>
 #include <cstdint>
@@ -96,6 +98,30 @@ RunReport run(const char* scene, Policy policy, int p, bool ftz, Audits audits, 
   return r;
 }
 
+/// AddressSanitizer's Debug build (the asan preset). The threaded checks below skip there: each is Leg
+/// A's lockstep on the real headers in the configuration its mutant needs, which test_t21's cases
+/// already run under ASan, and ctest runs them alone (RUN_SERIAL): 207 s of the asan job here
+/// (2026-12-20). The mutants themselves are built and run in the dev and tsan builds
+/// (scripts/mutants/run.sh), where these checks run in full.
+constexpr bool kAddressSanitizer =
+#if defined(__SANITIZE_ADDRESS__)
+    true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    true;
+#else
+    false;
+#endif
+#else
+    false;
+#endif
+
+/// Skips the calling threaded check under AddressSanitizer (kAddressSanitizer).
+void skip_under_asan() {
+  if (kAddressSanitizer)
+    SKIP("AddressSanitizer: test_t21's cases run this code; the mutants run in dev and tsan");
+}
+
 /// The participant counts of the threaded checks: 2 and min(4, the cores) under a spinning policy.
 std::vector<int> threaded_ps() {
   const int top = std::min(4, pmtest::pool::max_spin_p());
@@ -111,6 +137,7 @@ std::vector<int> threaded_ps() {
 // at the TSan cut, in double; each case's configurations are those the plan names for its mutant.
 
 TEST_CASE("t21 mutants: M1's check, typical at P >= 2", "[t21][mutant][M1][tsan]") {
+  skip_under_asan();
   for (const int p : threaded_ps())
     for (const char* scene : {"typical", "typical_rows"}) {
       INFO(scene << ", P = " << p);
@@ -122,6 +149,7 @@ TEST_CASE("t21 mutants: M1's control, typical at P = 1 (the serial executor, LPT
   CHECK(run("typical", Policy::serial_sync, 1, false, Audits::drawn, false).ok);
 }
 TEST_CASE("t21 mutants: M2's check, typical_rows audited at P >= 2", "[t21][mutant][M2][tsan]") {
+  skip_under_asan();
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
     CHECK(run("typical_rows", Policy::spin, p, false, Audits::audited, false).ok);
@@ -132,6 +160,7 @@ TEST_CASE("t21 mutants: M2's control, typical_rows audited at P = 1 (LPT's maps)
 }
 TEST_CASE("t21 mutants: M3's check, the subnormal scene under flush-to-zero at P >= 2",
           "[t21][mutant][M3][tsan]") {
+  skip_under_asan();
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
     CHECK(run("subnormal", Policy::spin, p, true, Audits::drawn, true).ok);
@@ -139,6 +168,7 @@ TEST_CASE("t21 mutants: M3's check, the subnormal scene under flush-to-zero at P
 }
 TEST_CASE("t21 mutants: M3's control, the subnormal scene with an IEEE caller at P >= 2",
           "[t21][mutant][M3ieee][tsan]") {
+  skip_under_asan();
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
     CHECK(run("subnormal", Policy::spin, p, false, Audits::drawn, true).ok);
@@ -146,6 +176,7 @@ TEST_CASE("t21 mutants: M3's control, the subnormal scene with an IEEE caller at
 }
 TEST_CASE("t21 mutants: M4's and M11's checks, typical under SpinWait at P >= 2",
           "[t21][mutant][M4][M11][tsan]") {
+  skip_under_asan();
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
     CHECK(run("typical", Policy::spin, p, false, Audits::drawn, true).ok);
@@ -153,6 +184,7 @@ TEST_CASE("t21 mutants: M4's and M11's checks, typical under SpinWait at P >= 2"
 }
 TEST_CASE("t21 mutants: M4's check with delays, typical under the hooked spin policy at P >= 2",
           "[t21][mutant][M4delays][tsan]") {
+  skip_under_asan();
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
     CHECK(run("typical", Policy::hooked_spin, p, false, Audits::drawn, true, 0.5).ok);
@@ -170,6 +202,7 @@ TEST_CASE("t21 mutants: M13's check, typical_efforts at P = 1", "[t21][mutant][M
 }
 TEST_CASE("t21 mutants: M15's and M16's checks, typical at P = 1 and P >= 2",
           "[t21][mutant][M15][M16][tsan]") {
+  skip_under_asan();
   CHECK(run("typical", Policy::serial_sync, 1, false, Audits::alternate, true).ok);
   for (const int p : threaded_ps()) {
     INFO("P = " << p);
@@ -185,6 +218,7 @@ TEST_CASE("t21 mutants: M15's and M16's checks, typical at P = 1 and P >= 2",
 TEST_CASE(
     "t21 mutants: M18's and M19's Leg A, where each changes the serial step, P = 1 and P >= 2 (they pass)",
     "[t21][mutant][M18][M19][tsan]") {
+  skip_under_asan();
   for (const char* scene : {"typical", "wired", "proxy_8", "damped_key_89_k2", "retune"}) {
     INFO(scene);
     CHECK(run(scene, Policy::serial_sync, 1, false, Audits::alternate, true).ok);
