@@ -5,14 +5,18 @@ listen to. Newest first. Machine for all numbers: Apple M2 Pro, macOS 27, Apple 
 48 kHz unless noted.
 
 `main` holds M0-M2 and the fixes from four adversarial review rounds: PR #1, squash-merged
-on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in progress on
-`milestone/m3`. Both are on the private GitHub repository `ascalva/pm-engine`.
+on 2026-12-01 as f66ec78, whose GitHub Actions run on `main` passed. M3 is in progress. Its work
+collected on `milestone/m3` until 2026-12-19, when you had it merged into `main` (PR #8, merge
+commit 4def224); since then each sub-step is a short-lived branch from `main`, merged once CI is
+green (your words: "i don't like long living feature branches"). The repository,
+`ascalva/pm-engine` on GitHub, is public since 2026-12-05.
 
 ---
 
 ## M3 Piano v0 — in progress
 
-Branch `milestone/m3`, from `main` at f66ec78. DESIGN.md scope: 88 keys with unisons,
+Branch `milestone/m3`, from `main` at f66ec78, until it merged into `main` on 2026-12-19 (PR #8);
+since then, short-lived branches from `main`. DESIGN.md scope: 88 keys with unisons,
 dampers and pedals, an explicit bridge on the analytic orthotropic board stand-in with the
 strings coupled at their landing points, case noise, MIDI, the PM Piano plugin (VST3, AU,
 Standalone, generic editor), the parallel cluster step, the SIMD layer (scalar and NEON), and
@@ -75,11 +79,11 @@ board's eight-port dot blocks), merged as b3aa86e (PR #5; its entry below), afte
 decisions of 2026-12-13 (its Level-1 step of signed zeros approved) and your approval of
 ADR-0003's wording on 2026-12-14. P5b's follow-up (`m3/p5-idle`, its entry below) brings the A6
 idle path on layout strings back below P5a's time at Level 0, with explicit kernels; its
-verification's round 1 found no defect in the code: back for review. P3 has begun on `m3/p3`
-(question 29): P3.1, the check's harness (Leg B's tools, T21's scene library of 27 scenes, the
-records and the lockstep driver), is done (its entry below); P3.2, the executor and the job
-protocol on synthetic jobs, is built and checked, its check's findings fixed (its entry below);
-their PR comes next. A6 took the dampers'
+verification's round 1 found no defect in the code: back for review. P3 has begun (question
+29): P3.1, the check's harness (Leg B's tools, T21's scene library of 27 scenes, the records and
+the lockstep driver), merged into `main` as aaa1f50 (PR #9; its entry below); P3.2, the executor
+and the job protocol on synthetic jobs, is built and checked on `m3/p3`, its check's findings
+fixed (its entry below), and its PR into `main` is next. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -317,7 +321,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — on `m3/p3`, waiting for P3.2
+### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — merged into `main` as aaa1f50 (PR #9)
 
 Branch `m3/p3` from `milestone/m3` at 2de9fec, built by three builders in turn (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.1; question 29 decided it):
@@ -8210,8 +8214,8 @@ below.
       library, the records and the lockstep driver. Leg B and the reference driven twice give 0
       differences, and the proxy's facts are unchanged. Its independent check found that Leg A
       recorded only the hammers' and some boards' modes every sample, so a change confined to
-      another bank's modes could pass; fixed in c5b41b1 (every mode every sample). P3.2 waits for
-      Q1's ADR-0003 note.
+      another bank's modes could pass; fixed in c5b41b1 (every mode every sample). Merged into
+      `main` on its own as aaa1f50 (PR #9), once CI passed (16 checks).
     - **P3.2 built on 2026-12-19** on `m3/p3` (its entry under M3, above; b5df28c, the note, to
       86f601c): the executor, `JobSlots`, the tickets and the job plan in the core; `ParkWait` in
       `pools/`; the test pool. The synthetic job keeps its serial twin's bits at P = 1-8 under
@@ -8220,7 +8224,12 @@ below.
       every protocol mutant is caught (M6a also in CI's tsan label, as an expected failure); the M7's
       job smoke and nm check pass here with GCC 14.3.1 (CI's embedded-m7 job still to come). Its one
       check (at 15f25cb) found four code defects and three errors in the write-up, fixed in one batch
-      (d7fd2fe to b8e3b6f and this entry). Next: the PR of P3.1-P3.2.
+      (d7fd2fe to b8e3b6f and this entry). Next: its PR into `main`, merged once CI is green.
+    - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
+      #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
+      branch from `main` with its own PR, merged with a merge commit once CI is green; the points
+      worth a look are listed in the PR, and decisions that need you are asked while the work is
+      built. P3.1 went first on its own (PR #9).
 
 ---
 

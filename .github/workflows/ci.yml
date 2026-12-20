@@ -93,9 +93,11 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
-    # Debug ASan: ctest takes about 15 minutes locally (Apple silicon), 14 of them in T4's 300
-    # double scenes (8 when they were float).
-    timeout-minutes: 60
+    # Debug ASan. On CI's 4 vCPUs, ctest took 40 minutes at P3.1 (2026-12-19), the job 47 of its
+    # then 60: one test sets the time, T4's double fuzz with per-step balance (36.5 minutes under
+    # ASan), and the rest runs beside it. P3.2's threaded tests share those cores, so the budget is
+    # 90 minutes. Locally (Apple silicon, 8 performance cores) the whole job takes 17-24 minutes.
+    timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
