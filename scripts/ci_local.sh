@@ -26,8 +26,10 @@
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
 #              Mac runs this work, PROGRESS.md open question 27)
 #   embedded   embedded-m7: the firmware ELFs, their sizes and each one's nm check (no pthread,
-#              std::thread, atomic wait or 64-bit atomic symbol). Needs arm-none-eabi-gcc: without
-#              it the job is skipped and says so (SKIP in the summary)
+#              std::thread, atomic wait or 64-bit atomic symbol). Needs arm-none-eabi-gcc: from
+#              ARM_GNU_BIN, else the path, else the newest Arm GNU Toolchain unpacked in ~/opt (Arm's
+#              macOS archive, arm-gnu-toolchain-*-arm-none-eabi/bin); without one the job is
+#              skipped and says so (SKIP in the summary)
 #   python     python: uv sync, the sample-type check (double), pytest, reference renders
 #   python-float
 #              python-float: pmcore with PM_FLOAT in build/venv-float (built in
@@ -48,6 +50,7 @@
 #              Local only, per adversarial round: CI runs only M6a's expected failure (tsan)
 #
 # Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
+# ARM_GNU_BIN (the directory of arm-none-eabi-g++ for embedded; default as above),
 # PM_CMAKE_ARGS (extra configure arguments for every CMake job), and
 # FETCHCONTENT_SOURCE_DIR_CATCH2 / FETCHCONTENT_SOURCE_DIR_BENCHMARK /
 # FETCHCONTENT_SOURCE_DIR_JUCE (pre-fetched sources, passed to every configure when set, for
@@ -133,11 +136,19 @@ for job in "${JOBS[@]}"; do
     release)
       run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && ctest --preset release -j $PAR" ;;
     embedded)
-      if command -v arm-none-eabi-g++ > /dev/null; then
-        run embedded "cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 -j $PAR 2>&1 | tee build/embedded-size.txt"
+      ARM_BIN="${ARM_GNU_BIN:-}"
+      if [ -z "$ARM_BIN" ] && ! command -v arm-none-eabi-g++ > /dev/null; then
+        for d in "$HOME"/opt/arm-gnu-toolchain-*-arm-none-eabi/bin; do # the glob's last: the newest version
+          if [ -x "$d/arm-none-eabi-g++" ]; then ARM_BIN="$d"; fi
+        done
+      fi
+      if [ -n "$ARM_BIN" ] || command -v arm-none-eabi-g++ > /dev/null; then
+        ARM_PATH=""
+        if [ -n "$ARM_BIN" ]; then ARM_PATH="export PATH=$(printf '%q' "$ARM_BIN"):\$PATH && "; fi
+        run embedded "${ARM_PATH}arm-none-eabi-g++ --version | head -1 && cmake --preset embedded-m7$CFG && cmake --build --preset embedded-m7 -j $PAR 2>&1 | tee build/embedded-size.txt"
       else
         echo "=== embedded"
-        SUMMARY+=("SKIP embedded (no arm-none-eabi-g++ on the path: CI's embedded-m7 job builds it)")
+        SUMMARY+=("SKIP embedded (no arm-none-eabi-g++ in ARM_GNU_BIN, on the path or in ~/opt: CI's embedded-m7 job builds it)")
       fi ;;
     python)
       run python "uv sync && uv run python -c \"import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)\" && uv run pytest -q -m 'not slow' && uv run pmrender scenes/silence.json --out artifacts/silence.wav && uv run python -m pmtools.render.reference --out artifacts/reference" ;;
