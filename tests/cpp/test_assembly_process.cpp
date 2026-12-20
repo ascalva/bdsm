@@ -851,3 +851,70 @@ TEMPLATE_TEST_CASE(
   CHECK(serial.generation() == g);
   CHECK(c.same_outputs(d, 64));
 }
+
+namespace {
+
+/// A commit hook (Cluster::set_string_commit_hook) that leaves the committed string's boundary
+/// impossible (its mass far below Y_bb / T: Z < 0, as test_cluster_job.cpp's failing hook), so that the
+/// host update fails at the next tick and the cluster is unprepared from that sample on.
+template <class T>
+struct BreakingHook {
+  pm::BridgeKey<T>* key = nullptr;
+  int commits = 0;
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* self = static_cast<BreakingHook*>(ctx);
+    pm::CBString<T>& st = self->key->string(s / 2, s % 2);
+    st.set_boundary(1e-9 * st.boundary_mass(), st.boundary_stiffness());
+    (void)st.prepare();
+    ++self->commits;
+  }
+};
+
+}  // namespace
+
+// Claim: a key whose host update fails at a tick inside a job (its cluster unprepared from that sample
+// on: step() then only counts the sample) keeps its per-sample work through jobs as the serial
+// process() keeps it around such a step: the FDN still driven and stepped, the catch, the mics'
+// radiation and both channels at every sample, the balance and the telemetry, from the board as it
+// stands; the outputs, telemetry, records and observed doubles the serial twin's, bit for bit, before
+// and after the failure. Method: two BridgeKeys (the mics, the FDN, every telemetry output) in
+// job_lockstep() (b through the serial executor with SerialSync, and with SpinWait on one of 8
+// workers that never come), the failing commit staged on string 0 of both at sample 700, after the
+// strike's catch (the hammer thrown again there: the second lockstep's events start at its own 0); the
+// failure checked (both unprepared, with the same clock) and 1,200 samples stepped on.
+TEMPLATE_TEST_CASE(
+    "an assembly whose host update fails inside a job keeps its per-sample work, as the serial twin",
+    "[assembly][job][unprepared]", float, double) {
+  for (int mode = 0; mode < 2; ++mode) {
+    INFO("mode " << mode);
+    pm::rt::SerialExecutor serial;  // before the keys
+    pmtest::job::LoneExecutor lone(8);
+    pm::rt::Executor& ex = mode == 1 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    BridgeKeyPart<TestType> a, b;
+    a.bound = b.bound = 8;
+    a.build(97);
+    b.build(97);
+    if (mode == 0)
+      REQUIRE(b.key->template bind_executor<pm::rt::SerialSync>(ex) == pm::Status::ok);
+    else
+      REQUIRE(b.key->template bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
+    BreakingHook<TestType> ha{a.key.get()}, hb{b.key.get()};
+    a.key->cluster().set_string_commit_hook(&BreakingHook<TestType>::commit, &ha);
+    b.key->cluster().set_string_commit_hook(&BreakingHook<TestType>::commit, &hb);
+    const auto none = [] {};
+    // Prepared: the strike at 0 and its catch, through 700 samples.
+    const JobCovered c0 = job_lockstep<TestType>(a, b, ex, mode == 1 ? 8 : 1, 700, 97, 61U + mode, none);
+    CHECK(c0.catches == 1);
+    // The failing commit, staged in both: it fails at the tick at 704, inside a job.
+    REQUIRE(a.key->cluster().stage_string_update(0) == pm::Status::ok);
+    REQUIRE(b.key->cluster().stage_string_update(0) == pm::Status::ok);
+    const JobCovered c1 = job_lockstep<TestType>(a, b, ex, mode == 1 ? 8 : 1, 1200, 97, 71U + mode, none);
+    CHECK(ha.commits == 1);
+    CHECK(hb.commits == 1);
+    CHECK_FALSE(a.key->cluster().prepared());
+    CHECK_FALSE(b.key->cluster().prepared());
+    CHECK(a.key->cluster().sample_time() == b.key->cluster().sample_time());
+    CHECK(c1.multi_job_calls > 3);
+    CHECK(c1.audited >= 3);
+  }
+}
