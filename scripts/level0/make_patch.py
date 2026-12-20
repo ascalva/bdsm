@@ -62,9 +62,16 @@ class Hook:
     name: str  # kernel_digest.hpp's site, or "include"
     file: str  # the file in the tree
     before: str  # the code the hook follows: whole lines
-    after: str  # the code that follows the hook, from the start of its line ("" for any)
+    after: str  # the code that follows the hook, from the start of its line, after any whole
+    #             `//` comment lines (COMMENT_LINES); "" for any
     text: str  # the hook: whole lines
 
+
+# Whole `//` comment lines that may stand between a hook's two anchors. A documentation pass puts
+# a why-comment before a statement (docs/CODE-DOCS.md 5), which changes no code, so a hook's call
+# site is still the same code; the hook goes right after `before`, ahead of those comments. Any
+# other line between the anchors still stops the generator.
+COMMENT_LINES = r"(?:[ \t]*//[^\n]*\n)*"
 
 INCLUDE = '#include "pm/rt/kernel_digest.hpp"\n'
 # A StringLayout segment's q and v columns, from its first block.
@@ -216,7 +223,9 @@ def make(tree: Path) -> tuple[dict[str, str], str] | None:
         for hook in (h for h in HOOKS if h.file == rel):
             found = [
                 m.start()
-                for m in re.finditer("^" + re.escape(hook.before + hook.after), text, re.M)
+                for m in re.finditer(
+                    "^" + re.escape(hook.before) + COMMENT_LINES + re.escape(hook.after), text, re.M
+                )
             ]
             if len(found) != 1:
                 errors.append(f"{rel}: {hook.name}: found {len(found)} times, not once")
