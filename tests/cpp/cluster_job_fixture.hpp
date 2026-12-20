@@ -15,6 +15,7 @@
 #include <iterator>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -137,6 +138,10 @@ struct PlanScene {
   std::vector<std::unique_ptr<pm::CBString<T>>> strings;
   std::unique_ptr<pmtest::OwnedCluster<T>> oc;
   std::vector<int> contacts;
+  std::vector<std::pair<int, int>> extra_hosts;  ///< the extra strings' (host bank, port), in order
+  int bound_ = 1;                                ///< build()'s participant bound
+  bool runs_ = true;                             ///< build()'s runs
+  int extra_ = 0;                                ///< build()'s room for extra strings
 
   pm::Cluster<T>& cl() { return oc->cluster; }
 
@@ -157,6 +162,9 @@ struct PlanScene {
   /// with participant bound `bound` and room for `extra_strings` more strings, prepared; runs off
   /// with runs = false. The hammer flies at its three strings.
   void build(int bound, bool runs = true, int extra_strings = 0) {
+    bound_ = bound;
+    runs_ = runs;
+    extra_ = extra_strings;
     banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(12, 6, fs));  // 0: board
     banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 2, fs));   // 1: bar
     banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(5, 1, fs));   // 2: plate
@@ -197,12 +205,52 @@ struct PlanScene {
       REQUIRE(pm::configure_cb_string(s, ph, pos) == pm::Status::ok);
     }
     oc = std::make_unique<pmtest::OwnedCluster<T>>(capacity(bound, extra_strings), fs);
+    add_parts();
+    REQUIRE(cl().prepare() == pm::Status::ok);
+    strike(2.5);
+  }
+
+  /// One more per-bank string (f0 [Hz]) on (host, port), added to the cluster (unprepared after it,
+  /// as every add_* leaves it); false when the capacity has no room left.
+  bool add_extra_string(int host, int port, double f0) {
+    if (static_cast<int>(extra_hosts.size()) >= extra_) return false;
+    const pm::StringPhysics ph = string_at(f0, 6);
+    const int modes = pm::string_mode_count(ph, fs);
+    arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
+    strings.push_back(std::make_unique<pm::CBString<T>>());
+    REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+    const double pos[1] = {0.29 + 0.01 * static_cast<double>(extra_hosts.size())};
+    REQUIRE(pm::configure_cb_string(*strings.back(), ph, pos) == pm::Status::ok);
+    extra_hosts.emplace_back(host, port);
+    REQUIRE(cl().add_string(strings.back().get(), host, port, 1.0) == static_cast<int>(strings.size()) - 1);
+    return true;
+  }
+
+  /// The cluster initialized again on its own arena (reset first, as an assembly's init() resets and
+  /// carves again), its parts added again as build() adds them, the extra strings included, and
+  /// prepared. The parts keep their state; the cluster's own (contacts, junctions, clock) starts
+  /// again, and its binding is gone (Cluster::init).
+  void rebuild_cluster() {
+    oc->arena->reset();
+    REQUIRE(cl().init(*oc->arena, capacity(bound_, extra_), fs) == pm::Status::ok);
+    add_parts();
+    REQUIRE(cl().prepare() == pm::Status::ok);
+  }
+
+  /// Every part into the cluster, as build() adds them: the banks, the scene's strings and the extra
+  /// ones, the hammer's three contacts, the rigid and the spring-damper junction.
+  void add_parts() {
     pm::Cluster<T>& c = cl();
-    if (!runs) REQUIRE(c.set_string_runs(false) == pm::Status::ok);
+    if (!runs_) REQUIRE(c.set_string_runs(false) == pm::Status::ok);
     for (auto& b : banks) REQUIRE(c.add_bank(&b->bank) >= 0);
+    const std::vector<StringPlan>& plans = scene_strings();
     for (std::size_t i = 0; i < plans.size(); ++i)
       REQUIRE(c.add_string(strings[i].get(), plans[i].host, plans[i].port, plans[i].weight) ==
               static_cast<int>(i));
+    for (std::size_t e = 0; e < extra_hosts.size(); ++e)
+      REQUIRE(c.add_string(strings[plans.size() + e].get(), extra_hosts[e].first, extra_hosts[e].second,
+                           1.0) == static_cast<int>(plans.size() + e));
+    contacts.clear();
     const int ph = c.bank_port(3, 0);
     const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
     for (const int s : {0, 3, 7}) {  // one hammer on three strings: the joint contact solve
@@ -215,8 +263,6 @@ struct PlanScene {
     REQUIRE(c.add_rigid(rigid) >= 0);
     const pm::Term spring[2] = {{c.bank_port(0, 5), 1.0}, {pp, -1.0}};
     REQUIRE(c.add_spring_damper(spring, 3e4, 2.0) >= 0);
-    REQUIRE(c.prepare() == pm::Status::ok);
-    strike(2.5);
   }
 
   /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).

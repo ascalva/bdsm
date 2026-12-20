@@ -22,6 +22,7 @@
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
+#include "pm/rt/job.hpp"
 
 namespace pm {
 
@@ -120,6 +121,14 @@ struct StringKeySpec {
   /// commits its c through the host update service, sub-stepped or not (StringKey::damper()).
   /// Off by default (the M2 key); default_piano_damper(note) gives the table's.
   DamperKeySpec damper{.has_damper = false};
+  /// The participant bound of the key's cluster (Cluster::Capacity::max_participants): the most
+  /// participants a job of it may run with once an executor is bound to it (Cluster::bind_executor;
+  /// the job path, cluster_job.hpp), 0 .. rt::JobPlan::kMaxParticipants (64); 0: no job path, and
+  /// nothing carved for it. Fixed at init(), whose prepare() builds the cluster's job plan for this
+  /// bound. A sub-stepped key's fast cluster keeps Capacity's default: its host steps it, and while
+  /// held it refuses an executor. BridgeKey takes its cluster's from its key spec too; KeyChord takes
+  /// its own (KeyChordSpec::max_participants).
+  int max_participants = 1;
 };
 
 /// Per-sample telemetry buffers (each nullable, length n).
@@ -147,7 +156,8 @@ class StringKey {
   /// Besides finiteness and sign it bounds the magnitudes that rendered NaN when finite but
   /// absurd: fs <= StringKeySpec::kMaxFsHz, both hammer speeds <= HammerSpec::kMaxSpeedMps,
   /// board mass >= LumpedBoardSpec::kMinMassKg, horizontal_admittance_factor <=
-  /// StringKeySpec::kMaxHorizontalAdmittanceFactor, |output_gain| <= StringKeySpec::kMaxOutputGain.
+  /// StringKeySpec::kMaxHorizontalAdmittanceFactor, |output_gain| <= StringKeySpec::kMaxOutputGain,
+  /// and max_participants within 0 .. rt::JobPlan::kMaxParticipants (the job path's sanity limit).
   /// strings and detune_cents are read only below a unison already checked to be in
   /// [1, kMaxUnison]. "strings" covers physics out of range (string_physics_valid) and a
   /// polarization whose fundamental is not below min(max_freq_hz, 0.45 fs).
@@ -197,6 +207,8 @@ class StringKey {
         if (ds.has_damper && (!(ds.position - hd > 0.0) || !(ds.position + hd < 1.0))) return "damper";
       }
     }
+    if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
+      return "max_participants";
     return nullptr;
   }
 
@@ -217,11 +229,21 @@ class StringKey {
     return b + 6 * Arena::kAlign;
   }
 
+  StringKey() = default;
+  /// Quiesces the executor bound to the key's cluster, if any (Cluster::quiesce), before any of the
+  /// key goes: no worker is then inside a job function that reads it. Off the audio thread.
+  ~StringKey() { cluster_.quiesce(); }
+
   /// Build the key in the arena. Off the audio thread. An invalid spec (invalid_field)
   /// returns invalid_argument before the arena or this key is touched; out_of_memory means
-  /// the arena is too small, and leaves the key not ready().
+  /// the arena is too small, and leaves the key not ready(). With an executor bound to the key's
+  /// cluster, it quiesces it first (the key's parts are carved again before the cluster's
+  /// init(), which then forgets the binding: bind again after init()).
   Status init(Arena& arena, const StringKeySpec& spec) noexcept {
     if (invalid_field(spec) != nullptr) return Status::invalid_argument;
+    // No worker of a bound executor may be inside a job function while the parts are carved again
+    // (cluster_job.hpp's "Who quiesces"): the board, hammer and strings come before the cluster.
+    cluster_.quiesce();
     ready_ = false;
     caught_ = false;
     max_balance_error_ = 0.0;
@@ -491,6 +513,7 @@ class StringKey {
     cap.terms = sub ? 0 : 3 * spec.unison;
     cap.host_ports = 1;
     cap.substep_groups = sub ? 1 : 0;
+    cap.max_participants = spec.max_participants;
     return cap;
   }
   // The fast cluster of a sub-stepped key: the hammer, the strings unattached, the contacts.
