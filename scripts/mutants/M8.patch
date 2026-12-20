@@ -1,8 +1,8 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -990,7 +990,9 @@
-   // A worker holding nothing: the first sub-block unit in plan order it can claim (a trailing unit
-   // once its driver is claimed, R8b), run whole and counted. True if it ran one.
+@@ -1471,7 +1471,9 @@
+   /// first. The mutant M8 (claims per sample of the main cluster instead of per job) hangs: the
+   /// watchdog reports it.
    bool claim_subblock() noexcept {
 -    const Ticket t = subblock_ticket(g_);
 +    // M8: the sub-block scope dropped: a claim per sample of the main cluster
