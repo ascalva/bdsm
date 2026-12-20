@@ -17,9 +17,17 @@
 //   cluster_job_fixture.hpp).
 // - The assemblies (StringKey, BridgeKey, KeyChord): their specs take their cluster's participant
 //   bound, and their init() and destructors quiesce the bound executor.
+// - The binding fuzz (the API tier's one fuzz): random jobs, bindings, unbindings, prepares, strings
+//   added, preference maps, clock jumps, staged impedances, init() again, destruction and fresh
+//   executors: every refusal the documented one, changing nothing; every job the serial twin's bits.
+//   With the test pool's threads (every seeded control on, the straggler among them), and a case
+//   where every worker is held as a straggler when prepare(), init() or the destruction comes: in the
+//   tsan label, RUN_SERIAL, under the watchdog.
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <random>
@@ -44,6 +52,8 @@
 
 #include "cluster_job_fixture.hpp"
 #include "job_fixture.hpp"
+#include "test_pool.hpp"
+#include "watchdog.hpp"
 
 namespace {
 
@@ -451,13 +461,15 @@ TEMPLATE_TEST_CASE("a job gives the serial step's bits at every participant coun
                    "[cluster][job]", float, double) {
   for (int mode = 0; mode < 3; ++mode) {
     INFO("mode " << mode);
+    // The executors and the hooks before the twins: b's cluster quiesces its executor as it goes, so
+    // the executor must outlive it (Cluster::bind_executor; the asan build caught the reverse).
+    HookLog log;
+    SerialExecutor serial;
+    LoneExecutor lone(8);
     PlanScene<TestType> a;
     PlanScene<TestType> b;
     a.build(8);
     b.build(8);
-    HookLog log;
-    SerialExecutor serial;
-    LoneExecutor lone(8);
     pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
     if (mode == 0)
       REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &log) == pm::Status::ok);
@@ -652,12 +664,12 @@ TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a boun
 // twins with room for one more string, a per-bank string added on the board's port 4.
 TEMPLATE_TEST_CASE("a re-prepare rebuilds the plan after a topology change", "[cluster][plan][bind]", float,
                    double) {
+  LoneExecutor ex(4);  // before the twins: b's cluster quiesces it as it goes
+  HookLog log;
   PlanScene<TestType> a;
   PlanScene<TestType> b;
   a.build(4, true, 1);
   b.build(4, true, 1);
-  LoneExecutor ex(4);
-  HookLog log;
   REQUIRE(b.cl().template bind_executor<SpinWait>(ex, &log) == pm::Status::ok);
   lockstep(a, b, ex, 4, 300, 31U, &log);
   REQUIRE(b.cl().job_plan().rows() == 7);
@@ -715,6 +727,7 @@ TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, e
                                                  .terms = 2,
                                                  .host_ports = with_string ? 2 : 0};
     cap.max_participants = 8;
+    LoneExecutor ex(8);  // before the clusters: b's quiesces it as it goes
     pmtest::OwnedCluster<TestType> a(cap, fs);
     pmtest::OwnedCluster<TestType> b(cap, fs);
     for (auto* oc : {&a, &b}) {
@@ -739,7 +752,6 @@ TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, e
         CHECK(c.job_preference(static_cast<pm::JobPhase>(k), capn, static_cast<std::uint32_t>(units)) ==
               ~std::uint32_t{0});
       }
-    LoneExecutor ex(8);
     REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
     for (int j = 0; j < 40; ++j) {
       const int n = left_in_tick(c);
@@ -861,4 +873,390 @@ TEMPLATE_TEST_CASE("an assembly's init() and destructor quiesce its cluster's ex
     chord.reset();
     CHECK(ex.quiesces() > q);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The binding fuzz (the API tier's one fuzz: validation, refusals, no crash, no hang, the twin's bits)
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Counts of what one fuzz run did, for its coverage checks.
+struct FuzzCounts {
+  int jobs = 0, refused_jobs = 0, binds = 0, refused_binds = 0, unbinds = 0, prepares = 0, topology = 0;
+  int maps = 0, refused_maps = 0, clocks = 0, impedances = 0, inits = 0, destroys = 0, fresh = 0;
+  int inits_bound = 0, destroys_bound = 0;
+};
+
+/// The executors a fuzz binds: 0 the serial executor (SerialSync or SpinWait), 1 one of 8 whose
+/// workers never come, 2 one of 9 (above the bound: refused), 3 the test pool (threads; when given).
+template <class Pool>
+struct FuzzExecutors {
+  std::unique_ptr<SerialExecutor> serial = std::make_unique<SerialExecutor>();
+  LoneExecutor lone{8};
+  LoneExecutor over{9};
+  Pool* pool = nullptr;
+  [[nodiscard]] pm::rt::Executor& at(int i) {
+    if (i == 0) return *serial;
+    if (i == 1) return lone;
+    if (i == 2) return over;
+    return *pool;
+  }
+};
+
+/// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial
+/// and a job-path one, with executors ex (and the pool, when not null); every refusal as documented
+/// and leaving the job-path twin as it was, every job the serial twin's bits, the hooks checked per
+/// job. tick() feeds the watchdog.
+template <class T, class Pool, class Tick>
+FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
+  constexpr int kBound = 8;
+  constexpr int kExtra = 3;
+  std::mt19937 rng(seed);
+  const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  FuzzExecutors<Pool> ex;
+  ex.pool = pool;
+  const int executors = pool != nullptr ? 4 : 3;
+  auto a = std::make_unique<PlanScene<T>>();
+  auto b = std::make_unique<PlanScene<T>>();
+  a->build(kBound, true, kExtra);
+  b->build(kBound, true, kExtra);
+  HookLog log;
+  FuzzCounts n;
+  int bound_to = -1;  // the executor b is bound to, -1: none
+  bool serial_sync = false;
+  bool hooked = false;
+  std::uint64_t block = 0;
+  const auto same = [&] { return pmtest::plan::same_bits(a->snapshot(), b->snapshot()); };
+  const auto fresh_twins = [&] {
+    a = std::make_unique<PlanScene<T>>();
+    b = std::make_unique<PlanScene<T>>();
+    a->build(kBound, true, kExtra);
+    b->build(kBound, true, kExtra);
+    bound_to = -1;
+  };
+  // Binds c to executor i (with SerialSync when sync, the hooks when with_hooks): ok, or for the
+  // executor of 9 (above the bound) invalid_argument with the binding kept.
+  const auto bind_to = [&](pm::Cluster<T>& c, int i, bool sync, bool with_hooks) {
+    pm::rt::Executor& e = ex.at(i);
+    pm::Status got = pm::Status::ok;
+    if (i == 3) {
+      got = with_hooks ? c.template bind_executor<typename Pool::Wait>(*pool, &log)
+                       : c.template bind_executor<typename Pool::Wait>(*pool);
+    } else if (sync) {
+      got = with_hooks ? c.template bind_executor<SerialSync>(e, &log)
+                       : c.template bind_executor<SerialSync>(e);
+    } else {
+      got = with_hooks ? c.template bind_executor<SpinWait>(e, &log) : c.template bind_executor<SpinWait>(e);
+    }
+    if (i == 2) {  // above the bound: refused, the binding kept
+      REQUIRE(got == pm::Status::invalid_argument);
+      REQUIRE(c.executor_bound() == (bound_to >= 0));
+      ++n.refused_binds;
+      return;
+    }
+    REQUIRE(got == pm::Status::ok);
+    bound_to = i;
+    serial_sync = sync;
+    hooked = with_hooks;
+    ++n.binds;
+  };
+  for (int step = 0; step < steps; ++step) {
+    INFO("seed " << seed << ", step " << step);
+    const int op = draw(100);
+    pm::Cluster<T>& cb = b->cl();
+    if (op < 45) {
+      // A job: its length and cap in range or just out of it, Audit at random; a refusal changes
+      // nothing, a job gives the serial twin's bits.
+      const int left = left_in_tick(cb);
+      const int len = draw(8) == 0 ? (draw(2) == 0 ? 0 : left + 1 + draw(3)) : 1 + draw(left);
+      pm::rt::Executor& e = bound_to >= 0 ? ex.at(bound_to) : ex.at(0);
+      const int max_cap = bound_to >= 0 ? std::min(kBound, e.max_participants()) : 1;
+      const int cap = draw(10) == 0 ? (draw(2) == 0 ? 0 : max_cap + 1) : 1 + draw(max_cap);
+      const bool audit = draw(2) == 0;
+      const pm::Status want = bound_to < 0               ? pm::Status::not_ready
+                              : len < 1 || len > left    ? pm::Status::invalid_argument
+                              : cap < 1 || cap > max_cap ? pm::Status::invalid_argument
+                                                         : pm::Status::ok;
+      const auto before = b->snapshot();
+      log.clear();
+      REQUIRE(e.begin_block(++block, std::clamp(cap, 1, e.max_participants())) == pm::Status::ok);
+      const pm::Status got =
+          audit ? cb.template run_job<true>(len, cap) : cb.template run_job<false>(len, cap);
+      e.end_block();
+      REQUIRE(got == want);
+      if (got != pm::Status::ok) {
+        ++n.refused_jobs;
+        REQUIRE(pmtest::plan::same_bits(before, b->snapshot()));
+      } else {
+        ++n.jobs;
+        serial_steps(a->cl(), len, audit);
+        REQUIRE(cb.last_job_fault() == pm::Status::ok);
+        REQUIRE(same());
+        if (hooked) REQUIRE(log.is_job(len, audit));
+      }
+    } else if (op < 55) {
+      const std::int64_t k = draw(4000);
+      a->events(k);
+      b->events(k);
+    } else if (op < 63) {
+      // Bind: an executor at random (the pool half the time, when there is one; SerialSync only on
+      // the serial one), with the hooks or none.
+      const int i = pool != nullptr && draw(2) == 0 ? 3 : draw(executors);
+      bind_to(cb, i, i == 0 && draw(2) == 0, draw(2) == 0);
+    } else if (op < 66) {
+      cb.unbind_executor();
+      REQUIRE_FALSE(cb.executor_bound());
+      bound_to = -1;
+      ++n.unbinds;
+    } else if (op < 72) {
+      // prepare() on both: the plan built again (after a topology change too).
+      REQUIRE(a->cl().prepare() == pm::Status::ok);
+      REQUIRE(cb.prepare() == pm::Status::ok);
+      REQUIRE(cb.executor_bound() == (bound_to >= 0));
+      ++n.prepares;
+    } else if (op < 75) {
+      // A string added to both (unprepared until the next prepare()).
+      const int host = draw(2);
+      const int port = host == 0 ? 4 : 0;
+      const double f0 = 600.0 + 40.0 * draw(5);
+      if (a->add_extra_string(host, port, f0)) {
+        REQUIRE(b->add_extra_string(host, port, f0));
+        ++n.topology;
+      }
+    } else if (op < 81) {
+      // A preference map: a random permutation in random shares, or one with a unit repeated.
+      const int units = cb.job_plan().units();
+      const auto kind = static_cast<pm::JobPhase>(draw(pm::kJobPhases));
+      const int capn = 1 + draw(kBound);
+      std::vector<std::uint32_t> order(static_cast<std::size_t>(units));
+      for (int u = 0; u < units; ++u) order[static_cast<std::size_t>(u)] = static_cast<std::uint32_t>(u);
+      std::shuffle(order.begin(), order.end(), rng);
+      std::vector<std::uint32_t> starts(static_cast<std::size_t>(capn) + 1, 0);
+      for (int q = 1; q < capn; ++q)
+        starts[static_cast<std::size_t>(q)] = static_cast<std::uint32_t>(draw(units + 1));
+      starts[static_cast<std::size_t>(capn)] = static_cast<std::uint32_t>(units);
+      std::sort(starts.begin(), starts.end());
+      const bool broken = units >= 2 && draw(3) == 0;
+      if (broken) order[1] = order[0];
+      const pm::Status got = cb.set_job_preference(kind, capn, order, starts);
+      REQUIRE(got == (broken ? pm::Status::invalid_argument : pm::Status::ok));
+      ++(broken ? n.refused_maps : n.maps);
+    } else if (op < 86) {
+      // The clock moved on both (negative values too, and near a tick): host updates follow it.
+      const std::int64_t t = static_cast<std::int64_t>(draw(200)) - 100;
+      a->cl().set_sample_time(t);
+      cb.set_sample_time(t);
+      ++n.clocks;
+    } else if (op < 91) {
+      // A staged impedance on both: committed at the next tick, inside a step.
+      const int s = draw(13);
+      const double z = a->strings[static_cast<std::size_t>(s)]->Z() * (1.0 + 0.01 * draw(5));
+      REQUIRE(a->cl().set_string_impedance(s, z) == cb.set_string_impedance(s, z));
+      ++n.impedances;
+    } else if (op < 96) {
+      // init() again on both (the parts added again): b quiesced and unbound.
+      if (bound_to >= 0) ++n.inits_bound;
+      a->rebuild_cluster();
+      b->rebuild_cluster();
+      REQUIRE_FALSE(b->cl().executor_bound());
+      bound_to = -1;
+      ++n.inits;
+      if (draw(2) == 0) bind_to(b->cl(), pool != nullptr ? 3 : 1, false, draw(2) == 0);
+    } else if (op < 98) {
+      // b destroyed while bound or not (its cluster quiesces the executor first), then both anew.
+      if (bound_to >= 0) ++n.destroys_bound;
+      b.reset();
+      fresh_twins();
+      ++n.destroys;
+      if (draw(2) == 0) bind_to(b->cl(), pool != nullptr ? 3 : 1, false, draw(2) == 0);
+    } else {
+      // A fresh serial executor, its generations from 1 again: bound if b was bound to the old one
+      // (which binding then quiesces), then the old one goes.
+      auto fresh = std::make_unique<SerialExecutor>();
+      if (bound_to == 0) {
+        pm::Status got = pm::Status::ok;
+        if (serial_sync)
+          got = hooked ? cb.template bind_executor<SerialSync>(*fresh, &log)
+                       : cb.template bind_executor<SerialSync>(*fresh);
+        else
+          got = hooked ? cb.template bind_executor<SpinWait>(*fresh, &log)
+                       : cb.template bind_executor<SpinWait>(*fresh);
+        REQUIRE(got == pm::Status::ok);
+      }
+      ex.serial = std::move(fresh);
+      ++n.fresh;
+    }
+    tick();
+  }
+  b.reset();  // b's cluster quiesces its executor before the executors go
+  return n;
+}
+
+}  // namespace
+
+// Claim (the API tier's fuzz of the job path's binding): through random sequences of jobs (lengths
+// and caps in range and just out of it, Audit at random), bindings (the serial executor with
+// SerialSync and SpinWait, one of 8 whose workers never come, one of 9, above the bound, refused; with
+// hooks and without), unbindings, re-prepares, strings added, preference maps (valid and broken),
+// clock jumps (negative ones and ticks), staged impedances, init() again and destruction (bound or
+// not) and fresh executors whose generations start again, every refusal is the documented one and
+// changes nothing, every job gives the serial twin's bits with its hooks around each sample, and
+// nothing crashes or hangs. Method: PlanScene twins; 2 seeds x 400 operations by default
+// (PM_CLUSTER_FUZZ_SEEDS, PM_CLUSTER_FUZZ_STEPS); every kind of operation asserted to occur.
+TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial twin's bits",
+                   "[cluster][bind][fuzz]", float, double) {
+  const int seeds = pmtest::pool::env_int("PM_CLUSTER_FUZZ_SEEDS", 2);
+  const int steps = pmtest::pool::env_int("PM_CLUSTER_FUZZ_STEPS", 400);
+  FuzzCounts all;
+  for (int s = 0; s < seeds; ++s) {
+    using NoPool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+    const FuzzCounts n =
+        binding_fuzz<TestType, NoPool>(500U + static_cast<unsigned>(s), steps, nullptr, [] {});
+    all.jobs += n.jobs;
+    all.refused_jobs += n.refused_jobs;
+    all.binds += n.binds;
+    all.refused_binds += n.refused_binds;
+    all.unbinds += n.unbinds;
+    all.prepares += n.prepares;
+    all.topology += n.topology;
+    all.maps += n.maps;
+    all.refused_maps += n.refused_maps;
+    all.clocks += n.clocks;
+    all.impedances += n.impedances;
+    all.inits += n.inits;
+    all.destroys += n.destroys;
+    all.fresh += n.fresh;
+  }
+  CHECK(all.jobs > 0);
+  CHECK(all.refused_jobs > 0);
+  CHECK(all.binds > 0);
+  CHECK(all.refused_binds > 0);
+  CHECK(all.unbinds > 0);
+  CHECK(all.prepares > 0);
+  CHECK(all.topology > 0);
+  CHECK(all.maps > 0);
+  CHECK(all.refused_maps > 0);
+  CHECK(all.clocks > 0);
+  CHECK(all.impedances > 0);
+  CHECK(all.inits > 0);
+  CHECK(all.destroys > 0);
+  CHECK(all.fresh > 0);
+}
+
+// Claim: the binding fuzz above, with the test pool's threads among the executors (the hooked spin
+// policy, every seeded control on: skipped and late workers, delays, stops, a perturbed claim order
+// and the straggler, held at its first claim until the next publish or quiesce()), so that bindings,
+// re-prepares, init() and destruction meet workers still inside a job function: no hang (the
+// watchdog), no race (ThreadSanitizer, in the tsan label), the twin's bits; and the workers claimed
+// units and the straggler was held. Method: the fuzz with a pool of min(3, cores - 1) workers, more
+// operations until the workers ran units and a straggler was held (at most 20 times as many).
+TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet stragglers, the twin's bits",
+                   "[cluster][bind][fuzz][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int workers = std::min(3, pmtest::pool::max_spin_p() - 1);
+  if (workers < 1) SKIP("one core: no worker to run beside the caller");
+  const int seeds = pmtest::pool::env_int("PM_CLUSTER_FUZZ_SEEDS", 2);
+  const int steps = pmtest::pool::env_int("PM_CLUSTER_FUZZ_STEPS", 400);
+  for (int s = 0; s < seeds; ++s) {
+    typename Pool::Options o;
+    o.workers = workers;
+    o.controls = pmtest::pool::all_controls(900U + static_cast<std::uint64_t>(s));
+    Pool pool(o);  // before the twins: the clusters quiesce it as they go
+    pmtest::Watchdog wd("the binding fuzz with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    const auto covered = [&pool, workers] {
+      std::uint64_t units = 0;
+      std::uint64_t straggles = 0;
+      for (int w = 1; w <= workers; ++w) {
+        units += pool.counts(w).units.load(std::memory_order_relaxed);
+        straggles += pool.counts(w).straggles.load(std::memory_order_relaxed);
+      }
+      return units > 0 && straggles > 0;
+    };
+    FuzzCounts n;
+    int rounds = 0;
+    do {
+      n = binding_fuzz<TestType, Pool>(900U + static_cast<unsigned>(s) + 17U * static_cast<unsigned>(rounds),
+                                       steps, &pool, [&wd] { wd.tick(); });
+      ++rounds;
+    } while (!covered() && rounds < 20);
+    pool.quiesce();
+    std::uint64_t units = 0;
+    std::uint64_t straggles = 0;
+    for (int w = 1; w <= workers; ++w) {
+      units += pool.counts(w).units.load(std::memory_order_relaxed);
+      straggles += pool.counts(w).straggles.load(std::memory_order_relaxed);
+    }
+    WARN("binding fuzz with threads, seed "
+         << s << ": " << rounds << " round(s) of " << steps << " operations; worker units " << units
+         << ", straggler holds " << straggles << "; last round: jobs " << n.jobs << ", inits while bound "
+         << n.inits_bound << ", destructions while bound " << n.destroys_bound);
+    CHECK(units > 0);
+    CHECK(straggles > 0);
+  }
+}
+
+// Claim: a bound cluster's prepare(), its init() and its destruction, with every worker held as a
+// straggler inside the job function of the job before (held at its first claim attempt until the next
+// publish or a quiesce: the test pool's straggle control at 1), wait for the workers to leave (their
+// quiesce releases them) and then rebuild or free what the stragglers read: no hang (the watchdog),
+// no race or use after free (ThreadSanitizer in the tsan label; the asan build), and the stragglers
+// start no unit; the jobs after a re-prepare and a re-init are the serial twin's. Method: PlanScene
+// twins bound to a pool of min(3, cores - 1) workers; each operation right after a job.
+TEMPLATE_TEST_CASE("prepare, init and destruction of a bound cluster with every worker held as a straggler",
+                   "[cluster][bind][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int workers = std::min(3, pmtest::pool::max_spin_p() - 1);
+  if (workers < 1) SKIP("one core: no worker to run beside the caller");
+  typename Pool::Options o;
+  o.workers = workers;
+  o.controls.seed = 77;
+  o.controls.straggle = 1.0;
+  Pool pool(o);  // before the twins: the clusters quiesce it as they go
+  pmtest::Watchdog wd("a bound cluster with stragglers held", [&pool](std::FILE* f) { pool.dump(f); });
+  auto a = std::make_unique<PlanScene<TestType>>();
+  auto b = std::make_unique<PlanScene<TestType>>();
+  a->build(8);
+  b->build(8);
+  const auto job = [&](int len) {
+    REQUIRE(pool.begin_block(1, workers + 1) == pm::Status::ok);
+    REQUIRE(b->cl().template run_job<false>(len, workers + 1) == pm::Status::ok);
+    pool.end_block();
+    serial_steps(a->cl(), len, false);
+    REQUIRE(pmtest::plan::same_bits(a->snapshot(), b->snapshot()));
+    wd.tick();
+  };
+  const auto held = [&] {
+    std::uint64_t h = 0;
+    for (int w = 1; w <= workers; ++w) h += pool.counts(w).straggles.load(std::memory_order_relaxed);
+    return h;
+  };
+  REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+  for (int round = 0; round < 6; ++round) {
+    // Jobs until a worker has been held (it may sit a job out, or come after the job ended), then
+    // the operation, the next job's publish not yet made.
+    const std::uint64_t before = held();
+    for (int k = 0; k < 200 && held() == before; ++k) job(1 + (k % left_in_tick(b->cl())));
+    CHECK(held() > before);
+    if (round % 3 == 0) {
+      REQUIRE(a->cl().prepare() == pm::Status::ok);
+      REQUIRE(b->cl().prepare() == pm::Status::ok);
+    } else if (round % 3 == 1) {
+      a->rebuild_cluster();
+      b->rebuild_cluster();
+      REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+    } else {
+      b.reset();  // destroyed with stragglers held: its cluster quiesces the pool first
+      a = std::make_unique<PlanScene<TestType>>();
+      b = std::make_unique<PlanScene<TestType>>();
+      a->build(8);
+      b->build(8);
+      REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+    }
+    job(1);
+  }
+  b.reset();
+  pool.quiesce();
+  for (int w = 1; w <= workers; ++w)
+    CHECK(pool.counts(w).straggler_units.load(std::memory_order_relaxed) == 0);
 }
