@@ -1,6 +1,6 @@
 // The assemblies' process() (assemblies/assembly_process.hpp; the P3 plan, P3.3): its per-sample work
-// around the cluster's step, written as functions, and the observer that sees each sample's outputs in
-// double before their cast to float.
+// around the cluster's step, written as functions, the observer that sees each sample's outputs in
+// double before their cast to float, and process() through the cluster's jobs on a bound executor.
 // - Why it matters. Level 0 (ADR-0003 2.1) compares every output and double intermediate bit for bit,
 //   and the float cast hides most differences of the double it rounds (ADR-0003 2.4 item 9), so T21's
 //   records need the outputs in double; and an observer must change nothing, or a check that watches
@@ -13,10 +13,21 @@
 //   per-sample vectors, the groups, the contacts, the assembly's catch flags and balance carry) is
 //   compared on bit patterns too. The observer checks its own calls: begin and end at every sample, in
 //   order, with the call's sample index and Audit, and each output's cast equal to the twin's float.
+// - Through jobs (Level 0: bit for bit, signed zeros included). Twins in lockstep again: one processed
+//   serially, one bound to an executor (its process() calls run as the cluster's jobs, the per-sample
+//   work in the job's hooks), both with observers; calls of random length (several jobs when they
+//   cross a tick), audited at random, a random participant cap per call; compared after every call as
+//   above, the observed doubles of the two included. Executors: the serial executor with SerialSync
+//   and with SpinWait, one of 8 whose workers never come (participant 0 claims every unit), and, in
+//   the tsan label, the test pool's threads at P = 2 .. 8 with every seeded control. And the binding's
+//   API: its refusals, unbinding, init(), a call outside a block (serial, the bits the same, the
+//   refusal kept), a cluster bound with other hooks (serial), the participant cap.
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -34,8 +45,14 @@
 #include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/rt/arena.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/sync.hpp"
 
+#include "job_fixture.hpp"
 #include "t21/records.hpp"
+#include "test_pool.hpp"
+#include "watchdog.hpp"
 
 namespace {
 
@@ -220,12 +237,14 @@ template <class T>
 struct ChordPart {
   static constexpr int kWidth = 1;     ///< the observer's values per sample: the output
   static constexpr int kChannels = 1;  ///< of which output channels
+  int bound = 1;                       ///< the chord's participant bound (KeyChordSpec::max_participants)
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::KeyChord<T>> chord;
   pm::t21::Parts<T> parts;
   std::vector<float> out;
   void build(int max_block) {
     pm::KeyChordSpec cs;
+    cs.max_participants = bound;
     cs.keys = 3;
     const int notes[3] = {84, 96, 103};
     const int ks[3] = {0, 3, 2};
@@ -258,6 +277,7 @@ struct ChordPart {
   [[nodiscard]] int keys() const { return 3; }
   [[nodiscard]] bool caught(int key) const { return pm::ClusterTestAccess::caught(*chord, key); }
   [[nodiscard]] double max_balance_error() const { return chord->max_balance_error(); }
+  pm::KeyChord<T>& assembly() { return *chord; }
 };
 
 /// A StringKey of MIDI `note` (default_piano_key, unison 3) at the host rate (K = 0) or sub-stepped at K,
@@ -273,6 +293,7 @@ struct StringKeyPart {
   int note = 60;
   int substeps = 0;
   bool damper = false;
+  int bound = 1;  ///< the key's participant bound (StringKeySpec::max_participants)
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::StringKey<T>> key;
   pm::t21::Parts<T> parts;
@@ -281,6 +302,7 @@ struct StringKeyPart {
   pm::KeyTelemetry tel;
   void build(int max_block) {
     pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
+    spec.max_participants = bound;
     spec.substeps = substeps;
     if (damper) spec.damper = pm::default_piano_damper(note);
     arena = std::make_unique<pm::HeapArena>(pm::StringKey<T>::required_bytes(spec));
@@ -335,6 +357,7 @@ struct StringKeyPart {
   [[nodiscard]] int keys() const { return 1; }
   [[nodiscard]] bool caught(int /*key*/) const { return pm::ClusterTestAccess::caught(*key); }
   [[nodiscard]] double max_balance_error() const { return key->max_balance_error(); }
+  pm::StringKey<T>& assembly() { return *key; }
 };
 
 /// A BridgeKey of MIDI 60 (default_bridge_key: the board stand-in, its 32 high-band elements, the FDN
@@ -352,6 +375,7 @@ struct BridgeKeyPart {
   static constexpr int kDoubles = 4;  ///< energy, balance_error, high_band, fdn_energy
   static constexpr int kMaxDrive = 64;
   bool proxy = false;
+  int bound = 1;  ///< the key's participant bound (its key spec's max_participants)
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::BridgeKey<T>> key;
   pm::FdnDriveBuffer drive;
@@ -362,6 +386,7 @@ struct BridgeKeyPart {
   std::vector<double> td;
   void build(int max_block) {
     pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+    spec.key.max_participants = bound;
     if (proxy) spec.output = pm::BridgeKeyOutput::volume_velocity;
     arena = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec) +
                                             pm::FdnDriveBuffer::required_bytes(kMaxDrive, max_block));
@@ -432,7 +457,113 @@ struct BridgeKeyPart {
   [[nodiscard]] int keys() const { return 1; }
   [[nodiscard]] bool caught(int /*key*/) const { return pm::ClusterTestAccess::caught(*key); }
   [[nodiscard]] double max_balance_error() const { return key->max_balance_error(); }
+  pm::BridgeKey<T>& assembly() { return *key; }
 };
+
+// ---------------------------------------------------------------------------------------------------
+// Through jobs
+// ---------------------------------------------------------------------------------------------------
+
+/// What one job lockstep covered.
+struct JobCovered {
+  int calls = 0;
+  int audited = 0;
+  int catches = 0;          ///< hammers caught inside the compared calls
+  int multi_job_calls = 0;  ///< calls that crossed a tick: two jobs or more
+  int max_cap = 0;
+};
+
+/// The job lockstep (the file comment) of two parts built alike: a processed serially, b through jobs
+/// on ex (bound by the caller), both writing their outputs and telemetry and seen by observers. Calls
+/// of 1 .. max_block samples (cut at the parts' events), audited at random, b's participant cap drawn
+/// from 1 .. max_cap per call (set_job_participants), each b call inside an executor block of its own,
+/// for `samples` samples. After every call: the outputs and telemetry, every observed double, the
+/// records (T21's) and the balance errors on bit patterns; b's call ran through jobs (its last job
+/// status ok). `tick` feeds a watchdog.
+template <class T, class Part, class Tick>
+JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
+                        int max_block, std::uint64_t seed, Tick&& tick) {
+  const pm::t21::Recorder<T> ra(a.parts), rb(b.parts);
+  REQUIRE(ra.same_layouts(rb));
+  REQUIRE(b.assembly().executor_bound());
+  NotingObserver oa, ob;
+  oa.width = ob.width = Part::kWidth;
+  std::mt19937_64 rng(seed);
+  JobCovered cov;
+  std::vector<char> was(static_cast<std::size_t>(a.keys()), 0);
+  static std::uint64_t block = 0;
+  std::int64_t k = 0;
+  while (k < samples) {
+    tick();
+    REQUIRE(a.assembly().cluster().sample_time() == b.assembly().cluster().sample_time());
+    a.events(k);
+    b.events(k);
+    for (int key = 0; key < a.keys(); ++key) was[static_cast<std::size_t>(key)] = a.caught(key) ? 1 : 0;
+    int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_block));
+    for (int i = 1; i < n; ++i)
+      if (a.event_at(k + i)) {
+        n = i;
+        break;
+      }
+    n = static_cast<int>(std::min<std::int64_t>(n, samples - k));
+    const bool audit = (rng() & 1U) != 0;
+    const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_cap));
+    REQUIRE(b.assembly().set_job_participants(cap) == pm::Status::ok);
+    const bool multi = n > pm::samples_to_tick(b.assembly().cluster().sample_time());
+    oa.start(audit, n);
+    ob.start(audit, n);
+    REQUIRE(ex.begin_block(++block, cap) == pm::Status::ok);
+    if (audit) {
+      a.template run<true>(n, true, &oa);
+      b.template run<true>(n, true, &ob);
+    } else {
+      a.template run<false>(n, true, &oa);
+      b.template run<false>(n, true, &ob);
+    }
+    ex.end_block();
+    INFO("call at " << k << ", " << n << " samples, audit " << audit << ", cap " << cap);
+    REQUIRE(b.assembly().last_job_status() == pm::Status::ok);
+    REQUIRE(oa.fault == nullptr);
+    REQUIRE(ob.fault == nullptr);
+    REQUIRE(ob.ended == n);
+    REQUIRE(oa.used == ob.used);
+    REQUIRE(a.same_outputs(b, n));
+    REQUIRE(same_doubles(oa.buf, ob.buf, oa.used));
+    const std::string diff = compare_records(ra, rb, k + n - 1, audit);
+    INFO(diff);
+    REQUIRE(diff.empty());
+    REQUIRE(std::bit_cast<std::uint64_t>(a.max_balance_error()) ==
+            std::bit_cast<std::uint64_t>(b.max_balance_error()));
+    for (int key = 0; key < a.keys(); ++key)
+      cov.catches += was[static_cast<std::size_t>(key)] == 0 && a.caught(key) ? 1 : 0;
+    ++cov.calls;
+    cov.audited += audit ? 1 : 0;
+    cov.multi_job_calls += multi ? 1 : 0;
+    cov.max_cap = std::max(cov.max_cap, cap);
+    k += n;
+  }
+  return cov;
+}
+
+/// The job lockstep of one assembly kind through executor ex with wait policy Wait (b bound with it),
+/// caps up to max_cap; the parts set up by `make` before they are built, with a participant bound of 8.
+/// Checks the coverage every run must have: calls crossing ticks, audited calls, `throws` catches.
+template <class T, class Part, class Wait, class Make, class Tick>
+void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint64_t seed, int throws,
+             Make&& make, Tick&& tick) {
+  Part a, b;
+  make(a);
+  make(b);
+  a.bound = b.bound = 8;
+  a.build(97);
+  b.build(97);
+  REQUIRE(b.assembly().template bind_executor<Wait>(ex) == pm::Status::ok);
+  const JobCovered cov = job_lockstep<T>(a, b, ex, max_cap, samples, 97, seed, tick);
+  CHECK(cov.audited > 5);
+  CHECK(cov.multi_job_calls > 5);
+  CHECK(cov.catches == throws);
+  if (max_cap > 1) CHECK(cov.max_cap == max_cap);
+}
 
 }  // namespace
 
@@ -501,4 +632,222 @@ TEMPLATE_TEST_CASE(
     CHECK(cov.audited > 10);
     CHECK(cov.catches == 2);
   }
+}
+
+// Claim: an assembly's process() through jobs gives the serial process()'s bits: every output, every
+// telemetry value (BridgeKey's drive frames too), every state T21's records show (the catch flags, the
+// balance's carry and the radiation's carry included), the balance error, and every double the observer
+// sees (through the hooks' SampleObserverRef against the serial loop's direct calls), after every call;
+// for a KeyChord with a host-rate and two sub-stepped keys, a StringKey at the host rate and one
+// sub-stepped and damped through T21's damped-key cycle, and a BridgeKey with its FDN and mics and with
+// the proxy. Calls of 1-97 samples cross ticks (two or more jobs), with a random cap per call. Through
+// the serial executor with SerialSync and with SpinWait (P = 1), and one of 8 whose workers never come
+// (caps 1-8: participant 0 runs every unit in each cap's preferred order). Method: job_lockstep(), float
+// and double. Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits, serial executors",
+                   "[assembly][job]", float, double) {
+  using pm::rt::SerialSync;
+  using pm::rt::SpinWait;
+  const auto none = [] {};
+  const auto chord = [](ChordPart<TestType>&) {};
+  const auto m2 = [](StringKeyPart<TestType>&) {};
+  const auto damped = [](StringKeyPart<TestType>& p) {
+    p.note = 84;
+    p.substeps = 2;
+    p.damper = true;
+  };
+  const auto mics = [](BridgeKeyPart<TestType>&) {};
+  const auto proxy = [](BridgeKeyPart<TestType>& p) { p.proxy = true; };
+  for (int mode = 0; mode < 3; ++mode) {
+    INFO("mode " << mode);
+    pm::rt::SerialExecutor serial;  // before the parts, which quiesce it as they go
+    pmtest::job::LoneExecutor lone(8);
+    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    const int cap = mode == 2 ? 8 : 1;
+    const std::uint64_t seed = 900U + static_cast<std::uint64_t>(mode);
+    if (mode == 0) {
+      job_run<TestType, ChordPart<TestType>, SerialSync>(ex, cap, 2400, seed, 5, chord, none);
+      job_run<TestType, StringKeyPart<TestType>, SerialSync>(ex, cap, 2880, seed + 10, 2, m2, none);
+      job_run<TestType, StringKeyPart<TestType>, SerialSync>(ex, cap, 2880, seed + 20, 2, damped, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 30, 2, mics, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 40, 2, proxy, none);
+    } else {
+      job_run<TestType, ChordPart<TestType>, SpinWait>(ex, cap, 2400, seed, 5, chord, none);
+      job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 10, 2, m2, none);
+      job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 20, 2, damped, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 30, 2, mics, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 40, 2, proxy, none);
+    }
+  }
+}
+
+// Claim: the same with the test pool's threads (participants 1 .. P - 1 claiming the cluster's units
+// beside the caller, which runs the driver and the assemblies' hooks), the hooked spin policy and every
+// seeded control on (workers late, absent, delayed inside units and before claims, a perturbed claim
+// order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which the workers
+// take from it: P = 2 .. pmtest::pool::max_spin_p() (8, or 4 under ThreadSanitizer unless PM_P3_MAX_P
+// says more; never above the cores), a random cap per call; and the workers ran units. No race
+// (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: job_lockstep() on the chord (1,600
+// samples: the three first throws caught, the restrikes at 1,500 and 1,530 still in flight), the
+// sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight) and the wired
+// key (1,500: the first throw caught, the restrike at 1,200 in flight), per P, float and double.
+TEMPLATE_TEST_CASE(
+    "the assemblies through jobs give the serial process()'s bits with the test pool's threads",
+    "[assembly][job][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  using W = typename Pool::Wait;
+  const int max_p = pmtest::pool::max_spin_p();
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  for (int P = 2; P <= max_p; ++P) {
+    INFO("P " << P);
+    typename Pool::Options o;
+    o.workers = P - 1;
+    o.controls = pmtest::pool::all_controls(700U + static_cast<std::uint64_t>(P));
+    Pool pool(o);  // before the parts: they quiesce it as they go
+    pmtest::Watchdog wd("the assemblies through jobs with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    const auto tick = [&wd] { wd.tick(); };
+    std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
+    if (P % 2 == 1) ftz.emplace();
+    const std::uint64_t seed = 1000U + 100U * static_cast<std::uint64_t>(P);
+    job_run<TestType, ChordPart<TestType>, W>(pool, P, 1600, seed, 3, [](ChordPart<TestType>&) {}, tick);
+    job_run<TestType, StringKeyPart<TestType>, W>(
+        pool, P, 2000, seed + 10, 1,
+        [](StringKeyPart<TestType>& p) {
+          p.note = 84;
+          p.substeps = 2;
+          p.damper = true;
+        },
+        tick);
+    job_run<TestType, BridgeKeyPart<TestType>, W>(
+        pool, P, 1500, seed + 20, 1, [](BridgeKeyPart<TestType>&) {}, tick);
+    pool.quiesce();
+    std::uint64_t units = 0;
+    for (int w = 1; w < P; ++w) units += pool.counts(w).units.load(std::memory_order_relaxed);
+    WARN("assemblies through jobs with threads, P " << P << ": worker units " << units);
+    CHECK(units > 0);
+  }
+}
+
+// Claim: an assembly's binding refuses as documented, changing nothing, and process() runs through
+// jobs exactly when the assembly's own hooks are bound: bind_executor refuses a key that is not ready
+// (not_ready), an executor above the key's participant bound and SerialSync on more than one
+// participant (invalid_argument); set_job_participants refuses unbound (not_ready) and a cap outside
+// 1 .. the executor's maximum (invalid_argument); a call spanning ticks runs one job per stretch
+// between ticks; a call outside the executor's block has its first job refused (not_ready, kept in
+// last_job_status()) and runs serially with the serial twin's bits; unbind_executor and init() leave
+// process() serial, and binding again works; a cluster bound directly (Cluster::bind_executor, other
+// hooks) leaves process() serial (no job runs). Method: a StringKey (and a KeyChord for the direct
+// binding) against a serial twin, compared by T21's records and their outputs, the jobs counted through
+// the serial executor's generation.
+TEMPLATE_TEST_CASE(
+    "binding an assembly: refusals, unbinding, init(), a call outside a block, the participants",
+    "[assembly][job][bind]", float, double) {
+  using pm::rt::SerialSync;
+  using pm::rt::SpinWait;
+  pm::rt::SerialExecutor serial;  // before the keys, which quiesce it as they go
+  pmtest::job::LoneExecutor lone(4);
+  pmtest::job::LoneExecutor big(9);
+  pm::NoSampleObserver* const none = nullptr;
+  // Not ready: a key never built.
+  {
+    pm::StringKey<TestType> idle;
+    CHECK(idle.template bind_executor<SerialSync>(serial) == pm::Status::not_ready);
+    CHECK_FALSE(idle.executor_bound());
+    CHECK(idle.set_job_participants(1) == pm::Status::not_ready);
+  }
+  StringKeyPart<TestType> a, b;
+  a.bound = b.bound = 4;
+  a.build(97);
+  b.build(97);
+  // Refusals: above the bound; SerialSync on four participants. Nothing bound.
+  CHECK(b.key->template bind_executor<SpinWait>(big) == pm::Status::invalid_argument);
+  CHECK(b.key->template bind_executor<SerialSync>(lone) == pm::Status::invalid_argument);
+  CHECK_FALSE(b.key->executor_bound());
+  CHECK(b.key->set_job_participants(1) == pm::Status::not_ready);
+  // The cap: bound to four participants, 1-4 taken, 0 and 5 refused, the cap unchanged.
+  REQUIRE(b.key->template bind_executor<SpinWait>(lone) == pm::Status::ok);
+  CHECK(b.key->executor_bound());
+  CHECK(b.key->job_participants() == 4);
+  CHECK(b.key->set_job_participants(0) == pm::Status::invalid_argument);
+  CHECK(b.key->set_job_participants(5) == pm::Status::invalid_argument);
+  CHECK(b.key->job_participants() == 4);
+  CHECK(b.key->set_job_participants(3) == pm::Status::ok);
+  CHECK(b.key->job_participants() == 3);
+  // Bound again, to the serial executor with SerialSync: the cap becomes its one participant.
+  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  CHECK(b.key->job_participants() == 1);
+  std::int64_t k = 0;
+  const auto step_both = [&](StringKeyPart<TestType>& x, StringKeyPart<TestType>& y, int n, bool in_block,
+                             bool audit) {
+    const pm::t21::Recorder<TestType> rx(x.parts), ry(y.parts);
+    if (audit)
+      x.template run<true>(n, true, none);
+    else
+      x.template run<false>(n, true, none);
+    if (in_block) REQUIRE(serial.begin_block(static_cast<std::uint64_t>(k) + 1, 1) == pm::Status::ok);
+    if (audit)
+      y.template run<true>(n, true, none);
+    else
+      y.template run<false>(n, true, none);
+    if (in_block) serial.end_block();
+    REQUIRE(x.same_outputs(y, n));
+    k += n;
+    const std::string diff = compare_records(rx, ry, k - 1, audit);
+    INFO(diff);
+    REQUIRE(diff.empty());
+  };
+  a.events(0);
+  b.events(0);
+  // From sample 0, 75 samples: jobs of 32, 32 and 11.
+  std::uint64_t g = serial.generation();
+  step_both(a, b, 75, true, true);
+  CHECK(serial.generation() - g == 3);
+  CHECK(b.key->last_job_status() == pm::Status::ok);
+  // Outside a block: the first job refused, the call serial, the bits the same.
+  g = serial.generation();
+  step_both(a, b, 40, false, false);
+  CHECK(serial.generation() == g);
+  CHECK(b.key->last_job_status() == pm::Status::not_ready);
+  // Inside a block again, from 115: jobs of 13 (to the tick at 128) and 7.
+  g = serial.generation();
+  step_both(a, b, 20, true, true);
+  CHECK(serial.generation() - g == 2);
+  CHECK(b.key->last_job_status() == pm::Status::ok);
+  // Unbound: serial.
+  b.key->unbind_executor();
+  CHECK_FALSE(b.key->executor_bound());
+  g = serial.generation();
+  step_both(a, b, 30, true, false);
+  CHECK(serial.generation() == g);
+  // init() unbinds (the arena reset first: the key's parts carved again), and binding again works.
+  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  for (StringKeyPart<TestType>* x : {&a, &b}) {
+    x->arena->reset();
+    REQUIRE(x->key->init(*x->arena, x->key->spec()) == pm::Status::ok);
+  }
+  CHECK_FALSE(b.key->executor_bound());
+  REQUIRE(b.key->template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  k = 0;
+  a.events(0);
+  b.events(0);
+  g = serial.generation();
+  step_both(a, b, 50, true, true);
+  CHECK(serial.generation() - g == 2);
+  // A cluster bound with other hooks (the chord's cluster bound directly): the chord's process() stays
+  // serial, and no job runs.
+  ChordPart<TestType> c, d;
+  c.build(97);
+  d.build(97);
+  REQUIRE(d.chord->cluster().template bind_executor<SerialSync>(serial) == pm::Status::ok);
+  CHECK(d.chord->cluster().executor_bound());
+  CHECK_FALSE(d.chord->executor_bound());
+  c.events(0);
+  d.events(0);
+  c.template run<false>(64, true, none);
+  REQUIRE(serial.begin_block(8888, 1) == pm::Status::ok);
+  g = serial.generation();
+  d.template run<false>(64, true, none);
+  serial.end_block();
+  CHECK(serial.generation() == g);
+  CHECK(c.same_outputs(d, 64));
 }

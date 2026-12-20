@@ -1,4 +1,29 @@
 #pragma once
+// -- Assemblies / BridgeKey: one piano key on a two-axis bridge, its FDN tail and two mics ------------------
+// OBJECT:    one piano key (its hammer, unison strings and felt contacts) on one segment of a two-axis
+//            bridge of its own board, the board's high-band elements driving an FDN tail, heard by two
+//            virtual mics (or the volume-velocity proxy); all in one cluster (a sub-stepped key's hammer
+//            side in a fast cluster it holds), plus the tail; serially, or as its cluster's jobs on a
+//            bound executor.
+// INVARIANT: process() through jobs gives the bits of the serial process() (both channels, the
+//            telemetry, the drive frames, states, the catch, the radiation's carry, the combined
+//            balance, the observed doubles) at every participant count; the observer changes nothing
+//            (assembly_process.hpp); with Audit the per-sample combined balance (the cluster and the
+//            FDN, the network's input booked as outside work) holds to the cluster's T3 bound
+//            (max_balance_error).
+// ENFORCED:  structural (the serial loop and the job's hooks call one set of per-sample functions:
+//            begin_call, sample_energy, drive_tail, catch_hammers, end_sample); test:
+//            test_assembly_process.cpp's "BridgeKey: the observer sees each output in double, the bits
+//            process() casts, and changes nothing", "the assemblies through jobs give the serial
+//            process()'s bits, serial executors" and its threaded twin; test_wire.cpp's "the combined
+//            audit closes per step: the cluster, its 32 elements and the 32-line FDN", "the key's
+//            output is independent of the block size" and "the proxy skips radiate() unless the mics'
+//            radiation is recorded; the recording stays exact".
+// SEE:       ADR-0002 4 (the two-axis bridge), 5 (the high band and the FDN), 6 (sub-stepping);
+//            assembly_process.hpp (the observer and the job path); cluster.hpp and cluster_job.hpp (the
+//            cluster and its job); bridge.hpp (TwoAxisBridge: the board, its drive and radiation);
+//            high_band_tail.hpp (the tail).
+//
 // BridgeKey: one piano key on one segment of a two-axis bridge (ADR-0002 sections 4 and 5), the
 // test assembly of steps A1 and its wiring to the board stand-in (I5) and the FDN tail (I6).
 // Unison strings, each polarization its own Craig-Bampton string on its own row (vertical on
@@ -273,11 +298,12 @@ class BridgeKey {
 
   /// Build the key on board d in the arena (off the audio thread). invalid_argument, touching
   /// nothing, for an invalid spec; out_of_memory for a small arena. With an executor bound to the
-  /// key's cluster (BridgeKeySpec's key.max_participants is its bound), it quiesces it first: the
-  /// key's parts are carved again before the cluster's init(), which then forgets the binding.
+  /// key's cluster (BridgeKeySpec's key.max_participants is its bound), it unbinds it first
+  /// (Cluster::unbind_executor, which quiesces it: the key's parts are carved again before the
+  /// cluster's init()), so even an init() that fails leaves no binding: bind again after it.
   Status init(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
-    cluster_.quiesce();  // cluster_job.hpp's "Who quiesces": before any part is carved again
+    cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     return build(arena, spec, board);
   }
   /// Build the key on the board stand-in `standin` (default: default_board_standin()),
@@ -286,7 +312,7 @@ class BridgeKey {
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
     ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
-    cluster_.quiesce();  // cluster_job.hpp's "Who quiesces": the stand-in is carved first
+    cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": the stand-in is carved first
     if (const Status s = standin_.init(arena, standin); s != Status::ok) return s;
     const BoardDescription d = standin_.description();
     if (invalid_field(spec, d) != nullptr) return Status::invalid_argument;
@@ -326,6 +352,12 @@ class BridgeKey {
   /// sample's kObserved doubles (ObservedValue: the two channels before their cast, each mic's
   /// radiation and FDN part, the volume velocity). A key that is not ready() calls no observer.
   /// Audio thread; real-time safe.
+  ///
+  /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
+  /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
+  /// hooks (JobHooks: the FDN and the catch after the sample, the mics, outputs, balance and telemetry
+  /// at its end), with the same bits; the caller opens the executor's block around the call. A job
+  /// refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out0, float* out1, int n, const BridgeKeyTelemetry* tel = nullptr,
                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
@@ -337,7 +369,13 @@ class BridgeKey {
       return;
     }
     const Call call = begin_call(out0, out1, tel);
-    for (int k = 0; k < n; ++k) {
+    int k = 0;
+    if (cluster_.executor_bound_with(&hooks_)) {
+      hooks_.call = call;
+      hooks_.obs = SampleObserverRef::of(obs);
+      k = run_jobs<Audit>(cluster_, hooks_, n, jobs_);
+    }
+    for (; k < n; ++k) {
       [[maybe_unused]] const double e0 = sample_energy<Audit>(call);
       observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
@@ -365,6 +403,40 @@ class BridgeKey {
     kVolume = 6,      ///< the board's volume velocity [m^3/s] (0 on a call that computes none)
     kObserved = 7,    ///< the count
   };
+
+  // -- The job path: the key's process() through its cluster's jobs -----------------------------------------
+  // Off the audio thread: bind_executor, unbind_executor. Between process() calls: set_job_participants.
+  // assembly_process.hpp's "Through jobs" says what a job of the key runs.
+
+  /// Bind `executor` to the key's cluster (Cluster::bind_executor) with the key's hooks: process() then
+  /// runs its samples as the cluster's jobs on it, each job with the executor's max_participants() at
+  /// most (set_job_participants). Refused, changing nothing: not_ready if the key is not ready();
+  /// otherwise as Cluster::bind_executor refuses (an executor above the key spec's max_participants,
+  /// SerialSync on more than one participant). A sub-stepped key's fast cluster is its cluster's, and
+  /// steps inside its jobs. init() unbinds: bind again after it. The executor must outlive the binding
+  /// (unbind_executor, init(), or the key's end). Off the audio thread (it quiesces the executor bound
+  /// before).
+  template <rt::WaitPolicy Wait>
+  Status bind_executor(rt::Executor& executor) noexcept {
+    if (!ready_) return Status::not_ready;
+    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+  }
+  /// Forget the binding (Cluster::unbind_executor, after the executor's quiesce): process() steps
+  /// serially again. Off the audio thread.
+  void unbind_executor() noexcept { cluster_.unbind_executor(); }
+  /// process() runs through jobs: an executor is bound to the key's cluster with the key's hooks.
+  [[nodiscard]] bool executor_bound() const noexcept { return cluster_.executor_bound_with(&hooks_); }
+  /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
+  /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
+  /// process() calls; real-time safe. It changes no bit, only how many share the work.
+  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+    return set_assembly_participants(jobs_, executor_bound(), participants);
+  }
+  /// Each job's participant cap (set_job_participants).
+  [[nodiscard]] int job_participants() const noexcept { return jobs_.participants; }
+  /// The last process() call through jobs: ok, or the status of the job it had refused (Cluster::
+  /// run_job's), after which it stepped the rest of the call serially.
+  [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
   // ---------------------------------------------------------------- queries
   [[nodiscard]] bool ready() const noexcept { return ready_; }
@@ -692,6 +764,38 @@ class BridgeKey {
     if (tel->fdn_energy != nullptr) tel->fdn_energy[k] = c.net ? tail_.energy() : 0.0;
   }
 
+  /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
+  /// on participant 0 around each sample): the serial loop's per-sample work, around the job's sample
+  /// instead of step(). process() sets the call's plan (begin_call: its buffers, telemetry and what it
+  /// computes), its observer and (run_jobs) the job's first sample's index in the call; the energy
+  /// before the step and the caught energy pass from one hook to the next as the loop's locals do.
+  struct JobHooks {
+    BridgeKey* key = nullptr;  ///< the key (set where the key is made)
+    Call call{};               ///< the process() call's plan (begin_call)
+    int base = 0;              ///< the call's index of the running job's first sample
+    SampleObserverRef obs{};   ///< the call's observer, or none
+    double e0 = 0.0;           ///< the sample's energy before its step, the FDN's too (with Audit)
+    double caught = 0.0;       ///< the energy the sample's catch booked
+
+    /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
+    template <bool Audit>
+    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      e0 = key->template sample_energy<Audit>(call);
+      observe_begin(&obs, base + sample, Audit);
+    }
+    /// After the sample's commit and tick: the FDN's drive and step, then the catch.
+    template <bool Audit>
+    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+      key->template drive_tail<Audit>(call);
+      caught = key->catch_hammers();
+    }
+    /// Then the mics, the outputs, the balance, the telemetry and the observer's end (end_sample).
+    template <bool Audit>
+    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      key->template end_sample<Audit>(call, base + sample, e0, caught, &obs);
+    }
+  };
+
   void catch_hammer(double& dissipated) noexcept PM_NONBLOCKING {
     if (caught_) return;
     const double v = hammer_.velocity(0);
@@ -724,6 +828,9 @@ class BridgeKey {
   // A sub-stepped key's fast side (spec_.key.substeps > 0), last: the host-rate path's members stay together.
   Cluster<T> fast_;
   SubstepGroup<T> group_;
+  // The job path, last: the serial path's members stay where they were.
+  JobHooks hooks_{this};  ///< the key's hooks in its cluster's jobs (bind_executor binds them)
+  AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
 };
 
 }  // namespace pm
