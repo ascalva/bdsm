@@ -1,7 +1,7 @@
 --- a/core/include/pm/rt/sync.hpp
 +++ b/core/include/pm/rt/sync.hpp
-@@ -108,7 +108,7 @@
- /// write a ticket older than t over the value it read (R2, R4).
+@@ -235,7 +235,7 @@
+ /// watchdog and ThreadSanitizer.
  [[nodiscard]] inline bool try_claim(TicketWord& w, Ticket t) noexcept {
    Ticket v = w.ticket.load(std::memory_order_acquire);
 -  if (v >= t) return false;
