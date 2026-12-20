@@ -79,6 +79,23 @@ using pmtest::rt::Probe;
 using pmtest::rt::ThreadCounts;
 using pmtest::rt::WindowCounts;
 
+/// AddressSanitizer's Debug build (the asan preset): the elastic and RealtimeSanitizer cases run fewer
+/// participant counts and blocks there. ctest runs every threaded case alone (RUN_SERIAL), and in that
+/// build they took 261 s (elastic) and 131 s (RealtimeSanitizer's, whose check is the rtsan build's)
+/// of the asan job here (2026-12-20); the plain, rtsan and tsan builds run them in full.
+constexpr bool kAddressSanitizer =
+#if defined(__SANITIZE_ADDRESS__)
+    true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    true;
+#else
+    false;
+#endif
+#else
+    false;
+#endif
+
 /// The library's scene called `name` (the test fails if there is none).
 template <class T>
 const SceneEntry<T>& entry(std::string_view name) {
@@ -233,6 +250,12 @@ RtRun run_rt_instance(const char* scene, int p) {
   std::vector<char> audits;
   lengths.reserve(static_cast<std::size_t>(kRtJobsPerBlock * kRtMostBlocks));  // no allocation in a region
   audits.reserve(lengths.capacity());
+  // Written once here, so that no page of theirs is first touched in a region (a page fault there,
+  // which Linux counts per thread).
+  lengths.assign(lengths.capacity(), 0);
+  lengths.clear();
+  audits.assign(audits.capacity(), 0);
+  audits.clear();
   std::unique_ptr<Scene<T>> twin = e.build(Length::tsan, 1);
   REQUIRE(twin != nullptr);
   {
@@ -450,14 +473,15 @@ Status scene_block(const SceneBlock<T>& b, std::uint64_t id) noexcept PM_NONBLOC
 }
 
 /// RealtimeSanitizer's check of one scene (the case's claim): at P = 1, 2 and 4 (at most the cores),
-/// PM_P3_JOBS blocks of 1-4 jobs from scene_block, more until every worker has entered a job; the
-/// serial twin steps the same samples, and the records are compared at the end.
+/// PM_P3_JOBS blocks (120 by default; 24 under AddressSanitizer) of 1-4 jobs from scene_block, more
+/// until every worker has entered a job; the serial twin steps the same samples, and the records are
+/// compared at the end.
 template <class T>
 void rtsan_check(const char* scene) {
   std::vector<int> ps;
   for (const int p : {1, 2, 4})
     if (p <= pmtest::pool::max_spin_p()) ps.push_back(p);
-  const int blocks = pmtest::pool::env_int("PM_P3_JOBS", 120);
+  const int blocks = pmtest::pool::env_int("PM_P3_JOBS", kAddressSanitizer ? 24 : 120);
   const SceneEntry<T>& e = entry<T>(scene);
   for (const int p : ps) {
     INFO(scene << ", P = " << p);
@@ -525,7 +549,8 @@ void rtsan_check(const char* scene) {
 // blocking call on any participant (RealtimeSanitizer, in the rtsan build: any such call aborts the
 // test; the pool's canary shows the workers' jobs are checked) at P = 1, 2 and 4 under SpinWait, on the
 // typical cut and the wired key, and its bits are the serial twin's. Method: test_pool.cpp's
-// RealtimeSanitizer check with the scenes' jobs (PM_P3_JOBS blocks, 120 by default, of 1-4 jobs).
+// RealtimeSanitizer check with the scenes' jobs (PM_P3_JOBS blocks, 120 by default and 24 under
+// AddressSanitizer, of 1-4 jobs).
 TEST_CASE(
     "t21 real time: RealtimeSanitizer, the typical cut and the wired key from a nonblocking block "
     "function, P = 1, 2 and 4",
@@ -541,7 +566,8 @@ namespace {
 // ===========================================================================================================
 
 /// The elastic check (the case's claim): on the typical cut, each variant (every control; the workers
-/// serialized; the caller first; every worker a straggler) at P = 2 .. the cores, Leg A's lockstep;
+/// serialized; the caller first; every worker a straggler) at P = 2 .. the cores (2 and the cores under
+/// AddressSanitizer), Leg A's lockstep;
 /// then the coverage over all runs: workers ran units, stragglers were held and started none after a
 /// hold, workers entered late and sat jobs out.
 template <class T>
@@ -561,7 +587,7 @@ void elastic_check() {
                               {pmtest::pool::Serialize::caller_first, -1.0, "the caller first"},
                               {pmtest::pool::Serialize::none, 1.0, "every worker a straggler"}};
   for (const Variant& v : variants)
-    for (int p = 2; p <= top; ++p) {
+    for (int p = 2; p <= top; p = kAddressSanitizer && p < top ? top : p + 1) {  // ASan: 2 and the top
       CandidateSpec c;
       c.policy = Policy::elastic;
       c.participants = p;
