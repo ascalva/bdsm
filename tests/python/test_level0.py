@@ -321,6 +321,30 @@ def test_the_generator_places_each_hook_once_or_stops(tmp_path: Path) -> None:
         assert not (tmp_path / "3.patch").exists()
 
 
+@needs_patch
+def test_whole_comment_lines_between_a_hooks_anchors_leave_its_site(tmp_path: Path) -> None:
+    # A documentation pass puts why-comments before statements (docs/CODE-DOCS.md 5). Whole `//`
+    # lines between a hook's two anchors change no code, so the generator still places the hook
+    # once, and its patch checks; a code line between them still stops it (the test above).
+    tree = tmp_path / "tree"
+    for rel in HOOKED:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, tree / rel)
+    bank = tree / HOOKED[0]
+    text = bank.read_text()
+    site = "    multi_dot(v_.data(), flow_end_.data());\n    return diss;\n"
+    assert text.count(site) == 1
+    comments = (
+        "\n    // Why the flows are summed here: a pass's comment.\n    //   Its second line.\n"
+    )
+    bank.write_text(text.replace(site, site.replace("\n", comments, 1)))
+    out = tmp_path / "c.patch"
+    r = generator("--tree", str(tree), "--out", str(out))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PM_KERNEL_DIGEST_FOLD(6," in out.read_text()
+    assert generator("--check", "--tree", str(tree), "--patch", str(out)).returncode == 0
+
+
 # Leg B's scene digest (scripts/level0/scene_digest.cpp; the P3 plan, P3.1): `digests.py scenes`
 # runs it per scene, precision and mode and records its lines; `compare` reads a scene run's digest
 # as a test digest's (nan1 as the sum, the raw and zero digests beside it); `localize` names the
