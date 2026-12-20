@@ -1,0 +1,20 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -926,7 +926,7 @@
+     wait_.unit_boundary(site(Switch::unit_begin, ci, static_cast<std::int32_t>(u), sample, r));
+     ph.fn(ph.ctx, u, p_);
+     advance(
+-        plan_.counts_[c * static_cast<std::size_t>(plan_.max_participants_) + static_cast<std::size_t>(p_)]);
++        plan_.counts_[0 * static_cast<std::size_t>(plan_.max_participants_) + static_cast<std::size_t>(p_)]);  // M7
+     wait_.signal(plan_.progress());
+     wait_.unit_boundary(site(Switch::unit_end, ci, static_cast<std::int32_t>(u), sample, r));
+   }
+@@ -1081,7 +1081,7 @@
+ 
+   [[nodiscard]] std::uint32_t sum(std::uint32_t c) const noexcept {
+     std::uint32_t t = 0;
+-    const std::size_t row = c * static_cast<std::size_t>(plan_.max_participants_);
++    const std::size_t row = 0 * c * static_cast<std::size_t>(plan_.max_participants_);  // M7: one row
+     for (int q = 0; q < cap_; ++q) {
+       t += plan_.counts_[row + static_cast<std::size_t>(q)].count.load(std::memory_order_acquire);
+     }

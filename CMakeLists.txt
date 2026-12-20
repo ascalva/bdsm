@@ -58,6 +58,9 @@ if(PM_EMBEDDED)
   return()
 endif()
 
+# Header-only pool parts outside the core (ParkWait: atomic wait, which 5.1 keeps out of core/).
+add_subdirectory(pools)
+
 if(PM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests/cpp)

@@ -628,9 +628,11 @@ Each is checked by a test of 7.4; the studies and the review found each one by b
 9. Tests hash the double intermediates bit for bit, not only the float state. In the negative
    control of item 2 the float32 cast hid every double difference from the state for all
    4800 samples.
-10. A participant touches a job's shared state only through a unit it has claimed for that
-    job's generation (5.2); the review's ThreadSanitizer run found the prototype executor
-    breaking this (`review-rt/tsan/`).
+10. A participant touches a job's shared state, reads included, only through a unit it has
+    claimed for that job's generation (5.2); before its first claim it reads only the validated
+    descriptor, immutable plan data, the protocol's words and the preference maps (5.2's
+    protocol note of 2026-12-19 extends this item to reads). The review's ThreadSanitizer run
+    found the prototype executor breaking this (`review-rt/tsan/`).
 
 ### 2.5 SIMD under the same standard
 
@@ -1585,12 +1587,15 @@ Both are Level 1 at best and cost more work than the synchronizations they save
 The core describes parallel work; the front ends own the threads.
 
 - **Core** (`core/`): the executor interface, a serial executor, the job functions and their
-  synchronization on `std::atomic<uint32_t>`, templated on a wait policy (5.3). The core
-  itself provides only the pure-spin policy: no threads, no atomic wait or notify, no OS
-  clocks, no system calls, no allocation.
+  synchronization on `std::atomic` words (the claim tickets 64-bit: 5.2's protocol note of
+  2026-12-19), templated on a wait policy (5.3). The core itself provides only the pure-spin
+  policy: no threads, no atomic wait or notify, no OS clocks, no system calls, no allocation.
 - **Plugin** (`plugin/common/worker_pool`): real-time workers per platform (5.6).
 - **pmrender and pmcore** (`bindings/`): a non-real-time pool with the same job code and a
-  spin-then-park wait policy.
+  spin-then-park wait policy. The policy itself lives in a small header-only target outside
+  `core/` (working name `pools/`), which the test pools and the plugin's offline bounces use
+  too: a departure from this section's placement, recorded in 5.2's protocol note of
+  2026-12-19.
 - **Tests:** a test pool that can delay, drop and reorder participants, and a deterministic
   interleaving executor (7.4).
 - **Cortex-M7:** the serial executor only.
@@ -1703,6 +1708,90 @@ one cluster:
 
 The couplings between clusters (delayed air between drums, an organ's chest and its pipes) and
 their exactness rules belong to M7 and M9, through their own ADRs.
+
+**Amended 2026-12-19: P3's protocol note.** P3's design adds to the protocol above, and P3's plan
+(`artifacts/m3/p3/P3-plan.md`, gitignored; PROGRESS.md open question 29) asked you about it in its
+questions 1 and 2. Your answer of 2026-12-18, "i agree with the recommendations, but for q4 i say
+just start building out the kernels code for the common 1-4 port strings, and you can run the
+quiet machine sessions tonight", approved both as recommended: 1(a)-(f), 2(a) and 2(c) below. On
+2026-12-19, "yes i approve the follow ups", you approved the plan's follow-up A, so the note also
+carries the protocol additions of the plan's second review, marked "follow-up A". The sketch,
+items 1-7, the bullets and the amendment above stay as written; where they differ from this note,
+the note supersedes them. Names are settled in code review; R1, R5 and R8-R8c name rules of P3's
+plan.
+
+- **Claim tickets** (1(a)): 64 bits, `generation(44) | phase instance(14) | kind(6)`, instead of
+  item 1's 32-bit generation, and item 3's claim words hold them in place of $(g, s)$. They
+  compare as unsigned integers, and a claim succeeds only over an older ticket. The kind bits
+  name the phase kind. With 32 bits compared in modular order, a unit whose phase stays closed
+  for about 12 hours (one-sample jobs at 48 kHz) to 16 days (32-sample jobs) refuses every claim
+  once it opens, and the block hangs; A6's run units while no key is struck are such units. 44
+  bits last 11.6 years of one-sample jobs at 48 kHz.
+- **`JobCall`** (1(b)): `fn` takes a `JobCall` (the type `JobFn`, nonblocking as the sketch's
+  `fn` is), which passes it the generation, the job's cap, its kind (15.4), `fp_control` and the
+  wait policy's state, beside the context and its participant index. The job code tags its
+  claims with the generation, so it keeps no job counter of its own.
+- **`Executor::quiesce()`** (1(c)): blocking, off the audio thread; when it returns, no worker is
+  inside any `fn`. A bound cluster's `init()` (follow-up A) and `prepare()`, its assembly's
+  `init()` and the destructors call it. Without it, a straggler still inside `fn` after `run()`
+  has returned (item 6) meets re-zeroed claim words or freed memory.
+- **`begin_block(block_id, participants)`** (1(d)), so that a block run at $P = 1$ (5.5's light
+  blocks) wakes nobody. With follow-up A it is declared `PM_NONBLOCKING`, so that a nonblocking
+  block function can call it, and its wake is 5.8's one annotated escape: the body that notifies
+  is exempt from `-Wfunction-effects` and runs under `__rtsan::ScopedDisabler`. This replaces the
+  sketch's `begin_block` and, in the bullet on function effects above, "`begin_block` is the one
+  function outside it". It wakes only when a worker sleeps, with the fence pairing `ParkWait`
+  uses for its waiter count, so a worker that parks just as the block starts is not skipped:
+  `begin_block` advances the block word, makes a seq_cst fence, then reads the sleeper count; a
+  worker counts itself as a sleeper, makes a seq_cst fence, reloads the block word and waits
+  only on the value it loaded. Either the worker sees the new block or `begin_block` sees the
+  sleeper.
+- **2.4 item 10 extended to reads** (1(e)): a participant touches a job's shared state, reads
+  included, only through a unit it has claimed. Before its first claim it reads only four things
+  (R1): the validated descriptor, immutable plan data, the protocol's words, and the preference
+  maps (5.4's LPT maps). Item 10 now says so.
+- **Rows under S1** (1(f)) are claimed per sample and phase; item 4's whole-sample claim is kept
+  for S2. Under S1 a row's step-1 work (4.3) is light and its step-3 work heavy, so a claim for
+  the whole sample would fix step 3's balance from step 1's timing.
+- **The claim order of drivers and trailing units** (follow-up A). A driver runs one cluster's
+  sample loop in the job: participant 0 runs the main cluster's, so the solver stays on the audio
+  thread (5.4), and another cluster's driver may be claimed as a sub-block unit. A trailing unit
+  (4.9) waits on its cluster's captures. `SpinWait` is the core's pure-spin policy and
+  `SerialSync` the serial executor's. As P3's plan words them:
+  - R8: a unit that waits on a driver is never claimed by that driver's participant before its
+    loop ends.
+  - R8a: a participant that holds a unit that waits (a driver, or a trailing unit) claims only
+    its own cluster's phase units until that unit ends, never a sub-block unit. Phase units never
+    wait, so a participant holds at most one unit that waits.
+  - R8b: a trailing unit is claimable only by a participant that holds nothing, and only once its
+    cluster's driver is claimed (by another participant, then) or has finished. The main
+    cluster's driver counts as claimed from the job's start.
+  - R8c: after its own driver, participant 0 takes the sub-block units still unclaimed, drivers
+    before the others, and the plan's order puts every driver before its trailing units.
+    `SerialSync`, whose waits are no-ops, then runs each driver before the units that read its
+    captures. The job plan checks this order when it is built.
+
+  With R8a-R8c a driver always progresses (it claims its own unclaimed phase units), so its
+  captures do, and no two participants can wait on each other. Without them, two claimed drivers
+  could each take the other's trailing unit and wait forever, and participant 0 could take a
+  trailing unit before anyone drives its cluster: a hang under `SpinWait`, and under `SerialSync`
+  a silent read of an empty capture ring.
+- **`end` after the last capture** (follow-up A). A cluster's release word holds its driver's
+  open phase as a ticket, and a ticket of kind `end` closes it. Every wait leaves on a newer
+  generation or on `end` (R5), so `end` is released only after the job's last sample has been
+  captured: released earlier, it would let a trailing unit leave before the captures it reads.
+- **One `JobFn` type and one `run()`** (2(a)), as the sketch has them. Inside a job, the park and
+  its wake are named escapes of the non-real-time wait policies only: each declared nonblocking,
+  its body exempt from `-Wfunction-effects`, and run under `ScopedDisabler`. The real-time pool
+  cannot instantiate those policies, because it static-asserts `Wait::kRealtime`;
+  RealtimeSanitizer and the probe's regions run `SpinWait` inside jobs. So 5.8 and 7.2 now call
+  the wake the one escape on the real-time path. The alternative, an attribute conditional on the
+  policy, needed a second job-pointer type and a second `run()`.
+- **Where `ParkWait` lives** (2(c)). `ParkWait`, 5.3's spin-then-park policy, lives in a small
+  header-only target outside `core/` (working name `pools/`), which P3 creates and P6's bindings
+  and the plugin's offline bounces reuse. 5.1 keeps atomic wait out of the core and names
+  `bindings/` and the test pools, so a new top-level target departs from 5.1's placement; this
+  note records it, and 5.1 points here.
 
 ### 5.3 Jobs, spinning and parking
 
@@ -1943,11 +2032,13 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
   Process-wide counters cannot check this (6.02 Unix calls per block at 4 participants,
   parks included, 3.7).
 - **Policed dynamically as well as statically:**
-  - The wake is the one annotated `-Wfunction-effects` escape and is wrapped in
-    `__rtsan::ScopedDisabler` (`sanitizer/rtsan_interface.h`; a no-op without
+  - The wake is the one annotated `-Wfunction-effects` escape on the real-time path and is
+    wrapped in `__rtsan::ScopedDisabler` (`sanitizer/rtsan_interface.h`; a no-op without
     `-fsanitize=realtime`), so RealtimeSanitizer on Linux, which sees `syscall()`, polices
-    every other system call precisely. The core RealtimeSanitizer suite and the
-    `plugins-rtsan` harness run with a parking pool at 1, 2 and 4 participants.
+    every other system call precisely. Inside a job, the park and its wake are named escapes of
+    the non-real-time wait policies only, which the real-time pool cannot instantiate (5.2's
+    protocol note of 2026-12-19). The core RealtimeSanitizer suite and the `plugins-rtsan`
+    harness run with a parking pool at 1, 2 and 4 participants.
   - Linux CI installs a seccomp filter on the audio thread and the workers for the
     per-sample region.
   - On macOS, task counters are read only over windows in which no worker can park, and a
@@ -2226,8 +2317,10 @@ harness's own pool and work interval).
   job bodies are `[[clang::nonblocking]]`, so it checks them on every thread, and the one wake
   runs under `__rtsan::ScopedDisabler` (5.8).
 - `-Wfunction-effects` (already `-Werror` in the local `apple` job and in CI's Linux clang 20
-  jobs) checks job bodies at compile time; the wake is the one annotated escape, and review
-  checks that no other appears. P6 verifies which macOS CI compiler runs it (5.8).
+  jobs) checks job bodies at compile time; the wake is the one escape on the real-time path,
+  and review checks that no other appears there (inside a job, the park and its wake are named
+  escapes of the non-real-time wait policies, which the real-time pool cannot instantiate: 5.2's
+  protocol note of 2026-12-19). P6 verifies which macOS CI compiler runs it (5.8).
 - System calls per thread: a seccomp filter on Linux CI for the per-sample regions; on macOS a
   wake-count shim per block id and task counters over windows in which no worker can park;
   page faults counted (5.8).
@@ -2391,7 +2484,7 @@ any DSP change (CLAUDE.md).
 | A6 | Top-octave sub-stepping (built on `m3/substep`; as committed at 2401d3d without dampers on its sub-stepped keys): its integration, in progress, brings it up to `milestone/m3` (the dampers' speedup) and adds physical dampers on the sub-stepped keys (4.6); then your review and the merge | Q2 (approved) | — |
 | P1 | The exactness and measurement harness, ready before the parallel step exists: `ReferenceCluster` (7.3); T21's sweep, extensible, and its mutants; the serial emulation of S2's order extended to the idle tails on row owners and to A6's passes; the deterministic interleaving executor, over units of several kinds and several completion counts per sample: rows, the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2), and with Q12 also strings and a string's mode ranges as units and jobs of more than one kind; the system-call checks of 7.2; a TSan job; the benchmarks of 7.5; the quiet-machine protocol, in double, re-measuring this ADR's float times (section 3), with the two-harness efficiency question (3.5); `FP_FAST_FMA*` in the embedded log; the accuracy gate's harness and its double-double reference build, with every per-sample function in double-double, the contact law included, and its own error measured on the contact scenes before the first gate runs (2.1, 7.3) | A6 | — |
 | P2 | The serial path (4.4): the live set and its scans, resting hammers, reused start flows, the conservative can-close bound shared with A6; the P2 on/off test; the piano proxy as a benchmark | A6 | 0 |
-| P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
+| P3 | The executor interface with block boundaries and the job protocol (5.2); the serial executor in the core; wait policies; per-sample hooks inside jobs (the catch, audited energy and records, external inputs); rows, LPT, strings ordered by row; units of several kinds and phases inside a sample: the board's mode-range and port-range units with L0's second completion count, A6's runs and the trailing output units, M3 work whatever Q12's answer (4.4 item 3, 4.6, 4.9, 5.2); with Q12 also strings and a string's mode ranges as units, the job descriptor's kind, and the row count from the plan; with your decision of 2026-12-14, the job keyed by solver cluster, sub-block units for a cluster that synchronizes with no other, and a synthetic two-cluster scene in P3's check (5.2's amendment of 2026-12-14); with your decisions of 2026-12-18 and 2026-12-19, 64-bit claim tickets, `JobCall`, `quiesce()`, `begin_block` with the participant count, rows claimed per sample and phase under S1, the claim order of drivers and trailing units, and the spin-then-park policy in a header-only target outside `core/` (5.2's protocol note of 2026-12-19); schedule S1; the test pool; T21 green at 1-8 participants; exit: a threaded run with contacts and dampers against the reference | P1, G3 | 0 |
 | P4 | Schedule S2 with the per-key placement; the board overlapped; the output path trailing; A6's passes as items; split law evaluations measured; static against affinity-first claiming under S1 and S2 on a quiet machine; segment against row ownership; S1 against S2; S3's gain on a quiet machine (Q7) | P3 | 0 |
 | P5 | The SIMD layer (scalar, NEON; AVX2 in CI), double first (6.2), and the kernel changes of 6.3 (Level 0, but for the negated columns and four-slot padding: Level 1, signed zeros only, approved on 2026-12-13), each benchmarked in place, with the strided per-string accessors (energy, `set_state`, telemetry, bindings) and their tests; the string kernels written for double from the start (6.2); the full board's L0 kernels with ADR-0004 | G3, alongside P3-P4 | 0; 6.3's two signed-zero changes 1 |
 | P6 | The pools: the plugin's worker pool (macOS real-time with workgroups and the AU ring rules, the VST3 interval driver, Windows MMCSS, Linux), pmrender and pmcore; the scheduling-class rule; `prepare(…, Executor*)`; the wake exception and its per-thread checks; threads on demand, the stall detector and the adaptive cap; `pthread_atfork`; affinity-first claims measured on a quiet machine; pmrender with no real-time cap and the same bits (5.7); exit: validators with threads on in a 3-vCPU virtual machine and `plugins-rtsan` with a parking pool | P3 | 0 |

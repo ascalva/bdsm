@@ -1,8 +1,16 @@
-// Real-time building blocks: arena, SPSC queue, denormal guard, SIMD helpers.
+// Real-time building blocks: arena, SPSC queue, floating-point control and denormal guard, SIMD
+// helpers.
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <span>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -83,6 +91,207 @@ TEST_CASE("arena refuses a request whose byte count overflows", "[rt]") {
   REQUIRE(arena.failed());
 }
 
+namespace {
+
+// A type aligned to the sharing granule, as a claim word or a participant's count is.
+struct alignas(pm::rt::kSharingGranule) Granule {
+  std::uint64_t word;
+  friend bool operator==(const Granule&, const Granule&) = default;
+};
+
+// An arena on memory the test owns (Arena's protected constructor), which aligns its start to
+// kAlign only: here at 64 mod 128, unlike StaticArena's and HeapArena's storage.
+class BufferArena final : public pm::Arena {
+ public:
+  BufferArena(void* p, std::size_t bytes) noexcept : pm::Arena(p, bytes) {}
+};
+
+bool aligned_to(const void* p, std::size_t a) { return reinterpret_cast<std::uintptr_t>(p) % a == 0; }
+
+// Six blocks, granule-aligned ones among 64-byte ones: the first two Granule blocks follow an
+// odd number of 64-byte units (their first object needs 64 bytes of padding), the third an even
+// number (it needs none, and the 64 bytes it counts lie after its objects).
+struct Carving {
+  static constexpr std::size_t required_bytes() noexcept {
+    using A = pm::Arena;
+    return A::bytes_for<char>(1) + A::bytes_for<Granule>(3) + A::bytes_for<double>(8) +
+           A::bytes_for<Granule>(1) + A::bytes_for<float>(17) + A::bytes_for<Granule>(2);
+  }
+
+  bool ok = false;                  // every block carved
+  const std::byte* base = nullptr;  // the first block's first byte: the arena's start
+  std::array<std::size_t, 6> at{};  // each block's offset from it
+
+  // Carves the six blocks from a fresh arena, checking after each what alloc promises: the
+  // block aligned (to kAlign, a Granule block to its granule), zeroed, and inside the bytes it
+  // consumed, which are exactly bytes_for. Stops at the first refusal, which consumes nothing.
+  explicit Carving(pm::Arena& a) {
+    REQUIRE(a.used() == 0);
+    ok = take<char>(a, 1, 0) && take<Granule>(a, 3, 1) && take<double>(a, 8, 2) && take<Granule>(a, 1, 3) &&
+         take<float>(a, 17, 4) && take<Granule>(a, 2, 5);
+  }
+
+ private:
+  template <class T>
+  bool take(pm::Arena& a, std::size_t n, std::size_t i) {
+    const std::size_t before = a.used();
+    const std::span<T> s = a.alloc<T>(n);
+    if (s.empty()) {
+      CHECK(a.used() == before);
+      return false;
+    }
+    const auto* first = reinterpret_cast<const std::byte*>(s.data());
+    if (i == 0) base = first;
+    at[i] = static_cast<std::size_t>(first - base);
+    CHECK(a.used() == before + pm::Arena::bytes_for<T>(n));
+    CHECK(aligned_to(first, alignof(T) > pm::Arena::kAlign ? alignof(T) : pm::Arena::kAlign));
+    CHECK(at[i] >= before);
+    CHECK(at[i] + n * sizeof(T) <= a.used());
+    for (const T& x : s) CHECK(x == T{});
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("the arena keeps its 64-byte alignment and gives a granule-aligned type granules of its own",
+          "[rt][arena]") {
+  using A = pm::Arena;
+  STATIC_REQUIRE(A::kAlign == 64);
+  STATIC_REQUIRE(A::kAlign == pm::kCacheLine);
+  STATIC_REQUIRE(pm::rt::kSharingGranule == 128);
+  STATIC_REQUIRE(A::kMaxAlign == pm::rt::kSharingGranule);
+  STATIC_REQUIRE(sizeof(Granule) == 128);
+  STATIC_REQUIRE(alignof(Granule) == 128);
+  // A type aligned to at most kAlign counts as before: n sizeof(T) rounded up to 64.
+  STATIC_REQUIRE(A::bytes_for<double>(0) == 0);
+  STATIC_REQUIRE(A::bytes_for<double>(1) == 64);
+  STATIC_REQUIRE(A::bytes_for<double>(8) == 64);
+  STATIC_REQUIRE(A::bytes_for<double>(9) == 128);
+  STATIC_REQUIRE(A::bytes_for<char>(65) == 128);
+  // A granule-aligned type counts the 64 bytes its first object can need, and nothing for none.
+  STATIC_REQUIRE(A::bytes_for<Granule>(0) == 0);
+  STATIC_REQUIRE(A::bytes_for<Granule>(1) == 192);
+  STATIC_REQUIRE(A::bytes_for<Granule>(3) == 448);
+  STATIC_REQUIRE(alignof(pm::StaticArena<1024>) == 128);
+  STATIC_REQUIRE(Carving::required_bytes() == 64 + 448 + 64 + 192 + 128 + 320);
+}
+
+TEST_CASE("both arenas' storage is 128-aligned, so a granule block's padding depends on the blocks before it",
+          "[rt][arena]") {
+  constexpr std::size_t kNeed = Carving::required_bytes();
+  // The offsets on 128-aligned storage: the first two Granule blocks are padded by 64 bytes, the
+  // third is not (its 64 counted bytes follow it).
+  constexpr std::array<std::size_t, 6> kAt{0, 128, 512, 640, 768, 896};
+
+  for (const std::size_t bytes : {kNeed, std::size_t{4096}, std::size_t{100000}, std::size_t{1} << 20}) {
+    INFO("HeapArena of " << bytes << " bytes");
+    pm::HeapArena heap(bytes);
+    REQUIRE(heap.capacity() == bytes / pm::Arena::kAlign * pm::Arena::kAlign);
+    const Carving c(heap);
+    REQUIRE(c.ok);
+    CHECK(aligned_to(c.base, 128));
+    CHECK(c.at == kAt);
+    CHECK(heap.used() == kNeed);
+  }
+  {
+    // HeapArenas of 64 B to 4 KB in 20 rounds, each size kept in the even rounds and freed in the odd
+    // ones: a heap with frees in between. An allocator may put a block asked at 64 bytes at 64 mod
+    // 128. macOS's put none of a fresh process's first 64 there (round 0 alone, this check before
+    // P3.2's check), but on such a heap it put about half of those of 64, 320 and 448 B there (P3.2's
+    // check: 100, 99 and 100 of 200), every other size on 128. HeapArena asks for 128, so no arena
+    // here starts off 128; one that asked for 64 had 30 of these 1,280 off 128 on this Mac.
+    std::vector<std::unique_ptr<pm::HeapArena>> kept;
+    std::vector<std::size_t> off;  // the sizes of the arenas that start off 128
+    for (int round = 0; round < 20; ++round) {
+      for (std::size_t i = 1; i <= 64; ++i) {
+        auto heap = std::make_unique<pm::HeapArena>(64 * i);
+        const std::span<char> first = heap->alloc<char>(1);
+        REQUIRE(first.size() == 1);
+        if (!aligned_to(first.data(), 128)) off.push_back(64 * i);
+        if (round % 2 == 0) kept.push_back(std::move(heap));
+      }
+    }
+    INFO("1,280 HeapArenas; off 128: "
+         << off.size() << (off.empty() ? "" : ", the first of " + std::to_string(off[0]) + " B"));
+    CHECK(off.empty());
+  }
+  {
+    pm::StaticArena<kNeed> fixed;
+    REQUIRE(fixed.capacity() == kNeed);
+    const Carving c(fixed);
+    REQUIRE(c.ok);
+    CHECK(aligned_to(c.base, 128));
+    CHECK(c.at == kAt);
+    CHECK(fixed.used() == kNeed);
+  }
+  {
+    // Storage at 64 mod 128 (an arena on the caller's memory): every Granule block is still on
+    // its own granules and the same bytes are consumed, but the padding goes elsewhere: before
+    // the third block rather than the first two.
+    alignas(128) std::byte memory[kNeed + 128];
+    BufferArena buffer(memory + 64, kNeed);
+    REQUIRE(buffer.capacity() == kNeed);
+    const Carving c(buffer);
+    REQUIRE(c.ok);
+    CHECK_FALSE(aligned_to(c.base, 128));
+    CHECK(c.at == std::array<std::size_t, 6>{0, 64, 512, 576, 768, 960});
+    CHECK(buffer.used() == kNeed);
+  }
+}
+
+TEST_CASE("a required_bytes summed from bytes_for is exact with granule-aligned blocks", "[rt][arena]") {
+  constexpr std::size_t kNeed = Carving::required_bytes();
+  pm::HeapArena exact(kNeed);
+  const Carving fits(exact);
+  CHECK(fits.ok);
+  CHECK(exact.used() == kNeed);
+  CHECK(exact.used() == exact.capacity());
+  CHECK_FALSE(exact.failed());
+  // One byte less is one kAlign unit less: the last block, two Granules at an offset that needs
+  // no padding, is refused although its objects would fit, since it consumes its bytes_for.
+  pm::HeapArena short_by_one(kNeed - 1);
+  REQUIRE(short_by_one.capacity() == kNeed - 64);
+  const Carving refused(short_by_one);
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.at[4] == 768);
+  CHECK(short_by_one.failed());
+  CHECK(short_by_one.used() == kNeed - pm::Arena::bytes_for<Granule>(2));
+}
+
+TEST_CASE("the arena refuses a granule-aligned request that does not fit, or whose byte count overflows",
+          "[rt][arena]") {
+  {
+    pm::HeapArena a(128);  // the object fits, its counted padding does not
+    CHECK(a.alloc<Granule>(1).empty());
+    CHECK(a.failed());
+    CHECK(a.used() == 0);
+  }
+  {
+    pm::HeapArena a(192);
+    const std::span<Granule> g = a.alloc<Granule>(1);
+    REQUIRE(g.size() == 1);
+    CHECK(aligned_to(g.data(), 128));
+    CHECK(a.used() == 192);
+    CHECK(a.alloc<char>(1).empty());  // nothing left
+    CHECK(a.failed());
+  }
+  {
+    pm::HeapArena a(4096);
+    CHECK(a.alloc<Granule>(32).empty());  // 4096 bytes of objects, 4160 counted
+    CHECK(a.used() == 0);
+    a.reset();
+    CHECK(a.alloc<Granule>(31).size() == 31);  // 3968 + 64
+    CHECK(a.used() == 4032);
+    a.reset();
+    // n sizeof(Granule) wraps to 128 bytes: refused, nothing consumed.
+    const std::size_t wraps = std::numeric_limits<std::size_t>::max() / sizeof(Granule) + 2;
+    CHECK(a.alloc<Granule>(wraps).empty());
+    CHECK(a.failed());
+    CHECK(a.used() == 0);
+  }
+}
+
 TEST_CASE("a failed spsc queue init leaves an empty queue", "[rt]") {
   pm::HeapArena arena(4096);
   pm::SpscQueue<int> q;
@@ -117,6 +326,100 @@ TEST_CASE("denormal guard flushes subnormal results", "[rt]") {
     volatile float r = tiny * 0.25f;  // would be subnormal
     REQUIRE(r == 0.0f);
   }
+}
+
+namespace {
+
+// Puts the calling thread's control register back as the test found it, however the test ends.
+struct FpControlRestore {
+  std::uint64_t saved = pm::rt::read_fp_control();
+  FpControlRestore() = default;
+  FpControlRestore(const FpControlRestore&) = delete;
+  FpControlRestore& operator=(const FpControlRestore&) = delete;
+  ~FpControlRestore() { pm::rt::write_fp_control(saved); }
+};
+
+// The job code calls both from its nonblocking job functions: this caller is compiled under the
+// test targets' -Werror=function-effects, so a blocking effect in either fails the build.
+std::uint64_t fp_control_round_trip() noexcept PM_NONBLOCKING {
+  const std::uint64_t v = pm::rt::read_fp_control();
+  pm::rt::write_fp_control(v);
+  return pm::rt::read_fp_control();
+}
+
+// tiny / 4 on the calling thread: 2^-128 (a subnormal) with IEEE subnormals, 0 under FTZ.
+float quarter_of_smallest_normal() {
+  volatile float tiny = std::numeric_limits<float>::min();
+  volatile float r = tiny * 0.25f;
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("the floating-point control register round-trips, and FTZ is set and restored through it",
+          "[rt][fp]") {
+  const FpControlRestore restore;
+  const std::uint64_t own = pm::rt::read_fp_control();
+  REQUIRE_FALSE(pm::DenormalGuard::active());  // a test thread starts with IEEE subnormals
+  CHECK(fp_control_round_trip() == own);
+  CHECK(pm::rt::read_fp_control() == own);
+
+  // DenormalGuard sets FTZ through write_fp_control and puts back the register it read.
+  std::uint64_t flushing = 0;
+  {
+    const pm::DenormalGuard guard;
+    flushing = pm::rt::read_fp_control();
+  }
+  CHECK(pm::rt::read_fp_control() == own);
+  CHECK(flushing != own);
+
+  // A flushing caller's register written on this thread flushes here, as a worker loads the
+  // caller's state at its first claim ...
+  pm::rt::write_fp_control(flushing);
+  CHECK(pm::rt::read_fp_control() == flushing);
+  CHECK(pm::DenormalGuard::active());
+  CHECK(quarter_of_smallest_normal() == 0.0f);
+  // ... and its own register written back keeps subnormals again, as the worker restores its
+  // own at the job's exit.
+  pm::rt::write_fp_control(own);
+  CHECK(pm::rt::read_fp_control() == own);
+  CHECK_FALSE(pm::DenormalGuard::active());
+  CHECK(quarter_of_smallest_normal() == std::ldexp(1.0f, -128));
+}
+
+TEST_CASE("a job's copy of the control state keeps the control bits and drops the status flags", "[rt][fp]") {
+  const FpControlRestore restore;
+  const std::uint64_t own = pm::rt::read_fp_control();
+#if defined(PM_DENORMAL_X86)
+  // MXCSR's six sticky exception flags (bits 0-5) are status, not control (ADR-0003 2.4 item 3:
+  // the control state is what a worker loads).
+  STATIC_REQUIRE(pm::rt::kFpStatusFlags == 0x3F);
+  pm::rt::write_fp_control(own | 0x3F);  // every flag raised by hand
+  CHECK((pm::rt::read_fp_control() & 0x3F) == 0x3F);
+  CHECK(pm::rt::fp_control_copy() == (own & ~std::uint64_t{0x3F}));
+  pm::rt::write_fp_control(own & ~std::uint64_t{0x3F});
+  volatile double one = 1.0;
+  volatile double third = one / 3.0;  // inexact: raises PE (bit 5) by itself
+  (void)third;
+  CHECK((pm::rt::read_fp_control() & 0x20) != 0);
+  CHECK(pm::rt::fp_control_copy() == (own & ~std::uint64_t{0x3F}));
+  pm::rt::write_fp_control(own);
+#else
+  // FPCR (AArch64) holds control bits only: the copy is the register.
+  STATIC_REQUIRE(pm::rt::kFpStatusFlags == 0);
+  CHECK(pm::rt::fp_control_copy() == own);
+#endif
+  // The copy keeps the control bits: a flushing caller's copy flushes where a worker writes it.
+  std::uint64_t copy = 0;
+  {
+    const pm::DenormalGuard guard;
+    copy = pm::rt::fp_control_copy();
+  }
+  REQUIRE_FALSE(pm::DenormalGuard::active());
+  CHECK((copy & pm::rt::kFpStatusFlags) == 0);
+  pm::rt::write_fp_control(copy);
+  CHECK(pm::DenormalGuard::active());
+  CHECK(quarter_of_smallest_normal() == 0.0f);
 }
 
 TEST_CASE("simd dot and abs_sum match a plain loop", "[rt]") {
