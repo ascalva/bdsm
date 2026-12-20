@@ -17,7 +17,9 @@
 // coefficients, the padding and, on blocks with a gap, the gap), and its sums with theirs. No
 // tolerance: bit for bit. The cases:
 //   - every partition of short strings (up to eight chunks: 128 partitions; 1, 2, 4 and 8 port
-//     partitions for one to four ports), and random partitions of long strings (37 chunks);
+//     partitions for one to four ports), and random partitions of long strings (37 chunks); and
+//     empty ranges, which do nothing: one partition with empty mode ranges per variant, and an
+//     empty port range at every port;
 //   - on a layout segment's padded blocks (no tail) and on a bank's own modes, contiguous and
 //     blocked, with the scalar tail; with and without each effort kind; the two-pass kernels for one
 //     to four ports and the fused apply for one to three; IEEE subnormals and flush-to-zero; float
@@ -225,9 +227,11 @@ struct RangeTally {
   long checks = 0;
   long differences = 0;
   long sign_only = 0;
-  long partitions = 0;  // mode partitions run, each over every step
-  long port_units = 0;  // port-range units checked
-  long twins = 0;       // mode partitions also run at width 1
+  long partitions = 0;        // mode partitions run, each over every step
+  long port_units = 0;        // port-range units checked
+  long twins = 0;             // mode partitions also run at width 1
+  long variants = 0;          // variants run (check_range_variant)
+  long empty_partitions = 0;  // partitions with empty ranges, one per variant
   /// The whole kernels' sums of -0 on the constructed lanes, per sum path: [tail][kind], tail 1 where
   /// the sum ends in the scalar tail (a bank whose n is not a multiple of L), kind 0 the free sums,
   /// 1 the two-pass end flows, 2 the fused end flows, 3 the fused next free sums. A range form that
@@ -408,6 +412,16 @@ PM_NOINLINE void check_port_units(std::size_t N, const Cols<T>& c, T h, A addr, 
       });
     }
   }
+  // An empty port range [a, a), at every a: it writes nothing (the section "The range form").
+  for (int a = 0; a <= P; ++a) {
+    double out[P];
+    double out2[P];
+    for (int b = 0; b < P; ++b) out[b] = out2[b] = kRowSentinel;
+    where.a0 = where.a1 = a;
+    port_unit<T, P, K, Tail, W>(N, a, a, c, h, out, out2, addr);
+    ++t.port_units;
+    t.note(where, [&](Compare how) { return row_difference(out, out2, expect, expect2, P, a, a, how); });
+  }
 }
 
 /// One mode partition of one variant, at width W: kRangeSteps steps by the range form from the
@@ -465,6 +479,7 @@ PM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeVal
   constexpr auto L = static_cast<std::size_t>(kernels::lanes_for<P>());
   const RangeCase<T> rc(n, seed, kind, nonfinite);
   const std::size_t N = Sh::slots(n);
+  ++t.variants;
   const A addr = Sh::addr();
   const T h = T(0.5);
   // 1. The whole kernels' run: the reference.
@@ -522,6 +537,13 @@ PM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeVal
       run_partition<T, P, Fused, HasX, HasE, Tail, 1>(start, N, ranges, rc.efforts, addr, whole, where, t);
     }
   }
+  // And one partition with empty ranges, which do nothing (the section "The range form"): first, after
+  // the first chunk and at the end (where a bank's n need not be a multiple of L).
+  const std::size_t one = std::min(L, N);
+  const std::vector<Span> empties = {{0, 0}, {0, one}, {one, one}, {one, N}, {N, N}};
+  where.ranges = &empties;
+  ++t.empty_partitions;
+  run_partition<T, P, Fused, HasX, HasE, Tail, W>(start, N, empties, rc.efforts, addr, whole, where, t);
 }
 
 /// Every variant of one shape for P ports: the two-pass kernels with and without each effort kind,
@@ -556,7 +578,8 @@ enum class RangeSet { every, random, twins };
 ///   random: random partitions of long strings, 37 chunks (padded, 3 slots of padding; banks with a
 ///           tail of 5 mod L): 12 random partitions, the whole range and one range per chunk;
 ///   twins:  every partition of 5 chunks (padded, with both constructions of lanes of -0 too) and of
-///           4 chunks and a tail (banks), each also at width 1.
+///           4 chunks and a tail (banks), each also at width 1;
+/// and in each set, per variant, one partition with empty ranges (check_range_variant).
 template <class T, int P>
 void check_range_ports(RangeSet set, RangeTally& t) {
   constexpr auto L = static_cast<std::size_t>(kernels::lanes_for<P>());
@@ -641,6 +664,8 @@ void check_range_set(RangeSet set, const char* section) {
   if (set == RangeSet::every) CHECK(t.partitions == (134 + 2 * 137 + 2 * 8 + 128 + 2 * 6 * 16) * 28);
   if (set == RangeSet::random) CHECK(t.partitions == 3 * 14 * 28);
   if (set == RangeSet::twins) CHECK((t.partitions == 5 * 16 * 28 && t.twins == t.partitions));
+  // One partition with empty ranges per variant run.
+  CHECK((t.variants > 0 && t.empty_partitions == t.variants));
   // Every sum path, with the scalar tail and without, has whole-kernel sums of -0 on the constructed
   // lanes where the multiply-add fuses, and none where it does not (RangeValues).
   if (set == RangeSet::every)

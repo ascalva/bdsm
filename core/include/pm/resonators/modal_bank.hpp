@@ -6,12 +6,12 @@
 // INVARIANT: the state is physical, (q, v) per mode, never filter memories; a step's end flows are
 //            affine in its solved efforts, f+ = flow_free + Y0 e exactly (an identity of the update;
 //            in floating point, to rounding), with Y0 symmetric positive semidefinite; the stored
-//            energy balances every step, H+ - H = T sum_p e_p fbar_p - D with losses D >= 0 (in
-//            exact arithmetic; in double, to 1e-12 of the step's energy scale); a sleeping bank
-//            drops no effort; a step of one to four ports made of the range form's units, in any
-//            partition of the modes and of the ports and in any order within each phase, leaves
-//            every value free_pass and apply leave, bit for bit, signed zeros included (a NaN as a
-//            NaN); the per-sample functions never allocate, lock or call the system
+//            energy balances every step, H+ - H = T sum_p e_p fbar_p - D with losses D >= 0 (in exact
+//            arithmetic; in double, to 1e-12 of the step's energy scale); a sleeping bank drops no
+//            effort; a step of one to four ports made of the range form's units, in any partition of
+//            the modes and of the ports (empty ranges included) and in any order within each phase,
+//            leaves every value free_pass and apply leave, bit for bit, signed zeros included (a NaN
+//            as a NaN); the per-sample functions never allocate, lock or call the system
 //            (PM_NONBLOCKING).
 // ENFORCED:  structural (the dynamic state is the q and v columns, the elements' included); test:
 //            test_modal_bank.cpp's "port contract for 1 to 16 ports: flows match a reference,
@@ -21,7 +21,9 @@
 //            elements in a bank: Y0, flows, displacement, the exact audit and sleep" (it checks
 //            f+ = flow_free + Y0 e to 1e-13); test_simd.cpp: the kernels, bit for bit;
 //            test_string_ranges.cpp: the range form's units against free_pass and apply, on an arena
-//            string and on a layout string's bank, in every partition of short strings;
+//            string and on a layout string's bank, in every partition of short strings, partitions
+//            with empty ranges and banks with no scalar tail included (test_mode_ranges.cpp: the
+//            kernels' sums of -0 on every sum path);
 //            test_realtime.cpp's "T5 no allocation in bank, string and cluster processing"; static:
 //            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it
 //            (clang 20+); and at run time CI's rtsan job (RealtimeSanitizer).
@@ -272,7 +274,7 @@
 // units of a phase in any order, on any participants):
 //
 //   pass    unit                                 writes
-//   free    free_modes_range(m0, m1, ext, nx)    dv over [m0, m1); the first unit (m0 = 0) touch()es
+//   free    free_modes_range(m0, m1, ext, nx)    dv over [m0, m1); the first unit (holding mode 0) touch()es
 //           free_ports_range(a0, a1, ext, nx)    flow_now, ext_ and flow_free of the ports [a0, a1);
 //                                                the caller's ext from nx on: +0
 //           (the string's free terms: CBString::hybrid_free_with, one unit)
@@ -282,15 +284,17 @@
 //           apply_ports_range<Audit>(a0, a1)     flow_end of the ports [a0, a1) (audited: nothing)
 //
 // Each unit decides its pass's variant (whether a known or a solved effort acts) as free_pass and
-// apply do, from the doubles' != 0.0, alike in every unit, from values no unit of the pass writes: the
-// caller's row at the ports [0, nx) in the free pass, the kept efforts in the apply. A string passes nx
-// = its interior ports: its beta effort is zero, and the unit that holds beta zeroes beta's slot of the
-// row, as Cluster::free_phase does before free_pass, while no unit reads the slot. The audited apply runs
-// whole in its first unit: its dissipation is one chain over the modes in mode order. What the units
-// require, unchecked (the job plan checks it when it splits a string): one to four ports, no one-port
-// element, sleep disabled and the bank awake (a Cluster's string banks: prepare() refuses sleep on
-// them), and the kernels' bounds: m0 a multiple of kernels::lanes_for<P>(), every range but the last
-// ending on one, the last at modes(); 0 <= a0 < a1 <= P.
+// apply do, from the doubles' != 0.0, alike in every unit, from values no unit of the pass writes:
+// the caller's row at the ports [0, nx) in the free pass, the kept efforts in the apply. A string
+// passes nx = its interior ports: its beta effort is zero, and the unit that holds beta zeroes beta's
+// slot of the row, as Cluster::free_phase does before free_pass, while no unit reads the slot. The
+// audited apply runs whole in its first unit: its dissipation is one chain over the modes in mode
+// order. A pass's first unit is the one whose range holds mode 0 (m0 = 0 < m1): a range may be empty,
+// and an empty one does nothing, [0, 0) included. What the units require, unchecked (the job plan
+// checks it when it splits a string): one to four ports, no one-port element, sleep disabled and the
+// bank awake (a Cluster's string banks: prepare() refuses sleep on them), and the kernels' bounds: a
+// range that is not empty starts at a multiple of kernels::lanes_for<P>() and ends on one or at
+// modes(), and an empty one (m0 = m1) may lie anywhere in [0, modes()]; 0 <= a0 <= a1 <= P.
 //
 // Why with_modes picks the column access once per loop (mode_column.hpp). A choice per access,
 // contiguous() ? data()[n] : c[n], is folded by the compiler into the strided form (measured: +7-11%
@@ -974,14 +978,17 @@ class ModalBank {
   /// (nullable: none) is the caller's row of known efforts, read at the ports [0, nx) only; the others'
   /// efforts are zero (a string passes nx = its interior ports: its beta effort is zero). Every unit of
   /// the pass decides the variant alike, from those values, which no unit of the pass writes. The first
-  /// unit (m0 = 0) voids a free pass that a StringLayout precomputed, as free_pass does (touch). m0 a
-  /// multiple of kernels::lanes_for<P>(), m1 one too or modes(), unchecked. Per sample, phase 2;
-  /// real-time safe. Test: test_string_ranges.cpp.
+  /// unit, the one whose range holds mode 0 (m0 = 0 < m1), voids a free pass that a StringLayout
+  /// precomputed, as free_pass does (touch). m0 <= m1; a range that is not empty starts at a multiple
+  /// of kernels::lanes_for<P>() and ends on one or at modes(), unchecked; an empty range does nothing,
+  /// wherever it lies. Per sample, phase 2; real-time safe.
+  /// Test: test_string_ranges.cpp.
   template <int P>
   void free_modes_range(int m0, int m1, const double* ext, int nx) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
-    // 1. The flag's one writer in this pass; no unit of a per-bank pass reads it.
-    if (m0 == 0) touch();
+    // 1. The flag's one writer in this pass, the unit holding mode 0 (an empty range [0, 0) is not
+    //    it: the touch is the pass's, once); no unit of a per-bank pass reads it.
+    if (m0 == 0 && m1 > 0) touch();
     // 2. The known efforts as free_pass keeps them, rounded to T, and the variant from the doubles.
     T e[P];
     const bool has_ext = range_known_efforts<P>(ext, nx, e);
@@ -1006,8 +1013,8 @@ class ModalBank {
   /// flow_now + the sum, in double. ext and nx as in free_modes_range; a port from nx on takes a zero
   /// effort, and the unit that holds it writes +0 to its slot of ext, as a Cluster zeroes a string's beta
   /// slot before free_pass (Cluster::free_phase), while no unit reads that slot. Writes nothing of
-  /// another port's. 0 <= a0 < a1 <= P, unchecked. Per sample, phase 2, after the free pass's mode-range
-  /// units; real-time safe.
+  /// another port's. 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per sample, phase 2,
+  /// after the free pass's mode-range units; real-time safe.
   template <int P>
   void free_ports_range(int a0, int a1, double* ext, int nx) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
@@ -1042,19 +1049,21 @@ class ModalBank {
   /// The apply's per-mode work over the modes [m0, m1), a mode-range unit: with the kept efforts (the
   /// solved efforts' term when one is nonzero, the variant decided alike by every unit) it advances q
   /// and v of the unit's modes from this step's dv, as apply's kernel does (kernels::apply_mode_range).
-  /// The first unit (m0 = 0) touch()es, as apply does. Audited, the apply runs whole in the first unit,
-  /// today's call: apply<true> on the kept efforts (the modes, flow_end and the audit), since the
-  /// dissipation is one chain over the modes in mode order; the other units do nothing. Bounds as in
-  /// free_modes_range. Per sample, phase 4, after keep_efforts; real-time safe.
+  /// The first unit, the one whose range holds mode 0 (m0 = 0 < m1), touch()es, as apply does (an
+  /// empty range does nothing). Audited, the apply runs whole in the first unit, today's call:
+  /// apply<true> on the kept efforts (the modes, flow_end and the audit), since the dissipation is one
+  /// chain over the modes in mode order; the other units do nothing. Bounds as in free_modes_range.
+  /// Per sample, phase 4, after keep_efforts; real-time safe.
   template <int P, bool Audit = false>
   void apply_modes_range(int m0, int m1) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");
     if constexpr (Audit) {
-      // apply<true> keeps the kept efforts again (the same values) and runs today's audited apply.
-      if (m0 == 0) apply<true>(eff_.data());
+      // apply<true> keeps the kept efforts again (the same values) and runs today's audited apply, in
+      // the unit holding mode 0 alone (an empty range [0, 0) would run it a second time).
+      if (m0 == 0 && m1 > 0) apply<true>(eff_.data());
     } else {
-      // 1. The flag's one writer in this pass.
-      if (m0 == 0) touch();
+      // 1. The flag's one writer in this pass, the unit holding mode 0.
+      if (m0 == 0 && m1 > 0) touch();
       // 2. The kept efforts, rounded to T, and the variant from the doubles, as apply decides it.
       T e[P];
       bool has_e = false;
@@ -1082,8 +1091,8 @@ class ModalBank {
   /// The apply's end flows of the ports [a0, a1), a port-range unit: each port's sum of the v+ that the
   /// mode-range units stored, over every mode (kernels::apply_port_range), into flow_end, as apply
   /// writes it. Audited it does nothing: the first mode-range unit ran the whole apply. Writes nothing
-  /// of another port's; 0 <= a0 < a1 <= P, unchecked. Per sample, phase 4, after the apply's mode-range
-  /// units; real-time safe.
+  /// of another port's; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per sample, phase
+  /// 4, after the apply's mode-range units; real-time safe.
   template <int P, bool Audit = false>
   void apply_ports_range(int a0, int a1) noexcept PM_NONBLOCKING {
     static_assert(P >= 1 && P <= kMaxBlockPorts, "the fused kernels take one to four ports");

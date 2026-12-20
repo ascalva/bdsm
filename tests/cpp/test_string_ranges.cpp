@@ -56,9 +56,15 @@
 // two that cut after every other piece) run with every port partition; each of the others with one
 // port partition, in turn, so that every port partition runs with at least 19 mode partitions. The
 // full cross would add nothing (test_mode_ranges.cpp's kernel tests run it): a mode-range unit's
-// decisions read m0 alone and a port-range unit's its ports alone, and a pass's mode-range units leave
-// one state whatever the partition, which the comparison after the pass would show otherwise; and it
-// cost 213 s for this case under ASan and UBSan here, against 74 s for the file now (2026-12-20).
+// decisions read only whether its range holds slot 0 (m0 = 0 < m1) and a port-range unit's whether
+// its ports hold port 0, and a pass's mode-range units leave one state whatever the partition, which
+// the comparison after the pass would show otherwise; and it cost 213 s for this case under ASan and
+// UBSan here, against 74 s for the file then (2026-12-20). And partitions with empty ranges (a range
+// may be empty, and does nothing): an empty first range before the whole range and before one range
+// per piece, and empty ranges inside and at the end, each with every port partition; empty port
+// ranges first and last, with the whole mode range. An empty first range made two units "first"
+// before round 1's fix (artifacts/m3/p3/p3-5k/notes-check-r1.md): the audited apply and the
+// non-finite step ran twice.
 // The constructed lanes on 8 whole chunks: the whole range and one range per piece with every port
 // partition, 6 random partitions with one in turn. Random partitions of long strings (37 chunks): the
 // whole range and one range per chunk with every port partition, 6 others in turn. IEEE subnormals and
@@ -812,6 +818,20 @@ void check_form(Form form, Config cfg, int n, const std::vector<std::uint64_t>& 
       run_partition<T, P>(form, cfg, n, steps, tr, modes, port_parts[turn++ % port_parts.size()], where, t);
     }
   }
+  // Partitions with empty ranges (the file's comment): an empty range first, before the whole range and
+  // before one range per piece, and empty ranges inside and at the end, each with every port
+  // partition; then empty port ranges first and last, with the whole mode range.
+  std::vector<Span> per_piece = partition(slots, L, all);
+  per_piece.insert(per_piece.begin(), Span{0, 0});
+  const std::vector<std::vector<Span>> empty_modes = {
+      {{0, 0}, {0, slots}}, per_piece, {{0, L}, {L, L}, {L, slots}, {slots, slots}}};
+  for (const std::vector<Span>& modes : empty_modes)
+    for (const std::vector<Span>& ports : port_parts)
+      run_partition<T, P>(form, cfg, n, steps, tr, modes, ports, where, t);
+  const auto p = static_cast<std::size_t>(P);
+  const std::vector<std::vector<Span>> empty_ports = {{{0, 0}, {0, p}}, {{0, p}, {p, p}}};
+  for (const std::vector<Span>& ports : empty_ports)
+    run_partition<T, P>(form, cfg, n, steps, tr, {{0, slots}}, ports, where, t);
 }
 
 /// The sets of a test case.
@@ -875,8 +895,11 @@ void check_set(Set set, const char* section) {
   // every: 4 mode partitions with every port partition and 124 with one, for one to four ports (4 x 15
   // + 124 x 4), on 3 forms in 2 configurations, and the constructed lanes on 8 whole chunks: 2 with
   // every port partition and 6 with one (2 x 15 + 6 x 4) on 3 forms; random: the same 54 on 3 forms.
-  if (set == Set::every) CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2 + (2L * 15 + 6 * 4) * 3);
-  if (set == Set::random) CHECK(t.runs == (2L * 15 + 6 * 4) * 3);
+  // And on every rig the partitions with empty ranges: 3 with every port partition, 2 with the whole
+  // range (3 x 15 + 2 x 4).
+  if (set == Set::every)
+    CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2 + (2L * 15 + 6 * 4) * 3 + (3L * 15 + 2 * 4) * 9);
+  if (set == Set::random) CHECK(t.runs == (2L * 15 + 6 * 4) * 3 + (3L * 15 + 2 * 4) * 3);
   CHECK(t.precomputed > 0);
   CHECK(t.stale_dv > 0);
   CHECK(t.whole_free > 0);
