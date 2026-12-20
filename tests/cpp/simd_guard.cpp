@@ -9,12 +9,18 @@
 // instructions in this executable's object code. Run, the executable prints one line per kernel:
 // its symbol, the least number of vector floating-point instructions its main loops hold (one
 // chunk: J = L / W vectors, each with the per-vector operations counted below; the padded fused
-// step takes them in passes, step_pass_vectors, which together hold the same), and, for a kernel
-// without the scalar tail, the most scalar floating-point instructions it may hold (the final
-// reduction trees and widenings). A kernel the compiler turned scalar holds no vector instruction
-// and about L times its vector count in scalar ones, and fails both. Then one line per kernel with
-// the scalar tail on blocks naming its contiguous twin, whose counts it must equal (the range form's
-// port-range units excepted: main() says why).
+// step takes them in passes, step_pass_vectors, which together hold the same), and the most scalar
+// floating-point instructions it may hold: for a kernel without the scalar tail, its final
+// reduction trees and widenings; for the range form's units with the tail, also the tail's own
+// operations (tail_sums_budget, tail_modes_budget); for the whole kernels with the tail, no limit.
+// A main loop the compiler turned scalar holds about L times its vector operations in scalar ones
+// and fails a budget; it fails the minimum too unless other code supplies the vectors, as a tail
+// loop the compiler vectorizes did in the plants at width 1 of the range form's first adversarial
+// round (2026-12-20): the range form's per-bank units with a scalar main loop kept their minima and
+// now fail on their budgets, while the whole kernels' per-bank entries, with no budget, can pass so
+// (Apple clang 21: free_modes' float ones with a scalar main loop did; a gap that predates the
+// range form). Then one line per kernel with the scalar tail on blocks naming its contiguous twin,
+// whose counts it must equal (the range form's port-range units excepted: main() says why).
 //
 // The minima count the operations the source asks for per vector, where no exact transformation
 // can remove one: the free increment's two multiply-adds and its product (from the negated
@@ -81,6 +87,37 @@ using AnyStride = kernels::Blocked<>;
 // The final trees: per output sum and pass, a scalar pairwise add, then the adds joining the
 // passes' sums and a widening in float (at most 2 per pass); slack 4.
 constexpr int scalar_budget(int sums, int passes = 1) { return 2 * passes * sums + 4; }
+
+// A port-range unit with the scalar tail (a bank's own modes) ends in one of two scalar exits, and
+// holds both: with no tail slot, each sum's vector tree, as scalar_budget counts it (2); with tail
+// slots, each sum's lanes spilled, the tail's slots added onto them (one multiply-add, m
+// instructions: 1 where the type fuses it, 2 where it does not, a rounded product and then a sum),
+// then the tree over the L lanes (L - 1 adds) and, in float, the widening (1). So per sum at most
+// 2 + m + (L - 1) + (1 in float) scalar instructions; slack 4. A main loop the compiler turned scalar
+// holds L multiply-adds per sum on top (m instructions each) and fails it: at width 1, round 1's
+// plant (artifacts/m3/p3/p3-5k/check-r1/, 2026-12-20), free_port_range's per-bank units held 44
+// scalar instructions in double with four ports (this budget: 28) and 36 in float (32), and kept
+// enough vectors for their minima.
+template <class T, int P>
+constexpr int tail_sums_budget(int sums) {
+  constexpr int L = kernels::lanes_for<P>();
+  constexpr int m = pm::kFastFma<T> ? 1 : 2;
+  return sums * (2 + m + (L - 1) + (sizeof(T) == 4 ? 1 : 0)) + 4;
+}
+
+// A mode-range unit with the scalar tail forms no sum: its scalar instructions are its tail's, the
+// per-mode operations (ops, the per-vector minimum's count; a multiply-add m instructions, as above)
+// for each of the tail's at most L - 1 modes, which a compiler may unroll fully (Apple clang 21 and
+// clang 23 do for x86-64: three copies), or hold once as a loop or as a vectorized loop's scalar
+// remainder (on arm64); slack 4. A main loop turned scalar holds L times the per-mode operations on
+// top, and its tail at least one copy, and fails it: at width 1, free_mode_range's per-bank units
+// held 27 scalar instructions in double with one port and no effort (this budget: 25) and 15 with
+// three or four (13), and kept, from the vectorized tail loop, the vectors of their minimum (Apple
+// clang 21, 2026-12-20).
+template <class T, int P>
+constexpr int tail_modes_budget(int ops) {
+  return (kernels::lanes_for<P>() - 1) * (pm::kFastFma<T> ? 1 : 2) * ops + 4;
+}
 
 template <class T, int P, bool X, bool E>
 constexpr int step_passes() {
@@ -502,32 +539,39 @@ namespace {
       PM_LIFTED_ENTRY(t, T, 4, 1)
 
 // The range form's units: a mode-range unit's per-mode minimum per vector, with no scalar budget to
-// speak of where it has no tail (it forms no sum: scalar_budget(0) is the slack); a port-range
-// unit's K ports' multiply-adds (the fused apply's increment too), with its K sums' trees (2 K for
-// the fused apply's) where it has no tail. Each entry macro ends in its comma, so that the lists
-// above (PM_GUARD_MR_PE, PM_GUARD_PR_PK) serve the entries as they serve the functions.
+// speak of where it has no tail (it forms no sum: scalar_budget(0) is the slack) and its tail's
+// operations where it has one (tail_modes_budget); a port-range unit's K ports' multiply-adds (the
+// fused apply's increment too), with its K sums' trees (2 K for the fused apply's) where it has no
+// tail, and with the tail its K sums' two exits (tail_sums_budget). So every range-form entry has a
+// scalar budget. Each entry macro ends in its comma, so that the lists above (PM_GUARD_MR_PE,
+// PM_GUARD_PR_PK) serve the entries as they serve the functions.
 // clang-format off
 #define PM_MRFREE_ENTRY(kind, t, T, P, E)                                                                  \
   Entry{"pm_guard_mrfree_" #kind "_" #t "_p" #P "_e" #E,                                                   \
         PM_GUARD_FN(pm_guard_mrfree_##kind##_##t##_p##P##_e##E),                                           \
-        chunk_vectors<T, P>() * free_range_ops(P, (E) != 0), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(0)},
+        chunk_vectors<T, P>() * free_range_ops(P, (E) != 0),                                               \
+        PM_RANGE_TAIL_##kind ? tail_modes_budget<T, P>(free_range_ops(P, (E) != 0)) : scalar_budget(0)},
 #define PM_MRAPPLY_ENTRY(kind, t, T, P, E)                                                                 \
   Entry{"pm_guard_mrapply_" #kind "_" #t "_p" #P "_e" #E,                                                  \
         PM_GUARD_FN(pm_guard_mrapply_##kind##_##t##_p##P##_e##E),                                          \
-        chunk_vectors<T, P>() * apply_range_ops(P, (E) != 0), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(0)},
+        chunk_vectors<T, P>() * apply_range_ops(P, (E) != 0),                                              \
+        PM_RANGE_TAIL_##kind ? tail_modes_budget<T, P>(apply_range_ops(P, (E) != 0)) : scalar_budget(0)},
 #define PM_MRSTEP_ENTRY(kind, t, T, P, X, E)                                                               \
   Entry{"pm_guard_mrstep_" #kind "_" #t "_p" #P "_x" #X "_e" #E,                                           \
         PM_GUARD_FN(pm_guard_mrstep_##kind##_##t##_p##P##_x##X##_e##E),                                    \
         chunk_vectors<T, P>() * step_range_ops(P, (X) != 0, (E) != 0),                                     \
-        PM_RANGE_TAIL_##kind ? -1 : scalar_budget(0)},
+        PM_RANGE_TAIL_##kind ? tail_modes_budget<T, P>(step_range_ops(P, (X) != 0, (E) != 0))              \
+                             : scalar_budget(0)},
 #define PM_PRFREE_ENTRY(kind, t, T, P, K)                                                                  \
   Entry{"pm_guard_prfree_" #kind "_" #t "_p" #P "_k" #K,                                                   \
         PM_GUARD_FN(pm_guard_prfree_##kind##_##t##_p##P##_k##K),                                           \
-        chunk_vectors<T, P>() * port_range_ops(K, false), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(K)},
+        chunk_vectors<T, P>() * port_range_ops(K, false),                                                  \
+        PM_RANGE_TAIL_##kind ? tail_sums_budget<T, P>(K) : scalar_budget(K)},
 #define PM_PRAPPLY_ENTRY(kind, t, T, P, K)                                                                 \
   Entry{"pm_guard_prapply_" #kind "_" #t "_p" #P "_k" #K,                                                  \
         PM_GUARD_FN(pm_guard_prapply_##kind##_##t##_p##P##_k##K),                                          \
-        chunk_vectors<T, P>() * port_range_ops(K, false), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(K)},
+        chunk_vectors<T, P>() * port_range_ops(K, false),                                                  \
+        PM_RANGE_TAIL_##kind ? tail_sums_budget<T, P>(K) : scalar_budget(K)},
 #define PM_PRSTEP_ENTRY(kind, t, T, P, K)                                                                  \
   Entry{"pm_guard_prstep_" #kind "_" #t "_p" #P "_k" #K,                                                   \
         PM_GUARD_FN(pm_guard_prstep_##kind##_##t##_p##P##_k##K),                                           \
@@ -593,12 +637,13 @@ int main() {
   // and x86-64 with FMA) and reports a difference elsewhere as a note (x86-64 at the SSE2 floor under
   // CI's clang 18 and 20 and AppleClang: an instruction or two). The padded kernels hold only explicit
   // vectors, and their counts may differ where the compiler unrolls or schedules the two forms apart
-  // (clang -O3: two vector adds in the two-port double step); their minima above guard them. So do
-  // the range form's port-range units (prfree, prapply), which have no twin: their per-mode work is
-  // their explicit vectors, and their tail and trees are a few scalar operations whose vector and
-  // scalar mix the compilers vary between the two forms, by an instruction or two (on 2026-12-20,
-  // GCC 16 vectorized part of one contiguous float tail only; Apple clang 21, with the tail's base
-  // pointers moved before its loop, widened two of four float sums together in one form only).
+  // (clang -O3: two vector adds in the two-port double step); their minima and scalar budgets above
+  // guard them. So do the range form's port-range units' (prfree, prapply, with the tail
+  // tail_sums_budget), which have no twin: their per-mode work is their explicit vectors, and their
+  // tail and trees are a few scalar operations whose vector and scalar mix the compilers vary
+  // between the two forms, by an instruction or two (on 2026-12-20, GCC 16 vectorized part of one
+  // contiguous float tail only; Apple clang 21, with the tail's base pointers moved before its loop,
+  // widened two of four float sums together in one form only).
   constexpr const char* kBlocked = "_blkbank_";
   constexpr const char* kPortRange = "pm_guard_pr";
   for (const Entry& e : kEntries) {
