@@ -1,8 +1,10 @@
 // The SIMD guard (ADR-0003 6.2: "a benchmark or an instruction-count check guards every one"):
 // every string kernel the audio path runs, on contiguous columns and on StringLayout's blocks
-// (ADR-0003 6.3), the dot blocks of ModalBank's generic path (a board's flow sums, one to eight
-// ports: kernels::dot_block), and the A6 idle commit's passes (pm/junctions/substep_idle.hpp:
-// fused_idle, lifted_idle), compiled as the build compiles the core (the same flags, one
+// (ADR-0003 6.3), the same kernels' range form (mode_kernels.hpp, "The range form": mode-range and
+// port-range units, for a string whose step several threads share), the dot blocks of ModalBank's
+// generic path (a board's flow sums, one to eight ports: kernels::dot_block), and the A6 idle
+// commit's passes (pm/junctions/substep_idle.hpp: fused_idle, lifted_idle; A6 is the step that
+// built the sub-stepped keys), compiled as the build compiles the core (the same flags, one
 // instruction-set level), out of line under a fixed name, so that check_simd_guard.py can count its
 // instructions in this executable's object code. Run, the executable prints one line per kernel:
 // its symbol, the least number of vector floating-point instructions its main loops hold (one
@@ -11,13 +13,17 @@
 // without the scalar tail, the most scalar floating-point instructions it may hold (the final
 // reduction trees and widenings). A kernel the compiler turned scalar holds no vector instruction
 // and about L times its vector count in scalar ones, and fails both. Then one line per kernel with
-// the scalar tail on blocks naming its contiguous twin, whose counts it must equal.
+// the scalar tail on blocks naming its contiguous twin, whose counts it must equal (the range form's
+// port-range units excepted: main() says why).
 //
 // The minima count the operations the source asks for per vector, where no exact transformation
 // can remove one: the free increment's two multiply-adds and its product (from the negated
 // columns: no negation), the effort sums (P multiply-adds and the multiply-add by y0 each), the
 // state update's sum and multiply-add, the velocity's sum, and one multiply-add per port and
-// partial sum; a dot block, one multiply-add per port and vector of its four lanes. An unfused build
+// partial sum; a dot block, one multiply-add per port and vector of its four lanes. The range form
+// splits these between its units: a mode-range unit holds its pass's per-mode operations and no
+// sum, a port-range unit one multiply-add per port of its range and partial sum, and the fused
+// apply's port-range unit the next free increment's three operations as well. An unfused build
 // (no fast FMA) has more, never fewer.
 
 #include <cstddef>
@@ -42,6 +48,17 @@ constexpr int apply_ops(int P, bool has_e) { return 3 + P + (has_e ? P + 1 : 0);
 constexpr int step_ops(int P, bool has_x, bool has_e) {
   return 9 + 2 * P + (has_x ? P + 1 : 0) + (has_e ? P + 1 : 0);
 }
+// The range form, per vector: a mode-range unit's per-mode work (free: the increment's 3, and P + 1
+// for the known efforts; two-pass apply: the step's 3, and P + 1 for the solved efforts; fused
+// apply: the increment's and the step's 6, and P + 1 per effort kind), and a port-range unit's
+// multiply-add per port of its range (K of them; the fused apply's two per port and the next free
+// increment's 3).
+constexpr int free_range_ops(int P, bool has_e) { return 3 + (has_e ? P + 1 : 0); }
+constexpr int apply_range_ops(int P, bool has_e) { return 3 + (has_e ? P + 1 : 0); }
+constexpr int step_range_ops(int P, bool has_x, bool has_e) {
+  return 6 + (has_x ? P + 1 : 0) + (has_e ? P + 1 : 0);
+}
+constexpr int port_range_ops(int K, bool fused) { return fused ? 3 + 2 * K : K; }
 
 struct Entry {
   const char* symbol;
@@ -271,6 +288,100 @@ constexpr int lifted_ops(bool is_float, int P, bool audit) {
 #define PM_GUARD_DOT_TYPE(t, T)                                                                  \
   PM_GUARD_DOT(t, T, 1) PM_GUARD_DOT(t, T, 2) PM_GUARD_DOT(t, T, 3) PM_GUARD_DOT(t, T, 4)        \
   PM_GUARD_DOT(t, T, 5) PM_GUARD_DOT(t, T, 6) PM_GUARD_DOT(t, T, 7) PM_GUARD_DOT(t, T, 8)
+// The range form, through its public entry points (their default width, the backend's), in the
+// three forms its callers run: a StringLayout segment's padded blocks (blkpad: the stride known, no
+// tail), a bank's own modes on contiguous columns (bank) and on a layout string's blocks (blkbank:
+// the stride at run time), the last two with the scalar tail. A port-range unit's symbol takes K
+// ports, a0 to a0 + K: the entry point's run-time count folds to K, so the symbol holds the one
+// instantiation the count picks. Mode-range units: mrfree, mrapply, mrstep (E: the effort term; X:
+// the known efforts'); port-range units: prfree, prapply, prstep.
+#define PM_RANGE_ADDR_blkpad(P) Fixed<P>{}
+#define PM_RANGE_ADDR_bank(P) kernels::Contig{}
+#define PM_RANGE_ADDR_blkbank(P) AnyStride{s}
+#define PM_RANGE_XARGS_blkpad
+#define PM_RANGE_XARGS_bank
+#define PM_RANGE_XARGS_blkbank , PM_GUARD_ARGS_STRIDE
+#define PM_RANGE_TAIL_blkpad false
+#define PM_RANGE_TAIL_bank true
+#define PM_RANGE_TAIL_blkbank true
+#define PM_GUARD_ARGS_MRFREE(T)                                                                              \
+  std::size_t m0, std::size_t m1, T *dv, const T *q, const T *v, const T *ndk, const T *ncq, const T *y0,    \
+      const T *const *w, const T *e, T h
+#define PM_GUARD_ARGS_MRAPPLY(T)                                                                             \
+  std::size_t m0, std::size_t m1, T *q, T *v, const T *dv, const T *y0, const T *const *w, const T *e, T h
+#define PM_GUARD_ARGS_MRSTEP(T)                                                                              \
+  std::size_t m0, std::size_t m1, T *q, T *v, const T *ndk, const T *ncq, const T *y0, const T *const *w,    \
+      const T *x, const T *e, T h
+#define PM_GUARD_ARGS_PRSUM(T) std::size_t n, int a0, const T *x, const T *const *w, double *out
+#define PM_GUARD_ARGS_PRSTEP(T)                                                                              \
+  std::size_t n, int a0, const T *q, const T *v, const T *ndk, const T *ncq, const T *const *w, T h,         \
+      double *oe, double *on
+#define PM_GUARD_MRFREE(kind, t, T, P, E)                                                                    \
+  extern "C" PM_NOINLINE void pm_guard_mrfree_##kind##_##t##_p##P##_e##E(PM_GUARD_ARGS_MRFREE(T)             \
+                                                                         PM_RANGE_XARGS_##kind) {            \
+    kernels::free_mode_range<T, P, (E) != 0, PM_RANGE_TAIL_##kind>(m0, m1, dv, q, v, ndk, ncq, y0, w, e, h,  \
+                                                                   PM_RANGE_ADDR_##kind(P));                 \
+  }
+#define PM_GUARD_MRAPPLY(kind, t, T, P, E)                                                                   \
+  extern "C" PM_NOINLINE void pm_guard_mrapply_##kind##_##t##_p##P##_e##E(PM_GUARD_ARGS_MRAPPLY(T)           \
+                                                                          PM_RANGE_XARGS_##kind) {           \
+    kernels::apply_mode_range<T, P, (E) != 0, PM_RANGE_TAIL_##kind>(m0, m1, q, v, dv, y0, w, e, h,           \
+                                                                    PM_RANGE_ADDR_##kind(P));                \
+  }
+#define PM_GUARD_MRSTEP(kind, t, T, P, X, E)                                                                 \
+  extern "C" PM_NOINLINE void pm_guard_mrstep_##kind##_##t##_p##P##_x##X##_e##E(                             \
+      PM_GUARD_ARGS_MRSTEP(T) PM_RANGE_XARGS_##kind) {                                                       \
+    kernels::step_mode_range<T, P, (X) != 0, (E) != 0, PM_RANGE_TAIL_##kind>(                                \
+        m0, m1, q, v, ndk, ncq, y0, w, x, e, h, PM_RANGE_ADDR_##kind(P));                                    \
+  }
+#define PM_GUARD_PRFREE(kind, t, T, P, K)                                                                    \
+  extern "C" PM_NOINLINE void pm_guard_prfree_##kind##_##t##_p##P##_k##K(PM_GUARD_ARGS_PRSUM(T)              \
+                                                                         PM_RANGE_XARGS_##kind) {            \
+    kernels::free_port_range<T, P, PM_RANGE_TAIL_##kind>(n, a0, a0 + (K), x, w, out,                         \
+                                                         PM_RANGE_ADDR_##kind(P));                           \
+  }
+#define PM_GUARD_PRAPPLY(kind, t, T, P, K)                                                                   \
+  extern "C" PM_NOINLINE void pm_guard_prapply_##kind##_##t##_p##P##_k##K(PM_GUARD_ARGS_PRSUM(T)             \
+                                                                          PM_RANGE_XARGS_##kind) {           \
+    kernels::apply_port_range<T, P, PM_RANGE_TAIL_##kind>(n, a0, a0 + (K), x, w, out,                        \
+                                                          PM_RANGE_ADDR_##kind(P));                          \
+  }
+#define PM_GUARD_PRSTEP(kind, t, T, P, K)                                                                    \
+  extern "C" PM_NOINLINE void pm_guard_prstep_##kind##_##t##_p##P##_k##K(PM_GUARD_ARGS_PRSTEP(T)             \
+                                                                         PM_RANGE_XARGS_##kind) {            \
+    kernels::step_port_range<T, P, PM_RANGE_TAIL_##kind>(n, a0, a0 + (K), q, v, ndk, ncq, w, h, oe, on,      \
+                                                         PM_RANGE_ADDR_##kind(P));                           \
+  }
+// The free and two-pass apply forms (F: PM_GUARD_MRFREE or PM_GUARD_MRAPPLY) at P = 1 to 4 and E = 0,
+// 1; the port-range forms (F: PM_GUARD_PRFREE or PM_GUARD_PRAPPLY) at every K of P = 1 to 4.
+#define PM_GUARD_MR_PE(F, kind, t, T)                                                                        \
+  F(kind, t, T, 1, 0) F(kind, t, T, 1, 1) F(kind, t, T, 2, 0) F(kind, t, T, 2, 1) F(kind, t, T, 3, 0)        \
+  F(kind, t, T, 3, 1) F(kind, t, T, 4, 0) F(kind, t, T, 4, 1)
+#define PM_GUARD_PR_PK(F, kind, t, T)                                                                        \
+  F(kind, t, T, 1, 1) F(kind, t, T, 2, 1) F(kind, t, T, 2, 2) F(kind, t, T, 3, 1) F(kind, t, T, 3, 2)        \
+  F(kind, t, T, 3, 3) F(kind, t, T, 4, 1) F(kind, t, T, 4, 2) F(kind, t, T, 4, 3) F(kind, t, T, 4, 4)
+// What each caller runs: a padded segment, the free pass at every port count, the fused apply at one
+// to three ports and the two-pass apply at four; a bank's own modes (both addressings), the free
+// pass and the two-pass apply at every port count.
+#define PM_GUARD_RANGE_TYPE(t, T)                                                                            \
+  PM_GUARD_MR_PE(PM_GUARD_MRFREE, blkpad, t, T)                                                              \
+  PM_GUARD_MRAPPLY(blkpad, t, T, 4, 0) PM_GUARD_MRAPPLY(blkpad, t, T, 4, 1)                                  \
+  PM_GUARD_MRSTEP(blkpad, t, T, 1, 0, 0) PM_GUARD_MRSTEP(blkpad, t, T, 1, 0, 1)                              \
+  PM_GUARD_MRSTEP(blkpad, t, T, 1, 1, 0) PM_GUARD_MRSTEP(blkpad, t, T, 1, 1, 1)                              \
+  PM_GUARD_MRSTEP(blkpad, t, T, 2, 0, 0) PM_GUARD_MRSTEP(blkpad, t, T, 2, 0, 1)                              \
+  PM_GUARD_MRSTEP(blkpad, t, T, 2, 1, 0) PM_GUARD_MRSTEP(blkpad, t, T, 2, 1, 1)                              \
+  PM_GUARD_MRSTEP(blkpad, t, T, 3, 0, 0) PM_GUARD_MRSTEP(blkpad, t, T, 3, 0, 1)                              \
+  PM_GUARD_MRSTEP(blkpad, t, T, 3, 1, 0) PM_GUARD_MRSTEP(blkpad, t, T, 3, 1, 1)                              \
+  PM_GUARD_PR_PK(PM_GUARD_PRFREE, blkpad, t, T)                                                              \
+  PM_GUARD_PRAPPLY(blkpad, t, T, 4, 1) PM_GUARD_PRAPPLY(blkpad, t, T, 4, 2)                                  \
+  PM_GUARD_PRAPPLY(blkpad, t, T, 4, 3) PM_GUARD_PRAPPLY(blkpad, t, T, 4, 4)                                  \
+  PM_GUARD_PRSTEP(blkpad, t, T, 1, 1) PM_GUARD_PRSTEP(blkpad, t, T, 2, 1)                                    \
+  PM_GUARD_PRSTEP(blkpad, t, T, 2, 2) PM_GUARD_PRSTEP(blkpad, t, T, 3, 1)                                    \
+  PM_GUARD_PRSTEP(blkpad, t, T, 3, 2) PM_GUARD_PRSTEP(blkpad, t, T, 3, 3)                                    \
+  PM_GUARD_MR_PE(PM_GUARD_MRFREE, bank, t, T) PM_GUARD_MR_PE(PM_GUARD_MRAPPLY, bank, t, T)                   \
+  PM_GUARD_PR_PK(PM_GUARD_PRFREE, bank, t, T) PM_GUARD_PR_PK(PM_GUARD_PRAPPLY, bank, t, T)                   \
+  PM_GUARD_MR_PE(PM_GUARD_MRFREE, blkbank, t, T) PM_GUARD_MR_PE(PM_GUARD_MRAPPLY, blkbank, t, T)             \
+  PM_GUARD_PR_PK(PM_GUARD_PRFREE, blkbank, t, T) PM_GUARD_PR_PK(PM_GUARD_PRAPPLY, blkbank, t, T)
 // clang-format on
 
 PM_GUARD_TYPE(d, double)
@@ -279,6 +390,8 @@ PM_GUARD_DOT_TYPE(d, double)
 PM_GUARD_DOT_TYPE(f, float)
 PM_GUARD_IDLE_TYPE(d, double)
 PM_GUARD_IDLE_TYPE(f, float)
+PM_GUARD_RANGE_TYPE(d, double)
+PM_GUARD_RANGE_TYPE(f, float)
 
 namespace {
 
@@ -388,9 +501,67 @@ namespace {
       PM_LIFTED_ENTRY(t, T, 1, 1), PM_LIFTED_ENTRY(t, T, 2, 1), PM_LIFTED_ENTRY(t, T, 3, 1),    \
       PM_LIFTED_ENTRY(t, T, 4, 1)
 
-const Entry kEntries[] = {PM_ENTRIES(d, double),      PM_ENTRIES(f, float),      PM_BLK_ENTRIES(d, double),
-                          PM_BLK_ENTRIES(f, float),   PM_DOT_ENTRIES(d, double), PM_DOT_ENTRIES(f, float),
-                          PM_IDLE_ENTRIES(d, double), PM_IDLE_ENTRIES(f, float)};
+// The range form's units: a mode-range unit's per-mode minimum per vector, with no scalar budget to
+// speak of where it has no tail (it forms no sum: scalar_budget(0) is the slack); a port-range
+// unit's K ports' multiply-adds (the fused apply's increment too), with its K sums' trees (2 K for
+// the fused apply's) where it has no tail. Each entry macro ends in its comma, so that the lists
+// above (PM_GUARD_MR_PE, PM_GUARD_PR_PK) serve the entries as they serve the functions.
+// clang-format off
+#define PM_MRFREE_ENTRY(kind, t, T, P, E)                                                                  \
+  Entry{"pm_guard_mrfree_" #kind "_" #t "_p" #P "_e" #E,                                                   \
+        PM_GUARD_FN(pm_guard_mrfree_##kind##_##t##_p##P##_e##E),                                           \
+        chunk_vectors<T, P>() * free_range_ops(P, (E) != 0), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(0)},
+#define PM_MRAPPLY_ENTRY(kind, t, T, P, E)                                                                 \
+  Entry{"pm_guard_mrapply_" #kind "_" #t "_p" #P "_e" #E,                                                  \
+        PM_GUARD_FN(pm_guard_mrapply_##kind##_##t##_p##P##_e##E),                                          \
+        chunk_vectors<T, P>() * apply_range_ops(P, (E) != 0), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(0)},
+#define PM_MRSTEP_ENTRY(kind, t, T, P, X, E)                                                               \
+  Entry{"pm_guard_mrstep_" #kind "_" #t "_p" #P "_x" #X "_e" #E,                                           \
+        PM_GUARD_FN(pm_guard_mrstep_##kind##_##t##_p##P##_x##X##_e##E),                                    \
+        chunk_vectors<T, P>() * step_range_ops(P, (X) != 0, (E) != 0),                                     \
+        PM_RANGE_TAIL_##kind ? -1 : scalar_budget(0)},
+#define PM_PRFREE_ENTRY(kind, t, T, P, K)                                                                  \
+  Entry{"pm_guard_prfree_" #kind "_" #t "_p" #P "_k" #K,                                                   \
+        PM_GUARD_FN(pm_guard_prfree_##kind##_##t##_p##P##_k##K),                                           \
+        chunk_vectors<T, P>() * port_range_ops(K, false), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(K)},
+#define PM_PRAPPLY_ENTRY(kind, t, T, P, K)                                                                 \
+  Entry{"pm_guard_prapply_" #kind "_" #t "_p" #P "_k" #K,                                                  \
+        PM_GUARD_FN(pm_guard_prapply_##kind##_##t##_p##P##_k##K),                                          \
+        chunk_vectors<T, P>() * port_range_ops(K, false), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(K)},
+#define PM_PRSTEP_ENTRY(kind, t, T, P, K)                                                                  \
+  Entry{"pm_guard_prstep_" #kind "_" #t "_p" #P "_k" #K,                                                   \
+        PM_GUARD_FN(pm_guard_prstep_##kind##_##t##_p##P##_k##K),                                           \
+        chunk_vectors<T, P>() * port_range_ops(K, true), PM_RANGE_TAIL_##kind ? -1 : scalar_budget(2 * (K))},
+#define PM_RANGE_ENTRIES(t, T)                                                                             \
+  PM_GUARD_MR_PE(PM_MRFREE_ENTRY, blkpad, t, T)                                                            \
+  PM_MRAPPLY_ENTRY(blkpad, t, T, 4, 0) PM_MRAPPLY_ENTRY(blkpad, t, T, 4, 1)                                \
+  PM_MRSTEP_ENTRY(blkpad, t, T, 1, 0, 0) PM_MRSTEP_ENTRY(blkpad, t, T, 1, 0, 1)                            \
+  PM_MRSTEP_ENTRY(blkpad, t, T, 1, 1, 0) PM_MRSTEP_ENTRY(blkpad, t, T, 1, 1, 1)                            \
+  PM_MRSTEP_ENTRY(blkpad, t, T, 2, 0, 0) PM_MRSTEP_ENTRY(blkpad, t, T, 2, 0, 1)                            \
+  PM_MRSTEP_ENTRY(blkpad, t, T, 2, 1, 0) PM_MRSTEP_ENTRY(blkpad, t, T, 2, 1, 1)                            \
+  PM_MRSTEP_ENTRY(blkpad, t, T, 3, 0, 0) PM_MRSTEP_ENTRY(blkpad, t, T, 3, 0, 1)                            \
+  PM_MRSTEP_ENTRY(blkpad, t, T, 3, 1, 0) PM_MRSTEP_ENTRY(blkpad, t, T, 3, 1, 1)                            \
+  PM_GUARD_PR_PK(PM_PRFREE_ENTRY, blkpad, t, T)                                                            \
+  PM_PRAPPLY_ENTRY(blkpad, t, T, 4, 1) PM_PRAPPLY_ENTRY(blkpad, t, T, 4, 2)                                \
+  PM_PRAPPLY_ENTRY(blkpad, t, T, 4, 3) PM_PRAPPLY_ENTRY(blkpad, t, T, 4, 4)                                \
+  PM_PRSTEP_ENTRY(blkpad, t, T, 1, 1) PM_PRSTEP_ENTRY(blkpad, t, T, 2, 1)                                  \
+  PM_PRSTEP_ENTRY(blkpad, t, T, 2, 2) PM_PRSTEP_ENTRY(blkpad, t, T, 3, 1)                                  \
+  PM_PRSTEP_ENTRY(blkpad, t, T, 3, 2) PM_PRSTEP_ENTRY(blkpad, t, T, 3, 3)                                  \
+  PM_GUARD_MR_PE(PM_MRFREE_ENTRY, bank, t, T) PM_GUARD_MR_PE(PM_MRAPPLY_ENTRY, bank, t, T)                 \
+  PM_GUARD_PR_PK(PM_PRFREE_ENTRY, bank, t, T) PM_GUARD_PR_PK(PM_PRAPPLY_ENTRY, bank, t, T)                 \
+  PM_GUARD_MR_PE(PM_MRFREE_ENTRY, blkbank, t, T) PM_GUARD_MR_PE(PM_MRAPPLY_ENTRY, blkbank, t, T)           \
+  PM_GUARD_PR_PK(PM_PRFREE_ENTRY, blkbank, t, T) PM_GUARD_PR_PK(PM_PRAPPLY_ENTRY, blkbank, t, T)
+// clang-format on
+
+const Entry kEntries[] = {PM_ENTRIES(d, double),
+                          PM_ENTRIES(f, float),
+                          PM_BLK_ENTRIES(d, double),
+                          PM_BLK_ENTRIES(f, float),
+                          PM_DOT_ENTRIES(d, double),
+                          PM_DOT_ENTRIES(f, float),
+                          PM_IDLE_ENTRIES(d, double),
+                          PM_IDLE_ENTRIES(f, float),
+                          PM_RANGE_ENTRIES(d, double) PM_RANGE_ENTRIES(f, float)};
 
 const char* arch() {
 #if defined(__aarch64__)
@@ -413,7 +584,8 @@ int main() {
                 static_cast<unsigned long long>(e.address));
   }
   // Each kernel with the scalar tail on blocks and its contiguous twin hold the same
-  // floating-point instructions: the same explicit vectors, and a tail (fewer than a chunk's modes,
+  // floating-point instructions (the range form's mode-range units too: mrfree and mrapply in
+  // blkbank against bank): the same explicit vectors, and a tail (fewer than a chunk's modes,
   // in the bank's last block: a block is a kernel chunk; on moved base pointers) the compiler
   // vectorized alike (mode_kernels.hpp, "Addressing"; since the negated columns no sign depends on
   // which tail modes run in vectors, "Signs", so this guards the blocked tail's speed).
@@ -421,10 +593,17 @@ int main() {
   // and x86-64 with FMA) and reports a difference elsewhere as a note (x86-64 at the SSE2 floor under
   // CI's clang 18 and 20 and AppleClang: an instruction or two). The padded kernels hold only explicit
   // vectors, and their counts may differ where the compiler unrolls or schedules the two forms apart
-  // (clang -O3: two vector adds in the two-port double step); their minima above guard them.
+  // (clang -O3: two vector adds in the two-port double step); their minima above guard them. So do
+  // the range form's port-range units (prfree, prapply), which have no twin: their per-mode work is
+  // their explicit vectors, and their tail and trees are a few scalar operations whose vector and
+  // scalar mix the compilers vary between the two forms, by an instruction or two (on 2026-12-20,
+  // GCC 16 vectorized part of one contiguous float tail only; Apple clang 21, with the tail's base
+  // pointers moved before its loop, widened two of four float sums together in one form only).
   constexpr const char* kBlocked = "_blkbank_";
+  constexpr const char* kPortRange = "pm_guard_pr";
   for (const Entry& e : kEntries) {
     std::string twin = e.symbol;
+    if (twin.starts_with(kPortRange)) continue;
     if (const std::size_t at = twin.find(kBlocked); at != std::string::npos) {
       twin.replace(at, std::strlen(kBlocked), "_bank_");
       std::printf("twin %s %s\n", e.symbol, twin.c_str());

@@ -5,7 +5,9 @@
 //            audited copy apply_modes_audited) and, for one to three, both fused in one pass
 //            (step_modes); for more ports the flow sums (dot_block). ModalBank runs them on its own
 //            modes, StringLayout's run kernels on many strings' modes at once: one set of loops, so
-//            both compute the same values.
+//            both compute the same values. And the range form of the one- to four-port passes, for
+//            a string whose step several threads share: mode-range units (the per-mode work over a
+//            range of slots) and port-range units (some ports' flow sums over every slot).
 // INVARIANT: every sum has one order, written in the source: a flow sum in chunks of L modes, lane l
 //            taking the modes l, l + L, l + 2L, ... in order, one multiply-add each, the lanes
 //            combined by a fixed pairwise tree; the dissipation one chain in mode order; so, in a
@@ -13,8 +15,10 @@
 //            bits (a NaN compared as a NaN); the free increment negates no result, so the sign of
 //            an exact zero is the source's in every build (-0 for a mode at rest; +0 for zero terms
 //            of opposite signs, or an exact cancellation); inert padding changes no value of a sum
-//            (with finite efforts), at most a zero's sign; the kernels never allocate, lock or call
-//            the system (PM_NONBLOCKING).
+//            (with finite efforts), at most a zero's sign; the range form's units, in any partition
+//            of the slots into whole-chunk ranges and of the ports into ranges, give the whole
+//            kernel's every state, dv and sum bit for bit, signed zeros included (a NaN as a NaN);
+//            the kernels never allocate, lock or call the system (PM_NONBLOCKING).
 // ENFORCED:  test: test_simd.cpp's "the layer's kernels equal the scalar kernels they replaced in
 //            value, and with the negated columns bit for bit" (every kernel, port count, effort
 //            combination and tail against frozen copies, and at width 1), "the kernels on blocked
@@ -23,16 +27,23 @@
 //            increment follows its terms on every backend", "the board's dot blocks equal the
 //            four-port blocks they replaced, bit for bit", "the reduction tree has one fixed order on
 //            every backend" and "the SIMD backend is the build's instruction-set level" (kWidthFor,
-//            step_pass_vectors), on x86-64 also built at AVX2 as test_simd_avx2;
+//            step_pass_vectors), on x86-64 also built at AVX2 as test_simd_avx2; the range form:
+//            test_mode_ranges.cpp's "the range form gives the whole kernels' bits in every
+//            partition of a short string", "the range form gives the whole kernels' bits in random
+//            partitions of long strings", "the range kernels equal their width-1 instantiation, bit
+//            for bit" and "a port-range unit sums the padding: constructed lanes of -0 show the
+//            inert slots' +0", on x86-64 also built at AVX2 as test_mode_ranges_avx2;
 //            test_string_layout.cpp (the run kernels against the per-bank path); the simd_guard test
-//            (tests/cpp/simd_guard.cpp, check_simd_guard.py: each kernel's vector instructions
-//            counted in the build's object code); static: the static_asserts on the lane counts, and
-//            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it.
+//            (tests/cpp/simd_guard.cpp, check_simd_guard.py: each kernel's vector instructions,
+//            the range form's included, counted in the build's object code); static: the
+//            static_asserts on the lane and port counts, and PM_NONBLOCKING, by
+//            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0003 2.1, 2.2, 2.5 (Level 0, results bit for bit; the source order of a sum), 6.2
-//            (the SIMD layer), 6.3 (blocks, padding, the negated columns); ADR-0001 2.1, 2.4 (the
-//            update, the port contract); modal_bank.hpp (the model these loops run);
-//            string_layout.hpp (the padded runs); pm/simd/simd.hpp (the vector types, "Bits");
-//            pm/fp.hpp (fmadd).
+//            (the SIMD layer), 6.3 (blocks, padding, the negated columns), 4.4 item 3 (L0: mode-range
+//            items, a completion count, port-range items) and 15.3 item 4 (a sum split by ranges
+//            stays whole on one participant); ADR-0001 2.1, 2.4 (the update, the port contract);
+//            modal_bank.hpp (the model these loops run); string_layout.hpp (the padded runs);
+//            pm/simd/simd.hpp (the vector types, "Bits"); pm/fp.hpp (fmadd).
 //
 // A modal bank advances its modes one sample in two phases (modal_bank.hpp, "One step, phase by
 // phase"). The free pass computes each mode's increment with no solved effort, and the port flows
@@ -65,6 +76,8 @@
 //   4 apply   apply_modes_audited<T, P, HasE>   ModalBank::apply<true>; StringLayout::apply_run<P, true>
 //   4 apply   step_modes<T, P, HasX, HasE>      StringLayout::apply_run (one to three ports)
 //   2 and 4   dot_block<T, B>                   ModalBank's generic path (more than four ports)
+//   2 and 4   the range form ("The range form") no caller in the core yet: the parallel step's
+//                                               split strings, built next on these entry points
 //
 // Lanes: the one order of every flow sum. A kernel walks the modes in chunks of L, L =
 // lanes_for<P>(): 8 for one or two ports, 4 for three or four (register pressure). Mode i + l of a
@@ -180,10 +193,65 @@
 // The kernels are free functions with restrict-qualified (PM_RESTRICT) parameters: the stores to dv,
 // q and v must not alias the coefficient columns the loads read.
 //
+// The range form: one string's pass shared by several threads. The parallel step (ADR-0003 5.2) may
+// split a one- to four-port string's pass among participants, as ADR-0003 4.4 item 3 splits the
+// board (its L0). A pass does two things: per mode, the update (dv, or q and v), and per port, a
+// flow sum. The update can be cut anywhere, since each mode's values are its own; a sum cannot,
+// since each lane is one chain over every mode in order, and a chain cut in pieces and rejoined is
+// re-associated, which changes bits (ADR-0003 15.3 item 4: such a sum stays whole on one
+// participant). So the range form splits each pass into two kinds of unit, run in two phases with a
+// completion count between them:
+//
+//   pass               mode-range unit (writes)        port-range unit (sums, from the stored)
+//   free               free_mode_range (dv)            free_port_range: w dv
+//   apply, two-pass    apply_mode_range (q, v; reads   apply_port_range: w v+
+//                      the free pass's dv)
+//   apply, fused       step_mode_range (q, v)          step_port_range: w v+, and w dv' with
+//                                                      dv' = increment(q+, v+)
+//
+// A mode-range unit does its kernel's per-mode work over the slots [m0, m1), and no sum. A port-range
+// unit forms the sums of the ports [a0, a1), each port whole, over every slot. Each mode-range unit
+// may run on another participant, in any order: their ranges are disjoint, and no value depends on
+// another mode's.
+//
+// Why every unit gives the whole kernel's bits. Per mode, a mode-range unit evaluates the whole
+// kernel's expressions with the same functions (detail::increment; detail::port_sum over all P ports
+// from +0 in port order, zero efforts included; the layer's fmadd) on the same values, so every
+// value it stores has the whole kernel's bits wherever the range's bounds fall. A port-range unit
+// then forms each port's sum as the whole kernel does ("Lanes" above): L partial sums in T from +0,
+// lane l taking the slots l, l + L, l + 2L, ... in order with one multiply-add each, the scalar
+// tail's slot chunk_end + l on lane l, the lanes combined by the fixed tree in T and widened to
+// double once. Its addends are the values the whole kernel added: dv and v+ as the mode-range units
+// stored them (a store and a load keep every bit), and, for the fused apply, the next free increment
+// dv' recomputed per slot from the stored q+ and v+, the expression step_modes forms in its
+// registers from the same values. step_modes takes a chunk's vectors in passes (step_pass_vectors),
+// each a whole subtree of the lane tree, and joins them by the tree over the passes: that is the
+// tree over the L lanes, so the one tree here gives its bits at every pass count, on every backend.
+//
+// Bounds. A mode range starts at a multiple of L (a block, on blocked columns) and runs whole
+// chunks on the whole kernel's lanes; every range but the last ends at a multiple of L too. The last
+// ends at a padded segment's padded length (no tail) or at a bank's own n (Tail: its last n % L
+// slots in the scalar tail, as the whole kernel's). The port-range sums run over every slot, a
+// padded segment's inert slots included, as the run kernels sum them: an inert slot adds +0 x +0
+// to the end flows and to the free sums with a known effort, which turns a lane of -0 into +0
+// ("Padding"), so a sum that skipped the padding could differ in a zero's sign.
+//
+// What stays with the caller: the variant (HasX and HasE, from whether the double efforts are
+// nonzero, as the whole kernels' callers decide it, the values then cast to T: with zero efforts the
+// variant without the effort term, since fmadd(y0, +0, -0) would turn an increment of -0 into +0);
+// the completion count between the two phases; the precomputed free sums (StringLayout's next_free
+// and its fresh flag); the audited apply, whose dissipation is one chain in mode order and so runs
+// whole (apply_modes_audited); and a non-finite effort on a padded segment, which runs the whole
+// kernel on the segment's own modes ("Padding"). The fused apply's units read and write no dv, as
+// step_modes writes none: after a precomputed free pass dv is stale, and step_mode_range does not
+// take it.
+//
 // Not here: the model and the bank's phases (modal_bank.hpp); a bank's generic path for more than
 // four ports, all but its flow sums (ModalBank: increment_kernel, effort_block_kernel, update_kernel);
 // which strings run padded, and how a layout stores its blocks (string_layout.hpp); the vector types
-// and their bits (pm/simd/simd.hpp); the sub-stepped keys' idle passes (substep_idle.hpp).
+// and their bits (pm/simd/simd.hpp); the sub-stepped keys' idle passes (substep_idle.hpp); which
+// strings are split into units, where the ranges' bounds fall, and the counts between the phases
+// (the parallel step's job plan, ADR-0003 5.2).
 
 #include <cstddef>
 
@@ -737,6 +805,505 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
   for (int a = 0; a < P; ++a) {
     out_end[a] = static_cast<double>(simd::detail::tree<T, NP>(part_end[a]));
     out_next[a] = static_cast<double>(simd::detail::tree<T, NP>(part_next[a]));
+  }
+}
+
+// ===========================================================================================================
+// The range form: one string's pass split into mode-range and port-range units (PM_NONBLOCKING)
+// ===========================================================================================================
+// The overview's "The range form" says what each unit does and why its results are the whole
+// kernel's bits. Each mode-range function is its whole kernel's per-mode loop over [m0, m1) with
+// no sum; each port-range function is its whole kernel's lane sums for the ports [a0, a1) over
+// every slot, reading what the mode-range units stored. Shared preconditions: m0 is a multiple of L
+// = lanes_for<P>(), and so is m1 without Tail; with Tail, m1 may end in a partial chunk (the last
+// range of a bank's own modes, ending at its n). 0 <= a0 < a1 <= P. The columns, h, W and addr are
+// the whole kernels'. A unit writes nothing outside its range: a mode-range unit only the slots
+// [m0, m1) of the columns it updates, a port-range unit only out[a] (and out_next[a]) for a in
+// [a0, a1).
+
+namespace detail {
+
+// -- The port-range sums, K ports at a time -----------------------------------------------------------------
+// One instantiation per count K of ports in the range, so that a range's ports share each load of
+// the summed column and keep their partial sums in registers; the public port-range functions
+// below choose K from a1 - a0 at run time.
+
+/// The flow sums of the K ports [a0, a0 + K) of a P-port string over its N slots: out[a] = sum_n
+/// w_an x_n, each as the whole kernels form a port's sum (the overview's "Lanes"): L partial sums in
+/// T from +0, lane l taking the slots l, l + L, l + 2L, ... in order with one multiply-add
+/// fmadd(w, x, lane) each, a scalar tail (Tail; N % L slots) putting slot chunk_end + l on lane l,
+/// and the lanes combined by the fixed tree in T, widened to double once. x is contiguous (x_n at
+/// x[n]: the free pass's dv) or, with XAddressed, a column addressed by addr (x_n at the slot's
+/// element: the apply's v+), as the weights always are. Writes out[a0 .. a0 + K) only. Real-time
+/// safe; per vector of W slots, at least K vector operations (the simd_guard test's minima).
+template <class T, int P, int K, bool XAddressed, bool Tail, int W, class A>
+PM_ALWAYS_INLINE void port_sums(std::size_t N, int a0, const T* PM_RESTRICT x, const T* const* PM_RESTRICT wp,
+                                double* PM_RESTRICT out, [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+  // 1. The string's chunk (its P ports' L, whatever K is) in J vectors of W lanes, and the range's
+  //    weight columns.
+  constexpr int L = lanes_for<P>();
+  static_assert(P >= 1 && P <= 4 && K >= 1 && K <= P, "one to P ports of a one- to four-port string");
+  static_assert(L % W == 0, "a chunk is a whole number of vectors");
+  constexpr int J = L / W;
+  using V = simd::vec<T, W>;
+  const T* PM_RESTRICT w[K];
+  PM_SIMD_UNROLL
+  for (int b = 0; b < K; ++b) w[b] = wp[a0 + b];
+  // 2. One partial sum per port and lane, from +0, as in the whole kernels.
+  V acc[K][J];
+  PM_SIMD_UNROLL
+  for (int b = 0; b < K; ++b) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) acc[b][j] = V::zero();
+  }
+  // 3. Every whole chunk, the padding's included: vector j of the chunk from slot i holds the slots
+  //    i + j W to i + j W + W - 1 on the whole kernel's lanes; x is loaded once for the K ports. The
+  //    operands are in the whole kernels' order, fmadd(w, x, lane).
+  std::size_t i = 0;
+  for (; i + L <= N; i += L) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) {
+      const std::size_t m = detail::vector_at<L, W>(addr, i, j);
+      const std::size_t xi = XAddressed ? m : i + static_cast<std::size_t>(j * W);
+      const V xk = V::load(x + xi);
+      PM_SIMD_UNROLL
+      for (int b = 0; b < K; ++b) acc[b][j] = simd::fmadd(V::load(w[b] + m), xk, acc[b][j]);
+    }
+  }
+  // 4. The scalar tail (Tail only): the lanes spilled in lane order, then the tail's slot
+  //    chunk_end + l onto lane l on the one-lane reference type, at base pointers moved to the tail's
+  //    block, then each port's tree over its L lanes (the whole kernels' tail).
+  if constexpr (Tail) {
+    if (i < N) {
+      using S = simd::ref<T, 1>;
+      T lanes[K][L];
+      detail::spill(acc, lanes);
+      const std::size_t sh = detail::tail_shift<L>(addr, i);
+      for (int l = 0; i < N; ++i, ++l) {
+        const S xs = S::load(x + (XAddressed ? sh + i : i));
+        for (int b = 0; b < K; ++b) detail::accumulate(lanes[b][l], S::load(w[b] + sh + i), xs);
+      }
+      for (int b = 0; b < K; ++b) out[a0 + b] = static_cast<double>(simd::detail::tree<T, L>(lanes[b]));
+      return;
+    }
+  }
+  // 5. No tail: each port's tree over its J vectors' lanes, in T, widened to double once.
+  PM_SIMD_UNROLL
+  for (int b = 0; b < K; ++b) out[a0 + b] = static_cast<double>(simd::reduce_tree(acc[b]));
+}
+
+/// The fused apply's flow sums of the K ports [a0, a0 + K) of a P-port string (P <= 3) over its N
+/// slots, from the q+ and v+ that the fused apply's mode-range units stored: out_end[a] = sum_n
+/// w_an v+_n, this step's end flows, and out_next[a] = sum_n w_an dv'_n, the next step's free sums,
+/// with dv' = increment(q+, v+) recomputed per slot from the stored values: the expression
+/// step_modes forms in its registers from the same values, so the same bits. Each sum's lanes, order
+/// and tree are port_sums' (step_modes' passes make the same tree: the overview's "The range form").
+/// Writes out_end[a0 .. a0 + K) and out_next[a0 .. a0 + K) only. Real-time safe; per vector of W
+/// slots, at least 3 + 2 K vector operations (the increment, and a multiply-add per sum).
+template <class T, int P, int K, bool Tail, int W, class A>
+PM_ALWAYS_INLINE void step_port_sums(std::size_t N, int a0, const T* PM_RESTRICT q, const T* PM_RESTRICT v,
+                                     const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
+                                     const T* const* PM_RESTRICT wp, T h, double* PM_RESTRICT out_end,
+                                     double* PM_RESTRICT out_next,
+                                     [[maybe_unused]] A addr) noexcept PM_NONBLOCKING {
+  // 1. The chunk's shape, the range's weight columns and h, as in port_sums.
+  constexpr int L = lanes_for<P>();
+  static_assert(P >= 1 && P <= 3 && K >= 1 && K <= P, "one to P ports of a one- to three-port string");
+  static_assert(L % W == 0, "a chunk is a whole number of vectors");
+  constexpr int J = L / W;
+  using V = simd::vec<T, W>;
+  const T* PM_RESTRICT w[K];
+  PM_SIMD_UNROLL
+  for (int b = 0; b < K; ++b) w[b] = wp[a0 + b];
+  const V hv = V::broadcast(h);
+  // 2. The partial sums from +0: acc for the end flows, nxt for the next free sums.
+  V acc[K][J];
+  V nxt[K][J];
+  PM_SIMD_UNROLL
+  for (int b = 0; b < K; ++b) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) acc[b][j] = nxt[b][j] = V::zero();
+  }
+  // 3. Every whole chunk: the stored q+ and v+, this step's end-flow lanes, then the next free
+  //    increment from them and its lanes, in step_modes' order and with its operands.
+  std::size_t i = 0;
+  for (; i + L <= N; i += L) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) {
+      const std::size_t m = detail::vector_at<L, W>(addr, i, j);
+      V wk[K];
+      PM_SIMD_UNROLL
+      for (int b = 0; b < K; ++b) wk[b] = V::load(w[b] + m);
+      const V q1 = V::load(q + m);
+      const V v1 = V::load(v + m);
+      PM_SIMD_UNROLL
+      for (int b = 0; b < K; ++b) acc[b][j] = simd::fmadd(wk[b], v1, acc[b][j]);
+      const V d1 = detail::increment(q1, v1, V::load(ndk + m), V::load(ncq + m), hv);
+      PM_SIMD_UNROLL
+      for (int b = 0; b < K; ++b) nxt[b][j] = simd::fmadd(wk[b], d1, nxt[b][j]);
+    }
+  }
+  // 4. The scalar tail (Tail only), as port_sums' tail, both sums continuing their lanes.
+  if constexpr (Tail) {
+    if (i < N) {
+      using S = simd::ref<T, 1>;
+      T lanes_end[K][L];
+      T lanes_next[K][L];
+      detail::spill(acc, lanes_end);
+      detail::spill(nxt, lanes_next);
+      const S hs = S::broadcast(h);
+      const std::size_t sh = detail::tail_shift<L>(addr, i);
+      for (int l = 0; i < N; ++i, ++l) {
+        S wk[K];
+        for (int b = 0; b < K; ++b) wk[b] = S::load(w[b] + sh + i);
+        const S q1 = S::load(q + sh + i);
+        const S v1 = S::load(v + sh + i);
+        for (int b = 0; b < K; ++b) detail::accumulate(lanes_end[b][l], wk[b], v1);
+        const S d1 = detail::increment(q1, v1, S::load(ndk + sh + i), S::load(ncq + sh + i), hs);
+        for (int b = 0; b < K; ++b) detail::accumulate(lanes_next[b][l], wk[b], d1);
+      }
+      for (int b = 0; b < K; ++b) {
+        out_end[a0 + b] = static_cast<double>(simd::detail::tree<T, L>(lanes_end[b]));
+        out_next[a0 + b] = static_cast<double>(simd::detail::tree<T, L>(lanes_next[b]));
+      }
+      return;
+    }
+  }
+  // 5. No tail: each port's two trees, widened to double once.
+  PM_SIMD_UNROLL
+  for (int b = 0; b < K; ++b) {
+    out_end[a0 + b] = static_cast<double>(simd::reduce_tree(acc[b]));
+    out_next[a0 + b] = static_cast<double>(simd::reduce_tree(nxt[b]));
+  }
+}
+
+}  // namespace detail
+
+// -- Mode-range units: a pass's per-mode work over slots [m0, m1), no sum -----------------------------------
+
+/// The free pass's per-mode work over the slots [m0, m1) of a P-port string (P <= 4; phase 2, per
+/// sample): each slot's free increment, written to dv, with the known efforts' term when HasE:
+/// free_modes' expressions on the same values, so its dv bits. No flow sum: free_port_range sums dv
+/// once every mode range is done. dv is stored for every slot of the range, a padded segment's
+/// inert slots included. ep (P values in T) and wp are read with HasE only; the rest as in
+/// free_modes, and the bounds as the section above says. Real-time safe; per vector of W slots, at
+/// least 3 vector operations, P + 1 more with HasE (the simd_guard test's minima).
+template <class T, int P, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
+PM_ALWAYS_INLINE void free_mode_range(std::size_t m0, std::size_t m1, T* PM_RESTRICT dv,
+                                      const T* PM_RESTRICT q, const T* PM_RESTRICT v,
+                                      const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
+                                      [[maybe_unused]] const T* PM_RESTRICT y0,
+                                      [[maybe_unused]] const T* const* PM_RESTRICT wp,
+                                      [[maybe_unused]] const T* PM_RESTRICT ep, T h,
+                                      [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+  // 1. A chunk's L lanes are J vectors of W lanes; the loop's constants as in free_modes (the weight
+  //    columns and the efforts' broadcasts only with HasE).
+  constexpr int L = lanes_for<P>();
+  static_assert(P >= 1 && P <= 4, "the string kernels take one to four ports");
+  static_assert(L % W == 0, "a chunk is a whole number of vectors");
+  constexpr int J = L / W;
+  using V = simd::vec<T, W>;
+  const T* PM_RESTRICT w[P];
+  V e[P];
+  PM_SIMD_UNROLL
+  for (int a = 0; a < P; ++a) {
+    w[a] = HasE ? wp[a] : nullptr;
+    e[a] = V::broadcast(HasE ? ep[a] : T(0));
+  }
+  const V hv = V::broadcast(h);
+  // 2. The range's whole chunks from m0 (k in the contiguous dv, m in the addressed columns): the
+  //    free increment from the negated columns, then the known efforts' term, port_sum over all P
+  //    ports from +0, as free_modes adds it.
+  std::size_t i = m0;
+  for (; i + L <= m1; i += L) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) {
+      const std::size_t k = i + static_cast<std::size_t>(j * W);
+      const std::size_t m = detail::vector_at<L, W>(addr, i, j);
+      V d = detail::increment(V::load(q + m), V::load(v + m), V::load(ndk + m), V::load(ncq + m), hv);
+      if constexpr (HasE) {
+        V wk[P];
+        PM_SIMD_UNROLL
+        for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
+        d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
+      }
+      simd::store(dv + k, d);
+    }
+  }
+  // 3. The scalar tail (Tail only): the range's last slots, fewer than L, by the same functions on
+  //    the one-lane type, at base pointers moved to their block.
+  if constexpr (Tail) {
+    if (i < m1) {
+      using S = simd::ref<T, 1>;
+      S es[P];
+      for (int a = 0; a < P; ++a) es[a] = S::broadcast(HasE ? ep[a] : T(0));
+      const S hs = S::broadcast(h);
+      const std::size_t sh = detail::tail_shift<L>(addr, i);
+      for (; i < m1; ++i) {
+        S d = detail::increment(S::load(q + sh + i), S::load(v + sh + i), S::load(ndk + sh + i),
+                                S::load(ncq + sh + i), hs);
+        if constexpr (HasE) {
+          S wk[P];
+          for (int a = 0; a < P; ++a) wk[a] = S::load(w[a] + sh + i);
+          d = simd::fmadd(S::load(y0 + sh + i), detail::port_sum(wk, es), d);
+        }
+        simd::store(dv + i, d);
+      }
+    }
+  }
+}
+
+/// The two-pass apply's per-mode work over the slots [m0, m1) of a P-port string (P <= 4; phase 4,
+/// per sample: a four-port layout segment, or a bank's own modes): with HasE the solved efforts'
+/// term y0 sum_a w_a e_a added to the dv this step's free pass stored, then the trapezoidal step,
+/// v+ = v + d and q+ = fmadd(h, v + v+, q), q+ and v+ stored: apply_modes' expressions on the same
+/// values, so its bits. No end-flow sum (apply_port_range sums v+ once every mode range is done) and
+/// no dissipation: an audited apply runs whole (apply_modes_audited), its dissipation one chain in
+/// mode order. Reads dv and does not write it. ep and wp are read with HasE only; the rest as in
+/// apply_modes, the bounds as the section above says. Real-time safe; per vector of W slots, at
+/// least 3 vector operations, P + 1 more with HasE.
+template <class T, int P, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
+PM_ALWAYS_INLINE void apply_mode_range(std::size_t m0, std::size_t m1, T* PM_RESTRICT q, T* PM_RESTRICT v,
+                                       const T* PM_RESTRICT dv, [[maybe_unused]] const T* PM_RESTRICT y0,
+                                       [[maybe_unused]] const T* const* PM_RESTRICT wp,
+                                       [[maybe_unused]] const T* PM_RESTRICT ep, T h,
+                                       [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+  // 1. The chunk's shape and the loop's constants, as in free_mode_range.
+  constexpr int L = lanes_for<P>();
+  static_assert(P >= 1 && P <= 4, "the string kernels take one to four ports");
+  static_assert(L % W == 0, "a chunk is a whole number of vectors");
+  constexpr int J = L / W;
+  using V = simd::vec<T, W>;
+  const T* PM_RESTRICT w[P];
+  V e[P];
+  PM_SIMD_UNROLL
+  for (int a = 0; a < P; ++a) {
+    w[a] = HasE ? wp[a] : nullptr;
+    e[a] = V::broadcast(HasE ? ep[a] : T(0));
+  }
+  const V hv = V::broadcast(h);
+  // 2. The range's whole chunks: the solved efforts' term, then the trapezoidal step, in
+  //    apply_modes' order.
+  std::size_t i = m0;
+  for (; i + L <= m1; i += L) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) {
+      const std::size_t k = i + static_cast<std::size_t>(j * W);
+      const std::size_t m = detail::vector_at<L, W>(addr, i, j);
+      V d = V::load(dv + k);
+      if constexpr (HasE) {
+        V wk[P];
+        PM_SIMD_UNROLL
+        for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
+        d = simd::fmadd(V::load(y0 + m), detail::port_sum(wk, e), d);
+      }
+      const V v0 = V::load(v + m);
+      const V v1 = simd::add(v0, d);
+      simd::store(q + m, simd::fmadd(hv, simd::add(v0, v1), V::load(q + m)));
+      simd::store(v + m, v1);
+    }
+  }
+  // 3. The scalar tail (Tail only), as in free_mode_range.
+  if constexpr (Tail) {
+    if (i < m1) {
+      using S = simd::ref<T, 1>;
+      S es[P];
+      for (int a = 0; a < P; ++a) es[a] = S::broadcast(HasE ? ep[a] : T(0));
+      const S hs = S::broadcast(h);
+      const std::size_t sh = detail::tail_shift<L>(addr, i);
+      for (; i < m1; ++i) {
+        S d = S::load(dv + i);
+        if constexpr (HasE) {
+          S wk[P];
+          for (int a = 0; a < P; ++a) wk[a] = S::load(w[a] + sh + i);
+          d = simd::fmadd(S::load(y0 + sh + i), detail::port_sum(wk, es), d);
+        }
+        const S v0 = S::load(v + sh + i);
+        const S v1 = simd::add(v0, d);
+        simd::store(q + sh + i, simd::fmadd(hs, simd::add(v0, v1), S::load(q + sh + i)));
+        simd::store(v + sh + i, v1);
+      }
+    }
+  }
+}
+
+/// The fused apply's per-mode work over the slots [m0, m1) of a P-port string (P <= 3; phase 4, per
+/// sample: a one- to three-port layout segment): this step's increment recomputed from q and v as
+/// step_modes recomputes it, the known efforts' term with HasX and then the solved efforts' with
+/// HasE, then the trapezoidal step, q+ and v+ stored: step_modes' expressions on the same values, so
+/// its bits. No sum (step_port_range forms the end flows and the next free sums from the stored q+
+/// and v+). Reads and writes no dv, as step_modes writes none: after a precomputed free pass dv is
+/// stale, and this function cannot read it. xp, ep and wp are read with HasX or HasE only; the rest
+/// as in step_modes, the bounds as the section above says. Real-time safe; per vector of W slots, at
+/// least 6 vector operations, P + 1 more for each effort kind.
+template <class T, int P, bool HasX, bool HasE, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
+PM_ALWAYS_INLINE void step_mode_range(std::size_t m0, std::size_t m1, T* PM_RESTRICT q, T* PM_RESTRICT v,
+                                      const T* PM_RESTRICT ndk, const T* PM_RESTRICT ncq,
+                                      [[maybe_unused]] const T* PM_RESTRICT y0,
+                                      [[maybe_unused]] const T* const* PM_RESTRICT wp,
+                                      [[maybe_unused]] const T* PM_RESTRICT xp,
+                                      [[maybe_unused]] const T* PM_RESTRICT ep, T h,
+                                      [[maybe_unused]] A addr = A{}) noexcept PM_NONBLOCKING {
+  // 1. The chunk's shape and the loop's constants, with both effort kinds' broadcasts (+0 where
+  //    absent, and then never read).
+  constexpr int L = lanes_for<P>();
+  static_assert(P >= 1 && P <= 3, "the fused pass serves one to three ports");
+  static_assert(L % W == 0, "a chunk is a whole number of vectors");
+  constexpr int J = L / W;
+  using V = simd::vec<T, W>;
+  const T* PM_RESTRICT w[P];
+  V x[P];
+  V e[P];
+  PM_SIMD_UNROLL
+  for (int a = 0; a < P; ++a) {
+    w[a] = (HasX || HasE) ? wp[a] : nullptr;
+    x[a] = V::broadcast(HasX ? xp[a] : T(0));
+    e[a] = V::broadcast(HasE ? ep[a] : T(0));
+  }
+  const V hv = V::broadcast(h);
+  // 2. The range's whole chunks: the free increment from q and v, the known efforts' term, the
+  //    solved efforts', then the trapezoidal step, in step_modes' order (the fused step reads no
+  //    contiguous column).
+  std::size_t i = m0;
+  for (; i + L <= m1; i += L) {
+    PM_SIMD_UNROLL
+    for (int j = 0; j < J; ++j) {
+      const std::size_t m = detail::vector_at<L, W>(addr, i, j);
+      const V q0 = V::load(q + m);
+      const V v0 = V::load(v + m);
+      V d = detail::increment(q0, v0, V::load(ndk + m), V::load(ncq + m), hv);
+      if constexpr (HasX || HasE) {
+        V wk[P];
+        PM_SIMD_UNROLL
+        for (int a = 0; a < P; ++a) wk[a] = V::load(w[a] + m);
+        const V y = V::load(y0 + m);
+        if constexpr (HasX) d = simd::fmadd(y, detail::port_sum(wk, x), d);
+        if constexpr (HasE) d = simd::fmadd(y, detail::port_sum(wk, e), d);
+      }
+      const V v1 = simd::add(v0, d);
+      simd::store(q + m, simd::fmadd(hv, simd::add(v0, v1), q0));
+      simd::store(v + m, v1);
+    }
+  }
+  // 3. The scalar tail (Tail only), as in free_mode_range.
+  if constexpr (Tail) {
+    if (i < m1) {
+      using S = simd::ref<T, 1>;
+      S xs[P];
+      S es[P];
+      for (int a = 0; a < P; ++a) {
+        xs[a] = S::broadcast(HasX ? xp[a] : T(0));
+        es[a] = S::broadcast(HasE ? ep[a] : T(0));
+      }
+      const S hs = S::broadcast(h);
+      const std::size_t sh = detail::tail_shift<L>(addr, i);
+      for (; i < m1; ++i) {
+        const S q0 = S::load(q + sh + i);
+        const S v0 = S::load(v + sh + i);
+        S d = detail::increment(q0, v0, S::load(ndk + sh + i), S::load(ncq + sh + i), hs);
+        if constexpr (HasX || HasE) {
+          S wk[P];
+          for (int a = 0; a < P; ++a) wk[a] = S::load(w[a] + sh + i);
+          if constexpr (HasX) d = simd::fmadd(S::load(y0 + sh + i), detail::port_sum(wk, xs), d);
+          if constexpr (HasE) d = simd::fmadd(S::load(y0 + sh + i), detail::port_sum(wk, es), d);
+        }
+        const S v1 = simd::add(v0, d);
+        simd::store(q + sh + i, simd::fmadd(hs, simd::add(v0, v1), q0));
+        simd::store(v + sh + i, v1);
+      }
+    }
+  }
+}
+
+// -- Port-range units: some ports' flow sums over every slot, each port whole -------------------------------
+
+/// The free pass's flow sums of the ports [a0, a1) of a P-port string (P <= 4; phase 2, per sample),
+/// each port whole: out[a] = sum_n w_an dv_n over the N slots, for a0 <= a < a1, as free_modes forms
+/// out[a] (the same lanes, order and tree), from the dv that the free pass's mode-range units stored
+/// over every slot of [0, N). N is every slot: a padded segment's padded length (without Tail, a
+/// multiple of L), its inert slots summed as free_modes sums them, or a bank's own n with Tail. dv is
+/// contiguous, the weights addressed by addr. Writes out[a0 .. a1) only (a1 - a0 outside [1, P]:
+/// nothing). Real-time safe; per vector of W slots, at least a1 - a0 vector operations.
+template <class T, int P, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
+PM_ALWAYS_INLINE void free_port_range(std::size_t N, int a0, int a1, const T* PM_RESTRICT dv,
+                                      const T* const* PM_RESTRICT wp, double* PM_RESTRICT out,
+                                      A addr = A{}) noexcept PM_NONBLOCKING {
+  // The count of ports, a run-time value, picks the instantiation that keeps their sums in registers.
+  switch (a1 - a0) {
+    case 1:
+      detail::port_sums<T, P, 1, false, Tail, W>(N, a0, dv, wp, out, addr);
+      break;
+    case 2:
+      if constexpr (P >= 2) detail::port_sums<T, P, 2, false, Tail, W>(N, a0, dv, wp, out, addr);
+      break;
+    case 3:
+      if constexpr (P >= 3) detail::port_sums<T, P, 3, false, Tail, W>(N, a0, dv, wp, out, addr);
+      break;
+    case 4:
+      if constexpr (P >= 4) detail::port_sums<T, P, 4, false, Tail, W>(N, a0, dv, wp, out, addr);
+      break;
+    default:
+      break;
+  }
+}
+
+/// The two-pass apply's end flows of the ports [a0, a1) of a P-port string (P <= 4; phase 4, per
+/// sample), each port whole: out[a] = sum_n w_an v+_n over the N slots, for a0 <= a < a1, as
+/// apply_modes forms out[a], from the v+ that the apply's mode-range units stored. v and the weights
+/// are addressed by addr; N, Tail and the writes as in free_port_range. Real-time safe; per vector
+/// of W slots, at least a1 - a0 vector operations.
+template <class T, int P, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
+PM_ALWAYS_INLINE void apply_port_range(std::size_t N, int a0, int a1, const T* PM_RESTRICT v,
+                                       const T* const* PM_RESTRICT wp, double* PM_RESTRICT out,
+                                       A addr = A{}) noexcept PM_NONBLOCKING {
+  // As in free_port_range, with v addressed as the weights are.
+  switch (a1 - a0) {
+    case 1:
+      detail::port_sums<T, P, 1, true, Tail, W>(N, a0, v, wp, out, addr);
+      break;
+    case 2:
+      if constexpr (P >= 2) detail::port_sums<T, P, 2, true, Tail, W>(N, a0, v, wp, out, addr);
+      break;
+    case 3:
+      if constexpr (P >= 3) detail::port_sums<T, P, 3, true, Tail, W>(N, a0, v, wp, out, addr);
+      break;
+    case 4:
+      if constexpr (P >= 4) detail::port_sums<T, P, 4, true, Tail, W>(N, a0, v, wp, out, addr);
+      break;
+    default:
+      break;
+  }
+}
+
+/// The fused apply's sums of the ports [a0, a1) of a P-port string (P <= 3; phase 4, per sample),
+/// each port whole, from the q+ and v+ that the fused apply's mode-range units stored: out_end[a] =
+/// sum_n w_an v+_n, this step's end flow, and out_next[a] = sum_n w_an dv'_n, the next step's free
+/// sum with dv' = (-c_q) (q+ + h v+) + (-delta) v+ recomputed per slot (detail::step_port_sums), for
+/// a0 <= a < a1: step_modes' out_end[a] and out_next[a], bit for bit, whatever its passes. N is every
+/// slot (a padded segment's padded length, its inert slots summed, or a bank's own n with Tail);
+/// every column addressed by addr. Writes out_end and out_next at [a0, a1) only. Real-time safe; per
+/// vector of W slots, at least 3 + 2 (a1 - a0) vector operations.
+template <class T, int P, bool Tail = true, int W = kWidthFor<T, P>, class A = Contig>
+PM_ALWAYS_INLINE void step_port_range(std::size_t N, int a0, int a1, const T* PM_RESTRICT q,
+                                      const T* PM_RESTRICT v, const T* PM_RESTRICT ndk,
+                                      const T* PM_RESTRICT ncq, const T* const* PM_RESTRICT wp, T h,
+                                      double* PM_RESTRICT out_end, double* PM_RESTRICT out_next,
+                                      A addr = A{}) noexcept PM_NONBLOCKING {
+  // As in free_port_range: the run-time count picks the instantiation.
+  switch (a1 - a0) {
+    case 1:
+      detail::step_port_sums<T, P, 1, Tail, W>(N, a0, q, v, ndk, ncq, wp, h, out_end, out_next, addr);
+      break;
+    case 2:
+      if constexpr (P >= 2)
+        detail::step_port_sums<T, P, 2, Tail, W>(N, a0, q, v, ndk, ncq, wp, h, out_end, out_next, addr);
+      break;
+    case 3:
+      if constexpr (P >= 3)
+        detail::step_port_sums<T, P, 3, Tail, W>(N, a0, q, v, ndk, ncq, wp, h, out_end, out_next, addr);
+      break;
+    default:
+      break;
   }
 }
 

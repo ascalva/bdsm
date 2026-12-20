@@ -1,0 +1,813 @@
+// The string kernels' range form (core/include/pm/resonators/mode_kernels.hpp, "The range form"):
+// one string's pass split into mode-range units (the per-mode work over slots [m0, m1)) and
+// port-range units (the sums of ports [a0, a1) over every slot), so that several threads may share a
+// one- to four-port string's step.
+//
+// The property: every unit's results are the whole kernel's, bit for bit, signed zeros included (a
+// NaN as a NaN), whatever the partition of the slots into whole-chunk ranges and of the ports into
+// ranges. It matters because the parallel step must give the serial step's bits whatever the thread
+// count (Level 0, ADR-0003 2.1); a range form that differed in one bit for one partition would make
+// a render depend on how the plan cut its strings.
+//
+// The method. A few steps by the whole kernels (free_modes, apply_modes, step_modes) are the
+// reference; then the same steps by the range form for each mode partition, its units run back to
+// front (any order must do: the ranges are disjoint), and at every pass every port partition, each
+// unit into rows of sentinels that it must fill at its own ports only. After every pass the range
+// form's store is compared with the whole kernels' element by element (the state, dv, the
+// coefficients, the padding and, on blocks with a gap, the gap), and its sums with theirs. No
+// tolerance: bit for bit. The cases:
+//   - every partition of short strings (up to eight chunks: 128 partitions; 1, 2, 4 and 8 port
+//     partitions for one to four ports), and random partitions of long strings (37 chunks);
+//   - on a layout segment's padded blocks (no tail) and on a bank's own modes, contiguous and
+//     blocked, with the scalar tail; with and without each effort kind; the two-pass kernels for one
+//     to four ports and the fused apply for one to three; IEEE subnormals and flush-to-zero; float
+//     and double; non-finite efforts on a bank's own modes; constructed lanes of -0;
+//   - each range kernel against its width-1 instantiation, the scalar reference (the twins: NEON on
+//     arm64; on x86-64 this file is also built at AVX2 and FMA as test_mode_ranges_avx2, as
+//     test_simd.cpp is; and the scalar backend's build, where the backend's width is 1);
+//   - a port-range unit that skips the padding is caught: on constructed lanes of -0 its sums are -0
+//     where the padded kernels' are +0 (the P3 plan's mutant M23).
+// Its own file, not test_simd.cpp's: the range form's instantiations (every port count, effort
+// kind, addressing and width) doubled test_simd.cpp's compile time; apart, the two compile in
+// parallel. They share kernel_fixtures.hpp.
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/config.hpp"
+#include "pm/fp.hpp"
+#include "pm/resonators/mode_kernels.hpp"
+#include "pm/rt/denormal.hpp"
+#include "pm/simd/simd.hpp"
+
+#include "kernel_fixtures.hpp"
+
+namespace {
+
+namespace simd = pm::simd;
+namespace kernels = pm::kernels;
+
+}  // namespace
+
+namespace {
+
+/// A range [begin, end) of slots or of ports.
+struct Span {
+  std::size_t begin = 0;
+  std::size_t end = 0;
+};
+
+/// The partition of [0, n) into consecutive ranges given by mask. The pieces are [b L, (b + 1) L)
+/// and, when n is not a multiple of L, the last partial piece (the scalar tail); bit b of mask set
+/// cuts between piece b and piece b + 1, so c pieces have 2^(c - 1) partitions. For mode ranges L
+/// is the kernels' chunk, so every range starts on a chunk and only the last may end in the tail;
+/// for port ranges L is 1.
+std::vector<Span> partition(std::size_t n, std::size_t L, std::uint64_t mask) {
+  std::vector<Span> out;
+  const std::size_t pieces = (n + L - 1) / L;
+  std::size_t begin = 0;
+  for (std::size_t b = 0; b < pieces; ++b) {
+    const std::size_t end = std::min(n, (b + 1) * L);
+    if (b + 1 == pieces || ((mask >> b) & 1u) != 0) {
+      out.push_back({begin, end});
+      begin = end;
+    }
+  }
+  return out;
+}
+
+/// Pieces of [0, n) in chunks of L, the last one partial when L does not divide n.
+std::size_t pieces_of(std::size_t n, std::size_t L) { return (n + L - 1) / L; }
+
+/// Every partition of c pieces: the masks 0 to 2^(c - 1) - 1.
+std::vector<std::uint64_t> every_mask(std::size_t c) {
+  std::vector<std::uint64_t> out;
+  for (std::uint64_t m = 0; m < (std::uint64_t{1} << (c - 1)); ++m) out.push_back(m);
+  return out;
+}
+
+/// The whole range (mask 0), one range per piece, and `count` random partitions of c pieces.
+std::vector<std::uint64_t> random_masks(std::size_t c, int count, std::uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  const std::uint64_t all = (std::uint64_t{1} << (c - 1)) - 1;
+  std::vector<std::uint64_t> out = {0, all};
+  for (int i = 0; i < count; ++i) out.push_back(rng() & all);
+  return out;
+}
+
+/// Where a range test's columns are and how its units address them (mode_kernels.hpp,
+/// "Addressing"): a layout segment's padded blocks, the stride known at compile time and no tail
+/// (StringLayout's runs); a bank's own modes on contiguous columns (an arena string); and a layout
+/// string's own bank, in blocks with the stride given at run time, here with a gap that no unit may
+/// touch; the last two with the scalar tail.
+enum class Shape { padded, bank, bank_blocked };
+
+template <class T, int P, Shape S>
+struct ShapeOf;
+
+template <class T, int P>
+struct ShapeOf<T, P, Shape::padded> {
+  static constexpr std::size_t kL = static_cast<std::size_t>(kernels::lanes_for<P>());
+  static constexpr std::size_t kStride = kL * (5 + P);
+  using Store = BlockedModes<T, P>;
+  using Addr = kernels::Blocked<kStride>;
+  static constexpr bool kTail = false;
+  static Store make(const Modes<T>& m) { return Store(m, kStride); }
+  static Addr addr() { return Addr{}; }
+  /// The slots a pass runs over: the modes, padded with inert slots to whole chunks.
+  static std::size_t slots(std::size_t n) { return pieces_of(n, kL) * kL; }
+  static const char* name() { return "padded blocks"; }
+};
+
+template <class T, int P>
+struct ShapeOf<T, P, Shape::bank> {
+  using Store = Modes<T>;
+  using Addr = kernels::Contig;
+  static constexpr bool kTail = true;
+  static Store make(const Modes<T>& m) { return m; }
+  static Addr addr() { return Addr{}; }
+  static std::size_t slots(std::size_t n) { return n; }
+  static const char* name() { return "bank, contiguous"; }
+};
+
+template <class T, int P>
+struct ShapeOf<T, P, Shape::bank_blocked> {
+  static constexpr std::size_t kL = static_cast<std::size_t>(kernels::lanes_for<P>());
+  static constexpr std::size_t kStride = kL * (5 + P) + kL;  // a gap of one chunk after each block
+  using Store = BlockedModes<T, P>;
+  using Addr = kernels::Blocked<>;
+  static constexpr bool kTail = true;
+  static Store make(const Modes<T>& m) { return Store(m, kStride); }
+  static Addr addr() { return Addr{kStride}; }
+  static std::size_t slots(std::size_t n) { return n; }
+  static const char* name() { return "bank, blocked"; }
+};
+
+/// A store's column pointers, as the kernels take them.
+template <class T>
+struct Cols {
+  T* q;
+  T* v;
+  T* dv;
+  const T* ndk;
+  const T* ncq;
+  const T* y0;
+  const T* dsp;
+  const T* const* w;
+};
+
+template <class T>
+Cols<T> cols(Modes<T>& m) {
+  return {m.q.data(),   m.v.data(),  m.dv.data(),  m.ndk.data(),
+          m.ncq.data(), m.y0.data(), m.dsp.data(), m.weights()};
+}
+template <class T, int P>
+Cols<T> cols(BlockedModes<T, P>& b) {
+  return {b.col(0), b.col(1), b.dv.data(), b.col(2), b.col(3), b.col(4), b.dsp.data(), b.weights()};
+}
+
+/// The first element where two stores differ (every column, the padding, a gap; dv), or empty. Out
+/// of line, as every helper the many variants share: this file's compile time.
+template <class T>
+PM_NOINLINE std::string store_difference(const Modes<T>& a, const Modes<T>& b, Compare how) {
+  const std::vector<T> Modes<T>::* columns[] = {&Modes<T>::q,   &Modes<T>::v,  &Modes<T>::dv, &Modes<T>::ndk,
+                                                &Modes<T>::ncq, &Modes<T>::y0, &Modes<T>::dsp};
+  const char* names[] = {"q", "v", "dv", "ndk", "ncq", "y0", "dsp"};
+  for (int c = 0; c < 7; ++c)
+    for (std::size_t k = 0; k < (a.*columns[c]).size(); ++k)
+      if (!matches((a.*columns[c])[k], (b.*columns[c])[k], how))
+        return std::string(names[c]) + "[" + std::to_string(k) + "]";
+  for (int p = 0; p < 4; ++p)
+    for (std::size_t k = 0; k < a.w[p].size(); ++k)
+      if (!matches(a.w[p][k], b.w[p][k], how)) return "w" + std::to_string(p) + "[" + std::to_string(k) + "]";
+  return {};
+}
+template <class T, int P>
+PM_NOINLINE std::string store_difference(const BlockedModes<T, P>& a, const BlockedModes<T, P>& b,
+                                         Compare how) {
+  for (std::size_t k = 0; k < a.blocks.size(); ++k)
+    if (!matches(a.blocks[k], b.blocks[k], how)) return "blocks[" + std::to_string(k) + "]";
+  for (std::size_t k = 0; k < a.dv.size(); ++k)
+    if (!matches(a.dv[k], b.dv[k], how)) return "dv[" + std::to_string(k) + "]";
+  return {};
+}
+
+constexpr double kRowSentinel = -4321.5;
+
+/// The first entry where a port-range unit's rows (out, and out2 when expect2 is not null) differ
+/// from the whole kernel's sums at its ports [a0, a1), or hold anything but the sentinel at the other
+/// ports; empty if none.
+PM_NOINLINE std::string row_difference(const double* out, const double* out2, const double* expect,
+                                       const double* expect2, int P, int a0, int a1, Compare how) {
+  for (int a = 0; a < P; ++a) {
+    const bool mine = a >= a0 && a < a1;
+    if (mine && !matches(out[a], expect[a], how)) return "out[" + std::to_string(a) + "]";
+    if (mine && expect2 != nullptr && !matches(out2[a], expect2[a], how))
+      return "out_next[" + std::to_string(a) + "]";
+    if (!mine && (!same(out[a], kRowSentinel) || !same(out2[a], kRowSentinel)))
+      return "out[" + std::to_string(a) + "], written outside the unit's ports";
+  }
+  return {};
+}
+
+/// What a failing check names: the variant, the partition, the width, the step, the pass and, for a
+/// port-range unit, its ports.
+struct RangeWhere {
+  const char* type = "";
+  int ports = 0;
+  bool fused = false;
+  bool has_x = false;
+  bool has_e = false;
+  const char* shape = "";
+  std::size_t n = 0;
+  bool negative_zeros = false;
+  bool nonfinite = false;
+  const std::vector<Span>* ranges = nullptr;
+  int width = 0;
+  int step = 0;
+  const char* pass = "";
+  int a0 = -1;  // a port-range unit's first port, or -1
+  int a1 = -1;
+};
+
+PM_NOINLINE std::string describe(const RangeWhere& w) {
+  std::string r;
+  if (w.ranges != nullptr)
+    for (const Span& x : *w.ranges) r += "[" + std::to_string(x.begin) + "," + std::to_string(x.end) + ")";
+  std::string out = std::string(w.type) + " P=" + std::to_string(w.ports) +
+                    (w.fused ? " fused" : " two-pass") + " HasX=" + std::to_string(w.has_x) +
+                    " HasE=" + std::to_string(w.has_e) + " " + w.shape + " n=" + std::to_string(w.n) +
+                    (w.negative_zeros ? " (lanes of -0)" : "") + (w.nonfinite ? " (non-finite)" : "") +
+                    " mode ranges " + r + " W=" + std::to_string(w.width) + " step " +
+                    std::to_string(w.step) + " " + w.pass;
+  if (w.a0 >= 0) out += " ports [" + std::to_string(w.a0) + ", " + std::to_string(w.a1) + ")";
+  return out;
+}
+
+/// The comparisons of the range tests: every check against the whole kernels, bit for bit; those
+/// that differ, in value or only in a zero's sign (a NaN as a NaN), with the first of each.
+struct RangeTally {
+  long checks = 0;
+  long differences = 0;
+  long sign_only = 0;
+  long partitions = 0;  // mode partitions run, each over every step
+  long port_units = 0;  // port-range units checked
+  long twins = 0;       // mode partitions also run at width 1
+  std::string first;
+  std::string first_sign;
+  /// One check: diff(how) names where it differs, or is empty.
+  template <class Diff>
+  void note(const RangeWhere& where, Diff&& diff) {
+    ++checks;
+    const std::string bits = diff(Compare::bits);
+    if (bits.empty()) return;
+    const std::string values = diff(Compare::values);
+    if (!values.empty()) {
+      ++differences;
+      if (first.empty()) first = describe(where) + ": " + values;
+    } else {
+      ++sign_only;
+      if (first_sign.empty()) first_sign = describe(where) + ": " + bits;
+    }
+  }
+};
+
+constexpr int kRangeSteps = 4;
+
+/// The values of a range test. specials: Modes' moderate values with subnormal and signed-zero
+/// states (Modes(n, gen, true)) and random efforts. negative_zeros: lanes of -0, constructed (the
+/// kernels' "Padding"; string_layout.hpp, "Zero signs"): every mode with q = +0, v = -tiny, no decay
+/// (ndk = ncq = -0), y0 = 1 and every weight tiny (tiny a normal number whose square, times four, is
+/// below half the smallest subnormal), the known efforts -1 and the solved ones +1. With a fused
+/// multiply-add every product of a weight and a free increment or a velocity then rounds to -0, so
+/// every lane of the end flows and of the free sums with a known effort is -0 until an inert slot
+/// adds its +0 product (the case "a port-range unit sums the padding: ..." below works it through).
+enum class RangeValues { specials, negative_zeros };
+
+/// The efforts of one step: x the known (external) efforts, e the solved ones; a kernel reads the
+/// first P of each.
+template <class T>
+struct Efforts {
+  T x[4];
+  T e[4];
+};
+
+/// A tiny normal number whose square, times four, is below half the smallest subnormal.
+template <class T>
+T range_tiny() {
+  using L = std::numeric_limits<T>;
+  return std::ldexp(T(1), (L::min_exponent - L::digits) / 2 - 3);
+}
+
+/// A range test's starting bank and its steps' efforts. nonfinite: an infinite solved effort at
+/// step 2 and a NaN known effort at step 3, as a bank's own modes can meet them.
+template <class T>
+struct RangeCase {
+  Modes<T> modes;
+  std::vector<Efforts<T>> efforts;
+
+  RangeCase(std::size_t n, std::uint64_t seed, RangeValues kind, bool nonfinite)
+      : modes([&] {
+          Values<T> gen(seed);
+          return Modes<T>(n, gen, kind == RangeValues::specials);
+        }()),
+        efforts(kRangeSteps) {
+    Values<T> gen(seed + 7919);
+    for (Efforts<T>& ef : efforts)
+      for (int a = 0; a < 4; ++a) {
+        ef.x[a] = kind == RangeValues::specials ? gen.in(T(-1), T(1)) : T(-1);
+        ef.e[a] = kind == RangeValues::specials ? gen.in(T(-1), T(1)) : T(1);
+      }
+    if (nonfinite) {
+      efforts[2].e[0] = std::numeric_limits<T>::infinity();
+      efforts[3].x[0] = std::numeric_limits<T>::quiet_NaN();
+    }
+    if (kind == RangeValues::negative_zeros) {
+      for (std::size_t k = 0; k < n; ++k) {
+        modes.q[k] = T(0);
+        modes.v[k] = -range_tiny<T>();
+        modes.ndk[k] = -T(0);
+        modes.ncq[k] = -T(0);
+        modes.y0[k] = T(1);
+        for (auto& wa : modes.w) wa[k] = range_tiny<T>();
+      }
+    }
+  }
+};
+
+/// The whole kernels' run of one variant: the store after each pass (two-pass: the free pass and the
+/// apply; fused: the apply) and each pass's sums.
+template <class Store>
+struct WholeTrace {
+  std::vector<Store> after_free;
+  std::vector<Store> after_apply;
+  std::array<double, 4> free_sums[kRangeSteps] = {};
+  std::array<double, 4> end_sums[kRangeSteps] = {};
+  std::array<double, 4> next_sums[kRangeSteps] = {};
+};
+
+// The kernels behind out-of-line calls, so that each instantiation compiles once, not once per
+// variant that inlines it (the port-range units do not depend on the effort kinds).
+template <class T, int P, bool HasE, bool Tail, int W, class A>
+PM_NOINLINE void free_whole(std::size_t N, const Cols<T>& c, const T* e, T h, double* out, A addr) {
+  kernels::free_modes<T, P, HasE, Tail, W, A>(N, c.dv, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, e, h, out, addr);
+}
+template <class T, int P, bool HasE, bool Tail, int W, class A>
+PM_NOINLINE void apply_whole(std::size_t N, const Cols<T>& c, const T* e, T h, double* out, A addr) {
+  kernels::apply_modes<T, P, HasE, false, Tail, W, A>(N, c.q, c.v, c.dv, c.y0, c.dsp, c.w, e, h, out, addr);
+}
+template <class T, int P, bool HasX, bool HasE, bool Tail, int W, class A>
+PM_NOINLINE void step_whole(std::size_t N, const Cols<T>& c, const T* x, const T* e, T h, double* out_end,
+                            double* out_next, A addr) {
+  kernels::step_modes<T, P, HasX, HasE, Tail, W, A>(N, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, x, e, h, out_end,
+                                                    out_next, addr);
+}
+template <class T, int P, bool HasE, bool Tail, int W, class A>
+PM_NOINLINE void free_modes_unit(const Span& r, const Cols<T>& c, const T* e, T h, A addr) {
+  kernels::free_mode_range<T, P, HasE, Tail, W, A>(r.begin, r.end, c.dv, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, e,
+                                                   h, addr);
+}
+template <class T, int P, bool HasE, bool Tail, int W, class A>
+PM_NOINLINE void apply_modes_unit(const Span& r, const Cols<T>& c, const T* e, T h, A addr) {
+  kernels::apply_mode_range<T, P, HasE, Tail, W, A>(r.begin, r.end, c.q, c.v, c.dv, c.y0, c.w, e, h, addr);
+}
+template <class T, int P, bool HasX, bool HasE, bool Tail, int W, class A>
+PM_NOINLINE void step_modes_unit(const Span& r, const Cols<T>& c, const T* x, const T* e, T h, A addr) {
+  kernels::step_mode_range<T, P, HasX, HasE, Tail, W, A>(r.begin, r.end, c.q, c.v, c.ndk, c.ncq, c.y0, c.w, x,
+                                                         e, h, addr);
+}
+
+/// The three kinds of port-range unit.
+enum class PortPass { free, apply, fused };
+
+/// One port-range unit of the given pass: the ports [a0, a1) into out (and the fused apply's next
+/// free sums into out2).
+template <class T, int P, PortPass K, bool Tail, int W, class A>
+PM_NOINLINE void port_unit(std::size_t N, int a0, int a1, const Cols<T>& c, T h, double* out, double* out2,
+                           A addr) {
+  if constexpr (K == PortPass::free) {
+    kernels::free_port_range<T, P, Tail, W, A>(N, a0, a1, c.dv, c.w, out, addr);
+  } else if constexpr (K == PortPass::apply) {
+    kernels::apply_port_range<T, P, Tail, W, A>(N, a0, a1, c.v, c.w, out, addr);
+  } else {
+    kernels::step_port_range<T, P, Tail, W, A>(N, a0, a1, c.q, c.v, c.ndk, c.ncq, c.w, h, out, out2, addr);
+  }
+}
+
+/// Every port partition of one pass: each unit run on its own into rows of sentinels, which it must
+/// fill at its own ports with the whole kernel's bits and leave alone elsewhere.
+template <class T, int P, PortPass K, bool Tail, int W, class A>
+PM_NOINLINE void check_port_units(std::size_t N, const Cols<T>& c, T h, A addr, const double* expect,
+                                  const double* expect2, RangeWhere where, RangeTally& t) {
+  for (std::uint64_t mask = 0; mask < (std::uint64_t{1} << (P - 1)); ++mask) {
+    for (const Span& r : partition(static_cast<std::size_t>(P), 1, mask)) {
+      double out[P];
+      double out2[P];
+      for (int a = 0; a < P; ++a) out[a] = out2[a] = kRowSentinel;
+      where.a0 = static_cast<int>(r.begin);
+      where.a1 = static_cast<int>(r.end);
+      port_unit<T, P, K, Tail, W>(N, where.a0, where.a1, c, h, out, out2, addr);
+      ++t.port_units;
+      t.note(where, [&](Compare how) {
+        return row_difference(out, out2, expect, expect2, P, where.a0, where.a1, how);
+      });
+    }
+  }
+}
+
+/// One mode partition of one variant, at width W: kRangeSteps steps by the range form from the
+/// starting store, each pass's mode-range units back to front, then every port partition of its
+/// sums; after every pass the store and the sums against the whole kernels' (the trace).
+template <class T, int P, bool Fused, bool HasX, bool HasE, bool Tail, int W, class A, class Store>
+PM_NOINLINE void run_partition(Store st, std::size_t N, const std::vector<Span>& ranges,
+                               const std::vector<Efforts<T>>& ef, A addr, const WholeTrace<Store>& whole,
+                               RangeWhere where, RangeTally& t) {
+  const T h = T(0.5);
+  where.width = W;
+  for (int s = 0; s < kRangeSteps; ++s) {
+    const auto su = static_cast<std::size_t>(s);
+    const Cols<T> c = cols(st);
+    where.step = s;
+    if constexpr (Fused) {
+      for (auto r = ranges.rbegin(); r != ranges.rend(); ++r)
+        step_modes_unit<T, P, HasX, HasE, Tail, W>(*r, c, ef[su].x, ef[su].e, h, addr);
+      where.pass = "fused apply, mode ranges";
+      t.note(where, [&](Compare how) { return store_difference(whole.after_apply[su], st, how); });
+      where.pass = "fused apply, port ranges";
+      check_port_units<T, P, PortPass::fused, Tail, W>(N, c, h, addr, whole.end_sums[s].data(),
+                                                       whole.next_sums[s].data(), where, t);
+    } else {
+      for (auto r = ranges.rbegin(); r != ranges.rend(); ++r)
+        free_modes_unit<T, P, HasX, Tail, W>(*r, c, ef[su].x, h, addr);
+      where.pass = "free, mode ranges";
+      t.note(where, [&](Compare how) { return store_difference(whole.after_free[su], st, how); });
+      where.pass = "free, port ranges";
+      check_port_units<T, P, PortPass::free, Tail, W>(N, c, h, addr, whole.free_sums[s].data(), nullptr,
+                                                      where, t);
+      for (auto r = ranges.rbegin(); r != ranges.rend(); ++r)
+        apply_modes_unit<T, P, HasE, Tail, W>(*r, c, ef[su].e, h, addr);
+      where.pass = "apply, mode ranges";
+      t.note(where, [&](Compare how) { return store_difference(whole.after_apply[su], st, how); });
+      where.pass = "apply, port ranges";
+      check_port_units<T, P, PortPass::apply, Tail, W>(N, c, h, addr, whole.end_sums[s].data(), nullptr,
+                                                       where, t);
+    }
+  }
+}
+
+/// One variant: a P-port string of n modes in shape S, two-pass (the free pass with the known
+/// efforts when HasX, the apply with the solved ones when HasE) or fused (the apply with HasX and
+/// HasE), kRangeSteps steps by the whole kernels at the backend's width (the reference), then by the
+/// range form for every mode partition in masks; with twin, each partition again at width 1.
+template <class T, int P, bool Fused, bool HasX, bool HasE, Shape S>
+PM_NOINLINE void check_range_variant(std::size_t n, std::uint64_t seed, RangeValues kind, bool nonfinite,
+                                     const std::vector<std::uint64_t>& masks, bool twin, RangeTally& t) {
+  using Sh = ShapeOf<T, P, S>;
+  using Store = typename Sh::Store;
+  using A = typename Sh::Addr;
+  constexpr bool Tail = Sh::kTail;
+  constexpr int W = kernels::kWidthFor<T, P>;
+  constexpr auto L = static_cast<std::size_t>(kernels::lanes_for<P>());
+  const RangeCase<T> rc(n, seed, kind, nonfinite);
+  const std::size_t N = Sh::slots(n);
+  const A addr = Sh::addr();
+  const T h = T(0.5);
+  // 1. The whole kernels' run: the reference.
+  WholeTrace<Store> whole;
+  Store st = Sh::make(rc.modes);
+  const Store start = st;
+  for (int s = 0; s < kRangeSteps; ++s) {
+    const Cols<T> c = cols(st);
+    const Efforts<T>& ef = rc.efforts[static_cast<std::size_t>(s)];
+    if constexpr (Fused) {
+      step_whole<T, P, HasX, HasE, Tail, W>(N, c, ef.x, ef.e, h, whole.end_sums[s].data(),
+                                            whole.next_sums[s].data(), addr);
+    } else {
+      free_whole<T, P, HasX, Tail, W>(N, c, ef.x, h, whole.free_sums[s].data(), addr);
+      whole.after_free.push_back(st);
+      apply_whole<T, P, HasE, Tail, W>(N, c, ef.e, h, whole.end_sums[s].data(), addr);
+    }
+    whole.after_apply.push_back(st);
+  }
+  // 2. The range form, for each mode partition (and at width 1 with twin).
+  RangeWhere where;
+  where.type = type_name<T>();
+  where.ports = P;
+  where.fused = Fused;
+  where.has_x = HasX;
+  where.has_e = HasE;
+  where.shape = Sh::name();
+  where.n = n;
+  where.negative_zeros = kind == RangeValues::negative_zeros;
+  where.nonfinite = nonfinite;
+  for (const std::uint64_t mask : masks) {
+    const std::vector<Span> ranges = partition(N, L, mask);
+    where.ranges = &ranges;
+    ++t.partitions;
+    run_partition<T, P, Fused, HasX, HasE, Tail, W>(start, N, ranges, rc.efforts, addr, whole, where, t);
+    if (twin) {
+      ++t.twins;
+      run_partition<T, P, Fused, HasX, HasE, Tail, 1>(start, N, ranges, rc.efforts, addr, whole, where, t);
+    }
+  }
+}
+
+/// Every variant of one shape for P ports: the two-pass kernels with and without each effort kind,
+/// and for one to three ports the fused step with and without each.
+template <class T, int P, Shape S>
+void check_range_shape(std::size_t n, const std::vector<std::uint64_t>& masks, std::uint64_t seed,
+                       RangeValues kind, bool nonfinite, bool twin, RangeTally& t) {
+  check_range_variant<T, P, false, false, false, S>(n, seed + 1, kind, nonfinite, masks, twin, t);
+  check_range_variant<T, P, false, false, true, S>(n, seed + 2, kind, nonfinite, masks, twin, t);
+  check_range_variant<T, P, false, true, false, S>(n, seed + 3, kind, nonfinite, masks, twin, t);
+  check_range_variant<T, P, false, true, true, S>(n, seed + 4, kind, nonfinite, masks, twin, t);
+  if constexpr (P <= 3) {
+    check_range_variant<T, P, true, false, false, S>(n, seed + 5, kind, nonfinite, masks, twin, t);
+    check_range_variant<T, P, true, false, true, S>(n, seed + 6, kind, nonfinite, masks, twin, t);
+    check_range_variant<T, P, true, true, false, S>(n, seed + 7, kind, nonfinite, masks, twin, t);
+    check_range_variant<T, P, true, true, true, S>(n, seed + 8, kind, nonfinite, masks, twin, t);
+  }
+}
+
+/// The variants a test case runs.
+enum class RangeSet { every, random, twins };
+
+/// Every shape and variant for P ports in one set:
+///   every:  every partition of short strings: padded segments of 8 chunks (128 partitions; 3 slots
+///           of padding), of 3 chunks and of 2 chunks with no padding; banks (contiguous and
+///           blocked) of 7 chunks and a tail (128), of a tail alone, of 2 chunks and a tail and of 3
+///           chunks; the same banks of 3 chunks and a tail with non-finite efforts (8); and padded
+///           segments of 8 chunks of constructed lanes of -0 (128);
+///   random: random partitions of long strings, 37 chunks (padded, 3 slots of padding; banks with a
+///           tail of 5 mod L): 12 random partitions, the whole range and one range per chunk;
+///   twins:  every partition of 5 chunks (padded, with constructed lanes of -0 too) and of 4 chunks
+///           and a tail (banks), each also at width 1.
+template <class T, int P>
+void check_range_ports(RangeSet set, RangeTally& t) {
+  constexpr auto L = static_cast<std::size_t>(kernels::lanes_for<P>());
+  const auto every = [&](std::size_t slots) { return every_mask(pieces_of(slots, L)); };
+  const std::uint64_t seed = 9000 + 100 * static_cast<std::uint64_t>(P);
+  switch (set) {
+    case RangeSet::every:
+      for (const std::size_t n : {8 * L - 3, 3 * L - 1, 2 * L})
+        check_range_shape<T, P, Shape::padded>(n, every(n), seed + n, RangeValues::specials, false, false, t);
+      for (const std::size_t n : {7 * L + 3, L - 2, 2 * L + 1, 3 * L}) {
+        check_range_shape<T, P, Shape::bank>(n, every(n), seed + n, RangeValues::specials, false, false, t);
+        check_range_shape<T, P, Shape::bank_blocked>(n, every(n), seed + n, RangeValues::specials, false,
+                                                     false, t);
+      }
+      check_range_shape<T, P, Shape::bank>(3 * L + 2, every(3 * L + 2), seed + 7, RangeValues::specials, true,
+                                           false, t);
+      check_range_shape<T, P, Shape::bank_blocked>(3 * L + 2, every(3 * L + 2), seed + 7,
+                                                   RangeValues::specials, true, false, t);
+      check_range_shape<T, P, Shape::padded>(8 * L - 3, every(8 * L - 3), seed + 11,
+                                             RangeValues::negative_zeros, false, false, t);
+      break;
+    case RangeSet::random: {
+      const std::size_t padded = 37 * L - 3;
+      const std::size_t bank = 37 * L + 5 % L;
+      check_range_shape<T, P, Shape::padded>(padded, random_masks(pieces_of(padded, L), 12, seed + 1),
+                                             seed + 21, RangeValues::specials, false, false, t);
+      check_range_shape<T, P, Shape::bank>(bank, random_masks(pieces_of(bank, L), 12, seed + 2), seed + 22,
+                                           RangeValues::specials, false, false, t);
+      check_range_shape<T, P, Shape::bank_blocked>(bank, random_masks(pieces_of(bank, L), 12, seed + 3),
+                                                   seed + 23, RangeValues::specials, false, false, t);
+      break;
+    }
+    case RangeSet::twins:
+      check_range_shape<T, P, Shape::padded>(5 * L - 1, every(5 * L - 1), seed + 31, RangeValues::specials,
+                                             false, true, t);
+      check_range_shape<T, P, Shape::bank>(4 * L + 3, every(4 * L + 3), seed + 32, RangeValues::specials,
+                                           false, true, t);
+      check_range_shape<T, P, Shape::bank_blocked>(4 * L + 1, every(4 * L + 1), seed + 33,
+                                                   RangeValues::specials, false, true, t);
+      check_range_shape<T, P, Shape::padded>(5 * L - 1, every(5 * L - 1), seed + 34,
+                                             RangeValues::negative_zeros, false, true, t);
+      break;
+  }
+}
+
+/// One set for one type: every port count, every check bit for bit, and the set's partition count.
+template <class T>
+void check_range_set(RangeSet set, const char* section) {
+  RangeTally t;
+  check_range_ports<T, 1>(set, t);
+  check_range_ports<T, 2>(set, t);
+  check_range_ports<T, 3>(set, t);
+  check_range_ports<T, 4>(set, t);
+  INFO(type_name<T>() << ", " << section << ": " << t.partitions << " mode partitions (" << t.twins
+                      << " also at width 1), " << t.port_units << " port-range units, " << t.checks
+                      << " checks; " << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")"));
+  CHECK(t.checks > 0);
+  CHECK(t.differences == 0);
+  CHECK(t.sign_only == 0);
+  // Coverage, so that a loop that ran nothing cannot pass. 28 variants per type: 8 for each of one
+  // to three ports, 4 for four. every: per variant 134 padded partitions, 137 per bank shape, 8 per
+  // bank shape with non-finite efforts and 128 constructed; random: 14 per shape; twins: 16 per
+  // shape and 16 constructed, every one also at width 1.
+  if (set == RangeSet::every) CHECK(t.partitions == (134 + 2 * 137 + 2 * 8 + 128) * 28);
+  if (set == RangeSet::random) CHECK(t.partitions == 3 * 14 * 28);
+  if (set == RangeSet::twins) CHECK((t.partitions == 4 * 16 * 28 && t.twins == t.partitions));
+}
+
+}  // namespace
+
+TEST_CASE("the range form gives the whole kernels' bits in every partition of a short string",
+          "[simd][kernels][ranges]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  SECTION("IEEE subnormals") {
+    check_range_set<double>(RangeSet::every, "IEEE subnormals");
+    check_range_set<float>(RangeSet::every, "IEEE subnormals");
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_range_set<double>(RangeSet::every, "flush-to-zero");
+    check_range_set<float>(RangeSet::every, "flush-to-zero");
+  }
+}
+
+TEST_CASE("the range form gives the whole kernels' bits in random partitions of long strings",
+          "[simd][kernels][ranges]") {
+  INFO("backend " << simd::to_string(simd::kBackend));
+  SECTION("IEEE subnormals") {
+    check_range_set<double>(RangeSet::random, "IEEE subnormals");
+    check_range_set<float>(RangeSet::random, "IEEE subnormals");
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_range_set<double>(RangeSet::random, "flush-to-zero");
+    check_range_set<float>(RangeSet::random, "flush-to-zero");
+  }
+}
+
+TEST_CASE("the range kernels equal their width-1 instantiation, bit for bit", "[simd][kernels][ranges]") {
+  constexpr int wd1 = kernels::kWidthFor<double, 1>, wd3 = kernels::kWidthFor<double, 3>;
+  constexpr int wf1 = kernels::kWidthFor<float, 1>, wf3 = kernels::kWidthFor<float, 3>;
+  INFO("backend " << simd::to_string(simd::kBackend) << ", widths double " << wd1 << "/" << wd3 << ", float "
+                  << wf1 << "/" << wf3);
+#if defined(PM_TEST_SIMD_EXPECT_AVX2)
+  // test_mode_ranges_avx2: the twins at AVX2's widths (four doubles, eight floats).
+  STATIC_REQUIRE(simd::kBackend == simd::Backend::avx2);
+#endif
+  SECTION("IEEE subnormals") {
+    check_range_set<double>(RangeSet::twins, "IEEE subnormals");
+    check_range_set<float>(RangeSet::twins, "IEEE subnormals");
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_range_set<double>(RangeSet::twins, "flush-to-zero");
+    check_range_set<float>(RangeSet::twins, "flush-to-zero");
+  }
+}
+
+namespace {
+
+/// Whether x is +0 (s false) or -0 (s true).
+bool zero_of_sign(double x, bool s) { return x == 0.0 && std::signbit(x) == s; }
+
+/// The constructed lanes of -0 (RangeValues::negative_zeros) on a padded segment of n = 2 L + L / 2
+/// modes, whose last chunk is half padding, one step with both effort kinds. Worked through: every
+/// own mode's free increment is +0 (no decay, q = +0), the known efforts make dv = -P tiny, so each
+/// product w dv = -P tiny^2 is below half the smallest subnormal and a fused multiply-add rounds it to
+/// -0 (flush-to-zero flushes it to -0 too); the solved efforts cancel dv exactly (+0), so v+ = -tiny
+/// and every w v+ is -0 as well. So every lane of the free sums and of the end flows is -0 over the
+/// own modes, and the inert slots, whose products are +0 x +0, turn the lanes they fall on +0: the
+/// whole padded kernels' sums are +0. Then, for each port: the range form's port-range units over
+/// every slot give the whole kernels' +0, bit for bit; the same units over the own modes alone (n
+/// slots, with the scalar tail: a unit that skips the padding, the P3 plan's mutant M23) give -0
+/// where the multiply-add is fused, so these lanes catch that mutant. Unfused (x86-64 without FMA)
+/// every product rounds to -0 first and a lane of +0 stays +0: no lane of -0 forms, and the skipping
+/// unit gives +0 too. The fused apply's next free sums are +0 either way (the next increment is +0).
+template <class T, int P>
+void check_padding_lanes(RangeTally& t, long& sums, long& shown) {
+  using Sh = ShapeOf<T, P, Shape::padded>;
+  using A = typename Sh::Addr;
+  constexpr int W = kernels::kWidthFor<T, P>;
+  constexpr std::size_t L = Sh::kL;
+  const std::size_t n = 2 * L + L / 2;
+  const std::size_t N = Sh::slots(n);
+  const RangeCase<T> rc(n, 4242 + P, RangeValues::negative_zeros, false);
+  const Efforts<T>& ef = rc.efforts[0];
+  const T h = T(0.5);
+  const A addr{};
+  RangeWhere where;
+  where.type = type_name<T>();
+  where.ports = P;
+  where.has_x = true;
+  where.has_e = true;
+  where.shape = Sh::name();
+  where.n = n;
+  where.negative_zeros = true;
+  where.width = W;
+  const Span all{0, N};
+  // Each port: the whole kernel's padded sum is +0, the range form's equals it, and the sum that
+  // skips the padding is -0 where the multiply-add is fused (+0 otherwise).
+  const auto judge = [&](const char* pass, const double* whole, const double* range, const double* skip) {
+    where.pass = pass;
+    for (int a = 0; a < P; ++a) {
+      where.a0 = a;
+      where.a1 = a + 1;
+      t.note(where, [&](Compare how) {
+        if (!zero_of_sign(whole[a], false)) return std::string("the padded sum is not +0");
+        if (!matches(range[a], whole[a], how)) return std::string("the range form's sum");
+        if (!zero_of_sign(skip[a], pm::kFastFma<T>)) return std::string("the sum without the padding");
+        return std::string();
+      });
+      ++sums;
+      if (zero_of_sign(skip[a], true) && zero_of_sign(whole[a], false)) ++shown;
+    }
+  };
+  {  // The free pass with the known efforts, then the two-pass apply with the solved ones.
+    typename Sh::Store whole = Sh::make(rc.modes);
+    typename Sh::Store range = whole;
+    const Cols<T> cw = cols(whole);
+    const Cols<T> cr = cols(range);
+    double free_w[P], end_w[P], free_r[P], end_r[P], free_s[P], end_s[P];
+    free_whole<T, P, true, false, W>(N, cw, ef.x, h, free_w, addr);
+    apply_whole<T, P, true, false, W>(N, cw, ef.e, h, end_w, addr);
+    free_modes_unit<T, P, true, false, W>(all, cr, ef.x, h, addr);
+    port_unit<T, P, PortPass::free, false, W>(N, 0, P, cr, h, free_r, nullptr, addr);
+    port_unit<T, P, PortPass::free, true, W>(n, 0, P, cr, h, free_s, nullptr, addr);
+    apply_modes_unit<T, P, true, false, W>(all, cr, ef.e, h, addr);
+    port_unit<T, P, PortPass::apply, false, W>(N, 0, P, cr, h, end_r, nullptr, addr);
+    port_unit<T, P, PortPass::apply, true, W>(n, 0, P, cr, h, end_s, nullptr, addr);
+    where.fused = false;
+    judge("free sums with a known effort", free_w, free_r, free_s);
+    judge("end flows", end_w, end_r, end_s);
+  }
+  if constexpr (P <= 3) {  // The fused apply with both effort kinds.
+    typename Sh::Store whole = Sh::make(rc.modes);
+    typename Sh::Store range = whole;
+    const Cols<T> cw = cols(whole);
+    const Cols<T> cr = cols(range);
+    double end_w[P], next_w[P], end_r[P], next_r[P], end_s[P], next_s[P];
+    step_whole<T, P, true, true, false, W>(N, cw, ef.x, ef.e, h, end_w, next_w, addr);
+    step_modes_unit<T, P, true, true, false, W>(all, cr, ef.x, ef.e, h, addr);
+    port_unit<T, P, PortPass::fused, false, W>(N, 0, P, cr, h, end_r, next_r, addr);
+    port_unit<T, P, PortPass::fused, true, W>(n, 0, P, cr, h, end_s, next_s, addr);
+    where.fused = true;
+    judge("fused apply's end flows", end_w, end_r, end_s);
+    where.pass = "fused apply's next free sums";
+    for (int a = 0; a < P; ++a) {
+      where.a0 = a;
+      where.a1 = a + 1;
+      t.note(where, [&](Compare how) {
+        if (!zero_of_sign(next_w[a], false) || !zero_of_sign(next_s[a], false)) return std::string("not +0");
+        return matches(next_r[a], next_w[a], how) ? std::string() : std::string("the range form's sum");
+      });
+    }
+  }
+}
+
+template <class T>
+void check_padding_lanes_all() {
+  RangeTally t;
+  long sums = 0;
+  long shown = 0;
+  check_padding_lanes<T, 1>(t, sums, shown);
+  check_padding_lanes<T, 2>(t, sums, shown);
+  check_padding_lanes<T, 3>(t, sums, shown);
+  check_padding_lanes<T, 4>(t, sums, shown);
+  INFO(type_name<T>() << ": " << t.checks << " checks, " << t.differences << " differ in value"
+                      << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << ", "
+                      << t.sign_only << " only in the sign of a zero"
+                      << (t.first_sign.empty() ? std::string() : " (first: " + t.first_sign + ")") << "; "
+                      << sums << " padded sums of +0, " << shown << " of them -0 without the padding");
+  CHECK(t.checks > 0);
+  CHECK(t.differences == 0);
+  CHECK(t.sign_only == 0);
+  // 2 sums per port for the two passes (4 port counts: 20) and 1 per port for the fused apply (one
+  // to three ports: 6); all of them show the padding's +0 where the multiply-add is fused.
+  CHECK(sums == 26);
+  CHECK(shown == (pm::kFastFma<T> ? 26 : 0));
+}
+
+}  // namespace
+
+TEST_CASE("a port-range unit sums the padding: constructed lanes of -0 show the inert slots' +0",
+          "[simd][kernels][ranges][padding]") {
+  INFO("backend " << simd::to_string(simd::kBackend) << "; fast FMA: float "
+                  << pm::kFastFma<float> << ", double " << pm::kFastFma<double>);
+  SECTION("IEEE subnormals") {
+    check_padding_lanes_all<double>();
+    check_padding_lanes_all<float>();
+  }
+  SECTION("flush-to-zero") {
+    pm::DenormalGuard guard;
+    check_padding_lanes_all<double>();
+    check_padding_lanes_all<float>();
+  }
+}
