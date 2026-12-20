@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -507,7 +507,7 @@
+@@ -841,7 +841,7 @@
              const SubBlockSpec& d = spec.subblocks[i];
              if (d.kind == SubBlockKind::driver && d.cluster == sb.cluster) driver_before = true;
            }
@@ -9,8 +9,8 @@
            break;
          }
          default:
-@@ -653,7 +653,7 @@
-     if (!plan_.clusters_.empty()) drive_serial(0);
+@@ -1040,7 +1040,7 @@
+     //    and plain units: every capture a trailing unit reads exists before it runs (R8c).
      for (int pass = 0; pass < 2; ++pass) {
        for (const SubBlock& sb : plan_.subblocks_) {
 -        if ((sb.kind == SubBlockKind::driver) != (pass == 0)) continue;
@@ -18,13 +18,15 @@
          const int n = plan_.inputs_->samples;
          if (sb.kind == SubBlockKind::driver) {
            drive_serial(sb.cluster);
-@@ -682,15 +682,10 @@
+@@ -1077,17 +1077,12 @@
        for (int pass = 0; pass < 2; ++pass) {
          for (std::uint32_t j = 0; j < count; ++j) {
            const SubBlock& sb = plan_.subblocks_[j];
 -          if ((sb.kind == SubBlockKind::driver) != (pass == 0)) continue;
 +          if (pass == 1) continue;  // M22a: plan order, drivers not first
            TicketWord& w = plan_.claims_[plan_.units_.size() + j];
+           // Taken in this job already (a relaxed look; try_claim's acquire load and its exchange
+           // decide).
            if (w.ticket.load(std::memory_order_relaxed) >= t) continue;
 -          // R8b: a trailing unit only once its driver is claimed (a driver the policy made it skip
 -          // above may still be unclaimed).
@@ -36,7 +38,7 @@
            if (wait_.before_claim(site(Switch::claim_subblock, cluster_of(sb), static_cast<std::int32_t>(j),
                                        -1, t)) == ClaimAdvice::skip) {
              passed_over = true;  // participant 0 never leaves a job: it comes back for the unit
-@@ -995,7 +990,7 @@
+@@ -1476,7 +1471,7 @@
        TicketWord& w = plan_.claims_[plan_.units_.size() + j];
        if (w.ticket.load(std::memory_order_relaxed) >= t) continue;
        const SubBlock& sb = plan_.subblocks_[j];
