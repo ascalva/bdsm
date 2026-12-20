@@ -12,13 +12,14 @@
 //            taking the modes l, l + L, l + 2L, ... in order, one multiply-add each, the lanes
 //            combined by a fixed pairwise tree; the dissipation one chain in mode order; so, in a
 //            build, every vector width and either addressing, contiguous or blocked, gives the same
-//            bits (a NaN compared as a NaN); the free increment negates no result, so the sign of
-//            an exact zero is the source's in every build (-0 for a mode at rest; +0 for zero terms
-//            of opposite signs, or an exact cancellation); inert padding changes no value of a sum
-//            (with finite efforts), at most a zero's sign; the range form's units, in any partition
-//            of the slots into whole-chunk ranges and of the ports into ranges, give the whole
-//            kernel's every state, dv and sum bit for bit, signed zeros included (a NaN as a NaN);
-//            the kernels never allocate, lock or call the system (PM_NONBLOCKING).
+//            bits (a NaN compared as a NaN); the free increment negates no result, so the sign of an
+//            exact zero is the source's in every build (-0 for a mode at rest; +0 for zero terms of
+//            opposite signs, or an exact cancellation); inert padding changes no value of a sum (with
+//            finite efforts), at most a zero's sign; the range form's units, in any partition of the
+//            slots into whole-chunk ranges and of the ports into ranges (an empty range does
+//            nothing), give the whole kernel's every state, dv and sum bit for bit, signed zeros
+//            included (a NaN as a NaN); the kernels never allocate, lock or call the system
+//            (PM_NONBLOCKING).
 // ENFORCED:  test: test_simd.cpp's "the layer's kernels equal the scalar kernels they replaced in
 //            value, and with the negated columns bit for bit" (every kernel, port count, effort
 //            combination and tail against frozen copies, and at width 1), "the kernels on blocked
@@ -39,11 +40,12 @@
 //            static_asserts on the lane and port counts, and PM_NONBLOCKING, by
 //            -Werror=function-effects in the tests wherever the compiler has it.
 // SEE:       ADR-0003 2.1, 2.2, 2.5 (Level 0, results bit for bit; the source order of a sum), 6.2
-//            (the SIMD layer), 6.3 (blocks, padding, the negated columns), 4.4 item 3 (L0: mode-range
-//            items, a completion count, port-range items) and 15.3 item 4 (a sum split by ranges
-//            stays whole on one participant); ADR-0001 2.1, 2.4 (the update, the port contract);
-//            modal_bank.hpp (the model these loops run); string_layout.hpp (the padded runs);
-//            pm/simd/simd.hpp (the vector types, "Bits"); pm/fp.hpp (fmadd).
+//            (the SIMD layer), 6.3 (blocks, padding, the negated columns), 4.4 item 3 (the board's
+//            step split into mode-range items, a completion count and port-range items) and
+//            15.3 item 4 (a sum split by ranges stays whole on one participant); ADR-0001 2.1, 2.4
+//            (the update, the port contract); modal_bank.hpp (the model these loops run);
+//            string_layout.hpp (the padded runs); pm/simd/simd.hpp (the vector types, "Bits");
+//            pm/fp.hpp (fmadd).
 //
 // A modal bank advances its modes one sample in two phases (modal_bank.hpp, "One step, phase by
 // phase"). The free pass computes each mode's increment with no solved effort, and the port flows
@@ -195,12 +197,12 @@
 //
 // The range form: one string's pass shared by several threads. The parallel step (ADR-0003 5.2) may
 // split a one- to four-port string's pass among participants, as ADR-0003 4.4 item 3 splits the
-// board (its L0). A pass does two things: per mode, the update (dv, or q and v), and per port, a
-// flow sum. The update can be cut anywhere, since each mode's values are its own; a sum cannot,
-// since each lane is one chain over every mode in order, and a chain cut in pieces and rejoined is
-// re-associated, which changes bits (ADR-0003 15.3 item 4: such a sum stays whole on one
-// participant). So the range form splits each pass into two kinds of unit, run in two phases with a
-// completion count between them:
+// soundboard's step into mode-range and port-range items. A pass does two things: per mode, the
+// update (dv, or q and v), and per port, a flow sum. The update can be cut anywhere, since each
+// mode's values are its own; a sum cannot, since each lane is one chain over every mode in order, and
+// a chain cut in pieces and rejoined is re-associated, which changes bits (ADR-0003 15.3 item 4: such
+// a sum stays whole on one participant). So the range form splits each pass into two kinds of unit,
+// run in two phases with a completion count between them:
 //
 //   pass               mode-range unit (writes)        port-range unit (sums, from the stored)
 //   free               free_mode_range (dv)            free_port_range: w dv
@@ -228,13 +230,15 @@
 // each a whole subtree of the lane tree, and joins them by the tree over the passes: that is the
 // tree over the L lanes, so the one tree here gives its bits at every pass count, on every backend.
 //
-// Bounds. A mode range starts at a multiple of L (a block, on blocked columns) and runs whole
-// chunks on the whole kernel's lanes; every range but the last ends at a multiple of L too. The last
-// ends at a padded segment's padded length (no tail) or at a bank's own n (Tail: its last n % L
-// slots in the scalar tail, as the whole kernel's). The port-range sums run over every slot, a
-// padded segment's inert slots included, as the run kernels sum them: an inert slot adds +0 x +0
-// to the end flows and to the free sums with a known effort, which turns a lane of -0 into +0
-// ("Padding"), so a sum that skipped the padding could differ in a zero's sign.
+// Bounds. A mode range that is not empty starts at a multiple of L (a block, on blocked columns) and
+// runs whole chunks on the whole kernel's lanes; it ends at a multiple of L too, and the last that is
+// not empty at a padded segment's padded length (no tail) or at a bank's own n (Tail: its last n % L
+// slots in the scalar tail, as the whole kernel's). The port-range sums run over every slot, a padded
+// segment's inert slots included, as the run kernels sum them: an inert slot adds +0 x +0 to the end
+// flows and to the free sums with a known effort, which turns a lane of -0 into +0 ("Padding"), so a
+// sum that skipped the padding could differ in a zero's sign. A range may be empty (m0 = m1 wherever
+// it lies; a1 = a0): it does nothing. So a caller's first unit, which does what a pass does once, is
+// the one whose range holds slot 0 (m0 = 0 < m1), not just any with m0 = 0.
 //
 // What stays with the caller (StringLayout's segment units and ModalBank's range units:
 // string_layout.hpp and modal_bank.hpp, "The range form"): the variant (HasX and HasE, from whether
@@ -812,15 +816,16 @@ PM_ALWAYS_INLINE void step_modes(std::size_t N, T* PM_RESTRICT q, T* PM_RESTRICT
 // ===========================================================================================================
 // The range form: one string's pass split into mode-range and port-range units (PM_NONBLOCKING)
 // ===========================================================================================================
-// The overview's "The range form" says what each unit does and why its results are the whole
-// kernel's bits. Each mode-range function is its whole kernel's per-mode loop over [m0, m1) with
-// no sum; each port-range function is its whole kernel's lane sums for the ports [a0, a1) over
-// every slot, reading what the mode-range units stored. Shared preconditions: m0 is a multiple of L
-// = lanes_for<P>(), and so is m1 without Tail; with Tail, m1 may end in a partial chunk (the last
-// range of a bank's own modes, ending at its n). 0 <= a0 < a1 <= P. The columns, h, W and addr are
-// the whole kernels'. A unit writes nothing outside its range: a mode-range unit only the slots
-// [m0, m1) of the columns it updates, a port-range unit only out[a] (and out_next[a]) for a in
-// [a0, a1).
+// The overview's "The range form" says what each unit does and why its results are the whole kernel's
+// bits. Each mode-range function is its whole kernel's per-mode loop over [m0, m1) with no sum; each
+// port-range function is its whole kernel's lane sums for the ports [a0, a1) over every slot, reading
+// what the mode-range units stored. Shared preconditions: m0 <= m1; a range that is not empty starts
+// at a multiple of L = lanes_for<P>(), and so does its end without Tail; with Tail, m1 may end in a
+// partial chunk (the last range of a bank's own modes, ending at its n); an empty range
+// (m0 = m1, anywhere) does nothing. 0 <= a0 <= a1 <= P; an empty port range does nothing
+// (test_mode_ranges.cpp runs both kinds). The columns, h, W and addr are the whole kernels'. A unit
+// writes nothing outside its range: a mode-range unit only the slots [m0, m1) of the columns it
+// updates, a port-range unit only out[a] (and out_next[a]) for a in [a0, a1).
 
 namespace detail {
 
