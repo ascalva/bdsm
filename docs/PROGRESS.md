@@ -86,7 +86,8 @@ and the job protocol on synthetic jobs, merged as 90fec46 (PR #10; its entry bel
 documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the explicit test
 tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
 standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
-(your OK of 2026-12-20). A6 took the dampers'
+(your OK of 2026-12-20). P3.3, the cluster's job path on rows with the assemblies through
+jobs and T21's Leg A, is built on `m3/p3-3` (its entry below). A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -899,6 +900,290 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
 - *The test budget:* dev ctest went from 507 tests in 64 s at the start of P3.2 to 552 in 76-81 s
   (`test_pool` about 8 s of it, serially, and M6a's 5 s), and 560 in 77 s after the check's fixes.
 - Renders: none (P3.2 adds no sound).
+
+### P3.3: the cluster's S1 job on rows; hooks, inputs and audits; the assemblies through jobs (ADR-0003 4.2, 4.3, 4.8, 7.1; P3's plan) — on `m3/p3-3`
+
+On `m3/p3-3`, cut from `main` at f53a70a, built by four builders in turn (the plan,
+`artifacts/m3/p3/P3-plan.md`, its P3.3; question 29 decided it, its question 3 how it is checked:
+today's `step()` stays the reference, and the job path is new code beside it). The tiers:
+adversarial for identity and the mutants (at most three rounds), API for binding, the input log, the
+hooks and the plans. The commits:
+- the plan, its memory and binding (builder 1): 8cb1ff7 (`JobPlan`'s shape, `unbind`, `reset`;
+  `SubArena`), 9256e23 (the plan and the job's memory carved at `init()`, built at `prepare()`;
+  `bind_executor`), 1744b1c (the assemblies' participant bound; their `init()` and destructors
+  quiesce), 68eaba4 (the binding fuzz, with threads and stragglers; two fixes the sanitizers found);
+- the job path (builder 2): 0ddd3b2 (`boundary_audit` extracted, for the job's F5), bf18c6a
+  (schedule S1: row units, the driver's serial stages, staged inputs, hooks), 42c6f64 (its benchmark
+  at P = 1);
+- the assemblies through jobs (builder 3): 3626c20, da97baa and 178a588 (`KeyChord`'s, `StringKey`'s
+  and `BridgeKey`'s per-sample work as functions, `process()` handing an observer its doubles),
+  06640ca (`process()` through the cluster's jobs, the per-sample work in hooks), 748fca7 (the M7's
+  smoke through the job path), 7d7e9e3 (the assemblies' benchmark at P = 1), 9f1750b (a host update
+  failing inside a job);
+- the check (builder 4): 42de8c8 (T21's scenes get the job path's seams), 8551054 (T21's Leg A),
+  bad374a (the probe, RealtimeSanitizer, the elastic controls and the misuse list on T21's scenes),
+  0cd9e7f (P3.3's twelve mutants), 9294cfc (T21's threaded cases sized for ASan's Debug build, after
+  `ci_local.sh asan` failed their coverage check), dd4b4e2 (CI), and this entry.
+
+Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-3/`
+(gitignored): each builder's `notes-builder<n>.md`; builder 1's `logs/`, Leg B's `legb-c1` to
+`legb-c5` and the carving's A/B `ab-carve/`; builder 2's `b2/` and builder 3's `b3/` (per commit a
+shared clone, its `summary.log`, Leg B and the sanitizers, the A/B sessions); builder 4's `b4/`
+(logs, the scene library's identity `scene-id/`, the mutants' Leg B `legb-M18/` and `legb-M19/`) and
+`mutants.md`. Ten commits change existing lines of core code (8cb1ff7, 9256e23, 1744b1c, 68eaba4,
+0ddd3b2, bf18c6a, 3626c20, da97baa, 178a588, 06640ca); each ran Leg B against its parent (below).
+The serial path (`Cluster::step()` and the assemblies' serial `process()`) and everything it calls
+are unchanged but for the plan's two extractions, `boundary_audit` (0ddd3b2) and the assemblies'
+per-sample functions (3626c20, da97baa, 178a588), each its own commit with 0 scene and render
+differences.
+
+**What:**
+- *The plan and its memory* (`core/include/pm/junctions/job_plan.hpp`, new; 9256e23). `Capacity`
+  gains the job path's fields: `max_participants` (the participant bound, 0-64, 1 by default; 0
+  carves nothing), `input_log` (-1: (banks + strings + groups x `SubstepGroup::kMaxBanks`) x 32
+  entries), `mode_ranges` and `port_ranges` (room for P3.4's and P3.5's ranges, 0 by default) and
+  `participant_scratch` (16 doubles). `ClusterPlan` is carved at `init()` after every other array
+  (`required_bytes` counts it exactly) and rebuilt at every `prepare()`: a unit per host row holding
+  its strings as pieces in string order (run sub-ranges, per-bank strings, sub-stepped strings), a
+  unit per piece of the strings on no row, a unit per host bank in the free phase (bf18c6a), cost
+  estimates per phase, and LPT's preferred owners per (phase, cap), replaceable at a tick
+  (`set_job_preference`). `rt::JobPlan` is built in the carved block (`SubArena`, `JobPlan::Shape`,
+  8cb1ff7).
+- *Binding* (`junctions/cluster_job.hpp`, new). `bind_executor<Wait, Hooks>(executor, hooks)`
+  refuses an executor above the bound, a group's fast cluster, and a topology that uses one part
+  twice (a bank twice, a string twice, a string's bank as a plain bank: by pointer; the unbound
+  serial step still accepts them); `unbind_executor`, `quiesce`. Who quiesces: a bound cluster's
+  `prepare()`, `init()` (which also forgets the binding, reading nothing of its old arena) and
+  destructor; the assemblies' `init()` (which unbinds) and destructors.
+- *The job* (`run_job<Audit>(n, P)`, bf18c6a): ADR-0003 4.3's schedule S1, per sample:
+
+  ```
+  stage  serial part (participant 0)                          then the row phase (units)
+  0      H0 at_sample_begin; X0 the tick's host updates,      R1: a row's strings' free terms in
+         ++clock, the sample's staged inputs; A6's begin;     string order, its R0H chain in a
+         R0H zeroed                                           local from +0 stored once; rowless
+                                                              units; a unit per host bank
+  1      X2 the other banks' free passes, f_start,            R3: run_apply on the piece's
+         host_free_phase, the solve; A6's passes; X3          sub-range, the reaction onto the
+         host_deltas, the rows cleared, e_S scattered         row, the modes' apply
+  2      B4 every bank's apply                                R5: the boundary advance
+  3      the audited folds in apply_phase's order (the strings' bank audits, the banks',
+         boundary_audit per string: F3, F5), X6 apply_phase's steps 7-11, A6's commit, X7 the
+         tick; H7 after_tail, at_sample_end
+  ```
+
+  The functions `step()` calls are called unchanged; the statements between them that the job needs
+  are copied with their arithmetic (job-only code, which Leg A sees at every P). Three phases per
+  sample, as builder 1 sized them. A cluster with no unit runs every stage in stage 0; an unprepared
+  one (a failed host update at a tick inside a job) does what `step()` does there, the hooks around
+  each sample.
+- *Staged inputs* (bf18c6a): `stage_bank_effort`, `stage_string_effort` and, through the host, a
+  group's fast cluster's; samples 0-31 of the next job, non-decreasing, replayed by a cursor in X0
+  through the per-step calls; `run_job` refuses an input beyond its samples, and empties the log
+  once run; a call from a hook into `run_job` or the staging is refused before it writes.
+- *Hooks*: `at_sample_begin<Audit>(k)`, `after_tail<Audit>(k)` and `at_sample_end<Audit>(k)`, all
+  nonblocking, on participant 0.
+- *The assemblies through jobs* (3626c20 to 06640ca). The per-sample work of `KeyChord`, `StringKey`
+  and `BridgeKey` became functions (`sample_energy`, the catch, `end_sample`: the outputs in double,
+  the balance, the telemetry), which the serial `process()` and the job's hooks both call;
+  `process<Audit>(..., Observer*)` hands an observer each sample's outputs in double before their
+  cast (`BridgeKey`: 7 doubles, both channels, each mic's radiation and FDN part, the volume
+  velocity), which T21's records now compare. Bound (`bind_executor<Wait>`, `set_job_participants`,
+  `last_job_status`), `process()` splits its samples at the ticks into jobs
+  (`assembly_process.hpp`'s `run_jobs`); a refused job makes it step the rest serially, with the
+  same bits and the status kept.
+- *The M7* (748fca7): `firmware_smoke.cpp`'s key runs through the job path on a `SerialExecutor`
+  with `SerialSync` (2,000 jobs per run).
+- *The check* (42de8c8 to 0cd9e7f): T21's candidates (`tests/cpp/t21/candidates.hpp`) step every
+  scene of the library through the job path for run_lockstep against the serial step; the scenes'
+  seams (42de8c8); the Leg A cases (`t21/test_t21.cpp`), the real-time, elastic and misuse cases
+  (`t21/test_t21_rt.cpp`), the mutants' checks (`t21/test_t21_mutants.cpp`) and twelve patches.
+- *Departures from the plan's interface*, for code review: the input log's default reads "rows x
+  kControlPeriod" as the effort rows its entries name (every bank, string and group's rigid body:
+  354 KB for the 460-string piano-scale cluster), not host rows (32 x 32); the free phase's table
+  holds the host banks' units after the rows; the staged inputs must come in non-decreasing sample
+  order, so that the driver replays them with a cursor; the assemblies' `init()` unbinds rather than
+  only quiescing; `process()` runs through jobs only when the bound hooks are the assembly's own
+  (`Cluster::executor_bound_with`).
+
+**Level 0.** Leg A (`t21/test_t21.cpp`) compares the job path with today's serial step on every
+scene of T21's library, every sample and at the end; Leg B (`scripts/level0/run.sh`) compares each
+commit that changes a core line with its parent, through the public API from before P3 (which never
+runs job code). Leg A sees every change to job-only code at every P; Leg B sees a change in code
+both paths call (the plan's question 3).
+
+| Check | Result |
+| --- | --- |
+| Leg B, 8cb1ff7 against f53a70a (`JobPlan`'s shape, 21 min) | tests: 558 in common, 0 differ in double and in float, 0 in NaN bits or zero signs alone; scenes (quick) 108, 0 differ; renders 17, 0 differ. The base against itself: one status, `mutant_M6a_straggler`'s (an expected failure whose hang ends in one of two checks: exit 3 or 42) |
+| Leg B, 9256e23 against its parent (the plan's carving) | tests: 561 in common, 0 differ in double and float, the 22 added pass; scenes 108, 0 differ; renders 17, 0 differ |
+| Leg B, 1744b1c against its parent (the assemblies' bound) | tests: 583 in common, 581 the same in both builds; the other two, the re-prepare case this commit changed (a string struck at 0.29 of its length instead of 0.31), give the base's digests with 0.31 put back; scenes 108, renders 17: 0 differ |
+| Leg B, 68eaba4 against 1744b1c (the binding fuzz; `lpt`'s cost row) | tests: 587 in common, 0 differ; scenes 108, renders 17: 0 differ |
+| Leg B, 0ddd3b2 against 68eaba4 (`boundary_audit` extracted) | scenes 108, 0 differ (the scene digest audits every odd sample, so the extracted terms run there); renders 17, 0 differ; tests 593 in common, the only differences the timing-dependent threaded tests (below), which differ base against base too |
+| Leg B, bf18c6a against its parent (the job path) | scenes 108, renders 17: 0 differ; tests 593 in common, 14 added pass; the non-threaded binding fuzz (about 153,000 kernel passes, now through S1's units at caps 1-8) keeps the base's digest; only the timing-dependent threaded tests differ |
+| Leg B, 3626c20, da97baa, 178a588 (the assemblies' extractions) and 06640ca (`process()` through jobs), each against its parent | tests 607, 609, 611 and 613 in common, double and float: only the timing-dependent threaded tests differ; scenes 108, renders 17: 0 differ; the 2, 2, 2 and 6 added pass |
+| T21's scene library before and after 42de8c8 (Leg B's scene digest, the same core) | 108 scene runs each, 0 differ; the new library on f53a70a's core (no bound, no observer) compiles and gives the same 108 digests |
+| Leg A, the serial executors (`SerialSync` and `SpinWait` at P = 1; an executor of P whose workers never come, P = 2-8), quick, 2 seeds | every scene of the library, both precisions, the three policies in turn: per precision 54 runs, 84,736 jobs (42,464 audited), 215,424 samples, 7,631 efforts staged, the maps redrawn 2,242 times; 0 differences per sample and at the end; 8 cases of 13-17 s in ctest, in parallel with the suite |
+| Leg A, the test pool's threads (dev), quick | one run per scene (P = 1-8 and the five policies in turn; its seed and precision drawn from its index): double 14 runs, float 13; every cap 1-8; every threaded run with a worker in a job (the check asks for half of them: 9294cfc); 720,762 and 598,368 units run by workers, 380 and 144 straggler holds with 0 units after one, 2,944 and 1,262 late entries, 809 and 315 jobs sat out, about 41,000 and 40,000 parks inside jobs; 0 differences; 14 and 15 s |
+| Leg A under ThreadSanitizer, the TSan cuts | every scene's cut at every P of 1-4 (`PM_P3_MAX_P=4`, CI's) under `SpinWait` and the hooked spin policy, each scene in one precision: 56 runs in double and 52 in float, 81 threaded runs each with a worker in a job, 178,035 worker units; 0 differences, 0 reports, 340 s. At P = 1-8 (`ci_local.sh tsan`): the double case 374 s and the float 319 s, 0 reports |
+| The job path on `PlanScene` and a `KeyChord`'s sub-stepped keys (`test_cluster_job.cpp`) | the serial step's bits, compared by T21's records after every job of random length, cap and Audit, through the serial executors and the test pool at P = 2-8 (every seeded control); under TSan 5,482-25,518 worker units per P and scene, 0 reports |
+| The assemblies through jobs (`test_assembly_process.cpp`) | the serial `process()`'s bits (records, outputs, telemetry and the observed doubles) for calls of 1-97 samples across ticks, a cap per call; the test pool at P = 2-8: 1,976-15,092 worker units per P, 0 TSan reports |
+
+The timing-dependent threaded tests are "binding fuzz with threads: ..." and "prepare, init and
+destruction of a bound cluster with every worker held as a straggler" (their work, and so their
+kernel-pass digests, depend on when the stragglers are released) and `mutant_M6a_straggler`'s exit
+status: Leg B's determinism check lists them in every run since 68eaba4, base against base included.
+
+**The real-time checks** (bad374a; `t21/test_t21_rt.cpp`, every build):
+- *The probe* from block one, at P = 2 and min(4, the cores), on the typical cut and the wired key
+  (`BridgeKey::process()` through jobs: the FDN, the mics and the catch in its hooks): test_pool's
+  check (P3.2) on the job path, a first instance and a fresh one, 48 blocks of 3 jobs. Here (dev,
+  macOS): every participant in all 48 blocks' regions, every worker in 144 jobs; 0 allocations and
+  frees in regions; at most one wake per block on participant 0 (it woke parked workers in 1-45 of
+  48 blocks) and one park per worker; the fresh instances' windows 0 system calls and 0 faults; the
+  first instances' 13 faults (the typical cut, P = 2) and 1 (the wired key) in block 0, the job
+  code's first execution (reported, not judged); the twin's bits. The same under TSan (0 reports).
+- *RealtimeSanitizer at P = 1, 2 and 4 with `SpinWait`*, each block from one nonblocking function
+  (`begin_block`, the jobs, `end_block`), as the plugin's will call it. In the rtsan build (LLVM 23,
+  -Werror): 120 blocks per P on both scenes, 2,356-2,685 samples, the workers in 305 jobs at P = 2
+  and 936 at P = 4, no report, the twin's bits. `SpinWait` has no unit hooks, so these checks count
+  the jobs workers entered, not their units; the hooked spin policy's runs (Leg A, elastic) show
+  workers running units under the same protocol.
+- *The elastic controls and the straggler* on the typical cut under the hooked spin policy, P = 2 to
+  the cores: every control, the workers serialized, the caller first, and every worker held as a
+  straggler in every job. 28 runs (the four variants at P = 2-8): 0 differences, no deadlock; the
+  workers in 871 jobs and 6,536 units, 412 straggler holds and 0 units after one, 169 late entries,
+  29 jobs sat out. Under TSan at P = 2-4: 12 runs, 0 reports.
+- *Misuse* (the API tier): a full input log, a job across a tick, binding twice and to other
+  executors, a re-prepare, `init()` and a destruction while bound with every worker held as a
+  straggler, a group's fast cluster, a board added twice, a host update failing inside a job: each
+  refused as documented and changing nothing, or the serial twin's bits, the hooks included. The
+  plan's other two topologies that use a part twice (a string twice, a string's bank as a plain
+  bank) are test_cluster_plan.cpp's "one part, one use"; an unprepared cluster's jobs,
+  test_cluster_job.cpp's; an assembly whose host update fails inside a job,
+  test_assembly_process.cpp's (9f1750b).
+
+**The mutants** (0cd9e7f; each a checked patch, `scripts/mutants/`; the table in
+`artifacts/m3/p3/p3-3/mutants.md`, from `scripts/mutants/run.sh`, and the Leg B runs of M18 and
+M19). Every mutant is caught where the plan expects it, at its first divergent sample and quantity:
+
+| Mutant | Form | Caught (build) |
+| --- | --- | --- |
+| M1 | R0H summed in per-participant partials (the free phase's units the plan's pieces) | Leg A at P = 2 and 4 on typical and typical_rows (typical: sample 1, `cluster0.R0H[3]`, one ulp); P = 1 passes (dev) |
+| M2 | the audited boundary terms (F5) folded in arrival order | Leg A on typical_rows' audited samples at P = 2 and 4 (sample 0, `audit.dissipated[0]`); P = 1 passes (dev) |
+| M3 | workers without the caller's floating-point control (R9's copy removed) | Leg A on the subnormal scene, the caller under flush-to-zero, at P = 2 and 4 (sample 10, `R0H[1]`); an IEEE caller passes (dev) |
+| M4 | a missing join after the free phase | TSan, 654 reports, and Leg A (tsan); Leg A with delays inside units under the hooked spin policy (dev) |
+| M11 | a cluster scratch array shared by the participants' units | TSan, 52 reports, and Leg A (tsan); Leg A (dev) |
+| M12a | the catch between X6 and A6's commit | Leg A at P = 1 on both sub-stepped keys' scenes (top_chord_ff_2: sample 113, the caught hammer's `q`); the retune scene passes (dev) |
+| M12b | `at_sample_begin` after X0's host updates | Leg A at P = 1 on the retune scene's two tick samples only (sample 31's begin, `energy_before`); the keys pass (dev) |
+| M13 | a staged input added a sample late | Leg A at P = 1 (typical_efforts: sample 0, `R0H[29]`) (dev) |
+| M15 | a plan-fixed split of a row's R0H chain | Leg A at P = 1, 2 and 4 (sample 0, `R0H[2]`, one ulp) (dev) |
+| M16 | the audited boundary fold in reverse string order | Leg A at P = 1, 2 and 4 (sample 9, `audit.dissipated[0]`) (dev) |
+| M18 | `boundary_audit`'s gross fmadd split (code both paths call) | passes Leg A (15 runs, P = 1, 2 and 4); Leg B: 106 of 108 scene runs differ (damped_key_43_k2: sample 121, `audit[6]`, one ulp) |
+| M19 | `string_reaction_step`'s fmadd onto the row effort split (both paths) | passes Leg A (15 runs); Leg B: 36 of 108 differ, the damped keys and the retune scene, whose strings' weights are not 1 (sample 59, a fast string's mode, one ulp) |
+
+The real headers' checks pass in dev and tsan (the controls), and P3.2's mutants are caught as in
+its table (`scripts/mutants/run.sh`, 489 s, exit 0). Leg B ran on the scene digests alone (the patch
+applied in a shared clone; 117 and 121 s); M15 and M16 change job-only code, so Leg B, which never
+runs it, was not run on them (its test digests would fail on T21's test, Leg A's result).
+
+**The M7** (748fca7): `ci_local.sh embedded` (Arm GNU Toolchain 14.3.1, in `~/opt`) links the three
+ELFs; `pm_firmware_smoke.elf` passes the nm check with 404 symbols (312 before), none of pthread,
+`std::thread`, atomic wait or a 64-bit atomic; text 822,428 bytes (571,060 before: +251,368, the
+cluster's job path instantiated for float with `SerialSync`, both Audits), data 25,804, bss 66,268.
+The smoke built for the host exits 0 after 2,000 jobs. At 9294cfc `ci_local.sh embedded` passes
+again: the three ELFs link, and `pm_firmware_smoke.elf` passes the nm check with the same 404
+symbols and text.
+
+**Tests** at 9294cfc (dd4b4e2 and this entry change no code):
+- ctest (dev) 649/649 in 124 s, 0 warnings (623 in 87 s at builder 3's head; 42de8c8 to 0cd9e7f add
+  26: test_t21's 10, test_t21_rt's 4 and test_t21_mutants' 12); pytest 636 passed, 2 skipped (612
+  before: test_mutants.py checks the twelve new patches).
+- T21's quick check in the default ctest (the plan's question 6, about 60 s): the serial executors'
+  8 cases take 13-17 s each, in parallel with the suite; the pool's 2 cases 14-15 s each, the
+  real-time cases 13 s and the mutants' checks about 5 s, each alone (RUN_SERIAL). The suite went
+  from 87 to 125 s of wall time with 42de8c8 to 0cd9e7f.
+- `scripts/ci_local.sh gcc asan rtsan tsan float release embedded`, one job at a time under the
+  shared lock (the machine loaded by another workflow's builds, load1 5-11): gcc (g++-16, -Werror)
+  at 0cd9e7f 649/649 in 138 s (9294cfc changes only test code sized for sanitizers and a coverage
+  bound, which can only pass more); asan at 0cd9e7f 644 of 646, the two pool cases' coverage check
+  (fixed in 9294cfc). At 9294cfc: asan (Debug ASan+UBSan) 646/646 in 1,487 s, the eight threaded
+  mutants' checks skipped by design, 0 reports; rtsan (LLVM 23, -Werror) 648 in 410 s (the
+  Debug-only case skipped), 0 reports; tsan (LLVM 23, -Werror, P = 1-8) 63/63 in 1,522 s (two
+  skipped by design), 0 reports, T21's cases 917 s of it; float 647/647 in 128 s; release (-Werror)
+  649/649 in 133 s; embedded (Arm GNU Toolchain 14.3.1) PASS. 0 warnings in every build.
+- clang-format (the pinned wheel) and ruff clean.
+
+**Benchmarks** (report-only, the machine not quiet; release, double, interleaved rounds, each
+commit's message has its rounds and load):
+- *The A/B of every commit that changes the step's code or moves its memory*, against its parent,
+  read-tests.md 5.1's list: 9256e23 (the carving moves every cluster's memory) minima x0.989-1.023
+  (geomean 1.001), medians x0.987-1.024, with one benchmark outside noise (below); 0ddd3b2 minima
+  x0.990-1.003, medians x0.974-1.003; bf18c6a (`sizeof(Cluster)` 2,192 -> 2,224 bytes) minima
+  x0.986-1.009 (geomean 0.997), medians x0.961-1.015; the assemblies' three extractions and 06640ca,
+  on the assemblies' benchmarks and two cluster controls, minima x0.989-1.013 (geomeans
+  0.999-1.003). For example `BM_DamperTypical/0` 32.647 -> 32.554 us (9256e23), `BM_BridgeKey/0`
+  121.917 -> 122.853 us (178a588), `TopChordFF/10/1` 3,882.7 -> 3,897.9 us (3626c20), minima. The
+  suite against `bench/baseline.json` at each: 215 compared, none above +15%.
+- *The one outside noise*: `BM_PianoScaleTwoAxisWired/230/48/1`, +2.1% to +2.5% in every round of
+  four sessions after 9256e23 (23.9-24.1 -> 24.4-24.8 us). Probed: the same commit with a bound of 0
+  by default (the same code layout) has the base's time, as has the base with its arena grown by the
+  carving's size, touched or not; with an input log of 0 entries it stays slow. So it follows the
+  job plan built in the carved memory, which the step never reads; the cause is not found.
+- *The job path at P = 1 against the serial step* (the plan: they must agree within noise, an excess
+  reported with its cause before the merge). It does not agree:
+  - clusters (42c6f64; strings ordered by host row, as A5 is to emit them): the typical scene x1.025
+    (`SerialSync`) and x1.041 (`SpinWait`), the wired piano-scale cluster x1.030 and x1.056
+    (minima). With the strings in the scenes' source order (a row's strings scattered through the
+    run, so each row phase makes one kernel call per string, about 460 instead of one per run)
+    x1.34-1.44, as read-schedule 5 foresaw;
+  - assemblies (7d7e9e3): `StringKey` x1.090 / x1.171, `BridgeKey` x1.067 / x1.105, the chord x1.021
+    / x1.029. An attribution probe puts most of it in the cluster's job path itself, S1's fixed cost
+    per sample at one participant (four driver stages and three phases, each an indirect call, an
+    indirect call per unit, a loop per piece): 38-42 ns a sample of the `StringKey`'s 40-44, 104-110
+    of the `BridgeKey`'s 151-170, more of a key's 0.5-2.5 us sample than of a piano-scale cluster's
+    20-30 us. `SpinWait`'s tickets, claims and counts add 40-100 ns a sample; the `BridgeKey`'s
+    hooks 45-60 ns more, cause not isolated.
+- 42de8c8 to dd4b4e2 change no step code and move no benchmark's memory (the scenes' participant
+  bound stays 1 in the benchmarks' builders): no A/B.
+
+**Open questions and what to watch:**
+- *The job path at P = 1 is 2-17% slower than the serial step* (above): beyond noise, against the
+  plan's "within noise". After P1.2 the job is the serial step, so this wants a look then: fewer
+  indirect calls per sample, or a fused P = 1 path. Row order matters most (x1.34-1.44 without it):
+  until A5 emits it, a scene's strings should be added by host row.
+- *`BM_PianoScaleTwoAxisWired/230/48/1`'s +2.1-2.5%* after the carving (9256e23): cause not found;
+  to be measured again in the quiet session P3's threaded cost needs.
+- *Leg B's timing-dependent threaded tests* (above): three tests whose work depends on timing make
+  every Leg B run since 68eaba4 report differences that are not bit differences, base against base
+  too, so a reader must classify them (`b3/legb_summary.py` does). A fixed amount of work per run,
+  or digests.py told to skip their digests, would make Leg B's exit status mean something again.
+- *The input log's default* (above, "Departures"): 354 KB for the piano-scale cluster. If the plan
+  meant host rows, it is 32 x 32 entries.
+- *LPT's cost estimates are guesses* (a string costs modes + 16 in R1 though a fused string's plain
+  free pass does no mode work; a host bank modes x (ports + 1)): unmeasured until P3.6 and P4.
+- *The M7's text grew by 251 KB* with the job path instantiated (both Audits). A size budget for the
+  M7 may want the job path only where it is used, or one Audit.
+- *T21's threaded cases are smaller under AddressSanitizer* (9294cfc): the pool's cases run each
+  scene in one precision, the elastic case P = 2 and the top, RealtimeSanitizer's case 24 blocks,
+  and the mutants' threaded checks skip; and the pool's coverage asks for a worker in a job in half
+  the threaded runs (ASan's Debug build had 21 of 23 on a loaded machine), not in every one.
+- *T21's TSan cuts run each scene in one precision* (alternating with its index), at every P, to
+  keep the tsan job's time: the races are the same code's in both. At P <= 4 here T21's three
+  tsan-label binaries take 340, 100 and 68 s; CI's whole tsan job took 5.6 minutes on `main`'s last
+  run (2026-12-20), of its 60.
+- *T21's full length* (fuzz-full, `T21_leg_a_full_*`): at one seed its ten cases took 668 s here
+  (release; the serial executors' eight about 540 s), so about 90 minutes of work with 8 seeds.
+  fuzz-full now runs them as ten tests, four at once (the serial executors' cases beside T4, the
+  pool's two alone), with a budget of 150 minutes (the job took 40 on `main`); not run with 8 seeds
+  here.
+- *M18 and M19's Leg B* ran on the scene digests alone (M18 106 of 108 runs differ, M19 36 of 108);
+  the plan expects M19 in the kernel digest too (the board's modes), not run here.
+- *Not run here:* CI's Linux jobs (the probe's per-thread system calls and faults on the job path,
+  clang 18's TSan, clang 20's RealtimeSanitizer, libstdc++), the 3-vCPU macOS runner (the probe at P
+  = 2 and 3), and the M7's Ubuntu GCC 13.2.
+- *The probe's first instance* faulted in block 0 (the job code's first execution): reported, not
+  judged, as in P3.2.
+- Renders: none (P3.3 adds no sound).
 
 ### P5b's follow-up: the A6 idle path on layout strings, explicit kernels (ADR-0003 6.2, 6.3) — merged as 38ca162 (PR #7)
 
@@ -8281,6 +8566,17 @@ below.
       (d7fd2fe to b8e3b6f and this entry). Merged into `main` as 90fec46 (PR #10) once CI passed
       (16 checks, after three Linux and macOS test fixes: x86's MXCSR flags, Linux's inherited
       flush-to-zero, the wrap check's coverage bound on 3 vCPUs).
+    - **P3.3 built on 2026-12-20** on `m3/p3-3`, from `main` at f53a70a (its entry under M3, above;
+      8cb1ff7 to this entry): each cluster's job plan, carved at `init()` and built at every
+      `prepare()`; the job path, schedule S1 on rows (the driver's serial stages, row units, staged
+      inputs, hooks); the assemblies' `process()` through jobs; T21's Leg A on every scene of the
+      library, through the serial executors and the test pool at P = 1-8 under every policy, 0
+      differences (TSan at P = 1-4 and 1-8: 0 reports); the ten commits that change core lines, 0
+      scene and render differences in Leg B, the only test differences three timing-dependent
+      threaded tests; the probe and RealtimeSanitizer find nothing; every mutant caught where the
+      plan expects it, M18 and M19 by Leg B alone. The job path at P = 1 is 2-17% slower than the
+      serial step, against the plan's "within noise": reported with its cause (the entry's open
+      questions). Waiting for its check.
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
