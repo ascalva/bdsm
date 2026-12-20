@@ -231,7 +231,7 @@
 // rate (its group's fast cluster forms no runs, its dashpot terms running on the group's committed
 // records), and its segment keeps the half step of that rate (h_); which strings the parallel step
 // splits, where their ranges' bounds fall and the counts between the phases (its job plan, ADR-0003
-// 5.2).
+// 5.2); a string stepped per bank in units (modal_bank.hpp, "The range form").
 
 #include <cmath>
 #include <cstddef>

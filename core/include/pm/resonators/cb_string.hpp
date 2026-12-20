@@ -27,7 +27,9 @@
 //            passive: Z' >= Z, g >= 0, and a run books its dissipation"; test_string_layout.cpp's "the
 //            run kernels are bit-identical to the per-bank path on a mixed scene" and
 //            test_dampers_layout.cpp's "damped strings in layout runs match the per-bank path bit for
-//            bit"; test_realtime.cpp's "T5 no allocation in bank, string and cluster processing";
+//            bit"; test_string_ranges.cpp (a string's step in units, keep_efforts' efforts row among
+//            them, against its own path); test_realtime.cpp's "T5 no allocation in bank, string and
+//            cluster processing";
 //            static: PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has
 //            it (clang 20+); and at run time CI's rtsan job.
 // SEE:       ADR-0001 3 (the reduced model, the beta port, the hybrid relation, passivity, the host's
@@ -633,6 +635,18 @@ class CBString {
     for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
     e[pi_] = beta_effort(*bd_, delta);
     bank_.template apply<Audit>(e);
+  }
+
+  /// apply_modes' efforts, kept in the bank's effort row without moving the modes: {e_0 .. e_(pi-1),
+  /// beta's -delta / T}, a nullptr all zero (ModalBank::keep_efforts). For the range form of a string
+  /// bank's step (ModalBank's "The range form"): the unit that folds the string's reaction calls it once,
+  /// then the bank's apply units (ModalBank::apply_modes_range, apply_ports_range) move the modes as
+  /// apply_modes would. Per sample, phase 4; real-time safe.
+  void keep_efforts(const double* interior_efforts, double delta) noexcept PM_NONBLOCKING {
+    double e[ModalBank<T>::kMaxPorts];
+    for (int i = 0; i < pi_; ++i) e[i] = interior_efforts != nullptr ? interior_efforts[i] : 0.0;
+    e[pi_] = beta_effort(*bd_, delta);
+    bank_.keep_efforts(e);
   }
 
   /// Second half: move the boundary to its end-of-step velocity. A cluster passes the
