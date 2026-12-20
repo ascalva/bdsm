@@ -42,14 +42,16 @@
 // to float (the variant follows the doubles: in float the effort term runs with zero efforts, which turns the
 // -0 increments of the modes at rest, and of the padding, +0); then steps again, bit for bit after the reset.
 // A per-bank free pass also finds a NaN in beta's slot of its row, which no unit may read
-// (Cluster::free_phase zeroes it before free_pass; the unit that holds beta zeroes it here). Two
+// (Cluster::free_phase zeroes it before free_pass; the unit that holds beta zeroes it here). Three
 // configurations: designed modes with states that include -0 and subnormals, a dashpot engaged from two ports
 // on, and twice one step of the layout's run kernels before a step (a string that ran in a run before it was
-// stepped per bank: the fresh byte its fused apply set must be cleared by the per-bank pass); and constructed
+// stepped per bank: the fresh byte its fused apply set must be cleared by the per-bank pass); constructed
 // lanes of -0 (string_layout.hpp, "Zero signs"; test_mode_ranges.cpp's negative_zeros: every product of a
 // weight and an increment or a velocity rounds to -0 where the multiply-add fuses), where only the padding's
 // +0 makes the padded sums +0, and where, with no padding, the end flows are -0 (so a unit that turned a
-// -0 sum into +0 differs).
+// -0 sum into +0 differs); and lanes that flush-to-zero turns -0 from a sum of two products, whether the
+// multiply-add fuses or not (test_mode_ranges.cpp's check_flushed_lanes), two steps with no effort, where
+// under flush-to-zero only the padding's +0 makes the padded end flows +0, on every target.
 //
 // The partitions, on each rig: every partition of the 8 pieces (128), and every port partition (1, 2,
 // 4 and 8 for one to four ports). Four mode partitions (the whole range, one range per piece, and the
@@ -65,23 +67,24 @@
 // ranges first and last, with the whole mode range. An empty first range made two units "first"
 // before round 1's fix (artifacts/m3/p3/p3-5k/notes-check-r1.md): the audited apply and the
 // non-finite step ran twice.
-// The constructed lanes on 8 whole chunks: the whole range and one range per piece with every port
-// partition, 6 random partitions with one in turn. Random partitions of long strings (37 chunks): the
+// The constructed lanes on 8 whole chunks, and the lanes that flush to -0 on the three rigs: the whole
+// range and one range per piece with every port partition, 6 random partitions with one in turn
+// (and on each the partitions with empty ranges). Random partitions of long strings (37 chunks): the
 // whole range and one range per chunk with every port partition, 6 others in turn. IEEE subnormals and
 // flush-to-zero; float and double.
 //
 // Mutants, planted by hand in string_layout.hpp and modal_bank.hpp and caught here
 // (artifacts/m3/p3/p3-5k/mutants-b2/): a port-range unit that sums the segment's own modes and skips
 // its padding (the P3 plan's M23: it differs only in a zero's sign, where a lane is -0, so the
-// constructed lanes catch it where the multiply-add fuses; unfused, each of their products rounds to a
-// zero on its own and no lane of -0 forms, with IEEE subnormals or under flush-to-zero, so this file
-// does not catch it on x86-64 below AVX2 and FMA; flush-to-zero does form lanes of -0 unfused, from a
-// sum of two products, which test_mode_ranges.cpp's "a port-range unit sums the padding: ..." builds
-// for the kernels on every target, and no rig here); a fused apply's mode-range unit that reads dv
-// (M24: dv is stale after a precomputed free pass, so the scenario's precomputed steps catch it); the
+// constructed lanes catch it where the multiply-add fuses; unfused, each of their products rounds to
+// a zero on its own and no lane of -0 forms, with IEEE subnormals or under flush-to-zero; the lanes
+// that flush to -0 catch it under flush-to-zero on every target, x86-64's SSE2 floor included, since
+// a sum of two products flushes to -0 fused or not: planted in the apply, 321 of its differences per
+// type under flush-to-zero here are those rigs'); a fused apply's mode-range unit that reads dv (M24:
+// dv is stale after a precomputed free pass, so the scenario's precomputed steps catch it); the
 // decisions' own: the variant taken from the efforts rounded to T (in float, at the step of 1e-50),
-// the fresh byte not set, the precomputed sums never taken or taken by an audited step, a non-finite or
-// audited step split, beta's slot of the row read or left, a per-bank free pass that does not
+// the fresh byte not set, the precomputed sums never taken or taken by an audited step, a non-finite
+// or audited step split, beta's slot of the row read or left, a per-bank free pass that does not
 // touch(), every unit running the audited apply; and, from the range form's first adversarial round
 // (artifacts/m3/p3/p3-5k/fix-r1/mutants/), a port-range unit whose end flows or sums lose a -0 (+0.0
 // added: its K4b and K4c, caught on the rigs with no padding; the next free sums' K4a is
@@ -159,6 +162,9 @@ struct Step {
 enum class Config {
   designed,        ///< designed modes, states with -0 and subnormals, a dashpot from two ports on
   negative_zeros,  ///< constructed lanes of -0: only the padding's +0 makes the padded sums +0
+  /// lanes that flush-to-zero turns -0 from a sum of two products, fused or not (the file's comment):
+  /// under flush-to-zero only the padding's +0 makes the padded end flows +0, on every target
+  flushed_lanes,
 };
 
 /// The steps of a configuration (the file's comment). For the designed modes the efforts are moderate
@@ -168,6 +174,13 @@ std::vector<Step> scenario(Config cfg) {
   const double inf = std::numeric_limits<double>::infinity();
   std::vector<Step> s;
   const auto add = [&](Step st) { s.push_back(st); };
+  if (cfg == Config::flushed_lanes) {
+    // No effort: the first step's end flows are the witness (construct_flushed_lanes); the second's
+    // free pass takes the sums the fused apply precomputed (one to three ports).
+    add(Step{});
+    add(Step{});
+    return s;
+  }
   if (cfg == Config::negative_zeros) {
     // Known efforts -1 and solved +1 on every interior port, delta 0: the solved term cancels the known
     // one exactly, so v+ = v = -tiny and every product rounds to -0 (the file's comment).
@@ -343,6 +356,31 @@ void construct_negative_zeros(pm::CBString<T>& str) {
   }
 }
 
+/// The lanes that flush-to-zero turns -0 on string str (the file's comment; test_mode_ranges.cpp's
+/// check_flushed_lanes works the same values through): every mode with q = +0, no coupling, decay 1/2
+/// (so its increment is -v / 2, and v+ = v / 2, exactly) and y0 = 1; with L the kernels' chunk and min
+/// T's smallest normal number, the modes of chunk 0 v = 3 min and every weight 1, of chunk 1 v = -3.5
+/// min and every weight 1, the others v = -3 min and every weight +0. Each lane of the end flows then
+/// adds 1.5 min, then -1.75 min (both products exact and normal), and their sum, -0.25 min, is
+/// subnormal: flush-to-zero flushes it to -0 whether the multiply-add fuses or not; the later modes
+/// add +0 x (-1.5 min) = -0, and an inert slot +0 x +0 = +0.
+template <class T>
+void construct_flushed_lanes(pm::CBString<T>& str) {
+  pm::ModalBank<T>& b = str.bank();
+  const auto L = static_cast<int>(pm::ModalBank<T>::block_modes(b.ports()));
+  const auto min = static_cast<double>(std::numeric_limits<T>::min());
+  pm::ModeCoeffs c;
+  c.delta = 0.5;
+  c.y0 = 1.0;
+  c.mass = 1.0;
+  for (int n = 0; n < b.modes(); ++n) {
+    const int chunk = n / L;
+    b.set_mode(n, c);
+    for (int a = 0; a < b.ports(); ++a) b.set_weight(a, n, chunk < 2 ? 1.0 : 0.0);
+    b.set_state(n, 0.0, chunk == 0 ? 3.0 * min : chunk == 1 ? -3.5 * min : -3.0 * min);
+  }
+}
+
 /// One rig: the split string in its form, with what the whole step and the units need. Built alike
 /// for the reference and for every partition.
 template <class T, int P>
@@ -377,6 +415,10 @@ struct Rig {
     }
     if (cfg == Config::negative_zeros) {
       construct_negative_zeros(split());
+      if (P >= 2) REQUIRE(split().set_dashpot_port(-1) == pm::Status::ok);
+    }
+    if (cfg == Config::flushed_lanes) {
+      construct_flushed_lanes(split());
       if (P >= 2) REQUIRE(split().set_dashpot_port(-1) == pm::Status::ok);
     }
     dash = split().dashpot_engaged() ? split().dashpot_port() : -1;
@@ -612,9 +654,11 @@ std::string ranges_text(const std::vector<Span>* r) {
 
 std::string describe(const Where& w) {
   return std::string(w.type) + " P=" + std::to_string(w.ports) + " " + form_name(w.form) +
-         (w.cfg == Config::negative_zeros ? " (lanes of -0)" : "") + " n=" + std::to_string(w.n) + " modes " +
-         ranges_text(w.modes) + " ports " + ranges_text(w.ports_ranges) + " step " + std::to_string(w.step) +
-         " " + w.pass;
+         (w.cfg == Config::negative_zeros  ? " (lanes of -0)"
+          : w.cfg == Config::flushed_lanes ? " (lanes that flush to -0)"
+                                           : "") +
+         " n=" + std::to_string(w.n) + " modes " + ranges_text(w.modes) + " ports " +
+         ranges_text(w.ports_ranges) + " step " + std::to_string(w.step) + " " + w.pass;
 }
 
 /// The tallies of a set of runs: the checks and the differences (the first named), the partitions and
@@ -861,6 +905,11 @@ void check_ports(Set set, Tally& t) {
     check_form<T, P>(Form::layout, Config::negative_zeros, 8 * L, some, t);
     check_form<T, P>(Form::bank_blocked, Config::negative_zeros, 8 * L, some, t);
     check_form<T, P>(Form::bank_contig, Config::negative_zeros, 8 * L, some, t);
+    // The lanes that flush-to-zero forms (Config::flushed_lanes) on the padded rigs, the same
+    // partitions.
+    check_form<T, P>(Form::layout, Config::flushed_lanes, padded, some, t);
+    check_form<T, P>(Form::bank_blocked, Config::flushed_lanes, padded, some, t);
+    check_form<T, P>(Form::bank_contig, Config::flushed_lanes, 7 * L + 3, some, t);
   } else {
     const int padded = 37 * L - 3;
     const int bank = 37 * L + 5 % L;
@@ -893,12 +942,13 @@ void check_set(Set set, const char* section) {
   CHECK(t.sign_only == 0);
   // Coverage, so that a loop or a scenario that ran nothing cannot pass, per form and configuration.
   // every: 4 mode partitions with every port partition and 124 with one, for one to four ports (4 x 15
-  // + 124 x 4), on 3 forms in 2 configurations, and the constructed lanes on 8 whole chunks: 2 with
-  // every port partition and 6 with one (2 x 15 + 6 x 4) on 3 forms; random: the same 54 on 3 forms.
+  // + 124 x 4), on 3 forms in 2 configurations, and the constructed lanes on 8 whole chunks and the
+  // lanes that flush to -0: 2 with every port partition and 6 with one (2 x 15 + 6 x 4) on 3 forms
+  // each; random: the same 54 on 3 forms.
   // And on every rig the partitions with empty ranges: 3 with every port partition, 2 with the whole
   // range (3 x 15 + 2 x 4).
   if (set == Set::every)
-    CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2 + (2L * 15 + 6 * 4) * 3 + (3L * 15 + 2 * 4) * 9);
+    CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2 + (2L * 15 + 6 * 4) * 6 + (3L * 15 + 2 * 4) * 12);
   if (set == Set::random) CHECK(t.runs == (2L * 15 + 6 * 4) * 3 + (3L * 15 + 2 * 4) * 3);
   CHECK(t.precomputed > 0);
   CHECK(t.stale_dv > 0);
@@ -975,6 +1025,54 @@ void check_padding_witness(long& sums, long& shown) {
   }
 }
 
+/// M23's witness on the lanes that flush-to-zero forms (Config::flushed_lanes), one step with no
+/// effort: under flush-to-zero the run's end flows, over the padded segment, are +0 on every port and
+/// the per-bank ones, over the own modes, -0, whether the multiply-add fuses or not (so the cases above
+/// catch a unit that skipped the padding on every target); with IEEE subnormals both are the same
+/// nonzero sum.
+template <class T, int P>
+void check_flushed_witness(bool flush, long& sums, long& shown) {
+  const int n = 8 * Rig<T, P>::kL - 3;
+  Rig<T, P> run(Form::layout, Config::flushed_lanes, n);
+  Rig<T, P> bank(Form::bank_blocked, Config::flushed_lanes, n);
+  for (Rig<T, P>* r : {&run, &bank}) {
+    r->whole_free(Step{});
+    r->whole_apply(Step{});
+  }
+  for (int a = 0; a < P; ++a) {
+    const double padded = run.split().bank().flow_end(a);
+    const double own = bank.split().bank().flow_end(a);
+    INFO((sizeof(T) == 8 ? "double" : "float")
+         << " P=" << P << " port " << a << (flush ? " flushing" : " IEEE") << ": padded " << padded
+         << (std::signbit(padded) ? " (-)" : "") << ", own modes " << own
+         << (std::signbit(own) ? " (-)" : ""));
+    if (flush) {
+      CHECK((padded == 0.0 && !std::signbit(padded)));
+      CHECK((own == 0.0 && std::signbit(own)));
+    } else {
+      CHECK((padded != 0.0 && same_bits(padded, own)));
+    }
+    ++sums;
+    if (std::signbit(own) && !std::signbit(padded) && own == 0.0 && padded == 0.0) ++shown;
+  }
+}
+
+template <class T>
+void check_flushed_witness_all() {
+  const bool flush = pm::DenormalGuard::active();
+  long sums = 0;
+  long shown = 0;
+  check_flushed_witness<T, 1>(flush, sums, shown);
+  check_flushed_witness<T, 2>(flush, sums, shown);
+  check_flushed_witness<T, 3>(flush, sums, shown);
+  check_flushed_witness<T, 4>(flush, sums, shown);
+  INFO((sizeof(T) == 8 ? "double" : "float")
+       << (flush ? ", flushing: " : ", IEEE subnormals: ") << sums << " end flows, " << shown
+       << " of them +0 padded and -0 on the own modes");
+  CHECK(sums == 10);
+  CHECK(shown == (flush ? 10 : 0));
+}
+
 template <class T>
 void check_padding_witness_all() {
   long sums = 0;
@@ -1000,10 +1098,14 @@ TEST_CASE(
   SECTION("IEEE subnormals") {
     check_padding_witness_all<double>();
     check_padding_witness_all<float>();
+    check_flushed_witness_all<double>();
+    check_flushed_witness_all<float>();
   }
   SECTION("flush-to-zero") {
     pm::DenormalGuard guard;
     check_padding_witness_all<double>();
     check_padding_witness_all<float>();
+    check_flushed_witness_all<double>();
+    check_flushed_witness_all<float>();
   }
 }
