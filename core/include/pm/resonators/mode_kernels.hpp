@@ -77,7 +77,7 @@
 //   4 apply   step_modes<T, P, HasX, HasE>      StringLayout::apply_run (one to three ports)
 //   2 and 4   dot_block<T, B>                   ModalBank's generic path (more than four ports)
 //   2 and 4   the range form ("The range form") StringLayout's segment units (a layout string
-//                                               in a run); a string bank's, built next
+//                                               in a run); ModalBank's range units (a string bank)
 //
 // Lanes: the one order of every flow sum. A kernel walks the modes in chunks of L, L =
 // lanes_for<P>(): 8 for one or two ports, 4 for three or four (register pressure). Mode i + l of a
@@ -236,8 +236,8 @@
 // to the end flows and to the free sums with a known effort, which turns a lane of -0 into +0
 // ("Padding"), so a sum that skipped the padding could differ in a zero's sign.
 //
-// What stays with the caller (StringLayout's segment units: string_layout.hpp, "The range form"):
-// the variant (HasX and HasE, from whether
+// What stays with the caller (StringLayout's segment units and ModalBank's range units:
+// string_layout.hpp and modal_bank.hpp, "The range form"): the variant (HasX and HasE, from whether
 // the double efforts are nonzero, as the whole kernels' callers decide it, the values then cast to T:
 // with zero efforts the variant without the effort term, since fmadd(y0, +0, -0) would turn an
 // increment of -0 into +0); the completion count between the two phases; the precomputed free sums
