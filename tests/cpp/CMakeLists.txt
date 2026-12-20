@@ -348,16 +348,27 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # the serial step on every scene of the library, every sample and at the end. The serial executors'
 # cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
 # PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
-# candidate under the watchdog. fuzz-full runs the full length and 8 seeds (T21_leg_a_full).
+# candidate under the watchdog. fuzz-full runs the full length with 8 seeds, one test per case
+# (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the fuzz-full preset
+# runs four at once), the pool's two alone. At one seed the ten took 668 s here (release, 2026-12-20).
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21 PRIVATE pm_rt_probe)
 catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
-add_test(NAME T21_leg_a_full COMMAND test_t21 "[leg-a]")
-set_tests_properties(T21_leg_a_full PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
-                     LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 36000)
+foreach(prec double float)
+  foreach(part 1 2 3 4)
+    add_test(NAME T21_leg_a_full_serial_${prec}_${part}
+             COMMAND test_t21 "t21 leg A: the serial executors\\, part ${part} of 4\\, ${prec}")
+    set_tests_properties(T21_leg_a_full_serial_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+  endforeach()
+  add_test(NAME T21_leg_a_full_pool_${prec}
+           COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
+  set_tests_properties(T21_leg_a_full_pool_${prec} PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
+                       LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+endforeach()
 # T21 on the job path: the real-time checks (the probe from block one; RealtimeSanitizer from a
 # nonblocking block function), the elastic controls and the straggler, and the misuse list
 # (t21/test_t21_rt.cpp; the P3 plan, P3.3, "Tests"). Every case runs threads: the tsan label,
