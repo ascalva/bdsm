@@ -125,14 +125,18 @@ class SpinHarness final : public pm::rt::Executor {
   void loop(int participant) {
     Done& me = done_[participant - 1];
     std::uint64_t done = me.generation.load(std::memory_order_relaxed);
-    const std::uint64_t own_fp = pm::rt::read_fp_control();
+    // R9 restores the control state, not the sticky status flags. On x86-64 both live in MXCSR, and a
+    // unit's arithmetic sets the inexact flag, which a job that needed no write leaves set (job.hpp
+    // compares and restores the control state only), so both sides are read without the flags:
+    // fp_control_copy(). On arm64 the flags are in FPSR, apart, and the mask is 0.
+    const std::uint64_t own_fp = pm::rt::fp_control_copy();
     pm::rt::PublishedJob d;
     while (!stop_.load(std::memory_order_acquire)) {
       if (slots_.read(d) && d.generation > done) {
         if (participant < d.participants && d.fn != nullptr) {
           me.entered.store(me.entered.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
           d.fn(d.call(participant));
-          if (pm::rt::read_fp_control() != own_fp) me.fp_restored.store(false, std::memory_order_relaxed);
+          if (pm::rt::fp_control_copy() != own_fp) me.fp_restored.store(false, std::memory_order_relaxed);
         }
         done = d.generation;
         me.generation.store(done, std::memory_order_release);

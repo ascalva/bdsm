@@ -472,9 +472,9 @@ TEST_CASE(
     }
     unflushed = plain.job.digest();
   }
-  pm::DenormalGuard flushing;  // the caller's control from here on: flush-to-zero
-  if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
   {
+    pm::DenormalGuard flushing;  // flush-to-zero, for the flushed twin
+    if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
     Twin flushed(tiny);
     for (const int n : lengths) flushed.run(n);
     REQUIRE(flushed.job.digest() != unflushed);
@@ -482,7 +482,12 @@ TEST_CASE(
   auto run_pool = [&](bool drop_copy, int& mismatches, std::int64_t& worker_units) {
     Controls c;
     c.drop_fp_copy = drop_copy;
+    // The pool's threads start before the caller turns flush-to-zero on, so they run under the
+    // default control unless a job copies the caller's. On Linux a new thread inherits its creator's
+    // floating-point environment (pthread_create), so workers started under the guard would flush
+    // already, and the defeated copy below could show no difference (CI on 2026-12-19: 0 of 300).
     TestPool<SpinWait> pool({p - 1, c});
+    pm::DenormalGuard flushing;  // the caller's control from here on: flush-to-zero
     SynthJob job(tiny);
     REQUIRE(job.init() == Status::ok);
     REQUIRE(job.bind<SpinWait>(pool) == Status::ok);
