@@ -1,4 +1,26 @@
 #pragma once
+// -- Assemblies / StringKey: one piano key, its strings on a lumped board, struck by a felt hammer ----------
+// OBJECT:    one piano key: 1-3 unison stiff strings, each two Craig-Bampton polarizations, on one
+//            port of a lumped board, struck by a rigid hammer through Hunt-Crossley felt contacts, with
+//            an optional damper on every string and optional sub-stepping of the hammer side; all in
+//            one cluster, rendered as the board's velocity; serially, or as its cluster's jobs on a
+//            bound executor.
+// INVARIANT: process() through jobs gives the bits of the serial process() (outputs, telemetry,
+//            states, the catch, the balance, the observed doubles) at every participant count; the
+//            observer changes nothing (assembly_process.hpp); with Audit the per-sample balance E+ - E
+//            = ext_work - dissipated - caught + parametric_work holds to the cluster's T3 bound
+//            (max_balance_error); init() refuses an invalid spec before touching the arena.
+// ENFORCED:  structural (the serial loop and the job's hooks call one set of per-sample functions:
+//            sample_energy, catch_hammers, end_sample); test: test_assembly_process.cpp's "StringKey: the
+//            observer sees each output in double, the bits process() casts, and changes nothing", "the
+//            assemblies through jobs give the serial process()'s bits, serial executors" and its
+//            threaded twin; test_string_key.cpp ("init rejects out-of-range spec fields before touching
+//            the arena" and the strike's and tuning's cases); test_substep_dampers.cpp (the damper and
+//            the balance).
+// SEE:       DESIGN.md "Piano assembly"; ADR-0001 3-5; ADR-0002 6 (sub-stepping), Q3 (dampers);
+//            assembly_process.hpp (the observer and the job path); cluster.hpp and cluster_job.hpp
+//            (the cluster and its job); dampers.hpp (the damper driver).
+//
 // StringKey: one piano key for M2. 1-3 unison stiff strings, each with a vertical and
 // a horizontal polarization (Craig-Bampton), on one bridge segment of a lumped board,
 // struck by a hammer (rigid-body mass with Hunt-Crossley felt). DESIGN.md "Piano
@@ -239,13 +261,14 @@ class StringKey {
   /// Build the key in the arena. Off the audio thread. An invalid spec (invalid_field)
   /// returns invalid_argument before the arena or this key is touched; out_of_memory means
   /// the arena is too small, and leaves the key not ready(). With an executor bound to the key's
-  /// cluster, it quiesces it first (the key's parts are carved again before the cluster's
-  /// init(), which then forgets the binding: bind again after init()).
+  /// cluster, it unbinds it first (Cluster::unbind_executor, which quiesces it: the key's parts are
+  /// carved again before the cluster's init()), so even an init() that fails leaves no binding: bind
+  /// again after init().
   Status init(Arena& arena, const StringKeySpec& spec) noexcept {
     if (invalid_field(spec) != nullptr) return Status::invalid_argument;
     // No worker of a bound executor may be inside a job function while the parts are carved again
     // (cluster_job.hpp's "Who quiesces"): the board, hammer and strings come before the cluster.
-    cluster_.quiesce();
+    cluster_.unbind_executor();
     ready_ = false;
     caught_ = false;
     max_balance_error_ = 0.0;
@@ -398,6 +421,11 @@ class StringKey {
   /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after its
   /// telemetry, y the output in double before its cast (one value; computed for an observer even
   /// where out is null). A key that is not ready() calls no observer. Audio thread; real-time safe.
+  ///
+  /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
+  /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
+  /// hooks (JobHooks), with the same bits; the caller opens the executor's block around the call. A
+  /// job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out, int n, const KeyTelemetry* tel = nullptr,
                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
@@ -406,7 +434,14 @@ class StringKey {
         for (int k = 0; k < n; ++k) out[k] = 0.0f;
       return;
     }
-    for (int k = 0; k < n; ++k) {
+    int k = 0;
+    if (cluster_.executor_bound_with(&hooks_)) {
+      hooks_.out = out;
+      hooks_.tel = tel;
+      hooks_.obs = SampleObserverRef::of(obs);
+      k = run_jobs<Audit>(cluster_, hooks_, n, jobs_);
+    }
+    for (; k < n; ++k) {
       [[maybe_unused]] const double e0 = sample_energy<Audit>();  // read only by the audit
       observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
@@ -414,6 +449,40 @@ class StringKey {
       end_sample<Audit>(out, k, tel, e0, caught, obs);
     }
   }
+
+  // -- The job path: the key's process() through its cluster's jobs -----------------------------------------
+  // Off the audio thread: bind_executor, unbind_executor. Between process() calls: set_job_participants.
+  // assembly_process.hpp's "Through jobs" says what a job of the key runs.
+
+  /// Bind `executor` to the key's cluster (Cluster::bind_executor) with the key's hooks: process() then
+  /// runs its samples as the cluster's jobs on it, each job with the executor's max_participants() at
+  /// most (set_job_participants). Refused, changing nothing: not_ready if the key is not ready();
+  /// otherwise as Cluster::bind_executor refuses (an executor above StringKeySpec::max_participants,
+  /// SerialSync on more than one participant). A sub-stepped key's fast cluster is its cluster's, and
+  /// steps inside its jobs. init() unbinds: bind again after it. The executor must outlive the binding
+  /// (unbind_executor, init(), or the key's end). Off the audio thread (it quiesces the executor bound
+  /// before).
+  template <rt::WaitPolicy Wait>
+  Status bind_executor(rt::Executor& executor) noexcept {
+    if (!ready_) return Status::not_ready;
+    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+  }
+  /// Forget the binding (Cluster::unbind_executor, after the executor's quiesce): process() steps
+  /// serially again. Off the audio thread.
+  void unbind_executor() noexcept { cluster_.unbind_executor(); }
+  /// process() runs through jobs: an executor is bound to the key's cluster with the key's hooks.
+  [[nodiscard]] bool executor_bound() const noexcept { return cluster_.executor_bound_with(&hooks_); }
+  /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
+  /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
+  /// process() calls; real-time safe. It changes no bit, only how many share the work.
+  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+    return set_assembly_participants(jobs_, executor_bound(), participants);
+  }
+  /// Each job's participant cap (set_job_participants).
+  [[nodiscard]] int job_participants() const noexcept { return jobs_.participants; }
+  /// The last process() call through jobs: ok, or the status of the job it had refused (Cluster::
+  /// run_job's), after which it stepped the rest of the call serially.
+  [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
   // ---------------------------------------------------------------- queries
 
@@ -595,6 +664,38 @@ class StringKey {
     if (observed) obs->end_sample(k, Audit, std::span<const double>(&y, 1));
   }
 
+  /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
+  /// on participant 0 around each sample): the serial loop's per-sample work, around the job's sample
+  /// instead of step(). process() sets the call's output, telemetry, observer and (run_jobs) the job's
+  /// first sample's index in the call; the energy before the step and the caught energy pass from one
+  /// hook to the next as the loop's locals do.
+  struct JobHooks {
+    StringKey* key = nullptr;           ///< the key (set where the key is made)
+    float* out = nullptr;               ///< the process() call's output, or null
+    const KeyTelemetry* tel = nullptr;  ///< its telemetry, or null
+    int base = 0;                       ///< the call's index of the running job's first sample
+    SampleObserverRef obs{};            ///< the call's observer, or none
+    double e0 = 0.0;                    ///< the sample's energy before its step (with Audit)
+    double caught = 0.0;                ///< the energy the sample's catch booked
+
+    /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
+    template <bool Audit>
+    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      e0 = key->template sample_energy<Audit>();
+      observe_begin(&obs, base + sample, Audit);
+    }
+    /// After the sample's commit and tick: the catch.
+    template <bool Audit>
+    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+      caught = key->catch_hammers();
+    }
+    /// Then the output, the balance, the telemetry and the observer's end (end_sample).
+    template <bool Audit>
+    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      key->template end_sample<Audit>(out, base + sample, tel, e0, caught, &obs);
+    }
+  };
+
   // The backcheck: once every contact is open by more than catch_distance and the
   // hammer moves away, it is caught (its kinetic energy is reported as dissipated).
   void catch_hammer(double& dissipated) noexcept PM_NONBLOCKING {
@@ -654,6 +755,9 @@ class StringKey {
   DamperDriver<T> driver_;
   int outer_[2 * kMaxUnison] = {-1, -1, -1, -1, -1, -1};
   double c_full_[2 * kMaxUnison] = {};
+  // The job path, last: the serial path's members stay where they were.
+  JobHooks hooks_{this};  ///< the key's hooks in its cluster's jobs (bind_executor binds them)
+  AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
 };
 
 }  // namespace pm

@@ -1,4 +1,23 @@
 #pragma once
+// -- Assemblies / KeyChord: several piano keys on one two-axis bridge, in one cluster -----------------------
+// OBJECT:    a chord of up to 16 piano keys (their hammers, unison strings and felt contacts) on one
+//            two-axis bridge of a shared board, every part in one cluster (a sub-stepped key's hammer,
+//            strings and contacts in a fast cluster of its own, held by it), rendered as the board's
+//            volume velocity; serially, or as its cluster's jobs on a bound executor.
+// INVARIANT: process() through jobs gives the bits of the serial process() (outputs, states, the
+//            catch, the balance, the observed doubles) at every participant count; the observer
+//            changes nothing (assembly_process.hpp); with Audit the per-sample balance E+ - E =
+//            ext_work - dissipated - caught holds to the cluster's T3 bound (max_balance_error).
+// ENFORCED:  structural (the serial loop and the job's hooks call one set of per-sample functions:
+//            sample_energy, catch_hammers, end_sample); test: test_assembly_process.cpp's "KeyChord: the
+//            observer sees each output in double, the bits process() casts, and changes nothing", "the
+//            assemblies through jobs give the serial process()'s bits, serial executors" and its
+//            threaded twin; test_substep.cpp and test_substep_review.cpp (the chords' sub-stepping and
+//            their balance).
+// SEE:       ADR-0002 4 (the two-axis bridge), 6 (sub-stepping); assembly_process.hpp (the observer and
+//            the job path); cluster.hpp and cluster_job.hpp (the cluster and its job); string_key.hpp
+//            (the keys' specs, the catch).
+//
 // KeyChord: several piano keys on one two-axis bridge (ADR-0002 sections 4 and 6), the test and
 // benchmark assembly of step A6 for chords: every key's strings on its segment of one shared
 // board (the stand-in, or any BoardDescription), each key at the host rate or sub-stepped
@@ -120,22 +139,23 @@ class KeyChord {
   ~KeyChord() { cluster_.quiesce(); }
 
   /// Build the chord on the board stand-in `standin`, built in the same arena first. Off the audio
-  /// thread. With an executor bound to the chord's cluster, it quiesces it first (the stand-in and
-  /// the keys' parts are carved again before the cluster's init(), which forgets the binding).
+  /// thread. With an executor bound to the chord's cluster, it unbinds it first (Cluster::
+  /// unbind_executor, which quiesces it: the stand-in and the keys' parts are carved again before the
+  /// cluster's init()), so even an init() that fails leaves no binding: bind again after it.
   Status init(Arena& arena, const KeyChordSpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
     ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
-    cluster_.quiesce();  // cluster_job.hpp's "Who quiesces": before any part is carved again
+    cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     if (Status s = standin_.init(arena, standin); s != Status::ok) return s;
     return init(arena, spec, standin_.description());
   }
 
-  /// Build the chord on board d. Off the audio thread; quiesces a bound executor first, as above.
+  /// Build the chord on board d. Off the audio thread; unbinds a bound executor first, as above.
   Status init(Arena& arena, const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     ready_ = false;
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
-    cluster_.quiesce();  // before the board and the keys' parts are carved again
+    cluster_.unbind_executor();  // before the board and the keys' parts are carved again
     spec_ = spec;
     max_balance_error_ = 0.0;
     prev_gross_ = 0.0;
@@ -188,9 +208,20 @@ class KeyChord {
   /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after
   /// its balance, y the output in double before its cast (one value; computed for an observer even
   /// where out is null). Audio thread; real-time safe.
+  ///
+  /// Through jobs: with an executor bound to the chord (bind_executor), the samples run as the
+  /// cluster's jobs (run_jobs: each to the next control tick at most), the same per-sample work in
+  /// the job's hooks (JobHooks), with the same bits; the caller opens the executor's block around the
+  /// call. A job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out, int n, Observer* obs = nullptr) noexcept PM_NONBLOCKING {
-    for (int s = 0; s < n; ++s) {
+    int s = 0;
+    if (cluster_.executor_bound_with(&hooks_)) {
+      hooks_.out = out;
+      hooks_.obs = SampleObserverRef::of(obs);
+      s = run_jobs<Audit>(cluster_, hooks_, n, jobs_);
+    }
+    for (; s < n; ++s) {
       [[maybe_unused]] const double e0 = sample_energy<Audit>();
       observe_begin(obs, s, Audit);
       cluster_.template step<Audit>();
@@ -198,6 +229,39 @@ class KeyChord {
       end_sample<Audit>(out, s, e0, caught, obs);
     }
   }
+
+  // -- The job path: the chord's process() through its cluster's jobs ---------------------------------------
+  // Off the audio thread: bind_executor, unbind_executor. Between process() calls: set_job_participants.
+  // assembly_process.hpp's "Through jobs" says what a job of the chord runs.
+
+  /// Bind `executor` to the chord's cluster (Cluster::bind_executor) with the chord's hooks: process()
+  /// then runs its samples as the cluster's jobs on it, each job with the executor's max_participants()
+  /// at most (set_job_participants). Refused, changing nothing: not_ready if the chord is not ready();
+  /// otherwise as Cluster::bind_executor refuses (an executor above KeyChordSpec::max_participants,
+  /// SerialSync on more than one participant, a cluster not initialized). init() unbinds: bind again
+  /// after it. The executor must outlive the binding (unbind_executor, init(), or the chord's end).
+  /// Off the audio thread (it quiesces the executor bound before).
+  template <rt::WaitPolicy Wait>
+  Status bind_executor(rt::Executor& executor) noexcept {
+    if (!ready_) return Status::not_ready;
+    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+  }
+  /// Forget the binding (Cluster::unbind_executor, after the executor's quiesce): process() steps
+  /// serially again. Off the audio thread.
+  void unbind_executor() noexcept { cluster_.unbind_executor(); }
+  /// process() runs through jobs: an executor is bound to the chord's cluster with the chord's hooks.
+  [[nodiscard]] bool executor_bound() const noexcept { return cluster_.executor_bound_with(&hooks_); }
+  /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
+  /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
+  /// process() calls; real-time safe. It changes no bit, only how many share the work.
+  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+    return set_assembly_participants(jobs_, executor_bound(), participants);
+  }
+  /// Each job's participant cap (set_job_participants).
+  [[nodiscard]] int job_participants() const noexcept { return jobs_.participants; }
+  /// The last process() call through jobs: ok, or the status of the job it had refused (Cluster::
+  /// run_job's), after which it stepped the rest of the call serially.
+  [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   [[nodiscard]] const KeyChordSpec& spec() const noexcept { return spec_; }
@@ -390,6 +454,37 @@ class KeyChord {
     if (observed) obs->end_sample(k, Audit, std::span<const double>(&y, 1));
   }
 
+  /// The chord's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls
+  /// them on participant 0 around each sample): the serial loop's per-sample work, around the job's
+  /// sample instead of step(). process() sets the call's output, observer and (run_jobs) the job's
+  /// first sample's index in the call; the energy before the step and the caught energy pass from one
+  /// hook to the next as the loop's locals do.
+  struct JobHooks {
+    KeyChord* chord = nullptr;  ///< the chord (set where the chord is made)
+    float* out = nullptr;       ///< the process() call's output, or null
+    int base = 0;               ///< the call's index of the running job's first sample
+    SampleObserverRef obs{};    ///< the call's observer, or none
+    double e0 = 0.0;            ///< the sample's energy before its step (with Audit)
+    double caught = 0.0;        ///< the energy the sample's catch booked
+
+    /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
+    template <bool Audit>
+    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      e0 = chord->template sample_energy<Audit>();
+      observe_begin(&obs, base + sample, Audit);
+    }
+    /// After the sample's commit and tick: every key's catch, in key order.
+    template <bool Audit>
+    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+      caught = chord->catch_hammers();
+    }
+    /// Then the output, the balance and the observer's end (end_sample).
+    template <bool Audit>
+    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      chord->template end_sample<Audit>(out, base + sample, e0, caught, &obs);
+    }
+  };
+
   // The backcheck of key k (StringKey's): the hammer's kinetic energy is booked as dissipated.
   void catch_hammer(int k, double& dissipated) noexcept PM_NONBLOCKING {
     if (caught_[k]) return;
@@ -418,6 +513,8 @@ class KeyChord {
   bool ready_ = false;
   double max_balance_error_ = 0.0;
   double prev_gross_ = 0.0;
+  JobHooks hooks_{this};  ///< the chord's hooks in its cluster's jobs (bind_executor binds them)
+  AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
 };
 
 }  // namespace pm

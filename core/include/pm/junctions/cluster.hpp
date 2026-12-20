@@ -1614,6 +1614,12 @@ class Cluster {
   void quiesce() noexcept { job_.quiesce(); }
   /// An executor is bound (bind_executor, since the last init(), unbind_executor or failed binding).
   [[nodiscard]] bool executor_bound() const noexcept { return job_.bound(); }
+  /// An executor is bound with `hooks` as its hooks (bind_executor's argument; null for NoJobHooks): an
+  /// assembly runs its process() through jobs only when its own hooks are the bound ones, since a job
+  /// with other hooks would skip the assembly's per-sample work (assembly_process.hpp).
+  [[nodiscard]] bool executor_bound_with(const void* hooks) const noexcept {
+    return job_.bound() && job_hooks_ == hooks;
+  }
   /// Capacity::max_participants: the most participants a job of this cluster may run with.
   [[nodiscard]] int participant_bound() const noexcept { return cap_.max_participants; }
 
