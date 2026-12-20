@@ -21,7 +21,9 @@
 //            pieces", "strings on no row get units of their own, after the rows", "the preferred
 //            owners are LPT's, a permutation for every phase and cap", "Cluster::required_bytes is
 //            exact with the job's memory, for every participant bound" and "a re-prepare rebuilds
-//            the plan after a topology change".
+//            the plan after a topology change"; property: test_cluster_plan.cpp's "binding fuzz:
+//            refusals as documented, otherwise the serial twin's bits" (strings added, prepares and
+//            inits in random sequences).
 // SEE:       ADR-0003 4.2 (rows, LPT), 4.3 (S1: the row phases), 5.2 (the job protocol), 5.4 (elastic
 //            participation: preferred owners, re-assigned at a tick); rt/job.hpp (rt::JobPlan, the
 //            protocol this plan's spec feeds); cluster.hpp (Cluster::prepare(), which builds the plan,
@@ -35,6 +37,9 @@
 //   R1          free       free pass and hybrid terms, its free reaction chained onto R0H of the row
 //   R3          apply      dashpot effort, reaction chained onto the board's row effort, modal pass
 //   R5          advance    boundary advance onto its host port's end flow
+//
+// (The units' work is the job path's, cluster_job.hpp: until S1's stages are built there, its driver
+// runs the whole serial step and opens these phases with units that have no work yet.)
 //
 // A unit is the work one participant does on one row in one phase. Rows are the natural cut: every
 // reduction of these passes (the row's R0H chain, the board's effort at the row) runs over one row's
@@ -381,7 +386,10 @@ class ClusterPlan {
   void lpt(JobPhase k, int cap) noexcept PM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(n_units_);
     const auto c = static_cast<std::size_t>(cap);
-    const double* cost = &cost_[static_cast<std::size_t>(k) * max_units_];
+    // Phase k's row of the estimates, by pointer: a plan with no unit room has an empty cost_, whose
+    // element 0 does not exist (the asan build's UBSan reported &cost_[0] on BM_JunctionCluster's
+    // shape: no host row, no string).
+    const double* cost = cost_.data() + static_cast<std::size_t>(k) * max_units_;
     // 1. The units, longest first: a heap sort on the index array, by (cost desc, index asc).
     for (std::size_t i = 0; i < n; ++i) sorted_[i] = static_cast<std::uint32_t>(i);
     const auto before = [cost](std::uint32_t a, std::uint32_t b) noexcept PM_NONBLOCKING {

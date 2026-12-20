@@ -1591,8 +1591,9 @@ class Cluster {
   /// not_ready if the cluster is not initialized(), or (debug builds) if a worker of the executor
   /// bound before is still inside a job function after its quiesce(). Binding again (the same
   /// executor or another) is allowed. init() unbinds: bind again after it. The executor and the hooks
-  /// must outlive the binding (unbind_executor, init(), or the cluster's destruction). Test:
-  /// test_cluster_plan.cpp's "bind_executor refuses as documented, changing nothing".
+  /// must outlive the binding (unbind_executor, init(), or the cluster's destruction). Tests:
+  /// test_cluster_plan.cpp's "bind_executor refuses as documented, changing nothing" and the binding
+  /// fuzz ("binding fuzz: refusals as documented, otherwise the serial twin's bits", with threads too).
   template <rt::WaitPolicy Wait, class Hooks = NoJobHooks>
   Status bind_executor(rt::Executor& executor, Hooks* hooks = nullptr) noexcept;
   /// Forget the bound executor after its quiesce() (run_job then refuses, not_ready); nothing when

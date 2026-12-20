@@ -16,8 +16,12 @@
 //            disjoint rows); test: test_cluster_plan.cpp's "bind_executor refuses as documented,
 //            changing nothing", "a bound cluster refuses a topology that uses a part twice; the
 //            serial step keeps accepting it", "who quiesces: init(), prepare() and the destructor of
-//            a bound cluster", "an assembly's init() and destructor quiesce its cluster's executor"
-//            and "a job gives the serial step's bits at every participant count and audit pattern";
+//            a bound cluster", "an assembly's init() and destructor quiesce its cluster's executor",
+//            "a job gives the serial step's bits at every participant count and audit pattern" and,
+//            with the test pool's threads (in the tsan label), "prepare, init and destruction of a
+//            bound cluster with every worker held as a straggler"; property: the "binding fuzz:
+//            refusals as documented, otherwise the serial twin's bits" and its threaded twin
+//            "binding fuzz with threads: init and destruction meet stragglers, the twin's bits";
 //            static: PM_NONBLOCKING, by -Werror=function-effects in the tests (clang 20+).
 // SEE:       ADR-0003 4.3 (S1), 5.2 (the job protocol and its note of 2026-12-19: who quiesces), 5.4
 //            (late and absent participants); job_plan.hpp (the plan's units, pieces and memory);

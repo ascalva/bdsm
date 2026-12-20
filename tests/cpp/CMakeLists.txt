@@ -211,8 +211,14 @@ pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
-# A cluster's job plan and its memory (junctions/job_plan.hpp; the P3 plan, P3.3), the API tier.
-pm_add_test(test_cluster_plan test_cluster_plan.cpp)
+# A cluster's job plan, its memory and its binding (junctions/{job_plan,cluster_job}.hpp; the P3 plan,
+# P3.3), the API tier. The binding fuzz with threads runs the test pool (pools/, the probe's shim), in
+# the tsan label, RUN_SERIAL; every case has a TIMEOUT, and the threaded one a watchdog.
+pm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
+target_link_libraries(test_cluster_plan PRIVATE pm_rt_probe)
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 target_link_libraries(test_realtime PRIVATE pm_rt_probe)
