@@ -7,9 +7,9 @@
 # mode to ALWAYS. A Catch2 or Google Benchmark installed on the system (Homebrew,
 # CMAKE_PREFIX_PATH) cannot replace the hash-checked download.
 #
-# Offline builds: set FETCHCONTENT_SOURCE_DIR_CATCH2 and FETCHCONTENT_SOURCE_DIR_BENCHMARK
-# to extracted copies of these exact versions. FetchContent then uses those directories
-# without downloading (and without the hash check).
+# Offline builds: set FETCHCONTENT_SOURCE_DIR_CATCH2, FETCHCONTENT_SOURCE_DIR_BENCHMARK and
+# (plugins) FETCHCONTENT_SOURCE_DIR_JUCE to extracted copies of these exact versions.
+# FetchContent then uses those directories without downloading (and without the hash check).
 include(FetchContent)
 
 macro(pm_fetch_catch2)
@@ -43,4 +43,26 @@ function(pm_fetch_benchmark)
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SYSTEM)
   FetchContent_MakeAvailable(benchmark)
+endfunction()
+
+# JUCE 9.0.6 for the plugins (PM_BUILD_PLUGINS only), used under its AGPLv3 option like the
+# rest of the project (ADR-0002 records the version; DESIGN.md named JUCE 8). Only plugin/
+# and tests/plugin/ link it. GitHub's tag archive, hashed when it was pinned.
+function(pm_fetch_juce)
+  if(TARGET juce::juce_core)
+    return()
+  endif()
+  set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)  # function scope, as for Google Benchmark
+  # Normal variables win over JUCE's option() defaults (CMP0077) and over a cache value:
+  # no extras or examples, and never install a plugin into a system folder after a build
+  # (pm_add_plugin also passes COPY_PLUGIN_AFTER_BUILD FALSE per target).
+  set(JUCE_BUILD_EXTRAS OFF)
+  set(JUCE_BUILD_EXAMPLES OFF)
+  set(JUCE_COPY_PLUGIN_AFTER_BUILD OFF)
+  FetchContent_Declare(JUCE
+    URL https://github.com/juce-framework/JUCE/archive/refs/tags/9.0.6.tar.gz
+    URL_HASH SHA256=103e6c9d5f17f19bc7b5485a890573609d326513aad4db6b045181f4936ef424
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SYSTEM)
+  FetchContent_MakeAvailable(JUCE)
 endfunction()

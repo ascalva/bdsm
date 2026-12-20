@@ -1,7 +1,9 @@
 // pmcore: Python bindings for the core. The plugin layer and these bindings only
 // translate; all DSP lives in core/.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -14,16 +16,24 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/substep_table.hpp"
+#include "pm/assemblies/synthetic_board.hpp"
 #include "pm/config.hpp"
 #include "pm/resonators/mode_design.hpp"
+#include "pm/resonators/orthotropic_plate.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 #include "pm/version.hpp"
 
 namespace py = pybind11;
+
+void bind_case_noise(py::module_& m);  // case_noise.cpp
 
 namespace {
 
@@ -195,6 +205,355 @@ void bind_key(py::module_& m, const char* name) {
           "A copy of the spec the key was built from; changing it does not change the key");
 }
 
+/// The board description as a dict of numpy arrays and lists (tests and tools).
+py::dict board_dict(const pm::BoardStandinSpec& spec) {
+  check(pm::validate(spec), "board_standin");
+  pm::HeapArena arena(pm::board_standin_bytes(spec));
+  pm::BoardStandin d;
+  check(pm::make_board_standin(spec, arena, d), "board_standin");
+  const auto N = static_cast<py::ssize_t>(d.modes);
+  py::dict out;
+  py::array_t<long long> mi(N), mj(N);
+  py::array_t<double> kx(N), ky(N), f(N), sig(N), mass(N);
+  for (py::ssize_t n = 0; n < N; ++n) {
+    const pm::PlateMode& m = d.mode[static_cast<std::size_t>(n)];
+    mi.mutable_at(n) = m.i;
+    mj.mutable_at(n) = m.j;
+    kx.mutable_at(n) = m.kx_rad_m;
+    ky.mutable_at(n) = m.ky_rad_m;
+    f.mutable_at(n) = m.freq_hz;
+    sig.mutable_at(n) = m.decay_per_s;
+    mass.mutable_at(n) = m.mass_kg;
+  }
+  out["i"] = mi;
+  out["j"] = mj;
+  out["kx"] = kx;
+  out["ky"] = ky;
+  out["freq_hz"] = f;
+  out["decay_per_s"] = sig;
+  out["mass_kg"] = mass;
+  const auto P = static_cast<py::ssize_t>(d.ports());
+  py::array_t<double> w({P, N});
+  for (py::ssize_t p = 0; p < P; ++p)
+    for (py::ssize_t n = 0; n < N; ++n)
+      w.mutable_at(p, n) = d.weight_at(static_cast<int>(p), static_cast<int>(n));
+  out["weights"] = w;
+  const auto M = static_cast<py::ssize_t>(d.mics);
+  py::array_t<double> ra({M, N}), rv({M, N}), dist(M);
+  for (py::ssize_t m = 0; m < M; ++m) {
+    dist.mutable_at(m) = d.mic_distance_m[m];
+    for (py::ssize_t n = 0; n < N; ++n) {
+      ra.mutable_at(m, n) = d.rad_accel_at(static_cast<int>(m), static_cast<int>(n));
+      rv.mutable_at(m, n) = d.rad_vel_at(static_cast<int>(m), static_cast<int>(n));
+    }
+  }
+  out["rad_accel"] = ra;
+  out["rad_vel"] = rv;
+  out["mic_distance_m"] = dist;
+  py::array_t<long long> ns(pm::kBoardKeys);
+  py::array_t<double> lx(pm::kBoardKeys), ly(pm::kBoardKeys);
+  for (int k = 0; k < pm::kBoardKeys; ++k) {
+    ns.mutable_at(k) = d.note_segment[k];
+    lx.mutable_at(k) = d.landing_x_m[k];
+    ly.mutable_at(k) = d.landing_y_m[k];
+  }
+  out["note_segment"] = ns;
+  out["landing_x_m"] = lx;
+  out["landing_y_m"] = ly;
+  py::list segs;
+  for (int k = 0; k < d.segments; ++k) {
+    const pm::BoardSegment& g = d.segment[k];
+    py::dict sd;
+    sd["bridge"] = g.bridge == 0 ? "bass" : "treble";
+    sd["first_note"] = g.first_note;
+    sd["last_note"] = g.last_note;
+    sd["strings"] = g.strings;
+    sd["length_m"] = g.length_m;
+    sd["centre"] = py::make_tuple(g.centre_x_m, g.centre_y_m);
+    sd["h_dir"] = py::make_tuple(g.h_dir_x, g.h_dir_y);
+    sd["lever_m"] = g.lever_m;
+    sd["kappa_hb"] = g.kappa_hb;
+    sd["r_v_kg_s"] = g.r_v_kg_s;
+    sd["r_h_kg_s"] = g.r_h_kg_s;
+    py::array_t<double> poly({static_cast<py::ssize_t>(g.vertex_count), static_cast<py::ssize_t>(2)});
+    for (int v = 0; v < g.vertex_count; ++v) {
+      poly.mutable_at(v, 0) = d.vertex_x_m[g.vertex_begin + v];
+      poly.mutable_at(v, 1) = d.vertex_y_m[g.vertex_begin + v];
+    }
+    sd["polyline"] = poly;
+    segs.append(sd);
+  }
+  out["segments"] = segs;
+  out["dx"] = d.rigidities.dx_n_m;
+  out["dy"] = d.rigidities.dy_n_m;
+  out["hc"] = d.rigidities.hc_n_m;
+  out["rho_h"] = d.rigidities.rho_h_kg_m2;
+  out["mass_kg_total"] = d.rigidities.mass_kg;
+  out["crown_omega2"] = d.rigidities.crown_omega2;
+  out["modal_density_per_hz"] = d.modal_density_per_hz;
+  out["resistance_kg_s"] = d.resistance_kg_s;
+  out["max_freq_hz"] = d.max_freq_hz;
+  out["loss_factor"] = d.loss_factor;
+  return out;
+}
+
+/// One BridgeKey (ADR-0002 sections 4 and 5) on its own two-axis board, owned by Python: the
+/// key's strings, each polarization on its own row of the note's segment (or `segment`); the
+/// board the stand-in (board="standin", the default: board_standin.hpp, 227 modes) or the ADR
+/// draft's synthetic board (board="synthetic", for the tests that need its geometry), with
+/// rocking scale s_r; the high-band elements of ADR-0002 section 5 (default_high_band) with
+/// every R (and k_c, m_c) scaled by high_band_scale, or none at 0; the FDN tail they drive
+/// (fdn=True); the output "mics" (the two virtual mics: board radiation plus the calibrated
+/// FDN, times mic_gain_per_pa) or "volume" (the volume-velocity proxy, times the spec's
+/// output_gain). Calls are serialized as PyStringKey's.
+template <class T>
+class PyBridgeKey {
+ public:
+  PyBridgeKey(const pm::StringKeySpec& key, int segment, double rocking_scale, double high_band_scale,
+              const std::string& board, const std::string& output, bool fdn, double mic_gain_per_pa) {
+    validate_key_spec(key);
+    if (!(rocking_scale >= 0.0) || !std::isfinite(rocking_scale))
+      throw std::invalid_argument("rocking_scale must be finite and >= 0");
+    if (!(high_band_scale >= 0.0) || !std::isfinite(high_band_scale))
+      throw std::invalid_argument("high_band_scale must be finite and >= 0");
+    pm::BridgeKeySpec spec;
+    spec.key = key;
+    spec.segment = segment;
+    spec.high_band = high_band_scale > 0.0;
+    if (spec.high_band) spec.high_band_rules.resistance_scale = high_band_scale;
+    spec.fdn = fdn;
+    spec.mic_gain_per_pa = mic_gain_per_pa;
+    if (output == "mics")
+      spec.output = pm::BridgeKeyOutput::mics;
+    else if (output == "volume")
+      spec.output = pm::BridgeKeyOutput::volume_velocity;
+    else
+      throw std::invalid_argument("output must be \"mics\" or \"volume\"");
+    if (board == "standin") {
+      pm::BoardStandinSpec bs = pm::default_board_standin();
+      bs.bridges.rocking_scale = rocking_scale;
+      const std::size_t board_bytes = pm::StandinBoard::required_bytes(bs);
+      if (board_bytes == 0) throw std::invalid_argument("the board stand-in's spec is out of range");
+      board_arena_ = std::make_unique<pm::HeapArena>(board_bytes);
+      standin_ = std::make_unique<pm::StandinBoard>();
+      check(standin_->init(*board_arena_, bs), "StandinBoard.init");
+      description_ = standin_->description();
+    } else if (board == "synthetic") {
+      pm::SyntheticBoardSpec bs;
+      bs.rocking_scale = rocking_scale;
+      const std::size_t board_bytes = pm::SyntheticBoard::required_bytes(bs);
+      if (board_bytes == 0) throw std::invalid_argument("rocking_scale must be finite and >= 0");
+      board_arena_ = std::make_unique<pm::HeapArena>(board_bytes);
+      synthetic_ = std::make_unique<pm::SyntheticBoard>();
+      check(synthetic_->init(*board_arena_, bs), "SyntheticBoard.init");
+      description_ = synthetic_->description();
+    } else {
+      throw std::invalid_argument("board must be \"standin\" or \"synthetic\"");
+    }
+    const pm::BoardDescription& d = description_;
+    if (const char* field = pm::BridgeKey<T>::invalid_field(spec, d)) {
+      // "output" past the string check above: the mics on a board without mics.
+      if (std::string(field) == "output")
+        throw std::invalid_argument("BridgeKey: output \"mics\" needs a board with mics; board=\"" + board +
+                                    "\" has none (use output=\"volume\")");
+      if (std::string(field) == "fdn") {
+        // From here the network's parameters are the defaults, so what it refuses is n fs: no set
+        // of 32 delay lines of distinct primes sums to it at any spread (below 2704 samples none).
+        char what[160];
+        std::snprintf(what, sizeof what,
+                      "the FDN tail refuses board=\"%s\" at fs %.0f Hz (n fs = %.0f samples)", board.c_str(),
+                      key.fs, d.modal_density_per_hz * key.fs);
+        throw std::invalid_argument(std::string("BridgeKey: fdn is out of range: ") + what +
+                                    "; fdn=False builds the key without it");
+      }
+      throw std::invalid_argument(std::string("BridgeKey: ") + field + " is out of range");
+    }
+    arena_ = std::make_unique<pm::HeapArena>(pm::BridgeKey<T>::required_bytes(spec, d));
+    key_ = std::make_unique<pm::BridgeKey<T>>();
+    check(key_->init(*arena_, spec, d), "BridgeKey.init");
+    segment_ = key_->segment();
+  }
+
+  bool strike(double speed_mps) {
+    return locked([speed_mps](pm::BridgeKey<T>& k) { return k.strike(speed_mps); });
+  }
+  bool strike_velocity(double midi_velocity) {
+    return locked([midi_velocity](pm::BridgeKey<T>& k) { return k.strike_velocity(midi_velocity); });
+  }
+
+  /// Render n samples: {"out" and "out1": the two output channels (mic 0 and mic 1 x
+  /// mic_gain_per_pa, or the proxy x output_gain on both), "radiation0/1" and "fdn0/1" (each
+  /// mic's board radiation and calibrated FDN part [Pa], before mic_gain_per_pa), "vertical",
+  /// "horizontal" (the segment's velocities), "volume", "force"} as float32, plus
+  /// "balance_error" (the combined audit) and "high_band" (the elements' absorbed energy per
+  /// step [J]) and "fdn_energy" (float64) with audit, and with drive "drive": the high-passed
+  /// FDN drive, n x elements float32 (element i on column i).
+  py::dict render(int n, bool audit, bool drive) {
+    if (n < 0) throw std::invalid_argument("n must be >= 0");
+    py::dict result;
+    py::array_t<float> out(n), out1(n), vertical(n), horizontal(n), volume(n), force(n);
+    py::array_t<float> rad0(n), rad1(n), fdn0(n), fdn1(n);
+    pm::BridgeKeyTelemetry tel;
+    tel.radiation[0] = rad0.mutable_data();
+    tel.radiation[1] = rad1.mutable_data();
+    tel.fdn[0] = fdn0.mutable_data();
+    tel.fdn[1] = fdn1.mutable_data();
+    tel.vertical = vertical.mutable_data();
+    tel.horizontal = horizontal.mutable_data();
+    tel.volume = volume.mutable_data();
+    tel.force = force.mutable_data();
+    if (audit) {
+      py::array_t<double> balance(n), high_band(n), fdn_energy(n);
+      tel.balance_error = balance.mutable_data();
+      tel.high_band = high_band.mutable_data();
+      tel.fdn_energy = fdn_energy.mutable_data();
+      result["balance_error"] = balance;
+      result["high_band"] = high_band;
+      result["fdn_energy"] = fdn_energy;
+    }
+    const int channels = high_band_elements();
+    std::unique_ptr<pm::HeapArena> drive_arena;
+    pm::FdnDriveBuffer buffer;
+    if (drive && channels > 0 && n > 0) {
+      drive_arena = std::make_unique<pm::HeapArena>(pm::FdnDriveBuffer::required_bytes(channels, n));
+      check(buffer.init(*drive_arena, channels, n), "FdnDriveBuffer.init");
+      tel.drive = &buffer;
+    }
+    float* const out_data = out.mutable_data();
+    float* const out1_data = out1.mutable_data();
+    {
+      py::gil_scoped_release release;
+      const std::lock_guard<std::mutex> lock(mutex_);
+      pm::DenormalGuard guard;
+      if (audit)
+        key_->template process<true>(out_data, out1_data, n, &tel);
+      else
+        key_->template process<false>(out_data, out1_data, n, &tel);
+    }
+    result["out"] = out;
+    result["out1"] = out1;
+    result["radiation0"] = rad0;
+    result["radiation1"] = rad1;
+    result["fdn0"] = fdn0;
+    result["fdn1"] = fdn1;
+    result["vertical"] = vertical;
+    result["horizontal"] = horizontal;
+    result["volume"] = volume;
+    result["force"] = force;
+    if (drive) {
+      py::array_t<float> d({n, channels});
+      float* p = d.mutable_data();
+      for (int k = 0; k < n; ++k)
+        for (int c = 0; c < channels; ++c)
+          p[static_cast<std::size_t>(k) * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)] =
+              tel.drive != nullptr ? buffer.at(k, c) : 0.0f;
+      result["drive"] = d;
+    }
+    return result;
+  }
+
+  [[nodiscard]] double max_balance_error() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.max_balance_error(); });
+  }
+  [[nodiscard]] double energy() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.energy(); });
+  }
+  [[nodiscard]] int segment() const { return segment_; }
+  [[nodiscard]] int board_modes() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.bridge().board().modes(); });
+  }
+  [[nodiscard]] int high_band_elements() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.bridge().high_band_elements(); });
+  }
+  [[nodiscard]] int fdn_lines() const {
+    return locked(
+        [](const pm::BridgeKey<T>& k) { return k.tail().ready() ? k.tail().network().lines() : 0; });
+  }
+  [[nodiscard]] double fdn_energy() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.fdn_energy(); });
+  }
+  [[nodiscard]] double fdn_length_spread() const {
+    return locked([](const pm::BridgeKey<T>& k) {
+      return k.tail().ready() ? k.tail().network().length_spread() : 0.0;
+    });
+  }
+  [[nodiscard]] double mic_gain_per_pa() const {
+    return locked([](const pm::BridgeKey<T>& k) { return k.spec().mic_gain_per_pa; });
+  }
+  [[nodiscard]] py::tuple fdn_gain() const {
+    // Read under the lock (GIL released), build the Python tuple after, with the GIL held.
+    const std::pair<double, double> g = locked(
+        [](const pm::BridgeKey<T>& k) { return std::pair<double, double>(k.fdn_gain(0), k.fdn_gain(1)); });
+    return py::make_tuple(g.first, g.second);
+  }
+
+ private:
+  /// Run f on the key under its lock with the GIL released: f must return plain C++ values,
+  /// never a Python object (creating one without the GIL crashes the interpreter).
+  template <class F>
+  auto locked(F&& f) {
+    py::gil_scoped_release release;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::forward<F>(f)(*key_);
+  }
+  template <class F>
+  auto locked(F&& f) const {
+    py::gil_scoped_release release;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::forward<F>(f)(std::as_const(*key_));
+  }
+
+  std::unique_ptr<pm::HeapArena> board_arena_;
+  std::unique_ptr<pm::StandinBoard> standin_;
+  std::unique_ptr<pm::SyntheticBoard> synthetic_;
+  pm::BoardDescription description_;
+  std::unique_ptr<pm::HeapArena> arena_;
+  std::unique_ptr<pm::BridgeKey<T>> key_;
+  int segment_ = 0;
+  mutable std::mutex mutex_;
+};
+
+template <class T>
+void bind_bridge_key(py::module_& m, const char* name) {
+  py::class_<PyBridgeKey<T>>(
+      m, name,
+      "One piano key on a two-axis bridge segment of the board stand-in (or the\n"
+      "synthetic draft board), ADR-0002 sections 4 and 5: each polarization on its own\n"
+      "row, rocking couples them; the high band rings through the FDN; two mics")
+      .def(py::init<const pm::StringKeySpec&, int, double, double, const std::string&, const std::string&,
+                    bool, double>(),
+           py::arg("spec"), py::arg("segment") = -1, py::arg("rocking_scale") = 1.0,
+           py::arg("high_band_scale") = 1.0, py::arg("board") = "standin", py::arg("output") = "mics",
+           py::arg("fdn") = true, py::arg("mic_gain_per_pa") = pm::kBridgeKeyMicGainPerPa,
+           "Build the key and its board. segment -1: the note's segment. high_band_scale scales the\n"
+           "high-band elements' R (and k_c, m_c; 1: R_v = 4M/n), 0 removes them. board: \"standin\"\n"
+           "or \"synthetic\" (the ADR draft's geometry, no mics). output: \"mics\" or \"volume\" (the\n"
+           "proxy; the synthetic board needs it).\n"
+           "fdn: the FDN tail the elements drive (its 32 delay lines need n fs of at least 2704\n"
+           "samples: the stand-in from about 16.7 kHz). mic_gain_per_pa: the mics output's gain,\n"
+           "full scale per pascal (0.36: an ff C4 peaks near -6 dBFS; a placeholder until step A5\n"
+           "calibrates the output level); the volume proxy keeps spec.output_gain. Raises\n"
+           "ValueError naming an out-of-range field (\"fdn\" where the network refuses the board at\n"
+           "fs), RuntimeError if init fails")
+      .def("strike", &PyBridgeKey<T>::strike, py::arg("speed_mps"))
+      .def("strike_velocity", &PyBridgeKey<T>::strike_velocity, py::arg("midi_velocity"))
+      .def("render", &PyBridgeKey<T>::render, py::arg("n"), py::arg("audit") = false,
+           py::arg("drive") = false)
+      .def_property_readonly("max_balance_error", &PyBridgeKey<T>::max_balance_error)
+      .def_property_readonly("energy", &PyBridgeKey<T>::energy)
+      .def_property_readonly("segment", &PyBridgeKey<T>::segment)
+      .def_property_readonly("board_modes", &PyBridgeKey<T>::board_modes)
+      .def_property_readonly("high_band_elements", &PyBridgeKey<T>::high_band_elements)
+      .def_property_readonly("fdn_lines", &PyBridgeKey<T>::fdn_lines)
+      .def_property_readonly("fdn_energy", &PyBridgeKey<T>::fdn_energy)
+      .def_property_readonly("fdn_length_spread", &PyBridgeKey<T>::fdn_length_spread,
+                             "The spread the FDN's line lengths use (0 without the network): 0.5, or the\n"
+                             "smallest wider one on the 0.01 grid with a set of lines for n fs")
+      .def_property_readonly("fdn_gain", &PyBridgeKey<T>::fdn_gain)
+      .def_property_readonly("mic_gain_per_pa", &PyBridgeKey<T>::mic_gain_per_pa,
+                             "The mics output's gain, full scale per pascal at the mics");
+}
+
 }  // namespace
 
 PYBIND11_MODULE(pmcore, m) {
@@ -234,6 +593,7 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("v_min_mps", &pm::HammerSpec::v_min_mps)
       .def_readwrite("v_max_mps", &pm::HammerSpec::v_max_mps)
       .def_readwrite("catch_distance_m", &pm::HammerSpec::catch_distance_m)
+      .def_readwrite("width_m", &pm::HammerSpec::width_m)
       .def("speed_for_velocity", &pm::HammerSpec::speed_for_velocity, py::arg("midi_velocity"));
 
   py::class_<pm::LumpedBoardSpec>(m, "LumpedBoardSpec")
@@ -254,6 +614,7 @@ PYBIND11_MODULE(pmcore, m) {
       .def_readwrite("output_gain", &pm::StringKeySpec::output_gain)
       .def_readwrite("attach_to_board", &pm::StringKeySpec::attach_to_board)
       .def_readwrite("fs", &pm::StringKeySpec::fs)
+      .def_readwrite("substeps", &pm::StringKeySpec::substeps)
       .def_property(
           "strings",
           [](const pm::StringKeySpec& s) {
@@ -283,17 +644,35 @@ PYBIND11_MODULE(pmcore, m) {
   m.def("default_piano_key", &pm::default_piano_key, py::arg("midi_note"), py::arg("fs") = 48000.0,
         "Placeholder per-key defaults (strings, hammer, lumped board)");
   m.def("midi_note_hz", &pm::midi_note_hz, py::arg("midi_note"), py::arg("a4_hz") = 440.0);
+  m.def(
+      "default_bridge_key",
+      [](int midi_note, double fs) { return pm::default_bridge_key(midi_note, fs).key; },
+      py::arg("midi_note"), py::arg("fs") = 48000.0,
+      "default_piano_key with the two-axis defaults (ADR-0002 Q5): polarization detune 0.0, signed\n"
+      "horizontal_fraction +0.05");
+  m.def("hammer_tilt_rad", &pm::hammer_tilt_rad, py::arg("horizontal_fraction"),
+        "The hammer's tilt sign(h) atan2(|h|, 1 - |h|) [rad] (ADR-0002 4.3)");
 
-  if constexpr (std::is_same_v<pm::sample_t, double>) {
-    // PM_DOUBLE build: the audio-path key is the double key. pybind11 refuses to register
-    // one C++ type twice, so register it once and alias the second name.
-    bind_key<double>(m, "StringKeyD");
-    m.attr("StringKey") = m.attr("StringKeyD");
-  } else {
-    bind_key<pm::sample_t>(m, "StringKey");
-    bind_key<double>(m, "StringKeyD");
-  }
+  // Every build has the float and the double keys, StringKeyF and StringKeyD (BridgeKeyF and
+  // BridgeKeyD). StringKey and BridgeKey are the audio path's (pm::sample_t): the double ones,
+  // or the float ones in the float configuration (PM_FLOAT). pybind11 registers a C++ type
+  // once, so each is a second name of one class, not a class of its own.
+  bind_key<float>(m, "StringKeyF");
+  bind_key<double>(m, "StringKeyD");
+  bind_bridge_key<float>(m, "BridgeKeyF");
+  bind_bridge_key<double>(m, "BridgeKeyD");
+  static_assert(std::is_same_v<pm::sample_t, float> || std::is_same_v<pm::sample_t, double>);
+  constexpr bool kDouble = std::is_same_v<pm::sample_t, double>;
+  m.attr("StringKey") = m.attr(kDouble ? "StringKeyD" : "StringKeyF");
+  m.attr("BridgeKey") = m.attr(kDouble ? "BridgeKeyD" : "BridgeKeyF");
 
+  m.def("substep_count", &pm::substep_count, py::arg("midi_note"), py::arg("fs"),
+        py::arg("e_tol_db") = pm::kSubstepDefaultTolDb, py::arg("k_max") = pm::kSubstepTableKMax,
+        "Sub-steps of a key's hammer contact at host rate fs (ADR-0002 6.7): the least K <= k_max\n"
+        "whose measured error e(K) is at most e_tol_db, from the selection table (1: the host rate)");
+  m.def("substep_error_db", &pm::substep_error_db, py::arg("midi_note"), py::arg("fs"), py::arg("substeps"),
+        "The selection table's e(K) [dB] of a key at a table rate (44.1, 48, 88.2, 96 kHz), K in\n"
+        "[1, 8]: the worst octave band of an ff strike against K = 16; NaN where not measured");
   m.def(
       "design_resonant_mode",
       [](double f, double decay, double mass, double fs) {
@@ -309,4 +688,98 @@ PYBIND11_MODULE(pmcore, m) {
         return d;
       },
       py::arg("freq_hz"), py::arg("decay_per_s"), py::arg("mass_kg"), py::arg("fs"));
+  py::class_<pm::OrthotropicPlateSpec>(m, "OrthotropicPlateSpec")
+      .def(py::init<>())
+      .def_readwrite("length_x_m", &pm::OrthotropicPlateSpec::length_x_m)
+      .def_readwrite("width_y_m", &pm::OrthotropicPlateSpec::width_y_m)
+      .def_readwrite("thickness_m", &pm::OrthotropicPlateSpec::thickness_m)
+      .def_readwrite("density_kg_m3", &pm::OrthotropicPlateSpec::density_kg_m3)
+      .def_readwrite("youngs_x_pa", &pm::OrthotropicPlateSpec::youngs_x_pa)
+      .def_readwrite("youngs_y_pa", &pm::OrthotropicPlateSpec::youngs_y_pa)
+      .def_readwrite("shear_xy_pa", &pm::OrthotropicPlateSpec::shear_xy_pa)
+      .def_readwrite("poisson_xy", &pm::OrthotropicPlateSpec::poisson_xy)
+      .def_readwrite("rib_stiffness_factor", &pm::OrthotropicPlateSpec::rib_stiffness_factor)
+      .def_readwrite("rib_mass_factor", &pm::OrthotropicPlateSpec::rib_mass_factor)
+      .def_readwrite("crown_radius_m", &pm::OrthotropicPlateSpec::crown_radius_m)
+      .def_readwrite("crown_modulus_pa", &pm::OrthotropicPlateSpec::crown_modulus_pa)
+      .def_readwrite("loss_factor", &pm::OrthotropicPlateSpec::loss_factor)
+      .def_readwrite("max_freq_hz", &pm::OrthotropicPlateSpec::max_freq_hz);
+
+  py::class_<pm::BridgeLayoutSpec>(m, "BridgeLayoutSpec")
+      .def(py::init<>())
+      .def_readwrite("first_treble_note", &pm::BridgeLayoutSpec::first_treble_note)
+      .def_readwrite("bass_segments", &pm::BridgeLayoutSpec::bass_segments)
+      .def_readwrite("treble_segments", &pm::BridgeLayoutSpec::treble_segments)
+      .def_readwrite("margin_m", &pm::BridgeLayoutSpec::margin_m)
+      .def_readwrite("bass_lever_m", &pm::BridgeLayoutSpec::bass_lever_m)
+      .def_readwrite("treble_lever_m", &pm::BridgeLayoutSpec::treble_lever_m)
+      .def_readwrite("rocking_scale", &pm::BridgeLayoutSpec::rocking_scale)
+      .def_readwrite("string_dir_x", &pm::BridgeLayoutSpec::string_dir_x)
+      .def_readwrite("string_dir_y", &pm::BridgeLayoutSpec::string_dir_y)
+      .def_property(
+          "key_length_m",
+          [](const pm::BridgeLayoutSpec& s) {
+            return std::vector<double>(s.key_length_m, s.key_length_m + pm::kBoardKeys);
+          },
+          [](pm::BridgeLayoutSpec& s, const std::vector<double>& v) {
+            if (v.size() != static_cast<std::size_t>(pm::kBoardKeys))
+              throw std::invalid_argument("need 88 lengths");
+            for (int k = 0; k < pm::kBoardKeys; ++k) s.key_length_m[k] = v[static_cast<std::size_t>(k)];
+          })
+      .def_property(
+          "key_strings",
+          [](const pm::BridgeLayoutSpec& s) {
+            return std::vector<int>(s.key_strings, s.key_strings + pm::kBoardKeys);
+          },
+          [](pm::BridgeLayoutSpec& s, const std::vector<int>& v) {
+            if (v.size() != static_cast<std::size_t>(pm::kBoardKeys))
+              throw std::invalid_argument("need 88 counts");
+            for (int k = 0; k < pm::kBoardKeys; ++k) s.key_strings[k] = v[static_cast<std::size_t>(k)];
+          });
+
+  py::class_<pm::VirtualMicSpec>(m, "VirtualMicSpec")
+      .def(py::init<>())
+      .def(py::init([](double dx, double dy, double z) { return pm::VirtualMicSpec{dx, dy, z}; }),
+           py::arg("dx_m"), py::arg("dy_m"), py::arg("z_m"))
+      .def_readwrite("dx_m", &pm::VirtualMicSpec::dx_m)
+      .def_readwrite("dy_m", &pm::VirtualMicSpec::dy_m)
+      .def_readwrite("z_m", &pm::VirtualMicSpec::z_m);
+
+  py::class_<pm::BoardStandinSpec>(m, "BoardStandinSpec")
+      .def(py::init<>())
+      .def_readwrite("plate", &pm::BoardStandinSpec::plate)
+      .def_readwrite("bridges", &pm::BoardStandinSpec::bridges)
+      .def_readwrite("mic_count", &pm::BoardStandinSpec::mic_count)
+      .def_readwrite("air_density_kg_m3", &pm::BoardStandinSpec::air_density_kg_m3)
+      .def_readwrite("sound_speed_m_s", &pm::BoardStandinSpec::sound_speed_m_s)
+      .def_property(
+          "mics",
+          // The mic_count mics in use, each a view of its slot in the spec (and keeping the spec
+          // alive), so that spec.mics[0].z_m = -2.5 changes the spec; a tuple, so that an item
+          // assignment or an append raises instead of changing a copy.
+          [](const py::object& self) {
+            auto& s = self.cast<pm::BoardStandinSpec&>();
+            const int n = std::clamp(s.mic_count, 0, pm::BoardStandinSpec::kMaxMics);
+            py::list views;
+            for (int k = 0; k < n; ++k)
+              views.append(py::cast(&s.mics[k], py::return_value_policy::reference_internal, self));
+            return py::tuple(views);
+          },
+          [](pm::BoardStandinSpec& s, const std::vector<pm::VirtualMicSpec>& v) {
+            if (v.empty() || v.size() > static_cast<std::size_t>(pm::BoardStandinSpec::kMaxMics))
+              throw std::invalid_argument("need 1-4 mics");
+            for (std::size_t k = 0; k < v.size(); ++k) s.mics[k] = v[k];
+            s.mic_count = static_cast<int>(v.size());
+          },
+          "The mic_count mics in use (views: edit them in place); assign a list of 1-4 mics to set "
+          "them and mic_count");
+
+  m.def("default_board_standin", &pm::default_board_standin,
+        "Board stand-in spec: plate and bridge placeholders, keys from default_piano_key");
+  m.def("board_standin", &board_dict, py::arg("spec"),
+        "Generate the board description (ADR-0002 I5) as a dict of numpy arrays");
+  m.def("plate_mode_count", &pm::plate_mode_count, py::arg("plate"), py::arg("max_freq_hz"));
+  m.def("plate_modal_density", &pm::plate_modal_density, py::arg("plate"));
+
+  bind_case_noise(m);
 }

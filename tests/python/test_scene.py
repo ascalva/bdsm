@@ -31,7 +31,9 @@ def test_packaged_schema_loads_and_is_a_valid_schema() -> None:
     jsonschema = pytest.importorskip("jsonschema")
     schema = S.load_schema()
     jsonschema.Draft202012Validator.check_schema(schema)
-    assert schema["properties"]["schema"]["const"] == S.SCHEMA_ID
+    # Versioned (pm-scene/1 and /2): the schema's ids are the hand validator's.
+    assert tuple(schema["properties"]["schema"]["enum"]) == S.SCHEMA_IDS
+    assert S.SCHEMA_ID == S.SCHEMA_IDS[-1]
 
 
 def test_schema_limits_match_the_hand_validation() -> None:
@@ -70,7 +72,7 @@ def test_unison_default_is_the_one_the_engine_uses() -> None:
     assert spec.unison == S.UNISON_DEFAULT
 
 
-@pytest.mark.parametrize("key_cls", ["StringKey", "StringKeyD"])
+@pytest.mark.parametrize("key_cls", ["StringKeyF", "StringKeyD"])
 def test_strike_speed_limit_is_the_one_the_key_takes(key_cls: str) -> None:
     """SPEED_MAX_MPS (and the schema's maximum) is HammerSpec::kMaxSpeedMps: a scene strike
     the validators pass is one the key takes."""

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "pm/fp.hpp"
+
 namespace pm {
 namespace {
 constexpr double kPi = std::numbers::pi;
@@ -11,7 +13,7 @@ constexpr double kPi = std::numbers::pi;
 
 double string_mu(const StringPhysics& s) noexcept {
   const double r = 0.5 * s.core_diameter_m;
-  return s.density_kg_m3 * kPi * r * r + s.winding_mass_kg_m;
+  return fmadd(s.density_kg_m3 * kPi * r, r, s.winding_mass_kg_m);
 }
 
 double string_f0(const StringPhysics& s) noexcept {
@@ -31,12 +33,12 @@ double string_bending_term_n(const StringPhysics& s) noexcept {
 double string_mode_freq(const StringPhysics& s, int n) noexcept {
   const double B = string_inharmonicity(s);
   const double nn = static_cast<double>(n);
-  return nn * string_f0(s) * std::sqrt(1.0 + B * nn * nn);
+  return nn * string_f0(s) * std::sqrt(fmadd(B * nn, nn, 1.0));
 }
 
 double string_mode_decay(const StringPhysics& s, int n) noexcept {
   const double w = 2.0 * kPi * string_mode_freq(s, n);
-  return s.b1 + s.b2 * w * w;
+  return fmadd(s.b2 * w, w, s.b1);
 }
 
 int string_mode_count(const StringPhysics& s, double fs) noexcept {
@@ -66,7 +68,7 @@ StringPhysics string_detuned(const StringPhysics& s, double cents) noexcept {
   StringPhysics out = s;
   if (cents == 0.0) return out;  // exact identity: no (T + K) - K rounding
   const double k = string_bending_term_n(s);
-  out.tension_n = (s.tension_n + k) * std::exp2(cents / 600.0) - k;
+  out.tension_n = fmadd(s.tension_n + k, std::exp2(cents / 600.0), -k);
   return out;
 }
 

@@ -18,7 +18,8 @@ else()
     -Wimplicit-fallthrough -Wnull-dereference -Wdouble-promotion)
   # Clang 20+: check PM_NONBLOCKING ([[clang::nonblocking]]) at compile time, in every
   # instantiation a target compiles (allocation, static locals, locks, calls to functions
-  # not known to be nonblocking). -Wall does not enable it; PM_WERROR makes it an error.
+  # not known to be nonblocking). -Wall does not enable it; PM_WERROR makes it an error, and
+  # the tests (tests/cpp/CMakeLists.txt) make it one in every build.
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     check_cxx_compiler_flag(-Wfunction-effects PM_HAS_WFUNCTION_EFFECTS)
     if(PM_HAS_WFUNCTION_EFFECTS)
@@ -44,6 +45,35 @@ else()
   target_compile_options(pm_core_rules INTERFACE -fno-exceptions -fno-rtti)
 endif()
 
+# pm_fp_rules: no compiler contracts floating-point operations on its own, so the source
+# decides every rounding. A multiply-add that should be fused is written as pm::fmadd
+# (core/include/pm/fp.hpp): std::fma where the target has fast hardware FMA for the type
+# (FP_FAST_FMAF, FP_FAST_FMA), a * b + c with two roundings elsewhere. Equal expressions then
+# give equal results in every function that inlines them, on every compiler, and code that runs
+# the same arithmetic on two paths (the M3 contiguous-mode layout and the per-bank path) stays
+# bit-identical by construction.
+#
+# Implicit contraction is not decided per source expression in practice. GCC contracts late
+# and across statements (its default, -ffp-contract=fast) and fused the free increment
+# -(c_q (q + h v) + delta v) as c_q (q + h v) in one kernel and as delta v in the other (so
+# 9aeee62 turned it off for GCC). Clang's -ffp-contract=on marks a * b + c in one expression as
+# llvm.fmuladd, which the optimizer may still split: the loop vectorizer turns an fmuladd
+# reduction into a vector product and an in-order sum, unfused, while the same statement stays
+# fused in a loop it does not vectorize. AppleClang 17 (macos-15) failed the layout's
+# bit-identity tests that Apple clang 21 passed. So -ffp-contract=off for every GCC-compatible
+# compiler (GCC, Clang, AppleClang, IntelLLVM; clang-cl through /clang:). MSVC's /fp:precise,
+# the default, has not contracted since Visual Studio 2022 (contractions became opt-in with
+# /fp:contract, which the build never gives), and MSVC's headers define no FP_FAST_FMA*, so
+# MSVC builds never fuse. Without FMA hardware (x86-64 without -mfma) nothing was fused anyway.
+add_library(pm_fp_rules INTERFACE)
+if(MSVC)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")  # clang-cl
+    target_compile_options(pm_fp_rules INTERFACE /clang:-ffp-contract=off)
+  endif()
+else()
+  target_compile_options(pm_fp_rules INTERFACE -ffp-contract=off)
+endif()
+
 add_library(pm_sanitizers INTERFACE)
 if(PM_SANITIZE)
   if(MSVC)
@@ -55,7 +85,13 @@ if(PM_SANITIZE)
     target_compile_options(pm_sanitizers INTERFACE -fsanitize=${_pm_san} -fno-omit-frame-pointer)
     target_link_options(pm_sanitizers INTERFACE -fsanitize=${_pm_san})
     if("undefined" IN_LIST PM_SANITIZE)
-      target_compile_options(pm_sanitizers INTERFACE -fno-sanitize-recover=undefined)
+      # vptr needs RTTI for every polymorphic class it checks, and the core has none
+      # (pm_core_rules): a test compiled with RTTI that calls a core class with virtual
+      # functions (the engine facade's instruments) references a typeinfo that no object
+      # file defines, which ELF linkers refuse. The check cannot apply to core types anyway.
+      target_compile_options(pm_sanitizers INTERFACE -fno-sanitize-recover=undefined
+                                                     -fno-sanitize=vptr)
+      target_link_options(pm_sanitizers INTERFACE -fno-sanitize=vptr)
     endif()
   endif()
 endif()

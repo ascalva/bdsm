@@ -1,8 +1,9 @@
 // T5: real-time safety. Zero heap allocations inside the per-sample functions, checked
-// with a global operator new hook. The rtsan preset runs the same tests under
-// RealtimeSanitizer, which aborts on any allocation, lock or syscall inside a
-// [[clang::nonblocking]] function.
+// with a global operator new hook (rt_probe.cpp's; test_rt_probe.cpp checks it per thread).
+// The rtsan preset runs the same tests under RealtimeSanitizer, which aborts on any
+// allocation, lock or syscall inside a [[clang::nonblocking]] function.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -10,80 +11,37 @@
 #include <limits>
 #include <memory>
 #include <new>
-#if defined(_WIN32)
-#include <malloc.h>  // _aligned_malloc, _aligned_free: the Windows CRT has no posix_memalign
-#endif
+#include <span>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/board_standin.hpp"
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/case_bank.hpp"
+#include "pm/assemblies/case_noise.hpp"
+#include "pm/assemblies/fdn_drive.hpp"
+#include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
+#include "pm/assemblies/substep_table.hpp"
+#include "pm/control/control_layer.hpp"
+#include "pm/control/control_spec.hpp"
+#include "pm/engine/piano_params.hpp"
+#include "pm/engine/stub_piano.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/output/safety_limiter.hpp"
+#include "pm/resonators/fdn_tail.hpp"
+#include "pm/resonators/string_layout.hpp"
 #include "pm/resonators/string_modes.hpp"
 
+#include "control_util.hpp"
+#include "rt_probe.hpp"
 #include "test_util.hpp"
 
-namespace {
-thread_local bool g_watch = false;
-std::atomic<long> g_allocs{0};
-
-void count_allocation() noexcept {
-  if (g_watch) g_allocs.fetch_add(1, std::memory_order_relaxed);
-}
-
-void* counted_alloc(std::size_t n) {
-  count_allocation();
-  if (void* p = std::malloc(n == 0 ? 1 : n)) return p;
-  throw std::bad_alloc();
-}
-
-// Over-aligned blocks. Memory from _aligned_malloc must go back through _aligned_free,
-// never free(), so every aligned operator delete below calls aligned_release.
-void* aligned_acquire(std::size_t n, std::align_val_t al) noexcept {
-  count_allocation();
-  const std::size_t a = std::max(static_cast<std::size_t>(al), sizeof(void*));
-  const std::size_t bytes = n == 0 ? a : n;
-#if defined(_WIN32)
-  return _aligned_malloc(bytes, a);
-#else
-  void* p = nullptr;
-  return posix_memalign(&p, a, bytes) == 0 ? p : nullptr;
-#endif
-}
-
-void aligned_release(void* p) noexcept {
-#if defined(_WIN32)
-  _aligned_free(p);
-#else
-  std::free(p);
-#endif
-}
-
-void* aligned_alloc_or_throw(std::size_t n, std::align_val_t al) {
-  if (void* p = aligned_acquire(n, al)) return p;
-  throw std::bad_alloc();
-}
-}  // namespace
-
-void* operator new(std::size_t n) { return counted_alloc(n); }
-void* operator new[](std::size_t n) { return counted_alloc(n); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
-  count_allocation();
-  return std::malloc(n == 0 ? 1 : n);
-}
-void* operator new(std::size_t n, std::align_val_t al) { return aligned_alloc_or_throw(n, al); }
-void* operator new[](std::size_t n, std::align_val_t al) { return aligned_alloc_or_throw(n, al); }
-void* operator new(std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept {
-  return aligned_acquire(n, al);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { aligned_release(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { aligned_release(p); }
+// T5's hook is rt_probe.cpp's (linked in): one hook for every test binary and every participant.
+using pmtest::rt::g_allocs;
+using pmtest::rt::g_watch;
 
 TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]") {
   const double fs = 48000.0;
@@ -148,6 +106,183 @@ TEST_CASE("T5 no allocation in bank, string and cluster processing", "[rt][T5]")
   CHECK(cl.newton_iterations() > 0);  // the contact was exercised
   CHECK(cl.newton_failures() == 0);
   CHECK(max_extension > 0.0);  // and so was the spring-damper
+}
+
+namespace {
+// A commit hook for the host update service: string s swaps between two precomputed mode sets
+// (a loss-only damper) and is re-prepared.
+struct ToggleModes {
+  pm::CBString<pm::sample_t>* str[2] = {nullptr, nullptr};
+  pm::ModeCoeffs sets[2][2][128];  // [string][state][mode]
+  int state[2] = {0, 0};
+  static void commit(void* ctx, int s) noexcept PM_NONBLOCKING {
+    auto* t = static_cast<ToggleModes*>(ctx);
+    t->state[s] = 1 - t->state[s];
+    for (int n = 0; n < t->str[s]->bank().modes(); ++n)
+      t->str[s]->bank().set_mode(n, t->sets[s][t->state[s]][n]);
+    (void)t->str[s]->prepare();
+  }
+};
+}  // namespace
+
+// ADR-0002 3.7 (step A2): the host update service on the audio thread. Staging values and hook
+// changes, updates at control ticks inside step() and at once (the note-on lift), on every path
+// (Sherman-Morrison, Woodbury, refactor, a row class change), with a junction on a host row and a
+// hammer in contact (stale contact rows evaluated on demand and stored when they can close).
+TEST_CASE("T5 no allocation in the host update service", "[rt][T5][A2]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<pm::sample_t> board(12, 3, fs), hammer(1, 1, fs), plate(6, 1, fs);
+  for (int n = 0; n < 12; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    board.bank.set_mode(n, c);
+    for (int p = 0; p < 3; ++p) board.bank.set_weight(p, n, std::cos(0.9 * n + 1.3 * p));
+  }
+  for (int n = 0; n < 6; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(300.0 * (n + 1), 10.0, 0.05, fs, c) == pm::Status::ok);
+    plate.bank.set_mode(n, c);
+    plate.bank.set_weight(0, n, 1.0);
+  }
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  pm::StringPhysics sp;
+  sp.max_modes = 64;
+  sp.tension_n = pm::string_tension_for_f0(sp, 261.6);
+  const int modes = pm::string_mode_count(sp, fs);
+  REQUIRE(modes <= 128);
+  pmtest::OwnedString<pm::sample_t> s0(modes, 1, fs), s1(modes, 1, fs);
+  const double pos[1] = {0.125};
+  REQUIRE(pm::configure_cb_string(s0.str, sp, pos) == pm::Status::ok);
+  REQUIRE(pm::configure_cb_string(s1.str, sp, pos) == pm::Status::ok);
+  auto toggle = std::make_unique<ToggleModes>();
+  toggle->str[0] = &s0.str;
+  toggle->str[1] = &s1.str;
+  const double m = 0.5 * pm::string_mu(sp) * sp.length_m;
+  for (int s = 0; s < 2; ++s)
+    for (int n = 0; n < modes; ++n) {
+      pm::ModeCoeffs& c0 = toggle->sets[s][0][n];
+      REQUIRE(pm::design_resonant_mode(pm::string_mode_freq(sp, n + 1), pm::string_mode_decay(sp, n + 1), m,
+                                       fs, c0) == pm::Status::ok);
+      REQUIRE(pm::design_bilinear_mode(c0.mass, c0.damping + 0.5 * c0.mass, c0.stiffness, fs,
+                                       toggle->sets[s][1][n]) == pm::Status::ok);
+    }
+  pmtest::OwnedCluster<pm::sample_t> oc(
+      {.banks = 3, .strings = 2, .ports = 4, .junctions = 1, .contacts = 1, .terms = 4, .host_ports = 3}, fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank), ip = cl.add_bank(&plate.bank);
+  REQUIRE(cl.add_string(&s0.str, ib, 0, 1.0) == 0);
+  REQUIRE(cl.add_string(&s1.str, ib, 1, 0.7) == 1);
+  const pm::Term contact[2] = {{cl.bank_port(ih, 0), 1.0}, {cl.string_port(0, 0), -1.0}};
+  REQUIRE(cl.add_contact(contact, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) == 0);
+  const pm::Term spring[2] = {{cl.bank_port(ib, 2), 1.0}, {cl.bank_port(ip, 0), -1.0}};
+  REQUIRE(cl.add_spring_damper(spring, 2.0e4, 5.0) >= 0);
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  cl.set_string_commit_hook(&ToggleModes::commit, toggle.get());
+  cl.set_contact_compression(0, -2e-4);
+
+  const pm::HostUpdateMethod paths[] = {pm::HostUpdateMethod::automatic, pm::HostUpdateMethod::rank_one,
+                                        pm::HostUpdateMethod::woodbury, pm::HostUpdateMethod::rebuild};
+  g_allocs = 0;
+  g_watch = true;
+  int updates = 0;
+  for (int k = 0; k < 20000; ++k) {
+    cl.set_host_update_method(paths[(k / 2000) % 4]);
+    if (k % 2000 == 100) hammer.bank.set_state(0, 0.0, 2.0);  // a strike: the contact closes
+    if (k % 97 == 5) (void)cl.stage_string_update(k % 2);     // applied at the next tick
+    if (k % 211 == 7) (void)cl.set_string_impedance(1, s1.str.Z() * 1.25);
+    if (k % 211 == 8) (void)cl.set_string_impedance(1, s1.str.Z() / 1.25);
+    if (k % 1000 == 500) {  // a lift at an event sample
+      (void)cl.stage_string_update(0);
+      (void)cl.stage_string_update(1);
+      REQUIRE(cl.apply_host_updates<true>() == pm::Status::ok);
+    }
+    const std::int64_t before = cl.last_host_update().sample;
+    if (k % 1000 == 0)
+      cl.step<true>();
+    else
+      cl.step<false>();
+    updates += cl.last_host_update().sample != before ? 1 : 0;
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(cl.prepared());
+  CHECK(updates > 100);
+  CHECK(cl.newton_iterations() > 0);
+  CHECK(cl.newton_failures() == 0);
+}
+
+// The StringLayout run kernels on the audio thread's path: strings with one interior port (the
+// fused pass) and two (the two-pass form) in one layout, on a two-port host, with a hammer
+// contact, external string efforts and audited steps.
+TEST_CASE("T5 no allocation in the StringLayout run kernels", "[rt][T5][layout]") {
+  const double fs = 48000.0;
+  pmtest::OwnedBank<pm::sample_t> board(8, 2, fs), hammer(1, 1, fs);
+  for (int n = 0; n < 8; ++n) {
+    pm::ModeCoeffs c;
+    REQUIRE(pm::design_resonant_mode(80.0 * (n + 1), 20.0, 0.3, fs, c) == pm::Status::ok);
+    board.bank.set_mode(n, c);
+    board.bank.set_weight(0, n, 1.0);
+    board.bank.set_weight(1, n, std::cos(0.9 * n));
+  }
+  pm::ModeCoeffs hc;
+  REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+  hammer.bank.set_mode(0, hc);
+  hammer.bank.set_weight(0, 0, 1.0);
+  constexpr int kStrings = 6;
+  pm::StringPhysics sp[kStrings];
+  pm::StringLayout<pm::sample_t>::Capacity lcap{kStrings, 0, 3};
+  for (int i = 0; i < kStrings; ++i) {
+    sp[i].tension_n = pm::string_tension_for_f0(sp[i], 110.0 * (1.0 + 0.3 * i));
+    lcap.modes += pm::string_mode_count(sp[i], fs);
+  }
+  pm::HeapArena larena(pm::StringLayout<pm::sample_t>::required_bytes(lcap));
+  pm::StringLayout<pm::sample_t> layout;
+  REQUIRE(layout.init(larena, lcap) == pm::Status::ok);
+  pm::CBString<pm::sample_t> strings[kStrings];
+  for (int i = 0; i < kStrings; ++i) {
+    const int interior = i < 3 ? 1 : 2;
+    REQUIRE(strings[i].init(layout, pm::string_mode_count(sp[i], fs), interior, fs) == pm::Status::ok);
+    const double pos[2] = {0.125, 0.37};
+    REQUIRE(pm::configure_cb_string(strings[i], sp[i], std::span<const double>(pos, interior)) ==
+            pm::Status::ok);
+  }
+  pmtest::OwnedCluster<pm::sample_t> oc({.banks = 2,
+                                         .strings = kStrings,
+                                         .ports = 4,
+                                         .junctions = 0,
+                                         .contacts = 2,
+                                         .terms = 8,
+                                         .host_ports = 2},
+                                        fs);
+  auto& cl = oc.cluster;
+  const int ib = cl.add_bank(&board.bank), ih = cl.add_bank(&hammer.bank);
+  for (int i = 0; i < kStrings; ++i)
+    REQUIRE(cl.add_string(&strings[i], ib, i % 2, i % 2 == 0 ? 1.0 : 0.3) == i);
+  const int ph = cl.bank_port(ih, 0);
+  for (const int s : {0, 4}) {
+    const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+    REQUIRE(cl.add_contact(row, pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1)) >= 0);
+  }
+  REQUIRE(cl.prepare() == pm::Status::ok);
+  REQUIRE(cl.string_runs() == 2);  // the one-port strings fused, the two-port ones in two passes
+  hammer.bank.set_state(0, 0.0, 3.0);
+
+  g_allocs = 0;
+  g_watch = true;
+  for (int k = 0; k < 20000; ++k) {
+    if (k % 997 == 5) cl.external_string_effort(k % kStrings, 0, 0.01);
+    if (k % 1000 == 0)
+      cl.step<true>();
+    else
+      cl.step<false>();
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(cl.newton_iterations() > 0);  // the contacts were exercised
+  CHECK(cl.newton_failures() == 0);
 }
 
 // The M2 key on the audio thread's path: note-on strikes (one while the strings still
@@ -221,6 +356,466 @@ TEST_CASE("T5 no allocation in the M2 key: strikes, process and telemetry", "[rt
   CHECK(unwritten_blocks == 0);  // every tap was written on every sample of every block
 }
 
+// Sub-stepped keys (ADR-0002 section 6, step A6): idle maps, runs, reruns with warm starts,
+// superposition, restrikes in contact, the audit, and a chord of sub-stepped and host-rate keys
+// on one two-axis bridge whose passes re-solve the host-rate contacts.
+TEST_CASE("T5 no allocation in sub-stepped keys and chords", "[rt][T5][substep]") {
+  const double fs = 48000.0;
+  pm::StringKeySpec spec = pm::default_piano_key(96, fs);
+  spec.unison = 3;
+  spec.substeps = 4;
+  pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+  auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  pm::KeyChordSpec cs;
+  cs.fs = fs;
+  cs.keys = 3;
+  const int notes[3] = {84, 96, 103};
+  for (int k = 0; k < 3; ++k) {
+    cs.key[k] = pm::default_piano_key(notes[k], fs);
+    cs.key[k].substeps = k == 0 ? 0 : 3;
+    cs.segment[k] = 14;  // one segment: the passes re-solve the host-rate key's contacts
+  }
+  pm::HeapArena chord_arena(pm::KeyChord<pm::sample_t>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<pm::sample_t>>();
+  REQUIRE(chord->init(chord_arena, cs) == pm::Status::ok);
+  float out[48];
+  float force[48];
+  const pm::KeyTelemetry tel{.force = force};
+  g_allocs = 0;
+  g_watch = true;
+  key->strike_velocity(127.0);
+  for (int b = 0; b < 400; ++b) {
+    if (b == 1) key->strike_velocity(90.0);  // a restrike in contact
+    if (b == 200) key->strike_velocity(127.0);
+    if (b % 2 == 0)
+      key->process<false>(out, 48, &tel);
+    else
+      key->process<true>(out, 48, &tel);
+  }
+  for (int k = 0; k < 3; ++k) chord->strike_velocity(k, 127.0);
+  for (int b = 0; b < 200; ++b) {
+    if (b % 2 == 0)
+      chord->process<false>(out, 48);
+    else
+      chord->process<true>(out, 48);
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(key->cluster().substep_group(0).runs() > 0);
+  CHECK(chord->group(1).runs() > 0);
+  CHECK(chord->cluster().substep_max_solves() > 1);
+}
+
+// Dampers on sub-stepped keys (substep.hpp): the collapsed coupled map on the idle path, the
+// dashpot in the fast cluster's runs, the DamperDriver's commits at ticks and at a note-on sample
+// (the group's c-dependent tables, Z^(K) into the host row, the fast contact matrices rebuilt, the
+// active tables at the next run), release ramps through the contact, a restrike, half-pedal holds,
+// audited and unaudited steps: no allocation. Also the host rate's damped key (StringKey's damper).
+TEST_CASE("T5 no allocation in damped sub-stepped keys: the coupled map, runs and commits",
+          "[rt][T5][substep]") {
+  const double fs = 48000.0;
+  for (int K : {0, 2, 4}) {
+    pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+    spec.unison = 3;
+    spec.substeps = K;
+    spec.damper = pm::default_piano_damper(60);
+    pm::HeapArena arena(pm::StringKey<pm::sample_t>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<pm::sample_t>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    float out[16];
+    g_allocs = 0;
+    g_watch = true;
+    for (int b = 0; b < 600; ++b) {
+      const int n = 16 * b;
+      if (b == 10) {  // a note-on: the lift at its sample, then the throw
+        (void)key->damper().lift_now(0);
+        key->strike_velocity(127.0);
+      }
+      if (b == 12) key->strike_velocity(90.0);      // a restrike in contact
+      if (n >= 192 && n % pm::kControlPeriod == 0)  // a ramp through the contact's end, then half-pedal
+        (void)key->damper().set_engagement(
+            0, n < 2000 ? std::min(1.0, (n - 192) / 1200.0) : 0.4 + 0.1 * (b % 3));
+      if (b == 400) (void)key->damper().lift_now(0);  // off the tick grid
+      if (b % 2 == 0)
+        key->process<false>(out, 16);
+      else
+        key->process<true>(out, 16);
+    }
+    g_watch = false;
+    INFO("K " << K);
+    CHECK(g_allocs.load() == 0);
+    CHECK(key->damper().commits() > 100);
+    if (K > 0) {
+      CHECK(key->cluster().substep_group(0).runs() > 0);
+      CHECK(key->cluster().substep_group(0).commits() > 100);
+    }
+  }
+}
+
+// ADR-0002 9.4 "Real time": zero allocations and the new law-evaluation bound held. 6.10: "The new
+// worst case per host sample, in a cluster where a sub-stepped component runs passes, becomes P_max
+// host solves, P_max K times 5.4's law-evaluation bound per sub-stepped contact and P_max times that
+// bound per host-rate contact, plus the acceptance checks". Per host step and with 5.4's bound B(C)
+// for C contacts (29 for one, 139 C + 448 for more; no rigid rows here), the test checks each part
+// where it is spent: a group's fast cluster at most runs K B(C_g), with at most P_max runs; the
+// host cluster at most solves (B(C_h) + sum of K_g C_g over the groups), its host-rate contacts'
+// solves and the acceptance checks (K_g C_g laws per group judged at a solve), with at most P_max
+// solves; so the step stays within P_max (B(C_h) + sum of K_g (B(C_g) + C_g)). Scenes: six
+// sub-stepped and two host-rate keys on one segment (felt lambda 1 s/m), a random key thrown at
+// 1-61 m/s, restruck in contact or suddenly released every 7 steps, at 48 and 96 kHz; and the ten
+// top keys at the selection's K struck ff together every 24 ms. These reach the solve cap: in
+// double, the audio path, 4748 of the 19 520 steps take P_max host solves (no Newton failure); in
+// the float configuration 3385, and the clusters' Newton failures (fallbacks, 383), whose
+// evaluations count in 5.4's bound.
+TEST_CASE("T5 and ADR-0002 6.10: sub-stepped steps allocate nothing and keep the law-evaluation bound",
+          "[rt][T5][substep]") {
+  using T = pm::sample_t;
+  constexpr int kMaxPasses = pm::SubstepGroup<T>::kMaxPasses;
+  const auto b54 = [](int contacts) -> std::uint64_t {
+    return contacts <= 0 ? 0U : (contacts == 1 ? 29U : 139U * static_cast<std::uint64_t>(contacts) + 448U);
+  };
+  struct Tally {
+    long steps = 0;
+    long breaches = 0;         // a part over its bound
+    long at_cap = 0;           // steps with P_max host solves
+    long full_runs = 0;        // group steps with P_max runs
+    double worst_share = 0.0;  // the step's evaluations / 6.10's worst case
+    std::uint64_t worst_step = 0;
+  } t;
+  const auto run_scene = [&](pm::KeyChord<T>& ch, int steps, const auto& events) {
+    const pm::KeyChordSpec& cs = ch.spec();
+    int host_contacts = 0;
+    std::uint64_t worst_case = 0;  // P_max (B(C_h) + sum K_g (B(C_g) + C_g))
+    for (int k = 0; k < cs.keys; ++k)
+      if (cs.key[k].substeps == 0) host_contacts += cs.key[k].unison;
+    worst_case = b54(host_contacts);
+    for (int k = 0; k < cs.keys; ++k) {
+      const int K = cs.key[k].substeps;
+      if (K > 0)
+        worst_case += static_cast<std::uint64_t>(K) *
+                      (b54(cs.key[k].unison) + static_cast<std::uint64_t>(cs.key[k].unison));
+    }
+    worst_case *= kMaxPasses;
+    std::uint64_t fast0[pm::KeyChordSpec::kMaxKeys] = {};
+    float y = 0.0f;
+    for (int n = 0; n < steps; ++n) {
+      events(ch, n);
+      const std::uint64_t host0 = ch.cluster().contact_law_evaluations();
+      for (int k = 0; k < cs.keys; ++k)
+        if (cs.key[k].substeps > 0) fast0[k] = ch.contact_cluster(k).contact_law_evaluations();
+      ch.process(&y, 1);
+      const int solves = ch.cluster().substep_last_solves();
+      std::uint64_t judged = 0;  // the acceptance's laws per solve: K_g C_g per running group
+      std::uint64_t total = ch.cluster().contact_law_evaluations() - host0;
+      for (int k = 0; k < cs.keys; ++k) {
+        const int K = cs.key[k].substeps;
+        if (K == 0) continue;
+        const pm::SubstepGroup<T>& g = ch.group(k);
+        const std::uint64_t fast = ch.contact_cluster(k).contact_law_evaluations() - fast0[k];
+        total += fast;
+        t.breaches += fast > static_cast<std::uint64_t>(g.last_runs() * K) * b54(cs.key[k].unison) ? 1 : 0;
+        t.breaches += g.last_runs() > kMaxPasses ? 1 : 0;
+        t.full_runs += g.last_runs() == kMaxPasses ? 1 : 0;
+        if (g.last_active()) judged += static_cast<std::uint64_t>(K * cs.key[k].unison);
+      }
+      const std::uint64_t host = ch.cluster().contact_law_evaluations() - host0;
+      t.breaches += host > static_cast<std::uint64_t>(solves) * (b54(host_contacts) + judged) ? 1 : 0;
+      t.breaches += solves > kMaxPasses ? 1 : 0;
+      t.breaches += total > worst_case ? 1 : 0;
+      t.at_cap += solves == kMaxPasses ? 1 : 0;
+      t.worst_step = std::max(t.worst_step, total);
+      t.worst_share = std::max(t.worst_share, static_cast<double>(total) / static_cast<double>(worst_case));
+      ++t.steps;
+    }
+  };
+  // The arenas and the keys are built before the watch; nothing inside it may allocate.
+  std::unique_ptr<pm::HeapArena> arenas[3];
+  std::unique_ptr<pm::KeyChord<T>> chords[3];
+  for (int i = 0; i < 3; ++i) {
+    pm::KeyChordSpec cs;
+    cs.fs = i == 1 ? 96000.0 : 48000.0;
+    if (i < 2) {
+      const int notes[8] = {108, 107, 105, 102, 100, 97, 93, 91};
+      const int ks[8] = {3, 5, 4, 2, 8, 2, 0, 0};
+      cs.keys = 8;
+      for (int k = 0; k < 8; ++k) {
+        cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+        cs.key[k].substeps = ks[k];
+        cs.key[k].hammer.felt_lambda_s_m = 1.0;
+        cs.segment[k] = 14;
+      }
+    } else {
+      cs.keys = 10;
+      for (int k = 0; k < 10; ++k) {
+        cs.key[k] = pm::default_piano_key(108 - k, cs.fs);
+        const int K = pm::substep_count(108 - k, cs.fs);
+        cs.key[k].substeps = K >= 2 ? K : 0;
+      }
+    }
+    arenas[i] = std::make_unique<pm::HeapArena>(pm::KeyChord<T>::required_bytes(cs));
+    chords[i] = std::make_unique<pm::KeyChord<T>>();
+    REQUIRE(chords[i]->init(*arenas[i], cs) == pm::Status::ok);
+  }
+  std::uint32_t lcg = 3;  // a portable generator: no allocation, the same draws everywhere
+  const auto u = [&lcg]() {
+    lcg = lcg * 1664525U + 1013904223U;
+    return static_cast<double>(lcg >> 8) * 0x1.0p-24;
+  };
+  const auto restrikes = [&u](pm::KeyChord<T>& ch, int n) {
+    if (n % 7 != 0) return;
+    const int k = static_cast<int>(u() * 8.0) % 8;
+    if (u() < 0.5) {
+      (void)ch.strike(k, 1.0 + 60.0 * u());
+    } else {
+      for (int i = 0; i < ch.spec().key[k].unison; ++i)
+        ch.contact_cluster(k).set_contact_compression(ch.contact_id(k, i), (u() - 0.7) * 2e-4);
+    }
+  };
+  const auto top_chord = [](pm::KeyChord<T>& ch, int n) {
+    if (n % 1152 == 0)
+      for (int k = 0; k < ch.spec().keys; ++k) (void)ch.strike_velocity(k, 127.0);
+  };
+  g_allocs = 0;
+  g_watch = true;
+  run_scene(*chords[0], 4000, restrikes);
+  run_scene(*chords[1], 4000, restrikes);
+  run_scene(*chords[2], 10 * 1152, top_chord);
+  g_watch = false;
+  INFO(t.steps << " steps, " << t.at_cap << " with P_max host solves, " << t.full_runs
+               << " group steps with P_max runs; most law evaluations in a step " << t.worst_step << ", "
+               << t.worst_share << " of 6.10's worst case; " << t.breaches << " parts over their bound");
+  CHECK(g_allocs.load() == 0);
+  CHECK(t.breaches == 0);
+  CHECK(t.at_cap > 0);
+  CHECK(t.full_runs > 0);
+}
+
+// The control layer on the audio thread's path (M3 I2): process() with every MIDI kind the
+// decoder handles, the pre-roll queue and its overflow flush, control ticks, the Tier-B
+// setters and reset(). Under the rtsan preset these are [[clang::nonblocking]] functions that
+// RealtimeSanitizer checks. Building the layers, the recorder and the event stream
+// allocates and is not watched.
+TEST_CASE("T5 no allocation in the control layer: events, ticks, pre-roll, setters", "[rt][T5][control]") {
+  constexpr int kBlock = 128;
+  constexpr std::int64_t kTotal = 48000;
+  pm::ControlSpec spec = pm::piano_control_spec();
+  spec.pre_roll_samples = 32;
+  auto layer = std::make_unique<pm::ControlLayer>();
+  REQUIRE(layer->configure(spec, 48000.0) == pm::Status::ok);
+  pm::ControlSpec flood_spec = pm::piano_control_spec();
+  flood_spec.pre_roll_samples = pm::ControlSpec::kMaxPreRollSamples;
+  auto flood = std::make_unique<pm::ControlLayer>();
+  REQUIRE(flood->configure(flood_spec, 48000.0) == pm::Status::ok);
+  pmtest::Recorder rec(1 << 14);
+  pmtest::Recorder flood_rec(1 << 12);
+
+  // Pre-split the stream into blocks.
+  const std::vector<pmtest::TimedEvent> stream = pmtest::random_stream(5, kTotal);
+  std::vector<std::vector<pm::TimedMidi>> blocks(static_cast<std::size_t>(kTotal / kBlock));
+  for (const pmtest::TimedEvent& e : stream) {
+    pm::TimedMidi m = e.msg;
+    m.offset = static_cast<std::int32_t>(e.time % kBlock);
+    blocks[static_cast<std::size_t>(e.time / kBlock)].push_back(m);
+  }
+  std::vector<pm::TimedMidi> notes(300);  // overflows the 256-event pre-roll queue
+  for (int i = 0; i < 300; ++i) {
+    notes[i].offset = i;
+    notes[i].size = 3;
+    notes[i].bytes[0] = 0x90;
+    notes[i].bytes[1] = static_cast<std::uint8_t>(21 + i % 88);
+    notes[i].bytes[2] = 100;
+  }
+  pm::ControlParams params = layer->params();
+  params.touch.gamma = 1.5;
+  params.sostenuto_mode = pm::SostenutoMode::keys_down;
+
+  g_allocs = 0;
+  g_watch = true;
+  for (std::size_t b = 0; b < blocks.size(); ++b) {
+    if (b == blocks.size() / 2) {
+      (void)layer->set_params(params);
+      (void)layer->set_pedal_curve(0, pm::LiftCurve{0.4, 0.2}, 0.005);
+    }
+    rec.block_start = layer->now();
+    layer->process(blocks[b].data(), static_cast<int>(blocks[b].size()), kBlock, rec);
+  }
+  layer->reset();
+  rec.block_start = 0;
+  rec.rendered_to = 0;
+  layer->process(blocks[0].data(), static_cast<int>(blocks[0].size()), kBlock, rec);
+  flood->process(notes.data(), static_cast<int>(notes.size()), 512, flood_rec);
+  flood->process(nullptr, 0, pm::ControlSpec::kMaxPreRollSamples, flood_rec);
+  g_watch = false;
+
+  CHECK(g_allocs.load() == 0);
+  CHECK_FALSE(rec.overflow);
+  CHECK_FALSE(rec.render_gap);
+  CHECK(rec.n_throws > 100);
+  CHECK(rec.n_releases > 100);
+  CHECK(rec.n_frames == kTotal / pm::kControlPeriod + kBlock / pm::kControlPeriod);
+  CHECK(flood->overflow_count() == 1);
+  CHECK(flood_rec.n_throws == 300);
+}
+
+TEST_CASE("T5 no allocation in board_standin_generate (a control-rate regeneration)", "[rt][T5][board]") {
+  pm::BoardStandinSpec spec = pm::default_board_standin();
+  pm::HeapArena arena(pm::board_standin_bytes(spec));
+  pm::BoardStandin d;
+  REQUIRE(pm::board_standin_alloc(spec, arena, d) == pm::Status::ok);
+  g_allocs = 0;
+  g_watch = true;
+  const pm::Status first = pm::board_standin_generate(spec, d);
+  spec.plate.loss_factor = 0.03;  // a morph step: same modes, new decays
+  spec.bridges.rocking_scale = 0.8;
+  const pm::Status second = pm::board_standin_generate(spec, d);
+  g_watch = false;
+  CHECK(first == pm::Status::ok);
+  CHECK(second == pm::Status::ok);
+  CHECK(g_allocs.load() == 0);
+}
+
+TEST_CASE("T5 no allocation in the case noise: events, impacts, joint solves, sleep, audit",
+          "[rt][T5][case]") {
+  const pm::CaseNoiseSpec spec;
+  pm::HeapArena arena(pm::CaseNoise<pm::sample_t>::required_bytes(spec));
+  auto cn = std::make_unique<pm::CaseNoise<pm::sample_t>>();
+  REQUIRE(cn->init(arena, spec) == pm::Status::ok);
+  constexpr int kBlock = 64;
+  std::vector<float> m0(kBlock), m1(kBlock), force(kBlock);
+  std::vector<double> energy(kBlock), balance(kBlock);
+  float* mics[2] = {m0.data(), m1.data()};
+  pm::CaseTelemetry tel;
+  tel.force = force.data();
+  tel.energy = energy.data();
+  tel.balance_error = balance.data();
+  const int blocks = static_cast<int>(4.0 * spec.fs) / kBlock;  // long enough to sleep
+  g_allocs = 0;
+  g_watch = true;
+  for (int i = 0; i < 10; ++i) cn->key_bottom(48 + 3 * i, 1.0, 3);  // a chord: the joint solve
+  cn->pedal_impact(2, true, 0.3, 10);
+  for (int b = 0; b < blocks; ++b) {
+    if (b == 2)
+      for (int i = 0; i < 10; ++i) cn->hammer_return(48 + 3 * i, 0.009, 2.5, i);
+    if (b == 3) cn->pedal_impact(2, false, 0.3, 200);  // offset past the block
+    if ((b & 1) != 0)
+      cn->process<true>(mics, kBlock, &tel);
+    else
+      cn->process(mics, kBlock);
+  }
+  const bool slept = cn->idle();
+  for (int i = 0; i < 40; ++i) cn->key_bottom(30 + i, 0.5, i);  // more than the 24 slots: steals
+  cn->process<true>(mics, kBlock, &tel);
+  cn->reset();
+  cn->key_bottom(60, 0.4, 5);
+  cn->process(mics, 0);  // an empty block: the event moves to the next block's start
+  cn->process(mics, kBlock);
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(slept);
+  CHECK(cn->solver_failures() == 0);
+  CHECK(cn->joint_solves() > 0);
+  CHECK(cn->steals() > 0);
+}
+
+// The high-band FDN (ADR-0002 I6) and its drive high-pass on the audio path: blocks with and
+// without a drive and outputs, audited blocks, single steps, the energy readout and clear().
+// configure() is a design step, not audio-path code, but allocates nothing either.
+TEST_CASE("T5 no allocation in the high-band FDN and its drive high-pass", "[rt][T5][fdn]") {
+  const double fs = 48000.0;
+  for (const int lines : {16, 32}) {
+    pm::FdnTailParams p;
+    p.lines = lines;
+    p.length_spread = lines == 32 ? 0.5 : 0.3;  // 32 primes near n fs / 32 need the wider spread
+    const int cap = pm::FdnTail<pm::sample_t>::capacity_for(p.board.modal_density_per_hz, fs);
+    pm::HeapArena arena(pm::FdnTail<pm::sample_t>::required_bytes(cap) +
+                        pm::HighBandDrive<pm::sample_t>::required_bytes(lines));
+    auto fdn = std::make_unique<pm::FdnTail<pm::sample_t>>();
+    REQUIRE(fdn->init(arena, cap, fs) == pm::Status::ok);
+    pm::HighBandDrive<pm::sample_t> hp;  // the bridge's high-pass, the one on the path
+    constexpr int kBlock = 128;
+    std::vector<pm::sample_t> drive(static_cast<std::size_t>(kBlock) * lines), out0(kBlock), out1(kBlock);
+
+    g_allocs = 0;
+    g_watch = true;
+    const pm::Status configured = fdn->configure(p);
+    const pm::Status hp_configured = hp.init(arena, lines, p.board.modal_cutoff_hz, fs);
+    g_watch = false;
+    CHECK(g_allocs.load() == 0);
+    REQUIRE(configured == pm::Status::ok);
+    REQUIRE(hp_configured == pm::Status::ok);
+    CHECK(fdn->lines() == lines);
+
+    g_allocs = 0;
+    g_watch = true;
+    pm::FdnAudit audit;
+    double energy = 0.0;
+    for (int b = 0; b < 200; ++b) {
+      for (int n = 0; n < kBlock; ++n) {
+        double u[pm::fdn::kMaxLines];
+        for (int i = 0; i < lines; ++i) u[i] = 1e-3 * std::sin(0.37 * (b * kBlock + n) + 1.3 * i);
+        pm::FrameDriveSink<pm::sample_t> sink{drive.data() + static_cast<std::ptrdiff_t>(n) * lines, lines};
+        hp.push(std::span<const double>(u, static_cast<std::size_t>(lines)), sink);
+      }
+      if (b % 4 == 0)
+        fdn->process_audited(drive.data(), out0.data(), out1.data(), kBlock, audit);
+      else if (b % 4 == 1)
+        fdn->process(nullptr, out0.data(), nullptr, kBlock);
+      else
+        fdn->process(drive.data(), out0.data(), out1.data(), kBlock);
+      pm::sample_t m[2];
+      fdn->step(drive.data(), m);
+      if (b % 50 == 0) energy += fdn->energy();
+    }
+    fdn->clear();
+    hp.reset();
+    g_watch = false;
+    CHECK(g_allocs.load() == 0);
+    CHECK(audit.input > 0.0);
+    CHECK(energy > 0.0);
+  }
+}
+
+TEST_CASE("T5 no allocation in the wired two-axis key: stand-in, 32 elements, FDN, mics, audit",
+          "[rt][T5][wire]") {
+  const double fs = 48000.0;
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+  pm::HeapArena arena(pm::BridgeKey<pm::sample_t>::required_bytes(spec) +
+                      pm::FdnDriveBuffer::required_bytes(32, 64));
+  auto key = std::make_unique<pm::BridgeKey<pm::sample_t>>();
+  REQUIRE(key->init(arena, spec) == pm::Status::ok);
+  REQUIRE(key->tail().ready());
+  pm::FdnDriveBuffer buf;
+  REQUIRE(buf.init(arena, 32, 64) == pm::Status::ok);
+  constexpr int kBlock = 64;
+  std::vector<float> l(kBlock), r(kBlock), rad0(kBlock), fdn1(kBlock), vol(kBlock);
+  std::vector<double> bal(kBlock), energy(kBlock);
+  pm::BridgeKeyTelemetry tel;
+  tel.drive = &buf;
+  tel.radiation[0] = rad0.data();
+  tel.fdn[1] = fdn1.data();
+  tel.volume = vol.data();
+  tel.balance_error = bal.data();
+  tel.fdn_energy = energy.data();
+
+  g_allocs = 0;
+  g_watch = true;
+  bool struck = key->strike_velocity(100.0);
+  for (int b = 0; b < 40; ++b) {
+    buf.rewind();
+    if (b % 3 == 0)
+      key->process<true>(l.data(), r.data(), kBlock, &tel);
+    else
+      key->process(l.data(), r.data(), kBlock, b % 2 == 0 ? &tel : nullptr);
+    if (b == 20) struck = struck && key->strike_velocity(60.0);
+  }
+  key->process(l.data(), kBlock);
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(struck);
+  CHECK(key->fdn_energy() > 0.0);
+}
+
 TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
   static void* volatile sink = nullptr;  // a direct operator new call cannot be elided
   static void* volatile aligned_sink = nullptr;
@@ -234,4 +829,97 @@ TEST_CASE("T5 the allocation hook itself detects allocations", "[rt][T5]") {
   ::operator delete(sink);
   ::operator delete(aligned_sink, kAlign);
   CHECK(g_allocs.load() == 2);
+}
+
+// The engine facade on the plugin's audio path: parameter changes by index and by ID at
+// offsets, MIDI with offsets (in and out of order, past the block end, malformed, overflowing
+// the queue), the sidechain in place, on one channel and absent, a null output, empty blocks
+// and blocks longer than max_block, reset. Under the rtsan preset every PM_NONBLOCKING facade
+// and stub function also runs under RealtimeSanitizer.
+TEST_CASE("T5 no allocation in the engine facade: set_param, push_midi, process, reset", "[rt][T5]") {
+  namespace pp = pm::engine::piano::param;
+  auto eng = std::make_unique<pm::engine::StubPiano>();
+  REQUIRE(eng->prepare(48000.0, 256) == pm::Status::ok);
+  constexpr int kBlock = 256;
+  std::array<float, 4 * kBlock> l{};
+  std::array<float, 4 * kBlock> r{};
+  const std::uint8_t on[3] = {0x90, 60, 100};
+  const std::uint8_t off[3] = {0x80, 60, 0};
+  const std::uint8_t pedal[3] = {0xB0, 64, 127};
+  const std::uint8_t sysex[3] = {0xF0, 1, 0xF7};
+  float peak = 0.0f;
+  g_allocs = 0;
+  g_watch = true;
+  for (int b = 0; b < 400; ++b) {
+    const int n = b % 7 == 3 ? 0 : (b % 11 == 5 ? 4 * kBlock : kBlock);
+    (void)eng->set_param(pp::output_gain_db, static_cast<float>(-(b % 12)));
+    (void)eng->set_param(pp::sidechain_monitor, static_cast<float>(b % 2), b % kBlock);
+    (void)eng->set_param("touch_gamma", 2.0f, 17);
+    (void)eng->set_param("no_such_param", 1.0f, 0);
+    (void)eng->push_midi(off, 3, 200);
+    (void)eng->push_midi(on, 3, b % kBlock);
+    (void)eng->push_midi(pedal, 3, 5000);
+    (void)eng->push_midi(sysex, 3, 0);
+    if (b % 50 == 0) {
+      for (int i = 0; i < pm::engine::Engine::kMaxEventsPerBlock + 1; ++i)
+        (void)eng->push_midi(on, 3, i % kBlock);
+    }
+    for (int i = 0; i < n; ++i) l[static_cast<std::size_t>(i)] = r[static_cast<std::size_t>(i)] = 0.01f;
+    switch (b % 4) {
+      case 0:
+        eng->process(l.data(), r.data(), l.data(), r.data(), n);  // sidechain in place
+        break;
+      case 1:
+        eng->process(l.data(), nullptr, l.data(), r.data(), n);  // one sidechain channel
+        break;
+      case 2:
+        eng->process(l.data(), r.data(), n);  // no sidechain
+        break;
+      default:
+        eng->process(l.data(), r.data(), nullptr, r.data(), n);  // a null output
+        break;
+    }
+    for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(r[static_cast<std::size_t>(i)]));
+    if (b % 100 == 99) eng->reset();
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(peak > 0.01f);               // notes and sidechain both reached the output
+  CHECK(eng->dropped_events() > 0);  // the overflow path ran
+}
+
+// The output stage: the facade's safety limiter with the stub driven far over 0 dBFS, and the
+// limiter alone on blocks with overs, inf and NaN. Under the rtsan preset both also run under
+// RealtimeSanitizer.
+TEST_CASE("T5 no allocation in the safety limiter and the facade's output stage", "[rt][T5][I8]") {
+  namespace pp = pm::engine::piano::param;
+  auto eng = std::make_unique<pm::engine::StubPiano>();
+  REQUIRE(eng->prepare(48000.0, 128) == pm::Status::ok);
+  (void)eng->set_param(pp::output_gain_db, 12.0f);
+  for (int key = 40; key < 70; ++key) {
+    const std::uint8_t on[3] = {0x90, static_cast<std::uint8_t>(key), 127};
+    (void)eng->push_midi(on, 3, key % 128);
+  }
+  pm::output::SafetyLimiter lim;
+  constexpr int kBlock = 128;
+  std::array<float, kBlock> l{};
+  std::array<float, kBlock> r{};
+  std::array<float, kBlock> x{};
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  g_allocs = 0;
+  g_watch = true;
+  for (int b = 0; b < 300; ++b) {
+    eng->process(l.data(), r.data(), kBlock);
+    for (int i = 0; i < kBlock; ++i) x[static_cast<std::size_t>(i)] = 0.05f * static_cast<float>(i - 64);
+    x[3] = inf;
+    x[4] = -inf;
+    x[5] = nan;
+    lim.process(x.data(), kBlock);
+    (void)lim.limit(2.0f);
+  }
+  g_watch = false;
+  CHECK(g_allocs.load() == 0);
+  CHECK(eng->limiter().stats().over_knee > 0);  // the facade's limiter was engaged
+  CHECK(lim.stats().nonfinite == 900);
 }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -14,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/resonators/string_modes.hpp"
 
@@ -1109,6 +1111,8 @@ TEST_CASE("T3 balance holds through sleep and wake in a cluster", "[cluster][sle
 // returned ok, and prepare() wrote the effective admittance megabytes past it. And a solver port
 // stores its owner in 16 bits: a port on bank 32768 got owner -32768, which prepare() used as an
 // index. init now refuses both before it touches the arena, and required_bytes returns SIZE_MAX.
+// Since ADR-0002 step A2 the effective admittance is evaluated on demand, not stored, so prepare's
+// scratch (max(ports, ...)^2 doubles) is the one block quadratic in the ports.
 TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D0)", "[cluster][arena]") {
   using Cl = pm::Cluster<double>;
   constexpr std::size_t kSizeMax = std::numeric_limits<std::size_t>::max();
@@ -1120,11 +1124,11 @@ TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D
   CHECK(Cl::capacity_fits(small, kSize32));
   CHECK(Cl::required_bytes(small) < 64 * 1024);
   // Ports: 65536 and 65537 need 2^32 doubles or more, which a 32-bit size_t cannot count (a
-  // 64-bit one can); about 16 000 is the most it holds. On a 64-bit host, 1 518 500 250 ports
-  // need 8 (2^61 + 3.6e7) bytes for the effective admittance, which wrap past 2^64 to 291 MB, and
+  // 64-bit one can); about 23 000 is the most it holds. On a 64-bit host, 1 518 500 250 ports
+  // need 8 (2^61 + 3.6e7) bytes for prepare's scratch, which wrap past 2^64 to 291 MB, and
   // INT_MAX ports pass 2^64 bytes as well.
   constexpr int kWrapping64 = 1518500250;
-  for (const int ports : {65536, 65537, 16500, kWrapping64, std::numeric_limits<int>::max()}) {
+  for (const int ports : {65536, 65537, 23200, kWrapping64, std::numeric_limits<int>::max()}) {
     INFO(ports << " ports");
     Cl::Capacity cap = small;
     cap.ports = ports;
@@ -1134,13 +1138,13 @@ TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D
       CHECK(Cl::capacity_fits(cap) == counted);
       if (counted)
         CHECK(Cl::required_bytes(cap) >
-              16 * static_cast<std::size_t>(ports) * static_cast<std::size_t>(ports));
+              8 * static_cast<std::size_t>(ports) * static_cast<std::size_t>(ports));
       else
         CHECK(Cl::required_bytes(cap) == kSizeMax);
     }
   }
   Cl::Capacity many_ports = small;
-  many_ports.ports = 16000;
+  many_ports.ports = 23000;
   CHECK(Cl::capacity_fits(many_ports, kSize32));
   // Banks and strings: at most 32767 each (kMaxOwners).
   for (const bool strings : {false, true}) {
@@ -1193,4 +1197,202 @@ TEST_CASE("Cluster capacities that its storage cannot count are refused (tools D
   REQUIRE(port == 0);
   REQUIRE(cl.prepare() == pm::Status::ok);
   CHECK(cl.effective_admittance(port, port) == body.bank.Y0(0, 0));
+}
+
+namespace {
+
+// ------------------------------------------------------------------ host elimination
+
+bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
+/// A board with H host ports, each carrying one string (one interior port) of its own
+/// physics and weight, so the strings' impedances differ and M = (I + Y_H Z_H)^-1 is not
+/// symmetric; and a spring-damper on every host port, from the board port itself (even ports)
+/// or from the string's interior port (odd ports, through G) to a 4-port bar, so the solver
+/// efforts ge reach every row.
+template <class T>
+struct ElimRig {
+  double fs = 48000.0;
+  pmtest::OwnedBank<T> board, bar;
+  std::vector<std::unique_ptr<pmtest::OwnedString<T>>> strings;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+
+  explicit ElimRig(int H) : board(40, H, 48000.0), bar(6, 4, 48000.0) {
+    auto fill = [&](pm::ModalBank<T>& bk, double f1, double m) {
+      for (int n = 0; n < bk.modes(); ++n) {
+        pm::ModeCoeffs c;
+        REQUIRE(pm::design_resonant_mode(f1 * (1.0 + 0.83 * n), 3.0 + 0.4 * n, m, fs, c) == pm::Status::ok);
+        bk.set_mode(n, c);
+        for (int p = 0; p < bk.ports(); ++p) bk.set_weight(p, n, std::cos(0.7 * n + 1.1 * p + 0.3 * n * p));
+      }
+      bk.prepare();
+    };
+    fill(board.bank, 60.0, 0.4);
+    fill(bar.bank, 310.0, 0.05);
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(typename pm::Cluster<T>::Capacity{.banks = 2,
+                                                                                     .strings = H,
+                                                                                     .ports = 2 * H + 4,
+                                                                                     .junctions = H,
+                                                                                     .contacts = 0,
+                                                                                     .terms = 2 * H,
+                                                                                     .host_ports = H},
+                                                   fs);
+    pm::Cluster<T>& cl = oc->cluster;
+    REQUIRE(cl.add_bank(&board.bank) == 0);
+    REQUIRE(cl.add_bank(&bar.bank) == 1);
+    for (int a = 0; a < H; ++a) {
+      pm::StringPhysics sp = ideal_string(70.0 * (1.0 + 0.29 * a), 0.4 + 0.05 * (a % 7));
+      sp.max_modes = 10 + a % 5;
+      strings.push_back(std::make_unique<pmtest::OwnedString<T>>(pm::string_mode_count(sp, fs), 1, fs));
+      const double pos[1] = {0.12 + 0.01 * a};
+      REQUIRE(pm::configure_cb_string(strings.back()->str, sp, pos) == pm::Status::ok);
+      REQUIRE(cl.add_string(&strings.back()->str, 0, a, 0.4 + 0.6 * std::fabs(std::cos(0.9 * a))) == a);
+    }
+    for (int a = 0; a < H; ++a) {
+      const int from = a % 2 == 0 ? cl.bank_port(0, a) : cl.string_port(a, 0);
+      const pm::Term row[2] = {{from, 1.0}, {cl.bank_port(1, (a + a / 4) % 4), -1.0}};
+      REQUIRE(cl.add_spring_damper(row, 2e3 + 500.0 * a, 0.1 + 0.05 * a) >= 0);
+    }
+    REQUIRE(cl.prepare() == pm::Status::ok);
+  }
+
+  void step(int k) {
+    pm::Cluster<T>& cl = oc->cluster;
+    const int H = cl.host_ports();
+    if (k % 23 == 1) cl.external_string_effort(k % H, 0, 0.3);
+    if (k % 31 == 5) cl.external_bank_effort(0, k % H, 0.02);
+    if (k % 17 == 3) cl.external_bank_effort(1, k % 4, -0.05);
+    cl.step();
+  }
+};
+
+/// Whether this build evaluates `d += a * r` as one fused multiply-add (one rounding) or as a
+/// rounded product and a rounded sum. pm_fp_rules turns implicit contraction off, so it is the
+/// second on every compiler; Cluster::column_update writes its terms as pm::fmadd, fused
+/// exactly where pm::kFastFma<double>.
+bool contracts_multiply_add() {
+  volatile double vd = -1.0;
+  volatile double va = 1.0 + 0x1p-27;
+  double d = vd;
+  const double a = va;
+  d += a * a;  // (1 + 2^-27)^2 - 1 = 2^-26 + 2^-54: rounding the product first loses the 2^-54
+  return d != 0x1p-26;
+}
+
+/// One term d + s a r (s = +1 or -1) evaluated as documented: fused, or the product rounded first.
+double term(double d, double s, double a, double r, bool fused) {
+  if (fused) return std::fma(s * a, r, d);
+  const double p = a * r;
+  return s > 0.0 ? d + p : d - p;
+}
+
+/// How the reference evaluates the elimination: the documented way, or a variant of it.
+struct Arithmetic {
+  bool fused = true;      ///< each term one fused multiply-add (else the product rounded first)
+  bool reversed = false;  ///< j = loaded - 1, ..., 0 (and n - 1, ..., 0 in delta) instead of upward
+  bool split = false;     ///< delta0 as rhs - MY (Z rhs) - MY R0H, two terms per j (the M form)
+};
+
+/// delta0 and delta of the last step, recomputed from the cluster's MY, Z and vectors for a
+/// single host block: delta0_i starts at rhs_i and, for j = 0, 1, ... over the loaded rows
+/// (Z_j > 0), subtracts MY_ij c_j with c_j = Z_j rhs_j + R0H_j (one multiply-add); delta_i
+/// starts at the cluster's delta0_i and adds MY_ij ge_j for j = 0, 1, ... with ge_j != 0.
+template <class T>
+void eliminate(const pm::Cluster<T>& cl, const Arithmetic& ar, std::vector<double>& delta0,
+               std::vector<double>& delta) {
+  const int n = cl.host_ports();
+  delta0.assign(static_cast<std::size_t>(n), 0.0);
+  delta.assign(static_cast<std::size_t>(n), 0.0);
+  for (int i = 0; i < n; ++i) {
+    double d0 = cl.host_row(i).rhs;
+    double d = cl.host_row(i).delta0;
+    for (int jj = 0; jj < n; ++jj) {
+      const int j = ar.reversed ? n - 1 - jj : jj;
+      const auto r = cl.host_row(j);
+      const double z = cl.host_Z(j);
+      if (z > 0.0) {
+        if (ar.split) {
+          d0 = term(d0, -1.0, cl.host_MY(i, j), z * r.rhs, ar.fused);
+          d0 = term(d0, -1.0, cl.host_MY(i, j), r.r0h, ar.fused);
+        } else {
+          const double c = ar.fused ? std::fma(z, r.rhs, r.r0h) : z * r.rhs + r.r0h;
+          d0 = term(d0, -1.0, cl.host_MY(i, j), c, ar.fused);
+        }
+      }
+      if (r.ge != 0.0) d = term(d, 1.0, cl.host_MY(i, j), r.ge, ar.fused);
+    }
+    delta0[static_cast<std::size_t>(i)] = d0;
+    delta[static_cast<std::size_t>(i)] = d;
+  }
+}
+
+/// Over 300 steps of an ElimRig, every row of delta0 and delta equals the documented sum bit
+/// for bit; and each variant (j reversed, the M form's two terms per j, the other rounding)
+/// differs from it somewhere, so the comparison would see a change of order or rounding.
+template <class T>
+void check_elimination(int H) {
+  ElimRig<T> rig(H);
+  const pm::Cluster<T>& cl = rig.oc->cluster;
+  REQUIRE(cl.host_ports() == H);
+  bool M_symmetric = true;  // then M and its transpose could not be told apart
+  for (int i = 0; i < H; ++i) {
+    CHECK(cl.host_Z(i) > 0.0);  // every row carries a string
+    for (int j = 0; j < H; ++j) {
+      CHECK(same_bits(cl.host_MY(i, j), cl.host_MY(j, i)));
+      M_symmetric = M_symmetric && cl.host_M(i, j) == cl.host_M(j, i);
+    }
+  }
+  CHECK_FALSE(M_symmetric);
+  CHECK_FALSE(contracts_multiply_add());
+  const bool fused = pm::kFastFma<double>;
+  const Arithmetic documented{fused};
+  const Arithmetic variants[] = {{fused, true, false}, {fused, false, true}, {!fused}};
+  bool d0_seen[3] = {}, d_seen[3] = {};
+  long d0_diff = -1, d_diff = -1;
+  int nonzero_ge = 0;
+  std::vector<double> d0, d, v0, v;
+  for (int k = 0; k < 300; ++k) {
+    rig.step(k);
+    eliminate(cl, documented, d0, d);
+    for (int i = 0; i < H; ++i) {
+      if (d0_diff < 0 && !same_bits(cl.host_row(i).delta0, d0[static_cast<std::size_t>(i)])) d0_diff = k;
+      if (d_diff < 0 && !same_bits(cl.host_row(i).delta, d[static_cast<std::size_t>(i)])) d_diff = k;
+      nonzero_ge += cl.host_row(i).ge != 0.0 ? 1 : 0;
+    }
+    for (int m = 0; m < 3; ++m) {
+      eliminate(cl, variants[m], v0, v);
+      for (int i = 0; i < H; ++i) {
+        d0_seen[m] =
+            d0_seen[m] || !same_bits(v0[static_cast<std::size_t>(i)], d0[static_cast<std::size_t>(i)]);
+        d_seen[m] = d_seen[m] || !same_bits(v[static_cast<std::size_t>(i)], d[static_cast<std::size_t>(i)]);
+      }
+    }
+  }
+  INFO((sizeof(T) == 4 ? "float" : "double")
+       << ", H = " << H << ", terms " << (fused ? "fused" : "rounded product first")
+       << ": first delta0 difference at step " << d0_diff << ", first delta difference at step " << d_diff);
+  CHECK(d0_diff == -1);
+  CHECK(d_diff == -1);
+  CHECK(nonzero_ge > 100 * H);  // the solver efforts reached the rows on most steps
+  // With a few terms per row the order may not matter; from 8 on it does, and the rounding
+  // always does.
+  if (H >= 8) {
+    CHECK(d0_seen[0]);  // j reversed in delta0
+    CHECK(d_seen[0]);   // and in delta
+  }
+  CHECK(d0_seen[1]);  // the M form's two terms per j
+  CHECK(d0_seen[2]);  // the other rounding, in delta0
+  CHECK(d_seen[2]);   // and in delta
+}
+
+}  // namespace
+
+TEST_CASE("the host elimination adds each row's terms in the documented order and rounding",
+          "[cluster][elim]") {
+  // Cluster::host_free_phase and apply_phase: column by column, each row in the order
+  // j = 0, 1, ..., each term one multiply-add (pm::fmadd: fused where the target has fast FMA).
+  for (const int H : {3, 8, 16, 32}) {
+    check_elimination<float>(H);
+    check_elimination<double>(H);
+  }
 }

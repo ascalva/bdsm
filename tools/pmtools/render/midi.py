@@ -2,7 +2,14 @@
 
 Only what rendering needs: note on/off with velocity, control change, channel and
 poly aftertouch, pitch bend, tempo. Times are converted to seconds with the full
-tempo map. Note on with velocity 0 is reported as note off.
+tempo map.
+
+A note-on with velocity 0 is reported as a note-off with release velocity 64, the MIDI 1.0
+default (ADR-0002 B11; this reader used to report 0). A CC88 velocity prefix waiting for it
+on its channel is dropped: the control layer's decoder (core/include/pm/control/midi.hpp)
+consumes a prefix with the next note message on its channel, and a note-on of velocity 0
+takes it without effect, so the events read here, sent as MIDI 1.0 messages (a NOTE_OFF as
+0x80), decode exactly as the file's own messages do.
 """
 
 from __future__ import annotations
@@ -18,6 +25,11 @@ CONTROL = "control"
 POLY_AFTERTOUCH = "poly_aftertouch"
 CHANNEL_AFTERTOUCH = "channel_aftertouch"
 PITCH_BEND = "pitch_bend"
+
+# Release velocity of a note-on with velocity 0 (MIDI 1.0).
+RELEASE_VELOCITY_DEFAULT = 64
+CC_HIGH_RES_VELOCITY = 88  # CC88, High Resolution Velocity Prefix (CA-031)
+CC_RESET_ALL_CONTROLLERS = 121  # also clears the channel's CC88 prefix (pm/control/midi.hpp)
 
 
 @dataclass(frozen=True, order=True)
@@ -106,6 +118,7 @@ def _parse_midi(blob: bytes) -> MidiFile:
     tpq = division
 
     raw: list[tuple[int, int, str, int, int, int]] = []  # (tick, order, kind, ch, d1, d2)
+    zero_velocity_on: set[int] = set()  # order of each note-on with velocity 0
     tempos: list[tuple[int, int]] = [(0, 500_000)]  # (tick, microseconds per quarter)
     pos = 8 + hlen
     order = 0
@@ -156,8 +169,11 @@ def _parse_midi(blob: bytes) -> MidiFile:
             else:
                 d1, d2 = blob[p], blob[p + 1]
                 p += 2
-                if hi == 0x80 or (hi == 0x90 and d2 == 0):
+                if hi == 0x80:
                     raw.append((tick, order, NOTE_OFF, ch, d1, d2))
+                elif hi == 0x90 and d2 == 0:  # a release at the default release velocity
+                    raw.append((tick, order, NOTE_OFF, ch, d1, RELEASE_VELOCITY_DEFAULT))
+                    zero_velocity_on.add(order)
                 elif hi == 0x90:
                     raw.append((tick, order, NOTE_ON, ch, d1, d2))
                 elif hi == 0xA0:
@@ -193,8 +209,30 @@ def _parse_midi(blob: bytes) -> MidiFile:
         return start_s + (tick - start_tick) * tempo / (1e6 * tpq)
 
     raw.sort(key=lambda r: (r[0], r[1]))
+    raw = _drop_prefixes_of_zero_velocity_notes(raw, zero_velocity_on)
     events = [MidiEvent(to_seconds(t), kind, ch, d1, d2) for t, _, kind, ch, d1, d2 in raw]
     return MidiFile(ticks_per_quarter=tpq, events=events)
+
+
+def _drop_prefixes_of_zero_velocity_notes(
+    raw: list[tuple[int, int, str, int, int, int]], zero_velocity_on: set[int]
+) -> list[tuple[int, int, str, int, int, int]]:
+    """raw (in play order) without the CC88 prefixes a note-on of velocity 0 consumed: every
+    CC88 on its channel since that channel's last note message or CC121. The last of them was
+    the prefix it took without effect; the earlier ones were overwritten. Left in, they would
+    set the release velocity of the NOTE_OFF it is reported as."""
+    waiting: dict[int, list[int]] = {}  # channel -> indices of its CC88s since its last note
+    dropped: set[int] = set()
+    for i, (_, order, kind, ch, d1, _) in enumerate(raw):
+        if kind == CONTROL and d1 == CC_HIGH_RES_VELOCITY:
+            waiting.setdefault(ch, []).append(i)
+        elif kind == CONTROL and d1 == CC_RESET_ALL_CONTROLLERS:
+            waiting.pop(ch, None)
+        elif kind in (NOTE_ON, NOTE_OFF):
+            prefixes = waiting.pop(ch, [])
+            if order in zero_velocity_on:
+                dropped.update(prefixes)
+    return [r for i, r in enumerate(raw) if i not in dropped] if dropped else raw
 
 
 def _varlen(value: int) -> bytes:

@@ -5,10 +5,33 @@ project(pm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engine
 option(PM_BUILD_TESTS "Build the Catch2 test suite" ON)
 option(PM_BUILD_BENCH "Build the Google Benchmark suite" ON)
 option(PM_BUILD_PYTHON "Build the pmcore Python module" OFF)
-option(PM_DOUBLE "Use double precision in the audio path (energy-audit build)" OFF)
+option(PM_FLOAT "Use float in the audio path: the non-default float configuration (the default is double)" OFF)
 option(PM_EMBEDDED "Cross-compile the core for Cortex-M7 (core and firmware smoke only)" OFF)
 option(PM_WERROR "Treat warnings as errors" OFF)
-set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined' or 'realtime'")
+option(PM_BUILD_PLUGINS "Build the JUCE plugins (PM Piano) and, with PM_BUILD_TESTS, their tests; fetches JUCE" OFF)
+set(PM_SANITIZE "" CACHE STRING "Sanitizers to enable: 'address;undefined', 'realtime' or 'thread'")
+# The SIMD layer's instruction-set level (core/include/pm/simd/simd.hpp; ADR-0003 2.5 and 6.2):
+# one per build, chosen here, never at run time. native: the target's floor (NEON on arm64, SSE2
+# on x86-64, the scalar backend elsewhere); scalar: the scalar reference backend everywhere;
+# avx2: x86-64 with AVX2 and FMA (-mavx2 -mfma on every target of the build). CI checks the AVX2
+# backend against the scalar reference in every x86 job (tests/cpp: test_simd_avx2) without
+# building at this level: with FMA, GCC and the macOS SDK fuse x86's multiply-adds, which changes
+# x86 results once, ADR-0003 Q9's Level-1 step through the accuracy gate; M11 tunes AVX2.
+set(PM_SIMD_LEVEL "native" CACHE STRING "SIMD instruction-set level: native, scalar or avx2")
+set_property(CACHE PM_SIMD_LEVEL PROPERTY STRINGS native scalar avx2)
+if(NOT PM_SIMD_LEVEL MATCHES "^(native|scalar|avx2)$")
+  message(FATAL_ERROR "PM_SIMD_LEVEL is '${PM_SIMD_LEVEL}': native, scalar or avx2")
+endif()
+
+# The audio path is double unless PM_FLOAT is ON (decided 2026-12-07; PROGRESS open question
+# 23). PM_DOUBLE, which selected double while float was the default, is gone: a tree
+# configured before the switch still holds it in its cache, and an old command line may pass
+# it. It is dropped either way, so the tree builds the default unless PM_FLOAT says otherwise.
+if(DEFINED CACHE{PM_DOUBLE})
+  message(STATUS "PM_DOUBLE is ignored and dropped from the cache: the audio path is double by "
+                 "default, and -DPM_FLOAT=ON selects float")
+  unset(PM_DOUBLE CACHE)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +43,13 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(PmCompilerOptions)
+include(PmSimdLevel)
+
+# JUCE compiles C sources and requires the top-level project to enable C. Only the plugins
+# need it: the core, its tests and the Cortex-M7 build stay C++ only.
+if(PM_BUILD_PLUGINS AND NOT PM_EMBEDDED)
+  enable_language(C)
+endif()
 
 add_subdirectory(core)
 
@@ -42,4 +72,15 @@ if(PM_BUILD_PYTHON)
   # independent. Nothing else needs PIC, and the Cortex-M7 firmware must not have it.
   set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(bindings/python)
+endif()
+
+# The plugins (plugin/) are the only targets that use JUCE; the core never includes it.
+# VST3 and AU binaries are shared modules, so the static core linked into them must be
+# position-independent too (Linux; macOS and Windows code is anyway).
+if(PM_BUILD_PLUGINS)
+  set_property(TARGET pm_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+  add_subdirectory(plugin)
+  if(PM_BUILD_TESTS)
+    add_subdirectory(tests/plugin)
+  endif()
 endif()

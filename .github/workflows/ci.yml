@@ -28,6 +28,9 @@ env:
   CMAKE_GENERATOR: Ninja
   UV_PYTHON: "3.12"
 
+# Every apt-get update first deletes the runner image's packages.microsoft.com sources: their
+# 403s failed apt-get update on PR #3, #6 and #7, and nothing here installs from them.
+
 # bash -eo pipefail on every OS: a command that fails inside a pipe (cmake | tee,
 # git ls-files | xargs, sha256sum -c after echo) fails its step instead of taking the last
 # command's status.
@@ -42,7 +45,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install clang-tidy and ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build clang-tidy-18
       - name: clang-format (pinned wheel)
         run: git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror
       - name: ruff
@@ -60,40 +63,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-universal, os: macos-15, preset: macos-universal }
-          - { name: macos-x86_64, os: macos-15-intel, preset: release }
-          # Ninja + cl from the MSVC developer environment: works with whichever Visual Studio
-          # the image ships (windows-2025 no longer has VS 2022) and stays single-config.
-          - { name: windows-msvc, os: windows-2025, preset: dev, cxx: cl }
+          # Apple silicon only: no Intel Mac runs this work (PROGRESS.md open question 27).
+          - { name: macos-arm64, os: macos-15, preset: release }
           - { name: linux-clang, os: ubuntu-24.04, preset: dev, cxx: clang++-18 }
           - { name: linux-gcc, os: ubuntu-24.04, preset: dev, cxx: g++-14 }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
-        if: runner.os != 'Windows'
         with:
           key: ${{ matrix.name }}
-      - name: MSVC developer environment (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: x64
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Install ninja (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja
-      - name: Install ninja (Windows)
-        if: runner.os == 'Windows'
-        run: command -v ninja || choco install ninja -y --no-progress
+        run: command -v ninja >/dev/null || brew install ninja
       - name: Configure
         run: |
-          # No ccache with MSVC: RelWithDebInfo's /Zi is not cacheable.
-          if [ "${{ runner.os }}" = "Windows" ]; then unset CMAKE_CXX_COMPILER_LAUNCHER; export CC=cl; fi
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
       - name: Build
@@ -103,7 +93,8 @@ jobs:
 
   sanitizers:
     runs-on: ubuntu-24.04
-    # Debug ASan: ctest takes about 10 minutes locally (Apple silicon), 8 of them in T4.
+    # Debug ASan: ctest takes about 15 minutes locally (Apple silicon), 14 of them in T4's 300
+    # double scenes (8 when they were float).
     timeout-minutes: 60
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -112,7 +103,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: asan
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
       - run: cmake --build --preset asan
       - run: ctest --preset asan
@@ -139,14 +130,42 @@ jobs:
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-20 main" |
             sudo tee /etc/apt/sources.list.d/llvm-20.list
-          sudo apt-get update
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
           sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev
       # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
       - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
       - run: ctest --preset rtsan
 
-  double-audits:
+  # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
+  # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on
+  # TSan's report) and T4 with 300 scenes, as under ASan. P1.2 and P1.4 add T21-quick at up to 4
+  # participants. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a runner's
+  # kernel may exceed.
+  tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: tsan
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: vm.mmap_rnd_bits (TSan needs 28 or less)
+        run: |
+          bits=$(sudo sysctl -n vm.mmap_rnd_bits)
+          echo "vm.mmap_rnd_bits=$bits"
+          if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
+      - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
+      - run: cmake --build --preset tsan
+      - run: ctest --preset tsan
+
+  # The float configuration (PM_FLOAT, the float preset): float in the audio path. Double is the
+  # default (decided 2026-12-07), so every other job builds double; this one keeps float compiling
+  # and passing the whole ctest suite.
+  float:
     runs-on: ubuntu-24.04
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -154,20 +173,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
-          key: double
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - run: CXX=clang++-18 cmake --preset double
-      - run: cmake --build --preset double
-      - run: ctest --preset double
+          key: float
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: CXX=clang++-18 cmake --preset float
+      - run: cmake --build --preset float
+      - run: ctest --preset float
 
   embedded-m7:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
       - run: cmake --preset embedded-m7
       - name: Build and size report
         run: cmake --build --preset embedded-m7 2>&1 | tee embedded-size.txt
+      # fp.hpp's fusing rule on the M7 (ADR-0003 2.6): firmware_smoke.cpp's #pragma messages.
+      # GCC prints each as a note ('#pragma message: TEXT') and then echoes the source line
+      # (#pragma message("TEXT")): only the notes are matched. No line found fails the step.
+      - name: FP_FAST_FMA and FP_FAST_FMAF
+        run: |
+          grep -o "#pragma message: fp.hpp on the Cortex-M7: [^']*" embedded-size.txt | sed 's/^#pragma message: //' | sort -u
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded-size
@@ -187,8 +212,10 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: uv sync
+      - name: Check that pmcore is the default build (double)
+        run: uv run python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
       - run: uv run pytest -m "not slow"
       - name: Reference renders
         run: |
@@ -199,23 +226,24 @@ jobs:
           name: renders-${{ matrix.os }}
           path: artifacts/
 
-  # pmcore built with PM_DOUBLE, in its own environment and build tree, and the fast pytest
-  # suite against it. Linux only; the python job covers the float build on both OSes.
-  python-double:
+  # pmcore built as the float configuration (PM_FLOAT), in its own environment and build tree,
+  # and the fast pytest suite against it. Linux only; the python job covers the default (double)
+  # build on both OSes.
+  python-float:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      UV_PROJECT_ENVIRONMENT: build/venv-double
+      UV_PROJECT_ENVIRONMENT: build/venv-float
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Build pmcore with PM_DOUBLE
-        run: uv sync -C cmake.define.PM_DOUBLE=ON -C build-dir=build/python-double --reinstall-package pm-engine
-      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_DOUBLE.
-      - name: Check that pmcore is the double build
-        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'double', t; print('pmcore sample type:', t)"
+        run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build pmcore with PM_FLOAT
+        run: uv sync -C cmake.define.PM_FLOAT=ON -C build-dir=build/python-float --reinstall-package pm-engine
+      # --no-sync from here on: a syncing 'uv run' reinstalls pm-engine without PM_FLOAT.
+      - name: Check that pmcore is the float build
+        run: uv run --no-sync python -c "import pmcore; t = pmcore.sample_type(); assert t == 'float', t; print('pmcore sample type:', t)"
       - run: uv run --no-sync pytest -m "not slow"
 
   bench:
@@ -223,7 +251,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_TESTS=OFF
       - run: cmake --build --preset release --target pm_bench
       - name: Run benchmarks
@@ -241,11 +269,138 @@ jobs:
   fuzz-full:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon).
+    # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon), and
+    # with sub-stepped keys 1000 of each, about 4 minutes more; the sub-stepping configuration fuzz
+    # with 20 000 sequences: under a minute.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset release -DPM_BUILD_BENCH=OFF
       - run: cmake --build --preset release
       - run: ctest --preset fuzz-full
+
+  # T18 (spec map B34): PM Piano with JUCE (plugins preset, -Werror on first-party code), its
+  # plugin-layer tests, then pluginval at strictness 8 through scripts/pluginval.sh, which
+  # fetches a pinned release and checks its SHA-256 before running it: the VST3 on every OS,
+  # and on macOS the AU too, with auval. The plugin binaries are uploaded: JUCE is used under
+  # its AGPLv3 option, like the project.
+  plugins:
+    name: plugins (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-15 }
+          - { name: linux, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      ARTEFACTS: build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: plugins-${{ matrix.name }}
+      # JUCE's Linux packages for the modules the plugins use (docs/Linux Dependencies.md in
+      # JUCE 9.0.6), without WebKit or curl (JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0), and Xvfb so
+      # pluginval's editor tests have a display.
+      - name: Install ninja, JUCE's build dependencies and Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
+            libxrender-dev libxi-dev xvfb
+      - name: Install ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Configure
+        run: |
+          if [ -n "${{ matrix.cc }}" ]; then export CC="${{ matrix.cc }}" CXX="${{ matrix.cxx }}"; fi
+          cmake --preset plugins -DPM_WERROR=ON
+      - name: Build
+        run: cmake --build --preset plugins
+      # Under Xvfb on Linux in case JUCE's GUI initialisation looks for a display.
+      - name: Plugin-layer tests
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then xvfb-run -a ctest --preset plugins; else ctest --preset plugins; fi
+      # Any status but 0 fails the step: a failed test, and also a pluginval that did not run
+      # (a download that failed or did not match its pinned SHA-256). Headless on Linux, under
+      # Xvfb, for the editor tests.
+      - name: pluginval, strictness 8 (VST3)
+        run: |
+          vst3="$ARTEFACTS/VST3/PM Piano.vst3"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
+          else
+            scripts/pluginval.sh "$vst3" --output-dir build/pluginval-logs
+          fi
+      # auval and pluginval find an AU only through the system's component registry, so the
+      # component is installed into this ephemeral runner's ~/Library (never on a dev machine:
+      # scripts/ci_local.sh validates the VST3 only). The codes come from the built bundle.
+      - name: auval and pluginval, strictness 8 (AU, macOS)
+        if: runner.os == 'macOS'
+        run: |
+          src="$ARTEFACTS/AU/PM Piano.component"
+          plist="$src/Contents/Info.plist"
+          type=$(plutil -extract AudioComponents.0.type raw -o - "$plist")
+          subtype=$(plutil -extract AudioComponents.0.subtype raw -o - "$plist")
+          manufacturer=$(plutil -extract AudioComponents.0.manufacturer raw -o - "$plist")
+          dest="$HOME/Library/Audio/Plug-Ins/Components"
+          mkdir -p "$dest"
+          cp -R "$src" "$dest/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          for attempt in 1 2 3 4 5; do
+            # grep reads all of auval's output (no -q): with pipefail, an early exit would
+            # fail the pipeline through SIGPIPE even when the line is there.
+            if auval -a | grep -F "$type $subtype $manufacturer" > /dev/null; then break; fi
+            echo "AU not registered yet (attempt $attempt)"; sleep 5
+          done
+          auval -v "$type" "$subtype" "$manufacturer"
+          scripts/pluginval.sh "$dest/PM Piano.component" --output-dir build/pluginval-logs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pm-piano-${{ matrix.name }}
+          if-no-files-found: ignore
+          path: |
+            ${{ env.ARTEFACTS }}/VST3/
+            ${{ env.ARTEFACTS }}/AU/
+            ${{ env.ARTEFACTS }}/Standalone/
+            build/pluginval-logs/
+
+  # The plugin-layer tests (tests/plugin, T5 for processBlock) under RealtimeSanitizer with
+  # clang 20, as in the rtsan job: processBlock runs inside a [[clang::nonblocking]] host
+  # callback, and rtsan_canary checks that a violation there is reported. Sanitized builds
+  # never build the plugin binaries (cmake/PmPlugin.cmake).
+  plugins-rtsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: plugins-rtsan
+      # The rtsan job's install (key pinned by SHA-256, signed-by), plus JUCE's packages.
+      - name: Install clang 20 (RealtimeSanitizer) and JUCE's build dependencies
+        run: |
+          key="$RUNNER_TEMP/llvm-snapshot.gpg.key"
+          curl -fsSL --retry 3 -o "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $key" | sha256sum -c -
+          sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/apt.llvm.org.gpg "$key"
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-20 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-20.list
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update
+          sudo apt-get install -y ninja-build clang-20 libclang-rt-20-dev libasound2-dev \
+            libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev xvfb
+      - run: CC=clang-20 CXX=clang++-20 cmake --preset plugins-rtsan -DPM_WERROR=ON
+      - run: cmake --build --preset plugins-rtsan
+      - run: xvfb-run -a ctest --preset plugins-rtsan
