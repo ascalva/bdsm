@@ -17,13 +17,16 @@
 // - The misuse fuzz: random begin_block, end_block and run with caps and lengths in and out of range,
 //   preference maps valid and broken, strikes between jobs, rebinding and a re-init with a null hook;
 //   each refusal as documented and leaving the state as it was, every job that runs its serial
-//   twin's bits; no crash and no hang (ctest's TIMEOUT).
-// Cases tagged [tsan] run threads: in the tsan label, RUN_SERIAL.
+//   twin's bits; no crash and no hang.
+// Every case whose jobs can spin (SpinWait, or a policy that spins) runs under the watchdog
+// (watchdog.hpp), which reports a hang with the executor's state instead of waiting for ctest's
+// TIMEOUT. Cases tagged [tsan] run threads: in the tsan label, RUN_SERIAL.
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <random>
 #include <span>
@@ -41,6 +44,7 @@
 
 #include "job_check.hpp"
 #include "job_fixture.hpp"
+#include "watchdog.hpp"
 
 namespace {
 
@@ -58,6 +62,7 @@ using pm::rt::SubBlockKind;
 using pm::rt::SubBlockSpec;
 using pm::rt::TableSpec;
 using pm::rt::UnitSpec;
+using pmtest::Watchdog;
 using pmtest::job::Shape;
 using pmtest::job::SpinHarness;
 using pmtest::job::SynthJob;
@@ -138,6 +143,18 @@ Status build(const JobSpec& spec) {
 }
 
 using pmtest::job::Twin;  // the serial twin (job_check.hpp)
+
+/// A watchdog for a case whose jobs can spin: its report has the harness's state, or says the
+/// serial executor ran them (participant 0 alone).
+Watchdog watch(const char* what, const SpinHarness* harness = nullptr) {
+  return Watchdog(what, [harness](std::FILE* f) {
+    if (harness != nullptr) {
+      harness->dump(f);
+    } else {
+      std::fprintf(f, "the serial executor: participant 0 alone\n");
+    }
+  });
+}
 
 }  // namespace
 
@@ -368,6 +385,7 @@ TEST_CASE("preference maps: a map missing or repeating a unit is refused; a vali
   REQUIRE(b.order.count >= 6);
   for (std::uint32_t i = 0; i < 6; ++i) CHECK(b.order.ran[i] == 5 - i);
   // SpinWait at P = 1 takes the same order through its claims.
+  const Watchdog wd = watch("the preference map's order, SpinWait");
   REQUIRE(plan.bind<SpinWait>(ex) == Status::ok);
   b.order.count = 0;
   REQUIRE(plan.run(1, 1, 1) == Status::ok);
@@ -382,6 +400,7 @@ TEST_CASE("the generations spent: run refused, nothing changed", "[protocol][lim
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<SpinWait>(late) == Status::ok);  // tickets of the last generation, at P = 1
+  const Watchdog wd = watch("the generations spent");
   REQUIRE(late.begin_block(1, 1) == Status::ok);
   CHECK(job.run(4, 1) == Status::ok);  // generation kMaxGeneration: end_ticket is all ones
   const auto after = job.digest();
@@ -403,6 +422,7 @@ TEST_CASE("a driver step beyond its phase bound runs alone, the same at P = 1 an
   REQUIRE(job.bind<SpinWait>(ex) == Status::ok);
   job.cluster(1).set_overrun(true);
   twin.job.cluster(1).set_overrun(true);
+  const Watchdog wd = watch("a driver step beyond its phase bound");
   REQUIRE(ex.begin_block(1, 1) == Status::ok);
   for (int k = 0; k < 4; ++k) {
     REQUIRE(job.run(8, 1) == Status::ok);  // the job ran
@@ -430,11 +450,13 @@ TEST_CASE("the synthetic job gives its serial twin's bits under every policy at 
   SynthJob job(shape);
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<SpinWait>(ex) == Status::ok);
+  Watchdog wd = watch("the identity at P = 1, SpinWait");
   std::mt19937 rng(7);
   REQUIRE(ex.begin_block(1, 1) == Status::ok);
   for (int k = 0; k < 60; ++k) {
     const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
     REQUIRE(job.run(n, 1) == Status::ok);
+    wd.tick();
     twin.run(n);
     REQUIRE(job.digest() == twin.job.digest());
     if (k % 7 == 3) {
@@ -480,6 +502,7 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
     return n;
   };
   auto covered = [&] { return worker_units > 0 && driven() > 0 && opened() > 0 && trailed() > 0; };
+  Watchdog wd = watch("the identity with threads", &pool);
   // The planned jobs, then, on a machine so loaded that its workers got little time (Leg B runs the
   // tests in parallel, RUN_SERIAL or not), more of them, checked alike, until the workers have done
   // each kind of unit: at most 20 times as many.
@@ -490,6 +513,7 @@ TEST_CASE("the synthetic job gives its serial twin's bits with threads, every ca
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), cap) == Status::ok);
     REQUIRE(job.run(n, cap) == Status::ok);
     pool.end_block();
+    wd.tick();
     twin.run(n);
     REQUIRE(job.digest() == twin.job.digest());  // read right after run: an early return is a race
     for (int c = 0; c < 3; ++c) {
@@ -532,11 +556,13 @@ TEST_CASE("R9: workers run the caller's floating-point control and restore their
   if (!pm::DenormalGuard::active()) SKIP("no flush-to-zero control on this target");
   const std::uint64_t caller = pm::rt::fp_control_copy();
   int worker_units = 0;
+  Watchdog wd = watch("R9 with threads", &pool);
   // 200 jobs, then more until workers have run units (a loaded machine: Leg B runs tests in parallel).
   for (int k = 0; k < 200 || (worker_units == 0 && k < 20000); ++k) {
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), 4) == Status::ok);
     REQUIRE(job.run(8, 4) == Status::ok);
     pool.end_block();
+    wd.tick();
     twin.run(8);
     REQUIRE(job.digest() == twin.job.digest());
     for (int c = 0; c < 3; ++c) {
@@ -568,6 +594,7 @@ TEST_CASE("rebinding while a worker is still inside fn is refused in debug build
   REQUIRE(job.bind<pmtest::job::HoldWait>(pool) == Status::ok);
   job.cluster(0).set_gate(&hold.held);  // participant 0's first row unit waits until the worker is held
   hold.armed.store(true);
+  const Watchdog wd = watch("the rebinding refusal", &pool);
   REQUIRE(pool.begin_block(1, 2) == Status::ok);
   REQUIRE(job.run(1, 2) == Status::ok);
   pool.end_block();
@@ -591,11 +618,13 @@ TEST_CASE("misuse fuzz through the serial executor: refusals as documented, othe
           "[protocol][fuzz]") {
   const int seeds = env_int("PM_PROTOCOL_FUZZ_SEEDS", 2);
   const int steps = env_int("PM_PROTOCOL_FUZZ_STEPS", 600);
+  Watchdog wd = watch("the misuse fuzz through the serial executor");
+  const auto tick = [&wd] { wd.tick(); };
   for (int s = 0; s < seeds; ++s) {
     SerialExecutor serial;
-    pmtest::job::misuse_fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps);
+    pmtest::job::misuse_fuzz<SerialSync>(serial, 100U + static_cast<unsigned>(s), steps, tick);
     SerialExecutor spin;
-    pmtest::job::misuse_fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps);
+    pmtest::job::misuse_fuzz<SpinWait>(spin, 200U + static_cast<unsigned>(s), steps, tick);
   }
 }
 
@@ -614,11 +643,13 @@ TEST_CASE("misuse fuzz with threads: refusals as documented, otherwise the seria
   for (int s = 0; s < seeds; ++s) {
     {
       SpinHarness pair({1, 0, nullptr});  // the minimal two-thread harness
-      pmtest::job::misuse_fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps);
+      Watchdog wd = watch("the misuse fuzz with two threads", &pair);
+      pmtest::job::misuse_fuzz<SpinWait>(pair, 300U + static_cast<unsigned>(s), steps, [&wd] { wd.tick(); });
     }
     {
       SpinHarness four({3, 0, nullptr});
-      pmtest::job::misuse_fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps);
+      Watchdog wd = watch("the misuse fuzz with four threads", &four);
+      pmtest::job::misuse_fuzz<SpinWait>(four, 400U + static_cast<unsigned>(s), steps, [&wd] { wd.tick(); });
     }
   }
 }
@@ -671,7 +702,7 @@ TEST_CASE("participant 0 comes back for every sub-block unit it passed over, whi
   // Participant 0 passes over a trailing unit, then runs another trailing unit that waits on a worker's
   // driver; the drivers and trailing units it runs use the phase loops' own flag, which must not end its
   // round over the sub-block units early. Workers leave at random, so the unit passed over is often
-  // left to it. Before the fix the job hung within about 50 jobs here (ctest's TIMEOUT).
+  // left to it. Before the fix the job hung within about 50 jobs here (now the watchdog's report).
   std::array<Fickle::State, 4> states{};
   for (std::size_t p = 0; p < states.size(); ++p) states[p].rng = 0x9E3779B97F4A7C15ULL * (p + 1);
   const Shape shape{3, true, true, 4};
@@ -690,11 +721,13 @@ TEST_CASE("participant 0 comes back for every sub-block unit it passed over, whi
   const int jobs = env_int("PM_PROTOCOL_JOBS", 3000);
 #endif
   std::mt19937 rng(19);
+  Watchdog wd = watch("participant 0's rounds over the units passed over", &pool);
   for (int k = 0; k < jobs; ++k) {
     const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(job.left_in_tick()));
     REQUIRE(pool.begin_block(static_cast<std::uint64_t>(k), 4) == Status::ok);
     REQUIRE(job.run(n, 4) == Status::ok);
     pool.end_block();
+    wd.tick();
     twin.run(n);
     REQUIRE(job.digest() == twin.job.digest());
   }

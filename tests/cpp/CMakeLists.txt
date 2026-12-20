@@ -41,11 +41,14 @@ pm_add_test(test_rt test_rt.cpp)
 # 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
 # threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
 # refusal and the misuse fuzz through job_fixture.hpp's SpinHarness): in the tsan label, RUN_SERIAL
-# (their workers spin, so they want the cores to themselves), with a TIMEOUT for a hang.
+# (their workers spin, so they want the cores to themselves). Every case has a TIMEOUT, the others
+# too (SpinWait at P = 1 spins as well): ctest sets none by default, and a hang would otherwise run
+# into CI's job limit. A case whose jobs can spin also runs under the watchdog (watchdog.hpp), which
+# reports a hang with the executor's state well before the TIMEOUT.
 function(pm_add_threaded_test name)
   pm_test_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE Threads::Threads)
-  catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]")
+  catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
   catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                        PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 endfunction()
@@ -65,9 +68,9 @@ endfunction()
 
 # ParkWait alone (pools/include/pm/pools/park_wait.hpp): its facts and hooks, and waiters that park on
 # every round of a signaler. The threaded case is in the tsan label, RUN_SERIAL; a lost wake hangs it
-# into the TIMEOUT.
+# into the TIMEOUT. The other cases have one too.
 pm_pools_test_executable(test_park_wait test_park_wait.cpp)
-catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]")
+catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
 
@@ -157,10 +160,12 @@ if(PM_HAS_WFUNCTION_EFFECTS)
   target_compile_options(embedded_job_host PRIVATE -Werror=function-effects)
 endif()
 add_test(NAME embedded_job_host COMMAND embedded_job_host)
+set_tests_properties(embedded_job_host PROPERTIES TIMEOUT 300)
 if(CMAKE_NM AND (NOT PM_SANITIZE OR APPLE))
   add_test(NAME embedded_job_host_symbols
            COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DFILE=$<TARGET_FILE:embedded_job_host>
                    -P ${PROJECT_SOURCE_DIR}/tests/embedded/check_symbols.cmake)
+  set_tests_properties(embedded_job_host_symbols PROPERTIES TIMEOUT 300)
 endif()
 
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
