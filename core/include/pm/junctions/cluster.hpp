@@ -4251,6 +4251,35 @@ class Cluster {
     }
   }
 
+  /// String s's audited boundary terms of the step just applied, added to the step's sums in this order:
+  /// its engaged dashpot's dissipation T c fbar_d^2 (into dissipated and damper), its gross work T |Rbar|
+  /// max(|v_b|, |v_b+|) (into gross, one multiply-add), and the external work of its interior ports'
+  /// known efforts through the constraint mode, T (sum_i e_i psi_i) vbar_b (into ext_work, one
+  /// multiply-add; the modes' share is in the bank's own audit). Everything comes from the string's
+  /// stored state once its boundary has advanced (CBString::advance): its reaction Rbar and start
+  /// velocity vb0 (string_reaction_step), the advanced v_b+ (the boundary record's v_b, exactly the
+  /// vb1 the advance assigned), the dashpot port's end flow (CBString::flow_end, which reads that v_b+),
+  /// and the bank's stored known efforts. So it gives the same bits right after the string's advance
+  /// (apply_phase's step 6) or after every string's, as a fold over the strings in string order (the
+  /// job path's audited fold, the P3 plan's F5): the sums are chains, and their order is the audit's
+  /// (ADR-0003 2.2). Per sample, audited steps only; O(interior ports).
+  void boundary_audit(int s, double& dissipated, double& damper, double& gross,
+                      double& ext_work) const noexcept PM_NONBLOCKING {
+    const StringSlot& ss = strings_[static_cast<std::size_t>(s)];
+    const double vb1 = ss.bd->v_b;  // v_b+, as the advance assigned it
+    if (ss.dash_port >= 0) {        // the dashpot's T c fbar_d^2, its end flow with psi_d v_b+
+      const double dd = CBString<T>::dashpot_dissipation(*dslots_[static_cast<std::size_t>(s)].dash, T_,
+                                                         ss.s->flow_end(ss.dash_port));
+      dissipated += dd;
+      damper += dd;
+    }
+    gross = fmadd(T_ * std::fabs(ss.reaction), std::fmax(std::fabs(ss.vb0), std::fabs(vb1)), gross);
+    // External work at interior ports includes the constraint-mode motion psi * vbar_b.
+    double ext_psi = 0.0;
+    for (int i = 0; i < ss.pi; ++i) ext_psi = fmadd(ss.s->bank().external_effort(i), ss.s->psi(i), ext_psi);
+    ext_work = fmadd(T_ * ext_psi * 0.5, ss.vb0 + vb1, ext_work);
+  }
+
   /// Phase 8, the apply: every part moves with the solved efforts. Per string in string order: its delta,
   /// its dashpot's effort, its reaction (loading its host port) and its modes; then every bank, host
   /// banks included, with its efforts; then every boundary onto its host's actual end flow, the
@@ -4337,20 +4366,8 @@ class Cluster {
                              ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port)
                              : ss.bd->v_b;
       CBString<T>::advance(*ss.bd, vb1);  // = ss.s->advance_boundary(vb1)
-      if constexpr (Audit) {
-        if (ss.dash_port >= 0) {  // the dashpot's T c fbar_d^2, its end flow with psi_d v_b+
-          const double dd = CBString<T>::dashpot_dissipation(*dslots_[static_cast<std::size_t>(s)].dash, T_,
-                                                             ss.s->flow_end(ss.dash_port));
-          dissipated += dd;
-          damper += dd;
-        }
-        gross = fmadd(T_ * std::fabs(ss.reaction), std::fmax(std::fabs(ss.vb0), std::fabs(vb1)), gross);
-        // External work at interior ports includes the constraint-mode motion psi * vbar_b.
-        double ext_psi = 0.0;
-        for (int i = 0; i < ss.pi; ++i)
-          ext_psi = fmadd(ss.s->bank().external_effort(i), ss.s->psi(i), ext_psi);
-        ext_work = fmadd(T_ * ext_psi * 0.5, ss.vb0 + vb1, ext_work);
-      }
+      // Its audited boundary terms, from the state just advanced (boundary_audit: the job path's too).
+      if constexpr (Audit) boundary_audit(s, dissipated, damper, gross, ext_work);
     }
     // 7. Actual end-of-step solver-port flows; junction and contact states advance with them.
     for (int p = 0; p < n_ports_; ++p) {
