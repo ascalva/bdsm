@@ -48,9 +48,16 @@
 // weight and an increment or a velocity rounds to -0 where the multiply-add fuses), where only the padding's
 // +0 makes the padded sums +0.
 //
-// The partitions: every partition of the 8 pieces (128) crossed with every port partition (1, 2, 4 and
-// 8 for one to four ports), on each rig; and random partitions of long strings (37 chunks). IEEE
-// subnormals and flush-to-zero; float and double.
+// The partitions, on each rig: every partition of the 8 pieces (128), and every port partition (1, 2,
+// 4 and 8 for one to four ports). Four mode partitions (the whole range, one range per piece, and the
+// two that cut after every other piece) run with every port partition; each of the others with one
+// port partition, in turn, so that every port partition runs with at least 19 mode partitions. The
+// full cross would add nothing (test_mode_ranges.cpp's kernel tests run it): a mode-range unit's
+// decisions read m0 alone and a port-range unit's its ports alone, and a pass's mode-range units leave
+// one state whatever the partition, which the comparison after the pass would show otherwise; and it
+// cost 213 s for this case under ASan and UBSan here, against 74 s for the file now (2026-12-20).
+// Random partitions of long strings (37 chunks): the whole range and one range per chunk with every
+// port partition, 6 others in turn. IEEE subnormals and flush-to-zero; float and double.
 //
 // Mutants, planted by hand in string_layout.hpp and modal_bank.hpp and caught here
 // (artifacts/m3/p3/p3-5k/mutants-b2/): a port-range unit that sums the segment's own modes and skips
@@ -770,10 +777,21 @@ void check_form(Form form, Config cfg, int n, const std::vector<std::uint64_t>& 
   const Rig<T, P> shape(form, cfg, n);
   const auto slots = static_cast<std::size_t>(shape.slots());
   const auto L = static_cast<std::size_t>(Rig<T, P>::kL);
+  const std::vector<std::vector<Span>> port_parts = port_partitions(P);
+  const std::uint64_t all = (std::uint64_t{1} << (pieces_of(slots, L) - 1)) - 1;  // one range per piece
+  std::size_t turn = 0;  // the next port partition of the rotation
   for (const std::uint64_t mask : masks) {
     const std::vector<Span> modes = partition(slots, L, mask);
-    for (const std::vector<Span>& ports : port_partitions(P))
-      run_partition<T, P>(form, cfg, n, steps, tr, modes, ports, where, t);
+    // The crossed mode partitions (the file's comment): the whole range, one range per piece, and the
+    // two alternating cuts, 0b...0101 and 0b...1010, each with every port partition.
+    const std::uint64_t odd = 0x5555555555555555ull & all;
+    const std::uint64_t even = 0xAAAAAAAAAAAAAAAAull & all;
+    if (mask == 0 || mask == all || mask == odd || mask == even) {
+      for (const std::vector<Span>& ports : port_parts)
+        run_partition<T, P>(form, cfg, n, steps, tr, modes, ports, where, t);
+    } else {
+      run_partition<T, P>(form, cfg, n, steps, tr, modes, port_parts[turn++ % port_parts.size()], where, t);
+    }
   }
 }
 
@@ -825,10 +843,12 @@ void check_set(Set set, const char* section) {
   CHECK(t.checks > 0);
   CHECK(t.differences == 0);
   CHECK(t.sign_only == 0);
-  // Coverage, so that a loop or a scenario that ran nothing cannot pass. every: 128 mode partitions,
-  // crossed with 1 + 2 + 4 + 8 port partitions, on 3 forms in 2 configurations; random: 8 per form.
-  if (set == Set::every) CHECK(t.runs == 128L * 15 * 3 * 2);
-  if (set == Set::random) CHECK(t.runs == 8L * 15 * 3);
+  // Coverage, so that a loop or a scenario that ran nothing cannot pass, per form and configuration.
+  // every: 4 mode partitions with every port partition and 124 with one, for one to four ports (4 x 15
+  // + 124 x 4), on 3 forms in 2 configurations; random: 2 with every port partition and 6 with one
+  // (2 x 15 + 6 x 4), on 3 forms.
+  if (set == Set::every) CHECK(t.runs == (4L * 15 + 124 * 4) * 3 * 2);
+  if (set == Set::random) CHECK(t.runs == (2L * 15 + 6 * 4) * 3);
   CHECK(t.precomputed > 0);
   CHECK(t.stale_dv > 0);
   CHECK(t.whole_free > 0);
