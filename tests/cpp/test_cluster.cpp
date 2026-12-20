@@ -198,8 +198,9 @@ TEST_CASE("Craig-Bampton boundary constants are passive and match the residual m
   const double pos[1] = {0.125};
   REQUIRE(pm::configure_cb_string(os.str, s, pos) == pm::Status::ok);
   const double mu = pm::string_mu(s);
-  CHECK(os.str.boundary_mass() == Catch::Approx(mu * s.length_m / 3.0));
-  CHECK(os.str.boundary_stiffness() == Catch::Approx(s.tension_n / s.length_m));
+  // Exact: configure_cb_string passes set_boundary these very expressions (string_modes.hpp).
+  CHECK(os.str.boundary_mass() == mu * s.length_m / 3.0);
+  CHECK(os.str.boundary_stiffness() == s.tension_n / s.length_m);
   // The mass matrix's Schur complement is the continuous-time truncation
   // 2 mu L / pi^2 sum_{n>N} 1/n^2; the discrete residual mass exceeds it.
   double tail = 0.0;
@@ -854,8 +855,9 @@ TEST_CASE("sync_boundaries puts string boundaries on a host moved directly", "[c
   }
   CHECK(sv.str.v_b() == host.bank.flow_end(0));
   CHECK(sh.str.v_b() == wh * host.bank.flow_end(0));
-  CHECK(sv.str.u_b() == Catch::Approx(host.bank.port_displacement(0)).margin(1e-18));
-  CHECK(sh.str.u_b() == Catch::Approx(wh * host.bank.port_displacement(0)).margin(1e-18));
+  // Exact: sync_boundaries() sets u_b = w x_h with this very product (cluster.hpp), as it sets v_b.
+  CHECK(sv.str.u_b() == host.bank.port_displacement(0));
+  CHECK(sh.str.u_b() == wh * host.bank.port_displacement(0));
   pmtest::AuditRun<double> audit;
   audit.step(cl, 1e-30);
   INFO("change " << static_cast<int>(change));
