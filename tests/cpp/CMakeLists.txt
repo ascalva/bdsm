@@ -350,3 +350,11 @@ catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
 add_test(NAME T21_leg_a_full COMMAND test_t21 "[leg-a]")
 set_tests_properties(T21_leg_a_full PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
                      LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 36000)
+# T21 on the job path: the real-time checks (the probe from block one; RealtimeSanitizer from a
+# nonblocking block function), the elastic controls and the straggler, and the misuse list
+# (t21/test_t21_rt.cpp; the P3 plan, P3.3, "Tests"). Every case runs threads: the tsan label,
+# RUN_SERIAL, a TIMEOUT, the watchdog.
+pm_pools_test_executable(test_t21_rt t21/test_t21_rt.cpp)
+target_include_directories(test_t21_rt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_rt PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
