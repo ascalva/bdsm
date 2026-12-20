@@ -1,0 +1,39 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -850,6 +850,7 @@
+           skipped_ = false;
+           (void)work_phase(c, r, s);
+         } while (skipped_);
++        (void)claim_while_driving(c);  // M22b: a waiting driver takes another cluster's trailing unit
+         wait_.wait_for(
+             site(Switch::wait_count, ci, -1, s, r), [&] { return sum(c) - base == expected; },
+             plan_.progress());
+@@ -1009,6 +1010,28 @@
+       if (!try_claim(w, t)) continue;
+       // A claim can close the job for a parked worker, and a driver's makes its trailing units
+       // claimable (R8b): either may end someone's wait.
++      wait_.signal(plan_.progress());
++      enter_fp();
++      run_subblock(j, t);
++      return true;
++    }
++    return false;
++  }
++
++  // M22b: R8a broken: a driver about to wait claims another cluster's trailing unit (R8b kept: once
++  // that unit's driver is claimed) and runs it whole before it waits.
++  bool claim_while_driving(std::uint32_t own) noexcept {
++    const Ticket t = subblock_ticket(g_);
++    for (std::uint32_t j = 0; j < plan_.subblocks_.size(); ++j) {
++      const SubBlock& sb = plan_.subblocks_[j];
++      if (sb.kind != SubBlockKind::trailing || sb.cluster == own) continue;
++      TicketWord& w = plan_.claims_[plan_.units_.size() + j];
++      if (w.ticket.load(std::memory_order_relaxed) >= t || !driver_claimed(sb.cluster)) continue;
++      if (wait_.before_claim(site(Switch::claim_subblock, cluster_of(sb), static_cast<std::int32_t>(j), -1, t)) !=
++          ClaimAdvice::claim) {
++        continue;
++      }
++      if (!try_claim(w, t)) continue;
+       wait_.signal(plan_.progress());
+       enter_fp();
+       run_subblock(j, t);

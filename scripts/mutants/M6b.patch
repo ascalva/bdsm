@@ -1,0 +1,11 @@
+--- a/core/include/pm/rt/executor.hpp
++++ b/core/include/pm/rt/executor.hpp
+@@ -240,7 +240,7 @@
+     d.fp_control = s.fp_control.load(std::memory_order_relaxed);
+     d.participants = s.participants.load(std::memory_order_relaxed);
+     std::atomic_thread_fence(std::memory_order_acquire);
+-    if (generation_.load(std::memory_order_relaxed) != g) return false;  // the sequence lock's re-check
++    // M6b: the sequence lock's re-check removed
+     d.generation = g;
+     out = d;
+     return true;

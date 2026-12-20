@@ -1,0 +1,21 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -702,7 +702,8 @@
+         }
+       }
+     } while (passed_over);
+-    const std::uint32_t target = plan_.inputs_->subblock_base + count;
++    // M14: a barrier that counts participants: the job ends once each of the cap's workers has left fn
++    const std::uint32_t target = plan_.inputs_->subblock_base + count + static_cast<std::uint32_t>(cap_ - 1);
+     wait_.wait_for(
+         site(Switch::wait_subblock, -1, -1, -1, t), [&] { return subblock_sum() == target; },
+         plan_.progress());
+@@ -739,6 +740,8 @@
+           site(Switch::wait_work, -1, -1, -1, 0), [&] { return state_sum() != seen || closed(); },
+           plan_.progress());
+     }
++    advance(plan_.subblock_counts_[static_cast<std::size_t>(p_)]);  // M14: the worker's arrival
++    wait_.signal(plan_.progress());
+     leave_fp();
+   }
+ 

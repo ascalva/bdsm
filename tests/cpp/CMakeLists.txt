@@ -37,6 +37,137 @@ target_link_libraries(pm_rt_probe PUBLIC Threads::Threads PRIVATE pm_warnings pm
 
 pm_add_test(test_rt test_rt.cpp)
 
+# The executor interface and the job protocol (core/include/pm/rt/{executor,sync,job}.hpp; ADR-0003
+# 5.2 with its protocol note of 2026-12-19; the P3 plan, P3.2), the API tier. Cases tagged [tsan] run
+# threads (JobSlots under a publisher at full rate; the synthetic job, the R9 test, the rebinding
+# refusal and the misuse fuzz through job_fixture.hpp's SpinHarness): in the tsan label, RUN_SERIAL
+# (their workers spin, so they want the cores to themselves). Every case has a TIMEOUT, the others
+# too (SpinWait at P = 1 spins as well): ctest sets none by default, and a hang would otherwise run
+# into CI's job limit. A case whose jobs can spin also runs under the watchdog (watchdog.hpp), which
+# reports a hang with the executor's state well before the TIMEOUT.
+function(pm_add_threaded_test name)
+  pm_test_executable(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE Threads::Threads)
+  catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+  catch_discover_tests(${name} DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                       PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+endfunction()
+pm_add_threaded_test(test_executor test_executor.cpp)
+pm_add_threaded_test(test_protocol test_protocol.cpp)
+
+# Tests of pools/ (pm::pools, header-only, outside the core). pm_test_executable's settings, with the
+# core linked once, through pm::pools: given directly as well, libpm_core.a lands twice on the link
+# line, which Apple's linker warns about.
+function(pm_pools_test_executable name)
+  add_executable(${name} ${ARGN})
+  target_link_libraries(${name} PRIVATE pm::pools pm_warnings Catch2::Catch2WithMain Threads::Threads)
+  if(PM_HAS_WFUNCTION_EFFECTS)
+    target_compile_options(${name} PRIVATE -Werror=function-effects)
+  endif()
+endfunction()
+
+# ParkWait alone (pools/include/pm/pools/park_wait.hpp): its facts and hooks, and waiters that park on
+# every round of a signaler. The threaded case is in the tsan label, RUN_SERIAL; a lost wake hangs it
+# into the TIMEOUT. The other cases have one too.
+pm_pools_test_executable(test_park_wait test_park_wait.cpp)
+catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
+
+# The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
+# straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
+# synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
+# case is in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), and a hang
+# ends in the watchdog's report well before the TIMEOUT. The range of participants is PM_P3_MAX_P:
+# by default 4 under ThreadSanitizer (CI's tsan runner has 4 vCPUs) and 8 elsewhere, never above the
+# cores for the spinning policies; scripts/ci_local.sh tsan sets 8.
+pm_pools_test_executable(test_pool test_pool.cpp)
+target_link_libraries(test_pool PRIVATE pm_rt_probe)
+catch_discover_tests(test_pool DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+# In a RealtimeSanitizer build the pool's canary must be reported (a worker's allocation inside a job
+# function), or the checks do not reach the workers' jobs (test_pool.cpp, "[.rtsan-canary]").
+if("realtime" IN_LIST PM_SANITIZE)
+  add_test(NAME rtsan_pool_canary COMMAND test_pool "[.rtsan-canary]")
+  set_tests_properties(rtsan_pool_canary PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
+                       PASS_REGULAR_EXPRESSION "RealtimeSanitizer" TIMEOUT 120)
+endif()
+
+# The protocol mutants (the P3 plan, P3.2; scripts/mutants). test_mutants.cpp's checks pass on the real
+# headers: the real build runs them, threaded, in the tsan label. Each mutant is a patch, checked as it is
+# applied (scripts/mutants/apply_patch.py: every hunk exactly where it says, no fuzz, or the build stops)
+# to a copy of the core header it changes, which goes first on the include path of its test binary,
+# mutant_NAME: the core carries no mutant switch. Its checks must fail; scripts/mutants/run.sh builds the
+# binaries (outside `all`) and runs the table. M6a's runs here too, in the tsan label, as an expected
+# failure (WILL_FAIL): the straggler injection makes it fail on every run (its watchdog lowered to 5 s,
+# and the sanitizers told not to abort, so that a report ends in an exit status, which WILL_FAIL inverts).
+pm_pools_test_executable(test_mutants test_mutants.cpp)
+target_link_libraries(test_mutants PRIVATE pm_rt_probe)  # test_pool.hpp's shim
+catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+find_program(PM_PYTHON3 NAMES python3)
+if(PM_PYTHON3)
+  set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
+  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers.
+  function(pm_add_mutant name source)
+    set(patch ${PM_MUTANTS_DIR}/${name}.patch)
+    set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name})
+    file(STRINGS ${patch} heads REGEX "^\\+\\+\\+ b/")
+    set(generated "")
+    set(originals "")
+    foreach(head IN LISTS heads)
+      string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
+      list(APPEND generated ${out}/${rel})
+      list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
+    add_custom_command(OUTPUT ${generated}
+                       COMMAND ${PM_PYTHON3} ${PM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
+                               --out ${out} ${patch}
+                       DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
+                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the core headers it changes" VERBATIM)
+    pm_pools_test_executable(mutant_${name} ${source} ${generated})
+    target_link_libraries(mutant_${name} PRIVATE pm_rt_probe)
+    target_include_directories(mutant_${name} BEFORE PRIVATE ${out}/core/include)
+    if(NOT "ALL" IN_LIST ARGN)
+      set_target_properties(mutant_${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
+  endfunction()
+  pm_add_mutant(M6a test_mutants.cpp ALL)
+  add_test(NAME mutant_M6a_straggler COMMAND mutant_M6a "[M6]")
+  set_tests_properties(mutant_M6a_straggler PROPERTIES
+                       WILL_FAIL TRUE LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600
+                       ENVIRONMENT "PM_P3_WATCHDOG_S=5;TSAN_OPTIONS=abort_on_error=0;ASAN_OPTIONS=abort_on_error=0")
+  foreach(m M5 M7 M8 M9 M14 M22a M22b)
+    pm_add_mutant(${m} test_mutants.cpp)
+  endforeach()
+  pm_add_mutant(M6b test_executor.cpp)
+else()
+  message(STATUS "protocol mutants: not built (no python3 to apply their patches)")
+endif()
+
+# The Cortex-M7's job smoke (tests/embedded/firmware_job.cpp: a synthetic job through SerialExecutor with
+# SerialSync, the only policy PM_EMBEDDED instantiates) built on the host with PM_EMBEDDED defined for its
+# own translation unit, as the M7 build defines it for the core; header-only code, so no core object is
+# linked. It runs: the job's bits are its units run directly in SerialSync's order (exit status 0). And
+# its symbols get the M7's check (check_symbols.cmake): no pthread, std::thread, atomic wait or 64-bit
+# atomic library call, as embedded-m7 checks the ELF it links. Not in Linux's sanitizer builds, which
+# link their runtimes, pthread interceptors and all, into the binary; macOS's are libraries, and there a
+# ThreadSanitizer build's every atomic is a call, so a 64-bit one (__tsan_atomic64_*) would show.
+add_executable(embedded_job_host ${PROJECT_SOURCE_DIR}/tests/embedded/firmware_job.cpp)
+target_include_directories(embedded_job_host PRIVATE ${PROJECT_SOURCE_DIR}/core/include)
+target_compile_definitions(embedded_job_host PRIVATE PM_EMBEDDED=1 $<$<BOOL:${PM_FLOAT}>:PM_FLOAT=1>)
+target_link_libraries(embedded_job_host PRIVATE pm_warnings pm_core_rules pm_fp_rules pm_sanitizers)
+if(PM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(embedded_job_host PRIVATE -Werror=function-effects)
+endif()
+add_test(NAME embedded_job_host COMMAND embedded_job_host)
+set_tests_properties(embedded_job_host PROPERTIES TIMEOUT 300)
+if(CMAKE_NM AND (NOT PM_SANITIZE OR APPLE))
+  add_test(NAME embedded_job_host_symbols
+           COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DFILE=$<TARGET_FILE:embedded_job_host>
+                   -P ${PROJECT_SOURCE_DIR}/tests/embedded/check_symbols.cmake)
+  set_tests_properties(embedded_job_host_symbols PROPERTIES TIMEOUT 300)
+endif()
+
 # The SIMD layer and the string kernels written with it (ADR-0003 6.2): every operation against
 # the scalar reference, every kernel against the scalar kernels it replaced. On x86-64 the same
 # tests build again at AVX2 and FMA (test_simd_avx2, header-only code: no core object is linked

@@ -1,0 +1,112 @@
+"""The protocol mutants' patches (scripts/mutants; the P3 plan, P3.2).
+
+Each mutant is a patch the build applies to a copy of the core header it changes
+(scripts/mutants/apply_patch.py, from tests/cpp/CMakeLists.txt's pm_add_mutant): every hunk
+exactly at the lines it names, no offset and no fuzz. Only M6a's binary is in the default build (its
+expected failure is in the tsan label); scripts/mutants/run.sh builds the others. So these checks
+keep every patch fitted to the tree: a change to a line a patch touches fails here, before any
+mutant is built against other code, until the patch is regenerated.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+MUTANTS = REPO / "scripts" / "mutants"
+APPLY = MUTANTS / "apply_patch.py"
+PATCHES = sorted(MUTANTS.glob("*.patch"))
+# The table (scripts/mutants/run.sh) and the build (tests/cpp/CMakeLists.txt) name these.
+NAMES = ("M5", "M6a", "M6b", "M7", "M8", "M9", "M14", "M22a", "M22b")
+
+
+def apply(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(APPLY), *args], capture_output=True, text=True, check=False
+    )
+
+
+def test_every_mutant_named_by_the_table_has_its_patch() -> None:
+    assert sorted(p.stem for p in PATCHES) == sorted(NAMES)
+    table = (MUTANTS / "run.sh").read_text()
+    build = (REPO / "tests" / "cpp" / "CMakeLists.txt").read_text()
+    for name in NAMES:
+        assert f'"{name}|' in table, name
+        assert name in build, name
+
+
+def test_every_mutant_patch_applies_to_this_tree_with_no_fuzz() -> None:
+    r = apply("--check", "--tree", str(REPO), *map(str, PATCHES))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(r.stdout.splitlines()) == len(PATCHES)
+
+
+@pytest.mark.parametrize("patch", PATCHES, ids=lambda p: p.stem)
+def test_each_patch_changes_only_the_core_headers_and_marks_its_mutation(patch: Path) -> None:
+    text = patch.read_text()
+    files = [line[6:].strip() for line in text.splitlines() if line.startswith("+++ b/")]
+    assert files and all(f.startswith("core/include/pm/rt/") for f in files), files
+    added = [
+        line for line in text.splitlines() if line.startswith("+") and not line.startswith("+++")
+    ]
+    assert any(patch.stem in line for line in added), "an added line names the mutant"
+
+
+@pytest.mark.skipif(shutil.which("patch") is None, reason="no patch(1)")
+@pytest.mark.parametrize("patch", PATCHES, ids=lambda p: p.stem)
+def test_patch1_applies_each_with_no_fuzz_as_apply_patch_does(patch: Path, tmp_path: Path) -> None:
+    # The same files from patch(1) -F0 as from apply_patch.py: ordinary unified diffs.
+    ours = tmp_path / "ours"
+    theirs = tmp_path / "theirs"
+    r = apply("--tree", str(REPO), "--out", str(ours), str(patch))
+    assert r.returncode == 0, r.stderr
+    changed = [p.relative_to(ours) for p in ours.rglob("*") if p.is_file()]
+    for rel in changed:
+        (theirs / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / rel, theirs / rel)
+    with patch.open("rb") as f:
+        r = subprocess.run(
+            ["patch", "-s", "-f", "-p1", "-F0", "-d", str(theirs)],
+            stdin=f,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    assert r.returncode == 0, r.stdout + r.stderr
+    for rel in changed:
+        assert (ours / rel).read_text() == (theirs / rel).read_text(), rel
+
+
+def test_a_patch_whose_lines_moved_or_changed_is_refused(tmp_path: Path) -> None:
+    patch = MUTANTS / "M5.patch"
+    rel = "core/include/pm/rt/sync.hpp"
+    tree = tmp_path / "tree"
+    (tree / rel).parent.mkdir(parents=True)
+    text = (REPO / rel).read_text()
+    # A line inserted above the hunk: the lines it names have moved (no offset is taken).
+    (tree / rel).write_text("// moved\n" + text)
+    r = apply("--tree", str(tree), "--out", str(tmp_path / "out"), str(patch))
+    assert r.returncode == 1 and "does not match" in r.stderr, r.stderr
+    assert not (tmp_path / "out").exists()  # nothing written
+    # The mutated line itself changed: no fuzz either.
+    line = (
+        "  w.count.store(w.count.load(std::memory_order_relaxed) + 1, std::memory_order_release);\n"
+    )
+    assert text.count(line) == 1
+    (tree / rel).write_text(text.replace(line, line.replace("+ 1", "+ 1U")))
+    r = apply("--check", "--tree", str(tree), str(patch))
+    assert r.returncode == 1 and "does not match" in r.stderr, r.stderr
+    # A patch that changes nothing is no mutant.
+    same = tmp_path / "same.patch"
+    same.write_text(
+        "--- a/core/include/pm/rt/sync.hpp\n+++ b/core/include/pm/rt/sync.hpp\n@@ -1,1 +1,1 @@\n"
+        f" {text.splitlines()[0]}\n"
+    )
+    (tree / rel).write_text(text)
+    r = apply("--check", "--tree", str(tree), str(same))
+    assert r.returncode == 1 and "changes nothing" in r.stderr, r.stderr
