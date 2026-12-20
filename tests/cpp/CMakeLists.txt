@@ -230,6 +230,11 @@ target_link_libraries(test_cluster_job PRIVATE pm_rt_probe)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# The assemblies' process() (assemblies/assembly_process.hpp; the P3 plan, P3.3): their per-sample work as
+# functions, and the observer of each sample's outputs in double, against twins compared by T21's
+# records (so the t21 headers).
+pm_add_test(test_assembly_process test_assembly_process.cpp)
+target_include_directories(test_assembly_process PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 target_link_libraries(test_realtime PRIVATE pm_rt_probe)
