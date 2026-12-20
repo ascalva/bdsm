@@ -81,9 +81,9 @@ inline constexpr double kBridgeKeyMicGainPerPa = 0.36;
 
 struct BridgeKeySpec {
   /// Strings, unison, detunes, hammer (its signed horizontal_fraction), pickup position,
-  /// output_gain (the volume-velocity proxy's) and fs. Its lumped board,
-  /// horizontal_admittance_factor and attach_to_board are not used: the board is the
-  /// TwoAxisBridge, and each polarization has weight 1.
+  /// output_gain (the volume-velocity proxy's), fs and max_participants (the key's cluster's
+  /// participant bound). Its lumped board, horizontal_admittance_factor and attach_to_board are not
+  /// used: the board is the TwoAxisBridge, and each polarization has weight 1.
   StringKeySpec key;
   /// The bridge segment k the strings land on; -1: the board's own segment for key.midi_note
   /// (BoardDescription::note_segment).
@@ -239,7 +239,8 @@ class BridgeKey {
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(
             string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs), kInterior);
-    b += Cluster<T>::required_bytes(capacity(spec.key.unison, spec.key.substeps > 0));
+    b += Cluster<T>::required_bytes(
+        capacity(spec.key.unison, spec.key.substeps > 0, spec.key.max_participants));
     if (spec.key.substeps > 0) {
       int modes = 0;
       for (int i = 0; i < spec.key.unison; ++i)
@@ -264,10 +265,18 @@ class BridgeKey {
     return rest == 0 ? 0 : board + rest + Arena::kAlign;
   }
 
+  BridgeKey() = default;
+  /// Quiesces the executor bound to the key's cluster, if any (Cluster::quiesce), before any of the
+  /// key goes: no worker is then inside a job function that reads it. Off the audio thread.
+  ~BridgeKey() { cluster_.quiesce(); }
+
   /// Build the key on board d in the arena (off the audio thread). invalid_argument, touching
-  /// nothing, for an invalid spec; out_of_memory for a small arena.
+  /// nothing, for an invalid spec; out_of_memory for a small arena. With an executor bound to the
+  /// key's cluster (BridgeKeySpec's key.max_participants is its bound), it quiesces it first: the
+  /// key's parts are carved again before the cluster's init(), which then forgets the binding.
   Status init(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
+    cluster_.quiesce();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     return build(arena, spec, board);
   }
   /// Build the key on the board stand-in `standin` (default: default_board_standin()),
@@ -276,6 +285,7 @@ class BridgeKey {
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
     ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
+    cluster_.quiesce();  // cluster_job.hpp's "Who quiesces": the stand-in is carved first
     if (const Status s = standin_.init(arena, standin); s != Status::ok) return s;
     const BoardDescription d = standin_.description();
     if (invalid_field(spec, d) != nullptr) return Status::invalid_argument;
@@ -502,7 +512,8 @@ class BridgeKey {
             return s;
         modes += str.bank().modes();
       }
-    if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0), fs); s != Status::ok) return s;
+    if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0, ks.max_participants), fs); s != Status::ok)
+      return s;
     ib_ = cluster_.add_bank(&board_.board());
     Cluster<T>& cc = K > 0 ? fast_ : cluster_;
     if (K > 0) {
@@ -536,7 +547,9 @@ class BridgeKey {
     return Status::ok;
   }
 
-  static Cluster<T>::Capacity capacity(int unison, bool substepped) noexcept {
+  /// The key's cluster: the board's bank (two host rows), its strings, and the hammer and contacts
+  /// at the host rate; `bound` its participant bound (StringKeySpec::max_participants).
+  static Cluster<T>::Capacity capacity(int unison, bool substepped, int bound) noexcept {
     typename Cluster<T>::Capacity cap;
     cap.banks = substepped ? 1 : 2;  // a sub-stepped key's hammer and contacts are in its fast cluster
     cap.strings = 2 * unison;
@@ -546,6 +559,7 @@ class BridgeKey {
     cap.terms = substepped ? 0 : 3 * unison;
     cap.host_ports = 2;
     cap.substep_groups = substepped ? 1 : 0;
+    cap.max_participants = bound;
     return cap;
   }
   static Cluster<T>::Capacity fast_capacity(int unison) noexcept {

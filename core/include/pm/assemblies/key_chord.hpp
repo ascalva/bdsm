@@ -25,6 +25,7 @@
 #include "pm/resonators/modal_bank.hpp"
 #include "pm/resonators/string_modes.hpp"
 #include "pm/rt/arena.hpp"
+#include "pm/rt/job.hpp"
 
 namespace pm {
 
@@ -32,8 +33,9 @@ struct KeyChordSpec {
   static constexpr int kMaxKeys = 16;
   int keys = 0;
   /// Each key's strings, unison, detunes, hammer and substeps (0: host rate). Every key's fs
-  /// must equal fs; its board, horizontal_admittance_factor and attach_to_board are not used
-  /// (each polarization on its own row, weight 1, as BridgeKey's).
+  /// must equal fs; its board, horizontal_admittance_factor, attach_to_board and max_participants
+  /// are not used (each polarization on its own row, weight 1, as BridgeKey's; the chord's cluster
+  /// takes the chord's bound).
   StringKeySpec key[kMaxKeys];
   /// The segment each key's strings land on; -1: the board's own segment for its note.
   int segment[kMaxKeys] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
@@ -41,6 +43,10 @@ struct KeyChordSpec {
   HighBandRules high_band_rules;
   double output_gain = 4.0;  ///< volume velocity [m^3/s] (or segment 0's velocity) to the output
   double fs = 48000.0;
+  /// The participant bound of the chord's cluster (Cluster::Capacity::max_participants), 0 ..
+  /// rt::JobPlan::kMaxParticipants; 0: no job path. Fixed at init(), whose prepare() builds the
+  /// cluster's job plan for it. The keys' own (StringKeySpec::max_participants) are not used.
+  int max_participants = 1;
 };
 
 template <class T>
@@ -52,7 +58,7 @@ class KeyChord {
 
   /// The first invalid field ("keys", "fs", "segment", "high_band", "board", "damper" for a key
   /// with a damper (StringKey's alone takes one), or a key's own field name from
-  /// StringKey::invalid_field), or nullptr.
+  /// StringKey::invalid_field, "output_gain", "max_participants"), or nullptr.
   static const char* invalid_field(const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     if (spec.keys < 1 || spec.keys > kMaxKeys) return "keys";
     if (invalid_board_field(board, spec.fs) != nullptr) return "board";
@@ -68,6 +74,8 @@ class KeyChord {
       if (default_high_band(board, spec.fs, e, spec.high_band_rules) == 0) return "high_band";
     }
     if (!(std::fabs(spec.output_gain) <= StringKeySpec::kMaxOutputGain)) return "output_gain";
+    if (spec.max_participants < 0 || spec.max_participants > rt::JobPlan::kMaxParticipants)
+      return "max_participants";
     return nullptr;
   }
 
@@ -105,17 +113,28 @@ class KeyChord {
     return rest == 0 ? 0 : board + rest + Arena::kAlign;
   }
 
+  KeyChord() = default;
+  /// Quiesces the executor bound to the chord's cluster, if any (Cluster::quiesce), before any of the
+  /// chord goes: no worker is then inside a job function that reads it. Off the audio thread.
+  ~KeyChord() { cluster_.quiesce(); }
+
+  /// Build the chord on the board stand-in `standin`, built in the same arena first. Off the audio
+  /// thread. With an executor bound to the chord's cluster, it quiesces it first (the stand-in and
+  /// the keys' parts are carved again before the cluster's init(), which forgets the binding).
   Status init(Arena& arena, const KeyChordSpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
     ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
+    cluster_.quiesce();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     if (Status s = standin_.init(arena, standin); s != Status::ok) return s;
     return init(arena, spec, standin_.description());
   }
 
+  /// Build the chord on board d. Off the audio thread; quiesces a bound executor first, as above.
   Status init(Arena& arena, const KeyChordSpec& spec, const BoardDescription& board) noexcept {
     ready_ = false;
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
+    cluster_.quiesce();  // before the board and the keys' parts are carved again
     spec_ = spec;
     max_balance_error_ = 0.0;
     prev_gross_ = 0.0;
@@ -226,6 +245,7 @@ class KeyChord {
     cap.terms = 0;
     cap.host_ports = 2 * ModalBank<T>::kMaxPorts;
     cap.substep_groups = 0;
+    cap.max_participants = spec.max_participants;
     for (int k = 0; k < spec.keys; ++k) {
       const int u = spec.key[k].unison;
       cap.strings += 2 * u;

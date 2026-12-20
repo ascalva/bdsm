@@ -9,16 +9,16 @@
 // INVARIANT: a job's samples give the bits of as many calls of step<Audit>() with the hooks around
 //            each, at every participant count, cap and arrival order; a job never crosses a control
 //            tick; no worker is inside a job function while the plan, the protocol's words or the
-//            cluster's memory change (a bound cluster's init(), prepare() and destructor quiesce the
-//            executor first); a bound cluster steps no part twice; the job functions are nonblocking
-//            (PM_NONBLOCKING) and allocate nothing.
+//            cluster's memory change (a bound cluster's init(), prepare() and destructor, and its
+//            assembly's init() and destructor, quiesce the executor first); a bound cluster steps no
+//            part twice; the job functions are nonblocking (PM_NONBLOCKING) and allocate nothing.
 // ENFORCED:  structural (the driver runs the serial step on participant 0; the units of a phase own
 //            disjoint rows); test: test_cluster_plan.cpp's "bind_executor refuses as documented,
 //            changing nothing", "a bound cluster refuses a topology that uses a part twice; the
 //            serial step keeps accepting it", "who quiesces: init(), prepare() and the destructor of
-//            a bound cluster" and "a job gives the serial step's bits at every participant count and
-//            audit pattern"; static: PM_NONBLOCKING, by -Werror=function-effects in the tests (clang
-//            20+).
+//            a bound cluster", "an assembly's init() and destructor quiesce its cluster's executor"
+//            and "a job gives the serial step's bits at every participant count and audit pattern";
+//            static: PM_NONBLOCKING, by -Werror=function-effects in the tests (clang 20+).
 // SEE:       ADR-0003 4.3 (S1), 5.2 (the job protocol and its note of 2026-12-19: who quiesces), 5.4
 //            (late and absent participants); job_plan.hpp (the plan's units, pieces and memory);
 //            rt/job.hpp (rt::JobPlan: drivers, phases, claims, counts); rt/executor.hpp (the
@@ -52,9 +52,10 @@
 // it reads would let a stale claim succeed or read freed memory. So every call that changes them
 // first waits for the executor's quiesce(), off the audio thread: a bound cluster's prepare() (the
 // plan and the words, rebuilt), its init() (the memory carved again, and the binding forgotten:
-// bind again after it) and its destructor (rt::JobPlan's, the cluster's last member). An arena a
-// bound cluster was carved from must not be freed or reset before one of them, or quiesce(), has
-// run: whoever carves other parts in it first (an assembly's init()) quiesces first.
+// bind again after it), its assembly's init() (StringKey's, BridgeKey's and KeyChord's carve the
+// key's parts again before the cluster's init()), and the destructors (rt::JobPlan's, the cluster's
+// last member, and the assemblies' own, before any of their parts goes). An arena a bound cluster
+// was carved from must not be freed or reset before one of them, or quiesce(), has run.
 //
 // One part, one use. Two units stepping one object at once would race, and the serial step would
 // advance it twice: the same bank added twice, a string's bank also added as a plain bank, the same

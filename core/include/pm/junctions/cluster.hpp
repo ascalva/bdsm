@@ -295,10 +295,11 @@
 // piece of the strings on no row, and each phase's preferred owners per participant cap) and the
 // protocol's words in that memory. bind_executor() binds one executor (off the audio thread), and
 // run_job<Audit>() runs up to one control period's samples on it (the audio thread). A bound cluster's
-// prepare(), init() and destructor quiesce the executor first, so that no worker is inside a job
-// function while the plan, the words or the memory change; and a bound cluster refuses a topology
-// that uses one part twice, which two units would step at once (the serial step of an unbound
-// cluster keeps accepting it, unchanged).
+// prepare(), init() and destructor, and its assembly's init() and destructor, quiesce the executor
+// first, so that no worker is inside a job function while the plan, the words or the memory change
+// (the assemblies' specs take the bound: StringKeySpec::max_participants, KeyChordSpec's); and a
+// bound cluster refuses a topology that uses one part twice, which two units would step at once (the
+// serial step of an unbound cluster keeps accepting it, unchanged).
 //
 // Tests' seam (ADR-0003 7.3; the parallel step's check, P3). ClusterTestAccess, declared below and
 // defined by tests only (tests/cpp/t21/records.hpp), is a friend of Cluster (and of TwoAxisBridge,

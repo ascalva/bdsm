@@ -15,19 +15,25 @@
 //   executor), and a job's bits against the serial step at every participant count and audit
 //   pattern, with the hooks around each sample (PlanScene twins in lockstep,
 //   cluster_job_fixture.hpp).
+// - The assemblies (StringKey, BridgeKey, KeyChord): their specs take their cluster's participant
+//   bound, and their init() and destructors quiesce the bound executor.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "pm/assemblies/bridge_key.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/standin_board.hpp"
+#include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/job_plan.hpp"
@@ -657,14 +663,7 @@ TEMPLATE_TEST_CASE("a re-prepare rebuilds the plan after a topology change", "[c
   REQUIRE(b.cl().job_plan().rows() == 7);
   // A new per-bank string on board port 4, on both twins: unprepared until prepare().
   for (PlanScene<TestType>* sc : {&a, &b}) {
-    const pm::StringPhysics ph = pmtest::plan::string_at(587.0, 6);
-    const int modes = pm::string_mode_count(ph, sc->fs);
-    sc->arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<TestType>::required_bytes(modes, 1)));
-    sc->strings.push_back(std::make_unique<pm::CBString<TestType>>());
-    REQUIRE(sc->strings.back()->init(*sc->arenas.back(), modes, 1, sc->fs) == pm::Status::ok);
-    const double pos[1] = {0.31};
-    REQUIRE(pm::configure_cb_string(*sc->strings.back(), ph, pos) == pm::Status::ok);
-    REQUIRE(sc->cl().add_string(sc->strings.back().get(), 0, 4) == 13);
+    REQUIRE(sc->add_extra_string(0, 4, 587.0));  // string 13
     CHECK_FALSE(sc->cl().prepared());
   }
   // Unprepared: a job advances the clock only, the hooks around each sample.
@@ -750,5 +749,116 @@ TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, e
       CHECK(b1.bank.velocity(0) == b2.bank.velocity(0));
       if (with_string) CHECK(s1.str.v_b() == s2.str.v_b());
     }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The assemblies: their specs take the bound; their init() and destructor quiesce
+// ---------------------------------------------------------------------------------------------------
+
+// Claim: StringKey, BridgeKey and KeyChord, which prepare their cluster inside init(), take its
+// participant bound in their specs (StringKeySpec::max_participants, BridgeKeySpec's key's, and
+// KeyChordSpec's own), 0 .. 64, and refuse another ("max_participants"; required_bytes 0); a
+// sub-stepped key's fast cluster keeps Capacity's default (its host steps it; held, it refuses an
+// executor). Method: the bound read back from each cluster; the refusals at -1 and 65.
+TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "[cluster][plan][assembly]",
+                   float, double) {
+  const double fs = 48000.0;
+  {
+    pm::StringKeySpec spec = pm::default_piano_key(96, fs);
+    spec.unison = 2;
+    spec.substeps = 3;
+    spec.max_participants = 5;
+    pm::HeapArena arena(pm::StringKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    CHECK(key->cluster().participant_bound() == 5);
+    CHECK(key->contact_cluster().participant_bound() == 1);  // the fast cluster: Capacity's default
+    CHECK(key->cluster().job_plan().rows() == 1);
+    for (const int bad : {-1, pm::rt::JobPlan::kMaxParticipants + 1}) {
+      spec.max_participants = bad;
+      CHECK(std::string(pm::StringKey<TestType>::invalid_field(spec)) == "max_participants");
+      CHECK(pm::StringKey<TestType>::required_bytes(spec) == 0);
+    }
+  }
+  {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    spec.key.max_participants = 7;
+    pm::HeapArena arena(pm::BridgeKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    CHECK(key->cluster().participant_bound() == 7);
+    spec.key.max_participants = pm::rt::JobPlan::kMaxParticipants + 1;
+    CHECK(std::string(pm::BridgeKey<TestType>::invalid_field(spec)) == "max_participants");
+  }
+  {
+    pm::KeyChordSpec cs;
+    cs.keys = 2;
+    for (int k = 0; k < 2; ++k) {
+      cs.key[k] = pm::default_piano_key(k == 0 ? 72 : 96, cs.fs);
+      cs.key[k].unison = 1;
+      cs.key[k].substeps = k;
+      cs.key[k].max_participants = 0;  // not the chord's: unused
+    }
+    cs.max_participants = 3;
+    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    CHECK(chord->cluster().participant_bound() == 3);
+    CHECK(chord->contact_cluster(1).participant_bound() == 1);  // Capacity's default
+    cs.max_participants = -1;
+    CHECK(pm::KeyChord<TestType>::required_bytes(cs) == 0);  // refused: init() would refuse it
+    pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
+    pm::StandinBoard board;
+    REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
+    CHECK(std::string(pm::KeyChord<TestType>::invalid_field(cs, board.description())) == "max_participants");
+  }
+}
+
+// Claim: who quiesces, the assemblies' part: a BridgeKey's and a KeyChord's init() quiesce the
+// executor bound to their cluster before carving their parts again (and the cluster's init() then
+// forgets the binding), and their destructors quiesce it before anything of them goes. Method: a
+// LoneExecutor counting quiesce() calls, bound through each assembly's cluster(); the init() again
+// on the same arena (reset), then the destruction.
+TEMPLATE_TEST_CASE("an assembly's init() and destructor quiesce its cluster's executor",
+                   "[cluster][bind][assembly]", float, double) {
+  const double fs = 48000.0;
+  LoneExecutor ex(4);  // outlives the assemblies
+  {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    spec.key.max_participants = 4;
+    pm::HeapArena arena(pm::BridgeKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    REQUIRE(key->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    int q = ex.quiesces();
+    arena.reset();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    CHECK(ex.quiesces() > q);
+    CHECK_FALSE(key->cluster().executor_bound());
+    REQUIRE(key->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    q = ex.quiesces();
+    key.reset();
+    CHECK(ex.quiesces() > q);
+  }
+  {
+    pm::KeyChordSpec cs;
+    cs.keys = 1;
+    cs.key[0] = pm::default_piano_key(72, cs.fs);
+    cs.key[0].unison = 1;
+    cs.max_participants = 4;
+    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    REQUIRE(chord->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    int q = ex.quiesces();
+    arena.reset();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    CHECK(ex.quiesces() > q);
+    CHECK_FALSE(chord->cluster().executor_bound());
+    REQUIRE(chord->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    q = ex.quiesces();
+    chord.reset();
+    CHECK(ex.quiesces() > q);
   }
 }
