@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -926,7 +926,7 @@
+@@ -1392,7 +1392,7 @@
      wait_.unit_boundary(site(Switch::unit_begin, ci, static_cast<std::int32_t>(u), sample, r));
      ph.fn(ph.ctx, u, p_);
      advance(
@@ -9,8 +9,8 @@
      wait_.signal(plan_.progress());
      wait_.unit_boundary(site(Switch::unit_end, ci, static_cast<std::int32_t>(u), sample, r));
    }
-@@ -1081,7 +1081,7 @@
- 
+@@ -1581,7 +1581,7 @@
+   /// writes visible to the reader (R7).
    [[nodiscard]] std::uint32_t sum(std::uint32_t c) const noexcept {
      std::uint32_t t = 0;
 -    const std::size_t row = c * static_cast<std::size_t>(plan_.max_participants_);
