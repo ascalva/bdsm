@@ -17,7 +17,8 @@
 //   cluster_job_fixture.hpp).
 // - The assemblies (StringKey, BridgeKey, KeyChord): their specs take their cluster's participant
 //   bound; their init() quiesces the bound executor before it carves anything again (a counting
-//   executor that records the arena's used bytes at each quiesce), and their destructors quiesce it.
+//   executor that records the arena's used bytes at each quiesce), and their destruction quiesces it
+//   (a count, which cannot show the order against their members' destruction: the case's comment).
 // - The binding fuzz (the API tier's one fuzz): random jobs, bindings, unbindings, prepares, strings
 //   added, preference maps, clock jumps, staged impedances, init() again, destruction and fresh
 //   executors: every refusal the documented one, changing nothing; every job the serial twin's bits.
@@ -850,11 +851,17 @@ TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "
 // each overload (on the stand-in they build, or on a board's description), quiesce the executor bound
 // to their cluster before they carve anything again (the stand-in, the board, the hammers, the
 // strings: a straggler may still read the memory they reuse), and the cluster's init() then forgets
-// the binding; their destructors quiesce it before anything of them goes. Method: a LoneExecutor
-// bound through each assembly's bind_executor, watching the arena of the init() again (a fresh one,
-// so its used bytes start at 0): its first quiesce() comes with 0 bytes used, and init() carves after
-// it; then the destruction, counted. The count alone cannot show the order: the cluster's own init()
-// quiesces too, after the parts are carved, so an assembly without its early unbind passed the count.
+// the binding; and their destruction quiesces it. Method: a LoneExecutor bound through each
+// assembly's bind_executor, watching the arena of the init() again (a fresh one, so its used bytes
+// start at 0): its first quiesce() comes with 0 bytes used, and init() carves after it; then the
+// destruction, counted. The count alone cannot show an order: the cluster's own init() quiesces too,
+// after the parts are carved, so an assembly without its early unbind passed the count. Nor does the
+// count show that an assembly's own destructor quiesces before its members go: the cluster's job plan
+// quiesces as it goes too, so the count passes without it. No test here could see that order: by
+// rt/job.hpp's rule R1 a worker still inside the job function once run() has returned reads only the
+// protocol's words, the plan's immutable data and the preference maps, never an assembly's members,
+// so the members that go before the cluster's job plan (those declared after the cluster) are not read
+// either way. The assemblies' own quiesce is the design's (cluster_job.hpp's "Who quiesces").
 TEMPLATE_TEST_CASE("an assembly's init() and destructor quiesce its cluster's executor",
                    "[cluster][bind][assembly]", float, double) {
   const double fs = 48000.0;
