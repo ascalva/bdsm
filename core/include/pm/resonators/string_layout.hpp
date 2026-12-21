@@ -10,11 +10,13 @@
 // INVARIANT: a layout string steps as an arena string does, through its own bank or through the runs:
 //            the same values bit for bit, its audit included, but for the sign of a zero sum (an end
 //            flow, or a free flow with a known effort, may be +0 where the bank's is -0); a segment's
-//            step made of the range form's units, in any partition of its slots into ranges on whole
-//            blocks and of its ports (empty ranges included; the bounds: "The range form") and in any
-//            order within each phase, leaves every value its run kernels leave, bit for bit, signed
-//            zeros included (a NaN as a NaN); the padding stays inert (every coefficient, weight and
-//            state +0, the negated coefficients -0), since no non-finite effort reaches it; each
+//            step made of the range form's units, in a layout of any capacity (rows as wide as the
+//            segment's ports, or wider), in any partition of its slots into ranges on whole blocks
+//            and of its ports (empty ranges included; the bounds: "The range form") and in any order
+//            within each phase, leaves every value its run kernels leave, bit for bit, signed zeros
+//            included (a NaN as a NaN); the padding stays inert (every coefficient, weight and state
+//            +0, the negated coefficients -0), since no non-finite effort reaches it (the run kernels
+//            and the units test the efforts in T: a double beyond T's range is not finite there); each
 //            segment's first block starts on a 64-byte boundary; init carves exactly required_bytes();
 //            the run kernels and the units never allocate, lock or call the system (PM_NONBLOCKING).
 // ENFORCED:  test: test_string_layout.cpp's "the run kernels are bit-identical to the per-bank path
@@ -33,9 +35,12 @@
 //            test_string_ranges.cpp's "a string's step in units gives the whole step's bits in every
 //            partition of a short string", "... in random partitions of long strings" and "a split
 //            segment's port-range units must sum its padding: constructed lanes of -0 show the inert
-//            slots' +0" (the units against the run kernels, partitions with empty ranges and a
-//            segment with no padding included, and its mutants), with test_mode_ranges.cpp's sums
-//            of -0 on every sum path of the kernels the units call (the next free sums' included);
+//            slots' +0" (the units against the run kernels, every slot of the padding compared after
+//            every pass: partitions with empty ranges, a segment with no padding, a layout whose rows
+//            are wider than the segment's ports, and efforts finite as doubles and infinite in T in
+//            steps that are not audited included; and its mutants), with test_mode_ranges.cpp's
+//            sums of -0 on every sum path of the kernels the units call (the next free sums'
+//            included);
 //            test_realtime.cpp's "T5 no allocation in the StringLayout run kernels"; static:
 //            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it,
 //            and the static_asserts on the run kernels' port counts; at run time CI's rtsan job
