@@ -544,7 +544,7 @@ The piano sets the budget: about 18.3k string modes plus 300 board and case mode
 
 **Rules**
 
-- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
+- No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread, from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, pmrender, pmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread.
 - Mark process functions `[[clang::nonblocking]]` and the job functions workers run; CI runs them under RealtimeSanitizer with parking workers, the wake exempted by name, and checks system calls per thread.
 - Struct-of-arrays layout, double, contiguous mode coefficients; skip sleeping resonators.
 - SIMD through a thin in-house wrapper (`core/simd/`) with scalar (reference and Cortex-M), NEON and AVX2 backends, chosen at compile time, one instruction-set level per build; its multiply-add follows `pm::fmadd`; lane order written in the source (ADR-0003). No third-party SIMD dependency in the core.
@@ -567,7 +567,7 @@ Claude Code can't listen, so every audio claim needs a numeric test. Renders and
 | T2 | Energy conservation | lossless network, no input: relative energy drift below 1e-7 over 10 s (double build) |
 | T3 | Energy balance with contacts | per-sample balance error below 1e-9 relative (double build); zero Newton non-convergences |
 | T4 | Stability fuzz | 10k random scenes, 1 s each: no NaN or Inf, energy bounded by input |
-| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean, workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker |
+| T5 | Real-time safety | zero allocations in process (operator new hook); RealtimeSanitizer clean, workers included; per thread, no system call in a per-sample region, at most one wake per block on the audio thread, at most one park per block on each worker, and on macOS only the workgroup calls ADR-0003 5.8 names |
 | T6 | String partials | uncoupled string: partials within 0.5 cent of n f0 sqrt(1 + B n^2) for n up to 20 |
 | T7 | Hammer contact | C4 contact time 1.5-5 ms, strictly decreasing with velocity |
 | T8 | Velocity timbre | loudness-normalized velocity 120 against 20: spectral centroid ratio at least 1.3 on piano; a measurable difference on every assembly |
@@ -728,7 +728,7 @@ docs/adr/NNNN-title.md that I approve.
 
 ## Core rules (core/)
 - C++20, no dependencies, no JUCE, no exceptions or RTTI, no allocation after plan compile.
-- Audio path: no locks, syscalls, logging or I/O, except the one per-block worker wake on the audio thread and the workers' one park per block, of ADR-0003. Mark process functions [[clang::nonblocking]].
+- Audio path: no locks, syscalls, logging or I/O, except the one per-block worker wake on the audio thread, at most one park per block on each worker and, on macOS, the workers' workgroup calls, of ADR-0003. Mark process functions [[clang::nonblocking]].
 - SI units with suffixes (freq_hz, mass_kg). double in the audio path and for coefficients
   (decided 2026-12-07; it replaces "float in the audio path", and ADR-0003 carries the DESIGN.md text).
 - Store mode state as physical (q, q_dot), never as direct-form filter memories.
