@@ -379,7 +379,7 @@ class BridgeKey {
       [[maybe_unused]] const double e0 = sample_energy<Audit>(call);
       observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
-      drive_tail<Audit>(call);
+      drive_tail<Audit>(call, board_.board().element_drive_row());
       const double caught = catch_hammers();
       end_sample<Audit>(call, k, e0, caught, obs);
     }
@@ -652,21 +652,22 @@ class BridgeKey {
     }
   }
 
-  /// The FDN after the cluster's step: the high-band elements' drive of the step (TwoAxisBridge::
-  /// drive_fdn) into the tail, and the tail's step (with Audit, its audit); the drive copied into the
-  /// telemetry's drive buffer where it has one (also without the network).
+  /// The FDN after the cluster's step: the high-band elements' drives u of the step (the board's
+  /// element_drive_row()), high-passed (TwoAxisBridge::drive_fdn) into the tail, and the tail's step
+  /// (with Audit, its audit); the drive copied into the telemetry's drive buffer where it has one (also
+  /// without the network).
   template <bool Audit>
-  void drive_tail(const Call& c) noexcept PM_NONBLOCKING {
+  void drive_tail(const Call& c, std::span<const double> u) noexcept PM_NONBLOCKING {
     if (c.net) {
       if (c.tel != nullptr && c.tel->drive != nullptr) {
         TeeDriveSink<HighBandTail<T>, FdnDriveBuffer> tee{&tail_, c.tel->drive};
-        board_.drive_fdn(tee);
+        board_.drive_fdn(u, tee);
       } else {
-        board_.drive_fdn(tail_);
+        board_.drive_fdn(u, tail_);
       }
       tail_.template step<Audit>();
     } else if (c.tel != nullptr && c.tel->drive != nullptr) {
-      board_.drive_fdn(*c.tel->drive);
+      board_.drive_fdn(u, *c.tel->drive);
     }
   }
 
@@ -679,52 +680,83 @@ class BridgeKey {
   }
 
   /// The sample's work after its step, its FDN and its catch, in process()'s order: the mics (the
-  /// board's radiation where the call wants it, each mic's FDN part), the volume velocity where
-  /// wanted, the two channels in double (mic_gain_per_pa times radiation plus FDN, or the proxy:
-  /// key.output_gain times the volume velocity, or the segment's vertical velocity on a board
-  /// without volume weights) cast into the call's outputs; with Audit the combined balance
-  /// (balance()) and its telemetry; the telemetry's sample k (write_telemetry); then
-  /// obs->end_sample(k, Audit, y) with y's ObservedValue entries.
+  /// board's radiation p where the call wants it, each mic's FDN part y), the volume velocity where
+  /// wanted, the two channels (channels()) cast into the call's outputs; with Audit the combined
+  /// balance (balance()) and its telemetry; the telemetry's sample k; then the observer's end_sample
+  /// with the sample's kObserved doubles (ObservedValue).
   template <bool Audit, class Observer>
   void end_sample(const Call& c, int k, [[maybe_unused]] double e0, [[maybe_unused]] double caught,
                   Observer* obs) noexcept PM_NONBLOCKING {
     double p[kMaxBoardMics] = {};
     if (c.want_radiation) board_.radiate(p);
-    double y[kMics] = {};
-    for (int j = 0; j < kMics; ++j) y[j] = c.net ? fdn_gain_[j] * tail_.out(j) : 0.0;
-    const double vol = c.want_volume ? board_.volume_velocity() : 0.0;
+    double y[kMics];
+    fdn_parts(c, y);
+    const double vol = volume(c);
     double ch[2];
-    if (c.mics) {
-      ch[0] = spec_.mic_gain_per_pa * (p[0] + y[0]);
-      ch[1] = spec_.mic_gain_per_pa * (p[1] + y[1]);
-    } else {
-      const double v = has_volume() ? vol : board_.board().flow_end(c.pv);
-      ch[0] = spec_.key.output_gain * v;
-      ch[1] = ch[0];
+    channels(c, p, y, proxy(c, vol), ch);
+    write_channels(c, k, ch);
+    if constexpr (Audit) {
+      const double e1 = cluster_.energy() + (c.net ? tail_.energy() : 0.0);
+      balance(c, k, e0, e1, caught, cluster_.last_audit(), c.net ? tail_.last_audit() : FdnAudit{});
     }
-    if (c.out0 != nullptr) c.out0[k] = static_cast<float>(ch[0]);
-    if (c.out1 != nullptr) c.out1[k] = static_cast<float>(ch[1]);
-    if constexpr (Audit) balance(c, k, e0, caught);
-    if (c.tel != nullptr) write_telemetry(c, k, p, y, vol);
+    if (c.tel != nullptr) {
+      write_cluster_telemetry(c, k, vol);
+      write_output_telemetry(c, k, p, y);
+    }
     if (observing(obs)) {
       const double seen[kObserved] = {ch[0], ch[1], p[0], p[1], y[0], y[1], vol};
       obs->end_sample(k, Audit, std::span<const double>(seen, kObserved));
     }
   }
 
-  /// The audited balance of the sample just stepped (process<true>), the cluster's and the FDN's
-  /// combined: the error of E+ - E = ext_work - dissipated - caught + outside - FDN dissipated, the
-  /// network's input (its input and coupling work) booked as outside work, relative to the step's
-  /// scale max(E, E+, |ext_work| + dissipated + caught + |outside| + FDN dissipated, this and the last
-  /// sample's gross work (the cluster's plus the FDN's), 1e-30), into max_balance_error_ and the
-  /// telemetry's balance_error[k]; the high-band elements' absorbed energy into its high_band[k]; the
-  /// gross work carried to the next sample (prev_gross_). e0 is sample_energy<true>(c), caught
-  /// catch_hammers()'s.
-  void balance(const Call& c, int k, double e0, double caught) noexcept PM_NONBLOCKING {
+  // end_sample's pieces, each on the values it is given or on the one part it names (the cluster's side:
+  // the board and the contacts as the step left them; the output side: the FDN tail).
+
+  /// The board's volume velocity [m^3/s] of the step just taken where the call wants it, else 0.
+  [[nodiscard]] double volume(const Call& c) const noexcept PM_NONBLOCKING {
+    return c.want_volume ? board_.volume_velocity() : 0.0;
+  }
+  /// The proxy's board velocity, from the volume velocity `vol`: it, or on a board without volume weights
+  /// the segment's vertical velocity [m/s]; 0 where the output is the mics' (not read).
+  [[nodiscard]] double proxy(const Call& c, double vol) const noexcept PM_NONBLOCKING {
+    if (c.mics) return 0.0;
+    return has_volume() ? vol : board_.board().flow_end(c.pv);
+  }
+  /// Each mic's FDN part [Pa] into y (kMics of them): its calibrated gain times the tail's last tap, 0
+  /// without the network.
+  void fdn_parts(const Call& c, double* y) const noexcept PM_NONBLOCKING {
+    for (int j = 0; j < kMics; ++j) y[j] = c.net ? fdn_gain_[j] * tail_.out(j) : 0.0;
+  }
+  /// The two channels in double into ch: mic_gain_per_pa times each mic's radiation p plus FDN part y,
+  /// or on both the proxy, key.output_gain times v (proxy()).
+  void channels(const Call& c, const double* p, const double* y, double v,
+                double* ch) const noexcept PM_NONBLOCKING {
+    if (c.mics) {
+      ch[0] = spec_.mic_gain_per_pa * (p[0] + y[0]);
+      ch[1] = spec_.mic_gain_per_pa * (p[1] + y[1]);
+    } else {
+      ch[0] = spec_.key.output_gain * v;
+      ch[1] = ch[0];
+    }
+  }
+  /// The channels cast into the call's outputs' sample k.
+  static void write_channels(const Call& c, int k, const double* ch) noexcept PM_NONBLOCKING {
+    if (c.out0 != nullptr) c.out0[k] = static_cast<float>(ch[0]);
+    if (c.out1 != nullptr) c.out1[k] = static_cast<float>(ch[1]);
+  }
+
+  /// The audited balance of one sample (process<true>), the cluster's and the FDN's combined: the
+  /// error of E+ - E = ext_work - dissipated - caught + outside - FDN dissipated, the network's input
+  /// (its input and coupling work) booked as outside work, relative to the step's scale max(E, E+,
+  /// |ext_work| + dissipated + caught + |outside| + FDN dissipated, this and the last sample's gross
+  /// work (the cluster's plus the FDN's), 1e-30), into max_balance_error_ and the telemetry's
+  /// balance_error[k]; the high-band elements' absorbed energy into its high_band[k]; the gross work
+  /// carried to the next sample (prev_gross_), so the samples' order is the calls'. e0 and e1 are the
+  /// stored energy, the cluster's plus the FDN's, before the step (sample_energy) and after the catch;
+  /// caught is catch_hammers()'s, au the cluster's audit of the step, fa the FDN's (zeros without it).
+  void balance(const Call& c, int k, double e0, double e1, double caught, const ClusterAudit& au,
+               const FdnAudit& fa) noexcept PM_NONBLOCKING {
     const BridgeKeyTelemetry* tel = c.tel;
-    const double e1 = cluster_.energy() + (c.net ? tail_.energy() : 0.0);
-    const ClusterAudit& au = cluster_.last_audit();
-    const FdnAudit fa = c.net ? tail_.last_audit() : FdnAudit{};
     const double outside = fa.input + fa.coupling;  // the network's input: outside work
     const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + outside - fa.dissipated);
     const double gross = au.gross_work + fa.gross;
@@ -739,11 +771,10 @@ class BridgeKey {
     if (tel != nullptr && tel->high_band != nullptr) tel->high_band[k] = au.high_band_dissipated;
   }
 
-  /// The telemetry's sample k (c.tel not null): the segment's velocities, the volume velocity, the
-  /// hammer's force on the strings (summed in unison order; a sub-stepped key's step mean), the
-  /// cluster's energy, each mic's radiation p and FDN part y, the FDN's energy.
-  void write_telemetry(const Call& c, int k, const double* p, const double* y,
-                       double vol) const noexcept PM_NONBLOCKING {
+  /// The telemetry's sample k of the cluster's side (c.tel not null): the segment's velocities, the volume
+  /// velocity `vol`, the hammer's force on the strings (summed in unison order; a sub-stepped key's step
+  /// mean), the cluster's energy.
+  void write_cluster_telemetry(const Call& c, int k, double vol) const noexcept PM_NONBLOCKING {
     const BridgeKeyTelemetry* tel = c.tel;
     const ModalBank<T>& b = board_.board();
     if (tel->vertical != nullptr) tel->vertical[k] = static_cast<float>(b.flow_end(c.pv));
@@ -757,6 +788,12 @@ class BridgeKey {
       tel->force[k] = static_cast<float>(f);
     }
     if (tel->energy != nullptr) tel->energy[k] = cluster_.energy();
+  }
+  /// The telemetry's sample k of the output side (c.tel not null): each mic's radiation p and FDN part y,
+  /// the FDN's energy after its step.
+  void write_output_telemetry(const Call& c, int k, const double* p,
+                              const double* y) const noexcept PM_NONBLOCKING {
+    const BridgeKeyTelemetry* tel = c.tel;
     for (int j = 0; j < kMics; ++j) {
       if (tel->radiation[j] != nullptr) tel->radiation[j][k] = static_cast<float>(p[j]);
       if (tel->fdn[j] != nullptr) tel->fdn[j][k] = static_cast<float>(y[j]);
@@ -786,7 +823,7 @@ class BridgeKey {
     /// After the sample's commit and tick: the FDN's drive and step, then the catch.
     template <bool Audit>
     void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
-      key->template drive_tail<Audit>(call);
+      key->template drive_tail<Audit>(call, key->board_.board().element_drive_row());
       caught = key->catch_hammers();
     }
     /// Then the mics, the outputs, the balance, the telemetry and the observer's end (end_sample).
