@@ -8,11 +8,12 @@
 //            in floating point, to rounding), with Y0 symmetric positive semidefinite; the stored
 //            energy balances every step, H+ - H = T sum_p e_p fbar_p - D with losses D >= 0 (in exact
 //            arithmetic; in double, to 1e-12 of the step's energy scale); a sleeping bank drops no
-//            effort; a step of one to four ports made of the range form's units, in any partition of
-//            the modes and of the ports (empty ranges included) and in any order within each phase,
-//            leaves every value free_pass and apply leave, bit for bit, signed zeros included (a NaN
-//            as a NaN); the per-sample functions never allocate, lock or call the system
-//            (PM_NONBLOCKING).
+//            effort; on a bank the range form's units accept (one to four ports, no one-port element,
+//            sleep disabled, awake), a step made of the units, in any partition of the modes into
+//            ranges on the kernels' chunks and of the ports (empty ranges included; the bounds: "The
+//            range form") and in any order within each phase, leaves every value free_pass and apply
+//            leave, bit for bit, signed zeros included (a NaN as a NaN); the per-sample functions
+//            never allocate, lock or call the system (PM_NONBLOCKING).
 // ENFORCED:  structural (the dynamic state is the q and v columns, the elements' included); test:
 //            test_modal_bank.cpp's "port contract for 1 to 16 ports: flows match a reference,
 //            f+ = flow_free + Y0 e, Y0 PSD", "bank energy balance is exact per step in double, 1 to 16
