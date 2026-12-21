@@ -16,7 +16,8 @@
 //   pattern, with the hooks around each sample (PlanScene twins in lockstep,
 //   cluster_job_fixture.hpp).
 // - The assemblies (StringKey, BridgeKey, KeyChord): their specs take their cluster's participant
-//   bound, and their init() and destructors quiesce the bound executor.
+//   bound; their init() quiesces the bound executor before it carves anything again (a counting
+//   executor that records the arena's used bytes at each quiesce), and their destructors quiesce it.
 // - The binding fuzz (the API tier's one fuzz): random jobs, bindings, unbindings, prepares, strings
 //   added, preference maps, clock jumps, staged impedances, init() again, destruction and fresh
 //   executors: every refusal the documented one, changing nothing; every job the serial twin's bits.
@@ -844,51 +845,76 @@ TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "
   }
 }
 
-// Claim: who quiesces, the assemblies' part: a BridgeKey's and a KeyChord's init() quiesce the
-// executor bound to their cluster before carving their parts again (and the cluster's init() then
-// forgets the binding), and their destructors quiesce it before anything of them goes. Method: a
-// LoneExecutor counting quiesce() calls, bound through each assembly's cluster(); the init() again
-// on the same arena (reset), then the destruction.
+// Claim: who quiesces, the assemblies' part: StringKey's init(), and BridgeKey's and KeyChord's in
+// each overload (on the stand-in they build, or on a board's description), quiesce the executor bound
+// to their cluster before they carve anything again (the stand-in, the board, the hammers, the
+// strings: a straggler may still read the memory they reuse), and the cluster's init() then forgets
+// the binding; their destructors quiesce it before anything of them goes. Method: a LoneExecutor
+// bound through each assembly's bind_executor, watching the arena of the init() again (a fresh one,
+// so its used bytes start at 0): its first quiesce() comes with 0 bytes used, and init() carves after
+// it; then the destruction, counted. The count alone cannot show the order: the cluster's own init()
+// quiesces too, after the parts are carved, so an assembly without its early unbind passed the count.
 TEMPLATE_TEST_CASE("an assembly's init() and destructor quiesce its cluster's executor",
                    "[cluster][bind][assembly]", float, double) {
   const double fs = 48000.0;
   LoneExecutor ex(4);  // outlives the assemblies
+  pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
+  pm::StandinBoard board;  // the described overloads' board
+  REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
+  // An assembly built and bound, its init() again into `again` (watched), then its destruction.
+  const auto check = [&ex](auto& assembly, pm::HeapArena& again, auto&& init_again) {
+    REQUIRE(assembly->template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    const int q = ex.quiesces();
+    ex.watch(&again);
+    REQUIRE(init_again() == pm::Status::ok);
+    ex.watch(nullptr);
+    CHECK(ex.quiesces() > q);
+    REQUIRE(ex.watched_quiesces() > 0);
+    CHECK(ex.used_at_quiesce(0) == 0);  // the first quiesce before anything was carved
+    CHECK(again.used() > 0);
+    CHECK_FALSE(assembly->cluster().executor_bound());
+    REQUIRE(assembly->template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    const int q2 = ex.quiesces();
+    assembly.reset();
+    CHECK(ex.quiesces() > q2);
+  };
   {
+    INFO("StringKey");
+    pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+    spec.max_participants = 4;
+    const std::size_t bytes = pm::StringKey<TestType>::required_bytes(spec);
+    pm::HeapArena arena(bytes);
+    pm::HeapArena again(bytes);
+    auto key = std::make_unique<pm::StringKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    check(key, again, [&] { return key->init(again, spec); });
+  }
+  for (const bool described : {false, true}) {
+    INFO("BridgeKey, init() on " << (described ? "a board's description" : "its stand-in"));
     pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
     spec.key.max_participants = 4;
-    pm::HeapArena arena(pm::BridgeKey<TestType>::required_bytes(spec));
+    const std::size_t bytes = pm::BridgeKey<TestType>::required_bytes(spec);
+    pm::HeapArena arena(bytes);
+    pm::HeapArena again(bytes);
     auto key = std::make_unique<pm::BridgeKey<TestType>>();
     REQUIRE(key->init(arena, spec) == pm::Status::ok);
-    REQUIRE(key->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
-    int q = ex.quiesces();
-    arena.reset();
-    REQUIRE(key->init(arena, spec) == pm::Status::ok);
-    CHECK(ex.quiesces() > q);
-    CHECK_FALSE(key->cluster().executor_bound());
-    REQUIRE(key->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
-    q = ex.quiesces();
-    key.reset();
-    CHECK(ex.quiesces() > q);
+    check(key, again,
+          [&] { return described ? key->init(again, spec, board.description()) : key->init(again, spec); });
   }
-  {
+  for (const bool described : {false, true}) {
+    INFO("KeyChord, init() on " << (described ? "a board's description" : "its stand-in"));
     pm::KeyChordSpec cs;
     cs.keys = 1;
     cs.key[0] = pm::default_piano_key(72, cs.fs);
     cs.key[0].unison = 1;
     cs.max_participants = 4;
-    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    const std::size_t bytes = pm::KeyChord<TestType>::required_bytes(cs);
+    pm::HeapArena arena(bytes);
+    pm::HeapArena again(bytes);
     auto chord = std::make_unique<pm::KeyChord<TestType>>();
     REQUIRE(chord->init(arena, cs) == pm::Status::ok);
-    REQUIRE(chord->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
-    int q = ex.quiesces();
-    arena.reset();
-    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
-    CHECK(ex.quiesces() > q);
-    CHECK_FALSE(chord->cluster().executor_bound());
-    REQUIRE(chord->cluster().template bind_executor<SpinWait>(ex) == pm::Status::ok);
-    q = ex.quiesces();
-    chord.reset();
-    CHECK(ex.quiesces() > q);
+    check(chord, again,
+          [&] { return described ? chord->init(again, cs, board.description()) : chord->init(again, cs); });
   }
 }
 

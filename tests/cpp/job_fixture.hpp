@@ -11,7 +11,8 @@
 //   Shape::scale in the subnormal range its clusters compute there (the fp_control test: flushed
 //   and unflushed results differ); every unit counts the participant that ran it (coverage).
 // - LoneExecutor: an executor of up to N participants whose workers never come, run on the caller
-//   alone (the threaded path on one thread), counting its quiesce() calls.
+//   alone (the threaded path on one thread), counting its quiesce() calls and, watching an arena,
+//   recording the arena's used bytes at each.
 // - HoldWait: SpinWait plus a hold at a worker's first claim attempt, for the rebinding test.
 // - NestedRun: a call to the plan's run() from inside one of its jobs (R12), made by the main
 //   cluster's step.
@@ -165,7 +166,9 @@ class SpinHarness final : public pm::rt::Executor {
 /// calls fn on the caller alone, with the job's cap, so the job code takes its threaded path (claims,
 /// counts, under SpinWait) on one thread, participant 0 claiming every unit. It refuses as BlockGate
 /// does (and R12, from inside a job) and counts its quiesce() calls, so a test can see who quiesces
-/// and when. One thread: no worker is ever inside fn, so its quiesce has nothing to wait for.
+/// and when; watching an arena, it also records the arena's used bytes at each quiesce(), so a test
+/// can see whether a quiesce came before anything was carved from it. One thread: no worker is ever
+/// inside fn, so its quiesce has nothing to wait for.
 class LoneExecutor final : public pm::rt::Executor {
  public:
   explicit LoneExecutor(int max) noexcept : max_(max) {}
@@ -187,18 +190,35 @@ class LoneExecutor final : public pm::rt::Executor {
     running_ = false;
     return pm::Status::ok;
   }
-  void quiesce() noexcept override { ++quiesces_; }
+  void quiesce() noexcept override {
+    if (watched_ != nullptr && used_n_ < kUsedRecords) used_[used_n_++] = watched_->used();
+    ++quiesces_;
+  }
   /// quiesce() calls so far.
   [[nodiscard]] int quiesces() const noexcept { return quiesces_; }
   /// Jobs run so far (the last generation).
   [[nodiscard]] std::uint64_t jobs() const noexcept { return generation_; }
+  /// From here on, each quiesce() records `arena`'s used bytes (Arena::used()), the first 16 kept;
+  /// the records so far are dropped. nullptr: none recorded (the records kept until the next watch).
+  void watch(const pm::Arena* arena) noexcept {
+    watched_ = arena;
+    if (arena != nullptr) used_n_ = 0;
+  }
+  /// The quiesce() calls recorded since the last watch(arena).
+  [[nodiscard]] int watched_quiesces() const noexcept { return used_n_; }
+  /// The watched arena's used bytes at the i-th recorded quiesce() (0 <= i < watched_quiesces()).
+  [[nodiscard]] std::size_t used_at_quiesce(int i) const noexcept { return used_[i]; }
 
  private:
+  static constexpr int kUsedRecords = 16;  ///< the quiesce() calls a watch records
   const int max_;
   pm::rt::BlockGate gate_;
   std::uint64_t generation_ = 0;
   int quiesces_ = 0;
   bool running_ = false;
+  const pm::Arena* watched_ = nullptr;   ///< the arena watch() names, or none
+  std::size_t used_[kUsedRecords] = {};  ///< its used bytes at each recorded quiesce()
+  int used_n_ = 0;                       ///< the quiesce() calls recorded
 };
 
 // ---- HoldWait --------------------------------------------------------------------------------------

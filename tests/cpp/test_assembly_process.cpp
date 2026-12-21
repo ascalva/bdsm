@@ -20,8 +20,9 @@
 //   above, the observed doubles of the two included. Executors: the serial executor with SerialSync
 //   and with SpinWait, one of 8 whose workers never come (participant 0 claims every unit), and, in
 //   the tsan label, the test pool's threads at P = 2 .. 8 with every seeded control. And the binding's
-//   API: its refusals, unbinding, init(), a call outside a block (serial, the bits the same, the
-//   refusal kept), a cluster bound with other hooks (serial), the participant cap.
+//   API: its refusals, unbinding, init(), an init() that fails (no binding left), a call outside a
+//   block (serial, the bits the same, the refusal kept), a cluster bound with other hooks (serial),
+//   the participant cap.
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -42,6 +43,7 @@
 #include "pm/assemblies/fdn_drive.hpp"
 #include "pm/assemblies/key_chord.hpp"
 #include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/standin_board.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/rt/arena.hpp"
@@ -736,9 +738,11 @@ TEMPLATE_TEST_CASE(
 // between ticks; a call outside the executor's block has its first job refused (not_ready, kept in
 // last_job_status()) and runs serially with the serial twin's bits; unbind_executor and init() leave
 // process() serial, and binding again works; a cluster bound directly (Cluster::bind_executor, other
-// hooks) leaves process() serial (no job runs). Method: a StringKey (and a KeyChord for the direct
+// hooks) leaves process() serial (no job runs); an init() that fails (an arena too small) leaves no
+// binding, the assembly's or its cluster's, for each assembly and each overload of init(), and binding
+// is refused (not_ready) until an init() succeeds. Method: a StringKey (and a KeyChord for the direct
 // binding) against a serial twin, compared by T21's records and their outputs, the jobs counted through
-// the serial executor's generation.
+// the serial executor's generation; each assembly bound to a LoneExecutor, then init() into 256 bytes.
 TEMPLATE_TEST_CASE(
     "binding an assembly: refusals, unbinding, init(), a call outside a block, the participants",
     "[assembly][job][bind]", float, double) {
@@ -850,6 +854,58 @@ TEMPLATE_TEST_CASE(
   serial.end_block();
   CHECK(serial.generation() == g);
   CHECK(c.same_outputs(d, 64));
+  // A failed init() leaves no binding: each assembly unbinds before it carves anything, so an arena
+  // too small fails after the unbind (were the binding left, the key's destructor would quiesce an
+  // executor its caller may have freed, and an init() again would carve over memory a straggler may
+  // still read). Each key, and each overload of init(), bound to `lone`, then init() into 256 bytes:
+  // out_of_memory, no binding, the key not ready (binding refused) until an init() succeeds.
+  pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
+  pm::StandinBoard board;  // the described overloads' board
+  REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
+  pm::HeapArena tiny(256);
+  const auto failed_init = [&](auto& key, pm::HeapArena& arena, auto&& init) {
+    REQUIRE(init(arena) == pm::Status::ok);
+    REQUIRE(key->template bind_executor<SpinWait>(lone) == pm::Status::ok);
+    tiny.reset();
+    CHECK(init(tiny) == pm::Status::out_of_memory);
+    CHECK_FALSE(key->executor_bound());
+    CHECK_FALSE(key->cluster().executor_bound());
+    CHECK(key->template bind_executor<SpinWait>(lone) == pm::Status::not_ready);
+    arena.reset();
+    REQUIRE(init(arena) == pm::Status::ok);
+    CHECK(key->template bind_executor<SpinWait>(lone) == pm::Status::ok);  // bound again after it
+  };
+  {
+    INFO("StringKey");
+    pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
+    spec.max_participants = 4;
+    pm::HeapArena arena(pm::StringKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<TestType>>();
+    failed_init(key, arena, [&](pm::Arena& x) { return key->init(x, spec); });
+  }
+  for (const bool described : {false, true}) {
+    INFO("BridgeKey, init() on " << (described ? "a board's description" : "its stand-in"));
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+    spec.key.max_participants = 4;
+    pm::HeapArena arena(pm::BridgeKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    failed_init(key, arena, [&](pm::Arena& x) {
+      return described ? key->init(x, spec, board.description()) : key->init(x, spec);
+    });
+  }
+  for (const bool described : {false, true}) {
+    INFO("KeyChord, init() on " << (described ? "a board's description" : "its stand-in"));
+    pm::KeyChordSpec cs;
+    cs.keys = 1;
+    cs.key[0] = pm::default_piano_key(72, cs.fs);
+    cs.key[0].unison = 1;
+    cs.max_participants = 4;
+    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    failed_init(chord, arena, [&](pm::Arena& x) {
+      return described ? chord->init(x, cs, board.description()) : chord->init(x, cs);
+    });
+  }
 }
 
 namespace {
