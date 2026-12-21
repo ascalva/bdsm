@@ -1803,10 +1803,11 @@ plan.
 4, about what P6 builds where the accepted text says otherwise or leaves a gap. Your answer of
 2026-12-20, "yes to all except: 11. i would rather not have to pause spotlight", approved question 4
 as recommended: all eleven items below, (a)-(k), in one docs commit before P6.1's code, with 4(e)'s
-DESIGN.md rows applied in it and CLAUDE.md's "Audio path" line with them. The sketch, items 1-7, the
-bullets and the notes above stay as written, as do 5.1 and 5.3-5.8; where any of them differs from
-this note, the note supersedes it, and 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point here. Names are
-settled in code review.
+DESIGN.md rows applied in it; CLAUDE.md's "Audio path" line, which the plan proposed for you to
+apply, is applied in the same commit on your "yes to all". The sketch, items 1-7, the bullets and
+the notes above stay as written, as do 5.1 and 5.3-5.8; where any of them differs from this note,
+the note supersedes it, and 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point here. Names are settled in code
+review.
 
 - **Placement** (4(a)). The JUCE-free pool machinery lives in `pools/` beside `ParkWait`, in two
   interface targets: `pm::pools` (the block pool, the thread classes, the timed spin, the
@@ -2146,9 +2147,10 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
 - **Per-thread criteria:** the audio thread makes at most one wake per block, outside the
   per-sample region; each worker makes at most one park per block, plus with VST3 on macOS
   the driver's interval start and finish; nothing inside a per-sample region on any thread.
-  5.2's P6 note of 2026-12-20 extends the workers' list (its items (e), (i) and (j)): on macOS a
+  5.2's P6 note of 2026-12-20 extends this list (its items (e), (i) and (j)): on macOS a
   workgroup join and leave at a worker's start, at a membership change and at its stop; at least
-  one park every N ms; and, in the offline pool only, two parks and two wakes per block.
+  one park every N ms; and, in the offline pool only, two parks per block on each worker and two
+  wakes per block by its caller (`begin_block` and `run()`, item (j)).
   Process-wide counters cannot check this (6.02 Unix calls per block at 4 participants,
   parks included, 3.7).
 - **Policed dynamically as well as statically:**
