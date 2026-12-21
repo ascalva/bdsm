@@ -195,24 +195,29 @@ void print_compiler() {
 #endif
 #endif
   fact("compiler.PM_NONBLOCKING", "'" PM_FACTS_STR(PM_NONBLOCKING) "'");
-  std::string sanitizers;
+  // Each sanitizer once: clang answers __has_feature and also defines GCC's __SANITIZE_* macros.
+  bool address = false, thread = false, realtime = false;
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
-  sanitizers += " address";
+  address = true;
 #endif
 #if __has_feature(thread_sanitizer)
-  sanitizers += " thread";
+  thread = true;
 #endif
 #if __has_feature(realtime_sanitizer)
-  sanitizers += " realtime";
+  realtime = true;
 #endif
 #endif
 #if defined(__SANITIZE_ADDRESS__)
-  sanitizers += " address";
+  address = true;
 #endif
 #if defined(__SANITIZE_THREAD__)
-  sanitizers += " thread";
+  thread = true;
 #endif
+  std::string sanitizers;
+  if (address) sanitizers += " address";
+  if (thread) sanitizers += " thread";
+  if (realtime) sanitizers += " realtime";
   fact("compiler.sanitizers", sanitizers.empty() ? "none" : sanitizers.substr(1));
 #if defined(_LIBCPP_VERSION)
   fact("compiler.stdlib", "libc++ " + std::to_string(_LIBCPP_VERSION));
