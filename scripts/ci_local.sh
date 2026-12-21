@@ -15,12 +15,12 @@
 #   asan       sanitizers
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects); the job protocol's
 #              block function at P = 1, 2 and 4 with SpinWait, and the pool's canary (a worker's
-#              allocation in a job function must be reported)
+#              allocation in a job function must be reported); the block pool's cases (P6.1)
 #   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
-#              job protocol's threaded checks at P = 1-8 (PM_P3_MAX_P=8 unless set: the 8
-#              performance cores; CI's 4-vCPU runner sets 4), the mutants' checks, and mutant M6a
-#              as an expected failure
+#              job protocol's threaded checks and the block pool's cases at P = 1-8 (PM_P3_MAX_P=8
+#              unless set: the 8 performance cores; CI's 4-vCPU runner sets 4; OfflinePool's
+#              identity at P = 2 and 4), the mutants' checks, and mutant M6a as an expected failure
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
