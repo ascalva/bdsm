@@ -94,7 +94,10 @@ its entry below), and a second note (5.6 and risk 17 on that target, 7.5's condi
 session) merged as 663ea87 (PR #17). P3.5's range kernels (their entry below) merged as 86f4814
 (PR #18), after three adversarial rounds: the first found three defects in the code and three in
 the write-up, the second one in the code (the tests) and two in the write-up, the third two in the
-code (the tests) and two in the write-up (one a nit), all fixed on the branch. P3.3, the cluster's
+code (the tests) and two in the write-up (one a nit), all fixed on the branch. P6.1, the block pool
+and the non-real-time pool on synthetic jobs (its entry below), merged as a14b247 (PR #20) after its
+one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
+(the rest rule on Linux, now stated; a race on the 3-vCPU macOS runner). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), comes as its
 own PR from `m3/p3-3`, merged once CI is green; its adversarial round 1 found no defect in the job
 path and two in the checks (Leg B blind to the assemblies' outputs in double, and its exit status
@@ -341,7 +344,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — on `m3/p6-1`
+### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — merged as a14b247 (PR #20)
 
 P6's second sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.1; open question 30 decided it),
 on `m3/p6-1` from 5a48ae3, built by four builders in turn. The API tier: validation written with the
@@ -9783,7 +9786,12 @@ below.
       tsan, rtsan, gcc and lint jobs pass. Its one check (at c30f697) found two code defects, both
       fixed with a test that fails first: the rest rule sat out every other block in back-to-back
       blocks shorter than 100 us (`rest_min` now 10 us, afea784), and the facts' two slots met at the
-      seq's wrap (latent; 9f75574); and six write-up findings, fixed (7d00ba5, 979e867). Then its PR.
+      seq's wrap (latent; 9f75574); and six write-up findings, fixed (7d00ba5, 979e867). Then its PR:
+      CI's first run failed three of the pool's cases on CI's runners, none by a bit (on Linux the rest
+      rule holds by the pool's measure, not always by the kernel's, now stated in block_pool.hpp and
+      reported by the Linux tests; on the 3-vCPU macOS runner a race of the hold points with the 2 ms
+      spin cap), fixed in 44208bc. Merged into `main` as a14b247 (PR #20) once CI passed (16 checks,
+      the sanitizers job in 80 minutes on a slow runner).
 
 ---
 
