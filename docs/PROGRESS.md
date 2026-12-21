@@ -1468,6 +1468,14 @@ all fixed in one commit:
   - The fix: the first elastic draw (r = 2) runs at the cores. Every P of 1-8 still runs (P = 7 also
     at r = 10).
 - *The sanitizers job* did not fail a test: its runner was shut down during the build (exit 143).
+  - It happened again at 3bf44dc, 4.5 minutes in. Both times ninja was compiling the test files,
+    eight at once (the asan build preset's jobs).
+  - Under ASan P3.3's largest tests take 2.0-3.3 GiB each to compile (measured here with LLVM 23:
+    `test_t21.cpp` 3.33 GiB, `test_cluster_job.cpp` 2.92, `test_assembly_process.cpp` 2.72,
+    `test_cluster_plan.cpp` 2.53). So eight at once can pass the runner's 16 GB, and a runner out of
+    memory is shut down.
+  - The fix: CI's sanitizers job now builds with four jobs (`cmake --build --preset asan -j 4`), as
+    fast on its 4 vCPUs. Local builds keep the preset's eight.
 
 **Checks for the fixes**:
 - The mutant patches M1, M2, M11, M12a and M15 are regenerated for the moved lines

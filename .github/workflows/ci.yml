@@ -110,7 +110,11 @@ jobs:
           key: asan
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
-      - run: cmake --build --preset asan
+      # Four compile jobs, not the build preset's eight. Under ASan P3.3's largest tests take 2.0-3.3 GiB
+      # each to compile (test_t21.cpp 3.33 GiB, test_cluster_job.cpp 2.92; LLVM 23, 2026-12-21), and
+      # eight at once ran this 16 GB runner out of memory: its runner was shut down mid-build twice
+      # (PR #19). On its 4 vCPUs four jobs build as fast.
+      - run: cmake --build --preset asan -j 4
       - run: ctest --preset asan
 
   rtsan:
