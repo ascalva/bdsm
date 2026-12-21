@@ -74,9 +74,10 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" 
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
 
-# The pools' platform parts (pools/include/pm/pools/{topology,fork_guard}.hpp; the P6 plan, P6.1): the
-# topology's rules and fallbacks, and the fork guard's epoch in forked children. The cases that fork are in
-# the tsan label, RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
+# The pools' platform parts (pools/include/pm/pools/{topology,thread_class,fork_guard}.hpp; the P6 plan,
+# P6.1): the topology's rules and fallbacks, the interactive class read back on the worker, the stack
+# touch, the scoped QoS, and the fork guard's epoch in forked children. The cases that create threads or
+# fork are in the tsan label, RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
 pm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
