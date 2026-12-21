@@ -111,6 +111,22 @@ jobs:
           fi
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
+      # The real-time pool's workers under SCHED_FIFO (the P6 plan's P6.2 and question 8(b), a CI privilege
+      # change the user approved). The runner's real-time limit is 0, so the step above runs the refused
+      # half ("[fifo]": the class unmatched, P = 1, reported). Here the shell raises its own limit to 10
+      # through the runner's passwordless sudo, for this step alone, and the test inherits it: the caller
+      # makes itself SCHED_FIFO at priority 10, the workers start pending at priority 1, are given the
+      # caller's class through their handles, and run blocks at P = 2 and 3 (of 4 vCPUs). With
+      # PM_P6_EXPECT_FIFO a refusal fails the step.
+      - name: SCHED_FIFO smoke (Linux, the real-time limit raised)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          PM_P6_EXPECT_FIFO: "1"
+        run: |
+          sudo prlimit --pid $$ --rtprio=10:10
+          echo "ulimit -r: $(ulimit -r)"
+          build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo]"
 
   sanitizers:
     name: sanitizers (${{ matrix.shard }}/2)
@@ -209,11 +225,73 @@ jobs:
       # context here (each is itself [[clang::nonblocking]], wherever it is called from), so a blocking
       # call on those paths outside the two escapes (begin_block's wake; the offline pool's rejoin wake in
       # run()) is reported, and each escape's RealtimeOff (the sanitizer's ScopedDisabler around its
-      # notify) is exercised.
+      # notify) is exercised. The real-time pool (P6.2, test_realtime_pool): RealtimePool<TimedSpin> from a
+      # block function at P = 1, 2 and 4, with interactive workers (the runner refuses SCHED_FIFO: the test
+      # mode realtime-normal), its workers' in-block loop and the jobs real-time contexts too; and
+      # mutant_W8_wake, which passes only if RealtimeSanitizer reports begin_block's wake outside its
+      # escape, in a test that idles until every worker has parked.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
           ctest --preset rtsan
+
+  # The pools on macOS under RealtimeSanitizer, with -Werror=function-effects (the P6 plan's "CI with P6";
+  # ADR-0003 5.8's P6 item): the header check, and the real-time pool's tests (test_realtime_pool: the
+  # block function at P = 1, 2 and 3, this runner's 3 vCPUs; the time constraints at 0-8,192 samples and
+  # copied through the workers' ports; the class failures; the lifecycle fuzz), its rules'
+  # (test_participation) and the platform parts' (test_pool_platform). The compiler is the runner's Xcode
+  # clang if it has both -Wfunction-effects and RealtimeSanitizer's runtime (the probe below), else
+  # Homebrew's current LLVM (the preinstalled llvm@18 has neither), linked with its own libc++, whose
+  # headers are newer than macOS 15's library. RealtimeSanitizer does not intercept macOS's __ulock_wake,
+  # so mutant W8 is the Linux job's. No JUCE here; P6.3 adds the workgroups.
+  macos-pools:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          key: macos-pools
+      - name: Install ninja
+        run: command -v ninja >/dev/null || brew install ninja
+      - name: The compiler (Xcode's clang if it can, else Homebrew's LLVM)
+        run: |
+          cat > "$RUNNER_TEMP/probe.cpp" <<'SRC'
+          void f() noexcept [[clang::nonblocking]];
+          void f() noexcept [[clang::nonblocking]] {}
+          int main() { f(); }
+          SRC
+          if xcrun clang++ -std=c++20 -Werror -Wfunction-effects -fsanitize=realtime \
+               "$RUNNER_TEMP/probe.cpp" -o "$RUNNER_TEMP/probe" && "$RUNNER_TEMP/probe"; then
+            echo "Xcode's clang has -Wfunction-effects and RealtimeSanitizer"
+            echo "CXX=$(xcrun -f clang++)" >> "$GITHUB_ENV"
+          else
+            echo "Xcode's clang lacks one of them: Homebrew's LLVM"
+            brew install llvm
+            llvm="$(brew --prefix llvm)"
+            echo "CXX=$llvm/bin/clang++" >> "$GITHUB_ENV"
+            echo "LDFLAGS=-L$llvm/lib/c++ -Wl,-rpath,$llvm/lib/c++" >> "$GITHUB_ENV"
+          fi
+      - name: Configure
+        run: |
+          "$CXX" --version
+          cmake --preset rtsan -DPM_WERROR=ON
+          grep "PM_HAS_WFUNCTION_EFFECTS:INTERNAL=1" build/rtsan/CMakeCache.txt
+      - name: Build
+        run: cmake --build --preset rtsan --target pm_pools_header_check test_realtime_pool test_participation test_pool_platform pm_pool_facts
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/rtsan/tests/cpp/pm_pool_facts
+      - name: Test (the real-time pool at P = 1, 2 and 3)
+        run: |
+          echo "cores: $(sysctl -n hw.ncpu)"
+          build/rtsan/tests/cpp/test_pool_platform
+          build/rtsan/tests/cpp/test_participation
+          build/rtsan/tests/cpp/test_realtime_pool
 
   # ThreadSanitizer (ADR-0003 7.4): the tsan preset runs the tsan label only: the threaded tests (the
   # region probe's participants, P1.1a), the planted race as an expected failure (ctest passes it on
@@ -228,8 +306,10 @@ jobs:
   # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's mutants
   # must fail (test_t21, test_t21_rt, test_t21_mutants). The pools' (the P6 plan, P6.1), each with a
   # TIMEOUT: the platform parts' threaded cases, the block pool's cases on both pools (RUN_SERIAL;
-  # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), and the facts and
-  # bench tools' smoke runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
+  # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), the real-time pool's
+  # (P6.2: RealtimePool<TimedSpin> at P <= 4, its rules and the budget), P3.2's protocol mutants' checks
+  # under TimedSpin as under SpinWait (test_mutants "[timed_spin]"), and the facts and bench tools' smoke
+  # runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
   # runner's kernel may exceed.
   tsan:
     runs-on: ubuntu-24.04
