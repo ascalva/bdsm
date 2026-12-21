@@ -645,7 +645,8 @@ macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runn
   the wait the library makes no system call: 0.04-0.29 us against 0.7-7.4 us for a real wake. The pool's
   `wakes` and the observer's note_wake count the calls; P6.2's records and stall detector should know it.
 - *The 3-vCPU macOS runner*: CI's first run failed one case there, "the parking pool's second wake"
-  (above). The spin cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap),
+  (above), and P3.3's PR one more, the fork case, whose count of blocks after a fork is now a time
+  bound (P3.3's "CI at 5279a3f"). The spin cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap),
   and every bound is a margin (`kSlow` x5 under sanitizers and in debug).
 - *The rest rule meets tests that hold workers:* a worker held in `fn` for 100 ms rests at its next
   block, so the hold and fork cases raise `rest_after`.
@@ -1823,6 +1824,24 @@ all fixed in one commit:
   machine not quiet): minima x0.972-1.026 (geomean 1.000), medians x0.973-1.034 (geomean 1.003).
   For example `BM_JobTypical/0/0` went from 32.699 to 32.778 us and `BM_JobBridgeKey/0` from
   122.125 to 122.066 us (minima). The audit's minimum runs only in audited steps.
+
+**CI at 5279a3f** (PR #19, with P6.1 merged in, 2026-12-21). One job failed, build-test macos-arm64,
+in one check of P6.1's fork case (`test_block_pool.cpp`): on `BlockPool<SpinWait>` at P = 3, after the
+fork with a worker held inside fn, not every worker joined one of the 400 blocks that followed. Every
+job's bits matched the twin's and every child's checks passed.
+- The cause: the bound was a count of blocks, run back to back. At P = 3 on the 3-vCPU runner the
+  caller and its two workers want every core, so a worker off its core (woken from a park, or
+  preempted) can wait out a scheduler's time slice while the caller runs the blocks alone. The case
+  ran alone in ctest (RUN_SERIAL); the whole case, its 400 blocks, both pools and six forks, took
+  0.14 s.
+- Reproduced here at P = 3 (`PM_P3_MAX_P=3`) with copies of the case run at once on the 12 cores:
+  the count failed 42 of 850 runs (6, 8, 8 and 12 copies), in all three forks and both pools.
+- The fix: after a fork the parent runs at least twenty blocks, and then more until every worker has
+  joined one or `kJoinBoundS` (2 s, x `kSlow`) has passed, as the file's other join bounds do. A
+  failure now prints the blocks run and each worker's joins since the fork. Under the same load: 0
+  failures in 700 runs (8, 8 and 12 copies).
+- Checks: dev build, 0 warnings; ctest 693 tests (692 passed, 1 skipped), 141 s; pytest 659 passed, 2
+  skipped. No mutant patch moved (the W patches are of `block_pool.hpp`).
 
 **Open questions and what to watch:**
 - *Signs of zero from std::fmin and std::fmax elsewhere* (CI's first run, above). The contact

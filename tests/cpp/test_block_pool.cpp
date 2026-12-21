@@ -1859,7 +1859,8 @@ constexpr const char* kChildCodes =
     "mutant W6 on macOS, where joining a parent's thread in the child returns at once); -1 a signal; -2 past "
     "its limit (killed: the mutant W6 hangs there); -3 the wait; -4 fork";
 
-/// The parent's pool after the child: alive, and for `blocks` blocks every worker joins again (each
+/// The parent's pool after the child: alive, and in blocks run back to back, at least twenty and then
+/// until every worker has joined one or kJoinBoundS (x kSlow) has passed, every worker joins again (each
 /// joins at least one), every job the twin's.
 template <class Pool>
 void parent_after_fork(Pool& pool, SynthJob& job, Twin& twin, int p, std::uint64_t& block,
@@ -1873,12 +1874,25 @@ void parent_after_fork(Pool& pool, SynthJob& job, Twin& twin, int p, std::uint64
     }
     return true;
   };
-  for (int k = 0; k < 20 || (k < 400 && !all_joined()); ++k) {
+  // A time bound, like the file's other join bounds, not a count of blocks. At P = 3 on a runner of 3
+  // vCPUs the caller and the workers want every core, so a worker off its core (woken from a park, or
+  // preempted) can wait out a scheduler's time slice while the caller runs block after block alone: a
+  // bound of 400 blocks failed once on CI (the macOS job of PR #19 at 5279a3f, the case run alone in
+  // ctest, RUN_SERIAL; the whole case, its 400 blocks, both pools and six forks, took 0.14 s).
+  const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(kJoinBoundS * kSlow);
+  int k = 0;
+  for (; k < 20 || (!all_joined() && std::chrono::steady_clock::now() < until); ++k) {
     REQUIRE(pool.begin_block(block++, p) == Status::ok);
     job_and_twin(job, twin, rng, p);
     pool.end_block();
     wd.tick();
   }
+  // What a failure needs: the blocks run, and each worker's joins since the fork.
+  std::string since;
+  for (int w = 1; w < p; ++w)
+    since += " w" + std::to_string(w) + ' ' +
+             std::to_string(pool.worker_counts(w).joins - joins[static_cast<std::size_t>(w)]);
+  INFO(k << " blocks; joins since the fork:" << since);
   CHECK(all_joined());
 }
 
