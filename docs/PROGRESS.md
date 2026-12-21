@@ -86,10 +86,13 @@ and the job protocol on synthetic jobs, merged as 90fec46 (PR #10; its entry bel
 documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the explicit test
 tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
 standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
-(your OK of 2026-12-20); P3.5's range kernels are built on `m3/p3-5-kernels` (their entry below),
-for your review as their own PR; their first adversarial round found three defects in the code
-and three in the write-up, their second one in the code (the tests) and two in the write-up, all
-fixed on the branch. A6 took the dampers'
+(your OK of 2026-12-20). P6's plan is decided (open question 30, 2026-12-20: every question as
+recommended but 11's sessions, which run with Spotlight left on), and its ADR-0003 note is in:
+5.2's P6 note, with DESIGN.md L547, L570 (T5) and L731 and CLAUDE.md's "Audio path" line as
+approved. P3.5's range kernels are built on `m3/p3-5-kernels` (their entry below), for your review
+as their own PR; their first adversarial round found three defects in the code and three in the
+write-up, their second one in the code (the tests) and two in the write-up, all fixed on the
+branch. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -326,6 +329,40 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — on `m3/p6-0`
+
+P6's first sub-step, its own PR as the plan asks (`artifacts/m3/p6/P6-plan.md`, P6.0). macOS 11 is
+the minimum (ADR-0003 5.6; your answer to its question 6(b), 2026-12-07): the pools' parking
+(libc++'s atomic wait) and P6.3's workgroups need it. No file set a target, so every compiler here
+built for its SDK's macOS 27 (`minos 27.0` from Apple clang 21, Homebrew clang 23 and GCC 16
+alike), and a call to an API newer than macOS 11 went unnoticed. 6e50893:
+- `CMakeLists.txt`: `CMAKE_OSX_DEPLOYMENT_TARGET` 11.0, set before `project()` as a cache entry, so
+  that the core, the tests, the benchmarks, pmcore and the plugins build alike. A `-D` value is
+  kept; an empty one, which CMake left in every tree configured before, is replaced, so an existing
+  build tree takes 11.0 at its next configure (and rebuilds everything once).
+- `pyproject.toml`: the same value as a scikit-build-core define, so that pmcore's wheel is tagged
+  `macosx_11_0_arm64` (scikit-build-core reads the target from its defines or the environment,
+  never from `CMakeLists.txt`; the wheel was tagged `macosx_27_0_arm64`).
+- No preset, CI job or script set a target, so none changed. Linux and the Cortex-M7 build ignore
+  the variable. JUCE 9.0.6 supports macOS 10.11 and later.
+
+The commit message has the details and numbers; the logs, JSON and tables are in the worktree's
+`artifacts/m3/p6/p6-0/` (gitignored).
+
+| Check | Result |
+| --- | --- |
+| `scripts/ci_local.sh`'s default jobs, and embedded, plugins and plugins-rtsan, with `PM_CMAKE_ARGS=-DPM_WERROR=ON` | No availability error, and 0 compiler warnings on macOS. ctest: apple (dev) 560/560, release 560/560, float 558/558, rtsan 559/559, gcc 560/560 (in each, one test skips by design outside Debug), asan 557/557, tsan 41/41 (two skip by design). lint: clang-format and ruff clean; clang-tidy 23's 228 style findings are the base's, line for line. python: pytest 612 passed, 2 skipped (no test is marked slow: the whole suite), the reference renders; python-float: sample type float, 612 passed, 2 skipped. plugins: 19/19 plugin-layer tests, pluginval at strictness 8 on the VST3 passed; plugins-rtsan (Homebrew clang 23 for C and C++): 19/19. embedded in CI's form, without -Werror (with it, the base and this tree stop on the same 9 errors): its 33 GCC warnings, the three ELFs' text, data and bss and the `nm` checks are the base's |
+| The binaries | `minos 11.0` (sdk 27.0): the tests, `pm_bench`, pmcore (both precisions), the VST3, the AU and the Standalone. The core's 14 release objects equal the base's byte for byte but one byte each, LC_BUILD_VERSION's minos (27 to 11). Outside the core, libc++'s headers instantiate the iostream classes and `bad_function_call`'s vtable in the binary (the system's libc++ has them from macOS 12.3 and 15.4: `pm_bench` +7.1 KB), and the linker writes classic dyld info where it wrote chained fixups |
+| Leg B (`scripts/level0/run.sh eaa8e8e`; the base's trees `minos 27.0`, the work tree's 11.0) | tests: 558 in common in double and in float, 0 digests differ, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree. One status differs, in float: `mutant_M6a_straggler`, the planted protocol defect that must fail, ended in its watchdog (status 3) in the base and in its failed REQUIRE (Catch2's 42) in the work tree; it ends either way in both trees (160 runs: 42 in 6 of 80 base runs, 8 of 80 work runs). Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ |
+| A/B (read-tests.md 5.1, report-only): `BM_EngineStub` /0, /10, /88 and `BM_DamperTypical` /0, /2, 10 interleaved rounds of 3 x 0.5 s, release, double | head/base, min 0.991-1.006 (geomean 0.996), median 0.997-1.005 (geomean 1.003); the 1-minute load 4.72-7.34 over the 20 runs (median 5.40), each round's in the commit message. The whole suite once per binary: 215 compared with `bench/baseline.json`, none above +15%; its five largest single-run differences, in 6 interleaved rounds: min 0.987-1.015, median 0.983-1.003 |
+
+Left as they are, for review:
+- The local gcc job (Homebrew GCC 16) links Homebrew's `libstdc++.6.dylib`, built for macOS 27, so
+  `ld` warns once per executable (50) that it builds for 11.0 against a newer library. The
+  binaries run here, and the job stands in for Linux's GCC, which ignores the target.
+- No CI step checks the macOS binaries' `minos`; one would catch a later preset or flag that
+  overrides the target. Not added: P6.0 changes only the build files.
 
 ### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — merged into `main` as aaa1f50 (PR #9)
 
@@ -886,8 +923,9 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
 - *ADR-0003 7.4's "Elastic participation" row* still says a late worker "joins at the next sample
   barrier", item 4's rule, which 5.2's note keeps for S2 only; under S1's per-phase claims a late
   worker can join at a phase. The tests assert identical results, not where a late worker joins.
-  Left for you. 5.8 and 7.2 still say RealtimeSanitizer runs "with a parking pool", read as parking
-  between blocks, as here.
+  5.8 and 7.2 said RealtimeSanitizer runs "with a parking pool", read as parking between blocks, as
+  here. All three aligned with decisions 1(f) and 2(a) on 2026-12-19, with your OK ("yes, correct
+  and move on to the next phase of implementation"); 5.2's protocol note records it.
 - *R12 through the plan* (3ab8b42): the plan's flag is the caller's, a plain bool, as each executor's
   own R12 flag is; a call to `run()` from a worker's unit breaks R11 as well and is not detected.
   `bind` and `init` are not nonblocking, so job code cannot call them under `-Werror=function-effects`;
@@ -8723,6 +8761,47 @@ below.
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
       worth a look are listed in the PR, and decisions that need you are asked while the work is
       built. P3.1 went first on its own (PR #9).
+30. **P6's plan (decided 2026-12-20).** The plan (`artifacts/m3/p6/P6-plan.md`, gitignored) has an
+    ADR-0003 note, nine sub-steps (P6.0-P6.8) and eleven questions. You: "yes to all except: 11. i
+    would rather not have to pause spotlight". So questions 1-10 are approved as recommended, every
+    option the plan recommends, and question 11 with one change.
+    - **Q1:** (a): P6.0-P6.5 and the exit's runs now, beside P3.3; P6.6 after P3.3 merges; P6
+      closes with its sessions of record (Q11). One PR per sub-step.
+    - **Q2:** (a)-(g), the seams with P3 as written: among them pool and policy switched only at
+      `prepare()`, binding through `bind_executor<Wait>`, and `TimedSpin` in T21, P3's before A9.
+    - **Q3:** (a): StubPiano's keys as plain sub-block units, its serial render kept beside them as
+      the reference until the A5 piano.
+    - **Q4:** yes, all eleven, (a)-(k). **Landed on 2026-12-20** as ADR-0003 5.2's P6 note, with
+      DESIGN.md L547, L570 (T5) and L731 as approved (each Before matched the file at its line) and
+      CLAUDE.md's "Audio path" line, which the plan proposed for you to apply, applied in the same
+      commit on your "yes to all"; 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point to the note.
+    - **Q5:** (a)-(d) and (e)(i): the preference in a JUCE `PropertiesFile`, `PM_PIANO_THREADS`, the
+      test mode `PM_PIANO_TEST_POOL`; a count is a ceiling the stall detector and the adaptive cap
+      may lower.
+    - **Q6:** the plugin and pmcore as described, and (a): `pmrender --threads` in P6, default 1
+      until A7.
+    - **Q7:** (a): the plugin's `prepare` touches its code and constant pages; the tests count
+      faults from the first instance.
+    - **Q8:** (a) and (b): `realtime-normal` for `plugins-rtsan` on Linux, and (b)'s CI privilege
+      change, a Linux job's `SCHED_FIFO` smoke through `sudo prlimit`.
+    - **Q9:** (a), (b) and (c): the validators in `offline:2` and `offline:3` with the report
+      checker, one pluginval pass in `realtime:2`, and pluginval on Linux.
+    - **Q10:** (a): a private interval as the workers' initial state and after a null workgroup; the
+      extra arm at A9.
+    - **Q11:** (b) stands as recommended, since your exception is about (a)'s Spotlight pause:
+      provisional values, every firing reported, re-tuned from the sessions and at A9 in Live, never
+      changing the bits. (a) changed: the two unattended sessions keep their schedule (the pools'
+      own night after P6.3, about 7.5 hours; S1's claiming, about +1.5 hours, in P3's session after
+      P3.6) but run with Spotlight left on: mains power, apps closed, no workflow running, and no
+      load-below-2 gate. Each number of record carries its 1-minute load and its spread over more
+      interleaved rounds (minimum and median, with the rounds' range): numbers at the machine's
+      normal overnight idle, not quiet. Build trees may sit in a folder whose name ends in
+      `.noindex`, which Spotlight does not index (a local measure; no Spotlight setting changed; its
+      effect measured in the session). ADR-0003 7.5 records the change.
+    - **A follow-up note (approved 2026-12-20).** After P6.0 merged, you approved a second
+      ADR-0003 note ("yes"): 5.6 and risk 17 point to P6.0's target (11.0, 5a48ae3), and 7.5 gives
+      P3's own session after P3.6 question 11's conditions (Spotlight left on, no load-below-2
+      gate, each number with its load and spread).
 
 ---
 
