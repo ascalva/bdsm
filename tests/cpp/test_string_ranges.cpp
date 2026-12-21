@@ -40,15 +40,25 @@
 //   - and, for the constructed lanes below, the three forms on 8 whole chunks: a layout segment with no
 //     padding and banks with no scalar tail, whose sums take the kernels' paths without a tail, with no
 //     inert slot to turn a sum of -0 +0.
-// The scenario, every rig and partition: 23 steps that take every decision a pass makes: no effort; a solved
+// The scenario, every rig and partition: 31 steps that take every decision a pass makes: no effort; a solved
 // effort alone, then the precomputed free pass a fused apply leaves (fresh byte set); known and solved
 // efforts; a row of known efforts that are all zero, two of them -0; audited steps (the free pass in full,
 // the apply whole in its first unit); a change through the bank between steps (touch: the next free pass runs
-// the kernel); a NaN known effort, an infinite solved one, an infinite boundary velocity change (beta's
-// effort) and, audited, 1e39 (infinite once rounded to float), so the whole-segment bodies run; then a reset
-// of the bank, and a step whose known and solved efforts are 1e-50, nonzero as doubles and zero once rounded
-// to float (the variant follows the doubles: in float the effort term runs with zero efforts, which turns the
-// -0 increments of the modes at rest, and of the padding, +0); then steps again, bit for bit after the reset.
+// the kernel); a NaN known effort, an infinite solved one and an infinite boundary velocity change (beta's
+// effort), not finite as doubles either, so the whole-segment bodies run; an audited step with a solved
+// effort of 1e39 (infinite once rounded to float; its apply runs whole because it is audited, and its free
+// pass has no such effort); then a reset of the bank, and a step whose known and solved efforts are 1e-50,
+// nonzero as doubles and zero once rounded to float (the variant follows the doubles: in float the effort
+// term runs with zero efforts, which turns the -0 increments of the modes at rest, and of the padding, +0);
+// then steps again, bit for bit after the reset. Then (since the range form's third adversarial round)
+// efforts of 1e39, finite as doubles and infinite once rounded to float, in steps that are not audited,
+// each after a reset: a known effort, positive (step 23) and negative (24), a solved one, positive (25)
+// and negative (26), and beta's through the boundary velocity change, negative (27) and positive (28). In
+// float the run kernels take their whole-segment bodies there only because they test the efforts in T (a
+// unit that tested the doubles would split the pass and leave a NaN in the padding, which the reset does
+// not reach): the free pass with two to four ports (a known effort), the apply with one to four, and
+// check_set requires both, per port count. In double the split kernels take the huge efforts. Then a
+// reset and two steps, bit for bit after them.
 // A per-bank free pass also finds a NaN in beta's slot of its row, which no unit may read
 // (Cluster::free_phase zeroes it before free_pass; the unit that holds beta zeroes it here). The
 // configurations: designed modes with states that include -0 and subnormals, a dashpot engaged from two ports
@@ -112,7 +122,10 @@
 // fix-r3/mutants/): a unit that indexed the layout's rows by the segment's P, not by their stride
 // (R1 segment_free_ports, R2 segment_apply_ports, R3 segment_apply_efforts, R4 segment_free_terms' port
 // rows, R5 apply_whole's, R6 segment_free_terms' interior rows by P - 1), caught by the rig whose rows
-// are wider than the ports (on the stride-P rigs all six had survived).
+// are wider than the ports (on the stride-P rigs all six had survived); and a decision that tested the
+// efforts' finiteness on the doubles, not in T (F1 free_path, F2 the fused apply_whole, F3 the four-port
+// one), caught in float by steps 23-28 (before them the one effort finite as a double and not in T was
+// the audited step's, which runs whole because it is audited, and all three had survived).
 
 #include <algorithm>
 #include <bit>
@@ -204,7 +217,8 @@ bool flushed_config(Config c) {
 }
 
 /// The steps of a configuration (the file's comment). For the designed modes the efforts are moderate
-/// (known 0.3 N, solved 0.2 N, delta 1e-6 m/s), the non-finite ones in the middle, then a reset.
+/// (known 0.3 N, solved 0.2 N, delta 1e-6 m/s), the non-finite ones in the middle, then a reset, then
+/// efforts finite as doubles and infinite in float, each after a reset.
 std::vector<Step> scenario(Config cfg) {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double inf = std::numeric_limits<double>::infinity();
@@ -304,7 +318,7 @@ std::vector<Step> scenario(Config cfg) {
   Step n16 = none;  // 16: an infinite delta: beta's effort -inf, every P
   n16.delta = inf;
   add(n16);
-  Step n17 = both;  // 17: audited, 1e39 (inf as float)
+  Step n17 = both;  // 17: audited, a solved 1e39 (inf as float): the apply whole because audited
   n17.audit = true;
   n17.e[0] = 1e39;
   add(n17);
@@ -320,6 +334,44 @@ std::vector<Step> scenario(Config cfg) {
   Step a22 = known;  // 22: audited, known alone
   a22.audit = true;
   add(a22);
+  // 23-28: efforts finite as doubles and infinite once rounded to float (1e39), in steps that are not
+  // audited, each after a reset of the bank. In float the run kernels take their whole-segment bodies
+  // because they test the efforts in T, and so must the units (a unit that tested the doubles would
+  // run the split kernels with an infinite effort over the padding, which keeps the NaN); in double
+  // the split kernels take the huge efforts. The known and solved efforts are the interior ports' (two
+  // to four ports), beta's every port count's.
+  const double big = 1e39;
+  Step o23;  // 23: a known 1e39 on interior port 0: the free pass's own modes; the fused apply whole
+  o23.before = Before::reset;
+  o23.x_row = true;
+  o23.x[0] = big;
+  add(o23);
+  Step o24 = both;  // 24: known -1e39 on interior ports 0 and 2, -0.1 on 1, with finite solved efforts
+  o24.before = Before::reset;
+  o24.x[0] = -big;
+  o24.x[2] = -big;
+  add(o24);
+  Step o25;  // 25: a solved 1e39 on interior port 0: the free pass split, the apply whole (fused or not)
+  o25.before = Before::reset;
+  o25.e[0] = big;
+  add(o25);
+  Step o26 = both;  // 26: solved -1e39 on interior ports 0 and 2, beside finite known and solved ones
+  o26.before = Before::reset;
+  o26.e[0] = -big;
+  o26.e[2] = -big;
+  add(o26);
+  Step o27;  // 27: beta's effort -1e39 (delta 1e39 T), every port count
+  o27.before = Before::reset;
+  o27.delta = big / kFs;
+  add(o27);
+  Step o28 = solved;  // 28: beta's effort +1e39 (delta -1e39 T), beside finite solved efforts
+  o28.before = Before::reset;
+  o28.delta = -big / kFs;
+  add(o28);
+  Step r29 = both;  // 29: a reset, then both efforts: bit for bit after the overflow, the padding inert
+  r29.before = Before::reset;
+  add(r29);
+  add(none);  // 30: precomputed
   return s;
 }
 
@@ -784,6 +836,11 @@ struct Tally {
   long stale_dv = 0;     ///< of them, those whose dv was not the state's increment (M24's witness)
   long whole_free = 0;   ///< reference free passes run whole by the first unit (a non-finite effort)
   long whole_apply = 0;  ///< reference applies run whole by the first unit (audited, or non-finite)
+  /// of them, per port count, those that only the test in T runs whole: every effort finite as a
+  /// double, one infinite once rounded to T (1e39 in float), and not audited (an apply); a unit that
+  /// tested the doubles would split them (free passes: a known effort, two to four ports)
+  long whole_free_T[5] = {};
+  long whole_apply_T[5] = {};  ///< the same for the applies (one to four ports)
   /// reference end flows of -0 on the layout forms (constructed lanes on a segment with no padding):
   /// a port-range unit that turned a -0 sum into +0 differs from the run there
   long negative_end = 0;
@@ -860,38 +917,51 @@ bool dv_is_stale(const Rig<T, P>& r) {
 
 /// The reference's free pass as free_run decides it, counted before it runs (layout forms): the
 /// precomputed sums, with whether dv is stale then; or the whole segment for a known effort that is
-/// not finite in T.
+/// not finite in T, and whether only the test in T takes it (every known effort finite as a double).
 template <class T, int P>
 void note_free(const Rig<T, P>& r, const Step& st, Tally& t) {
   bool has_ext = false;
   bool finite = true;
+  bool finite_double = true;
   for (int a = 0; a < P - 1; ++a) {
     const double x = st.x_row ? st.x[a] : 0.0;
     has_ext = has_ext || x != 0.0;
     finite = finite && std::isfinite(static_cast<T>(x));
+    finite_double = finite_double && std::isfinite(x);
   }
   if (P <= 3 && !st.audit && !has_ext && r.layout.segment_fresh(Rig<T, P>::kSplit)) {
     ++t.precomputed;
     if (dv_is_stale(r)) ++t.stale_dv;
   }
-  if (has_ext && !finite) ++t.whole_free;
+  if (has_ext && !finite) {
+    ++t.whole_free;
+    if (finite_double) ++t.whole_free_T[P];
+  }
 }
 
 /// The reference's apply as apply_run decides it, counted after it ran (layout forms, from the rows it
 /// kept): whole in the first unit when audited, or with an effort not finite in T (x or e fused, e
-/// with four ports).
+/// with four ports), and whether only the test in T takes it (not audited, and the same test on the
+/// doubles would split it).
 template <class T, int P>
 void note_apply(const Rig<T, P>& r, const Step& st, Tally& t) {
   const pm::ModalBank<T>& b = r.split().bank();
   bool has_e = false;
   bool finite_e = true;
   bool finite_x = true;
+  bool finite_e_double = true;
+  bool finite_x_double = true;
   for (int a = 0; a < P; ++a) {
     has_e = has_e || b.solved_effort(a) != 0.0;
     finite_e = finite_e && std::isfinite(static_cast<T>(b.solved_effort(a)));
     finite_x = finite_x && std::isfinite(static_cast<T>(b.external_effort(a)));
+    finite_e_double = finite_e_double && std::isfinite(b.solved_effort(a));
+    finite_x_double = finite_x_double && std::isfinite(b.external_effort(a));
   }
-  if (st.audit || (P <= 3 ? (!finite_x || !finite_e) : (has_e && !finite_e))) ++t.whole_apply;
+  const bool whole_T = P <= 3 ? (!finite_x || !finite_e) : (has_e && !finite_e);
+  const bool whole_double = P <= 3 ? (!finite_x_double || !finite_e_double) : (has_e && !finite_e_double);
+  if (st.audit || whole_T) ++t.whole_apply;
+  if (!st.audit && whole_T && !whole_double) ++t.whole_apply_T[P];
 }
 
 /// Whether x is -0.
@@ -1099,12 +1169,18 @@ void check_set(Set set, const char* section) {
   check_ports<T, 2>(set, t);
   check_ports<T, 3>(set, t);
   check_ports<T, 4>(set, t);
+  const auto per_port = [](const long (&c)[5]) {
+    return std::to_string(c[1]) + "/" + std::to_string(c[2]) + "/" + std::to_string(c[3]) + "/" +
+           std::to_string(c[4]);
+  };
   INFO((sizeof(T) == 8 ? "double" : "float")
        << ", " << section << ": " << t.runs << " (mode partition, port partition) runs, " << t.checks
        << " checks; " << t.differences << " differ in value, " << t.sign_only << " only in a zero's sign"
        << (t.first.empty() ? std::string() : " (first: " + t.first + ")") << "; the reference took "
        << t.precomputed << " precomputed free passes (" << t.stale_dv << " with a stale dv), " << t.whole_free
-       << " whole free passes, " << t.whole_apply << " whole applies, " << t.negative_end
+       << " whole free passes, " << t.whole_apply << " whole applies (of them, only by the test in T, "
+       << "with one/two/three/four ports: free " << per_port(t.whole_free_T) << ", apply "
+       << per_port(t.whole_apply_T) << "), " << t.negative_end
        << " end flows of -0 on the run path; on the lanes that flush to -0, " << t.flushed_end_run
        << " end flows of -0 on the run path and " << t.flushed_end_bank << " per bank, " << t.flushed_next
        << " next free sums of -0, " << t.flushed_free << " free flows of -0, " << t.flushed_padded
@@ -1131,6 +1207,14 @@ void check_set(Set set, const char* section) {
   CHECK(t.stale_dv > 0);
   CHECK(t.whole_free > 0);
   CHECK(t.whole_apply > 0);
+  // The whole passes only the test in T takes (steps 23-28: efforts finite as doubles, infinite in
+  // float), with every port count they reach: in float the free pass's with two to four ports (a known
+  // effort) and the apply's with one to four (beta's effort reaches every port count); in double none.
+  for (int p = 1; p <= 4; ++p) {
+    const bool in_float = sizeof(T) == 4;
+    CHECK((in_float && p >= 2 ? t.whole_free_T[p] > 0 : t.whole_free_T[p] == 0));
+    CHECK((in_float ? t.whole_apply_T[p] > 0 : t.whole_apply_T[p] == 0));
+  }
   // The run path's end flows of -0 (the segment with no padding) exist where the multiply-add fuses,
   // and only there (the constructed lanes: test_mode_ranges.cpp's RangeValues).
   if (set == Set::every) CHECK((pm::kFastFma<T> ? t.negative_end > 0 : t.negative_end == 0));
@@ -1149,11 +1233,12 @@ void check_set(Set set, const char* section) {
 // Claim: a string's step made of the units (a layout segment's, or a string bank's per bank) leaves
 // every value the whole step leaves, bit for bit, in every partition of a short string, in a layout
 // whose rows are as wide as the string's ports and in one whose rows are wider, and the scenarios take
-// every decision a pass makes and give values of -0 on every path the units' sums reach: on the
-// constructed lanes where the multiply-add fuses, on the lanes that flush to -0 under flush-to-zero on
-// every target. Method: check_set's every set (the file's comment): a rig stepped whole, then a rig per
-// partition stepped by the units, their whole states compared after every pass (the neighbours'
-// included), and the reference's decisions and values of -0 counted. Bit for bit: no tolerance.
+// every decision a pass makes (the whole-segment bodies that only the test of the efforts in T takes
+// included) and give values of -0 on every path the units' sums reach: on the constructed lanes where
+// the multiply-add fuses, on the lanes that flush to -0 under flush-to-zero on every target. Method:
+// check_set's every set (the file's comment): a rig stepped whole, then a rig per partition stepped by
+// the units, their whole states compared after every pass (the neighbours' included), and the
+// reference's decisions and values of -0 counted. Bit for bit: no tolerance.
 TEST_CASE("a string's step in units gives the whole step's bits in every partition of a short string",
           "[ranges][layout][bank]") {
   INFO("backend " << pm::simd::to_string(pm::simd::kBackend));
