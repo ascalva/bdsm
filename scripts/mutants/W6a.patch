@@ -1,0 +1,11 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -793,7 +793,7 @@
+   /// overview's handshake). A dead pool returns at once: the thread that left a job announced does not
+   /// exist in the child.
+   void quiesce() noexcept override {
+-    if (forked_since(born_)) return;
++    // W6a: a dead pool waits in quiesce() for workers that do not exist in the child
+     floor_.store(slots_.generation(), std::memory_order_seq_cst);
+     const int running = workers_.load(std::memory_order_relaxed);
+     for (int w = 1; w <= running; ++w) {
