@@ -30,7 +30,7 @@
 // pthread_atfork, increments the epoch in every child, before fork() returns there; so in a child
 // every pool made before the fork reads forked_since(its epoch) true, and is dead. A dead pool runs
 // every job at P = 1 on the caller, never wakes anyone, returns from quiesce() at once, and neither
-// joins nor touches its threads (the block pool's rules, the P6 plan's P6.1). A pool made in the
+// joins nor touches its threads (block_pool.hpp's BlockPool; the P6 plan's P6.1). A pool made in the
 // child reads the child's epoch and lives. The parent's epoch never changes, so its pools are
 // unaffected.
 //
@@ -59,7 +59,7 @@
 // pmcore's extension does) has its own set, and images that share symbols share one. Either way
 // the handler increments the epoch its own image's pools read.
 //
-// Not here: what a dead pool does (the block pool); pmcore's fork-aware locks (the P6 plan's P6.6).
+// Not here: what a dead pool does (block_pool.hpp); pmcore's fork-aware locks (the P6 plan's P6.6).
 
 #include <atomic>
 #include <cstdint>

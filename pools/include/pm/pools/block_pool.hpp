@@ -115,9 +115,10 @@
 // after which macOS's fail-safe demotes a real-time thread, ADR-0003 3.7). Then it rests: it parks on
 // the open block's word, sits that block out, and the next begin_block wakes it. A park counts as
 // blocking only if it lasted rest_min (100 us): one that returned at once, on a word that had already
-// moved, did not block, and a rest that did not block is tried again at the next block's end. So no
-// worker runs for a second without blocking, and back-to-back blocks lose one block per worker per
-// rest_after.
+// moved, did not block, and a rest that did not block is tried again at the next block's end. Time
+// inside a job function counts as not blocking too: a worker that spent rest_after in long jobs (or
+// held in one, as tests hold workers) rests at its next block. So no worker runs for a second without
+// blocking, and back-to-back blocks lose one block per worker per rest_after.
 //
 // The offline pool: an early park, and the rejoin bit (5.2's P6 note, item (j)). A pool whose policy
 // is not real time (Wait::kRealtime false: OfflinePool) has no deadline and may sleep inside a block.
