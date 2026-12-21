@@ -656,12 +656,13 @@ TEST_CASE(
 //   longer than its 2 ms spin cap, so its workers park early and run() wakes them through the rejoin bit
 //   (both counted: the configuration fails if either is 0);
 // - rests: with the default timing the workers rarely rest here (every seventh block's twin check and
-//   the blocks of one leave them parked 100 us or more well within every 100 ms: 0 rests in 20,000 jobs
-//   per configuration, 2026-12-20), so one configuration of each pool forces them: a park counts as
-//   blocking only if it lasted 1 ms, a worker that has not blocked for 1 ms rests, and every block lasts
-//   2 ms at least (the caller's own work), so a worker that joins one block rests at the next unless it
-//   blocked between them. Without the 2 ms the rests depended on the load: at a 1-minute load of 22
-//   every park between blocks lasted 1 ms and the spin pool's configuration saw none (2026-12-20).
+//   the blocks of one leave them parked 100 us or more, longer than rest_min, well within every 100 ms:
+//   0 rests in 20,000 jobs per configuration, 2026-12-20), so one configuration of each pool forces them:
+//   a park counts as blocking only if it lasted 1 ms, a worker that has not blocked for 1 ms rests, and
+//   every block lasts 2 ms at least (the caller's own work), so a worker that joins one block rests at
+//   the next unless it blocked between them. Without the 2 ms the rests depended on the load: at a
+//   1-minute load of 22 every park between blocks lasted 1 ms and the spin pool's configuration saw none
+//   (2026-12-20).
 // Under ThreadSanitizer the spin pool's spin cap is 1 s (spin_timing()).
 TEST_CASE(
     "block pool: SynthJob's serial twin's bits through BlockPool<SpinWait> at every P up to the cores and "
@@ -1029,7 +1030,7 @@ template <class Pool>
 void check_rest_back_to_back(const char* what, int p, double seconds) {
   INFO(what << " at P = " << p);
   auto rec = std::make_unique<Recorder>();
-  Pool pool(p);  // rest_after 100 ms, rest_min 100 us
+  Pool pool(p);  // rest_after 100 ms, rest_min 10 us
   pool.set_observer(rec.get());
   REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
   const Shape shape{3, true, true, p};
@@ -1173,6 +1174,120 @@ void check_rest_idle(const char* what, int p, int blocks) {
   }
 }
 
+/// A job that does nothing: the short blocks' job (check_rest_short), so that a block lasts the caller's
+/// own work and still publishes one job for its workers to take.
+void nop_job(const pm::rt::JobCall& /*call*/) noexcept PM_NONBLOCKING {}
+
+/// check_rest_short's bounds, as shares of the workers' blocks (each block's workers admitted, summed
+/// over the run). Margins, not measurements. Measured on 2026-12-21 (2 s per pool at P = 4, the 1-minute
+/// load 5-6): with the rule as documented 0.017-0.018% of the workers' blocks sat out to rest, no rest
+/// retried, and context switches in 0.15-0.29% of them; with the 100 us rest_min the P6.1 check found
+/// wrong, 43-45% of each (every retried rest a sleep the kernel counted).
+constexpr double kShortRestedShare = 0.01;  ///< the workers' blocks sat out to rest: at most 1%
+constexpr double kShortRetryShare = 0.01;   ///< the rests that did not block (retried): at most 1%
+constexpr double kShortSwitchShare = 0.10;  ///< the process's context switches: at most 10%
+
+/// The rest rule in `seconds` of back-to-back blocks of `block_s` each, shorter than 100 us, on a pool of
+/// `p` with the default timing: each block one job that does nothing and the caller's own work until
+/// block_s has passed, the next begin_block right after end_block. With 100 us as rest_min, a rest that
+/// sat out the rest of such a block slept in the kernel, yet was counted as not blocking and retried, so
+/// each worker sat out every other block and begin_block woke a sleeping worker in nearly every block (the
+/// P6.1 check's finding). Checks: per worker, rests that blocked, at least one (the mutant W4: none) and
+/// at most one per rest_after (a rest that blocked restarts the rule's clock); the workers' blocks sat out
+/// to rest and the rests retried, each at most kShortRestedShare and kShortRetryShare of the workers'
+/// blocks; the process's context switches over the run (process_switches: a worker's sleep and wake are
+/// one) at most kShortSwitchShare of them, so most blocks wake no sleeping worker, and at least the rests
+/// that blocked, each a sleep the kernel saw. Reported: the shares joined, absent and rested, the blocks
+/// with a rest, begin_block's median time, and the counts.
+template <class Pool>
+void check_rest_short(const char* what, int p, double seconds, double block_s) {
+  INFO(what << " at P = " << p << ", blocks of " << 1e6 * block_s << " us back to back");
+  Pool pool(p);  // the default timing: the rule's rest_after and rest_min as documented
+  REQUIRE(pool.start(WorkerSetup{}, p - 1) == Status::ok);
+  pmtest::Watchdog wd = guard(what, pool);
+  // begin_block's time on the caller, in a histogram of 50 ns bins up to 20 us (the last bin holds the
+  // rest), so the loop allocates nothing and asserts nothing per block.
+  constexpr std::size_t kBins = 400;
+  std::array<std::uint32_t, kBins> begin_ns{};
+  std::uint64_t blocks = 0;
+  std::uint64_t refused = 0;
+  std::uint64_t admitted = 0;
+  std::uint64_t joined = 0;
+  std::uint64_t rested = 0;
+  std::uint64_t absent = 0;
+  std::uint64_t with_rest = 0;
+  std::uint64_t notified = 0;
+  const long switches0 = pmtest::block_pool::process_switches();
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto block =
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(block_s));
+  while (std::chrono::steady_clock::now() - t0 < std::chrono::duration<double>(seconds)) {
+    const auto b0 = std::chrono::steady_clock::now();
+    if (pool.begin_block(blocks, p) != Status::ok) ++refused;
+    const auto b1 = std::chrono::steady_clock::now();
+    if (pool.run(pm::rt::Job{&nop_job, nullptr}, p) != Status::ok) ++refused;
+    while (std::chrono::steady_clock::now() - b0 < block) pm::rt::cpu_relax();
+    pool.end_block();
+    const BlockStats& s = pool.last_block();
+    admitted += static_cast<std::uint64_t>(s.admitted);
+    joined += static_cast<std::uint64_t>(s.joined);
+    rested += static_cast<std::uint64_t>(s.rested);
+    absent += static_cast<std::uint64_t>(s.absent);
+    with_rest += s.rested > 0 ? 1U : 0U;
+    notified += s.wakes > 0 ? 1U : 0U;
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(b1 - b0).count();
+    ++begin_ns[std::min(static_cast<std::size_t>(ns / 50), kBins - 1)];
+    ++blocks;
+    wd.tick();
+  }
+  const long switches1 = pmtest::block_pool::process_switches();
+  pool.stop();
+  std::uint64_t rests = 0;
+  std::uint64_t retries = 0;
+  for (int w = 1; w < p; ++w) {
+    const WorkerCounts c = pool.worker_counts(w);
+    INFO("worker " << w << ": joins " << c.joins << ", rests " << c.rests << ", retries " << c.rest_retries);
+    CHECK(c.rests >= 1);  // W4: none
+    CHECK(static_cast<double>(c.rests) <= seconds / pm::pools::kRestAfterS + 2.0);
+    rests += c.rests;
+    retries += c.rest_retries;
+  }
+  double median_us = 0.0;
+  for (std::uint64_t k = 0, seen = 0; k < kBins; ++k) {
+    seen += begin_ns[k];
+    if (2 * seen >= blocks) {
+      median_us = 0.05 * (static_cast<double>(k) + 0.5);
+      break;
+    }
+  }
+  const auto share = [admitted](std::uint64_t n) {
+    return admitted == 0 ? 0.0 : static_cast<double>(n) / static_cast<double>(admitted);
+  };
+  const long switches = switches0 >= 0 && switches1 >= 0 ? switches1 - switches0 : -1;
+  INFO(blocks << " blocks, " << admitted << " workers' blocks: joined " << 100.0 * share(joined)
+              << "%, rested " << 100.0 * share(rested) << "%, absent " << 100.0 * share(absent) << "%; "
+              << rests << " rests that blocked, " << retries << " retried; " << switches
+              << " context switches ("
+              << 100.0 * share(switches > 0 ? static_cast<std::uint64_t>(switches) : 0U)
+              << "%); begin_block's median " << median_us << " us");
+  CHECK(refused == 0);
+  CHECK(blocks >= 1000);  // coverage: blocks back to back, at about block_s each
+  CHECK(share(rested) <= kShortRestedShare);
+  CHECK(share(retries) <= kShortRetryShare);
+  if (switches >= 0) {
+    CHECK(share(static_cast<std::uint64_t>(switches)) <= kShortSwitchShare);
+    CHECK(static_cast<std::uint64_t>(switches) >= rests);
+  }
+  WARN(what << " at P = " << p << ", " << 1e6 * block_s << " us blocks back to back for " << seconds << " s: "
+            << blocks << " blocks; the workers' blocks joined " << 100.0 * share(joined) << "%, rested "
+            << 100.0 * share(rested) << "%, absent " << 100.0 * share(absent) << "%; blocks with a rest "
+            << (blocks == 0 ? 0.0 : 100.0 * static_cast<double>(with_rest) / static_cast<double>(blocks))
+            << "%; rests that blocked " << rests << ", retried " << retries << "; context switches "
+            << switches << "; notify_all in "
+            << (blocks == 0 ? 0.0 : 100.0 * static_cast<double>(notified) / static_cast<double>(blocks))
+            << "% of blocks; begin_block's median " << median_us << " us");
+}
+
 }  // namespace
 
 // Claim: no worker runs rest_after (100 ms) of processor time without blocking in back-to-back blocks
@@ -1200,6 +1315,23 @@ TEST_CASE(
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   check_rest_idle<SpinPool>("idle blocks, BlockPool<SpinWait>", p, 150);
   check_rest_idle<OfflinePool>("idle blocks, OfflinePool", p, 150);
+}
+
+// Claim: in back-to-back blocks shorter than 100 us each worker still sits out about one block per
+// rest_after, each rest blocking, and few blocks wake a sleeping worker, on both pools (the P6.1 check's
+// finding: with 100 us as rest_min every rest in such blocks was counted as not blocking, though it
+// slept, and every other block was sat out). Method: check_rest_short, 20 us blocks (shorter than that
+// old rest_min, longer than the 4 us libc++ polls before its wait sleeps) for PM_P6_SHORT_MS (2,000) ms
+// per pool at P = min(4, the spin range).
+TEST_CASE(
+    "block pool: the rest rule, back to back in blocks shorter than 100 us: one rest per worker per "
+    "rest_after, each blocking, on both pools",
+    "[pool][block_pool][rest][tsan]") {
+  const int p = std::min(4, max_spin_p());
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  const double seconds = static_cast<double>(env_int("PM_P6_SHORT_MS", 2000)) / 1000.0;
+  check_rest_short<SpinPool>("short blocks, BlockPool<SpinWait>", p, seconds, 20e-6);
+  check_rest_short<OfflinePool>("short blocks, OfflinePool", p, seconds, 20e-6);
 }
 
 // ===========================================================================================================

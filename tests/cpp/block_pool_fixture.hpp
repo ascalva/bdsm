@@ -7,8 +7,9 @@
 //            sets T5's allocation watch on each worker, and measures, per worker, the processor time run
 //            between parks that blocked (the rest rule); ParkWait's hooks with a straggler
 //            (StragglerHooks); raw job functions (arrivals with a deadline, a hold inside fn, misuse from
-//            inside a job); a child process with a bound (in_child); the pools' state for the watchdog;
-//            the lifecycle fuzz and the start-stop cycles.
+//            inside a job); a child process with a bound (in_child); the process's context switches
+//            (process_switches); the pools' state for the watchdog; the lifecycle fuzz and the
+//            start-stop cycles.
 // INVARIANT: the seams add no ordering the pool relies on: every hold, count and record is a relaxed
 //            atomic, written by one thread (a worker for its own row, the caller for the wakes) or by the
 //            test, so ThreadSanitizer sees only the pool's own edges; every wait the tests make is bounded
@@ -54,7 +55,7 @@
 // The rest rule's measurement. A worker must not run for rest_after (100 ms) without blocking (ADR-0003
 // 5.2's P6 note, item (i)). Between its events (a region opening, a park noted) each worker reads its own
 // processor time (clock_gettime, CLOCK_THREAD_CPUTIME_ID) and the wall clock: a noted park that lasted
-// rest_min (100 us) until the worker's next event blocked, by the pool's own definition. The longest
+// rest_min (10 us) until the worker's next event blocked, by the pool's own definition. The longest
 // stretch of processor time between two parks that blocked is the measure; processor time, not wall
 // time, so that a worker the system preempted (on a loaded machine, or a CI virtual machine whose vCPU is
 // descheduled) is not taken for one that ran. On Linux the worker also reads its voluntary context
@@ -91,6 +92,8 @@
 
 #if defined(__linux__)
 #include <sys/resource.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
 #endif
 
 #include <catch2/catch_test_macros.hpp>
@@ -181,6 +184,29 @@ inline long thread_voluntary_switches() noexcept {
   return u.ru_nvcsw;
 }
 #endif
+
+/// The process's context switches so far, every thread's: on Linux its voluntary ones (getrusage,
+/// RUSAGE_SELF: each sleep, a wait that slept in the futex among them), on macOS all of them (the task's
+/// TASK_EVENTS_INFO count, which takes in preemptions too: getrusage's voluntary count reads 0 there);
+/// -1 if the system refuses or has neither. A sleep and its wake count once. A system call: the test's
+/// thread reads it around a run, never inside one.
+inline long process_switches() noexcept {
+#if defined(__linux__)
+  rusage u{};
+  if (getrusage(RUSAGE_SELF, &u) != 0) return -1;
+  return u.ru_nvcsw;
+#elif defined(__APPLE__)
+  task_events_info_data_t events{};
+  mach_msg_type_number_t count = TASK_EVENTS_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_EVENTS_INFO, reinterpret_cast<task_info_t>(&events), &count) !=
+      KERN_SUCCESS) {
+    return -1;
+  }
+  return static_cast<long>(events.csw);
+#else
+  return -1;
+#endif
+}
 
 /// Waits until `pred()` holds, polling every 50 us, for at most `seconds`; returns whether it held. Every
 /// wait a test makes for a thread is bounded so (the bound is a margin: a pass never waits it out).
