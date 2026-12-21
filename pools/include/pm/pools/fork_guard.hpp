@@ -75,10 +75,10 @@ namespace pm::pools {
 
 namespace detail {
 
-/// The fork epoch: 0 in a process that has not forked since the guard was installed, one more in
-/// each child. Incremented only by on_fork_child, in a child; read relaxed (a child's increment
-/// happens on the thread that goes on running there, before fork() returns, so that thread sees it,
-/// and every thread the child makes later is made after it).
+/// The fork epoch: 0 until a fork; each child of a fork made after the guard was installed reads its
+/// parent's plus one, and the parent keeps its own. Incremented only by on_fork_child, in a child;
+/// read relaxed (a child's increment happens on the thread that goes on running there, before fork()
+/// returns, so that thread sees it, and every thread the child makes later is made after it).
 inline std::atomic<std::uint32_t> fork_epoch_word{0};
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
               "the child handler may only make a lock-free atomic operation (async-signal-safe)");
