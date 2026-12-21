@@ -117,7 +117,9 @@ jobs:
       # through the runner's passwordless sudo, for this step alone, and the test inherits it: the caller
       # makes itself SCHED_FIFO at priority 10, the workers start pending at priority 1, are given the
       # caller's class through their handles, and run blocks at P = 2 and 3 (of 4 vCPUs). With
-      # PM_P6_EXPECT_FIFO a refusal fails the step.
+      # PM_P6_EXPECT_FIFO a refusal fails the step. "[class]" adds the cases that need real-time workers on
+      # 4 cores, which no macOS runner has: a worker's class call failing, and the class and the budget
+      # changed from another thread while blocks run.
       - name: SCHED_FIFO smoke (Linux, the real-time limit raised)
         if: runner.os == 'Linux'
         timeout-minutes: 5
@@ -126,7 +128,7 @@ jobs:
         run: |
           sudo prlimit --pid $$ --rtprio=10:10
           echo "ulimit -r: $(ulimit -r)"
-          build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo]"
+          build/${{ matrix.preset }}/tests/cpp/test_realtime_pool "[fifo],[class]"
 
   sanitizers:
     name: sanitizers (${{ matrix.shard }}/2)

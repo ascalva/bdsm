@@ -21,7 +21,8 @@
 // of holds in a test's time. Here each block's statistics are a plain value the test writes, so a rule's
 // every edge is reached in microseconds: the threshold's two sides (by one microsecond), the hold's last
 // block, the doubling at the 64th block after a restore and past it, the ceiling of the doubling, the
-// reset after 4,096 clean blocks, and the blocks that must not count. The values are participation.hpp's
+// reset after 4,096 clean blocks, the way back from a cap of 1, where no block gives evidence, and the
+// blocks that must not count. The values are participation.hpp's
 // defaults, the P6 plan's provisional ones (its question 11(b)).
 
 #include <atomic>
@@ -298,6 +299,68 @@ TEST_CASE("adaptive cap: the window, the step down and up, the doubling to its c
   CHECK(low.cap(4) == 1);
   CHECK(low.cap(8) == 2);
   CHECK(AdaptiveCap{}.cap(3) == 3);
+}
+
+// Claim: a cap lowered to 1 comes back: there every block is a block of one, which gives no evidence, and
+// the wait counts those too, so the step up is tried after 256 blocks (a wait that counted evidence alone
+// would never end). The probe falling again within 64 evidence blocks doubles the wait; blocks of one do
+// not count as evidence for that, nor toward the reset. Blocks that are neither (none admitted at P > 1)
+// do not count toward the wait. Method: a loop as a front end runs it, a ceiling of 2, each block's
+// participants the cap just given: every block at 2 bad, then clean.
+TEST_CASE("adaptive cap: at a cap of one the wait still ends, and the step up is the probe",
+          "[participation][adaptive]") {
+  constexpr int kCeiling = 2;
+  AdaptiveCap a;
+  bool bad_now = true;
+  auto step = [&] {
+    if (a.cap(kCeiling) == 1) return a.after_block(single_block(), kPeriodS);
+    BlockStats s = clean_block();
+    s.participants = 2;
+    s.wanted = s.admitted = 1;
+    s.joined = bad_now ? 0 : 1;
+    s.absent = bad_now ? 1 : 0;
+    s.last_join_s = bad_now ? -1.0 : 10e-6;
+    return a.after_block(s, kPeriodS);
+  };
+  // Counts the blocks until the cap moves, at most `limit`.
+  auto until_moved = [&](int limit, int want) {
+    for (int b = 1; b <= limit; ++b) {
+      const int moved = step();
+      if (moved != 0) {
+        CHECK(moved == want);
+        return b;
+      }
+    }
+    return 0;
+  };
+  CHECK(until_moved(100, -1) == 8);
+  CHECK(a.cap(kCeiling) == 1);
+  CHECK(until_moved(100000, 1) == 256);  // blocks of one alone
+  CHECK(a.cap(kCeiling) == 2);
+  // Still bad: the probe falls again after 8 blocks, and the wait doubles each time.
+  for (std::uint32_t want = 512; want <= 4096; want *= 2) {
+    CHECK(until_moved(100, -1) == 8);
+    CHECK(a.retry() == want);
+    CHECK(until_moved(100000, 1) == static_cast<int>(want));
+  }
+  // Clean from here: no fall; the reset counts evidence blocks only, not blocks of one among them.
+  bad_now = false;
+  for (int b = 0; b < 4095; ++b) {
+    REQUIRE(step() == 0);
+    if (b % 4 == 0) REQUIRE(a.after_block(single_block(), kPeriodS) == 0);
+  }
+  CHECK(a.retry() == 4096);
+  REQUIRE(step() == 0);
+  CHECK(a.retry() == 256);
+  CHECK(a.down() == 0);
+  // Lowered, with the pool admitting nobody at P > 1 (a pending class, no budget): no evidence and no
+  // block of one, so the wait stands still.
+  bad_now = true;
+  CHECK(until_moved(100, -1) == 8);
+  BlockStats none = clean_block();
+  none.admitted = none.joined = 0;
+  for (int b = 0; b < 1000; ++b) REQUIRE(a.after_block(none, kPeriodS) == 0);
+  CHECK(a.down() == 1);
 }
 
 // Claim: a narrower window counts only its own blocks (the rules' window clamped into 1 .. 64). Method: a
