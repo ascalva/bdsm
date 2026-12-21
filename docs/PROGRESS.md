@@ -382,6 +382,22 @@ its build took 12.6 minutes. P3.3's PR passed in 89 minutes only under the 120-m
   still under the limit. A split balanced by measured weights (`ctest --tests-from-file` from a short
   list) would cap that near 45 minutes, but it gains only 1-2 minutes today, so it waits until a
   shard's ctest passes about 60 minutes.
+- **CI's first run** (PR #21, at 997efb6, 2026-12-21), against one runner's 89.5 minutes on PR #19
+  (ctest 85.4, a warm cache):
+
+  | shard | job | build | ctest | its longest test |
+  | --- | --- | --- | --- | --- |
+  | 1 | 65.5 min | 13.3 min (cache 62% hits) | 51.5 min | T4's double fuzz, 41.9 min (3.7 to 45.6) |
+  | 2 | 55.6 min | | 42.4 min | 16.0 min |
+
+  - Shard 2 came in as simulated (41). Shard 1 came in 5.5 minutes over (46): T4 took 41.9 minutes
+    on its vCPU, where the model gave it 34.4 of demand, which fits the check's suspicion that the 4
+    vCPUs are two cores' hyperthreads (or a slower runner). Both shards ended 24 minutes or more
+    under the limit, shard 1 with a cache from before P3.3.
+  - Shard 1 failed one check, not in a bit: T21's library pool case in float drew no straggler hold
+    under ASan (`CHECK(cov.straggles > 0)`), a coverage check flaky under the sanitizers' cut. It is
+    fixed in P3.3's test (its entry's "CI on PR #21"); the split did not cause it, since the case
+    runs alone on its runner either way (RUN_SERIAL).
 
 ### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — merged as a14b247 (PR #20)
 
@@ -1883,6 +1899,24 @@ job's bits matched the twin's and every child's checks passed.
   failures in 700 runs (8, 8 and 12 copies).
 - Checks: dev build, 0 warnings; ctest 693 tests (692 passed, 1 skipped), 141 s; pytest 659 passed, 2
   skipped. No mutant patch moved (the W patches are of `block_pool.hpp`).
+
+**CI on PR #21** (the ASan job split across two runners, after P3.3 merged; 2026-12-21). Shard 1
+failed one check of T21's library pool case, in float under ASan: `CHECK(cov.straggles > 0)`, no
+straggler hold in the case. Every run's bits matched.
+- The cause: under a sanitizer the runs are the TSan cut, and on CI's 4 vCPUs the case's one elastic
+  run is at P = 4 (its first elastic draw, at the cores; the others run ParkWait above them), a scene
+  of 20-odd jobs. Its three workers make about 26 first claims there, and at all_controls' 3% per
+  worker and job none straggles about one time in two (0.97^26). Locally the same run is at P = 7,
+  with more chances, so it had not failed here. The single runner's run on PR #19 passed by chance.
+- Reproduced here under ASan with `cores()` capped at 4 (a temporary edit of `test_pool.hpp`, not
+  committed): 1, 1 and 0 holds in three float runs, the third failing the check; double 10.
+- The fix (`test_t21.cpp`, `pool_candidate`): under a sanitizer the elastic run's workers straggle
+  at half their jobs (`CandidateSpec::straggle` 0.5), the other half under the other controls. The
+  same capped runs: 13, 11 and 17 holds in float (none only if all 26 draws miss, 2^-26), 186 in
+  double; workers still ran about 36,500 units in the float case, as before. Builds without a
+  sanitizer keep all_controls' 3% at the quick length, where their elastic runs are long.
+- Checks: dev build, 0 warnings; ctest 693 tests (692 passed, 1 skipped), 145 s; pytest 659 passed, 2
+  skipped.
 
 **Open questions and what to watch:**
 - *Signs of zero from std::fmin and std::fmax elsewhere* (CI's first run, above). The contact
