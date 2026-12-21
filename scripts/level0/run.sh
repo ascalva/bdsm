@@ -25,7 +25,10 @@
 #      (tests/cpp/t21) for both, so it is compiled unchanged against both trees: every scene of the
 #      library stepped serially in double and in float, IEEE and flush-to-zero, audited on odd
 #      samples, every value the public accessors show hashed after every sample (digests.py
-#      scenes); where the trees differ, digests.py localize names the first value that differs;
+#      scenes), and the doubles an assembly hands process()'s observer (its outputs before their
+#      cast) as a digest of their own, where the tree's process() takes one (P3.3 on): compared
+#      where both trees' records carry it, listed where one does; where the trees differ,
+#      digests.py localize names the first value that differs;
 #   3. pmcore built without the hook (uv sync, each tree its own environment) and every reference
 #      scene rendered in double and in float, the MIDI scenes with tests/python/data's T19 files:
 #      digests.py render records the SHA-256 of each output and telemetry array;

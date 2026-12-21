@@ -556,6 +556,93 @@ def test_localize_names_the_first_value_two_traces_differ_in(tmp_path: Path) -> 
     assert "3 more differing records not traced (--limit)" in r.stdout
 
 
+# The doubles an assembly hands process()'s observer (its outputs before their cast to float, P3.3
+# on: T21's Parts::observed) are a digest of their own, "observed=<values>:<nan1>:<raw>:<zero>",
+# printed only on a tree whose process() takes an observer: a base from before P3.3 has none to
+# show. compare holds the field when both records carry it (classified as the digest is), lists a
+# record that alone carries it, and fails one whose working tree lost it. Round 1 of P3.3 found
+# that without it Leg B saw those doubles only through their float casts: its mutant D5 (BridgeKey's
+# mic channels as g p + g y, not g (p + y)) changed 3,729 doubles and 0 floats, and passed.
+
+OBSERVED = " observed=14:{n}:{r}:{z}"
+
+
+def test_a_scene_line_s_observed_doubles_become_a_field_of_their_own(tmp_path: Path) -> None:
+    plain = LINE.format(n="aa", r="bb", z="cc")
+    binary = fake_scene_digest(
+        tmp_path / "sd", {"key": plain + OBSERVED.format(n="a1", r="b1", z="c1"), "cluster": plain}
+    )
+    r, out = run_scenes(tmp_path, binary)
+    assert r.returncode == 0, r.stdout + r.stderr
+    records = json.loads(out.read_text())
+    assert records["key quick double ieee"]["observed"] == "14 a1 b1 c1"
+    assert records["key quick double ieee"]["digest"] == "2202340 aa bb cc"
+    assert "observed" not in records["cluster quick double ieee"]
+    broken = fake_scene_digest(tmp_path / "sd2", {"key": plain + " observed=14:a1"})
+    r2, out2 = run_scenes(tmp_path, broken, "broken.json")
+    assert r2.returncode == 1, r2.stdout
+    assert "unreadable" in json.loads(out2.read_text())["key quick double ieee"]["error"]
+
+
+def test_observed_doubles_compare_when_both_records_carry_them(tmp_path: Path) -> None:
+    def rec(obs: str | None) -> dict:
+        r = {"rc": 0, "digest": "2202340 aa bb cc", "samples": "480", "events": "11/11"}
+        return {"k quick double ieee": r if obs is None else {**r, "observed": obs}}
+
+    base = rec("14 a1 b1 c1")
+    assert compare(tmp_path, base, rec("14 a1 b1 c1"), "--nan-bits").returncode == 0
+    value = compare(tmp_path, base, rec("14 a2 b2 c2"))
+    assert value.returncode == 1 and "DIFFERS k quick double ieee" in value.stdout, value.stdout
+    nan = compare(tmp_path, base, rec("14 a1 b2 c1"))
+    assert nan.returncode == 0 and "NaN BITS ONLY k quick double ieee" in nan.stdout, nan.stdout
+    assert compare(tmp_path, base, rec("14 a1 b2 c1"), "--nan-bits").returncode == 1
+    signs = compare(tmp_path, base, rec("14 a2 b2 c1"))
+    assert signs.returncode == 1 and "ZERO SIGNS ONLY k quick double ieee" in signs.stdout
+    assert compare(tmp_path, base, rec("14 a2 b2 c1"), "--zero-signs").returncode == 0
+    # A base from before the observer: the field in B alone is listed, not compared, and passes.
+    older = compare(tmp_path, rec(None), base)
+    assert older.returncode == 0, older.stdout
+    assert "OBSERVED NOT COMPARED k quick double ieee: in b.json only" in older.stdout
+    assert "observed doubles: 0 compared, 1 in b.json only, 0 in a.json only" in older.stdout
+    # A working tree that lost it fails: its doubles would go unseen.
+    lost = compare(tmp_path, base, rec(None))
+    assert lost.returncode == 1, lost.stdout
+    assert "OBSERVED LOST k quick double ieee: in a.json only" in lost.stdout
+    both = compare(tmp_path, base, rec("14 a1 b1 c1"))
+    assert "observed doubles: 1 compared, 0 in b.json only, 0 in a.json only" in both.stdout
+
+
+def test_localize_leaves_out_the_observed_values_one_trace_has_alone(tmp_path: Path) -> None:
+    # A base's trace has no observed values; the working tree's has them after each sample. The
+    # first difference localize names is the first in a value both trees show.
+    a_line = LINE.format(n="aa", r="bb", z="cc")
+    b_line = LINE.format(n="a2", r="b2", z="c2") + OBSERVED.format(n="a1", r="b1", z="c1")
+    obs = ["V 0 observed 0 3ff0000000000000", "V 0 observed 1 0000000000000000"]
+    common = ["V 0 key.hammer.modes 0 3ff0000000000000"]
+    a_trace = [*common, "V 1 key.hammer.modes 0 4000000000000000"]
+    b_trace = [*common, *obs, "V 1 key.hammer.modes 0 4000000000000001", "V 1 observed 0 0"]
+    a_bin = fake_scene_digest(tmp_path / "a", {"k": a_line}, a_trace)
+    b_bin = fake_scene_digest(tmp_path / "b", {"k": b_line}, b_trace)
+    _, a_json = run_scenes(tmp_path, a_bin, "a.json")
+    _, b_json = run_scenes(tmp_path, b_bin, "b.json")
+    cmd = [sys.executable, str(SCRIPT), "localize", str(a_json), str(b_json)]
+    cmd += ["--a-binary", str(a_bin), "--b-binary", str(b_bin), "--limit", "1"]
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "a.json: sample 1, key.hammer.modes[0] = 4000000000000000" in r.stdout, r.stdout
+    assert "b.json: sample 1, key.hammer.modes[0] = 4000000000000001" in r.stdout, r.stdout
+    # Both carrying them, an observed value is a value like any other.
+    c_line = LINE.format(n="aa", r="bb", z="cc") + OBSERVED.format(n="a3", r="b3", z="c3")
+    c_trace = [*common, "V 0 observed 0 3ff0000000000001", "V 0 observed 1 0000000000000000"]
+    c_bin = fake_scene_digest(tmp_path / "c", {"k": c_line}, [*c_trace, *b_trace[3:]])
+    _, c_json = run_scenes(tmp_path, c_bin, "c.json")
+    cmd = [sys.executable, str(SCRIPT), "localize", str(b_json), str(c_json)]
+    cmd += ["--a-binary", str(b_bin), "--b-binary", str(c_bin), "--limit", "1"]
+    r2 = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert "b.json: sample 0, observed[0] = 3ff0000000000000" in r2.stdout, r2.stdout
+    assert "c.json: sample 0, observed[0] = 3ff0000000000001" in r2.stdout, r2.stdout
+
+
 needs_cmake = pytest.mark.skipif(shutil.which("cmake") is None, reason="no cmake")
 
 

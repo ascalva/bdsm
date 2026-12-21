@@ -333,8 +333,9 @@ target_link_libraries(test_kernel_digest PRIVATE Threads::Threads)
 catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
 # Leg B's scene digest (scripts/level0/scene_digest.cpp), built here against this tree so that every
 # build compiles it, and its self-test: the hashing (a one-ulp change, a zero's sign, a NaN's payload,
-# flush-to-zero) and T21's scene library (t21/: every scene builds at every length, applies its TSan
-# cut's events, and gives one digest twice). scripts/level0/run.sh builds it against a base tree.
+# flush-to-zero), the observed doubles (an assembly's outputs in double, a digest of their own) and
+# T21's scene library (t21/: every scene builds at every length, applies its TSan cut's events, and
+# gives one digest twice). scripts/level0/run.sh builds it against a base tree.
 add_executable(scene_digest ${PROJECT_SOURCE_DIR}/scripts/level0/scene_digest.cpp)
 target_include_directories(scene_digest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(scene_digest PRIVATE pm::core pm_warnings)
