@@ -16,9 +16,9 @@
 #   scripts/mutants/run.sh [-o FILE] [-w SECONDS]
 #     -o FILE     also write the table (Markdown) to FILE
 #     -w SECONDS  the watchdog's timeout in the mutants' runs (PM_P3_WATCHDOG_S; default 10), unless a
-#                 row names its own: W5's and W6's, whose catch is a limit of the case's own (the G1
-#                 case's 10 s for a worker's arrival, the fork child's 30 s), which the watchdog must
-#                 not pre-empt
+#                 row names its own: W5's, W6's and W2's under TSan, whose catch is a limit of the case's
+#                 own (the G1 case's 10 s for a worker's arrival, the fork child's 30 s, D6b's 2 s join
+#                 bound, 10 s under TSan), which the watchdog must not pre-empt
 #
 # Build trees: build/dev (the dev preset) and build/tsan (the tsan preset, Homebrew clang as
 # scripts/ci_local.sh tsan configures it: LLVM_PREFIX, default /opt/homebrew/opt/llvm), each configured
@@ -67,7 +67,7 @@ ROWS=(
   "W1|dev|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|begin_block's wake without the sleeper check (D6a)"
   "W1|tsan|[W1]|3 (both workers held before they count themselves, then parked)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
   "W2|dev|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|the sleepers read before the word's store, the hold point between the two (D6b)"
-  "W2|tsan|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)"
+  "W2|tsan|[W2]|2 (the worker held before it counts itself; the caller between its read and its store)|BlockPool<SpinWait> and OfflinePool, with hold points|(the same)|30"
   "W3a|dev|[W3]|3 (worker 1 held at its first claim)|BlockPool<ParkWait<StragglerHooks>>|quiesce() raises no floor"
   "W3b|dev|[W3]|3 (worker 1 held at its first claim)|BlockPool<ParkWait<StragglerHooks>>|take() reads no floor"
   "W4|dev|[W4]|min(4, cores), 3 s back to back|BlockPool<SpinWait> and OfflinePool|no rest: a worker that finds the next block open always joins it"
