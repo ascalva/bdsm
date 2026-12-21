@@ -75,6 +75,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -980,23 +981,25 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
   FuzzCounts n;
   bool open = false;              // the model: a block is open
   int running = 0;                // workers started and not stopped
-  int ready = 0;                  // of them, those a block may admit (class matched, the caller's given)
+  std::uint64_t ready = 0;        // of them, bit w: a block may admit worker w (its class matched, given)
   bool realtime_workers = false;  // the running workers are of the real-time class
   int block_p = 1;                // the open block's participants
   int block_admitted = 0;  // its workers admitted, fixed at begin_block (a stop inside it changes none)
   int ran_ok = 0;          // jobs that ran (every second one nests)
   // The class faults: on a pool built with TestHolds, a random fifth of the workers fail their next
-  // class call (start's or apply_caller_class's); `faults` returns how many of workers 1 .. count.
+  // class call (start's or apply_caller_class's). Returns the workers of 1 .. count whose call will
+  // succeed, as bits.
   auto draw_faults = [&](int count) {
-    int faulted = 0;
-    if constexpr (requires { pool.holds().fault_at; }) {
-      for (int w = 1; w < 4; ++w) {
-        const bool f = realtime && rng() % 5 == 0;
+    std::uint64_t good = 0;
+    for (int w = 1; w < 4; ++w) {
+      bool f = false;
+      if constexpr (requires { pool.holds().fault_at; }) {
+        f = realtime && rng() % 5 == 0;
         pool.holds().fault_at[static_cast<std::size_t>(w)].store(f, std::memory_order_relaxed);
-        if (f && w <= count) ++faulted;
       }
+      if (!f && w <= count) good |= std::uint64_t{1} << static_cast<unsigned>(w);
     }
-    return faulted;
+    return good;
   };
   auto pick_cap = [&rng] {
     static constexpr int kCaps[] = {-3, -1, 0, 1, 1, 2, 2, 3, 4, 4, 5, 9};
@@ -1024,7 +1027,7 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       } else if (want_workers < 0 || want_workers > max - 1 || bad_setup) {
         want = Status::invalid_argument;
       }
-      const int faulted = want == Status::ok ? draw_faults(want_workers) : 0;
+      const std::uint64_t good = want == Status::ok ? draw_faults(want_workers) : 0;
       const Status got = pool.start(setup, want_workers);
       const bool rt = setup.cls == pm::pools::ThreadClass::realtime;
       if (want == Status::ok && rt && got == Status::not_ready) {
@@ -1035,9 +1038,9 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         if (want == Status::ok) {
           running = want_workers;
           realtime_workers = rt;
-          ready = rt ? 0 : running - faulted;  // real time: pending until the caller's class
+          ready = rt ? 0 : good;  // real time: pending until the caller's class
           ++n.starts;
-          REQUIRE(pool.class_matched() == running - faulted);
+          REQUIRE(pool.class_matched() == std::popcount(good));
           REQUIRE(pool.class_pending() == (rt && running > 0));
           REQUIRE_FALSE(pool.class_unmatched());
         } else {
@@ -1045,7 +1048,7 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         }
       }
       REQUIRE(pool.workers() == running);
-      REQUIRE(pool.ready_workers() == ready);
+      REQUIRE(pool.ready_mask() == ready);
     } else if (op < 15) {
       pool.stop();  // inside a block too: the block's later jobs run with every worker absent
       running = 0;
@@ -1064,7 +1067,8 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       if (want == Status::ok) {
         open = true;
         block_p = p;
-        block_admitted = p > 1 ? std::min(p - 1, ready) : 0;
+        // The ready workers the cap has a share for: 1 .. p - 1.
+        block_admitted = std::popcount(ready & ((std::uint64_t{1} << static_cast<unsigned>(p)) - 1));
         ++n.begins;
       } else {
         ++n.begins_refused;
@@ -1163,26 +1167,25 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       REQUIRE(job.digest() == before);
       ++n.rebinds;
     } else if (op < 97) {
-      // apply_caller_class: a real-time caller's class (the monitor's), its period random; refused with
-      // no worker (not_ready) or with workers that are not real time (invalid_argument); else each
-      // worker whose call succeeded is ready, and if none did, the workers are stopped (class_unmatched).
+      // apply_caller_class, inside a block too: a real-time caller's class (the monitor's), its period
+      // random; refused with no worker (not_ready) or with workers that are not real time
+      // (invalid_argument); else each worker whose call succeeded is ready from the next block, and if
+      // none did, not_ready with class_unmatched: none is ready, and the workers sleep on.
       const double period_s = static_cast<double>(1 + rng() % 4096) / 48000.0;
       const pm::pools::CallerClass caller = realtime_caller(period_s, 1 + static_cast<int>(rng() % 3));
       Status want = running == 0        ? Status::not_ready
                     : !realtime_workers ? Status::invalid_argument
                                         : Status::ok;
-      const int faulted = want == Status::ok ? draw_faults(running) : 0;
+      const std::uint64_t good = want == Status::ok ? draw_faults(running) : 0;
       const Status got = pool.apply_caller_class(caller);
-      if (want == Status::ok && faulted == running) want = Status::not_ready;  // every call failed
+      const bool given = want == Status::ok;
+      if (given && good == 0) want = Status::not_ready;  // every call failed
       REQUIRE(got == want);
-      if (want == Status::ok) {
-        ready = running - faulted;
+      if (given) {
+        ready = good;
         REQUIRE_FALSE(pool.class_pending());
+        REQUIRE(pool.class_unmatched() == (good == 0));
         ++n.applied;
-      } else if (running > 0 && realtime_workers) {
-        REQUIRE(pool.class_unmatched());  // stopped: the class could not be matched at all
-        running = 0;
-        ready = 0;
       }
     } else {
       const int c = static_cast<int>(rng() % 3);
@@ -1192,7 +1195,7 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       ++n.strikes;
     }
     REQUIRE(pool.workers() == running);
-    REQUIRE(pool.ready_workers() == ready);
+    REQUIRE(pool.ready_mask() == ready);
   }
   if (open) pool.end_block();
   pool.stop();

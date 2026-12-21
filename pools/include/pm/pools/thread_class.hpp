@@ -1,9 +1,8 @@
 #pragma once
-// -- Pools / Thread classes: a worker's scheduling class, set at its start and read back on it
-// --------------- OBJECT:    ThreadClass and WorkerSetup (a worker's class, its pending period and its
-// stack); create_thread,
-//            which creates a joinable thread in its class, and join_thread; the class read back on a thread
-//            itself (read_own_class, own_class_is); touch_own_stack, a worker's first act;
+// -- Pools / Thread classes: a worker's scheduling class, set at its start and read back on it --------------
+// OBJECT:    ThreadClass and WorkerSetup (a worker's class, its pending period and its stack);
+//            create_thread, which creates a joinable thread in its class, and join_thread; the class read
+//            back on a thread itself (read_own_class, own_class_is); touch_own_stack, a worker's first act;
 //            ScopedInteractiveQos, which raises the calling thread's own QoS for a scope and restores it;
 //            and the real-time half: TimeConstraint (macOS's THREAD_TIME_CONSTRAINT_POLICY values, in Mach
 //            ticks) with its clamp (clamp_time_constraint) and the pending declaration a worker starts with
@@ -558,8 +557,8 @@ namespace thread_class_detail {
 /// Linux: gives thread `t` (a pool's worker) `policy` (SCHED_FIFO or SCHED_RR) at `priority`, through
 /// its handle, from the calling thread (pthread_setschedparam takes any thread's handle): ok, or the
 /// refusal as status_from_pthread maps it (EPERM without privilege: not_ready; a priority outside the
-/// policy's range: invalid_argument). Any other policy, and every other platform: invalid_argument and
-/// not_ready. Off the audio thread.
+/// policy's range: invalid_argument). Any other policy is invalid_argument, and on every other platform
+/// the call is not_ready. Off the audio thread.
 [[nodiscard]] inline Status set_fifo([[maybe_unused]] ThreadHandle t, [[maybe_unused]] int policy,
                                      [[maybe_unused]] int priority) noexcept {
 #if defined(__linux__)

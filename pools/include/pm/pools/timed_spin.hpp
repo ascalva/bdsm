@@ -1,14 +1,12 @@
 #pragma once
-// -- Pools / Timed spin: the real-time pool's wait policy, SpinWait's spin with participant 0's waits timed
-// -- OBJECT:    the duration counter (counter_now(): CNTVCT_EL0 on arm64, the TSC on x86-64 Linux) and what
-// it
+// -- Pools / Timed spin: the real-time pool's wait policy, SpinWait with participant 0's waits timed --------
+// OBJECT:    the duration counter (counter_now(): CNTVCT_EL0 on arm64, the TSC on x86-64 Linux) and what it
 //            is on this machine (CounterInfo, read once per process off the audio thread), with the spin
 //            count that replaces it where no counter is usable (spin_rate()); the wait sites a timed spin
-//            tells apart (WaitSite, wait_site()); WaitClock, one participant's record of its units and,
-//            for participant 0, its waits; and BasicTimedSpin / TimedSpin, the real-time pool's wait
-//            policy: SpinWait's spin, which reads the counter only in a wait that has outlasted kLazyChecks
-//            checks, and then times participant 0's waits on units another participant has claimed, by
-//            site.
+//            tells apart (WaitSite, wait_site()); WaitClock, one participant's record of its units and, for
+//            participant 0, its waits; and BasicTimedSpin / TimedSpin, the real-time pool's wait policy:
+//            SpinWait's spin, which reads the counter only in a wait that has outlasted kLazyChecks checks,
+//            and then times participant 0's waits on units another participant has claimed, by site.
 // INVARIANT: a timed spin waits exactly as SpinWait does (it returns once done() holds, a cpu_relax
 //            between checks), so a job's bits under it are SpinWait's: it adds no escape, no system call,
 //            no allocation, and no acquire or release on any protocol word (its own state is per
@@ -300,6 +298,15 @@ enum class WaitSite : std::uint8_t {
   return WaitSite::none;
 }
 
+/// The ticks from one read of the counter to a later one on the same thread; 0 if the later one reads
+/// lower. A thread that moves between two reads to a core whose counter runs a few ticks behind (a
+/// virtual machine's TSC) would otherwise give a difference that wraps to centuries: a stall that never
+/// was, or a spin cap passed at once.
+[[nodiscard]] constexpr std::uint64_t ticks_between(std::uint64_t from,
+                                                    std::uint64_t to) noexcept PM_NONBLOCKING {
+  return to > from ? to - from : 0;
+}
+
 // ===========================================================================================================
 // WaitClock: one participant's record of its units and waits
 // ===========================================================================================================
@@ -403,7 +410,7 @@ class BasicTimedSpin {
     }
     const std::uint64_t t0 = Counter::now();
     while (!done()) rt::cpu_relax();
-    record(site, Counter::now() - t0, t0);
+    record(site, ticks_between(t0, Counter::now()), t0);
   }
 
   /// Nothing: a spinning waiter sees the store itself (SpinWait's).
@@ -436,7 +443,7 @@ class BasicTimedSpin {
     // The job scope: the wait less participant 0's busy time in the job so far (the time since the job's
     // start less its timed sample-scope waits). The fallback has no start: no excess is kept there.
     if (clock_->spin_clock) return;
-    const std::uint64_t since = t0 - job_start_;
+    const std::uint64_t since = ticks_between(job_start_, t0);
     const std::uint64_t busy = since > sample_waited_ ? since - sample_waited_ : 0;
     raise_to(clock_->job_excess, ticks > busy ? ticks - busy : 0);
   }
