@@ -1,7 +1,6 @@
 #pragma once
-// -- Tests / block pool fixture: the seams and shared checks test_block_pool.cpp drives both pools with
-// ------ OBJECT:    what test_block_pool.cpp needs beyond the job fixture (job_fixture.hpp, job_check.hpp):
-// hold
+// -- Tests / Block pool fixture: the seams and shared checks of test_block_pool.cpp -------------------------
+// OBJECT:    what test_block_pool.cpp needs beyond the job fixture (job_fixture.hpp, job_check.hpp): hold
 //            points for the pool's Holds parameter (TestHolds) and for a worker's region (HoldPoint); an
 //            observer (Recorder) that counts each worker's parks and regions and the caller's wakes per
 //            block id, checks the block's facts every worker read, can hold a worker as its region opens,
@@ -329,8 +328,7 @@ class Recorder final : public pm::pools::PoolObserver {
       : watch_(options.watch_allocations),
         rest_min_ns_(static_cast<std::int64_t>(options.rest_min_s * 1e9)) {}
 
-  // -- Set up by the test (before start, or between blocks)
-  // ---------------------------------------------------
+  // -- Set up by the test (before start, or between blocks) -------------------------------------------------
 
   /// The facts every worker must read, by block id (null: none checked). Before start().
   void expect(const ExpectedFacts* facts, std::size_t count) noexcept {
@@ -344,8 +342,7 @@ class Recorder final : public pm::pools::PoolObserver {
   /// The window closes: each worker closes its open stretch at its next event.
   void end_window() noexcept { window_.store(2, std::memory_order_relaxed); }
 
-  // -- Results (relaxed reads: exact once the workers are stopped, snapshots before)
-  // -------------------------
+  // -- Results (relaxed reads: exact once the workers are stopped, snapshots before) ------------------------
 
   /// Worker w attached (its start ran the observer's attach).
   [[nodiscard]] bool attached(int w) const noexcept {
@@ -394,8 +391,7 @@ class Recorder final : public pm::pools::PoolObserver {
   /// Worker w's rest-rule measurement.
   [[nodiscard]] const RestTrack& rest(int w) const noexcept { return rest_[slot(w)]; }
 
-  // -- What the pool calls (block_pool.hpp's PoolObserver)
-  // ---------------------------------------------------
+  // -- What the pool calls (block_pool.hpp's PoolObserver) --------------------------------------------------
 
   /// On worker w, at its start: attached; with watch_allocations, T5's watch on for the rest of the
   /// thread's life (every operator new it makes from here is counted: rt_probe.hpp's g_allocs).
