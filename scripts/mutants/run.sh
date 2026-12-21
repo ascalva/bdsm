@@ -6,7 +6,9 @@
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
 #   test_executor.cpp; P3.3's, M1-M19: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
-#   twin's bits; the watchdog) and under ThreadSanitizer. A row marked "pass" is a control the mutant must
+#   twin's bits; the watchdog) and under ThreadSanitizer. P3.2's run once more under TimedSpin, the
+#   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
+#   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row marked "pass" is a control the mutant must
 #   pass: P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and M18 and M19, which change code both the
 #   serial step and the job path call, so Leg A passes them and only Leg B (scripts/level0/run.sh with the
 #   patch applied to a copy of the tree) sees them. A T21 run that fails names its first difference (its
@@ -32,8 +34,8 @@
 #
 # Build trees: build/dev (the dev preset) and build/tsan (the tsan preset, Homebrew clang as
 # scripts/ci_local.sh tsan configures it: LLVM_PREFIX, default /opt/homebrew/opt/llvm), each configured
-# here if it is not yet. Logs: build/mutants/<mutant>-<build>.log. Exit 0 if every mutant was caught in
-# every run and every control passed.
+# here if it is not yet. Logs, one per row: build/mutants/<mutant>-<build>-<test spec>.log. Exit 0 if
+# every mutant was caught in every run and every control passed.
 set -uo pipefail
 
 OUT=""
@@ -74,6 +76,18 @@ ROWS=(
   "M22a|dev|[M22a][serial]|1|SerialSync (the serial executor)|a trailing unit claimable before its driver (R8b removed, R8c's order unchecked, sub-block units in plan order)"
   "M22a|dev|[M22a][spin]|min(4, cores)|SpinWait; every worker dropped|(the same)"
   "M22b|dev|[M22b]|3|hooked spin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (R8a broken; R8b kept)"
+  "M5|tsan|[M5t]|2 to min(4, cores)|TimedSpin|a count stored relaxed (as M5 above)"
+  "M6a|dev|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|a claim without its generation (as M6a above)"
+  "M6a|tsan|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|(the same)"
+  "M7|dev|[M7t]|2 to min(4, cores)|TimedSpin|completion counts shared across clusters (as M7 above)"
+  "M7|tsan|[M7t]|2 to min(4, cores)|TimedSpin|(the same)"
+  "M8|dev|[M8t]|2 to min(4, cores)|TimedSpin|a sub-block claim without its scope (as M8 above)"
+  "M8|tsan|[M8t]|2 to min(4, cores)|TimedSpin|(the same)"
+  "M9|dev|[M9t]|2 to min(4, cores)|TimedSpin|run() returning before the sub-block units finish (as M9 above)"
+  "M9|tsan|[M9t]|2 to min(4, cores)|TimedSpin|(the same)"
+  "M14|dev|[M14t]|min(4, cores)|TimedSpin; every worker dropped, then the caller first|a barrier that counts participants (as M14 above)"
+  "M22a|dev|[M22at]|min(4, cores)|TimedSpin; every worker dropped|a trailing unit claimable before its driver (as M22a above)"
+  "M22b|dev|[M22bt]|3|hooked TimedSpin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (as M22b above)"
   "M1|dev|[M1]|2 to min(4, cores)|SpinWait; LPT's maps|R0H summed in per-participant partials (the free phase's units the plan's pieces, each participant chaining its pieces into its own partial of the row, the partials added in participant order)"
   "M1|dev|[M1p1]|1|SerialSync; LPT's maps|(the same: one participant chains every piece of a row in string order)|pass"
   "M2|dev|[M2]|2 to min(4, cores)|SpinWait; LPT's maps; every job audited|the audited boundary terms (F5) folded in arrival order (the order the advance units ran their strings)"
@@ -172,7 +186,7 @@ for row in "${ROWS[@]}"; do
   IFS='|' read -r name build spec p policy form expect watch <<< "$row"
   expect="${expect:-fail}"
   target="mutant_$name"
-  log="$LOGS/$name-$build.log"
+  log="$LOGS/$name-$build-$(printf '%s' "$spec" | tr -cd 'A-Za-z0-9').log" # one log per row
   if ! build_target "$build" "$target"; then
     result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
   else

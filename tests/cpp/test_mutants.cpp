@@ -20,6 +20,11 @@
 //   SpinWait with every worker dropped ([M22a][serial], [M22a][spin]);
 // - M22b, a driver that claims another cluster's trailing unit while it waits (R8a broken): the watchdog,
 //   the drivers steered onto two workers through the hooked spin policy's switch points ([M22b]).
+// Each configuration runs under TimedSpin too (pools/include/pm/pools/timed_spin.hpp, the real-time pool's
+// policy; the P6 plan's P6.2), hooked where the mutant needs the hooks, under the mutant's tag with a "t"
+// ([M5t], [M6t], [M7t], [M8t], [M9t], [M14t], [M22at], [M22bt]): every mutant caught under SpinWait must be
+// caught there as well, so participant 0's timing (its counter reads and its records) orders nothing and
+// hides nothing. M22a's serial half and M6b (JobSlots alone) run no such policy.
 // PM_P3_JOBS sets the jobs per configuration, PM_P3_WATCHDOG_S the watchdog (the runner lowers it).
 #include <algorithm>
 #include <array>
@@ -33,6 +38,7 @@
 
 #include "pm/config.hpp"
 #include "pm/pools/park_wait.hpp"
+#include "pm/pools/timed_spin.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
@@ -57,6 +63,7 @@ using pmtest::pool::HookedSpinWait;
 using pmtest::pool::kTsan;
 using pmtest::pool::max_spin_p;
 using pmtest::pool::Serialize;
+using pmtest::pool::TestHooks;
 using pmtest::pool::TestPool;
 using pmtest::pool::Watchdog;
 
@@ -150,12 +157,61 @@ bool run_pool(const char* what, const Run& run, const Controls& controls, Covere
 
 constexpr auto kNothing = [](const auto& /*pool*/, const SynthJob& /*job*/) {};
 
-}  // namespace
+/// TimedSpin as the real-time pool's jobs run it, for TestPool, whose wait_ctx points at its own
+/// per-participant state and not at a WaitClock: the record is a member, one per participant and job,
+/// timed as the real-time pool times participant 0's (TimedSpin itself times that participant alone), with
+/// Hooks at the switch points as HookedSpin has them (NoWaitHooks: none). Its waits, counter reads and
+/// records are TimedSpin's own. Never copied: the timed spin points into it.
+template <pm::pools::WaitHooks Hooks>
+class TimedWith {
+ public:
+  static constexpr bool kSerial = false;   ///< any number of participants
+  static constexpr bool kRealtime = true;  ///< TimedSpin's: it never blocks
+  /// The hooks from wait_ctx, the timed spin on the member record.
+  explicit TimedWith(void* wait_ctx) noexcept : hooks_(wait_ctx), spin_(armed(clock_)) {}
+  TimedWith(const TimedWith&) = delete;
+  TimedWith& operator=(const TimedWith&) = delete;
+  /// The hooks' advice.
+  [[nodiscard]] pm::rt::ClaimAdvice before_claim(const pm::rt::SwitchPoint& at) noexcept {
+    return hooks_.before_claim(at);
+  }
+  /// The hooks, then the timed spin's unit count.
+  void unit_boundary(const pm::rt::SwitchPoint& at) noexcept {
+    hooks_.unit_boundary(at);
+    spin_.unit_boundary(at);
+  }
+  /// The timed spin's wait, between the hooks' marks.
+  template <class Done>
+  void wait_for(const pm::rt::SwitchPoint& at, Done&& done, pm::rt::Progress& progress) noexcept {
+    hooks_.wait_begin(at);
+    spin_.wait_for(at, done, progress);
+    hooks_.wait_end(at);
+  }
+  /// The timed spin's (nothing).
+  void signal(pm::rt::Progress& progress) noexcept { spin_.signal(progress); }
+  /// The timed spin's (a cpu_relax).
+  void relax() noexcept { spin_.relax(); }
 
-TEST_CASE(
-    "mutants M5, M7, M8, M9: SpinWait at P = 2 to min(4, the cores), workers driving clusters and running "
-    "trailing units: every job its serial twin's bits, no race",
-    "[mutants][identity][M5][M7][M8][M9][tsan]") {
+ private:
+  /// `clock` with participant 0's waits timed, for TimedSpin's constructor.
+  static void* armed(pm::pools::WaitClock& clock) noexcept {
+    clock.timed = true;
+    return &clock;
+  }
+  Hooks hooks_;                 ///< the switch points' hooks (NoWaitHooks, or the test pool's)
+  pm::pools::WaitClock clock_;  ///< this participant's record in this job
+  pm::pools::TimedSpin spin_;   ///< the real-time pool's policy, on clock_
+};
+/// TimedSpin alone, the counterpart of SpinWait here; and with the test pool's hooks, HookedSpinWait's.
+using PoolTimedSpin = TimedWith<pm::pools::NoWaitHooks>;
+using HookedTimedSpin = TimedWith<TestHooks>;
+static_assert(pm::rt::WaitPolicy<PoolTimedSpin> && pm::rt::WaitPolicy<HookedTimedSpin>);
+
+// The configurations, each under a spin policy: SpinWait (or HookedSpinWait) and TimedSpin's counterpart.
+
+/// M5, M7, M8 and M9's: P = 2 to min(4, the cores), workers driving clusters and running trailing units.
+template <class Wait>
+void workers_drive_and_trail(const char* what) {
   const int top = std::min(4, max_spin_p());
   if (top < 2) SKIP("one core: no worker can run beside the caller");
   for (int p = 2; p <= top; ++p) {
@@ -171,14 +227,13 @@ TEST_CASE(
                                    job.trailer(2).by_workers + job.voice().by_workers;
       return drove > 0 && trailed > 0;
     };
-    run_pool<SpinWait>("SpinWait", run, Controls{}, covered, kNothing);
+    run_pool<Wait>(what, run, Controls{}, covered, kNothing);
   }
 }
 
-TEST_CASE(
-    "mutant M6: the straggler, held at every job and worker until the next job is published, claims "
-    "nothing; every job its serial twin's bits",
-    "[mutants][straggler][M6][tsan]") {
+/// M6's: the straggler, held at every job and worker until the next job is published.
+template <class Wait>
+void straggle_everywhere(const char* what) {
   const int top = std::min(4, max_spin_p());
   if (top < 2) SKIP("one core: no worker can run beside the caller");
   for (int p = 2; p <= top; ++p) {
@@ -190,8 +245,8 @@ TEST_CASE(
     run.jobs = env_int("PM_P3_JOBS", 100);
     run.seed = 610U + static_cast<unsigned>(p);
     run.random_caps = false;
-    run_pool<HookedSpinWait>(
-        "the straggler", run, c,
+    run_pool<Wait>(
+        what, run, c,
         [](const auto& pool, const SynthJob&) { return pool.workers_sum(&Counts::straggles) > 0; },
         [](const auto& pool, const SynthJob&) {
           // A unit started after the hold: a straggler claimed in a job it should find closed.
@@ -200,10 +255,9 @@ TEST_CASE(
   }
 }
 
-TEST_CASE(
-    "mutant M14: SpinWait with every worker dropped, then with the caller first: no deadlock, every job "
-    "its serial twin's bits",
-    "[mutants][elastic][M14][tsan]") {
+/// M14's: every worker dropped, then the caller first.
+template <class Wait>
+void dropped_then_caller_first(const char* what_dropped, const char* what_first) {
   const int p = std::min(4, max_spin_p());
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   Run run;
@@ -212,14 +266,104 @@ TEST_CASE(
   run.seed = 1400;
   Controls dropped;
   dropped.skip_job = 1.0;
-  run_pool<SpinWait>(
-      "every worker dropped", run, dropped,
+  run_pool<Wait>(
+      what_dropped, run, dropped,
       [](const auto& pool, const SynthJob&) { return pool.workers_sum(&Counts::skips) > 0; }, kNothing);
   Controls first;
   first.serialize = Serialize::caller_first;
-  run_pool<SpinWait>(
-      "caller first", run, first,
+  run_pool<Wait>(
+      what_first, run, first,
       [](const auto& pool, const SynthJob&) { return pool.workers_sum(&Counts::jobs) > 0; }, kNothing);
+}
+
+/// M22a's parallel half: every worker dropped, the plan's order, then a trailing unit before its driver.
+template <class Wait>
+void trailing_first_dropped(const char* what_order, const char* what_trailing) {
+  const int p = std::min(4, max_spin_p());
+  if (p < 2) SKIP("one core: no worker can run beside the caller");
+  Run run;
+  run.participants = p;
+  run.jobs = env_int("PM_P3_JOBS", 100);
+  run.seed = 2200;
+  Controls dropped;
+  dropped.skip_job = 1.0;  // participant 0 alone takes every sub-block unit, in its claim order
+  auto skipped = [](const auto& pool, const SynthJob&) { return pool.workers_sum(&Counts::skips) > 0; };
+  CHECK(run_pool<Wait>(what_order, run, dropped, skipped, kNothing));
+  run.trailing_first = true;
+  if (!run_pool<Wait>(what_trailing, run, dropped, skipped, kNothing)) {
+    SUCCEED("the plan builder refused the order (R8c)");
+  }
+}
+
+/// M22b's: the drivers steered onto two workers, free workers passing over the trailing units.
+template <class Wait>
+void drivers_on_workers(const char* what) {
+  if (max_spin_p() < 3) SKIP("fewer than 3 cores: two workers cannot spin beside the caller");
+  Controls c;
+  c.seed = 2300;
+  {
+    const SynthJob probe_job(Shape{3, true, true, 3});
+    const auto& subblocks = probe_job.spec().subblocks;
+    for (std::size_t j = 0; j < subblocks.size() && j < 64; ++j) {
+      if (subblocks[j].kind == pm::rt::SubBlockKind::trailing) c.pass_over_subblocks |= std::uint64_t{1} << j;
+    }
+  }
+  REQUIRE(c.pass_over_subblocks != 0);
+  Run run;
+  run.participants = 3;
+  run.jobs = env_int("PM_P3_JOBS", 100);
+  run.seed = 2310;
+  run.random_caps = false;
+  run_pool<Wait>(
+      what, run, c,
+      [](const auto&, SynthJob& job) {
+        return job.cluster(1).driven_by_workers() > 0 && job.cluster(2).driven_by_workers() > 0;
+      },
+      kNothing);
+}
+
+}  // namespace
+
+TEST_CASE(
+    "mutants M5, M7, M8, M9: SpinWait at P = 2 to min(4, the cores), workers driving clusters and running "
+    "trailing units: every job its serial twin's bits, no race",
+    "[mutants][identity][M5][M7][M8][M9][tsan]") {
+  workers_drive_and_trail<SpinWait>("SpinWait");
+}
+
+TEST_CASE(
+    "mutants M5, M7, M8, M9 under TimedSpin: P = 2 to min(4, the cores), workers driving clusters and "
+    "running trailing units: every job its serial twin's bits, no race",
+    "[mutants][identity][timed_spin][M5t][M7t][M8t][M9t][tsan]") {
+  workers_drive_and_trail<PoolTimedSpin>("TimedSpin");
+}
+
+TEST_CASE(
+    "mutant M6: the straggler, held at every job and worker until the next job is published, claims "
+    "nothing; every job its serial twin's bits",
+    "[mutants][straggler][M6][tsan]") {
+  straggle_everywhere<HookedSpinWait>("the straggler");
+}
+
+TEST_CASE(
+    "mutant M6 under TimedSpin (hooked): the straggler, held at every job and worker until the next job is "
+    "published, claims nothing; every job its serial twin's bits",
+    "[mutants][straggler][timed_spin][M6t][tsan]") {
+  straggle_everywhere<HookedTimedSpin>("the straggler, TimedSpin");
+}
+
+TEST_CASE(
+    "mutant M14: SpinWait with every worker dropped, then with the caller first: no deadlock, every job "
+    "its serial twin's bits",
+    "[mutants][elastic][M14][tsan]") {
+  dropped_then_caller_first<SpinWait>("every worker dropped", "caller first");
+}
+
+TEST_CASE(
+    "mutant M14 under TimedSpin: every worker dropped, then the caller first: no deadlock, every job its "
+    "serial twin's bits",
+    "[mutants][elastic][timed_spin][M14t][tsan]") {
+  dropped_then_caller_first<PoolTimedSpin>("every worker dropped, TimedSpin", "caller first, TimedSpin");
 }
 
 TEST_CASE(
@@ -257,46 +401,28 @@ TEST_CASE(
     "mutant M22a: a plan built with a trailing unit before its driver does not hang under SpinWait with "
     "every worker dropped",
     "[mutants][order][M22a][spin][tsan]") {
-  const int p = std::min(4, max_spin_p());
-  if (p < 2) SKIP("one core: no worker can run beside the caller");
-  Run run;
-  run.participants = p;
-  run.jobs = env_int("PM_P3_JOBS", 100);
-  run.seed = 2200;
-  Controls dropped;
-  dropped.skip_job = 1.0;  // participant 0 alone takes every sub-block unit, in its claim order
-  auto skipped = [](const auto& pool, const SynthJob&) { return pool.workers_sum(&Counts::skips) > 0; };
-  CHECK(run_pool<SpinWait>("every worker dropped, the plan's order", run, dropped, skipped, kNothing));
-  run.trailing_first = true;
-  if (!run_pool<SpinWait>("every worker dropped, trailing unit first", run, dropped, skipped, kNothing)) {
-    SUCCEED("the plan builder refused the order (R8c)");
-  }
+  trailing_first_dropped<SpinWait>("every worker dropped, the plan's order",
+                                   "every worker dropped, trailing unit first");
+}
+
+TEST_CASE(
+    "mutant M22a under TimedSpin: a plan built with a trailing unit before its driver does not hang with "
+    "every worker dropped",
+    "[mutants][order][timed_spin][M22at][tsan]") {
+  trailing_first_dropped<PoolTimedSpin>("every worker dropped, the plan's order, TimedSpin",
+                                        "every worker dropped, trailing unit first, TimedSpin");
 }
 
 TEST_CASE(
     "mutant M22b: the drivers steered onto two workers (free workers pass over the trailing units): each "
     "waits on its own count, never on another cluster's trailing unit; no hang",
     "[mutants][order][M22b][tsan]") {
-  if (max_spin_p() < 3) SKIP("fewer than 3 cores: two workers cannot spin beside the caller");
-  Controls c;
-  c.seed = 2300;
-  {
-    const SynthJob probe_job(Shape{3, true, true, 3});
-    const auto& subblocks = probe_job.spec().subblocks;
-    for (std::size_t j = 0; j < subblocks.size() && j < 64; ++j) {
-      if (subblocks[j].kind == pm::rt::SubBlockKind::trailing) c.pass_over_subblocks |= std::uint64_t{1} << j;
-    }
-  }
-  REQUIRE(c.pass_over_subblocks != 0);
-  Run run;
-  run.participants = 3;
-  run.jobs = env_int("PM_P3_JOBS", 100);
-  run.seed = 2310;
-  run.random_caps = false;
-  run_pool<HookedSpinWait>(
-      "drivers on the workers", run, c,
-      [](const auto&, SynthJob& job) {
-        return job.cluster(1).driven_by_workers() > 0 && job.cluster(2).driven_by_workers() > 0;
-      },
-      kNothing);
+  drivers_on_workers<HookedSpinWait>("drivers on the workers");
+}
+
+TEST_CASE(
+    "mutant M22b under TimedSpin (hooked): the drivers steered onto two workers: each waits on its own "
+    "count, never on another cluster's trailing unit; no hang",
+    "[mutants][order][timed_spin][M22bt][tsan]") {
+  drivers_on_workers<HookedTimedSpin>("drivers on the workers, TimedSpin");
 }
