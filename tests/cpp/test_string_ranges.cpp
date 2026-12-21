@@ -25,8 +25,15 @@
 // The rigs, for one to four ports:
 //   - layout: a StringLayout of three P-port strings, the middle one split, its segment padded (8 chunks
 //     of L = lanes_for<P>(), 3 inert slots); its neighbours are not stepped, so a unit that wrote outside
-//     its segment would change them (the row stride is P: a row written past P lands in the next
-//     segment's);
+//     its segment would change them (the layout's capacity is P ports, so its port rows have stride P:
+//     a row written past P lands in the next segment's);
+//   - layout, rows wider than the ports (one to three ports; since the range form's third adversarial
+//     round): the same split string in a layout of capacity kMaxPorts, so that its port rows have
+//     stride 4 and its interior rows (psi, ftilde) stride 3, between a four-port string and a one-port
+//     one, as real layouts have them (Capacity::ports defaults to kMaxPorts, and T21's damped strings
+//     put two-port strings beside three-port ones). A unit that indexed the rows by P, not by their
+//     stride, reads and writes the four-port neighbour's rows here; on the stride-P rig the two
+//     coincide, so it passed there. With four ports the rows are as wide as a layout's can be;
 //   - per bank, blocked: the same layout's middle string stepped per bank (ModalBank's units; the scalar
 //     tail in its last chunk, the padding left alone);
 //   - per bank, contiguous: an arena string of 7 chunks and a tail;
@@ -73,11 +80,12 @@
 // ranges first and last, with the whole mode range. An empty first range made two units "first"
 // before round 1's fix (artifacts/m3/p3/p3-5k/notes-check-r1.md): the audited apply and the
 // non-finite step ran twice.
-// The constructed lanes on 8 whole chunks, and the lanes that flush to -0 on the three rigs and on the
-// three forms on 8 whole chunks: the whole range and one range per piece with every port partition, 6
-// random partitions with one in turn (and on each the partitions with empty ranges). Random partitions
-// of long strings (37 chunks): the whole range and one range per chunk with every port partition, 6
-// others in turn. IEEE subnormals and flush-to-zero; float and double.
+// The constructed lanes on 8 whole chunks, and the lanes that flush to -0 on the stride-P layout and
+// the two per-bank rigs and on the three forms on 8 whole chunks: the whole range and one range per
+// piece with every port partition, 6 random partitions with one in turn (and on each the partitions
+// with empty ranges). Random partitions of long strings (37 chunks): the whole range and one range per
+// chunk with every port partition, 6 others in turn. IEEE subnormals and flush-to-zero; float and
+// double.
 //
 // Mutants, planted by hand in string_layout.hpp and modal_bank.hpp and caught here
 // (artifacts/m3/p3/p3-5k/mutants-b2/): a port-range unit that sums the segment's own modes and skips
@@ -100,7 +108,11 @@
 // K4b on the fused end flows, K4c on the sums with no tail, K4d on those with the tail): K4b to K4d
 // caught where the multiply-add fuses by the constructed lanes, and, since round 2, all four on every
 // target under flush-to-zero by the lanes that flush to -0 (unfused, K4b and K4c had survived, and K4a
-// was test_mode_ranges.cpp's alone).
+// was test_mode_ranges.cpp's alone). From round 3 (artifacts/m3/p3/p3-5k/check-r3/mutants/, rerun in
+// fix-r3/mutants/): a unit that indexed the layout's rows by the segment's P, not by their stride
+// (R1 segment_free_ports, R2 segment_apply_ports, R3 segment_apply_efforts, R4 segment_free_terms' port
+// rows, R5 apply_whole's, R6 segment_free_terms' interior rows by P - 1), caught by the rig whose rows
+// are wider than the ports (on the stride-P rigs all six had survived).
 
 #include <algorithm>
 #include <bit>
@@ -315,15 +327,24 @@ std::vector<Step> scenario(Config cfg) {
 
 /// Where the split string lives and how it is stepped.
 enum class Form {
-  layout,        ///< a layout string in a run: StringLayout's segment units (the padded segment)
+  layout,  ///< a layout string in a run: StringLayout's segment units (the padded segment)
+  /// the same in a layout whose rows are wider than the split string's ports: capacity kMaxPorts
+  /// ports, so the port rows have stride 4 and the interior rows stride 3, with a four-port string
+  /// before the split one and a one-port string after it (one to three ports; the file's comment)
+  layout_wide,
   bank_blocked,  ///< a layout string stepped per bank: ModalBank's units on its blocks
   bank_contig,   ///< an arena string: ModalBank's units on contiguous columns
 };
+
+/// Whether form f steps the split string as a layout segment (StringLayout's run kernels and units).
+bool run_form(Form f) { return f == Form::layout || f == Form::layout_wide; }
 
 const char* form_name(Form f) {
   switch (f) {
     case Form::layout:
       return "layout segment";
+    case Form::layout_wide:
+      return "layout segment, rows wider than its ports";
     case Form::bank_blocked:
       return "per bank, blocked";
     case Form::bank_contig:
@@ -477,19 +498,24 @@ struct Rig {
   pm::CBString<T> str[3];  ///< the layout's three strings, or the arena string in str[0]
   double row[4] = {};      ///< the caller's known-effort row (per bank: beta's slot too)
 
-  /// The split string of n modes in form f and configuration c; a layout's neighbours have 13 and 21.
+  /// The split string of n modes in form f and configuration c; a layout's neighbours have 13 and 21
+  /// modes, and P ports (the layout's capacity P: rows of stride P) or, in Form::layout_wide, four
+  /// and one (the capacity kMaxPorts: rows of stride 4, interior rows of stride 3).
   Rig(Form f, Config c, int n) : form(f), cfg(c) {
     if (form == Form::bank_contig) {
       arena = std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(n, P - 1));
       REQUIRE(str[0].init(*arena, n, P - 1, kFs) == pm::Status::ok);
       design_string(str[0], 1);
     } else {
+      constexpr int kWide = pm::StringLayout<T>::kMaxPorts;
+      const bool wide = form == Form::layout_wide;
       const int modes[3] = {13, n, 21};
-      typename pm::StringLayout<T>::Capacity cap{3, modes[0] + modes[1] + modes[2], P};
+      const int ports[3] = {wide ? kWide : P, P, wide ? 1 : P};
+      typename pm::StringLayout<T>::Capacity cap{3, modes[0] + modes[1] + modes[2], wide ? kWide : P};
       arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
       REQUIRE(layout.init(*arena, cap) == pm::Status::ok);
       for (int s = 0; s < 3; ++s) {
-        REQUIRE(str[s].init(layout, modes[s], P - 1, kFs) == pm::Status::ok);
+        REQUIRE(str[s].init(layout, modes[s], ports[s] - 1, kFs) == pm::Status::ok);
         REQUIRE(str[s].layout_segment() == s);
         design_string(str[s], s);
       }
@@ -510,7 +536,7 @@ struct Rig {
   pm::CBString<T>& split() { return str[form == Form::bank_contig ? 0 : kSplit]; }
   const pm::CBString<T>& split() const { return str[form == Form::bank_contig ? 0 : kSplit]; }
   /// The slots a mode partition cuts: a layout segment's padded slots, or the bank's own modes.
-  int slots() const { return form == Form::layout ? layout.segment_slots(kSplit) : split().bank().modes(); }
+  int slots() const { return run_form(form) ? layout.segment_slots(kSplit) : split().bank().modes(); }
 
   /// The change before a step, on the split string.
   void before(const Step& st) {
@@ -530,14 +556,14 @@ struct Rig {
   void fill_row(const Step& st) {
     for (double& r : row) r = 0.0;
     for (int a = 0; a < P - 1; ++a) row[a] = st.x[a];
-    if (form != Form::layout) row[P - 1] = kBetaSlot;
+    if (!run_form(form)) row[P - 1] = kBetaSlot;
   }
 
   // -- The whole step: the reference ------------------------------------------------------------------------
 
   void whole_free(const Step& st) {
     fill_row(st);
-    if (form == Form::layout) {
+    if (run_form(form)) {
       const double* xr = st.x_row ? row : nullptr;
       if (st.audit)
         whole_free_run<true>(xr);
@@ -561,7 +587,7 @@ struct Rig {
     }
   }
   void whole_apply(const Step& st) {
-    if (form == Form::layout) {
+    if (run_form(form)) {
       const double delta = st.delta;
       const auto delta_of = [delta](int) noexcept PM_NONBLOCKING { return delta; };
       if (st.audit)
@@ -582,7 +608,7 @@ struct Rig {
   /// string-wide terms.
   void split_free(const Step& st, const std::vector<Span>& modes, const std::vector<Span>& ports) {
     fill_row(st);
-    if (form == Form::layout) {
+    if (run_form(form)) {
       const double* xr = st.x_row ? row : nullptr;
       if (st.audit)
         split_free_layout<true>(xr, modes, ports);
@@ -614,7 +640,7 @@ struct Rig {
   /// The apply by the units: the string-wide efforts, then mode ranges back to front, port ranges
   /// rotated.
   void split_apply(const Step& st, const std::vector<Span>& modes, const std::vector<Span>& ports) {
-    if (form == Form::layout)
+    if (run_form(form))
       layout.template segment_apply_efforts<P>(kSplit, st.e, st.delta);
     else
       split().keep_efforts(st.e, st.delta);
@@ -629,7 +655,7 @@ struct Rig {
     for (auto r = modes.rbegin(); r != modes.rend(); ++r) {
       const auto m0 = static_cast<int>(r->begin);
       const auto m1 = static_cast<int>(r->end);
-      if (form == Form::layout)
+      if (run_form(form))
         layout.template segment_apply_modes<P, Audit>(kSplit, m0, m1);
       else
         b.template apply_modes_range<P, Audit>(m0, m1);
@@ -638,7 +664,7 @@ struct Rig {
       const Span& q = ports[(k + ports.size() / 2) % ports.size()];
       const auto a0 = static_cast<int>(q.begin);
       const auto a1 = static_cast<int>(q.end);
-      if (form == Form::layout)
+      if (run_form(form))
         layout.template segment_apply_ports<P, Audit>(kSplit, a0, a1);
       else
         b.template apply_ports_range<P, Audit>(a0, a1);
@@ -648,7 +674,8 @@ struct Rig {
   // -- The state --------------------------------------------------------------------------------------------
 
   /// Every value of the rig a step may change, or must leave, in a fixed order, T's widened to double
-  /// (exactly); with names, each value's name too.
+  /// (exactly); with names, each value's name too. Each string's own ports (in Form::layout_wide the
+  /// neighbours have four and one).
   void snapshot(std::vector<double>& out, std::vector<std::string>* names) const {
     out.clear();
     if (names != nullptr) names->clear();
@@ -662,6 +689,7 @@ struct Rig {
     for (int s = 0; s < strings; ++s) {
       const pm::CBString<T>& st = str[s];
       const pm::ModalBank<T>& b = st.bank();
+      const int ps = b.ports();
       if (form == Form::bank_contig) {
         for (int n = 0; n < b.modes(); ++n) {
           put("q", s, n, b.position(n));
@@ -670,11 +698,11 @@ struct Rig {
           put("c_q", s, n, b.c_q(n));
           put("delta", s, n, b.delta(n));
           put("y0", s, n, b.y0(n));
-          for (int a = 0; a < P; ++a) put("w", s, a * 1000 + n, b.weight(a, n));
+          for (int a = 0; a < ps; ++a) put("w", s, a * 1000 + n, b.weight(a, n));
         }
       } else {
         const char* const cols[] = {"q", "v", "ndk", "ncq", "y0", "w0", "w1", "w2", "w3"};
-        for (int c = 0; c < 5 + P; ++c) {
+        for (int c = 0; c < 5 + ps; ++c) {
           const pm::ModeColumn<const T> col = layout.segment_column(s, c);
           for (int k = 0; k < layout.segment_slots(s); ++k)
             put(cols[c], s, k, static_cast<double>(col[static_cast<std::size_t>(k)]));
@@ -682,10 +710,10 @@ struct Rig {
         const std::span<const T> dv = layout.segment_dv(s);
         for (std::size_t k = 0; k < dv.size(); ++k)
           put("dv", s, static_cast<int>(k), static_cast<double>(dv[k]));
-        for (int a = 0; a < P; ++a) put("next_free", s, a, layout.segment_next_free(s, a));
+        for (int a = 0; a < ps; ++a) put("next_free", s, a, layout.segment_next_free(s, a));
         put("fresh", s, 0, layout.segment_fresh(s) ? 1.0 : 0.0);
       }
-      for (int a = 0; a < P; ++a) {
+      for (int a = 0; a < ps; ++a) {
         put("flow_now", s, a, b.flow_now(a));
         put("flow_free", s, a, b.flow_free(a));
         put("flow_end", s, a, b.flow_end(a));
@@ -752,19 +780,19 @@ struct Tally {
   long sign_only = 0;
   std::string first;
   long runs = 0;         ///< (mode partition, port partition) pairs stepped through the scenario
-  long precomputed = 0;  ///< reference free passes that took the precomputed sums (layout)
+  long precomputed = 0;  ///< reference free passes that took the precomputed sums (layout forms)
   long stale_dv = 0;     ///< of them, those whose dv was not the state's increment (M24's witness)
   long whole_free = 0;   ///< reference free passes run whole by the first unit (a non-finite effort)
   long whole_apply = 0;  ///< reference applies run whole by the first unit (audited, or non-finite)
-  /// reference end flows of -0 on the layout form (constructed lanes on a segment with no padding):
+  /// reference end flows of -0 on the layout forms (constructed lanes on a segment with no padding):
   /// a port-range unit that turned a -0 sum into +0 differs from the run there
   long negative_end = 0;
   // The reference's values of -0 on the lanes that flush to -0 (the Config::flushed_ configurations),
   // under flush-to-zero whether the multiply-add fuses or not: where a value is -0, a unit that lost
   // the -0 (a sum plus +0.0) differs; with IEEE subnormals these values are subnormal, not zero.
-  long flushed_end_run = 0;   ///< end flows of -0 on the layout form (the run path's sums)
+  long flushed_end_run = 0;   ///< end flows of -0 on the layout forms (the run path's sums)
   long flushed_end_bank = 0;  ///< end flows of -0 per bank (the bank's sums, with or without the tail)
-  long flushed_next = 0;      ///< next free sums of -0 (next_free; the layout form, one to three ports)
+  long flushed_next = 0;      ///< next free sums of -0 (next_free; the layout forms, one to three ports)
   long flushed_free = 0;      ///< free flows of -0 (a free sum of -0 after a flow_now of -0)
   /// free passes on a padded segment whose free flow of beta the padding's +0 made +0 after a
   /// flow_now of -0 (Config::flushed_known): a free port-range unit that skipped the padding (M23 in
@@ -810,7 +838,7 @@ struct Trace {
   std::vector<std::vector<double>> after_apply;
 };
 
-/// M24's witness, before a free pass of the layout form that takes the precomputed sums: whether the
+/// M24's witness, before a free pass of a layout form that takes the precomputed sums: whether the
 /// split segment's dv differs from this state's free increment in some mode (the expression the free
 /// kernel stores, fmadd(ncq, fmadd(h, v, q), ndk v) in T, evaluated here on the columns), so that an
 /// apply that read dv would go wrong.
@@ -830,7 +858,7 @@ bool dv_is_stale(const Rig<T, P>& r) {
   return false;
 }
 
-/// The reference's free pass as free_run decides it, counted before it runs (layout form): the
+/// The reference's free pass as free_run decides it, counted before it runs (layout forms): the
 /// precomputed sums, with whether dv is stale then; or the whole segment for a known effort that is
 /// not finite in T.
 template <class T, int P>
@@ -849,7 +877,7 @@ void note_free(const Rig<T, P>& r, const Step& st, Tally& t) {
   if (has_ext && !finite) ++t.whole_free;
 }
 
-/// The reference's apply as apply_run decides it, counted after it ran (layout form, from the rows it
+/// The reference's apply as apply_run decides it, counted after it ran (layout forms, from the rows it
 /// kept): whole in the first unit when audited, or with an effort not finite in T (x or e fused, e
 /// with four ports).
 template <class T, int P>
@@ -877,7 +905,7 @@ bool negative_zero(double x) { return x == 0.0 && std::signbit(x); }
 template <class T, int P>
 void note_flushed(const Rig<T, P>& r, bool free, Tally& t) {
   const pm::ModalBank<T>& b = r.split().bank();
-  const bool run = r.form == Form::layout;
+  const bool run = run_form(r.form);
   for (int a = r.cfg == Config::flushed_known ? P - 1 : 0; a < P; ++a) {
     if (free) {
       t.flushed_free += negative_zero(b.flow_free(a)) ? 1 : 0;
@@ -895,7 +923,7 @@ void note_flushed(const Rig<T, P>& r, bool free, Tally& t) {
 }
 
 /// The whole step through the scenario: the reference trace, and in the tally the decisions it took
-/// (counted on the layout form, where the precomputed pass and the whole segments exist) and its
+/// (counted on the layout forms, where the precomputed pass and the whole segments exist) and its
 /// values of -0 on the constructed lanes.
 template <class T, int P>
 Trace reference(Form form, Config cfg, int n, const std::vector<Step>& steps, Tally& t) {
@@ -904,14 +932,14 @@ Trace reference(Form form, Config cfg, int n, const std::vector<Step>& steps, Ta
   std::vector<double> snap;
   for (const Step& st : steps) {
     r.before(st);
-    if (form == Form::layout) note_free(r, st, t);
+    if (run_form(form)) note_free(r, st, t);
     r.whole_free(st);
     if (flushed_config(cfg)) note_flushed(r, true, t);
     r.snapshot(snap, nullptr);
     tr.after_free.push_back(snap);
     r.whole_apply(st);
-    if (form == Form::layout) note_apply(r, st, t);
-    if (form == Form::layout && cfg == Config::negative_zeros)
+    if (run_form(form)) note_apply(r, st, t);
+    if (run_form(form) && cfg == Config::negative_zeros)
       for (int a = 0; a < P; ++a) t.negative_end += negative_zero(r.split().bank().flow_end(a)) ? 1 : 0;
     if (flushed_config(cfg)) note_flushed(r, false, t);
     r.snapshot(snap, nullptr);
@@ -1016,6 +1044,11 @@ void check_ports(Set set, Tally& t) {
     const std::vector<std::uint64_t> every = every_mask(8);
     for (const Config cfg : {Config::designed, Config::negative_zeros}) {
       check_form<T, P>(Form::layout, cfg, padded, every, t);
+      // The rows wider than the segment's ports (one to three ports; four fill the widest row): a unit
+      // that indexed the layout's rows by P, not by their stride, reads and writes the four-port
+      // neighbour's rows there, where the stride-P rig's rows coincide.
+      if constexpr (P < pm::StringLayout<T>::kMaxPorts)
+        check_form<T, P>(Form::layout_wide, cfg, padded, every, t);
       check_form<T, P>(Form::bank_blocked, cfg, padded, every, t);
       check_form<T, P>(Form::bank_contig, cfg, 7 * L + 3, every, t);
     }
@@ -1085,13 +1118,14 @@ void check_set(Set set, const char* section) {
   // partition and 2 with the whole range. Summed over one to four ports (1, 2, 4 and 8 port
   // partitions: 15), a rig of every port count runs 4 x 15 + 124 x 4 + 3 x 15 + 2 x 4 with every mode
   // partition and 5 x 15 + 8 x 4 with some. every: 6 rigs with every mode partition (the designed
-  // modes and the constructed lanes of -0, on 3 forms) and, with some, 9 of every port count (the
-  // constructed lanes on 8 whole chunks, the end lanes that flush to -0 on 6 rigs), 2 of one to three
-  // ports (the next lanes: 5 x 7 + 8 x 3) and 6 of two to four (the free lanes with a known effort:
-  // 5 x 14 + 8 x 3); random: 3 rigs with some.
+  // modes and the constructed lanes of -0, on 3 forms), and 2 of one to three ports (the same two on
+  // the layout whose rows are wider: 4 x 7 + 124 x 3 + 3 x 7 + 2 x 3), and, with some, 9 of every
+  // port count (the constructed lanes on 8 whole chunks, the end lanes that flush to -0 on 6 rigs), 2
+  // of one to three ports (the next lanes: 5 x 7 + 8 x 3) and 6 of two to four (the free lanes with a
+  // known effort: 5 x 14 + 8 x 3); random: 3 rigs with some.
   if (set == Set::every)
-    CHECK(t.runs == (4L * 15 + 124 * 4 + 3 * 15 + 2 * 4) * 6 + (5L * 15 + 8 * 4) * 9 + (5L * 7 + 8 * 3) * 2 +
-                        (5L * 14 + 8 * 3) * 6);
+    CHECK(t.runs == (4L * 15 + 124 * 4 + 3 * 15 + 2 * 4) * 6 + (4L * 7 + 124 * 3 + 3 * 7 + 2 * 3) * 2 +
+                        (5L * 15 + 8 * 4) * 9 + (5L * 7 + 8 * 3) * 2 + (5L * 14 + 8 * 3) * 6);
   if (set == Set::random) CHECK(t.runs == (5L * 15 + 8 * 4) * 3);
   CHECK(t.precomputed > 0);
   CHECK(t.stale_dv > 0);
@@ -1113,12 +1147,13 @@ void check_set(Set set, const char* section) {
 }  // namespace
 
 // Claim: a string's step made of the units (a layout segment's, or a string bank's per bank) leaves
-// every value the whole step leaves, bit for bit, in every partition of a short string, and the
-// scenarios take every decision a pass makes and give values of -0 on every path the units' sums
-// reach: on the constructed lanes where the multiply-add fuses, on the lanes that flush to -0 under
-// flush-to-zero on every target. Method: check_set's every set (the file's comment): a rig stepped
-// whole, then a rig per partition stepped by the units, their whole states compared after every pass,
-// and the reference's decisions and values of -0 counted. Bit for bit: no tolerance.
+// every value the whole step leaves, bit for bit, in every partition of a short string, in a layout
+// whose rows are as wide as the string's ports and in one whose rows are wider, and the scenarios take
+// every decision a pass makes and give values of -0 on every path the units' sums reach: on the
+// constructed lanes where the multiply-add fuses, on the lanes that flush to -0 under flush-to-zero on
+// every target. Method: check_set's every set (the file's comment): a rig stepped whole, then a rig per
+// partition stepped by the units, their whole states compared after every pass (the neighbours'
+// included), and the reference's decisions and values of -0 counted. Bit for bit: no tolerance.
 TEST_CASE("a string's step in units gives the whole step's bits in every partition of a short string",
           "[ranges][layout][bank]") {
   INFO("backend " << pm::simd::to_string(pm::simd::kBackend));
