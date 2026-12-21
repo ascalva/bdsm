@@ -15,6 +15,11 @@ target_link_libraries(pm_pools INTERFACE pm::core Threads::Threads)
 
 # Compile every header once with the core's rules (no exceptions, no RTTI) and the warning set, with
 # each policy instantiated in a nonblocking function, so that its escapes are checked where the
-# compiler has -Wfunction-effects (as the core's pm_core_header_check does for core/).
+# compiler has -Wfunction-effects (as the core's pm_core_header_check does for core/), and the block
+# pools' audio-thread calls made from one. -Wfunction-effects is an error here in every build, as in the
+# tests (tests/cpp/CMakeLists.txt), so a blocking call on those paths fails the dev build too.
 add_library(pm_pools_header_check OBJECT header_check.cpp)
 target_link_libraries(pm_pools_header_check PRIVATE pm_pools pm_warnings pm_core_rules)
+if(PM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(pm_pools_header_check PRIVATE -Werror=function-effects)
+endif()
