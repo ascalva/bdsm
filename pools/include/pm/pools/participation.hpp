@@ -68,11 +68,14 @@
 // threshold after the block's start (measured: a join's p50 11 us, its maximum 24-27 us). Rests and
 // workers the budget did not admit are neither: the pool counts them apart. A block with an absent or
 // late worker is a bad block; 8 bad blocks in the last 64 evidence blocks lower the cap by one (never
-// below 1) and clear the window. After `retry` more evidence blocks (256 at first) one step up is tried;
+// below 1) and clear the window. After a wait of `retry` more blocks (256 at first) one step up is tried;
 // if the cap falls again within 64 evidence blocks of that step, the wait doubles, up to 16,384, and
 // 4,096 evidence blocks at the raised cap without a fall reset it (counted from the step up, so a wait
-// longer than that still runs out before it resets). It is never lowered because the work is heavy: a
-// heavy but balanced block has every worker on time and fires nothing.
+// longer than that still runs out before it resets). The wait counts evidence blocks and blocks of one:
+// at a cap of 1 every block is a block of one, which gives no evidence, so a wait that counted evidence
+// alone, as the P6 plan words it, would never end there, and the pool would stay at one participant for
+// good. It is never lowered because the work is heavy: a heavy but balanced block has every worker on
+// time and fires nothing.
 //
 // Not here: the measurements (timed_spin.hpp, block_pool.hpp's end_block); threads on demand and the
 // thread preference, which choose P below these ceilings (the front end, P6.5); the budget
@@ -107,7 +110,7 @@ struct AdaptiveRules {
   double late_floor_s = 100e-6;      ///< the late threshold's floor: 100 us
   std::uint32_t window = 64;         ///< the evidence blocks looked back on (at most 64)
   std::uint32_t bad_to_lower = 8;    ///< bad blocks in the window that lower the cap by one
-  std::uint32_t retry = 256;         ///< evidence blocks after a fall before one step up is tried, at first
+  std::uint32_t retry = 256;         ///< the wait after a fall before one step up is tried, at first, blocks
   std::uint32_t max_retry = 16384;   ///< the most the wait doubles to
   std::uint32_t repeat_within = 64;  ///< a fall this soon after a step up doubles the wait
   std::uint32_t reset_after = 4096;  ///< evidence blocks after a step up, without a fall, that reset the wait
@@ -226,44 +229,47 @@ class AdaptiveCap {
     return admitted_workers(s) && s.timed && s.duration_s >= late_s(period_s);
   }
 
-  /// The block just ended: on an evidence block, adds it to the window, lowers the cap on 8 bad blocks in
-  /// it, and tries a step up once the wait has passed (the overview). Returns -1 if it lowered the cap,
-  /// +1 if it raised it, 0 otherwise.
+  /// The block just ended: an evidence block goes into the window, and 8 bad ones in it lower the cap; an
+  /// evidence block or a block of one counts toward the wait, after which a step up is tried (the
+  /// overview). Returns -1 if it lowered the cap, +1 if it raised it, 0 otherwise.
   int after_block(const BlockStats& s, double period_s) noexcept PM_NONBLOCKING {
-    if (!evidence(s, period_s)) return 0;
-    ++evidence_;
-    const bool is_bad = s.absent > 0 || s.last_join_s > late_s(period_s);
-    // 1. The window: the last `window` evidence blocks, one bit each.
-    window_ = (window_ << 1U) | (is_bad ? 1U : 0U);
-    if (rules_.window < 64) window_ &= (std::uint64_t{1} << rules_.window) - 1;
-    if (filled_ < rules_.window) ++filled_;
-    ++since_change_;
-    // 2. Too many bad blocks: one step down, the window cleared; a fall soon after a step up doubles the
-    //    wait before the next.
-    if (static_cast<std::uint32_t>(std::popcount(window_)) >= rules_.bad_to_lower) {
-      if (stepped_up_ && since_change_ <= rules_.repeat_within) {
-        retry_ = std::min(retry_ * 2, std::max(rules_.max_retry, rules_.retry));
+    const bool is_evidence = evidence(s, period_s);
+    if (is_evidence) {
+      ++evidence_;
+      ++since_change_;
+      // 1. The window: the last `window` evidence blocks, one bit each.
+      const bool is_bad = s.absent > 0 || s.last_join_s > late_s(period_s);
+      window_ = (window_ << 1U) | (is_bad ? 1U : 0U);
+      if (rules_.window < 64) window_ &= (std::uint64_t{1} << rules_.window) - 1;
+      // 2. Too many bad blocks: one step down, the window cleared; a fall soon after a step up doubles
+      //    the wait before the next.
+      if (static_cast<std::uint32_t>(std::popcount(window_)) >= rules_.bad_to_lower) {
+        if (stepped_up_ && since_change_ <= rules_.repeat_within) {
+          retry_ = std::min(retry_ * 2, std::max(rules_.max_retry, rules_.retry));
+        }
+        ++down_;
+        ++lowered_;
+        window_ = 0;
+        since_change_ = 0;
+        waited_ = 0;
+        stepped_up_ = false;
+        return -1;
       }
-      ++down_;
-      ++lowered_;
-      window_ = 0;
-      filled_ = 0;
-      since_change_ = 0;
-      stepped_up_ = false;
-      return -1;
+      // 3. Long at the raised cap without a fall: the wait resets. Counted from the step up only (then
+      //    since_change_ counts exactly those blocks), so a wait longer than reset_after runs out first.
+      if (stepped_up_ && since_change_ >= rules_.reset_after)
+        retry_ = std::max<std::uint32_t>(rules_.retry, 1);
     }
-    // 3. Long at the raised cap without a fall: the wait resets. Counted from the step up only (then
-    //    since_change_ counts exactly those blocks), so a wait longer than reset_after runs out first.
-    if (stepped_up_ && since_change_ >= rules_.reset_after) retry_ = std::max<std::uint32_t>(rules_.retry, 1);
-    // 4. Lowered, and the wait has passed: one step up is tried.
-    if (down_ > 0 && since_change_ >= retry_) {
-      --down_;
-      ++raised_;
-      since_change_ = 0;
-      stepped_up_ = true;
-      return 1;
-    }
-    return 0;
+    // 4. Lowered: the wait, in evidence blocks and blocks of one (at a cap of 1 there are no others), then
+    //    one step up is tried.
+    if (down_ == 0 || (!is_evidence && s.participants != 1)) return 0;
+    if (++waited_ < retry_) return 0;
+    --down_;
+    ++raised_;
+    since_change_ = 0;
+    waited_ = 0;
+    stepped_up_ = true;
+    return 1;
   }
 
   /// The cap for the next block: `ceiling` less the steps down, at least 1.
@@ -273,7 +279,7 @@ class AdaptiveCap {
 
   /// Steps below the ceiling now.
   [[nodiscard]] std::uint32_t down() const noexcept PM_NONBLOCKING { return down_; }
-  /// The evidence blocks to wait after a fall before a step up, now.
+  /// The wait after a fall before a step up, now: evidence blocks and blocks of one.
   [[nodiscard]] std::uint32_t retry() const noexcept PM_NONBLOCKING { return retry_; }
   /// Bad blocks in the window now.
   [[nodiscard]] int bad_in_window() const noexcept PM_NONBLOCKING { return std::popcount(window_); }
@@ -285,11 +291,11 @@ class AdaptiveCap {
 
  private:
   AdaptiveRules rules_;             ///< the values (window clamped)
-  std::uint32_t retry_;             ///< the wait after a fall, in evidence blocks
+  std::uint32_t retry_;             ///< the wait after a fall, in blocks (evidence, or of one)
   std::uint64_t window_ = 0;        ///< the last evidence blocks, newest in bit 0: 1 bad
-  std::uint32_t filled_ = 0;        ///< evidence blocks in the window (up to its size)
   std::uint32_t down_ = 0;          ///< steps below the ceiling
   std::uint32_t since_change_ = 0;  ///< evidence blocks since the last step (down or up)
+  std::uint32_t waited_ = 0;        ///< blocks counted toward the next step up since the last step
   bool stepped_up_ = false;         ///< the last step was up (a fall soon after it backs off)
   std::uint64_t lowered_ = 0;       ///< steps down so far
   std::uint64_t raised_ = 0;        ///< steps up so far
