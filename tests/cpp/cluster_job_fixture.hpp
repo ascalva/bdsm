@@ -4,8 +4,10 @@
 // - PlanScene: a hand-built cluster whose plan has every kind of unit and piece: host rows of two
 //   hosts holding run pieces of one and of two strings, per-bank pieces, rows that carry only a
 //   junction's port, strings on no row (a run piece of two, a per-bank string); a hammer with
-//   contacts on three strings, a rigid and a spring-damper junction. Its expected plan is written
-//   out by hand (expected_rows, expected_rowless). Templated on the sample type T.
+//   contacts on three strings, a rigid junction and two spring-dampers, one of them on a row that
+//   carries strings (the board's port 0, so that its strings' reactions chain onto the effort the
+//   solve scatters there, e_S). Its expected plan is written out by hand (expected_rows,
+//   expected_rowless). Templated on the sample type T.
 // - snapshot(): every state a step changes, as doubles, compared bit for bit.
 // - HookLog: hooks that log each call (which hook, the sample, Audit), checked against the samples
 //   a job ran.
@@ -93,7 +95,8 @@ inline const std::vector<StringPlan>& scene_strings() {
 
 /// The expected plan, by hand. The host rows, in build_hosts' order: per host in bank order, its
 /// rows that carry strings in bank-port order, then the others (here junction ports). Each row's
-/// pieces as {first string, count, is a run piece}.
+/// pieces as {first string, count, is a run piece}. A junction's port on a row with strings (board
+/// p0) adds no row: the row is there for its strings.
 struct PieceView {
   int first;
   int count;
@@ -104,7 +107,7 @@ struct PieceView {
 inline std::vector<std::vector<PieceView>> expected_rows(bool runs) {
   if (runs)
     return {
-        {{0, 2, true}, {3, 1, true}},    // 0: board p0
+        {{0, 2, true}, {3, 1, true}},    // 0: board p0, also a spring-damper's port
         {{2, 1, true}, {4, 1, true}},    // 1: board p1
         {{7, 1, false}, {8, 1, false}},  // 2: board p2
         {{12, 1, true}},                 // 3: board p3
@@ -139,6 +142,7 @@ struct PlanScene {
   std::vector<std::unique_ptr<pm::CBString<T>>> strings;
   std::unique_ptr<pmtest::OwnedCluster<T>> oc;
   std::vector<int> contacts;
+  int string_row_junction = -1;  ///< the spring-damper on board p0, a row with strings (add_parts)
   std::vector<std::pair<int, int>> extra_hosts;  ///< the extra strings' (host bank, port), in order
   int bound_ = 1;                                ///< build()'s participant bound
   bool runs_ = true;                             ///< build()'s runs
@@ -157,7 +161,7 @@ struct PlanScene {
     typename pm::Cluster<T>::Capacity c{.banks = 6,
                                         .strings = 13 + extra_strings,
                                         .ports = 16,
-                                        .junctions = 2,
+                                        .junctions = 3,
                                         .contacts = 4,
                                         .terms = 24,
                                         .host_ports = 8};
@@ -252,7 +256,9 @@ struct PlanScene {
   }
 
   /// Every part into the cluster, as build() adds them: the banks, the scene's strings and the extra
-  /// ones, the hammer's three contacts, the rigid and the spring-damper junction.
+  /// ones, the hammer's three contacts, the rigid junction (bar p1 to the plate), and the two
+  /// spring-dampers from the plate: to board p5, a row with no string, and to board p0, the row of
+  /// strings 0, 1 and 3 (string_row_junction).
   void add_parts() {
     pm::Cluster<T>& c = cl();
     if (!runs_) REQUIRE(c.set_string_runs(false) == pm::Status::ok);
@@ -277,6 +283,14 @@ struct PlanScene {
     REQUIRE(c.add_rigid(rigid) >= 0);
     const pm::Term spring[2] = {{c.bank_port(0, 5), 1.0}, {pp, -1.0}};
     REQUIRE(c.add_spring_damper(spring, 3e4, 2.0) >= 0);
+    // A solver port on a row that carries strings: the solve's effort there, e_S, is scattered onto
+    // the row's board effort first, and the row's strings chain their reactions onto it in string
+    // order (cluster_job.hpp's X3 and R3; step()'s apply_phase). On the junction-only rows above the
+    // chain is empty, so without this port no scene here shows where the chain starts: a job path
+    // that chained the reactions from +0 and added e_S last passed every job test before it.
+    const pm::Term string_row[2] = {{c.bank_port(0, 0), 1.0}, {pp, -1.0}};
+    string_row_junction = c.add_spring_damper(string_row, 2e4, 1.5);
+    REQUIRE(string_row_junction >= 0);
   }
 
   /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).
