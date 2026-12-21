@@ -74,6 +74,48 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" 
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
 
+# The pools' platform parts (pools/include/pm/pools/{topology,thread_class,fork_guard}.hpp; the P6 plan,
+# P6.1): the topology's rules and fallbacks, the interactive class read back on the worker, the stack
+# touch, the scoped QoS, and the fork guard's epoch in forked children. The cases that create threads or
+# fork are in the tsan label, RUN_SERIAL; every case has a TIMEOUT. None spins, so none needs a watchdog.
+pm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
+catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
+# pm_pool_facts (pool_facts.cpp): the platform facts the P6 plan reads from CI's logs, printed by CI's
+# pool jobs and scripts/ci_local.sh. A tool, not a test: pool_facts_smoke only runs it, so that it keeps
+# building and running in every configuration (in the tsan label too: it makes a thread and forks).
+add_executable(pm_pool_facts pool_facts.cpp)
+target_link_libraries(pm_pool_facts PRIVATE pm::pools pm_warnings)
+add_test(NAME pool_facts_smoke COMMAND pm_pool_facts)
+set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
+
+# pm_pool_bench (pool_bench.cpp): the block pool's report-only numbers (the P6 plan, P6.1), in interleaved
+# rounds, run by hand. A tool, not a test: pool_bench_smoke runs its one tiny round (--smoke), so that it
+# keeps building and running in every configuration; in the tsan label and RUN_SERIAL (its workers spin),
+# with a TIMEOUT. Its job functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
+add_executable(pm_pool_bench pool_bench.cpp)
+target_link_libraries(pm_pool_bench PRIVATE pm::pools pm_warnings)
+if(PM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(pm_pool_bench PRIVATE -Werror=function-effects)
+endif()
+add_test(NAME pool_bench_smoke COMMAND pm_pool_bench --smoke)
+set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
+# The block pool (pools/include/pm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
+# plan, P6.1) on the synthetic job, with its seams (block_pool_fixture.hpp): the serial twin's bits
+# through both pools, the published cap, the fence pairing under hold points, the rest rule, the parks
+# and wakes per block, quiesce with a straggler, the lifecycle, forks, the block's statistics and facts,
+# and no allocation after start (T5's hook: the probe's object, linked for its operator new). The cases
+# that run threads are in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
+# also under the watchdog, which reports a hang well before the TIMEOUT; the other cases have a TIMEOUT too.
+pm_pools_test_executable(test_block_pool test_block_pool.cpp)
+target_link_libraries(test_block_pool PRIVATE pm_rt_probe)
+catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
@@ -100,33 +142,44 @@ endif()
 # binaries (outside `all`) and runs the table. M6a's runs here too, in the tsan label, as an expected
 # failure (WILL_FAIL): the straggler injection makes it fail on every run (its watchdog lowered to 5 s,
 # and the sanitizers told not to abort, so that a report ends in an exit status, which WILL_FAIL inverts).
+# The block pool's mutants (W1-W6, the P6 plan, P6.1) are patches of the same kind to
+# pools/include/pm/pools/block_pool.hpp, built from test_block_pool.cpp, and only by the table.
 pm_pools_test_executable(test_mutants test_mutants.cpp)
 target_link_libraries(test_mutants PRIVATE pm_rt_probe)  # test_pool.hpp's shim
 catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 find_program(PM_PYTHON3 NAMES python3)
 if(PM_PYTHON3)
   set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
-  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers.
+  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers. A patch
+  # changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include, P6's W
+  # mutants): each patched copy's include root goes first on the binary's include path.
   function(pm_add_mutant name source)
     set(patch ${PM_MUTANTS_DIR}/${name}.patch)
     set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name})
     file(STRINGS ${patch} heads REGEX "^\\+\\+\\+ b/")
     set(generated "")
     set(originals "")
+    set(roots "")
     foreach(head IN LISTS heads)
       string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
+      string(REGEX MATCH "^(core|pools)/include/" root "${rel}")  # sets CMAKE_MATCH_1: core or pools
+      if(NOT root)
+        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches core/include or pools/include")
+      endif()
       list(APPEND generated ${out}/${rel})
       list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
+      list(APPEND roots ${out}/${CMAKE_MATCH_1}/include)
     endforeach()
+    list(REMOVE_DUPLICATES roots)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
     add_custom_command(OUTPUT ${generated}
                        COMMAND ${PM_PYTHON3} ${PM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
                                --out ${out} ${patch}
                        DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
-                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the core headers it changes" VERBATIM)
+                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the headers it changes" VERBATIM)
     pm_pools_test_executable(mutant_${name} ${source} ${generated})
     target_link_libraries(mutant_${name} PRIVATE pm_rt_probe)
-    target_include_directories(mutant_${name} BEFORE PRIVATE ${out}/core/include)
+    target_include_directories(mutant_${name} BEFORE PRIVATE ${roots})
     if(NOT "ALL" IN_LIST ARGN)
       set_target_properties(mutant_${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
@@ -140,8 +193,13 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} test_mutants.cpp)
   endforeach()
   pm_add_mutant(M6b test_executor.cpp)
+  # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
+  # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
+  foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
+    pm_add_mutant(${m} test_block_pool.cpp)
+  endforeach()
 else()
-  message(STATUS "protocol mutants: not built (no python3 to apply their patches)")
+  message(STATUS "protocol and block pool mutants: not built (no python3 to apply their patches)")
 endif()
 
 # The Cortex-M7's job smoke (tests/embedded/firmware_job.cpp: a synthetic job through SerialExecutor with

@@ -1,0 +1,12 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -755,7 +755,8 @@
+     if (s != Status::ok) return s;
+     if (running_) return Status::not_ready;  // R12: fn called run
+     // The records' array: each worker replaces it with its own record (take), participant 0's below.
+-    const std::uint64_t g = slots_.publish(job, participants, records_.data());
++    // W5: a cap one smaller published than run() was given (G1)
++    const std::uint64_t g = slots_.publish(job, participants > 1 ? participants - 1 : 1, records_.data());
+     if (g == 0) return Status::not_ready;  // the generations are spent: nothing published
+     last_published_ = g;
+     if constexpr (kParking) {
