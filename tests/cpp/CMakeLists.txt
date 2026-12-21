@@ -83,6 +83,14 @@ catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsa
 catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
 
+# pm_pool_facts (pool_facts.cpp): the platform facts the P6 plan reads from CI's logs, printed by CI's
+# pool jobs and scripts/ci_local.sh. A tool, not a test: pool_facts_smoke only runs it, so that it keeps
+# building and running in every configuration (in the tsan label too: it makes a thread and forks).
+add_executable(pm_pool_facts pool_facts.cpp)
+target_link_libraries(pm_pool_facts PRIVATE pm::pools pm_warnings)
+add_test(NAME pool_facts_smoke COMMAND pm_pool_facts)
+set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
+
 # The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
