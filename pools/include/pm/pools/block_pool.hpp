@@ -33,17 +33,18 @@
 //            the protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing
 //            stopped between its steps by the hold points ("D6b's order", "the worker's half", "D6a's
 //            case"); the rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of
-//            its processor time, a margin: about rest_after measured; with idle time, it never rests);
-//            the parks and wakes per block id, and "the parking pool's second wake", whose rounds hold
-//            the workers in the block before's early park and so pin early_in_block; quiesce() with a
-//            straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed over between
-//            threads; the forks; the statistics' sequence; the block's facts and kind; no allocation
-//            after start (T5's hook); and the pool's mutants, checked patches of this file
-//            (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers read before the
-//            word's store, quiesce() without its floor, no rest, a smaller cap published, a dead pool
-//            that waits or joins), each of which its case must fail; review: the fences
-//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and
-//            of run()'s rejoin, and quiesce()'s seq_cst pair.
+//            its processor time, a margin: about rest_after measured; in blocks shorter than 100 us,
+//            one rest per worker per rest_after, each blocking, and few blocks waking a sleeping
+//            worker; with idle time, it never rests); the parks and wakes per block id, and "the
+//            parking pool's second wake", whose rounds hold the workers in the block before's early
+//            park and so pin early_in_block; quiesce() with a straggler; the lifecycle fuzz and 1,000
+//            start-stop cycles; the caller handed over between threads; the forks; the statistics'
+//            sequence; the block's facts and kind; no allocation after start (T5's hook); and the
+//            pool's mutants, checked patches of this file (scripts/mutants, W1-W6: a wake without the
+//            sleeper check, the sleepers read before the word's store, quiesce() without its floor, no
+//            rest, a smaller cap published, a dead pool that waits or joins), each of which its case
+//            must fail; review: the fences (ThreadSanitizer models none): the fence pairing of
+//            begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (i) the rest rule and (j)
 //            the offline pool's parks and wakes), 5.3 (spinning and parking), 5.4 (absent workers),
@@ -125,11 +126,18 @@
 // blocked for rest_after (100 ms by default: a tenth of the second of computing without blocking
 // after which macOS's fail-safe demotes a real-time thread, ADR-0003 3.7). Then it rests: it parks on
 // the open block's word, sits that block out, and the next begin_block wakes it. A park counts as
-// blocking only if it lasted rest_min (100 us): one that returned at once, on a word that had already
-// moved, did not block, and a rest that did not block is tried again at the next block's end. Time
-// inside a job function counts as not blocking too: a worker that spent rest_after in long jobs (or
-// held in one, as tests hold workers) rests at its next block. So no worker runs for a second without
-// blocking, and back-to-back blocks lose one block per worker per rest_after.
+// blocking only if it lasted rest_min (10 us by default). The standard library polls the word for a
+// few microseconds before its wait sleeps in the kernel (4 us in libc++), so a park that ended within
+// the poll, on a word that moved while it polled or had moved already, never slept, and one that lasted
+// rest_min got into the kernel's wait (kRestMinS); a rest that did not block is tried again at the
+// next block's end. Time inside a job function counts as not blocking too: a worker that spent
+// rest_after in long jobs (or held in one, as tests hold workers) rests at its next block. So no worker
+// runs for a second without blocking, and back-to-back blocks lose one block per worker per rest_after,
+// as long as the part of a block a rest sits out outlasts the library's poll: in back-to-back blocks of
+// 8 us and longer nearly every rest blocks (in 5 us blocks most do). In blocks of a few microseconds a
+// rest's wait sees the word move while it still polls, so it cannot block, and its retries sit out a
+// few percent of the workers' blocks (3-4% in 3 us blocks at P = 4, 2026-12-21); what a real-time
+// worker should do there is an open question for the P6 plan's real-time pool (step P6.2).
 //
 // The offline pool: an early park, and the rejoin bit (5.2's P6 note, item (j)). A pool whose policy
 // is not real time (Wait::kRealtime false: OfflinePool) has no deadline and may sleep inside a block.
@@ -341,8 +349,15 @@ inline constexpr double kSpinPoolSpinCapS = 0.05;
 inline constexpr double kParkingSpinCapS = 0.002;
 /// The rest rule's N: 100 ms (5.2's P6 note, item (i); provisional, re-tuned from measurements).
 inline constexpr double kRestAfterS = 0.1;
-/// The shortest park that counts as blocking: 100 us (the same item).
-inline constexpr double kRestMinS = 100e-6;
+/// The shortest park that counts as blocking: 10 us (the same item; provisional too). The standard
+/// library polls the word before its wait sleeps in the kernel (libc++ for 4 us; libstdc++ through a
+/// few pauses and yields, a few us on x86-64), so a park that ended within the poll never slept, and one
+/// that lasted 10 us got past the poll into the kernel's wait (or was preempted while it polled); one in
+/// between may have slept briefly, and counts as not blocking, the safe side. It was 100 us until P6.1's
+/// check: in back-to-back blocks shorter than that, a rest slept through the rest of its block yet
+/// counted as not blocking, and the retries sat out every other block (test_block_pool.cpp's "the rest
+/// rule, back to back in blocks shorter than 100 us").
+inline constexpr double kRestMinS = 10e-6;
 /// The bounds a pool's timing is clamped into (resolved_timing).
 inline constexpr double kMinSpinCapS = 1e-6;    ///< the shortest spin cap: 1 us
 inline constexpr double kMinRestAfterS = 1e-3;  ///< the shortest rest_after: 1 ms
@@ -356,7 +371,10 @@ struct PoolTiming {
   /// default, kSpinPoolSpinCapS for a real-time policy's pool, kParkingSpinCapS for the others.
   double spin_cap_s = 0.0;
   double rest_after_s = kRestAfterS;  ///< the rest rule's N: a worker that has not blocked this long rests
-  double rest_min_s = kRestMinS;      ///< a park counts as blocking if it lasted this long (0 .. rest_after)
+  /// A park counts as blocking if it lasted this long (0 .. rest_after; kRestMinS says why 10 us). Below
+  /// the library's poll it counts parks that never slept: at 0 every park that waited counts, and
+  /// back-to-back workers then never rest.
+  double rest_min_s = kRestMinS;
 };
 
 /// `t` with its defaults filled in and its values clamped: spin_cap_s into kMinSpinCapS .. kMaxTimingS
@@ -1023,8 +1041,9 @@ class BlockPool final : public rt::Executor {
       // 2. Park until there is news (a block it has not handled, or a rejoin), or stop.
       const Episode e = park_until_news(w, c, early);
       early = false;
-      // 3. The rest rule's clock: a park that lasted rest_min blocked. A rest that did not block is
-      //    retried at the next block's end (its block is joined first).
+      // 3. The rest rule's clock: a park that lasted rest_min got past the library's poll into the
+      //    kernel's wait, so it blocked (the overview). A rest that did not block is retried at the next
+      //    block's end (its block is joined first).
       const bool blocked = e.parked && e.length >= rest_min_;
       if (blocked) c.last_blocked = Clock::now();
       if (rest) {
