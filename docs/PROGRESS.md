@@ -567,7 +567,42 @@ under the lock:
 - Not re-run: release, float and the whole asan, tsan, rtsan and gcc jobs (the fixes change one
   constant, one helper and comments in `block_pool.hpp`, and add two cases).
 
+**CI's first run** (PR #20, at f1339b8 with `main` merged in, 2026-12-21). Every Linux branch and
+macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runners, none by a bit:
+- *The rest rule on Linux* (build-test linux-clang and linux-gcc, tsan, rtsan and float: "the rest
+  rule, back to back"). The pool's own measure held: in the linux-clang job each worker's longest
+  processor time between parks that blocked was 100.3-100.5 ms. The kernel's did not: there worker 2 of
+  the spin pool ran 385 ms of processor time without a voluntary context switch (21 switches in 3 s),
+  against the bound's 250 ms.
+  - The cause: libstdc++'s wait polls with pauses and then sched_yield calls before it sleeps. A yield
+    can let other threads run for 10 us while this one never sleeps, so the park counts as blocking
+    and restarts the rule's clock without a sleep. The pool's notes had libstdc++'s poll at "a few
+    microseconds", which CI's 4-vCPU runners (Azure VMs) disprove.
+  - In 20 us blocks (the float job's "back to back in blocks shorter than 100 us"), two of the spin
+    pool's three workers never rested at all: their parks between blocks counted as blocking.
+  - Fixed as a statement, not in the pool: `block_pool.hpp`'s overview ("On Linux") and kRestMinS now
+    say the rule holds on Linux by the pool's measure, not always by the kernel's. On Linux the two
+    cases count the voluntary switches (some), report their longest gap instead of holding it to the
+    bound, and report a worker with no rest instead of failing it. No fail-safe waits on Linux; a
+    real-time pool there must know when its workers sleep, which is P6.2's (open questions).
+- *"The parking pool's second wake" on the 3-vCPU macOS runner* (build-test macos-arm64): the offline
+  pool at P = 4 on 3 vCPUs. After job 2 the test arms the hold points, and the workers must reach them
+  in the next early park. But the offline pool's 2 ms spin cap ran out before the caller armed them, so
+  a worker parked before its hold: 2 parks noted where 1 was expected, then 2 wakes where 1 was. The
+  holds sit in the park's loop, which the rejoin's wake also passes, so they cannot be armed before job
+  2. The case now gives that pool a 100 ms spin cap (x kSlow): the window to arm them in.
+- The W patches are regenerated (`make_w_patches.py`) for `block_pool.hpp`'s moved lines.
+- The Linux-only branches of the two rest cases were compile-checked here, as a copy with their
+  conditions forced on, under the test's own compile command (`-fsyntax-only`). Their results wait for
+  the next CI run.
+
 **Open questions and what to watch:**
+- *Linux: when does a worker sleep?* (CI's first run, above). With libstdc++'s wait, a park of
+  `rest_min` may only have yielded, so the rest rule bounds the processor time between such parks, not
+  between sleeps. P6.2's Linux path should decide how a real-time worker knows it slept:
+  - a park on the futex itself, whose return says whether it slept (ThreadSanitizer would need
+    annotations);
+  - or the kernel's switch count, a system call the per-block rule forbids on the audio path.
 - *9f4e5ab* (above): the check found it correct; review still welcome.
 - *Back-to-back blocks of a few microseconds* (the check's first finding, above): a rest cannot block
   where the library's poll (4 us in libc++) outlasts what is left of the block, so there the workers
@@ -575,10 +610,10 @@ under the lock:
   offline pool, but a real-time worker on macOS would then risk the fail-safe's demotion after about a
   second: P6.2's real-time pool should decide what a worker does there (threads on demand would keep
   such light blocks at P = 1).
-- *`rest_min` rests on the library's poll:* 10 us is above libc++'s 4 us and libstdc++'s few pauses
-  and yields (x86-64; on arm64 its pause is a yield too). A library that polled longer would let a rest
-  that never slept count as blocking in blocks shorter than its poll; nothing measures the poll (the
-  facts tool could, not built). With g++-16's libstdc++ on this Mac the short blocks' case passes.
+- *`rest_min` rests on the library's poll:* 10 us is above libc++'s 4 us. libstdc++'s pauses and
+  yields can outlast it on Linux (CI's first run, above), so there a rest that never slept can count as
+  blocking. Nothing measures the poll: the facts tool could, but that is not built. With g++-16's
+  libstdc++ on this Mac the short blocks' case passes.
 - *The plan's P6.1 text* gives 100 us for a park that counts as blocking; the code now has 10 us (the
   check's first finding). ADR-0003 5.2's P6 note, item (i), names no such value and stays as it is;
   the plan file (`artifacts/m3/p6/P6-plan.md`, gitignored) was not edited from this branch.
@@ -586,8 +621,9 @@ under the lock:
 - *Never compiled here:* every Linux branch (`sched_getaffinity`, `SCHED_OTHER` set explicitly,
   `getrusage(RUSAGE_THREAD)` and the rest case's voluntary-switch checks, the short blocks' case's
   `getrusage(RUSAGE_SELF)` (`process_switches`), `pthread_getattr_np`, cpuid and rdtsc, the `/proc`
-  reads, a fork with worker threads), and macos-15's default AppleClang 17: CI's first run is their
-  first compile. On Linux W6b's join should hang (the child killed), not return.
+  reads, a fork with worker threads), and macos-15's default AppleClang 17: CI's first run was their
+  first compile, and all compiled (above). On Linux W6b's join should hang (the child killed), not
+  return.
 - *W4 on macOS* is caught by the processor time between parks that blocked and by the spin pool's rest
   count; the plan's voluntary-switch check runs on Linux only, and its macOS priority test is P6.2's.
   *W6b on macOS* cannot hang (joining a parent's thread in the child returns at once): the child's check
@@ -597,8 +633,9 @@ under the lock:
   itself, and then finds the next one open without waiting), so it calls `notify_all`. With no thread in
   the wait the library makes no system call: 0.04-0.29 us against 0.7-7.4 us for a real wake. The pool's
   `wakes` and the observer's note_wake count the calls; P6.2's records and stall detector should know it.
-- *The 3-vCPU macOS runner* is untested: the spin cases run at P <= 3 there, G1 runs `OfflinePool` at 8
-  (a 10 s deadline per cap), and every bound is a margin (`kSlow` x5 under sanitizers and in debug).
+- *The 3-vCPU macOS runner*: CI's first run failed one case there, "the parking pool's second wake"
+  (above). The spin cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap),
+  and every bound is a margin (`kSlow` x5 under sanitizers and in debug).
 - *The rest rule meets tests that hold workers:* a worker held in `fn` for 100 ms rests at its next
   block, so the hold and fork cases raise `rest_after`.
 - *`M6b.patch`* moved with 37afb15's comment: if P3.3 or P3.5 edits `executor.hpp` above its line, it
@@ -608,8 +645,13 @@ under the lock:
 - *Not added:* the lifecycle fuzz at full length in the nightly fuzz-full job (the plan's CI table has
   it for P6 as a whole; `PM_P6_FUZZ_SEEDS` and `PM_P6_FUZZ_STEPS` set its length); R1 and S1 as patches
   (the plan's W numbers from W7 on are P6.2's and later).
-- *The facts step's first CI logs* answer the plan's "Facts P6.1's first CI run reads": read them
-  before P6.2 fixes the counter and the Linux FIFO path.
+- *The facts step's first CI logs* (PR #20's first run) answer the plan's "Facts P6.1's first CI run
+  reads", for P6.2 to read before it fixes the counter and the Linux FIFO path. Among them:
+  - Linux: libstdc++ (with clang 18 too), 4 vCPUs on Azure VMs, `sched_rt_runtime_us` 950,000 of
+    1,000,000, SCHED_FIFO refused without privileges, the TSC invariant at 2.6 GHz, and clock_gettime
+    at 24 ns;
+  - macOS: a 3-vCPU M1 VM, libc++, AppleClang 17 with `-Wfunction-effects`, and the interactive class
+    reading back QoS 0x21.
 - The test pool keeps its own copy of the mechanics until after P3.6 (the plan).
 - Renders: none (P6.1 adds no sound).
 
