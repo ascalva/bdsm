@@ -153,9 +153,10 @@ struct DamperPart {
 /// audited sample alone writes (a key's balance error: stale after a plain sample, like
 /// last_audit()); observed the last sample's doubles an assembly's process() hands its observer (its
 /// outputs before their cast to float: ADR-0003 2.4 item 9, a cast hides the differences of the
-/// doubles it rounds), on a tree whose process() takes an observer (P3.3 on; zeros before). T21's
-/// records compare observed; Leg B's scene digest does not hash it, since a tree from before P3.3
-/// leaves it zero.
+/// doubles it rounds), on a tree whose process() takes an observer (P3.3 on: scenes.hpp's
+/// takes_observer), and empty on an older tree, which has no such doubles to show. T21's records
+/// compare observed; Leg B's scene digest hashes it as a digest of its own, where it is not empty,
+/// which digests.py compares where both trees show it.
 template <class T>
 struct Parts {
   std::vector<const Cluster<T>*> clusters;

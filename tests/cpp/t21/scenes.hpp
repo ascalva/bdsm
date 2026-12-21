@@ -37,9 +37,10 @@
 // its cluster and the work after its step (after_step), an assembly scene its assembly and call
 // buffers of kCallSamples samples, into which step() makes its one-sample process() call and from
 // which show() puts a sample where Parts reads it. On a tree whose process() takes an observer (P3.3
-// on) the call hands it ShowSample, which shows each sample with its outputs in double
-// (Parts::observed); on an older tree (Leg B's base) it makes the call without one and shows the
-// sample after it. Either way step() makes the calls it made before the seams, in the same order.
+// on: takes_observer) the call hands it ShowSample, which shows each sample with its outputs in
+// double (Parts::observed); on an older tree (Leg B's base) it makes the call without one, shows the
+// sample after it, and Parts::observed stays empty (there are no doubles to show). Either way step()
+// makes the calls it made before the seams, in the same order.
 
 #include <algorithm>
 #include <cmath>
@@ -97,14 +98,45 @@ struct ShowSample {
   }
 };
 
+/// The members of process()'s observer (assembly_process.hpp), doing nothing: the observer type of
+/// takes_observer's requires-expressions, which only name it (process() puts no constraint on its
+/// observer's type, so any observer's call compiles where this one's does).
+struct ObserverProbe {
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept {}
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept {}
+};
+
+/// Whether this tree's process() of the assembly A (BridgeKey<T>, KeyChord<T> or StringKey<T>)
+/// takes an observer, and so hands it each sample's outputs in double: P3.3 on (KeyChord's from
+/// 3626c20, StringKey's from da97baa, BridgeKey's from 178a588); false on an older tree, Leg B's
+/// base. The requires-expression is false where the call does not compile, so this compiles on both
+/// trees. It decides process_call()'s form, and whether a scene shows Parts::observed: Leg B's scene
+/// digest hashes the observed doubles only where they exist (scene_digest.cpp), and digests.py
+/// compares them where both trees have them.
+template <class A>
+inline constexpr bool takes_observer = false;
+template <class T>
+inline constexpr bool takes_observer<BridgeKey<T>> =
+    requires(BridgeKey<T>& key, float* out, const BridgeKeyTelemetry* tel, ObserverProbe* obs) {
+      key.template process<true>(out, out, 1, tel, obs);
+    };
+template <class T>
+inline constexpr bool takes_observer<KeyChord<T>> = requires(
+    KeyChord<T>& chord, float* out, ObserverProbe* obs) { chord.template process<true>(out, 1, obs); };
+template <class T>
+inline constexpr bool takes_observer<StringKey<T>> =
+    requires(StringKey<T>& key, float* out, const KeyTelemetry* tel, ObserverProbe* obs) {
+      key.template process<true>(out, 1, tel, obs);
+    };
+
 /// key.process<Audit>() into b's buffers for n samples with ShowSample as its observer, on a tree
-/// whose process() takes one (P3.3 on); on an older tree the same call without it, each sample shown
-/// after the call with no doubles (n is 1 there: step()'s call, so the one sample shown is the last).
-/// The requires-expression is false where the call does not compile, so this compiles on both.
+/// whose process() takes one (takes_observer); on an older tree the same call without it, each
+/// sample shown after the call with no doubles (n is 1 there: step()'s call, so the one sample shown
+/// is the last).
 template <bool Audit, class T, class S>
 void process_call(BridgeKey<T>& key, const CallBuffers& b, int n, S& scene) noexcept {
-  ShowSample<S> obs{&scene};
-  if constexpr (requires { key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs); }) {
+  if constexpr (takes_observer<BridgeKey<T>>) {
+    ShowSample<S> obs{&scene};
     key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs);
   } else {
     key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry);
@@ -114,8 +146,8 @@ void process_call(BridgeKey<T>& key, const CallBuffers& b, int n, S& scene) noex
 /// The same for a KeyChord: chord.process<Audit>(b.out0, n, observer).
 template <bool Audit, class T, class S>
 void process_call(KeyChord<T>& chord, const CallBuffers& b, int n, S& scene) noexcept {
-  ShowSample<S> obs{&scene};
-  if constexpr (requires { chord.template process<Audit>(b.out0, n, &obs); }) {
+  if constexpr (takes_observer<KeyChord<T>>) {
+    ShowSample<S> obs{&scene};
     chord.template process<Audit>(b.out0, n, &obs);
   } else {
     chord.template process<Audit>(b.out0, n);
@@ -125,8 +157,8 @@ void process_call(KeyChord<T>& chord, const CallBuffers& b, int n, S& scene) noe
 /// The same for a StringKey: key.process<Audit>(b.out0, n, b.key_telemetry, observer).
 template <bool Audit, class T, class S>
 void process_call(StringKey<T>& key, const CallBuffers& b, int n, S& scene) noexcept {
-  ShowSample<S> obs{&scene};
-  if constexpr (requires { key.template process<Audit>(b.out0, n, b.key_telemetry, &obs); }) {
+  if constexpr (takes_observer<StringKey<T>>) {
+    ShowSample<S> obs{&scene};
     key.template process<Audit>(b.out0, n, b.key_telemetry, &obs);
   } else {
     key.template process<Audit>(b.out0, n, b.key_telemetry);
@@ -148,8 +180,8 @@ inline void keep_observed(std::span<double> observed, std::span<const double> y)
 /// the strings ring; TSan: 512, the restrike at 400, after the first throw's catch (at sample 329 in
 /// double); full: 24,000, a strike every 4,800 samples. Its call buffers (the two channels, every
 /// telemetry array and the drive's frames) hold kCallSamples samples; Parts reads the shown sample
-/// (show_sample) and, observed, the key's seven doubles (BridgeKey's ObservedValue: both channels,
-/// each mic's radiation and FDN part, the volume velocity).
+/// (show_sample) and, observed (where takes_observer), the key's seven doubles (BridgeKey's
+/// ObservedValue: both channels, each mic's radiation and FDN part, the volume velocity).
 template <class T>
 class WiredKeyScene final : public Scene<T> {
  public:
@@ -206,7 +238,7 @@ class WiredKeyScene final : public Scene<T> {
                        std::span<const float>(s->drive_frame_, static_cast<std::size_t>(s->channels_))};
     p.double_outputs = {std::span<const double>(&s->energy_, 1), std::span<const double>(&s->fdn_energy_, 1)};
     p.audit_outputs = {std::span<const double>(&s->balance_, 1), std::span<const double>(&s->high_band_, 1)};
-    p.observed = {std::span<const double>(s->observed_)};
+    if constexpr (takes_observer<BridgeKey<T>>) p.observed = {std::span<const double>(s->observed_)};
     return s;
   }
 
@@ -294,8 +326,8 @@ class WiredKeyScene final : public Scene<T> {
 /// 48 kHz (a K below 2: the host rate), on the board stand-in, struck ff (velocity 127) together.
 /// Blocks of 128 samples: quick 48 blocks, the restrike at block 24; TSan 8 blocks, the restrike at
 /// block 6 (the quick schedule's would fall outside the cut); full 200 blocks, a restrike every 24.
-/// Its call buffer holds kCallSamples samples; Parts reads the shown sample and, observed, the
-/// output in double.
+/// Its call buffer holds kCallSamples samples; Parts reads the shown sample and, observed (where
+/// takes_observer), the output in double.
 template <class T, int N>
 class TopChordScene final : public Scene<T> {
  public:
@@ -330,7 +362,8 @@ class TopChordScene final : public Scene<T> {
         s->events_.push_back(strike_at(static_cast<std::int64_t>(b) * kBlock, k, 127.0));
     s->parts_.chords = {s->chord_.get()};
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1)};
-    s->parts_.observed = {std::span<const double>(&s->observed_, 1)};
+    if constexpr (takes_observer<KeyChord<T>>)
+      s->parts_.observed = {std::span<const double>(&s->observed_, 1)};
     return s;
   }
 
@@ -380,7 +413,7 @@ class TopChordScene final : public Scene<T> {
 /// the ramp from 160 to 288, half pedal at 352, the lift and restrike at 576, after the first
 /// throw's catch (at 193 to 511 in double, MIDI 89 to 43), the damper down at 640. Its call
 /// buffers (the output and every telemetry array) hold kCallSamples samples; Parts reads the shown
-/// sample and, observed, the output in double.
+/// sample and, observed (where takes_observer), the output in double.
 template <class T>
 class DampedKeyScene final : public Scene<T> {
  public:
@@ -414,7 +447,8 @@ class DampedKeyScene final : public Scene<T> {
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1), std::span<const float>(s->tf_)};
     s->parts_.double_outputs = {std::span<const double>(&s->energy_, 1)};
     s->parts_.audit_outputs = {std::span<const double>(&s->balance_, 1)};
-    s->parts_.observed = {std::span<const double>(&s->observed_, 1)};
+    if constexpr (takes_observer<StringKey<T>>)
+      s->parts_.observed = {std::span<const double>(&s->observed_, 1)};
     return s;
   }
 
