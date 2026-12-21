@@ -22,15 +22,15 @@
 // SEE:       ADR-0003 5.3 (spinning and parking); 5.1, and 5.2's protocol note of 2026-12-19, its
 //            questions 2(a) (one job function type, the parks as named escapes) and 2(c) (this target
 //            outside core/); 5.8 and 7.2 (the audio-path rules and how they are policed);
-//            rt/sync.hpp (the WaitPolicy concept, Progress, SpinWait); tests/cpp/test_pool.hpp
-//            (TestHooks and HookedParkWait, which use the hooks).
+//            rt/sync.hpp (the WaitPolicy concept, Progress, SpinWait); escape.hpp (the escapes'
+//            marks); tests/cpp/test_pool.hpp (TestHooks and HookedParkWait, which use the hooks).
 //
 // ParkWait: the job protocol's wait policy that spins, then parks (ADR-0003 5.3; 5.2's protocol note
 // of 2026-12-19, question 2(a) and (c); the P3 plan, P3.2). It is for every participant count above
-// the cores, where a pure spin can stall: the tests' pools now, and pmrender's and pmcore's pools and
-// the plugin's offline bounces once they are built (the plan's step P6). It is never on the real-time
-// path: kRealtime is false, so the plugin's real-time pool, which is to static-assert
-// Wait::kRealtime, cannot instantiate it.
+// the cores, where a pure spin can stall: the tests' pools, and OfflinePool (block_pool.hpp), which
+// pmrender's and pmcore's pools and the plugin's offline bounces are to run once their front ends are
+// built (the plan's step P6). It is never on the real-time path: kRealtime is false, so the plugin's
+// real-time pool, which is to static-assert Wait::kRealtime, cannot instantiate it.
 //
 // This header-only target (pm::pools) lives outside core/ because 5.1 keeps atomic wait out of the
 // core: a departure from 5.1's placement, which the protocol note records (question 2(c)). It is not
@@ -75,15 +75,16 @@
 // The escapes (2(a)). Every job body is nonblocking (5.8, 7.2), and a policy's members are called
 // from it, so the park and the notify are its two named escapes: each declared nonblocking, its
 // body exempt from -Wfunction-effects by a scoped pragma (PM_POOLS_ESCAPE_BEGIN/END) and run under
-// RealtimeSanitizer's ScopedDisabler (RealtimeOff). Nothing else in this header blocks.
+// RealtimeSanitizer's ScopedDisabler (RealtimeOff), the two marks escape.hpp defines for every
+// escape in pools/. Nothing else in this header blocks.
 //
 // The hooks. ParkWait takes the test pool's switch-point hooks as a template parameter (WaitHooks),
 // so the tests' seeded controls and watchdog run above the cores too; the default, NoWaitHooks, does
 // nothing and inlines away.
 //
 // Not here: the switch points and the concept (rt/sync.hpp); the pools' own parking between blocks
-// and begin_block's wake, which use the same fence pairing on a block word (tests/cpp/test_pool.hpp;
-// rt/executor.hpp, Executor::begin_block).
+// and begin_block's wake, which use the same fence pairing on a block word (block_pool.hpp;
+// tests/cpp/test_pool.hpp; rt/executor.hpp, Executor::begin_block).
 
 #include <atomic>
 #include <concepts>
@@ -91,45 +92,14 @@
 #include <type_traits>
 
 #include "pm/config.hpp"
+#include "pm/pools/escape.hpp"
 #include "pm/rt/sync.hpp"
-
-// RealtimeSanitizer's interface, where the build runs it (-fsanitize=realtime): PM_POOLS_RTSAN then
-// says so, and RealtimeOff below can turn it off for an escape's body.
-#if defined(__has_feature)
-#if __has_feature(realtime_sanitizer)
-#include <sanitizer/rtsan_interface.h>
-#define PM_POOLS_RTSAN 1
-#endif
-#endif
-
-// An escape's body: a function declared nonblocking (PM_NONBLOCKING) whose body makes a blocking
-// call, with -Wfunction-effects off between the two macros only. Each use is a named escape (2(a)),
-// which review counts. Elsewhere than in Clang with -Wfunction-effects both expand to nothing.
-#if defined(__clang__) && defined(__has_warning)
-#if __has_warning("-Wfunction-effects")
-#define PM_POOLS_ESCAPE_BEGIN \
-  _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wfunction-effects\"")
-#define PM_POOLS_ESCAPE_END _Pragma("clang diagnostic pop")
-#endif
-#endif
-#ifndef PM_POOLS_ESCAPE_BEGIN
-#define PM_POOLS_ESCAPE_BEGIN
-#define PM_POOLS_ESCAPE_END
-#endif
 
 namespace pm::pools {
 
 // ===========================================================================================================
 // The two escapes: park and wake
 // ===========================================================================================================
-
-/// RealtimeSanitizer off for its scope (__rtsan::ScopedDisabler), in an escape's body only; nothing
-/// without -fsanitize=realtime.
-struct RealtimeOff {
-#if defined(PM_POOLS_RTSAN)
-  __rtsan::ScopedDisabler off;  ///< the sanitizer's checks off until this object ends
-#endif
-};
 
 PM_POOLS_ESCAPE_BEGIN
 /// ParkWait's park, its first escape: sleeps while `word` holds `seen` (std::atomic::wait, relaxed:

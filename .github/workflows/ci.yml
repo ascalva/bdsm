@@ -88,6 +88,27 @@ jobs:
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      # The platform facts the P6 plan reads from this log (tests/cpp/pool_facts.cpp, the P6 plan's
+      # P6.1): facts, not checks, so the step never fails the job (ctest's pool_facts_smoke runs the
+      # tool). On macOS also the compiler facts of each installed Xcode 26 clang (function effects).
+      - name: Pool facts
+        continue-on-error: true
+        run: |
+          build/${{ matrix.preset }}/tests/cpp/pm_pool_facts
+          if [ "${{ runner.os }}" = "Linux" ]; then echo "shell: nproc $(nproc), ulimit -r $(ulimit -r)"; fi
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            for app in /Applications/Xcode_26*.app; do
+              [ -d "$app" ] || continue
+              echo "== $app"
+              out="$RUNNER_TEMP/pm_pool_facts_$(basename "$app" .app)"
+              if DEVELOPER_DIR="$app/Contents/Developer" xcrun clang++ -std=c++20 -Icore/include -Ipools/include \
+                   tests/cpp/pool_facts.cpp -o "$out"; then
+                "$out" --compiler
+              else
+                echo "pool_facts.cpp did not build with $app's clang"
+              fi
+            done
+          fi
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 
@@ -108,6 +129,9 @@ jobs:
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
       - run: cmake --build --preset asan
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/asan/tests/cpp/pm_pool_facts
       - run: ctest --preset asan
 
   rtsan:
@@ -137,10 +161,17 @@ jobs:
       # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
       - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/rtsan/tests/cpp/pm_pool_facts
       # The whole suite under RealtimeSanitizer. The job protocol (the P3 plan, P3.2): the synthetic job
       # from a nonblocking block function at P = 1, 2 and 4 with SpinWait (this runner's 4 vCPUs; test_pool
       # "[rtsan]"), and rtsan_pool_canary, which passes only if a worker's allocation inside a job function
-      # is reported.
+      # is reported. The block pool (the P6 plan, P6.1): test_block_pool's cases on both pools. Every call
+      # of begin_block, run and end_block is a real-time context here (each is itself [[clang::nonblocking]],
+      # wherever it is called from), so a blocking call on those paths outside the two escapes
+      # (begin_block's wake; the offline pool's rejoin wake in run()) is reported, and each escape's
+      # RealtimeOff (the sanitizer's ScopedDisabler around its notify) is exercised.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
@@ -153,8 +184,11 @@ jobs:
   # elastic controls and the straggler, the real-time probe) and the mutants' checks, each RUN_SERIAL
   # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
   # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
-  # (WILL_FAIL). P1.2 and P1.4 add T21-quick at up to 4 participants. TSan's shadow layout needs
-  # vm.mmap_rnd_bits of at most 28, which a runner's kernel may exceed.
+  # (WILL_FAIL). The pools' (the P6 plan, P6.1), each with a TIMEOUT: the platform parts' threaded
+  # cases, the block pool's cases on both pools (RUN_SERIAL; BlockPool<SpinWait> at P <= 4, OfflinePool
+  # in the identity case at P = 2 and 4), and the facts and bench tools' smoke runs. P1.2 and P1.4 add
+  # T21-quick at up to 4 participants. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
+  # runner's kernel may exceed.
   tsan:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -173,6 +207,9 @@ jobs:
           if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
       - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
       - run: cmake --build --preset tsan
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/tsan/tests/cpp/pm_pool_facts
       - name: Test (nproc printed)
         env:
           PM_P3_MAX_P: "4"

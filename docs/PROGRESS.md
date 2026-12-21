@@ -333,6 +333,328 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — on `m3/p6-1`
+
+P6's second sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.1; open question 30 decided it),
+on `m3/p6-1` from 5a48ae3, built by four builders in turn. The API tier: validation written with the
+code, a fuzz test (the lifecycle fuzz) and one check, whose findings are fixed in one batch; no
+adversarial loop. The one check ran at c30f697 (2026-12-21); its findings and their fixes are below.
+The commits:
+- 37afb15: two comment lines in `executor.hpp`'s `run()` doc, "an executor publishes exactly the cap
+  `run` is given" (G1): the one core change, comments only (`docs_check` OK, so no Leg B), with
+  `M6b.patch`'s hunk header moved from line 376 to 378 (its content unchanged);
+- f602899: `escape.hpp`, the escapes' marks moved out of `park_wait.hpp` byte for byte;
+- b21e787, a671fb7, 3e4a14e: `topology.hpp`, `fork_guard.hpp` and `thread_class.hpp`, with
+  `test_pool_platform.cpp`;
+- 64fc16b: `pm_pool_facts` and the "Pool facts" step in CI's pool jobs and `ci_local.sh`;
+- b23a489, 71f696c, 6377a56: fixes from builder 1's own review;
+- 16f698d: `block_pool.hpp` (`BlockPool<Wait, Holds>`, `OfflinePool`), its header check and the first
+  four cases; 053b7bb: comments;
+- 9f4e5ab: a defect the tests found in the pool, fixed (below, for review);
+- 1415781: `test_block_pool.cpp`'s 22 cases on both pools, with `block_pool_fixture.hpp`;
+- a0086c0 and ef93b02: the mutants W1-W6 as checked patches; 65c168c: `pm_pool_bench`; e2d3bf0:
+  CI's notes;
+- c30f697: this entry, before the check;
+- the check's findings, fixed in one batch (below): 7d00ba5 (the write-up, comments only), afea784
+  (the rest rule's `rest_min`), 9f75574 (the facts' slots at the seq's wrap), 979e867 (ci.yml's rtsan
+  note), and this entry's update.
+
+Each commit's message has its details and numbers. Evidence is in the worktree's
+`artifacts/m3/p6/p6-1/` (gitignored): each builder's `notes-builder<n>.md`, `logs/` (each locked run's
+wait, run time and 1-minute load beside its output), `mutants.md` and `bench/`. Since 5a48ae3 the core
+differs only by 37afb15's two comment lines; P6.1 adds no job arithmetic. In all +7,666 lines in 28
+files before this entry (the plan: about 6,500); +7,902 in the same 28 files with the check's fixes.
+
+**What** (`pools/`, header-only, `pm::pools`; the plan's interface names where it has them):
+- *`block_pool.hpp`:* `BlockPool<Wait, Holds>`, an `rt::Executor` with the test pool's mechanics and
+  none of its controls, and `OfflinePool = BlockPool<ParkWait<UnitCount>>`.
+  - The block word `(seq << 2) | (rejoin << 1) | open` (seq 1 .. 2^30 - 2, never 0; the largest even,
+    so that the facts' two slots alternate across the wrap) and a sleeper count.
+    `begin_block` writes the block's facts into the slot of the block before last (id, base
+    generation, participants, workers admitted, kind, `set_block_timing`'s stamps), stores the word,
+    passes a hold point, fences, and calls `notify_all` (the escape, under `RealtimeOff`) only if the
+    sleeper count is not 0. A block at P = 1, and every block of a dead pool, changes no word.
+  - In a block a worker reads the facts with the two-slot check, joins if admitted, and takes every
+    job published while its block is open whose cap includes it; it checks the word again after
+    reading a job, so a worker never takes a later block's job.
+  - The rest rule (question 4(i)): `rest_after` 100 ms; a park counts as blocking if it lasted 10 us,
+    longer than the library's poll before its wait sleeps (100 us until the check: below); time inside
+    a job function counts as not blocking.
+  - `OfflinePool`: interactive workers only, a 2 ms spin between jobs, then an early park, from which
+    `run()` wakes them once per block (the rejoin bit: a second named escape, never instantiated in a
+    real-time pool). `UnitCount` counts each participant's units.
+  - Also: `quiesce`'s announce-then-floor handshake; `start` and `stop`; the fork epoch (a dead pool
+    runs jobs on the caller alone, never wakes, returns from `quiesce` at once and forgets its
+    threads); `PoolObserver`; the `Holds` hold points; per-participant records tagged with the block's
+    seq (`last_block()`); `BlockKind::step` and the point reserved for the second protocol class;
+    128-byte granules; up to 64 participants.
+- *`thread_class.hpp`*, the interactive half: user-interactive QoS at creation on macOS, an explicit
+  `SCHED_OTHER` on Linux; `check_setup`, `create_thread`, the class read back on the worker, the stack
+  touch, `ScopedInteractiveQos`. *`topology.hpp`*: the tiers by index, each key with its fallback;
+  Linux's affinity count. *`fork_guard.hpp`*: `pthread_atfork` once; the child only increments an
+  epoch. *`escape.hpp`*.
+- *Tools:* `pm_pool_facts` (the platform facts P6 reads from CI's logs) and `pm_pool_bench` (the
+  report-only numbers below), each with a smoke run in ctest.
+- *Departures from the plan's interface*, for code review: `install_fork_guard()` returns a `Status`;
+  `WorkerSetup` has no `period_s` yet (P6.2's); the pool's constructor takes a `PoolTiming` (spin cap,
+  `rest_after`, `rest_min`), so tests can force or hold off rests; `BlockStats` has no start or join
+  stamps and no `WaitClock` (P6.1 has no nonblocking clock: P6.2's counter adds them); P6.2's members
+  are not built (`apply_caller_class`, `set_budget`, `ready_workers`, the `class_*` checks, the
+  real-time pool), and a worker whose class does not read back is only reported; added beyond the
+  sketch: `BlockInfo`, `WorkerPhase`, `WorkerCounts`, `ParticipantRecord`, the `block_word` helpers.
+
+**The defect the tests found** (9f4e5ab, for review). A parking pool's `run()` made its once-per-block
+rejoin wake whenever any worker was in an early park, and that count also held workers still asleep
+in an early park from the block before (the next `begin_block` wakes them, but they may not have run
+when that block's first `run()` looks). So the block's one rejoin wake could be spent on them, and
+the workers that parked early later in the block slept through the rest of it: the same bits, the
+participation lost. A full run under load showed it (the rejoin case's rounds 1-2 had no worker in
+the second job). Each worker now tags its early park with its block's seq, and `run()` wakes only if
+a tag is the open block's (at most one relaxed load per worker, until the block's rejoin is made).
+The rejoin case now holds workers across the block boundary, so the old form fails it every time
+(R1 below).
+
+**Level 0** (the synthetic job against its serial twin after every job; builders 2 and 3's runs, dev):
+
+| Check | Result |
+| --- | --- |
+| Identity, `BlockPool<SpinWait>` at P = 1 to the cores (8 here), `OfflinePool` at 1-8 and at the cores + 2 | the twin's bits, with blocks at random P (a fifth at P = 1), random caps per job, every seventh block from a nonblocking block function, early parks with second wakes, forced rests and the pool stopped; every worker ran units at P up to the cores (coverage asserted; above them it is not, and workers ran 53-58% of the units at P = 14 in builder 3's asan, rtsan and g++-16 runs and three dev runs at ef93b02). A longer run, 20,000 jobs per configuration (about 8,700 blocks): the bits at P = 1-8 (spin) and 1-14 (offline) |
+| Dead pools | in the fork children: `quiesce` at once, 8 blocks at P on the caller alone with the twin's bits and no wake, `start` refused, `stop` forgets the threads; the parent's pool unaffected |
+| G1 | every participant's `JobCall` carries the cap given, at every cap, on both pools (3 rounds), and a cap above its block's |
+| `misuse_fuzz`, `nested_run_check`, `wrap_check`, R12 | on both pools: refusals as documented, the twin's bits |
+| The lifecycle fuzz | 3 seeds x 2,000 steps per pool (600 under TSan): no crash, no hang, refusals as documented, the twin's bits; 150 starts, 474 jobs, 236 nested runs, 293 runs with misuse from inside a job. 1,000 start-stop cycles per pool, 0.17-0.22 ms each |
+
+**The pool's other checks** (`test_block_pool.cpp`; builder 3's numbers, dev):
+- *The fence pairing*, bounded by the hold points (TSan models no fence): D6b's order (the worker held
+  before it counts itself, the caller between its store and its read: the worker joins), the worker's
+  half (one wake, then the join), D6a's case (no wake while both workers are held before they count
+  themselves, one when both are parked, none at P = 1 or on a stopped pool).
+- *The rest rule, back to back*, 3 s per pool: each worker's longest processor time between two parks
+  that blocked 99.9-106.7 ms (100-135 ms under TSan; the bound 250 ms), about 29 rests per worker; on
+  Linux the voluntary switches too. With 2 ms of idle time between blocks no worker rests.
+- *Per block id:* at most one park per worker and one wake on the spin pool, two of each on the parking
+  pool, none in a region or a block of one, the observer's count equal to the pool's own.
+- *The rejoin:* a worker parked early runs a later job of its block (the parking pool); the spin pool's
+  sit the block out.
+- *`quiesce()` with a straggler* (`ParkWait<StragglerHooks>`): a retired job is never entered.
+- *The caller handed over* between threads (a ring of three, then a fresh thread per block); *forks*
+  from a quiet pool, with a worker held inside `fn` and with a block open; *the statistics' sequence*;
+  *the block's facts and kind*; *no allocation after `start`* on any thread (T5's hook).
+
+**The mutants** (a0086c0, ef93b02; patches of `block_pool.hpp` in `scripts/mutants`, each built from
+`test_block_pool.cpp` and run against the case tagged with its number; `scripts/mutants/run.sh`'s table,
+2026-12-21, in `artifacts/m3/p6/p6-1/mutants.md`). Every mutant is caught in each build it runs in:
+
+| Mutant | Form | Caught (build) |
+| --- | --- | --- |
+| W1 | `begin_block`'s wake without the sleeper check (D6a) | D6a's case: a wake in the block where nobody slept (dev, tsan) |
+| W2 | the sleepers read before the word's store, the hold point between the two (D6b) | D6b's order: the worker parked on the old word and slept through the block (dev, tsan) |
+| W3a | `quiesce()` raises no floor | the straggler case: the floor never reached the later job (dev) |
+| W3b | `take()` reads no floor | the straggler case: the straggler entered the job `quiesce()` retired (dev) |
+| W4 | no rest | the rest case: no park that blocked in 3 s (2,236 parks noted), 2,999 ms of processor time without one (dev) |
+| W5 | a cap one smaller published than `run()` was given (G1) | the G1 case: the cap's last worker never arrived (dev) |
+| W6a | a dead pool's `quiesce()` waits | the forks: the child killed at its 30 s limit (dev) |
+| W6b | a dead pool's `stop()` runs a live one's (the word moved, a wake, the joins) | the forks: the child's code 22, `stop()` moved the word (dev) |
+
+P3's M5-M22b in the same run are caught as at P3.2 (M5 by TSan, 518 reports), and the controls (the
+real headers' checks) pass in both builds. Two throwaway mutants of the pool's own lines are caught
+too, not kept as patches: 9f4e5ab reversed (R1: the rejoin case, no worker in the second job) and
+`end_block` without its seq check (S1: the statistics' sequence, the late worker counted).
+
+**Report-only numbers** (`pm_pool_bench`, the release build at e2d3bf0; 7 interleaved rounds under the
+lock, the 1-minute load 6.96-7.58 at the rounds' starts; `artifacts/m3/p6/p6-1/bench/summary.md`).
+Medians, with minima in parentheses, in microseconds, for W = 1, 3 and 7 workers:
+
+| | `BlockPool<SpinWait>` | `OfflinePool` |
+| --- | --- | --- |
+| `start(W)` | 43.5, 64.0, 105.0 (25.3, 47.5, 79.1) | 47.8, 69.3, 99.3 (31.8, 52.0, 75.0) |
+| `stop()`, every worker parked | 13.2, 22.1, 57.5 (7.1, 16.8, 44.7) | 14.8, 26.9, 58.9 (8.6, 14.8, 43.3) |
+| `begin_block` waking every worker (all parked) | 0.71, 2.21, 7.38 (0.42, 0.92, 4.54) | 0.67, 1.33, 7.17 (0.50, 0.96, 4.42) |
+| the last worker in the block's job, from `begin_block`'s start | 6.3, 11.0, 18.3 (2.0, 7.3, 13.0) | 6.2, 8.6, 18.5 (2.5, 4.7, 13.0) |
+| `run()` until `fn` with the rejoin wake (every worker parked early; 0.04 without a wake) | | 0.83, 1.67, 8.02 (0.54, 1.13, 4.79) |
+| the last worker in the rejoined job, from `run()`'s call | | 4.7, 9.5, 19.2 (2.8, 7.3, 14.1) |
+| back to back: `begin_block` with its `notify_all`, made in 98.7-99.6% of blocks | 0.04, 0.08, 0.29 | 0.04, 0.08, 0.29 |
+| back to back: rests per second per worker, none retried | 9.50, 9.50, 9.50 (9.50, 9.50, 9.50) | 9.50, 9.50, 9.50 (9.50, 9.50, 9.43) |
+
+The wake's cost on the caller grows with the waiters it wakes; the workers then take 6-19 us to enter
+the job. Back to back, 19 rests per worker in each 2 s (one per `rest_after` and its 500 us block), every
+one blocking, 0.475% of the workers' blocks. Nothing was left untimed: every worker parked in time and
+entered every job.
+
+**Facts measured here** (`pm_pool_facts` and builder 1's checks; M2 Pro, macOS 27.0.1): 2 tiers, 8
+performance cores in clusters of 4, 12 CPUs, from sysctl; the commpage's user-timebase mode 3 (Apple's
+counter `S3_4_C15_C10_6`); `cntvct_el0` and `cntfrq_el0` readable (24 MHz), and `mach_absolute_time`
+minus `cntvct_el0` equals the commpage's offset; a time-constrained thread reads QoS 0 and is refused a
+QoS (EPERM), as one given a raw priority is (read-platform 1.7's open question); a worker's first touch
+of 256 KB of stack faults 16 pages, a later use 0; `;` starts a comment in Apple's arm64 assembler.
+
+**The check's findings** (one independent check at c30f697, the API tier's, 2026-12-21: dev and repeats
+in random order, TSan at P = 1-8 and RealtimeSanitizer on the pools, the W rows of the mutant table,
+negative controls of `-Werror=function-effects`, lifecycle sequences beyond the fuzz, and two scratch
+programs on the rest rule; `artifacts/m3/p6/p6-1/check/`, `notes-check.md`). Fixed in one batch, each
+code finding with a test that fails first (`fix/`, `logs/fix-*`):
+- *Code.*
+  - (1) The rest rule lost every other block in back-to-back blocks shorter than `rest_min`, then
+    100 us. A rest parks on the open block's word, which `end_block` closes without a wake, so it
+    sleeps until the next `begin_block` wakes it; such a sleep, shorter than 100 us, counted as not
+    blocking, the rest was retried at the next block's end, and the rule's clock never advanced. In
+    20 us blocks 43-45% of the workers' blocks were sat out, and each retried rest was a real wake:
+    the process's context switches came to 43.5-45.2% of the workers' blocks, and `begin_block`'s
+    median to 2.0-2.1 us. `rest_min` is now 10 us, past the library's poll (libc++ polls 4 us before
+    `__ulock_wait`): rested 0.017-0.018%, no retry, context switches 0.15-0.29%, the workers in
+    99.95-99.98% of their blocks, `begin_block`'s median 0.28 us (afea784; the new case "the rest rule,
+    back to back in blocks shorter than 100 us", which also fails under W4: no rest). Over block
+    lengths of 3-500 us (afea784's message): from 8 us up nearly every rest blocks; in 3 us blocks a
+    rest cannot block (the library's poll outlasts the block) and the retries sit out 3-4% of the
+    workers' blocks, 45% before; at 150 and 500 us nothing changed. A `rest_min` of 0 is no fix: every
+    park that waited would count, and back-to-back workers would never rest.
+  - (2) The facts' two slots at the seq's wrap. `kMaxSeq` was 2^30 - 1, odd, so blocks 2^30 - 1 and 1
+    shared a slot, and a worker still reading the older block's facts as block 1 began could keep a
+    mix of the two (its re-check compares seqs, and saw the older block's closed word). Latent in
+    P6.1 (that block has ended, so nothing runs on the torn facts), but P6.3's driver will read the
+    interval's stamps there; once every 2^30 blocks, 8-16 days at 48 kHz in 32-64-sample blocks.
+    `kMaxSeq` is now 2^30 - 2, `block_word::slot()` names the slot for both writer and reader, a
+    static_assert pins the alternation (it rejects 2^30 - 1), and a case checks the encoding around the
+    wrap (9f75574).
+- *Write-up* (7d00ba5, 979e867): `block_pool_fixture.hpp`'s header block and three group banners,
+  reflowed by clang-format, restored; `begin_block` "wakes" whenever a worker has counted itself as a
+  sleeper, so `BlockStats::wakes` counts `notify_all` calls (a system call only with a worker in its
+  wait); ENFORCED's rest bound is 2 x `rest_after` + 50 ms of processor time, a margin; a pool is dead
+  in a forked child only once `install_fork_guard()` has run (never in the plugin); ci.yml's rtsan note:
+  every call of `begin_block`, `run` and `end_block` is a real-time context there, so a blocking call
+  outside the two escapes is reported; `pools/header_check.cpp` has its header block.
+- *Held, nothing to fix:* 9f4e5ab (each worker's tag, and only the open block's counts; at most a stale
+  relaxed read in one `run()`, which the job code absorbs and the next `run()` retries); the
+  interface's departures; the mechanics against the plan and ADR-0003 5.2-5.4, 5.7, 5.8 and P6's note;
+  the escapes (negative controls: a yield or `notify_all` planted in `begin_block`, `end_block` or `run`
+  fails to compile, as does the rejoin enabled in a spin pool or `quiesce()`/`stop()` from a job).
+
+**Tests** at ef93b02:
+- ctest (dev) 594/594 in 94 s (560 at 5a48ae3): `test_pool_platform` 10 cases, `test_block_pool` 22,
+  `pool_facts_smoke`, `pool_bench_smoke`. Every new case has a `TIMEOUT`; the threaded ones are in the
+  tsan label and `RUN_SERIAL`, and each that spins runs under the watchdog. pytest 628 passed, 2
+  skipped (612 before: `test_mutants.py`'s 16 new cases, two per W patch).
+- `scripts/ci_local.sh`, one job at a time, each under the shared lock, at e2d3bf0 (ef93b02 changes only
+  the table's script), all PASS:
+  - apple (dev, -Werror) 594/594 in 90 s;
+  - release (-Werror, a full build with no warning) 594/594 in 94 s;
+  - asan (Debug ASan+UBSan, LLVM 23) 591/591 in 1,358 s, 0 reports; the block pool's 22 cases 23 s;
+  - tsan (LLVM 23, -Werror, P = 1-8) 71/71 in 591 s, 0 reports; the block pool's cases and the two
+    tools' smoke runs 28 s;
+  - rtsan (LLVM 23, -Werror) 593/593 in 195 s, the canary reported;
+  - gcc (g++-16, -Werror) 594/594 in 96 s, no compiler warning (the linker's 54, one per executable,
+    that Homebrew's libstdc++ is built for macOS 27, as at P6.0);
+  - lint: clang-format (the pinned wheel) and ruff clean; clang-tidy (LLVM 23) on the core's sources,
+    228 findings, as many as at P6.0, none in `executor.hpp` or `pools/`.
+  The one case that runs only in Debug builds skips outside them by design (every job but asan), and
+  tsan also skips the `ParkWait` case above the cores, by design too.
+
+**Tests** after the check's fixes, at 979e867 (this entry's update changes docs only), each heavy run
+under the lock:
+- ctest (dev) 596/596 in 94 s, no warning (two new cases in `test_block_pool`, 24 now); pytest 628
+  passed, 2 skipped. clang-format clean over the tree.
+- The block pool's cases elsewhere, at 9f75574: TSan (LLVM 23, -Werror, P = 1-8) `test_block_pool` 24
+  cases (155,532 assertions: the spin pool's identity at P = 1-8, `OfflinePool`'s at 2 and 4),
+  `test_pool_platform`, `test_park_wait` and the two tools' smoke runs, 0 reports; RealtimeSanitizer
+  (LLVM 23, -Werror) `test_block_pool` (229,582 assertions) and `test_pool_platform`, no report; the
+  rest cases and the slot case under ASan+UBSan (Debug, LLVM 23) three times and under g++-16 with
+  libstdc++, all passing. The short blocks' case in every build: at most 0.018% of the workers' blocks
+  sat out to rest, no retry, context switches at most 0.52%.
+- The W rows of the mutant table (`fix/run_w.sh`, the check's W-only copy of `scripts/mutants/run.sh`;
+  `fix/mutants-w-table.md`), the patches regenerated with every edit of `block_pool.hpp` (their lines
+  unchanged): every mutant caught as before, the controls passing in dev (61,859 assertions) and tsan
+  (56,284).
+- Not re-run: release, float and the whole asan, tsan, rtsan and gcc jobs (the fixes change one
+  constant, one helper and comments in `block_pool.hpp`, and add two cases).
+
+**CI's first run** (PR #20, at f1339b8 with `main` merged in, 2026-12-21). Every Linux branch and
+macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runners, none by a bit:
+- *The rest rule on Linux* (build-test linux-clang and linux-gcc, tsan, rtsan and float: "the rest
+  rule, back to back"). The pool's own measure held: in the linux-clang job each worker's longest
+  processor time between parks that blocked was 100.3-100.5 ms. The kernel's did not: there worker 2 of
+  the spin pool ran 385 ms of processor time without a voluntary context switch (21 switches in 3 s),
+  against the bound's 250 ms.
+  - The cause: libstdc++'s wait polls with pauses and then sched_yield calls before it sleeps. A yield
+    can let other threads run for 10 us while this one never sleeps, so the park counts as blocking
+    and restarts the rule's clock without a sleep. The pool's notes had libstdc++'s poll at "a few
+    microseconds", which CI's 4-vCPU runners (Azure VMs) disprove.
+  - In 20 us blocks (the float job's "back to back in blocks shorter than 100 us"), two of the spin
+    pool's three workers never rested at all: their parks between blocks counted as blocking.
+  - Fixed as a statement, not in the pool: `block_pool.hpp`'s overview ("On Linux") and kRestMinS now
+    say the rule holds on Linux by the pool's measure, not always by the kernel's. On Linux the two
+    cases count the voluntary switches (some), report their longest gap instead of holding it to the
+    bound, and report a worker with no rest instead of failing it. No fail-safe waits on Linux; a
+    real-time pool there must know when its workers sleep, which is P6.2's (open questions).
+- *"The parking pool's second wake" on the 3-vCPU macOS runner* (build-test macos-arm64): the offline
+  pool at P = 4 on 3 vCPUs. After job 2 the test arms the hold points, and the workers must reach them
+  in the next early park. But the offline pool's 2 ms spin cap ran out before the caller armed them, so
+  a worker parked before its hold: 2 parks noted where 1 was expected, then 2 wakes where 1 was. The
+  holds sit in the park's loop, which the rejoin's wake also passes, so they cannot be armed before job
+  2. The case now gives that pool a 100 ms spin cap (x kSlow): the window to arm them in.
+- The W patches are regenerated (`make_w_patches.py`) for `block_pool.hpp`'s moved lines.
+- The Linux-only branches of the two rest cases were compile-checked here, as a copy with their
+  conditions forced on, under the test's own compile command (`-fsyntax-only`). Their results wait for
+  the next CI run.
+
+**Open questions and what to watch:**
+- *Linux: when does a worker sleep?* (CI's first run, above). With libstdc++'s wait, a park of
+  `rest_min` may only have yielded, so the rest rule bounds the processor time between such parks, not
+  between sleeps. P6.2's Linux path should decide how a real-time worker knows it slept:
+  - a park on the futex itself, whose return says whether it slept (ThreadSanitizer would need
+    annotations);
+  - or the kernel's switch count, a system call the per-block rule forbids on the audio path.
+- *9f4e5ab* (above): the check found it correct; review still welcome.
+- *Back-to-back blocks of a few microseconds* (the check's first finding, above): a rest cannot block
+  where the library's poll (4 us in libc++) outlasts what is left of the block, so there the workers
+  sleep only by chance, and the retries sit out 3-4% of their blocks (3 us measured). Harmless to the
+  offline pool, but a real-time worker on macOS would then risk the fail-safe's demotion after about a
+  second: P6.2's real-time pool should decide what a worker does there (threads on demand would keep
+  such light blocks at P = 1).
+- *`rest_min` rests on the library's poll:* 10 us is above libc++'s 4 us. libstdc++'s pauses and
+  yields can outlast it on Linux (CI's first run, above), so there a rest that never slept can count as
+  blocking. Nothing measures the poll: the facts tool could, but that is not built. With g++-16's
+  libstdc++ on this Mac the short blocks' case passes.
+- *The plan's P6.1 text* gives 100 us for a park that counts as blocking; the code now has 10 us (the
+  check's first finding). ADR-0003 5.2's P6 note, item (i), names no such value and stays as it is;
+  the plan file (`artifacts/m3/p6/P6-plan.md`, gitignored) was not edited from this branch.
+- *The interface's departures* (above, "What"), for code review, the names too.
+- *Never compiled here:* every Linux branch (`sched_getaffinity`, `SCHED_OTHER` set explicitly,
+  `getrusage(RUSAGE_THREAD)` and the rest case's voluntary-switch checks, the short blocks' case's
+  `getrusage(RUSAGE_SELF)` (`process_switches`), `pthread_getattr_np`, cpuid and rdtsc, the `/proc`
+  reads, a fork with worker threads), and macos-15's default AppleClang 17: CI's first run was their
+  first compile, and all compiled (above). On Linux W6b's join should hang (the child killed), not
+  return.
+- *W4 on macOS* is caught by the processor time between parks that blocked and by the spin pool's rest
+  count; the plan's voluntary-switch check runs on Linux only, and its macOS priority test is P6.2's.
+  *W6b on macOS* cannot hang (joining a parent's thread in the child returns at once): the child's check
+  that `stop()` left the block word alone catches it.
+- *A wake is a `notify_all` call, not always a system call.* In back-to-back blocks `begin_block` finds
+  the sleeper count above 0 in 98.7-99.6% of blocks (a worker that has just left a block has counted
+  itself, and then finds the next one open without waiting), so it calls `notify_all`. With no thread in
+  the wait the library makes no system call: 0.04-0.29 us against 0.7-7.4 us for a real wake. The pool's
+  `wakes` and the observer's note_wake count the calls; P6.2's records and stall detector should know it.
+- *The 3-vCPU macOS runner*: CI's first run failed one case there, "the parking pool's second wake"
+  (above). The spin cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap),
+  and every bound is a margin (`kSlow` x5 under sanitizers and in debug).
+- *The rest rule meets tests that hold workers:* a worker held in `fn` for 100 ms rests at its next
+  block, so the hold and fork cases raise `rest_after`.
+- *`M6b.patch`* moved with 37afb15's comment: if P3.3 or P3.5 edits `executor.hpp` above its line, it
+  needs the same refresh at the rebase (`test_mutants.py` fails until then). The W patches move with
+  any edit to `block_pool.hpp` above their lines (`artifacts/m3/p6/p6-1/make_w_patches.py` regenerates
+  them).
+- *Not added:* the lifecycle fuzz at full length in the nightly fuzz-full job (the plan's CI table has
+  it for P6 as a whole; `PM_P6_FUZZ_SEEDS` and `PM_P6_FUZZ_STEPS` set its length); R1 and S1 as patches
+  (the plan's W numbers from W7 on are P6.2's and later).
+- *The facts step's first CI logs* (PR #20's first run) answer the plan's "Facts P6.1's first CI run
+  reads", for P6.2 to read before it fixes the counter and the Linux FIFO path. Among them:
+  - Linux: libstdc++ (with clang 18 too), 4 vCPUs on Azure VMs, `sched_rt_runtime_us` 950,000 of
+    1,000,000, SCHED_FIFO refused without privileges, the TSC invariant at 2.6 GHz, and clock_gettime
+    at 24 ns;
+  - macOS: a 3-vCPU M1 VM, libc++, AppleClang 17 with `-Wfunction-effects`, and the interactive class
+    reading back QoS 0x21.
+- The test pool keeps its own copy of the mechanics until after P3.6 (the plan).
+- Renders: none (P6.1 adds no sound).
+
 ### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — merged as 5a48ae3 (PR #16)
 
 P6's first sub-step, its own PR as the plan asks (`artifacts/m3/p6/P6-plan.md`, P6.0). macOS 11 is
@@ -8805,6 +9127,16 @@ below.
       ADR-0003 note ("yes"): 5.6 and risk 17 point to P6.0's target (11.0, 5a48ae3), and 7.5 gives
       P3's own session after P3.6 question 11's conditions (Spotlight left on, no load-below-2
       gate, each number with its load and spread).
+    - **P6.1 built on 2026-12-21** on `m3/p6-1` (its entry under M3, above; 37afb15 to this entry):
+      the block pool in `pools/` (`BlockPool<Wait, Holds>`, `OfflinePool`) with its platform parts
+      (the thread classes, the topology, the fork guard) and two tools, on synthetic jobs. The serial
+      twin's bits hold through both pools at every P they run, with workers absent, late, resting,
+      parked early, stopped or dead; the one core change is a comment. Its tests found one defect in
+      the pool, fixed (9f4e5ab, for review); W1-W6 are caught; `ci_local.sh`'s dev, release, asan,
+      tsan, rtsan, gcc and lint jobs pass. Its one check (at c30f697) found two code defects, both
+      fixed with a test that fails first: the rest rule sat out every other block in back-to-back
+      blocks shorter than 100 us (`rest_min` now 10 us, afea784), and the facts' two slots met at the
+      seq's wrap (latent; 9f75574); and six write-up findings, fixed (7d00ba5, 979e867). Then its PR.
 
 ---
 
