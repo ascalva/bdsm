@@ -1,53 +1,80 @@
-// -- Tests / the pools' platform parts: the topology and the fork guard -------------------------------------
+// -- Tests / the pools' platform parts: topology, thread classes, the scoped QoS, the fork guard ------------
 // OBJECT:    the tests of pools/'s platform headers (the P6 plan, P6.1): topology.hpp's rules and
-//            fallbacks and read_topology() against the system's own answers; fork_guard.hpp's epoch
-//            in forked children.
-// INVARIANT: every claim below is checked where it is about: the rules on a fake sysctl, read_topology()
-//            against the system as the test reads it its own way, a child's epoch in the child; a child
-//            the test waits for and that runs past 10 s is killed, and the test fails; between fork and
+//            fallbacks and read_topology() against the system's own answers; thread_class.hpp's
+//            interactive class read back on the worker itself whoever creates it, its refusals, the
+//            stack touch, and ScopedInteractiveQos; fork_guard.hpp's epoch in forked children.
+// INVARIANT: every claim below is checked on the thread or in the process it is about: a worker's class
+//            on the worker, as a worker reads it at its start; a child's epoch in the child; a child the
+//            test waits for and that runs past 10 s is killed, and the test fails; between fork and
 //            _exit a child only reads atomics, forks and waits.
-// ENFORCED:  test (these); the cases that fork are in the tsan label, RUN_SERIAL, with a TIMEOUT
-//            (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
-// SEE:       pools/include/pm/pools/{topology,fork_guard}.hpp; ADR-0003 5.5, 5.7 and 5.2's P6 note of
-//            2026-12-20 (item (g)).
+// ENFORCED:  test (these); the cases that create threads or fork are in the tsan label, RUN_SERIAL,
+//            with a TIMEOUT (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
+// SEE:       pools/include/pm/pools/{topology,thread_class,fork_guard}.hpp; ADR-0003 5.5-5.8 and 5.2's
+//            P6 note of 2026-12-20 (items (f), (g)).
 //
 // Why these tests. The pools size themselves by the topology, so its rules must give sane counts
 // when a virtual machine hides the keys (CI's 3-vCPU macOS runner may), and must read the fastest
-// tier by index, never by name (M5's tiers are "super" and "performance"). A pool from before a fork
-// must know it is dead, so the epoch is read in real children.
+// tier by index, never by name (M5's tiers are "super" and "performance"). A worker in the wrong
+// class is a priority inversion (ADR-0003 5.6), so the class is read back on the worker itself, as a
+// worker reports it to its pool (libpthread refuses to set another thread's QoS, so the class is
+// given at creation); and a raw priority or a time constraint opts a thread out of QoS for good,
+// which ScopedInteractiveQos must never cause. A pool from before a fork must know it is dead, so the
+// epoch is read in real children.
 //
-// How. The topology's rules run on a fake sysctl that records every key it is asked for, and
-// read_topology() is compared with the same sources read the test's own way. Forks: the child exits
-// with a code that says what it read.
+// How. The topology's rules run on a fake sysctl that records every key it is asked for. Threads are
+// made with create_thread, or with raw pthread attributes for the creators of other classes; each
+// thread records what it reads, and the test asserts after joining it (Catch2's assertions are not
+// made from other threads). Forks: the child exits with a code that says what it read.
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
+#include <pthread.h>
+#include <sched.h>
 #include <set>
 #include <signal.h>
 #include <string>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/config.hpp"
 #include "pm/pools/fork_guard.hpp"
+#include "pm/pools/thread_class.hpp"
 #include "pm/pools/topology.hpp"
 
 #if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#include <pthread/qos.h>
 #include <sys/sysctl.h>
-#elif defined(__linux__)
-#include <sched.h>
+#endif
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(realtime_sanitizer)
+#define PMTEST_PLATFORM_SANITIZED 1
+#endif
+#endif
+#if (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)) && !defined(PMTEST_PLATFORM_SANITIZED)
+#define PMTEST_PLATFORM_SANITIZED 1
 #endif
 
 namespace {
 
 using pm::Status;
+using pm::pools::OwnClass;
+using pm::pools::QosRaise;
+using pm::pools::ThreadClass;
 using pm::pools::Topology;
+using pm::pools::WorkerSetup;
 
 // ===========================================================================================================
 // Helpers
@@ -83,6 +110,128 @@ struct FakeSysctl {
 /// The four keys topology_from_keys may read: tier 0 by its index, never a name, never tier 1.
 const std::set<std::string> kAllowedKeys = {"hw.ncpu", "hw.nperflevels", "hw.perflevel0.physicalcpu",
                                             "hw.perflevel0.cpusperl2"};
+
+/// Runs `body` on a new thread made with raw pthread attributes (`configure` sets them), and joins it.
+/// The thread records; the caller asserts after the join (which orders the records before it).
+template <class Configure, class Body>
+bool on_raw_thread(Configure&& configure, Body&& body) {
+  struct Ctx {
+    Body* body;
+  } ctx{&body};
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) != 0) return false;
+  configure(attr);
+  pthread_t thread{};
+  const int error = pthread_create(
+      &thread, &attr,
+      [](void* p) -> void* {
+        (*static_cast<Ctx*>(p)->body)();
+        return nullptr;
+      },
+      &ctx);
+  pthread_attr_destroy(&attr);
+  if (error != 0) return false;
+  pthread_join(thread, nullptr);
+  return true;
+}
+
+/// What a worker made by create_thread reads on itself.
+struct WorkerSeen {
+  Status created = Status::not_ready;  ///< create_thread's result
+  bool ran = false;                    ///< the entry ran
+  OwnClass own{};                      ///< read_own_class() on the worker
+  bool in_interactive = false;         ///< own_class_is(interactive) on the worker
+  int independent_policy = -1;         ///< pthread_getschedparam's policy, read by the test itself
+  int independent_priority = -1;       ///< and its priority
+  unsigned independent_qos = 0;        ///< macOS: qos_class_self(), read by the test itself
+  std::size_t stack_size = 0;          ///< the worker's stack as the system reports it
+};
+
+/// The entry of the workers below: records what the worker reads on itself.
+void* record_worker(void* arg) noexcept {
+  auto& seen = *static_cast<WorkerSeen*>(arg);
+  seen.ran = true;
+  seen.own = pm::pools::read_own_class();
+  seen.in_interactive = pm::pools::own_class_is(ThreadClass::interactive);
+  sched_param param{};
+  int policy = 0;
+  if (pthread_getschedparam(pthread_self(), &policy, &param) == 0) {
+    seen.independent_policy = policy;
+    seen.independent_priority = param.sched_priority;
+  }
+#if defined(__APPLE__)
+  seen.independent_qos = static_cast<unsigned>(qos_class_self());
+  seen.stack_size = pthread_get_stacksize_np(pthread_self());
+#elif defined(__linux__)
+  pthread_attr_t attr;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    pthread_attr_getstacksize(&attr, &seen.stack_size);
+    pthread_attr_destroy(&attr);
+  }
+#endif
+  return nullptr;
+}
+
+/// Makes one worker with `setup` on the calling thread, lets it record, joins it.
+WorkerSeen make_worker(const WorkerSetup& setup) {
+  WorkerSeen seen;
+  pm::pools::ThreadHandle thread{};
+  seen.created = pm::pools::create_thread(setup, &record_worker, &seen, thread);
+  if (seen.created == Status::ok) pm::pools::join_thread(thread);
+  return seen;
+}
+
+/// The checks every interactive worker passes, wherever it was made.
+void check_interactive(const WorkerSeen& seen, const WorkerSetup& setup) {
+  REQUIRE(seen.created == Status::ok);
+  REQUIRE(seen.ran);
+  CHECK(seen.in_interactive);
+  CHECK_FALSE(seen.own.realtime);
+  CHECK(seen.own.policy == seen.independent_policy);
+  CHECK(seen.own.priority == seen.independent_priority);
+  CHECK(seen.stack_size >= setup.stack_bytes);
+#if defined(__APPLE__)
+  CHECK(seen.own.qos == static_cast<int>(QOS_CLASS_USER_INTERACTIVE));
+  CHECK(seen.independent_qos == static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
+  CHECK(seen.own.qos_relative == 0);
+#elif defined(__linux__)
+  CHECK(seen.independent_policy == SCHED_OTHER);
+  CHECK(seen.independent_priority == 0);
+#endif
+}
+
+#if defined(__APPLE__)
+/// Gives the calling thread a time constraint (2.9 ms period, 1.5 ms computation), as a real-time
+/// creator would have: true if the kernel accepted it.
+bool set_own_time_constraint() {
+  mach_timebase_info_data_t timebase{};
+  if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) return false;
+  const double ticks_per_ms = 1e6 * static_cast<double>(timebase.denom) / static_cast<double>(timebase.numer);
+  thread_time_constraint_policy_data_t policy{};
+  policy.period = static_cast<std::uint32_t>(2.9 * ticks_per_ms);
+  policy.computation = static_cast<std::uint32_t>(1.5 * ticks_per_ms);
+  policy.constraint = static_cast<std::uint32_t>(2.9 * ticks_per_ms);
+  policy.preemptible = TRUE;
+  return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                           reinterpret_cast<thread_policy_t>(&policy),
+                           THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
+}
+
+/// The calling thread's QoS and relative priority.
+std::pair<unsigned, int> own_qos() {
+  qos_class_t qos = QOS_CLASS_UNSPECIFIED;
+  int relative = 0;
+  pthread_get_qos_class_np(pthread_self(), &qos, &relative);
+  return {static_cast<unsigned>(qos), relative};
+}
+#endif
+
+/// Uses `bytes` of the calling thread's stack below this call, a store every 512 bytes: the test's own
+/// way down the stack, independent of touch_own_stack's.
+[[gnu::noinline]] void use_stack(std::size_t bytes) {
+  auto* p = static_cast<volatile unsigned char*>(__builtin_alloca(bytes));
+  for (std::size_t i = 0; i < bytes; i += 512) p[i] = 1;
+}
 
 /// A forked child's exit status: 0-255 as it exited; -1 if a signal ended it; -2 if it ran past
 /// `limit_s` (then it is killed); -3 if waitpid failed.
@@ -261,6 +410,280 @@ TEST_CASE("topology: read_topology() on this machine, against the system's own a
   CHECK_FALSE(t.from_sysctl);
 #endif
   CHECK(pm::pools::usable_cpu_count() == t.usable_cpus);
+}
+
+// ===========================================================================================================
+// Thread classes
+// ===========================================================================================================
+
+// Claim: a worker made by create_thread in the interactive class reads that class on itself
+// (macOS: user-interactive QoS, relative priority 0, no time constraint; Linux: SCHED_OTHER at
+// priority 0), with at least the stack it asked for, whoever creates it: the class is set at creation,
+// not inherited. Method: workers made from the test's thread, from a thread at utility QoS (macOS),
+// from a real-time thread (macOS: a time constraint; Linux: SCHED_FIFO where the limits allow it,
+// else skipped); each records on itself, and the test checks after the join.
+TEST_CASE("thread classes: an interactive worker reads back its class on itself, whoever creates it",
+          "[thread_class][tsan]") {
+  const WorkerSetup setup{};
+  SECTION("made from the test's thread") { check_interactive(make_worker(setup), setup); }
+  SECTION("with a smaller stack, the smallest accepted") {
+    const WorkerSetup small{ThreadClass::interactive, pm::pools::kMinStackBytes,
+                            pm::pools::kMinStackBytes / 2};
+    check_interactive(make_worker(small), small);
+  }
+#if defined(__APPLE__)
+  SECTION("made from a thread at utility QoS: the worker is still user-interactive") {
+    WorkerSeen seen;
+    unsigned creator_qos = 0;
+    REQUIRE(on_raw_thread([](pthread_attr_t& a) { pthread_attr_set_qos_class_np(&a, QOS_CLASS_UTILITY, 0); },
+                          [&] {
+                            creator_qos = own_qos().first;
+                            seen = make_worker(setup);
+                          }));
+    CHECK(creator_qos == static_cast<unsigned>(QOS_CLASS_UTILITY));
+    check_interactive(seen, setup);
+  }
+  SECTION("made from a real-time thread: the worker is not real time, and is user-interactive") {
+    WorkerSeen seen;
+    bool creator_realtime = false;
+    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                          [&] {
+                            creator_realtime =
+                                set_own_time_constraint() && pm::pools::own_time_constraint_set();
+                            seen = make_worker(setup);
+                          }));
+    if (!creator_realtime) SKIP("the kernel refused the creator's time constraint here");
+    check_interactive(seen, setup);
+  }
+#elif defined(__linux__)
+  SECTION("made from a SCHED_FIFO thread, where the limits allow one: the worker is SCHED_OTHER") {
+    WorkerSeen seen;
+    int fifo_error = -1;
+    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                          [&] {
+                            sched_param param{};
+                            param.sched_priority = 1;
+                            fifo_error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+                            if (fifo_error == 0) seen = make_worker(setup);
+                          }));
+    if (fifo_error != 0) SKIP("SCHED_FIFO refused here (error " << fifo_error << "): RLIMIT_RTPRIO is 0");
+    check_interactive(seen, setup);
+  }
+#endif
+}
+
+// Claim: check_setup and create_thread refuse what thread_class.hpp documents, create nothing then,
+// and leave the handle alone; the error mapping and the page rounding are as documented. Method:
+// each refused setup through both, with a sentinel handle.
+TEST_CASE("thread classes: setups and creations refused as documented", "[thread_class]") {
+  using pm::pools::check_setup;
+  using pm::pools::kMaxStackBytes;
+  using pm::pools::kMinStackBytes;
+  CHECK(check_setup(WorkerSetup{}) == Status::ok);
+  STATIC_REQUIRE(check_setup(WorkerSetup{}) == Status::ok);  // a constant expression: a pool may check early
+  const WorkerSetup refused[] = {
+      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes},  // P6.2's
+      {static_cast<ThreadClass>(7), pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes},
+      {ThreadClass::interactive, kMinStackBytes - 1, 0},
+      {ThreadClass::interactive, kMaxStackBytes + 1, 0},
+      {ThreadClass::interactive, 0, 0},
+      {ThreadClass::interactive, pm::pools::kDefaultStackBytes, pm::pools::kDefaultStackBytes / 2 + 1},
+  };
+  for (const WorkerSetup& s : refused) {
+    CHECK(check_setup(s) == Status::invalid_argument);
+    WorkerSeen seen;
+    pm::pools::ThreadHandle sentinel{};
+    std::memset(&sentinel, 0x5A, sizeof sentinel);
+    pm::pools::ThreadHandle handle = sentinel;
+    CHECK(pm::pools::create_thread(s, &record_worker, &seen, handle) == Status::invalid_argument);
+    CHECK(std::memcmp(&handle, &sentinel, sizeof handle) == 0);
+    CHECK_FALSE(seen.ran);
+  }
+  CHECK(check_setup({ThreadClass::interactive, kMinStackBytes, kMinStackBytes / 2}) == Status::ok);
+  CHECK(check_setup({ThreadClass::interactive, kMaxStackBytes, 0}) == Status::ok);
+  pm::pools::ThreadHandle handle{};
+  CHECK(pm::pools::create_thread(WorkerSetup{}, nullptr, nullptr, handle) == Status::invalid_argument);
+
+  CHECK(pm::pools::status_from_pthread(0) == Status::ok);
+  CHECK(pm::pools::status_from_pthread(EAGAIN) == Status::out_of_memory);
+  CHECK(pm::pools::status_from_pthread(ENOMEM) == Status::out_of_memory);
+  CHECK(pm::pools::status_from_pthread(EINVAL) == Status::invalid_argument);
+  CHECK(pm::pools::status_from_pthread(EPERM) == Status::not_ready);
+
+  const long page = sysconf(_SC_PAGESIZE);
+  REQUIRE(page > 0);
+  const auto p = static_cast<std::size_t>(page);
+  for (const std::size_t bytes :
+       {std::size_t{1}, p - 1, p, p + 1, pm::pools::kDefaultStackBytes, kMinStackBytes + 3}) {
+    const std::size_t rounded = pm::pools::stack_size_in_pages(bytes);
+    CHECK(rounded % p == 0);
+    CHECK(rounded >= bytes);
+    CHECK(rounded < bytes + p);
+  }
+  CHECK(pm::pools::stack_size_in_pages(pm::pools::kDefaultStackBytes) == pm::pools::kDefaultStackBytes);
+}
+
+// Claim: touch_own_stack maps touch_bytes of a worker's stack, so that the worker's later use of its
+// stack to that depth faults no page. Method: a worker touches its setup's bytes, then uses its stack
+// to one page less than that depth with a function of the test's own (use_stack: a store every 512
+// bytes, not touch_own_stack's stride, so a touch that skipped pages is caught), while the page faults
+// are counted: Linux per thread (getrusage(RUSAGE_THREAD)), macOS for the task (task_events_info;
+// the test's only other thread is blocked in join). The use must fault 0 pages; here the touch faulted
+// 16 (256 KB of 16 KB pages) and the use 0 (2026-12-20). A touch that writes only its deepest byte
+// fails it. Under the sanitizers the counts are printed, not checked: their runtimes keep shadow
+// memory and threads of their own.
+TEST_CASE("thread classes: a worker's stack touched at its start", "[thread_class][tsan]") {
+  struct Touch {
+    bool ran = false;
+    long faults_touch = -1, faults_use = -1;
+  } touch;
+  const auto faults = []() -> long {
+#if defined(__linux__)
+    rusage ru{};
+    if (getrusage(RUSAGE_THREAD, &ru) != 0) return -1;
+    return ru.ru_minflt + ru.ru_majflt;
+#elif defined(__APPLE__)
+    task_events_info_data_t events{};
+    mach_msg_type_number_t count = TASK_EVENTS_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_EVENTS_INFO, reinterpret_cast<task_info_t>(&events), &count) !=
+        KERN_SUCCESS)
+      return -1;
+    return events.faults;
+#else
+    return -1;
+#endif
+  };
+  struct Ctx {
+    Touch* touch;
+    long (*faults)();
+  } ctx{&touch, +faults};
+  pm::pools::ThreadHandle thread{};
+  REQUIRE(pm::pools::create_thread(
+              WorkerSetup{},
+              [](void* arg) noexcept -> void* {
+                auto& c = *static_cast<Ctx*>(arg);
+                c.faults();  // the reader's own first use, outside the counts
+                const long f0 = c.faults();
+                pm::pools::touch_own_stack(pm::pools::kDefaultTouchBytes);
+                const long f1 = c.faults();
+                use_stack(pm::pools::kDefaultTouchBytes - 16 * 1024);  // a page's margin for its frame
+                const long f2 = c.faults();
+                c.touch->faults_touch = f1 - f0;
+                c.touch->faults_use = f2 - f1;
+                c.touch->ran = true;
+                return nullptr;
+              },
+              &ctx, thread) == Status::ok);
+  pm::pools::join_thread(thread);
+  REQUIRE(touch.ran);
+  INFO("page faults: the touch " << touch.faults_touch << ", the use after it " << touch.faults_use);
+#if defined(PMTEST_PLATFORM_SANITIZED)
+  WARN("the touch faulted " << touch.faults_touch << " pages, the use after it " << touch.faults_use
+                            << " (sanitized: not checked)");
+#else
+  CHECK(touch.faults_use == 0);
+#endif
+}
+
+// Claim: ScopedInteractiveQos raises a QoS thread below user-interactive for its scope and restores
+// the class and relative priority it found; it leaves a user-interactive thread, a real-time thread
+// and a thread outside the QoS system as they are; on Linux it does nothing. Method: one thread of
+// each kind, made with raw attributes, records its class before, inside and after the scope.
+TEST_CASE(
+    "ScopedInteractiveQos: raises a lower QoS for its scope and restores it, and leaves every other "
+    "thread as it is",
+    "[thread_class][tsan]") {
+#if defined(__APPLE__)
+  struct Seen {
+    std::pair<unsigned, int> before{}, inside{}, after{};
+    QosRaise outcome = QosRaise::unsupported;
+    bool realtime_before = false, realtime_after = false;
+    int priority_before = -1, priority_after = -1;
+  };
+  const auto through_scope = [](Seen& s) {
+    s.before = own_qos();
+    s.realtime_before = pm::pools::own_time_constraint_set();
+    s.priority_before = pm::pools::read_own_class().priority;
+    {
+      const pm::pools::ScopedInteractiveQos scope;
+      s.outcome = scope.outcome();
+      s.inside = own_qos();
+    }
+    s.after = own_qos();
+    s.realtime_after = pm::pools::own_time_constraint_set();
+    s.priority_after = pm::pools::read_own_class().priority;
+  };
+  SECTION("utility QoS, relative priority -3: raised, then restored exactly") {
+    Seen s;
+    REQUIRE(on_raw_thread([](pthread_attr_t& a) { pthread_attr_set_qos_class_np(&a, QOS_CLASS_UTILITY, -3); },
+                          [&] { through_scope(s); }));
+    CHECK(s.before == std::pair<unsigned, int>{QOS_CLASS_UTILITY, -3});
+    CHECK(s.outcome == QosRaise::raised);
+    CHECK(s.inside.first == static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
+    CHECK(s.after == s.before);
+  }
+  SECTION("default QoS (a thread made without a QoS): raised, then restored") {
+    Seen s;
+    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {}, [&] { through_scope(s); }));
+    CHECK(s.outcome == QosRaise::raised);
+    CHECK(s.inside.first == static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
+    CHECK(s.after == s.before);
+  }
+  SECTION("already user-interactive: left as it is") {
+    Seen s;
+    REQUIRE(on_raw_thread(
+        [](pthread_attr_t& a) { pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0); },
+        [&] { through_scope(s); }));
+    CHECK(s.outcome == QosRaise::already);
+    CHECK(s.inside == s.before);
+    CHECK(s.after == s.before);
+  }
+  SECTION("a real-time thread (time constraint): left alone, still real time") {
+    Seen s;
+    bool realtime = false;
+    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                          [&] {
+                            realtime = set_own_time_constraint();
+                            through_scope(s);
+                          }));
+    if (!realtime) SKIP("the kernel refused the time constraint here");
+    INFO("QoS read on a real-time thread: " << s.before.first);
+    CHECK(s.realtime_before);
+    CHECK(s.outcome == QosRaise::left_alone);
+    CHECK(s.realtime_after);
+    CHECK(s.after == s.before);
+  }
+  SECTION("a thread given a raw priority (outside the QoS system): left alone, its priority kept") {
+    Seen s;
+    int set_error = -1;
+    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                          [&] {
+                            sched_param param{};
+                            param.sched_priority = 40;
+                            set_error = pthread_setschedparam(pthread_self(), SCHED_OTHER, &param);
+                            through_scope(s);
+                          }));
+    REQUIRE(set_error == 0);
+    CHECK(s.outcome == QosRaise::left_alone);
+    CHECK(s.priority_before == 40);
+    CHECK(s.priority_after == 40);
+    CHECK(s.after == s.before);
+  }
+#else
+  int policy_before = -1, policy_after = -1;
+  QosRaise outcome = QosRaise::raised;
+  REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                        [&] {
+                          policy_before = pm::pools::read_own_class().policy;
+                          {
+                            const pm::pools::ScopedInteractiveQos scope;
+                            outcome = scope.outcome();
+                          }
+                          policy_after = pm::pools::read_own_class().policy;
+                        }));
+  CHECK(outcome == QosRaise::unsupported);
+  CHECK(policy_after == policy_before);
+#endif
 }
 
 // ===========================================================================================================
