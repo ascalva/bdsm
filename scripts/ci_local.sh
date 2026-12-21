@@ -45,9 +45,10 @@
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
-#   mutants    the protocol mutants' table (scripts/mutants/run.sh: each mutant built from its
-#              patch and run in build/dev and build/tsan; the table in build/mutants-table.md).
-#              Local only, per adversarial round: CI runs only M6a's expected failure (tsan)
+#   mutants    the mutants' table (scripts/mutants/run.sh: the protocol's M mutants and the block
+#              pool's W1-W6, each built from its patch and run in build/dev and build/tsan; the
+#              table in build/mutants-table.md). Local only: CI runs only M6a's expected failure
+#              (tsan)
 #
 # The jobs that run the pool tests (apple, gcc, asan, rtsan, tsan, release) print the pool facts
 # (build/<tree>/tests/cpp/pm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,

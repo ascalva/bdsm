@@ -1,0 +1,11 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -747,7 +747,7 @@
+   /// exist in the child.
+   void quiesce() noexcept override {
+     if (forked_since(born_)) return;
+-    floor_.store(slots_.generation(), std::memory_order_seq_cst);
++    // W3a: quiesce() without the floor: no job is retired
+     const int running = workers_.load(std::memory_order_relaxed);
+     for (int w = 1; w <= running; ++w) {
+       while (state_[static_cast<std::size_t>(w)].inside.load(std::memory_order_seq_cst) != 0) {

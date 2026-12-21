@@ -36,8 +36,12 @@
 //            early park and so pin early_in_block; quiesce() with a straggler; the lifecycle fuzz and
 //            1,000 start-stop cycles; the caller handed over between threads; the forks; the
 //            statistics' sequence; the block's facts and kind; no allocation after start (T5's hook);
-//            review: the fences (ThreadSanitizer models none): the fence pairing of begin_block and
-//            the workers' park, and of run()'s rejoin, and quiesce()'s seq_cst pair.
+//            and the pool's mutants, checked patches of this file (scripts/mutants, W1-W6: a wake
+//            without the sleeper check, the sleepers read before the word's store, quiesce() without
+//            its floor, no rest, a smaller cap published, a dead pool that waits or joins), each of
+//            which its case must fail; review: the fences (ThreadSanitizer models none): the fence
+//            pairing of begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s
+//            seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (i) the rest rule and (j)
 //            the offline pool's parks and wakes), 5.3 (spinning and parking), 5.4 (absent workers),

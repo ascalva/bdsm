@@ -1,0 +1,18 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -645,10 +645,12 @@
+     // 4. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
+     //    a seq_cst fence, then the sleepers. Reading them before the store would let a worker that counts
+     //    itself in between park on the old word, unwoken (D6b).
++    // W2: the sleepers read before the word's store (D6b), the hold point between the two
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    const bool w2_sleepers = sleepers_.load(std::memory_order_relaxed) != 0;  // W2
++    holds_.before_sleeper_read(block_id);
+     block_word_.store(block_word::open(seq), std::memory_order_release);
+-    holds_.before_sleeper_read(block_id);
+-    std::atomic_thread_fence(std::memory_order_seq_cst);
+-    if (sleepers_.load(std::memory_order_relaxed) != 0) {  // only if one may sleep (D6a)
++    if (w2_sleepers) {  // W2
+       wake_block(block_id);
+       ++open_.wakes;
+     }
