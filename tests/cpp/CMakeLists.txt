@@ -384,7 +384,13 @@ endforeach()
 pm_pools_test_executable(test_t21_rt t21/test_t21_rt.cpp)
 target_include_directories(test_t21_rt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_rt PRIVATE pm_rt_probe)
-catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "~[timing-dependent]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+# Its two real-time cases run more blocks until every worker has entered a job (Catch2's
+# [timing-dependent] tag): their tags as labels, tsan and timing-dependent among them, as
+# test_cluster_plan's above.
+catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "[timing-dependent]"
+                     ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
 # The checks of P3.3's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's lockstep where
 # each mutant must be caught, every case passing here; the threaded ones in the tsan label, RUN_SERIAL.
 pm_pools_test_executable(test_t21_mutants t21/test_t21_mutants.cpp)
