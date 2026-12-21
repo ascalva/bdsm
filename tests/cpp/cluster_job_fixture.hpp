@@ -6,8 +6,10 @@
 //   junction's port, strings on no row (a run piece of two, a per-bank string); a hammer with
 //   contacts on three strings, a rigid junction and two spring-dampers, one of them on a row that
 //   carries strings (the board's port 0, so that its strings' reactions chain onto the effort the
-//   solve scatters there, e_S). Its expected plan is written out by hand (expected_rows,
-//   expected_rowless). Templated on the sample type T.
+//   solve scatters there, e_S). The three junctions meet on the plate's one port, each through a
+//   solver port of its own, so that the solve's three efforts there are summed into the plate's
+//   effort in port order (the scatter's order). Its expected plan is written out by hand
+//   (expected_rows, expected_rowless). Templated on the sample type T.
 // - snapshot(): every state a step changes, as doubles, compared bit for bit.
 // - HookLog: hooks that log each call (which hook, the sample, Audit), checked against the samples
 //   a job ran.
@@ -143,6 +145,9 @@ struct PlanScene {
   std::unique_ptr<pmtest::OwnedCluster<T>> oc;
   std::vector<int> contacts;
   int string_row_junction = -1;  ///< the spring-damper on board p0, a row with strings (add_parts)
+  /// The three junctions on the plate's port, in the order of their solver ports there: the rigid
+  /// junction, the spring-damper to board p5, the string-row one (add_parts).
+  int plate_junctions[3] = {-1, -1, -1};
   std::vector<std::pair<int, int>> extra_hosts;  ///< the extra strings' (host bank, port), in order
   int bound_ = 1;                                ///< build()'s participant bound
   bool runs_ = true;                             ///< build()'s runs
@@ -258,7 +263,8 @@ struct PlanScene {
   /// Every part into the cluster, as build() adds them: the banks, the scene's strings and the extra
   /// ones, the hammer's three contacts, the rigid junction (bar p1 to the plate), and the two
   /// spring-dampers from the plate: to board p5, a row with no string, and to board p0, the row of
-  /// strings 0, 1 and 3 (string_row_junction).
+  /// strings 0, 1 and 3 (string_row_junction). Each junction reaches the plate's one port through a
+  /// solver port of its own (plate_junctions).
   void add_parts() {
     pm::Cluster<T>& c = cl();
     if (!runs_) REQUIRE(c.set_string_runs(false) == pm::Status::ok);
@@ -278,19 +284,30 @@ struct PlanScene {
       contacts.push_back(c.add_contact(row, felt));
       REQUIRE(contacts.back() >= 0);
     }
+    // The plate's one bank port takes three solver ports, one per junction (bank_port() adds a new
+    // one at each call): the solve gives each its own effort, and the effort rows start from their
+    // sum, added in port order (cluster_job.hpp's X3; step()'s apply_phase). With three non-zero
+    // efforts on one slot that order is the sum's rounding (with two, addition commutes): a job path
+    // that scattered them in reverse port order passed every job test while the three junctions
+    // shared one solver port.
     const int pp = c.bank_port(2, 0);
     const pm::Term rigid[2] = {{c.bank_port(1, 1), 1.0}, {pp, -1.0}};
-    REQUIRE(c.add_rigid(rigid) >= 0);
-    const pm::Term spring[2] = {{c.bank_port(0, 5), 1.0}, {pp, -1.0}};
-    REQUIRE(c.add_spring_damper(spring, 3e4, 2.0) >= 0);
+    plate_junctions[0] = c.add_rigid(rigid);
+    REQUIRE(plate_junctions[0] >= 0);
+    const int board_p5 = c.bank_port(0, 5);
+    const pm::Term spring[2] = {{board_p5, 1.0}, {c.bank_port(2, 0), -1.0}};
+    plate_junctions[1] = c.add_spring_damper(spring, 3e4, 2.0);
+    REQUIRE(plate_junctions[1] >= 0);
     // A solver port on a row that carries strings: the solve's effort there, e_S, is scattered onto
     // the row's board effort first, and the row's strings chain their reactions onto it in string
     // order (cluster_job.hpp's X3 and R3; step()'s apply_phase). On the junction-only rows above the
     // chain is empty, so without this port no scene here shows where the chain starts: a job path
     // that chained the reactions from +0 and added e_S last passed every job test before it.
-    const pm::Term string_row[2] = {{c.bank_port(0, 0), 1.0}, {pp, -1.0}};
+    const int board_p0 = c.bank_port(0, 0);
+    const pm::Term string_row[2] = {{board_p0, 1.0}, {c.bank_port(2, 0), -1.0}};
     string_row_junction = c.add_spring_damper(string_row, 2e4, 1.5);
     REQUIRE(string_row_junction >= 0);
+    plate_junctions[2] = string_row_junction;
   }
 
   /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).

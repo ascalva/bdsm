@@ -15,9 +15,10 @@
 //     strings, per-bank strings and rows with a junction's port alone, strings on no row, a hammer in
 //     contact with three strings, a rigid junction and two spring-dampers, one on a row that carries
 //     strings (the board's port 0: the solve's effort there, e_S, scattered onto the row before its
-//     strings' reactions chain onto it); with dashpots on five strings (two runs take the dashpot
-//     path), switched at control ticks through the commit hook inside the jobs, and the hammer struck
-//     again; efforts on every bank and string row.
+//     strings' reactions chain onto it), the three meeting on the plate's one port through three
+//     solver ports (their efforts summed into it in port order); with dashpots on five strings (two
+//     runs take the dashpot path), switched at control ticks through the commit hook inside the jobs,
+//     and the hammer struck again; efforts on every bank and string row.
 //   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin,
 //     passes and commit on the driver), struck and struck again, efforts on its rows and on the
 //     sub-stepped keys' fast clusters (staged through the host). And the same chord with the
@@ -45,6 +46,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -255,7 +257,8 @@ struct PlanTwin {
   PlanScene<T> sc;
   PlanHook<T> hook;
   pm::t21::Parts<T> parts;
-  int loaded = 0;  ///< jobs that began with the string-row junction carrying a force (coverage)
+  int loaded = 0;       ///< jobs that began with the string-row junction carrying a force (coverage)
+  int slot_loaded = 0;  ///< jobs that began with all three of the plate's junctions carrying one (coverage)
   void build(int bound, bool dashpots) {
     sc.build(bound, true, 0, dashpots);
     hook.scene = &sc;
@@ -271,9 +274,14 @@ struct PlanTwin {
   void stepped() {}
   /// The between-job events of sample k: the hammer struck again; a dashpot switched or a string's
   /// impedance moved, committed at the next tick (inside a job). Also counts the jobs that start with
-  /// the string-row junction loaded: its last force non-zero, so the e_S scattered onto board p0 is.
+  /// the string-row junction loaded (its last force non-zero, so the e_S scattered onto board p0 is),
+  /// and those that start with all three of the plate's junctions loaded (so the plate's slot takes
+  /// the sum of three non-zero efforts, whose order is the scatter's).
   void events(std::int64_t k) {
     if (cl().junction_force(sc.string_row_junction) != 0.0) ++loaded;
+    if (std::all_of(std::begin(sc.plate_junctions), std::end(sc.plate_junctions),
+                    [this](int j) { return cl().junction_force(j) != 0.0; }))
+      ++slot_loaded;
     if (k == 1100 || k == 2300) sc.strike(k == 1100 ? 3.5 : 1.8);
     if (k % 300 == 7)
       REQUIRE(cl().stage_string_update(PlanScene<T>::kDashed[(k / 300) % 5]) == pm::Status::ok);
@@ -446,15 +454,17 @@ void bind(pm::Cluster<T>& c, pm::rt::Executor& ex) {
 // Claim: a job's samples are the serial step's, bit for bit, every state and per-sample vector the
 // records show, after every job: on PlanScene (run sub-ranges, per-bank and rowless strings, two
 // hosts' rows and bank units, the contact solve, junctions, one of them on a row whose strings chain
-// their reactions onto its scattered e_S), with and without dashpots (switched at ticks inside the
+// their reactions onto its scattered e_S, and three solver ports on the plate's one port, whose
+// efforts the scatter sums in port order), with and without dashpots (switched at ticks inside the
 // jobs by the commit hook, so a run's dashpot path changes between samples), with strings'
 // impedances moved at ticks, the hammer struck again, efforts on every kind of row staged for random
 // samples of each job (two on one row now and then, -0.0 among them); through the serial executor
 // with SerialSync and with SpinWait (P = 1) and one of 8 whose workers never come (caps 1-8:
 // participant 0 runs every unit, in each cap's preferred order). Method: lockstep(), 3,000 samples a
 // run, in float and double. Exact bits, no tolerance. Coverage: the string-row junction carries a
-// force at the start of more than half the jobs (measured 2026-12-21: every job but the first, 398
-// of 399 to 456 of 457 per run, both precisions).
+// force at the start of more than half the jobs, and so do all three of the plate's junctions at
+// once (measured 2026-12-21: both every job but the first, 398 of 399 to 456 of 457 per run, both
+// precisions).
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, serial executors",
                    "[cluster][job]", float, double) {
   for (const bool dashpots : {false, true})
@@ -482,8 +492,10 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, seri
       CHECK(a.hook.commits == b.hook.commits);
       if (mode == 2) CHECK(cov.max_cap == 8);
       WARN("PlanScene, dashpots " << dashpots << ", mode " << mode << ": " << cov.jobs << " jobs, "
-                                  << a.loaded << " starting with the string-row junction loaded");
+                                  << a.loaded << " starting with the string-row junction loaded, "
+                                  << a.slot_loaded << " with the plate's three");
       CHECK(a.loaded > cov.jobs / 2);
+      CHECK(a.slot_loaded > cov.jobs / 2);
     }
 }
 
