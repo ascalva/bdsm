@@ -21,30 +21,30 @@
 //            (pmcore and the tests; never the plugin), a pool from before a fork is dead in the child:
 //            it runs jobs on the caller alone, wakes nobody, waits for nothing and never joins its
 //            threads.
-// ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING,
-//            checked where pools/header_check.cpp and test_block_pool.cpp call them from a nonblocking
-//            function under -Werror=function-effects (clang 20+), with the wakes' bodies the only ones
-//            exempt (PM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial policy; the
-//            records' and words' granules; UnitCount a WaitHooks; the block word's encoding); the
-//            rejoin wake is instantiated only when Wait::kRealtime is false (if constexpr, and a
-//            static_assert in its body); test: test_block_pool.cpp's cases, on both pools: the serial
-//            twin's bits at every P (blocks of one, random caps, early parks, second wakes, rests, a
-//            stopped pool, and in forked children a dead one); every JobCall carrying the cap given;
-//            the protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing
-//            stopped between its steps by the hold points ("D6b's order", "the worker's half", "D6a's
-//            case"); the rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of
-//            its processor time, a margin: about rest_after measured; in blocks shorter than 100 us,
-//            one rest per worker per rest_after, each blocking, and few blocks waking a sleeping
-//            worker; with idle time, it never rests); the parks and wakes per block id, and "the
-//            parking pool's second wake", whose rounds hold the workers in the block before's early
-//            park and so pin early_in_block; quiesce() with a straggler; the lifecycle fuzz and 1,000
-//            start-stop cycles; the caller handed over between threads; the forks; the statistics'
-//            sequence; the block's facts and kind; no allocation after start (T5's hook); and the
-//            pool's mutants, checked patches of this file (scripts/mutants, W1-W6: a wake without the
-//            sleeper check, the sleepers read before the word's store, quiesce() without its floor, no
-//            rest, a smaller cap published, a dead pool that waits or joins), each of which its case
-//            must fail; review: the fences (ThreadSanitizer models none): the fence pairing of
-//            begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s seq_cst pair.
+// ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING, checked
+//            where pools/header_check.cpp and test_block_pool.cpp call them from a nonblocking function under
+//            -Werror=function-effects (clang 20+), with the wakes' bodies the only ones exempt
+//            (PM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial policy; the records' and words'
+//            granules; UnitCount a WaitHooks; the block word's encoding, its facts' slots alternating across
+//            the seq's wrap); the rejoin wake is instantiated only when Wait::kRealtime is false (if
+//            constexpr, and a static_assert in its body); test: test_block_pool.cpp's cases, on both pools:
+//            the serial twin's bits at every P (blocks of one, random caps, early parks, second wakes, rests,
+//            a stopped pool, and in forked children a dead one); every JobCall carrying the cap given; the
+//            protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing stopped
+//            between its steps by the hold points ("D6b's order", "the worker's half", "D6a's case"); the
+//            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor time,
+//            a margin: about rest_after measured; in blocks shorter than 100 us, one rest per worker per
+//            rest_after, each blocking, and few blocks waking a sleeping worker; with idle time, it never
+//            rests); the parks and wakes per block id, and "the parking pool's second wake", whose rounds
+//            hold the workers in the block before's early park and so pin early_in_block; quiesce() with a
+//            straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed over between
+//            threads; the forks; the statistics' sequence; the block's facts and kind, and their two slots
+//            across the seq's wrap; no allocation after start (T5's hook); and the pool's mutants, checked
+//            patches of this file (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers
+//            read before the word's store, quiesce() without its floor, no rest, a smaller cap published, a
+//            dead pool that waits or joins), each of which its case must fail; review: the fences
+//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and of
+//            run()'s rejoin, and quiesce()'s seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (i) the rest rule and (j)
 //            the offline pool's parks and wakes), 5.3 (spinning and parking), 5.4 (absent workers),
@@ -74,7 +74,7 @@
 // unit, never what it computes. Every decision the pool makes is a decision to leave a worker out.
 //
 // The block word. One 32-bit atomic word, (seq << 2) | (rejoin << 1) | open: seq numbers the blocks
-// run at P > 1 (1, 2, ..., 2^30 - 1, then 1 again: never 0, which no block uses), open says a block
+// run at P > 1 (1, 2, ..., 2^30 - 2, then 1 again: never 0, which no block uses), open says a block
 // is under way, and rejoin is the second wake's mark (the offline pool, below). Every worker sleeps on
 // this word (std::atomic<uint32_t>::wait: one __ulock call on macOS, a futex on Linux, whose word is
 // 32 bits), and each new block changes it. A block at P = 1 changes no word and wakes nobody: its jobs
@@ -82,11 +82,14 @@
 //
 // The block's facts, in two slots. begin_block writes the block's facts (its id, the last generation
 // published before it, its participants, the workers admitted, its kind and the front end's interval
-// stamps) into slot seq & 1, the slot of the block before last, and only then stores the word. A
-// worker that loaded the word reads the slot, fences, and accepts what it read only if the word's seq
-// has not moved meanwhile: a sequence lock, as rt::JobSlots reads a job's descriptor. A reader of block
-// seq finds its slot intact while block seq + 1 begins; only block seq + 2 rewrites it, and that
-// moves the seq first.
+// stamps) into slot seq & 1 (block_word::slot), the slot of the block before last, and only then stores
+// the word. A worker that loaded the word reads the slot, fences, and accepts what it read only if the
+// word's seq has not moved meanwhile: a sequence lock, as rt::JobSlots reads a job's descriptor. A
+// reader of block seq finds its slot intact while the next block begins; only the block after next
+// rewrites it, and the block between has moved the seq first. That holds across the seq's wrap too:
+// the largest seq is even, so block 1, odd, follows a block of the other slot. (With an odd largest
+// seq, as before P6.1's check, the two would share a slot, and a reader still on the older one's
+// facts as block 1 began would see that block's closed word, the same seq, and keep a mix of both.)
 //
 // The sleeper count and the fence pairing. Waking costs a system call, so begin_block wakes only when
 // a worker may be asleep: each worker counts itself in a sleeper count before it parks. The two sides,
@@ -240,9 +243,10 @@ namespace block_word {
 inline constexpr std::uint32_t kOpen = 1U;    ///< a block is under way
 inline constexpr std::uint32_t kRejoin = 2U;  ///< run()'s second wake was made in this block (offline pools)
 inline constexpr unsigned kSeqShift = 2U;     ///< the seq's place in the word
-/// The largest seq: 2^30 - 1. After it comes 1: seq 0 is never a block's, so a record still tagged 0
-/// (never written) matches no block.
-inline constexpr std::uint32_t kMaxSeq = (1U << 30U) - 1U;
+/// The largest seq: 2^30 - 2. After it comes 1: seq 0 is never a block's, so a record still tagged 0
+/// (never written) matches no block. It is even, so that a block's facts slot (slot()) differs from the
+/// next block's across the wrap too (the overview's two slots; 2^30 - 1 before P6.1's check).
+inline constexpr std::uint32_t kMaxSeq = (1U << 30U) - 2U;
 
 /// The word of block `seq`, open (begin_block).
 [[nodiscard]] constexpr std::uint32_t open(std::uint32_t seq) noexcept { return (seq << kSeqShift) | kOpen; }
@@ -258,9 +262,14 @@ inline constexpr std::uint32_t kMaxSeq = (1U << 30U) - 1U;
 [[nodiscard]] constexpr std::uint32_t next_seq(std::uint32_t seq) noexcept {
   return seq >= kMaxSeq ? 1U : seq + 1U;
 }
+/// The slot of block `seq`'s facts (the overview's two slots): seq & 1. Two blocks in a row never share
+/// one, across the wrap too, since kMaxSeq is even (the static_assert below).
+[[nodiscard]] constexpr std::uint32_t slot(std::uint32_t seq) noexcept { return seq & 1U; }
 
 static_assert(seq(open(kMaxSeq)) == kMaxSeq && seq(closed(kMaxSeq) | kRejoin) == kMaxSeq);
 static_assert(next_seq(kMaxSeq) == 1U && next_seq(0U) == 1U && next_seq(1U) == 2U);
+static_assert(slot(next_seq(kMaxSeq)) != slot(kMaxSeq) && slot(next_seq(1U)) != slot(1U),
+              "two blocks in a row, across the wrap too, use different slots of the facts");
 static_assert(is_open(open(1)) && !is_open(closed(1)) && !rejoin(open(1)) && rejoin(open(1) | kRejoin));
 
 }  // namespace block_word
@@ -654,7 +663,7 @@ class BlockPool final : public rt::Executor {
     //    discards the read.
     const std::uint32_t seq = block_word::next_seq(seq_);
     const int admitted = std::min(participants - 1, workers_.load(std::memory_order_relaxed));
-    BlockFacts& f = facts_[seq & 1U];
+    BlockFacts& f = facts_[block_word::slot(seq)];
     std::atomic_thread_fence(std::memory_order_release);
     f.id.store(block_id, std::memory_order_relaxed);
     f.base.store(last_published_, std::memory_order_relaxed);
@@ -1163,7 +1172,7 @@ class BlockPool final : public rt::Executor {
   /// the slot's fields (relaxed), an acquire fence, the word's seq again. False, leaving `out` alone, if
   /// the seq moved meanwhile (the slot may have been rewritten for a later block).
   [[nodiscard]] bool read_facts(std::uint32_t word, BlockInfo& out) const noexcept {
-    const BlockFacts& f = facts_[block_word::seq(word) & 1U];
+    const BlockFacts& f = facts_[block_word::slot(block_word::seq(word))];
     BlockInfo b;
     b.id = f.id.load(std::memory_order_relaxed);
     b.base = f.base.load(std::memory_order_relaxed);
@@ -1287,9 +1296,9 @@ class BlockPool final : public rt::Executor {
   alignas(rt::kSharingGranule) std::atomic<int> reported_{0};                ///< workers started (start())
   alignas(rt::kSharingGranule) std::atomic<PoolObserver*> observer_{nullptr};  ///< set_observer's
 
-  std::array<BlockFacts, 2> facts_{};                          ///< block seq's facts in facts_[seq & 1]
-  rt::JobSlots slots_;                                         ///< the jobs' descriptors (rt/executor.hpp)
-  std::array<WorkerState, kMaxParticipants> state_{};          ///< worker w's in state_[w] (0 unused)
+  std::array<BlockFacts, 2> facts_{};                  ///< block seq's facts in facts_[block_word::slot(seq)]
+  rt::JobSlots slots_;                                 ///< the jobs' descriptors (rt/executor.hpp)
+  std::array<WorkerState, kMaxParticipants> state_{};  ///< worker w's in state_[w] (0 unused)
   std::array<ParticipantRecord, kMaxParticipants> records_{};  ///< participant p's record (0: the caller)
   [[no_unique_address]] Holds holds_{};                        ///< the hold points (NoHolds: none)
 };
