@@ -799,6 +799,7 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
 // around every sample (at_sample_begin, after_tail, at_sample_end); a cluster never prepared runs its
 // jobs alike. Prepared again (the string fixed), the twins step on alike, the accumulated efforts
 // acting at the first step. Method: PlanScene twins (b in jobs through SerialSync, with noting hooks),
+// stepped audited up to a tick (so that the audit an unprepared job must zero is not zero already),
 // the failing hook staged on string 2, compared by records after every job; then a fresh cluster,
 // never prepared.
 TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock, the inputs, the hooks",
@@ -813,10 +814,15 @@ TEMPLATE_TEST_CASE("an unprepared cluster's jobs do what step() does: the clock,
   REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &hooks) == pm::Status::ok);
   const pm::t21::Recorder<TestType> ra(a.parts);
   const pm::t21::Recorder<TestType> rb(b.parts);
-  // Run to the sample before a tick, then stage the failing commit on string 2 in both.
+  // Run to the sample before a tick, audited, then stage the failing commit on string 2 in both. The
+  // audited run leaves an audit that is not zero, so that the first audited job below shows its
+  // zeroing: after plain jobs alone the audit is zero already, and a job that skipped the zeroing
+  // would pass (the checker's mutant D10, round 1).
   const int n0 = left_in_tick(a.cl());
-  for (int i = 0; i < n0; ++i) a.cl().template step<false>();
-  REQUIRE(one_job(serial, b.cl(), n0, 1, false) == pm::Status::ok);
+  for (int i = 0; i < n0; ++i) a.cl().template step<true>();
+  REQUIRE(one_job(serial, b.cl(), n0, 1, true) == pm::Status::ok);
+  REQUIRE(b.cl().last_audit().dissipated != 0.0);
+  REQUIRE(compare_records(ra, rb, a.cl().sample_time() - 1, true).empty());
   a.hook.mode[2] = b.hook.mode[2] = 2;
   REQUIRE(a.cl().stage_string_update(2) == pm::Status::ok);
   REQUIRE(b.cl().stage_string_update(2) == pm::Status::ok);
