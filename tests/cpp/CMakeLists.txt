@@ -302,6 +302,7 @@ pm_add_test(test_cluster test_cluster.cpp)
 # P3.3), the API tier. The binding fuzz with threads runs the test pool (pools/, the probe's shim), in
 # the tsan label, RUN_SERIAL; every case has a TIMEOUT, and the threaded one a watchdog.
 pm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
+target_include_directories(test_cluster_plan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_cluster_plan PRIVATE pm_rt_probe)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]~[timing-dependent]"

@@ -296,13 +296,14 @@
 // participant's scratch and the input log (a cluster keeps no arena after init()). Every successful
 // prepare() builds the plan (a unit per host row, its strings as pieces in string order, a unit per
 // piece of the strings on no row, a unit per host bank's free pass or, for a board set_bank_ranges
-// asked to split, units over ranges of its modes and ports, and each table's preferred owners per
-// participant cap) and the protocol's words in that memory. bind_executor() binds one executor
-// (off the audio thread), and run_job<Audit>() runs up to one control period's samples on it (the
-// audio thread). Each sample runs ADR-0003 4.3's schedule S1: the solver and every reduction across
-// rows stay serial on participant 0, between the phases of units (the rows' free terms, applies and
-// boundary advance; a split board's ranges), and the bound hooks run where an assembly's process() runs its
-// per-sample work around step() (cluster_job.hpp's table). The known efforts of a job's later samples are
+// asked to split, units over ranges of its modes and ports, a unit per sub-stepped group, and each
+// table's preferred owners per participant cap) and the protocol's words in that memory.
+// bind_executor() binds one executor (off the audio thread), and run_job<Audit>() runs up to one control
+// period's samples on it (the audio thread). Each sample runs ADR-0003 4.3's schedule S1: the solver
+// and every reduction across rows or groups stay serial on participant 0, between the phases of units
+// (the rows' free terms, applies and boundary advance; a split board's ranges; the sub-stepped groups'
+// begin, runs and commit), and the bound hooks run where an assembly's process() runs its per-sample
+// work around step() (cluster_job.hpp's table). The known efforts of a job's later samples are
 // staged with their sample (stage_bank_effort and the rest), and the job adds them at that sample through the
 // per-step calls. A job gives the bits of as many step() calls. A bound cluster's prepare(), init() and
 // destructor, and its assembly's init() and destructor, quiesce the executor first, so that no worker is
@@ -1627,8 +1628,8 @@ class Cluster {
 
   /// One job: `samples` samples, as many calls of step<Audit>() with the bound hooks around each, run on
   /// the bound executor with at most `participants` participants; the caller is participant 0 and runs
-  /// the serial steps (the audio thread, inside the executor's block), the other participants claim
-  /// the row units (cluster_job.hpp's schedule). Before each sample's step the job adds that sample's
+  /// the serial steps (the audio thread, inside the executor's block), every participant claims units
+  /// (cluster_job.hpp's schedule). Before each sample's step the job adds that sample's
   /// staged inputs (stage_bank_effort and the rest), as the per-step calls made before step() would;
   /// the log is empty once the job has run. Returns when the samples are done. A job's samples are all
   /// audited or all plain: split a run where Audit changes.
@@ -2079,7 +2080,8 @@ class Cluster {
 
   /// The counts the job's memory is carved for (ClusterPlan::Sizes), from capacity c, whose job-path
   /// fields are valid (storage_bytes checks them first): a row unit per host row and per string; a
-  /// piece per string; a place per bank; the range room; the input log's default when it is -1.
+  /// piece per string; a place per bank and per group; the range room; the input log's default when it
+  /// is -1.
   static constexpr ClusterPlan::Sizes plan_sizes(const Capacity& c) noexcept {
     ClusterPlan::Sizes z;
     const auto B = static_cast<std::size_t>(c.banks);
@@ -2093,6 +2095,7 @@ class Cluster {
     z.units = static_cast<std::size_t>(c.host_ports) + S;
     z.mode_ranges = static_cast<std::size_t>(c.mode_ranges);
     z.port_ranges = static_cast<std::size_t>(c.port_ranges);
+    z.groups = G;
     z.scratch = static_cast<std::size_t>(c.participant_scratch);
     z.log = c.input_log >= 0
                 ? static_cast<std::size_t>(c.input_log)
@@ -4759,16 +4762,22 @@ class Cluster {
   /// `stage`, returning the next phase kind or rt::kSampleEnd, as rt::DriverStepFn does.
   using JobDriveFn = int (*)(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
   /// Where a job's driver is in its sample: the serial work its next stage starts with (cluster_job.hpp's
-  /// table). The phases a sample opens depend on the plan (no unit, no split bank) and on the job's
-  /// Audit, so each stage leaves the next one's step here rather than counting stages.
+  /// table). The phases a sample opens depend on the plan (no unit, no split bank, fewer than two
+  /// groups), on the job's Audit and on the groups' passes, so each stage leaves the next one's step here
+  /// rather than counting stages.
   enum class JobStep : std::uint8_t {
-    start,        ///< H0, X0, the groups' begin, R0H zeroed; then R1
+    start,        ///< H0, X0; then the groups' begin: G0, or on the driver
+    rows,         ///< R0H zeroed; then R1
     free_ports,   ///< R1b: the split banks' port ranges of their free passes
-    solve,        ///< X2, the groups' passes, X3; then R3
+    solve,        ///< X2; then the groups' passes, or on to X3
+    pass,         ///< a pass's decisions; then its runs (a phase, or on the driver), or on to X3
+    resolve,      ///< the host solved again after a pass's runs; then the next pass
+    scatter,      ///< X3; then R3
     banks,        ///< B4's driver part; then B4a (a plain job with a split bank) or on to R5
     apply_ports,  ///< B4b: the split banks' port ranges of their applies
     advance,      ///< R5
-    finish,       ///< F, X6, the groups' commit, X7; then the end
+    finish,       ///< F, X6; then the groups' commit: G6, or on the driver
+    tick,         ///< the commits' books folded, X7
     end,          ///< H7: the hooks after the sample, which ends it
   };
   /// The plan: its records and the job's memory, carved at init() (Capacity's job-path fields), built
@@ -4789,6 +4798,8 @@ class Cluster {
   /// The running sample's Newton-failure count before its first solve (X2), which A6's passes and its
   /// commit read (step()'s failures0); written and read by the driver alone.
   std::uint64_t job_failures0_ = 0;
+  int job_solves_ = 0;      ///< host solves of the running sample so far (the passes'; the driver's)
+  int job_run_phases_ = 0;  ///< group_run phases the running sample has opened (at most kJobRunPhases)
   /// The next staged input the running job adds (the driver's cursor into the input log).
   std::size_t job_input_next_ = 0;
   /// The job protocol's plan, built in plan_'s block at every prepare() and bound to the executor
@@ -4887,7 +4898,7 @@ class Cluster {
   /// H_s at the host node of each group string, plus the rigid bodies and the contacts' potentials.
   [[nodiscard]] double substep_energy(const SubstepGroup<T>& g) const noexcept;
   // The step's phases, each with one group's body (and one pass's parts) as functions of their own: a
-  // group's body writes that group alone, and step() runs the groups in order.
+  // group's body writes that group alone. step() runs the groups in order; a job runs them as units.
   /// Phase 3: each group's relation for this step, idle or from a run at the predicted flow.
   template <bool Audit>
   void substep_begin() noexcept PM_NONBLOCKING;
@@ -4971,18 +4982,27 @@ class Cluster {
   /// X0: the host updates at a tick, the clock, the sample's staged inputs; unprepared, a zeroed audit.
   template <bool Audit>
   void job_start(int sample) noexcept PM_NONBLOCKING;
-  /// X2 (the other banks' free passes, the start flows, the host elimination, the solve), A6's passes,
-  /// X3 (the host deltas, the effort rows cleared, the solver efforts scattered).
-  template <bool Audit>
+  /// X2: the other banks' free passes, the start flows, the host elimination, the first solve.
   void job_solve() noexcept PM_NONBLOCKING;
+  /// One pass of the groups at the latest solve: every group's decision in group order, its run marked
+  /// in its place; the groups marked.
+  int job_judge() noexcept PM_NONBLOCKING;
+  /// X3: the host deltas, the effort rows cleared, the solver efforts scattered.
+  void job_scatter() noexcept PM_NONBLOCKING;
   /// B4's driver part, in bank order: every bank's apply, but in a plain job a split bank's
   /// apply_ranges_begin, whose ranges B4a and B4b run.
   template <bool Audit>
   void job_banks() noexcept PM_NONBLOCKING;
-  /// The audited folds (F3, B4's, F5), X6 (the end flows, the junctions, the contacts' tails, the
-  /// clears, the audit), A6's commit and X7 (the tick).
+  /// The audited folds (F3, B4's, F5) and X6 (the end flows, the junctions, the contacts' tails, the
+  /// clears, the audit).
   template <bool Audit>
   void job_finish() noexcept PM_NONBLOCKING;
+  /// The groups' commits folded in group order: their books into the audit, one failure per step.
+  template <bool Audit>
+  void job_fold_groups() noexcept PM_NONBLOCKING;
+  /// X7: the sleep tick.
+  template <bool Audit>
+  void job_tick() noexcept PM_NONBLOCKING;
   /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), a whole host bank's free
   /// pass, or a split bank's mode range of its free pass.
   template <bool Audit>
@@ -4993,6 +5013,15 @@ class Cluster {
   void unit_apply_modes(int u) noexcept PM_NONBLOCKING;
   /// B4b's unit u: a split bank's port range u of its apply.
   void unit_apply_ports(int u) noexcept PM_NONBLOCKING;
+  /// G0's unit u: group u's begin.
+  template <bool Audit>
+  void unit_group_begin(int u) noexcept PM_NONBLOCKING;
+  /// A pass's unit u: group u's run at the latest solve's flows if the pass marked it, else nothing.
+  template <bool Audit>
+  void unit_group_run(int u) noexcept PM_NONBLOCKING;
+  /// G6's unit u: group u's commit, its books into its place.
+  template <bool Audit>
+  void unit_group_commit(int u) noexcept PM_NONBLOCKING;
   /// R3's unit u: its strings' dashpot efforts, reactions and modal passes.
   template <bool Audit>
   void unit_apply(int u) noexcept PM_NONBLOCKING;

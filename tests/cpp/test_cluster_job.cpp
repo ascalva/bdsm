@@ -22,9 +22,10 @@
 //     and the hammer struck again; efforts on every bank and string row. And the same with its board
 //     (12 modes, 6 ports) split into mode and port ranges (Cluster::set_bank_ranges; ADR-0003 4.3's
 //     L0): R1's mode ranges and R1b's port ranges, the driver's part of the apply, B4a and B4b.
-//   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin,
-//     passes and commit on the driver), struck and struck again, efforts on its rows and on the
-//     sub-stepped keys' fast clusters (staged through the host). And the same chord with the
+//   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin and
+//     commit as units, G0 and G6, and a pass's runs as units when both run, on the driver when one
+//     does), struck and struck again, efforts on its rows and on the sub-stepped keys' fast clusters
+//     (staged through the host). And the same chord with the
 //     host-rate key's one contact failing its solve (a Newton failure: the host's scalar solve capped
 //     at one iteration, Cluster::set_scalar_iteration_limit) in samples where the groups' passes
 //     solve the host again: the failure count those passes and the groups' commit start from is the
@@ -375,6 +376,7 @@ struct Covered {
   int efforts = 0;
   int max_cap = 0;
   int one_sample_jobs = 0;
+  int run_phase_jobs = 0;  ///< jobs whose last sample opened a phase for the sub-stepped groups' runs
 };
 
 /// Twins in lockstep (the file comment) for `samples` samples: a stepped serially, b in jobs on ex
@@ -442,6 +444,7 @@ Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64
     cov.efforts += static_cast<int>(efforts.size());
     cov.max_cap = std::max(cov.max_cap, cap);
     cov.one_sample_jobs += n == 1 ? 1 : 0;
+    cov.run_phase_jobs += ClusterTestAccess::job_run_phases(b.cl()) > 0 ? 1 : 0;
     k += n;
   }
   return cov;
@@ -507,8 +510,9 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, seri
     }
 }
 
-// Claim: the same with sub-stepped groups (A6: each group's begin, its runs and the host solves of
-// the passes, and its commit on the driver, between the row phases): a KeyChord's cluster with a
+// Claim: the same with sub-stepped groups (A6: each group's begin and commit units of G0 and G6, the
+// passes' decisions and host solves on the driver, a pass's runs units when it runs both groups, on
+// the driver when it runs one): a KeyChord's cluster with a
 // host-rate key and two sub-stepped ones (K = 3 and 2), every key struck and two struck again while
 // the others ring, efforts on the host's rows (the board, the hammers, the strings, the sub-stepped
 // strings' host rows) and on the groups' fast clusters (a sub-stepped hammer's bank, its strings'
@@ -518,7 +522,8 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene, seri
 // 2,400 samples through the serial executor (SerialSync, SpinWait) and one of 8 whose workers never
 // come, float and double, each chord in turn. Coverage, built failing: a sample of the reference
 // whose host failed and was solved again (measured 2026-12-21: 149 Newton failures of the host, 96
-// of them in such samples, every executor and both precisions; the chord not failing: none).
+// of them in such samples, every executor and both precisions; the chord not failing: none); in every
+// run, jobs whose last sample opened a phase for the runs.
 TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped keys, serial executors",
                    "[cluster][job]", float, double) {
   for (const bool failing : {false, true})
@@ -541,9 +546,11 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with sub-stepped k
                              71U + static_cast<unsigned>(mode) + (failing ? 5U : 0U), 0.1, [] {});
       CHECK(cov.jobs > 80);
       CHECK(cov.efforts > 100);
+      CHECK(cov.run_phase_jobs > 0);
       WARN("chord, failing " << failing << ", mode " << mode << ": host Newton failures "
                              << a.cl().newton_failures() << ", " << a.failed_with_passes
-                             << " of them in samples the groups' passes solved again");
+                             << " of them in samples the groups' passes solved again; " << cov.run_phase_jobs
+                             << " of " << cov.jobs << " jobs ended on a sample with a phase of runs");
       if (failing) CHECK(a.failed_with_passes > 0);
     }
 }

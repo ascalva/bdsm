@@ -59,6 +59,7 @@
 
 #include "cluster_job_fixture.hpp"
 #include "job_fixture.hpp"
+#include "t21/records.hpp"
 #include "test_pool.hpp"
 #include "watchdog.hpp"
 
@@ -828,6 +829,46 @@ void check_lpt_maps(const pm::Cluster<T>& c, const pm::ClusterPlan& p) {
 }
 
 }  // namespace
+
+// Claim: the sub-stepped groups are a table of their own, in group order, one unit per group whatever
+// rows its strings hang on: the groups table of a chord with a host-rate key and two sub-stepped ones (K =
+// 3 and 2) has two units and the row phases' tables none for them; a unit's estimate is its strings'
+// modes times its K; the maps are LPT's; a chord with no sub-stepped key, and PlanScene, have none.
+// Method: KeyChord's cluster plans, the modes counted from the groups' own fast clusters.
+TEMPLATE_TEST_CASE("the sub-stepped groups are units of a table of their own", "[cluster][plan]", float,
+                   double) {
+  for (const bool substepped : {true, false}) {
+    INFO("sub-stepped keys " << substepped);
+    pm::KeyChordSpec cs;
+    cs.keys = 3;
+    const int notes[3] = {84, 96, 103};
+    const int ks[3] = {0, 3, 2};
+    for (int k = 0; k < 3; ++k) {
+      cs.key[k] = pm::default_piano_key(notes[k], cs.fs);
+      cs.key[k].unison = 2;
+      cs.key[k].substeps = substepped ? ks[k] : 0;
+    }
+    cs.max_participants = 3;
+    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    const pm::Cluster<TestType>& c = chord->cluster();
+    const pm::ClusterPlan& p = c.job_plan();
+    REQUIRE(p.groups() == (substepped ? 2 : 0));
+    CHECK(p.table_units(pm::JobTable::groups) == p.groups());
+    CHECK(p.table_units(pm::JobTable::apply) == p.units());
+    for (int g = 0; g < p.groups(); ++g) {
+      const pm::Cluster<TestType>& fast = chord->contact_cluster(g + 1);  // groups in key order
+      double modes = 0.0;
+      for (int s = 0; s < pm::ClusterTestAccess::strings(fast); ++s)
+        modes += pm::ClusterTestAccess::string(fast, s)->bank().modes();
+      INFO("group " << g);
+      CHECK(modes > 0.0);
+      CHECK(p.cost(pm::JobTable::groups, g) == modes * ks[g + 1]);
+    }
+    check_lpt_maps(c, p);
+  }
+}
 
 // Claim: set_bank_ranges refuses as Cluster documents, each refusal changing nothing (the splits asked
 // before it, the built plan): not_ready on an uninitialized cluster; invalid_argument on a sub-stepped

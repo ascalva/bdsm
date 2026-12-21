@@ -105,6 +105,12 @@ struct ClusterTestAccess {
   static int hosts(const Cluster<T>& c) noexcept {
     return c.n_hosts_;
   }
+  /// The group_run phases a cluster's last job sample opened (cluster_job.hpp: the passes that ran two
+  /// sub-stepped groups or more as units).
+  template <class T>
+  static int job_run_phases(const Cluster<T>& c) noexcept {
+    return c.job_run_phases_;
+  }
   template <class T>
   static const ModalBank<T>* bank(const Cluster<T>& c, int b) noexcept {
     return c.banks_[at(b)];
