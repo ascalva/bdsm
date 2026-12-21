@@ -1434,7 +1434,70 @@ shared with the other workflows, load1 3.6-9.2):
   beyond ctest's quick check (no T21 code changed: test_t21.cpp's header is a comment), the mutant
   table (no mutant's form changed) and the A/B (no step code or memory moved).
 
+**CI's first run** (PR #19, at 3ef3453 with `main` merged in, 2026-12-21). It failed in three ways,
+all fixed in one commit:
+- *macOS 15's Xcode did not compile the job path* (Apple clang 17, LLVM 19: build-test macos-arm64,
+  plugins macos, python macos-15). `-Wfunction-effects` rejected `ClusterPlan::spec`'s `fns[k]`:
+  "attribute 'nonblocking' should not be added via type conversion".
+  - The cause: LLVM 19 drops the attribute from the elements of an array of nonblocking function
+    pointers reached through a reference or a decayed pointer, and from a class template's member
+    array.
+  - Reproduced on Compiler Explorer with minimal copies of both forms: clang 19.1.0 fails, and
+    20.1.0, 21.1.0 and Apple clang 21 here accept them.
+  - The fix: `spec` takes `std::span<const rt::UnitFn, kJobPhases>`, and the cluster's driver per
+    Audit is two members, `job_drive_` and `job_drive_audited_`, instead of an array of two.
+- *GCC on x86-64 gave one audit value another sign of zero* (GCC 14, build-test linux-gcc: 20 tests,
+  and T21's serial executors on proxy_8, its variants and wired_key).
+  - The value is the audit's least contact work, `contact_actual_dissipated_min`: -0 from step() and
+    +0 from the job path's tail, or the reverse, in scenes with two or more host contacts. T21 found
+    94 samples of 4,800 differing, one value each; every other value matched.
+  - Both paths compute the same `std::fmin(least, w)`. std::fmin leaves the sign of two zeros to the
+    implementation, and GCC calls glibc's fmin there, which picks between two zeros by their order.
+    Why GCC handed the two copies their operands differently is not confirmed: a minimal copy on
+    Compiler Explorer keeps the source's order.
+  - The fix: `pm::min_num` (`fp.hpp`) decides the sign in the source. It returns -0 if either value
+    is -0 (IEEE 754-2019's minimumNumber, AArch64's FMINNM), else std::fmin. It is symmetric, so no
+    reordering of its operands changes a bit, and arm64's results are std::fmin's.
+  - It replaces std::fmin at the least contact work's five sites: step(), the job path's tail, and
+    A6's three. `test_simd.cpp`'s new case checks it on every pair of signed zeros, ones, subnormals,
+    infinities and a NaN, in both orders, in float and double.
+- *T21's pool case failed its coverage checks on CI's 4-vCPU runners* (linux-clang, linux-gcc,
+  float, rtsan). Every bit matched.
+  - Its elastic draws come at P = 7, 6 and 5, above the cores, where a spinning policy runs
+    ParkWait. So no run had a straggler or a late entry.
+  - The fix: the first elastic draw (r = 2) runs at the cores. Every P of 1-8 still runs (P = 7 also
+    at r = 10).
+- *The sanitizers job* did not fail a test: its runner was shut down during the build (exit 143).
+
+**Checks for the fixes**:
+- The mutant patches M1, M2, M11, M12a and M15 are regenerated for the moved lines
+  (`apply_patch.py` takes no offset). Only their hunks' line numbers changed, plus M1's one `}` now as
+  context; each gives the same mutated files.
+- dev build, 0 warnings. ctest 657 tests (656 passed, 1 skipped: the debug-only test), 132 s. pytest
+  643 passed, 2 skipped.
+- T21's two pool cases with `cores()` capped at 4 and at 3 (a temporary edit of `test_pool.hpp`, not
+  committed) pass:
+
+  | cap | straggler holds (double / float) | late entries (double / float) |
+  | --- | --- | --- |
+  | 4 | 32 / 14 | 359 / 105 |
+  | 3 | 17 / 4 | 235 / 73 |
+
+- Leg B against 3ef3453 (scenes, quick; no test digests or renders): 108 common keys, 0 differ, 0 in
+  zero signs only; the 48 observed doubles all compared. So min_num changes no bit on arm64, audits
+  included (the scenes are audited on odd samples).
+- Benchmarks before and after (release, double, BM_Job*, 6 interleaved rounds, load1 4-9, the
+  machine not quiet): minima x0.972-1.026 (geomean 1.000), medians x0.973-1.034 (geomean 1.003).
+  For example `BM_JobTypical/0/0` went from 32.699 to 32.778 us and `BM_JobBridgeKey/0` from
+  122.125 to 122.066 us (minima). The audit's minimum runs only in audited steps.
+
 **Open questions and what to watch:**
+- *Signs of zero from std::fmin and std::fmax elsewhere* (CI's first run, above). The contact
+  forces' clamps `std::fmax(0.0, x)` can see x = -0, at six sites in `cluster.hpp`: the solve, the
+  freeze and the warm start. CI's GCC run showed no difference there, but the sign of their zero is
+  the compiler's to pick. If one shows, a max_num (+0 above -0) beside min_num fixes it the same way.
+  The other fmin and fmax calls in the cluster's step take values that cannot be zeros of both signs,
+  or only feed a comparison.
 - *The job path at P = 1 is 2-17% slower than the serial step* (above): beyond noise, against the
   plan's "within noise". After P1.2 the job is the serial step, so this wants a look then: fewer
   indirect calls per sample, or a fused P = 1 path. Row order matters most (x1.34-1.44 without it):
@@ -1496,7 +1559,9 @@ shared with the other workflows, load1 3.6-9.2):
   the plan expects M19 in the kernel digest too (the board's modes), not run here.
 - *Not run here:* CI's Linux jobs (the probe's per-thread system calls and faults on the job path,
   clang 18's TSan, clang 20's RealtimeSanitizer, libstdc++), the 3-vCPU macOS runner (the probe at P
-  = 2 and 3), and the M7's Ubuntu GCC 13.2.
+  = 2 and 3), and the M7's Ubuntu GCC 13.2. CI's first run (above) ran the Linux jobs: tsan and
+  embedded-m7 passed, and the others failed only as above. The 3-vCPU macOS runner did not get past
+  the build there (fixed above), so its tests wait for the next run.
 - *The probe's first instance* faulted in block 0 (the job code's first execution): reported, not
   judged, as in P3.2.
 - Renders: none (P3.3 adds no sound).
