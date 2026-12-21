@@ -444,8 +444,16 @@ class TwoAxisBridge {
   /// the high-pass keeps state.
   template <FdnDriveSink S>
   void drive_fdn(S& sink) noexcept PM_NONBLOCKING {
+    drive_fdn(board_.element_drive_row(), sink);
+  }
+  /// drive_fdn from given drives instead of the board's: u the elements' u_i of the sample
+  /// (high_band_elements() of them, as board().element_drive_row() holds them after its step). A trailing
+  /// output unit runs it on a copy taken when the sample ended, while the board steps on (BridgeKey); it
+  /// reads and writes the high-pass's state alone, so the samples' order is the caller's to keep.
+  template <FdnDriveSink S>
+  void drive_fdn(std::span<const double> u, S& sink) noexcept PM_NONBLOCKING {
     if (elements_.empty()) return;
-    drive_.push(board_.element_drive_row(), sink);
+    drive_.push(u, sink);
   }
   [[nodiscard]] const HighBandDrive<T>& drive() const noexcept { return drive_; }
   [[nodiscard]] HighBandDrive<T>& drive() noexcept { return drive_; }
@@ -500,21 +508,26 @@ class TwoAxisBridge {
   /// cluster's step: it carries the previous end-of-step velocities' sum. Writes mics() values;
   /// O(mics N), accumulated in double.
   void radiate(double* p) noexcept PM_NONBLOCKING {
+    board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      radiate_from(
+          [&](std::size_t i) noexcept PM_NONBLOCKING { return board_.velocity(static_cast<int>(i), m); }, p);
+    });
+  }
+  /// radiate from given velocities instead of the board's: v the end-of-step mode velocities of the
+  /// sample (board().modes() of them, as the board stores them; copy_velocities). A trailing output unit
+  /// runs it on a copy taken when the sample ended, while the board steps on (BridgeKey); it reads and
+  /// writes the mics' carry alone, so it takes every sample, in order, as radiate(p) does.
+  void radiate(std::span<const T> v, double* p) noexcept PM_NONBLOCKING {
+    radiate_from([v](std::size_t i) noexcept PM_NONBLOCKING { return static_cast<double>(v[i]); }, p);
+  }
+  /// The board's end-of-step mode velocities into v (at least board().modes() entries): the copy
+  /// radiate(v, p) takes. Through velocity()'s double and back to T: exact, or (float, flush-to-zero) the
+  /// zero that radiate(p)'s own widening gives a subnormal, so both radiate alike.
+  void copy_velocities(std::span<T> v) const noexcept PM_NONBLOCKING {
     const auto n = static_cast<std::size_t>(board_.modes());
-    for (int j = 0; j < mics_; ++j) {
-      const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
-      const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
-      double a = 0.0, b = 0.0;
-      board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
-        for (std::size_t i = 0; i < n; ++i) {
-          const double v = board_.velocity(static_cast<int>(i), m);
-          a = fmadd(now[i], v, a);
-          b = fmadd(prev[i], v, b);
-        }
-      });
-      p[j] = a - mic_carry_[j];
-      mic_carry_[j] = b;
-    }
+    board_.with_modes([&](auto m) noexcept PM_NONBLOCKING {
+      for (std::size_t i = 0; i < n; ++i) v[i] = static_cast<T>(board_.velocity(static_cast<int>(i), m));
+    });
   }
   /// Forget the previous velocities radiate() carries (with the board's state cleared).
   void reset_radiation() noexcept PM_NONBLOCKING {
@@ -545,6 +558,25 @@ class TwoAxisBridge {
 
  private:
   friend struct ClusterTestAccess;
+
+  /// radiate's sums over velocity(i), the i-th mode's end-of-step velocity in double, for every mic in
+  /// turn: each mic's two sums run over the modes in mode order, whole, wherever the velocities come from.
+  template <class V>
+  void radiate_from(V&& velocity, double* p) noexcept PM_NONBLOCKING {
+    const auto n = static_cast<std::size_t>(board_.modes());
+    for (int j = 0; j < mics_; ++j) {
+      const double* now = mic_now_.data() + static_cast<std::size_t>(j) * n;
+      const double* prev = mic_prev_.data() + static_cast<std::size_t>(j) * n;
+      double a = 0.0, b = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double v = velocity(i);
+        a = fmadd(now[i], v, a);
+        b = fmadd(prev[i], v, b);
+      }
+      p[j] = a - mic_carry_[j];
+      mic_carry_[j] = b;
+    }
+  }
 
   ModalBank<T> board_;
   HighBandDrive<T> drive_;
