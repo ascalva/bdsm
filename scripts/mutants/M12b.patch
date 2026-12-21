@@ -1,12 +1,12 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -361,8 +361,8 @@
-     case 0:
-       // H0, before anything of the sample: an assembly takes its energy before step() (and before a
-       // tick's host update, which may book parametric work).
-+      c.template job_start<Audit>(sample);  // M12b: X0's host updates before the hook
-       if constexpr (!std::is_same_v<Hooks, NoJobHooks>) hooks->template at_sample_begin<Audit>(sample);
--      c.template job_start<Audit>(sample);
-       // Unprepared (never prepared, or a host update failed just now): step() returns here, so the
-       // job opens no phase and runs no tick on a plan that may be stale; the hooks still close the
-       // sample, as an assembly's process() runs its work around such a step.
+@@ -388,8 +388,8 @@
+       case JobStep::start:
+         // H0, before anything of the sample: an assembly takes its energy before step() (and before
+         // a tick's host update, which may book parametric work).
++        c.template job_start<Audit>(sample);  // M12b: X0's host updates before the hook
+         if constexpr (!std::is_same_v<Hooks, NoJobHooks>) hooks->template at_sample_begin<Audit>(sample);
+-        c.template job_start<Audit>(sample);
+         // Unprepared (never prepared, or a host update failed just now): step() returns here, so the
+         // job opens no phase and runs no tick on a plan that may be stale; the hooks still close the
+         // sample, as an assembly's process() runs its work around such a step.

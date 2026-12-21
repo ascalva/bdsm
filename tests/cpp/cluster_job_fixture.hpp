@@ -1,12 +1,13 @@
 #pragma once
 // Test fixtures for a cluster's job plan and job path (core/include/pm/junctions/{job_plan,
-// cluster_job}.hpp; the P3 plan, P3.3):
+// cluster_job}.hpp; the P3 plan, P3.3 and P3.4):
 // - PlanScene: a hand-built cluster whose plan has every kind of unit and piece: host rows of two
 //   hosts holding run pieces of one and of two strings, per-bank pieces, rows that carry only a
-//   junction's port, strings on no row (a run piece of two, a per-bank string); a hammer with
-//   contacts on three strings, a rigid junction and two spring-dampers, one of them on a row that
-//   carries strings (the board's port 0, so that its strings' reactions chain onto the effort the
-//   solve scatters there, e_S). The three junctions meet on the plate's one port, each through a
+//   junction's port, strings on no row (a run piece of two, a per-bank string), and, when asked
+//   (set_split), the board (6 ports: ModalBank's generic path) split into mode and port ranges; a
+//   hammer with contacts on three strings, a rigid junction and two spring-dampers, one of them on a
+//   row that carries strings (the board's port 0, so that its strings' reactions chain onto the effort
+//   the solve scatters there, e_S). The three junctions meet on the plate's one port, each through a
 //   solver port of its own, so that the solve's three efforts there are summed into the plate's
 //   effort in port order (the scatter's order). Its expected plan is written out by hand
 //   (expected_rows, expected_rowless). Templated on the sample type T.
@@ -152,6 +153,8 @@ struct PlanScene {
   int bound_ = 1;                                ///< build()'s participant bound
   bool runs_ = true;                             ///< build()'s runs
   int extra_ = 0;                                ///< build()'s room for extra strings
+  int split_modes_ = 1;                          ///< the board's mode ranges asked (set_split)
+  int split_ports_ = 1;                          ///< the board's port ranges asked (set_split)
   /// The strings build() gives a dashpot (on their one interior port, c = kDashC) when asked: two of
   /// run A (so its pieces take the dashpot path), one of run B, a per-bank string on a row and the
   /// rowless per-bank one. None of them carries a contact (strings 0, 3 and 7 do: a dashpot's port is
@@ -161,8 +164,11 @@ struct PlanScene {
 
   pm::Cluster<T>& cl() { return oc->cluster; }
 
-  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`.
-  static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0) {
+  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`
+  /// and room for `mode_room` mode ranges and `port_room` port ranges (Capacity::mode_ranges and
+  /// port_ranges).
+  static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0, int mode_room = 0,
+                                                    int port_room = 0) {
     typename pm::Cluster<T>::Capacity c{.banks = 6,
                                         .strings = 13 + extra_strings,
                                         .ports = 16,
@@ -171,8 +177,20 @@ struct PlanScene {
                                         .terms = 24,
                                         .host_ports = 8};
     c.max_participants = bound;
+    c.mode_ranges = mode_room;
+    c.port_ranges = port_room;
     return c;
   }
+
+  /// Ask build() (and rebuild_cluster()) to split the board's passes into m mode ranges and p port
+  /// ranges (Cluster::set_bank_ranges, before prepare()), with just that much room in the capacity;
+  /// 1 and 1 (the default): no split and no room. Call before build().
+  void set_split(int m, int p) {
+    split_modes_ = m;
+    split_ports_ = p;
+  }
+  /// A split is asked (set_split other than 1 and 1): the capacity has room for just that one.
+  [[nodiscard]] bool split() const { return split_modes_ != 1 || split_ports_ != 1; }
 
   /// Build the scene: the banks, the strings (layout strings carved in segment order), the cluster
   /// with participant bound `bound` and room for `extra_strings` more strings, prepared; runs off
@@ -227,7 +245,8 @@ struct PlanScene {
         REQUIRE(s.set_dashpot(kDashC) == pm::Status::ok);
       }
     }
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(capacity(bound, extra_strings), fs);
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(
+        capacity(bound, extra_strings, split() ? split_modes_ : 0, split() ? split_ports_ : 0), fs);
     add_parts();
     REQUIRE(cl().prepare() == pm::Status::ok);
     strike(2.5);
@@ -255,7 +274,9 @@ struct PlanScene {
   /// again, and its binding is gone (Cluster::init).
   void rebuild_cluster() {
     oc->arena->reset();
-    REQUIRE(cl().init(*oc->arena, capacity(bound_, extra_), fs) == pm::Status::ok);
+    REQUIRE(cl().init(*oc->arena,
+                      capacity(bound_, extra_, split() ? split_modes_ : 0, split() ? split_ports_ : 0),
+                      fs) == pm::Status::ok);
     add_parts();
     REQUIRE(cl().prepare() == pm::Status::ok);
   }
@@ -308,6 +329,8 @@ struct PlanScene {
     string_row_junction = c.add_spring_damper(string_row, 2e4, 1.5);
     REQUIRE(string_row_junction >= 0);
     plate_junctions[2] = string_row_junction;
+    // The board's split, asked before prepare() builds the plan (init() forgets it).
+    if (split()) REQUIRE(c.set_bank_ranges(0, split_modes_, split_ports_) == pm::Status::ok);
   }
 
   /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).

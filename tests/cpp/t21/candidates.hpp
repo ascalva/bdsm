@@ -34,7 +34,7 @@
 //                                           external efforts staged for their sample
 //                                           (Cluster::stage_bank_effort and stage_string_effort),
 //                                           which the job adds at that sample's start (ADR-0003 4.8)
-//   the preferred owners, at a tick         a random permutation and random shares for every phase
+//   the preferred owners, at a tick         a random permutation and random shares for every table
 //                                           and cap (Cluster::set_job_preference): any map gives the
 //                                           same bits (2.2), so a wrong one shows as a difference
 //   the cap                                 1 .. P, drawn per job (5.2: the cap never changes the
@@ -313,8 +313,12 @@ class JobStepper final : public Stepper<T> {
       error_ = "binding the executor was refused";
       return;
     }
-    // 2. The preferred owners' scratch, for the largest table (the free phase's) and every cap.
-    const auto units = static_cast<std::size_t>(cluster_->job_plan().table_units(JobPhase::free));
+    // 2. The preferred owners' scratch, for the largest table (the free one, or a split board's port
+    //    ranges) and every cap.
+    std::size_t units = 0;
+    for (int t = 0; t < kJobTables; ++t)
+      units = std::max(units,
+                       static_cast<std::size_t>(cluster_->job_plan().table_units(static_cast<JobTable>(t))));
     order_.assign(units, 0);
     starts_.assign(static_cast<std::size_t>(p_) + 1, 0);
     cuts_.assign(static_cast<std::size_t>(p_) + 1, 0);
@@ -480,13 +484,13 @@ class JobStepper final : public Stepper<T> {
     return false;
   }
 
-  // New preferred owners: per phase a random permutation of its units, per cap random shares.
+  // New preferred owners: per table a random permutation of its units, per cap random shares.
   bool redraw_maps() noexcept {
     const ClusterPlan& plan = cluster_->job_plan();
-    for (int k = 0; k < kJobPhases; ++k) {
-      const auto phase = static_cast<JobPhase>(k);
-      const auto n = static_cast<std::uint32_t>(plan.table_units(phase));
-      if (n > order_.size()) return fail("a phase grew beyond the maps' scratch");
+    for (int k = 0; k < kJobTables; ++k) {
+      const auto table = static_cast<JobTable>(k);
+      const auto n = static_cast<std::uint32_t>(plan.table_units(table));
+      if (n > order_.size()) return fail("a table grew beyond the maps' scratch");
       for (std::uint32_t i = 0; i < n; ++i) order_[i] = i;
       for (std::uint32_t i = n; i > 1; --i) std::swap(order_[i - 1], order_[rng_() % i]);  // Fisher-Yates
       for (int cap = 1; cap <= std::min(p_, cluster_->participant_bound()); ++cap) {
@@ -497,7 +501,7 @@ class JobStepper final : public Stepper<T> {
         for (std::size_t p = 1; p < c; ++p) starts_[p] = cuts_[p];
         starts_[c] = n;
         const Status st =
-            cluster_->set_job_preference(phase, cap, std::span<const std::uint32_t>(order_.data(), n),
+            cluster_->set_job_preference(table, cap, std::span<const std::uint32_t>(order_.data(), n),
                                          std::span<const std::uint32_t>(starts_.data(), c + 1));
         if (st != Status::ok) return fail("new preferred owners were refused");
       }
