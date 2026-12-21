@@ -6,8 +6,11 @@
 // is the serial step's, bit for bit, signed zeros included, whatever the participant count P, the
 // cap of each job, the preferred owners (the row maps), the segmentation into blocks and jobs and
 // the order participants arrive in. The serial step itself stays as it was before P3 (the plan's
-// question 3), so the reference here is the step from before P3, and a change to job-only code shows
-// here at every P, P = 1 through the serial executor included.
+// question 3), so the reference here is the step from before P3, and a change to job-only code on the
+// paths the library's scenes take shows here at every P, P = 1 through the serial executor included.
+// Three of the job's paths no scene takes: inputs staged on a sub-stepped key's rows or its fast
+// cluster, a solver port on a host bank, and an unprepared sample. test_cluster_job.cpp,
+// test_cluster_plan.cpp, test_assembly_process.cpp and test_t21_rt.cpp's misuse case show those.
 //
 // How it is shown. run_lockstep (driver.hpp) steps a reference and a candidate built from one scene
 // and seed in lockstep, job by job, and compares every sample's records (records.hpp: every bank's

@@ -87,7 +87,10 @@ documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the e
 tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
 standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
 (your OK of 2026-12-20). P3.3, the cluster's job path on rows with the assemblies through
-jobs and T21's Leg A, is built on `m3/p3-3` (its entry below). A6 took the dampers'
+jobs and T21's Leg A, is built on `m3/p3-3` (its entry below); its adversarial round 1 found no
+defect in the job path and two in the checks (Leg B blind to the assemblies' outputs in double, and
+its exit status spoiled by timing-dependent tests), fixed with its write-up defects in one batch.
+A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -923,7 +926,11 @@ hooks and the plans. The commits:
 - the check (builder 4): 42de8c8 (T21's scenes get the job path's seams), 8551054 (T21's Leg A),
   bad374a (the probe, RealtimeSanitizer, the elastic controls and the misuse list on T21's scenes),
   0cd9e7f (P3.3's twelve mutants), 9294cfc (T21's threaded cases sized for ASan's Debug build, after
-  `ci_local.sh asan` failed their coverage check), dd4b4e2 (CI), and this entry.
+  `ci_local.sh asan` failed their coverage check), dd4b4e2 (CI), and this entry;
+- round 1's fixes (one batch, below): e0f1ccc (the unprepared case shows the audit's zeroing),
+  9c45f9b (Leg B: timing-dependent tests by exit status, expected failures as failed or passed),
+  a977e4e (Leg B's scene digest hashes the assemblies' observed doubles), 92a2c32 (T21's two
+  real-time cases timing-dependent too) and this entry's update.
 
 Each commit's message has its details and numbers. Evidence is in `artifacts/m3/p3/p3-3/`
 (gitignored): each builder's `notes-builder<n>.md`; builder 1's `logs/`, Leg B's `legb-c1` to
@@ -935,7 +942,13 @@ shared clone, its `summary.log`, Leg B and the sanitizers, the A/B sessions); bu
 The serial path (`Cluster::step()` and the assemblies' serial `process()`) and everything it calls
 are unchanged but for the plan's two extractions, `boundary_audit` (0ddd3b2) and the assemblies'
 per-sample functions (3626c20, da97baa, 178a588), each its own commit with 0 scene and render
-differences.
+differences in Leg B. For `boundary_audit` that is the proof: the scene digest hashes the audits on
+its audited samples, and M18 changes 106 of 108 runs. For the assemblies' outputs in double it is
+not (round 1): Leg B's scene digest saw them only through their float casts until a977e4e, and the
+base of each of the three commits had no observer to show them. Their doubles rest on review: each
+output expression is the base's text (`spec_.output_gain * v`, `spec_.output_gain * vb`,
+`spec_.mic_gain_per_pa * (p[i] + y[i])`, read against f53a70a in round 1). `KeyChord`'s per-sample
+balance error Leg B sees only through its running maximum (`max_balance_error()`).
 
 **What:**
 - *The plan and its memory* (`core/include/pm/junctions/job_plan.hpp`, new; 9256e23). `Capacity`
@@ -973,7 +986,8 @@ differences.
   ```
 
   The functions `step()` calls are called unchanged; the statements between them that the job needs
-  are copied with their arithmetic (job-only code, which Leg A sees at every P). Three phases per
+  are copied with their arithmetic (job-only code, which Leg A sees at every P where T21's scenes
+  go: Level 0, below). Three phases per
   sample, as builder 1 sized them. A cluster with no unit runs every stage in stage 0; an unprepared
   one (a failed host update at a tick inside a job) does what `step()` does there, the hooks around
   each sample.
@@ -988,7 +1002,7 @@ differences.
   the balance, the telemetry), which the serial `process()` and the job's hooks both call;
   `process<Audit>(..., Observer*)` hands an observer each sample's outputs in double before their
   cast (`BridgeKey`: 7 doubles, both channels, each mic's radiation and FDN part, the volume
-  velocity), which T21's records now compare. Bound (`bind_executor<Wait>`, `set_job_participants`,
+  velocity), which T21's records now compare, and Leg B's scene digest from a977e4e on (round 1). Bound (`bind_executor<Wait>`, `set_job_participants`,
   `last_job_status`), `process()` splits its samples at the ticks into jobs
   (`assembly_process.hpp`'s `run_jobs`); a refused job makes it step the rest serially, with the
   same bits and the status kept.
@@ -1009,8 +1023,17 @@ differences.
 **Level 0.** Leg A (`t21/test_t21.cpp`) compares the job path with today's serial step on every
 scene of T21's library, every sample and at the end; Leg B (`scripts/level0/run.sh`) compares each
 commit that changes a core line with its parent, through the public API from before P3 (which never
-runs job code). Leg A sees every change to job-only code at every P; Leg B sees a change in code
-both paths call (the plan's question 3).
+runs job code). Leg A sees a change to job-only code at every P on the paths T21's scenes take; Leg
+B sees a change in code both paths call (the plan's question 3), the assemblies' outputs in double
+only from a977e4e on (above). Three of the job path's configurations no scene of T21's library
+takes (round 1): staged inputs on a sub-stepped key's rows or its fast cluster (typical_efforts and
+proxy_8_efforts have no groups), a solver port on a host bank, and an unprepared sample. A change
+there shows in the smoke tests, not in Leg A's matrix: test_cluster_job.cpp (the `KeyChord`'s fast
+inputs, `PlanScene`'s junction port on host rows, the unprepared case), test_cluster_plan.cpp,
+test_assembly_process.cpp and test_t21_rt.cpp's misuse case. Round 1's mutants D4 (inputs replayed
+after A6's begin), D18 (host banks' free passes after `f_start_`), D8 (an unprepared sample without
+its hooks) and D10 (its audit not zeroed) pass T21's Leg A (serial executors, quick, both
+precisions, 108 runs each; D4 and D18 the pool's cases too) and are caught there.
 
 | Check | Result |
 | --- | --- |
@@ -1020,7 +1043,7 @@ both paths call (the plan's question 3).
 | Leg B, 68eaba4 against 1744b1c (the binding fuzz; `lpt`'s cost row) | tests: 587 in common, 0 differ; scenes 108, renders 17: 0 differ |
 | Leg B, 0ddd3b2 against 68eaba4 (`boundary_audit` extracted) | scenes 108, 0 differ (the scene digest audits every odd sample, so the extracted terms run there); renders 17, 0 differ; tests 593 in common, the only differences the timing-dependent threaded tests (below), which differ base against base too |
 | Leg B, bf18c6a against its parent (the job path) | scenes 108, renders 17: 0 differ; tests 593 in common, 14 added pass; the non-threaded binding fuzz (about 153,000 kernel passes, now through S1's units at caps 1-8) keeps the base's digest; only the timing-dependent threaded tests differ |
-| Leg B, 3626c20, da97baa, 178a588 (the assemblies' extractions) and 06640ca (`process()` through jobs), each against its parent | tests 607, 609, 611 and 613 in common, double and float: only the timing-dependent threaded tests differ; scenes 108, renders 17: 0 differ; the 2, 2, 2 and 6 added pass |
+| Leg B, 3626c20, da97baa, 178a588 (the assemblies' extractions) and 06640ca (`process()` through jobs), each against its parent | tests 607, 609, 611 and 613 in common, double and float: only the timing-dependent threaded tests differ; scenes 108, renders 17: 0 differ (the outputs in double through their float casts alone: above); the 2, 2, 2 and 6 added pass |
 | T21's scene library before and after 42de8c8 (Leg B's scene digest, the same core) | 108 scene runs each, 0 differ; the new library on f53a70a's core (no bound, no observer) compiles and gives the same 108 digests |
 | Leg A, the serial executors (`SerialSync` and `SpinWait` at P = 1; an executor of P whose workers never come, P = 2-8), quick, 2 seeds | every scene of the library, both precisions, the three policies in turn: per precision 54 runs, 84,736 jobs (42,464 audited), 215,424 samples, 7,631 efforts staged, the maps redrawn 2,242 times; 0 differences per sample and at the end; 8 cases of 13-17 s in ctest, in parallel with the suite |
 | Leg A, the test pool's threads (dev), quick | one run per scene (P = 1-8 and the five policies in turn; its seed and precision drawn from its index): double 14 runs, float 13; every cap 1-8; every threaded run with a worker in a job (the check asks for half of them: 9294cfc); 720,762 and 598,368 units run by workers, 380 and 144 straggler holds with 0 units after one, 2,944 and 1,262 late entries, 809 and 315 jobs sat out, about 41,000 and 40,000 parks inside jobs; 0 differences; 14 and 15 s |
@@ -1031,7 +1054,15 @@ both paths call (the plan's question 3).
 The timing-dependent threaded tests are "binding fuzz with threads: ..." and "prepare, init and
 destruction of a bound cluster with every worker held as a straggler" (their work, and so their
 kernel-pass digests, depend on when the stragglers are released) and `mutant_M6a_straggler`'s exit
-status: Leg B's determinism check lists them in every run since 68eaba4, base against base included.
+status: Leg B's determinism check listed them in every run from 68eaba4 to d5ef8cb, base against
+base included, and run.sh exited 1. T21's two real-time cases (the probe's and RealtimeSanitizer's)
+are timing-dependent too: they run more blocks until every worker has entered a job (the probe's
+21,012,224, 21,252,096 and 16,969,216 kernel passes in three runs of one build), which no Leg B saw
+before round 1, since none had a base with them. Since 9c45f9b and 92a2c32 (round 1) these four
+cases (six ctest tests: test_cluster_plan's two in both precisions) carry the timing-dependent
+label (their Catch2 tag), digests.py compares their exit status alone
+and an expected failure's as failed or passed, and run.sh's exit status reads Leg B's 0
+differences again (below).
 
 **The real-time checks** (bad374a; `t21/test_t21_rt.cpp`, every build):
 - *The probe* from block one, at P = 2 and min(4, the cores), on the typical cut and the wired key
@@ -1146,17 +1177,80 @@ commit's message has its rounds and load):
 - 42de8c8 to dd4b4e2 change no step code and move no benchmark's memory (the scenes' participant
   bound stays 1 in the benchmarks' builders): no A/B.
 
+**Adversarial round 1** (check-r1, at d5ef8cb, 2026-12-20; its notes `notes-check-r1.md`, its logs,
+patches and Leg B records `check-r1/`). It found no defect in the job path's behaviour or exactness:
+every serial statement the job copies matches `step()`'s (the folds' order, the X6 tail, the commit,
+the tick), and its re-runs gave this entry's numbers: Leg A through the serial executors (per
+precision 54 runs, 84,736 jobs, 215,424 samples, 0 differences) and the pool at P = 1-8 (0
+differences), TSan at P = 1-8 (T21's pool cases, 216 runs, 0 reports; test_t21_rt and the mutants'
+checks, 0 reports), the probe, RealtimeSanitizer, the mutant table (31 rows, every mutant caught
+where expected, every control passing), the Cortex-M7 (PASS, 404 symbols, text 822,428 bytes) and
+Leg B of the head against f53a70a (tests 558 in common, 0 digest differences; scenes 108 and renders
+17, 0 differ). Its own mutants of job-only code (D1-D4, D6-D8, D10, D11, D16 and D18, the table in
+its notes) are each caught somewhere; D5, in code both paths call, survived (the first finding). Its
+findings, two code defects in the checks and three in the write-up, are fixed in one batch (the
+fixer's notes `notes-fix-r1.md`; logs `logs/fixr1-*` and `fix-r1/`):
+
+| Finding | Fix | Shown |
+| --- | --- | --- |
+| Code: Leg B cannot see the assemblies' outputs in double. Its mutant D5 (`BridgeKey`'s mic channels as g p + g y, not g (p + y)) changes 3,729 of 9,600 doubles of a struck key and 0 floats, and passed the scene digest (108 runs, 0 differ) | a977e4e: the scene digest hashes `Parts::observed` (the doubles `process()` hands its observer) as a digest of its own, `observed=`, where the tree's `process()` takes an observer (T21's `takes_observer`); digests.py compares it where both records carry it, lists it where one does, and fails a working tree that lost it | D5 against a977e4e: 4 of 108 scene runs differ (wired_key, both precisions and FP modes), the run digests equal and the observed ones not; localized to sample 3's `observed[0]` in double (one ulp) and sample 2's `observed[1]` in float (two); exit 1. The 108 run digests unchanged by the new scene digest (against round 1's records of d5ef8cb). Scenes against f53a70a (no observer: the library compiles there): 0 differ, 48 observed digests in the working tree only, exit 0; against d5ef8cb: 48 compared, 0 differ |
+| Code: Leg B's determinism check fails on noise, so run.sh exited 1 on every run whose base had the timing-dependent tests (the threaded binding fuzz: 146,332 or 248,648 kernel passes; M6a's exit status 42 or 3) | 9c45f9b: a Catch2 tag, [timing-dependent], becomes the test's ctest label (ADD_TAGS_AS_LABELS); digests.py compares a labelled test's exit status alone, an expected failure's (WILL_FAIL) as failed or passed, and run.sh's determinism check takes the labels from the working tree's records. 92a2c32: T21's probe and RealtimeSanitizer cases tagged too (the whole Leg B of a977e4e found the probe's work timing-dependent: the first with a base that has it) | The whole Leg B of 92a2c32 against a977e4e, a base with every timing-dependent test (T21's two unlabelled there): tests 647 in common per precision, 0 differences in the base's determinism check and against the working tree, 6 compared by exit status alone (the probe's kernel passes 16,969,216 and 16,934,400 in the base's two double runs); scenes 108 (48 observed digests compared) and renders 17, 0 differ; exit 0 |
+| Write-up: "each its own commit with 0 scene and render differences" offered as the proof of both extractions | The extraction paragraph above: proof for `boundary_audit`; review for the assemblies' outputs in double | - |
+| Write-up: test_cluster_job.cpp's unprepared case cannot fail without the audit's zeroing (D10, `audit_ = ClusterAudit{}` removed from `job_start`, passes it) | e0f1ccc: the twins step audited up to the failing tick, the audit required non-zero there | D10 now fails the case in both precisions at job 0 (`last_audit().dissipated` 1.573e-5 J where `step()` leaves 0, and the records differ); the real header passes it (576 assertions) |
+| Write-up: "Leg A sees every change to job-only code at every P" | Level 0 above and test_t21.cpp's header name the three configurations no scene of T21's library takes, and the tests that carry them | - |
+
+**Re-run for the fixes** (one heavy command at a time under the shared lock, the machine loaded by
+P3.5's workflow, load1 3-18):
+- ctest (dev) and pytest before each commit: 649/649 each time (one skip by design), 124-135 s;
+  pytest 636, 639, 642 and 642 passed (2 skipped).
+- The whole Leg B of a977e4e against d5ef8cb (19:47-20:18): tests 647 in common per precision. The
+  base against itself: 0 differences but the probe case's (both precisions), the four labelled
+  tests compared by exit status. The base against the working tree: 4 differences per precision,
+  the probe case's and the two test changes' (the unprepared case in both precisions, and the scene
+  digest's self-test), which d5ef8cb's sources, built in the working tree's digest build, reproduce
+  to the bit (72468 2dd49b9bf456f21c and 72468 bee7f10ee95c0b84; 32895944 e2a3bb0c5332aab5;
+  `fix-r1/legb-explain/`). Scenes 108, 0 differ, 48 observed digests compared; renders 17, 0 differ.
+  Exit 1, on the probe case, which 92a2c32 labels.
+- The whole Leg B of 92a2c32 against a977e4e (21:40-22:11), a base with every timing-dependent
+  test, T21's two unlabelled there: tests 647 in common per precision, 0 differences, the base
+  against itself and against the working tree, 6 tests compared by exit status alone each time (the
+  probe's kernel passes 16,969,216 and 16,934,400 in the base's two double runs); scenes 108, 0
+  differ, 48 observed digests compared; renders 17, 0 differ. Exit 0: run.sh's status reads Leg B's
+  0 differences.
+- ThreadSanitizer at P = 1-8 (Homebrew LLVM, -Werror, 21:21-21:40): T21's pool cases, 216 runs
+  (112 in double, 104 in float; 189 threaded, each with a worker in a job; 708,110 worker units), 0
+  differences; test_t21_rt (the probe, RealtimeSanitizer's case, the elastic controls at P = 2-8,
+  misuse), test_t21_mutants' threaded checks, test_cluster_plan's four threaded cases,
+  test_cluster_job's threaded case and its unprepared case, test_assembly_process's threaded case:
+  all pass, 0 reports. The tsan preset lists its 63 tests, the six timing-dependent ones among them.
+- The scene digest built with GCC 16: 0 warnings.
+- No A/B: the fixes change no step code and move no memory. The mutant table was not run again: no
+  mutant's form changed (D5 and D10 are round 1's patches, run against the fixes as above).
+
 **Open questions and what to watch:**
 - *The job path at P = 1 is 2-17% slower than the serial step* (above): beyond noise, against the
   plan's "within noise". After P1.2 the job is the serial step, so this wants a look then: fewer
   indirect calls per sample, or a fused P = 1 path. Row order matters most (x1.34-1.44 without it):
   until A5 emits it, a scene's strings should be added by host row.
 - *`BM_PianoScaleTwoAxisWired/230/48/1`'s +2.1-2.5%* after the carving (9256e23): cause not found;
-  to be measured again in the quiet session P3's threaded cost needs.
-- *Leg B's timing-dependent threaded tests* (above): three tests whose work depends on timing make
-  every Leg B run since 68eaba4 report differences that are not bit differences, base against base
-  too, so a reader must classify them (`b3/legb_summary.py` does). A fixed amount of work per run,
-  or digests.py told to skip their digests, would make Leg B's exit status mean something again.
+  to be measured again in the quiet session P3's threaded cost needs. Round 1's session, with
+  builder 1's own binaries interleaved, measured x1.003 (minima) and x0.999 (medians): it may not
+  be there.
+- *The assemblies' extractions' doubles rest on review* (3626c20, da97baa, 178a588; above): no Leg
+  B could compare them, since each base had no observer. From a977e4e on, every Leg B whose base
+  has an assembly's observer compares its doubles. `KeyChord`'s per-sample balance error stays
+  visible to Leg B only through its running maximum; exposing it would want a core accessor or a
+  place among the observed doubles.
+- *Three of the job path's configurations are outside T21's library* (Level 0, above): a scene with
+  efforts staged on a sub-stepped key (or its fast cluster) and one with a junction port on a host
+  bank would bring them into Leg A, and an unprepared sample with them; P3.4 (A6's group units)
+  and P3.6 (T21 at the exit) are where they would land. Until then the smoke tests carry them.
+- *D5 as a mutant of the table*: check-r1's D5 (`check-r1/dmut/D5.patch`) is the third mutant of
+  code both paths call, beside M18 and M19, and the one Leg B's observed digest exists for; it is
+  not in `scripts/mutants/` (its Leg B run is round 1's evidence, `fix-r1/legb-d5-vs-a977e4e.log`).
+- *A refused job's fallback and the staged inputs* (round 1's API observation, not a defect): when
+  a refused job makes an assembly's `process()` step the rest serially, inputs staged through
+  `KeyChord::cluster()` stay in the cluster's log and a later job replays them.
 - *The input log's default* (above, "Departures"): 354 KB for the piano-scale cluster. If the plan
   meant host rows, it is 32 x 32 entries.
 - *LPT's cost estimates are guesses* (a string costs modes + 16 in R1 though a fused string's plain
