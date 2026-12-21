@@ -2159,6 +2159,32 @@ TEST_CASE(
   check_facts<OfflinePool>("facts, OfflinePool", 4, 300, PoolTiming{});
 }
 
+// Claim: two blocks in a row never share a slot of the block's facts, across the seq's wrap too, so the
+// two-slot check holds there (block_pool.hpp's overview: a reader of block seq finds its slot intact while
+// the next block begins). With 2^30 - 1 as the largest seq (before P6.1's check), block 1 followed block
+// 2^30 - 1, both odd, so both wrote slot 1: a worker still reading the older block's facts as block 1 began
+// could take a mix of the two, and its re-check, which compares seqs only, saw the older block's closed
+// word and kept it. Method: the encoding the pool uses (block_word::slot and next_seq), from no block
+// (seq 0) and the first blocks, and around the wrap. A pool reaches the wrap only after 2^30 blocks at
+// P > 1, too many for a test, and has no seam to start its seq near it. Before the fix this case failed
+// at seq 2^30 - 1, then 1: both slot 1.
+TEST_CASE(
+    "block pool: two blocks in a row never share a slot of the block's facts, across the seq's wrap too",
+    "[pool][block_pool][facts]") {
+  namespace bw = pm::pools::block_word;
+  for (const std::uint32_t s :
+       {0U, 1U, 2U, 3U, bw::kMaxSeq - 3U, bw::kMaxSeq - 2U, bw::kMaxSeq - 1U, bw::kMaxSeq}) {
+    const std::uint32_t next = bw::next_seq(s);
+    INFO("seq " << s << ", then " << next);
+    CHECK(next >= 1U);  // seq 0 is no block's
+    CHECK(next <= bw::kMaxSeq);
+    CHECK(bw::seq(bw::open(next)) == next);  // the word holds it whole
+    if (s != 0U) CHECK(bw::slot(next) != bw::slot(s));
+  }
+  CHECK(bw::next_seq(bw::kMaxSeq) == 1U);
+  CHECK(bw::slot(bw::kMaxSeq) == 0U);  // even: block 1 follows it in the other slot
+}
+
 // Claim: after start() no thread of the pool allocates, the caller's pool calls included, through stop()
 // (T5's hook; DESIGN.md's audio-path rule for the real-time pool, and the offline pool's parks and wakes
 // within a block too). Method: check_no_allocation, 300 blocks per pool. Where T5's hook cannot be linked
