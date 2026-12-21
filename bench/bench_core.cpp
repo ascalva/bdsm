@@ -791,3 +791,297 @@ void BM_BridgeKey(benchmark::State& state) {
 }
 BENCHMARK(BM_BridgeKey<pm::sample_t>)->Arg(0)->Arg(1)->Unit(benchmark::kMicrosecond);
 }  // namespace
+
+#include "pm/resonators/mode_kernels.hpp"
+
+namespace {
+// The string kernels' range form (mode_kernels.hpp, "The range form"): one P-port string's step,
+// through its whole kernels or split into mode-range and port-range units, the units run one after
+// another on one core. So it measures what the split costs before any participant shares it: each
+// port-range unit reads every slot again, and the fused apply's recomputes the next free increment
+// there. Report only (the P3 plan's P3.5 benchmarks). BM_RangeKernels<T, P> for P = 1 to 4 ports,
+// with the args:
+//   R         mode ranges: 0, the whole kernels (the reference); 1, 2 or 4 ranges on chunk bounds
+//   Q         port ranges: 1, every port in one unit; P, one unit per port
+//   padded    1: a StringLayout segment, its 93 modes padded to 96 slots in blocks (the stride known
+//             at compile time), the fused apply for one to three ports and the two passes for four,
+//             no tail, as the layout's runs; 0: a bank's own 93 modes on contiguous columns, the two
+//             passes with the scalar tail, as an arena string's bank
+// Each step applies a solved effort on every port (a string's beta port carries one whenever its
+// host moves), no known effort, and the modes are designed (pm::design_resonant_mode), so the state
+// stays finite. One iteration = one sample's step of the string.
+
+/// One P-port string's mode columns for BM_RangeKernels: 93 designed modes (55 Hz apart, decaying at
+/// 3/s), in a StringLayout segment's blocks padded to 96 slots, or contiguous; plain heap vectors,
+/// built once per benchmark run.
+template <class T, int P>
+struct RangeString {
+  static constexpr std::size_t kL = static_cast<std::size_t>(pm::kernels::lanes_for<P>());  ///< L
+  static constexpr std::size_t kStride = kL * (5 + P);  ///< a padded segment's block, in elements
+  static constexpr std::size_t kModes = 93;             ///< the string's modes
+  static constexpr std::size_t kSlots = 96;             ///< padded to whole chunks of 4 or 8
+  using Blocks = pm::kernels::Blocked<kStride>;         ///< the padded segment's addressing
+
+  bool padded;           ///< in blocks (a layout segment), or contiguous (an arena bank)
+  std::vector<T> store;  ///< padded: the blocks; else q, v, ndk, ncq, y0, w_0, ... one after another
+  std::vector<T> dv;     ///< the free increments, contiguous, kSlots of them
+  T* col[5 + P] = {};    ///< each column's base: q, v, ndk, ncq, y0, then the weights
+  const T* wp[P] = {};   ///< the weight columns' bases, as the kernels take them
+  T e[P] = {};           ///< the solved efforts every step applies
+  T h = T(0);            ///< T/2 at 48 kHz
+
+  /// The designed columns, padded (pad) or contiguous; the padding inert.
+  explicit RangeString(bool pad) : padded(pad), dv(kSlots, T(0)) {
+    store.assign(pad ? kSlots / kL * kStride : (5 + P) * kSlots, T(0));
+    for (std::size_t c = 0; c < 5 + P; ++c) col[c] = store.data() + (pad ? c * kL : c * kSlots);
+    for (int a = 0; a < P; ++a) wp[a] = col[5 + a];
+    h = static_cast<T>(0.5 / kFs);
+    for (std::size_t n = 0; n < kSlots; ++n) {
+      // The padding: every coefficient, weight and state +0, the negated coefficients -0.
+      pm::ModeCoeffs c;
+      if (n < kModes) (void)pm::design_resonant_mode(55.0 * static_cast<double>(n + 1), 3.0, 0.01, kFs, c);
+      at(2, n) = -static_cast<T>(c.delta);
+      at(3, n) = -static_cast<T>(c.c_q);
+      if (n >= kModes) continue;
+      at(0, n) = static_cast<T>(1e-6 * std::cos(static_cast<double>(n)));
+      at(1, n) = static_cast<T>(1e-3 * std::sin(static_cast<double>(n)));
+      at(4, n) = static_cast<T>(c.y0);
+      for (int a = 0; a < P; ++a)
+        at(5 + static_cast<std::size_t>(a), n) =
+            static_cast<T>(std::sin(static_cast<double>(n + 1) * kPi * (0.125 + 0.2 * a)));
+    }
+    for (int a = 0; a < P; ++a) e[a] = static_cast<T>(1e-6 * (a + 1));
+  }
+  /// Column c's element for slot n.
+  T& at(std::size_t c, std::size_t n) {
+    return padded ? store[n / kL * kStride + c * kL + n % kL] : store[c * kSlots + n];
+  }
+};
+
+/// The mode ranges of a step: R ranges on chunk bounds over N slots (the last ends at N).
+std::vector<std::size_t> range_bounds(std::size_t N, std::size_t L, int R) {
+  const std::size_t chunks = (N + L - 1) / L;
+  std::vector<std::size_t> b;
+  for (int r = 0; r <= R; ++r)
+    b.push_back(r == R ? N : chunks * static_cast<std::size_t>(r) / static_cast<std::size_t>(R) * L);
+  return b;
+}
+
+/// One string's step per iteration, by the whole kernels (R = 0) or by the range form's units (the
+/// family's comment above).
+template <class T, int P>
+void BM_RangeKernels(benchmark::State& state) {
+  namespace k = pm::kernels;
+  pm::DenormalGuard guard;
+  const int R = static_cast<int>(state.range(0));
+  const int Q = static_cast<int>(state.range(1));
+  const bool padded = state.range(2) != 0;
+  RangeString<T, P> s(padded);
+  using S = RangeString<T, P>;
+  const std::size_t N = padded ? S::kSlots : S::kModes;
+  const std::vector<std::size_t> mb = range_bounds(N, S::kL, R > 0 ? R : 1);
+  std::vector<int> pb;
+  for (int a = 0; a <= P; a += P / Q) pb.push_back(a);
+  T* const q = s.col[0];
+  T* const v = s.col[1];
+  const T* const ndk = s.col[2];
+  const T* const ncq = s.col[3];
+  const T* const y0 = s.col[4];
+  double free_out[P] = {}, end_out[P] = {}, next_out[P] = {};
+  const T x[P] = {};  // no known effort (read by no variant here)
+  for (auto _ : state) {
+    if (padded && P <= 3) {
+      // The fused apply on the padded blocks; its next free pass is precomputed.
+      if constexpr (P <= 3) {
+        if (R == 0) {
+          k::step_modes<T, P, false, true, false>(N, q, v, ndk, ncq, y0, s.wp, x, s.e, s.h, end_out, next_out,
+                                                  typename S::Blocks{});
+        } else {
+          for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+            k::step_mode_range<T, P, false, true, false>(mb[r], mb[r + 1], q, v, ndk, ncq, y0, s.wp, x, s.e,
+                                                         s.h, typename S::Blocks{});
+          for (std::size_t r = 0; r + 1 < pb.size(); ++r)
+            k::step_port_range<T, P, false>(N, pb[r], pb[r + 1], q, v, ndk, ncq, s.wp, s.h, end_out, next_out,
+                                            typename S::Blocks{});
+        }
+      }
+    } else if (padded) {
+      // Four ports on the padded blocks: the free pass, then the two-pass apply.
+      if (R == 0) {
+        k::free_modes<T, P, false, false>(N, s.dv.data(), q, v, ndk, ncq, y0, s.wp, x, s.h, free_out,
+                                          typename S::Blocks{});
+        k::apply_modes<T, P, true, false, false>(N, q, v, s.dv.data(), y0, nullptr, s.wp, s.e, s.h, end_out,
+                                                 typename S::Blocks{});
+      } else {
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          k::free_mode_range<T, P, false, false>(mb[r], mb[r + 1], s.dv.data(), q, v, ndk, ncq, y0, s.wp, x,
+                                                 s.h, typename S::Blocks{});
+        for (std::size_t r = 0; r + 1 < pb.size(); ++r)
+          k::free_port_range<T, P, false>(N, pb[r], pb[r + 1], s.dv.data(), s.wp, free_out,
+                                          typename S::Blocks{});
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          k::apply_mode_range<T, P, true, false>(mb[r], mb[r + 1], q, v, s.dv.data(), y0, s.wp, s.e, s.h,
+                                                 typename S::Blocks{});
+        for (std::size_t r = 0; r + 1 < pb.size(); ++r)
+          k::apply_port_range<T, P, false>(N, pb[r], pb[r + 1], v, s.wp, end_out, typename S::Blocks{});
+      }
+    } else {
+      // A bank's own modes, contiguous, with the scalar tail: the free pass, then the two-pass apply.
+      if (R == 0) {
+        k::free_modes<T, P, false>(N, s.dv.data(), q, v, ndk, ncq, y0, s.wp, x, s.h, free_out);
+        k::apply_modes<T, P, true, false>(N, q, v, s.dv.data(), y0, nullptr, s.wp, s.e, s.h, end_out);
+      } else {
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          k::free_mode_range<T, P, false>(mb[r], mb[r + 1], s.dv.data(), q, v, ndk, ncq, y0, s.wp, x, s.h);
+        for (std::size_t r = 0; r + 1 < pb.size(); ++r)
+          k::free_port_range<T, P>(N, pb[r], pb[r + 1], s.dv.data(), s.wp, free_out);
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          k::apply_mode_range<T, P, true>(mb[r], mb[r + 1], q, v, s.dv.data(), y0, s.wp, s.e, s.h);
+        for (std::size_t r = 0; r + 1 < pb.size(); ++r)
+          k::apply_port_range<T, P>(N, pb[r], pb[r + 1], v, s.wp, end_out);
+      }
+    }
+    benchmark::DoNotOptimize(end_out[0]);
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * static_cast<std::int64_t>(N));
+}
+/// The args per port count: the whole kernels (R = 0) and 1, 2 and 4 mode ranges, with every port in
+/// one unit and (two or more ports) one unit per port; padded and on a bank's own modes. Each arg set
+/// once: with one port, one unit per port is every port in one unit (until the range form's third
+/// adversarial round a loop over Q in {1, P} registered each one-port set twice, under one name).
+void range_args(benchmark::Benchmark* b, int P) {
+  for (const int padded : {1, 0})
+    for (const int R : {0, 1, 2, 4}) {
+      b->Args({R, 1, padded});
+      if (R > 0 && P > 1) b->Args({R, P, padded});
+    }
+}
+BENCHMARK(BM_RangeKernels<pm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
+BENCHMARK(BM_RangeKernels<pm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
+BENCHMARK(BM_RangeKernels<pm::sample_t, 3>)->Apply([](benchmark::Benchmark* b) { range_args(b, 3); });
+BENCHMARK(BM_RangeKernels<pm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) { range_args(b, 4); });
+}  // namespace
+
+namespace {
+// The range form at the string level (string_layout.hpp's and modal_bank.hpp's "The range form"): one
+// P-port string's step through its whole step, or through its units run one after another on one
+// core, the decisions and the rows included. BM_RangeKernels above times the kernels alone; the
+// difference is what the string-level forms add: each unit's decision, its rows, and the string-wide
+// work (the free terms and the efforts row, once per step, as a Cluster's fold units would run them).
+// Report only (the P3 plan's P3.5 benchmarks). BM_StringRanges<T, P> for P = 1 to 4 ports, with the
+// args:
+//   R       mode ranges: 0, the whole step (StringLayout::free_run and apply_run; ModalBank::free_pass,
+//           CBString::hybrid_free and apply_modes); 1, 2 or 4 ranges on chunk bounds
+//   Q       port ranges: 1, every port in one unit; P, one unit per port
+//   padded  1: a layout string in a run, its segment's 93 modes padded to 96 slots (StringLayout's
+//           segment units: the fused apply for one to three ports, so the next free pass takes the
+//           precomputed sums; the two passes for four); 0: an arena string, its bank's 93 modes on
+//           contiguous columns (ModalBank's range units: the two passes with the scalar tail)
+// Each step applies a solved effort on every interior port and a boundary velocity change (beta's
+// effort), and no known effort. One iteration = one sample's step of the string.
+
+/// One P-port string of 93 designed modes for BM_StringRanges, carved from a StringLayout (padded) or
+/// from its own arena: resonant modes 55 Hz apart decaying at 3/s, a sine's interior weights, beta's
+/// small alternating weights, a boundary heavier than the coupled mass; prepared, every mode moving.
+template <class T, int P>
+struct StringRangeRig {
+  static constexpr int kModes = 93;  ///< the string's modes
+  std::unique_ptr<pm::HeapArena> arena;
+  pm::StringLayout<T> layout;  ///< padded: the one segment's store
+  pm::CBString<T> str;
+
+  explicit StringRangeRig(bool padded) {
+    if (padded) {
+      const typename pm::StringLayout<T>::Capacity cap{1, kModes, P};
+      arena = std::make_unique<pm::HeapArena>(pm::StringLayout<T>::required_bytes(cap));
+      (void)layout.init(*arena, cap);
+      (void)str.init(layout, kModes, P - 1, kFs);
+    } else {
+      arena = std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(kModes, P - 1));
+      (void)str.init(*arena, kModes, P - 1, kFs);
+    }
+    pm::ModalBank<T>& b = str.bank();
+    double coupled = 0.0;
+    for (int n = 0; n < kModes; ++n) {
+      pm::ModeCoeffs c;
+      (void)pm::design_resonant_mode(55.0 * (n + 1), 3.0, 0.01, kFs, c);
+      b.set_mode(n, c);
+      for (int a = 0; a < P - 1; ++a) b.set_weight(a, n, std::sin((n + 1) * kPi * (0.125 + 0.2 * a)));
+      const double wb = 0.003 * ((n % 2 == 0) ? 1.0 : -1.0) / (n + 1);
+      b.set_weight(P - 1, n, wb);
+      coupled += wb * wb / b.mass(n);
+    }
+    str.set_boundary(2.0 * coupled + 1e-3, 400.0);
+    for (int i = 0; i < P - 1; ++i) str.set_psi(i, 0.1 * (i + 1));
+    (void)str.prepare();
+    for (int n = 0; n < kModes; ++n) b.set_state(n, 1e-6 * std::cos(n), 1e-3 * std::sin(n));
+  }
+};
+
+/// One string's step per iteration, whole (R = 0) or by its units (the family's comment above).
+template <class T, int P>
+void BM_StringRanges(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  const int R = static_cast<int>(state.range(0));
+  const int Q = static_cast<int>(state.range(1));
+  const bool padded = state.range(2) != 0;
+  StringRangeRig<T, P> rig(padded);
+  pm::StringLayout<T>& layout = rig.layout;
+  pm::CBString<T>& str = rig.str;
+  pm::ModalBank<T>& bank = str.bank();
+  const int N = padded ? layout.segment_slots(0) : bank.modes();
+  const std::vector<std::size_t> mb = range_bounds(
+      static_cast<std::size_t>(N), static_cast<std::size_t>(pm::kernels::lanes_for<P>()), R > 0 ? R : 1);
+  std::vector<int> pb;
+  for (int a = 0; a <= P; a += P / Q) pb.push_back(a);
+  const double e[3] = {1e-6, -2e-6, 3e-6};  // the interior ports' solved efforts [N]
+  const double delta = 1e-9;                // the boundary velocity change [m/s]: beta's effort
+  double row[4] = {};                       // no known effort (per bank: beta's slot too)
+  const auto delta_of = [delta](int) noexcept PM_NONBLOCKING { return delta; };
+  const auto m = [&mb](std::size_t r) { return static_cast<int>(mb[r]); };
+  for (auto _ : state) {
+    if (padded) {
+      if (R == 0) {
+        layout.template free_run<P, false>(0, 1, nullptr, 0, nullptr);
+        layout.template apply_run<P, false>(0, 1, e, 0, delta_of, nullptr);
+      } else {
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          layout.template segment_free_modes<P, false>(0, m(r), m(r + 1), nullptr);
+        for (std::size_t q = 0; q + 1 < pb.size(); ++q)
+          layout.template segment_free_ports<P, false>(0, pb[q], pb[q + 1], nullptr);
+        layout.template segment_free_terms<P>(0, -1);
+        layout.template segment_apply_efforts<P>(0, e, delta);
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          layout.template segment_apply_modes<P, false>(0, m(r), m(r + 1));
+        for (std::size_t q = 0; q + 1 < pb.size(); ++q)
+          layout.template segment_apply_ports<P, false>(0, pb[q], pb[q + 1]);
+      }
+    } else {
+      if (R == 0) {
+        bank.free_pass(row);
+        str.hybrid_free();
+        str.template apply_modes<false>(e, delta);
+      } else {
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          bank.template free_modes_range<P>(m(r), m(r + 1), row, P - 1);
+        for (std::size_t q = 0; q + 1 < pb.size(); ++q)
+          bank.template free_ports_range<P>(pb[q], pb[q + 1], row, P - 1);
+        str.hybrid_free();
+        str.keep_efforts(e, delta);
+        for (std::size_t r = 0; r + 1 < mb.size(); ++r)
+          bank.template apply_modes_range<P, false>(m(r), m(r + 1));
+        for (std::size_t q = 0; q + 1 < pb.size(); ++q)
+          bank.template apply_ports_range<P, false>(pb[q], pb[q + 1]);
+      }
+    }
+    benchmark::DoNotOptimize(bank.flow_end(0));
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * static_cast<std::int64_t>(N));
+}
+BENCHMARK(BM_StringRanges<pm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
+BENCHMARK(BM_StringRanges<pm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
+BENCHMARK(BM_StringRanges<pm::sample_t, 3>)->Apply([](benchmark::Benchmark* b) { range_args(b, 3); });
+BENCHMARK(BM_StringRanges<pm::sample_t, 4>)->Apply([](benchmark::Benchmark* b) { range_args(b, 4); });
+}  // namespace

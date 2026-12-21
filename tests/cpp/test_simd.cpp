@@ -14,6 +14,8 @@
 //     compiler: "Signs" below).
 // On x86-64 this file is also built as test_simd_avx2, at AVX2 and FMA (ADR-0003 6.2: AVX2
 // written and checked bit-identical to scalar in CI's x86 jobs); PM_TEST_SIMD_EXPECT_AVX2 says so.
+// The kernels' range form has its own file, test_mode_ranges.cpp (built as test_mode_ranges_avx2
+// too); the bank columns and value generators both use are in kernel_fixtures.hpp.
 
 #include <bit>
 #include <cmath>
@@ -31,6 +33,7 @@
 #include "pm/rt/denormal.hpp"
 #include "pm/simd/simd.hpp"
 
+#include "kernel_fixtures.hpp"
 #include "legacy_dot_block.hpp"
 #include "legacy_mode_kernels.hpp"
 #include "negated_mode_kernels.hpp"
@@ -41,70 +44,6 @@ namespace simd = pm::simd;
 namespace kernels = pm::kernels;
 namespace legacy = pm::legacy_kernels;
 namespace negated = pm::negated_kernels;
-
-template <class T>
-using Bits = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
-
-/// The same bits, or both NaN (a NaN's sign and payload are outside the layer's contract, simd.hpp).
-template <class T>
-bool same(T a, T b) {
-  if (std::isnan(a) && std::isnan(b)) return true;
-  return std::bit_cast<Bits<T>>(a) == std::bit_cast<Bits<T>>(b);
-}
-
-template <class T>
-const char* type_name() {
-  return sizeof(T) == 8 ? "double" : "float";
-}
-
-/// Random values, a fifth of them special: signed zeros, subnormals, infinities, NaN, the
-/// extremes, and values near 1 whose products round.
-template <class T>
-class Values {
- public:
-  explicit Values(std::uint64_t seed) : rng_(seed) {}
-
-  T next() {
-    using L = std::numeric_limits<T>;
-    const int kind = static_cast<int>(rng_() % 40);
-    const T sign = (rng_() & 1) != 0 ? T(-1) : T(1);
-    switch (kind) {
-      case 0:
-        return T(0);
-      case 1:
-        return -T(0);
-      case 2:
-        return sign * L::denorm_min();
-      case 3: {  // a random subnormal
-        const Bits<T> mant = static_cast<Bits<T>>(rng_()) & ((Bits<T>(1) << (L::digits - 1)) - 1);
-        return sign * std::bit_cast<T>(static_cast<Bits<T>>(mant | 1));
-      }
-      case 4:
-        return sign * L::infinity();
-      case 5:
-        return L::quiet_NaN();
-      case 6:
-        return sign * L::max();
-      case 7:
-        return sign * L::min();
-      case 8:
-        return sign * (T(1) + T(static_cast<int>(rng_() % 64)) * L::epsilon());
-      default:
-        break;
-    }
-    // A random significand at a moderate exponent (the kernels' range), or anywhere.
-    const int emax = kind < 12 ? L::max_exponent - 2 : 30;
-    const int e = static_cast<int>(rng_() % static_cast<std::uint64_t>(2 * emax + 1)) - emax;
-    return sign * std::ldexp(uniform(), e);
-  }
-
-  /// A value in [lo, hi).
-  T in(T lo, T hi) { return lo + (hi - lo) * uniform(); }
-
- private:
-  T uniform() { return std::uniform_real_distribution<T>(T(0.5), T(1))(rng_); }
-  std::mt19937_64 rng_;
-};
 
 template <class V>
 std::vector<typename V::value_type> lanes_of(V x) {
@@ -409,51 +348,6 @@ TEST_CASE("the reduction tree has one fixed order on every backend", "[simd]") {
 
 namespace {
 
-/// One bank's mode columns for N modes, padded with inert zeros to whole chunks of 8.
-template <class T>
-struct Modes {
-  std::size_t n = 0;
-  // dk and cq (delta and c_q) for the legacy kernels, ndk and ncq (their negations: -0 in the
-  // padding) for the layer's kernels and the negated ones.
-  std::vector<T> q, v, dv, dk, cq, ndk, ncq, y0, dsp, w[4];
-
-  Modes(std::size_t count, Values<T>& gen, bool specials) : n(count) {
-    const std::size_t slots = (count + 7) / 8 * 8 + 8;
-    for (std::vector<T>* c : {&q, &v, &dv, &dk, &cq, &y0, &dsp, &w[0], &w[1], &w[2], &w[3]})
-      c->assign(slots, T(0));
-    for (std::size_t k = 0; k < count; ++k) {
-      q[k] = gen.in(T(-1e-3), T(1e-3));
-      v[k] = gen.in(T(-1), T(1));
-      dk[k] = gen.in(T(0), T(0.05));
-      cq[k] = gen.in(T(0), T(0.9));
-      y0[k] = gen.in(T(0), T(2));
-      dsp[k] = gen.in(T(0), T(3));
-      for (auto& wa : w) wa[k] = gen.in(T(-1), T(1));
-      if (specials && k % 5 == 2) {  // subnormal and signed-zero state, as decayed modes hold
-        q[k] = gen.next();
-        v[k] = (k % 2 == 0) ? -T(0) : std::numeric_limits<T>::denorm_min() * T(3);
-        if (!std::isfinite(q[k]) || std::abs(q[k]) > T(1)) q[k] = -T(0);
-      }
-    }
-    ndk.resize(slots);
-    ncq.resize(slots);
-    for (std::size_t k = 0; k < slots; ++k) {
-      ndk[k] = -dk[k];
-      ncq[k] = -cq[k];
-    }
-  }
-  const T* const* weights() const {
-    ptr_[0] = w[0].data();
-    ptr_[1] = w[1].data();
-    ptr_[2] = w[2].data();
-    ptr_[3] = w[3].data();
-    return ptr_;
-  }
-
- private:
-  mutable const T* ptr_[4] = {};
-};
-
 // Signs. The frozen scalar kernels write each free increment as -fmadd(c_q, q + h v, delta v),
 // which leaves the sign of an increment that is exactly zero (a zero product and a zero addend of
 // opposite signs, or an exact cancellation) to the compiler: IEEE negation gives -0 where the
@@ -470,13 +364,7 @@ struct Modes {
 // kernels, at the backend's width and at width 1, must give its bits, signed zeros included, in
 // every build (tests/cpp/CMakeLists.txt's PM_TEST_EXACT_SIGNS, which had named the builds where the
 // legacy kernels fold as the layer's, is gone with that).
-enum class Compare { bits, values };
-
-/// The same value: the same bits, both NaN, or (Compare::values) both zero whatever their signs.
-template <class T>
-bool matches(T a, T b, Compare how) {
-  return same(a, b) || (how == Compare::values && a == T(0) && b == T(0));
-}
+// (Compare and matches, the two ways a run is compared: kernel_fixtures.hpp.)
 
 /// Where two runs differ: a column's first differing slot, or an output's index; empty if none.
 template <class T>
@@ -732,60 +620,6 @@ TEST_CASE(
 // ---- The block layout (ADR-0003 6.3): the kernels on blocked columns against contiguous ones ----
 
 namespace {
-
-/// A Modes' columns as StringLayout stores them: q, v, ndk, ncq, y0 and the P weights of each chunk
-/// of the kernels' L modes in one block, `stride` elements apart (L (5 + P) in the layout; more
-/// leaves a gap, filled with a sentinel no kernel may touch), dv and dsp contiguous.
-template <class T, int P>
-struct BlockedModes {
-  static constexpr std::size_t kChunk = static_cast<std::size_t>(kernels::lanes_for<P>());
-  static constexpr int kColumns = 5 + P;
-  std::size_t stride = 0;
-  std::vector<T> blocks, dv, dsp;
-
-  static T sentinel() { return T(-1234.5); }
-
-  BlockedModes(const Modes<T>& m, std::size_t s) : stride(s), dv(m.dv), dsp(m.dsp) {
-    blocks.assign(m.q.size() / kChunk * stride, sentinel());
-    for (std::size_t k = 0; k < m.q.size(); ++k)
-      for (int c = 0; c < kColumns; ++c) at(c, k) = source(m, c)[k];
-  }
-  static const std::vector<T>& source(const Modes<T>& m, int c) {
-    const std::vector<T>* cols[] = {&m.q, &m.v, &m.ndk, &m.ncq, &m.y0, &m.w[0], &m.w[1], &m.w[2], &m.w[3]};
-    return *cols[c];
-  }
-  T& at(int c, std::size_t k) {
-    return blocks[k / kChunk * stride + kChunk * static_cast<std::size_t>(c) + k % kChunk];
-  }
-  T* col(int c) { return blocks.data() + kChunk * static_cast<std::size_t>(c); }
-  const T* const* weights() {
-    for (int a = 0; a < P; ++a) wp_[a] = col(5 + a);
-    return wp_;
-  }
-  /// The state and dv back in a Modes (for difference()), the rest copied from m.
-  Modes<T> gathered(const Modes<T>& m) {
-    Modes<T> out = m;
-    for (std::size_t k = 0; k < m.q.size(); ++k) {
-      out.q[k] = at(0, k);
-      out.v[k] = at(1, k);
-    }
-    out.dv = dv;
-    return out;
-  }
-  /// Whether every block element outside the columns still holds the sentinel, and every
-  /// coefficient column still holds m's values.
-  bool untouched(const Modes<T>& m) {
-    for (std::size_t i = 0; i < blocks.size(); ++i)
-      if (i % stride >= kChunk * kColumns && !same(blocks[i], sentinel())) return false;
-    for (std::size_t k = 0; k < m.q.size(); ++k)
-      for (int c = 2; c < kColumns; ++c)
-        if (!same(at(c, k), source(m, c)[k])) return false;
-    return true;
-  }
-
- private:
-  const T* wp_[4] = {};
-};
 
 /// The four efforts of one step: random, or (nonfinite, the bank form's own steps) with one
 /// infinite or NaN effort.
