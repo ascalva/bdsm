@@ -91,6 +91,18 @@ target_link_libraries(pm_pool_facts PRIVATE pm::pools pm_warnings)
 add_test(NAME pool_facts_smoke COMMAND pm_pool_facts)
 set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
 
+# pm_pool_bench (pool_bench.cpp): the block pool's report-only numbers (the P6 plan, P6.1), in interleaved
+# rounds, run by hand. A tool, not a test: pool_bench_smoke runs its one tiny round (--smoke), so that it
+# keeps building and running in every configuration; in the tsan label and RUN_SERIAL (its workers spin),
+# with a TIMEOUT. Its job functions are nonblocking: -Wfunction-effects is an error here, as in the tests.
+add_executable(pm_pool_bench pool_bench.cpp)
+target_link_libraries(pm_pool_bench PRIVATE pm::pools pm_warnings)
+if(PM_HAS_WFUNCTION_EFFECTS)
+  target_compile_options(pm_pool_bench PRIVATE -Werror=function-effects)
+endif()
+add_test(NAME pool_bench_smoke COMMAND pm_pool_bench --smoke)
+set_tests_properties(pool_bench_smoke PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
 # The block pool (pools/include/pm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
 # plan, P6.1) on the synthetic job, with its seams (block_pool_fixture.hpp): the serial twin's bits
 # through both pools, the published cap, the fence pairing under hold points, the rest rule, the parks
