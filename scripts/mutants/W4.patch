@@ -1,0 +1,11 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -1048,7 +1048,7 @@
+         }
+         // 6. The rest rule (the overview): it has not blocked for rest_after, so it sits this block out,
+         //    parked on its word until the next begin_block, unless its last rest did not block.
+-        if (!c.retry && Clock::now() - c.last_blocked >= rest_after_) {
++        if (false) {  // W4: no rest: a worker that finds the next block open always joins it
+           write_record(rec, info.seq, RecordRole::rested);
+           rest = true;
+           continue;

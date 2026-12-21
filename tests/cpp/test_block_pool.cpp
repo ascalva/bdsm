@@ -34,23 +34,25 @@
 // observer), and measure each worker's processor time between parks that blocked. Catch2's assertions
 // run on the test's thread only: other threads record, the test asserts after.
 //
-// The P6 plan's mutants of the pool (W1-W6, scripts/mutants once built) and the case that catches each:
+// The P6 plan's mutants of the pool (W1-W6: checked patches of block_pool.hpp in scripts/mutants, each
+// built from this file as mutant_NAME; scripts/mutants/run.sh runs the table) and the case that catches
+// each, tagged with the mutant's name, so that the table runs exactly that case:
 // - W1, begin_block waking without the sleeper check (D6a): "the fence pairing, D6a's case": a block
 //   whose workers are held before they count themselves must see no wake;
 // - W2, the sleeper count read before the word's store (D6b): "the fence pairing, D6b's order": the
 //   worker parks on the old word, nobody wakes it, and it misses the block;
-// - W3, quiesce() without the floor: "quiesce() with a straggler": the floor never reaches the last job,
-//   or the straggler enters a job quiesce() retired;
+// - W3, quiesce() without the floor (W3a: quiesce() raises none; W3b: take() reads none): "quiesce() with
+//   a straggler": the floor never reaches the last job, or the straggler enters a job quiesce() retired;
 // - W4, no rest: "the rest rule, back to back": no worker rests, and its processor time between parks
 //   that blocked runs to the whole 3 s (on Linux its voluntary switches too);
 // - W5, a smaller cap published: "every participant's JobCall carries the cap run() was given";
-// - W6, a dead pool that joins its threads or waits in quiesce(): the fork cases, whose child runs into
-//   its limit and is killed (a wait in quiesce(); a join, on Linux), or reports that stop() moved the
-//   block word (a join, on macOS, where joining a parent's thread in the child returns at once).
-// Two more, of the pool's own lines: run()'s rejoin counting an early park from the block before (the
-// defect the rejoin case found) fails "the parking pool's second wake"; end_block() taking a record
-// whatever its seq fails "the block statistics' sequence". Each of these was built as a throwaway
-// copy of block_pool.hpp and caught on 2026-12-21 (the P6.1 hand-off notes have the table).
+// - W6, a dead pool that waits in quiesce() (W6a) or joins its threads (W6b): the fork cases, whose child
+//   runs into its limit and is killed (a wait in quiesce(); a join, on Linux), or reports that stop()
+//   moved the block word (a join, on macOS, where joining a parent's thread in the child returns at once).
+// Two more, of the pool's own lines, were built only as throwaway copies of block_pool.hpp and caught on
+// 2026-12-21: run()'s rejoin counting an early park from the block before (the defect the rejoin case
+// found) fails "the parking pool's second wake"; end_block() taking a record whatever its seq fails "the
+// block statistics' sequence".
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -734,7 +736,7 @@ TEST_CASE(
 // ThreadSanitizer) for its workers: margins, not measurements (here every worker arrives within the
 // job's spin).
 TEST_CASE("block pool: every participant's JobCall carries the cap run() was given, at every cap",
-          "[pool][block_pool][g1][tsan]") {
+          "[pool][block_pool][g1][W5][tsan]") {
   {
     SpinPool pool(max_spin_p(), no_rest(spin_timing()));
     REQUIRE(pool.start(WorkerSetup{}, pool.max_participants() - 1) == Status::ok);
@@ -980,7 +982,7 @@ void check_d6a(const char* what) {
 TEST_CASE(
     "block pool: the fence pairing, D6b's order: a worker that counts itself as begin_block stores "
     "the word joins the block",
-    "[pool][block_pool][fence][tsan]") {
+    "[pool][block_pool][fence][W2][tsan]") {
   check_d6b<SpinWait>("D6b's order, BlockPool<SpinWait, TestHolds>");
   check_d6b<OfflinePool::Wait>("D6b's order, BlockPool<ParkWait<UnitCount>, TestHolds>");
 }
@@ -998,7 +1000,7 @@ TEST_CASE(
 // Claim: D6a's case, on both pools (check_d6a): a wake only in blocks where a worker was asleep, by the
 // shim's count, and the pool's own count (last_block().wakes) agrees.
 TEST_CASE("block pool: the fence pairing, D6a's case: begin_block wakes only in blocks where a worker sleeps",
-          "[pool][block_pool][fence][tsan]") {
+          "[pool][block_pool][fence][W1][tsan]") {
   check_d6a<SpinWait>("D6a's case, BlockPool<SpinWait, TestHolds>");
   check_d6a<OfflinePool::Wait>("D6a's case, BlockPool<ParkWait<UnitCount>, TestHolds>");
 }
@@ -1180,7 +1182,7 @@ void check_rest_idle(const char* what, int p, int blocks) {
 TEST_CASE(
     "block pool: the rest rule, back to back: each worker blocks at least every rest_after of its "
     "processor time, on both pools",
-    "[pool][block_pool][rest][tsan]") {
+    "[pool][block_pool][rest][W4][tsan]") {
   const int p = std::min(4, max_spin_p());
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   const double seconds = static_cast<double>(env_int("PM_P6_REST_MS", 3000)) / 1000.0;
@@ -1448,7 +1450,7 @@ TEST_CASE(
 TEST_CASE(
     "block pool: quiesce() with a straggler held between a job's descriptor and its first claim "
     "(ParkWait<StragglerHooks>): a retired job is never entered",
-    "[pool][block_pool][quiesce][tsan]") {
+    "[pool][block_pool][quiesce][W3][tsan]") {
   using Pool = BlockPool<pmtest::block_pool::StragglerWait>;
   const int p = 3;
   pmtest::block_pool::StragglerControl& c = pmtest::block_pool::g_straggler;
@@ -1809,7 +1811,7 @@ void check_forks(const char* what, int p, const PoolTiming& timing) {
 TEST_CASE(
     "block pool: forks from a quiet pool, with a worker held inside fn, and with a block open: the "
     "child's pool is dead and renders alone; the parent's is unaffected",
-    "[pool][block_pool][fork][tsan]") {
+    "[pool][block_pool][fork][W6][tsan]") {
   const int spin_p = std::min(4, max_spin_p());
   if (spin_p >= 2) check_forks<SpinPool>("forks, BlockPool<SpinWait>", spin_p, spin_timing());
   check_forks<OfflinePool>("forks, OfflinePool", 4, PoolTiming{});

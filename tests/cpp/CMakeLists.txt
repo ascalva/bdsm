@@ -130,33 +130,44 @@ endif()
 # binaries (outside `all`) and runs the table. M6a's runs here too, in the tsan label, as an expected
 # failure (WILL_FAIL): the straggler injection makes it fail on every run (its watchdog lowered to 5 s,
 # and the sanitizers told not to abort, so that a report ends in an exit status, which WILL_FAIL inverts).
+# The block pool's mutants (W1-W6, the P6 plan, P6.1) are patches of the same kind to
+# pools/include/pm/pools/block_pool.hpp, built from test_block_pool.cpp, and only by the table.
 pm_pools_test_executable(test_mutants test_mutants.cpp)
 target_link_libraries(test_mutants PRIVATE pm_rt_probe)  # test_pool.hpp's shim
 catch_discover_tests(test_mutants DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 find_program(PM_PYTHON3 NAMES python3)
 if(PM_PYTHON3)
   set(PM_MUTANTS_DIR ${PROJECT_SOURCE_DIR}/scripts/mutants)
-  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers.
+  # pm_add_mutant(NAME SOURCE [ALL]): mutant_NAME, SOURCE built against NAME.patch's headers. A patch
+  # changes the core's headers (core/include, P3's M mutants) or the pools' (pools/include, P6's W
+  # mutants): each patched copy's include root goes first on the binary's include path.
   function(pm_add_mutant name source)
     set(patch ${PM_MUTANTS_DIR}/${name}.patch)
     set(out ${CMAKE_CURRENT_BINARY_DIR}/mutants/${name})
     file(STRINGS ${patch} heads REGEX "^\\+\\+\\+ b/")
     set(generated "")
     set(originals "")
+    set(roots "")
     foreach(head IN LISTS heads)
       string(REGEX REPLACE "^\\+\\+\\+ b/([^\t ]+).*$" "\\1" rel "${head}")
+      string(REGEX MATCH "^(core|pools)/include/" root "${rel}")  # sets CMAKE_MATCH_1: core or pools
+      if(NOT root)
+        message(FATAL_ERROR "${name}.patch changes ${rel}: a mutant patches core/include or pools/include")
+      endif()
       list(APPEND generated ${out}/${rel})
       list(APPEND originals ${PROJECT_SOURCE_DIR}/${rel})
+      list(APPEND roots ${out}/${CMAKE_MATCH_1}/include)
     endforeach()
+    list(REMOVE_DUPLICATES roots)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
     add_custom_command(OUTPUT ${generated}
                        COMMAND ${PM_PYTHON3} ${PM_MUTANTS_DIR}/apply_patch.py --tree ${PROJECT_SOURCE_DIR}
                                --out ${out} ${patch}
                        DEPENDS ${patch} ${originals} ${PM_MUTANTS_DIR}/apply_patch.py
-                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the core headers it changes" VERBATIM)
+                       COMMENT "Mutant ${name}: ${name}.patch on a copy of the headers it changes" VERBATIM)
     pm_pools_test_executable(mutant_${name} ${source} ${generated})
     target_link_libraries(mutant_${name} PRIVATE pm_rt_probe)
-    target_include_directories(mutant_${name} BEFORE PRIVATE ${out}/core/include)
+    target_include_directories(mutant_${name} BEFORE PRIVATE ${roots})
     if(NOT "ALL" IN_LIST ARGN)
       set_target_properties(mutant_${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
@@ -170,8 +181,13 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} test_mutants.cpp)
   endforeach()
   pm_add_mutant(M6b test_executor.cpp)
+  # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
+  # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
+  foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
+    pm_add_mutant(${m} test_block_pool.cpp)
+  endforeach()
 else()
-  message(STATUS "protocol mutants: not built (no python3 to apply their patches)")
+  message(STATUS "protocol and block pool mutants: not built (no python3 to apply their patches)")
 endif()
 
 # The Cortex-M7's job smoke (tests/embedded/firmware_job.cpp: a synthetic job through SerialExecutor with

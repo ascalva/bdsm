@@ -1,0 +1,11 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -571,7 +571,7 @@
+   /// run with every worker absent. The pool keeps max_participants() and may start() again.
+   void stop() noexcept {
+     const int running = workers_.load(std::memory_order_relaxed);
+-    if (forked_since(born_)) {
++    if (false) {  // W6b: a dead pool joins threads that do not exist in the child
+       workers_.store(0, std::memory_order_relaxed);  // never joined, never touched
+       word_open_ = false;
+       return;

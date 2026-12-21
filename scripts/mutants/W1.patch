@@ -1,0 +1,11 @@
+--- a/pools/include/pm/pools/block_pool.hpp
++++ b/pools/include/pm/pools/block_pool.hpp
+@@ -648,7 +648,7 @@
+     block_word_.store(block_word::open(seq), std::memory_order_release);
+     holds_.before_sleeper_read(block_id);
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+-    if (sleepers_.load(std::memory_order_relaxed) != 0) {  // only if one may sleep (D6a)
++    if (true) {  // W1: a wake without the sleeper check (D6a)
+       wake_block(block_id);
+       ++open_.wakes;
+     }
