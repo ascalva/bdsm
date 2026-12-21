@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/thread_class.hpp
 +++ b/pools/include/pm/pools/thread_class.hpp
-@@ -409,7 +409,7 @@
+@@ -408,7 +408,7 @@
    c.constraint = std::max(requested.period, limits.min_computation);
    // The outer min keeps a constraint above 100 ms valid: there the lower bound (constraint / 2) exceeds
    // the upper (50 ms), and 50 ms is the kernel's largest computation.

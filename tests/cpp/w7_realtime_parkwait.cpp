@@ -1,5 +1,5 @@
-// -- Tests / The mutant W7: a real-time pool instantiated with a policy that parks, which must not compile
-// --- OBJECT:    one instantiation of RealtimePool<ParkWait<>> (pools/include/pm/pools/block_pool.hpp), the
+// -- Tests / The mutant W7: a real-time pool instantiated with a policy that parks must not compile ---------
+// OBJECT:    one instantiation of RealtimePool<ParkWait<>> (pools/include/pm/pools/block_pool.hpp), the
 //            object w7_realtime_parkwait, outside `all`: the P6 plan's mutant W7, a negative compile check.
 // INVARIANT: this file never compiles: RealtimePool static_asserts that its policy is real time, and
 //            ParkWait parks (kRealtime false), so the static_assert fires with its message.

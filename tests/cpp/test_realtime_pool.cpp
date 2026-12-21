@@ -1,13 +1,12 @@
-// -- Tests / the real-time pool: TimedSpin's records, the workers' class, the budget and the block's records
-// -- OBJECT:    the tests of the P6 plan's step P6.2: timed_spin.hpp (the counter, TimedSpin's records by
-// site,
-//            its lazy reads), thread_class.hpp's real-time half (the clamp; time constraints declared and
-//            read back on macOS, copied to the workers through their ports; SCHED_FIFO refused or matched
-//            on Linux), and block_pool.hpp's RealtimePool<TimedSpin> (the class pending, matched, failed
-//            and unmatched; the budget; the block's stamps and participant 0's waits; the stall detector
-//            and the adaptive cap on a real pool's blocks; the serial twin's bits through all of it; the
-//            probe's per-thread checks from block one; RealtimeSanitizer around a block function; the
-//            lifecycle fuzz with class failures).
+// -- Tests / Real-time pool: TimedSpin's records, the workers' class, the budget, the block's records -------
+// OBJECT:    the tests of the P6 plan's step P6.2: timed_spin.hpp (the counter, TimedSpin's records by
+//            site, its lazy reads), thread_class.hpp's real-time half (the clamp; time constraints declared
+//            and read back on macOS, copied to the workers through their ports; SCHED_FIFO refused or
+//            matched on Linux), and block_pool.hpp's RealtimePool<TimedSpin> (the class pending, matched,
+//            failed and unmatched; the budget; the block's stamps and participant 0's waits; the stall
+//            detector and the adaptive cap on a real pool's blocks; the serial twin's bits through all of
+//            it; the probe's per-thread checks from block one; RealtimeSanitizer around a block function;
+//            the lifecycle fuzz with class failures).
 // INVARIANT: every job the pool runs gives its serial twin's bits, whoever joins it and whatever cap the
 //            rules choose; every wait these tests make for a thread is bounded (the watchdog, wait_until's
 //            limits), so a defect ends in a failure, never a hang; a timing bound is a margin (reported,
@@ -36,9 +35,9 @@
 //   job-scope site, not on a slow but progressing unit; the adaptive cap falls for absent and late
 //   workers, not for rests, budget exclusions or short blocks; the budget never grants beyond its total.
 // And the real-time evidence the P6 plan asks of the real-time instantiation: the probe's per-thread
-// checks from block one in a fresh instance, RealtimeSanitizer around a block function at P = 1, 2 and 4
-// (the rtsan build runs every case under it: the workers' in-block loop is nonblocking now), and the
-// lifecycle fuzz with random class failures and pending periods.
+// checks from block one in a fresh instance, RealtimeSanitizer around a block function at P = 1, 2 and
+// min(4, the cores) (the rtsan build runs every case under it: the workers' in-block loop is nonblocking
+// now), and the lifecycle fuzz with random class failures and pending periods.
 //
 // Workers of the real-time class need a system that grants it: macOS does to any thread; Linux needs a
 // real-time limit (CI's runners refuse it without `sudo prlimit`, the P6 plan's question 8(b)). Where
@@ -409,6 +408,43 @@ TEST_CASE("timed spin: waits shorter than the lazy checks read no counter", "[ti
 
 namespace {
 
+/// A counter that steps back 1,000 ticks at every read (a thread moved between two reads to a core whose
+/// counter runs behind).
+struct SteppingBackCounter {
+  static inline std::uint64_t at = 1'000'000'000;  ///< the next read's value, plus 1,000
+  /// The counter now: 1,000 ticks before the last read.
+  static std::uint64_t now() noexcept PM_NONBLOCKING { return at -= 1000; }
+};
+
+}  // namespace
+
+// Claim: a difference of two counter reads never wraps: read lower the second time, it is 0 ticks, so a
+// thread moved to a core whose counter runs behind gives a wait of 0, never one of centuries that would
+// fire the stall detector. Method: ticks_between at both sides of equality and at the counter's ends;
+// BasicTimedSpin on a counter that steps back at every read, waits at both sites past the lazy checks.
+TEST_CASE("timed spin: a counter that steps back between two reads gives no wait", "[timed_spin][counter]") {
+  using pm::pools::ticks_between;
+  CHECK(ticks_between(5, 9) == 4);
+  CHECK(ticks_between(9, 9) == 0);
+  CHECK(ticks_between(9, 5) == 0);
+  CHECK(ticks_between(0, ~std::uint64_t{0}) == ~std::uint64_t{0});
+  CHECK(ticks_between(~std::uint64_t{0}, 0) == 0);
+  pm::rt::Progress progress;
+  PaddedClock c;
+  c.clock.timed = true;
+  pm::pools::BasicTimedSpin<SteppingBackCounter, 64> spin(&c.clock);
+  for (const auto what : {pm::rt::Switch::wait_count, pm::rt::Switch::wait_subblock}) {
+    int calls = 0;
+    spin.wait_for(at(what, 0), [&] { return ++calls > 500; }, progress);
+  }
+  CHECK(c.clock.waits.load() == 2);
+  CHECK(c.clock.sample_longest.load() == 0);
+  CHECK(c.clock.job_excess.load() == 0);
+  CHECK(c.clock.total.load() == 0);
+}
+
+namespace {
+
 /// One timed wait on participant 0's record at `what`, held by another thread for `hold_s` of the
 /// counter: the wait's start, then that thread sets the flag once hold_s has passed from it. Returns the
 /// record after it (a copy of its counts) and the job's start-to-wait busy time it was given (`busy_s`:
@@ -662,14 +698,17 @@ TEST_CASE("thread classes: a thread's time constraint copied to the workers thro
 #endif
 
 // Claim: a worker whose class call fails stays out of every block, one participant fewer, counted
-// (class_failed); the others are admitted (the mask skips it); if every worker's call fails the class
-// cannot be matched: the workers are stopped and class_unmatched is set. Method: a RealtimePool with the
-// tests' fault point on worker 2: its pending call (start) and its caller's call (apply_caller_class)
-// fail (an invalid value the kernel refuses); 200 blocks at P = 4; worker 2 never joins, 1 and 3 do.
-// Then every worker faulted: apply_caller_class stops them. The mutant W9 (a failed worker admitted)
-// fails it. Where the system refuses the real-time class (Linux without the limit raised) the faults are
-// of the interactive class's read-back, and the case says so.
-TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; none matched stops the workers",
+// (class_failed); the others are admitted (the mask skips it), but none numbered from P up, whose index
+// no job of the block's cap has a share for; if every worker's call fails the class cannot be matched:
+// class_unmatched is set, no worker is ready, every block runs at P = 1 for the word, and a later call
+// that succeeds admits them again. Method: a RealtimePool with the tests' fault point on worker 2: its
+// pending call (start) and its caller's call (apply_caller_class) fail (an invalid value the kernel
+// refuses); 200 blocks at P = 4, 3 and 2 in turn: worker 2 never joins, 1 and 3 do, 3 only at P = 4. Then
+// worker 1 faulted instead: a block at P = 2 admits nobody. Then every worker: none is ready, and the
+// workers sleep. Then none. The mutant W9 (a failed worker admitted) fails it. Where the system refuses
+// the real-time class (Linux without the limit raised) the first faults are of the interactive class's
+// read-back, and the case says so.
+TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; none matched leaves all out",
           "[rt_pool][class][W9][tsan]") {
   if (max_spin_p() < 4) SKIP("fewer than 4 cores: three spinning workers beside the caller");
   RtTestPool pool(4, rt_timing());
@@ -693,20 +732,27 @@ TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; no
   REQUIRE(job.init() == Status::ok);
   REQUIRE(job.bind<TimedSpin>(pool) == Status::ok);
   Twin twin(shape);
-  {
-    pmtest::Watchdog wd = guard("class failure", pool, &job);
-    std::mt19937_64 rng(41);
-    for (std::uint64_t b = 0; b < 200; ++b) {
-      REQUIRE(pool.begin_block(b, 4) == Status::ok);
-      const int n = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(job.left_in_tick()));
-      REQUIRE(job.run(n, 4) == Status::ok);
-      twin.run(n);
-      pool.end_block();
-      REQUIRE(job.digest() == twin.job.digest());
-      CHECK(pool.last_block().wanted == 2);  // P - 1 = 3, but only 2 ready
-      CHECK(pool.last_block().admitted == 2);
-      wd.tick();
-    }
+  pmtest::Watchdog wd = guard("class failure", pool, &job);
+  std::mt19937_64 rng(41);
+  std::uint64_t id = 0;
+  // One block at P = p with one job, against the twin; it must admit `want` workers.
+  auto block = [&](int p, int want) {
+    INFO("block " << id << " at P = " << p);
+    REQUIRE(pool.begin_block(id++, p) == Status::ok);
+    const int n = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(job.left_in_tick()));
+    REQUIRE(job.run(n, p) == Status::ok);
+    twin.run(n);
+    pool.end_block();
+    REQUIRE(job.digest() == twin.job.digest());
+    CHECK(pool.last_block().wanted == want);
+    CHECK(pool.last_block().admitted == want);
+    CHECK((pool.last_block().seq != 0) == (want > 0));  // none admitted: no word changed
+    wd.tick();
+  };
+  for (int k = 0; k < 200; ++k) {
+    block(4, 2);                  // P - 1 = 3, but only workers 1 and 3 are ready
+    if (k % 4 == 1) block(3, 1);  // worker 3 is participant 3: no share in a job of 3
+    if (k % 4 == 3) block(2, 1);
   }
   const WorkerCounts c2 = pool.worker_counts(2);
   INFO("worker 2: joins " << c2.joins << ", declines " << c2.declines);
@@ -714,15 +760,98 @@ TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; no
   CHECK(job.units_run(2) == 0);
   CHECK(pool.worker_counts(1).joins > 0);
   CHECK(pool.worker_counts(3).joins > 0);
-  // Every worker faulted: the class cannot be matched at all.
   if (realtime) {
+    // Worker 1 faulted instead: the lowest worker missing, so P = 2 has nobody to admit.
+    pool.holds().clear_faults();
+    pool.holds().fault_at[1].store(true);
+    REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+    CHECK(pool.ready_mask() == ((1U << 2U) | (1U << 3U)));
+    for (int k = 0; k < 20; ++k) {
+      block(2, 0);
+      block(3, 1);
+      block(4, 2);
+    }
+    // Every worker faulted: the class cannot be matched at all. The workers are left asleep, not stopped:
+    // blocks may be running.
     for (int w = 1; w <= 3; ++w) pool.holds().fault_at[static_cast<std::size_t>(w)].store(true);
     CHECK(pool.apply_caller_class(rt_caller()) == Status::not_ready);
     CHECK(pool.class_unmatched());
-    CHECK(pool.workers() == 0);
+    CHECK_FALSE(pool.class_pending());
+    CHECK(pool.class_failed() == 3);
+    CHECK(pool.workers() == 3);
     CHECK(pool.ready_workers() == 0);
+    const std::uint64_t joins = pool.worker_counts(1).joins + pool.worker_counts(3).joins;
+    for (int k = 0; k < 20; ++k) block(4, 0);
+    CHECK(pool.worker_counts(1).joins + pool.worker_counts(3).joins == joins);
+    // None faulted: matched again.
+    pool.holds().clear_faults();
+    REQUIRE(pool.apply_caller_class(rt_caller()) == Status::ok);
+    CHECK_FALSE(pool.class_unmatched());
+    CHECK(pool.ready_workers() == 3);
+    for (int k = 0; k < 20; ++k) block(4, 3);
   }
   pool.holds().clear_faults();
+}
+
+// Claim: apply_caller_class and set_budget may be called while the caller's blocks run (a front end's
+// monitor, off the audio thread): nothing of the caller's is touched, also when every worker's class call
+// fails, and the jobs keep the twin's bits. Method: a caller thread runs blocks of one job at random P
+// back to back, each checked against the twin; meanwhile the owner applies the caller's class, with no
+// worker, some workers or every worker made to fail, and attaches or detaches a budget, 200 times (50
+// under ThreadSanitizer, which would report a race with the caller's state).
+TEST_CASE("realtime pool: the class and the budget changed while the caller's blocks run",
+          "[rt_pool][class][budget][tsan]") {
+  if (max_spin_p() < 4) SKIP("fewer than 4 cores: two spinning workers beside the caller and the owner");
+  RtTestPool pool(3, rt_timing());
+  if (pool.start(realtime_setup(), 2) != Status::ok)
+    SKIP("the system refuses the real-time class here: there is no class to apply");
+  const Shape shape{3, true, true, 3};
+  SynthJob job(shape);
+  REQUIRE(job.init() == Status::ok);
+  REQUIRE(job.bind<TimedSpin>(pool) == Status::ok);
+  Twin twin(shape);
+  ProcessBudget budget(1);
+  pmtest::Watchdog wd = guard("the class changed under blocks", pool, &job);
+  std::atomic<bool> done{false};
+  std::atomic<long> blocks{0};
+  std::atomic<int> errors{0};
+  std::thread caller([&] {
+    std::mt19937_64 rng(61);
+    for (std::uint64_t b = 0; !done.load(std::memory_order_relaxed); ++b) {
+      const int p = 1 + static_cast<int>(rng() % 3);
+      const int n = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(job.left_in_tick()));
+      if (pool.begin_block(b, p) != Status::ok || job.run(n, p) != Status::ok) errors.fetch_add(1);
+      pool.end_block();
+      if (!pmtest::block_pool::twin_run(twin, n)) errors.fetch_add(1);
+      if (job.digest() != twin.job.digest()) errors.fetch_add(1);
+      if (pool.last_block().admitted > p - 1) errors.fetch_add(1);
+      blocks.fetch_add(1);
+      wd.tick();
+    }
+  });
+  std::mt19937_64 rng(62);
+  const int changes = kTsan ? 50 : 200;
+  int all_failed = 0;
+  int statuses_wrong = 0;
+  for (int k = 0; k < changes; ++k) {
+    const unsigned fail = static_cast<unsigned>(rng() % 4);  // bit w - 1: worker w's call fails
+    for (int w = 1; w <= 2; ++w)
+      pool.holds().fault_at[static_cast<std::size_t>(w)].store(((fail >> (w - 1)) & 1U) != 0);
+    if (fail == 3) ++all_failed;
+    if (pool.apply_caller_class(rt_caller()) != (fail == 3 ? Status::not_ready : Status::ok))
+      ++statuses_wrong;
+    pool.set_budget(rng() % 2 == 0 ? &budget : nullptr);
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+  done.store(true);
+  caller.join();
+  pool.holds().clear_faults();
+  INFO(blocks.load() << " blocks, " << all_failed << " of " << changes << " changes matched no worker");
+  CHECK(errors.load() == 0);
+  CHECK(statuses_wrong == 0);
+  CHECK(all_failed > 0);
+  CHECK(blocks.load() > 0);
+  CHECK(budget.available() == budget.total());  // every grant came back
 }
 
 #if defined(__linux__)
@@ -731,12 +860,14 @@ TEST_CASE("realtime pool: a worker whose class call fails stays out, counted; no
 // the twin's bits (P = 1 for the word); with the limit raised (CI's "[fifo]" step, the P6 plan's question
 // 8(b)), FIFO workers are made, pending, then matched to a FIFO caller's policy and priority through their
 // handles, and blocks at P = 2 and 3 run with them. Method: the caller makes itself SCHED_FIFO at priority
-// 10 if it may; the pool's workers pending at priority 1, then given the caller's class.
+// 10 if it may; the pool's workers pending at priority 1, then given the caller's class. PM_P6_EXPECT_FIFO
+// (that CI step sets it) makes a refusal a failure, so the step cannot pass on the unprivileged half.
 TEST_CASE("realtime pool, Linux: SCHED_FIFO refused without privilege (class_unmatched), matched with it",
           "[rt_pool][class][fifo][tsan]") {
   sched_param param{};
   param.sched_priority = 10;
   const bool privileged = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0;
+  if (std::getenv("PM_P6_EXPECT_FIFO") != nullptr) REQUIRE(privileged);
   const int p = std::min(3, max_spin_p());
   if (p < 2) SKIP("one core");
   RtPool pool(3, rt_timing());
@@ -1122,14 +1253,14 @@ TEST_CASE(
 
 // Claim: the budget, shared by three real-time pools on three callers, never grants more than its total
 // at once, and each block wants only what its P needs (min(P - 1, the ready workers)) and is admitted at
-// most that. Method: three pools of 3 participants (interactive workers: realtime-normal), each driven by
-// its own thread for 300 blocks at random P with a job each, the grants held summed in one atomic between
-// begin_block and end_block (its maximum kept); the budget's total min(3, cores - 1).
+// most that; every grant comes back, also from a pool destroyed inside a block. Method: three pools of 3
+// participants (interactive workers: realtime-normal), each driven by its own thread for 300 blocks at
+// random P with a job each, while a fourth thread samples what the budget has out; the budget's total
+// min(3, cores - 1); then one pool destroyed between begin_block and end_block.
 TEST_CASE("realtime pool: the budget across three pools on three callers never exceeds its total",
           "[rt_pool][budget][tsan]") {
   if (cores() < 3) SKIP("fewer than 3 cores");
   ProcessBudget budget(std::min(3, cores() - 1));
-  std::atomic<int> held{0};
   std::atomic<int> most{0};
   std::atomic<int> errors{0};
   std::atomic<long> granted{0};
@@ -1177,7 +1308,15 @@ TEST_CASE("realtime pool: the budget across three pools on three callers never e
   CHECK(errors.load() == 0);
   CHECK(budget.available() == budget.total());
   CHECK(granted.load() > 0);
-  (void)held;
+  // A pool destroyed with a block open returns the block's workers.
+  {
+    RtPool pool(3, rt_timing());
+    REQUIRE(pool.start(WorkerSetup{}, 2) == Status::ok);
+    pool.set_budget(&budget);
+    REQUIRE(pool.begin_block(0, 3) == Status::ok);
+    CHECK(budget.available() == budget.total() - 2);
+  }
+  CHECK(budget.available() == budget.total());
 }
 
 // Claim: where no counter is usable (forced here with PoolTiming::spin_clock), the pool runs on spin
@@ -1611,14 +1750,16 @@ Status rt_block(RtPool& pool, SynthJob& job, const int* lengths, int jobs, int p
 }  // namespace
 
 // Claim: under RealtimeSanitizer (the rtsan build runs every case so), the real-time pool's block from a
-// nonblocking block function at P = 1, 2 and 4 makes no blocking call outside its one escape, on the audio
+// nonblocking block function at P = 1, 2 and min(4, the cores: 3 on CI's macOS runner) makes no blocking
+// call outside its one escape, on the audio
 // thread or in a worker's in-block loop and jobs; elsewhere it is the same call shape's identity check.
 // Method: 120 blocks of 1-4 jobs at each P (up to the cores), more until every worker ran a job.
-TEST_CASE("realtime pool: RealtimeSanitizer around a nonblocking block function at P = 1, 2 and 4",
-          "[rt_pool][rtsan][tsan]") {
+TEST_CASE(
+    "realtime pool: RealtimeSanitizer around a nonblocking block function at P = 1, 2 and min(4, cores)",
+    "[rt_pool][rtsan][tsan]") {
   std::vector<int> ps;
-  for (const int p : {1, 2, 4}) {
-    if (p <= max_spin_p()) ps.push_back(p);
+  for (const int p : {1, 2, std::min(4, max_spin_p())}) {
+    if (p <= max_spin_p() && (ps.empty() || p > ps.back())) ps.push_back(p);
   }
   for (const int p : ps) {
     INFO("P = " << p);
