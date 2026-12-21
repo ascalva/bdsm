@@ -8,8 +8,9 @@
 //            into ranges (ADR-0003 4.3's L0), its mode ranges, whose port ranges and apply ranges have
 //            tables of their own; one per sub-stepped group, in a table of theirs, with a place where
 //            a group's run mark and its commit's books cross between the driver and the group's
-//            units; each table's preferred owners per participant cap (LPT on the plan's
-//            cost estimates); and the memory the cluster's job needs, all carved at the cluster's
+//            units; the trailing output unit, if the capacity asks for one, which runs the bound hooks'
+//            output work behind the driver; each table's preferred owners per participant cap (LPT on
+//            the plan's cost estimates); and the memory the cluster's job needs, all carved at the cluster's
 //            init() from its capacity: the plan's records, the block the job protocol's plan
 //            (rt::JobPlan) is built in at every prepare(), each participant's scratch and the input
 //            log, which holds the next job's staged inputs.
@@ -32,18 +33,20 @@
 //            sub-stepped pieces", "strings on no row get units of their own, after the rows", "the
 //            preferred owners are LPT's, a permutation for every phase and cap", "a split board's
 //            ranges partition its modes and ports, the asked split clamped", "the sub-stepped groups
-//            are units of a table of their own", "Cluster::required_bytes
-//            is exact with the job's memory, for every participant bound" and "a re-prepare rebuilds
-//            the plan after a topology change"; property: test_cluster_plan.cpp's "binding fuzz:
-//            refusals as documented, otherwise the serial twin's bits" (strings added, splits asked,
-//            prepares and inits in random sequences).
-// SEE:       ADR-0003 4.2 (rows, LPT), 4.3 (S1: the row phases; L0: the board's ranges), 5.2 (the job
-//            protocol), 5.4 (elastic participation: preferred owners, re-assigned at a tick);
-//            4.6 (the sub-stepped groups, with its note of 2026-12-21); rt/job.hpp (rt::JobPlan, the
-//            protocol this plan's spec feeds); cluster.hpp
-//            (Cluster::prepare(), which builds the plan; Cluster::set_bank_ranges; the Capacity
-//            fields that size it); cluster_job.hpp (the job that runs it); modal_bank.hpp (the
-//            generic range form a split bank's units call).
+//            are units of a table of their own", "Cluster::required_bytes is exact with the job's
+//            memory, for every participant bound" (the trailing unit's spec in it), "Capacity's
+//            job-path fields are checked: the participant bound's sanity limit, the counts" and "a
+//            re-prepare rebuilds the plan after a topology change"; test_cluster_job.cpp's "the trailing
+//            output unit gives the serial loop's outputs, serial executors" and its threaded twin;
+//            property: test_cluster_plan.cpp's "binding fuzz: refusals as documented, otherwise the
+//            serial twin's bits" (strings added, splits asked, prepares and inits in random sequences).
+// SEE:       ADR-0003 4.2 (rows, LPT), 4.3 (S1: the row phases; L0: the board's ranges), 4.9 (the output
+//            path trailing the cluster), 5.2 (the job protocol), 5.4 (elastic participation: preferred
+//            owners, re-assigned at a tick); 4.6 (the sub-stepped groups, with its note of 2026-12-21);
+//            rt/job.hpp (rt::JobPlan, the protocol this plan's spec feeds); cluster.hpp
+//            (Cluster::prepare(), which builds the plan; Cluster::set_bank_ranges; the Capacity fields
+//            that size it); cluster_job.hpp (the job that runs it); modal_bank.hpp (the generic range
+//            form a split bank's units call).
 //
 // What a plan is. A cluster steps its parts one sample at a time (cluster.hpp's phase table). The
 // parallel step (ADR-0003 4.3's schedule S1) keeps the solver serial on the audio thread and shares
@@ -111,6 +114,18 @@
 // opens only for two groups or more (two marked ones, for the runs): one alone would gain nothing from a
 // phase, so the driver runs it.
 //
+// The trailing output unit (ADR-0003 4.9). What an assembly does with a sample after its step (the FDN
+// tail, the mics' sums over every board mode, the casts) feeds nothing back into the cluster, so a
+// participant can do it behind the driver, off the critical path: Capacity::trailing_units 1 puts a
+// sub-block unit of the protocol's trailing kind (rt::SubBlockKind) in the plan, and a hooks type with a
+// trail (TrailingJobHooks) has it called once per sample of the job, in sample order, each after the
+// driver has ended that sample (at_sample_end's writes are the capture trail reads, and the protocol's
+// captured word publishes them). The driver steps on meanwhile, so trail reads what the hooks captured
+// for its sample, never the cluster or its banks. When every sample's trail is done, participant 0
+// calls the hooks' after_job once, before run_job returns, where work that must follow the job's
+// samples in order on one thread belongs. The block returns when both are done: no latency is added.
+// With one participant the trail runs after the driver's last sample, for every sample in order.
+//
 // Pieces. A row's strings, in string order, are cut where their path changes: string runs
 // (string_layout.hpp: consecutive strings on consecutive segments of one layout, advanced by one
 // segmented pass) can be advanced on any sub-range of segments with the same bits as the whole run
@@ -136,14 +151,14 @@
 // the units (a row each, a string each for the strings on no row), the pieces (a string each), a
 // place per bank (the split asked for, its role), the whole banks' units, the mode and port ranges,
 // a place per sub-stepped group (on 128-byte granules of its own: the groups' units write there side by
-// side), the cost estimates and the LPT scratch, the spec's arrays, and the block rt::JobPlan carves its
-// records and protocol words from at every prepare() (SubArena over it: the words zeroed, the maps
-// reset), sized by rt::JobPlan::required_bytes of the largest plan the capacity can make. Then each
-// participant's scratch, on 128-byte granules of its own, and the input log.
+// side), the trailing unit's spec, the cost estimates and the LPT scratch, the spec's arrays, and the block
+// rt::JobPlan carves its records and protocol words from at every prepare() (SubArena over it: the words
+// zeroed, the maps reset), sized by rt::JobPlan::required_bytes of the largest plan the capacity can make.
+// Then each participant's scratch, on 128-byte granules of its own, and the input log.
 //
 // Not here: the job itself (cluster_job.hpp: the driver, the units' work, binding); the protocol
 // (rt/job.hpp); the units' arithmetic on a split bank (modal_bank.hpp: the generic range form) and on a
-// group (cluster_substep.hpp); the trailing output units (the P3 plan, P3.4, to come); a string's mode
+// group (cluster_substep.hpp); what a trailing unit's hooks do (the assemblies'); a string's mode
 // ranges (P3.5's string range form, whose room Capacity::mode_ranges and port_ranges will share).
 
 #include <cstddef>
@@ -323,7 +338,8 @@ struct JobInput {
 /// with the job's sample index (0 .. samples - 1) and the job's Audit, statically (Hooks is a template
 /// parameter of the driver): at_sample_begin before anything else of the sample, after_tail and then
 /// at_sample_end after all of it, where the serial process() of an assembly runs its catch, its outputs
-/// and its balance around step(). An assembly binds its own (Cluster::bind_executor).
+/// and its balance around step(). An assembly binds its own (Cluster::bind_executor). A hooks type may
+/// also have a trailing output unit's two members (TrailingJobHooks).
 struct NoJobHooks {
   /// Before the sample: nothing.
   template <bool Audit>
@@ -334,6 +350,22 @@ struct NoJobHooks {
   /// At the sample's end: nothing.
   template <bool Audit>
   void at_sample_end(int /*sample*/) noexcept PM_NONBLOCKING {}
+};
+
+/// A hooks type whose cluster's jobs run a trailing output unit (the overview's "The trailing output
+/// unit"; Capacity::trailing_units 1): besides the per-sample hooks (NoJobHooks shows them),
+///   template <bool Audit> void trail(int sample)       the job's sample `sample`, in sample order, on
+///       whichever participant claimed the unit, after the driver has ended that sample
+///       (at_sample_end); it reads what the hooks captured, never the cluster, which steps on;
+///   template <bool Audit> void after_job(int samples)  once, on participant 0, after every sample's
+///       trail, before the job's end;
+/// both noexcept and nonblocking (PM_NONBLOCKING).
+template <class Hooks>
+concept TrailingJobHooks = requires(Hooks& h) {
+  { h.template trail<true>(0) } noexcept;
+  { h.template trail<false>(0) } noexcept;
+  { h.template after_job<true>(0) } noexcept;
+  { h.template after_job<false>(0) } noexcept;
 };
 
 /// One 128-byte sharing granule of bytes (rt::kSharingGranule): the unit the job's block and the
@@ -368,6 +400,7 @@ class ClusterPlan {
     std::size_t mode_ranges = 0;  ///< the split banks' mode ranges at most (Capacity::mode_ranges)
     std::size_t port_ranges = 0;  ///< the split banks' port ranges at most (Capacity::port_ranges)
     std::size_t groups = 0;       ///< sub-stepped groups at most (Capacity::substep_groups)
+    std::size_t trailing = 0;     ///< trailing output units (Capacity::trailing_units): 0 or 1
     std::size_t scratch = 0;      ///< doubles of scratch per participant (Capacity::participant_scratch)
     std::size_t log = 0;          ///< input log entries (Capacity::input_log, or its default)
   };
@@ -383,15 +416,15 @@ class ClusterPlan {
 
   /// The largest plan the counts allow, as the job protocol counts it: one cluster, its kJobTables
   /// tables at their most (the three row phases' z.units each, the free one z.mode_ranges more, the
-  /// ports' z.port_ranges, the modes' z.mode_ranges, the groups' z.groups), its kJobPhases phases, no
-  /// sub-block unit.
+  /// ports' z.port_ranges, the modes' z.mode_ranges, the groups' z.groups), its kJobPhases phases, its
+  /// trailing units as sub-block units.
   [[nodiscard]] static constexpr rt::JobPlan::Shape job_shape(const Sizes& z) noexcept {
     rt::JobPlan::Shape s;
     s.clusters = 1;
     s.tables = kJobTables;
     s.units = 3 * z.units + 2 * z.mode_ranges + z.port_ranges + z.groups;
     s.phases = kJobPhases;
-    s.subblocks = 0;
+    s.subblocks = z.trailing;
     s.max_table_units = max_table_units(z);
     s.sample_units = 0;
     s.max_participants = static_cast<int>(z.participants);
@@ -430,6 +463,7 @@ class ClusterPlan {
     sum.template add<rt::TableSpec>(kJobTables);
     sum.template add<rt::PhaseSpec>(kJobPhases);
     sum.template add<rt::ClusterSpec>(1);
+    sum.template add<rt::SubBlockSpec>(z.trailing);
     sum.template add<PlanGranule>(job_granules(z));                      // rt::JobPlan's block
     sum.template add<PlanGranule>(z.participants, scratch_granules(z));  // the participants' scratch
     sum.template add<JobInput>(z.log);                                   // the input log
@@ -461,6 +495,7 @@ class ClusterPlan {
     table_specs_ = a.alloc<rt::TableSpec>(kJobTables);
     phase_specs_ = a.alloc<rt::PhaseSpec>(kJobPhases);
     cluster_spec_ = a.alloc<rt::ClusterSpec>(1);
+    trailing_spec_ = a.alloc<rt::SubBlockSpec>(z.trailing);
     job_block_ = a.alloc<PlanGranule>(job_granules(z));
     const std::size_t sg = scratch_granules(z);
     scratch_block_ = a.alloc<PlanGranule>(z.participants * sg);
@@ -742,15 +777,17 @@ class ClusterPlan {
   /// built units (table_units), and a phase per JobPhase running fns[k] on table job_table(k), at most
   /// kJobPhasesPerSample of them opened per sample. The cluster's rows, for the protocol's record and its
   /// disjointness check: as many as the largest table's units, unit u of every table owning row u,
-  /// so every table is a prefix of the one unit array. The arrays are this plan's scratch;
-  /// rt::JobPlan::init copies them. Plan time.
+  /// so every table is a prefix of the one unit array. With a trailing unit in the capacity, one
+  /// sub-block unit of the trailing kind behind the cluster's driver: `trail` per sample, `mix` at the
+  /// end, both with ctx. The arrays are this plan's scratch; rt::JobPlan::init copies them. Plan time.
   ///
   /// `fns` is a span, not a reference to an array: Apple clang 17 (LLVM 19, macOS 15's Xcode) drops
   /// the nonblocking attribute from the elements of an array of rt::UnitFn reached through a
   /// reference or a decayed pointer, and -Wfunction-effects then rejects fns[k]'s conversion back to
   /// rt::UnitFn (an error under -Werror). A span keeps the elements' type; LLVM 20 and later accept both.
   [[nodiscard]] rt::JobSpec spec(rt::DriverStepFn step, void* ctx,
-                                 std::span<const rt::UnitFn, kJobPhases> fns, int participants) noexcept {
+                                 std::span<const rt::UnitFn, kJobPhases> fns, rt::TrailFn trail,
+                                 rt::SubBlockFn mix, int participants) noexcept {
     std::size_t rows = 0;
     for (int t = 0; t < kJobTables; ++t) {
       const auto n = static_cast<std::size_t>(table_units(static_cast<JobTable>(t)));
@@ -770,7 +807,9 @@ class ClusterPlan {
     }
     cluster_spec_[0] = rt::ClusterSpec{
         step, ctx, static_cast<std::uint32_t>(rows), kJobPhasesPerSample, table_specs_, phase_specs_};
-    return rt::JobSpec{participants, cluster_spec_, {}};
+    for (rt::SubBlockSpec& t : trailing_spec_)
+      t = rt::SubBlockSpec{rt::SubBlockKind::trailing, 0, nullptr, trail, ctx, mix};
+    return rt::JobSpec{participants, cluster_spec_, trailing_spec_};
   }
 
   /// Whether any address among the first n of `parts()` (filled by the caller) repeats: one part used
@@ -820,6 +859,8 @@ class ClusterPlan {
   /// The sub-stepped groups of the built plan (the groups table's units), and group g's place.
   [[nodiscard]] int groups() const noexcept { return n_groups_; }
   [[nodiscard]] const PlanGroup& group(int g) const noexcept { return groups_[static_cast<std::size_t>(g)]; }
+  /// The trailing output units of the plan: Capacity::trailing_units (0 with no job path).
+  [[nodiscard]] int trailing_units() const noexcept { return static_cast<int>(trailing_spec_.size()); }
   /// Group g's place, to write: the driver's mark between phases, its commit unit's books in G6.
   [[nodiscard]] PlanGroup& group(int g) noexcept PM_NONBLOCKING {
     return groups_[static_cast<std::size_t>(g)];
@@ -972,12 +1013,13 @@ class ClusterPlan {
   std::span<std::uint32_t> cursor_;     ///< lpt(): each share's next place in order_
   std::span<std::uintptr_t> parts_;     ///< repeats(): the parts' addresses, sorted
   std::span<rt::UnitSpec> unit_specs_;  ///< spec(): unit u of every table owns row u
-  std::span<rt::TableSpec> table_specs_;     ///< spec(): a table per JobTable
-  std::span<rt::PhaseSpec> phase_specs_;     ///< spec(): a phase per JobPhase
-  std::span<rt::ClusterSpec> cluster_spec_;  ///< spec(): the one cluster
-  std::span<PlanGranule> job_block_;         ///< rt::JobPlan's records and words, built at every prepare()
-  std::span<PlanGranule> scratch_block_;     ///< the participants' scratch, scratch_stride_ bytes each
-  std::span<JobInput> log_;                  ///< the input log
+  std::span<rt::TableSpec> table_specs_;       ///< spec(): a table per JobTable
+  std::span<rt::PhaseSpec> phase_specs_;       ///< spec(): a phase per JobPhase
+  std::span<rt::ClusterSpec> cluster_spec_;    ///< spec(): the one cluster
+  std::span<rt::SubBlockSpec> trailing_spec_;  ///< spec()'s trailing output unit (none, or one)
+  std::span<PlanGranule> job_block_;           ///< rt::JobPlan's records and words, built at every prepare()
+  std::span<PlanGranule> scratch_block_;       ///< the participants' scratch, scratch_stride_ bytes each
+  std::span<JobInput> log_;                    ///< the input log
   // -- Sizes and the built plan's counts --------------------------------------------------------------------
   std::size_t max_units_ = 0;        ///< units carved per table (max_table_units): cost_'s stride
   std::size_t participants_ = 0;     ///< participants with scratch (the bound, once carved)

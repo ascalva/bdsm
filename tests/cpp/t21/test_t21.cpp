@@ -36,6 +36,10 @@
 //     policy up to the cores, the hooked spin policy with every seeded control on (late, absent and
 //     stopped workers, delays inside units, a perturbed claim order, the straggler), ParkWait and the
 //     hooked ParkWait at any P: these run alone (RUN_SERIAL, in the tsan label).
+// The wired key's outputs trail its cluster (BridgeKey's trailing output unit, at the scenes' participant
+// bound): its state is compared as each sample steps, its outputs per sample after the job, and the
+// unit's own state at each job's last sample (records.hpp's "Parts"). It has a threaded case of its own,
+// at every P, since the quick run of the library gives each scene one P.
 // Every run draws its configuration from its scene's index and its seed (config_of): the caller
 // under flush-to-zero (DenormalGuard, which the workers copy) or IEEE, blocks of 1, 7, 32, 128 or 1024
 // samples or drawn ones, jobs of the longest length or drawn ones, audited and plain jobs drawn or
@@ -51,13 +55,17 @@
 // record): scene, length, precision, FP mode, P, policy, seed, segmentation, audits, then the counts.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -209,13 +217,15 @@ void serial_executors(std::size_t part) {
     CHECK(policies[static_cast<int>(Policy::lone)]);
     CHECK(cov.audited_jobs > 0);
     CHECK(cov.audited_jobs < cov.jobs);
+    if (part == 0) CHECK(cov.deferred_jobs > 0);  // the wired key's (the library's first), outputs trailing
   }
   std::printf(
-      "[t21-job] serial executors, part %zu, %s: %d runs, %lld jobs (%lld audited), %lld samples, "
-      "%lld efforts staged, maps redrawn %lld times, caps 0x%x\n",
+      "[t21-job] serial executors, part %zu, %s: %d runs, %lld jobs (%lld audited, %lld with their "
+      "outputs trailing), %lld samples, %lld efforts staged, maps redrawn %lld times, caps 0x%x\n",
       part, precision_name<T>(), runs, static_cast<long long>(cov.jobs),
-      static_cast<long long>(cov.audited_jobs), static_cast<long long>(cov.samples),
-      static_cast<long long>(cov.staged), static_cast<long long>(cov.maps_redrawn), cov.caps);
+      static_cast<long long>(cov.audited_jobs), static_cast<long long>(cov.deferred_jobs),
+      static_cast<long long>(cov.samples), static_cast<long long>(cov.staged),
+      static_cast<long long>(cov.maps_redrawn), cov.caps);
 }
 
 }  // namespace
@@ -414,4 +424,159 @@ TEST_CASE("t21 leg A: the test pool's threads, every P and policy, double", "[t2
 }
 TEST_CASE("t21 leg A: the test pool's threads, every P and policy, float", "[t21][leg-a][tsan]") {
   pool_runs<float>();
+}
+
+namespace {
+
+/// Leg A of the wired key (BridgeKey: its outputs in the cluster's trailing output unit) through the test
+/// pool at every P of 2 .. pool_max_p(), under a spinning policy (up to the cores) and a parking one or
+/// the elastic controls, seeds in turn.
+template <class T>
+void trailing_runs() {
+  const pm::t21::Sizes& z = sizes();
+  INFO(z.error);
+  REQUIRE(z.error.empty());
+  const std::span<const SceneEntry<T>> lib = pm::t21::library<T>();
+  std::size_t i = 0;
+  while (i < lib.size() && std::string_view(lib[i].name) != "wired_key") ++i;
+  REQUIRE(i < lib.size());
+  const SceneEntry<T>& e = lib[i];
+  if (!z.scene.empty() && z.scene != e.name) SKIP("PM_T21_SCENE names another scene");
+  const int max_p = pool_max_p();
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  JobCoverage cov;
+  int runs = 0;
+  for (int p = 2; p <= max_p; ++p)
+    for (int j = 0; j < 2; ++j) {
+      CandidateSpec c;
+      c.participants = p;
+      c.seed = 4000U + 10U * static_cast<std::uint64_t>(p) + static_cast<std::uint64_t>(j);
+      if (kTsan)
+        c.policy = j == 0 ? Policy::spin : Policy::hooked_spin;
+      else
+        c.policy = j == 0 ? Policy::spin : p % 2 == 0 ? Policy::elastic : Policy::hooked_park;
+      if (pm::t21::spins(c.policy) && p > pmtest::pool::cores()) c.policy = Policy::park;
+      const auto seed = static_cast<std::uint64_t>(1 + (p + j) % 2);
+      RunConfig cfg =
+          config_of(e.name, static_cast<std::size_t>(p + 7 * j), seed, z.length, precision_name<T>());
+      const RunReport rep = pm::t21::run_lockstep<T>(pm::t21::reference_of(e, z.length, seed),
+                                                     pm::t21::candidate_of(e, z.length, seed, c, &cov), cfg);
+      check_run(rep);
+      ++runs;
+    }
+  std::printf(
+      "[t21-job] the wired key's trailing outputs, %s: %d runs, %lld jobs, %lld with their outputs "
+      "trailing\n",
+      precision_name<T>(), runs, static_cast<long long>(cov.jobs), static_cast<long long>(cov.deferred_jobs));
+  CHECK(runs > 0);
+  CHECK(cov.deferred_jobs == cov.jobs);
+  CHECK(cov.threaded_runs_with_workers > 0);
+}
+
+}  // namespace
+
+namespace {
+
+/// A candidate through the job path whose key is changed between two of its jobs: before the job that
+/// starts at sample `at`, `change` on the scene's BridgeKey.
+template <class T>
+class ChangedJobs final : public pm::t21::Stepper<T> {
+ public:
+  using Change = std::function<void(pm::BridgeKey<T>&)>;
+  ChangedJobs(std::unique_ptr<pm::t21::Stepper<T>> inner, std::int64_t at, Change change)
+      : inner_(std::move(inner)), at_(at), change_(std::move(change)) {}
+  [[nodiscard]] const char* policy() const noexcept override { return "serial+SerialSync, changed"; }
+  [[nodiscard]] int participants() const noexcept override { return inner_->participants(); }
+  [[nodiscard]] const pm::t21::Scene<T>& scene() const noexcept override { return inner_->scene(); }
+  [[nodiscard]] const char* error() const noexcept override { return inner_->error(); }
+  [[nodiscard]] bool defers_outputs() const noexcept override { return inner_->defers_outputs(); }
+  [[nodiscard]] std::int64_t position() const noexcept override { return inner_->position(); }
+  [[nodiscard]] int max_job() const noexcept override { return inner_->max_job(); }
+  void begin_block(int samples) noexcept override { inner_->begin_block(samples); }
+  void end_block() noexcept override { inner_->end_block(); }
+  [[nodiscard]] bool step_block(int n, bool audit, pm::t21::Observer<T>& obs) noexcept override {
+    if (inner_->position() == at_) change_(*inner_->scene().parts().bridge_keys[0]);
+    return inner_->step_block(n, audit, obs);
+  }
+  [[nodiscard]] const pm::t21::EventCounts& taken() const noexcept override { return inner_->taken(); }
+  [[nodiscard]] const pm::t21::EventCounts& refused() const noexcept override { return inner_->refused(); }
+
+ private:
+  std::unique_ptr<pm::t21::Stepper<T>> inner_;
+  std::int64_t at_;
+  Change change_;
+};
+
+}  // namespace
+
+// Claim: Leg A compares every part of a job whose outputs trail its cluster (records.hpp's "Parts"): a
+// change to the candidate's key before one job makes the run fail, at the sample and in the part it
+// shows in: a string's mode one ulp off, in the state at the job's first sample; the FDN cleared, or the
+// mics' carry, in a shown output there (the carry in that one sample: the next is made of its own
+// velocities); the balance's carried gross work, in the trailing state at the job's last sample.
+// Method: the wired key's TSan cut through the serial executor, jobs of 32 samples, every other one
+// audited, the change before the plain job at sample 64.
+TEST_CASE("t21 leg A: a change before a job whose outputs trail is caught in its part", "[t21][leg-a]") {
+  const std::span<const SceneEntry<double>> lib = pm::t21::library<double>();
+  const SceneEntry<double>& e = lib.front();
+  REQUIRE(std::string_view(e.name) == "wired_key");
+  struct Case {
+    const char* what;
+    std::function<void(pm::BridgeKey<double>&)> change;
+    std::int64_t sample;     ///< the first difference's
+    const char* name;        ///< how its quantity's name starts
+    std::int64_t differing;  ///< samples that differ (0: not checked)
+  };
+  const Case cases[] = {
+      {"nothing", [](pm::BridgeKey<double>&) {}, -1, "", 0},
+      {"a string's mode, one ulp",
+       [](pm::BridgeKey<double>& k) {
+         pm::ModalBank<double>& b = k.string(0, 0).bank();
+         b.set_state(0, std::nextafter(b.position(0), 1.0), b.velocity(0));
+       },
+       64, "bridge_key0.cluster", 0},
+      {"the FDN cleared", [](pm::BridgeKey<double>& k) { k.tail().clear(); }, 64, "outputs.", 0},
+      {"the mics' carry", [](pm::BridgeKey<double>& k) { k.bridge().reset_radiation(); }, 64, "outputs.", 1},
+      {"the balance's carried gross work", [](pm::BridgeKey<double>& k) { k.reset_balance_error(); }, 95,
+       "bridge_key0.prev_gross", 0},
+  };
+  for (const Case& c : cases) {
+    INFO(c.what);
+    RunConfig cfg;
+    cfg.scene = e.name;
+    cfg.length = Length::tsan;
+    cfg.precision = "double";
+    cfg.segmentation = Segmentation{1024, false};
+    cfg.audits = Audits::alternate;
+    CandidateSpec spec;  // the serial executor with SerialSync
+    const RunReport r = pm::t21::run_lockstep<double>(
+        pm::t21::reference_of(e, Length::tsan, 1),
+        [&]() -> std::unique_ptr<pm::t21::Stepper<double>> {
+          return std::make_unique<ChangedJobs<double>>(
+              pm::t21::candidate_of(e, Length::tsan, 1, spec, nullptr)(), 64, c.change);
+        },
+        cfg);
+    INFO(r.summary());
+    if (c.sample < 0) {
+      CHECK(r.ok);
+      continue;
+    }
+    CHECK_FALSE(r.ok);
+    CHECK(r.samples.first.sample == c.sample);
+    INFO(r.first_text);
+    CHECK(r.first_name.starts_with(c.name));
+    if (c.differing > 0) CHECK(r.samples.differing_samples == c.differing);
+  }
+}
+
+// Claim: the wired key's outputs, made by its jobs' trailing output unit behind the driver, are the
+// serial process()'s bits at every P of 2 .. PM_T21_MAX_P: both channels, every telemetry value, the
+// observed doubles, the FDN's and the radiation's state, the balance's running values, with the
+// cluster's own bits; no race (ThreadSanitizer, in the tsan label), no hang (the candidate's watchdog).
+// Method: run_lockstep on the library's wired_key, two policies per P. Exact bits, no tolerance.
+TEST_CASE("t21 leg A: the wired key's outputs trail its cluster, every P, double", "[t21][leg-a][tsan]") {
+  trailing_runs<double>();
+}
+TEST_CASE("t21 leg A: the wired key's outputs trail its cluster, every P, float", "[t21][leg-a][tsan]") {
+  trailing_runs<float>();
 }

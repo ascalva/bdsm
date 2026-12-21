@@ -25,11 +25,11 @@
 //   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin and
 //     commit as units, G0 and G6, and a pass's runs as units when both run, on the driver when one
 //     does), struck and struck again, efforts on its rows and on the sub-stepped keys' fast clusters
-//     (staged through the host). And the same chord with the
-//     host-rate key's one contact failing its solve (a Newton failure: the host's scalar solve capped
-//     at one iteration, Cluster::set_scalar_iteration_limit) in samples where the groups' passes
-//     solve the host again: the failure count those passes and the groups' commit start from is the
-//     one the job keeps for them (job_solve's).
+//     (staged through the host). And the same chord with the host-rate key's one contact failing its
+//     solve (a Newton failure: the host's scalar solve capped at one iteration,
+//     Cluster::set_scalar_iteration_limit) in samples where the groups' passes solve the host again:
+//     the failure count those passes and the groups' commit start from is the one the job keeps for
+//     them (job_solve's).
 //   Executors: the serial executor with SerialSync and with SpinWait, one of 8 whose workers never
 //   come (participant 0 claims every unit, in each cap's preferred order), and, in the tsan label, the
 //   test pool's threads at P = 2 .. 8 (4 under ThreadSanitizer, as test_pool.hpp's max_spin_p says)
@@ -42,15 +42,21 @@
 //   clock and the sleep tick's count the reference shows before step()), after_tail and at_sample_end
 //   after the sleep tick (those after step()), at every sample; calls from a hook into run_job or the
 //   log refused. (That they come after the sub-stepped keys' commit is T21's Leg A's to show.)
+// - The trailing output unit (ADR-0003 4.9; pm::TrailingJobHooks): an output path in small run behind the
+//   driver, one participant per job, in sample order, on what the hooks captured, with the serial loop's
+//   bits; after_job on the caller once the job's last trail has run; no hang when no worker comes or
+//   when every worker comes after the caller has left.
 // - The unprepared cluster: a host update that fails at a tick inside a job leaves the cluster
 //   unprepared, and the job then does at each sample what step() does (the clock, the inputs into
 //   their rows, a zeroed audit) with the hooks around it, as its serial twin; prepared again, the
 //   twins go on alike.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -58,6 +64,8 @@
 #include <random>
 #include <span>
 #include <string>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -69,6 +77,7 @@
 #include "pm/config.hpp"
 #include "pm/junctions/cluster.hpp"
 #include "pm/junctions/job_plan.hpp"
+#include "pm/pools/escape.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
 #include "pm/rt/executor.hpp"
@@ -968,6 +977,216 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
     REQUIRE(diff.empty());
   }
   CHECK(ticks_with_update > 5);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The trailing output unit
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// An output path in small, as hooks with a trailing output unit (pm::TrailingJobHooks) over PlanScene's
+/// cluster. The driver captures each sample at its end: the board's end flows, the clock and, audited,
+/// the cluster's energy. The unit runs a one-pole filter over them in sample order, its state carried from
+/// sample to sample and job to job, and writes each sample's output; after the job participant 0 folds
+/// the job's outputs into a running sum. The reference calls the same members around its steps. It counts
+/// what comes out of place: a trail out of order, one whose capture is not its sample's (the clock), an
+/// after_job before the job's last trail.
+template <class T>
+struct OutputHooks {
+  static constexpr int kPorts = 6;  ///< the board's
+  /// One sample's capture, on granules of its own: the driver writes the next while the unit reads it.
+  struct alignas(pm::rt::kSharingGranule) Capture {
+    double flow[kPorts] = {};
+    double energy = 0.0;
+    std::int64_t clock = -1;
+  };
+  /// The unit's state (one participant per job; participant 0's between jobs).
+  struct alignas(pm::rt::kSharingGranule) Unit {
+    double state = 0.0;            ///< the filter's
+    int next = 0;                  ///< the job's sample it must see next
+    int misplaced = 0;             ///< trails out of place
+    const char* ran_on = nullptr;  ///< the thread of the last trail (thread_mark)
+  };
+  pm::Cluster<T>* c = nullptr;
+  const pm::ModalBank<T>* board = nullptr;
+  double* out = nullptr;         ///< the outputs, sample k of the run at out[k]
+  std::int64_t first = 0;        ///< the running job's first sample in the run
+  const char* caller = nullptr;  ///< the thread that calls run_job
+  Capture ring[pm::kControlPeriod];
+  Unit unit;
+  double sum = 0.0;        ///< participant 0's fold
+  int jobs = 0;            ///< after_job calls
+  int early = 0;           ///< of them, before the job's last trail
+  int on_a_worker = 0;     ///< jobs whose last trail ran on another thread than the caller's
+  int off_the_caller = 0;  ///< after_job calls on another thread than the caller's: must stay 0
+
+  // The thread's mark is a thread_local, which -Wfunction-effects forbids in nonblocking code: the
+  // pools' escape for these test hooks.
+  PM_POOLS_ESCAPE_BEGIN
+  /// An address of the calling thread's own.
+  static const char* thread_mark() noexcept PM_NONBLOCKING {
+    thread_local char mark = 0;
+    return &mark;
+  }
+  template <bool Audit>
+  void at_sample_begin(int /*s*/) noexcept PM_NONBLOCKING {}
+  template <bool Audit>
+  void after_tail(int /*s*/) noexcept PM_NONBLOCKING {}
+  template <bool Audit>
+  void at_sample_end(int s) noexcept PM_NONBLOCKING {
+    Capture& r = ring[s];
+    for (int p = 0; p < kPorts; ++p) r.flow[p] = board->flow_end(p);
+    r.energy = Audit ? c->energy() : 0.0;
+    r.clock = c->sample_time();
+  }
+  template <bool Audit>
+  void trail(int s) noexcept PM_NONBLOCKING {
+    const Capture& r = ring[s];
+    unit.misplaced += s == unit.next && r.clock == first + s + 1 ? 0 : 1;
+    unit.next = s + 1;
+    double x = 1e-3 * r.energy;
+    for (const double f : r.flow) x += f;
+    unit.state = 0.75 * unit.state + x;
+    out[first + s] = unit.state;
+    unit.ran_on = thread_mark();
+  }
+  template <bool Audit>
+  void after_job(int n) noexcept PM_NONBLOCKING {
+    early += unit.next == n ? 0 : 1;
+    unit.next = 0;
+    for (int s = 0; s < n; ++s) sum = 0.5 * sum + out[first + s];
+    ++jobs;
+    on_a_worker += unit.ran_on == caller ? 0 : 1;
+    off_the_caller += thread_mark() == caller ? 0 : 1;
+  }
+  PM_POOLS_ESCAPE_END
+};
+
+/// PlanScene twins with the output path above, for `samples` samples: a stepped serially with the hooks'
+/// members called around each step, b in jobs on ex (bound with Wait and its hooks) of random length
+/// (never across a tick or an event), cap (1 .. max_cap) and Audit; the board split when asked. After
+/// every job the outputs, the filter's state, the fold and the records (T21's) compared on bit patterns.
+/// Returns b's hooks' counts of jobs whose trail ran on a worker.
+template <class T, class Wait, class Tick>
+int trailing_lockstep(pm::rt::Executor& ex, int max_cap, std::int64_t samples, unsigned seed, bool split,
+                      Tick&& tick) {
+  OutputHooks<T> ha, hb;  // before the twins: a cluster's end quiesces its executor
+  std::vector<double> oa(static_cast<std::size_t>(samples), 0.0);
+  std::vector<double> ob(static_cast<std::size_t>(samples), 0.0);
+  PlanTwin<T> a, b;
+  b.sc.set_trailing(true);
+  a.build(8, true, split ? 3 : 1, split ? 4 : 1);
+  b.build(8, true, split ? 3 : 1, split ? 4 : 1);
+  for (auto [h, t, o] : {std::tuple{&ha, &a, &oa}, std::tuple{&hb, &b, &ob}}) {
+    h->c = &t->cl();
+    h->board = &t->sc.banks[0]->bank;
+    h->out = o->data();
+    h->caller = OutputHooks<T>::thread_mark();
+  }
+  REQUIRE(b.cl().template bind_executor<Wait>(ex, &hb) == pm::Status::ok);
+  const pm::t21::Recorder<T> ra(a.parts), rb(b.parts);
+  std::mt19937 rng(seed);
+  int jobs = 0;
+  const auto steps = [&](int n, auto audit) {
+    for (int s = 0; s < n; ++s) {
+      a.cl().template step<decltype(audit)::value>();
+      ha.template at_sample_end<decltype(audit)::value>(s);
+      ha.template trail<decltype(audit)::value>(s);
+    }
+    ha.template after_job<decltype(audit)::value>(n);
+  };
+  for (std::int64_t k = 0; k < samples; ++jobs) {
+    tick();
+    a.events(k);
+    b.events(k);
+    int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(left_in_tick(b.cl())));
+    for (int i = 1; i < n; ++i)
+      if (PlanTwin<T>::event_at(k + i)) n = i;
+    n = static_cast<int>(std::min<std::int64_t>(n, samples - k));
+    const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_cap));
+    const bool audit = (rng() & 1U) != 0;
+    ha.first = hb.first = k;
+    if (audit)
+      steps(n, std::true_type{});
+    else
+      steps(n, std::false_type{});
+    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == pm::Status::ok);
+    INFO("job " << jobs << " at " << k << ", " << n << " samples, cap " << cap << ", audit " << audit);
+    REQUIRE(std::memcmp(oa.data() + k, ob.data() + k, static_cast<std::size_t>(n) * sizeof(double)) == 0);
+    REQUIRE(std::bit_cast<std::uint64_t>(ha.unit.state) == std::bit_cast<std::uint64_t>(hb.unit.state));
+    REQUIRE(std::bit_cast<std::uint64_t>(ha.sum) == std::bit_cast<std::uint64_t>(hb.sum));
+    REQUIRE(hb.unit.misplaced == 0);
+    REQUIRE(hb.early == 0);
+    REQUIRE(hb.off_the_caller == 0);
+    const std::string diff = compare_records(ra, rb, k + n - 1, audit);
+    INFO(diff);
+    REQUIRE(diff.empty());
+    k += n;
+  }
+  CHECK(hb.jobs == jobs);
+  CHECK(hb.sum != 0.0);
+  return hb.on_a_worker;
+}
+
+}  // namespace
+
+// Claim: a job with a trailing output unit (Capacity::trailing_units 1, hooks with a trail) gives the
+// serial loop's bits, the outputs' and the outputs' own state's included: each sample's trail runs once,
+// in sample order, on that sample's capture, and after_job runs on the caller once the job's last trail
+// has; the cluster's own bits stay step()'s. Through the serial executor with SerialSync and with
+// SpinWait (the trails after the driver's last sample) and one of 8 whose workers never come (the caller
+// takes the unit itself at the job's end), PlanScene's board whole and split into ranges. Method:
+// trailing_lockstep() over 1,500 samples. Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs, serial executors",
+                   "[cluster][job][trailing]", float, double) {
+  const auto none = [] {};
+  for (int mode = 0; mode < 6; ++mode) {
+    INFO("mode " << mode);
+    SerialExecutor serial;
+    LoneExecutor lone(8);
+    const bool split = mode % 2 == 1;
+    const unsigned seed = 500U + static_cast<unsigned>(mode);
+    int on_a_worker = -1;
+    if (mode / 2 == 0)
+      on_a_worker = trailing_lockstep<TestType, SerialSync>(serial, 1, 1500, seed, split, none);
+    else if (mode / 2 == 1)
+      on_a_worker = trailing_lockstep<TestType, SpinWait>(serial, 1, 1500, seed, split, none);
+    else
+      on_a_worker = trailing_lockstep<TestType, SpinWait>(lone, 8, 1500, seed, split, none);
+    CHECK(on_a_worker == 0);
+  }
+}
+
+// Claim: the same with the test pool's threads, P = 2 .. max_spin_p() (8, or 4 under ThreadSanitizer;
+// never above the cores), a worker taking the unit and trailing the driver through its captures: with
+// every seeded control (workers late, absent, delayed, a perturbed claim order, the straggler), with one
+// worker inside a job at a time, and with every worker held until the caller has left (caller_first: the
+// caller takes the unit itself, so it cannot wait on a worker that has not come: no hang); some job's
+// unit ran on a worker, none under caller_first. No race (ThreadSanitizer, in the tsan label), no hang
+// (the watchdog). Method: trailing_lockstep() over 900 samples per P and mode.
+TEMPLATE_TEST_CASE("the trailing output unit gives the serial loop's outputs with the test pool's threads",
+                   "[cluster][job][trailing][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  using pmtest::pool::Serialize;
+  const int max_p = pmtest::pool::max_spin_p();
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  int on_workers = 0;
+  for (int P = 2; P <= max_p; ++P)
+    for (const Serialize mode : {Serialize::none, Serialize::workers, Serialize::caller_first}) {
+      INFO("P " << P << ", serialization " << static_cast<int>(mode));
+      typename Pool::Options o;
+      o.workers = P - 1;
+      o.controls = pmtest::pool::all_controls(40U + static_cast<std::uint64_t>(P), mode);
+      Pool pool(o);
+      pmtest::Watchdog wd("the trailing output unit with threads", [&pool](std::FILE* f) { pool.dump(f); });
+      const int n = trailing_lockstep<TestType, typename Pool::Wait>(
+          pool, P, 900, 600U + static_cast<unsigned>(P), P % 2 == 0, [&wd] { wd.tick(); });
+      if (mode == Serialize::caller_first) CHECK(n == 0);
+      on_workers += n;
+    }
+  WARN("the trailing output unit: " << on_workers << " jobs ran it on a worker");
+  CHECK(on_workers > 0);
 }
 
 // Claim: a host update that fails at a tick inside a job (a commit hook leaving a string's Z < 0)

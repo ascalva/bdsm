@@ -4,24 +4,26 @@
 //            bridge of its own board, the board's high-band elements driving an FDN tail, heard by two
 //            virtual mics (or the volume-velocity proxy); all in one cluster (a sub-stepped key's hammer
 //            side in a fast cluster it holds), plus the tail; serially, or as its cluster's jobs on a
-//            bound executor.
+//            bound executor, the output path then a unit that trails the cluster.
 // INVARIANT: process() through jobs gives the bits of the serial process() (both channels, the
 //            telemetry, the drive frames, states, the catch, the radiation's carry, the combined
 //            balance, the observed doubles) at every participant count; the observer changes nothing
 //            (assembly_process.hpp); with Audit the per-sample combined balance (the cluster and the
 //            FDN, the network's input booked as outside work) holds to the cluster's T3 bound
 //            (max_balance_error).
-// ENFORCED:  structural (the serial loop and the job's hooks call one set of per-sample functions:
-//            begin_call, sample_energy, drive_tail, catch_hammers, end_sample); test:
-//            test_assembly_process.cpp's "BridgeKey: the observer sees each output in double, the bits
-//            process() casts, and changes nothing", "the assemblies through jobs give the serial
-//            process()'s bits, serial executors" and its threaded twin; test_wire.cpp's "the combined
-//            audit closes per step: the cluster, its 32 elements and the 32-line FDN", "the key's
-//            output is independent of the block size" and "the proxy skips radiate() unless the mics'
-//            radiation is recorded; the recording stays exact".
+// ENFORCED:  structural (the serial loop, the job's hooks and the trailing unit call one set of
+//            per-sample functions: begin_call, sample_energy, drive_tail, catch_hammers, end_sample and
+//            its pieces); test: test_assembly_process.cpp's "BridgeKey: the observer sees each output in
+//            double, the bits process() casts, and changes nothing", "the assemblies through jobs give
+//            the serial process()'s bits, serial executors" and its threaded twin, "an assembly whose
+//            host update fails inside a job keeps its per-sample work, as the serial twin" and its
+//            threaded twin; test_wire.cpp's "the combined audit closes per step: the cluster, its 32
+//            elements and the 32-line FDN", "the key's output is independent of the block size" and "the
+//            proxy skips radiate() unless the mics' radiation is recorded; the recording stays exact".
 // SEE:       ADR-0002 4 (the two-axis bridge), 5 (the high band and the FDN), 6 (sub-stepping);
-//            assembly_process.hpp (the observer and the job path); cluster.hpp and cluster_job.hpp (the
-//            cluster and its job); bridge.hpp (TwoAxisBridge: the board, its drive and radiation);
+//            ADR-0003 4.9 (the output path trailing the cluster); assembly_process.hpp (the observer and
+//            the job path); cluster.hpp, cluster_job.hpp and job_plan.hpp (the cluster, its job and the
+//            job's trailing output unit); bridge.hpp (TwoAxisBridge: the board, its drive and radiation);
 //            high_band_tail.hpp (the tail).
 //
 // BridgeKey: one piano key on one segment of a two-axis bridge (ADR-0002 sections 4 and 5), the
@@ -49,6 +51,42 @@
 // or the segment's vertical velocity on a board without volume weights, times
 // key.output_gain, on both channels; it runs radiate() only on calls that record the mics'
 // radiation.
+//
+// The trailing output unit (ADR-0003 4.9; the P3 plan, P3.4). Nothing after the cluster's step feeds
+// back into it: the FDN takes the elements' drives, the mics sum every board mode's velocity (one serial
+// chain per mic, O(mics N) per sample: 8.3 us at 48 kHz on the full board's 3,433 modes, of a 20.8 us
+// period, ADR-0003 4.9). So a key whose participant bound is above 1 (StringKeySpec::max_participants)
+// puts this work in its jobs' trailing unit (job_plan.hpp), which a participant runs behind the driver,
+// in sample order. It must read each sample as the step left it while the driver steps on, so the driver
+// captures what it reads at the sample's end, in a ring of one job's samples (at most kControlPeriod). Who
+// does what, for one sample:
+//
+//   piece                                  serially (and at a bound of 1)   with the unit
+//   the energy before the step (Audit)     sample_energy: the cluster's     the cluster's: the driver, at
+//                                          plus the FDN's                   the sample's begin; the FDN's:
+//                                                                           the unit, before its step
+//   the FDN's drive and step               drive_tail, on the board's       the unit, on the captured
+//                                          drives                           drives
+//   the catch                              catch_hammers                    the driver
+//   the volume velocity, the proxy         volume, proxy                    the driver, captured
+//   the cluster's audit, its energy after  read after the catch             the driver, captured
+//   the mics' radiation                    radiate, on the board            the unit, on the captured
+//                                                                           mode velocities
+//   the channels, their casts              channels, write_channels         the unit
+//   the telemetry                          both sides                       the cluster's side: the
+//                                                                           driver; the output side: the
+//                                                                           unit
+//   the balance (Audit)                    balance                          participant 0 after the job,
+//                                                                           in sample order, from both
+//                                                                           sides' records
+//   the observer                           begin, stepped, end              begin, stepped: the driver;
+//                                                                           end: after the balance
+//
+// While a job runs, then, the tail, the bridge's high-pass (HighBandDrive) and the mics' carry belong
+// to the unit, and the balance's running values to participant 0 after it; every other state is the
+// driver's and its units'. The bits are the serial process()'s: the same functions on the same values
+// (the captures are copies), each state's samples in order on one participant at a time. An unprepared
+// cluster (a host update that failed) still ends its samples, so its outputs go on as serially.
 
 #include <cmath>
 #include <cstddef>
@@ -137,7 +175,9 @@ struct BridgeKeySpec {
   double mic_gain_per_pa = kBridgeKeyMicGainPerPa;
 };
 
-/// Per-sample telemetry (each nullable, length n).
+/// Per-sample telemetry (each nullable, length n). No two of a call's buffers, these and its output
+/// channels, may overlap: through jobs whose outputs trail the cluster, two participants fill them side by
+/// side (the file comment's "The trailing output unit").
 struct BridgeKeyTelemetry {
   float* vertical = nullptr;        ///< segment velocity v_k [m/s]
   float* horizontal = nullptr;      ///< segment velocity h_k [m/s]
@@ -276,6 +316,7 @@ class BridgeKey {
            SubstepGroup<T>::required_bytes(modes, spec.key.substeps);
     }
     if (spec.fdn && ne > 0) b += HighBandTail<T>::required_bytes(board.modal_density_per_hz, spec.key.fs);
+    if (trails(spec)) b += capture_bytes(board.modes, ne);
     return b + 6 * Arena::kAlign;
   }
   /// On the board stand-in `standin` (default: default_board_standin()), which the key builds
@@ -348,16 +389,18 @@ class BridgeKey {
   /// the cluster's step, the FDN's drive and step (drive_tail), the catch (catch_hammers), then the
   /// mics, the outputs, the balance and the telemetry (end_sample). obs (nullable; the default
   /// NoSampleObserver sees nothing, at no cost) sees each sample (assembly_process.hpp):
-  /// begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after its telemetry, y the
-  /// sample's kObserved doubles (ObservedValue: the two channels before their cast, each mic's
-  /// radiation and FDN part, the volume velocity). A key that is not ready() calls no observer.
-  /// Audio thread; real-time safe.
+  /// begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an observer that has it),
+  /// end_sample(k, Audit, y) after its telemetry (through jobs whose outputs trail the cluster, after the
+  /// job: outputs_deferred()), y the sample's kObserved doubles (ObservedValue: the two channels before
+  /// their cast, each mic's radiation and FDN part, the volume velocity). A key that is not ready() calls
+  /// no observer. Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
   /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
   /// hooks (JobHooks: the FDN and the catch after the sample, the mics, outputs, balance and telemetry
-  /// at its end), with the same bits; the caller opens the executor's block around the call. A job
-  /// refused runs nothing, and the rest of the call runs serially (last_job_status()).
+  /// at its end) or, with a participant bound above 1, its output part in the job's trailing unit
+  /// (TrailingHooks; the file comment), with the same bits; the caller opens the executor's block around
+  /// the call. A job refused runs nothing, and the rest of the call runs serially (last_job_status()).
   template <bool Audit = false, class Observer = NoSampleObserver>
   void process(float* out0, float* out1, int n, const BridgeKeyTelemetry* tel = nullptr,
                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
@@ -370,17 +413,16 @@ class BridgeKey {
     }
     const Call call = begin_call(out0, out1, tel);
     int k = 0;
-    if (cluster_.executor_bound_with(&hooks_)) {
-      hooks_.call = call;
-      hooks_.obs = SampleObserverRef::of(obs);
-      k = run_jobs<Audit>(cluster_, hooks_, n, jobs_);
-    }
+    if (executor_bound())
+      k = trailing_ ? run_through<Audit>(trailing_hooks_, call, obs, n)
+                    : run_through<Audit>(hooks_, call, obs, n);
     for (; k < n; ++k) {
       [[maybe_unused]] const double e0 = sample_energy<Audit>(call);
       observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
       drive_tail<Audit>(call, board_.board().element_drive_row());
       const double caught = catch_hammers();
+      observe_stepped(obs, k, Audit);
       end_sample<Audit>(call, k, e0, caught, obs);
     }
   }
@@ -419,13 +461,21 @@ class BridgeKey {
   template <rt::WaitPolicy Wait>
   Status bind_executor(rt::Executor& executor) noexcept {
     if (!ready_) return Status::not_ready;
-    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+    return trailing_ ? bind_assembly<Wait>(cluster_, executor, &trailing_hooks_, jobs_)
+                     : bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
   }
   /// Forget the binding (Cluster::unbind_executor, after the executor's quiesce): process() steps
   /// serially again. Off the audio thread.
   void unbind_executor() noexcept { cluster_.unbind_executor(); }
   /// process() runs through jobs: an executor is bound to the key's cluster with the key's hooks.
-  [[nodiscard]] bool executor_bound() const noexcept { return cluster_.executor_bound_with(&hooks_); }
+  [[nodiscard]] bool executor_bound() const noexcept {
+    return cluster_.executor_bound_with(trailing_ ? static_cast<const void*>(&trailing_hooks_)
+                                                  : static_cast<const void*>(&hooks_));
+  }
+  /// process() through jobs calls its observer's end_sample for a job's samples after the whole job, not
+  /// after each sample (assembly_process.hpp): the outputs trail the cluster (the file comment's "The
+  /// trailing output unit"), which a key of participant bound above 1 has them do. False unbound.
+  [[nodiscard]] bool outputs_deferred() const noexcept { return trailing_ && executor_bound(); }
   /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
   /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
   /// process() calls; real-time safe. It changes no bit, only how many share the work.
@@ -540,6 +590,11 @@ class BridgeKey {
       }
     if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0, ks.max_participants), fs); s != Status::ok)
       return s;
+    // The trailing output unit's captures, with a participant to run it (the file comment).
+    trailing_ = trails(spec);
+    captures_ = Captures{};
+    if (trailing_)
+      if (Status s = captures_.init(arena, board.modes, ne); s != Status::ok) return s;
     ib_ = cluster_.add_bank(&board_.board());
     Cluster<T>& cc = K > 0 ? fast_ : cluster_;
     if (K > 0) {
@@ -586,6 +641,7 @@ class BridgeKey {
     cap.host_ports = 2;
     cap.substep_groups = substepped ? 1 : 0;
     cap.max_participants = bound;
+    cap.trailing_units = bound > 1 ? 1 : 0;  // trails(): the output path behind the cluster
     return cap;
   }
   static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
@@ -598,6 +654,83 @@ class BridgeKey {
     cap.terms = 3 * unison;
     cap.host_ports = 0;
     return cap;
+  }
+
+  // -- The trailing output unit's captures (the file comment) -----------------------------------------------
+
+  /// Whether a key of this spec has its jobs' outputs trail the cluster: with a participant bound above
+  /// 1, some participant may run them behind the driver; at 1 the captures would only add copies.
+  [[nodiscard]] static bool trails(const BridgeKeySpec& spec) noexcept {
+    return spec.key.max_participants > 1;
+  }
+  /// What the driver keeps of a sample for the work behind it: the cluster's side. On sharing granules
+  /// (128 bytes) of its own: the driver writes the next sample's while the unit reads this one's.
+  struct alignas(rt::kSharingGranule) ClusterCapture {
+    double vol = 0.0;      ///< the board's volume velocity [m^3/s] (volume())
+    double v = 0.0;        ///< the proxy's board velocity (proxy())
+    double e0 = 0.0;       ///< with Audit: the cluster's stored energy before the step [J]
+    double e1 = 0.0;       ///< with Audit: and after the catch [J]
+    double caught = 0.0;   ///< with Audit: the energy the catch booked [J]
+    ClusterAudit audit{};  ///< with Audit: the step's audit
+  };
+  /// What the unit makes of a sample, for participant 0 after the job (the balance, the observer): the
+  /// output side. On granules of its own, as ClusterCapture.
+  struct alignas(rt::kSharingGranule) OutputCapture {
+    double p[kMaxBoardMics] = {};  ///< each mic's radiation [Pa]
+    double y[kMics] = {};          ///< each mic's FDN part [Pa]
+    double ch[2] = {};             ///< the two channels in double
+    double fdn0 = 0.0;             ///< with Audit: the FDN's stored energy before its step [J] (0: no FDN)
+    double fdn1 = 0.0;             ///< with Audit: and after it [J]
+    FdnAudit fdn{};                ///< with Audit: its step's audit (zeros without it)
+  };
+  /// The ring: one job's samples (a job never runs more than kControlPeriod), sample s of the job at
+  /// entry s of each array. The driver writes a sample's cluster entry and its two rows before it ends the
+  /// sample, the unit reads them after (the protocol's captured word orders the two), and participant 0
+  /// reads the output entries once the unit is counted. Carved at init, with the trailing unit only.
+  struct Captures {
+    std::span<ClusterCapture> cluster;  ///< [kControlPeriod]
+    std::span<OutputCapture> output;    ///< [kControlPeriod]
+    std::span<double> drives;           ///< [kControlPeriod][drive_stride]: the elements' drives u
+    std::span<T> velocities;            ///< [kControlPeriod][mode_stride]: the board's mode velocities
+    std::size_t drive_stride = 0;
+    std::size_t mode_stride = 0;
+    std::size_t elements = 0;  ///< a drive row's values
+    std::size_t modes = 0;     ///< a velocity row's values
+
+    /// Carve the ring for a board of this many modes and high-band elements: capture_bytes of them.
+    Status init(Arena& arena, int board_modes, int board_elements) noexcept {
+      modes = static_cast<std::size_t>(board_modes);
+      elements = static_cast<std::size_t>(board_elements);
+      mode_stride = row_stride<T>(modes);
+      drive_stride = row_stride<double>(elements);
+      cluster = arena.alloc<ClusterCapture>(kControlPeriod);
+      output = arena.alloc<OutputCapture>(kControlPeriod);
+      drives = arena.alloc<double>(kControlPeriod * drive_stride);
+      velocities = arena.alloc<T>(kControlPeriod * mode_stride);
+      return arena.failed() ? Status::out_of_memory : Status::ok;
+    }
+    /// Sample s's drives, and its mode velocities.
+    [[nodiscard]] std::span<double> drive_row(int s) const noexcept PM_NONBLOCKING {
+      return {drives.data() + static_cast<std::size_t>(s) * drive_stride, elements};
+    }
+    [[nodiscard]] std::span<T> velocity_row(int s) const noexcept PM_NONBLOCKING {
+      return {velocities.data() + static_cast<std::size_t>(s) * mode_stride, modes};
+    }
+  };
+  /// The stride of a ring's rows of n values of type U: whole sharing granules past the row's end wherever
+  /// the arena's 64-byte-aligned block starts in one, so that no two rows share a granule (the driver
+  /// fills one while the unit reads another).
+  template <class U>
+  [[nodiscard]] static constexpr std::size_t row_stride(std::size_t n) noexcept {
+    const std::size_t bytes = n * sizeof(U) + Arena::kAlign;
+    return (bytes + rt::kSharingGranule - 1) / rt::kSharingGranule * (rt::kSharingGranule / sizeof(U));
+  }
+  /// Captures::init's arena bytes.
+  [[nodiscard]] static std::size_t capture_bytes(int modes, int elements) noexcept {
+    return Arena::bytes_for<ClusterCapture>(kControlPeriod) +
+           Arena::bytes_for<OutputCapture>(kControlPeriod) +
+           Arena::bytes_for<double>(kControlPeriod * row_stride<double>(static_cast<std::size_t>(elements))) +
+           Arena::bytes_for<T>(kControlPeriod * row_stride<T>(static_cast<std::size_t>(modes)));
   }
 
   // -- The per-sample work around the cluster's step --------------------------------------------------------
@@ -801,11 +934,84 @@ class BridgeKey {
     if (tel->fdn_energy != nullptr) tel->fdn_energy[k] = c.net ? tail_.energy() : 0.0;
   }
 
+  // The trailing output unit's work (the file comment's table): the driver's capture at a sample's end,
+  // the unit's sample, and participant 0's fold after the job. s is the job's sample, k the call's.
+
+  /// The driver's part of sample k, after its step and catch: what the outputs and the balance read of
+  /// the cluster, into the ring's entry s (the drives where drive_tail takes them, the mode velocities
+  /// where the call wants the radiation; with Audit the energy, the caught energy and the audit), and the
+  /// telemetry's cluster side.
+  template <bool Audit>
+  void capture_sample(const Call& c, int k, int s, [[maybe_unused]] double caught) noexcept PM_NONBLOCKING {
+    ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
+    cap.vol = volume(c);
+    cap.v = proxy(c, cap.vol);
+    if constexpr (Audit) {
+      cap.e1 = cluster_.energy();
+      cap.caught = caught;
+      cap.audit = cluster_.last_audit();
+    }
+    if (c.net || (c.tel != nullptr && c.tel->drive != nullptr)) {
+      const std::span<const double> u = board_.board().element_drive_row();
+      const std::span<double> row = captures_.drive_row(s);
+      for (std::size_t i = 0; i < row.size(); ++i) row[i] = u[i];
+    }
+    if (c.want_radiation) board_.copy_velocities(captures_.velocity_row(s));
+    if (c.tel != nullptr) write_cluster_telemetry(c, k, cap.vol);
+  }
+  /// The trailing unit's sample k: the FDN's drive and step and the mics on the ring's entry s, the
+  /// channels into the call's outputs, the telemetry's output side, and for participant 0 the values the
+  /// observer sees and, with Audit, the FDN's energies and audit. Any participant, the job's samples in
+  /// order; it reads and writes nothing of the cluster.
+  template <bool Audit>
+  void trail_sample(const Call& c, int k, int s) noexcept PM_NONBLOCKING {
+    const ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
+    OutputCapture& o = captures_.output[static_cast<std::size_t>(s)];
+    if constexpr (Audit) o.fdn0 = c.net ? tail_.energy() : 0.0;
+    drive_tail<Audit>(c, captures_.drive_row(s));
+    for (double& x : o.p) x = 0.0;
+    if (c.want_radiation) board_.radiate(std::span<const T>(captures_.velocity_row(s)), o.p);
+    fdn_parts(c, o.y);
+    channels(c, o.p, o.y, cap.v, o.ch);
+    write_channels(c, k, o.ch);
+    if constexpr (Audit) {
+      o.fdn1 = c.net ? tail_.energy() : 0.0;
+      o.fdn = c.net ? tail_.last_audit() : FdnAudit{};
+    }
+    if (c.tel != nullptr) write_output_telemetry(c, k, o.p, o.y);
+  }
+  /// Participant 0's part after the job's samples and their trail: each sample's combined balance (with
+  /// Audit) from both sides' records, by the serial loop's sums (sample_energy's, end_sample's), then the
+  /// observer's end, in sample order. base: the call's index of the job's first sample.
+  template <bool Audit>
+  void close_job(const Call& c, int base, int samples, const SampleObserverRef& obs) noexcept PM_NONBLOCKING {
+    for (int s = 0; s < samples; ++s) {
+      const ClusterCapture& cap = captures_.cluster[static_cast<std::size_t>(s)];
+      const OutputCapture& o = captures_.output[static_cast<std::size_t>(s)];
+      if constexpr (Audit)
+        balance(c, base + s, cap.e0 + o.fdn0, cap.e1 + o.fdn1, cap.caught, cap.audit, o.fdn);
+      if (observing(&obs)) {
+        const double seen[kObserved] = {o.ch[0], o.ch[1], o.p[0], o.p[1], o.y[0], o.y[1], cap.vol};
+        obs.end_sample(base + s, Audit, std::span<const double>(seen, kObserved));
+      }
+    }
+  }
+
+  /// The first samples of a process() call of n samples as jobs with these hooks (run_jobs): the call's plan
+  /// and observer handed to them first. The samples that ran.
+  template <bool Audit, class Hooks, class Observer>
+  int run_through(Hooks& hooks, const Call& call, Observer* obs, int n) noexcept PM_NONBLOCKING {
+    hooks.call = call;
+    hooks.obs = SampleObserverRef::of(obs);
+    return run_jobs<Audit>(cluster_, hooks, n, jobs_);
+  }
+
   /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
-  /// on participant 0 around each sample): the serial loop's per-sample work, around the job's sample
-  /// instead of step(). process() sets the call's plan (begin_call: its buffers, telemetry and what it
-  /// computes), its observer and (run_jobs) the job's first sample's index in the call; the energy
-  /// before the step and the caught energy pass from one hook to the next as the loop's locals do.
+  /// on participant 0 around each sample) at a participant bound of 1: the serial loop's per-sample
+  /// work, around the job's sample instead of step(). process() sets the call's plan (begin_call: its
+  /// buffers, telemetry and what it computes), its observer and (run_jobs) the job's first sample's index
+  /// in the call; the energy before the step and the caught energy pass from one hook to the next as the
+  /// loop's locals do.
   struct JobHooks {
     BridgeKey* key = nullptr;  ///< the key (set where the key is made)
     Call call{};               ///< the process() call's plan (begin_call)
@@ -826,10 +1032,54 @@ class BridgeKey {
       key->template drive_tail<Audit>(call, key->board_.board().element_drive_row());
       caught = key->catch_hammers();
     }
-    /// Then the mics, the outputs, the balance, the telemetry and the observer's end (end_sample).
+    /// Then the observer's stepped, the mics, the outputs, the balance, the telemetry and the observer's
+    /// end (end_sample).
     template <bool Audit>
     void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      obs.stepped(base + sample, Audit);
       key->template end_sample<Audit>(call, base + sample, e0, caught, &obs);
+    }
+  };
+  /// The key's hooks at a participant bound above 1, its outputs trailing the cluster (the file comment's
+  /// "The trailing output unit"; job_plan.hpp's TrailingJobHooks): the first three on participant 0
+  /// around each sample, trail on whichever participant claimed the unit, after_job on participant 0.
+  /// process() and run_jobs set the call's plan, its observer and the job's first sample as JobHooks';
+  /// the unit reads them alone (set before the job, not written while it runs).
+  struct TrailingHooks {
+    BridgeKey* key = nullptr;  ///< the key (set where the key is made)
+    Call call{};               ///< the process() call's plan (begin_call)
+    int base = 0;              ///< the call's index of the running job's first sample
+    SampleObserverRef obs{};   ///< the call's observer, or none
+    double caught = 0.0;       ///< the energy the sample's catch booked (the driver's)
+
+    /// Before the sample (before its host update and clock): the cluster's energy (with Audit), captured;
+    /// the observer's begin.
+    template <bool Audit>
+    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      if constexpr (Audit)
+        key->captures_.cluster[static_cast<std::size_t>(sample)].e0 = key->cluster_.energy();
+      observe_begin(&obs, base + sample, Audit);
+    }
+    /// After the sample's commit and tick: the catch (the FDN's step is the unit's).
+    template <bool Audit>
+    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+      caught = key->catch_hammers();
+    }
+    /// Then the observer's stepped and the capture, which ends the sample for the unit.
+    template <bool Audit>
+    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      obs.stepped(base + sample, Audit);
+      key->template capture_sample<Audit>(call, base + sample, sample, caught);
+    }
+    /// The trailing unit's sample: the FDN, the mics, the outputs.
+    template <bool Audit>
+    void trail(int sample) noexcept PM_NONBLOCKING {
+      key->template trail_sample<Audit>(call, base + sample, sample);
+    }
+    /// After the job's samples: their balances and the observer's ends, in sample order.
+    template <bool Audit>
+    void after_job(int samples) noexcept PM_NONBLOCKING {
+      key->template close_job<Audit>(call, base, samples, obs);
     }
   };
 
@@ -868,6 +1118,9 @@ class BridgeKey {
   // The job path, last: the serial path's members stay where they were.
   JobHooks hooks_{this};  ///< the key's hooks in its cluster's jobs (bind_executor binds them)
   AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
+  TrailingHooks trailing_hooks_{this};  ///< the hooks bound instead where the outputs trail (trailing_)
+  Captures captures_;                   ///< the trailing unit's ring (empty without it)
+  bool trailing_ = false;               ///< trails(spec_): the key's jobs run the outputs behind the cluster
 };
 
 }  // namespace pm

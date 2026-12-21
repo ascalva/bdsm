@@ -172,6 +172,7 @@ struct JobCoverage {
   std::int64_t lates = 0;              ///< late entries (elastic)
   std::int64_t skips = 0;              ///< jobs a worker sat out (elastic)
   std::int64_t parks = 0;              ///< parks inside jobs (hooked ParkWait)
+  std::int64_t deferred_jobs = 0;      ///< jobs whose outputs trailed the cluster (a trailing output unit)
   int threaded_runs = 0;               ///< runs on the pool with P >= 2
   int threaded_runs_with_workers = 0;  ///< of them, runs where a worker entered a job
 
@@ -190,6 +191,7 @@ struct JobCoverage {
     lates += o.lates;
     skips += o.skips;
     parks += o.parks;
+    deferred_jobs += o.deferred_jobs;
     threaded_runs += o.threaded_runs;
     threaded_runs_with_workers += o.threaded_runs_with_workers;
   }
@@ -245,6 +247,8 @@ struct AssemblyJobObserver {
   PM_POOLS_ESCAPE_BEGIN
   /// Sample k's begin (before its step, its host update included), T3's energies if audited.
   void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING { obs->begin_sample(first + k, audited); }
+  /// Sample k has stepped, its outputs to come (after the job, where they trail the cluster).
+  void stepped(int k, bool audited) noexcept PM_NONBLOCKING { obs->stepped(first + k, audited); }
   /// Sample k's end: shown where Parts reads it (its doubles y too), then every record.
   void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
     scene->show(k, audited, y);
@@ -352,6 +356,10 @@ class JobStepper final : public Stepper<T> {
   [[nodiscard]] int participants() const noexcept override { return p_; }
   [[nodiscard]] const Scene<T>& scene() const noexcept override { return *scene_; }
   [[nodiscard]] const char* error() const noexcept override { return error_; }
+  /// A BridgeKey's outputs trail its cluster (bound above 1); the other scenes' follow each sample.
+  [[nodiscard]] bool defers_outputs() const noexcept override {
+    return assembly_.bridge_key != nullptr && assembly_.bridge_key->outputs_deferred();
+  }
   [[nodiscard]] std::int64_t position() const noexcept override { return k_; }
   /// The longest job from here: kMaxJob samples at most, none past the scene's end or any top-level
   /// cluster's next control tick (a job never crosses one, rule R10); 0 once the candidate has failed.
@@ -409,6 +417,7 @@ class JobStepper final : public Stepper<T> {
     ++cov_.jobs;
     cov_.samples += n;
     cov_.audited_jobs += audit ? 1 : 0;
+    cov_.deferred_jobs += defers_outputs() ? 1 : 0;
     cov_.caps |= 1U << static_cast<unsigned>(cap - 1);
     k_ += n;
     return true;

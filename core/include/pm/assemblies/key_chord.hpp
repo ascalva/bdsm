@@ -205,9 +205,9 @@ class KeyChord {
   /// Per sample: the energy before the step (with Audit: sample_energy), the cluster's step, every
   /// key's catch in key order (catch_hammers), then the output and the balance (end_sample). obs
   /// (nullable; the default NoSampleObserver sees nothing, at no cost) sees each sample
-  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after
-  /// its balance, y the output in double before its cast (one value; computed for an observer even
-  /// where out is null). Audio thread; real-time safe.
+  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an
+  /// observer that has it), end_sample(k, Audit, y) after its balance, y the output in double before its
+  /// cast (one value; computed for an observer even where out is null). Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the chord (bind_executor), the samples run as the
   /// cluster's jobs (run_jobs: each to the next control tick at most), the same per-sample work in
@@ -226,6 +226,7 @@ class KeyChord {
       observe_begin(obs, s, Audit);
       cluster_.template step<Audit>();
       const double caught = catch_hammers();
+      observe_stepped(obs, s, Audit);
       end_sample<Audit>(out, s, e0, caught, obs);
     }
   }
@@ -478,9 +479,10 @@ class KeyChord {
     void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
       caught = chord->catch_hammers();
     }
-    /// Then the output, the balance and the observer's end (end_sample).
+    /// Then the observer's stepped, the output, the balance and the observer's end (end_sample).
     template <bool Audit>
     void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      obs.stepped(base + sample, Audit);
       chord->template end_sample<Audit>(out, base + sample, e0, caught, &obs);
     }
   };

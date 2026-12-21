@@ -418,9 +418,10 @@ class StringKey {
   /// Per sample: the energy before the step (with Audit: sample_energy), the cluster's step, the
   /// catch (catch_hammers), then the output, the balance and the telemetry (end_sample). obs
   /// (nullable; the default NoSampleObserver sees nothing, at no cost) sees each sample
-  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after its
-  /// telemetry, y the output in double before its cast (one value; computed for an observer even
-  /// where out is null). A key that is not ready() calls no observer. Audio thread; real-time safe.
+  /// (assembly_process.hpp): begin_sample(k, Audit) before its step, stepped(k, Audit) after its catch (an
+  /// observer that has it), end_sample(k, Audit, y) after its telemetry, y the output in double before
+  /// its cast (one value; computed for an observer even where out is null). A key that is not ready()
+  /// calls no observer. Audio thread; real-time safe.
   ///
   /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
   /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
@@ -446,6 +447,7 @@ class StringKey {
       observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
       const double caught = catch_hammers();
+      observe_stepped(obs, k, Audit);
       end_sample<Audit>(out, k, tel, e0, caught, obs);
     }
   }
@@ -689,9 +691,11 @@ class StringKey {
     void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
       caught = key->catch_hammers();
     }
-    /// Then the output, the balance, the telemetry and the observer's end (end_sample).
+    /// Then the observer's stepped, the output, the balance, the telemetry and the observer's end
+    /// (end_sample).
     template <bool Audit>
     void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      obs.stepped(base + sample, Audit);
       key->template end_sample<Audit>(out, base + sample, tel, e0, caught, &obs);
     }
   };

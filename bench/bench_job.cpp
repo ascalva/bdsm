@@ -30,6 +30,10 @@
 //     struck every 0.5 s;
 //   BM_JobBridgeKey/m: BM_BridgeKey/0's wired key (MIDI 60 on the stand-in: 32 high-band elements, the
 //     FDN tail, both mics), blocks of 48, struck every 0.5 s;
+//   BM_JobBridgeKeyTrailing/m: the same key at a participant bound of 2, its FDN, mics and outputs in the
+//     jobs' trailing output unit (bridge_key.hpp; ADR-0003 4.9): at one participant they run after the
+//     driver, from the ring the driver captures into, so m = 1 and 2 against BM_JobBridgeKey's show what
+//     the captures cost (the gain needs a second participant: the P3 plan's P4 measures it);
 //   BM_JobChord/m: BM_TopChordFF/10/1's chord (the top ten keys, sub-stepped at the selection table's
 //     K), blocks of 128, all ten struck ff every 24 blocks.
 
@@ -192,10 +196,12 @@ void BM_JobStringKey(benchmark::State& state) {
 }
 BENCHMARK(BM_JobStringKey)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 
-void BM_JobBridgeKey(benchmark::State& state) {
+/// BM_JobBridgeKey's and BM_JobBridgeKeyTrailing's body: the wired key at participant bound `bound`.
+void bridge_key_blocks(benchmark::State& state, int bound) {
   pm::DenormalGuard guard;
   pm::rt::SerialExecutor ex;  // before the key, which quiesces it at its end
-  const pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
+  spec.key.max_participants = bound;
   pm::HeapArena arena(pm::BridgeKey<S>::required_bytes(spec));
   auto key = std::make_unique<pm::BridgeKey<S>>();
   if (key->init(arena, spec) != pm::Status::ok) {
@@ -214,7 +220,10 @@ void BM_JobBridgeKey(benchmark::State& state) {
   }
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * 48);
 }
+void BM_JobBridgeKey(benchmark::State& state) { bridge_key_blocks(state, 1); }
 BENCHMARK(BM_JobBridgeKey)->Arg(0)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
+void BM_JobBridgeKeyTrailing(benchmark::State& state) { bridge_key_blocks(state, 2); }
+BENCHMARK(BM_JobBridgeKeyTrailing)->Arg(1)->Arg(2)->Unit(benchmark::kMicrosecond);
 
 void BM_JobChord(benchmark::State& state) {
   pm::DenormalGuard guard;

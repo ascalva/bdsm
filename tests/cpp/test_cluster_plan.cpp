@@ -105,9 +105,9 @@ void check_exact(const typename pm::Cluster<T>::Capacity& c) {
 
 // Claim: Cluster::required_bytes is exact with the job path's memory (the plan's records, the job
 // plan's block, the participants' scratch, the input log), for participant bounds 0 .. 64, logs of
-// the default size and of 0 .. 1000 entries, range room and scratch of 0 to 300 doubles (a granule's
-// 16 and one past it). Method: init on an arena of exactly that size uses all of it; one 64-byte unit
-// less is out_of_memory. Exact bytes, no tolerance.
+// the default size and of 0 .. 1000 entries, range room, a trailing output unit and scratch of 0 to 300
+// doubles (a granule's 16 and one past it). Method: init on an arena of exactly that size uses all of it; one
+// 64-byte unit less is out_of_memory. Exact bytes, no tolerance.
 TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for every participant bound",
                    "[cluster][plan][arena]", float, double) {
   using Cl = pm::Cluster<TestType>;
@@ -123,6 +123,8 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
         c.mode_ranges = 5;
         c.port_ranges = 3;
         check_exact<TestType>(c);
+        c.trailing_units = 1;
+        check_exact<TestType>(c);
       }
     }
   }
@@ -135,6 +137,7 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
   none_big.participant_scratch = 4096;
   none_big.mode_ranges = 64;
   none_big.port_ranges = 64;
+  none_big.trailing_units = 1;
   CHECK(Cl::required_bytes(none_big) == Cl::required_bytes(none));
   std::size_t last = Cl::required_bytes(none);
   for (int bound = 1; bound <= pm::rt::JobPlan::kMaxParticipants; ++bound) {
@@ -149,7 +152,8 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
 // Claim: the job-path fields are checked by capacity_fits (and so by init, invalid_argument, before
 // the arena is touched): the participant bound in 0 .. 64 (the protocol's sanity limit,
 // rt::JobPlan::kMaxParticipants; no compile-time cap below it), the log at -1 (its default) or more,
-// the range room and the scratch non-negative, and, with a bound, each table's units at most
+// the range room and the scratch non-negative, the trailing output units 0 or 1, and, with a bound,
+// each table's units at most
 // rt::JobPlan::kMaxEntries, the most a table of the protocol takes: the free table's (a unit per host
 // row and per string, plus the mode-range room) and the ports table's (the port-range room). Method:
 // one field out of range at a time; init on a large arena.
@@ -178,10 +182,20 @@ TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant boun
     c.input_log = -2;
     refused(c);
   }
-  for (int field = 0; field < 3; ++field) {
+  for (int field = 0; field < 4; ++field) {
     INFO("field " << field);
     typename Cl::Capacity c = good;
-    (field == 0 ? c.mode_ranges : field == 1 ? c.port_ranges : c.participant_scratch) = -1;
+    (field == 0   ? c.mode_ranges
+     : field == 1 ? c.port_ranges
+     : field == 2 ? c.participant_scratch
+                  : c.trailing_units) = -1;
+    refused(c);
+  }
+  {
+    typename Cl::Capacity c = good;  // at most one trailing output unit
+    c.trailing_units = 1;
+    CHECK(Cl::capacity_fits(c));
+    c.trailing_units = 2;
     refused(c);
   }
   // Each table's units at most kMaxEntries with a bound: the free table's host rows + strings + mode
@@ -424,6 +438,7 @@ using pm::rt::SerialSync;
 using pm::rt::SpinWait;
 using pmtest::job::LoneExecutor;
 using pmtest::plan::HookLog;
+using pmtest::plan::TrailLog;
 
 /// One job of n samples on executor ex (one block), cap participants, Audit audit.
 template <class T>
@@ -522,9 +537,11 @@ TEMPLATE_TEST_CASE("a job gives the serial step's bits at every participant coun
 // Claim: bind_executor refuses as Cluster documents, each refusal changing nothing (an earlier
 // binding kept, its jobs still the serial step's): not_ready on an uninitialized cluster;
 // invalid_argument for an executor above the participant bound (every one at a bound of 0), a hooks
-// type given null hooks, SerialSync on an executor of more than one participant, a sub-stepped
-// group's fast cluster (whose run_job refuses too). Binding again, to another executor, is allowed.
-// Method: the refusals in turn on PlanScene clusters and a KeyChord's fast cluster.
+// type given null hooks, hooks with a trailing output unit on a cluster whose plan has none
+// (Capacity::trailing_units 0), SerialSync on an executor of more than one participant, a sub-stepped
+// group's fast cluster (whose run_job refuses too). Binding again, to another executor, is allowed, and
+// so are hooks without a trail on a cluster whose plan has the unit (it runs empty). Method: the refusals
+// in turn on PlanScene clusters and a KeyChord's fast cluster.
 TEMPLATE_TEST_CASE("bind_executor refuses as documented, changing nothing", "[cluster][bind]", float,
                    double) {
   LoneExecutor four(4);
@@ -556,6 +573,9 @@ TEMPLATE_TEST_CASE("bind_executor refuses as documented, changing nothing", "[cl
   HookLog* none_given = nullptr;
   CHECK(c.template bind_executor<SpinWait>(two, none_given) == pm::Status::invalid_argument);
   CHECK(c.template bind_executor<SpinWait>(four) == pm::Status::invalid_argument);
+  TrailLog trail;  // hooks with a trailing unit: this plan has none
+  CHECK(c.job_plan().trailing_units() == 0);
+  CHECK(c.template bind_executor<SpinWait>(two, &trail) == pm::Status::invalid_argument);
   CHECK(c.executor_bound());
   lockstep(a, b, two, 2, 200, 77U, nullptr);                                // the binding kept
   REQUIRE(c.template bind_executor<SerialSync>(serial) == pm::Status::ok);  // bound again, elsewhere
@@ -565,6 +585,27 @@ TEMPLATE_TEST_CASE("bind_executor refuses as documented, changing nothing", "[cl
   REQUIRE(serial.begin_block(9, 1) == pm::Status::ok);
   CHECK(c.template run_job<false>(1, 1) == pm::Status::not_ready);
   serial.end_block();
+  {
+    PlanScene<TestType> d, e;  // the unit in the plan: hooks without a trail, then with one, then none
+    d.build(2);
+    e.set_trailing(true);
+    e.build(2);
+    CHECK(e.cl().job_plan().trailing_units() == 1);
+    HookLog log;
+    REQUIRE(e.cl().template bind_executor<SpinWait>(two, &log) == pm::Status::ok);
+    lockstep(d, e, two, 2, 200, 79U, &log);
+    const auto t0 = static_cast<int>(e.cl().sample_time());
+    REQUIRE(e.cl().template bind_executor<SpinWait>(two, &trail) == pm::Status::ok);
+    lockstep(d, e, two, 2, 400, 80U, nullptr);
+    const int trails = trail.trails;
+    CHECK(trails == static_cast<int>(e.cl().sample_time()) - t0);
+    CHECK(trail.ends == trails);
+    CHECK(trail.misplaced == 0);
+    CHECK(trail.jobs > 1);
+    REQUIRE(e.cl().template bind_executor<SerialSync>(serial) == pm::Status::ok);
+    lockstep(d, e, serial, 1, 600, 81U, nullptr);
+    CHECK(trail.trails == trails);  // the hooks bound before are forgotten
+  }
   // A sub-stepped group's fast cluster: its host steps it.
   pm::KeyChordSpec cs;
   cs.keys = 1;

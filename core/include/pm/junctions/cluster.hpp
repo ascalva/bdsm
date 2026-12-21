@@ -303,7 +303,9 @@
 // and every reduction across rows or groups stay serial on participant 0, between the phases of units
 // (the rows' free terms, applies and boundary advance; a split board's ranges; the sub-stepped groups'
 // begin, runs and commit), and the bound hooks run where an assembly's process() runs its per-sample
-// work around step() (cluster_job.hpp's table). The known efforts of a job's later samples are
+// work around step() (cluster_job.hpp's table). Work that only reads a finished sample, an assembly's
+// outputs, can trail the driver on another participant (Capacity::trailing_units, ADR-0003 4.9;
+// job_plan.hpp's "The trailing output unit"). The known efforts of a job's later samples are
 // staged with their sample (stage_bank_effort and the rest), and the job adds them at that sample through the
 // per-step calls. A job gives the bits of as many step() calls. A bound cluster's prepare(), init() and
 // destructor, and its assembly's init() and destructor, quiesce the executor first, so that no worker is
@@ -637,6 +639,10 @@ class Cluster {
     /// table. 0 (the default): no bank can be split; each host bank's free pass is one unit.
     int mode_ranges = 0;
     int port_ranges = 0;  ///< as mode_ranges, for port ranges
+    /// Trailing output units in the job's plan, 0 (the default) or 1 (ADR-0003 4.9; job_plan.hpp's "The
+    /// trailing output unit"): with one, the job runs the bound hooks' trail behind the driver
+    /// (TrailingJobHooks); an assembly whose hooks have one asks for it here.
+    int trailing_units = 0;
     /// Doubles of scratch per participant, each participant's on 128-byte granules of its own (one
     /// granule by default).
     int participant_scratch = 16;
@@ -712,8 +718,7 @@ class Cluster {
     //    carved again), then the job's plan and binding forgotten without reading the previous arena,
     //    which the caller may have freed or reset (cluster_job.hpp's "Who quiesces").
     job_.reset();
-    job_drive_ = job_drive_audited_ = nullptr;
-    job_hooks_ = nullptr;
+    forget_hooks();
     // 1. Give back the groups this cluster holds, through the groups' own list (release_groups), then
     //    start from the uninitialized state, so that every failure below leaves the cluster in it.
     release_groups();
@@ -1598,8 +1603,10 @@ class Cluster {
   ///
   /// Refused, changing nothing: invalid_argument on a sub-stepped group's fast cluster (its host steps
   /// it), for an executor whose max_participants() exceeds Capacity::max_participants (every executor
-  /// when it is 0), for a hooks type given no hooks (null), for a topology that uses one part twice
-  /// (the overview's "The job path"), and for SerialSync on an executor of more than one participant;
+  /// when it is 0), for a hooks type given no hooks (null), for hooks with a trailing output unit
+  /// (TrailingJobHooks) on a cluster without one (Capacity::trailing_units 0: their outputs would never
+  /// be made), for a topology that uses one part twice (the overview's "The job path"), and for
+  /// SerialSync on an executor of more than one participant;
   /// not_ready if the cluster is not initialized(), or (debug builds) if a worker of the executor
   /// bound before is still inside a job function after its quiesce(). Binding again (the same
   /// executor or another) is allowed. init() unbinds: bind again after it. The executor and the hooks
@@ -2008,7 +2015,8 @@ class Cluster {
     // per-table limit (rt::JobPlan::validate refuses more), which also bounds the job plan's bytes well
     // inside std::size_t.
     if (c.max_participants < 0 || c.max_participants > rt::JobPlan::kMaxParticipants || c.input_log < -1 ||
-        c.mode_ranges < 0 || c.port_ranges < 0 || c.participant_scratch < 0 ||
+        c.mode_ranges < 0 || c.port_ranges < 0 || c.trailing_units < 0 || c.trailing_units > 1 ||
+        c.participant_scratch < 0 ||
         (c.max_participants > 0 && ClusterPlan::max_table_units(plan_sizes(c)) > rt::JobPlan::kMaxEntries)) {
       s.ok = false;
       return s;
@@ -2095,6 +2103,7 @@ class Cluster {
     z.units = static_cast<std::size_t>(c.host_ports) + S;
     z.mode_ranges = static_cast<std::size_t>(c.mode_ranges);
     z.port_ranges = static_cast<std::size_t>(c.port_ranges);
+    z.trailing = static_cast<std::size_t>(c.trailing_units);
     z.groups = G;
     z.scratch = static_cast<std::size_t>(c.participant_scratch);
     z.log = c.input_log >= 0
@@ -4789,6 +4798,13 @@ class Cluster {
   JobDriveFn job_drive_ = nullptr;  ///< the driver of a job without audits (Audit false), set by binding
   JobDriveFn job_drive_audited_ = nullptr;  ///< the driver of an audited job (Audit true), set by binding
   void* job_hooks_ = nullptr;               ///< the bound hooks (bind_executor), or null
+  /// The bound hooks' trailing output unit (TrailingJobHooks), as the driver above: a member per Audit.
+  /// job_trail_ runs a sample's trail, job_after_ the job's after_job; null when the hooks have none.
+  using JobTrailFn = void (*)(void* hooks, int n) noexcept PM_NONBLOCKING;
+  JobTrailFn job_trail_ = nullptr;          ///< trail<false>, set by binding
+  JobTrailFn job_trail_audited_ = nullptr;  ///< trail<true>
+  JobTrailFn job_after_ = nullptr;          ///< after_job<false>
+  JobTrailFn job_after_audited_ = nullptr;  ///< after_job<true>
   bool job_audit_ = false;                  ///< the running job's Audit, read by its driver
   /// run_job is inside the executor's run: a nested run_job or staging call (from a hook) is refused.
   bool job_running_ = false;
@@ -4970,8 +4986,20 @@ class Cluster {
   /// The protocol's plan carved again in the plan's block from the plan's spec, and every phase's
   /// preferred owners for every cap (LPT).
   Status job_init() noexcept;
+  /// The binding's members cleared: no driver, no hooks, no trailing unit's functions.
+  void forget_hooks() noexcept;
   /// The protocol's driver step (rt::DriverStepFn) for this cluster: the bound driver of the job's Audit.
   static int job_step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
+  /// The trailing output unit (rt::TrailFn): the bound hooks' trail of the job's Audit for its sample
+  /// `sample`; nothing when they have none.
+  static void job_trail(void* ctx, int sample, int participant) noexcept PM_NONBLOCKING;
+  /// The unit's end on participant 0 (rt::SubBlockFn, its mix): the hooks' after_job of the job's Audit.
+  static void job_mix(void* ctx, int samples, int participant) noexcept PM_NONBLOCKING;
+  /// JobTrailFn for hooks of type Hooks: hooks->trail<Audit>(sample), and hooks->after_job<Audit>(samples).
+  template <class Hooks, bool Audit>
+  static void hooks_trail(void* hooks, int sample) noexcept PM_NONBLOCKING;
+  template <class Hooks, bool Audit>
+  static void hooks_after(void* hooks, int samples) noexcept PM_NONBLOCKING;
   /// The driver of a job with hooks Hooks and audit Audit: sample `sample`'s stage `stage`.
   template <class Hooks, bool Audit>
   static int job_drive(Cluster& c, int sample, int stage, int participant) noexcept PM_NONBLOCKING;
