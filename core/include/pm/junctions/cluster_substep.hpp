@@ -68,7 +68,9 @@
 //
 // Phases 3, 7 and 9 have a body per group (substep_begin_group, substep_judge and substep_run,
 // substep_commit_group), which reads the host and writes the group alone: what crosses the groups, the
-// host's rows, solves and counts, and the audit's sums, stays with the phase, in group order.
+// host's rows, solves and counts, and the audit's sums, stays with the phase, in group order. So a job
+// (cluster_job.hpp) runs the groups' begins, runs and commits as units, on any participants, and keeps
+// the rest on its driver.
 //
 // The "can close within the step" predicate (substep_can_close; ADR-0002 6.6 left its form to the
 // implementation). The idle map is exact only while every contact's force is zero in every
@@ -1415,7 +1417,8 @@ void Cluster<T>::substep_begin() noexcept PM_NONBLOCKING {
 
 /// Phase 3 for group g alone (substep_begin says what it does). It reads this cluster's effort rows of
 /// the group's strings, which nothing writes in this phase, and writes only the group's own state: its
-/// fast cluster's, its strings' tables and host-rate records (R0^(K)). So the groups' order is free.
+/// fast cluster's, its strings' tables and host-rate records (R0^(K)). So the groups' order is free, and a
+/// job runs each group's on any participant (cluster_job.hpp's G0).
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING {
@@ -1487,7 +1490,7 @@ void Cluster<T>::substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING
 /// not, the group runs again, unless no rerun can follow: at the P_max-th solve or later (last_solve), or
 /// after P_max runs of its own. A decision reads and writes its own group alone, and counts the
 /// judgment's law evaluations in this cluster: so a pass's decisions may all come before its runs, for
-/// the same decisions and counts. Per sample.
+/// the same decisions and counts, as a job makes them (cluster_job.hpp's job_judge). Per sample.
 template <class T>
 bool Cluster<T>::substep_judge(SubstepGroup<T>& g, const double* v, bool last_solve) noexcept PM_NONBLOCKING {
   // An idle group: the predicate at this solve's flow; closable, it starts here.
@@ -1833,8 +1836,8 @@ void Cluster<T>::substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING
 /// Phase 9 for group g alone (substep_commit says what it does), its audit terms and whether it failed
 /// into `books` (freshly made: zeros). It reads this cluster's boundaries of the group's strings, which
 /// nothing writes in this phase, and writes only the group's own state and its fast cluster's. So the
-/// groups' order is free; what crosses groups, the audit's sums and the step's one failure, is the
-/// caller's, in group order.
+/// groups' order is free, and a job runs each group's on any participant (cluster_job.hpp's G6); what
+/// crosses groups, the audit's sums and the step's one failure, is the caller's, in group order.
 template <class T>
 template <bool Audit>
 void Cluster<T>::substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING {
