@@ -25,7 +25,10 @@
 //     twice, a host update that fails inside a job (the cluster unprepared from that sample on): each
 //     refused as documented, changing nothing, or giving the serial twin's bits, the hooks included.
 //
-// The threaded cases are in the tsan label (RUN_SERIAL); a hang ends in the watchdog's report.
+// The threaded cases are in the tsan label (RUN_SERIAL); a hang ends in the watchdog's report. The two
+// real-time cases run more blocks until every worker has entered a job, a count thread timing decides,
+// so their kernel work does too: they carry [timing-dependent], which Leg B (scripts/level0/digests.py)
+// reads to compare their exit status alone.
 
 #include <algorithm>
 #include <array>
@@ -421,11 +424,12 @@ void probe_check(const char* scene) {
 // participant) and the wired key (a BridgeKey through its jobs: its hooks' catch, FDN and mics on
 // participant 0), at P = 2 and min(4, the cores), and its bits are its serial twin's. Method: the
 // probe, as test_pool.cpp's real-time check (48 blocks of 3 jobs, more until every worker entered a
-// job), double.
+// job: [timing-dependent]; Leg B saw 21,012,224 and 16,934,400 kernel passes in two runs, round 1 of
+// P3.3), double.
 TEST_CASE(
     "t21 real time: the probe from block one on the typical cut and the wired key, P = 2 and min(4, "
     "the cores)",
-    "[t21][rt][probe][tsan]") {
+    "[t21][rt][probe][tsan][timing-dependent]") {
   probe_check<double>("typical");
   probe_check<double>("wired_key");
 }
@@ -550,11 +554,11 @@ void rtsan_check(const char* scene) {
 // test; the pool's canary shows the workers' jobs are checked) at P = 1, 2 and 4 under SpinWait, on the
 // typical cut and the wired key, and its bits are the serial twin's. Method: test_pool.cpp's
 // RealtimeSanitizer check with the scenes' jobs (PM_P3_JOBS blocks, 120 by default and 24 under
-// AddressSanitizer, of 1-4 jobs).
+// AddressSanitizer, of 1-4 jobs; more until every worker entered a job: [timing-dependent]).
 TEST_CASE(
     "t21 real time: RealtimeSanitizer, the typical cut and the wired key from a nonblocking block "
     "function, P = 1, 2 and 4",
-    "[t21][rt][rtsan][tsan]") {
+    "[t21][rt][rtsan][tsan][timing-dependent]") {
   rtsan_check<double>("typical");
   rtsan_check<double>("wired_key");
 }
