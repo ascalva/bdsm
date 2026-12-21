@@ -31,7 +31,11 @@
 #      digests.py render records the SHA-256 of each output and telemetry array;
 #   4. every pair compared (digests.py compare); the base is run twice for the test digests and the
 #      scene digests, so a test or scene whose digest is not deterministic shows as such rather
-#      than as a difference, and fails the run.
+#      than as a difference, and fails the run. A test whose work depends on thread timing (ctest's
+#      timing-dependent label, from its Catch2 tag) is compared by its exit status alone, in both
+#      comparisons: its digest is not the build's but the run's. The base's two runs take the
+#      marks from the working tree's records (--timing-from), so that a base from before the label
+#      compares so too. A test ctest expects to fail (WILL_FAIL) is compared as failed or passed.
 # Exits non-zero if any digest differs (the base's two runs included), any test fails in one tree
 # and not in the other, a test the working tree adds fails, a scene run fails, or a test or scene of
 # the base is missing from the working tree (the tests the working tree adds are listed: digests.py
@@ -116,7 +120,8 @@ if [ "${LEVEL0_TESTS:-1}" = 1 ]; then
     python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" ||
       { echo "digests.py ctest failed: $WORK/build-base-$c"; exit 1; }
     echo "=== tests, $c: base against itself (determinism)"
-    python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" || status=1
+    python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" \
+      --timing-from "$WORK/out/ctest-work-$c.json" || status=1
     echo "=== tests, $c: base against the working tree"
     python3 "$SCRIPTS/digests.py" compare --allow-added ${CMP[@]+"${CMP[@]}"} "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
   done
