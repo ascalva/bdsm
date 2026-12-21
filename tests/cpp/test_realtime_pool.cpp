@@ -29,7 +29,8 @@
 //   its site (a wait held by another thread; a unit held on a worker through the pool);
 // - the workers' class: real-time workers start pending and the pool admits none; the caller's class,
 //   given through each worker's port (macOS) or handle (Linux), makes them ready; a worker whose call
-//   fails stays out, counted; a class that cannot be matched at all stops the workers;
+//   fails stays out, counted; a class that cannot be matched at all leaves every worker out; and all of
+//   it may change while the caller's blocks run;
 // - the block's records and the rules that read them: the counter's stamps (start, joins, end) and
 //   participant 0's waits; the stall detector fires on a held unit at a sample-scope site and at the
 //   job-scope site, not on a slow but progressing unit; the adaptive cap falls for absent and late
@@ -42,8 +43,8 @@
 // Workers of the real-time class need a system that grants it: macOS does to any thread; Linux needs a
 // real-time limit (CI's runners refuse it without `sudo prlimit`, the P6 plan's question 8(b)). Where
 // the class is refused, cases that need real-time workers run the pool with interactive ones (the test
-// mode realtime-normal, question 8(a)) and say so; the Linux FIFO cases run in CI's step that raises the
-// limit ("[fifo]").
+// mode realtime-normal, question 8(a)) and say so; the Linux FIFO case and the class cases run again in
+// CI's step that raises the limit ("[fifo],[class]").
 //
 // The mutants this file catches, each tagged with its name (scripts/mutants): W8, begin_block's wake
 // outside RealtimeOff, which RealtimeSanitizer reports on Linux ("[W8]", run under the rtsan build by
@@ -330,12 +331,12 @@ struct alignas(pm::rt::kSharingGranule) PaddedClock {
 // ===========================================================================================================
 
 // Claim: the counter is usable on the machines P6 runs on (Apple silicon's CNTVCT_EL0, x86-64 Linux's
-// invariant TSC: PR #20's facts), it only grows, and its rate agrees with steady_clock to 0.5% over
-// 200 ms. Method: the counter's ticks over 200 ms of steady_clock, against counter_info()'s rate; 1,000
-// successive reads never decrease. Where no counter is usable the case says so (the fallback has its own
-// case).
-TEST_CASE("timed spin: the counter's rate against steady_clock; it never decreases",
-          "[timed_spin][counter]") {
+// invariant TSC: PR #20's facts), it only grows, and its rate agrees with the clock to 0.5% over 200 ms, as
+// does the rate the x86-64 calibration measures over 10 ms. Method: the counter and CLOCK_MONOTONIC read
+// as pairs (read_clock_pair: a thread that loses its core between two reads does not shift them) 200 ms
+// apart, and measured_hz(), against counter_info()'s rate; 1,000 successive reads never decrease. Where no
+// counter is usable the case says so (the fallback has its own case).
+TEST_CASE("timed spin: the counter's rate against the clock; it never decreases", "[timed_spin][counter]") {
   const pm::pools::CounterInfo info = pm::pools::counter_info();
   if (info.source == pm::pools::CounterSource::none)
     SKIP("no usable counter here: the spin-count fallback runs");
@@ -347,14 +348,15 @@ TEST_CASE("timed spin: the counter's rate against steady_clock; it never decreas
     REQUIRE(now >= prev);
     prev = now;
   }
-  const auto t0 = std::chrono::steady_clock::now();
-  const std::uint64_t c0 = pm::pools::counter_now();
+  const auto a = pm::pools::counter_detail::read_clock_pair();
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  const std::uint64_t c1 = pm::pools::counter_now();
-  const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  const double measured = static_cast<double>(c1 - c0) / s;
-  INFO("measured " << measured << " Hz over " << s << " s");
+  const auto b = pm::pools::counter_detail::read_clock_pair();
+  const double measured = static_cast<double>(b.ticks - a.ticks) * 1e9 / static_cast<double>(b.ns - a.ns);
+  const double calibrated = pm::pools::counter_detail::measured_hz(10'000'000);
+  INFO("measured " << measured << " Hz over " << 1e-9 * static_cast<double>(b.ns - a.ns) << " s, "
+                   << calibrated << " Hz over 10 ms");
   CHECK(std::abs(measured / info.hz - 1.0) < 0.005);
+  CHECK(std::abs(calibrated / info.hz - 1.0) < 0.005);
   CHECK(pm::pools::spin_rate() > 1e5);  // the fallback's rate: at least 100,000 checks a second
 }
 
@@ -1208,11 +1210,15 @@ TEST_CASE(
   pm::pools::AdaptiveCap heavy, shortb, budgeted;
   REQUIRE(parked_all());
   for (int k = 0; k < 20; ++k) heavy.after_block(block(3e-3, p), kPeriod);
+  int stayed_short = 0;  // a caller that loses its core makes a long block of a short one: not this claim's
   for (int k = 0; k < 20; ++k) {
     const BlockStats s = block(20e-6, p);
+    if (s.duration_s >= shortb.late_s(kPeriod)) continue;
+    ++stayed_short;
     CHECK_FALSE(shortb.evidence(s, kPeriod));
     shortb.after_block(s, kPeriod);
   }
+  CHECK(stayed_short > 0);  // coverage
   ProcessBudget budget(1);
   pool.set_budget(&budget);
   for (int k = 0; k < 20; ++k) {
@@ -1226,6 +1232,7 @@ TEST_CASE(
   pool.stop();
   PoolTiming resting = rt_timing(true);
   resting.rest_after_s = 1e-3;
+  resting.rest_min_s = 1e-3;  // longer than a rest here: no sleep between blocks spares a worker its rests
   RtPool rests(p, resting);
   REQUIRE(start_workers(rests, p - 1, realtime));
   pm::pools::AdaptiveCap rested;
@@ -1832,64 +1839,85 @@ TEST_CASE("realtime pool: the wake from a block function after every worker park
 }
 
 #if defined(__APPLE__)
+namespace {
+
+/// What a back-to-back run left (priority_run).
+struct PriorityRun {
+  int lowest = 1000;         ///< the lowest current priority read of any worker
+  std::uint64_t blocks = 0;  ///< the blocks run
+  std::uint64_t rests = 0;   ///< the workers' rests that blocked
+  long samples = 0;          ///< the reads of each worker's priority
+};
+
+/// Real-time workers at P = p in back-to-back 1,024-sample blocks for `seconds`, with the caller's class
+/// for that period: each block one job that does nothing and 21.3 ms of the caller's own work, the workers
+/// spinning in it. Their current priorities are read every 50 ms from a thread of its own: read by the
+/// caller between two blocks, the reads would hold the next block back past the library's 4 us poll, the
+/// workers would sleep there, and no run could ever show a demotion.
+PriorityRun priority_run(int p, const PoolTiming& timing, double seconds) {
+  PriorityRun out;
+  RtPool pool(p, timing);
+  REQUIRE(pool.start(realtime_setup(1024.0 / 48000.0), p - 1) == Status::ok);
+  REQUIRE(pool.apply_caller_class(pmtest::block_pool::realtime_caller(1024.0 / 48000.0, 1)) == Status::ok);
+  const double hz = pm::pools::counter_info().hz;
+  const pm::rt::Job nop{[](const pm::rt::JobCall&) noexcept PM_NONBLOCKING {}, nullptr};
+  std::atomic<bool> done{false};
+  std::thread watcher([&] {
+    while (!done.load()) {
+      for (int w = 1; w < p; ++w) {
+        const int now = pm::pools::current_priority(pool.handle(w));
+        if (now >= 0) out.lowest = std::min(out.lowest, now);
+      }
+      ++out.samples;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  bool ok = true;
+  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < seconds) {
+    ok = pool.begin_block(out.blocks++, p) == Status::ok && ok;
+    ok = pool.run(nop, p) == Status::ok && ok;
+    busy_counter(1024.0 / 48000.0, hz);
+    pool.end_block();
+  }
+  done.store(true);
+  watcher.join();
+  CHECK(ok);
+  for (int w = 1; w < p; ++w) out.rests += pool.worker_counts(w).rests;
+  return out;
+}
+
+}  // namespace
+
 // Claim: real-time workers in back-to-back 1,024-sample blocks (no idle between them: only the rest rule
 // makes a worker block) keep their real-time priority, 97, read from thread_info's current priority, which
-// a demotion by the kernel's fail-safe lowers while thread_policy_get still reports the time constraint
-// (read-platform 1.3 in the P6 plan). Method: a RealtimePool<TimedSpin> at P = min(3, cores) with the
-// caller's class for 1,024 samples at 48 kHz, blocks of 21.3 ms of the caller's work with one job,
-// back to back, for PM_P6_PRIORITY_S seconds (10 by default; the plan's 60 s run is made by hand); every
-// worker's priority sampled every 50 ms. Report-only in CI (the CI variable set), where the VM's vCPUs
-// can be taken from the guest.
+// the kernel's fail-safe lowers for a thread that computes for about a second without blocking (ADR-0003
+// 3.7) while thread_policy_get still reports the time constraint. The control: with the rest rule off the
+// same run loses it, so the reading does show a demotion and it is the rule that prevents one. Method:
+// priority_run at P = min(3, cores) with the production timing for PM_P6_PRIORITY_S seconds (10 by default;
+// the plan's 60 s run is made by hand), then with rest_after 60 s for 4 s. In CI (the CI variable set),
+// where the VM's vCPUs can be taken from the guest, both are reported, not checked.
 TEST_CASE("realtime pool, macOS: back-to-back blocks keep every worker at real-time priority 97",
           "[rt_pool][priority][tsan]") {
   const int p = std::min(3, max_spin_p());
   if (p < 2) SKIP("one core: no worker can run beside the caller");
   const double seconds = static_cast<double>(env_int("PM_P6_PRIORITY_S", 10));
   const bool ci = std::getenv("CI") != nullptr;
-  RtPool pool(p, PoolTiming{});  // the production timing: rest_after 100 ms, the 50 ms spin cap
-  REQUIRE(pool.start(realtime_setup(1024.0 / 48000.0), p - 1) == Status::ok);
-  REQUIRE(pool.apply_caller_class(pmtest::block_pool::realtime_caller(1024.0 / 48000.0, 1)) == Status::ok);
-  const double hz = pm::pools::counter_info().hz;
-  const pm::rt::Job nop{[](const pm::rt::JobCall&) noexcept PM_NONBLOCKING {}, nullptr};
-  std::atomic<bool> done{false};
-  std::array<std::atomic<int>, 8> lowest{};
-  for (auto& l : lowest) l.store(1000);
-  std::atomic<long> samples{0};
-  std::thread watcher([&] {
-    while (!done.load()) {
-      for (int w = 1; w < p; ++w) {
-        const int pri = pm::pools::current_priority(pool.handle(w));
-        if (pri >= 0 && pri < lowest[static_cast<std::size_t>(w)].load())
-          lowest[static_cast<std::size_t>(w)].store(pri);
-      }
-      samples.fetch_add(1);
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-  });
-  const auto t0 = std::chrono::steady_clock::now();
-  std::uint64_t b = 0;
-  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < seconds) {
-    REQUIRE(pool.begin_block(b++, p) == Status::ok);
-    REQUIRE(pool.run(nop, p) == Status::ok);
-    busy_counter(1024.0 / 48000.0, hz);
-    pool.end_block();
+  const PriorityRun with = priority_run(p, PoolTiming{}, seconds);
+  PoolTiming never;
+  never.rest_after_s = 60.0;
+  const PriorityRun without = priority_run(p, never, 4.0);
+  WARN("priority run at P = " << p << ": " << seconds << " s, " << with.blocks << " blocks back to back, "
+                              << with.samples << " samples, rests " << with.rests << ", lowest priority "
+                              << with.lowest << "; without the rest rule, 4 s: rests " << without.rests
+                              << ", lowest priority " << without.lowest
+                              << (ci ? " (CI: reported, not checked)" : ""));
+  CHECK(with.rests > 0);
+  CHECK(without.rests == 0);
+  if (!ci) {
+    CHECK(with.lowest >= 97);
+    CHECK(without.lowest < 97);  // the control: a worker that never blocks is demoted
   }
-  done.store(true);
-  watcher.join();
-  std::uint64_t rests = 0;
-  for (int w = 1; w < p; ++w) {
-    const int lo = lowest[static_cast<std::size_t>(w)].load();
-    rests += pool.worker_counts(w).rests;
-    INFO("worker " << w << ": lowest priority read " << lo << ", rests " << pool.worker_counts(w).rests);
-    if (ci) {
-      if (lo < 97) WARN("worker " << w << " read priority " << lo << " (CI: reported, not checked)");
-    } else {
-      CHECK(lo >= 97);
-    }
-  }
-  WARN("priority run: " << seconds << " s, " << b << " blocks back to back, " << samples.load()
-                        << " samples per worker, rests " << rests);
-  CHECK(rests > 0);
 }
 #endif
 
