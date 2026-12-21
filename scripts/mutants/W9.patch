@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -991,7 +991,11 @@
+@@ -989,7 +989,11 @@
      if (participants == 1 || forked_since(born_)) return Status::ok;
      // 3. Who is admitted (the overview): the lowest-numbered ready workers, as many as the block wants
      //    and the budget grants. None: the same as a block of one.

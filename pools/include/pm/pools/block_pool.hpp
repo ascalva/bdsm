@@ -477,16 +477,14 @@ inline constexpr double kSpinPoolSpinCapS = 0.05;
 inline constexpr double kParkingSpinCapS = 0.002;
 /// The rest rule's N: 100 ms (5.2's P6 note, item (i); provisional, re-tuned from measurements).
 inline constexpr double kRestAfterS = 0.1;
-/// The shortest park that counts as blocking: 10 us (the same item; provisional too). The standard
-/// library polls the word before its wait sleeps in the kernel (libc++ for 4 us; libstdc++ through
-/// pauses and then sched_yield calls), so a park that ended within the poll never slept, and with libc++
-/// one that lasted 10 us got past the poll into the kernel's wait (or was preempted while it polled);
-/// one in between may have slept briefly, and counts as not blocking, the safe side. With libstdc++ a
-/// yield can outlast 10 us without sleeping, so on Linux a park of 10 us may not have blocked (the
-/// overview's "On Linux"). It was 100 us until P6.1's
-/// check: in back-to-back blocks shorter than that, a rest slept through the rest of its block yet
-/// counted as not blocking, and the retries sat out every other block (test_block_pool.cpp's "the rest
-/// rule, back to back in blocks shorter than 100 us").
+/// The shortest park that counts as blocking where a park's length decides (every platform but Linux,
+/// whose futex says whether the worker slept: the overview's table): 10 us (the same item; provisional
+/// too). libc++ polls the word for 4 us before its wait sleeps in the kernel, so a park that ended within
+/// the poll never slept, and one that lasted 10 us got past the poll into the kernel's wait (or was
+/// preempted while it polled); one in between may have slept briefly, and counts as not blocking, the
+/// safe side. It was 100 us until P6.1's check: in back-to-back blocks shorter than that, a rest slept
+/// through the rest of its block yet counted as not blocking, and the retries sat out every other block
+/// (test_block_pool.cpp's "the rest rule, back to back in blocks shorter than 100 us").
 inline constexpr double kRestMinS = 10e-6;
 /// The bounds a pool's timing is clamped into (resolved_timing).
 inline constexpr double kMinSpinCapS = 1e-6;    ///< the shortest spin cap: 1 us
