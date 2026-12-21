@@ -1173,9 +1173,12 @@ TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial t
 // re-prepares, init() and destruction meet workers still inside a job function: no hang (the
 // watchdog), no race (ThreadSanitizer, in the tsan label), the twin's bits; and the workers claimed
 // units and the straggler was held. Method: the fuzz with a pool of min(3, cores - 1) workers, more
-// operations until the workers ran units and a straggler was held (at most 20 times as many).
+// operations until the workers ran units and a straggler was held (at most 20 times as many). How
+// many rounds that takes depends on thread timing, and so does the kernel work the test does
+// ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest; two runs made
+// 146,332 and 248,648 kernel passes in P3.3's round 1).
 TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet stragglers, the twin's bits",
-                   "[cluster][bind][fuzz][tsan]", float, double) {
+                   "[cluster][bind][fuzz][tsan][timing-dependent]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
   const int workers = std::min(3, pmtest::pool::max_spin_p() - 1);
   if (workers < 1) SKIP("one core: no worker to run beside the caller");
@@ -1225,9 +1228,11 @@ TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet straggl
 // quiesce releases them) and then rebuild or free what the stragglers read: no hang (the watchdog),
 // no race or use after free (ThreadSanitizer in the tsan label; the asan build), and the stragglers
 // start no unit; the jobs after a re-prepare and a re-init are the serial twin's. Method: PlanScene
-// twins bound to a pool of min(3, cores - 1) workers; each operation right after a job.
+// twins bound to a pool of min(3, cores - 1) workers; each operation right after a job. The jobs
+// before each operation run until a worker is held, a count thread timing decides
+// ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest).
 TEMPLATE_TEST_CASE("prepare, init and destruction of a bound cluster with every worker held as a straggler",
-                   "[cluster][bind][tsan]", float, double) {
+                   "[cluster][bind][tsan][timing-dependent]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
   const int workers = std::min(3, pmtest::pool::max_spin_p() - 1);
   if (workers < 1) SKIP("one core: no worker to run beside the caller");

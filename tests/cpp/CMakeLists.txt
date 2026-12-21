@@ -225,8 +225,15 @@ pm_add_test(test_cluster test_cluster.cpp)
 pm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
 target_link_libraries(test_cluster_plan PRIVATE pm_rt_probe)
 catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
-catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]~[timing-dependent]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# The threaded cases whose work depends on thread timing (Catch2's [timing-dependent] tag: they run
+# until a worker was held) get their tags as labels, tsan and timing-dependent among them: Leg B
+# (scripts/level0/digests.py) compares such a test's exit status alone, since its kernel digest
+# differs from run to run. ADD_TAGS_AS_LABELS, since PROPERTIES cannot pass a list of labels through
+# catch_discover_tests (a ";" splits it into properties).
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan][timing-dependent]"
+                     ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
 # The cluster's job path (cluster_job.hpp: schedule S1's driver and row units, the staged inputs, the
 # hooks; the P3 plan, P3.3), Leg A's smoke test: twins in lockstep, compared by T21's records after
 # every job (so the t21 headers), through the serial executor and, in the tsan label (RUN_SERIAL,

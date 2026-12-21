@@ -175,12 +175,85 @@ def test_a_test_the_working_tree_adds_fails_the_comparison_when_it_fails(tmp_pat
     assert "only in b.json: s2 (added, failing: ValueError: no)" in raised.stdout
 
 
+def test_a_timing_dependent_test_compares_its_exit_status_alone(tmp_path: Path) -> None:
+    # A test whose work depends on thread timing has a digest no two runs share: P3.3's binding
+    # fuzz with threads runs rounds until a worker was held (146,332 kernel passes in one run,
+    # 248,648 in the next), so Leg B's determinism check failed on every run whose base had it
+    # (P3.3's round 1). ctest's timing-dependent label marks such a test, digests.py ctest records
+    # the mark, and compare holds the test's exit status alone, its digest left out.
+    a = {"rc": 0, "digest": "146332 00000000000000aa 00000000000000aa 00000000000000cc"}
+    b = {"rc": 0, "digest": "248648 00000000000000bb 00000000000000bb 00000000000000dd"}
+    marked_a, marked_b = {**a, "timing_dependent": True}, {**b, "timing_dependent": True}
+    r = compare(tmp_path, {"t": marked_a}, {"t": marked_b}, "--nan-bits")
+    assert r.returncode == 0, r.stdout
+    assert "1 common keys, 0 differ" in r.stdout
+    assert "1 compared by exit status alone (timing-dependent)" in r.stdout
+    status = compare(tmp_path, {"t": marked_a}, {"t": {**marked_b, "rc": 42}})
+    assert status.returncode == 1 and "DIFFERS t" in status.stdout, status.stdout
+    # The mark in either record is enough: a base from before the label against a tree with it.
+    assert compare(tmp_path, {"t": a}, {"t": marked_b}).returncode == 0
+    # Unmarked, the digests count.
+    assert compare(tmp_path, {"t": a}, {"t": b}).returncode == 1
+    # --timing-from takes the marks of another file too (the working tree's records), for the
+    # base's two runs when the base predates the label.
+    marks = tmp_path / "marks.json"
+    marks.write_text(json.dumps({"t": marked_b, "u": {"rc": 0, "digest": None}}))
+    borrowed = compare(tmp_path, {"t": a}, {"t": b}, "--timing-from", str(marks))
+    assert borrowed.returncode == 0, borrowed.stdout
+    assert "1 compared by exit status alone (timing-dependent)" in borrowed.stdout
+
+
+def test_an_expected_failure_compares_as_failed_or_passed(tmp_path: Path) -> None:
+    # A test ctest expects to fail (WILL_FAIL: P3.2's mutant_M6a_straggler) may end in one of
+    # several checks, whichever timing reaches first (its exit status 3, the watchdog, or 42,
+    # Catch2's): compared as failed or passed, as ctest's verdict reads it.
+    def rec(rc: int) -> dict:
+        return {"t": {"rc": rc, "digest": None, "will_fail": True}}
+
+    same = compare(tmp_path, rec(42), rec(3))
+    assert same.returncode == 0, same.stdout
+    passed = compare(tmp_path, rec(42), rec(0))
+    assert passed.returncode == 1 and "DIFFERS t" in passed.stdout, passed.stdout
+    # An expected failure the working tree adds fails the comparison when it passes.
+    base = {"u": {"rc": 0, "digest": None}}
+    assert compare(tmp_path, base, {**base, **rec(3)}, "--allow-added").returncode == 0
+    added = compare(tmp_path, base, {**base, **rec(0)}, "--allow-added")
+    assert added.returncode == 1, added.stdout
+    assert "only in b.json: t (added, failing: exit status 0, an expected failure)" in added.stdout
+
+
+def test_ctest_records_an_expected_failure_and_the_timing_dependent_label(tmp_path: Path) -> None:
+    # digests.py ctest reads WILL_FAIL and the timing-dependent label from ctest's listing into
+    # each record (will_fail, timing_dependent), so that compare can read them in either tree's
+    # file; an expected failure counts as failed when it passes, as ctest counts it.
+    d = "1 00000000000000aa 00000000000000aa 00000000000000aa"
+    build, env = fake_ctest(
+        tmp_path,
+        {"tests/cpp/test_x": {"plain": (0, d), "timing": (0, d), "mutant": (3, d)}},
+        {
+            "timing": [{"name": "LABELS", "value": ["bind", "timing-dependent", "tsan"]}],
+            "mutant": [{"name": "LABELS", "value": ["tsan"]}, {"name": "WILL_FAIL", "value": True}],
+        },
+    )
+    r, out = run_ctest(tmp_path, build, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    records = json.loads(out.read_text())
+    assert records["timing"].get("timing_dependent") is True, records
+    assert records["mutant"].get("will_fail") is True, records
+    assert "will_fail" not in records["timing"] and "timing_dependent" not in records["mutant"]
+    assert "will_fail" not in records["plain"] and "timing_dependent" not in records["plain"]
+    assert "3 tests, 0 failed" in r.stdout
+
+
 def fake_ctest(
-    tmp_path: Path, binaries: dict[str, dict[str, tuple[int, str]]]
+    tmp_path: Path,
+    binaries: dict[str, dict[str, tuple[int, str]]],
+    properties: dict[str, list[dict]] | None = None,
 ) -> tuple[Path, dict]:
     """A build directory, and an environment whose `ctest` lists the tests of stand-in binaries:
     `binaries` maps each binary's path in the build to its tests, each test's name to the exit
-    status it returns and the digest it writes to PM_KERNEL_DIGEST_FILE."""
+    status it returns and the digest it writes to PM_KERNEL_DIGEST_FILE; `properties` maps a test's
+    name to more of its listed properties (ctest's json-v1 form: LABELS, WILL_FAIL)."""
     build = tmp_path / "build"
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -200,6 +273,7 @@ def fake_ctest(
         exe.chmod(0o755)
         for name in cases:
             props = [{"name": "WORKING_DIRECTORY", "value": str(build)}]
+            props += (properties or {}).get(name, [])
             tests.append({"name": name, "command": [str(exe), name], "properties": props})
     listing = tmp_path / "listing.json"
     listing.write_text(json.dumps({"kind": "ctestInfo", "tests": tests}))

@@ -14,7 +14,11 @@ digests of every test and every render scene, before and after it, in double and
         (test_simd and test_simd_avx2 on x86: the same sources at two levels) is recorded as
         "<name> [<binary>]" for each, so no record replaces another, and two tests that would
         still share a key (one name from two binaries of one file name) stop the run with no file
-        written.
+        written. A test ctest expects to fail (its WILL_FAIL property) is recorded with
+        "will_fail": true, and a test labelled timing-dependent (its work, and so its digest,
+        depends on thread timing; its Catch2 tag [timing-dependent] becomes the label in
+        tests/cpp/CMakeLists.txt) with "timing_dependent": true; compare reads both. The count of
+        failed tests is ctest's: an expected failure counts as failed when it passes.
 
     digests.py render --out FILE.json [--scenes DIR] [--midi FILE ...] [--fs HZ]
         Render every reference scene of DIR (default: the repository's scenes/) with the pmcore
@@ -39,6 +43,7 @@ digests of every test and every render scene, before and after it, in double and
         mismatch is localized by re-running that configuration with full records").
 
     digests.py compare A.json B.json [--nan-bits] [--allow-added] [--zero-signs]
+                       [--timing-from C.json ...]
         Compare two such files key by key: exit 0 when both hold the same keys and every key has
         the same record, 1 otherwise, a NaN compared as a NaN. A key in one file only is listed
         and fails: a test or scene that disappeared would otherwise pass. --allow-added lets the
@@ -53,6 +58,13 @@ digests of every test and every render scene, before and after it, in double and
         ".values" agree, differs in the signs of zeros alone (a render's in NaN bits too): listed
         and counted apart, failures unless --zero-signs, which lets them pass (a Level-1 step of
         signed zeros, docs/PROGRESS.md, P5b: its values must stay every bit).
+        A test marked timing-dependent in either record, or in a --timing-from file's record of the
+        same key, is compared by its exit status alone (its digest is a run's, not the build's):
+        run.sh passes the working tree's records, so that the base's two runs compare so too when
+        the base predates the label. A test ctest expects to fail is compared as failed or passed,
+        not by its exit status (it may end in any of several checks, whichever timing reaches
+        first: P3.2's mutant_M6a_straggler exits 3 or 42), and one that B adds fails the
+        comparison when it passed. Both counts are in the summary line.
 
 scripts/level0/run.sh builds the trees and runs these for a base commit and the working tree;
 scripts/level0/make_patch.py makes the digest patch (kernel_digest.patch) for the current call
@@ -72,6 +84,11 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+# The ctest label of a test whose work depends on thread timing, so that no two runs share its
+# digest (tests/cpp/CMakeLists.txt makes it from the test's Catch2 tag [timing-dependent]):
+# compare holds its exit status alone.
+TIMING_LABEL = "timing-dependent"
 
 
 def _properties(test: dict) -> dict:
@@ -135,11 +152,18 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
                 check=False,
             )
             digest = digest_file.read_text().strip() if digest_file.exists() else None
-            return key, {
+            rec = {
                 "rc": proc.returncode,
                 "digest": digest,
                 "seconds": round(time.monotonic() - start, 2),
             }
+            # What compare must know of the test beyond its run: ctest's expected failure, and the
+            # label of a test whose work depends on thread timing (the module docstring).
+            if props.get("WILL_FAIL") is True:
+                rec["will_fail"] = True
+            if TIMING_LABEL in props.get("LABELS", []):
+                rec["timing_dependent"] = True
+            return key, rec
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
             futures = [
@@ -151,7 +175,7 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
                 assert key not in results, key  # _keys made them unique
                 results[key] = rec
     out.write_text(json.dumps(dict(sorted(results.items())), indent=1) + "\n")
-    failed = sum(1 for r in results.values() if r["rc"] != 0)
+    failed = sum(1 for r in results.values() if _failure(r))
     hooked = sum(1 for r in results.values() if r["digest"] and not r["digest"].startswith("0 "))
     print(f"{build}: {len(results)} tests, {failed} failed, {hooked} with kernel passes -> {out}")
     return 0
@@ -331,16 +355,27 @@ def localize(a_path: Path, b_path: Path, a_binary: Path, b_binary: Path, limit: 
     return 0
 
 
-def _record(r: dict) -> tuple[dict, str | None, dict | None]:
+def _record(r: dict, status_only: bool = False) -> tuple[dict, str | None, dict | None]:
     """A record without its timing (and a scene run's counts of NaNs, negative zeros and
     subnormals, which a NaN's bits or a zero's sign move), its test digest's raw and zero sums and
     a render's ".values" fields; that raw sum (None for a render record, or a digest written
     without one); and the record with every zero as +0 (the test digest's zero sum in place of its
     sum, or the render's ".values" fields in place of its SHA-256s), None for a record without
-    them."""
+    them. A test's marks (will_fail, timing_dependent) are left out: an expected failure's exit
+    status reads "failed" or "passed", and with status_only (a timing-dependent test) the digest
+    is left out too, so that its exit status alone is compared."""
     rec = {
-        k: v for k, v in r.items() if k not in ("seconds", "stats") and not k.endswith(".values")
+        k: v
+        for k, v in r.items()
+        if k not in ("seconds", "stats", "will_fail", "timing_dependent")
+        and not k.endswith(".values")
     }
+    if r.get("will_fail") and isinstance(rec.get("rc"), int):
+        # ctest's verdict, not the check that ended the run: an expected failure's hang may end in
+        # any of several checks, whichever its timing reaches first.
+        rec["rc"] = "failed" if rec["rc"] != 0 else "passed"
+    if status_only:
+        rec.pop("digest", None)
     digest = rec.get("digest")
     if isinstance(digest, str):
         fields = digest.split()
@@ -355,11 +390,19 @@ def _record(r: dict) -> tuple[dict, str | None, dict | None]:
 
 def _failure(r: dict) -> str | None:
     """What a record shows failing: a test's exit status other than 0 (a skip too: the test did
-    not run) or the error a scene raised; None if nothing."""
+    not run), or 0 for a test ctest expects to fail (will_fail), or the error a scene raised; None
+    if nothing."""
     if "error" in r:
         return str(r["error"])
     rc = r.get("rc", 0)
+    if r.get("will_fail"):
+        return "exit status 0, an expected failure" if rc == 0 else None
     return None if rc == 0 else f"exit status {rc}"
+
+
+def _timing_dependent(*files: dict) -> set[str]:
+    """The keys any of these files' records mark timing-dependent."""
+    return {k for f in files for k, r in f.items() if r.get("timing_dependent")}
 
 
 def compare(
@@ -368,16 +411,22 @@ def compare(
     nan_bits: bool = False,
     allow_added: bool = False,
     zero_signs: bool = False,
+    timing_from: list[Path] | None = None,
 ) -> int:
     a = json.loads(a_path.read_text())
     b = json.loads(b_path.read_text())
+    # A mark in either file, or in another file's record of the key (the working tree's, for a base
+    # that predates the label), makes the key's exit status alone count.
+    timing = _timing_dependent(a, b, *(json.loads(p.read_text()) for p in timing_from or []))
 
     common = sorted(set(a) & set(b))
     differ: list[str] = []
     nan_only: list[str] = []
     zero_only: list[str] = []
+    by_status = [k for k in common if k in timing]
     for k in common:
-        (ra, raw_a, za), (rb, raw_b, zb) = _record(a[k]), _record(b[k])
+        status_only = k in timing
+        (ra, raw_a, za), (rb, raw_b, zb) = _record(a[k], status_only), _record(b[k], status_only)
         if ra != rb:
             if za is not None and zb is not None and za == zb:
                 zero_only.append(k)
@@ -403,12 +452,14 @@ def compare(
             failing_added.append(k)
         print(f"only in {b_path.name}: {k}{note}")
     failing_unmatched = only_a + failing_added
+    timing_note = f", {len(by_status)} compared by exit status alone (timing-dependent)"
     print(
         f"{len(common)} common keys, {len(differ)} differ, {len(nan_only)} differ in NaN bits"
         f" only ({'failures: --nan-bits' if nan_bits else 'a NaN compared as a NaN'}),"
         f" {len(zero_only)} in zero signs only"
         f" ({'passing: --zero-signs' if zero_signs else 'failures'}),"
         f" {len(only_a)} + {len(only_b)} unmatched ({len(failing_unmatched)} failing)"
+        + (timing_note if by_status else "")
     )
     nan_failed = nan_bits and nan_only
     zero_failed = zero_only and not zero_signs
@@ -445,6 +496,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--nan-bits", action="store_true")
     m.add_argument("--allow-added", action="store_true")
     m.add_argument("--zero-signs", action="store_true")
+    m.add_argument("--timing-from", type=Path, action="append", default=[])
     args = p.parse_args(argv)
     if args.cmd == "ctest":
         return ctest_digests(args.build, args.out, args.j, args.include_label)
@@ -454,7 +506,9 @@ def main(argv: list[str] | None = None) -> int:
         return scene_digests(args.binary, args.out, args.length, args.j)
     if args.cmd == "localize":
         return localize(args.a, args.b, args.a_binary, args.b_binary, args.limit)
-    return compare(args.a, args.b, args.nan_bits, args.allow_added, args.zero_signs)
+    return compare(
+        args.a, args.b, args.nan_bits, args.allow_added, args.zero_signs, args.timing_from
+    )
 
 
 if __name__ == "__main__":
