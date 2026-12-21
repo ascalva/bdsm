@@ -34,9 +34,10 @@
 // - The input log (the API tier): each refusal as documented, staging nothing; a job refused for an
 //   input beyond its samples, the log kept; several efforts on one row in one sample, -0.0 and NaN
 //   land as the per-step calls land them.
-// - The hooks' places: at_sample_begin before the sample's host update and clock (the energy and the
-//   clock the reference shows before step()), after_tail and at_sample_end after the commit and the
-//   tick (those after step()), at every sample; calls from a hook into run_job or the log refused.
+// - The hooks' places: at_sample_begin before the sample's host update and clock (the energy, the
+//   clock and the sleep tick's count the reference shows before step()), after_tail and at_sample_end
+//   after the sleep tick (those after step()), at every sample; calls from a hook into run_job or the
+//   log refused. (That they come after the sub-stepped keys' commit is T21's Leg A's to show.)
 // - The unprepared cluster: a host update that fails at a tick inside a job leaves the cluster
 //   unprepared, and the job then does at each sample what step() does (the clock, the inputs into
 //   their rows, a zeroed audit) with the hooks around it, as its serial twin; prepared again, the
@@ -750,14 +751,17 @@ TEMPLATE_TEST_CASE("staged inputs land as the per-step calls: NaN, -0.0, order w
 
 namespace {
 
-/// Hooks that note, at each call, the cluster's clock and energy (and the call), into fixed arrays; and
-/// optionally try the calls a hook must not make (run_job, staging, dropping), noting their statuses.
+/// Hooks that note, at each call, the cluster's clock, its sleep tick's count (the prepared samples
+/// since the last sleep decisions, ClusterTestAccess::tick) and its energy (and the call), into fixed
+/// arrays; and optionally try the calls a hook must not make (run_job, staging, dropping), noting their
+/// statuses.
 template <class T>
 struct NotingHooks {
   struct Note {
     int hook = -1;
     int sample = -1;
     std::int64_t clock = 0;
+    int tick = 0;
     double energy = 0.0;
   };
   pm::Cluster<T>* c = nullptr;
@@ -767,7 +771,7 @@ struct NotingHooks {
   pm::Status nested_run = pm::Status::ok, nested_stage = pm::Status::ok, nested_drop = pm::Status::ok;
   void note(int hook, int sample) noexcept PM_NONBLOCKING {
     if (n < static_cast<int>(std::size(notes)))
-      notes[n++] = Note{hook, sample, c->sample_time(), c->energy()};
+      notes[n++] = Note{hook, sample, c->sample_time(), ClusterTestAccess::tick(*c), c->energy()};
   }
   template <bool Audit>
   void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
@@ -791,14 +795,19 @@ struct NotingHooks {
 }  // namespace
 
 // Claim: the hooks run where an assembly's serial process() runs its per-sample work around step():
-// at_sample_begin before anything of the sample (the clock and the energy the reference shows before its
-// step: a hook placed after X0's host update and clock would see the clock one sample on, on every sample,
-// and on a tick sample whose update switches a dashpot the same energy, since c stores none), after_tail and
-// then at_sample_end after the whole sample, the commit and the tick included (the clock and the energy the
-// reference shows after its step), at every sample in order; and a hook's calls into run_job, the staging or
-// drop_staged_inputs are refused (not_ready) without disturbing the job: the twins stay equal. Method:
-// PlanScene twins (dashpots switched at ticks), the reference's clock and energy noted around each step; jobs
-// of up to 32 samples through the serial executor.
+// at_sample_begin before anything of the sample (the clock, the sleep tick's count and the energy the
+// reference shows before its step: a hook placed after X0's host update and clock would see the clock one
+// sample on, on every sample, and on a tick sample whose update switches a dashpot the same energy, since c
+// stores none), after_tail and then at_sample_end after the whole sample, the sleep tick included (the clock,
+// the tick's count and the energy the reference shows after its step: a hook placed before the tick would
+// see the count one behind, on every sample, and 31 where it wraps to 0), at every sample in order; and a
+// hook's calls into run_job, the staging or drop_staged_inputs are refused (not_ready) without disturbing
+// the job: the twins stay equal. PlanScene has no sub-stepped group, so this case cannot show that the
+// hooks come after the sub-stepped keys' commit (A6's, before the tick); T21's Leg A shows it on its
+// sub-stepped keys' scenes, whose catch reads the contact compressions the commit rewrites (a catch moved
+// before the commit, the mutant table's M12a, is caught there). Method: PlanScene twins (dashpots switched
+// at ticks), the reference's clock, tick count (ClusterTestAccess::tick) and energy noted around each
+// step; jobs of up to 32 samples through the serial executor.
 TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's nested calls are refused",
                    "[cluster][job][hooks]", float, double) {
   NotingHooks<TestType> hooks;
@@ -824,16 +833,19 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
     hooks.misuse = j == 7;
     if (j == 7) REQUIRE(b.cl().stage_bank_effort(n - 1, 0, 0, 0.02) == pm::Status::ok);
     std::vector<std::int64_t> clock_before, clock_after;
+    std::vector<int> tick_before, tick_after;
     std::vector<double> energy_before, energy_after;
     for (int i = 0; i < n; ++i) {
       if (j == 7 && i == n - 1) a.cl().external_bank_effort(0, 0, 0.02);
       clock_before.push_back(a.cl().sample_time());
+      tick_before.push_back(ClusterTestAccess::tick(a.cl()));
       energy_before.push_back(a.cl().energy());
       if (audit)
         a.cl().template step<true>();
       else
         a.cl().template step<false>();
       clock_after.push_back(a.cl().sample_time());
+      tick_after.push_back(ClusterTestAccess::tick(a.cl()));
       energy_after.push_back(a.cl().energy());
     }
     hooks.n = 0;
@@ -846,6 +858,7 @@ TEMPLATE_TEST_CASE("the hooks run before and after the whole sample; a hook's ne
       CHECK(x.hook == i % 3);
       CHECK(x.sample == i / 3);
       CHECK(x.clock == (x.hook == 0 ? clock_before[s] : clock_after[s]));
+      CHECK(x.tick == (x.hook == 0 ? tick_before[s] : tick_after[s]));
       CHECK(std::bit_cast<std::uint64_t>(x.energy) ==
             std::bit_cast<std::uint64_t>(x.hook == 0 ? energy_before[s] : energy_after[s]));
     }
