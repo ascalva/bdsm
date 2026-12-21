@@ -162,6 +162,40 @@ namespace counter_detail {
   return static_cast<std::int64_t>(t.tv_sec) * 1'000'000'000 + static_cast<std::int64_t>(t.tv_nsec);
 }
 
+/// The counter and CLOCK_MONOTONIC read together.
+struct ClockPair {
+  std::uint64_t ticks = 0;  ///< the counter (counter_now())
+  std::int64_t ns = 0;      ///< the middle of the two clock reads around it
+};
+
+/// The counter between two reads of the clock, the closest pair of 16 tries: a thread that loses its core
+/// between two reads (a loaded machine, a virtual one) would shift a single pair by all the time it was
+/// away. Off the audio thread.
+[[nodiscard]] inline ClockPair read_clock_pair() noexcept {
+  ClockPair best;
+  std::int64_t closest = 0;
+  for (int i = 0; i < 16; ++i) {
+    const std::int64_t before = monotonic_ns();
+    const std::uint64_t ticks = counter_now();
+    const std::int64_t after = monotonic_ns();
+    if (i == 0 || after - before < closest) {
+      closest = after - before;
+      best = ClockPair{ticks, before + (after - before) / 2};
+    }
+  }
+  return best;
+}
+
+/// The counter's rate against CLOCK_MONOTONIC over `ns` nanoseconds, busy: ticks per second. Off the
+/// audio thread.
+[[nodiscard]] inline double measured_hz(std::int64_t ns) noexcept {
+  const ClockPair a = read_clock_pair();
+  while (monotonic_ns() - a.ns < ns) {
+  }
+  const ClockPair b = read_clock_pair();
+  return static_cast<double>(b.ticks - a.ticks) * 1e9 / static_cast<double>(b.ns - a.ns);
+}
+
 #if defined(__aarch64__)
 /// CNTFRQ_EL0: the virtual counter's rate in Hz (0 if the register says nothing).
 [[nodiscard]] inline std::uint64_t arm_counter_hz() noexcept {
@@ -198,17 +232,6 @@ namespace counter_detail {
   return false;
 #endif
 }
-
-/// The TSC's rate: its ticks over 10 ms of CLOCK_MONOTONIC, busy (the facts tool measured 2,699.97 MHz
-/// over 20 ms on CI's runners). Off the audio thread.
-[[nodiscard]] inline double tsc_hz() noexcept {
-  const std::int64_t n0 = monotonic_ns();
-  const std::uint64_t t0 = __builtin_ia32_rdtsc();
-  std::int64_t n1 = n0;
-  while (n1 - n0 < 10'000'000) n1 = monotonic_ns();
-  const std::uint64_t t1 = __builtin_ia32_rdtsc();
-  return static_cast<double>(t1 - t0) * 1e9 / static_cast<double>(n1 - n0);
-}
 #endif
 
 /// The counter on this machine, measured (counter_info() keeps it).
@@ -222,7 +245,7 @@ namespace counter_detail {
   }
 #elif defined(__x86_64__)
   if (tsc_invariant()) {
-    const double hz = tsc_hz();
+    const double hz = measured_hz(10'000'000);  // the TSC's rate, over 10 ms
     if (hz > 1e6) {  // a rate the counter could have; anything else is a broken measurement
       c.source = CounterSource::tsc;
       c.hz = hz;

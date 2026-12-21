@@ -170,8 +170,9 @@
 // back-to-back blocks lose one block per worker per rest_after. Whether a park blocked:
 //
 //   platform   a park blocked if                           how it knows
-//   Linux      the kernel put the worker to sleep          FUTEX_WAIT returned 0: it was queued, and woken
-//   others     its wait lasted rest_min (10 us)            the library polls the word before its wait
+//   Linux      it lasted rest_min (10 us), and the         FUTEX_WAIT returned 0: it was queued, and
+//              kernel put the worker to sleep in it        woken
+//   others     it lasted rest_min                          the library polls the word before its wait
 //                                                          sleeps (libc++ for 4 us), so a wait of 10 us
 //                                                          got into the kernel's
 //
@@ -186,17 +187,24 @@
 // was queued and woken (it slept), EAGAIN if the word had already moved (it never slept), EINTR if a
 // signal came first (counted as not sleeping, the safe side). The other way, the kernel's switch count
 // (getrusage before and after), is a system call the per-block rule forbids on a worker (at most one
-// park per block, ADR-0003 5.8). The futex's one gap: a wake that lands between the worker's queueing
-// and its call to schedule() (tens of nanoseconds in the kernel's futex_wait_queue) returns 0 though the
-// worker never slept; a rest's wake comes a block later, so that needs a block of about that length,
-// and each such rest still restarts only one rest_after. Parking on the futex directly means waking on
-// it directly too: libstdc++'s notify skips its system call when its own waiter table, which a raw
-// waiter is not in, says no one waits. So on Linux the block word's park, its wakes and stop()'s are the
-// futex calls (park_word and wake_word, below); the waiter's next reload of the word, acquire, is what
-// orders the block's facts for it, as before. On macOS the length rule stays: the SDK's libc++ polls the
-// word for 4 us and then sleeps in __ulock (its atomic_sync.h, no yields between), and a worker that
-// loses its core there for rest_min still counts (P6.1's open question; the P6 plan's macOS priority
-// test watches for a demotion instead).
+// park per block, ADR-0003 5.8). The futex says 0 without a sleep in one case, a wake that lands between
+// the worker's queueing and its call to schedule() (tens of nanoseconds in the kernel's
+// futex_wait_queue); such a wait returns at once, and rest_min leaves it out. Parking on the futex
+// directly means waking on it directly too: libstdc++'s notify skips its system call when its own waiter
+// table, which a raw waiter is not in, says no one waits. So on Linux the block word's park, its wakes
+// and stop()'s are the futex calls (park_word and wake_word, below); the waiter's next reload of the
+// word, acquire, is what orders the block's facts for it, as before.
+//
+// The futex alone would sleep at once, so on Linux a worker first polls the word itself for 4 us
+// (kParkPollS), as libc++'s wait does inside: in back-to-back blocks the next block opens within that,
+// and the worker joins it without a park or a wake. It polls before it counts itself as a sleeper, so
+// such a block costs begin_block no system call at all. (Without the poll, as in this step's first CI
+// run, the workers slept in the microsecond between two blocks: under ThreadSanitizer 99% of the workers'
+// blocks were a context switch, and begin_block's median was 5.5 us.)
+//
+// On macOS the length rule stays: the SDK's libc++ polls the word for 4 us and then sleeps in __ulock
+// (its atomic_sync.h, no yields between), and a worker that loses its core there for rest_min still
+// counts (P6.1's open question; the P6 plan's macOS priority test watches for a demotion instead).
 //
 // The offline pool: an early park, and the rejoin bit (5.2's P6 note, item (j)). A pool whose policy
 // is not real time (Wait::kRealtime false: OfflinePool) has no deadline and may sleep inside a block.
@@ -465,7 +473,7 @@ struct WorkerCounts {
   std::uint64_t parks = 0;         ///< parks: times it waited on the block word after finding nothing new
   std::uint64_t slept = 0;         ///< of them, those the futex says it slept in (Linux; 0 elsewhere)
   std::uint64_t early_parks = 0;   ///< leaves of a block on the spin cap (each then parks)
-  std::uint64_t rests = 0;         ///< rests that blocked (Linux: slept; elsewhere: lasted rest_min)
+  std::uint64_t rests = 0;         ///< rests that blocked (the overview's table)
   std::uint64_t rest_retries = 0;  ///< rests that did not block, tried again at the next block's end
   std::uint64_t jobs = 0;          ///< job functions entered
   std::uint64_t retired = 0;       ///< jobs passed over because quiesce() had retired them
@@ -481,15 +489,21 @@ inline constexpr double kSpinPoolSpinCapS = 0.05;
 inline constexpr double kParkingSpinCapS = 0.002;
 /// The rest rule's N: 100 ms (5.2's P6 note, item (i); provisional, re-tuned from measurements).
 inline constexpr double kRestAfterS = 0.1;
-/// The shortest park that counts as blocking where a park's length decides (every platform but Linux,
-/// whose futex says whether the worker slept: the overview's table): 10 us (the same item; provisional
-/// too). libc++ polls the word for 4 us before its wait sleeps in the kernel, so a park that ended within
-/// the poll never slept, and one that lasted 10 us got past the poll into the kernel's wait (or was
-/// preempted while it polled); one in between may have slept briefly, and counts as not blocking, the
-/// safe side. It was 100 us until P6.1's check: in back-to-back blocks shorter than that, a rest slept
-/// through the rest of its block yet counted as not blocking, and the retries sat out every other block
-/// (test_block_pool.cpp's "the rest rule, back to back in blocks shorter than 100 us").
+/// The shortest park that counts as blocking: 10 us (the same item; provisional too). libc++ polls the
+/// word for 4 us before its wait sleeps in the kernel, so a park that ended within the poll never slept,
+/// and one that lasted 10 us got past the poll into the kernel's wait (or was preempted while it polled);
+/// one in between may have slept briefly, and counts as not blocking, the safe side. On Linux the futex
+/// must also say that the worker slept (the overview's table), and the length, counted from the pool's
+/// own poll, leaves out a wake too early to have found it asleep. It was 100 us until P6.1's check: in
+/// back-to-back blocks shorter than that, a rest slept through the rest of its block yet counted as not
+/// blocking, and the retries sat out every other block (test_block_pool.cpp's "the rest rule, back to
+/// back in blocks shorter than 100 us").
 inline constexpr double kRestMinS = 10e-6;
+/// Linux: how long a worker checks the word for the next block before it counts itself as a sleeper and
+/// parks on the futex, which sleeps at once (the overview): 4 us, the poll libc++'s wait makes (its
+/// atomic_sync.h). Back-to-back blocks open the next within it, without a sleep or a wake; idle time
+/// between blocks costs each worker this much spinning, once per block.
+inline constexpr double kParkPollS = 4e-6;
 /// The bounds a pool's timing is clamped into (resolved_timing).
 inline constexpr double kMinSpinCapS = 1e-6;    ///< the shortest spin cap: 1 us
 inline constexpr double kMinRestAfterS = 1e-3;  ///< the shortest rest_after: 1 ms
@@ -503,10 +517,10 @@ struct PoolTiming {
   /// default, kSpinPoolSpinCapS for a real-time policy's pool, kParkingSpinCapS for the others.
   double spin_cap_s = 0.0;
   double rest_after_s = kRestAfterS;  ///< the rest rule's N: a worker that has not blocked this long rests
-  /// Where a park's length decides (every platform but Linux, the overview's table): it counts as
-  /// blocking if it lasted this long (0 .. rest_after; kRestMinS says why 10 us). Below the library's
-  /// poll it counts parks that never slept: at 0 every park that waited counts, and back-to-back workers
-  /// then never rest. Linux asks the futex instead and ignores it.
+  /// A park counts as blocking if it lasted this long (0 .. rest_after; kRestMinS says why 10 us) and,
+  /// on Linux, the futex says the worker slept in it. Below the library's poll it counts, elsewhere than
+  /// on Linux, parks that never slept: at 0 every park that waited counts, and back-to-back workers then
+  /// never rest.
   double rest_min_s = kRestMinS;
   /// Tests: measure in spins and steady_clock, as where no counter is usable (the overview's clock),
   /// though one is.
@@ -695,8 +709,9 @@ class ProcessBudget {
 // The block word's park and wake, per platform
 // ===========================================================================================================
 
-/// On Linux a park on the block word is the futex itself, whose return says whether the worker slept
-/// (the overview: why Linux parks on the futex); elsewhere std::atomic's wait, whose length decides.
+/// On Linux a park on the block word is the futex itself, after a poll of the pool's own, and its return
+/// says whether the worker slept (the overview: why Linux parks on the futex); elsewhere it is
+/// std::atomic's wait, whose length alone decides.
 inline constexpr bool kParkSaysSlept =
 #if defined(__linux__)
     true;
@@ -781,6 +796,7 @@ class BlockPool final : public rt::Executor {
     const double between = spin_clock_ ? 1e9 : counter_.hz;  // the workers' clock between blocks
     rest_after_ = to_ticks(timing_.rest_after_s, between);
     rest_min_ = to_ticks(timing_.rest_min_s, between);
+    park_poll_ = to_ticks(kParkPollS, between);
     if (spin_clock_) {
       const double spins = spin_rate();
       spin_cap_spins_ = to_ticks(timing_.spin_cap_s, spins);
@@ -1348,11 +1364,12 @@ class BlockPool final : public rt::Executor {
 
   /// One park: from a worker's first count to the news that ends it.
   struct Episode {
-    std::uint32_t word = 0;    ///< the word that ended it
-    bool stopped = false;      ///< the pool stops
-    bool parked = false;       ///< it waited at least once
-    bool slept = false;        ///< a wait in it slept, by the futex's word (Linux; elsewhere never known)
-    std::uint64_t length = 0;  ///< from its first wait to its end, worker_now ticks (0 if it never waited)
+    std::uint32_t word = 0;  ///< the word that ended it
+    bool stopped = false;    ///< the pool stops
+    bool parked = false;     ///< it waited at least once
+    bool slept = false;      ///< a wait in it slept, by the futex's word (Linux; elsewhere never known)
+    /// From its first wait (on Linux that wait's poll) to its end, worker_now ticks; 0 if it never waited.
+    std::uint64_t length = 0;
   };
 
   /// A block the worker has not handled is open, or (parking pools) the rejoin bit of the block it
@@ -1513,11 +1530,11 @@ class BlockPool final : public rt::Executor {
       // 2. Park until there is news (a block it has not handled, or a rejoin), or stop.
       const Episode e = park_until_news(w, c, early);
       early = false;
-      // 3. The rest rule's clock: did the park block (the overview's table)? On Linux the futex says
-      //    whether the worker slept; elsewhere a park that lasted rest_min got past the library's poll
-      //    into the kernel's wait. A rest that did not block is retried at the next block's end (its
-      //    block is joined first).
-      const bool blocked = kParkSaysSlept ? e.slept : e.parked && e.length >= rest_min_;
+      // 3. The rest rule's clock: did the park block (the overview's table)? A park that lasted rest_min
+      //    got past the library's poll into the kernel's wait; on Linux the futex must also say that the
+      //    worker slept. A rest that did not block is retried at the next block's end (its block is joined
+      //    first).
+      const bool blocked = e.parked && e.length >= rest_min_ && (!kParkSaysSlept || e.slept);
       if (blocked) c.last_blocked = worker_now();
       if (rest) {
         rest = false;
@@ -1583,13 +1600,26 @@ class BlockPool final : public rt::Executor {
     me.phase.store(WorkerPhase::stopped, std::memory_order_relaxed);
   }
 
-  /// Worker w parks until there is news (is_news) or stop(), with the fence pairing of the overview:
-  /// count itself as a sleeper, fence (seq_cst), reload the word, and wait only on the value it loaded,
-  /// only if that holds nothing new (park_word: the futex on Linux, which says whether it slept). A wait
-  /// that returns on a word that holds nothing new (a block closed meanwhile, without a wake) waits
-  /// again, as the same park. `early`: an early park, counted in early_parked_ while it lasts and tagged
-  /// with its block's seq (early_seq), so that a parking pool's run() knows to wake it, in that block
-  /// only.
+  /// Linux: checks the word for news, or for stop(), for up to kParkPollS, before the worker counts itself
+  /// as a sleeper (the overview: the futex alone would sleep at once). Returns when it began (worker_now),
+  /// from which the park's length counts, as the library's own poll counts elsewhere. Relaxed loads: what
+  /// it saw only ends the poll, and the counted reload after it decides.
+  [[nodiscard]] std::uint64_t poll_for_news(const Cursor& c) const noexcept {
+    const std::uint64_t began = worker_now();
+    while (!is_news(block_word_.load(std::memory_order_relaxed), c) &&
+           !stop_.load(std::memory_order_relaxed) && ticks_between(began, worker_now()) < park_poll_) {
+      rt::cpu_relax();
+    }
+    return began;
+  }
+
+  /// Worker w parks until there is news (is_news) or stop(), with the fence pairing of the overview: on
+  /// Linux a poll first (poll_for_news); then count itself as a sleeper, fence (seq_cst), reload the word,
+  /// and wait only on the value it loaded, only if that holds nothing new (park_word: the futex on Linux,
+  /// which says whether it slept). A wait that returns on a word that holds nothing new (a block closed
+  /// meanwhile, without a wake) waits again, as the same park. `early`: an early park, counted in
+  /// early_parked_ while it lasts and tagged with its block's seq (early_seq), so that a parking pool's
+  /// run() knows to wake it, in that block only.
   Episode park_until_news(int w, Cursor& c, bool early) noexcept {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     Episode e;
@@ -1599,6 +1629,8 @@ class BlockPool final : public rt::Executor {
       early_parked_.fetch_add(1, std::memory_order_relaxed);
     }
     for (;;) {
+      std::uint64_t polled = 0;  // when this wait's poll began (Linux)
+      if constexpr (kParkSaysSlept) polled = poll_for_news(c);
       holds_.before_count(w);
       sleepers_.fetch_add(1, std::memory_order_relaxed);  // counts itself,
       holds_.after_count(w);
@@ -1614,7 +1646,7 @@ class BlockPool final : public rt::Executor {
         // The park's one note, outside any region, once per block handled (not for the park before a
         // first block): the shim's count per block id.
         e.parked = true;
-        first = worker_now();
+        first = kParkSaysSlept ? polled : worker_now();
         bump(me.parks);
         if (!c.noted) {
           c.noted = true;
@@ -1766,6 +1798,7 @@ class BlockPool final : public rt::Executor {
   std::uint64_t spin_cap_spins_ = 0;  ///< timing_.spin_cap_s in spins (the fallback)
   std::uint64_t rest_after_ = 0;      ///< timing_.rest_after_s in worker_now ticks
   std::uint64_t rest_min_ = 0;        ///< timing_.rest_min_s in worker_now ticks
+  std::uint64_t park_poll_ = 0;       ///< kParkPollS in worker_now ticks (Linux's poll)
   WorkerSetup setup_{};               ///< the workers' class and stack (start())
   bool realtime_class_ = false;       ///< setup_'s class is real time
   TimeConstraint pending_tc_{};       ///< macOS: the pending time constraint each worker declares

@@ -1026,8 +1026,9 @@ constexpr double kStretchLimitS = 2.0 * pm::pools::kRestAfterS + 0.05;
 /// longest processor time between two (Recorder's measurement) within kStretchLimitS; on Linux the same
 /// for its voluntary context switches, the kernel's own count of its sleeps (the pool's rule is exact
 /// there since P6.2: a rest blocks only if the futex says the worker slept); the spin pool's rest count
-/// at least 1 (macOS's measure: it has no per-thread switch count). Under the mutant W4 (no rest) a
-/// worker in back-to-back blocks never blocks for long: its stretch is the whole run.
+/// at least 1 where the pool leaves a core free (macOS's measure: it has no per-thread switch count).
+/// Under the mutant W4 (no rest) a worker in back-to-back blocks never blocks for long: its stretch is
+/// the whole run.
 template <class Pool>
 void check_rest_back_to_back(const char* what, int p, double seconds) {
   INFO(what << " at P = " << p);
@@ -1105,7 +1106,11 @@ void check_rest_back_to_back(const char* what, int p, double seconds) {
     CHECK(switchless <= limit_ns);
     CHECK(c.slept >= c.rests);  // every rest that blocked slept
 #endif
-    if (!Pool::kParking) CHECK(c.rests >= 1);  // the pool's rest count (W4: 0)
+    // The pool's rest count (W4: 0). Where its threads fill the cores a worker may sleep often enough
+    // between blocks to need no rest (the caller loses its core, and the gap outlasts the poll before a
+    // park): reported there, as in the short blocks' case; the stretches above hold the rule either way.
+    if (!Pool::kParking && p < cores()) CHECK(c.rests >= 1);
+    if (!Pool::kParking && c.rests == 0) WARN(what << " worker " << w << ": no rest");
     WARN(what << " worker " << w << ": " << c.joins << " blocks joined of " << block << ", rests " << c.rests
               << " (retries " << c.rest_retries << "), parks that blocked " << r.blocking_parks.load()
               << ", longest processor time between them " << 1e-6 * static_cast<double>(stretch) << " ms"
@@ -1194,7 +1199,10 @@ void nop_job(const pm::rt::JobCall& /*call*/) noexcept PM_NONBLOCKING {}
 /// wrong, 43-45% of each (every retried rest a sleep the kernel counted).
 constexpr double kShortRestedShare = 0.01;  ///< the workers' blocks sat out to rest: at most 1%
 constexpr double kShortRetryShare = 0.01;   ///< the rests that did not block (retried): at most 1%
-constexpr double kShortSwitchShare = 0.10;  ///< the process's context switches: at most 10%
+/// The process's context switches: at most 10%. Checked in optimized builds without a sanitizer only: in
+/// the others the caller's own code between two blocks can outlast the poll before a park (4 us), so that
+/// workers sleep between blocks, as the pool means them to.
+constexpr double kShortSwitchShare = 0.10;
 
 /// The rest rule in `seconds` of back-to-back blocks of `block_s` each, shorter than 100 us, on a pool of
 /// `p` with the default timing: each block one job that does nothing and the caller's own work until
@@ -1303,7 +1311,7 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   CHECK(share(rested) <= kShortRestedShare);
   CHECK(share(retries) <= kShortRetryShare);
   if (switches >= 0) {
-    CHECK(share(static_cast<std::uint64_t>(switches)) <= kShortSwitchShare);
+    if (kSlow == 1.0) CHECK(share(static_cast<std::uint64_t>(switches)) <= kShortSwitchShare);
     CHECK(static_cast<std::uint64_t>(switches) >= rests);
   }
   WARN(what << " at P = " << p << ", " << 1e6 * block_s << " us blocks back to back for " << seconds << " s: "
