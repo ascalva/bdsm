@@ -164,6 +164,8 @@ class Executor {
   /// waits for a worker that has not claimed a unit. A job's cap may exceed its block's: workers
   /// the block left parked are absent, which the protocol absorbs. A worker may still be inside fn
   /// after run() returns, finding the job closed and leaving: that is what quiesce() waits for.
+  /// It publishes exactly the cap given, in every participant's JobCall: a smaller one could leave a
+  /// JobPlan's participant 0 waiting forever, so a pool runs fewer workers only by leaving them out.
   /// Refused, in this order: no block open (not_ready); participants outside 1 ..
   /// max_participants(), or no fn (invalid_argument); a call from inside a job, R12, where the
   /// executor can tell (not_ready); the generations spent, kMaxGeneration (not_ready).

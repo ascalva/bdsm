@@ -16,13 +16,14 @@
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects); the job protocol's
 #              block function at P = 1, 2 and 4 with SpinWait, the cluster's job path the same way on
 #              T21's typical cut and wired key, and the pool's canary (a worker's allocation in a job
-#              function must be reported)
+#              function must be reported); the block pool's cases (P6.1)
 #   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
-#              job protocol's threaded checks at P = 1-8 (PM_P3_MAX_P=8 unless set: the 8
-#              performance cores; CI's 4-vCPU runner sets 4), T21's Leg A in the test pool on the
-#              TSan cuts at the same P, its real-time, elastic and misuse checks, the mutants'
-#              checks, and mutant M6a as an expected failure
+#              job protocol's threaded checks and the block pool's cases at P = 1-8 (PM_P3_MAX_P=8
+#              unless set: the 8 performance cores; CI's 4-vCPU runner sets 4; OfflinePool's
+#              identity at P = 2 and 4), T21's Leg A in the test pool on the TSan cuts at the same P,
+#              its real-time, elastic and misuse checks, the mutants' checks, and mutant M6a as an
+#              expected failure
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
@@ -48,10 +49,14 @@
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
-#   mutants    the mutants' table, P3.2's protocol mutants and P3.3's (scripts/mutants/run.sh:
-#              each mutant built from its patch and run in build/dev and build/tsan; the table in
-#              build/mutants-table.md). Local only, per adversarial round: CI runs only M6a's
-#              expected failure (tsan)
+#   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, P3.3's and the
+#              block pool's W1-W6, each built from its patch and run in build/dev and build/tsan; the
+#              table in build/mutants-table.md). Local only: CI runs only M6a's expected failure
+#              (tsan)
+#
+# The jobs that run the pool tests (apple, gcc, asan, rtsan, tsan, release) print the pool facts
+# (build/<tree>/tests/cpp/pm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,
+# as CI's pool jobs do; the facts never fail a job.
 #
 # Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
 # ARM_GNU_BIN (the directory of arm-none-eabi-g++ for embedded; default as above),
@@ -126,19 +131,19 @@ for job in "${JOBS[@]}"; do
     lint)
       run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet 'core/src/.*' 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
-      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && ctest --preset dev -j $PAR" ;;
+      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
-      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE fuzz-full" ;;
+      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && (build/gcc/tests/cpp/pm_pool_facts || true) && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE fuzz-full" ;;
     asan)
-      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && ctest --preset asan -j $PAR" ;;
+      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && (build/asan/tests/cpp/pm_pool_facts || true) && ctest --preset asan -j $PAR" ;;
     rtsan)
-      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && ctest --preset rtsan -j $PAR" ;;
+      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && (build/rtsan/tests/cpp/pm_pool_facts || true) && ctest --preset rtsan -j $PAR" ;;
     tsan)
-      run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && ctest --preset tsan -j $PAR" ;;
+      run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && (build/tsan/tests/cpp/pm_pool_facts || true) && ctest --preset tsan -j $PAR" ;;
     float)
       run float "cmake --preset float$CFG && cmake --build --preset float -j $PAR && ctest --preset float -j $PAR" ;;
     release)
-      run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && ctest --preset release -j $PAR" ;;
+      run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && (build/release/tests/cpp/pm_pool_facts || true) && ctest --preset release -j $PAR" ;;
     embedded)
       ARM_BIN="${ARM_GNU_BIN:-}"
       if [ -z "$ARM_BIN" ] && ! command -v arm-none-eabi-g++ > /dev/null; then

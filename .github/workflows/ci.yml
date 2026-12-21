@@ -88,6 +88,27 @@ jobs:
           cmake --preset ${{ matrix.preset }} -DPM_WERROR=ON
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      # The platform facts the P6 plan reads from this log (tests/cpp/pool_facts.cpp, the P6 plan's
+      # P6.1): facts, not checks, so the step never fails the job (ctest's pool_facts_smoke runs the
+      # tool). On macOS also the compiler facts of each installed Xcode 26 clang (function effects).
+      - name: Pool facts
+        continue-on-error: true
+        run: |
+          build/${{ matrix.preset }}/tests/cpp/pm_pool_facts
+          if [ "${{ runner.os }}" = "Linux" ]; then echo "shell: nproc $(nproc), ulimit -r $(ulimit -r)"; fi
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            for app in /Applications/Xcode_26*.app; do
+              [ -d "$app" ] || continue
+              echo "== $app"
+              out="$RUNNER_TEMP/pm_pool_facts_$(basename "$app" .app)"
+              if DEVELOPER_DIR="$app/Contents/Developer" xcrun clang++ -std=c++20 -Icore/include -Ipools/include \
+                   tests/cpp/pool_facts.cpp -o "$out"; then
+                "$out" --compiler
+              else
+                echo "pool_facts.cpp did not build with $app's clang"
+              fi
+            done
+          fi
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 
@@ -115,6 +136,9 @@ jobs:
       # eight at once ran this 16 GB runner out of memory: its runner was shut down mid-build twice
       # (PR #19). On its 4 vCPUs four jobs build as fast.
       - run: cmake --build --preset asan -j 4
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/asan/tests/cpp/pm_pool_facts
       - run: ctest --preset asan
 
   rtsan:
@@ -144,11 +168,19 @@ jobs:
       # -Werror: clang 20 runs -Wfunction-effects, so a PM_NONBLOCKING violation fails here.
       - run: CXX=clang++-20 cmake --preset rtsan -DPM_WERROR=ON
       - run: cmake --build --preset rtsan
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/rtsan/tests/cpp/pm_pool_facts
       # The whole suite under RealtimeSanitizer. The job protocol (the P3 plan, P3.2): the synthetic job
       # from a nonblocking block function at P = 1, 2 and 4 with SpinWait (this runner's 4 vCPUs; test_pool
       # "[rtsan]"), and rtsan_pool_canary, which passes only if a worker's allocation inside a job function
       # is reported. P3.3: the cluster's job path the same way, on T21's typical cut and wired key
-      # (test_t21_rt "[rtsan]"), each job against its serial twin.
+      # (test_t21_rt "[rtsan]"), each job against its serial twin. The block pool (the P6 plan, P6.1):
+      # test_block_pool's cases on both pools. Every call of begin_block, run and end_block is a real-time
+      # context here (each is itself [[clang::nonblocking]], wherever it is called from), so a blocking
+      # call on those paths outside the two escapes (begin_block's wake; the offline pool's rejoin wake in
+      # run()) is reported, and each escape's RealtimeOff (the sanitizer's ScopedDisabler around its
+      # notify) is exercised.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
@@ -165,8 +197,11 @@ jobs:
   # pool at every P up to PM_P3_MAX_P under SpinWait and the hooked spin policy (each scene in one
   # precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
   # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's mutants
-  # must fail (test_t21, test_t21_rt, test_t21_mutants). TSan's shadow layout needs vm.mmap_rnd_bits
-  # of at most 28, which a runner's kernel may exceed.
+  # must fail (test_t21, test_t21_rt, test_t21_mutants). The pools' (the P6 plan, P6.1), each with a
+  # TIMEOUT: the platform parts' threaded cases, the block pool's cases on both pools (RUN_SERIAL;
+  # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), and the facts and
+  # bench tools' smoke runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
+  # runner's kernel may exceed.
   tsan:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -185,6 +220,9 @@ jobs:
           if [ "$bits" -gt 28 ]; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
       - run: CXX=clang++-18 cmake --preset tsan -DPM_WERROR=ON
       - run: cmake --build --preset tsan
+      - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        continue-on-error: true
+        run: build/tsan/tests/cpp/pm_pool_facts
       - name: Test (nproc printed)
         env:
           PM_P3_MAX_P: "4"
