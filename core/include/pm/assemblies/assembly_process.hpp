@@ -51,10 +51,18 @@
 //   begin_sample(k, audited)       sample k of the call, before the cluster's   the state before
 //                                  step (and after the energy an audited          the sample
 //                                  sample's balance takes)
+//   stepped(k, audited)            after sample k's step and catch, before its   the cluster's state
+//                                  outputs; optional: an observer without it     after the sample
+//                                  is not called there
 //   end_sample(k, audited, y)      after sample k's step, catch, outputs and     y: the sample's outputs
 //                                  balance (and telemetry)                       in double, before the cast
 //
-// k counts the call's samples from 0 (out[k] is sample k's output); `audited` is process()'s Audit.
+// The three come in this order for each sample, sample by sample, except where an assembly's outputs
+// trail its cluster (BridgeKey's trailing output unit, through jobs): there every end_sample of a job
+// comes after the job's last sample has stepped, still in sample order, so that only stepped() finds the
+// cluster as its own sample left it (BridgeKey::outputs_deferred()). All of them come on the thread
+// that calls process(). k counts the call's samples from 0 (out[k] is sample k's output); `audited` is
+// process()'s Audit.
 // What y holds is each assembly's: KeyChord's and StringKey's one output channel; BridgeKey's two
 // channels, then the output path's double intermediates (BridgeKey::ObservedValue).
 //
@@ -66,7 +74,12 @@
 //   hook (cluster_job.hpp)   serial process()                    the assemblies' functions
 //   at_sample_begin          before step(): the audit's energy   sample_energy; the observer's begin
 //   after_tail               after step(): the FDN, the catch    drive_tail (BridgeKey); catch_hammers
-//   at_sample_end            the outputs, balance, telemetry     end_sample (with the observer's end)
+//   at_sample_end            the outputs, balance, telemetry     the observer's stepped; end_sample (with
+//                                                                its end)
+//
+// A BridgeKey whose participant bound is above 1 shares its output work out instead (its trailing output
+// unit: bridge_key.hpp): at_sample_end captures what the outputs read, the unit makes them behind the
+// driver, and the balance and the observer's ends follow the job, with the same bits.
 //
 // The hooks run on participant 0, the caller, after the cluster's whole sample (the commit of the
 // sub-stepped keys and the sleep tick included: the catch reads the contacts' compressions the commit
@@ -104,6 +117,8 @@ namespace pm {
 struct NoSampleObserver {
   /// Before sample k's step: nothing.
   void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  /// After sample k's step and catch, before its outputs (optional): nothing.
+  void stepped(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
   /// After sample k, with its outputs y in double before their cast: nothing.
   void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
 };
@@ -125,14 +140,28 @@ void observe_begin(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
   if (observing(obs)) obs->begin_sample(k, audited);
 }
 
-/// An observer behind two function pointers: what an assembly's job hooks call. The hooks' type is
+/// Whether an observer has the optional stepped(k, audited).
+template <class Observer>
+concept ObservesSteps = requires(Observer& o) {
+  { o.stepped(0, false) } noexcept;
+};
+
+/// obs->stepped(k, audited), when observing(obs) an observer that has it.
+template <class Observer>
+void observe_stepped(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+  if constexpr (ObservesSteps<Observer>) {
+    if (observing(obs)) obs->stepped(k, audited);
+  }
+}
+
+/// An observer behind function pointers: what an assembly's job hooks call. The hooks' type is
 /// fixed when the executor is bound (Cluster::bind_executor takes it), and an observer's type is each
 /// process() call's, so the call hands its observer to the hooks through this. Empty (of(nullptr) or
 /// of a NoSampleObserver): observing() is false and nothing is called. Holds a pointer, valid for the
 /// process() call that made it; real-time safe.
 class SampleObserverRef {
  public:
-  /// begin_sample's pointer type: (observer, k, audited).
+  /// begin_sample's and stepped's pointer type: (observer, k, audited).
   using BeginFn = void (*)(void* obs, int k, bool audited) noexcept PM_NONBLOCKING;
   /// end_sample's pointer type: (observer, k, audited, y).
   using EndFn = void (*)(void* obs, int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING;
@@ -144,6 +173,7 @@ class SampleObserverRef {
     if (observing(obs)) {
       r.obs_ = static_cast<void*>(obs);
       r.begin_ = &begin_thunk<Observer>;
+      if constexpr (ObservesSteps<Observer>) r.stepped_ = &stepped_thunk<Observer>;
       r.end_ = &end_thunk<Observer>;
     }
     return r;
@@ -151,6 +181,10 @@ class SampleObserverRef {
   /// The observer's begin_sample, if any.
   void begin_sample(int k, bool audited) const noexcept PM_NONBLOCKING {
     if (begin_ != nullptr) begin_(obs_, k, audited);
+  }
+  /// The observer's stepped, if it has one.
+  void stepped(int k, bool audited) const noexcept PM_NONBLOCKING {
+    if (stepped_ != nullptr) stepped_(obs_, k, audited);
   }
   /// The observer's end_sample, if any.
   void end_sample(int k, bool audited, std::span<const double> y) const noexcept PM_NONBLOCKING {
@@ -165,13 +199,18 @@ class SampleObserverRef {
     static_cast<Observer*>(obs)->begin_sample(k, audited);
   }
   template <class Observer>
+  static void stepped_thunk(void* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+    static_cast<Observer*>(obs)->stepped(k, audited);
+  }
+  template <class Observer>
   static void end_thunk(void* obs, int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
     static_cast<Observer*>(obs)->end_sample(k, audited, y);
   }
 
-  void* obs_ = nullptr;      ///< the observer, or null
-  BeginFn begin_ = nullptr;  ///< its begin_sample, or null
-  EndFn end_ = nullptr;      ///< its end_sample, or null
+  void* obs_ = nullptr;        ///< the observer, or null
+  BeginFn begin_ = nullptr;    ///< its begin_sample, or null
+  BeginFn stepped_ = nullptr;  ///< its stepped, or null (it has none)
+  EndFn end_ = nullptr;        ///< its end_sample, or null
 };
 
 /// observing() of a reference: whether it refers to an observer (a non-template overload, so it is

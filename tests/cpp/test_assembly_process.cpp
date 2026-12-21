@@ -23,7 +23,9 @@
 //   report where this call does not; compared after every call as above (every sample written so
 //   far), the observed doubles of the two included. Executors: the serial executor with SerialSync
 //   and with SpinWait, one of 8 whose workers never come (participant 0 claims every unit), and, in
-//   the tsan label, the test pool's threads at P = 2 .. 8 with every seeded control. And the binding's
+//   the tsan label, the test pool's threads at P = 2 .. 8 with every seeded control. A BridgeKey's
+//   outputs trail its cluster there (a participant bound above 1: the trailing output unit), its
+//   observer's ends after each job; the serial executors run it at a bound of 1 too. And the binding's
 //   API: its refusals, unbinding, init(), an init() that fails (no binding left), a call outside a
 //   block (serial, the bits the same, the refusal kept), a cluster bound with other hooks (serial),
 //   the participant cap.
@@ -36,6 +38,8 @@
 #include <random>
 #include <span>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_template_test_macros.hpp>
@@ -84,15 +88,20 @@ std::string compare_records(const pm::t21::Recorder<T>& ra, const pm::t21::Recor
   return {};
 }
 
-/// An observer that notes what process() hands it, per call: every begin and end in order, the
+/// An observer that notes what process() hands it, per call: every begin, step and end in order, the
 /// outputs in double, and the first irregularity (a sample out of order, an Audit that is not the
-/// call's, a count of values that is not `width`). Its buffer is sized before the call (start), so
-/// that nothing inside process() allocates.
+/// call's, a count of values that is not `width`). In order: each sample begun, stepped and ended before
+/// the next begins; or, of a key whose outputs trail its cluster (deferred), each begun and stepped
+/// before the next begins and the ends after the steps of their job, in sample order. Its buffer is
+/// sized before the call (start), so that nothing inside process() allocates.
 struct NotingObserver {
   int width = 1;                ///< values per sample the assembly hands on
+  bool deferred = false;        ///< the assembly's outputs_deferred() (a BridgeKey's; else false)
   bool audit = false;           ///< the call's Audit
   int begun = 0;                ///< begin_sample calls this call
+  int steps = 0;                ///< stepped calls this call
   int ended = 0;                ///< end_sample calls this call
+  int most_behind = 0;          ///< the most samples stepped and not ended when one ended (deferred: > 1)
   const char* fault = nullptr;  ///< the first irregularity, or null
   std::vector<double> buf;      ///< every value, sample by sample: width values per sample
   double* y = nullptr;          ///< buf's data, written inside process() without allocating
@@ -100,7 +109,7 @@ struct NotingObserver {
 
   void start(bool a, int n) {
     audit = a;
-    begun = ended = 0;
+    begun = steps = ended = 0;
     fault = nullptr;
     buf.assign(static_cast<std::size_t>(n * width), 0.0);
     y = buf.data();
@@ -110,11 +119,18 @@ struct NotingObserver {
     if (fault == nullptr) fault = f;
   }
   void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING {
-    if (k != begun || ended != begun || audited != audit) note("begin out of order");
+    if (k != begun || steps != begun || audited != audit) note("begin out of order");
+    if (!deferred && ended != begun) note("begin before the last sample's end");
     ++begun;
   }
+  void stepped(int k, bool audited) noexcept PM_NONBLOCKING {
+    if (k != steps || begun != steps + 1 || audited != audit) note("step out of order");
+    ++steps;
+  }
   void end_sample(int k, bool audited, std::span<const double> v) noexcept PM_NONBLOCKING {
-    if (k != ended || begun != ended + 1 || audited != audit) note("end out of order");
+    if (k != ended || steps <= ended || steps != begun || audited != audit) note("end out of order");
+    if (!deferred && steps != ended + 1) note("end after a later sample's step");
+    if (steps - ended > most_behind) most_behind = steps - ended;
     if (static_cast<int>(v.size()) != width) note("width");
     ++ended;
     for (const double x : v) {
@@ -133,6 +149,15 @@ bool same_float(double x, float f) {
 // ---------------------------------------------------------------------------------------------------
 // The lockstep
 // ---------------------------------------------------------------------------------------------------
+
+/// Whether an assembly's process() calls its observer's ends after each job rather than each sample.
+template <class A>
+bool outputs_deferred(const A& a) {
+  if constexpr (requires { a.outputs_deferred(); })
+    return a.outputs_deferred();
+  else
+    return false;
+}
 
 /// Bit patterns of two float buffers' first n values equal.
 bool same_floats(std::span<const float> a, std::span<const float> b, std::size_t n) {
@@ -201,8 +226,10 @@ Covered observer_lockstep(Part& a, Part& b, Part& c, std::int64_t samples, int m
     REQUIRE(ob.fault == nullptr);
     REQUIRE(oc.fault == nullptr);
     REQUIRE(ob.begun == n);
+    REQUIRE(ob.steps == n);
     REQUIRE(ob.ended == n);
     REQUIRE(oc.begun == n);
+    REQUIRE(oc.steps == n);
     REQUIRE(oc.ended == n);
     REQUIRE(ob.used == static_cast<std::size_t>(n * Part::kWidth));
     REQUIRE(oc.used == static_cast<std::size_t>(n * Part::kWidth));
@@ -507,6 +534,7 @@ struct JobCovered {
   int catches = 0;          ///< hammers caught inside the compared calls
   int multi_job_calls = 0;  ///< calls that crossed a tick: two jobs or more
   int max_cap = 0;
+  int most_behind = 0;  ///< b's observers': the most samples stepped and not yet ended as one ended
 };
 
 /// The job lockstep (the file comment) of two parts built alike: a processed serially, b through jobs
@@ -532,7 +560,10 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
   a.size(static_cast<int>(samples));
   b.size(static_cast<int>(samples));
   NotingObserver oa[2], ob[2];  // each twin's two observers
-  for (int i = 0; i < 2; ++i) oa[i].width = ob[i].width = Part::kWidth;
+  for (int i = 0; i < 2; ++i) {
+    oa[i].width = ob[i].width = Part::kWidth;
+    ob[i].deferred = outputs_deferred(std::as_const(b.assembly()));
+  }
   std::mt19937_64 rng(seed);
   JobCovered cov;
   std::vector<char> was(static_cast<std::size_t>(a.keys()), 0);
@@ -585,6 +616,7 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
       REQUIRE(ob[i].fault == nullptr);
       REQUIRE(oa[i].ended == seen);
       REQUIRE(ob[i].begun == seen);
+      REQUIRE(ob[i].steps == seen);
       REQUIRE(ob[i].ended == seen);
       REQUIRE(oa[i].used == ob[i].used);
       REQUIRE(same_doubles(oa[i].buf, ob[i].buf, oa[i].used));
@@ -601,26 +633,32 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
     cov.audited += audit ? 1 : 0;
     cov.multi_job_calls += multi ? 1 : 0;
     cov.max_cap = std::max(cov.max_cap, cap);
+    cov.most_behind = std::max({cov.most_behind, ob[0].most_behind, ob[1].most_behind});
     k += n;
   }
   return cov;
 }
 
 /// The job lockstep of one assembly kind through executor ex with wait policy Wait (b bound with it),
-/// caps up to max_cap; the parts set up by `make` before they are built, with a participant bound of 8.
-/// Checks the coverage every run must have: calls crossing ticks, audited calls, `throws` catches,
-/// and more than six calls (so that each thing job_lockstep varies per call varies).
+/// caps up to max_cap; the parts, with a participant bound of 8 unless `make` sets another, set up by
+/// `make` before they are built. Checks the coverage every run must have: calls crossing ticks, audited
+/// calls, `throws` catches, and more than six calls (so that each thing job_lockstep varies per call
+/// varies); and a BridgeKey's outputs trailing its cluster exactly when its bound is above 1.
 template <class T, class Part, class Wait, class Make, class Tick>
 void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint64_t seed, int throws,
              Make&& make, Tick&& tick) {
   Part a, b;
+  a.bound = b.bound = 8;
   make(a);
   make(b);
-  a.bound = b.bound = 8;
   a.build(97);
   b.build(97);
+  CHECK_FALSE(outputs_deferred(std::as_const(b.assembly())));  // unbound
   REQUIRE(b.assembly().template bind_executor<Wait>(ex) == pm::Status::ok);
+  constexpr bool kBridgeKey = std::is_same_v<Part, BridgeKeyPart<T>>;
+  CHECK(outputs_deferred(std::as_const(b.assembly())) == (kBridgeKey && b.bound > 1));
   const JobCovered cov = job_lockstep<T>(a, b, ex, max_cap, samples, 97, seed, tick);
+  CHECK((cov.most_behind > 1) == (kBridgeKey && b.bound > 1));
   CHECK(cov.calls > 6);
   CHECK(cov.audited > 5);
   CHECK(cov.multi_job_calls > 5);
@@ -709,8 +747,9 @@ TEMPLATE_TEST_CASE(
 // output buffer and every seventh without telemetry: the bits are the serial call's whatever a call
 // is handed, and nothing is written where a call did not ask. Through the serial executor with
 // SerialSync and with SpinWait (P = 1), and one of 8 whose workers never come (caps 1-8: participant 0
-// runs every unit in each cap's preferred order). Method: job_lockstep(), float and double. Exact
-// bits, no tolerance.
+// runs every unit in each cap's preferred order). The BridgeKey at a participant bound of 8, its outputs
+// trailing its cluster (the trailing output unit), and on the serial executor at a bound of 1 too, its
+// outputs after each sample. Method: job_lockstep(), float and double. Exact bits, no tolerance.
 TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits, serial executors",
                    "[assembly][job]", float, double) {
   using pm::rt::SerialSync;
@@ -725,6 +764,11 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
   };
   const auto mics = [](BridgeKeyPart<TestType>&) {};
   const auto proxy = [](BridgeKeyPart<TestType>& p) { p.proxy = true; };
+  const auto mics_1 = [](BridgeKeyPart<TestType>& p) { p.bound = 1; };
+  const auto proxy_1 = [](BridgeKeyPart<TestType>& p) {
+    p.proxy = true;
+    p.bound = 1;
+  };
   for (int mode = 0; mode < 3; ++mode) {
     INFO("mode " << mode);
     pm::rt::SerialExecutor serial;  // before the parts, which quiesce it as they go
@@ -738,12 +782,18 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
       job_run<TestType, StringKeyPart<TestType>, SerialSync>(ex, cap, 2880, seed + 20, 2, damped, none);
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 30, 2, mics, none);
       job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 40, 2, proxy, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 50, 2, mics_1, none);
+      job_run<TestType, BridgeKeyPart<TestType>, SerialSync>(ex, cap, 2400, seed + 60, 2, proxy_1, none);
     } else {
       job_run<TestType, ChordPart<TestType>, SpinWait>(ex, cap, 2400, seed, 5, chord, none);
       job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 10, 2, m2, none);
       job_run<TestType, StringKeyPart<TestType>, SpinWait>(ex, cap, 2880, seed + 20, 2, damped, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 30, 2, mics, none);
       job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 40, 2, proxy, none);
+      if (mode == 1) {
+        job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 50, 2, mics_1, none);
+        job_run<TestType, BridgeKeyPart<TestType>, SpinWait>(ex, cap, 2400, seed + 60, 2, proxy_1, none);
+      }
     }
   }
 }
@@ -753,7 +803,9 @@ TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits
 // seeded control on (workers late, absent, delayed inside units and before claims, a perturbed claim
 // order, the straggler), and the caller under flush-to-zero (DenormalGuard) at odd P, which the workers
 // take from it: P = 2 .. pmtest::pool::max_spin_p() (8, or 4 under ThreadSanitizer unless PM_P3_MAX_P
-// says more; never above the cores), a random cap per call; and the workers ran units. No race
+// says more; never above the cores), a random cap per call; and the workers ran units. The wired key, whose
+// outputs trail its cluster, also with every worker held until the caller has left the job (caller_first:
+// the caller takes the trailing unit itself, so it never waits on a worker that has not come). No race
 // (ThreadSanitizer, in the tsan label), no hang (the watchdog). Method: job_lockstep() on the chord (1,600
 // samples: the three first throws caught, the restrikes at 1,500 and 1,530 still in flight), the
 // sub-stepped damped key (2,000: the first throw caught, the restrike at 1,920 in flight) and the wired
@@ -787,6 +839,16 @@ TEMPLATE_TEST_CASE(
         tick);
     job_run<TestType, BridgeKeyPart<TestType>, W>(
         pool, P, 1500, seed + 20, 1, [](BridgeKeyPart<TestType>&) {}, tick);
+    if (P <= 3) {
+      typename Pool::Options of;
+      of.workers = P - 1;
+      of.controls = pmtest::pool::all_controls(750U + static_cast<std::uint64_t>(P),
+                                               pmtest::pool::Serialize::caller_first);
+      Pool first(of);
+      pmtest::Watchdog wf("the wired key, the caller first", [&first](std::FILE* f) { first.dump(f); });
+      job_run<TestType, BridgeKeyPart<TestType>, W>(
+          first, P, 1500, seed + 30, 1, [](BridgeKeyPart<TestType>&) {}, [&wf] { wf.tick(); });
+    }
     pool.quiesce();
     std::uint64_t units = 0;
     for (int w = 1; w < P; ++w) units += pool.counts(w).units.load(std::memory_order_relaxed);
@@ -993,50 +1055,84 @@ struct BreakingHook {
 
 }  // namespace
 
+namespace {
+
+/// Two BridgeKeys (the mics, the FDN, every telemetry output) in job_lockstep, b through jobs on ex with
+/// wait policy Wait and caps up to max_cap: 700 samples from the strike, past its catch, then a failing
+/// commit staged on string 0 of both, which leaves both clusters unprepared at the tick at 704, inside a
+/// job, and 1,200 samples more (the hammer thrown again at their start: the second lockstep's events
+/// start at its own 0). The failure and the coverage checked.
+template <class T, class Wait, class Tick>
+void unprepared_run(pm::rt::Executor& ex, int max_cap, std::uint64_t seed, Tick&& tick) {
+  BridgeKeyPart<T> a, b;
+  a.bound = b.bound = 8;
+  a.build(97);
+  b.build(97);
+  REQUIRE(b.key->template bind_executor<Wait>(ex) == pm::Status::ok);
+  REQUIRE(b.key->outputs_deferred());
+  BreakingHook<T> ha{a.key.get()}, hb{b.key.get()};
+  a.key->cluster().set_string_commit_hook(&BreakingHook<T>::commit, &ha);
+  b.key->cluster().set_string_commit_hook(&BreakingHook<T>::commit, &hb);
+  const JobCovered c0 = job_lockstep<T>(a, b, ex, max_cap, 700, 97, seed, tick);
+  CHECK(c0.catches == 1);
+  REQUIRE(a.key->cluster().stage_string_update(0) == pm::Status::ok);
+  REQUIRE(b.key->cluster().stage_string_update(0) == pm::Status::ok);
+  const JobCovered c1 = job_lockstep<T>(a, b, ex, max_cap, 1200, 97, seed + 10, tick);
+  CHECK(ha.commits == 1);
+  CHECK(hb.commits == 1);
+  CHECK_FALSE(a.key->cluster().prepared());
+  CHECK_FALSE(b.key->cluster().prepared());
+  CHECK(a.key->cluster().sample_time() == b.key->cluster().sample_time());
+  CHECK(c1.multi_job_calls > 3);
+  CHECK(c1.audited >= 3);
+}
+
+}  // namespace
+
 // Claim: a key whose host update fails at a tick inside a job (its cluster unprepared from that sample
 // on: step() then only counts the sample) keeps its per-sample work through jobs as the serial
-// process() keeps it around such a step: the FDN still driven and stepped, the catch, the mics'
-// radiation and both channels at every sample, the balance and the telemetry, from the board as it
-// stands; the outputs, telemetry, records and observed doubles the serial twin's, bit for bit, before
-// and after the failure. Method: two BridgeKeys (the mics, the FDN, every telemetry output) in
-// job_lockstep() (its calls varying where they write, their observer and their buffers, as in the
-// serial executors' case; b through the serial executor with SerialSync, and with SpinWait on one of 8
-// workers that never come), the failing commit staged on string 0 of both at sample 700, after the
-// strike's catch (the hammer thrown again there: the second lockstep's events start at its own 0); the
-// failure checked (both unprepared, with the same clock) and 1,200 samples stepped on.
+// process() keeps it around such a step, its outputs trailing the cluster included: the FDN still
+// driven and stepped, the catch, the mics' radiation and both channels at every sample, the balance and
+// the telemetry, from the board as it stands; the outputs, telemetry, records (the FDN's state and the
+// radiation's carry among them) and observed doubles the serial twin's, bit for bit, before and after the
+// failure, to the end of the run: so the driver captures and ends every sample of an unprepared cluster,
+// or its trailing unit would wait for a capture that never comes. Method: unprepared_run() (its calls
+// varying where they write, their observer and their buffers, as in the serial executors' case; b
+// through the serial executor with SerialSync and with SpinWait, and with SpinWait on one of 8 workers
+// that never come).
 TEMPLATE_TEST_CASE(
     "an assembly whose host update fails inside a job keeps its per-sample work, as the serial twin",
     "[assembly][job][unprepared]", float, double) {
-  for (int mode = 0; mode < 2; ++mode) {
+  const auto none = [] {};
+  for (int mode = 0; mode < 3; ++mode) {
     INFO("mode " << mode);
     pm::rt::SerialExecutor serial;  // before the keys
     pmtest::job::LoneExecutor lone(8);
-    pm::rt::Executor& ex = mode == 1 ? static_cast<pm::rt::Executor&>(lone) : serial;
-    BridgeKeyPart<TestType> a, b;
-    a.bound = b.bound = 8;
-    a.build(97);
-    b.build(97);
-    if (mode == 0)
-      REQUIRE(b.key->template bind_executor<pm::rt::SerialSync>(ex) == pm::Status::ok);
-    else
-      REQUIRE(b.key->template bind_executor<pm::rt::SpinWait>(ex) == pm::Status::ok);
-    BreakingHook<TestType> ha{a.key.get()}, hb{b.key.get()};
-    a.key->cluster().set_string_commit_hook(&BreakingHook<TestType>::commit, &ha);
-    b.key->cluster().set_string_commit_hook(&BreakingHook<TestType>::commit, &hb);
-    const auto none = [] {};
-    // Prepared: the strike at 0 and its catch, through 700 samples.
-    const JobCovered c0 = job_lockstep<TestType>(a, b, ex, mode == 1 ? 8 : 1, 700, 97, 61U + mode, none);
-    CHECK(c0.catches == 1);
-    // The failing commit, staged in both: it fails at the tick at 704, inside a job.
-    REQUIRE(a.key->cluster().stage_string_update(0) == pm::Status::ok);
-    REQUIRE(b.key->cluster().stage_string_update(0) == pm::Status::ok);
-    const JobCovered c1 = job_lockstep<TestType>(a, b, ex, mode == 1 ? 8 : 1, 1200, 97, 71U + mode, none);
-    CHECK(ha.commits == 1);
-    CHECK(hb.commits == 1);
-    CHECK_FALSE(a.key->cluster().prepared());
-    CHECK_FALSE(b.key->cluster().prepared());
-    CHECK(a.key->cluster().sample_time() == b.key->cluster().sample_time());
-    CHECK(c1.multi_job_calls > 3);
-    CHECK(c1.audited >= 3);
+    const auto seed = 61U + static_cast<std::uint64_t>(mode);
+    if (mode == 0) unprepared_run<TestType, pm::rt::SerialSync>(serial, 1, seed, none);
+    if (mode == 1) unprepared_run<TestType, pm::rt::SpinWait>(lone, 8, seed, none);
+    if (mode == 2) unprepared_run<TestType, pm::rt::SpinWait>(serial, 1, seed, none);
+  }
+}
+
+// Claim: the same with the test pool's threads (P = 2 and 3, the hooked spin policy, every seeded control
+// on): a worker trails the driver through an unprepared cluster's samples, and the outputs stay the
+// serial twin's to the end of the run. No race (ThreadSanitizer), no hang (the watchdog). Method:
+// unprepared_run().
+TEMPLATE_TEST_CASE("an assembly whose host update fails inside a job, with the test pool's threads",
+                   "[assembly][job][unprepared][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int max_p = std::min(3, pmtest::pool::max_spin_p());
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  for (int P = 2; P <= max_p; ++P) {
+    INFO("P " << P);
+    typename Pool::Options o;
+    o.workers = P - 1;
+    o.controls = pmtest::pool::all_controls(820U + static_cast<std::uint64_t>(P));
+    Pool pool(o);  // before the keys
+    pmtest::Watchdog wd("an unprepared key through jobs with threads",
+                        [&pool](std::FILE* f) { pool.dump(f); });
+    unprepared_run<TestType, typename Pool::Wait>(pool, P, 90U + static_cast<std::uint64_t>(P),
+                                                  [&wd] { wd.tick(); });
   }
 }

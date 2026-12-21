@@ -85,6 +85,10 @@ class Observer {
   virtual ~Observer() = default;
   /// Sample k's events are applied and its step has not run: T3's energies on an audited sample.
   virtual void begin_sample(std::int64_t k, bool audited) noexcept = 0;
+  /// Sample k's step and its catch have run and its outputs are to come: from a stepper that defers
+  /// them (Stepper::defers_outputs), whose end_sample calls follow the job's last sample; others need
+  /// not call it.
+  virtual void stepped(std::int64_t /*k*/, bool /*audited*/) noexcept {}
   /// Sample k's step and its tail (catch, outputs) have run.
   virtual void end_sample(std::int64_t k, bool audited) noexcept = 0;
 };
@@ -104,6 +108,10 @@ class Stepper {
   [[nodiscard]] virtual const Scene<T>& scene() const noexcept = 0;
   /// Why the stepper cannot run (nullptr if it can).
   [[nodiscard]] virtual const char* error() const noexcept = 0;
+  /// Its jobs' outputs trail the cluster (an assembly's trailing output unit): the observer's stepped at
+  /// each sample's step, and every end_sample of a job after its last sample's, in sample order
+  /// (records.hpp's "Parts").
+  [[nodiscard]] virtual bool defers_outputs() const noexcept { return false; }
   /// The next sample.
   [[nodiscard]] virtual std::int64_t position() const noexcept = 0;
   /// The longest job that may start at position(): to the next tick of any top-level cluster, at
@@ -234,20 +242,27 @@ class LockstepBuffer {
 };
 
 /// The observers' common bookkeeping: a job's samples [first, first + n) expected in order, each
-/// begun and then ended; anything else counts as an error (a stepper that skipped, repeated or
-/// reordered a sample).
+/// begun and then ended; or, of a stepper that defers its outputs (deferred), each begun and then
+/// stepped, and once the last has, each ended, in order. Anything else counts as an error (a stepper
+/// that skipped, repeated or reordered a sample).
 class JobSequence {
  public:
-  void start(std::int64_t first, int n) noexcept {
-    first_ = next_ = first;
+  void start(std::int64_t first, int n, bool deferred = false) noexcept {
+    first_ = next_ = next_end_ = first;
     n_ = n;
+    deferred_ = deferred;
     begun_ = false;
     errors_ = 0;
   }
-  [[nodiscard]] bool complete() const noexcept { return errors_ == 0 && !begun_ && next_ == first_ + n_; }
+  [[nodiscard]] bool complete() const noexcept {
+    return errors_ == 0 && !begun_ && next_ == first_ + n_ && (!deferred_ || next_end_ == first_ + n_);
+  }
   [[nodiscard]] int errors() const noexcept { return errors_; }
 
  protected:
+  [[nodiscard]] bool deferred() const noexcept { return deferred_; }
+  [[nodiscard]] bool first_of_job(std::int64_t k) const noexcept { return k == first_; }
+  [[nodiscard]] bool last_of_job(std::int64_t k) const noexcept { return k == first_ + n_ - 1; }
   // The sample's slot index, or -1 (counted as an error).
   std::int64_t on_begin(std::int64_t k) noexcept {
     if (begun_ || k != next_ || k - first_ >= n_ || n_ > kMaxJob) {
@@ -266,13 +281,24 @@ class JobSequence {
     ++next_;
     return k - first_;
   }
+  // A deferred sample's end, after every sample of the job has stepped (on_end takes its step).
+  std::int64_t on_deferred_end(std::int64_t k) noexcept {
+    if (begun_ || next_ != first_ + n_ || k != next_end_ || k >= first_ + n_) {
+      ++errors_;
+      return -1;
+    }
+    ++next_end_;
+    return k - first_;
+  }
 
  private:
   std::int64_t first_ = 0;
-  std::int64_t next_ = 0;
+  std::int64_t next_ = 0;      // the next sample to begin (or, begun, to end; deferred: to step)
+  std::int64_t next_end_ = 0;  // deferred: the next sample to end
   int n_ = 0;
   int errors_ = 0;
   bool begun_ = false;
+  bool deferred_ = false;
 };
 
 /// The reference's observer: each sample's record into the buffer's slot.
@@ -295,7 +321,11 @@ class RecordingObserver final : public Observer<T>, public JobSequence {
 };
 
 /// The candidate's observer: each sample's record into its own slot (allocated once), compared at
-/// once with the reference's in the buffer.
+/// once with the reference's in the buffer. Of a stepper that defers its outputs (start's deferred), in
+/// two steps, each part where it can be read (records.hpp's "Parts"): as the sample has stepped, the
+/// state (and before the step T3's energies, the FDN's only at the job's first sample, before the
+/// trailing unit runs); after the job, the shown outputs, and at the job's last sample the trailing
+/// state. A sample counts once, as differing if either step found a difference.
 template <class T>
 class ComparingObserver final : public Observer<T>, public JobSequence {
  public:
@@ -303,9 +333,20 @@ class ComparingObserver final : public Observer<T>, public JobSequence {
                     Comparison& c)
       : ref_(reference), rec_(rec), buf_(buf), c_(c), slot_(rec.slot_words(), 0) {}
   void begin_sample(std::int64_t k, bool audited) noexcept override {
-    if (on_begin(k) >= 0) rec_.fill_begin(slot_, k, audited);
+    if (on_begin(k) >= 0) rec_.fill_begin(slot_, k, audited, begin_mask(k));
+  }
+  void stepped(std::int64_t k, bool audited) noexcept override {
+    if (!deferred()) return;
+    const std::int64_t i = on_end(k);
+    if (i < 0) return;
+    rec_.fill_end(slot_, k, audited, part_bit(Part::state));
+    const auto [failing, nans] = compare_parts(ref_, buf_.slot(i), std::span<const std::uint64_t>(slot_),
+                                               begin_mask(k), part_bit(Part::state), c_);
+    failing_[static_cast<std::size_t>(i)] = failing;
+    nans_[static_cast<std::size_t>(i)] = nans;
   }
   void end_sample(std::int64_t k, bool audited) noexcept override {
+    if (deferred()) return end_deferred(k, audited);
     const std::int64_t i = on_end(k);
     if (i < 0) return;
     rec_.fill_end(slot_, k, audited);
@@ -313,11 +354,29 @@ class ComparingObserver final : public Observer<T>, public JobSequence {
   }
 
  private:
+  // The parts of T3's energies before sample k's step that can be read there.
+  [[nodiscard]] PartMask begin_mask(std::int64_t k) const noexcept {
+    return !deferred() || first_of_job(k) ? kAllParts : part_bit(Part::state);
+  }
+  void end_deferred(std::int64_t k, bool audited) noexcept {
+    const std::int64_t i = on_deferred_end(k);
+    if (i < 0) return;
+    const PartMask mask = part_bit(Part::shown) | (last_of_job(k) ? part_bit(Part::trailing) : 0U);
+    rec_.fill_begin(slot_, k, audited, 0);  // the slot opened for k: its header alone
+    rec_.fill_end(slot_, k, audited, mask);
+    const auto [failing, nans] =
+        compare_parts(ref_, buf_.slot(i), std::span<const std::uint64_t>(slot_), 0, mask, c_);
+    count_sample(failing + failing_[static_cast<std::size_t>(i)], nans + nans_[static_cast<std::size_t>(i)],
+                 c_);
+  }
+
   const Recorder<T>& ref_;
   const Recorder<T>& rec_;
   const LockstepBuffer& buf_;
   Comparison& c_;
   std::vector<std::uint64_t> slot_;
+  std::int64_t failing_[kMaxJob] = {};  // deferred: what each sample's first step found
+  std::int64_t nans_[kMaxJob] = {};
 };
 
 /// How a run is cut into executor blocks and jobs (the file comment).
@@ -563,7 +622,7 @@ RunReport run_lockstep(const StepperFactory<T>& make_reference, const StepperFac
                std::to_string(k + n - 1));
           break;
         }
-        cobs.start(k, jn);
+        cobs.start(k, jn, cand->defers_outputs());
         if (!cand->step_block(jn, audit, cobs) || !cobs.complete()) {
           fail("the candidate refused or broke the job of samples " + std::to_string(k) + "-" +
                std::to_string(k + n - 1));

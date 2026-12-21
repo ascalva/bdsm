@@ -49,6 +49,16 @@
 // neither allocates. Both check every quantity's word kind and count against the layout, so a
 // scene whose shape changed mid-run fails loudly instead of comparing shifted words.
 //
+// Parts. In a job whose outputs trail the cluster (BridgeKey's trailing output unit: outputs_deferred()),
+// a sample's records cannot all be read at one time: when the sample has stepped, its outputs are not
+// made yet and the unit's state is another participant's; when its outputs are shown, after the job,
+// the cluster has stepped the job's other samples. So every quantity belongs to a part (Part): the
+// state, read as each sample ends; the shown outputs, read per sample after the job; and the state that
+// trails (the FDN's, the bridge's high-pass and the mics' carry, the balance's running values), read
+// at the job's last sample, when it is that sample's. A walk can fill, and a comparison compare, some
+// parts alone; an excluded trailing part is never evaluated (it may be being written). Where the outputs
+// do not trail, every part is read at the sample's end.
+//
 // A record is a span of 64-bit words: a double's bits, a float's bits (the low 32) or an integer.
 // compare_slot() compares two records on bit patterns, never with ==: equal bits pass; two NaNs of
 // different bits are listed apart, not failed (P5a's rule); anything else fails, and the first
@@ -384,12 +394,27 @@ enum class Word : std::uint8_t { f64, f32, i64 };
   return false;
 }
 
-/// One quantity of a record: words [offset, offset + count) of kind word, named by its path.
+/// When a quantity can be read where a job's outputs trail the cluster (the file comment's "Parts").
+enum class Part : std::uint8_t {
+  state,     ///< the cluster's side, the driver's: as its sample ends
+  shown,     ///< the outputs of the sample a scene shows (Scene::show): once they are written
+  trailing,  ///< state the trailing unit or the fold after the job carries: at a job's ends only
+};
+/// A set of parts, a bit each.
+using PartMask = unsigned;
+[[nodiscard]] constexpr PartMask part_bit(Part p) noexcept { return 1U << static_cast<unsigned>(p); }
+inline constexpr PartMask kAllParts =
+    part_bit(Part::state) | part_bit(Part::shown) | part_bit(Part::trailing);
+
+/// One quantity of a record: words [offset, offset + count) of kind word, named by its path, of part
+/// `part`; `run` numbers the walk's part() call it is in (from 1; 0: in none, a state quantity).
 struct Quantity {
   std::string name;
   Word word = Word::f64;
   std::size_t offset = 0;
   std::size_t count = 0;
+  Part part = Part::state;
+  std::uint32_t run = 0;
 };
 
 /// A record's quantities in their fixed order, and its size in words.
@@ -435,6 +460,15 @@ class LayoutSink {
   void push(std::string_view part) { path_.emplace_back(part); }
   void push(std::string_view part, int index) { path_.push_back(std::string(part) + std::to_string(index)); }
   void pop() { path_.pop_back(); }
+  /// The quantities body() visits are of part p (not nested).
+  template <class F>
+  void part(Part p, F&& body) {
+    part_ = p;
+    run_ = ++runs_;
+    body();
+    part_ = Part::state;
+    run_ = 0;
+  }
 
   void f64(const char* field, double /*x*/) { add(field, Word::f64, 1); }
   void i64(const char* field, long long /*x*/) { add(field, Word::i64, 1); }
@@ -464,23 +498,37 @@ class LayoutSink {
       name += '.';
     }
     name += field;
-    l_.quantities.push_back(Quantity{std::move(name), w, l_.words, n});
+    l_.quantities.push_back(Quantity{std::move(name), w, l_.words, n, part_, run_});
     l_.words += n;
   }
 
   Layout& l_;
   std::vector<std::string> path_;
+  Part part_ = Part::state;  // the part() call the walk is in
+  std::uint32_t run_ = 0;    // its number, 0 outside one
+  std::uint32_t runs_ = 0;   // the calls so far
 };
 
 /// The common part of the sinks that follow a layout: each quantity opened in the layout's order,
 /// its kind and count checked; a mismatch stops the sink (ok() false), which never writes past the
-/// layout. Derived (CRTP): put(Word, bits) per word, close() after each quantity.
+/// layout. A sink of some parts (mask) passes over the others' quantities: a part() call's body is not
+/// run, so nothing it would read is read; a state quantity's getter is not called. Derived (CRTP):
+/// put(Word, bits) per word, close() after each quantity.
 template <class D>
 class CheckedSink {
  public:
   void push(std::string_view /*part*/) noexcept {}
   void push(std::string_view /*part*/, int /*index*/) noexcept {}
   void pop() noexcept {}
+  template <class F>
+  void part(Part p, F&& body) noexcept {
+    const std::uint32_t run = ++runs_;
+    if ((mask_ & part_bit(p)) != 0) {
+      body();
+      return;
+    }
+    while (q_ < l_->quantities.size() && l_->quantities[q_].run == run) ++q_;
+  }
 
   void f64(const char* /*field*/, double x) noexcept {
     if (open(Word::f64, 1)) put(Word::f64, std::bit_cast<std::uint64_t>(x));
@@ -533,10 +581,12 @@ class CheckedSink {
   [[nodiscard]] bool ok() const noexcept { return ok_ && q_ == l_->quantities.size(); }
 
  protected:
-  explicit CheckedSink(const Layout& l) noexcept : l_(&l) {}
+  explicit CheckedSink(const Layout& l, PartMask mask = kAllParts) noexcept : l_(&l), mask_(mask) {}
 
   const Layout* l_;
-  std::size_t q_ = 0;  // the next quantity
+  PartMask mask_;           // the parts this sink takes
+  std::size_t q_ = 0;       // the next quantity
+  std::uint32_t runs_ = 0;  // the part() calls so far
   bool ok_ = true;
   bool open_ = false;  // a quantity is open (its words go to put)
 
@@ -549,7 +599,15 @@ class CheckedSink {
       return false;
     }
     const Quantity& q = l_->quantities[q_];
-    if (q.word != w || q.count != n || !static_cast<D*>(this)->begin(q)) {
+    if (q.word != w || q.count != n) {
+      ok_ = false;
+      return false;
+    }
+    if ((mask_ & part_bit(q.part)) == 0) {  // a state quantity where the sink takes other parts
+      ++q_;
+      return false;
+    }
+    if (!static_cast<D*>(this)->begin(q)) {
       ok_ = false;
       return false;
     }
@@ -565,10 +623,12 @@ class CheckedSink {
   }
 };
 
-/// Writes a walk's words into a record laid out by its layout. Never allocates.
+/// Writes a walk's words into a record laid out by its layout: those of `mask`'s parts, every other word
+/// left as it was. Never allocates.
 class FillSink final : public CheckedSink<FillSink> {
  public:
-  FillSink(const Layout& l, std::span<std::uint64_t> out) noexcept : CheckedSink(l), out_(out) {}
+  FillSink(const Layout& l, std::span<std::uint64_t> out, PartMask mask = kAllParts) noexcept
+      : CheckedSink(l, mask), out_(out) {}
 
   bool begin(const Quantity& q) noexcept {
     if (q.offset + q.count > out_.size()) return false;
@@ -729,7 +789,7 @@ class RecordPlan {
       const BridgeKey<T>& k = *bridge_keys_[i];
       s.push("bridge_key", static_cast<int>(i));
       s.f64("energy_before", k.ready() ? k.energy() : 0.0);
-      s.f64("fdn_energy_before", k.ready() ? k.fdn_energy() : 0.0);
+      s.part(Part::trailing, [&] { s.f64("fdn_energy_before", k.ready() ? k.fdn_energy() : 0.0); });
       s.pop();
     }
     for (std::size_t i = 0; i < string_keys_.size(); ++i) {
@@ -788,6 +848,17 @@ class RecordPlan {
       s.pop();
     }
     s.push("outputs");
+    s.part(Part::shown, [&] { outputs(s, audited); });
+    s.pop();
+    computed(s, audited);
+  }
+
+ private:
+  /// The outputs of the sample the scene shows: its floats, its doubles, on an audited sample its audits,
+  /// and the assemblies' outputs in double, before their cast (process()'s observer, P3.3 on): the cast
+  /// to float hides the differences of the doubles it rounds (ADR-0003 2.4 item 9).
+  template <class S>
+  void outputs(S& s, bool audited) const {
     for (std::size_t i = 0; i < float_outputs_.size(); ++i) {
       s.push("float", static_cast<int>(i));
       s.reals("values", float_outputs_[i]);
@@ -804,18 +875,13 @@ class RecordPlan {
         s.reals("values", audit_outputs_[i]);
         s.pop();
       }
-    // The assemblies' outputs in double, before their cast (process()'s observer, P3.3 on): the cast
-    // to float hides the differences of the doubles it rounds (ADR-0003 2.4 item 9).
     for (std::size_t i = 0; i < observed_.size(); ++i) {
       s.push("observed", static_cast<int>(i));
       s.reals("values", observed_[i]);
       s.pop();
     }
-    s.pop();
-    computed(s, audited);
   }
 
- private:
   /// What the accessors compute from the states on access (the energies, a bank's port
   /// displacements, a bridge's volume velocity), under each object's own name but after every
   /// state and stored record: a state that differs is named as itself, not as an energy or a
@@ -853,7 +919,7 @@ class RecordPlan {
         if (bridge_keys_[i]->ready()) {
           s.push("bridge_key", static_cast<int>(i));
           s.f64("energy_after", bridge_keys_[i]->energy());
-          s.f64("fdn_energy_after", bridge_keys_[i]->fdn_energy());
+          s.part(Part::trailing, [&] { s.f64("fdn_energy_after", bridge_keys_[i]->fdn_energy()); });
           s.pop();
         }
       for (std::size_t i = 0; i < string_keys_.size(); ++i)
@@ -874,7 +940,7 @@ class RecordPlan {
         s.push(e.name);
         // The network's stored energy: a sum over every line slot and section store, the FDN's
         // state as far as an accessor shows it (FdnTail's lines are private and not befriended).
-        s.f64("energy", e.t->energy());
+        s.part(Part::trailing, [&] { s.f64("energy", e.t->energy()); });
         s.pop();
       }
   }
@@ -1299,8 +1365,10 @@ class RecordPlan {
     s.i64("newton_failures", static_cast<long long>(k.newton_failures()));
     s.i64("caught", A::caught(k) ? 1 : 0);
     s.i64("radiating", A::radiating(k) ? 1 : 0);
-    s.f64("prev_gross", A::prev_gross(k));
-    if (audited) s.f64("max_balance_error", k.max_balance_error());
+    s.part(Part::trailing, [&] {  // the balance's running values, folded after a job whose outputs trail
+      s.f64("prev_gross", A::prev_gross(k));
+      if (audited) s.f64("max_balance_error", k.max_balance_error());
+    });
   }
 
   template <class S>
@@ -1322,22 +1390,26 @@ class RecordPlan {
     s.i64("ready", b.ready() ? 1 : 0);
     if (!b.ready()) return;
     s.i64("volume_available", b.volume_velocity_available() ? 1 : 0);
-    s.f64("drive.last_energy", b.drive().last_energy());
-    s.reals("mic_carry", A::mic_carry(b));
+    s.part(Part::trailing, [&] {  // the high-pass's and the radiation's, the trailing unit's
+      s.f64("drive.last_energy", b.drive().last_energy());
+      s.reals("mic_carry", A::mic_carry(b));
+    });
   }
 
   template <class S>
   static void tail(S& s, const HighBandTail<T>& t, bool audited) {
     s.i64("ready", t.ready() ? 1 : 0);
     if (!t.ready()) return;
-    s.f64n("out", fdn::kMics, [&](int m) { return t.out(m); });
-    if (audited) {
-      const FdnAudit& au = t.last_audit();
-      s.f64("audit.input", au.input);
-      s.f64("audit.coupling", au.coupling);
-      s.f64("audit.dissipated", au.dissipated);
-      s.f64("audit.gross", au.gross);
-    }
+    s.part(Part::trailing, [&] {  // the trailing unit steps the network
+      s.f64n("out", fdn::kMics, [&](int m) { return t.out(m); });
+      if (audited) {
+        const FdnAudit& au = t.last_audit();
+        s.f64("audit.input", au.input);
+        s.f64("audit.coupling", au.coupling);
+        s.f64("audit.dissipated", au.dissipated);
+        s.f64("audit.gross", au.gross);
+      }
+    });
   }
 
   template <class S>
@@ -1416,24 +1488,28 @@ class Recorder {
     return begin_.same_as(o.begin_) && plain_.same_as(o.plain_) && audited_.same_as(o.audited_);
   }
 
-  /// Opens slot for sample k: its header, and on an audited sample T3's energies before the step.
-  void fill_begin(std::span<std::uint64_t> slot, std::int64_t k, bool audited) const noexcept {
+  /// Opens slot for sample k: its header, and on an audited sample T3's energies before the step, those
+  /// of `mask`'s parts (none: the header alone).
+  void fill_begin(std::span<std::uint64_t> slot, std::int64_t k, bool audited,
+                  PartMask mask = kAllParts) const noexcept {
     if (slot.data() == nullptr || slot.size() < slot_words()) return;
     slot[0] = static_cast<std::uint64_t>(k);
     slot[1] = kSlotBegun | (audited ? kSlotAudited : 0);
-    if (!audited) return;
-    FillSink s(begin_, slot.subspan(kSlotHeader, begin_.words));
+    if (!audited || mask == 0) return;
+    FillSink s(begin_, slot.subspan(kSlotHeader, begin_.words), mask);
     plan_.walk_begin(s);
     if (!s.ok()) slot[1] |= kSlotBad;
   }
-  /// Fills slot's end part for sample k (after the step); a slot not opened for k is marked bad.
-  void fill_end(std::span<std::uint64_t> slot, std::int64_t k, bool audited) const noexcept {
+  /// Fills slot's end part for sample k (after the step), the quantities of `mask`'s parts; a slot not
+  /// opened for k is marked bad.
+  void fill_end(std::span<std::uint64_t> slot, std::int64_t k, bool audited,
+                PartMask mask = kAllParts) const noexcept {
     if (slot.data() == nullptr || slot.size() < slot_words()) return;
     const std::uint64_t want = kSlotBegun | (audited ? kSlotAudited : 0);
     if (slot[0] != static_cast<std::uint64_t>(k) || (slot[1] & (kSlotBegun | kSlotAudited)) != want)
       slot[1] |= kSlotBad;
     const Layout& l = end_layout(audited);
-    FillSink s(l, slot.subspan(kSlotHeader + begin_.words, l.words));
+    FillSink s(l, slot.subspan(kSlotHeader + begin_.words, l.words), mask);
     plan_.walk_end(s, audited);
     slot[1] |= kSlotEnded | (s.ok() ? 0 : kSlotBad);
   }
@@ -1484,17 +1560,19 @@ struct Comparison {
   [[nodiscard]] bool passed() const noexcept { return differing_words == 0 && structure_errors == 0; }
 };
 
-/// Compares words [0, l.words) of two records of layout l on bit patterns, into c (its counts and
-/// its first differences). Returns the failing and the NaN-only words this call found.
+/// Compares words [0, l.words) of two records of layout l on bit patterns, those of `mask`'s parts, into
+/// c (its counts and its first differences). Returns the failing and the NaN-only words this call found.
 inline std::pair<std::int64_t, std::int64_t> compare_words(const Layout& l, const std::uint64_t* ref,
                                                            const std::uint64_t* cand, std::int64_t sample,
-                                                           const char* part, bool audited,
-                                                           Comparison& c) noexcept {
-  if (l.words == 0 || std::memcmp(ref, cand, l.words * sizeof(std::uint64_t)) == 0) return {0, 0};
+                                                           const char* part, bool audited, Comparison& c,
+                                                           PartMask mask = kAllParts) noexcept {
+  if (l.words == 0) return {0, 0};
+  if (mask == kAllParts && std::memcmp(ref, cand, l.words * sizeof(std::uint64_t)) == 0) return {0, 0};
   std::int64_t failing = 0;
   std::int64_t nans = 0;
   for (std::size_t q = 0; q < l.quantities.size(); ++q) {
     const Quantity& qt = l.quantities[q];
+    if ((mask & part_bit(qt.part)) == 0) continue;
     for (std::size_t i = 0; i < qt.count; ++i) {
       const std::uint64_t a = ref[qt.offset + i];
       const std::uint64_t b = cand[qt.offset + i];
@@ -1512,18 +1590,22 @@ inline std::pair<std::int64_t, std::int64_t> compare_words(const Layout& l, cons
   return {failing, nans};
 }
 
-/// Compares a candidate's record slot against the reference's for one sample, into c: the begin
-/// part first (an audited sample's), then the end part, so that the first difference is the
-/// sample's first in record order.
+/// Compares a candidate's record slot against the reference's for one sample, into c's words, first
+/// differences and structure errors: the begin part first (an audited sample's; begin_mask's
+/// quantities, 0: none), then the end part (end_mask's), so that the first difference is the sample's
+/// first in record order. Returns the failing and the NaN-only words this call found (the samples are
+/// the caller's to count: a deferred sample's parts come in two calls).
 template <class T>
-void compare_slot(const Recorder<T>& rec, std::span<const std::uint64_t> ref,
-                  std::span<const std::uint64_t> cand, Comparison& c) noexcept {
-  ++c.samples;
-  const auto structure = [&](const char* what) {
+std::pair<std::int64_t, std::int64_t> compare_parts(const Recorder<T>& rec,
+                                                    std::span<const std::uint64_t> ref,
+                                                    std::span<const std::uint64_t> cand, PartMask begin_mask,
+                                                    PartMask end_mask, Comparison& c) noexcept {
+  const auto structure = [&](const char* what) -> std::pair<std::int64_t, std::int64_t> {
     if (c.structure_errors++ == 0) {
       c.structure = what;
       c.structure_sample = static_cast<std::int64_t>(cand.empty() ? 0 : cand[0]);
     }
+    return {0, 0};
   };
   if (ref.size() < rec.slot_words() || cand.size() < rec.slot_words())
     return structure("a slot shorter than its records");
@@ -1537,19 +1619,32 @@ void compare_slot(const Recorder<T>& rec, std::span<const std::uint64_t> ref,
   const auto k = static_cast<std::int64_t>(ref[0]);
   std::int64_t failing = 0;
   std::int64_t nans = 0;
-  if (audited) {
+  if (audited && begin_mask != 0) {
     const auto [f, n] = compare_words(rec.begin_layout(), ref.data() + kSlotHeader, cand.data() + kSlotHeader,
-                                      k, "begin", audited, c);
+                                      k, "begin", audited, c, begin_mask);
     failing += f;
     nans += n;
   }
   const std::size_t end = kSlotHeader + rec.begin_layout().words;
-  const auto [f, n] =
-      compare_words(rec.end_layout(audited), ref.data() + end, cand.data() + end, k, "end", audited, c);
-  failing += f;
-  nans += n;
+  const auto [f, n] = compare_words(rec.end_layout(audited), ref.data() + end, cand.data() + end, k, "end",
+                                    audited, c, end_mask);
+  return {failing + f, nans + n};
+}
+
+/// One sample's comparison closed in c's counts of samples: it differed (failing words), or only in NaN
+/// bits.
+inline void count_sample(std::int64_t failing, std::int64_t nans, Comparison& c) noexcept {
+  ++c.samples;
   if (failing > 0) ++c.differing_samples;
   if (failing == 0 && nans > 0) ++c.nan_samples;
+}
+
+/// compare_parts of every part, and the sample counted: a sample whose records were all filled at its end.
+template <class T>
+void compare_slot(const Recorder<T>& rec, std::span<const std::uint64_t> ref,
+                  std::span<const std::uint64_t> cand, Comparison& c) noexcept {
+  const auto [failing, nans] = compare_parts(rec, ref, cand, kAllParts, kAllParts, c);
+  count_sample(failing, nans, c);
 }
 
 /// How a word of kind w reads, for a report: "0x... (value)".

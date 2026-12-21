@@ -155,6 +155,7 @@ struct PlanScene {
   int extra_ = 0;                                ///< build()'s room for extra strings
   int split_modes_ = 1;                          ///< the board's mode ranges asked (set_split)
   int split_ports_ = 1;                          ///< the board's port ranges asked (set_split)
+  bool trailing_ = false;                        ///< the job's trailing output unit asked (set_trailing)
   /// The strings build() gives a dashpot (on their one interior port, c = kDashC) when asked: two of
   /// run A (so its pieces take the dashpot path), one of run B, a per-bank string on a row and the
   /// rowless per-bank one. None of them carries a contact (strings 0, 3 and 7 do: a dashpot's port is
@@ -164,11 +165,11 @@ struct PlanScene {
 
   pm::Cluster<T>& cl() { return oc->cluster; }
 
-  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`
-  /// and room for `mode_room` mode ranges and `port_room` port ranges (Capacity::mode_ranges and
-  /// port_ranges).
+  /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`,
+  /// room for `mode_room` mode ranges and `port_room` port ranges (Capacity::mode_ranges and
+  /// port_ranges), and `trailing` trailing output units (Capacity::trailing_units).
   static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0, int mode_room = 0,
-                                                    int port_room = 0) {
+                                                    int port_room = 0, int trailing = 0) {
     typename pm::Cluster<T>::Capacity c{.banks = 6,
                                         .strings = 13 + extra_strings,
                                         .ports = 16,
@@ -179,7 +180,14 @@ struct PlanScene {
     c.max_participants = bound;
     c.mode_ranges = mode_room;
     c.port_ranges = port_room;
+    c.trailing_units = trailing;
     return c;
+  }
+  /// The capacity build() and rebuild_cluster() carve: build()'s arguments, the split's room and the
+  /// trailing unit asked.
+  [[nodiscard]] typename pm::Cluster<T>::Capacity asked_capacity() const {
+    return capacity(bound_, extra_, split() ? split_modes_ : 0, split() ? split_ports_ : 0,
+                    trailing_ ? 1 : 0);
   }
 
   /// Ask build() (and rebuild_cluster()) to split the board's passes into m mode ranges and p port
@@ -191,6 +199,9 @@ struct PlanScene {
   }
   /// A split is asked (set_split other than 1 and 1): the capacity has room for just that one.
   [[nodiscard]] bool split() const { return split_modes_ != 1 || split_ports_ != 1; }
+  /// Ask build() (and rebuild_cluster()) for a trailing output unit in the cluster's jobs, which a
+  /// hooks type with a trail needs (pm::TrailingJobHooks); none by default. Call before build().
+  void set_trailing(bool on) { trailing_ = on; }
 
   /// Build the scene: the banks, the strings (layout strings carved in segment order), the cluster
   /// with participant bound `bound` and room for `extra_strings` more strings, prepared; runs off
@@ -245,8 +256,7 @@ struct PlanScene {
         REQUIRE(s.set_dashpot(kDashC) == pm::Status::ok);
       }
     }
-    oc = std::make_unique<pmtest::OwnedCluster<T>>(
-        capacity(bound, extra_strings, split() ? split_modes_ : 0, split() ? split_ports_ : 0), fs);
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(asked_capacity(), fs);
     add_parts();
     REQUIRE(cl().prepare() == pm::Status::ok);
     strike(2.5);
@@ -274,9 +284,7 @@ struct PlanScene {
   /// again, and its binding is gone (Cluster::init).
   void rebuild_cluster() {
     oc->arena->reset();
-    REQUIRE(cl().init(*oc->arena,
-                      capacity(bound_, extra_, split() ? split_modes_ : 0, split() ? split_ports_ : 0),
-                      fs) == pm::Status::ok);
+    REQUIRE(cl().init(*oc->arena, asked_capacity(), fs) == pm::Status::ok);
     add_parts();
     REQUIRE(cl().prepare() == pm::Status::ok);
   }
@@ -438,5 +446,38 @@ struct HookLog {
     return true;
   }
 };
+
+/// Hooks with a trailing output unit (pm::TrailingJobHooks) that count their calls: the driver's ends of
+/// samples, the unit's trails, participant 0's after_job. A trail out of its job's sample order, or an
+/// after_job before the job's last trail, counts as misplaced.
+struct TrailLog {
+  int ends = 0;    ///< at_sample_end calls (the driver's)
+  int jobs = 0;    ///< after_job calls (participant 0's)
+  int trails = 0;  ///< trail calls (the unit's, one participant per job)
+  int next = 0;    ///< the sample the unit's next trail must be
+  int misplaced = 0;
+  template <bool Audit>
+  void at_sample_begin(int /*sample*/) noexcept PM_NONBLOCKING {}
+  template <bool Audit>
+  void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {}
+  template <bool Audit>
+  void at_sample_end(int /*sample*/) noexcept PM_NONBLOCKING {
+    ++ends;
+  }
+  template <bool Audit>
+  void trail(int sample) noexcept PM_NONBLOCKING {
+    misplaced += sample == next ? 0 : 1;
+    ++next;
+    ++trails;
+  }
+  template <bool Audit>
+  void after_job(int samples) noexcept PM_NONBLOCKING {
+    misplaced += next == samples ? 0 : 1;
+    next = 0;
+    ++jobs;
+  }
+};
+static_assert(pm::TrailingJobHooks<TrailLog>);
+static_assert(!pm::TrailingJobHooks<HookLog> && !pm::TrailingJobHooks<pm::NoJobHooks>);
 
 }  // namespace pmtest::plan
