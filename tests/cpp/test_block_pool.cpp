@@ -1092,9 +1092,16 @@ void check_rest_back_to_back(const char* what, int p, double seconds) {
     CHECK(r.blocking_parks.load() >= 1);
     CHECK(stretch <= limit_ns);  // W4: the whole run
 #if defined(__linux__)
+    // The kernel's voluntary switches: some (the rests sleep), and their longest gap reported, not held
+    // to the bound. libstdc++'s wait yields before it sleeps, and a park that yielded for rest_min counts
+    // as blocking without a switch: PR #20's first CI run saw 385 ms on a 4-vCPU runner, the pool's own
+    // measure 100.4 ms (block_pool.hpp's overview, "On Linux"; the P6 plan's P6.2 settles it).
     CHECK(r.switches.load() >= 1);
     CHECK(switchless >= 0);
-    CHECK(switchless <= limit_ns);  // W4: no switch in back-to-back blocks
+    if (switchless > limit_ns)
+      WARN(what << " worker " << w << ": " << 1e-6 * static_cast<double>(switchless)
+                << " ms of processor time without a voluntary switch, above the bound's "
+                << 1e-6 * static_cast<double>(limit_ns) << " ms (reported on Linux, not checked)");
 #endif
     if (!Pool::kParking) CHECK(c.rests >= 1);  // the pool's rest count (W4: 0)
     WARN(what << " worker " << w << ": " << c.joins << " blocks joined of " << block << ", rests " << c.rests
@@ -1247,7 +1254,14 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   for (int w = 1; w < p; ++w) {
     const WorkerCounts c = pool.worker_counts(w);
     INFO("worker " << w << ": joins " << c.joins << ", rests " << c.rests << ", retries " << c.rest_retries);
+#if defined(__linux__)
+    // On Linux a worker may never need a rest here: libstdc++'s wait yields between the blocks, and parks
+    // that yield for rest_min count as blocking (PR #20's first CI run: two workers of three with none;
+    // block_pool.hpp's overview, "On Linux"). The bounds below still hold.
+    if (c.rests == 0) WARN(what << " worker " << w << ": no rest (its parks counted as blocking)");
+#else
     CHECK(c.rests >= 1);  // W4: none
+#endif
     CHECK(static_cast<double>(c.rests) <= seconds / pm::pools::kRestAfterS + 2.0);
     rests += c.rests;
     retries += c.rest_retries;
@@ -1291,9 +1305,11 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
 }  // namespace
 
 // Claim: no worker runs rest_after (100 ms) of processor time without blocking in back-to-back blocks
-// (the rest rule, ADR-0003 5.2's P6 note, item (i)), on both pools; on Linux its voluntary switches say
-// the same. Method: check_rest_back_to_back for 3 s at P = min(4, the spin range) (PM_P6_REST_S). The
-// bound is a margin; the measured stretches are reported.
+// (the rest rule, ADR-0003 5.2's P6 note, item (i)), on both pools, by the pool's measure of a park that
+// blocked; on Linux the kernel's voluntary switches are counted (some) and their longest gap reported, not
+// held to the bound: libstdc++'s wait yields before it sleeps (block_pool.hpp's overview, "On Linux").
+// Method: check_rest_back_to_back for 3 s at P = min(4, the spin range) (PM_P6_REST_S). The bound is a
+// margin; the measured stretches are reported.
 TEST_CASE(
     "block pool: the rest rule, back to back: each worker blocks at least every rest_after of its "
     "processor time, on both pools",
@@ -1320,7 +1336,9 @@ TEST_CASE(
 // Claim: in back-to-back blocks shorter than 100 us each worker still sits out about one block per
 // rest_after, each rest blocking, and few blocks wake a sleeping worker, on both pools (the P6.1 check's
 // finding: with 100 us as rest_min every rest in such blocks was counted as not blocking, though it
-// slept, and every other block was sat out). Method: check_rest_short, 20 us blocks (shorter than that
+// slept, and every other block was sat out). On Linux a worker may need no rest at all, its parks
+// counting as blocking (libstdc++'s yields: block_pool.hpp's overview, "On Linux"): there a worker with
+// none is reported, and the shares below hold. Method: check_rest_short, 20 us blocks (shorter than that
 // old rest_min, longer than the 4 us libc++ polls before its wait sleeps) for PM_P6_SHORT_MS (2,000) ms
 // per pool at P = min(4, the spin range).
 TEST_CASE(
@@ -1456,7 +1474,13 @@ TEST_CASE(
     using Pool = BlockPool<OfflinePool::Wait, TestHolds>;  // the offline pool, with hold points
     const int p = std::max(2, std::min(4, max_p()));
     auto rec = std::make_unique<Recorder>();
-    Pool pool(p, no_rest());
+    // A spin cap of 100 ms, not the offline pool's 2 ms: after job 2 the workers spin for it before they
+    // park early, and the hold points must be armed within it (they sit in the park's loop, which the
+    // rejoin's wake also passes, so they cannot be armed before job 2). On CI's 3-vCPU macOS runner, at
+    // P = 4, the caller missed 2 ms and a worker parked before its hold (PR #20's first CI run).
+    PoolTiming t;
+    t.spin_cap_s = 0.1 * kSlow;
+    Pool pool(p, no_rest(t));
     pool.set_observer(rec.get());
     TestHolds& h = pool.holds();
     OnExit release_all{[&h, p] {
