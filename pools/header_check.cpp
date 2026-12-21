@@ -8,6 +8,7 @@
 
 #include "pm/config.hpp"
 #include "pm/pools/escape.hpp"
+#include "pm/pools/fork_guard.hpp"
 #include "pm/pools/park_wait.hpp"
 #include "pm/pools/topology.hpp"
 #include "pm/rt/sync.hpp"
@@ -32,6 +33,11 @@ PM_POOLS_ESCAPE_BEGIN
 }
 PM_POOLS_ESCAPE_END
 
+// fork_guard.hpp: the epoch's reads, as a pool's begin_block, run and quiesce make them.
+[[maybe_unused]] bool check_fork_epoch(std::uint32_t born) noexcept PM_NONBLOCKING {
+  return pm::pools::forked_since(born) || pm::pools::fork_epoch() == born;
+}
+
 // topology.hpp: its values (plain copies a pool may read on the audio thread) and its pure rules,
 // inside a nonblocking function.
 [[maybe_unused]] int check_values(const pm::pools::Topology& topology) noexcept PM_NONBLOCKING {
@@ -48,7 +54,8 @@ PM_POOLS_ESCAPE_END
 // ordinary function.
 [[maybe_unused]] int check_system_calls() noexcept {
   const pm::pools::Topology topology = pm::pools::read_topology();
-  return topology.levels + pm::pools::usable_cpu_count();
+  const bool guarded = pm::pools::install_fork_guard() == pm::Status::ok && pm::pools::fork_guard_installed();
+  return topology.levels + pm::pools::usable_cpu_count() + (guarded ? 1 : 0);
 }
 
 }  // namespace

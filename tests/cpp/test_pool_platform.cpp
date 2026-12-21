@@ -1,28 +1,41 @@
-// -- Tests / the pools' platform parts: the topology --------------------------------------------------------
+// -- Tests / the pools' platform parts: the topology and the fork guard -------------------------------------
 // OBJECT:    the tests of pools/'s platform headers (the P6 plan, P6.1): topology.hpp's rules and
-//            fallbacks, and read_topology() against the system's own answers.
-// INVARIANT: every claim below is checked against an answer of its own: the rules on a fake sysctl
-//            that records every key it is asked for, read_topology() against the system as the test
-//            reads it its own way.
-// ENFORCED:  test (these); no case creates a thread or forks; every case has a TIMEOUT
-//            (tests/cpp/CMakeLists.txt).
-// SEE:       pools/include/pm/pools/topology.hpp; ADR-0003 5.5 and 5.2's P6 note of 2026-12-20 (item
-//            (g)).
+//            fallbacks and read_topology() against the system's own answers; fork_guard.hpp's epoch
+//            in forked children.
+// INVARIANT: every claim below is checked where it is about: the rules on a fake sysctl, read_topology()
+//            against the system as the test reads it its own way, a child's epoch in the child; a child
+//            the test waits for and that runs past 10 s is killed, and the test fails; between fork and
+//            _exit a child only reads atomics, forks and waits.
+// ENFORCED:  test (these); the cases that fork are in the tsan label, RUN_SERIAL, with a TIMEOUT
+//            (tests/cpp/CMakeLists.txt); no case spins, so none needs a watchdog.
+// SEE:       pools/include/pm/pools/{topology,fork_guard}.hpp; ADR-0003 5.5, 5.7 and 5.2's P6 note of
+//            2026-12-20 (item (g)).
 //
 // Why these tests. The pools size themselves by the topology, so its rules must give sane counts
 // when a virtual machine hides the keys (CI's 3-vCPU macOS runner may), and must read the fastest
-// tier by index, never by name (M5's tiers are "super" and "performance").
+// tier by index, never by name (M5's tiers are "super" and "performance"). A pool from before a fork
+// must know it is dead, so the epoch is read in real children.
 //
 // How. The topology's rules run on a fake sysctl that records every key it is asked for, and
-// read_topology() is compared with the same sources read the test's own way.
+// read_topology() is compared with the same sources read the test's own way. Forks: the child exits
+// with a code that says what it read.
+#include <cerrno>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <set>
+#include <signal.h>
 #include <string>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "pm/config.hpp"
+#include "pm/pools/fork_guard.hpp"
 #include "pm/pools/topology.hpp"
 
 #if defined(__APPLE__)
@@ -33,6 +46,7 @@
 
 namespace {
 
+using pm::Status;
 using pm::pools::Topology;
 
 // ===========================================================================================================
@@ -69,6 +83,24 @@ struct FakeSysctl {
 /// The four keys topology_from_keys may read: tier 0 by its index, never a name, never tier 1.
 const std::set<std::string> kAllowedKeys = {"hw.ncpu", "hw.nperflevels", "hw.perflevel0.physicalcpu",
                                             "hw.perflevel0.cpusperl2"};
+
+/// A forked child's exit status: 0-255 as it exited; -1 if a signal ended it; -2 if it ran past
+/// `limit_s` (then it is killed); -3 if waitpid failed.
+int wait_child(pid_t pid, double limit_s = 10.0) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(limit_s);
+  for (;;) {
+    int status = 0;
+    const pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (r < 0 && errno != EINTR) return -3;
+    if (std::chrono::steady_clock::now() > deadline) {
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      return -2;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
 
 }  // namespace
 
@@ -229,4 +261,57 @@ TEST_CASE("topology: read_topology() on this machine, against the system's own a
   CHECK_FALSE(t.from_sysctl);
 #endif
   CHECK(pm::pools::usable_cpu_count() == t.usable_cpus);
+}
+
+// ===========================================================================================================
+// The fork guard
+// ===========================================================================================================
+
+// Claim: without the guard, a child reads the epoch its parent had (the plugin's case: its pools
+// never think they are dead). Method: a child that exits 0 only if it reads the parent's epoch. The
+// guard cannot be removed once installed, so this runs first in a process, as ctest runs every case
+// (each in a process of its own); in a process that has installed it already it is skipped.
+TEST_CASE("fork guard: not installed, a fork leaves the epoch as it was", "[fork][tsan]") {
+  if (pm::pools::fork_guard_installed())
+    SKIP("this process installed the guard already (run cases one by one)");
+  const std::uint32_t before = pm::pools::fork_epoch();
+  const pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) _exit(pm::pools::fork_epoch() == before && !pm::pools::forked_since(before) ? 0 : 1);
+  CHECK(wait_child(pid) == 0);
+  CHECK(pm::pools::fork_epoch() == before);
+}
+
+// Claim: with the guard installed (by any number of calls, one handler), a child reads the epoch one
+// more than its parent did, and forked_since() true; a grandchild reads two more; the parent's epoch
+// never changes. Method: a child that checks its own epoch, forks a grandchild that checks its own,
+// and exits with a code that says which check failed; the parent waits (10 s bound) and checks its
+// own epoch after.
+TEST_CASE("fork guard: a child of fork() reads the epoch one more, and its parent's is unchanged",
+          "[fork][tsan]") {
+  REQUIRE(pm::pools::install_fork_guard() == Status::ok);
+  REQUIRE(pm::pools::install_fork_guard() == Status::ok);  // a second call registers nothing more
+  REQUIRE(pm::pools::fork_guard_installed());
+  const std::uint32_t before = pm::pools::fork_epoch();
+  const pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    // The child: only atomic reads, fork, waitpid and _exit (async-signal-safe).
+    if (pm::pools::fork_epoch() != before + 1) _exit(1);
+    if (!pm::pools::forked_since(before)) _exit(2);
+    const pid_t grandchild = fork();
+    if (grandchild < 0) _exit(3);
+    if (grandchild == 0) _exit(pm::pools::fork_epoch() == before + 2 ? 0 : 4);
+    int status = 0;
+    if (waitpid(grandchild, &status, 0) != grandchild || !WIFEXITED(status)) _exit(5);
+    if (pm::pools::fork_epoch() != before + 1) _exit(6);  // the grandchild's fork left the child's alone
+    _exit(WEXITSTATUS(status));
+  }
+  const int status = wait_child(pid);
+  INFO(
+      "the child's code: 0 every check passed; 1 its epoch, 2 forked_since, 3 the grandchild's fork, 4 the "
+      "grandchild's epoch, 5 its wait, 6 the child's epoch after it; -1 a signal, -2 past 10 s");
+  CHECK(status == 0);
+  CHECK(pm::pools::fork_epoch() == before);
+  CHECK_FALSE(pm::pools::forked_since(before));
 }
