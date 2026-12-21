@@ -26,6 +26,7 @@
 //   tsan label, RUN_SERIAL, under the watchdog.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1255,8 +1256,11 @@ TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet straggl
 // no race or use after free (ThreadSanitizer in the tsan label; the asan build), and the stragglers
 // start no unit; the jobs after a re-prepare and a re-init are the serial twin's. Method: PlanScene
 // twins bound to a pool of min(3, cores - 1) workers; each operation right after a job. The jobs
-// before each operation run until a worker is held, a count thread timing decides
-// ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest).
+// before each operation run until a worker is held, for at most kHoldWaitS seconds a round: a worker
+// is held only if it gets a core while a job is open, so a loaded machine needs more jobs (200 once
+// passed with no hold, 2026-12-20, while Leg B ran the tests eight at a time), and how many is
+// thread timing's ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest).
+// A round with no hold in that time fails: the straggle control would not be holding workers.
 TEMPLATE_TEST_CASE("prepare, init and destruction of a bound cluster with every worker held as a straggler",
                    "[cluster][bind][tsan][timing-dependent]", float, double) {
   using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
@@ -1286,11 +1290,19 @@ TEMPLATE_TEST_CASE("prepare, init and destruction of a bound cluster with every 
     return h;
   };
   REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+  constexpr int kHoldWaitS = 30;  // a round's bound on its jobs before a hold, in seconds (the claim)
+  int most_jobs = 0;              // the most jobs a round ran before its hold (reported)
   for (int round = 0; round < 6; ++round) {
     // Jobs until a worker has been held (it may sit a job out, or come after the job ended), then
-    // the operation, the next job's publish not yet made.
+    // the operation, the next job's publish not yet made. Bounded by time, not by a count of jobs:
+    // the jobs a hold takes depend on when the workers get a core.
     const std::uint64_t before = held();
-    for (int k = 0; k < 200 && held() == before; ++k) job(1 + (k % left_in_tick(b->cl())));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(kHoldWaitS);
+    int jobs = 0;
+    for (; held() == before && std::chrono::steady_clock::now() < until; ++jobs)
+      job(1 + (jobs % left_in_tick(b->cl())));
+    most_jobs = std::max(most_jobs, jobs);
+    INFO("round " << round << ": " << jobs << " jobs waiting for a hold (at most " << kHoldWaitS << " s)");
     CHECK(held() > before);
     if (round % 3 == 0) {
       REQUIRE(a->cl().prepare() == pm::Status::ok);
@@ -1311,6 +1323,7 @@ TEMPLATE_TEST_CASE("prepare, init and destruction of a bound cluster with every 
   }
   b.reset();
   pool.quiesce();
+  WARN("stragglers held before each operation: the most jobs a round ran before its hold " << most_jobs);
   for (int w = 1; w <= workers; ++w)
     CHECK(pool.counts(w).straggler_units.load(std::memory_order_relaxed) == 0);
 }
