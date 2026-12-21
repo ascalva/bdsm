@@ -263,7 +263,8 @@ namespace {
 /// SpinWait; the hooked policy adds no synchronization, so it counts as SpinWait). Else P = 1 ..
 /// max_p and the policies (SpinWait, the hooked spin policy, it with every control on, ParkWait, the
 /// hooked ParkWait) in turn, P stepping by 3 (coprime to 8) so that any 8 consecutive runs meet every
-/// P and any 5 every policy; a spinning policy above the cores runs ParkWait instead.
+/// P and any 5 every policy; a spinning policy above the cores runs ParkWait instead, but for the
+/// case's first elastic draw (r = 2), which runs at the cores when its P is above them.
 CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   CandidateSpec c;
   c.seed = seed * 977 + r;
@@ -277,6 +278,12 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   constexpr Policy kPool[] = {Policy::spin, Policy::hooked_spin, Policy::elastic, Policy::park,
                               Policy::hooked_park};
   c.policy = kPool[r % 5];
+  // The elastic draws come at r = 2, 7 and 12 of a quick case, with P = 7, 6 and 5 at max_p = 8:
+  // all above the cores of CI's runners (4 vCPUs on Linux, 3 on macOS), where every one ran ParkWait
+  // and the case saw no straggler and no late entry, which only the elastic controls make (PR #19's
+  // first CI run). So the first runs at the cores instead. The others keep their P under ParkWait:
+  // P = 6 comes only from r = 7, and P = 7 also from r = 10.
+  if (r == 2 && c.policy == Policy::elastic) c.participants = std::min(c.participants, pmtest::pool::cores());
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
   return c;
 }

@@ -709,7 +709,7 @@ class Cluster {
     //    carved again), then the job's plan and binding forgotten without reading the previous arena,
     //    which the caller may have freed or reset (cluster_job.hpp's "Who quiesces").
     job_.reset();
-    job_drive_[0] = job_drive_[1] = nullptr;
+    job_drive_ = job_drive_audited_ = nullptr;
     job_hooks_ = nullptr;
     // 1. Give back the groups this cluster holds, through the groups' own list (release_groups), then
     //    start from the uninitialized state, so that every failure below leaves the cluster in it.
@@ -4488,7 +4488,8 @@ class Cluster {
         contact_diss = fmadd(ev.phi - ev.fe, d1 - cs.d, contact_diss);
         const double w = (F - ev.fe) * (d1 - cs.d);
         contact_actual += w;
-        contact_actual_min = c == 0 ? w : std::fmin(contact_actual_min, w);
+        // min_num, not std::fmin: two zeros' sign by the source, so the job path's copy agrees (fp.hpp).
+        contact_actual_min = c == 0 ? w : min_num(contact_actual_min, w);
       }
       cs.d += dd;
       cs.F_prev2 = cs.F_prev;
@@ -4733,9 +4734,13 @@ class Cluster {
   /// The plan: its records and the job's memory, carved at init() (Capacity's job-path fields), built
   /// at every successful prepare().
   ClusterPlan plan_;
-  JobDriveFn job_drive_[2] = {nullptr, nullptr};  ///< the driver per Audit (false, true), set by binding
-  void* job_hooks_ = nullptr;                     ///< the bound hooks (bind_executor), or null
-  bool job_audit_ = false;                        ///< the running job's Audit, read by its driver
+  // The driver per Audit as two members, not an array of two: Apple clang 17 (LLVM 19, macOS 15's
+  // Xcode) drops the nonblocking attribute from an array's elements in a class template, and
+  // -Wfunction-effects then rejects every store into the array and every read out of it.
+  JobDriveFn job_drive_ = nullptr;  ///< the driver of a job without audits (Audit false), set by binding
+  JobDriveFn job_drive_audited_ = nullptr;  ///< the driver of an audited job (Audit true), set by binding
+  void* job_hooks_ = nullptr;               ///< the bound hooks (bind_executor), or null
+  bool job_audit_ = false;                  ///< the running job's Audit, read by its driver
   /// run_job is inside the executor's run: a nested run_job or staging call (from a hook) is refused.
   bool job_running_ = false;
   /// The running sample's Newton-failure count before its first solve (X2), which A6's passes and its
