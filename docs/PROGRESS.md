@@ -89,10 +89,13 @@ standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in para
 (your OK of 2026-12-20). P6's plan is decided (open question 30, 2026-12-20: every question as
 recommended but 11's sessions, which run with Spotlight left on), and its ADR-0003 note is in:
 5.2's P6 note, with DESIGN.md L547, L570 (T5) and L731 and CLAUDE.md's "Audio path" line as
-approved. P3.5's range kernels are built on `m3/p3-5-kernels` (their entry below), for your review
-as their own PR; their first adversarial round found three defects in the code and three in the
-write-up, their second one in the code (the tests) and two in the write-up, all fixed on the
-branch. A6 took the dampers'
+approved. P6.0 sets macOS 11.0 as every target's deployment target, merged as 5a48ae3 (PR #16;
+its entry below), and a second note (5.6 and risk 17 on that target, 7.5's conditions for P3's own
+session) merged as 663ea87 (PR #17). P3.5's range kernels (their entry below) come as their own PR,
+merged once CI is green, after three adversarial rounds: the first found three defects in the code
+and three in the write-up, the second one in the code (the tests) and two in the write-up, the
+third two in the code (the tests) and two in the write-up (one a nit), all fixed on the branch. A6
+took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -330,7 +333,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — on `m3/p6-0`
+### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — merged as 5a48ae3 (PR #16)
 
 P6's first sub-step, its own PR as the plan asks (`artifacts/m3/p6/P6-plan.md`, P6.0). macOS 11 is
 the minimum (ADR-0003 5.6; your answer to its question 6(b), 2026-12-07): the pools' parking
@@ -591,7 +594,7 @@ c5b41b1 changes tests only.
   cluster type.
 - Renders: none (P3.1 adds no sound).
 
-### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — on `docs/core-1`
+### Documentation pass 1: the core files P3.3 builds on, to `docs/CODE-DOCS.md` — merged as eaa8e8e (PR #14)
 
 Your request of 2026-12-19: "i expect code docs like in mind palace, so that i can read through and
 clearly understand what happens in the code". The standard and its sample (`modal_bank.hpp`) merged
