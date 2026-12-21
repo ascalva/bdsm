@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -4967,7 +4967,7 @@
+@@ -4986,7 +4986,7 @@
    /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), a whole host bank's free
    /// pass, or a split bank's mode range of its free pass.
    template <bool Audit>

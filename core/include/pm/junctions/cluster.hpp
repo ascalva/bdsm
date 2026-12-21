@@ -4886,15 +4886,33 @@ class Cluster {
   void substep_load_efforts(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   /// H_s at the host node of each group string, plus the rigid bodies and the contacts' potentials.
   [[nodiscard]] double substep_energy(const SubstepGroup<T>& g) const noexcept;
+  // The step's phases, each with one group's body (and one pass's parts) as functions of their own: a
+  // group's body writes that group alone, and step() runs the groups in order.
   /// Phase 3: each group's relation for this step, idle or from a run at the predicted flow.
   template <bool Audit>
   void substep_begin() noexcept PM_NONBLOCKING;
+  /// Phase 3 for one group.
+  template <bool Audit>
+  void substep_begin_group(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   /// Phase 7: the passes, at most P_max host solves (plus one per group found closable late).
   template <bool Audit>
   void substep_passes(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  /// One pass's decision for one group at the latest solve's flows v: whether it must run from them.
+  [[nodiscard]] bool substep_judge(SubstepGroup<T>& g, const double* v,
+                                   bool last_solve) noexcept PM_NONBLOCKING;
+  /// The host solved again after a pass's runs, from the failure count failures0.
+  void substep_resolve(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  /// The end of the passes: the last solve's deltas stand, the counts of solves are kept.
+  void substep_passes_end(int solves) noexcept PM_NONBLOCKING;
   /// Phase 9: each group's commit onto its boundaries' solved step-mean flows; one failure per step.
   template <bool Audit>
   void substep_commit(std::uint64_t failures0) noexcept PM_NONBLOCKING;
+  /// Phase 9 for one group: its state committed, its audit terms and its failure into `books`.
+  template <bool Audit>
+  void substep_commit_group(SubstepGroup<T>& g, SubstepBooks& books) noexcept PM_NONBLOCKING;
+  /// One group's books added to the step's audit, in group order (booked: its least contact work
+  /// already holds a contact of the step).
+  void substep_book(const SubstepBooks& books, bool& booked) noexcept PM_NONBLOCKING;
   /// One run: the group's K sub-steps of its fast cluster at the held flows vrun (the jump first), from
   /// the step's snapshot; its R0^(K) into the slow records.
   template <bool Audit>
@@ -4918,13 +4936,14 @@ class Cluster {
   void substep_snapshot(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
   /// The fast state put back to the step's start before each rerun.
   void substep_restore(SubstepGroup<T>& g) noexcept PM_NONBLOCKING;
-  /// An idle group's commit onto the solved flow v: the jump and the K-step map. booked: the audit's
-  /// least contact work already holds a contact of this step (substep_commit).
+  /// An idle group's commit onto the solved flow v: the jump and the K-step map; its audit terms into
+  /// `books`.
   template <bool Audit>
-  void substep_idle_commit(SubstepGroup<T>& g, const double* v, bool& booked) noexcept PM_NONBLOCKING;
-  /// A running group's commit: its state superposed onto the solved flow v (booked as above).
+  void substep_idle_commit(SubstepGroup<T>& g, const double* v, SubstepBooks& books) noexcept PM_NONBLOCKING;
+  /// A running group's commit: its state superposed onto the solved flow v (books as above).
   template <bool Audit>
-  void substep_active_commit(SubstepGroup<T>& g, const double* v, bool& booked) noexcept PM_NONBLOCKING;
+  void substep_active_commit(SubstepGroup<T>& g, const double* v,
+                             SubstepBooks& books) noexcept PM_NONBLOCKING;
   /// R0H_ again from every string's free reaction: before each of the passes' host solves, after the runs
   /// moved their R0^(K).
   void recompute_r0h() noexcept PM_NONBLOCKING;
