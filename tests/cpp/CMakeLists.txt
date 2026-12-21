@@ -74,6 +74,11 @@ catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" 
 catch_discover_tests(test_park_wait DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 600)
 
+# The pools' platform parts (pools/include/pm/pools/topology.hpp; the P6 plan, P6.1): the topology's
+# rules and fallbacks, and read_topology() against the system. Every case has a TIMEOUT.
+pm_pools_test_executable(test_pool_platform test_pool_platform.cpp)
+catch_discover_tests(test_pool_platform DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+
 # The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every

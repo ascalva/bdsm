@@ -1,8 +1,9 @@
 # pm_pools: header-only wait policies and pool parts outside the core (ADR-0003 5.2's protocol note
-# of 2026-12-19, question 2(c); the P3 plan, P3.2). It holds what 5.1 keeps out of core/ (atomic
-# wait and notify): ParkWait, the spin-then-park policy, which the test pools use now and P6's
-# bindings and the plugin's offline bounce later. Not on the Cortex-M7 (the top-level file adds it
-# only outside PM_EMBEDDED).
+# of 2026-12-19, question 2(c), and its P6 note of 2026-12-20, item (a); the P3 plan, P3.2; the P6
+# plan, P6.1). It holds what 5.1 keeps out of core/ (atomic wait and notify, system calls): ParkWait,
+# the spin-then-park policy, and the escapes' marks (escape.hpp); and the platform parts the pools are
+# built from: the machine's topology. The test pools use them now; P6's pools, pmcore and the plugin
+# later. Not on the Cortex-M7 (the top-level file adds it only outside PM_EMBEDDED).
 add_library(pm_pools INTERFACE)
 add_library(pm::pools ALIAS pm_pools)
 target_include_directories(pm_pools INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
