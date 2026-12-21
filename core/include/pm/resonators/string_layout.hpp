@@ -10,13 +10,13 @@
 // INVARIANT: a layout string steps as an arena string does, through its own bank or through the runs:
 //            the same values bit for bit, its audit included, but for the sign of a zero sum (an end
 //            flow, or a free flow with a known effort, may be +0 where the bank's is -0); a segment's
-//            step made of the range form's units, in any partition of its slots and of its ports
-//            (empty ranges included) and in any order within each phase, leaves every value its run
-//            kernels leave, bit for bit, signed zeros included (a NaN as a NaN); the padding stays
-//            inert (every coefficient, weight and state +0, the negated coefficients -0), since no
-//            non-finite effort reaches it; each segment's first block starts on a 64-byte boundary;
-//            init carves exactly required_bytes(); the run kernels and the units never allocate, lock
-//            or call the system (PM_NONBLOCKING).
+//            step made of the range form's units, in any partition of its slots into ranges on whole
+//            blocks and of its ports (empty ranges included; the bounds: "The range form") and in any
+//            order within each phase, leaves every value its run kernels leave, bit for bit, signed
+//            zeros included (a NaN as a NaN); the padding stays inert (every coefficient, weight and
+//            state +0, the negated coefficients -0), since no non-finite effort reaches it; each
+//            segment's first block starts on a 64-byte boundary; init carves exactly required_bytes();
+//            the run kernels and the units never allocate, lock or call the system (PM_NONBLOCKING).
 // ENFORCED:  test: test_string_layout.cpp's "the run kernels are bit-identical to the per-bank path
 //            on a mixed scene" and "random scenes: the run kernels and the per-bank path agree bit
 //            for bit" (audits included), "under flush-to-zero the run path matches the per-bank path
