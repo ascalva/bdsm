@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -742,7 +742,8 @@
+@@ -755,7 +755,8 @@
      if (s != Status::ok) return s;
      if (running_) return Status::not_ready;  // R12: fn called run
      // The records' array: each worker replaces it with its own record (take), participant 0's below.

@@ -35,9 +35,10 @@
 //            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor time,
 //            a margin: about rest_after measured; in blocks shorter than 100 us, one rest per worker per
 //            rest_after, each blocking, and few blocks waking a sleeping worker; with idle time, it never
-//            rests); the parks and wakes per block id, and "the parking pool's second wake", whose rounds
-//            hold the workers in the block before's early park and so pin early_in_block; quiesce() with a
-//            straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed over between
+//            rests; on Linux by the pool's measure, the kernel's switches reported: the overview's "One
+//            park per block"); the parks and wakes per block id, and "the parking pool's second wake", whose
+//            rounds hold the workers in the block before's early park and so pin early_in_block; quiesce()
+//            with a straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed over between
 //            threads; the forks; the statistics' sequence; the block's facts and kind, and their two slots
 //            across the seq's wrap; no allocation after start (T5's hook); and the pool's mutants, checked
 //            patches of this file (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers
@@ -141,6 +142,16 @@
 // rest's wait sees the word move while it still polls, so it cannot block, and its retries sit out a
 // few percent of the workers' blocks (3-4% in 3 us blocks at P = 4, 2026-12-21); what a real-time
 // worker should do there is an open question for the P6 plan's real-time pool (step P6.2).
+//
+// On Linux the rule holds by the pool's measure, not always by the kernel's. libstdc++'s wait polls
+// with pauses and then sched_yield calls before it sleeps, and a yield can let other threads run for
+// rest_min while this one never sleeps: such a park counts as blocking without a voluntary context
+// switch. PR #20's first CI run (4-vCPU Linux runners, 2026-12-21) saw up to 385 ms of a worker's
+// processor time without one in back-to-back blocks, where the pool's measure stayed at 100.4 ms, and
+// in 20 us blocks some workers never rested at all, their parks counting as blocking. No fail-safe
+// waits for that on Linux, but a real-time pool there must know when its workers sleep: deciding how
+// (a park on the futex itself, or the kernel's switch count) is the P6 plan's step P6.2, with its
+// Linux path.
 //
 // The offline pool: an early park, and the rejoin bit (5.2's P6 note, item (j)). A pool whose policy
 // is not real time (Wait::kRealtime false: OfflinePool) has no deadline and may sleep inside a block.
@@ -359,10 +370,12 @@ inline constexpr double kParkingSpinCapS = 0.002;
 /// The rest rule's N: 100 ms (5.2's P6 note, item (i); provisional, re-tuned from measurements).
 inline constexpr double kRestAfterS = 0.1;
 /// The shortest park that counts as blocking: 10 us (the same item; provisional too). The standard
-/// library polls the word before its wait sleeps in the kernel (libc++ for 4 us; libstdc++ through a
-/// few pauses and yields, a few us on x86-64), so a park that ended within the poll never slept, and one
-/// that lasted 10 us got past the poll into the kernel's wait (or was preempted while it polled); one in
-/// between may have slept briefly, and counts as not blocking, the safe side. It was 100 us until P6.1's
+/// library polls the word before its wait sleeps in the kernel (libc++ for 4 us; libstdc++ through
+/// pauses and then sched_yield calls), so a park that ended within the poll never slept, and with libc++
+/// one that lasted 10 us got past the poll into the kernel's wait (or was preempted while it polled);
+/// one in between may have slept briefly, and counts as not blocking, the safe side. With libstdc++ a
+/// yield can outlast 10 us without sleeping, so on Linux a park of 10 us may not have blocked (the
+/// overview's "On Linux"). It was 100 us until P6.1's
 /// check: in back-to-back blocks shorter than that, a rest slept through the rest of its block yet
 /// counted as not blocking, and the retries sat out every other block (test_block_pool.cpp's "the rest
 /// rule, back to back in blocks shorter than 100 us").
