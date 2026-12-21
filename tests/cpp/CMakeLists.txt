@@ -269,6 +269,10 @@ if(_pm_avx2_test_flags)
   pm_add_test(test_string_ranges_avx2 test_string_ranges.cpp)
   target_compile_options(test_string_ranges_avx2 PRIVATE ${_pm_avx2_test_flags})
 endif()
+# The generic range form (modal_bank.hpp, "The generic range form": a board's step in units for its host
+# cluster's job, the P3 plan's P3.4) against free_pass and apply<false>, every partition of a short bank
+# and random ones of long banks.
+pm_add_test(test_board_ranges test_board_ranges.cpp)
 # Exact zero signs: test_simd holds the kernels to the frozen negated kernels bit for bit, signed
 # zeros included, in every build and configuration (test_simd.cpp, "Signs"; the negated columns
 # left the compiler no sign of zero to choose), so no build needs a definition here.
