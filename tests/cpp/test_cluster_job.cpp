@@ -311,6 +311,7 @@ struct ChordTwin {
   /// Samples of the reference whose host solve failed and was solved again for a group's pass
   /// (substep_last_solves() > 1): the samples where the kept failure count is read (coverage).
   int failed_with_passes = 0;
+  /// The chord, its cluster's participant bound `bound`; built failing with `fail` (above).
   void build(int bound, bool fail = false) {
     failing = fail;
     pm::KeyChordSpec cs;
@@ -362,7 +363,8 @@ struct Covered {
 
 /// Twins in lockstep (the file comment) for `samples` samples: a stepped serially, b in jobs on ex
 /// (bound by the caller) with caps 1 .. max_cap; the efforts at `rate` per sample; every job compared
-/// by records. `tick` feeds a watchdog.
+/// by records. After each of a's steps, a.stepped() (the twin's own coverage counts). `tick` feeds a
+/// watchdog.
 template <class T, class Twin, class Tick>
 Covered lockstep(Twin& a, Twin& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
                  std::uint64_t seed, double rate, Tick&& tick) {
