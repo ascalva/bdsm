@@ -482,6 +482,23 @@ struct SubstepContact {
   double rate0 = 0.0;
 };
 
+/// What one group's commit gives its host's step (Cluster::substep_commit_group), for the host to add in
+/// group order (Cluster::substep_book): the audit's terms (audited steps; else zeros), and whether the
+/// group failed. cluster_substep.hpp's "How a group books its energy" derives the audit terms.
+struct SubstepBooks {
+  double dissipated = 0.0;          ///< its dissipation [J]: modes, dashpots, and a run's bodies and contacts
+  double damper = 0.0;              ///< its dashpots' part of it [J]
+  double ext_work = 0.0;            ///< `ext`: its known efforts' work [J]
+  double contact_dissipated = 0.0;  ///< `ran`: its contact laws' dissipation [J]
+  double contact_actual = 0.0;      ///< `ran`: its contacts' actual work [J]
+  double contact_min = 0.0;         ///< `contacts`: the least of that work over its contacts' sub-steps [J]
+  double gross = 0.0;               ///< `ran`: its run's gross work [J]
+  bool ran = false;                 ///< it ran its fast side this step (an active commit)
+  bool ext = false;                 ///< it ran with known efforts
+  bool contacts = false;            ///< contact_min stands for contacts of the step
+  bool failed = false;              ///< it missed or fell back: one Newton failure of the host's step
+};
+
 /// Tests' access to a group's string entries (defined by tests only: the configuration fuzz gives a
 /// twin built fresh the held state of the group it copies).
 struct SubstepTestAccess;
