@@ -2061,6 +2061,11 @@ machine before A9.
   AudioToolbox SPI.
 - **Deployment target:** none is set today (local builds default to macOS 27). Workgroups and
   libc++'s atomic wait need macOS 11 (Q6; you approved macOS 11 as the minimum).
+  - **Amended 2026-12-20:** P6.0 (PR #16, merged as 5a48ae3) sets it. `CMAKE_OSX_DEPLOYMENT_TARGET`
+    is 11.0, a cache entry set before `project()` (a value given with `-D` is kept), and
+    `pyproject.toml` repeats it, so pmcore's wheel is tagged `macosx_11_0_arm64`. The core, the
+    tests, pmcore and the plugins record macOS 11.0 as their minimum, and a call to a newer API
+    without an availability check now warns (an error under `-Werror`).
 
 **Windows** (no hardware here; CI only):
 
@@ -2550,6 +2555,13 @@ harness's own pool and work interval).
     session. Build trees may sit in a folder whose name ends in `.noindex`, which Spotlight does
     not index, to keep build churn out of the indexer: a local measure, with no Spotlight setting
     changed, and its effect measured in the session.
+  - **Amended 2026-12-20 for P3's session** (your "yes" of 2026-12-20 to this note, after P6.0
+    merged; PROGRESS.md open question 30). P3's own numbers of record in its session after P3.6
+    are taken under the same conditions as P6's above: Spotlight left on, mains power, apps closed,
+    no workflow running, no gate on the 1-minute load, and each number reported with its 1-minute
+    load and its spread over more interleaved rounds (minimum and median, with the rounds' range).
+    So the whole session runs that way, P6's half of the claiming measurement included, and the
+    gate below reads its run-to-run spread from these sessions.
 - **The gate** (ADR-0002 §7): single-threaded benchmarks join the strict local gate as
   planned; threaded ones report only until their run-to-run spread on a quiet machine is
   known, then join it if the spread is under 5%.
@@ -2936,7 +2948,9 @@ participants (`full-board/bridge/cost/out/ticks.txt`).
     about 60 µs at 1024 with cold caches), most at small blocks; the elastic rule absorbs part
     of it (not yet measured).
 17. **Deployment target:** workgroups and the atomic wait need macOS 11; none is set today
-    (Q6 approved macOS 11 as the minimum).
+    (Q6 approved macOS 11 as the minimum). **Amended 2026-12-20:** P6.0 (5a48ae3) sets 11.0 as
+    the build's target (5.6). What remains: no CI step reads the binaries' minimum yet, so a later
+    flag or preset that changed it would go unnoticed.
 18. **Host behaviour:** the workgroup can change with the device (workers re-join, and the
     audio thread never releases one), and `processBlock` may run on different host threads
     from block to block.
