@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -571,7 +571,7 @@
+@@ -578,7 +578,7 @@
    /// run with every worker absent. The pool keeps max_participants() and may start() again.
    void stop() noexcept {
      const int running = workers_.load(std::memory_order_relaxed);

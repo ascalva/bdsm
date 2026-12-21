@@ -11,14 +11,16 @@
 // INVARIANT: a pool never changes a result: run() publishes exactly the cap it is given, and the job
 //            code absorbs absent, late and resting workers, so a job's bits are its serial twin's
 //            whoever joins; begin_block() wakes at most once per block id, only when participants > 1
-//            and a worker sleeps, and a worker that parks just as a block opens either sees the open
-//            block or is woken (the fence pairing); a worker joins only a block it is admitted to and
-//            takes only jobs published while that block is open, none quiesce() has retired; after
-//            quiesce() no worker is inside a job function; begin_block, end_block, run,
-//            set_block_timing and last_block are nonblocking, with begin_block's wake the one escape
-//            a real-time pool (Wait::kRealtime) instantiates and run()'s rejoin wake a second only in
-//            the others; a pool from before a fork is dead: it runs jobs on the caller alone, wakes
-//            nobody, waits for nothing and never joins its threads.
+//            and a worker has counted itself as a sleeper (it may be asleep), and a worker that parks
+//            just as a block opens either sees the open block or is woken (the fence pairing); a worker
+//            joins only a block it is admitted to and takes only jobs published while that block is
+//            open, none quiesce() has retired; after quiesce() no worker is inside a job function;
+//            begin_block, end_block, run, set_block_timing and last_block are nonblocking, with
+//            begin_block's wake the one escape a real-time pool (Wait::kRealtime) instantiates and
+//            run()'s rejoin wake a second only in the others; once install_fork_guard() has run
+//            (pmcore and the tests; never the plugin), a pool from before a fork is dead in the child:
+//            it runs jobs on the caller alone, wakes nobody, waits for nothing and never joins its
+//            threads.
 // ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING,
 //            checked where pools/header_check.cpp and test_block_pool.cpp call them from a nonblocking
 //            function under -Werror=function-effects (clang 20+), with the wakes' bodies the only ones
@@ -30,18 +32,18 @@
 //            stopped pool, and in forked children a dead one); every JobCall carrying the cap given;
 //            the protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing
 //            stopped between its steps by the hold points ("D6b's order", "the worker's half", "D6a's
-//            case"); the rest rule (back to back, each worker blocks at least every rest_after of its
-//            processor time; with idle time, it never rests); the parks and wakes per block id, and
-//            "the parking pool's second wake", whose rounds hold the workers in the block before's
-//            early park and so pin early_in_block; quiesce() with a straggler; the lifecycle fuzz and
-//            1,000 start-stop cycles; the caller handed over between threads; the forks; the
-//            statistics' sequence; the block's facts and kind; no allocation after start (T5's hook);
-//            and the pool's mutants, checked patches of this file (scripts/mutants, W1-W6: a wake
-//            without the sleeper check, the sleepers read before the word's store, quiesce() without
-//            its floor, no rest, a smaller cap published, a dead pool that waits or joins), each of
-//            which its case must fail; review: the fences (ThreadSanitizer models none): the fence
-//            pairing of begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s
-//            seq_cst pair.
+//            case"); the rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of
+//            its processor time, a margin: about rest_after measured; with idle time, it never rests);
+//            the parks and wakes per block id, and "the parking pool's second wake", whose rounds hold
+//            the workers in the block before's early park and so pin early_in_block; quiesce() with a
+//            straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed over between
+//            threads; the forks; the statistics' sequence; the block's facts and kind; no allocation
+//            after start (T5's hook); and the pool's mutants, checked patches of this file
+//            (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers read before the
+//            word's store, quiesce() without its floor, no rest, a smaller cap published, a dead pool
+//            that waits or joins), each of which its case must fail; review: the fences
+//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and
+//            of run()'s rejoin, and quiesce()'s seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (i) the rest rule and (j)
 //            the offline pool's parks and wakes), 5.3 (spinning and parking), 5.4 (absent workers),
@@ -177,9 +179,12 @@
 // stack (setup.touch_bytes), made RealtimeSanitizer's thread state, written its own blocks, attached to
 // the observer if there is one, and reported. stop() quiesces, sets the stop flag, moves the word,
 // fences, wakes every sleeper and joins. A stopped pool keeps max_participants(): its jobs run at the
-// cap given, with the workers absent. A pool made before a fork is dead in the child (fork_guard.hpp):
-// begin_block opens no word and wakes nobody, run() runs fn on the caller alone, quiesce() returns at
-// once, stop() and the destructor forget the threads (they do not exist there), and start() refuses.
+// cap given, with the workers absent. Once install_fork_guard() has run (pmcore and the tests install it;
+// the plugin never does), a pool made before a fork is dead in the child (fork_guard.hpp): begin_block
+// opens no word and wakes nobody, run() runs fn on the caller alone, quiesce() returns at once, stop()
+// and the destructor forget the threads (they do not exist there), and start() refuses. Without the
+// guard the epoch never moves, so a pool in a forked child acts as a live one (fork_guard.hpp: a host
+// that forks with a plug-in's pool running is not supported).
 //
 // The tests' seams. The observer (PoolObserver) is a runtime pointer, null in production, through
 // which a test's probe sees each worker's start, regions and parks and the caller's wakes; each thread
@@ -285,14 +290,16 @@ struct BlockInfo {
 /// A block's statistics (the overview), taken by end_block() on the caller and read there with
 /// last_block() until the next end_block(). Plain values.
 struct BlockStats {
-  std::uint64_t id = 0;              ///< begin_block's block_id
-  std::uint32_t seq = 0;             ///< its seq on the block word; 0 for a block at P = 1 or a dead pool's
-  int participants = 1;              ///< begin_block's participants
-  int admitted = 0;                  ///< the workers admitted (P - 1, or the workers started if fewer)
-  int joined = 0;                    ///< of them, those that joined the block (their records say so)
-  int rested = 0;                    ///< of them, those that sat it out to rest (the rest rule)
-  int absent = 0;                    ///< admitted - joined - rested: late past the block's end, or gone
-  int wakes = 0;                     ///< the caller's wakes in the block: begin_block's, and run()'s rejoin
+  std::uint64_t id = 0;   ///< begin_block's block_id
+  std::uint32_t seq = 0;  ///< its seq on the block word; 0 for a block at P = 1 or a dead pool's
+  int participants = 1;   ///< begin_block's participants
+  int admitted = 0;       ///< the workers admitted (P - 1, or the workers started if fewer)
+  int joined = 0;         ///< of them, those that joined the block (their records say so)
+  int rested = 0;         ///< of them, those that sat it out to rest (the rest rule)
+  int absent = 0;         ///< admitted - joined - rested: late past the block's end, or gone
+  /// The notify_all calls the caller made in the block (begin_block's, and run()'s rejoin): one whenever
+  /// a worker had counted itself as a sleeper, which is a system call only if a worker is in its wait.
+  int wakes = 0;
   BlockKind kind = BlockKind::step;  ///< the block's kind: always step
   /// The units each participant began in the block (UnitCount; 0 under a policy without it), by
   /// participant: 0 the caller, w worker w. A worker's count is kept only if its record carries the
@@ -500,8 +507,8 @@ class BlockPool final : public rt::Executor {
 
   /// A pool of up to `max_participants` participants (clamped into 1 .. kMaxParticipants; fixed for its
   /// lifetime), with no threads yet: start() makes them. `timing` as resolved_timing resolves it.
-  /// Reads the fork epoch, so that a pool made before a fork is dead in the child. Allocates nothing:
-  /// every word and block is a member.
+  /// Reads the fork epoch, so that a pool made before a fork is dead in the child once
+  /// install_fork_guard() has run. Allocates nothing: every word and block is a member.
   explicit BlockPool(int max_participants, const PoolTiming& timing = PoolTiming{}) noexcept
       : max_(std::clamp(max_participants, 1, kMaxParticipants)),
         born_(fork_epoch()),
@@ -810,7 +817,8 @@ class BlockPool final : public rt::Executor {
   [[nodiscard]] std::uint64_t published() const noexcept { return slots_.generation(); }
   /// The retired floor: quiesce() retired every generation up to it.
   [[nodiscard]] std::uint64_t retired() const noexcept { return floor_.load(std::memory_order_relaxed); }
-  /// A fork has happened since the pool was made (fork_guard.hpp): the pool is dead here.
+  /// A fork has happened since the pool was made, counted by the fork guard (fork_guard.hpp: only once
+  /// install_fork_guard() has run): the pool is dead here.
   [[nodiscard]] bool dead() const noexcept { return forked_since(born_); }
   /// The pool's timing, resolved (resolved_timing).
   [[nodiscard]] const PoolTiming& timing() const noexcept { return timing_; }
@@ -868,7 +876,7 @@ class BlockPool final : public rt::Executor {
     std::uint32_t seq = 0;  ///< its seq on the word; 0 at P = 1 or in a dead pool
     int participants = 1;   ///< begin_block's participants
     int admitted = 0;       ///< workers admitted
-    int wakes = 0;          ///< the caller's wakes in it
+    int wakes = 0;          ///< the caller's notify_all calls in it (BlockStats::wakes)
   };
 
   /// Why a worker left a block's loop.

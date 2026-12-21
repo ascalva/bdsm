@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -1206,7 +1206,7 @@
+@@ -1214,7 +1214,7 @@
      const auto i = static_cast<std::size_t>(w);
      WorkerState& me = state_[i];
      me.inside.store(d.generation, std::memory_order_seq_cst);      // announces the job,

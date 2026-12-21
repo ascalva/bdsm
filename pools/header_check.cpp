@@ -1,3 +1,21 @@
+// -- Pools / Header check: pools/'s headers compiled with the core's rules, never run -----------------------
+// OBJECT:    the pools' compile-only check (pm_pools_header_check, an object never linked): each header of
+//            pools/include/pm/pools compiled with the core's rules (no exceptions, no RTTI, the warning
+//            set), and each call a pool makes or takes on the audio thread made from a nonblocking
+//            function.
+// INVARIANT: every audio-thread call of the pools is compiled inside a nonblocking function: the wait
+//            policies' members (ParkWait, with and without UnitCount), the block pools' begin_block,
+//            set_block_timing, run, end_block and last_block on both pools, an escape as the pools
+//            write one, the fork epoch's reads, and the plain values and pure rules of topology.hpp and
+//            thread_class.hpp; the functions that make system calls (start, stop, quiesce, the thread
+//            and topology calls, the fork guard's install) are compiled in ordinary functions.
+// ENFORCED:  static: -Werror=function-effects on this object (pools/CMakeLists.txt, wherever the compiler
+//            has -Wfunction-effects: clang 20+), so a blocking call on those paths outside an escape's
+//            marks fails every build that has the flag, the dev build included.
+// SEE:       pools/include/pm/pools/escape.hpp (the escapes' marks); block_pool.hpp (the calls checked);
+//            park_wait.hpp; pools/CMakeLists.txt; tests/cpp/test_block_pool.cpp (the same calls from a
+//            nonblocking block function, run).
+//
 // Compiles pools/'s headers with the core's rules (pools/CMakeLists.txt): every policy's members
 // instantiated inside a nonblocking function, so -Wfunction-effects sees each escape; every type a
 // pool reads on the audio thread used inside one too, and the block pools' calls on the audio thread
