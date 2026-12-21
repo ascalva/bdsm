@@ -86,7 +86,10 @@ and the job protocol on synthetic jobs, merged as 90fec46 (PR #10; its entry bel
 documentation standard after mind palace (`docs/CODE-DOCS.md`, PR #11) and the explicit test
 tolerances (PR #12) are on `main` too, and the core files P3.3 builds on are documented to the
 standard (its entry below). P3.3, P3.5's range kernels and P6's plan run in parallel from here
-(your OK of 2026-12-20). A6 took the dampers'
+(your OK of 2026-12-20). P6's plan is decided (open question 30, 2026-12-20: every question as
+recommended but 11's sessions, which run with Spotlight left on), and its ADR-0003 note is in:
+5.2's P6 note, with DESIGN.md L547, L570 (T5) and L731 and CLAUDE.md's "Audio path" line as
+approved. A6 took the dampers'
 cleanup (merge 325591e) and steps a physical damper on a sub-stepped key exactly (the collapsed
 coupled map). Its first verification's defect (another
 string's commit took a c set outside the hook into the fast contact matrices) is fixed and the five
@@ -8287,6 +8290,43 @@ below.
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
       worth a look are listed in the PR, and decisions that need you are asked while the work is
       built. P3.1 went first on its own (PR #9).
+30. **P6's plan (decided 2026-12-20).** The plan (`artifacts/m3/p6/P6-plan.md`, gitignored) has an
+    ADR-0003 note, nine sub-steps (P6.0-P6.8) and eleven questions. You: "yes to all except: 11. i
+    would rather not have to pause spotlight". So questions 1-10 are approved as recommended, every
+    option the plan recommends, and question 11 with one change.
+    - **Q1:** (a): P6.0-P6.5 and the exit's runs now, beside P3.3; P6.6 after P3.3 merges; P6
+      closes with its sessions of record (Q11). One PR per sub-step.
+    - **Q2:** (a)-(g), the seams with P3 as written: among them pool and policy switched only at
+      `prepare()`, binding through `bind_executor<Wait>`, and `TimedSpin` in T21, P3's before A9.
+    - **Q3:** (a): StubPiano's keys as plain sub-block units, its serial render kept beside them as
+      the reference until the A5 piano.
+    - **Q4:** yes, all eleven, (a)-(k). **Landed on 2026-12-20** as ADR-0003 5.2's P6 note, with
+      DESIGN.md L547, L570 (T5) and L731 as approved (each Before matched the file at its line) and
+      CLAUDE.md's "Audio path" line, which the plan proposed for you to apply, applied in the same
+      commit on your "yes to all"; 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point to the note.
+    - **Q5:** (a)-(d) and (e)(i): the preference in a JUCE `PropertiesFile`, `PM_PIANO_THREADS`, the
+      test mode `PM_PIANO_TEST_POOL`; a count is a ceiling the stall detector and the adaptive cap
+      may lower.
+    - **Q6:** the plugin and pmcore as described, and (a): `pmrender --threads` in P6, default 1
+      until A7.
+    - **Q7:** (a): the plugin's `prepare` touches its code and constant pages; the tests count
+      faults from the first instance.
+    - **Q8:** (a) and (b): `realtime-normal` for `plugins-rtsan` on Linux, and (b)'s CI privilege
+      change, a Linux job's `SCHED_FIFO` smoke through `sudo prlimit`.
+    - **Q9:** (a), (b) and (c): the validators in `offline:2` and `offline:3` with the report
+      checker, one pluginval pass in `realtime:2`, and pluginval on Linux.
+    - **Q10:** (a): a private interval as the workers' initial state and after a null workgroup; the
+      extra arm at A9.
+    - **Q11:** (b) stands as recommended, since your exception is about (a)'s Spotlight pause:
+      provisional values, every firing reported, re-tuned from the sessions and at A9 in Live, never
+      changing the bits. (a) changed: the two unattended sessions keep their schedule (the pools'
+      own night after P6.3, about 7.5 hours; S1's claiming, about +1.5 hours, in P3's session after
+      P3.6) but run with Spotlight left on: mains power, apps closed, no workflow running, and no
+      load-below-2 gate. Each number of record carries its 1-minute load and its spread over more
+      interleaved rounds (minimum and median, with the rounds' range): numbers at the machine's
+      normal overnight idle, not quiet. Build trees may sit in a folder whose name ends in
+      `.noindex`, which Spotlight does not index (a local measure; no Spotlight setting changed; its
+      effect measured in the session). ADR-0003 7.5 records the change.
 
 ---
 

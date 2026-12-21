@@ -386,7 +386,7 @@ ADR" means it needed no answer of its own and was settled when the ADR was accep
 | Text | Amendment | Section |
 | --- | --- | --- |
 | DESIGN.md L546 | The piano's cluster may run its per-sample step on several threads, partitioned by host rows, with no delay and bit-identical results, and a large bank by ranges of its modes and of its ports (the full board's L0, M3 work whatever Q12's answer, 4.4 item 3); the kit sentence leaves L546 (kit threading is decided in M7 under this ADR's standard; L146's cross-cluster rule is untouched). With Q12 (accepted), one string's work is split by ranges of its modes where it needs it | 9.4, Q2, Q12 |
-| DESIGN.md L541, L542, L723; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block. CLAUDE.md's matching text was yours to apply (9.4), and the acceptance left CLAUDE.md unchanged; with your OK of 2026-12-07 (13) its "Audio path" line and DESIGN.md L723, the brief's copy of it, take that text and allow the per-block wake and park | 5.8, Q3 |
+| DESIGN.md L541, L542, L723; CLAUDE.md "Audio path" | One wake of parked workers per block on the audio thread, from one reviewed function, as the only system call; workers at most one park per block. CLAUDE.md's matching text was yours to apply (9.4), and the acceptance left CLAUDE.md unchanged; with your OK of 2026-12-07 (13) its "Audio path" line and DESIGN.md L723, the brief's copy of it, take that text and allow the per-block wake and park. Amended again on 2026-12-20, with T5, by 5.2's P6 note (item (e); L547, L570 and L731 as DESIGN.md numbers them now): at most one park per block on each worker, the workers' workgroup calls on macOS that 5.8 names, and, in L547, parks and wakes within a block in pools that are not real time | 5.8, Q3; 5.2 |
 | DESIGN.md L525, L545 | Determinism for any thread count and block size, "platform" defined; flush-to-zero on every thread that runs audio work | 2.6, 9.4 |
 | DESIGN.md L544 | The SIMD layer in M3, compile-time backends, pm::fmadd's fusing rule | 6.2, 9.4 |
 | DESIGN.md L529-536 | Budgets as a deadline share and a CPU total, values from step A8; 9.4's row gives the form, not the table's text, so the table is not rewritten yet (9.4). L537, the working-set row, is not amended here: ADR-0004 asks what it becomes (its Q7) | 8, Q4 |
@@ -1595,7 +1595,8 @@ The core describes parallel work; the front ends own the threads.
   spin-then-park wait policy. The policy itself lives in a small header-only target outside
   `core/` (working name `pools/`), which the test pools and the plugin's offline bounces use
   too: a departure from this section's placement, recorded in 5.2's protocol note of
-  2026-12-19.
+  2026-12-19. 5.2's P6 note of 2026-12-20 (its item (a)) extends it: the pools' JUCE-free
+  machinery, the plugin's included, lives in `pools/` too.
 - **Tests:** a test pool that can delay, drop and reorder participants, and a deterministic
   interleaving executor (7.4).
 - **Cortex-M7:** the serial executor only.
@@ -1797,7 +1798,113 @@ plan.
   jobs, parking only between blocks (2(a)), and 7.4's elastic row has a late worker join at the
   next phase under S1 (1(f)). Your words: "yes, correct and move on to the next phase of implementation".
 
+**Amended 2026-12-20: P6's note.** P6 builds the pools (9.1's row), and P6's plan
+(`artifacts/m3/p6/P6-plan.md`, gitignored; PROGRESS.md open question 30) asked you, in its question
+4, about what P6 builds where the accepted text says otherwise or leaves a gap. Your answer of
+2026-12-20, "yes to all except: 11. i would rather not have to pause spotlight", approved question 4
+as recommended: all eleven items below, (a)-(k), in one docs commit before P6.1's code, with 4(e)'s
+DESIGN.md rows applied in it; CLAUDE.md's "Audio path" line, which the plan proposed for you to
+apply, is applied in the same commit on your "yes to all". The sketch, items 1-7, the bullets and
+the notes above stay as written, as do 5.1 and 5.3-5.8; where any of them differs from this note,
+the note supersedes it, and 1.4, 5.1, 5.3, 5.6, 5.8 and 9.4 point here. Names are settled in code
+review.
+
+- **Placement** (4(a)). The JUCE-free pool machinery lives in `pools/` beside `ParkWait`, in two
+  interface targets: `pm::pools` (the block pool, the thread classes, the timed spin, the
+  participation logic, the fork guard) and `pm::pools_workgroups` (macOS: the private interval, the
+  ring and the membership logic, with AudioToolbox), so pmcore never loads CoreAudio. This extends
+  the departure from 5.1 you approved for `ParkWait` (2(c) above). The plugin, pmcore and the tests
+  then share one copy, and a Homebrew-LLVM CI job can check the macOS code without JUCE. The
+  alternative kept 5.1's placement (`plugin/common/worker_pool`, `bindings/`) and would write the
+  block-word logic twice.
+- **The real-time pool runs `TimedSpin`** (4(b)): `SpinWait`'s spin plus relaxed, lazy timing of
+  participant 0's waits on claimed units, by site, which the stall detector needs, with no escape
+  and no ordering on protocol words. "`SpinWait` inside jobs" in 5.8, 7.2 and 9.1 then means this
+  spin family, and its evidence is earned on `job<TimedSpin>`.
+- **The time-constraint values** (4(c)). Workers take the caller's own period, computation and
+  constraint, read off the audio path through the caller's port and set on the workers through
+  theirs; until then their class is pending and the pool runs at $P = 1$. Every value is clamped:
+  constraint = max(period, 50 µs); computation = min(max(x, constraint/2, 50 µs), min(constraint,
+  50 ms)), x the requested computation. Read literally, 5.6's "period and constraint the block's
+  duration, computation its busy share" from `max_block` gives workers deadlines up to many times
+  later than the host thread's (AU hosts' maximum slice is often far above their buffer), and the
+  kernel rejects every worker above about 2,400 samples at 48 kHz, or at 4 samples or fewer. The
+  alternative: values from `max_block` with computation equal to the constraint (a busy share of
+  one), clamped the same way: simpler, with the late deadlines.
+- **Retired workgroups are released by the message thread only** (4(d)), which 5.6 already allows
+  ("or the message thread does"), once no worker is joined to the slot or syncing with the ring.
+  5.6's reason changes: a joined worker holds its own reference, so it cannot be left with a freed
+  workgroup; the hazard is that a last release frees memory on a real-time thread.
+- **5.8's per-thread list, and the DESIGN.md and CLAUDE.md lines** (4(e)). The list becomes: each
+  worker makes at most one park per block, plus on macOS the private interval's start and finish by
+  its driver (once each per block, while in the interval) and a workgroup join and leave at its
+  start, at a membership change (the ring's, or between the ring and the private interval) and at
+  its stop. `os_workgroup_max_parallel_threads` is read at prepare, off the audio thread, and the
+  workers' time constraints are set from the message thread, not by the workers. DESIGN.md L547,
+  the source of truth, allowed on "worker threads running audio work" only "one park per block on
+  each worker", T5 (L570) checked the same, and CLAUDE.md's "Audio path" line said the same. As
+  written they forbade the interval's start and finish, which 5.8 already names, and the joins and
+  leaves this note adds. With your approval the note carries these rows, in 9.4's form (DESIGN.md's
+  lines at eaa8e8e), applied in its commit; L547's second sentence also writes down decision 2(a),
+  which L547 predates. The alternative, reading L547's "(ADR-0003)" as handing the list to the ADR,
+  would have needed no DESIGN.md change.
+
+  | Line | Before | After |
+  | --- | --- | --- |
+  | L547 | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except one wake of parked workers per block on the audio thread, from one reviewed function outside the per-sample loop, and one park per block on each worker (ADR-0003). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." | "No allocation, locks, syscalls, logging or file I/O on the audio thread or on worker threads running audio work, except, outside the per-sample loop: one wake of parked workers per block on the audio thread, from one reviewed function; at most one park per block on each worker; and on macOS the workers' workgroup calls that ADR-0003 5.8 names (the private interval's start and finish by its driver, once each per block, and a workgroup join and leave at a worker's start, at a workgroup change and at its stop). Pools that are not real time (the offline bounce, pmrender, pmcore) may also park and wake within a block (ADR-0003 5.2). All memory comes from an arena sized when the plan compiles; threads are created, given real-time priority and their memory touched off the audio thread." |
+  | L570 (T5) | "... per thread, no system call in a per-sample region, at most one wake per block on the audio thread and one park per block on each worker" | "... per thread, no system call in a per-sample region, at most one wake per block on the audio thread, at most one park per block on each worker, and on macOS only the workgroup calls ADR-0003 5.8 names" |
+  | L731 | the brief's copy of CLAUDE.md's "Audio path" line | CLAUDE.md's line as you approved it (below), verbatim, as 9.4 keeps the two in step |
+
+  And CLAUDE.md, your file, takes this line in the same commit, as you approved it:
+
+  ```markdown
+  - Audio path: no locks, syscalls, logging or I/O, except the one per-block worker wake on the audio thread, at most one park per block on each worker and, on macOS, the workers' workgroup calls, of ADR-0003. Mark process functions [[clang::nonblocking]].
+  ```
+- **Class failures** (4(f)). A worker whose class call fails leaves one participant fewer; a class
+  that cannot be matched at all (Linux's `EPERM`) leaves one participant. 5.6 says both, in two
+  places.
+- **"Never efficiency cores" means performance level 0, read by index** (4(g); 5.5): M5 Pro and Max
+  have "super" and "performance" tiers and no efficiency cores, so a name-based reading breaks
+  there.
+- **The VST3 driver is fixed at prepare** (4(h)): the lowest-index worker whose join returned 0,
+  where 5.6 says "the lowest-index worker present in the block's first job". A start or finish from
+  a non-member aborts the process, and an election per block among the workers present would need a
+  wait or a race. A block the driver misses runs without the interval, counted.
+- **The rest rule, in place of 5.3's unconditional park** (4(i)). A worker parks at a block's end
+  unless the next block is already open; then it joins at once, unless it has not blocked for N ms
+  (100 ms), when it parks on the open block's word, sits that block out, and the next `begin_block`
+  wakes it. 5.3's purpose holds: no worker runs a second without blocking. A literal park at the end
+  of every block cannot block when the next block is already open (the wait returns at once on a
+  changed word), and forcing it would cost every other block in back-to-back sequences. So 5.8's
+  "one park per block" reads "at most one park per block, and at least one every N ms".
+- **The offline pool's parks and wakes within a block** (4(j)). Between a block's jobs it spins
+  2 ms, then parks early, and its `run()` may wake those workers once per block id, through a rejoin
+  bit in the block word. That wake is a named escape of a non-real-time pool, which P3's protocol
+  note above does not list (it lists the wait policies' parks and wakes only). The offline pool may
+  therefore park twice per block (early, and at the block's end) and wake twice (`begin_block` and
+  `run`), which the per-block criteria allow for non-real-time pools only. 5.3's cap "well below the
+  demotion limit (about 1 s)" is for spinning real-time workers; 2 ms is the offline pool's.
+- **The stall measure and the adaptive cap's evidence** (4(k)). The stall detector above says
+  "waited on a claimed unit for more than a set share of the period", without saying the longest
+  wait or the total. The measure: participant 0's longest single wait at a sample-scope site, or its
+  excess over its own busy time at the job-scope site, against max(25% of the period, 250 µs);
+  never the total, which counts a slow but progressing unit like a descheduled holder. The stall
+  detector and the adaptive cap act on the real-time pool only; blocks at $P = 1$ and blocks shorter
+  than the late threshold give no evidence, rests and budget exclusions are not absences, and
+  repeated firings back off.
+
+The values in (i) and (k) are provisional, as the plan's question 11(b) proposes, which your
+exception to question 11, about pausing Spotlight, leaves as recommended: P6 reports every firing and
+re-tunes them from its sessions of record and at A9 in Live; they never change the bits. That
+exception changes the measurement protocol for P6's numbers of record; 7.5 records it.
+
 ### 5.3 Jobs, spinning and parking
+
+**Amended 2026-12-20 (5.2's P6 note).** The note supersedes three bullets below: the real-time
+pool's pure spin is `TimedSpin`, `SpinWait`'s spin with the timing the stall detector needs (its
+item (b)); the rest rule replaces the unconditional park at the end of every block (item (i)); and
+the offline pool spins 2 ms between a block's jobs, then parks early, and its `run()` may wake it
+once more per block id (item (j)).
 
 - **Wait policies.** The job function is a template on its wait policy, so every pool runs
   the same arithmetic: pure spin for the plugin's real-time pool (the core's policy), spin
@@ -1888,6 +1995,13 @@ that has not claimed work**, implemented by the protocol of 5.2.
   the host's next re-prepare. On Windows, "Off" creates no threads.
 
 ### 5.6 Platforms
+
+**Amended 2026-12-20 (5.2's P6 note).** Where this section differs from the note, the note holds:
+the pools' JUCE-free code lives in `pools/` (its item (a)); workers take the caller's own time
+constraint, clamped, set through their ports from the message thread (items (c) and (e)); retired
+workgroups are released by the message thread only (item (d)); a failed class call leaves one
+participant fewer, and a class that cannot be matched at all one participant (item (f)); and the
+VST3 driver is fixed at prepare (item (h)).
 
 **The scheduling-class rule.** Participants spin-wait on one another, so a worker in a lower
 scheduling class than the caller causes priority inversion, and one in a higher class can
@@ -2033,6 +2147,10 @@ standard library's atomic wait, in the plugin and bindings layers; the core gain
 - **Per-thread criteria:** the audio thread makes at most one wake per block, outside the
   per-sample region; each worker makes at most one park per block, plus with VST3 on macOS
   the driver's interval start and finish; nothing inside a per-sample region on any thread.
+  5.2's P6 note of 2026-12-20 extends this list (its items (e), (i) and (j)): on macOS a
+  workgroup join and leave at a worker's start, at a membership change and at its stop; at least
+  one park every N ms; and, in the offline pool only, two parks per block on each worker and two
+  wakes per block by its caller (`begin_block` and `run()`, item (j)).
   Process-wide counters cannot check this (6.02 Unix calls per block at 4 participants,
   parks included, 3.7).
 - **Policed dynamically as well as statically:**
@@ -2419,6 +2537,19 @@ harness's own pool and work interval).
   the multi-thread numbers of record are taken on a quiet machine (on mains power, no other
   heavy jobs, as ADR-0002 7.2 requires of the baseline, and a 1-minute load below 2 at the
   start).
+  - **Amended 2026-12-20 for P6's numbers of record** (P6's plan, question 11; PROGRESS.md open
+    question 30). Your answer: "yes to all except: 11. i would rather not have to pause
+    spotlight". P6's numbers of record come from two unattended sessions, on the plan's schedule:
+    the pools' own, on a night after P6.3 (about 7.5 hours), and S1's affinity-first claiming, in
+    P3's session after P3.6 (about +1.5 hours). Both run with Spotlight left on: mains power, apps
+    closed, no workflow running, and no gate on the 1-minute load (the load below 2 above is
+    dropped for them). Each number of record is reported with its 1-minute load and its spread
+    over more interleaved rounds (minimum and median, with the rounds' range), so these numbers
+    are at the machine's normal overnight idle, not quiet. Where 1.2, 5.4 and 9.1's P6 row have P6
+    measure affinity-first claiming on a quiet machine, P6's half, S1's, is measured in that
+    session. Build trees may sit in a folder whose name ends in `.noindex`, which Spotlight does
+    not index, to keep build churn out of the indexer: a local measure, with no Spotlight setting
+    changed, and its effect measured in the session.
 - **The gate** (ADR-0002 §7): single-threaded benchmarks join the strict local gate as
   planned; threaded ones report only until their run-to-run spread on a quiet machine is
   known, then join it if the spread is under 5%.
@@ -2653,6 +2784,13 @@ verbatim, so both allow the per-block wake and park that L541 allows:
 ```markdown
 - Audio path: no locks, syscalls, logging or I/O, except the one per-block worker wake on the audio thread and the workers' one park per block, of ADR-0003. Mark process functions [[clang::nonblocking]].
 ```
+
+**Amended 2026-12-20: 5.2's P6 note, item (e).** With your approval, DESIGN.md L547 and T5 (L570),
+this section's L541 and L564, and CLAUDE.md's "Audio path" line with its copy, L731 (L723 here),
+took new text: at most one park per block on each worker, the workers' workgroup calls on macOS
+that 5.8 names, and, in L547, parks and wakes within a block in pools that are not real time. The
+line above is no longer CLAUDE.md's; the note gives the rows, in this section's form, and the line
+as it now reads.
 
 ---
 
