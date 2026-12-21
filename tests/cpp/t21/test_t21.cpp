@@ -285,6 +285,13 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   // P = 6 comes only from r = 7, and P = 7 also from r = 10.
   if (r == 2 && c.policy == Policy::elastic) c.participants = std::min(c.participants, pmtest::pool::cores());
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
+  // Under a sanitizer the runs are the TSan cut, so the one elastic run at the cores has a scene's
+  // 20-odd jobs: in float about 26 first claims by its three workers at P = 4, where all_controls' 3%
+  // per worker and job draws no straggle about one time in two (CI's 4 vCPUs drew none under ASan,
+  // PR #21's first run; here, ASan with the cores capped at 4, 1, 1 and 0 holds in three runs, 6-7 at
+  // 25%). The case requires one, so there each worker straggles at half its jobs instead (about 13
+  // holds, none only if all 26 draws miss: 2^-26) and runs the other half under the other controls.
+  if (kSanitized && c.policy == Policy::elastic) c.straggle = 0.5;
   return c;
 }
 
