@@ -327,6 +327,40 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
+### P6.0: the macOS deployment target, macOS 11 (ADR-0003 5.6; P6's plan) — on `m3/p6-0`
+
+P6's first sub-step, its own PR as the plan asks (`artifacts/m3/p6/P6-plan.md`, P6.0). macOS 11 is
+the minimum (ADR-0003 5.6; your answer to its question 6(b), 2026-12-07): the pools' parking
+(libc++'s atomic wait) and P6.3's workgroups need it. No file set a target, so every compiler here
+built for its SDK's macOS 27 (`minos 27.0` from Apple clang 21, Homebrew clang 23 and GCC 16
+alike), and a call to an API newer than macOS 11 went unnoticed. 6e50893:
+- `CMakeLists.txt`: `CMAKE_OSX_DEPLOYMENT_TARGET` 11.0, set before `project()` as a cache entry, so
+  that the core, the tests, the benchmarks, pmcore and the plugins build alike. A `-D` value is
+  kept; an empty one, which CMake left in every tree configured before, is replaced, so an existing
+  build tree takes 11.0 at its next configure (and rebuilds everything once).
+- `pyproject.toml`: the same value as a scikit-build-core define, so that pmcore's wheel is tagged
+  `macosx_11_0_arm64` (scikit-build-core reads the target from its defines or the environment,
+  never from `CMakeLists.txt`; the wheel was tagged `macosx_27_0_arm64`).
+- No preset, CI job or script set a target, so none changed. Linux and the Cortex-M7 build ignore
+  the variable. JUCE 9.0.6 supports macOS 10.11 and later.
+
+The commit message has the details and numbers; the logs, JSON and tables are in the worktree's
+`artifacts/m3/p6/p6-0/` (gitignored).
+
+| Check | Result |
+| --- | --- |
+| `scripts/ci_local.sh`'s default jobs, and embedded, plugins and plugins-rtsan, with `PM_CMAKE_ARGS=-DPM_WERROR=ON` | No availability error, and 0 compiler warnings on macOS. ctest: apple (dev) 560/560, release 560/560, float 558/558, rtsan 559/559, gcc 560/560 (in each, one test skips by design outside Debug), asan 557/557, tsan 41/41 (two skip by design). lint: clang-format and ruff clean; clang-tidy 23's 228 style findings are the base's, line for line. python: pytest 612 passed, 2 skipped (no test is marked slow: the whole suite), the reference renders; python-float: sample type float, 612 passed, 2 skipped. plugins: 19/19 plugin-layer tests, pluginval at strictness 8 on the VST3 passed; plugins-rtsan (Homebrew clang 23 for C and C++): 19/19. embedded in CI's form, without -Werror (with it, the base and this tree stop on the same 9 errors): its 33 GCC warnings, the three ELFs' text, data and bss and the `nm` checks are the base's |
+| The binaries | `minos 11.0` (sdk 27.0): the tests, `pm_bench`, pmcore (both precisions), the VST3, the AU and the Standalone. The core's 14 release objects equal the base's byte for byte but one byte each, LC_BUILD_VERSION's minos (27 to 11). Outside the core, libc++'s headers instantiate the iostream classes and `bad_function_call`'s vtable in the binary (the system's libc++ has them from macOS 12.3 and 15.4: `pm_bench` +7.1 KB), and the linker writes classic dyld info where it wrote chained fixups |
+| Leg B (`scripts/level0/run.sh eaa8e8e`; the base's trees `minos 27.0`, the work tree's 11.0) | tests: 558 in common in double and in float, 0 digests differ, the base against itself 0; 2,045,620,445 (double) and 2,036,707,815 (float) kernel passes in each tree. One status differs, in float: `mutant_M6a_straggler`, the planted protocol defect that must fail, ended in its watchdog (status 3) in the base and in its failed REQUIRE (Catch2's 42) in the work tree; it ends either way in both trees (160 runs: 42 in 6 of 80 base runs, 8 of 80 work runs). Scenes (quick): 108 runs per tree, 14,675,589,760 values, 0 differ both ways. Renders: 17, 0 differ |
+| A/B (read-tests.md 5.1, report-only): `BM_EngineStub` /0, /10, /88 and `BM_DamperTypical` /0, /2, 10 interleaved rounds of 3 x 0.5 s, release, double | head/base, min 0.991-1.006 (geomean 0.996), median 0.997-1.005 (geomean 1.003); the 1-minute load 4.72-7.34 over the 20 runs (median 5.40), each round's in the commit message. The whole suite once per binary: 215 compared with `bench/baseline.json`, none above +15%; its five largest single-run differences, in 6 interleaved rounds: min 0.987-1.015, median 0.983-1.003 |
+
+Left as they are, for review:
+- The local gcc job (Homebrew GCC 16) links Homebrew's `libstdc++.6.dylib`, built for macOS 27, so
+  `ld` warns once per executable (50) that it builds for 11.0 against a newer library. The
+  binaries run here, and the job stands in for Linux's GCC, which ignores the target.
+- No CI step checks the macOS binaries' `minos`; one would catch a later preset or flag that
+  overrides the target. Not added: P6.0 changes only the build files.
+
 ### P3.1: the check's harness: Leg B's tools, T21's scene library, the records and the lockstep driver (ADR-0003 7.3, 7.4; P3's plan) — merged into `main` as aaa1f50 (PR #9)
 
 Branch `m3/p3` from `milestone/m3` at 2de9fec, built by three builders in turn (the plan,

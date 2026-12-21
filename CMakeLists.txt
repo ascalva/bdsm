@@ -1,5 +1,21 @@
 cmake_minimum_required(VERSION 3.25)
 
+# macOS 11 is the oldest macOS the binaries run on (ADR-0003 5.6, approved 2026-12-07): the pools'
+# parking (libc++'s atomic wait) and the plugin's audio workgroups (os_workgroup_*,
+# AudioWorkIntervalCreate) need it, and it is the first macOS on Apple silicon, the only Mac this
+# project builds for. With no target, the compiler builds for its SDK's macOS (27 here): the
+# binaries then load on no older macOS, and a call to an API newer than the minimum goes unnoticed,
+# where at 11.0 it warns (-Wunguarded-availability-new; an error under -Werror). Set before
+# project(), as a cache entry (CMake's documented means), so that every target of every build tree
+# is built alike: the core, the tests, the benchmarks, pmcore and the plugins. A value given with -D
+# is kept; an empty one is replaced, since CMake left the entry empty in every tree configured
+# before this default. The MACOSX_DEPLOYMENT_TARGET environment variable is not read.
+# pyproject.toml repeats the value for pmcore's wheel tag. Other platforms ignore it.
+if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING
+      "Oldest macOS the binaries run on (ADR-0003 5.6: 11.0; empty means 11.0)" FORCE)
+endif()
+
 project(pm_engine VERSION 0.1.0 DESCRIPTION "Physical-modeling instrument engine" LANGUAGES CXX)
 
 option(PM_BUILD_TESTS "Build the Catch2 test suite" ON)
