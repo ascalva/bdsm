@@ -1,8 +1,9 @@
 // The cluster's job path (core/include/pm/junctions/cluster_job.hpp: schedule S1's driver and row
-// units, the inputs staged for a job's samples, the hooks; ADR-0003 2.1, 4.3, 4.8, 5.2; the P3 plan,
-// P3.3), Leg A's smoke test at a few participant counts. The full matrix (every T21 scene at P = 1-8,
-// both precisions, flush-to-zero, every segmentation) is the check's, tests/cpp/t21; this file shows
-// the job path's identity on two scenes built to reach every piece and stage, and its API.
+// units, a split board's range units, the inputs staged for a job's samples, the hooks; ADR-0003 2.1,
+// 4.3, 4.8, 5.2; the P3 plan, P3.3 and P3.4), Leg A's smoke test at a few participant counts. The full matrix
+// (every T21 scene at P = 1-8, both precisions, flush-to-zero, every segmentation) is the check's,
+// tests/cpp/t21; this file shows the job path's identity on two scenes built to reach every piece and stage,
+// and its API.
 // - Identity (Level 0: bit for bit, signed zeros included). Twins in lockstep: a reference stepped
 //   serially (step<Audit>(), each sample's known efforts through the per-step calls before its step)
 //   and a candidate in jobs (run_job<Audit>, the same efforts staged in its input log), jobs of random
@@ -18,7 +19,9 @@
 //     strings' reactions chain onto it), the three meeting on the plate's one port through three
 //     solver ports (their efforts summed into it in port order); with dashpots on five strings (two
 //     runs take the dashpot path), switched at control ticks through the commit hook inside the jobs,
-//     and the hammer struck again; efforts on every bank and string row.
+//     and the hammer struck again; efforts on every bank and string row. And the same with its board
+//     (12 modes, 6 ports) split into mode and port ranges (Cluster::set_bank_ranges; ADR-0003 4.3's
+//     L0): R1's mode ranges and R1b's port ranges, the driver's part of the apply, B4a and B4b.
 //   - A KeyChord's cluster with one host-rate and two sub-stepped keys (A6's groups: their begin,
 //     passes and commit on the driver), struck and struck again, efforts on its rows and on the
 //     sub-stepped keys' fast clusters (staged through the host). And the same chord with the
@@ -54,6 +57,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_template_test_macros.hpp>
@@ -260,7 +264,10 @@ struct PlanTwin {
   pm::t21::Parts<T> parts;
   int loaded = 0;       ///< jobs that began with the string-row junction carrying a force (coverage)
   int slot_loaded = 0;  ///< jobs that began with all three of the plate's junctions carrying one (coverage)
-  void build(int bound, bool dashpots) {
+  /// The scene with participant bound `bound`, its dashpots engaged when asked, its board split into
+  /// split_modes x split_ports ranges (PlanScene::set_split; 1 x 1: not split).
+  void build(int bound, bool dashpots, int split_modes = 1, int split_ports = 1) {
+    sc.set_split(split_modes, split_ports);
     sc.build(bound, true, 0, dashpots);
     hook.scene = &sc;
     for (const int s : PlanScene<T>::kDashed) hook.mode[s] = 1;
@@ -587,6 +594,88 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits with the test pool
     std::uint64_t units = 0;
     for (int w = 1; w < P; ++w) units += pool.counts(w).units.load(std::memory_order_relaxed);
     WARN("job path with threads, P " << P << ": worker units " << units);
+    CHECK(units > 0);
+  }
+}
+
+// Claim: with PlanScene's board split into mode and port ranges (five splits, two of them clamped to
+// its 12 modes and 6 ports), a job's samples are still the serial step's, bit for bit, every state and
+// per-sample vector the records show (the board's modes and its port rows among them), with and without
+// dashpots: a plain job runs the board's free pass as R1's mode ranges and R1b's port ranges and its
+// apply as the driver's part, then B4a's mode ranges and B4b's port ranges; an audited one its free
+// pass so and its apply whole on the driver. Known efforts land on the board's rows in random samples
+// (the efforts' term of both mode-range passes, and has_ext decided from the whole row). Through the
+// serial executor with SerialSync and with SpinWait (P = 1) and one of 8 whose workers never come (caps
+// 1-8: participant 0 runs every unit, in each cap's preferred order). Method: lockstep(), 1,200 samples a
+// run, the serial twin unsplit (the serial step reads no plan), float and double. Exact bits, no
+// tolerance.
+TEMPLATE_TEST_CASE(
+    "the job path gives the serial step's bits on PlanScene with its board split, serial executors",
+    "[cluster][job]", float, double) {
+  const std::pair<int, int> splits[] = {{2, 3}, {12, 6}, {5, 1}, {1, 6}, {40, 9}};
+  unsigned run = 0;
+  for (const auto& [m, q] : splits)
+    for (int mode = 0; mode < 3; ++mode, ++run) {
+      const bool dashpots = run % 2 == 1;
+      INFO("split " << m << " x " << q << ", dashpots " << dashpots << ", mode " << mode);
+      SerialExecutor serial;
+      LoneExecutor lone(8);
+      PlanTwin<TestType> a;
+      PlanTwin<TestType> b;
+      a.build(8, dashpots);
+      b.build(8, dashpots, m, q);
+      REQUIRE(b.cl().job_plan().mode_ranges() == std::min(m, 12));
+      REQUIRE(b.cl().job_plan().port_ranges() == std::min(q, 6));
+      pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+      if (mode == 0)
+        bind<TestType, SerialSync>(b.cl(), serial);
+      else
+        bind<TestType, SpinWait>(b.cl(), ex);
+      const Covered cov = lockstep<TestType>(a, b, ex, mode == 2 ? 8 : 1, 1200, 600U + run, 0.08, [] {});
+      CHECK(cov.jobs > 40);
+      CHECK(cov.audited > 5);
+      CHECK(cov.audited < cov.jobs);
+      CHECK(cov.efforts > 40);
+      if (mode == 2) CHECK(cov.max_cap == 8);
+    }
+}
+
+// Claim: the same with the test pool's threads (the hooked spin policy, every seeded control on, the
+// caller under flush-to-zero at odd P, which the workers take from it), at P = 2 ..
+// pmtest::pool::max_spin_p() with a random cap per job, the board split 3 x 2 and 12 x 6 (a unit per
+// mode pair and per port): the job's bits are the serial step's and the workers ran units. No race
+// (ThreadSanitizer, in the tsan label): a range unit writes its own range of the board alone, and the
+// port ranges read the modes only after the completion count that closes the mode ranges. No hang (the
+// watchdog). Method: lockstep(), 1,200 samples per split and P, float and double.
+TEMPLATE_TEST_CASE("the job path gives the serial step's bits on PlanScene with its board split, threads",
+                   "[cluster][job][tsan]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int max_p = pmtest::pool::max_spin_p();  // 4 under TSan, PM_P3_MAX_P = 8 under ci_local.sh tsan
+  if (max_p < 2) SKIP("one core: no worker to run beside the caller");
+  const std::pair<int, int> splits[] = {{3, 2}, {12, 6}};
+  for (int P = 2; P <= max_p; ++P) {
+    INFO("P " << P);
+    typename Pool::Options o;
+    o.workers = P - 1;
+    o.controls = pmtest::pool::all_controls(800U + static_cast<std::uint64_t>(P));
+    Pool pool(o);  // before the twins: the clusters quiesce it as they go
+    pmtest::Watchdog wd("the split board's job path with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    std::optional<pm::DenormalGuard> ftz;  // the caller's floating-point control, which the workers copy
+    if (P % 2 == 1) ftz.emplace();
+    for (const auto& [m, q] : splits) {
+      INFO("split " << m << " x " << q);
+      PlanTwin<TestType> a;
+      PlanTwin<TestType> b;
+      a.build(8, true);
+      b.build(8, true, m, q);
+      REQUIRE(b.cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+      (void)lockstep<TestType>(a, b, pool, P, 1200, 700U + static_cast<unsigned>(P * 16 + m), 0.08,
+                               [&wd] { wd.tick(); });
+    }
+    pool.quiesce();
+    std::uint64_t units = 0;
+    for (int w = 1; w < P; ++w) units += pool.counts(w).units.load(std::memory_order_relaxed);
+    WARN("split board's job path with threads, P " << P << ": worker units " << units);
     CHECK(units > 0);
   }
 }

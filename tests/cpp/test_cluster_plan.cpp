@@ -1,6 +1,6 @@
 // A cluster's job plan, its memory and its binding (core/include/pm/junctions/{job_plan,
-// cluster_job}.hpp, cluster.hpp's Capacity; ADR-0003 4.2, 4.3, 5.2, 5.4; the P3 plan, P3.3), the API
-// tier: validation written with the code.
+// cluster_job}.hpp, cluster.hpp's Capacity; ADR-0003 4.2, 4.3, 5.2, 5.4; the P3 plan, P3.3 and P3.4),
+// the API tier: validation written with the code.
 // - The job path's memory is carved at init() from the capacity, so Cluster::required_bytes counts
 //   it exactly, for every participant bound, log, range room and scratch size; a bound of 0 carves
 //   nothing for it, whatever the other job-path fields say. Its capacity fields are checked: the
@@ -8,8 +8,11 @@
 //   units within the protocol's per-table limit; a refused capacity is refused by init() too.
 // - The plan, rebuilt at every prepare(): a unit per host row, its strings as pieces in string order
 //   (run sub-ranges, per-bank and sub-stepped strings), then a unit per piece of the strings on no
-//   row; every phase's preferred owners per cap are LPT's (computed again here), replaceable at a
+//   row; every table's preferred owners per cap are LPT's (computed again here), replaceable at a
 //   tick; a topology change is planned again at the next prepare().
+// - A split board (P3.4): set_bank_ranges' refusals (each changing nothing), and the ranges a split
+//   asked of PlanScene's board makes at prepare() (clamped, non-empty, covering its modes and ports in
+//   order) with their tables, estimates and LPT maps. Its job's bits: test_cluster_job.cpp.
 // - Binding: bind_executor's refusals (each changing nothing), one part one use (a bound cluster
 //   refuses a part used twice; the serial step keeps accepting it), who quiesces (a counting
 //   executor), and a job's bits against the serial step at every participant count and audit
@@ -35,6 +38,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_template_test_macros.hpp>
@@ -144,9 +148,10 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
 // Claim: the job-path fields are checked by capacity_fits (and so by init, invalid_argument, before
 // the arena is touched): the participant bound in 0 .. 64 (the protocol's sanity limit,
 // rt::JobPlan::kMaxParticipants; no compile-time cap below it), the log at -1 (its default) or more,
-// the range room and the scratch non-negative, and, with a bound, each phase table's units (a unit
-// per host row and per string, plus the range room) at most rt::JobPlan::kMaxEntries, the most a
-// table of the protocol takes. Method: one field out of range at a time; init on a large arena.
+// the range room and the scratch non-negative, and, with a bound, each table's units at most
+// rt::JobPlan::kMaxEntries, the most a table of the protocol takes: the free table's (a unit per host
+// row and per string, plus the mode-range room) and the ports table's (the port-range room). Method:
+// one field out of range at a time; init on a large arena.
 TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant bound's sanity limit, the counts",
                    "[cluster][plan][arena]", float, double) {
   using Cl = pm::Cluster<TestType>;
@@ -178,16 +183,21 @@ TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant boun
     (field == 0 ? c.mode_ranges : field == 1 ? c.port_ranges : c.participant_scratch) = -1;
     refused(c);
   }
-  // Each table's units: host rows + strings + range room, at most kMaxEntries with a bound.
+  // Each table's units at most kMaxEntries with a bound: the free table's host rows + strings + mode
+  // ranges, the ports table's port ranges.
   constexpr auto kMax = static_cast<int>(pm::rt::JobPlan::kMaxEntries);
   typename Cl::Capacity edge = good;
   edge.mode_ranges = kMax - edge.host_ports - edge.strings;
+  edge.port_ranges = kMax;
   CHECK(Cl::capacity_fits(edge));
-  typename Cl::Capacity over = edge;
-  over.port_ranges = 1;
-  refused(over);
-  over.max_participants = 0;  // no job path: the room is not carved, so not checked
-  CHECK(Cl::capacity_fits(over));
+  for (int field = 0; field < 2; ++field) {
+    INFO("over by one: field " << field);
+    typename Cl::Capacity over = edge;
+    ++(field == 0 ? over.mode_ranges : over.port_ranges);
+    refused(over);
+    over.max_participants = 0;  // no job path: the room is not carved, so not checked
+    CHECK(Cl::capacity_fits(over));
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -225,10 +235,10 @@ void check_cover(const pm::ClusterPlan& p, int strings) {
   }
 }
 
-/// LPT as the plan documents it, written again here: phase k's units (its table: the free phase's
-/// holds the host banks' units too) by (cost desc, index asc), each to the least-loaded participant
-/// (lowest on a tie); each participant's units in ascending order.
-std::vector<std::uint32_t> lpt_order(const pm::ClusterPlan& p, pm::JobPhase k, int cap,
+/// LPT as the plan documents it, written again here: table k's units (the free table holds the whole
+/// host banks' units and a split bank's mode ranges too) by (cost desc, index asc), each to the
+/// least-loaded participant (lowest on a tie); each participant's units in ascending order.
+std::vector<std::uint32_t> lpt_order(const pm::ClusterPlan& p, pm::JobTable k, int cap,
                                      std::vector<std::uint32_t>& starts) {
   const int n = p.table_units(k);
   std::vector<int> idx(static_cast<std::size_t>(n));
@@ -333,14 +343,14 @@ TEMPLATE_TEST_CASE("strings on no row get units of their own, after the rows", "
   }
 }
 
-// Claim: each phase's preferred owners per cap (1 .. the bound) are LPT's on the plan's cost
+// Claim: each table's preferred owners per cap (1 .. the bound) are LPT's on the plan's cost
 // estimates, set in the job protocol's maps at prepare(): the units by cost, longest first, each to
 // the least-loaded participant; each participant's share in ascending unit order; a permutation of
-// the phase's units (the free phase's table holds a unit per host bank after the row and rowless
-// units). The estimates: in R1 and R3 a unit's strings' modes plus 16 per string, in R5 one per
-// string; a host bank's unit its modes times its ports plus one. set_job_preference replaces a map
-// (and refuses one that is not a permutation), and the next prepare() restores LPT's. Method: LPT
-// computed again in the test from the plan's costs.
+// the table's units (the free table holds a unit per whole host bank after the row and rowless
+// units; with no split bank the ports and modes tables are empty). The estimates: in R1 and R3 a
+// unit's strings' modes plus 16 per string, in R5 one per string; a host bank's unit its modes times
+// its ports plus one. set_job_preference replaces a map (and refuses one that is not a permutation),
+// and the next prepare() restores LPT's. Method: LPT computed again in the test from the plan's costs.
 TEMPLATE_TEST_CASE("the preferred owners are LPT's, a permutation for every phase and cap", "[cluster][plan]",
                    float, double) {
   PlanScene<TestType> sc;
@@ -351,24 +361,28 @@ TEMPLATE_TEST_CASE("the preferred owners are LPT's, a permutation for every phas
   const auto modes = [&](int s) {
     return static_cast<double>(sc.strings[static_cast<std::size_t>(s)]->bank().modes());
   };
-  CHECK(p.cost(pm::JobPhase::free, 0) == (modes(0) + 16.0) + (modes(1) + 16.0) + (modes(3) + 16.0));
-  CHECK(p.cost(pm::JobPhase::apply, 0) == p.cost(pm::JobPhase::free, 0));
-  CHECK(p.cost(pm::JobPhase::advance, 0) == 3.0);
-  CHECK(p.cost(pm::JobPhase::advance, 4) == 0.0);  // board p5: no string
-  CHECK(p.cost(pm::JobPhase::free, p.rows()) == (modes(5) + 16.0) + (modes(6) + 16.0));
-  // The host banks' units in the free phase, in bank order: the board (12 modes, 6 ports) and the
-  // bar (3 modes, 2 ports); the plate and the hammer host no string.
+  CHECK(p.cost(pm::JobTable::free, 0) == (modes(0) + 16.0) + (modes(1) + 16.0) + (modes(3) + 16.0));
+  CHECK(p.cost(pm::JobTable::apply, 0) == p.cost(pm::JobTable::free, 0));
+  CHECK(p.cost(pm::JobTable::advance, 0) == 3.0);
+  CHECK(p.cost(pm::JobTable::advance, 4) == 0.0);  // board p5: no string
+  CHECK(p.cost(pm::JobTable::free, p.rows()) == (modes(5) + 16.0) + (modes(6) + 16.0));
+  // The host banks' units in the free table, in bank order: the board (12 modes, 6 ports) and the
+  // bar (3 modes, 2 ports); the plate and the hammer host no string. No bank is split.
   REQUIRE(p.bank_units() == 2);
-  CHECK(p.table_units(pm::JobPhase::free) == p.units() + 2);
-  CHECK(p.table_units(pm::JobPhase::apply) == p.units());
-  CHECK(p.table_units(pm::JobPhase::advance) == p.units());
-  CHECK(p.cost(pm::JobPhase::free, p.units()) == 12.0 * 7.0);
-  CHECK(p.cost(pm::JobPhase::free, p.units() + 1) == 3.0 * 3.0);
-  for (int k = 0; k < pm::kJobPhases; ++k) {
-    const auto kind = static_cast<pm::JobPhase>(k);
+  CHECK(p.unit_bank(0) == 0);
+  CHECK(p.unit_bank(1) == 1);
+  CHECK(p.table_units(pm::JobTable::free) == p.units() + 2);
+  CHECK(p.table_units(pm::JobTable::apply) == p.units());
+  CHECK(p.table_units(pm::JobTable::advance) == p.units());
+  CHECK(p.table_units(pm::JobTable::ports) == 0);
+  CHECK(p.table_units(pm::JobTable::modes) == 0);
+  CHECK(p.cost(pm::JobTable::free, p.units()) == 12.0 * 7.0);
+  CHECK(p.cost(pm::JobTable::free, p.units() + 1) == 3.0 * 3.0);
+  for (int k = 0; k < pm::kJobTables; ++k) {
+    const auto kind = static_cast<pm::JobTable>(k);
     const int units = p.table_units(kind);
     for (int cap = 1; cap <= c.participant_bound(); ++cap) {
-      INFO("phase " << k << ", cap " << cap);
+      INFO("table " << k << ", cap " << cap);
       std::vector<std::uint32_t> starts;
       const std::vector<std::uint32_t> order = lpt_order(p, kind, cap, starts);
       std::vector<int> seen(static_cast<std::size_t>(units), 0);
@@ -386,16 +400,16 @@ TEMPLATE_TEST_CASE("the preferred owners are LPT's, a permutation for every phas
   std::vector<std::uint32_t> rev(n);
   for (std::uint32_t i = 0; i < n; ++i) rev[i] = n - 1 - i;
   const std::uint32_t starts2[3] = {0, n / 2, n};
-  CHECK(c.set_job_preference(pm::JobPhase::apply, 2, rev, starts2) == pm::Status::ok);
-  CHECK(c.job_preference(pm::JobPhase::apply, 2, 0) == n - 1);
+  CHECK(c.set_job_preference(pm::JobTable::apply, 2, rev, starts2) == pm::Status::ok);
+  CHECK(c.job_preference(pm::JobTable::apply, 2, 0) == n - 1);
   std::vector<std::uint32_t> dup = rev;
   dup[1] = dup[0];
-  CHECK(c.set_job_preference(pm::JobPhase::apply, 2, dup, starts2) == pm::Status::invalid_argument);
-  CHECK(c.job_preference(pm::JobPhase::apply, 2, 0) == n - 1);  // unchanged
-  CHECK(c.set_job_preference(pm::JobPhase::apply, 9, rev, starts2) == pm::Status::invalid_argument);
+  CHECK(c.set_job_preference(pm::JobTable::apply, 2, dup, starts2) == pm::Status::invalid_argument);
+  CHECK(c.job_preference(pm::JobTable::apply, 2, 0) == n - 1);  // unchanged
+  CHECK(c.set_job_preference(pm::JobTable::apply, 9, rev, starts2) == pm::Status::invalid_argument);
   REQUIRE(c.prepare() == pm::Status::ok);
   std::vector<std::uint32_t> starts;
-  CHECK(c.job_preference(pm::JobPhase::apply, 2, 0) == lpt_order(p, pm::JobPhase::apply, 2, starts)[0]);
+  CHECK(c.job_preference(pm::JobTable::apply, 2, 0) == lpt_order(p, pm::JobTable::apply, 2, starts)[0]);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -709,7 +723,7 @@ TEMPLATE_TEST_CASE("a re-prepare rebuilds the plan after a topology change", "[c
   CHECK(pieces_of(p, 6) == std::vector<PieceView>{{9, 2, true}});
   check_cover(p, 14);
   std::vector<std::uint32_t> starts;
-  CHECK(b.cl().job_preference(pm::JobPhase::free, 3, 0) == lpt_order(p, pm::JobPhase::free, 3, starts)[0]);
+  CHECK(b.cl().job_preference(pm::JobTable::free, 3, 0) == lpt_order(p, pm::JobTable::free, 3, starts)[0]);
   lockstep(a, b, ex, 4, 900, 32U, &log);
 }
 
@@ -760,8 +774,8 @@ TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, e
     const pm::ClusterPlan& p = c.job_plan();
     CHECK(p.units() == (with_string ? 2 : 0));       // with a string: its row, and the spring's other port's
     CHECK(p.bank_units() == (with_string ? 1 : 0));  // the bank hosts the string
-    for (int k = 0; k < pm::kJobPhases; ++k) {
-      const auto kind = static_cast<pm::JobPhase>(k);
+    for (int k = 0; k < pm::kJobTables; ++k) {
+      const auto kind = static_cast<pm::JobTable>(k);
       const int units = p.table_units(kind);
       for (int capn = 1; capn <= 8; ++capn) {
         std::vector<std::uint32_t> starts;
@@ -781,6 +795,194 @@ TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, e
       CHECK(b1.bank.velocity(0) == b2.bank.velocity(0));
       if (with_string) CHECK(s1.str.v_b() == s2.str.v_b());
     }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// A split board: the split asked, its ranges (ADR-0003 4.3's L0; the P3 plan, P3.4)
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Every table's preferred owners in c's job are LPT's on p's estimates, a permutation of the table's
+/// units, for every cap 1 .. the bound.
+template <class T>
+void check_lpt_maps(const pm::Cluster<T>& c, const pm::ClusterPlan& p) {
+  for (int k = 0; k < pm::kJobTables; ++k) {
+    const auto table = static_cast<pm::JobTable>(k);
+    const int units = p.table_units(table);
+    for (int cap = 1; cap <= c.participant_bound(); ++cap) {
+      INFO("table " << k << ", cap " << cap);
+      std::vector<std::uint32_t> starts;
+      const std::vector<std::uint32_t> order = lpt_order(p, table, cap, starts);
+      std::vector<int> seen(static_cast<std::size_t>(units), 0);
+      for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(units); ++i) {
+        const std::uint32_t u = c.job_preference(table, cap, i);
+        CHECK(u == order[i]);
+        if (u < static_cast<std::uint32_t>(units)) ++seen[u];
+      }
+      for (const int n : seen) CHECK(n == 1);
+      CHECK(c.job_preference(table, cap, static_cast<std::uint32_t>(units)) == ~std::uint32_t{0});
+    }
+  }
+}
+
+}  // namespace
+
+// Claim: set_bank_ranges refuses as Cluster documents, each refusal changing nothing (the splits asked
+// before it, the built plan): not_ready on an uninitialized cluster; invalid_argument on a sub-stepped
+// group's fast cluster, for a bank out of range and for a count below 1; out_of_memory when the splits
+// asked of every bank would pass the capacity's range room (each split bank's mode ranges against
+// Capacity::mode_ranges, its port ranges against port_ranges: none at the default capacity, nor
+// without a job path). Not split (1 and 1) needs no room. A split takes effect at the next prepare()
+// (the plan before it unchanged), a bank off the generic path stays whole whatever is asked, and
+// init() forgets every split asked. Method: the calls in turn on PlanScene clusters (room for the
+// board's 3 mode and 2 port ranges; none; no job path) and on a KeyChord's fast cluster.
+TEMPLATE_TEST_CASE("set_bank_ranges refuses as documented, changing nothing", "[cluster][plan]", float,
+                   double) {
+  {
+    pm::Cluster<TestType> c;  // never initialized
+    CHECK(c.set_bank_ranges(0, 2, 2) == pm::Status::not_ready);
+  }
+  {
+    PlanScene<TestType> none;
+    none.build(0);  // no job path: no room carved
+    CHECK(none.cl().set_bank_ranges(0, 2, 1) == pm::Status::out_of_memory);
+    CHECK(none.cl().set_bank_ranges(0, 1, 1) == pm::Status::ok);
+  }
+  {
+    PlanScene<TestType> plain;
+    plain.build(4);  // a job path with the default room: none
+    CHECK(plain.cl().set_bank_ranges(0, 2, 1) == pm::Status::out_of_memory);
+    CHECK(plain.cl().set_bank_ranges(0, 1, 2) == pm::Status::out_of_memory);
+    CHECK(plain.cl().set_bank_ranges(0, 1, 1) == pm::Status::ok);
+    CHECK(plain.cl().job_plan().bank(0).mode_ranges == 1);
+    CHECK(plain.cl().job_plan().bank(0).role == pm::BankRole::whole);
+  }
+  PlanScene<TestType> sc;
+  sc.set_split(3, 2);  // room for 3 mode and 2 port ranges: the board takes them all
+  sc.build(4);
+  pm::Cluster<TestType>& c = sc.cl();
+  const pm::ClusterPlan& p = c.job_plan();
+  REQUIRE(p.bank(0).role == pm::BankRole::split);
+  REQUIRE(p.mode_ranges() == 3);
+  REQUIRE(p.port_ranges() == 2);
+  const auto asked = [&p](int b) { return std::pair{p.bank(b).mode_ranges, p.bank(b).port_ranges}; };
+  // Out of range, below 1: invalid_argument; past the room, alone or with the board's: out_of_memory.
+  CHECK(c.set_bank_ranges(-1, 2, 2) == pm::Status::invalid_argument);
+  CHECK(c.set_bank_ranges(4, 2, 2) == pm::Status::invalid_argument);  // the scene has 4 banks
+  CHECK(c.set_bank_ranges(0, 0, 2) == pm::Status::invalid_argument);
+  CHECK(c.set_bank_ranges(0, 2, 0) == pm::Status::invalid_argument);
+  CHECK(c.set_bank_ranges(0, 4, 2) == pm::Status::out_of_memory);
+  CHECK(c.set_bank_ranges(0, 3, 3) == pm::Status::out_of_memory);
+  CHECK(c.set_bank_ranges(1, 1, 2) == pm::Status::out_of_memory);  // with the board's 3 and 2
+  CHECK(asked(0) == std::pair{3, 2});
+  CHECK(asked(1) == std::pair{1, 1});
+  CHECK(p.mode_ranges() == 3);
+  // The board whole again, its room taken by the bar, whose 2 ports are not the generic path: the
+  // plan keeps its split until prepare(), which then makes both banks whole.
+  CHECK(c.set_bank_ranges(0, 1, 1) == pm::Status::ok);
+  CHECK(c.set_bank_ranges(1, 3, 2) == pm::Status::ok);
+  CHECK(p.mode_ranges() == 3);
+  CHECK(p.bank(0).role == pm::BankRole::split);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  CHECK(p.mode_ranges() == 0);
+  CHECK(p.port_ranges() == 0);
+  CHECK(p.bank(0).role == pm::BankRole::whole);
+  CHECK(p.bank(1).role == pm::BankRole::whole);
+  CHECK(p.bank_units() == 2);
+  CHECK(asked(1) == std::pair{3, 2});
+  // init() forgets every split asked: the bar's is gone; PlanScene asks the board's again.
+  sc.rebuild_cluster();
+  CHECK(asked(1) == std::pair{1, 1});
+  CHECK(asked(0) == std::pair{3, 2});
+  CHECK(p.bank(0).role == pm::BankRole::split);
+  // A sub-stepped group's fast cluster: its host's job steps it.
+  pm::KeyChordSpec cs;
+  cs.keys = 1;
+  cs.key[0] = pm::default_piano_key(96, cs.fs);
+  cs.key[0].unison = 1;
+  cs.key[0].substeps = 3;
+  pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<TestType>>();
+  REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+  pm::Cluster<TestType>& fast = chord->contact_cluster(0);
+  REQUIRE(fast.owned_by_host());
+  CHECK(fast.set_bank_ranges(0, 1, 1) == pm::Status::invalid_argument);
+}
+
+// Claim: a host bank on the generic path with a split asked is split at prepare() into min(asked,
+// modes) mode ranges and min(asked, ports) port ranges, each non-empty, in order, covering its modes
+// and its ports, their lengths within one of each other; its mode ranges follow the whole banks' units
+// in the free table and make the modes table, its port ranges the ports table; a mode range's estimate
+// is its modes, a port range's its ports times the bank's modes; every table's preferred owners are
+// LPT's, a permutation for every cap; a re-prepare keeps the split. The bar (2 ports) stays whole, the
+// plate and the hammer (no string) stay on the driver. Method: PlanScene's board (12 modes, 6 ports)
+// split five ways, two of them clamped (12 x 6 asked as 40 x 9).
+TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the asked split clamped",
+                   "[cluster][plan]", float, double) {
+  const std::pair<int, int> splits[] = {{2, 3}, {5, 1}, {1, 6}, {12, 6}, {40, 9}};
+  for (const auto& [m, q] : splits) {
+    INFO("split " << m << " x " << q);
+    PlanScene<TestType> sc;
+    sc.set_split(m, q);
+    sc.build(5);
+    pm::Cluster<TestType>& c = sc.cl();
+    const pm::ClusterPlan& p = c.job_plan();
+    const int modes = sc.banks[0]->bank.modes();
+    const int ports = sc.banks[0]->bank.ports();
+    REQUIRE(modes == 12);
+    REQUIRE(ports == 6);
+    const int em = std::min(m, modes);
+    const int ep = std::min(q, ports);
+    CHECK(p.bank(0).role == pm::BankRole::split);
+    CHECK(p.bank(1).role == pm::BankRole::whole);
+    CHECK(p.bank(2).role == pm::BankRole::driver);
+    CHECK(p.bank(3).role == pm::BankRole::driver);
+    REQUIRE(p.bank_units() == 1);
+    CHECK(p.unit_bank(0) == 1);
+    REQUIRE(p.mode_ranges() == em);
+    REQUIRE(p.port_ranges() == ep);
+    // Each split: consecutive non-empty ranges from 0 to the count, lengths within one.
+    const auto check_cuts = [](const auto& range, int count, int n) {
+      int next = 0;
+      int shortest = n;
+      int longest = 0;
+      for (int r = 0; r < count; ++r) {
+        const pm::PlanRange& x = range(r);
+        CHECK(x.bank == 0);
+        CHECK(x.begin == next);
+        CHECK(x.end > x.begin);
+        shortest = std::min(shortest, x.end - x.begin);
+        longest = std::max(longest, x.end - x.begin);
+        next = x.end;
+      }
+      CHECK(next == n);
+      CHECK(longest - shortest <= 1);
+    };
+    check_cuts([&p](int r) -> const pm::PlanRange& { return p.mode_range(r); }, em, modes);
+    check_cuts([&p](int r) -> const pm::PlanRange& { return p.port_range(r); }, ep, ports);
+    // The tables and their estimates.
+    const int before = p.units() + p.bank_units();  // the free table's units before the mode ranges
+    CHECK(p.table_units(pm::JobTable::free) == before + em);
+    CHECK(p.table_units(pm::JobTable::apply) == p.units());
+    CHECK(p.table_units(pm::JobTable::advance) == p.units());
+    CHECK(p.table_units(pm::JobTable::modes) == em);
+    CHECK(p.table_units(pm::JobTable::ports) == ep);
+    CHECK(p.cost(pm::JobTable::free, p.units()) == 3.0 * 3.0);  // the bar: 3 modes x (2 ports + 1)
+    for (int r = 0; r < em; ++r) {
+      const double len = p.mode_range(r).end - p.mode_range(r).begin;
+      CHECK(p.cost(pm::JobTable::free, before + r) == len);
+      CHECK(p.cost(pm::JobTable::modes, r) == len);
+    }
+    for (int r = 0; r < ep; ++r)
+      CHECK(p.cost(pm::JobTable::ports, r) == (p.port_range(r).end - p.port_range(r).begin) * 12.0);
+    check_lpt_maps(c, p);
+    // A re-prepare keeps the split.
+    REQUIRE(c.prepare() == pm::Status::ok);
+    CHECK(p.mode_ranges() == em);
+    CHECK(p.port_ranges() == ep);
+    check_lpt_maps(c, p);
   }
 }
 
@@ -1080,9 +1282,11 @@ FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
       // and rowless units are shuffled; the free phase's table also holds the host banks' units after
       // them, which go last, unshuffled, into the last share: so the fuzz draws the random numbers it
       // drew before those units existed, and steps what it stepped then (Leg B compares its kernel
-      // digest across that change).
+      // digest across that change). For the same reason it draws one of the three row phases' tables,
+      // as it drew one of their three phases before the split board's tables (whose maps the split
+      // board's own test replaces) existed.
       const int units = cb.job_plan().units();
-      const auto kind = static_cast<pm::JobPhase>(draw(pm::kJobPhases));
+      const auto kind = static_cast<pm::JobTable>(draw(3));
       const int table = cb.job_plan().table_units(kind);
       const int capn = 1 + draw(kBound);
       std::vector<std::uint32_t> order(static_cast<std::size_t>(units));

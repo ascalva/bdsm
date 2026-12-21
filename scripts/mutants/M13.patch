@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -412,7 +412,7 @@
+@@ -478,7 +478,7 @@
    // 3. The sample's staged inputs, in the order staged, by the per-step calls themselves: where a
    //    caller's calls before step() land (no update or clock reads or writes these rows).
    const std::span<const JobInput> staged = plan_.inputs();

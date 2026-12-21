@@ -16,6 +16,10 @@
 //   SerialSync (no protocol word touched: the driver's stages and every unit on the caller);
 //   m = 2: the same executor with SpinWait (the threaded protocol at one participant: the release
 //   tickets, the claims and the completion counts of three phases per sample).
+//   BM_JobWiredRanges/r/m: BM_JobWired/0/m with the board split into r mode ranges and r port ranges
+//     (Cluster::set_bank_ranges; ADR-0003 4.3's L0: three phases more per sample, R1b, B4a and B4b,
+//     and the board's passes as 2 r units), m = 1 or 2: what the split costs one participant, which
+//     runs every unit (its gain needs more participants: the P3 plan's P4 measures it).
 //
 // The assemblies (assemblies/assembly_process.hpp), process() through the cluster's jobs at one
 // participant against the serial process(): one iteration = one block, each job block inside an
@@ -111,6 +115,20 @@ void BM_JobWired(benchmark::State& state) {
   state.counters["strings"] = static_cast<double>(w.strings.size());
 }
 BENCHMARK(BM_JobWired)->ArgsProduct({{0, 1}, {0, 1, 2}})->Unit(benchmark::kMicrosecond);
+
+void BM_JobWiredRanges(benchmark::State& state) {
+  pm::DenormalGuard guard;
+  pm::rt::SerialExecutor ex;  // before the scene, whose cluster quiesces it at its end
+  const auto r = static_cast<int>(state.range(0));
+  pm::t21::PianoScaleWired<S> w(230, 48, true, pm::t21::StringOrder::source, 1, pm::t21::BoardSplit{r, r});
+  if (!w.ok || !w.cluster.prepared() || w.cluster.job_plan().port_ranges() != r) {
+    state.SkipWithError("the scene did not build split");
+    return;
+  }
+  run_mode(state, w.cluster, ex);  // the mode m is the second argument, as run_mode reads it
+  state.counters["strings"] = static_cast<double>(w.strings.size());
+}
+BENCHMARK(BM_JobWiredRanges)->ArgsProduct({{2, 8, 32}, {1, 2}})->Unit(benchmark::kMicrosecond);
 
 // ---- the assemblies -------------------------------------------------------------------------------
 
