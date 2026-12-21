@@ -85,7 +85,7 @@
 //   at stop: join_thread(handle)                   returns from its entry
 //
 // Not here: how many workers (topology.hpp); when a class fails or cannot be matched (the pools, with
-// P6.2's real-time half); the pools' parking and waking (the block pool; park_wait.hpp).
+// P6.2's real-time half); the pools' parking and waking (block_pool.hpp; park_wait.hpp).
 
 #include <cerrno>
 #include <cstddef>

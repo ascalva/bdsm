@@ -27,10 +27,10 @@
 //
 // ParkWait: the job protocol's wait policy that spins, then parks (ADR-0003 5.3; 5.2's protocol note
 // of 2026-12-19, question 2(a) and (c); the P3 plan, P3.2). It is for every participant count above
-// the cores, where a pure spin can stall: the tests' pools now, and pmrender's and pmcore's pools and
-// the plugin's offline bounces once they are built (the plan's step P6). It is never on the real-time
-// path: kRealtime is false, so the plugin's real-time pool, which is to static-assert
-// Wait::kRealtime, cannot instantiate it.
+// the cores, where a pure spin can stall: the tests' pools, and OfflinePool (block_pool.hpp), which
+// pmrender's and pmcore's pools and the plugin's offline bounces are to run once their front ends are
+// built (the plan's step P6). It is never on the real-time path: kRealtime is false, so the plugin's
+// real-time pool, which is to static-assert Wait::kRealtime, cannot instantiate it.
 //
 // This header-only target (pm::pools) lives outside core/ because 5.1 keeps atomic wait out of the
 // core: a departure from 5.1's placement, which the protocol note records (question 2(c)). It is not
@@ -83,8 +83,8 @@
 // nothing and inlines away.
 //
 // Not here: the switch points and the concept (rt/sync.hpp); the pools' own parking between blocks
-// and begin_block's wake, which use the same fence pairing on a block word (tests/cpp/test_pool.hpp;
-// rt/executor.hpp, Executor::begin_block).
+// and begin_block's wake, which use the same fence pairing on a block word (block_pool.hpp;
+// tests/cpp/test_pool.hpp; rt/executor.hpp, Executor::begin_block).
 
 #include <atomic>
 #include <concepts>
