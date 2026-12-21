@@ -39,21 +39,20 @@
 //         digest=<values>:<nan1>:<raw>:<zero> [observed=<values>:<nan1>:<raw>:<zero>]
 //         nans=<n> negz=<n> subn=<n>
 // (observed: a scene that shows observed doubles) or "SCENE <name> <length> <precision> <fp>
-// error=<what>". digests.py scenes runs it per
-// configuration and writes the records digests.py compare reads. --trace, for one scene, precision
-// and mode, also prints after every sample a line per quantity, "T <sample> <label> <nan1 of its
-// values>", or with values a line per value, "V <sample> <label> <index> <bits>", so the first line
-// where two trees differ names the sample, the quantity, the index and both values (digests.py
-// localize; the observed doubles' lines under the label "observed", after the sample's other lines).
-// Sample -1 is the state after the build, -2 the end. --self-test (ctest's scene_digest_self_test)
-// checks the hashing of values (a one-ulp change, a zero's sign, a NaN's payload, a subnormal, under
-// flush-to-zero too), changes injected mid-run through the public API (one ulp in a hammer's
-// velocity, a damper lifted with -0 against +0, NaNs of two payloads: each shows at its sample, in
-// the digests it should and no other), the observed doubles (wired_key shows its seven at every
-// sample, and one ulp in one of them shows at its sample in the observed digest alone; a cluster
-// scene shows none), and the library (every scene builds at every length, its TSan cut's events all
-// apply, a one-key scene's cut catches the hammer before it restrikes, two runs give one digest and
-// one observed digest); exit status 1 on any failure.
+// error=<what>". digests.py scenes runs it per configuration and writes the records digests.py
+// compare reads. --trace, for one scene, precision and mode, also prints after every sample a line
+// per quantity, "T <sample> <label> <nan1 of its values>", or with values a line per value, "V
+// <sample> <label> <index> <bits>", so the first line where two trees differ names the sample, the
+// quantity, the index and both values (digests.py localize; the observed doubles' lines under the
+// label "observed", after the sample's other lines). Sample -1 is the state after the build, -2 the
+// end. --self-test (ctest's scene_digest_self_test) checks the hashing of values (a one-ulp change,
+// a zero's sign, a NaN's payload, a subnormal, under flush-to-zero too), changes injected mid-run
+// through the public API (one ulp in a hammer's velocity, a damper lifted with -0 against +0, NaNs
+// of two payloads: each shows at its sample, in the digests it should and no other), the observed
+// doubles (wired_key shows its seven at every sample, and one ulp in one of them shows at its sample
+// in the observed digest alone; a cluster scene shows none), and the library (every scene builds at
+// every length, its TSan cut's events all apply, a one-key scene's cut catches the hammer before it
+// restrikes, two runs give one digest and one observed digest); exit status 1 on any failure.
 
 #include <algorithm>
 #include <bit>
