@@ -1,0 +1,117 @@
+--- a/core/include/pm/junctions/cluster.hpp
++++ b/core/include/pm/junctions/cluster.hpp
+@@ -4922,7 +4922,7 @@
+   void job_finish() noexcept PM_NONBLOCKING;
+   /// R1's unit u: a row's or rowless unit's free terms (and its row's R0H chain), or a host bank's free pass.
+   template <bool Audit>
+-  void unit_free(int u) noexcept PM_NONBLOCKING;
++  void unit_free(int u, int participant) noexcept PM_NONBLOCKING;  // M1: the participant's partials
+   /// R3's unit u: its strings' dashpot efforts, reactions and modal passes.
+   template <bool Audit>
+   void unit_apply(int u) noexcept PM_NONBLOCKING;
+--- a/core/include/pm/junctions/cluster_job.hpp
++++ b/core/include/pm/junctions/cluster_job.hpp
+@@ -158,6 +158,9 @@
+ 
+ namespace pm {
+ 
++// M1: each participant's partial of each row's R0H (participants 0 .. 63, rows 0 .. 255).
++inline double m1_partial[64][256];
++
+ // ===========================================================================================================
+ // Plan time: binding, quiescing, the plan's build
+ // ===========================================================================================================
+@@ -371,6 +374,8 @@
+       // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
+       // row no string hangs on (a junction's port) keeps +0.
+       for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
++      for (auto& m1_row : m1_partial)  // M1: every participant's partials from +0
++        for (int a = 0; a < c.n_hport_; ++a) m1_row[a] = 0.0;
+       if (c.plan_.units() > 0) return static_cast<int>(JobPhase::free);
+       // No unit: no string, hence no host bank and no row phase. Every stage here, in order.
+       c.template job_solve<Audit>();
+@@ -378,6 +383,8 @@
+       c.template job_finish<Audit>();
+       break;
+     case 1:
++      for (int a = 0; a < c.n_hport_; ++a)  // M1: the partials added in participant order
++        for (const auto& m1_row : m1_partial) c.R0H_[static_cast<std::size_t>(a)] += m1_row[a];
+       c.template job_solve<Audit>();
+       return static_cast<int>(JobPhase::apply);
+     case 2:
+@@ -644,16 +651,16 @@
+ 
+ template <class T>
+ template <JobPhase K>
+-void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int /*participant*/) noexcept PM_NONBLOCKING {
++void Cluster<T>::job_unit(void* ctx, std::uint32_t unit, int participant) noexcept PM_NONBLOCKING {
+   // A unit of phase K (the overview's table), with the running job's Audit: participant 0 wrote it
+   // before publishing the job, and a worker reads it after its claim (rt/job.hpp's rules R1 and R7).
+   Cluster& c = *static_cast<Cluster*>(ctx);
+   const int u = static_cast<int>(unit);
+   if constexpr (K == JobPhase::free) {
+     if (c.job_audit_)
+-      c.template unit_free<true>(u);
++      c.template unit_free<true>(u, participant);
+     else
+-      c.template unit_free<false>(u);
++      c.template unit_free<false>(u, participant);
+   } else if constexpr (K == JobPhase::apply) {
+     if (c.job_audit_)
+       c.template unit_apply<true>(u);
+@@ -679,11 +686,11 @@
+ 
+ template <class T>
+ template <bool Audit>
+-void Cluster<T>::unit_free(int u) noexcept PM_NONBLOCKING {
++void Cluster<T>::unit_free(int u, int participant) noexcept PM_NONBLOCKING {
+   // A host bank's unit (after the row and rowless units): its free pass with its known efforts, as
+   // free_phase's step 1 runs it.
+-  if (u >= plan_.units()) {
+-    const int b = hosts_[static_cast<std::size_t>(u - plan_.units())].bank;
++  if (u >= plan_.m1_free_units()) {  // M1: the free table's units are the plan's pieces
++    const int b = hosts_[static_cast<std::size_t>(u - plan_.m1_free_units())].bank;
+     banks_[static_cast<std::size_t>(b)]->free_pass(&bank_ext_[static_cast<std::size_t>(b) * kMaxBankPorts]);
+     return;
+   }
+@@ -692,8 +699,12 @@
+   // 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
+   // itself, without a store per string into a line other rows' units store to. A rowless unit's
+   // chain is never stored (its strings load no row).
+-  double r0h = 0.0;
+-  for (const PlanPiece& pc : plan_.pieces(u)) {
++  if (u >= plan_.pieces()) return;  // M1: an empty row's unit beyond the pieces
++  const PlanPiece m1_piece = plan_.pieces(0).data()[u];  // M1: unit u is piece u
++  const int m1_row = strings_[static_cast<std::size_t>(m1_piece.first)].hidx;
++  double m1_scratch = 0.0;
++  double& r0h = m1_row >= 0 ? m1_partial[participant][m1_row] : m1_scratch;  // M1: this participant's partial
++  for (const PlanPiece& pc : std::span<const PlanPiece>(&m1_piece, 1)) {
+     switch (pc.kind) {
+       case PieceKind::run: {
+         // The piece's segments in one pass of the run's kernel (run_free's, the dashpot path by the
+@@ -734,11 +745,7 @@
+       }
+     }
+   }
+-  // The row's chain, stored once at its row as its strings name it now (a host update may renumber
+-  // rows: their strings stay together, so the unit's strings still share one row).
+-  const std::span<const PlanPiece> pieces = plan_.pieces(u);
+-  if (plan_.unit(u).row >= 0 && !pieces.empty())
+-    R0H_[static_cast<std::size_t>(strings_[static_cast<std::size_t>(pieces.front().first)].hidx)] = r0h;
++  // M1: no store: the driver adds the participants' partials (job_drive, stage 1).
+ }
+ 
+ template <class T>
+--- a/core/include/pm/junctions/job_plan.hpp
++++ b/core/include/pm/junctions/job_plan.hpp
+@@ -509,8 +509,9 @@
+   [[nodiscard]] int bank_units() const noexcept { return bank_units_; }
+   /// Phase k's table: units() units, and the bank units too in the free phase.
+   [[nodiscard]] int table_units(JobPhase k) const noexcept {
+-    return n_units_ + (k == JobPhase::free ? bank_units_ : 0);
++    return k == JobPhase::free ? m1_free_units() + bank_units_ : n_units_;  // M1: a free unit per piece
+   }
++  [[nodiscard]] int m1_free_units() const noexcept { return n_pieces_ > n_units_ ? n_pieces_ : n_units_; }
+   /// Pieces of the built plan, over every unit.
+   [[nodiscard]] int pieces() const noexcept { return n_pieces_; }
+   /// Unit u.

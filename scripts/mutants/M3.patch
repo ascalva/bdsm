@@ -1,0 +1,15 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -1735,11 +1735,7 @@
+   void enter_fp() noexcept {
+     if (p_ == 0 || fp_entered_) return;
+     fp_entered_ = true;
+-    fp_own_ = read_fp_control();
+-    if ((fp_own_ & ~kFpStatusFlags) != fp_copy_) {
+-      write_fp_control(fp_copy_);
+-      fp_written_ = true;
+-    }
++    fp_own_ = read_fp_control();  // M3: the caller's control never written: the worker keeps its own
+   }
+   /// At the worker's exit from the job: its own register back, status flags included, if enter_fp
+   /// wrote the caller's.

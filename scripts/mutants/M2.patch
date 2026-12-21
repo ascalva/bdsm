@@ -1,0 +1,47 @@
+--- a/core/include/pm/junctions/cluster_job.hpp
++++ b/core/include/pm/junctions/cluster_job.hpp
+@@ -146,6 +146,7 @@
+ // tests' TestPool, P6's); the assemblies' hooks (assemblies/); the board's range units, the groups'
+ // units and the trailing output units (the P3 plan's P3.4).
+ 
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <span>
+@@ -157,6 +158,10 @@
+ #include "pm/rt/job.hpp"
+ 
+ namespace pm {
++
++// M2: the strings in the order their advance ran (a slot each, by a relaxed counter).
++inline int m2_order[8192];
++inline std::atomic<int> m2_count{0};
+ 
+ // ===========================================================================================================
+ // Plan time: binding, quiescing, the plan's build
+@@ -382,6 +387,7 @@
+       return static_cast<int>(JobPhase::apply);
+     case 2:
+       c.template job_banks<Audit>();
++      m2_count.store(0, std::memory_order_relaxed);  // M2: a new arrival order per sample
+       return static_cast<int>(JobPhase::advance);
+     default:
+       c.template job_finish<Audit>();
+@@ -535,7 +541,8 @@
+       high_band += au.element_dissipated;
+     }
+     // F5. The boundary terms, in string order, from each string's advanced state.
+-    for (int s = 0; s < n_strings_; ++s) boundary_audit(s, dissipated, damper, gross, ext_work);
++    for (int i = 0, n = m2_count.load(std::memory_order_relaxed); i < n; ++i)  // M2: in arrival order
++      boundary_audit(m2_order[i], dissipated, damper, gross, ext_work);
+   }
+   // X6 (apply_phase's steps 7-11, its statements as they are there). 1. Actual end-of-step solver-port
+   //    flows (a string port's with its advanced v_b).
+@@ -779,6 +786,7 @@
+                              ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port)
+                              : ss.bd->v_b;
+       CBString<T>::advance(*ss.bd, vb1);
++      m2_order[m2_count.fetch_add(1, std::memory_order_relaxed)] = s;  // M2: its place in the arrival order
+     }
+ }
+ 

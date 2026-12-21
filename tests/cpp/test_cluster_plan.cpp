@@ -1,0 +1,1336 @@
+// A cluster's job plan, its memory and its binding (core/include/pm/junctions/{job_plan,
+// cluster_job}.hpp, cluster.hpp's Capacity; ADR-0003 4.2, 4.3, 5.2, 5.4; the P3 plan, P3.3), the API
+// tier: validation written with the code.
+// - The job path's memory is carved at init() from the capacity, so Cluster::required_bytes counts
+//   it exactly, for every participant bound, log, range room and scratch size; a bound of 0 carves
+//   nothing for it, whatever the other job-path fields say. Its capacity fields are checked: the
+//   participant bound within the protocol's sanity limit (64), the counts' signs, each phase table's
+//   units within the protocol's per-table limit; a refused capacity is refused by init() too.
+// - The plan, rebuilt at every prepare(): a unit per host row, its strings as pieces in string order
+//   (run sub-ranges, per-bank and sub-stepped strings), then a unit per piece of the strings on no
+//   row; every phase's preferred owners per cap are LPT's (computed again here), replaceable at a
+//   tick; a topology change is planned again at the next prepare().
+// - Binding: bind_executor's refusals (each changing nothing), one part one use (a bound cluster
+//   refuses a part used twice; the serial step keeps accepting it), who quiesces (a counting
+//   executor), and a job's bits against the serial step at every participant count and audit
+//   pattern, with the hooks around each sample (PlanScene twins in lockstep,
+//   cluster_job_fixture.hpp).
+// - The assemblies (StringKey, BridgeKey, KeyChord): their specs take their cluster's participant
+//   bound; their init() quiesces the bound executor before it carves anything again (a counting
+//   executor that records the arena's used bytes at each quiesce), and their destruction quiesces it
+//   (a count, which cannot show the order against their members' destruction: the case's comment).
+// - The binding fuzz (the API tier's one fuzz): random jobs, bindings, unbindings, prepares, strings
+//   added, preference maps, clock jumps, staged impedances, init() again, destruction and fresh
+//   executors: every refusal the documented one, changing nothing; every job the serial twin's bits.
+//   With the test pool's threads (every seeded control on, the straggler among them), and a case
+//   where every worker is held as a straggler when prepare(), init() or the destruction comes: in the
+//   tsan label, RUN_SERIAL, under the watchdog.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_template_test_macros.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "pm/assemblies/bridge_key.hpp"
+#include "pm/assemblies/key_chord.hpp"
+#include "pm/assemblies/piano_tables.hpp"
+#include "pm/assemblies/standin_board.hpp"
+#include "pm/assemblies/string_key.hpp"
+#include "pm/config.hpp"
+#include "pm/junctions/cluster.hpp"
+#include "pm/junctions/job_plan.hpp"
+#include "pm/rt/arena.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/job.hpp"
+#include "pm/rt/sync.hpp"
+
+#include "cluster_job_fixture.hpp"
+#include "job_fixture.hpp"
+#include "test_pool.hpp"
+#include "watchdog.hpp"
+
+namespace {
+
+constexpr double kFs = 48000.0;
+
+/// A capacity with a bit of everything, the job-path fields at their defaults.
+template <class T>
+typename pm::Cluster<T>::Capacity some_capacity() {
+  typename pm::Cluster<T>::Capacity c;
+  c.banks = 3;
+  c.strings = 8;
+  c.ports = 6;
+  c.junctions = 2;
+  c.contacts = 2;
+  c.terms = 12;
+  c.host_ports = 4;
+  c.substep_groups = 1;
+  return c;
+}
+
+/// init() on an arena of exactly required_bytes(c) succeeds and uses all of it; on one kAlign unit
+/// less it fails (out_of_memory) and leaves the cluster uninitialized.
+template <class T>
+void check_exact(const typename pm::Cluster<T>::Capacity& c) {
+  const std::size_t need = pm::Cluster<T>::required_bytes(c);
+  REQUIRE(need != std::numeric_limits<std::size_t>::max());
+  {
+    pm::HeapArena arena(need);
+    pm::Cluster<T> cl;
+    REQUIRE(cl.init(arena, c, kFs) == pm::Status::ok);
+    CHECK(arena.used() == need);
+    CHECK(cl.initialized());
+  }
+  pm::HeapArena small(need - pm::Arena::kAlign);
+  pm::Cluster<T> cl;
+  CHECK(cl.init(small, c, kFs) == pm::Status::out_of_memory);
+  CHECK_FALSE(cl.initialized());
+}
+
+}  // namespace
+
+// Claim: Cluster::required_bytes is exact with the job path's memory (the plan's records, the job
+// plan's block, the participants' scratch, the input log), for participant bounds 0 .. 64, logs of
+// the default size and of 0 .. 1000 entries, range room and scratch of 0 to 300 doubles (a granule's
+// 16 and one past it). Method: init on an arena of exactly that size uses all of it; one 64-byte unit
+// less is out_of_memory. Exact bytes, no tolerance.
+TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for every participant bound",
+                   "[cluster][plan][arena]", float, double) {
+  using Cl = pm::Cluster<TestType>;
+  for (const int bound : {0, 1, 2, 3, 8, pm::rt::JobPlan::kMaxParticipants}) {
+    for (const int log : {-1, 0, 7, 1000}) {
+      for (const int scratch : {0, 1, 16, 17, 300}) {
+        INFO("bound " << bound << ", log " << log << ", scratch " << scratch);
+        typename Cl::Capacity c = some_capacity<TestType>();
+        c.max_participants = bound;
+        c.input_log = log;
+        c.participant_scratch = scratch;
+        check_exact<TestType>(c);
+        c.mode_ranges = 5;
+        c.port_ranges = 3;
+        check_exact<TestType>(c);
+      }
+    }
+  }
+  // The job path's memory grows with the bound; a bound of 0 carves none of it, whatever the
+  // other job-path fields say.
+  typename Cl::Capacity none = some_capacity<TestType>();
+  none.max_participants = 0;
+  typename Cl::Capacity none_big = none;
+  none_big.input_log = 100000;
+  none_big.participant_scratch = 4096;
+  none_big.mode_ranges = 64;
+  none_big.port_ranges = 64;
+  CHECK(Cl::required_bytes(none_big) == Cl::required_bytes(none));
+  std::size_t last = Cl::required_bytes(none);
+  for (int bound = 1; bound <= pm::rt::JobPlan::kMaxParticipants; ++bound) {
+    typename Cl::Capacity c = some_capacity<TestType>();
+    c.max_participants = bound;
+    const std::size_t bytes = Cl::required_bytes(c);
+    CHECK(bytes > last);
+    last = bytes;
+  }
+}
+
+// Claim: the job-path fields are checked by capacity_fits (and so by init, invalid_argument, before
+// the arena is touched): the participant bound in 0 .. 64 (the protocol's sanity limit,
+// rt::JobPlan::kMaxParticipants; no compile-time cap below it), the log at -1 (its default) or more,
+// the range room and the scratch non-negative, and, with a bound, each phase table's units (a unit
+// per host row and per string, plus the range room) at most rt::JobPlan::kMaxEntries, the most a
+// table of the protocol takes. Method: one field out of range at a time; init on a large arena.
+TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant bound's sanity limit, the counts",
+                   "[cluster][plan][arena]", float, double) {
+  using Cl = pm::Cluster<TestType>;
+  const typename Cl::Capacity good = some_capacity<TestType>();
+  REQUIRE(Cl::capacity_fits(good));
+  const auto refused = [](const typename Cl::Capacity& c) {
+    CHECK_FALSE(Cl::capacity_fits(c));
+    CHECK(Cl::required_bytes(c) == std::numeric_limits<std::size_t>::max());
+    pm::HeapArena arena(1 << 20);
+    Cl cl;
+    CHECK(cl.init(arena, c, kFs) == pm::Status::invalid_argument);
+    CHECK(arena.used() == 0);
+    CHECK_FALSE(cl.initialized());
+  };
+  for (const int bound : {-1, pm::rt::JobPlan::kMaxParticipants + 1, std::numeric_limits<int>::max()}) {
+    INFO("bound " << bound);
+    typename Cl::Capacity c = good;
+    c.max_participants = bound;
+    refused(c);
+  }
+  {
+    typename Cl::Capacity c = good;
+    c.input_log = -2;
+    refused(c);
+  }
+  for (int field = 0; field < 3; ++field) {
+    INFO("field " << field);
+    typename Cl::Capacity c = good;
+    (field == 0 ? c.mode_ranges : field == 1 ? c.port_ranges : c.participant_scratch) = -1;
+    refused(c);
+  }
+  // Each table's units: host rows + strings + range room, at most kMaxEntries with a bound.
+  constexpr auto kMax = static_cast<int>(pm::rt::JobPlan::kMaxEntries);
+  typename Cl::Capacity edge = good;
+  edge.mode_ranges = kMax - edge.host_ports - edge.strings;
+  CHECK(Cl::capacity_fits(edge));
+  typename Cl::Capacity over = edge;
+  over.port_ranges = 1;
+  refused(over);
+  over.max_participants = 0;  // no job path: the room is not carved, so not checked
+  CHECK(Cl::capacity_fits(over));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The plan: rows, pieces, the units on no row, the preferred owners
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+using pmtest::plan::PieceView;
+using pmtest::plan::PlanScene;
+
+/// Unit u's pieces as PieceViews.
+std::vector<PieceView> pieces_of(const pm::ClusterPlan& p, int u) {
+  std::vector<PieceView> v;
+  for (const pm::PlanPiece& x : p.pieces(u)) v.push_back({x.first, x.count, x.kind == pm::PieceKind::run});
+  return v;
+}
+
+/// Every string in exactly one piece, every piece's strings consecutive and of its kind's count.
+void check_cover(const pm::ClusterPlan& p, int strings) {
+  std::vector<int> seen(static_cast<std::size_t>(strings), 0);
+  int pieces = 0;
+  for (int u = 0; u < p.units(); ++u)
+    for (const pm::PlanPiece& x : p.pieces(u)) {
+      ++pieces;
+      CHECK(x.count >= 1);
+      if (x.kind != pm::PieceKind::run) CHECK(x.count == 1);
+      CHECK((x.kind == pm::PieceKind::run) == (x.run >= 0));
+      for (int s = x.first; s < x.first + x.count; ++s) ++seen[static_cast<std::size_t>(s)];
+    }
+  CHECK(pieces == p.pieces());
+  for (int s = 0; s < strings; ++s) {
+    INFO("string " << s);
+    CHECK(seen[static_cast<std::size_t>(s)] == 1);
+  }
+}
+
+/// LPT as the plan documents it, written again here: phase k's units (its table: the free phase's
+/// holds the host banks' units too) by (cost desc, index asc), each to the least-loaded participant
+/// (lowest on a tie); each participant's units in ascending order.
+std::vector<std::uint32_t> lpt_order(const pm::ClusterPlan& p, pm::JobPhase k, int cap,
+                                     std::vector<std::uint32_t>& starts) {
+  const int n = p.table_units(k);
+  std::vector<int> idx(static_cast<std::size_t>(n));
+  for (int u = 0; u < n; ++u) idx[static_cast<std::size_t>(u)] = u;
+  std::sort(idx.begin(), idx.end(), [&](int a, int b) {
+    return p.cost(k, a) > p.cost(k, b) || (p.cost(k, a) == p.cost(k, b) && a < b);
+  });
+  std::vector<double> load(static_cast<std::size_t>(cap), 0.0);
+  std::vector<int> owner(static_cast<std::size_t>(n), 0);
+  for (const int u : idx) {
+    const auto best = static_cast<std::size_t>(std::min_element(load.begin(), load.end()) - load.begin());
+    owner[static_cast<std::size_t>(u)] = static_cast<int>(best);
+    load[best] += p.cost(k, u);
+  }
+  std::vector<std::uint32_t> order;
+  starts.assign(1, 0);
+  for (int q = 0; q < cap; ++q) {
+    for (int u = 0; u < n; ++u)
+      if (owner[static_cast<std::size_t>(u)] == q) order.push_back(static_cast<std::uint32_t>(u));
+    starts.push_back(static_cast<std::uint32_t>(order.size()));
+  }
+  return order;
+}
+
+}  // namespace
+
+// Claim: the plan holds one unit per host row (rows() of them, in build_hosts' order), each with its
+// row's strings as pieces in string order: a run's strings that follow each other in string order on
+// one row as one piece, every per-bank and sub-stepped string a piece of its own; rows that carry
+// only a junction's port hold none; every string is in exactly one piece. With the runs off, every
+// string a per-bank piece. On a KeyChord with a host-rate and a sub-stepped key on one segment, each
+// row holds the host-rate key's strings, then the sub-stepped key's, in string order. Method: the
+// plans of PlanScene (cluster_job_fixture.hpp) against its hand-written expectation; the chord's.
+TEMPLATE_TEST_CASE(
+    "the plan's rows hold their strings in string order, as run sub-ranges, per-bank and "
+    "sub-stepped pieces",
+    "[cluster][plan]", float, double) {
+  for (const bool runs : {true, false}) {
+    INFO("runs " << runs);
+    PlanScene<TestType> sc;
+    sc.build(4, runs);
+    const pm::ClusterPlan& p = sc.cl().job_plan();
+    const auto rows = pmtest::plan::expected_rows(runs);
+    REQUIRE(p.rows() == static_cast<int>(rows.size()));
+    for (int h = 0; h < p.rows(); ++h) {
+      INFO("row " << h);
+      CHECK(p.unit(h).row == h);
+      CHECK(pieces_of(p, h) == rows[static_cast<std::size_t>(h)]);
+    }
+    CHECK(p.rows() == sc.cl().host_ports());
+    check_cover(p, static_cast<int>(pmtest::plan::scene_strings().size()));
+  }
+  // Sub-stepped pieces: key 0 at the host rate, key 1 sub-stepped (K = 3), both on segment 14, two
+  // unison strings each; strings 0-3 key 0's (v, h, v, h), 4-7 key 1's. Rows: segment 14's
+  // vertical port, then its horizontal one (the board's ports are [v_0 .. v_15 | h_0 .. h_15]).
+  pm::KeyChordSpec cs;
+  cs.keys = 2;
+  for (int k = 0; k < 2; ++k) {
+    cs.key[k] = pm::default_piano_key(k == 0 ? 84 : 96, cs.fs);
+    cs.key[k].unison = 2;
+    cs.key[k].substeps = k == 0 ? 0 : 3;
+    cs.segment[k] = 14;
+  }
+  pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<TestType>>();
+  REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+  const pm::ClusterPlan& p = chord->cluster().job_plan();
+  REQUIRE(p.rows() == 2);
+  REQUIRE(p.units() == 2);
+  for (int h = 0; h < 2; ++h) {
+    INFO("row " << h);
+    const auto pieces = p.pieces(h);
+    REQUIRE(pieces.size() == 4);
+    for (int i = 0; i < 4; ++i) {
+      const pm::PlanPiece& x = pieces[static_cast<std::size_t>(i)];
+      CHECK(x.first == h + 2 * i);  // v: 0, 2, 4, 6; h: 1, 3, 5, 7
+      CHECK(x.count == 1);
+      CHECK(x.kind == (i < 2 ? pm::PieceKind::string : pm::PieceKind::substep));
+    }
+  }
+  check_cover(p, 8);
+}
+
+// Claim: the strings on no row (unattached) get units of their own after the rows, a unit per piece
+// cut by the same rule (a run's consecutive rowless strings one piece), in string order; their units
+// own no host row (row -1). Method: PlanScene's rowless strings (5 and 6 of run A, 11 per-bank).
+TEMPLATE_TEST_CASE("strings on no row get units of their own, after the rows", "[cluster][plan]", float,
+                   double) {
+  for (const bool runs : {true, false}) {
+    INFO("runs " << runs);
+    PlanScene<TestType> sc;
+    sc.build(2, runs);
+    const pm::ClusterPlan& p = sc.cl().job_plan();
+    const auto rowless = pmtest::plan::expected_rowless(runs);
+    REQUIRE(p.units() == p.rows() + static_cast<int>(rowless.size()));
+    for (std::size_t i = 0; i < rowless.size(); ++i) {
+      const int u = p.rows() + static_cast<int>(i);
+      INFO("unit " << u);
+      CHECK(p.unit(u).row == -1);
+      CHECK(pieces_of(p, u) == std::vector<PieceView>{rowless[i]});
+    }
+  }
+}
+
+// Claim: each phase's preferred owners per cap (1 .. the bound) are LPT's on the plan's cost
+// estimates, set in the job protocol's maps at prepare(): the units by cost, longest first, each to
+// the least-loaded participant; each participant's share in ascending unit order; a permutation of
+// the phase's units (the free phase's table holds a unit per host bank after the row and rowless
+// units). The estimates: in R1 and R3 a unit's strings' modes plus 16 per string, in R5 one per
+// string; a host bank's unit its modes times its ports plus one. set_job_preference replaces a map
+// (and refuses one that is not a permutation), and the next prepare() restores LPT's. Method: LPT
+// computed again in the test from the plan's costs.
+TEMPLATE_TEST_CASE("the preferred owners are LPT's, a permutation for every phase and cap", "[cluster][plan]",
+                   float, double) {
+  PlanScene<TestType> sc;
+  sc.build(8);
+  pm::Cluster<TestType>& c = sc.cl();
+  const pm::ClusterPlan& p = c.job_plan();
+  // The estimates of row 0 (board p0: strings 0, 1, 3) and of the rowless run piece (5, 6).
+  const auto modes = [&](int s) {
+    return static_cast<double>(sc.strings[static_cast<std::size_t>(s)]->bank().modes());
+  };
+  CHECK(p.cost(pm::JobPhase::free, 0) == (modes(0) + 16.0) + (modes(1) + 16.0) + (modes(3) + 16.0));
+  CHECK(p.cost(pm::JobPhase::apply, 0) == p.cost(pm::JobPhase::free, 0));
+  CHECK(p.cost(pm::JobPhase::advance, 0) == 3.0);
+  CHECK(p.cost(pm::JobPhase::advance, 4) == 0.0);  // board p5: no string
+  CHECK(p.cost(pm::JobPhase::free, p.rows()) == (modes(5) + 16.0) + (modes(6) + 16.0));
+  // The host banks' units in the free phase, in bank order: the board (12 modes, 6 ports) and the
+  // bar (3 modes, 2 ports); the plate and the hammer host no string.
+  REQUIRE(p.bank_units() == 2);
+  CHECK(p.table_units(pm::JobPhase::free) == p.units() + 2);
+  CHECK(p.table_units(pm::JobPhase::apply) == p.units());
+  CHECK(p.table_units(pm::JobPhase::advance) == p.units());
+  CHECK(p.cost(pm::JobPhase::free, p.units()) == 12.0 * 7.0);
+  CHECK(p.cost(pm::JobPhase::free, p.units() + 1) == 3.0 * 3.0);
+  for (int k = 0; k < pm::kJobPhases; ++k) {
+    const auto kind = static_cast<pm::JobPhase>(k);
+    const int units = p.table_units(kind);
+    for (int cap = 1; cap <= c.participant_bound(); ++cap) {
+      INFO("phase " << k << ", cap " << cap);
+      std::vector<std::uint32_t> starts;
+      const std::vector<std::uint32_t> order = lpt_order(p, kind, cap, starts);
+      std::vector<int> seen(static_cast<std::size_t>(units), 0);
+      for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(units); ++i) {
+        const std::uint32_t u = c.job_preference(kind, cap, i);
+        CHECK(u == order[i]);
+        if (u < static_cast<std::uint32_t>(units)) ++seen[u];
+      }
+      for (const int s : seen) CHECK(s == 1);
+      CHECK(c.job_preference(kind, cap, static_cast<std::uint32_t>(units)) == ~std::uint32_t{0});
+    }
+  }
+  // A map replaced at a tick, a broken one refused, LPT's back at the next prepare().
+  const std::uint32_t n = static_cast<std::uint32_t>(p.units());
+  std::vector<std::uint32_t> rev(n);
+  for (std::uint32_t i = 0; i < n; ++i) rev[i] = n - 1 - i;
+  const std::uint32_t starts2[3] = {0, n / 2, n};
+  CHECK(c.set_job_preference(pm::JobPhase::apply, 2, rev, starts2) == pm::Status::ok);
+  CHECK(c.job_preference(pm::JobPhase::apply, 2, 0) == n - 1);
+  std::vector<std::uint32_t> dup = rev;
+  dup[1] = dup[0];
+  CHECK(c.set_job_preference(pm::JobPhase::apply, 2, dup, starts2) == pm::Status::invalid_argument);
+  CHECK(c.job_preference(pm::JobPhase::apply, 2, 0) == n - 1);  // unchanged
+  CHECK(c.set_job_preference(pm::JobPhase::apply, 9, rev, starts2) == pm::Status::invalid_argument);
+  REQUIRE(c.prepare() == pm::Status::ok);
+  std::vector<std::uint32_t> starts;
+  CHECK(c.job_preference(pm::JobPhase::apply, 2, 0) == lpt_order(p, pm::JobPhase::apply, 2, starts)[0]);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Binding, quiescing, one part one use, the job's bits
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+using pm::rt::SerialExecutor;
+using pm::rt::SerialSync;
+using pm::rt::SpinWait;
+using pmtest::job::LoneExecutor;
+using pmtest::plan::HookLog;
+
+/// One job of n samples on executor ex (one block), cap participants, Audit audit.
+template <class T>
+pm::Status one_job(pm::rt::Executor& ex, pm::Cluster<T>& c, int n, int cap, bool audit) {
+  static std::uint64_t block = 0;
+  REQUIRE(ex.begin_block(++block, cap <= ex.max_participants() ? cap : 1) == pm::Status::ok);
+  const pm::Status st = audit ? c.template run_job<true>(n, cap) : c.template run_job<false>(n, cap);
+  ex.end_block();
+  return st;
+}
+
+/// n serial steps, Audit audit.
+template <class T>
+void serial_steps(pm::Cluster<T>& c, int n, bool audit) {
+  for (int s = 0; s < n; ++s) {
+    if (audit)
+      c.template step<true>();
+    else
+      c.template step<false>();
+  }
+}
+
+/// Samples left before the cluster's next control tick.
+template <class T>
+int left_in_tick(const pm::Cluster<T>& c) {
+  const auto t = static_cast<std::uint64_t>(c.sample_time());
+  return pm::kControlPeriod - static_cast<int>(t % pm::kControlPeriod);
+}
+
+/// Twins in lockstep for `samples` samples: a stepped serially, b in jobs on ex of random lengths
+/// (never across a tick), caps (1 .. max_cap) and Audit, the scene's events at each job's start on
+/// both; every job's snapshot compared bit for bit, and its hook log when b is bound with `log`.
+template <class T>
+void lockstep(PlanScene<T>& a, PlanScene<T>& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
+              unsigned seed, HookLog* log) {
+  std::mt19937 rng(seed);
+  while (b.cl().sample_time() < samples) {
+    const std::int64_t t = b.cl().sample_time();
+    REQUIRE(a.cl().sample_time() == t);
+    const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(left_in_tick(b.cl())));
+    const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_cap));
+    const bool audit = (rng() & 1U) != 0;
+    a.events(t);
+    b.events(t);
+    serial_steps(a.cl(), n, audit);
+    if (log != nullptr) log->clear();
+    REQUIRE(one_job(ex, b.cl(), n, cap, audit) == pm::Status::ok);
+    REQUIRE(b.cl().last_job_fault() == pm::Status::ok);
+    INFO("job at sample " << t << ", " << n << " samples, cap " << cap << ", audit " << audit);
+    REQUIRE(pmtest::plan::same_bits(a.snapshot(), b.snapshot()));
+    if (log != nullptr) REQUIRE(log->is_job(n, audit));
+  }
+}
+
+}  // namespace
+
+// Claim: a job of n samples (run_job<Audit>) gives the bits of n calls of step<Audit>() (every
+// state, the contacts' and the audit's, signed zeros included) at every participant count and audit
+// pattern, with the bound hooks called around each sample in order (at_sample_begin, after_tail,
+// at_sample_end, the job's sample index and Audit). Method: PlanScene twins in lockstep for 2,400
+// samples in jobs of random length (never across a tick), cap and Audit: through the serial executor
+// with SerialSync and with SpinWait (the threaded path at P = 1), and through an executor of 8 whose
+// workers never come (caps 1-8: participant 0 claims every unit). Exact bits, no tolerance.
+TEMPLATE_TEST_CASE("a job gives the serial step's bits at every participant count and audit pattern",
+                   "[cluster][job]", float, double) {
+  for (int mode = 0; mode < 3; ++mode) {
+    INFO("mode " << mode);
+    // The executors and the hooks before the twins: b's cluster quiesces its executor as it goes, so
+    // the executor must outlive it (Cluster::bind_executor; the asan build caught the reverse).
+    HookLog log;
+    SerialExecutor serial;
+    LoneExecutor lone(8);
+    PlanScene<TestType> a;
+    PlanScene<TestType> b;
+    a.build(8);
+    b.build(8);
+    pm::rt::Executor& ex = mode == 2 ? static_cast<pm::rt::Executor&>(lone) : serial;
+    if (mode == 0)
+      REQUIRE(b.cl().template bind_executor<SerialSync>(serial, &log) == pm::Status::ok);
+    else
+      REQUIRE(b.cl().template bind_executor<SpinWait>(ex, &log) == pm::Status::ok);
+    lockstep(a, b, ex, mode == 2 ? 8 : 1, 2400, 1000U + static_cast<unsigned>(mode), &log);
+    // The job refuses what it documents, running nothing.
+    const auto before = b.snapshot();
+    REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);
+    CHECK(b.cl().template run_job<false>(0, 1) == pm::Status::invalid_argument);
+    CHECK(b.cl().template run_job<false>(left_in_tick(b.cl()) + 1, 1) == pm::Status::invalid_argument);
+    CHECK(b.cl().template run_job<false>(1, 0) == pm::Status::invalid_argument);
+    CHECK(b.cl().template run_job<false>(1, ex.max_participants() + 1) == pm::Status::invalid_argument);
+    ex.end_block();
+    CHECK(b.cl().template run_job<false>(1, 1) == pm::Status::not_ready);  // outside a block
+    CHECK(pmtest::plan::same_bits(before, b.snapshot()));
+  }
+}
+
+// Claim: bind_executor refuses as Cluster documents, each refusal changing nothing (an earlier
+// binding kept, its jobs still the serial step's): not_ready on an uninitialized cluster;
+// invalid_argument for an executor above the participant bound (every one at a bound of 0), a hooks
+// type given null hooks, SerialSync on an executor of more than one participant, a sub-stepped
+// group's fast cluster (whose run_job refuses too). Binding again, to another executor, is allowed.
+// Method: the refusals in turn on PlanScene clusters and a KeyChord's fast cluster.
+TEMPLATE_TEST_CASE("bind_executor refuses as documented, changing nothing", "[cluster][bind]", float,
+                   double) {
+  LoneExecutor four(4);
+  LoneExecutor two(2);
+  SerialExecutor serial;
+  {
+    pm::Cluster<TestType> c;  // never initialized
+    CHECK(c.template bind_executor<SpinWait>(serial) == pm::Status::not_ready);
+    CHECK_FALSE(c.executor_bound());
+    CHECK(c.template run_job<false>(1, 1) == pm::Status::not_ready);
+  }
+  {
+    PlanScene<TestType> none;
+    none.build(0);  // no job path
+    CHECK(none.cl().template bind_executor<SerialSync>(serial) == pm::Status::invalid_argument);
+    CHECK_FALSE(none.cl().executor_bound());
+    CHECK(none.cl().job_plan().units() == 0);
+  }
+  PlanScene<TestType> a;
+  PlanScene<TestType> b;
+  a.build(2);
+  b.build(2);
+  pm::Cluster<TestType>& c = b.cl();
+  CHECK(c.template bind_executor<SpinWait>(four) == pm::Status::invalid_argument);   // above the bound
+  CHECK(c.template bind_executor<SerialSync>(two) == pm::Status::invalid_argument);  // SerialSync on 2
+  CHECK_FALSE(c.executor_bound());
+  REQUIRE(c.template bind_executor<SpinWait>(two) == pm::Status::ok);
+  CHECK(c.executor_bound());
+  HookLog* none_given = nullptr;
+  CHECK(c.template bind_executor<SpinWait>(two, none_given) == pm::Status::invalid_argument);
+  CHECK(c.template bind_executor<SpinWait>(four) == pm::Status::invalid_argument);
+  CHECK(c.executor_bound());
+  lockstep(a, b, two, 2, 200, 77U, nullptr);                                // the binding kept
+  REQUIRE(c.template bind_executor<SerialSync>(serial) == pm::Status::ok);  // bound again, elsewhere
+  lockstep(a, b, serial, 1, 400, 78U, nullptr);
+  c.unbind_executor();
+  CHECK_FALSE(c.executor_bound());
+  REQUIRE(serial.begin_block(9, 1) == pm::Status::ok);
+  CHECK(c.template run_job<false>(1, 1) == pm::Status::not_ready);
+  serial.end_block();
+  // A sub-stepped group's fast cluster: its host steps it.
+  pm::KeyChordSpec cs;
+  cs.keys = 1;
+  cs.key[0] = pm::default_piano_key(96, cs.fs);
+  cs.key[0].unison = 1;
+  cs.key[0].substeps = 3;
+  pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+  auto chord = std::make_unique<pm::KeyChord<TestType>>();
+  REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+  pm::Cluster<TestType>& fast = chord->contact_cluster(0);
+  REQUIRE(fast.owned_by_host());
+  CHECK(fast.template bind_executor<SerialSync>(serial) == pm::Status::invalid_argument);
+  CHECK_FALSE(fast.executor_bound());
+  CHECK(fast.template run_job<false>(1, 1) == pm::Status::invalid_argument);
+}
+
+// Claim: one part, one use. A topology that uses one part twice (a bank added twice, a string's bank
+// also added as a plain bank, a string added twice) is refused by a bound cluster's prepare()
+// (invalid_argument, unprepared, the executor still bound, the plan of the last successful prepare()
+// kept) and by bind_executor (invalid_argument, unbound); an unbound cluster's prepare() accepts it
+// and its serial step runs, as before. A job on the refused cluster steps it unprepared: the clock
+// advances, nothing else moves. Method: each of the three topologies, from a clean bound cluster.
+TEMPLATE_TEST_CASE(
+    "a bound cluster refuses a topology that uses a part twice; the serial step keeps accepting it",
+    "[cluster][bind]", float, double) {
+  const double fs = 48000.0;
+  for (int kind = 0; kind < 3; ++kind) {
+    INFO("kind " << kind);
+    pmtest::OwnedBank<TestType> board(4, 2, fs);
+    pmtest::plan::fill_bank(board.bank, 60.0, 10.0, 0.3, fs, 0.1);
+    pmtest::OwnedString<TestType> str(8, 1, fs);
+    const double pos[1] = {0.2};
+    REQUIRE(pm::configure_cb_string(str.str, pmtest::plan::string_at(220.0, 8), pos) == pm::Status::ok);
+    typename pm::Cluster<TestType>::Capacity cap{.banks = 3, .strings = 3, .ports = 4, .host_ports = 4};
+    cap.max_participants = 2;
+    const auto dup = [&](pm::Cluster<TestType>& c) {
+      if (kind == 0) REQUIRE(c.add_bank(&board.bank) >= 0);
+      if (kind == 1) REQUIRE(c.add_bank(&str.str.bank()) >= 0);
+      if (kind == 2) REQUIRE(c.add_string(&str.str, 0, 1) >= 0);
+    };
+    {
+      // Unbound: accepted, and the serial step runs.
+      pmtest::OwnedCluster<TestType> oc(cap, fs);
+      REQUIRE(oc.cluster.add_bank(&board.bank) == 0);
+      REQUIRE(oc.cluster.add_string(&str.str, 0, 0) == 0);
+      dup(oc.cluster);
+      CHECK(oc.cluster.prepare() == pm::Status::ok);
+      oc.cluster.template step<true>();
+      oc.cluster.template step<false>();
+      CHECK(oc.cluster.prepared());
+      // bind_executor refuses it, unbound.
+      SerialExecutor serial;
+      CHECK(oc.cluster.template bind_executor<SerialSync>(serial) == pm::Status::invalid_argument);
+      CHECK_FALSE(oc.cluster.executor_bound());
+    }
+    // Bound, then the duplicate added: prepare() refuses it.
+    SerialExecutor serial;
+    pmtest::OwnedCluster<TestType> oc(cap, fs);
+    pm::Cluster<TestType>& c = oc.cluster;
+    REQUIRE(c.add_bank(&board.bank) == 0);
+    REQUIRE(c.add_string(&str.str, 0, 0) == 0);
+    REQUIRE(c.prepare() == pm::Status::ok);
+    REQUIRE(c.template bind_executor<SerialSync>(serial) == pm::Status::ok);
+    const int units = c.job_plan().units();
+    dup(c);
+    CHECK(c.prepare() == pm::Status::invalid_argument);
+    CHECK_FALSE(c.prepared());
+    CHECK(c.executor_bound());
+    CHECK(c.job_plan().units() == units);
+    // A job on it steps it unprepared: only the clock moves.
+    const double q0 = board.bank.position(0);
+    const std::int64_t t0 = c.sample_time();
+    REQUIRE(one_job(serial, c, 5, 1, true) == pm::Status::ok);
+    CHECK(c.sample_time() == t0 + 5);
+    CHECK(board.bank.position(0) == q0);
+  }
+}
+
+// Claim: who quiesces (cluster_job.hpp's overview): a bound cluster's prepare() and init(), a
+// rebinding, unbind_executor and the cluster's destruction call the bound executor's quiesce();
+// init() also forgets the binding (bind again after it); a first binding and an unbound cluster's
+// prepare() have nothing to quiesce. Method: a LoneExecutor counting its quiesce() calls.
+TEMPLATE_TEST_CASE("who quiesces: init(), prepare() and the destructor of a bound cluster", "[cluster][bind]",
+                   float, double) {
+  LoneExecutor ex(4);  // outlives the scene, whose cluster quiesces it as it goes
+  int q = 0;
+  {
+    PlanScene<TestType> sc;
+    sc.build(4);
+    pm::Cluster<TestType>& c = sc.cl();
+    q = ex.quiesces();
+    REQUIRE(c.prepare() == pm::Status::ok);
+    CHECK(ex.quiesces() == q);  // unbound: nothing to quiesce
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    CHECK(ex.quiesces() == q);  // nothing bound before
+    REQUIRE(c.prepare() == pm::Status::ok);
+    CHECK(ex.quiesces() > q);
+    q = ex.quiesces();
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);  // again: the same executor
+    CHECK(ex.quiesces() > q);
+    q = ex.quiesces();
+    // init() on its own arena again (reset first): quiesced, and unbound.
+    sc.oc->arena->reset();
+    REQUIRE(c.init(*sc.oc->arena, PlanScene<TestType>::capacity(4), sc.fs) == pm::Status::ok);
+    CHECK(ex.quiesces() > q);
+    CHECK_FALSE(c.executor_bound());
+    REQUIRE(ex.begin_block(1, 1) == pm::Status::ok);
+    CHECK(c.template run_job<false>(1, 1) == pm::Status::not_ready);
+    ex.end_block();
+    // Bound again before any prepare(): jobs step the empty, unprepared cluster.
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    REQUIRE(one_job(ex, c, 3, 2, false) == pm::Status::ok);
+    CHECK(c.sample_time() == 3);
+    q = ex.quiesces();
+    c.unbind_executor();
+    CHECK(ex.quiesces() == q + 1);
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    q = ex.quiesces();
+  }  // destroyed: its job plan quiesces the executor
+  CHECK(ex.quiesces() > q);
+}
+
+// Claim: every successful prepare() rebuilds the plan from the topology: a string added (on a new
+// host row) appears in its row's unit, the rows after it move up, the preferred owners are LPT's
+// again; between the change and the prepare() a job steps the cluster unprepared (the clock alone,
+// with the hooks), as step() does; the jobs after it give the serial step's bits. Method: PlanScene
+// twins with room for one more string, a per-bank string added on the board's port 4.
+TEMPLATE_TEST_CASE("a re-prepare rebuilds the plan after a topology change", "[cluster][plan][bind]", float,
+                   double) {
+  LoneExecutor ex(4);  // before the twins: b's cluster quiesces it as it goes
+  HookLog log;
+  PlanScene<TestType> a;
+  PlanScene<TestType> b;
+  a.build(4, true, 1);
+  b.build(4, true, 1);
+  REQUIRE(b.cl().template bind_executor<SpinWait>(ex, &log) == pm::Status::ok);
+  lockstep(a, b, ex, 4, 300, 31U, &log);
+  REQUIRE(b.cl().job_plan().rows() == 7);
+  // A new per-bank string on board port 4, on both twins: unprepared until prepare().
+  for (PlanScene<TestType>* sc : {&a, &b}) {
+    REQUIRE(sc->add_extra_string(0, 4, 587.0));  // string 13
+    CHECK_FALSE(sc->cl().prepared());
+  }
+  // Unprepared: a job advances the clock only, the hooks around each sample.
+  const int n = left_in_tick(b.cl()) > 3 ? 3 : 1;
+  serial_steps(a.cl(), n, true);
+  log.clear();
+  REQUIRE(one_job(ex, b.cl(), n, 3, true) == pm::Status::ok);
+  CHECK(log.is_job(n, true));
+  CHECK(pmtest::plan::same_bits(a.snapshot(), b.snapshot()));
+  REQUIRE(a.cl().prepare() == pm::Status::ok);
+  REQUIRE(b.cl().prepare() == pm::Status::ok);
+  const pm::ClusterPlan& p = b.cl().job_plan();
+  REQUIRE(p.rows() == 8);  // board p0-p4, p5; bar p0, p1
+  CHECK(pieces_of(p, 4) == std::vector<PieceView>{{13, 1, false}});
+  CHECK(pieces_of(p, 5).empty());  // board p5 moved up
+  CHECK(pieces_of(p, 6) == std::vector<PieceView>{{9, 2, true}});
+  check_cover(p, 14);
+  std::vector<std::uint32_t> starts;
+  CHECK(b.cl().job_preference(pm::JobPhase::free, 3, 0) == lpt_order(p, pm::JobPhase::free, 3, starts)[0]);
+  lockstep(a, b, ex, 4, 900, 32U, &log);
+}
+
+// Claim: a plan with fewer units than participants, none at all included, shares them out: every
+// cap's map is LPT's, a permutation of the phase's units, the participants past them with empty
+// shares, and a job at the bound's cap steps the cluster as step() does. (Before the fix, LPT kept a share's
+// cursor in an array of one entry per unit, and wrote past it when the cap passed the units: pm_bench's
+// junction cluster, with no host row and no string, crashed at init().) Method: two clusters at a bound of 8,
+// one with two host rows (a string's and a spring's port), one with no string and no host row
+// (BM_JunctionCluster's shape); their maps through job_preference; jobs at cap 8 on an executor of 8
+// whose workers never come, against twins stepped serially.
+TEMPLATE_TEST_CASE("a plan with fewer units than participants shares them out, every map a permutation",
+                   "[cluster][plan]", float, double) {
+  const double fs = 48000.0;
+  for (const bool with_string : {true, false}) {
+    INFO("with a string: " << with_string);
+    pmtest::OwnedBank<TestType> b1(6, 2, fs);
+    pmtest::OwnedBank<TestType> b2(6, 2, fs);
+    pmtest::plan::fill_bank(b1.bank, 70.0, 9.0, 0.2, fs, 0.3);
+    pmtest::plan::fill_bank(b2.bank, 70.0, 9.0, 0.2, fs, 0.3);
+    pmtest::OwnedString<TestType> s1(8, 1, fs);
+    pmtest::OwnedString<TestType> s2(8, 1, fs);
+    const double pos[1] = {0.17};
+    REQUIRE(pm::configure_cb_string(s1.str, pmtest::plan::string_at(196.0, 8), pos) == pm::Status::ok);
+    REQUIRE(pm::configure_cb_string(s2.str, pmtest::plan::string_at(196.0, 8), pos) == pm::Status::ok);
+    typename pm::Cluster<TestType>::Capacity cap{.banks = 1,
+                                                 .strings = with_string ? 1 : 0,
+                                                 .ports = 2,
+                                                 .junctions = 1,
+                                                 .terms = 2,
+                                                 .host_ports = with_string ? 2 : 0};
+    cap.max_participants = 8;
+    LoneExecutor ex(8);  // before the clusters: b's quiesces it as it goes
+    pmtest::OwnedCluster<TestType> a(cap, fs);
+    pmtest::OwnedCluster<TestType> b(cap, fs);
+    for (auto* oc : {&a, &b}) {
+      pm::Cluster<TestType>& c = oc->cluster;
+      pm::ModalBank<TestType>& bank = oc == &a ? b1.bank : b2.bank;
+      REQUIRE(c.add_bank(&bank) == 0);
+      if (with_string) REQUIRE(c.add_string(oc == &a ? &s1.str : &s2.str, 0, 0) == 0);
+      const pm::Term spring[2] = {{c.bank_port(0, 1), 1.0}, {c.bank_port(0, 0), -0.5}};
+      REQUIRE(c.add_spring_damper(spring, 2e3, 0.5) >= 0);
+      REQUIRE(c.prepare() == pm::Status::ok);
+      bank.set_state(0, 0.0, 1e-3);
+      if (with_string) c.sync_boundaries();
+    }
+    pm::Cluster<TestType>& c = b.cluster;
+    const pm::ClusterPlan& p = c.job_plan();
+    CHECK(p.units() == (with_string ? 2 : 0));       // with a string: its row, and the spring's other port's
+    CHECK(p.bank_units() == (with_string ? 1 : 0));  // the bank hosts the string
+    for (int k = 0; k < pm::kJobPhases; ++k) {
+      const auto kind = static_cast<pm::JobPhase>(k);
+      const int units = p.table_units(kind);
+      for (int capn = 1; capn <= 8; ++capn) {
+        std::vector<std::uint32_t> starts;
+        const std::vector<std::uint32_t> order = lpt_order(p, kind, capn, starts);
+        for (int i = 0; i < units; ++i)
+          CHECK(c.job_preference(kind, capn, static_cast<std::uint32_t>(i)) ==
+                order[static_cast<std::size_t>(i)]);
+        CHECK(c.job_preference(kind, capn, static_cast<std::uint32_t>(units)) == ~std::uint32_t{0});
+      }
+    }
+    REQUIRE(c.template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    for (int j = 0; j < 40; ++j) {
+      const int n = left_in_tick(c);
+      serial_steps(a.cluster, n, (j & 1) != 0);
+      REQUIRE(one_job(ex, c, n, 8, (j & 1) != 0) == pm::Status::ok);
+      CHECK(b1.bank.position(0) == b2.bank.position(0));
+      CHECK(b1.bank.velocity(0) == b2.bank.velocity(0));
+      if (with_string) CHECK(s1.str.v_b() == s2.str.v_b());
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The assemblies: their specs take the bound; their init() and destructor quiesce
+// ---------------------------------------------------------------------------------------------------
+
+// Claim: StringKey, BridgeKey and KeyChord, which prepare their cluster inside init(), take its
+// participant bound in their specs (StringKeySpec::max_participants, BridgeKeySpec's key's, and
+// KeyChordSpec's own), 0 .. 64, and refuse another ("max_participants"; required_bytes 0); a
+// sub-stepped key's fast cluster keeps Capacity's default (its host steps it; held, it refuses an
+// executor). Method: the bound read back from each cluster; the refusals at -1 and 65.
+TEMPLATE_TEST_CASE("an assembly's spec takes its cluster's participant bound", "[cluster][plan][assembly]",
+                   float, double) {
+  const double fs = 48000.0;
+  {
+    pm::StringKeySpec spec = pm::default_piano_key(96, fs);
+    spec.unison = 2;
+    spec.substeps = 3;
+    spec.max_participants = 5;
+    pm::HeapArena arena(pm::StringKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::StringKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    CHECK(key->cluster().participant_bound() == 5);
+    CHECK(key->contact_cluster().participant_bound() == 1);  // the fast cluster: Capacity's default
+    CHECK(key->cluster().job_plan().rows() == 1);
+    for (const int bad : {-1, pm::rt::JobPlan::kMaxParticipants + 1}) {
+      spec.max_participants = bad;
+      CHECK(std::string(pm::StringKey<TestType>::invalid_field(spec)) == "max_participants");
+      CHECK(pm::StringKey<TestType>::required_bytes(spec) == 0);
+    }
+  }
+  {
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    spec.key.max_participants = 7;
+    pm::HeapArena arena(pm::BridgeKey<TestType>::required_bytes(spec));
+    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    CHECK(key->cluster().participant_bound() == 7);
+    spec.key.max_participants = pm::rt::JobPlan::kMaxParticipants + 1;
+    CHECK(std::string(pm::BridgeKey<TestType>::invalid_field(spec)) == "max_participants");
+  }
+  {
+    pm::KeyChordSpec cs;
+    cs.keys = 2;
+    for (int k = 0; k < 2; ++k) {
+      cs.key[k] = pm::default_piano_key(k == 0 ? 72 : 96, cs.fs);
+      cs.key[k].unison = 1;
+      cs.key[k].substeps = k;
+      cs.key[k].max_participants = 0;  // not the chord's: unused
+    }
+    cs.max_participants = 3;
+    pm::HeapArena arena(pm::KeyChord<TestType>::required_bytes(cs));
+    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    CHECK(chord->cluster().participant_bound() == 3);
+    CHECK(chord->contact_cluster(1).participant_bound() == 1);  // Capacity's default
+    cs.max_participants = -1;
+    CHECK(pm::KeyChord<TestType>::required_bytes(cs) == 0);  // refused: init() would refuse it
+    pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
+    pm::StandinBoard board;
+    REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
+    CHECK(std::string(pm::KeyChord<TestType>::invalid_field(cs, board.description())) == "max_participants");
+  }
+}
+
+// Claim: who quiesces, the assemblies' part: StringKey's init(), and BridgeKey's and KeyChord's in
+// each overload (on the stand-in they build, or on a board's description), quiesce the executor bound
+// to their cluster before they carve anything again (the stand-in, the board, the hammers, the
+// strings: a straggler may still read the memory they reuse), and the cluster's init() then forgets
+// the binding; and their destruction quiesces it. Method: a LoneExecutor bound through each
+// assembly's bind_executor, watching the arena of the init() again (a fresh one, so its used bytes
+// start at 0): its first quiesce() comes with 0 bytes used, and init() carves after it; then the
+// destruction, counted. The count alone cannot show an order: the cluster's own init() quiesces too,
+// after the parts are carved, so an assembly without its early unbind passed the count. Nor does the
+// count show that an assembly's own destructor quiesces before its members go: the cluster's job plan
+// quiesces as it goes too, so the count passes without it. No test here could see that order: by
+// rt/job.hpp's rule R1 a worker still inside the job function once run() has returned reads only the
+// protocol's words, the plan's immutable data and the preference maps, never an assembly's members,
+// so the members that go before the cluster's job plan (those declared after the cluster) are not read
+// either way. The assemblies' own quiesce is the design's (cluster_job.hpp's "Who quiesces").
+TEMPLATE_TEST_CASE("an assembly's init() and destructor quiesce its cluster's executor",
+                   "[cluster][bind][assembly]", float, double) {
+  const double fs = 48000.0;
+  LoneExecutor ex(4);  // outlives the assemblies
+  pm::HeapArena board_arena(pm::StandinBoard::required_bytes(pm::default_board_standin()));
+  pm::StandinBoard board;  // the described overloads' board
+  REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
+  // An assembly built and bound, its init() again into `again` (watched), then its destruction.
+  const auto check = [&ex](auto& assembly, pm::HeapArena& again, auto&& init_again) {
+    REQUIRE(assembly->template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    const int q = ex.quiesces();
+    ex.watch(&again);
+    REQUIRE(init_again() == pm::Status::ok);
+    ex.watch(nullptr);
+    CHECK(ex.quiesces() > q);
+    REQUIRE(ex.watched_quiesces() > 0);
+    CHECK(ex.used_at_quiesce(0) == 0);  // the first quiesce before anything was carved
+    CHECK(again.used() > 0);
+    CHECK_FALSE(assembly->cluster().executor_bound());
+    REQUIRE(assembly->template bind_executor<SpinWait>(ex) == pm::Status::ok);
+    const int q2 = ex.quiesces();
+    assembly.reset();
+    CHECK(ex.quiesces() > q2);
+  };
+  {
+    INFO("StringKey");
+    pm::StringKeySpec spec = pm::default_piano_key(60, fs);
+    spec.max_participants = 4;
+    const std::size_t bytes = pm::StringKey<TestType>::required_bytes(spec);
+    pm::HeapArena arena(bytes);
+    pm::HeapArena again(bytes);
+    auto key = std::make_unique<pm::StringKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    check(key, again, [&] { return key->init(again, spec); });
+  }
+  for (const bool described : {false, true}) {
+    INFO("BridgeKey, init() on " << (described ? "a board's description" : "its stand-in"));
+    pm::BridgeKeySpec spec = pm::default_bridge_key(60, fs);
+    spec.key.max_participants = 4;
+    const std::size_t bytes = pm::BridgeKey<TestType>::required_bytes(spec);
+    pm::HeapArena arena(bytes);
+    pm::HeapArena again(bytes);
+    auto key = std::make_unique<pm::BridgeKey<TestType>>();
+    REQUIRE(key->init(arena, spec) == pm::Status::ok);
+    check(key, again,
+          [&] { return described ? key->init(again, spec, board.description()) : key->init(again, spec); });
+  }
+  for (const bool described : {false, true}) {
+    INFO("KeyChord, init() on " << (described ? "a board's description" : "its stand-in"));
+    pm::KeyChordSpec cs;
+    cs.keys = 1;
+    cs.key[0] = pm::default_piano_key(72, cs.fs);
+    cs.key[0].unison = 1;
+    cs.max_participants = 4;
+    const std::size_t bytes = pm::KeyChord<TestType>::required_bytes(cs);
+    pm::HeapArena arena(bytes);
+    pm::HeapArena again(bytes);
+    auto chord = std::make_unique<pm::KeyChord<TestType>>();
+    REQUIRE(chord->init(arena, cs) == pm::Status::ok);
+    check(chord, again,
+          [&] { return described ? chord->init(again, cs, board.description()) : chord->init(again, cs); });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The binding fuzz (the API tier's one fuzz: validation, refusals, no crash, no hang, the twin's bits)
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Counts of what one fuzz run did, for its coverage checks.
+struct FuzzCounts {
+  int jobs = 0, refused_jobs = 0, binds = 0, refused_binds = 0, unbinds = 0, prepares = 0, topology = 0;
+  int maps = 0, refused_maps = 0, clocks = 0, impedances = 0, inits = 0, destroys = 0, fresh = 0;
+  int inits_bound = 0, destroys_bound = 0;
+};
+
+/// The executors a fuzz binds: 0 the serial executor (SerialSync or SpinWait), 1 one of 8 whose
+/// workers never come, 2 one of 9 (above the bound: refused), 3 the test pool (threads; when given).
+template <class Pool>
+struct FuzzExecutors {
+  std::unique_ptr<SerialExecutor> serial = std::make_unique<SerialExecutor>();
+  LoneExecutor lone{8};
+  LoneExecutor over{9};
+  Pool* pool = nullptr;
+  [[nodiscard]] pm::rt::Executor& at(int i) {
+    if (i == 0) return *serial;
+    if (i == 1) return lone;
+    if (i == 2) return over;
+    return *pool;
+  }
+};
+
+/// The binding fuzz (the test's comment): `steps` random operations on PlanScene twins, a serial
+/// and a job-path one, with executors ex (and the pool, when not null); every refusal as documented
+/// and leaving the job-path twin as it was, every job the serial twin's bits, the hooks checked per
+/// job. tick() feeds the watchdog.
+template <class T, class Pool, class Tick>
+FuzzCounts binding_fuzz(unsigned seed, int steps, Pool* pool, Tick&& tick) {
+  constexpr int kBound = 8;
+  constexpr int kExtra = 3;
+  std::mt19937 rng(seed);
+  const auto draw = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  FuzzExecutors<Pool> ex;
+  ex.pool = pool;
+  const int executors = pool != nullptr ? 4 : 3;
+  auto a = std::make_unique<PlanScene<T>>();
+  auto b = std::make_unique<PlanScene<T>>();
+  a->build(kBound, true, kExtra);
+  b->build(kBound, true, kExtra);
+  HookLog log;
+  FuzzCounts n;
+  int bound_to = -1;  // the executor b is bound to, -1: none
+  bool serial_sync = false;
+  bool hooked = false;
+  std::uint64_t block = 0;
+  const auto same = [&] { return pmtest::plan::same_bits(a->snapshot(), b->snapshot()); };
+  const auto fresh_twins = [&] {
+    a = std::make_unique<PlanScene<T>>();
+    b = std::make_unique<PlanScene<T>>();
+    a->build(kBound, true, kExtra);
+    b->build(kBound, true, kExtra);
+    bound_to = -1;
+  };
+  // Binds c to executor i (with SerialSync when sync, the hooks when with_hooks): ok, or for the
+  // executor of 9 (above the bound) invalid_argument with the binding kept.
+  const auto bind_to = [&](pm::Cluster<T>& c, int i, bool sync, bool with_hooks) {
+    pm::rt::Executor& e = ex.at(i);
+    pm::Status got = pm::Status::ok;
+    if (i == 3) {
+      got = with_hooks ? c.template bind_executor<typename Pool::Wait>(*pool, &log)
+                       : c.template bind_executor<typename Pool::Wait>(*pool);
+    } else if (sync) {
+      got = with_hooks ? c.template bind_executor<SerialSync>(e, &log)
+                       : c.template bind_executor<SerialSync>(e);
+    } else {
+      got = with_hooks ? c.template bind_executor<SpinWait>(e, &log) : c.template bind_executor<SpinWait>(e);
+    }
+    if (i == 2) {  // above the bound: refused, the binding kept
+      REQUIRE(got == pm::Status::invalid_argument);
+      REQUIRE(c.executor_bound() == (bound_to >= 0));
+      ++n.refused_binds;
+      return;
+    }
+    REQUIRE(got == pm::Status::ok);
+    bound_to = i;
+    serial_sync = sync;
+    hooked = with_hooks;
+    ++n.binds;
+  };
+  for (int step = 0; step < steps; ++step) {
+    INFO("seed " << seed << ", step " << step);
+    const int op = draw(100);
+    pm::Cluster<T>& cb = b->cl();
+    if (op < 45) {
+      // A job: its length and cap in range or just out of it, Audit at random; a refusal changes
+      // nothing, a job gives the serial twin's bits.
+      const int left = left_in_tick(cb);
+      const int len = draw(8) == 0 ? (draw(2) == 0 ? 0 : left + 1 + draw(3)) : 1 + draw(left);
+      pm::rt::Executor& e = bound_to >= 0 ? ex.at(bound_to) : ex.at(0);
+      const int max_cap = bound_to >= 0 ? std::min(kBound, e.max_participants()) : 1;
+      const int cap = draw(10) == 0 ? (draw(2) == 0 ? 0 : max_cap + 1) : 1 + draw(max_cap);
+      const bool audit = draw(2) == 0;
+      const pm::Status want = bound_to < 0               ? pm::Status::not_ready
+                              : len < 1 || len > left    ? pm::Status::invalid_argument
+                              : cap < 1 || cap > max_cap ? pm::Status::invalid_argument
+                                                         : pm::Status::ok;
+      const auto before = b->snapshot();
+      log.clear();
+      REQUIRE(e.begin_block(++block, std::clamp(cap, 1, e.max_participants())) == pm::Status::ok);
+      const pm::Status got =
+          audit ? cb.template run_job<true>(len, cap) : cb.template run_job<false>(len, cap);
+      e.end_block();
+      REQUIRE(got == want);
+      if (got != pm::Status::ok) {
+        ++n.refused_jobs;
+        REQUIRE(pmtest::plan::same_bits(before, b->snapshot()));
+      } else {
+        ++n.jobs;
+        serial_steps(a->cl(), len, audit);
+        REQUIRE(cb.last_job_fault() == pm::Status::ok);
+        REQUIRE(same());
+        if (hooked) REQUIRE(log.is_job(len, audit));
+      }
+    } else if (op < 55) {
+      const std::int64_t k = draw(4000);
+      a->events(k);
+      b->events(k);
+    } else if (op < 63) {
+      // Bind: an executor at random (the pool half the time, when there is one; SerialSync only on
+      // the serial one), with the hooks or none.
+      const int i = pool != nullptr && draw(2) == 0 ? 3 : draw(executors);
+      bind_to(cb, i, i == 0 && draw(2) == 0, draw(2) == 0);
+    } else if (op < 66) {
+      cb.unbind_executor();
+      REQUIRE_FALSE(cb.executor_bound());
+      bound_to = -1;
+      ++n.unbinds;
+    } else if (op < 72) {
+      // prepare() on both: the plan built again (after a topology change too).
+      REQUIRE(a->cl().prepare() == pm::Status::ok);
+      REQUIRE(cb.prepare() == pm::Status::ok);
+      REQUIRE(cb.executor_bound() == (bound_to >= 0));
+      ++n.prepares;
+    } else if (op < 75) {
+      // A string added to both (unprepared until the next prepare()).
+      const int host = draw(2);
+      const int port = host == 0 ? 4 : 0;
+      const double f0 = 600.0 + 40.0 * draw(5);
+      if (a->add_extra_string(host, port, f0)) {
+        REQUIRE(b->add_extra_string(host, port, f0));
+        ++n.topology;
+      }
+    } else if (op < 81) {
+      // A preference map: a random permutation in random shares, or one with a unit repeated. The row
+      // and rowless units are shuffled; the free phase's table also holds the host banks' units after
+      // them, which go last, unshuffled, into the last share: so the fuzz draws the random numbers it
+      // drew before those units existed, and steps what it stepped then (Leg B compares its kernel
+      // digest across that change).
+      const int units = cb.job_plan().units();
+      const auto kind = static_cast<pm::JobPhase>(draw(pm::kJobPhases));
+      const int table = cb.job_plan().table_units(kind);
+      const int capn = 1 + draw(kBound);
+      std::vector<std::uint32_t> order(static_cast<std::size_t>(units));
+      for (int u = 0; u < units; ++u) order[static_cast<std::size_t>(u)] = static_cast<std::uint32_t>(u);
+      std::shuffle(order.begin(), order.end(), rng);
+      for (int u = units; u < table; ++u) order.push_back(static_cast<std::uint32_t>(u));
+      std::vector<std::uint32_t> starts(static_cast<std::size_t>(capn) + 1, 0);
+      for (int q = 1; q < capn; ++q)
+        starts[static_cast<std::size_t>(q)] = static_cast<std::uint32_t>(draw(units + 1));
+      starts[static_cast<std::size_t>(capn)] = static_cast<std::uint32_t>(table);
+      std::sort(starts.begin(), starts.end());
+      const bool broken = units >= 2 && draw(3) == 0;
+      if (broken) order[1] = order[0];
+      const pm::Status got = cb.set_job_preference(kind, capn, order, starts);
+      REQUIRE(got == (broken ? pm::Status::invalid_argument : pm::Status::ok));
+      ++(broken ? n.refused_maps : n.maps);
+    } else if (op < 86) {
+      // The clock moved on both (negative values too, and near a tick): host updates follow it.
+      const std::int64_t t = static_cast<std::int64_t>(draw(200)) - 100;
+      a->cl().set_sample_time(t);
+      cb.set_sample_time(t);
+      ++n.clocks;
+    } else if (op < 91) {
+      // A staged impedance on both: committed at the next tick, inside a step.
+      const int s = draw(13);
+      const double z = a->strings[static_cast<std::size_t>(s)]->Z() * (1.0 + 0.01 * draw(5));
+      REQUIRE(a->cl().set_string_impedance(s, z) == cb.set_string_impedance(s, z));
+      ++n.impedances;
+    } else if (op < 96) {
+      // init() again on both (the parts added again): b quiesced and unbound.
+      if (bound_to >= 0) ++n.inits_bound;
+      a->rebuild_cluster();
+      b->rebuild_cluster();
+      REQUIRE_FALSE(b->cl().executor_bound());
+      bound_to = -1;
+      ++n.inits;
+      if (draw(2) == 0) bind_to(b->cl(), pool != nullptr ? 3 : 1, false, draw(2) == 0);
+    } else if (op < 98) {
+      // b destroyed while bound or not (its cluster quiesces the executor first), then both anew.
+      if (bound_to >= 0) ++n.destroys_bound;
+      b.reset();
+      fresh_twins();
+      ++n.destroys;
+      if (draw(2) == 0) bind_to(b->cl(), pool != nullptr ? 3 : 1, false, draw(2) == 0);
+    } else {
+      // A fresh serial executor, its generations from 1 again: bound if b was bound to the old one
+      // (which binding then quiesces), then the old one goes.
+      auto fresh = std::make_unique<SerialExecutor>();
+      if (bound_to == 0) {
+        pm::Status got = pm::Status::ok;
+        if (serial_sync)
+          got = hooked ? cb.template bind_executor<SerialSync>(*fresh, &log)
+                       : cb.template bind_executor<SerialSync>(*fresh);
+        else
+          got = hooked ? cb.template bind_executor<SpinWait>(*fresh, &log)
+                       : cb.template bind_executor<SpinWait>(*fresh);
+        REQUIRE(got == pm::Status::ok);
+      }
+      ex.serial = std::move(fresh);
+      ++n.fresh;
+    }
+    tick();
+  }
+  b.reset();  // b's cluster quiesces its executor before the executors go
+  return n;
+}
+
+}  // namespace
+
+// Claim (the API tier's fuzz of the job path's binding): through random sequences of jobs (lengths
+// and caps in range and just out of it, Audit at random), bindings (the serial executor with
+// SerialSync and SpinWait, one of 8 whose workers never come, one of 9, above the bound, refused; with
+// hooks and without), unbindings, re-prepares, strings added, preference maps (valid and broken),
+// clock jumps (negative ones and ticks), staged impedances, init() again and destruction (bound or
+// not) and fresh executors whose generations start again, every refusal is the documented one and
+// changes nothing, every job gives the serial twin's bits with its hooks around each sample, and
+// nothing crashes or hangs. Method: PlanScene twins; 2 seeds x 400 operations by default
+// (PM_CLUSTER_FUZZ_SEEDS, PM_CLUSTER_FUZZ_STEPS); every kind of operation asserted to occur.
+TEMPLATE_TEST_CASE("binding fuzz: refusals as documented, otherwise the serial twin's bits",
+                   "[cluster][bind][fuzz]", float, double) {
+  const int seeds = pmtest::pool::env_int("PM_CLUSTER_FUZZ_SEEDS", 2);
+  const int steps = pmtest::pool::env_int("PM_CLUSTER_FUZZ_STEPS", 400);
+  FuzzCounts all;
+  for (int s = 0; s < seeds; ++s) {
+    using NoPool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+    const FuzzCounts n =
+        binding_fuzz<TestType, NoPool>(500U + static_cast<unsigned>(s), steps, nullptr, [] {});
+    all.jobs += n.jobs;
+    all.refused_jobs += n.refused_jobs;
+    all.binds += n.binds;
+    all.refused_binds += n.refused_binds;
+    all.unbinds += n.unbinds;
+    all.prepares += n.prepares;
+    all.topology += n.topology;
+    all.maps += n.maps;
+    all.refused_maps += n.refused_maps;
+    all.clocks += n.clocks;
+    all.impedances += n.impedances;
+    all.inits += n.inits;
+    all.destroys += n.destroys;
+    all.fresh += n.fresh;
+  }
+  CHECK(all.jobs > 0);
+  CHECK(all.refused_jobs > 0);
+  CHECK(all.binds > 0);
+  CHECK(all.refused_binds > 0);
+  CHECK(all.unbinds > 0);
+  CHECK(all.prepares > 0);
+  CHECK(all.topology > 0);
+  CHECK(all.maps > 0);
+  CHECK(all.refused_maps > 0);
+  CHECK(all.clocks > 0);
+  CHECK(all.impedances > 0);
+  CHECK(all.inits > 0);
+  CHECK(all.destroys > 0);
+  CHECK(all.fresh > 0);
+}
+
+// Claim: the binding fuzz above, with the test pool's threads among the executors (the hooked spin
+// policy, every seeded control on: skipped and late workers, delays, stops, a perturbed claim order
+// and the straggler, held at its first claim until the next publish or quiesce()), so that bindings,
+// re-prepares, init() and destruction meet workers still inside a job function: no hang (the
+// watchdog), no race (ThreadSanitizer, in the tsan label), the twin's bits; and the workers claimed
+// units and the straggler was held. Method: the fuzz with a pool of min(3, cores - 1) workers, more
+// operations until the workers ran units and a straggler was held (at most 20 times as many). How
+// many rounds that takes depends on thread timing, and so does the kernel work the test does
+// ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest; two runs made
+// 146,332 and 248,648 kernel passes in P3.3's round 1).
+TEMPLATE_TEST_CASE("binding fuzz with threads: init and destruction meet stragglers, the twin's bits",
+                   "[cluster][bind][fuzz][tsan][timing-dependent]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int workers = std::min(3, pmtest::pool::max_spin_p() - 1);
+  if (workers < 1) SKIP("one core: no worker to run beside the caller");
+  const int seeds = pmtest::pool::env_int("PM_CLUSTER_FUZZ_SEEDS", 2);
+  const int steps = pmtest::pool::env_int("PM_CLUSTER_FUZZ_STEPS", 400);
+  for (int s = 0; s < seeds; ++s) {
+    typename Pool::Options o;
+    o.workers = workers;
+    o.controls = pmtest::pool::all_controls(900U + static_cast<std::uint64_t>(s));
+    Pool pool(o);  // before the twins: the clusters quiesce it as they go
+    pmtest::Watchdog wd("the binding fuzz with threads", [&pool](std::FILE* f) { pool.dump(f); });
+    const auto covered = [&pool, workers] {
+      std::uint64_t units = 0;
+      std::uint64_t straggles = 0;
+      for (int w = 1; w <= workers; ++w) {
+        units += pool.counts(w).units.load(std::memory_order_relaxed);
+        straggles += pool.counts(w).straggles.load(std::memory_order_relaxed);
+      }
+      return units > 0 && straggles > 0;
+    };
+    FuzzCounts n;
+    int rounds = 0;
+    do {
+      n = binding_fuzz<TestType, Pool>(900U + static_cast<unsigned>(s) + 17U * static_cast<unsigned>(rounds),
+                                       steps, &pool, [&wd] { wd.tick(); });
+      ++rounds;
+    } while (!covered() && rounds < 20);
+    pool.quiesce();
+    std::uint64_t units = 0;
+    std::uint64_t straggles = 0;
+    for (int w = 1; w <= workers; ++w) {
+      units += pool.counts(w).units.load(std::memory_order_relaxed);
+      straggles += pool.counts(w).straggles.load(std::memory_order_relaxed);
+    }
+    WARN("binding fuzz with threads, seed "
+         << s << ": " << rounds << " round(s) of " << steps << " operations; worker units " << units
+         << ", straggler holds " << straggles << "; last round: jobs " << n.jobs << ", inits while bound "
+         << n.inits_bound << ", destructions while bound " << n.destroys_bound);
+    CHECK(units > 0);
+    CHECK(straggles > 0);
+  }
+}
+
+// Claim: a bound cluster's prepare(), its init() and its destruction, with every worker held as a
+// straggler inside the job function of the job before (held at its first claim attempt until the next
+// publish or a quiesce: the test pool's straggle control at 1), wait for the workers to leave (their
+// quiesce releases them) and then rebuild or free what the stragglers read: no hang (the watchdog),
+// no race or use after free (ThreadSanitizer in the tsan label; the asan build), and the stragglers
+// start no unit; the jobs after a re-prepare and a re-init are the serial twin's. Method: PlanScene
+// twins bound to a pool of min(3, cores - 1) workers; each operation right after a job. The jobs
+// before each operation run until a worker is held, for at most kHoldWaitS seconds a round: a worker
+// is held only if it gets a core while a job is open, so a loaded machine needs more jobs (200 once
+// passed with no hold, 2026-12-20, while Leg B ran the tests eight at a time), and how many is
+// thread timing's ([timing-dependent]: Leg B compares its exit status alone, not its kernel digest).
+// A round with no hold in that time fails: the straggle control would not be holding workers.
+TEMPLATE_TEST_CASE("prepare, init and destruction of a bound cluster with every worker held as a straggler",
+                   "[cluster][bind][tsan][timing-dependent]", float, double) {
+  using Pool = pmtest::pool::TestPool<pmtest::pool::HookedSpinWait>;
+  const int workers = std::min(3, pmtest::pool::max_spin_p() - 1);
+  if (workers < 1) SKIP("one core: no worker to run beside the caller");
+  typename Pool::Options o;
+  o.workers = workers;
+  o.controls.seed = 77;
+  o.controls.straggle = 1.0;
+  Pool pool(o);  // before the twins: the clusters quiesce it as they go
+  pmtest::Watchdog wd("a bound cluster with stragglers held", [&pool](std::FILE* f) { pool.dump(f); });
+  auto a = std::make_unique<PlanScene<TestType>>();
+  auto b = std::make_unique<PlanScene<TestType>>();
+  a->build(8);
+  b->build(8);
+  const auto job = [&](int len) {
+    REQUIRE(pool.begin_block(1, workers + 1) == pm::Status::ok);
+    REQUIRE(b->cl().template run_job<false>(len, workers + 1) == pm::Status::ok);
+    pool.end_block();
+    serial_steps(a->cl(), len, false);
+    REQUIRE(pmtest::plan::same_bits(a->snapshot(), b->snapshot()));
+    wd.tick();
+  };
+  const auto held = [&] {
+    std::uint64_t h = 0;
+    for (int w = 1; w <= workers; ++w) h += pool.counts(w).straggles.load(std::memory_order_relaxed);
+    return h;
+  };
+  REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+  constexpr int kHoldWaitS = 30;  // a round's bound on its jobs before a hold, in seconds (the claim)
+  int most_jobs = 0;              // the most jobs a round ran before its hold (reported)
+  for (int round = 0; round < 6; ++round) {
+    // Jobs until a worker has been held (it may sit a job out, or come after the job ended), then
+    // the operation, the next job's publish not yet made. Bounded by time, not by a count of jobs:
+    // the jobs a hold takes depend on when the workers get a core.
+    const std::uint64_t before = held();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(kHoldWaitS);
+    int jobs = 0;
+    for (; held() == before && std::chrono::steady_clock::now() < until; ++jobs)
+      job(1 + (jobs % left_in_tick(b->cl())));
+    most_jobs = std::max(most_jobs, jobs);
+    INFO("round " << round << ": " << jobs << " jobs waiting for a hold (at most " << kHoldWaitS << " s)");
+    CHECK(held() > before);
+    if (round % 3 == 0) {
+      REQUIRE(a->cl().prepare() == pm::Status::ok);
+      REQUIRE(b->cl().prepare() == pm::Status::ok);
+    } else if (round % 3 == 1) {
+      a->rebuild_cluster();
+      b->rebuild_cluster();
+      REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+    } else {
+      b.reset();  // destroyed with stragglers held: its cluster quiesces the pool first
+      a = std::make_unique<PlanScene<TestType>>();
+      b = std::make_unique<PlanScene<TestType>>();
+      a->build(8);
+      b->build(8);
+      REQUIRE(b->cl().template bind_executor<typename Pool::Wait>(pool) == pm::Status::ok);
+    }
+    job(1);
+  }
+  b.reset();
+  pool.quiesce();
+  WARN("stragglers held before each operation: the most jobs a round ran before its hold " << most_jobs);
+  for (int w = 1; w <= workers; ++w)
+    CHECK(pool.counts(w).straggler_units.load(std::memory_order_relaxed) == 0);
+}

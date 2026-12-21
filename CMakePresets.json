@@ -156,6 +156,7 @@
       "configurePreset": "release",
       "configuration": "Release",
       "output": { "outputOnFailure": true },
+      "execution": { "jobs": 4, "noTestsAction": "error" },
       "filter": { "include": { "label": "fuzz-full" } }
     }
   ]

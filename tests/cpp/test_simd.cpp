@@ -4,6 +4,7 @@
 //     and special values (signed zeros, subnormals, infinities, NaN), with IEEE subnormals and
 //     under flush-to-zero;
 //   - fmadd fused exactly where kFastFma<T> says;
+//   - min_num (fp.hpp): -0 below +0 and a NaN ignored, the same bits in either operand order;
 //   - the reduction tree's fixed order, on lanes that every other order sums differently;
 //   - every kernel the audio path runs (free_modes, apply_modes and its audited form, step_modes;
 //     every port count, effort combination and tail) against a frozen copy of the scalar kernels
@@ -1158,4 +1159,58 @@ TEST_CASE("the sign of an exactly zero free increment follows its terms on every
   check_zero_increments<double, 3>();
   check_zero_increments<float, 1>();
   check_zero_increments<float, 3>();
+}
+
+// ---------------------------------------------------------------------------------------------------
+// pm::min_num (fp.hpp): a minimum whose sign for two zeros the source decides
+// ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Every pair of special and ordinary values of type T, in both orders: min_num(a, b) and
+/// min_num(b, a) have the same bits, and those bits are the expected minimum (a NaN ignored unless
+/// both are; of two equal values -0 if either is -0; else the smaller).
+template <class T>
+void check_min_num() {
+  using Bits = std::conditional_t<std::is_same_v<T, double>, std::uint64_t, std::uint32_t>;
+  const T inf = std::numeric_limits<T>::infinity();
+  const T nan = std::numeric_limits<T>::quiet_NaN();
+  const T tiny = std::numeric_limits<T>::denorm_min();
+  const T values[] = {T(-0.0), T(0.0), T(1), T(-1), tiny, -tiny, inf, -inf, nan, T(2.5)};
+  for (const T a : values) {
+    for (const T b : values) {
+      INFO("a " << a << " (sign " << std::signbit(a) << "), b " << b << " (sign " << std::signbit(b) << ")");
+      const T ab = pm::min_num(a, b);
+      const T ba = pm::min_num(b, a);
+      if (std::isnan(a) && std::isnan(b)) {  // both NaN: a NaN (its payload is not the claim)
+        CHECK(std::isnan(ab));
+        CHECK(std::isnan(ba));
+        continue;
+      }
+      T expect;
+      if (std::isnan(a))
+        expect = b;
+      else if (std::isnan(b))
+        expect = a;
+      else if (a == b)
+        expect = (a == T(0) && (std::signbit(a) || std::signbit(b))) ? T(-0.0) : a;
+      else
+        expect = a < b ? a : b;
+      CHECK(std::bit_cast<Bits>(ab) == std::bit_cast<Bits>(expect));
+      CHECK(std::bit_cast<Bits>(ba) == std::bit_cast<Bits>(expect));  // symmetric, bit for bit
+    }
+  }
+}
+
+}  // namespace
+
+// Claim: pm::min_num(a, b) is IEEE 754-2019's minimumNumber, bit for bit and in either order: -0 for
+// two zeros of either sign, the number of a number and a NaN, else the smaller; so two copies of one
+// minimum agree whatever order a compiler hands its operands in (std::fmin(-0, +0) may return either
+// zero, and on x86-64's GCC two copies of one fmin gave different zeros: fp.hpp). Method: every pair
+// of signed zeros, ones, subnormals, infinities, a NaN and 2.5, both orders, against the expected bits;
+// float and double.
+TEST_CASE("min_num: -0 below +0 and NaN ignored, in either order", "[fp]") {
+  check_min_num<double>();
+  check_min_num<float>();
 }

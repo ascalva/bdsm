@@ -1,4 +1,29 @@
 #pragma once
+// -- Assemblies / BridgeKey: one piano key on a two-axis bridge, its FDN tail and two mics ------------------
+// OBJECT:    one piano key (its hammer, unison strings and felt contacts) on one segment of a two-axis
+//            bridge of its own board, the board's high-band elements driving an FDN tail, heard by two
+//            virtual mics (or the volume-velocity proxy); all in one cluster (a sub-stepped key's hammer
+//            side in a fast cluster it holds), plus the tail; serially, or as its cluster's jobs on a
+//            bound executor.
+// INVARIANT: process() through jobs gives the bits of the serial process() (both channels, the
+//            telemetry, the drive frames, states, the catch, the radiation's carry, the combined
+//            balance, the observed doubles) at every participant count; the observer changes nothing
+//            (assembly_process.hpp); with Audit the per-sample combined balance (the cluster and the
+//            FDN, the network's input booked as outside work) holds to the cluster's T3 bound
+//            (max_balance_error).
+// ENFORCED:  structural (the serial loop and the job's hooks call one set of per-sample functions:
+//            begin_call, sample_energy, drive_tail, catch_hammers, end_sample); test:
+//            test_assembly_process.cpp's "BridgeKey: the observer sees each output in double, the bits
+//            process() casts, and changes nothing", "the assemblies through jobs give the serial
+//            process()'s bits, serial executors" and its threaded twin; test_wire.cpp's "the combined
+//            audit closes per step: the cluster, its 32 elements and the 32-line FDN", "the key's
+//            output is independent of the block size" and "the proxy skips radiate() unless the mics'
+//            radiation is recorded; the recording stays exact".
+// SEE:       ADR-0002 4 (the two-axis bridge), 5 (the high band and the FDN), 6 (sub-stepping);
+//            assembly_process.hpp (the observer and the job path); cluster.hpp and cluster_job.hpp (the
+//            cluster and its job); bridge.hpp (TwoAxisBridge: the board, its drive and radiation);
+//            high_band_tail.hpp (the tail).
+//
 // BridgeKey: one piano key on one segment of a two-axis bridge (ADR-0002 sections 4 and 5), the
 // test assembly of steps A1 and its wiring to the board stand-in (I5) and the FDN tail (I6).
 // Unison strings, each polarization its own Craig-Bampton string on its own row (vertical on
@@ -31,6 +56,7 @@
 #include <limits>
 #include <span>
 
+#include "pm/assemblies/assembly_process.hpp"
 #include "pm/assemblies/board_standin.hpp"
 #include "pm/assemblies/bridge.hpp"
 #include "pm/assemblies/fdn_drive.hpp"
@@ -81,9 +107,9 @@ inline constexpr double kBridgeKeyMicGainPerPa = 0.36;
 
 struct BridgeKeySpec {
   /// Strings, unison, detunes, hammer (its signed horizontal_fraction), pickup position,
-  /// output_gain (the volume-velocity proxy's) and fs. Its lumped board,
-  /// horizontal_admittance_factor and attach_to_board are not used: the board is the
-  /// TwoAxisBridge, and each polarization has weight 1.
+  /// output_gain (the volume-velocity proxy's), fs and max_participants (the key's cluster's
+  /// participant bound). Its lumped board, horizontal_admittance_factor and attach_to_board are not
+  /// used: the board is the TwoAxisBridge, and each polarization has weight 1.
   StringKeySpec key;
   /// The bridge segment k the strings land on; -1: the board's own segment for key.midi_note
   /// (BoardDescription::note_segment).
@@ -239,7 +265,8 @@ class BridgeKey {
       for (int pol = 0; pol < 2; ++pol)
         b += CBString<T>::required_bytes(
             string_mode_count(StringKey<T>::polarized(spec.key, i, pol), spec.key.fs), kInterior);
-    b += Cluster<T>::required_bytes(capacity(spec.key.unison, spec.key.substeps > 0));
+    b += Cluster<T>::required_bytes(
+        capacity(spec.key.unison, spec.key.substeps > 0, spec.key.max_participants));
     if (spec.key.substeps > 0) {
       int modes = 0;
       for (int i = 0; i < spec.key.unison; ++i)
@@ -264,10 +291,19 @@ class BridgeKey {
     return rest == 0 ? 0 : board + rest + Arena::kAlign;
   }
 
+  BridgeKey() = default;
+  /// Quiesces the executor bound to the key's cluster, if any (Cluster::quiesce), before any of the
+  /// key goes: no worker is then inside a job function that reads it. Off the audio thread.
+  ~BridgeKey() { cluster_.quiesce(); }
+
   /// Build the key on board d in the arena (off the audio thread). invalid_argument, touching
-  /// nothing, for an invalid spec; out_of_memory for a small arena.
+  /// nothing, for an invalid spec; out_of_memory for a small arena. With an executor bound to the
+  /// key's cluster (BridgeKeySpec's key.max_participants is its bound), it unbinds it first
+  /// (Cluster::unbind_executor, which quiesces it: the key's parts are carved again before the
+  /// cluster's init()), so even an init() that fails leaves no binding: bind again after it.
   Status init(Arena& arena, const BridgeKeySpec& spec, const BoardDescription& board) noexcept {
     if (invalid_field(spec, board) != nullptr) return Status::invalid_argument;
+    cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     return build(arena, spec, board);
   }
   /// Build the key on the board stand-in `standin` (default: default_board_standin()),
@@ -276,6 +312,7 @@ class BridgeKey {
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
     ready_ = false;
     if (validate(standin) != Status::ok) return Status::invalid_argument;
+    cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": the stand-in is carved first
     if (const Status s = standin_.init(arena, standin); s != Status::ok) return s;
     const BoardDescription d = standin_.description();
     if (invalid_field(spec, d) != nullptr) return Status::invalid_argument;
@@ -305,9 +342,25 @@ class BridgeKey {
   /// Render n samples into the two output channels (each nullable) and the telemetry
   /// (nullable). With Audit, each step's combined energy balance (the cluster and the FDN,
   /// the network's input booked as outside work) is tracked, normalized as StringKey's.
-  template <bool Audit = false>
-  void process(float* out0, float* out1, int n,
-               const BridgeKeyTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
+  ///
+  /// Per call: begin_call (the call's buffers and what it computes; the radiation's carry primed).
+  /// Per sample: the energy before the step (with Audit: sample_energy, the cluster's and the FDN's),
+  /// the cluster's step, the FDN's drive and step (drive_tail), the catch (catch_hammers), then the
+  /// mics, the outputs, the balance and the telemetry (end_sample). obs (nullable; the default
+  /// NoSampleObserver sees nothing, at no cost) sees each sample (assembly_process.hpp):
+  /// begin_sample(k, Audit) before its step, end_sample(k, Audit, y) after its telemetry, y the
+  /// sample's kObserved doubles (ObservedValue: the two channels before their cast, each mic's
+  /// radiation and FDN part, the volume velocity). A key that is not ready() calls no observer.
+  /// Audio thread; real-time safe.
+  ///
+  /// Through jobs: with an executor bound to the key (bind_executor), the samples run as the cluster's
+  /// jobs (run_jobs: each to the next control tick at most), the same per-sample work in the job's
+  /// hooks (JobHooks: the FDN and the catch after the sample, the mics, outputs, balance and telemetry
+  /// at its end), with the same bits; the caller opens the executor's block around the call. A job
+  /// refused runs nothing, and the rest of the call runs serially (last_job_status()).
+  template <bool Audit = false, class Observer = NoSampleObserver>
+  void process(float* out0, float* out1, int n, const BridgeKeyTelemetry* tel = nullptr,
+               Observer* obs = nullptr) noexcept PM_NONBLOCKING {
     if (!ready_) {
       for (int k = 0; k < n; ++k) {
         if (out0 != nullptr) out0[k] = 0.0f;
@@ -315,92 +368,75 @@ class BridgeKey {
       }
       return;
     }
-    const ModalBank<T>& b = board_.board();
-    const int pv = board_.vertical_port(segment_);
-    const int phz = board_.horizontal_port(segment_);
-    const bool net = tail_.ready();
-    const bool mics = spec_.output == BridgeKeyOutput::mics;
-    // The mics' radiation (O(mics N) per sample) only where it is heard or recorded, and the
-    // proxy (O(N)) likewise. radiate() carries the previous step's velocities: after samples
-    // that skipped it, the carry is primed from the velocities before this call's first step,
-    // the sum radiate() would have carried, so the first pressure recorded is exact.
-    const bool want_radiation =
-        mics || (tel != nullptr && (tel->radiation[0] != nullptr || tel->radiation[1] != nullptr));
-    const bool want_volume = !mics || (tel != nullptr && tel->volume != nullptr);
-    if (want_radiation && !radiating_) board_.prime_radiation();
-    radiating_ = want_radiation;
-    for (int k = 0; k < n; ++k) {
-      [[maybe_unused]] double e0 = 0.0;
-      if constexpr (Audit) e0 = cluster_.energy() + (net ? tail_.energy() : 0.0);
+    const Call call = begin_call(out0, out1, tel);
+    int k = 0;
+    if (cluster_.executor_bound_with(&hooks_)) {
+      hooks_.call = call;
+      hooks_.obs = SampleObserverRef::of(obs);
+      k = run_jobs<Audit>(cluster_, hooks_, n, jobs_);
+    }
+    for (; k < n; ++k) {
+      [[maybe_unused]] const double e0 = sample_energy<Audit>(call);
+      observe_begin(obs, k, Audit);
       cluster_.template step<Audit>();
-      if (net) {
-        if (tel != nullptr && tel->drive != nullptr) {
-          TeeDriveSink<HighBandTail<T>, FdnDriveBuffer> tee{&tail_, tel->drive};
-          board_.drive_fdn(tee);
-        } else {
-          board_.drive_fdn(tail_);
-        }
-        tail_.template step<Audit>();
-      } else if (tel != nullptr && tel->drive != nullptr) {
-        board_.drive_fdn(*tel->drive);
-      }
-      double caught = 0.0;
-      catch_hammer(caught);
-      double p[kMaxBoardMics] = {};
-      if (want_radiation) board_.radiate(p);
-      double y[kMics] = {};
-      for (int j = 0; j < kMics; ++j) y[j] = net ? fdn_gain_[j] * tail_.out(j) : 0.0;
-      const double vol = want_volume ? board_.volume_velocity() : 0.0;
-      if (mics) {
-        if (out0 != nullptr) out0[k] = static_cast<float>(spec_.mic_gain_per_pa * (p[0] + y[0]));
-        if (out1 != nullptr) out1[k] = static_cast<float>(spec_.mic_gain_per_pa * (p[1] + y[1]));
-      } else {
-        const double v = has_volume() ? vol : b.flow_end(pv);
-        if (out0 != nullptr) out0[k] = static_cast<float>(spec_.key.output_gain * v);
-        if (out1 != nullptr) out1[k] = static_cast<float>(spec_.key.output_gain * v);
-      }
-      if constexpr (Audit) {
-        const double e1 = cluster_.energy() + (net ? tail_.energy() : 0.0);
-        const ClusterAudit& au = cluster_.last_audit();
-        const FdnAudit fa = net ? tail_.last_audit() : FdnAudit{};
-        const double outside = fa.input + fa.coupling;  // the network's input: outside work
-        const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + outside - fa.dissipated);
-        const double gross = au.gross_work + fa.gross;
-        const double denom =
-            std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught +
-                                                       std::fabs(outside) + fa.dissipated),
-                      std::fmax(std::fmax(gross, prev_gross_), 1e-30));
-        prev_gross_ = gross;
-        const double rel = std::fabs(err) / denom;
-        max_balance_error_ = std::fmax(max_balance_error_, rel);
-        if (tel != nullptr && tel->balance_error != nullptr) tel->balance_error[k] = rel;
-        if (tel != nullptr && tel->high_band != nullptr) tel->high_band[k] = au.high_band_dissipated;
-      }
-      if (tel != nullptr) {
-        if (tel->vertical != nullptr) tel->vertical[k] = static_cast<float>(b.flow_end(pv));
-        if (tel->horizontal != nullptr) tel->horizontal[k] = static_cast<float>(b.flow_end(phz));
-        if (tel->volume != nullptr) tel->volume[k] = static_cast<float>(vol);
-        if (tel->force != nullptr) {
-          double f = 0.0;
-          for (int i = 0; i < spec_.key.unison; ++i)
-            f += spec_.key.substeps > 0 ? group_.mean_force(contacts_[i])
-                                        : cluster_.contact_state(contacts_[i]).force;
-          tel->force[k] = static_cast<float>(f);
-        }
-        if (tel->energy != nullptr) tel->energy[k] = cluster_.energy();
-        for (int j = 0; j < kMics; ++j) {
-          if (tel->radiation[j] != nullptr) tel->radiation[j][k] = static_cast<float>(p[j]);
-          if (tel->fdn[j] != nullptr) tel->fdn[j][k] = static_cast<float>(y[j]);
-        }
-        if (tel->fdn_energy != nullptr) tel->fdn_energy[k] = net ? tail_.energy() : 0.0;
-      }
+      drive_tail<Audit>(call);
+      const double caught = catch_hammers();
+      end_sample<Audit>(call, k, e0, caught, obs);
     }
   }
   /// One channel: mic 0 (or the proxy), as process(out, nullptr, ...).
-  template <bool Audit = false>
-  void process(float* out, int n, const BridgeKeyTelemetry* tel = nullptr) noexcept PM_NONBLOCKING {
-    process<Audit>(out, nullptr, n, tel);
+  template <bool Audit = false, class Observer = NoSampleObserver>
+  void process(float* out, int n, const BridgeKeyTelemetry* tel = nullptr,
+               Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+    process<Audit>(out, nullptr, n, tel, obs);
   }
+
+  /// What process() hands an observer per sample (end_sample's y): kObserved doubles, indexed by
+  /// ObservedValue.
+  enum ObservedValue : int {
+    kOut0 = 0,        ///< channel 0 before its cast (mic 0's pressure times the gain, or the proxy)
+    kOut1 = 1,        ///< channel 1 before its cast
+    kRadiation0 = 2,  ///< the board's radiation at mic 0 [Pa] (0 on a call that computes none)
+    kRadiation1 = 3,  ///< ... at mic 1
+    kFdn0 = 4,        ///< the FDN's calibrated part at mic 0 [Pa] (0 without the network)
+    kFdn1 = 5,        ///< ... at mic 1
+    kVolume = 6,      ///< the board's volume velocity [m^3/s] (0 on a call that computes none)
+    kObserved = 7,    ///< the count
+  };
+
+  // -- The job path: the key's process() through its cluster's jobs -----------------------------------------
+  // Off the audio thread: bind_executor, unbind_executor. Between process() calls: set_job_participants.
+  // assembly_process.hpp's "Through jobs" says what a job of the key runs.
+
+  /// Bind `executor` to the key's cluster (Cluster::bind_executor) with the key's hooks: process() then
+  /// runs its samples as the cluster's jobs on it, each job with the executor's max_participants() at
+  /// most (set_job_participants). Refused, changing nothing: not_ready if the key is not ready();
+  /// otherwise as Cluster::bind_executor refuses (an executor above the key spec's max_participants,
+  /// SerialSync on more than one participant). A sub-stepped key's fast cluster is its cluster's, and
+  /// steps inside its jobs. init() unbinds: bind again after it. The executor must outlive the binding
+  /// (unbind_executor, init(), or the key's end). Off the audio thread (it quiesces the executor bound
+  /// before).
+  template <rt::WaitPolicy Wait>
+  Status bind_executor(rt::Executor& executor) noexcept {
+    if (!ready_) return Status::not_ready;
+    return bind_assembly<Wait>(cluster_, executor, &hooks_, jobs_);
+  }
+  /// Forget the binding (Cluster::unbind_executor, after the executor's quiesce): process() steps
+  /// serially again. Off the audio thread.
+  void unbind_executor() noexcept { cluster_.unbind_executor(); }
+  /// process() runs through jobs: an executor is bound to the key's cluster with the key's hooks.
+  [[nodiscard]] bool executor_bound() const noexcept { return cluster_.executor_bound_with(&hooks_); }
+  /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
+  /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
+  /// process() calls; real-time safe. It changes no bit, only how many share the work.
+  Status set_job_participants(int participants) noexcept PM_NONBLOCKING {
+    return set_assembly_participants(jobs_, executor_bound(), participants);
+  }
+  /// Each job's participant cap (set_job_participants).
+  [[nodiscard]] int job_participants() const noexcept { return jobs_.participants; }
+  /// The last process() call through jobs: ok, or the status of the job it had refused (Cluster::
+  /// run_job's), after which it stepped the rest of the call serially.
+  [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
 
   // ---------------------------------------------------------------- queries
   [[nodiscard]] bool ready() const noexcept { return ready_; }
@@ -502,7 +538,8 @@ class BridgeKey {
             return s;
         modes += str.bank().modes();
       }
-    if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0), fs); s != Status::ok) return s;
+    if (Status s = cluster_.init(arena, capacity(ks.unison, K > 0, ks.max_participants), fs); s != Status::ok)
+      return s;
     ib_ = cluster_.add_bank(&board_.board());
     Cluster<T>& cc = K > 0 ? fast_ : cluster_;
     if (K > 0) {
@@ -536,7 +573,9 @@ class BridgeKey {
     return Status::ok;
   }
 
-  static Cluster<T>::Capacity capacity(int unison, bool substepped) noexcept {
+  /// The key's cluster: the board's bank (two host rows), its strings, and the hammer and contacts
+  /// at the host rate; `bound` its participant bound (StringKeySpec::max_participants).
+  static Cluster<T>::Capacity capacity(int unison, bool substepped, int bound) noexcept {
     typename Cluster<T>::Capacity cap;
     cap.banks = substepped ? 1 : 2;  // a sub-stepped key's hammer and contacts are in its fast cluster
     cap.strings = 2 * unison;
@@ -546,6 +585,7 @@ class BridgeKey {
     cap.terms = substepped ? 0 : 3 * unison;
     cap.host_ports = 2;
     cap.substep_groups = substepped ? 1 : 0;
+    cap.max_participants = bound;
     return cap;
   }
   static Cluster<T>::Capacity fast_capacity(int unison) noexcept {
@@ -559,6 +599,202 @@ class BridgeKey {
     cap.host_ports = 0;
     return cap;
   }
+
+  // -- The per-sample work around the cluster's step --------------------------------------------------------
+  // process() runs, per call, begin_call; per sample: sample_energy (with Audit), the cluster's step,
+  // drive_tail, catch_hammers, then end_sample (the mics, the outputs, the balance and the telemetry).
+  // Each is a function so that every caller runs the same statements in the same order; audio thread,
+  // real-time safe, allocating nothing.
+
+  /// One process() call's buffers and what it computes for every one of its samples (begin_call).
+  struct Call {
+    float* out0 = nullptr;                    ///< channel 0, or null
+    float* out1 = nullptr;                    ///< channel 1, or null
+    const BridgeKeyTelemetry* tel = nullptr;  ///< the telemetry, or null
+    int pv = 0;                               ///< the segment's vertical port on the board
+    int phz = 0;                              ///< its horizontal port
+    bool net = false;                         ///< the FDN tail runs (tail_.ready())
+    bool mics = false;                        ///< the output is the mics' (not the proxy)
+    bool want_radiation = false;              ///< radiate() runs: the mics heard or recorded
+    bool want_volume = false;                 ///< the volume velocity is computed: the proxy, or recorded
+  };
+
+  /// The call's plan: its buffers, the ports, and what it computes per sample. The mics' radiation
+  /// (O(mics N) per sample) runs only where it is heard or recorded, and the proxy (O(N)) likewise.
+  /// radiate() carries the previous step's velocities: after samples that skipped it, the carry is
+  /// primed from the velocities before this call's first step, the sum radiate() would have carried,
+  /// so the first pressure recorded is exact (radiating_ remembers whether the last sample ran it).
+  Call begin_call(float* out0, float* out1, const BridgeKeyTelemetry* tel) noexcept PM_NONBLOCKING {
+    Call c;
+    c.out0 = out0;
+    c.out1 = out1;
+    c.tel = tel;
+    c.pv = board_.vertical_port(segment_);
+    c.phz = board_.horizontal_port(segment_);
+    c.net = tail_.ready();
+    c.mics = spec_.output == BridgeKeyOutput::mics;
+    c.want_radiation =
+        c.mics || (tel != nullptr && (tel->radiation[0] != nullptr || tel->radiation[1] != nullptr));
+    c.want_volume = !c.mics || (tel != nullptr && tel->volume != nullptr);
+    if (c.want_radiation && !radiating_) board_.prime_radiation();
+    radiating_ = c.want_radiation;
+    return c;
+  }
+
+  /// The stored energy before the sample's step [J], which the audited balance needs: the cluster's
+  /// energy() plus, with the network, the FDN's, with Audit; 0 without (not read).
+  template <bool Audit>
+  [[nodiscard]] double sample_energy(const Call& c) const noexcept PM_NONBLOCKING {
+    if constexpr (Audit) {
+      return cluster_.energy() + (c.net ? tail_.energy() : 0.0);
+    } else {
+      return 0.0;
+    }
+  }
+
+  /// The FDN after the cluster's step: the high-band elements' drive of the step (TwoAxisBridge::
+  /// drive_fdn) into the tail, and the tail's step (with Audit, its audit); the drive copied into the
+  /// telemetry's drive buffer where it has one (also without the network).
+  template <bool Audit>
+  void drive_tail(const Call& c) noexcept PM_NONBLOCKING {
+    if (c.net) {
+      if (c.tel != nullptr && c.tel->drive != nullptr) {
+        TeeDriveSink<HighBandTail<T>, FdnDriveBuffer> tee{&tail_, c.tel->drive};
+        board_.drive_fdn(tee);
+      } else {
+        board_.drive_fdn(tail_);
+      }
+      tail_.template step<Audit>();
+    } else if (c.tel != nullptr && c.tel->drive != nullptr) {
+      board_.drive_fdn(*c.tel->drive);
+    }
+  }
+
+  /// The catch after the step (catch_hammer): the kinetic energy of the hammer if it is caught this
+  /// sample [J], else 0, which the balance books as dissipated.
+  [[nodiscard]] double catch_hammers() noexcept PM_NONBLOCKING {
+    double caught = 0.0;
+    catch_hammer(caught);
+    return caught;
+  }
+
+  /// The sample's work after its step, its FDN and its catch, in process()'s order: the mics (the
+  /// board's radiation where the call wants it, each mic's FDN part), the volume velocity where
+  /// wanted, the two channels in double (mic_gain_per_pa times radiation plus FDN, or the proxy:
+  /// key.output_gain times the volume velocity, or the segment's vertical velocity on a board
+  /// without volume weights) cast into the call's outputs; with Audit the combined balance
+  /// (balance()) and its telemetry; the telemetry's sample k (write_telemetry); then
+  /// obs->end_sample(k, Audit, y) with y's ObservedValue entries.
+  template <bool Audit, class Observer>
+  void end_sample(const Call& c, int k, [[maybe_unused]] double e0, [[maybe_unused]] double caught,
+                  Observer* obs) noexcept PM_NONBLOCKING {
+    double p[kMaxBoardMics] = {};
+    if (c.want_radiation) board_.radiate(p);
+    double y[kMics] = {};
+    for (int j = 0; j < kMics; ++j) y[j] = c.net ? fdn_gain_[j] * tail_.out(j) : 0.0;
+    const double vol = c.want_volume ? board_.volume_velocity() : 0.0;
+    double ch[2];
+    if (c.mics) {
+      ch[0] = spec_.mic_gain_per_pa * (p[0] + y[0]);
+      ch[1] = spec_.mic_gain_per_pa * (p[1] + y[1]);
+    } else {
+      const double v = has_volume() ? vol : board_.board().flow_end(c.pv);
+      ch[0] = spec_.key.output_gain * v;
+      ch[1] = ch[0];
+    }
+    if (c.out0 != nullptr) c.out0[k] = static_cast<float>(ch[0]);
+    if (c.out1 != nullptr) c.out1[k] = static_cast<float>(ch[1]);
+    if constexpr (Audit) balance(c, k, e0, caught);
+    if (c.tel != nullptr) write_telemetry(c, k, p, y, vol);
+    if (observing(obs)) {
+      const double seen[kObserved] = {ch[0], ch[1], p[0], p[1], y[0], y[1], vol};
+      obs->end_sample(k, Audit, std::span<const double>(seen, kObserved));
+    }
+  }
+
+  /// The audited balance of the sample just stepped (process<true>), the cluster's and the FDN's
+  /// combined: the error of E+ - E = ext_work - dissipated - caught + outside - FDN dissipated, the
+  /// network's input (its input and coupling work) booked as outside work, relative to the step's
+  /// scale max(E, E+, |ext_work| + dissipated + caught + |outside| + FDN dissipated, this and the last
+  /// sample's gross work (the cluster's plus the FDN's), 1e-30), into max_balance_error_ and the
+  /// telemetry's balance_error[k]; the high-band elements' absorbed energy into its high_band[k]; the
+  /// gross work carried to the next sample (prev_gross_). e0 is sample_energy<true>(c), caught
+  /// catch_hammers()'s.
+  void balance(const Call& c, int k, double e0, double caught) noexcept PM_NONBLOCKING {
+    const BridgeKeyTelemetry* tel = c.tel;
+    const double e1 = cluster_.energy() + (c.net ? tail_.energy() : 0.0);
+    const ClusterAudit& au = cluster_.last_audit();
+    const FdnAudit fa = c.net ? tail_.last_audit() : FdnAudit{};
+    const double outside = fa.input + fa.coupling;  // the network's input: outside work
+    const double err = (e1 - e0) - (au.ext_work - au.dissipated - caught + outside - fa.dissipated);
+    const double gross = au.gross_work + fa.gross;
+    const double denom =
+        std::fmax(std::fmax(std::fmax(e0, e1), std::fabs(au.ext_work) + au.dissipated + caught +
+                                                   std::fabs(outside) + fa.dissipated),
+                  std::fmax(std::fmax(gross, prev_gross_), 1e-30));
+    prev_gross_ = gross;
+    const double rel = std::fabs(err) / denom;
+    max_balance_error_ = std::fmax(max_balance_error_, rel);
+    if (tel != nullptr && tel->balance_error != nullptr) tel->balance_error[k] = rel;
+    if (tel != nullptr && tel->high_band != nullptr) tel->high_band[k] = au.high_band_dissipated;
+  }
+
+  /// The telemetry's sample k (c.tel not null): the segment's velocities, the volume velocity, the
+  /// hammer's force on the strings (summed in unison order; a sub-stepped key's step mean), the
+  /// cluster's energy, each mic's radiation p and FDN part y, the FDN's energy.
+  void write_telemetry(const Call& c, int k, const double* p, const double* y,
+                       double vol) const noexcept PM_NONBLOCKING {
+    const BridgeKeyTelemetry* tel = c.tel;
+    const ModalBank<T>& b = board_.board();
+    if (tel->vertical != nullptr) tel->vertical[k] = static_cast<float>(b.flow_end(c.pv));
+    if (tel->horizontal != nullptr) tel->horizontal[k] = static_cast<float>(b.flow_end(c.phz));
+    if (tel->volume != nullptr) tel->volume[k] = static_cast<float>(vol);
+    if (tel->force != nullptr) {
+      double f = 0.0;
+      for (int i = 0; i < spec_.key.unison; ++i)
+        f += spec_.key.substeps > 0 ? group_.mean_force(contacts_[i])
+                                    : cluster_.contact_state(contacts_[i]).force;
+      tel->force[k] = static_cast<float>(f);
+    }
+    if (tel->energy != nullptr) tel->energy[k] = cluster_.energy();
+    for (int j = 0; j < kMics; ++j) {
+      if (tel->radiation[j] != nullptr) tel->radiation[j][k] = static_cast<float>(p[j]);
+      if (tel->fdn[j] != nullptr) tel->fdn[j][k] = static_cast<float>(y[j]);
+    }
+    if (tel->fdn_energy != nullptr) tel->fdn_energy[k] = c.net ? tail_.energy() : 0.0;
+  }
+
+  /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
+  /// on participant 0 around each sample): the serial loop's per-sample work, around the job's sample
+  /// instead of step(). process() sets the call's plan (begin_call: its buffers, telemetry and what it
+  /// computes), its observer and (run_jobs) the job's first sample's index in the call; the energy
+  /// before the step and the caught energy pass from one hook to the next as the loop's locals do.
+  struct JobHooks {
+    BridgeKey* key = nullptr;  ///< the key (set where the key is made)
+    Call call{};               ///< the process() call's plan (begin_call)
+    int base = 0;              ///< the call's index of the running job's first sample
+    SampleObserverRef obs{};   ///< the call's observer, or none
+    double e0 = 0.0;           ///< the sample's energy before its step, the FDN's too (with Audit)
+    double caught = 0.0;       ///< the energy the sample's catch booked
+
+    /// Before the sample (before its host update and clock): the audit's energy, the observer's begin.
+    template <bool Audit>
+    void at_sample_begin(int sample) noexcept PM_NONBLOCKING {
+      e0 = key->template sample_energy<Audit>(call);
+      observe_begin(&obs, base + sample, Audit);
+    }
+    /// After the sample's commit and tick: the FDN's drive and step, then the catch.
+    template <bool Audit>
+    void after_tail(int /*sample*/) noexcept PM_NONBLOCKING {
+      key->template drive_tail<Audit>(call);
+      caught = key->catch_hammers();
+    }
+    /// Then the mics, the outputs, the balance, the telemetry and the observer's end (end_sample).
+    template <bool Audit>
+    void at_sample_end(int sample) noexcept PM_NONBLOCKING {
+      key->template end_sample<Audit>(call, base + sample, e0, caught, &obs);
+    }
+  };
 
   void catch_hammer(double& dissipated) noexcept PM_NONBLOCKING {
     if (caught_) return;
@@ -592,6 +828,9 @@ class BridgeKey {
   // A sub-stepped key's fast side (spec_.key.substeps > 0), last: the host-rate path's members stay together.
   Cluster<T> fast_;
   SubstepGroup<T> group_;
+  // The job path, last: the serial path's members stay where they were.
+  JobHooks hooks_{this};  ///< the key's hooks in its cluster's jobs (bind_executor binds them)
+  AssemblyJobs jobs_;     ///< each job's cap and the last refusal (bind_executor, set_job_participants)
 };
 
 }  // namespace pm

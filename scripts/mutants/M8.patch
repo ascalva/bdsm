@@ -1,6 +1,6 @@
 --- a/core/include/pm/rt/job.hpp
 +++ b/core/include/pm/rt/job.hpp
-@@ -1471,7 +1471,9 @@
+@@ -1556,7 +1556,9 @@
    /// first. The mutant M8 (claims per sample of the main cluster instead of per job) hangs: the
    /// watchdog reports it.
    bool claim_subblock() noexcept {

@@ -193,6 +193,14 @@ if(PM_PYTHON3)
     pm_add_mutant(${m} test_mutants.cpp)
   endforeach()
   pm_add_mutant(M6b test_executor.cpp)
+  # P3.3's mutants of the cluster's job path, the protocol's join and R9, and the code both paths call
+  # (the P3 plan, P3.3, "Mutants"): each built from t21/test_t21_mutants.cpp, whose cases pass on the
+  # real headers (test_t21_mutants below) and must fail for its mutant (M18 and M19 must pass: Leg B,
+  # scripts/level0, catches those). scripts/mutants/run.sh runs them.
+  foreach(m M1 M2 M3 M4 M11 M12a M12b M13 M15 M16 M18 M19)
+    pm_add_mutant(${m} t21/test_t21_mutants.cpp)
+    target_include_directories(mutant_${m} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
   # The block pool's mutants (the P6 plan, P6.1): patches of pools/include/pm/pools/block_pool.hpp, built
   # from test_block_pool.cpp, whose cases tagged [W1] .. [W6] must fail on them (scripts/mutants/run.sh).
   foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
@@ -286,6 +294,42 @@ pm_add_test(test_modal_bank test_modal_bank.cpp)
 pm_add_test(test_mode_column test_mode_column.cpp)
 pm_add_test(test_fdn_tail test_fdn_tail.cpp)
 pm_add_test(test_cluster test_cluster.cpp)
+# A cluster's job plan, its memory and its binding (junctions/{job_plan,cluster_job}.hpp; the P3 plan,
+# P3.3), the API tier. The binding fuzz with threads runs the test pool (pools/, the probe's shim), in
+# the tsan label, RUN_SERIAL; every case has a TIMEOUT, and the threaded one a watchdog.
+pm_pools_test_executable(test_cluster_plan test_cluster_plan.cpp)
+target_link_libraries(test_cluster_plan PRIVATE pm_rt_probe)
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]~[timing-dependent]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# The threaded cases whose work depends on thread timing (Catch2's [timing-dependent] tag: they run
+# until a worker was held) get their tags as labels, tsan and timing-dependent among them: Leg B
+# (scripts/level0/digests.py) compares such a test's exit status alone, since its kernel digest
+# differs from run to run. ADD_TAGS_AS_LABELS, since PROPERTIES cannot pass a list of labels through
+# catch_discover_tests (a ";" splits it into properties).
+catch_discover_tests(test_cluster_plan DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan][timing-dependent]"
+                     ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
+# The cluster's job path (cluster_job.hpp: schedule S1's driver and row units, the staged inputs, the
+# hooks; the P3 plan, P3.3), Leg A's smoke test: twins in lockstep, compared by T21's records after
+# every job (so the t21 headers), through the serial executor and, in the tsan label (RUN_SERIAL,
+# under the watchdog), the test pool's threads; the input log's API; the hooks' places; the
+# unprepared cluster.
+pm_pools_test_executable(test_cluster_job test_cluster_job.cpp)
+target_include_directories(test_cluster_job PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cluster_job PRIVATE pm_rt_probe)
+catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# The assemblies' process() (assemblies/assembly_process.hpp; the P3 plan, P3.3): their per-sample work as
+# functions, the observer of each sample's outputs in double, and process() through the cluster's jobs,
+# against twins compared by T21's records (so the t21 headers). The threaded case runs the test pool
+# (pools/, the probe's shim), in the tsan label, RUN_SERIAL, under the watchdog; every case has a TIMEOUT.
+pm_pools_test_executable(test_assembly_process test_assembly_process.cpp)
+target_include_directories(test_assembly_process PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_assembly_process PRIVATE pm_rt_probe)
+catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_assembly_process DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 pm_add_test(test_string_layout test_string_layout.cpp)
 pm_add_test(test_realtime test_realtime.cpp)
 target_link_libraries(test_realtime PRIVATE pm_rt_probe)
@@ -364,8 +408,9 @@ target_link_libraries(test_kernel_digest PRIVATE Threads::Threads)
 catch_discover_tests(test_kernel_digest DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "tsan")
 # Leg B's scene digest (scripts/level0/scene_digest.cpp), built here against this tree so that every
 # build compiles it, and its self-test: the hashing (a one-ulp change, a zero's sign, a NaN's payload,
-# flush-to-zero) and T21's scene library (t21/: every scene builds at every length, applies its TSan
-# cut's events, and gives one digest twice). scripts/level0/run.sh builds it against a base tree.
+# flush-to-zero), the observed doubles (an assembly's outputs in double, a digest of their own) and
+# T21's scene library (t21/: every scene builds at every length, applies its TSan cut's events, and
+# gives one digest twice). scripts/level0/run.sh builds it against a base tree.
 add_executable(scene_digest ${PROJECT_SOURCE_DIR}/scripts/level0/scene_digest.cpp)
 target_include_directories(scene_digest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(scene_digest PRIVATE pm::core pm_warnings)
@@ -382,3 +427,50 @@ target_include_directories(test_t21_scenes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 pm_add_test(test_t21_reference t21/test_t21_reference.cpp)
 target_include_directories(test_t21_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
+# T21, Leg A (t21/test_t21.cpp; the P3 plan, P3.3): the cluster's job path (t21/candidates.hpp) against
+# the serial step on every scene of the library, every sample and at the end. The serial executors'
+# cases run no threads (each with a TIMEOUT); the test pool's cases run threads at P = 1 ..
+# PM_T21_MAX_P, in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
+# candidate under the watchdog. fuzz-full runs the full length with 8 seeds, one test per case
+# (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the fuzz-full preset
+# runs four at once), the pool's two alone. At one seed the ten took 668 s here (release, 2026-12-20).
+pm_pools_test_executable(test_t21 t21/test_t21.cpp)
+target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21 PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_t21 DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+foreach(prec double float)
+  foreach(part 1 2 3 4)
+    add_test(NAME T21_leg_a_full_serial_${prec}_${part}
+             COMMAND test_t21 "t21 leg A: the serial executors\\, part ${part} of 4\\, ${prec}")
+    set_tests_properties(T21_leg_a_full_serial_${prec}_${part} PROPERTIES
+                         ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8" LABELS "fuzz-full" TIMEOUT 7200)
+  endforeach()
+  add_test(NAME T21_leg_a_full_pool_${prec}
+           COMMAND test_t21 "t21 leg A: the test pool's threads\\, every P and policy\\, ${prec}")
+  set_tests_properties(T21_leg_a_full_pool_${prec} PROPERTIES ENVIRONMENT "PM_T21_SIZE=full;PM_T21_SEEDS=8"
+                       LABELS "fuzz-full" RUN_SERIAL TRUE TIMEOUT 7200)
+endforeach()
+# T21 on the job path: the real-time checks (the probe from block one; RealtimeSanitizer from a
+# nonblocking block function), the elastic controls and the straggler, and the misuse list
+# (t21/test_t21_rt.cpp; the P3 plan, P3.3, "Tests"). Every case runs threads: the tsan label,
+# RUN_SERIAL, a TIMEOUT, the watchdog.
+pm_pools_test_executable(test_t21_rt t21/test_t21_rt.cpp)
+target_include_directories(test_t21_rt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_rt PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "~[timing-dependent]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)
+# Its two real-time cases run more blocks until every worker has entered a job (Catch2's
+# [timing-dependent] tag): their tags as labels, tsan and timing-dependent among them, as
+# test_cluster_plan's above.
+catch_discover_tests(test_t21_rt DISCOVERY_MODE PRE_TEST TEST_SPEC "[timing-dependent]"
+                     ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)
+# The checks of P3.3's mutants on the real headers (t21/test_t21_mutants.cpp): Leg A's lockstep where
+# each mutant must be caught, every case passing here; the threaded ones in the tsan label, RUN_SERIAL.
+pm_pools_test_executable(test_t21_mutants t21/test_t21_mutants.cpp)
+target_include_directories(test_t21_mutants PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_t21_mutants PRIVATE pm_rt_probe)
+catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
+catch_discover_tests(test_t21_mutants DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 1800)

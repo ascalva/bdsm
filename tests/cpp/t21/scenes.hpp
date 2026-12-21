@@ -32,6 +32,15 @@
 // Not here: the two-cluster scenes (3.5) and the large bank (row 12) come with P3.5's and the
 // board's units; T4's random scenes (row 13) are T4's. The seeded schedules draw from mt19937_64's
 // raw output (Draw), so a seed gives one schedule with every standard library.
+//
+// Each scene also shows the job path's seams (scene.hpp's "The job path's seams"): a cluster scene
+// its cluster and the work after its step (after_step), an assembly scene its assembly and call
+// buffers of kCallSamples samples, into which step() makes its one-sample process() call and from
+// which show() puts a sample where Parts reads it. On a tree whose process() takes an observer (P3.3
+// on: takes_observer) the call hands it ShowSample, which shows each sample with its outputs in
+// double (Parts::observed); on an older tree (Leg B's base) it makes the call without one, shows the
+// sample after it, and Parts::observed stays empty (there are no doubles to show). Either way step()
+// makes the calls it made before the seams, in the same order.
 
 #include <algorithm>
 #include <cmath>
@@ -72,25 +81,121 @@ namespace pm::t21 {
   return Event{sample, EventKind::strike, key, 0, velocity};
 }
 
+// ---- the assemblies' process() calls -------------------------------------------------------------------
+
+/// process()'s observer in an assembly scene: after each sample of the call, the sample shown where
+/// Parts reads it, with its outputs in double (S::show_sample, which the scene's show() also calls).
+/// It has the members an observer of process() has (assembly_process.hpp, P3.3 on), nonblocking as
+/// process() is; it changes nothing process() computes.
+template <class S>
+struct ShowSample {
+  S* scene = nullptr;  ///< the scene whose call it is
+  /// Before sample k's step: nothing.
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  /// After sample k: shown, y its doubles before their cast.
+  void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
+    scene->show_sample(k, audited, y);
+  }
+};
+
+/// The members of process()'s observer (assembly_process.hpp), doing nothing: the observer type of
+/// takes_observer's requires-expressions, which only name it (process() puts no constraint on its
+/// observer's type, so any observer's call compiles where this one's does).
+struct ObserverProbe {
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept {}
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept {}
+};
+
+/// Whether this tree's process() of the assembly A (BridgeKey<T>, KeyChord<T> or StringKey<T>)
+/// takes an observer, and so hands it each sample's outputs in double: P3.3 on (KeyChord's from
+/// 3626c20, StringKey's from da97baa, BridgeKey's from 178a588); false on an older tree, Leg B's
+/// base. The requires-expression is false where the call does not compile, so this compiles on both
+/// trees. It decides process_call()'s form, and whether a scene shows Parts::observed: Leg B's scene
+/// digest hashes the observed doubles only where they exist (scene_digest.cpp), and digests.py
+/// compares them where both trees have them.
+template <class A>
+inline constexpr bool takes_observer = false;
+template <class T>
+inline constexpr bool takes_observer<BridgeKey<T>> =
+    requires(BridgeKey<T>& key, float* out, const BridgeKeyTelemetry* tel, ObserverProbe* obs) {
+      key.template process<true>(out, out, 1, tel, obs);
+    };
+template <class T>
+inline constexpr bool takes_observer<KeyChord<T>> = requires(
+    KeyChord<T>& chord, float* out, ObserverProbe* obs) { chord.template process<true>(out, 1, obs); };
+template <class T>
+inline constexpr bool takes_observer<StringKey<T>> =
+    requires(StringKey<T>& key, float* out, const KeyTelemetry* tel, ObserverProbe* obs) {
+      key.template process<true>(out, 1, tel, obs);
+    };
+
+/// key.process<Audit>() into b's buffers for n samples with ShowSample as its observer, on a tree
+/// whose process() takes one (takes_observer); on an older tree the same call without it, each
+/// sample shown after the call with no doubles (n is 1 there: step()'s call, so the one sample shown
+/// is the last).
+template <bool Audit, class T, class S>
+void process_call(BridgeKey<T>& key, const CallBuffers& b, int n, S& scene) noexcept {
+  if constexpr (takes_observer<BridgeKey<T>>) {
+    ShowSample<S> obs{&scene};
+    key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry, &obs);
+  } else {
+    key.template process<Audit>(b.out0, b.out1, n, b.bridge_telemetry);
+    for (int k = 0; k < n; ++k) scene.show_sample(k, Audit, {});
+  }
+}
+/// The same for a KeyChord: chord.process<Audit>(b.out0, n, observer).
+template <bool Audit, class T, class S>
+void process_call(KeyChord<T>& chord, const CallBuffers& b, int n, S& scene) noexcept {
+  if constexpr (takes_observer<KeyChord<T>>) {
+    ShowSample<S> obs{&scene};
+    chord.template process<Audit>(b.out0, n, &obs);
+  } else {
+    chord.template process<Audit>(b.out0, n);
+    for (int k = 0; k < n; ++k) scene.show_sample(k, Audit, {});
+  }
+}
+/// The same for a StringKey: key.process<Audit>(b.out0, n, b.key_telemetry, observer).
+template <bool Audit, class T, class S>
+void process_call(StringKey<T>& key, const CallBuffers& b, int n, S& scene) noexcept {
+  if constexpr (takes_observer<StringKey<T>>) {
+    ShowSample<S> obs{&scene};
+    key.template process<Audit>(b.out0, n, b.key_telemetry, &obs);
+  } else {
+    key.template process<Audit>(b.out0, n, b.key_telemetry);
+    for (int k = 0; k < n; ++k) scene.show_sample(k, Audit, {});
+  }
+}
+
+/// y's first doubles into `observed` (the rest left as they were): what show_sample keeps of a
+/// sample's observed doubles.
+inline void keep_observed(std::span<double> observed, std::span<const double> y) noexcept {
+  for (std::size_t i = 0; i < observed.size() && i < y.size(); ++i) observed[i] = y[i];
+}
+
 // ---- 4. wired_key ---------------------------------------------------------------------------------
 
 /// BridgeKey of MIDI 60 at 48 kHz (default_bridge_key: the board stand-in, its 32 high-band
 /// elements, the FDN and two mics), every telemetry output recorded, the elements' drive tee'd
 /// into a buffer. Quick: 4,800 samples, struck at 0 (velocity 100) and again at 2,400 (60) while
 /// the strings ring; TSan: 512, the restrike at 400, after the first throw's catch (at sample 329 in
-/// double); full: 24,000, a strike every 4,800 samples.
+/// double); full: 24,000, a strike every 4,800 samples. Its call buffers (the two channels, every
+/// telemetry array and the drive's frames) hold kCallSamples samples; Parts reads the shown sample
+/// (show_sample) and, observed (where takes_observer), the key's seven doubles (BridgeKey's
+/// ObservedValue: both channels, each mic's radiation and FDN part, the volume velocity).
 template <class T>
 class WiredKeyScene final : public Scene<T> {
  public:
   static std::unique_ptr<Scene<T>> build(Length length, std::uint64_t /*seed*/) {
     auto s = std::unique_ptr<WiredKeyScene>(new WiredKeyScene());
-    const BridgeKeySpec spec = default_bridge_key(60, 48000.0);
+    BridgeKeySpec spec = default_bridge_key(60, 48000.0);
+    set_participant_bound(spec.key, kSceneParticipants);
     s->arena_ = std::make_unique<HeapArena>(BridgeKey<T>::required_bytes(spec) +
-                                            FdnDriveBuffer::required_bytes(kMaxDrive, 1));
+                                            FdnDriveBuffer::required_bytes(kMaxDrive, kCallSamples));
     s->key_ = std::make_unique<BridgeKey<T>>();
     if (s->key_->init(*s->arena_, spec) != Status::ok) return nullptr;
     s->channels_ = s->key_->bridge().high_band_elements();
-    if (s->channels_ > kMaxDrive || s->drive_.init(*s->arena_, s->channels_, 1) != Status::ok) return nullptr;
+    if (s->channels_ > kMaxDrive || s->drive_.init(*s->arena_, s->channels_, kCallSamples) != Status::ok)
+      return nullptr;
     s->length_ = length;
     switch (length) {
       case Length::quick:
@@ -106,19 +211,20 @@ class WiredKeyScene final : public Scene<T> {
         for (int k = 0; k < 5; ++k) s->events_.push_back(strike_at(4800 * k, 0, k % 2 == 0 ? 100.0 : 60.0));
         break;
     }
-    s->tel_.vertical = &s->vertical_;
-    s->tel_.horizontal = &s->horizontal_;
-    s->tel_.volume = &s->volume_;
-    s->tel_.force = &s->force_;
-    s->tel_.energy = &s->energy_;
-    s->tel_.balance_error = &s->balance_;
-    s->tel_.high_band = &s->high_band_;
+    Call& c = s->call_;
+    s->tel_.vertical = c.vertical;
+    s->tel_.horizontal = c.horizontal;
+    s->tel_.volume = c.volume;
+    s->tel_.force = c.force;
+    s->tel_.energy = c.energy;
+    s->tel_.balance_error = c.balance;
+    s->tel_.high_band = c.high_band;
     s->tel_.drive = &s->drive_;
-    s->tel_.radiation[0] = &s->radiation_[0];
-    s->tel_.radiation[1] = &s->radiation_[1];
-    s->tel_.fdn[0] = &s->fdn_[0];
-    s->tel_.fdn[1] = &s->fdn_[1];
-    s->tel_.fdn_energy = &s->fdn_energy_;
+    s->tel_.radiation[0] = c.radiation[0];
+    s->tel_.radiation[1] = c.radiation[1];
+    s->tel_.fdn[0] = c.fdn[0];
+    s->tel_.fdn[1] = c.fdn[1];
+    s->tel_.fdn_energy = c.fdn_energy;
     Parts<T>& p = s->parts_;
     p.bridge_keys = {s->key_.get()};
     p.key_hammers = {&std::as_const(s->key_->hammer())};
@@ -132,6 +238,7 @@ class WiredKeyScene final : public Scene<T> {
                        std::span<const float>(s->drive_frame_, static_cast<std::size_t>(s->channels_))};
     p.double_outputs = {std::span<const double>(&s->energy_, 1), std::span<const double>(&s->fdn_energy_, 1)};
     p.audit_outputs = {std::span<const double>(&s->balance_, 1), std::span<const double>(&s->high_band_, 1)};
+    if constexpr (takes_observer<BridgeKey<T>>) p.observed = {std::span<const double>(s->observed_)};
     return s;
   }
 
@@ -140,29 +247,77 @@ class WiredKeyScene final : public Scene<T> {
     return e.kind == EventKind::strike && key_->strike_velocity(e.value);
   }
   void step(bool audit) noexcept override {
-    drive_.rewind();
+    const CallBuffers b = begin_call();
     if (audit)
-      key_->template process<true>(&out_[0], &out_[1], 1, &tel_);
+      process_call<true>(*key_, b, 1, *this);
     else
-      key_->template process<false>(&out_[0], &out_[1], 1, &tel_);
-    for (int c = 0; c < channels_; ++c) drive_frame_[c] = drive_.at(0, c);
+      process_call<false>(*key_, b, 1, *this);
+  }
+  [[nodiscard]] AssemblyRef<T> assembly() noexcept override { return {key_.get(), nullptr, nullptr}; }
+  [[nodiscard]] CallBuffers begin_call() noexcept override {
+    drive_.rewind();  // a call's drive frames start at frame 0
+    return CallBuffers{call_.out0, call_.out1, &tel_, nullptr};
+  }
+  void show(int k, bool audited, std::span<const double> y) noexcept override { show_sample(k, audited, y); }
+  /// show()'s work, and ShowSample's: sample k of the call buffers into the fields Parts reads (the
+  /// audit outputs only when audited: a plain sample leaves them stale, as process() does), y kept.
+  void show_sample(int k, bool audited, std::span<const double> y) noexcept {
+    const auto i = static_cast<std::size_t>(k);
+    out_[0] = call_.out0[i];
+    out_[1] = call_.out1[i];
+    vertical_ = call_.vertical[i];
+    horizontal_ = call_.horizontal[i];
+    volume_ = call_.volume[i];
+    force_ = call_.force[i];
+    for (int j = 0; j < 2; ++j) {
+      radiation_[j] = call_.radiation[j][i];
+      fdn_[j] = call_.fdn[j][i];
+    }
+    for (int c = 0; c < channels_; ++c) drive_frame_[c] = drive_.at(k, c);
+    energy_ = call_.energy[i];
+    fdn_energy_ = call_.fdn_energy[i];
+    if (audited) {
+      balance_ = call_.balance[i];
+      high_band_ = call_.high_band[i];
+    }
+    keep_observed(observed_, y);
   }
 
  private:
   static constexpr int kMaxDrive = 64;
+  static constexpr int kObservedValues = 7;  ///< BridgeKey's ObservedValue count (P3.3 on)
   WiredKeyScene() = default;
+
+  /// A process() call's buffers, a sample per index (the telemetry's arrays, BridgeKeyTelemetry).
+  struct Call {
+    float out0[kCallSamples] = {};
+    float out1[kCallSamples] = {};
+    float vertical[kCallSamples] = {};
+    float horizontal[kCallSamples] = {};
+    float volume[kCallSamples] = {};
+    float force[kCallSamples] = {};
+    float radiation[2][kCallSamples] = {};
+    float fdn[2][kCallSamples] = {};
+    double energy[kCallSamples] = {};
+    double fdn_energy[kCallSamples] = {};
+    double balance[kCallSamples] = {};
+    double high_band[kCallSamples] = {};
+  };
 
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<BridgeKey<T>> key_;
-  FdnDriveBuffer drive_;
+  FdnDriveBuffer drive_;  ///< the elements' drive, kCallSamples frames
   BridgeKeyTelemetry tel_;
+  Call call_;
   int channels_ = 0;
+  // The shown sample (show_sample), which Parts reads.
   float out_[2] = {};
   float vertical_ = 0.0f, horizontal_ = 0.0f, volume_ = 0.0f, force_ = 0.0f;
   float radiation_[2] = {};
   float fdn_[2] = {};
   float drive_frame_[kMaxDrive] = {};
   double energy_ = 0.0, fdn_energy_ = 0.0, balance_ = 0.0, high_band_ = 0.0;
+  double observed_[kObservedValues] = {};
 };
 
 // ---- 7. top_chord_ff_<n> -----------------------------------------------------------------------------
@@ -171,6 +326,8 @@ class WiredKeyScene final : public Scene<T> {
 /// 48 kHz (a K below 2: the host rate), on the board stand-in, struck ff (velocity 127) together.
 /// Blocks of 128 samples: quick 48 blocks, the restrike at block 24; TSan 8 blocks, the restrike at
 /// block 6 (the quick schedule's would fall outside the cut); full 200 blocks, a restrike every 24.
+/// Its call buffer holds kCallSamples samples; Parts reads the shown sample and, observed (where
+/// takes_observer), the output in double.
 template <class T, int N>
 class TopChordScene final : public Scene<T> {
  public:
@@ -186,6 +343,7 @@ class TopChordScene final : public Scene<T> {
       const int K = substep_count(108 - k, cs.fs);
       cs.key[k].substeps = K >= 2 ? K : 0;
     }
+    set_participant_bound(cs, kSceneParticipants);
     s->arena_ = std::make_unique<HeapArena>(KeyChord<T>::required_bytes(cs));
     s->chord_ = std::make_unique<KeyChord<T>>();
     if (s->chord_->init(*s->arena_, cs) != Status::ok) return nullptr;
@@ -204,6 +362,8 @@ class TopChordScene final : public Scene<T> {
         s->events_.push_back(strike_at(static_cast<std::int64_t>(b) * kBlock, k, 127.0));
     s->parts_.chords = {s->chord_.get()};
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1)};
+    if constexpr (takes_observer<KeyChord<T>>)
+      s->parts_.observed = {std::span<const double>(&s->observed_, 1)};
     return s;
   }
 
@@ -212,10 +372,21 @@ class TopChordScene final : public Scene<T> {
     return e.kind == EventKind::strike && chord_->strike_velocity(e.a, e.value);
   }
   void step(bool audit) noexcept override {
+    const CallBuffers b = begin_call();
     if (audit)
-      chord_->template process<true>(&out_, 1);
+      process_call<true>(*chord_, b, 1, *this);
     else
-      chord_->template process<false>(&out_, 1);
+      process_call<false>(*chord_, b, 1, *this);
+  }
+  [[nodiscard]] AssemblyRef<T> assembly() noexcept override { return {nullptr, chord_.get(), nullptr}; }
+  [[nodiscard]] CallBuffers begin_call() noexcept override {
+    return CallBuffers{out_call_, nullptr, nullptr, nullptr};
+  }
+  void show(int k, bool audited, std::span<const double> y) noexcept override { show_sample(k, audited, y); }
+  /// show()'s work, and ShowSample's: sample k's output into the field Parts reads, y kept.
+  void show_sample(int k, bool /*audited*/, std::span<const double> y) noexcept {
+    out_ = out_call_[static_cast<std::size_t>(k)];
+    keep_observed(std::span<double>(&observed_, 1), y);
   }
 
  private:
@@ -226,7 +397,9 @@ class TopChordScene final : public Scene<T> {
 
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<KeyChord<T>> chord_;
-  float out_ = 0.0f;
+  float out_call_[kCallSamples] = {};  ///< a process() call's output, a sample per index
+  float out_ = 0.0f;                   ///< the shown sample's, which Parts reads
+  double observed_ = 0.0;              ///< its output in double (P3.3 on)
 };
 
 // ---- 8. damped_key_<m>_k<K> --------------------------------------------------------------------------
@@ -238,7 +411,9 @@ class TopChordScene final : public Scene<T> {
 /// half pedal (0.5); at 1,920 a lift and a restrike at 60; at 2,400 the damper down (1). Quick: one
 /// cycle; full: ten; TSan: 672 samples (14 blocks) holding every kind: the lift and strike at 0,
 /// the ramp from 160 to 288, half pedal at 352, the lift and restrike at 576, after the first
-/// throw's catch (at 193 to 511 in double, MIDI 89 to 43), the damper down at 640.
+/// throw's catch (at 193 to 511 in double, MIDI 89 to 43), the damper down at 640. Its call
+/// buffers (the output and every telemetry array) hold kCallSamples samples; Parts reads the shown
+/// sample and, observed (where takes_observer), the output in double.
 template <class T>
 class DampedKeyScene final : public Scene<T> {
  public:
@@ -248,6 +423,7 @@ class DampedKeyScene final : public Scene<T> {
     StringKeySpec spec = default_piano_key(note, 48000.0);
     spec.substeps = K;
     spec.damper = default_piano_damper(note);
+    set_participant_bound(spec, kSceneParticipants);
     s->arena_ = std::make_unique<HeapArena>(StringKey<T>::required_bytes(spec));
     s->key_ = std::make_unique<StringKey<T>>();
     if (s->key_->init(*s->arena_, spec) != Status::ok) return nullptr;
@@ -263,13 +439,16 @@ class DampedKeyScene final : public Scene<T> {
         s->cycle(t0, t0 + 960, 320, t0 + 1600, t0 + 1920, t0 + 2400);
       }
     }
-    s->tel_ = KeyTelemetry{&s->tf_[0], &s->tf_[1], &s->tf_[2],  &s->tf_[3],  &s->tf_[4],
-                           &s->tf_[5], &s->tf_[6], &s->energy_, &s->balance_};
+    Call& c = s->call_;
+    s->tel_ =
+        KeyTelemetry{c.tf[0], c.tf[1], c.tf[2], c.tf[3], c.tf[4], c.tf[5], c.tf[6], c.energy, c.balance};
     s->parts_.string_keys = {s->key_.get()};
     s->parts_.key_hammers = {&std::as_const(*s->key_).hammer()};
     s->parts_.float_outputs = {std::span<const float>(&s->out_, 1), std::span<const float>(s->tf_)};
     s->parts_.double_outputs = {std::span<const double>(&s->energy_, 1)};
     s->parts_.audit_outputs = {std::span<const double>(&s->balance_, 1)};
+    if constexpr (takes_observer<StringKey<T>>)
+      s->parts_.observed = {std::span<const double>(&s->observed_, 1)};
     return s;
   }
 
@@ -288,14 +467,39 @@ class DampedKeyScene final : public Scene<T> {
     }
   }
   void step(bool audit) noexcept override {
+    const CallBuffers b = begin_call();
     if (audit)
-      key_->template process<true>(&out_, 1, &tel_);
+      process_call<true>(*key_, b, 1, *this);
     else
-      key_->template process<false>(&out_, 1, &tel_);
+      process_call<false>(*key_, b, 1, *this);
+  }
+  [[nodiscard]] AssemblyRef<T> assembly() noexcept override { return {nullptr, nullptr, key_.get()}; }
+  [[nodiscard]] CallBuffers begin_call() noexcept override {
+    return CallBuffers{call_.out, nullptr, nullptr, &tel_};
+  }
+  void show(int k, bool audited, std::span<const double> y) noexcept override { show_sample(k, audited, y); }
+  /// show()'s work, and ShowSample's: sample k of the call buffers into the fields Parts reads (the
+  /// balance error only when audited, which alone writes it), y kept.
+  void show_sample(int k, bool audited, std::span<const double> y) noexcept {
+    const auto i = static_cast<std::size_t>(k);
+    out_ = call_.out[i];
+    for (int j = 0; j < 7; ++j) tf_[j] = call_.tf[j][i];
+    energy_ = call_.energy[i];
+    if (audited) balance_ = call_.balance[i];
+    keep_observed(std::span<double>(&observed_, 1), y);
   }
 
  private:
   DampedKeyScene() = default;
+
+  /// A process() call's buffers, a sample per index (KeyTelemetry's arrays: its seven floats, in
+  /// its order, then the energy and the balance error).
+  struct Call {
+    float out[kCallSamples] = {};
+    float tf[7][kCallSamples] = {};
+    double energy[kCallSamples] = {};
+    double balance[kCallSamples] = {};
+  };
 
   // One cycle's events: the lift and strike at `strike`, the ramp down from `ramp` over `ramp_len`
   // samples (one engagement per control tick), half pedal at `half`, the lift and restrike at
@@ -318,10 +522,13 @@ class DampedKeyScene final : public Scene<T> {
   std::unique_ptr<HeapArena> arena_;
   std::unique_ptr<StringKey<T>> key_;
   KeyTelemetry tel_;
+  Call call_;
+  // The shown sample (show_sample), which Parts reads.
   float out_ = 0.0f;
   float tf_[7] = {};
   double energy_ = 0.0;
   double balance_ = 0.0;
+  double observed_ = 0.0;  ///< its output in double (P3.3 on)
 };
 
 // ---- schedules' draws ----------------------------------------------------------------------------
@@ -405,7 +612,7 @@ class TypicalScene final : public Scene<T> {
     s->name_ = name;
     s->ds_ = std::make_unique<DampedStrings<T>>(
         piano_strings(true), kRows, true, 0.0,
-        v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source);
+        v == TypicalVariant::rows ? StringOrder::by_row : StringOrder::source, kSceneParticipants);
     DampedStrings<T>& ds = *s->ds_;
     if (!ds.ok || !ds.cluster.prepared()) return nullptr;
     s->length_ = length;
@@ -452,13 +659,11 @@ class TypicalScene final : public Scene<T> {
             (void)ds.drv.set_engagement(note - 21, e.value);
         return true;
       case EventKind::bank_effort:
-        if (e.a != 0 || e.b < 0 || e.b >= kRows) return false;
+        if (!takes_effort(e)) return false;
         ds.cluster.external_bank_effort(e.a, e.b, e.value);
         return true;
       case EventKind::string_effort:
-        if (e.a < 0 || e.a >= static_cast<int>(ds.strings.size()) || e.b < 0 ||
-            e.b >= ds.strings[static_cast<std::size_t>(e.a)]->interior_ports())
-          return false;
+        if (!takes_effort(e)) return false;
         ds.cluster.external_string_effort(e.a, e.b, e.value);
         return true;
       default:
@@ -470,6 +675,15 @@ class TypicalScene final : public Scene<T> {
       ds_->cluster.template step<true>();
     else
       ds_->cluster.template step<false>();
+  }
+  [[nodiscard]] Cluster<T>* stepped_cluster() noexcept override { return &ds_->cluster; }
+  /// A board effort on bank 0's rows, a string effort on one of a string's interior ports.
+  [[nodiscard]] bool takes_effort(const Event& e) const noexcept override {
+    const DampedStrings<T>& ds = *ds_;
+    if (e.kind == EventKind::bank_effort) return e.a == 0 && e.b >= 0 && e.b < kRows;
+    if (e.kind != EventKind::string_effort) return false;
+    return e.a >= 0 && e.a < static_cast<int>(ds.strings.size()) && e.b >= 0 &&
+           e.b < ds.strings[static_cast<std::size_t>(e.a)]->interior_ports();
   }
 
   /// The scene's cluster and its strings' specs (the library's own tests).
@@ -498,8 +712,8 @@ class WiredScene final : public Scene<T> {
                                          std::uint64_t /*seed*/) {
     auto s = std::unique_ptr<WiredScene>(new WiredScene());
     s->name_ = name;
-    s->w_ = std::make_unique<PianoScaleWired<T>>(230, 48, true,
-                                                 by_row ? StringOrder::by_row : StringOrder::source);
+    s->w_ = std::make_unique<PianoScaleWired<T>>(
+        230, 48, true, by_row ? StringOrder::by_row : StringOrder::source, kSceneParticipants);
     PianoScaleWired<T>& w = *s->w_;
     if (!w.ok || !w.tail.ready() || w.br.mics() < 1) return nullptr;
     s->length_ = length;
@@ -516,16 +730,21 @@ class WiredScene final : public Scene<T> {
   [[nodiscard]] const char* name() const noexcept override { return name_; }
   bool apply(const Event& /*e*/) noexcept override { return false; }
   void step(bool audit) noexcept override {
+    if (audit)
+      w_->cluster.template step<true>();
+    else
+      w_->cluster.template step<false>();
+    after_step(audit);
+  }
+  [[nodiscard]] Cluster<T>* stepped_cluster() noexcept override { return &w_->cluster; }
+  /// The elements' drive into the FDN, its step, then the mics' radiation from the board's modes.
+  void after_step(bool audit) noexcept override {
     PianoScaleWired<T>& w = *w_;
-    if (audit) {
-      w.cluster.template step<true>();
-      w.br.drive_fdn(w.tail);
+    w.br.drive_fdn(w.tail);
+    if (audit)
       w.tail.template step<true>();
-    } else {
-      w.cluster.template step<false>();
-      w.br.drive_fdn(w.tail);
+    else
       w.tail.template step<false>();
-    }
     w.br.radiate(mics_);
   }
 
@@ -569,7 +788,7 @@ class ProxyScene final : public Scene<T> {
     auto s = std::unique_ptr<ProxyScene>(new ProxyScene());
     s->name_ = name;
     const bool all = v == ProxyVariant::chord88 || v == ProxyVariant::top88;
-    s->piano_ = std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8);
+    s->piano_ = std::make_unique<ProxyPiano<T>>(all, v != ProxyVariant::keys8, kSceneParticipants);
     ProxyPiano<T>& pp = *s->piano_;
     if (!pp.ok) return nullptr;
     s->length_ = length;
@@ -640,13 +859,11 @@ class ProxyScene final : public Scene<T> {
         return pp.cluster.set_string_impedance(
                    e.a, pp.strings[static_cast<std::size_t>(e.a)]->Z() * e.value) == Status::ok;
       case EventKind::bank_effort:
-        if (e.a != pp.board_bank || e.b < 0 || e.b >= pp.br.board().ports()) return false;
+        if (!takes_effort(e)) return false;
         pp.cluster.external_bank_effort(e.a, e.b, e.value);
         return true;
       case EventKind::string_effort:
-        if (e.a < 0 || e.a >= static_cast<int>(pp.strings.size()) || e.b < 0 ||
-            e.b >= pp.strings[static_cast<std::size_t>(e.a)]->interior_ports())
-          return false;
+        if (!takes_effort(e)) return false;
         pp.cluster.external_string_effort(e.a, e.b, e.value);
         return true;
       default:
@@ -658,7 +875,19 @@ class ProxyScene final : public Scene<T> {
       piano_->cluster.template step<true>();
     else
       piano_->cluster.template step<false>();
-    piano_->catch_all();
+    after_step(audit);
+  }
+  [[nodiscard]] Cluster<T>* stepped_cluster() noexcept override { return &piano_->cluster; }
+  /// The backcheck: every hammer moving away and far enough from its strings caught.
+  void after_step(bool /*audit*/) noexcept override { piano_->catch_all(); }
+  /// A board effort on the board's ports, a string effort on one of a string's interior ports.
+  [[nodiscard]] bool takes_effort(const Event& e) const noexcept override {
+    const ProxyPiano<T>& pp = *piano_;
+    if (e.kind == EventKind::bank_effort)
+      return e.a == pp.board_bank && e.b >= 0 && e.b < pp.br.board().ports();
+    if (e.kind != EventKind::string_effort) return false;
+    return e.a >= 0 && e.a < static_cast<int>(pp.strings.size()) && e.b >= 0 &&
+           e.b < pp.strings[static_cast<std::size_t>(e.a)]->interior_ports();
   }
 
   [[nodiscard]] const ProxyPiano<T>& piano() const noexcept { return *piano_; }
@@ -739,6 +968,12 @@ class SharedKeysScene final : public Scene<T> {
       host_.template step<true>();
     else
       host_.template step<false>();
+    after_step(audit);
+  }
+  [[nodiscard]] Cluster<T>* stepped_cluster() noexcept override { return &host_; }
+  /// Every key's backcheck in key order, then the output: the board's volume velocity (or its port 0's
+  /// end flow), times 4.
+  void after_step(bool /*audit*/) noexcept override {
     for (int k = 0; k < kKeys; ++k) catch_hammer(k);
     const double v = br_.volume_velocity_available() ? br_.volume_velocity() : br_.board().flow_end(0);
     out_ = static_cast<float>(4.0 * v);
@@ -767,6 +1002,7 @@ class SharedKeysScene final : public Scene<T> {
     hc.terms = 0;
     hc.host_ports = 2 * ModalBank<T>::kMaxPorts;
     hc.substep_groups = kKeys;
+    set_participant_bound(hc, kSceneParticipants);  // the host's; the fast clusters' stay at the default
     std::size_t bytes = StandinBoard::required_bytes(standin) + TwoAxisBridge<T>::required_bytes(d0, ne);
     int strings = 0;
     for (int k = 0; k < kKeys; ++k) {
@@ -999,6 +1235,7 @@ class RetuneScene final : public Scene<T> {
     else
       cluster_.template step<false>();
   }
+  [[nodiscard]] Cluster<T>* stepped_cluster() noexcept override { return &cluster_; }
 
  private:
   RetuneScene() = default;
@@ -1017,6 +1254,7 @@ class RetuneScene final : public Scene<T> {
                                       .contacts = 0,
                                       .terms = 1,
                                       .host_ports = kRows};
+    set_participant_bound(cap, kSceneParticipants);
     arena_ = std::make_unique<HeapArena>(ModalBank<T>::required_bytes(kBoardModes, kRows) +
                                          StringLayout<T>::required_bytes(lc) +
                                          Cluster<T>::required_bytes(cap) + 65536);
@@ -1117,13 +1355,11 @@ class SubnormalScene final : public Scene<T> {
   bool apply(const Event& e) noexcept override {
     switch (e.kind) {
       case EventKind::bank_effort:
-        if (e.a != 0 || e.b < 0 || e.b >= kRows) return false;
+        if (!takes_effort(e)) return false;
         cluster_.external_bank_effort(0, e.b, e.value);
         return true;
       case EventKind::string_effort:
-        if (e.a < 0 || e.a >= kStrings || e.b < 0 ||
-            e.b >= strings_[static_cast<std::size_t>(e.a)]->interior_ports())
-          return false;
+        if (!takes_effort(e)) return false;
         cluster_.external_string_effort(e.a, e.b, e.value);
         return true;
       default:
@@ -1135,6 +1371,14 @@ class SubnormalScene final : public Scene<T> {
       cluster_.template step<true>();
     else
       cluster_.template step<false>();
+  }
+  [[nodiscard]] Cluster<T>* stepped_cluster() noexcept override { return &cluster_; }
+  /// A board effort on bank 0's rows, a string effort on one of a string's interior ports.
+  [[nodiscard]] bool takes_effort(const Event& e) const noexcept override {
+    if (e.kind == EventKind::bank_effort) return e.a == 0 && e.b >= 0 && e.b < kRows;
+    if (e.kind != EventKind::string_effort) return false;
+    return e.a >= 0 && e.a < kStrings && e.b >= 0 &&
+           e.b < strings_[static_cast<std::size_t>(e.a)]->interior_ports();
   }
 
  private:
@@ -1159,6 +1403,7 @@ class SubnormalScene final : public Scene<T> {
                                       .contacts = 0,
                                       .terms = 1,
                                       .host_ports = kRows};
+    set_participant_bound(cap, kSceneParticipants);
     arena_ = std::make_unique<HeapArena>(ModalBank<T>::required_bytes(kBoardModes, kRows) +
                                          StringLayout<T>::required_bytes(lc) +
                                          Cluster<T>::required_bytes(cap) + 65536);
