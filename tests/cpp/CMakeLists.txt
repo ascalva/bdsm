@@ -92,11 +92,14 @@ add_test(NAME pool_facts_smoke COMMAND pm_pool_facts)
 set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
 
 # The block pool (pools/include/pm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
-# plan, P6.1) on the synthetic job: the serial twin's bits through the spin pool and the offline pool,
-# start and stop, and every participant's JobCall carrying the cap given. The cases that run threads are
-# in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each also under the
-# watchdog, which reports a hang well before the TIMEOUT; the other cases have a TIMEOUT too.
+# plan, P6.1) on the synthetic job, with its seams (block_pool_fixture.hpp): the serial twin's bits
+# through both pools, the published cap, the fence pairing under hold points, the rest rule, the parks
+# and wakes per block, quiesce with a straggler, the lifecycle, forks, the block's statistics and facts,
+# and no allocation after start (T5's hook: the probe's object, linked for its operator new). The cases
+# that run threads are in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each
+# also under the watchdog, which reports a hang well before the TIMEOUT; the other cases have a TIMEOUT too.
 pm_pools_test_executable(test_block_pool test_block_pool.cpp)
+target_link_libraries(test_block_pool PRIVATE pm_rt_probe)
 catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
 catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
