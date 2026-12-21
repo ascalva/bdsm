@@ -14,7 +14,12 @@
 # - the block pool's, W, change pools/include/pm/pools/block_pool.hpp and are built from
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
-#   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too.
+#   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too. The real-time
+#   pool's (P6.2): W9 of block_pool.hpp and W10, W10b of pools/include/pm/pools/thread_class.hpp, built from
+#   tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9], [W10]) in a plain build. Not in
+#   this table: W7, a compile that must fail (ctest's mutant_W7_compile, in every build), and W8, the wake
+#   outside RealtimeOff, which only RealtimeSanitizer on Linux sees (ctest's mutant_W8_wake in a Linux
+#   rtsan build, CI's rtsan job: an expected failure, as M6a's).
 # Neither the core nor the pools carry a mutant switch. The real headers' checks must pass in both builds
 # (the controls).
 #
@@ -96,6 +101,10 @@ ROWS=(
   "W5|dev|[W5]|every cap, up to min(8, cores) (spin) and 8 (offline)|BlockPool<SpinWait> and OfflinePool|a cap one smaller published than run() was given (G1)||30"
   "W6a|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's quiesce() waits for its workers||90"
   "W6b|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's stop() runs a live one's: the word moved, a wake, the joins||90"
+  "W8|dev|[W8]|min(3, cores), every worker parked before each block|RealtimePool<TimedSpin>|begin_block's wake outside RealtimeOff: seen only by RealtimeSanitizer on Linux (ctest's mutant_W8_wake, CI's rtsan job), so this plain build must pass it|pass"
+  "W9|dev|[W9]|4 (worker 2's class calls made to fail)|RealtimePool<TimedSpin, TestHolds>|a worker whose class call failed still admitted (every running worker, once not pending)"
+  "W10|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 ms ceiling on the computation"
+  "W10b|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 us floor (the constraint's and the computation's)"
 )
 
 build_target() { # build target -> status
@@ -140,13 +149,14 @@ status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
 for b in dev tsan; do # the controls: the real headers' checks pass
-  for t in test_mutants test_executor test_t21_mutants test_block_pool; do
+  for t in test_mutants test_executor test_t21_mutants test_block_pool test_realtime_pool; do
     if ! build_target "$b" "$t"; then
       echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
     fi
     spec=""
     [ "$t" = test_executor ] && spec="[slots]"
     [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
+    [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10]"
     log="$LOGS/control-$t-$b.log"
     TSAN_OPTIONS="abort_on_error=0" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
     rc=$?

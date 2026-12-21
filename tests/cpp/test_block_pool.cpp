@@ -285,8 +285,8 @@ int drive(Pool& pool, SynthJob& job, Twin& twin, const Drive& d, pmtest::Watchdo
       REQUIRE(s.admitted == 0);
       REQUIRE(s.wakes == 0);
     } else {
-      REQUIRE(s.seq != 0);
       REQUIRE(s.admitted == std::min(block_p - 1, pool.workers()));
+      REQUIRE((s.seq != 0) == (s.admitted > 0));  // a block that admits no worker changes no word either
     }
     REQUIRE(s.joined >= 0);
     REQUIRE(s.rested >= 0);
@@ -391,7 +391,7 @@ void check_g1(const char* what, Pool& pool) {
         if (p < c) {
           REQUIRE(g.generation[i].load(std::memory_order_relaxed) == gen);
           REQUIRE(g.cap[i].load(std::memory_order_relaxed) == c);  // exactly the cap given
-          REQUIRE(g.wait_ctx[i].load(std::memory_order_relaxed) == &pool.record(p));
+          REQUIRE(g.wait_ctx[i].load(std::memory_order_relaxed) == &pool.record(p).clock);
         } else {
           REQUIRE(g.generation[i].load(std::memory_order_relaxed) == 0);  // outside the cap: never entered
         }
@@ -611,6 +611,7 @@ TEST_CASE(
     all.rebinds += n.rebinds;
     all.stamps += n.stamps;
     all.strikes += n.strikes;
+    all.applied += n.applied;
   };
   for (int s = 0; s < seeds; ++s) {
     INFO("fuzz seed " << s);

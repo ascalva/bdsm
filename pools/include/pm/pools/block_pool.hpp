@@ -2,58 +2,74 @@
 // -- Pools / Block pool: workers that park between blocks of audio and take the jobs within them ------------
 // OBJECT:    BlockPool<Wait, Holds>, the rt::Executor the engine's pools are built on: workers it creates
 //            at start(), parked between blocks on a 32-bit block word that begin_block() opens, and
-//            taking, within a block, every job run() publishes whose cap includes them; OfflinePool, its
-//            non-real-time instance (ParkWait<UnitCount> inside jobs), whose workers also park early
-//            between a block's jobs and which run() wakes once more per block; the plain values a block
-//            leaves behind (BlockInfo, BlockStats, WorkerCounts); UnitCount, the hooks that count each
+//            taking, within a block it admits them to, every job run() publishes whose cap includes them;
+//            RealtimePool<Wait>, the plugin's real-time instance (a real-time policy only: TimedSpin in
+//            production), whose workers start with their class pending until apply_caller_class gives
+//            them the caller's; OfflinePool, the non-real-time instance (ParkWait<UnitCount> inside
+//            jobs), whose workers also park early between a block's jobs and which run() wakes once more
+//            per block; ProcessBudget, the process-wide count of workers the real-time pools may admit;
+//            the plain values a block leaves behind (BlockInfo, BlockStats, WorkerCounts), with the
+//            counter's stamps and participant 0's timed waits; UnitCount, the hooks that count each
 //            participant's units; and the tests' two seams, the observer (PoolObserver) and the hold
 //            points (the Holds parameter, NoHolds by default).
 // INVARIANT: a pool never changes a result: run() publishes exactly the cap it is given, and the job
-//            code absorbs absent, late and resting workers, so a job's bits are its serial twin's
-//            whoever joins; begin_block() wakes at most once per block id, only when participants > 1
-//            and a worker has counted itself as a sleeper (it may be asleep), and a worker that parks
-//            just as a block opens either sees the open block or is woken (the fence pairing); a worker
-//            joins only a block it is admitted to and takes only jobs published while that block is
-//            open, none quiesce() has retired; after quiesce() no worker is inside a job function;
-//            begin_block, end_block, run, set_block_timing and last_block are nonblocking, with
-//            begin_block's wake the one escape a real-time pool (Wait::kRealtime) instantiates and
-//            run()'s rejoin wake a second only in the others; once install_fork_guard() has run
-//            (pmcore and the tests; never the plugin), a pool from before a fork is dead in the child:
-//            it runs jobs on the caller alone, wakes nobody, waits for nothing and never joins its
-//            threads.
-// ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING, checked
-//            where pools/header_check.cpp and test_block_pool.cpp call them from a nonblocking function under
-//            -Werror=function-effects (clang 20+), with the wakes' bodies the only ones exempt
-//            (PM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial policy; the records' and words'
-//            granules; UnitCount a WaitHooks; the block word's encoding, its facts' slots alternating across
-//            the seq's wrap); the rejoin wake is instantiated only when Wait::kRealtime is false (if
-//            constexpr, and a static_assert in its body); test: test_block_pool.cpp's cases, on both pools:
-//            the serial twin's bits at every P (blocks of one, random caps, early parks, second wakes, rests,
-//            a stopped pool, and in forked children a dead one); every JobCall carrying the cap given; the
+//            code absorbs absent, late, resting and unadmitted workers, so a job's bits are its serial
+//            twin's whoever joins; begin_block() wakes at most once per block id, only when it admits a
+//            worker and a worker has counted itself as a sleeper (it may be asleep), and a worker that
+//            parks just as a block opens either sees the open block or is woken (the fence pairing); a
+//            worker joins only a block that admits it (its class matched, not pending or failed, and
+//            within the budget's grant) and takes only jobs published while that block is open, none
+//            quiesce() has retired; after quiesce() no worker is inside a job function; the budget's
+//            grants never exceed its total; begin_block, end_block, run, set_block_timing, last_block
+//            and a worker's in-block loop are nonblocking (the counter, never a clock call), with
+//            begin_block's wake the one escape a real-time pool (Wait::kRealtime) instantiates and run()'s
+//            rejoin wake a second only in the others; no worker runs rest_after without a park that
+//            blocked, which on Linux means the kernel put it to sleep (the futex says so); once
+//            install_fork_guard() has run (pmcore and the tests; never the plugin), a pool from before a
+//            fork is dead in the child: it runs jobs on the caller alone, wakes nobody, waits for nothing
+//            and never joins its threads.
+// ENFORCED:  static: begin_block, end_block, run, set_block_timing and last_block are PM_NONBLOCKING, and so
+//            are the workers' in_block and take, checked where pools/header_check.cpp and the tests call
+//            them from a nonblocking function under -Werror=function-effects (clang 20+), with the wakes'
+//            bodies the only ones exempt (PM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial
+//            policy; a real-time pool's policy real time; the records' and words' granules; UnitCount a
+//            WaitHooks; the block word's encoding, its facts' slots alternating across the seq's wrap);
+//            the rejoin wake is instantiated only when Wait::kRealtime is false (if constexpr, and a
+//            static_assert in its body); test: test_block_pool.cpp's cases, on both of P6.1's pools: the
+//            serial twin's bits at every P (blocks of one, random caps, early parks, second wakes, rests, a
+//            stopped pool, and in forked children a dead one); every JobCall carrying the cap given; the
 //            protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing stopped
 //            between its steps by the hold points ("D6b's order", "the worker's half", "D6a's case"); the
-//            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor time,
-//            a margin: about rest_after measured; in blocks shorter than 100 us, one rest per worker per
-//            rest_after, each blocking, and few blocks waking a sleeping worker; with idle time, it never
-//            rests; on Linux by the pool's measure, the kernel's switches reported: the overview's "One
-//            park per block"); the parks and wakes per block id, and "the parking pool's second wake", whose
-//            rounds hold the workers in the block before's early park and so pin early_in_block; quiesce()
-//            with a straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller handed over between
-//            threads; the forks; the statistics' sequence; the block's facts and kind, and their two slots
-//            across the seq's wrap; no allocation after start (T5's hook); and the pool's mutants, checked
-//            patches of this file (scripts/mutants, W1-W6: a wake without the sleeper check, the sleepers
-//            read before the word's store, quiesce() without its floor, no rest, a smaller cap published, a
-//            dead pool that waits or joins), each of which its case must fail; review: the fences
-//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park, and of
-//            run()'s rejoin, and quiesce()'s seq_cst pair.
+//            rest rule (back to back, each worker blocks within 2 x rest_after + 50 ms of its processor
+//            time, a margin: about rest_after measured, and on Linux by the kernel's voluntary switches
+//            too; in blocks shorter than 100 us, one rest per worker per rest_after, each blocking; with
+//            idle time, it never rests); the parks and wakes per block id, and "the parking pool's second
+//            wake"; quiesce() with a straggler; the lifecycle fuzz and 1,000 start-stop cycles; the caller
+//            handed over between threads; the forks; the statistics' sequence; the block's facts and kind,
+//            and their two slots across the seq's wrap; no allocation after start (T5's hook);
+//            test_realtime_pool.cpp's cases on RealtimePool<TimedSpin>: the twin's bits with workers
+//            failing their class, pending, held, absent, resting and left out by the budget, and with the
+//            stall detector and the adaptive cap moving the cap; the class pending, matched, failed and
+//            unmatched; the budget across pools; the block's stamps and records; the probe's per-thread
+//            checks from block one; RealtimeSanitizer at P = 1, 2 and 4; the lifecycle fuzz with class
+//            failures; and the pool's mutants, checked patches of this file (scripts/mutants, W1-W6: a
+//            wake without the sleeper check, the sleepers read before the word's store, quiesce() without
+//            its floor, no rest, a smaller cap published, a dead pool that waits or joins; W8, the wake
+//            outside RealtimeOff, which CI's Linux rtsan job reports; W9, a worker whose class failed
+//            admitted), each of which its case must fail, and W7, a real-time pool instantiated with
+//            ParkWait, which must not compile; review: the fences (ThreadSanitizer models none): the
+//            fence pairing of begin_block and the workers' park, and of run()'s rejoin, and quiesce()'s
+//            seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
-//            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (i) the rest rule and (j)
-//            the offline pool's parks and wakes), 5.3 (spinning and parking), 5.4 (absent workers),
-//            5.7 (the offline pools), 5.8 (the audio-path rules); rt/executor.hpp (Executor, BlockGate,
+//            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (b) the timed spin, (c) and
+//            (f) the class, (i) the rest rule, (j) the offline pool's parks and wakes and (k) the records),
+//            5.3 (spinning and parking), 5.4 (absent workers), 5.5 (the budget), 5.6 (the classes), 5.7
+//            (the offline pools), 5.8 (the audio-path rules); rt/executor.hpp (Executor, BlockGate,
 //            JobSlots: what every pool shares); park_wait.hpp (the same fence pairing inside jobs);
-//            escape.hpp (the escapes' marks); thread_class.hpp (the workers' class and stack);
-//            fork_guard.hpp (the fork epoch); tests/cpp/test_pool.hpp (the test pool, which keeps its
-//            own copy of these mechanics until P3 is done).
+//            timed_spin.hpp (the counter, the records' WaitClock, TimedSpin); escape.hpp (the escapes'
+//            marks); thread_class.hpp (the workers' class and stack); participation.hpp (what a front end
+//            decides from the records); fork_guard.hpp (the fork epoch); tests/cpp/test_pool.hpp (the test
+//            pool, which keeps its own copy of these mechanics until P3 is done).
 //
 // What a block pool is. The core describes a block of audio as jobs (rt/executor.hpp, rt/job.hpp) and
 // leaves the threads to the front ends (ADR-0003 5.1). A block pool is those threads: up to
@@ -62,9 +78,9 @@
 // thread of an offline render). Its life, per block:
 //
 //   thread     call or event          what happens
-//   caller     begin_block(id, P)     the block's facts go into a slot, the block word opens, and the
-//                                     workers are woken if one sleeps (only for P > 1)
-//   worker     woken                  reads the facts, and joins if admitted (workers 1 .. P - 1)
+//   caller     begin_block(id, P)     the workers it admits are chosen, the block's facts go into a slot,
+//                                     the block word opens, and the workers are woken if one sleeps
+//   worker     woken                  reads the facts, and joins if admitted
 //   caller     run(job, cap)          publishes the job (rt::JobSlots) and runs it as participant 0
 //   worker     in the block           runs fn for every job it finds whose cap includes it
 //   caller     end_block()            the block word closes; the block's statistics are taken
@@ -75,22 +91,32 @@
 // unit, never what it computes. Every decision the pool makes is a decision to leave a worker out.
 //
 // The block word. One 32-bit atomic word, (seq << 2) | (rejoin << 1) | open: seq numbers the blocks
-// run at P > 1 (1, 2, ..., 2^30 - 2, then 1 again: never 0, which no block uses), open says a block
-// is under way, and rejoin is the second wake's mark (the offline pool, below). Every worker sleeps on
-// this word (std::atomic<uint32_t>::wait: one __ulock call on macOS, a futex on Linux, whose word is
-// 32 bits), and each new block changes it. A block at P = 1 changes no word and wakes nobody: its jobs
-// run on the caller alone, whatever their caps, with every worker absent.
+// that admit a worker (1, 2, ..., 2^30 - 2, then 1 again: never 0, which no block uses), open says a
+// block is under way, and rejoin is the second wake's mark (the offline pool, below). Every worker
+// sleeps on this word (on macOS std::atomic<uint32_t>::wait, one __ulock call; on Linux the futex
+// itself, below), and each new block changes it. A block at P = 1, or one that admits no worker,
+// changes no word and wakes nobody: its jobs run on the caller alone, whatever their caps, with every
+// worker absent.
+//
+// Who is admitted. begin_block admits the lowest-numbered workers that are ready, as many as the block
+// may take: P - 1, fewer if fewer are ready, fewer still if the process-wide budget grants fewer
+// (below). A worker is ready when it runs and its class matched: read back as the setup asked at its
+// start, and for the real-time class given the caller's (apply_caller_class, below), never while
+// pending or after a class call of its own failed (ADR-0003 5.2's P6 note, item (f): one participant
+// fewer, counted). The facts carry the admitted workers as a mask, since a failed worker may sit among
+// ready ones.
 //
 // The block's facts, in two slots. begin_block writes the block's facts (its id, the last generation
-// published before it, its participants, the workers admitted, its kind and the front end's interval
-// stamps) into slot seq & 1 (block_word::slot), the slot of the block before last, and only then stores
-// the word. A worker that loaded the word reads the slot, fences, and accepts what it read only if the
-// word's seq has not moved meanwhile: a sequence lock, as rt::JobSlots reads a job's descriptor. A
-// reader of block seq finds its slot intact while the next block begins; only the block after next
-// rewrites it, and the block between has moved the seq first. That holds across the seq's wrap too:
-// the largest seq is even, so block 1, odd, follows a block of the other slot. (With an odd largest
-// seq, as before P6.1's check, the two would share a slot, and a reader still on the older one's
-// facts as block 1 began would see that block's closed word, the same seq, and keep a mix of both.)
+// published before it, its participants, the workers admitted and their mask, its kind and the front
+// end's interval stamps) into slot seq & 1 (block_word::slot), the slot of the block before last, and
+// only then stores the word. A worker that loaded the word reads the slot, fences, and accepts what it
+// read only if the word's seq has not moved meanwhile: a sequence lock, as rt::JobSlots reads a job's
+// descriptor. A reader of block seq finds its slot intact while the next block begins; only the block
+// after next rewrites it, and the block between has moved the seq first. That holds across the seq's
+// wrap too: the largest seq is even, so block 1, odd, follows a block of the other slot. (With an odd
+// largest seq, as before P6.1's check, the two would share a slot, and a reader still on the older
+// one's facts as block 1 began would see that block's closed word, the same seq, and keep a mix of
+// both.)
 //
 // The sleeper count and the fence pairing. Waking costs a system call, so begin_block wakes only when
 // a worker may be asleep: each worker counts itself in a sleeper count before it parks. The two sides,
@@ -114,14 +140,22 @@
 // the block). ThreadSanitizer models no fence, so review keeps them; the hold points (Holds, below)
 // let a test stop each side between its steps.
 //
-// In a block. A worker that finds a block it has not handled reads its facts and joins only if it is
-// among the workers admitted, the lowest-numbered ones (P - 1 of them, fewer if fewer were started).
-// It then spins on the job slots and runs fn for every job published while the block is open whose cap
-// includes it, with its own wait_ctx (its record, below): never one published before the block (it
-// starts from the facts' last generation) nor after its end (it checks the word again after reading a
-// job). It leaves when the word's seq changes or the block closes, when the spin cap passes without a
-// job, or at stop(). A job's cap may exceed its block's (rt::Executor::run): the workers the block left
-// out are absent, which the job code absorbs.
+// In a block. A worker that finds a block it has not handled reads its facts and joins only if the
+// block admits it. It then spins on the job slots and runs fn for every job published while the block
+// is open whose cap includes it, with its own wait_ctx (its record's WaitClock, below): never one
+// published before the block (it starts from the facts' last generation) nor after its end (it checks
+// the word again after reading a job). It leaves when the word's seq changes or the block closes, when
+// the spin cap passes without a job, or at stop(). A job's cap may exceed its block's
+// (rt::Executor::run): the workers the block left out are absent, which the job code absorbs. This loop
+// is nonblocking (in_block, take): it reads only the duration counter, so RealtimeSanitizer polices it on
+// every worker, and its spin cap counts ticks, never a clock call.
+//
+// The clock: the duration counter (timed_spin.hpp). The spin cap, the rest rule, a park's length and
+// the block's stamps (begin_block's start, each worker's join, end_block's end) are counter ticks: a
+// register read, no system call, which a nonblocking function may make. Where no counter is usable
+// (timed_spin.hpp's fallback, or PoolTiming::spin_clock in tests), the in-block loop counts its spins
+// against the spin cap converted at construction (spin_rate()), the workers time their parks and rests
+// with steady_clock between blocks, and the blocks carry no stamps: BlockStats::timed says which.
 //
 // One park per block, and the rest rule (ADR-0003 5.2's P6 note, item (i)). A worker parks once at
 // the end of a block it took part in, until the next one opens: the usual case, since a host leaves
@@ -129,29 +163,39 @@
 // back: tests, validators, prefetching hosts, an overload), it joins at once, unless it has not
 // blocked for rest_after (100 ms by default: a tenth of the second of computing without blocking
 // after which macOS's fail-safe demotes a real-time thread, ADR-0003 3.7). Then it rests: it parks on
-// the open block's word, sits that block out, and the next begin_block wakes it. A park counts as
-// blocking only if it lasted rest_min (10 us by default). The standard library polls the word for a
-// few microseconds before its wait sleeps in the kernel (4 us in libc++), so a park that ended within
-// the poll, on a word that moved while it polled or had moved already, never slept, and one that lasted
-// rest_min got into the kernel's wait (kRestMinS); a rest that did not block is tried again at the
-// next block's end. Time inside a job function counts as not blocking too: a worker that spent
-// rest_after in long jobs (or held in one, as tests hold workers) rests at its next block. So no worker
-// runs for a second without blocking, and back-to-back blocks lose one block per worker per rest_after,
-// as long as the part of a block a rest sits out outlasts the library's poll: in back-to-back blocks of
-// 8 us and longer nearly every rest blocks (in 5 us blocks most do). In blocks of a few microseconds a
-// rest's wait sees the word move while it still polls, so it cannot block, and its retries sit out a
-// few percent of the workers' blocks (3-4% in 3 us blocks at P = 4, 2026-12-21); what a real-time
-// worker should do there is an open question for the P6 plan's real-time pool (step P6.2).
+// the open block's word, sits that block out, and the next begin_block wakes it. Time inside a job
+// function counts as not blocking: a worker that spent rest_after in long jobs (or held in one, as
+// tests hold workers) rests at its next block. So no worker runs for a second without blocking, and
+// back-to-back blocks lose one block per worker per rest_after. Whether a park blocked:
 //
-// On Linux the rule holds by the pool's measure, not always by the kernel's. libstdc++'s wait polls
-// with pauses and then sched_yield calls before it sleeps, and a yield can let other threads run for
-// rest_min while this one never sleeps: such a park counts as blocking without a voluntary context
-// switch. PR #20's first CI run (4-vCPU Linux runners, 2026-12-21) saw up to 385 ms of a worker's
-// processor time without one in back-to-back blocks, where the pool's measure stayed at 100.4 ms, and
-// in 20 us blocks some workers never rested at all, their parks counting as blocking. No fail-safe
-// waits for that on Linux, but a real-time pool there must know when its workers sleep: deciding how
-// (a park on the futex itself, or the kernel's switch count) is the P6 plan's step P6.2, with its
-// Linux path.
+//   platform   a park blocked if                           how it knows
+//   Linux      the kernel put the worker to sleep          FUTEX_WAIT returned 0: it was queued, and woken
+//   others     its wait lasted rest_min (10 us)            the library polls the word before its wait
+//                                                          sleeps (libc++ for 4 us), so a wait of 10 us
+//                                                          got into the kernel's
+//
+// A rest that did not block is tried again at the next block's end (its block is joined first).
+//
+// Why Linux parks on the futex itself (your decision of 2026-12-21: P6.2 makes the rule exact there).
+// libstdc++'s std::atomic wait polls with pauses and then sched_yield calls before it sleeps, and a
+// yield can let other threads run for rest_min while this one never sleeps; a worker that loses its
+// core on full cores waits that long too. Such a park looked like a block by its length: PR #20's first
+// CI run saw 385 ms of a worker's processor time without a voluntary context switch in back-to-back
+// blocks, where the length measure stayed at 100.4 ms. FUTEX_WAIT says what happened: 0 once the worker
+// was queued and woken (it slept), EAGAIN if the word had already moved (it never slept), EINTR if a
+// signal came first (counted as not sleeping, the safe side). The other way, the kernel's switch count
+// (getrusage before and after), is a system call the per-block rule forbids on a worker (at most one
+// park per block, ADR-0003 5.8). The futex's one gap: a wake that lands between the worker's queueing
+// and its call to schedule() (tens of nanoseconds in the kernel's futex_wait_queue) returns 0 though the
+// worker never slept; a rest's wake comes a block later, so that needs a block of about that length,
+// and each such rest still restarts only one rest_after. Parking on the futex directly means waking on
+// it directly too: libstdc++'s notify skips its system call when its own waiter table, which a raw
+// waiter is not in, says no one waits. So on Linux the block word's park, its wakes and stop()'s are the
+// futex calls (park_word and wake_word, below); the waiter's next reload of the word, acquire, is what
+// orders the block's facts for it, as before. On macOS the length rule stays: the SDK's libc++ polls the
+// word for 4 us and then sleeps in __ulock (its atomic_sync.h, no yields between), and a worker that
+// loses its core there for rest_min still counts (P6.1's open question; the P6 plan's macOS priority
+// test watches for a demotion instead).
 //
 // The offline pool: an early park, and the rejoin bit (5.2's P6 note, item (j)). A pool whose policy
 // is not real time (Wait::kRealtime false: OfflinePool) has no deadline and may sleep inside a block.
@@ -174,6 +218,30 @@
 // whose tag is the open block's. (test_block_pool.cpp's "the parking pool's second wake" found the
 // defect on 2026-12-20, when its rounds ran block after block on a loaded machine, and now pins it.)
 //
+// The real-time pool (ADR-0003 5.6; 5.2's P6 note, items (b), (c) and (f)). RealtimePool<Wait> is a
+// BlockPool whose policy must be real time (a static_assert: TimedSpin in production, SpinWait in some
+// tests); its workers may be real time or, for the test mode realtime-normal, interactive. Real-time
+// workers start with their class pending (thread_class.hpp): on macOS each declares a time constraint
+// from start()'s pending period on itself as it starts and reads it back, on Linux each is created
+// SCHED_FIFO at priority 1. While the class is pending the pool admits no worker: every block runs at
+// P = 1 for the word, with the same bits. apply_caller_class (off the audio thread, once the front end's
+// monitor has read the caller) gives every worker the caller's own class, from the calling thread
+// through each worker's port (macOS) or handle (Linux), and the workers whose call succeeded are ready
+// from the next block. A worker whose call failed stays out, one participant fewer, counted
+// (class_failed); a class that cannot be matched at all (Linux's EPERM without privilege, or every
+// macOS call refused) stops the workers and sets class_unmatched, and the front end asks for P = 1.
+// On Linux a real-time pool starts at most the usable CPUs less one workers, so spinning FIFO
+// participants never outnumber the CPUs (PL7 in the P6 plan).
+//
+// The budget (ADR-0003 5.5). A ProcessBudget is one process-wide count of the workers every real-time
+// pool of the process may admit at once (the performance cores less one, in production): begin_block
+// reserves up to the block's wanted workers from it, admits as many as it granted, and end_block
+// returns them. A reservation is a fetch_sub and, when it took more than was there, one fetch_add to
+// give the excess back: a bounded pair of atomic operations, no loop, so it never waits. The workers
+// it did not grant are left out by design, which G1 allows (run() still publishes its cap). Reserving
+// once the block's P is chosen never holds four for a block that uses one. The front end attaches it;
+// pmcore, pmrender and the test mode run without one.
+//
 // quiesce()'s handshake. Before it enters a job a worker announces it (inside = g, seq_cst) and then
 // reads the retired floor (seq_cst); quiesce() raises the floor to the last generation published
 // (seq_cst) and then waits until no worker is inside. In the total order of those seq_cst operations,
@@ -189,30 +257,32 @@
 // them out (not admitted, not woken, resting, stopped, dead), never by rewriting the cap.
 //
 // The block's statistics. Each participant keeps a record (ParticipantRecord) that it alone writes,
-// relaxed, tagged with the seq of the block it describes: the units it ran (UnitCount, or P6.2's
-// timed spin) and whether it joined or rested. end_block() reads every worker's record and keeps only
-// those tagged with the block's seq, so a worker that writes late (descheduled after it read the facts)
-// is never counted in the next block's statistics. last_block() returns them.
+// relaxed, tagged with the seq of the block it describes: whether it joined or rested, when it joined
+// (the counter), and its WaitClock (timed_spin.hpp): the units it ran (UnitCount, or TimedSpin) and,
+// for participant 0 under TimedSpin, its waits by site. end_block() reads every worker's record and
+// keeps only those tagged with the block's seq, so a worker that writes late (descheduled after it read
+// the facts) is never counted in the next block's statistics, and converts the ticks to seconds.
+// last_block() returns them; participation.hpp decides from them.
 //
 // A worker's start, and the pool's lifecycle. start(setup, workers) runs off the audio thread, outside
 // any DenormalGuard (Linux threads inherit their creator's floating-point state). It makes the workers
-// with thread_class.hpp's create_thread, in setup's class (here the interactive one; the real-time class
-// is the plan's step P6.2's), and returns once each has, on itself: read back its class, touched its
-// stack (setup.touch_bytes), made RealtimeSanitizer's thread state, written its own blocks, attached to
-// the observer if there is one, and reported. stop() quiesces, sets the stop flag, moves the word,
-// fences, wakes every sleeper and joins. A stopped pool keeps max_participants(): its jobs run at the
-// cap given, with the workers absent. Once install_fork_guard() has run (pmcore and the tests install it;
-// the plugin never does), a pool made before a fork is dead in the child (fork_guard.hpp): begin_block
-// opens no word and wakes nobody, run() runs fn on the caller alone, quiesce() returns at once, stop()
-// and the destructor forget the threads (they do not exist there), and start() refuses. Without the
-// guard the epoch never moves, so a pool in a forked child acts as a live one (fork_guard.hpp: a host
-// that forks with a plug-in's pool running is not supported).
+// with thread_class.hpp's create_thread, in setup's class, and returns once each has, on itself: set or
+// read back its class, touched its stack (setup.touch_bytes), made RealtimeSanitizer's thread state,
+// written its own blocks, attached to the observer if there is one, and reported. stop() quiesces, sets
+// the stop flag, moves the word, fences, wakes every sleeper and joins. A stopped pool keeps
+// max_participants(): its jobs run at the cap given, with the workers absent. Once install_fork_guard()
+// has run (pmcore and the tests install it; the plugin never does), a pool made before a fork is dead in
+// the child (fork_guard.hpp): begin_block opens no word and wakes nobody, run() runs fn on the caller
+// alone, quiesce() returns at once, stop() and the destructor forget the threads (they do not exist
+// there), and start() refuses. Without the guard the epoch never moves, so a pool in a forked child acts
+// as a live one (fork_guard.hpp: a host that forks with a plug-in's pool running is not supported).
 //
 // The tests' seams. The observer (PoolObserver) is a runtime pointer, null in production, through
 // which a test's probe sees each worker's start, regions and parks and the caller's wakes; each thread
 // reads it once per block. The hold points are a template parameter (Holds, NoHolds by default, whose
 // calls inline to nothing), so production code has none: before a worker counts itself as a sleeper,
-// after it, and in begin_block between the word's store and the sleeper read.
+// after it, and in begin_block between the word's store and the sleeper read; and one fault point, a
+// worker's class call made to fail (class_fault), for the class tests.
 //
 // Reserved: a second protocol class between blocks (ADR-0003 15, requirement 6: "designed and
 // reserved, not built"). The block's facts carry a kind, always BlockKind::step here, and the worker
@@ -220,23 +290,33 @@
 // serve that class's unclaimed sub-units. Nothing else is built.
 //
 // Not here: the job code and its protocol (rt/job.hpp); the descriptor's publication (rt::JobSlots);
-// ParkWait (park_wait.hpp); the workers' classes, stacks and topology (thread_class.hpp,
-// topology.hpp); the real-time pool, its timed spin, the counter's stamps, the stall detector and the
-// budget (the P6 plan's step P6.2); workgroups (P6.3); which pool a front end runs and when (P6.4-P6.6).
+// ParkWait (park_wait.hpp); the counter and the timed spin (timed_spin.hpp); the workers' classes,
+// stacks and topology (thread_class.hpp, topology.hpp); the stall detector and the adaptive cap
+// (participation.hpp); workgroups (P6.3); which pool a front end runs and when (P6.4-P6.6).
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <thread>
+
+#if defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "pm/config.hpp"
 #include "pm/pools/escape.hpp"
 #include "pm/pools/fork_guard.hpp"
 #include "pm/pools/park_wait.hpp"
 #include "pm/pools/thread_class.hpp"
+#include "pm/pools/timed_spin.hpp"
+#include "pm/pools/topology.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
@@ -310,29 +390,56 @@ struct BlockInfo {
   std::uint64_t base = 0;            ///< the last generation published before the block: its jobs are newer
   std::uint32_t seq = 0;             ///< the block's seq on the block word (1 .. block_word::kMaxSeq)
   int participants = 1;              ///< begin_block's participants
-  int admitted = 0;                  ///< the workers admitted: 1 .. admitted may join
+  int admitted = 0;                  ///< the workers admitted: the bits set in admit_mask
+  std::uint64_t admit_mask = 0;      ///< bit w set: worker w is admitted (the overview: who is admitted)
   BlockKind kind = BlockKind::step;  ///< always step (the overview: reserved)
   BlockTiming timing{};              ///< the front end's interval stamps for the block (0: none)
 };
 
+/// Participant 0's timed waits in a block (timed_spin.hpp's WaitClock, converted to seconds by
+/// end_block): its longest sample-scope wait, its largest job-scope excess, every timed wait's total, and
+/// how many waits were timed (those that outlasted the lazy checks). Zero under a policy that times
+/// nothing (every one but TimedSpin) and in a block at P = 1, where nothing waits.
+struct WaitTimes {
+  double sample_longest_s = 0.0;  ///< the longest single wait at wait_count or wait_capture
+  double job_excess_s = 0.0;      ///< the largest excess at wait_subblock over participant 0's busy time
+  double total_s = 0.0;           ///< every timed wait (reported, never decided on)
+  std::uint32_t waits = 0;        ///< the waits timed
+};
+
 /// A block's statistics (the overview), taken by end_block() on the caller and read there with
-/// last_block() until the next end_block(). Plain values.
+/// last_block() until the next end_block(). Plain values. The times are seconds from the duration
+/// counter (timed true), or, in the fallback, absent (timed false: no stamps) with participant 0's waits
+/// counted in spins and converted at spin_rate().
 struct BlockStats {
-  std::uint64_t id = 0;   ///< begin_block's block_id
-  std::uint32_t seq = 0;  ///< its seq on the block word; 0 for a block at P = 1 or a dead pool's
-  int participants = 1;   ///< begin_block's participants
-  int admitted = 0;       ///< the workers admitted (P - 1, or the workers started if fewer)
-  int joined = 0;         ///< of them, those that joined the block (their records say so)
-  int rested = 0;         ///< of them, those that sat it out to rest (the rest rule)
-  int absent = 0;         ///< admitted - joined - rested: late past the block's end, or gone
+  std::uint64_t id = 0;  ///< begin_block's block_id
+  std::uint32_t seq =
+      0;  ///< its seq on the block word; 0 for a block that opened no word (P = 1, none admitted)
+  int participants = 1;  ///< begin_block's participants
+  /// The workers the block wanted: P - 1, or the ready workers if fewer (ready: running, their class
+  /// matched). Ready workers not wanted, and workers not ready, are not counted anywhere below.
+  int wanted = 0;
+  int admitted = 0;  ///< of them, the workers admitted: the budget's grant (wanted without a budget)
+  int joined = 0;    ///< of them, those that joined the block (their records say so)
+  int rested = 0;    ///< of them, those that sat it out to rest (the rest rule)
+  int absent = 0;    ///< admitted - joined - rested: late past the block's end, or gone
   /// The notify_all calls the caller made in the block (begin_block's, and run()'s rejoin): one whenever
   /// a worker had counted itself as a sleeper, which is a system call only if a worker is in its wait.
   int wakes = 0;
   BlockKind kind = BlockKind::step;  ///< the block's kind: always step
-  /// The units each participant began in the block (UnitCount; 0 under a policy without it), by
-  /// participant: 0 the caller, w worker w. A worker's count is kept only if its record carries the
-  /// block's seq.
+  /// The units each participant began in the block (UnitCount or TimedSpin; 0 under a policy without
+  /// a count), by participant: 0 the caller, w worker w. A worker's count is kept only if its record
+  /// carries the block's seq.
   std::array<std::uint32_t, rt::JobPlan::kMaxParticipants> units{};
+  bool timed = false;       ///< the stamps below are the counter's (false: the fallback, no stamps)
+  std::uint64_t start = 0;  ///< the counter at begin_block's start, ticks (0 without one)
+  std::uint64_t end = 0;    ///< the counter at end_block, ticks (0 without one)
+  double duration_s = 0.0;  ///< end - start, seconds (0 without stamps)
+  /// Worker w's join, seconds after the block's start (its record's stamp less begin_block's, never
+  /// below 0); -1 for a worker that did not join it (and for participant 0).
+  std::array<double, rt::JobPlan::kMaxParticipants> join_s{};
+  double last_join_s = -1.0;  ///< the latest join_s of any worker (-1: none joined)
+  WaitTimes p0{};             ///< participant 0's timed waits (TimedSpin)
 };
 
 /// What a worker is doing, for tests and reports (its owner's relaxed stores; a read is a snapshot).
@@ -352,8 +459,9 @@ struct WorkerCounts {
   std::uint64_t rejoins = 0;       ///< joins again of a block after an early park (offline pools)
   std::uint64_t declines = 0;      ///< blocks it was not admitted to
   std::uint64_t parks = 0;         ///< parks: times it waited on the block word after finding nothing new
+  std::uint64_t slept = 0;         ///< of them, those the futex says it slept in (Linux; 0 elsewhere)
   std::uint64_t early_parks = 0;   ///< leaves of a block on the spin cap (each then parks)
-  std::uint64_t rests = 0;         ///< rests that blocked (their wait lasted rest_min)
+  std::uint64_t rests = 0;         ///< rests that blocked (Linux: slept; elsewhere: lasted rest_min)
   std::uint64_t rest_retries = 0;  ///< rests that did not block, tried again at the next block's end
   std::uint64_t jobs = 0;          ///< job functions entered
   std::uint64_t retired = 0;       ///< jobs passed over because quiesce() had retired them
@@ -361,9 +469,9 @@ struct WorkerCounts {
 
 // -- The pool's timing --------------------------------------------------------------------------------------
 
-/// A spin pool's spin cap by default: 50 ms, the value the P6 plan proposes for the real-time pool (its
-/// step P6.2 settles it): well below the second of computing without blocking after which macOS demotes
-/// a real-time thread (ADR-0003 5.3).
+/// A spin pool's spin cap by default, the real-time pool's: 50 ms, a twentieth of the second of computing
+/// without blocking after which macOS demotes a real-time thread (ADR-0003 5.3; provisional, the P6
+/// plan's question 11(b): its step P6.7 measures the margin).
 inline constexpr double kSpinPoolSpinCapS = 0.05;
 /// An offline pool's spin between a block's jobs before an early park: 2 ms (5.2's P6 note, item (j)).
 inline constexpr double kParkingSpinCapS = 0.002;
@@ -393,10 +501,14 @@ struct PoolTiming {
   /// default, kSpinPoolSpinCapS for a real-time policy's pool, kParkingSpinCapS for the others.
   double spin_cap_s = 0.0;
   double rest_after_s = kRestAfterS;  ///< the rest rule's N: a worker that has not blocked this long rests
-  /// A park counts as blocking if it lasted this long (0 .. rest_after; kRestMinS says why 10 us). Below
-  /// the library's poll it counts parks that never slept: at 0 every park that waited counts, and
-  /// back-to-back workers then never rest.
+  /// Where a park's length decides (every platform but Linux, the overview's table): it counts as
+  /// blocking if it lasted this long (0 .. rest_after; kRestMinS says why 10 us). Below the library's
+  /// poll it counts parks that never slept: at 0 every park that waited counts, and back-to-back workers
+  /// then never rest. Linux asks the futex instead and ignores it.
   double rest_min_s = kRestMinS;
+  /// Tests: measure in spins and steady_clock, as where no counter is usable (the overview's clock),
+  /// though one is.
+  bool spin_clock = false;
 };
 
 /// `t` with its defaults filled in and its values clamped: spin_cap_s into kMinSpinCapS .. kMaxTimingS
@@ -426,29 +538,31 @@ enum class RecordRole : std::uint8_t {
 
 /// One participant's record of its latest block (the overview's statistics), on a granule of its own:
 /// written by that participant alone, relaxed, and read by the caller in end_block(). Each JobCall's
-/// wait_ctx points to its participant's record, so a wait policy's per-participant state lives here
-/// (UnitCount's units; the plan's step P6.2 adds the timed spin's waits). The pool owns it; it lives as
-/// long as the pool.
+/// wait_ctx points to its participant's WaitClock (clock), so a wait policy's per-participant state
+/// lives here (UnitCount's units, TimedSpin's units and waits). The pool owns it; it lives as long as
+/// the pool.
 struct alignas(rt::kSharingGranule) ParticipantRecord {
   /// The seq of the block described (block_word::seq); 0 before the first. Stored last, with release,
   /// so a reader that acquires it sees the fields written before it.
   std::atomic<std::uint32_t> seq{0};
   std::atomic<RecordRole> role{RecordRole::none};  ///< what it did in that block
-  /// The units it began in that block (UnitCount counts them; reset as it joins a block, and by
-  /// begin_block for participant 0). 32 bits: a block holds far fewer.
-  std::atomic<std::uint32_t> units{0};
+  std::atomic<std::uint64_t> join{0};  ///< a worker: the counter as it joined the block (0 in the fallback)
+  /// Its units and, for participant 0, its timed waits in that block (reset as a worker joins a block,
+  /// and by begin_block for participant 0); its two flags are the pool's (timed: participant 0's record;
+  /// spin_clock: the fallback), set at construction.
+  WaitClock clock;
 };
 static_assert(sizeof(ParticipantRecord) == rt::kSharingGranule);
 
-/// ParkWait's hooks for the offline pool: they count the units each participant begins, in its record
-/// (owner-written, relaxed), for the reports; nothing else. Constructed per participant and job from
-/// JobCall::wait_ctx, which a block pool points at the participant's ParticipantRecord. A null wait_ctx
+/// ParkWait's hooks for the offline pool: they count the units each participant begins, in its record's
+/// WaitClock (owner-written, relaxed), for the reports; nothing else. Constructed per participant and job
+/// from JobCall::wait_ctx, which a block pool points at the participant's WaitClock. A null wait_ctx
 /// (another executor's, such as SerialExecutor's) counts nothing. Bind ParkWait<UnitCount> only to a
 /// block pool, or to an executor that passes a null wait_ctx: any other pointer would be written to.
 class UnitCount {
  public:
-  /// The participant's record (null: count nothing).
-  explicit UnitCount(void* wait_ctx) noexcept : record_(static_cast<ParticipantRecord*>(wait_ctx)) {}
+  /// The participant's WaitClock (null: count nothing).
+  explicit UnitCount(void* wait_ctx) noexcept : clock_(static_cast<WaitClock*>(wait_ctx)) {}
   /// Always claim: no perturbation.
   [[nodiscard]] rt::ClaimAdvice before_claim(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {
     return rt::ClaimAdvice::claim;
@@ -456,15 +570,15 @@ class UnitCount {
   /// At a unit's start, one more unit in the record. Its owner alone writes it, so a relaxed load and
   /// store suffice (no read-modify-write); the caller reads it after the job's counts, which order it.
   void unit_boundary(const rt::SwitchPoint& at) noexcept PM_NONBLOCKING {
-    if (record_ == nullptr || at.what != rt::Switch::unit_begin) return;
-    record_->units.store(record_->units.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    if (clock_ == nullptr || at.what != rt::Switch::unit_begin) return;
+    clock_->units.store(clock_->units.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
   void wait_begin(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {}  ///< nothing
   void wait_park(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {}   ///< nothing
   void wait_end(const rt::SwitchPoint& /*at*/) noexcept PM_NONBLOCKING {}    ///< nothing
 
  private:
-  ParticipantRecord* record_;  ///< the participant's record; null: count nothing
+  WaitClock* clock_;  ///< the participant's units; null: count nothing
 };
 static_assert(WaitHooks<UnitCount>);
 
@@ -500,19 +614,23 @@ class PoolObserver {
 };
 
 /// The hold points a pool calls (the overview's seams): a test's Holds holds a thread there, by spinning
-/// on its own flags. Each call is nonblocking: before_sleeper_read runs inside begin_block.
+/// on its own flags. The three holds are nonblocking (before_sleeper_read runs inside begin_block);
+/// class_fault, read off the audio thread as a worker's class is set, says whether to make that call
+/// fail (an invalid value the kernel refuses), for the class tests.
 template <class H>
 concept PoolHolds = requires(H& h, int worker, std::uint64_t block_id) {
   { h.before_count(worker) } noexcept;           // a worker, before it counts itself as a sleeper
   { h.after_count(worker) } noexcept;            // a worker, after it counted itself, before its fence
   { h.before_sleeper_read(block_id) } noexcept;  // the caller in begin_block, after the word's store
+  { h.class_fault(worker) } noexcept -> std::same_as<bool>;  // worker's class call made to fail
 };
 
-/// The default hold points: none. Each call does nothing and inlines away.
+/// The default hold points: none. Each call does nothing (class_fault: never) and inlines away.
 struct NoHolds {
   void before_count(int /*worker*/) noexcept PM_NONBLOCKING {}                     ///< nothing
   void after_count(int /*worker*/) noexcept PM_NONBLOCKING {}                      ///< nothing
   void before_sleeper_read(std::uint64_t /*block_id*/) noexcept PM_NONBLOCKING {}  ///< nothing
+  [[nodiscard]] bool class_fault(int /*worker*/) noexcept { return false; }        ///< never
 };
 static_assert(PoolHolds<NoHolds>);
 
@@ -520,6 +638,104 @@ static_assert(PoolHolds<NoHolds>);
 /// a thread's state at the thread's first nonblocking call; made here, the sanitizer's own allocation
 /// does not fall in the worker's first block (as the test pool's workers do: tests/cpp/test_pool.hpp).
 PM_NOINLINE inline void touch_realtime_state() noexcept PM_NONBLOCKING {}
+
+// ===========================================================================================================
+// The process-wide budget (ADR-0003 5.5)
+// ===========================================================================================================
+
+/// The workers every real-time pool of a process may admit at once (the overview's budget): a count
+/// that begin_block reserves from and end_block returns to. One per process in production
+/// (process_budget(): the performance cores less one); tests make their own. Thread-safe: any number of
+/// pools on any threads reserve and release at once, each with a bounded pair of atomic operations (no
+/// loop, no wait), so the calls are nonblocking. Its grants never exceed its total; while a reservation
+/// gives back what it took beyond the count, another may be granted less than it could have been, never
+/// more. Outlives the pools attached to it.
+class ProcessBudget {
+ public:
+  /// A budget of `total` workers (clamped at 0).
+  explicit ProcessBudget(int total) noexcept : total_(std::max(total, 0)), available_(std::max(total, 0)) {}
+  ProcessBudget(const ProcessBudget&) = delete;
+  ProcessBudget& operator=(const ProcessBudget&) = delete;
+
+  /// Reserves up to `wanted` workers (0 or less: none) and returns how many it granted, 0 .. wanted. A
+  /// fetch_sub of the whole want, then, if the count held fewer, one fetch_add of the excess: the
+  /// overview's bounded pair.
+  [[nodiscard]] int reserve(int wanted) noexcept PM_NONBLOCKING {
+    if (wanted <= 0) return 0;
+    const int before = available_.fetch_sub(wanted, std::memory_order_acq_rel);
+    const int granted = std::clamp(before, 0, wanted);
+    if (granted < wanted) available_.fetch_add(wanted - granted, std::memory_order_acq_rel);
+    return granted;
+  }
+  /// Returns `granted` workers (reserve's answer; 0 or less: nothing).
+  void release(int granted) noexcept PM_NONBLOCKING {
+    if (granted > 0) available_.fetch_add(granted, std::memory_order_acq_rel);
+  }
+  /// Its total.
+  [[nodiscard]] int total() const noexcept { return total_; }
+  /// The workers not reserved now (a snapshot; below 0 only while a reservation gives back its excess).
+  [[nodiscard]] int available() const noexcept { return available_.load(std::memory_order_relaxed); }
+
+ private:
+  const int total_;             ///< the workers it grants at most at once
+  std::atomic<int> available_;  ///< total less the workers reserved (and, briefly, an excess taken)
+};
+
+/// The process's budget (ADR-0003 5.5): the performance cores less one (read_topology()'s level 0, at
+/// least 0), made at the first call (a function-local static: a thread-safe initialization, off the
+/// audio thread) and kept. A static of the binary: it counts only this image's pools (ADR-0003 risk 9).
+[[nodiscard]] inline ProcessBudget& process_budget() noexcept {
+  static ProcessBudget budget(read_topology().performance_cores - 1);
+  return budget;
+}
+
+// ===========================================================================================================
+// The block word's park and wake, per platform
+// ===========================================================================================================
+
+/// On Linux a park on the block word is the futex itself, whose return says whether the worker slept
+/// (the overview: why Linux parks on the futex); elsewhere std::atomic's wait, whose length decides.
+inline constexpr bool kParkSaysSlept =
+#if defined(__linux__)
+    true;
+#else
+    false;
+#endif
+
+#if defined(__linux__)
+static_assert(sizeof(std::atomic<std::uint32_t>) == sizeof(std::uint32_t) &&
+                  alignof(std::atomic<std::uint32_t>) == alignof(std::uint32_t) &&
+                  std::atomic<std::uint32_t>::is_always_lock_free,
+              "the futex calls take the block word's address as a 32-bit integer's");
+#endif
+
+/// Parks the calling worker on `word` while it holds `seen` (the overview's park): true if the worker
+/// slept, which only Linux can tell (FUTEX_WAIT returned 0: it was queued, then woken; EAGAIN, the word
+/// had moved, and EINTR, a signal, return false); elsewhere std::atomic<uint32_t>::wait, relaxed, and
+/// false. It returns once the word differs from `seen` or a wake came; a spurious return is harmless,
+/// since the caller reloads the word. Between blocks, off the in-block loop: not nonblocking.
+[[nodiscard]] inline bool park_word(std::atomic<std::uint32_t>& word, std::uint32_t seen) noexcept {
+#if defined(__linux__)
+  const long r = syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(&word), FUTEX_WAIT_PRIVATE, seen,
+                         nullptr, nullptr, 0);
+  return r == 0;
+#else
+  word.wait(seen, std::memory_order_relaxed);
+  return false;
+#endif
+}
+
+/// Wakes every worker parked on `word`: FUTEX_WAKE on Linux (the park's own call: libstdc++'s notify
+/// would skip it, its waiter table empty), notify_all elsewhere. A system call when someone waits. Its
+/// callers are the escapes below (on the audio thread) and stop() (off it).
+inline void wake_word(std::atomic<std::uint32_t>& word) noexcept {
+#if defined(__linux__)
+  syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr,
+          0);
+#else
+  word.notify_all();
+#endif
+}
 
 // ===========================================================================================================
 // BlockPool
@@ -532,7 +748,8 @@ PM_NOINLINE inline void touch_realtime_state() noexcept PM_NONBLOCKING {}
 /// deleted through rt::Executor; declared before the job plans bound to it, so that each plan, which
 /// quiesces it when it goes, goes first. One caller (R11): begin_block, run, end_block,
 /// set_block_timing and last_block on one thread at a time, handed over in order; start, stop,
-/// set_observer and quiesce off the audio thread, by the same owner, never during run().
+/// apply_caller_class, set_budget, set_observer and quiesce off the audio thread, by the same owner,
+/// never during run() (apply_caller_class and set_budget may overlap the caller's blocks).
 template <rt::WaitPolicy W, PoolHolds Holds = NoHolds>
 class BlockPool final : public rt::Executor {
  public:
@@ -542,54 +759,88 @@ class BlockPool final : public rt::Executor {
   /// The most participants a pool takes: the job plan's sanity bound (64).
   static constexpr int kMaxParticipants = rt::JobPlan::kMaxParticipants;
   static_assert(!Wait::kSerial, "a block pool runs workers: a serial policy (SerialSync) has none");
+  static_assert(kMaxParticipants <= 64, "the admitted workers are a 64-bit mask (the overview)");
 
   // -- Construction and lifecycle (off the audio thread) ----------------------------------------------------
 
   /// A pool of up to `max_participants` participants (clamped into 1 .. kMaxParticipants; fixed for its
-  /// lifetime), with no threads yet: start() makes them. `timing` as resolved_timing resolves it.
-  /// Reads the fork epoch, so that a pool made before a fork is dead in the child once
-  /// install_fork_guard() has run. Allocates nothing: every word and block is a member.
+  /// lifetime), with no threads yet: start() makes them. `timing` as resolved_timing resolves it. Reads
+  /// the fork epoch, so that a pool made before a fork is dead in the child once install_fork_guard()
+  /// has run, and the counter (timed_spin.hpp's counter_info(), measured once per process: about 10 ms
+  /// at a first call on x86-64), whose ticks its timing is converted to. Allocates nothing: every word
+  /// and block is a member.
   explicit BlockPool(int max_participants, const PoolTiming& timing = PoolTiming{}) noexcept
       : max_(std::clamp(max_participants, 1, kMaxParticipants)),
         born_(fork_epoch()),
-        timing_(resolved_timing(timing, kParking)),
-        spin_cap_(to_clock(timing_.spin_cap_s)),
-        rest_after_(to_clock(timing_.rest_after_s)),
-        rest_min_(to_clock(timing_.rest_min_s)) {}
+        timing_(resolved_timing(timing, kParking)) {
+    // The clock (the overview): the counter where one is usable, else spins and steady_clock.
+    counter_ = timing_.spin_clock ? CounterInfo{} : counter_info();
+    spin_clock_ = counter_.source == CounterSource::none;
+    const double between = spin_clock_ ? 1e9 : counter_.hz;  // the workers' clock between blocks
+    rest_after_ = to_ticks(timing_.rest_after_s, between);
+    rest_min_ = to_ticks(timing_.rest_min_s, between);
+    if (spin_clock_) {
+      const double spins = spin_rate();
+      spin_cap_spins_ = to_ticks(timing_.spin_cap_s, spins);
+      tick_s_ = 1.0 / spins;  // the WaitClocks count spins
+    } else {
+      spin_cap_ticks_ = to_ticks(timing_.spin_cap_s, counter_.hz);
+      tick_s_ = 1.0 / counter_.hz;
+    }
+    // Participant 0's record is timed (TimedSpin times its waits only); every record knows the clock.
+    for (ParticipantRecord& r : records_) r.clock.spin_clock = spin_clock_;
+    records_[0].clock.timed = true;
+  }
   /// stop(): quiesced, stopped and joined (or, in a dead pool, its threads forgotten).
   ~BlockPool() { stop(); }
   BlockPool(const BlockPool&) = delete;
   BlockPool& operator=(const BlockPool&) = delete;
 
   /// Makes `workers` workers (participants 1 .. workers) in setup's class, and returns once each has
-  /// started (the overview: class read back, stack touched, reported). Off the audio thread, outside any
-  /// DenormalGuard, between blocks. Refused, making nothing: a dead pool, a pool whose workers run, or a
-  /// block open (not_ready); workers outside 0 .. max_participants() - 1, ThreadClass::realtime in a
-  /// parking pool, or a setup check_setup refuses (invalid_argument). If the system refuses a thread, the
-  /// workers already made are stopped and joined and the refusal is returned (status_from_pthread's
-  /// mapping): the pool is then stopped. Its class read back is reported (class_matched), not acted on
-  /// in this step (the P6 plan's step P6.2 keeps a worker whose class failed out of every block).
+  /// started (the overview: its class set or read back, its stack touched, reported). Off the audio
+  /// thread, outside any DenormalGuard, between blocks. Refused, making nothing: a dead pool, a pool whose
+  /// workers run, or a block open (not_ready); workers outside 0 .. max_participants() - 1,
+  /// ThreadClass::realtime in a parking pool, on Linux more real-time workers than the usable CPUs less
+  /// one, or a setup check_setup refuses (invalid_argument). If the system refuses a thread, the workers
+  /// already made are stopped and joined and the refusal is returned (status_from_pthread's mapping):
+  /// the pool is then stopped; Linux's EPERM for the real-time class also sets class_unmatched (the
+  /// overview's real-time pool). Then each worker's class: an interactive worker whose class read back is
+  /// ready at once, one whose did not stays out (class_failed); real-time workers are pending until
+  /// apply_caller_class, and if none took its pending class (macOS), they are stopped, class_unmatched is
+  /// set and not_ready returned.
   [[nodiscard]] Status start(const WorkerSetup& setup, int workers) noexcept {
     if (forked_since(born_) || workers_.load(std::memory_order_relaxed) > 0 || gate_.open()) {
       return Status::not_ready;
     }
     if (workers < 0 || workers > max_ - 1) return Status::invalid_argument;
-    // A parking pool refuses the real-time class itself, beside check_setup's refusal (which lasts
-    // only until the real-time half is built): its workers park, so they are never real time.
+    // A parking pool refuses the real-time class: its workers park, so they are never real time.
     if (kParking && setup.cls == ThreadClass::realtime) return Status::invalid_argument;
     const Status checked = check_setup(setup);
     if (checked != Status::ok) return checked;
+#if defined(__linux__)
+    // Spinning SCHED_FIFO participants never outnumber the CPUs (PL7 in the P6 plan): the caller and
+    // its workers at most the usable CPUs.
+    if (setup.cls == ThreadClass::realtime && workers > std::max(read_topology().usable_cpus - 1, 0)) {
+      return Status::invalid_argument;
+    }
+#endif
     // 1. No thread runs yet: the workers' constants and counts are set here, and create_thread's
     //    pthread_create orders these writes before each worker's first read.
     setup_ = setup;
+    realtime_class_ = setup.cls == ThreadClass::realtime;
+    pending_tc_ = pending_time_constraint(setup.period_s);
     stop_.store(false, std::memory_order_relaxed);
     reported_.store(0, std::memory_order_relaxed);
+    ready_mask_.store(0, std::memory_order_relaxed);
+    pending_.store(realtime_class_, std::memory_order_relaxed);
+    unmatched_.store(false, std::memory_order_relaxed);
     int made = 0;
+    int error = 0;
     Status failed = Status::ok;
     for (int w = 1; w <= workers; ++w) {
       WorkerState& s = state_[static_cast<std::size_t>(w)];
       reset(s, w);
-      const Status c = create_thread(setup, &entry, &s, handles_[static_cast<std::size_t>(w)]);
+      const Status c = create_thread(setup, &entry, &s, handles_[static_cast<std::size_t>(w)], &error);
       if (c != Status::ok) {
         s.phase.store(WorkerPhase::stopped, std::memory_order_relaxed);
         failed = c;
@@ -605,19 +856,33 @@ class BlockPool final : public rt::Executor {
     }
     workers_.store(made, std::memory_order_relaxed);
     if (failed != Status::ok) {
+      // Linux's real-time class refused for want of privilege: it cannot be matched at all (5.2's P6
+      // note, item (f)), so the front end asks for P = 1.
+      if (realtime_class_ && error == EPERM) unmatched_.store(true, std::memory_order_relaxed);
       stop();  // the workers made are stopped and joined: all or none
       return failed;
     }
+    // 3. The classes the workers set or read back: interactive workers are ready at once; real-time
+    //    workers wait for the caller's class, unless none took even its pending one.
+    const std::uint64_t matched = class_ok_mask();
+    if (realtime_class_ && made > 0 && matched == 0) {
+      unmatched_.store(true, std::memory_order_relaxed);
+      stop();
+      return Status::not_ready;
+    }
+    if (!realtime_class_) ready_mask_.store(matched, std::memory_order_release);
     return Status::ok;
   }
 
-  /// Stops the workers: quiesce(), the stop flag, the word moved to a new closed block (so that every
-  /// sleeper's wait sees a change), a fence, one notify_all, then each worker joined. Nothing if no
-  /// worker runs. In a dead pool it only forgets its threads (they do not exist in a child of fork()):
-  /// no quiesce, no wake, no join. Off the audio thread; also inside an open block, whose later jobs then
-  /// run with every worker absent. The pool keeps max_participants() and may start() again.
+  /// Stops the workers: no worker ready any more, quiesce(), the stop flag, the word moved to a new
+  /// closed block (so that every sleeper's wait sees a change), a fence, one wake, then each worker
+  /// joined. Nothing more if no worker runs. In a dead pool it only forgets its threads (they do not
+  /// exist in a child of fork()): no quiesce, no wake, no join. Off the audio thread; also inside an open
+  /// block, whose later jobs then run with every worker absent. The pool keeps max_participants() and
+  /// may start() again; class_unmatched() stays as it was until then.
   void stop() noexcept {
     const int running = workers_.load(std::memory_order_relaxed);
+    ready_mask_.store(0, std::memory_order_relaxed);
     if (forked_since(born_)) {
       workers_.store(0, std::memory_order_relaxed);  // never joined, never touched
       word_open_ = false;
@@ -626,17 +891,65 @@ class BlockPool final : public rt::Executor {
     if (running == 0) return;
     quiesce();
     stop_.store(true, std::memory_order_release);
-    // A new closed block's word: a change every waiter sees (a notify on an unchanged word would leave
+    // A new closed block's word: a change every waiter sees (a wake on an unchanged word would leave
     // them asleep), and a seq that no block has used. The open block, if any, keeps its own seq
     // (open_.seq) for its statistics, and end_block no longer stores its word.
     seq_ = block_word::next_seq(seq_);
     word_open_ = false;
     block_word_.store(block_word::closed(seq_), std::memory_order_release);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    block_word_.notify_all();  // off the audio thread: a plain call, not an escape
+    wake_word(block_word_);  // off the audio thread: a plain call, not an escape
     for (int w = 1; w <= running; ++w) join_thread(handles_[static_cast<std::size_t>(w)]);
     workers_.store(0, std::memory_order_relaxed);
   }
+
+  /// Gives every worker the caller's class (the overview's real-time pool; ADR-0003 5.2's P6 note, items
+  /// (c) and (f)): on macOS the caller's time constraint, clamped (clamp_time_constraint), declared
+  /// through each worker's port and read back; on Linux the caller's policy and priority, set through
+  /// each worker's handle. Off the audio thread, by the pool's owner (blocks may run meanwhile: a worker
+  /// made ready joins from the next begin_block). Each worker whose call succeeded is ready, each whose
+  /// call failed stays out, counted (class_failed); if every call failed, the workers are stopped,
+  /// class_unmatched is set and not_ready returned. Refused: a dead pool or one with no workers
+  /// (not_ready); workers that are not real time, or a caller that is not (invalid_argument), whose class
+  /// is not the workers' to take. May be called again (a caller whose values changed).
+  [[nodiscard]] Status apply_caller_class(const CallerClass& caller) noexcept {
+    if (forked_since(born_)) return Status::not_ready;
+    const int running = workers_.load(std::memory_order_relaxed);
+    if (running == 0) return Status::not_ready;
+    if (!realtime_class_ || caller.cls != ThreadClass::realtime) return Status::invalid_argument;
+#if defined(__APPLE__)
+    const TimeConstraint tc = clamp_time_constraint(caller.constraint);
+#endif
+    std::uint64_t ok = 0;
+    for (int w = 1; w <= running; ++w) {
+      const auto i = static_cast<std::size_t>(w);
+      // The tests' fault point gives worker w a value the kernel refuses: a computation of 0 (macOS),
+      // a FIFO priority of 0 (Linux).
+      const bool fault = holds_.class_fault(w);
+#if defined(__APPLE__)
+      const Status st = declare_time_constraint(handles_[i], fault ? TimeConstraint{} : tc);
+#elif defined(__linux__)
+      const Status st = set_fifo(handles_[i], caller.policy, fault ? 0 : caller.priority);
+#else
+      const Status st = Status::not_ready;
+#endif
+      state_[i].class_ok.store(st == Status::ok, std::memory_order_relaxed);
+      if (st == Status::ok) ok |= std::uint64_t{1} << static_cast<unsigned>(w);
+    }
+    if (ok == 0) {
+      unmatched_.store(true, std::memory_order_relaxed);
+      stop();
+      return Status::not_ready;
+    }
+    pending_.store(false, std::memory_order_relaxed);
+    ready_mask_.store(ok, std::memory_order_release);
+    return Status::ok;
+  }
+
+  /// Attaches the process-wide budget (null: none), which begin_block reserves its workers from and
+  /// end_block returns them to (the overview's budget). Off the audio thread, by the owner; a block
+  /// under way returns its workers to the budget it reserved from.
+  void set_budget(ProcessBudget* budget) noexcept { budget_.store(budget, std::memory_order_release); }
 
   /// Sets the observer (tests; null: none), which each thread reads once per block. Set it before
   /// start(): a worker attaches only at its start.
@@ -649,47 +962,63 @@ class BlockPool final : public rt::Executor {
 
   /// Opens a block for up to `participants` participants (the overview's table). Refused as
   /// rt::Executor::begin_block documents (BlockGate): participants outside 1 .. max_participants()
-  /// (invalid_argument), a block already open (not_ready). At P = 1, and in a dead pool, it changes no
-  /// word and wakes nobody. Otherwise it writes the block's facts into the slot of the block before last,
-  /// stores the open word (release), passes the hold point, fences (seq_cst), reads the sleeper count
-  /// and wakes, inside the escape, only if it is not 0: at most one wake per block id.
+  /// (invalid_argument), a block already open (not_ready). It stamps the block's start (the counter),
+  /// then chooses the workers it admits: the lowest-numbered ready ones, at most participants - 1, as
+  /// many as the budget grants if one is attached. At P = 1, in a dead pool, and when it admits none, it
+  /// changes no word and wakes nobody. Otherwise it writes the block's facts into the slot of the block
+  /// before last, stores the open word (release), passes the hold point, fences (seq_cst), reads the
+  /// sleeper count and wakes, inside the escape, only if it is not 0: at most one wake per block id.
   [[nodiscard]] Status begin_block(std::uint64_t block_id,
                                    int participants) noexcept PM_NONBLOCKING override {
     const Status s = gate_.begin(participants, max_);
     if (s != Status::ok) return s;
-    // 1. The block's own state, on the caller: its statistics, participant 0's units, the observer (read
-    //    once per block) and the front end's stamps, consumed by this block whether or not a worker
-    //    reads them, so a block the front end did not stamp carries none.
+    // 1. The block's own state, on the caller: its start, participant 0's record, the observer (read once
+    //    per block) and the front end's stamps, consumed by this block whether or not a worker reads
+    //    them, so a block the front end did not stamp carries none.
+    const std::uint64_t start = spin_clock_ ? 0 : counter_now();
     const BlockTiming stamps = timing_next_;
     timing_next_ = BlockTiming{};
     observer_now_ = observer_.load(std::memory_order_acquire);
-    records_[0].units.store(0, std::memory_order_relaxed);
-    open_ = OpenBlock{block_id, 0, participants, 0, 0};
+    records_[0].clock.reset();
+    open_ = OpenBlock{};
+    open_.id = block_id;
+    open_.participants = participants;
+    open_.start = start;
     word_open_ = false;
     rejoin_sent_ = false;
     // 2. A block of one changes no word and wakes nobody: its jobs run on the caller, every worker
     //    absent. A dead pool's workers do not exist: the same.
     if (participants == 1 || forked_since(born_)) return Status::ok;
-    // 3. The facts, into the slot of the block before last (the overview: two slots). The release fence
+    // 3. Who is admitted (the overview): the lowest-numbered ready workers, as many as the block wants
+    //    and the budget grants. None: the same as a block of one.
+    const std::uint64_t ready = ready_mask_.load(std::memory_order_relaxed);
+    const int wanted = std::min(participants - 1, std::popcount(ready));
+    ProcessBudget* const budget = budget_.load(std::memory_order_acquire);
+    const int admitted = budget != nullptr ? budget->reserve(wanted) : wanted;
+    open_.wanted = wanted;
+    open_.admitted = admitted;
+    open_.budget = admitted > 0 ? budget : nullptr;  // end_block returns the grant
+    if (admitted == 0) return Status::ok;
+    const std::uint64_t mask = lowest_bits(ready, admitted);
+    // 4. The facts, into the slot of the block before last (the overview: two slots). The release fence
     //    comes first: a worker whose field load sees one of these stores also sees, after its acquire
     //    fence, every store before this fence (block seq - 1's word among them), so its re-check
     //    discards the read.
     const std::uint32_t seq = block_word::next_seq(seq_);
-    const int admitted = std::min(participants - 1, workers_.load(std::memory_order_relaxed));
     BlockFacts& f = facts_[block_word::slot(seq)];
     std::atomic_thread_fence(std::memory_order_release);
     f.id.store(block_id, std::memory_order_relaxed);
     f.base.store(last_published_, std::memory_order_relaxed);
     f.participants.store(participants, std::memory_order_relaxed);
     f.admitted.store(admitted, std::memory_order_relaxed);
+    f.admit_mask.store(mask, std::memory_order_relaxed);
     f.kind.store(BlockKind::step, std::memory_order_relaxed);
     f.start_abs.store(stamps.start_abs, std::memory_order_relaxed);
     f.deadline_abs.store(stamps.deadline_abs, std::memory_order_relaxed);
     seq_ = seq;
     open_.seq = seq;
-    open_.admitted = admitted;
     word_open_ = true;
-    // 4. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
+    // 5. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
     //    a seq_cst fence, then the sleepers. Reading them before the store would let a worker that counts
     //    itself in between park on the old word, unwoken (D6b).
     block_word_.store(block_word::open(seq), std::memory_order_release);
@@ -702,40 +1031,66 @@ class BlockPool final : public rt::Executor {
     return Status::ok;
   }
 
-  /// Closes the open block and takes its statistics (last_block()). Outside a block, or from inside a
-  /// job, it does nothing. Workers may park after it.
+  /// Closes the open block, returns its workers to the budget and takes its statistics (last_block()).
+  /// Outside a block, or from inside a job, it does nothing. Workers may park after it.
   void end_block() noexcept PM_NONBLOCKING override {
     if (running_ || !gate_.open()) return;
     gate_.end();
-    // 1. The word closed, if this block opened it (not at P = 1, in a dead pool, or after stop()). No
-    //    wake: workers in the block see it as they spin, and a parked worker has nothing to join.
+    const std::uint64_t end = spin_clock_ ? 0 : counter_now();
+    // 1. The word closed, if this block opened it (not at P = 1, with none admitted, in a dead pool, or
+    //    after stop()). No wake: workers in the block see it as they spin, and a parked worker has
+    //    nothing to join.
     if (word_open_) {
       block_word_.store(block_word::closed(open_.seq), std::memory_order_release);
       word_open_ = false;
     }
+    if (open_.budget != nullptr) {
+      open_.budget->release(open_.admitted);
+      open_.budget = nullptr;
+    }
     // 2. The statistics: each worker's record counts only if it carries this block's seq (acquire: then
-    //    its role and units, written before the seq, are its own for this block). A record a worker
-    //    writes after this read is the next reader's, under its own seq.
+    //    its role, join stamp and units, written before the seq, are its own for this block). A record a
+    //    worker writes after this read is the next reader's, under its own seq.
     BlockStats& s = last_;
     s.id = open_.id;
     s.seq = open_.seq;
     s.participants = open_.participants;
+    s.wanted = open_.wanted;
     s.admitted = open_.admitted;
     s.wakes = open_.wakes;
     s.kind = BlockKind::step;
     s.joined = 0;
     s.rested = 0;
     s.units.fill(0);
-    s.units[0] = records_[0].units.load(std::memory_order_relaxed);
+    s.join_s.fill(-1.0);
+    s.last_join_s = -1.0;
+    s.timed = !spin_clock_;
+    s.start = open_.start;
+    s.end = end;
+    s.duration_s = s.timed && end > open_.start ? static_cast<double>(end - open_.start) * tick_s_ : 0.0;
+    const WaitClock& p0 = records_[0].clock;
+    s.units[0] = p0.units.load(std::memory_order_relaxed);
+    s.p0.sample_longest_s = static_cast<double>(p0.sample_longest.load(std::memory_order_relaxed)) * tick_s_;
+    s.p0.job_excess_s = static_cast<double>(p0.job_excess.load(std::memory_order_relaxed)) * tick_s_;
+    s.p0.total_s = static_cast<double>(p0.total.load(std::memory_order_relaxed)) * tick_s_;
+    s.p0.waits = p0.waits.load(std::memory_order_relaxed);
     if (open_.seq != 0) {
       const int running = workers_.load(std::memory_order_relaxed);
       for (int w = 1; w <= running; ++w) {
-        const ParticipantRecord& r = records_[static_cast<std::size_t>(w)];
+        const auto i = static_cast<std::size_t>(w);
+        const ParticipantRecord& r = records_[i];
         if (r.seq.load(std::memory_order_acquire) != open_.seq) continue;
         const RecordRole role = r.role.load(std::memory_order_relaxed);
         if (role == RecordRole::joined) {
           ++s.joined;
-          s.units[static_cast<std::size_t>(w)] = r.units.load(std::memory_order_relaxed);
+          s.units[i] = r.clock.units.load(std::memory_order_relaxed);
+          if (s.timed) {
+            // A join stamped before the block's start can only be another core's counter a few ticks
+            // behind (a virtual machine's): it counts as a join at the start.
+            const std::uint64_t at = r.join.load(std::memory_order_relaxed);
+            s.join_s[i] = at > open_.start ? static_cast<double>(at - open_.start) * tick_s_ : 0.0;
+            s.last_join_s = std::max(s.last_join_s, s.join_s[i]);
+          }
         } else if (role == RecordRole::rested) {
           ++s.rested;
         }
@@ -745,7 +1100,7 @@ class BlockPool final : public rt::Executor {
   }
 
   /// Publishes the job as the next generation with exactly the cap given (the overview: G1) and runs fn
-  /// on the caller as participant 0, its wait_ctx participant 0's record. Refused, in this order, as
+  /// on the caller as participant 0, its wait_ctx participant 0's WaitClock. Refused, in this order, as
   /// rt::Executor::run documents: no block open (not_ready); a cap outside 1 .. max_participants(), or
   /// no fn (invalid_argument); a call from inside a job, R12 (not_ready); the generations spent
   /// (not_ready). A parking pool's run() may first wake its workers that parked early in this block,
@@ -754,8 +1109,9 @@ class BlockPool final : public rt::Executor {
     const Status s = gate_.admit(job, participants, max_);
     if (s != Status::ok) return s;
     if (running_) return Status::not_ready;  // R12: fn called run
-    // The records' array: each worker replaces it with its own record (take), participant 0's below.
-    const std::uint64_t g = slots_.publish(job, participants, records_.data());
+    // The WaitClock published is participant 0's: each worker replaces it with its own (take).
+    WaitClock* const p0 = &records_[0].clock;
+    const std::uint64_t g = slots_.publish(job, participants, p0);
     if (g == 0) return Status::not_ready;  // the generations are spent: nothing published
     last_published_ = g;
     if constexpr (kParking) {
@@ -775,7 +1131,7 @@ class BlockPool final : public rt::Executor {
       }
     }
     running_ = true;
-    job.fn(rt::JobCall{job.ctx, records_.data(), g, job.fp_control, 0, participants, job.kind});
+    job.fn(rt::JobCall{job.ctx, p0, g, job.fp_control, 0, participants, job.kind});
     running_ = false;
     return Status::ok;
   }
@@ -807,15 +1163,33 @@ class BlockPool final : public rt::Executor {
 
   /// The workers started and not stopped (0 .. max_participants() - 1).
   [[nodiscard]] int workers() const noexcept { return workers_.load(std::memory_order_relaxed); }
-  /// Of them, those whose class read back as the setup asked (thread_class.hpp's own_class_is).
-  [[nodiscard]] int class_matched() const noexcept {
-    int n = 0;
-    const int running = workers();
-    for (int w = 1; w <= running; ++w) {
-      if (state_[static_cast<std::size_t>(w)].class_ok.load(std::memory_order_relaxed)) ++n;
-    }
-    return n;
+  /// Of them, those whose latest class call succeeded (set or read back as asked: the overview's
+  /// classes), whether or not the pool still waits for the caller's.
+  [[nodiscard]] int class_matched() const noexcept { return std::popcount(class_ok_mask()); }
+  /// Of the running workers, those whose latest class call failed: each stays out of every block (one
+  /// participant fewer, counted: 5.2's P6 note, item (f)).
+  [[nodiscard]] int class_failed() const noexcept { return workers() - class_matched(); }
+  /// The workers a block may admit now: running, their class matched, the caller's given (real time).
+  [[nodiscard]] int ready_workers() const noexcept PM_NONBLOCKING {
+    return std::popcount(ready_mask_.load(std::memory_order_relaxed));
   }
+  /// The bits of the ready workers (bit w: worker w).
+  [[nodiscard]] std::uint64_t ready_mask() const noexcept {
+    return ready_mask_.load(std::memory_order_relaxed);
+  }
+  /// Real-time workers run and wait for the caller's class (apply_caller_class): every block runs at
+  /// P = 1 for the word meanwhile.
+  [[nodiscard]] bool class_pending() const noexcept PM_NONBLOCKING {
+    return pending_.load(std::memory_order_relaxed) && workers_.load(std::memory_order_relaxed) > 0;
+  }
+  /// The real-time class could not be matched at all (the overview's real-time pool): the workers were
+  /// stopped, and the front end should ask for P = 1. Set by start() or apply_caller_class, cleared by
+  /// the next start().
+  [[nodiscard]] bool class_unmatched() const noexcept PM_NONBLOCKING {
+    return unmatched_.load(std::memory_order_relaxed);
+  }
+  /// Worker w's handle (1 <= w <= workers()), for the tests' reads of its class (thread_class.hpp).
+  [[nodiscard]] ThreadHandle handle(int w) const noexcept { return handles_[static_cast<std::size_t>(w)]; }
   /// Worker w's counts since the last start() (1 <= w < max_participants()).
   [[nodiscard]] WorkerCounts worker_counts(int w) const noexcept {
     const WorkerState& s = state_[static_cast<std::size_t>(w)];
@@ -824,6 +1198,7 @@ class BlockPool final : public rt::Executor {
     c.rejoins = s.rejoins.load(std::memory_order_relaxed);
     c.declines = s.declines.load(std::memory_order_relaxed);
     c.parks = s.parks.load(std::memory_order_relaxed);
+    c.slept = s.slept.load(std::memory_order_relaxed);
     c.early_parks = s.early_parks.load(std::memory_order_relaxed);
     c.rests = s.rests.load(std::memory_order_relaxed);
     c.rest_retries = s.rest_retries.load(std::memory_order_relaxed);
@@ -839,7 +1214,7 @@ class BlockPool final : public rt::Executor {
   [[nodiscard]] std::uint64_t inside(int w) const noexcept {
     return state_[static_cast<std::size_t>(w)].inside.load(std::memory_order_relaxed);
   }
-  /// Participant p's record (0: the caller's): what its JobCall's wait_ctx points to.
+  /// Participant p's record (0: the caller's): its JobCall's wait_ctx points to its WaitClock.
   [[nodiscard]] const ParticipantRecord& record(int p) const noexcept {
     return records_[static_cast<std::size_t>(p)];
   }
@@ -862,15 +1237,28 @@ class BlockPool final : public rt::Executor {
   [[nodiscard]] bool dead() const noexcept { return forked_since(born_); }
   /// The pool's timing, resolved (resolved_timing).
   [[nodiscard]] const PoolTiming& timing() const noexcept { return timing_; }
+  /// The counter the pool measures with (source none: the fallback, spins and steady_clock).
+  [[nodiscard]] const CounterInfo& counter() const noexcept { return counter_; }
+  /// The pool measures in spins and steady_clock (the overview's clock): no usable counter, or
+  /// PoolTiming::spin_clock.
+  [[nodiscard]] bool spin_clock() const noexcept { return spin_clock_; }
   /// The hold points (tests arm and release them through it).
   [[nodiscard]] Holds& holds() noexcept { return holds_; }
 
  private:
-  using Clock = std::chrono::steady_clock;  // no system call: the commpage (macOS), the vDSO (Linux)
-
-  /// Seconds as the clock's duration (the constructor's conversion).
-  [[nodiscard]] static Clock::duration to_clock(double seconds) noexcept {
-    return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
+  /// `seconds` in ticks of a clock of `rate` ticks per second, rounded (0 for none).
+  [[nodiscard]] static std::uint64_t to_ticks(double seconds, double rate) noexcept {
+    const double t = seconds * rate;
+    return t > 0.0 ? static_cast<std::uint64_t>(t + 0.5) : 0;
+  }
+  /// The `k` lowest set bits of `mask` (all of them if it has fewer): the lowest-numbered workers.
+  [[nodiscard]] static std::uint64_t lowest_bits(std::uint64_t mask, int k) noexcept PM_NONBLOCKING {
+    std::uint64_t out = 0;
+    for (int i = 0; i < k && mask != 0; ++i) {
+      out |= mask & (~mask + 1);  // the lowest set bit
+      mask &= mask - 1;
+    }
+    return out;
   }
 
   // -- The pool's state -------------------------------------------------------------------------------------
@@ -882,22 +1270,25 @@ class BlockPool final : public rt::Executor {
     std::atomic<std::uint64_t> base{0};            ///< the last generation published before the block
     std::atomic<std::uint64_t> start_abs{0};       ///< BlockTiming::start_abs
     std::atomic<std::uint64_t> deadline_abs{0};    ///< BlockTiming::deadline_abs
+    std::atomic<std::uint64_t> admit_mask{0};      ///< bit w: worker w is admitted
     std::atomic<int> participants{0};              ///< begin_block's participants
-    std::atomic<int> admitted{0};                  ///< workers 1 .. admitted may join
+    std::atomic<int> admitted{0};                  ///< the bits in admit_mask
     std::atomic<BlockKind> kind{BlockKind::step};  ///< always step
   };
 
   /// One worker's own state, on a granule of its own: written by the worker (relaxed, but for inside),
-  /// read by the owner's reports, by quiesce() and (early_seq) by a parking pool's run().
+  /// read by the owner's reports, by quiesce() and (early_seq) by a parking pool's run(); class_ok also
+  /// by apply_caller_class, which writes it after start() has returned.
   struct alignas(rt::kSharingGranule) WorkerState {
     /// The job it is entering or is in (0: none): quiesce()'s handshake, seq_cst on the way in.
     std::atomic<std::uint64_t> inside{0};
     std::atomic<WorkerPhase> phase{WorkerPhase::stopped};  ///< what it is doing
-    std::atomic<bool> class_ok{false};                     ///< its class read back as the setup asked
+    std::atomic<bool> class_ok{false};                     ///< its latest class call succeeded
     std::atomic<std::uint64_t> joins{0};                   ///< WorkerCounts::joins
     std::atomic<std::uint64_t> rejoins{0};                 ///< WorkerCounts::rejoins
     std::atomic<std::uint64_t> declines{0};                ///< WorkerCounts::declines
     std::atomic<std::uint64_t> parks{0};                   ///< WorkerCounts::parks
+    std::atomic<std::uint64_t> slept{0};                   ///< WorkerCounts::slept
     std::atomic<std::uint64_t> early_parks{0};             ///< WorkerCounts::early_parks
     std::atomic<std::uint64_t> rests{0};                   ///< WorkerCounts::rests
     std::atomic<std::uint64_t> rest_retries{0};            ///< WorkerCounts::rest_retries
@@ -912,11 +1303,14 @@ class BlockPool final : public rt::Executor {
 
   /// The open block, as the caller knows it (begin_block to end_block).
   struct OpenBlock {
-    std::uint64_t id = 0;   ///< begin_block's block_id
-    std::uint32_t seq = 0;  ///< its seq on the word; 0 at P = 1 or in a dead pool
-    int participants = 1;   ///< begin_block's participants
-    int admitted = 0;       ///< workers admitted
-    int wakes = 0;          ///< the caller's notify_all calls in it (BlockStats::wakes)
+    std::uint64_t id = 0;             ///< begin_block's block_id
+    std::uint32_t seq = 0;            ///< its seq on the word; 0 if it opened no word
+    int participants = 1;             ///< begin_block's participants
+    int wanted = 0;                   ///< the workers it wanted (BlockStats::wanted)
+    int admitted = 0;                 ///< the workers admitted (the budget's grant)
+    int wakes = 0;                    ///< the caller's wakes in it (BlockStats::wakes)
+    std::uint64_t start = 0;          ///< the counter at its start (0 in the fallback)
+    ProcessBudget* budget = nullptr;  ///< the budget its grant came from (end_block returns it); null: none
   };
 
   /// Why a worker left a block's loop.
@@ -936,7 +1330,7 @@ class BlockPool final : public rt::Executor {
     bool retry = false;
     std::uint64_t park_id = 0;         ///< the block id its next park is noted under
     std::uint64_t done = 0;            ///< the last generation it entered or passed over
-    Clock::time_point last_blocked{};  ///< when its last park that blocked (rest_min or longer) ended
+    std::uint64_t last_blocked = 0;    ///< when its last park that blocked ended (worker_now)
     PoolObserver* observer = nullptr;  ///< the observer, read once per block
   };
 
@@ -945,7 +1339,8 @@ class BlockPool final : public rt::Executor {
     std::uint32_t word = 0;    ///< the word that ended it
     bool stopped = false;      ///< the pool stops
     bool parked = false;       ///< it waited at least once
-    Clock::duration length{};  ///< from its first wait to its end (0 if it never waited)
+    bool slept = false;        ///< a wait in it slept, by the futex's word (Linux; elsewhere never known)
+    std::uint64_t length = 0;  ///< from its first wait to its end, worker_now ticks (0 if it never waited)
   };
 
   /// A block the worker has not handled is open, or (parking pools) the rejoin bit of the block it
@@ -970,6 +1365,17 @@ class BlockPool final : public rt::Executor {
     return false;
   }
 
+  /// The bits of the running workers whose latest class call succeeded.
+  [[nodiscard]] std::uint64_t class_ok_mask() const noexcept {
+    std::uint64_t mask = 0;
+    const int running = workers_.load(std::memory_order_relaxed);
+    for (int w = 1; w <= running; ++w) {
+      if (state_[static_cast<std::size_t>(w)].class_ok.load(std::memory_order_relaxed))
+        mask |= std::uint64_t{1} << static_cast<unsigned>(w);
+    }
+    return mask;
+  }
+
   /// Worker w's state before its thread starts: its argument, its counts zeroed (no thread runs yet).
   void reset(WorkerState& s, int w) noexcept {
     s.pool = this;
@@ -982,6 +1388,7 @@ class BlockPool final : public rt::Executor {
     s.rejoins.store(0, std::memory_order_relaxed);
     s.declines.store(0, std::memory_order_relaxed);
     s.parks.store(0, std::memory_order_relaxed);
+    s.slept.store(0, std::memory_order_relaxed);
     s.early_parks.store(0, std::memory_order_relaxed);
     s.rests.store(0, std::memory_order_relaxed);
     s.rest_retries.store(0, std::memory_order_relaxed);
@@ -990,27 +1397,39 @@ class BlockPool final : public rt::Executor {
   }
 
   /// One more in a count its owner alone writes (a relaxed load and store: no read-modify-write).
-  static void bump(std::atomic<std::uint64_t>& n) noexcept {
+  static void bump(std::atomic<std::uint64_t>& n) noexcept PM_NONBLOCKING {
     n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
 
   /// A participant's record for block `seq`: the role, then the seq with release (the overview's
-  /// statistics), so a reader that acquires the seq reads the role and units written before it.
-  static void write_record(ParticipantRecord& r, std::uint32_t seq, RecordRole role) noexcept {
+  /// statistics), so a reader that acquires the seq reads the role, join stamp and units written before.
+  static void write_record(ParticipantRecord& r, std::uint32_t seq, RecordRole role) noexcept PM_NONBLOCKING {
     r.role.store(role, std::memory_order_relaxed);
     r.seq.store(seq, std::memory_order_release);
+  }
+
+  /// The workers' clock between blocks (the rest rule, a park's length): counter ticks, or steady_clock
+  /// nanoseconds in the fallback (the overview's clock). Never called in the in-block loop: steady_clock
+  /// is not nonblocking.
+  [[nodiscard]] std::uint64_t worker_now() const noexcept {
+    if (spin_clock_) {
+      return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            std::chrono::steady_clock::now().time_since_epoch())
+                                            .count());
+    }
+    return counter_now();
   }
 
   // -- The escapes: the caller's wakes ----------------------------------------------------------------------
 
   PM_POOLS_ESCAPE_BEGIN
   /// begin_block's wake: the one escape on the real-time path (ADR-0003 5.8; 5.2's protocol note). The
-  /// observer's note_wake, then one notify_all on the block word, under RealtimeSanitizer's
-  /// ScopedDisabler (RealtimeOff). It may make a system call (__ulock_wake, FUTEX_WAKE).
+  /// observer's note_wake, then one wake of the block word (wake_word: FUTEX_WAKE on Linux, notify_all
+  /// elsewhere), under RealtimeSanitizer's ScopedDisabler (RealtimeOff). It may make a system call.
   void wake_block(std::uint64_t block_id) noexcept PM_NONBLOCKING {
     [[maybe_unused]] const RealtimeOff off{};
     if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
-    block_word_.notify_all();
+    wake_word(block_word_);
   }
   /// run()'s rejoin wake: a named escape of the pools that are not real time only (5.2's P6 note, item
   /// (j)), never instantiated in a real-time pool. As wake_block.
@@ -1018,16 +1437,15 @@ class BlockPool final : public rt::Executor {
     static_assert(kParking, "a real-time pool's run() never wakes");
     [[maybe_unused]] const RealtimeOff off{};
     if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
-    block_word_.notify_all();
+    wake_word(block_word_);
   }
   PM_POOLS_ESCAPE_END
 
   // -- The workers ------------------------------------------------------------------------------------------
   //
   // Each worker runs worker_main on its own thread from start() to stop(). Nothing here is on the
-  // caller's path. The in-block loop reads steady_clock for its spin cap (the commpage on macOS, the vDSO
-  // on Linux: no system call), so it is not declared nonblocking; the P6 plan's step P6.2 replaces the
-  // clock with the duration counter and declares the loop nonblocking.
+  // caller's path. The in-block loop (in_block, take) is nonblocking: it reads the duration counter for
+  // its spin cap (or counts spins in the fallback), never a clock call, and RealtimeSanitizer polices it.
 
   /// The thread's entry: worker_main for the worker whose state `arg` is.
   static void* entry(void* arg) noexcept {
@@ -1036,24 +1454,44 @@ class BlockPool final : public rt::Executor {
     return nullptr;
   }
 
+  /// Worker w's class as it starts (the overview's real-time pool), on itself: the real-time class on
+  /// macOS declares the pending time constraint and reads it back; on Linux the real-time class was made
+  /// SCHED_FIFO at creation and is read back; the interactive class is read back. Under the tests' fault
+  /// point (class_fault) the call fails: an invalid time constraint (macOS) or FIFO priority 0 (Linux),
+  /// which the kernel refuses; an interactive worker's read-back counts as failed. True: matched.
+  [[nodiscard]] bool own_class_start(int w) noexcept {
+    const bool fault = holds_.class_fault(w);
+    if (realtime_class_) {
+#if defined(__APPLE__)
+      return declare_own_time_constraint(fault ? TimeConstraint{} : pending_tc_) == Status::ok;
+#elif defined(__linux__)
+      if (fault) return set_fifo(pthread_self(), SCHED_FIFO, 0) == Status::ok;
+      return own_class_is(ThreadClass::realtime);
+#else
+      return false;
+#endif
+    }
+    return !fault && own_class_is(setup_.cls);
+  }
+
   /// Worker w's life: its start, then park, read the facts, join or decline or rest, run the block's
   /// jobs, and again, until stop().
   void worker_main(int w) noexcept {
     const auto i = static_cast<std::size_t>(w);
     WorkerState& me = state_[i];
     ParticipantRecord& rec = records_[i];
-    // 1. The start (the overview), all before the report, so none of it falls in a block: the class
-    //    read back on itself (thread_class.hpp: another thread's cannot be read); the stack touched;
+    // 1. The start (the overview), all before the report, so none of it falls in a block: the class set
+    //    or read back on itself (another thread's QoS cannot be read); the stack touched;
     //    RealtimeSanitizer's thread state made; its own blocks written; the observer's attach.
-    me.class_ok.store(own_class_is(setup_.cls), std::memory_order_relaxed);
+    me.class_ok.store(own_class_start(w), std::memory_order_relaxed);
     touch_own_stack(setup_.touch_bytes);
     touch_realtime_state();
     me.inside.store(0, std::memory_order_relaxed);
-    rec.units.store(0, std::memory_order_relaxed);
+    rec.clock.reset();
     Cursor c;
     c.observer = observer_.load(std::memory_order_acquire);
     if (c.observer != nullptr) c.observer->attach(w);
-    c.last_blocked = Clock::now();  // the rest rule counts from the start
+    c.last_blocked = worker_now();  // the rest rule counts from the start
     me.phase.store(WorkerPhase::between, std::memory_order_relaxed);
     reported_.fetch_add(1, std::memory_order_release);
     reported_.notify_all();
@@ -1063,11 +1501,12 @@ class BlockPool final : public rt::Executor {
       // 2. Park until there is news (a block it has not handled, or a rejoin), or stop.
       const Episode e = park_until_news(w, c, early);
       early = false;
-      // 3. The rest rule's clock: a park that lasted rest_min got past the library's poll into the
-      //    kernel's wait, so it blocked (the overview). A rest that did not block is retried at the next
-      //    block's end (its block is joined first).
-      const bool blocked = e.parked && e.length >= rest_min_;
-      if (blocked) c.last_blocked = Clock::now();
+      // 3. The rest rule's clock: did the park block (the overview's table)? On Linux the futex says
+      //    whether the worker slept; elsewhere a park that lasted rest_min got past the library's poll
+      //    into the kernel's wait. A rest that did not block is retried at the next block's end (its
+      //    block is joined first).
+      const bool blocked = kParkSaysSlept ? e.slept : e.parked && e.length >= rest_min_;
+      if (blocked) c.last_blocked = worker_now();
       if (rest) {
         rest = false;
         if (blocked) {
@@ -1091,20 +1530,21 @@ class BlockPool final : public rt::Executor {
         c.noted = false;
         c.park_id = info.id;
         c.done = std::max(c.done, info.base);
-        if (w > info.admitted) {  // not admitted: it parks, its one park of the block
+        if (((info.admit_mask >> static_cast<unsigned>(w)) & 1U) == 0) {  // not admitted: its one park
           bump(me.declines);
           continue;
         }
         // 6. The rest rule (the overview): it has not blocked for rest_after, so it sits this block out,
         //    parked on its word until the next begin_block, unless its last rest did not block.
-        if (!c.retry && Clock::now() - c.last_blocked >= rest_after_) {
+        if (!c.retry && worker_now() - c.last_blocked >= rest_after_) {
           write_record(rec, info.seq, RecordRole::rested);
           rest = true;
           continue;
         }
         c.retry = false;
         c.joined = true;
-        rec.units.store(0, std::memory_order_relaxed);
+        rec.clock.reset();
+        rec.join.store(spin_clock_ ? 0 : counter_now(), std::memory_order_relaxed);
         write_record(rec, info.seq, RecordRole::joined);
         bump(me.joins);
       } else {
@@ -1133,14 +1573,15 @@ class BlockPool final : public rt::Executor {
 
   /// Worker w parks until there is news (is_news) or stop(), with the fence pairing of the overview:
   /// count itself as a sleeper, fence (seq_cst), reload the word, and wait only on the value it loaded,
-  /// only if that holds nothing new. A wait that returns on a word that holds nothing new (a block
-  /// closed meanwhile, without a wake) waits again, as the same park. `early`: an early park, counted
-  /// in early_parked_ while it lasts and tagged with its block's seq (early_seq), so that a parking
-  /// pool's run() knows to wake it, in that block only.
+  /// only if that holds nothing new (park_word: the futex on Linux, which says whether it slept). A wait
+  /// that returns on a word that holds nothing new (a block closed meanwhile, without a wake) waits
+  /// again, as the same park. `early`: an early park, counted in early_parked_ while it lasts and tagged
+  /// with its block's seq (early_seq), so that a parking pool's run() knows to wake it, in that block
+  /// only.
   Episode park_until_news(int w, Cursor& c, bool early) noexcept {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     Episode e;
-    Clock::time_point first{};
+    std::uint64_t first = 0;
     if (early) {
       me.early_seq.store(block_word::seq(c.handled), std::memory_order_relaxed);
       early_parked_.fetch_add(1, std::memory_order_relaxed);
@@ -1161,7 +1602,7 @@ class BlockPool final : public rt::Executor {
         // The park's one note, outside any region, once per block handled (not for the park before a
         // first block): the shim's count per block id.
         e.parked = true;
-        first = Clock::now();
+        first = worker_now();
         bump(me.parks);
         if (!c.noted) {
           c.noted = true;
@@ -1169,14 +1610,15 @@ class BlockPool final : public rt::Executor {
         }
       }
       me.phase.store(WorkerPhase::parked, std::memory_order_relaxed);
-      block_word_.wait(word, std::memory_order_relaxed);  // and waits only on the value it loaded
+      if (park_word(block_word_, word)) e.slept = true;  // and waits only on the value it loaded
       sleepers_.fetch_sub(1, std::memory_order_relaxed);
     }
     if (early) {
       early_parked_.fetch_sub(1, std::memory_order_relaxed);
       me.early_seq.store(0, std::memory_order_relaxed);
     }
-    if (e.parked) e.length = Clock::now() - first;
+    if (e.parked) e.length = worker_now() - first;
+    if (e.slept) bump(me.slept);
     me.phase.store(WorkerPhase::between, std::memory_order_relaxed);
     return e;
   }
@@ -1191,6 +1633,7 @@ class BlockPool final : public rt::Executor {
     b.base = f.base.load(std::memory_order_relaxed);
     b.participants = f.participants.load(std::memory_order_relaxed);
     b.admitted = f.admitted.load(std::memory_order_relaxed);
+    b.admit_mask = f.admit_mask.load(std::memory_order_relaxed);
     b.kind = f.kind.load(std::memory_order_relaxed);
     b.timing.start_abs = f.start_abs.load(std::memory_order_relaxed);
     b.timing.deadline_abs = f.deadline_abs.load(std::memory_order_relaxed);
@@ -1204,12 +1647,14 @@ class BlockPool final : public rt::Executor {
   /// Worker w in the block whose word is `word`: every job published since c.done, while the block is
   /// open, whose cap includes it, until the block ends (its seq moves, or it closes; the rejoin bit does
   /// not end it), the spin cap passes without a job, or stop(). The observer's region around it.
-  Leave in_block(int w, std::uint32_t word, const BlockInfo& info, Cursor& c) noexcept {
+  /// Nonblocking: the counter, or a spin count, for the cap (the overview's clock).
+  Leave in_block(int w, std::uint32_t word, const BlockInfo& info, Cursor& c) noexcept PM_NONBLOCKING {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     me.phase.store(WorkerPhase::in_block, std::memory_order_relaxed);
     if (c.observer != nullptr) c.observer->region_open(w, info);
     Leave why = Leave::ended;
-    Clock::time_point last = Clock::now();
+    std::uint64_t last = spin_clock_ ? 0 : counter_now();  // the last job's end (counter ticks)
+    std::uint64_t idle = 0;                                // spins since then (the fallback's cap)
     std::uint32_t spins = 0;
     rt::PublishedJob d;
     for (;;) {
@@ -1231,13 +1676,20 @@ class BlockPool final : public rt::Executor {
         if (!block_word::is_open(after) || block_word::seq(after) != block_word::seq(word)) break;
         c.done = d.generation;
         take(w, d);
-        last = Clock::now();
+        if (!spin_clock_) last = counter_now();
+        idle = 0;
         spins = 0;
         continue;
       }
       rt::cpu_relax();
-      // The clock every 1,024 spins (about 10-40 us of cpu_relax), not every spin.
-      if ((++spins & 1023U) == 0 && Clock::now() - last > spin_cap_) {
+      // The spin cap: in the fallback a count of spins; else the counter every 1,024 spins (about
+      // 10-40 us of cpu_relax), not every spin.
+      if (spin_clock_) {
+        if (++idle > spin_cap_spins_) {
+          why = Leave::spin_cap;
+          break;
+        }
+      } else if ((++spins & 1023U) == 0 && counter_now() - last > spin_cap_ticks_) {
         why = Leave::spin_cap;
         break;
       }
@@ -1248,9 +1700,9 @@ class BlockPool final : public rt::Executor {
   }
 
   /// One published job on worker w: passed over if its cap leaves w out, or if quiesce() retired it
-  /// (announce, then read the floor: the overview's handshake); otherwise fn, with w's own record as its
-  /// wait_ctx.
-  void take(int w, const rt::PublishedJob& d) noexcept {
+  /// (announce, then read the floor: the overview's handshake); otherwise fn, with w's own WaitClock as
+  /// its wait_ctx.
+  void take(int w, const rt::PublishedJob& d) noexcept PM_NONBLOCKING {
     if (w >= d.participants || d.fn == nullptr) return;  // outside the job's cap
     const auto i = static_cast<std::size_t>(w);
     WorkerState& me = state_[i];
@@ -1261,7 +1713,7 @@ class BlockPool final : public rt::Executor {
       return;
     }
     rt::JobCall call = d.call(w);
-    call.wait_ctx = &records_[i];  // its own record: a policy's state is per participant
+    call.wait_ctx = &records_[i].clock;  // its own: a policy's state is per participant
     bump(me.jobs);
     me.phase.store(WorkerPhase::in_fn, std::memory_order_relaxed);
     d.fn(call);
@@ -1295,10 +1747,16 @@ class BlockPool final : public rt::Executor {
   // The workers' constants: written before their threads start (start(), the constructor), then only
   // read, on a granule the caller does not write per block.
   alignas(rt::kSharingGranule) PoolTiming timing_;  ///< the resolved timing (timing())
-  const Clock::duration spin_cap_;                  ///< timing_.spin_cap_s
-  const Clock::duration rest_after_;                ///< timing_.rest_after_s
-  const Clock::duration rest_min_;                  ///< timing_.rest_min_s
-  WorkerSetup setup_{};                             ///< the workers' class and stack (start())
+  CounterInfo counter_{};                           ///< the duration counter; source none: the fallback
+  bool spin_clock_ = false;           ///< the fallback: spins in a block, steady_clock between blocks
+  double tick_s_ = 0.0;               ///< seconds per tick of the stamps and the WaitClocks
+  std::uint64_t spin_cap_ticks_ = 0;  ///< timing_.spin_cap_s in counter ticks
+  std::uint64_t spin_cap_spins_ = 0;  ///< timing_.spin_cap_s in spins (the fallback)
+  std::uint64_t rest_after_ = 0;      ///< timing_.rest_after_s in worker_now ticks
+  std::uint64_t rest_min_ = 0;        ///< timing_.rest_min_s in worker_now ticks
+  WorkerSetup setup_{};               ///< the workers' class and stack (start())
+  bool realtime_class_ = false;       ///< setup_'s class is real time
+  TimeConstraint pending_tc_{};       ///< macOS: the pending time constraint each worker declares
 
   // The words, each alone on its granule (one writer each where it can be).
   alignas(rt::kSharingGranule) std::atomic<std::uint32_t> block_word_{0};    ///< the overview's block word
@@ -1308,6 +1766,12 @@ class BlockPool final : public rt::Executor {
   alignas(rt::kSharingGranule) std::atomic<bool> stop_{false};               ///< stop(): every worker leaves
   alignas(rt::kSharingGranule) std::atomic<int> reported_{0};                ///< workers started (start())
   alignas(rt::kSharingGranule) std::atomic<PoolObserver*> observer_{nullptr};  ///< set_observer's
+  /// The workers a block may admit (bit w: worker w): written off the audio thread by start(),
+  /// apply_caller_class and stop(), read by begin_block.
+  alignas(rt::kSharingGranule) std::atomic<std::uint64_t> ready_mask_{0};
+  std::atomic<bool> pending_{false};    ///< real-time workers wait for the caller's class
+  std::atomic<bool> unmatched_{false};  ///< the real-time class could not be matched at all
+  alignas(rt::kSharingGranule) std::atomic<ProcessBudget*> budget_{nullptr};  ///< set_budget's
 
   std::array<BlockFacts, 2> facts_{};                  ///< block seq's facts in facts_[block_word::slot(seq)]
   rt::JobSlots slots_;                                 ///< the jobs' descriptors (rt/executor.hpp)
@@ -1317,14 +1781,34 @@ class BlockPool final : public rt::Executor {
 };
 
 // ===========================================================================================================
-// OfflinePool: the non-real-time pool
+// The real-time pool and the non-real-time pool
 // ===========================================================================================================
+
+namespace block_pool_detail {
+/// RealtimePool's check (a struct, so that a static_assert can name what is wrong).
+template <rt::WaitPolicy Wait, PoolHolds Holds>
+struct RealtimeCheck {
+  static_assert(
+      Wait::kRealtime,
+      "a real-time pool runs a real-time wait policy (TimedSpin): ParkWait parks, which the real-time "
+      "path never does (ADR-0003 5.2's protocol note, question 2(a))");
+  using type = BlockPool<Wait, Holds>;  ///< the pool, once the policy is real time
+};
+}  // namespace block_pool_detail
+
+/// The plugin's real-time pool (the overview; ADR-0003 5.6): a BlockPool whose policy must be real time.
+/// The production instance is RealtimePool<TimedSpin>, with real-time workers (or interactive ones in
+/// the test mode realtime-normal). Instantiating it with a policy that parks fails to compile (the
+/// mutant W7, tests/cpp/CMakeLists.txt's negative compile check).
+template <rt::WaitPolicy Wait, PoolHolds Holds = NoHolds>
+using RealtimePool = typename block_pool_detail::RealtimeCheck<Wait, Holds>::type;
 
 /// The pool of the plugin's offline bounces, pmrender and pmcore (ADR-0003 5.7; the P6 plan's steps
 /// P6.5 and P6.6): interactive workers (start() refuses the real-time class), ParkWait inside jobs with
 /// UnitCount's per-participant units, a 2 ms spin between a block's jobs before an early park, and
 /// run()'s rejoin wake once per block id. It runs at any participant count, above the cores too.
 using OfflinePool = BlockPool<ParkWait<UnitCount>>;
-static_assert(OfflinePool::kParking && !BlockPool<rt::SpinWait>::kParking);
+static_assert(OfflinePool::kParking && !BlockPool<rt::SpinWait>::kParking &&
+              !RealtimePool<TimedSpin>::kParking);
 
 }  // namespace pm::pools
