@@ -91,12 +91,12 @@ recommended but 11's sessions, which run with Spotlight left on), and its ADR-00
 5.2's P6 note, with DESIGN.md L547, L570 (T5) and L731 and CLAUDE.md's "Audio path" line as
 approved. P6.0 sets macOS 11.0 as every target's deployment target, merged as 5a48ae3 (PR #16;
 its entry below), and a second note (5.6 and risk 17 on that target, 7.5's conditions for P3's own
-session) merged as 663ea87 (PR #17). P3.5's range kernels (their entry below) come as their own PR,
-merged once CI is green, after three adversarial rounds: the first found three defects in the code and three in
+session) merged as 663ea87 (PR #17). P3.5's range kernels (their entry below) merged as 86f4814
+(PR #18), after three adversarial rounds: the first found three defects in the code and three in
 the write-up, the second one in the code (the tests) and two in the write-up, the third two in the
 code (the tests) and two in the write-up (one a nit), all fixed on the branch. P3.3, the cluster's
-job path on rows with the assemblies through jobs and T21's Leg A, is built on `m3/p3-3` (its entry
-below); its adversarial round 1 found no defect in the job
+job path on rows with the assemblies through jobs and T21's Leg A (its entry below), comes as its
+own PR from `m3/p3-3`, merged once CI is green; its adversarial round 1 found no defect in the job
 path and two in the checks (Leg B blind to the assemblies' outputs in double, and its exit status
 spoiled by timing-dependent tests), fixed with its write-up defects in one batch. Round 2 found
 none in the job path either, and four in the checks (two job paths no test took, the assemblies'
@@ -1501,7 +1501,7 @@ shared with the other workflows, load1 3.6-9.2):
   judged, as in P3.2.
 - Renders: none (P3.3 adds no sound).
 
-### P3.5's range kernels: the fused kernels' range form, below the cluster (question 4(e); P3's plan, P3.5) — on `m3/p3-5-kernels`
+### P3.5's range kernels: the fused kernels' range form, below the cluster (question 4(e); P3's plan, P3.5) — merged as 86f4814 (PR #18)
 
 Branch `m3/p3-5-kernels` from `main` at f53a70a, built by two builders in turn (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.5, "Builds: the fused kernels' range form"; question 4(e),
@@ -9328,6 +9328,11 @@ below.
       P3.4. Its first adversarial round found three code defects (an empty first range run as a
       second first unit, untested -0 on three sum paths, a guard gap) and three in the write-up,
       fixed in one batch (694854f, 737c72c, 056973d, 724be70).
+      Its second round found one code defect (in the tests) and two in the write-up, its third two
+      in the code (the tests) and two in the write-up (one a nit), each fixed in one batch. Merged
+      into `main` as 86f4814 (PR #18) once CI passed (16 checks; the sanitizers job after one
+      re-run: its first runner, slow on every test, hit the job's 90-minute limit with no test
+      failing).
     - **Branches and merges (decided 2026-12-19).** You had `milestone/m3` merged into `main` (PR
       #8), then: "i don't like long living feature branches". So each sub-step is a short-lived
       branch from `main` with its own PR, merged with a merge commit once CI is green; the points
