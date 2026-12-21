@@ -584,6 +584,9 @@ independent of the thread count, but it re-associates the row's sum, so it is Le
 $5.4\cdot10^{-15}$ for the state on the wired scene; `math/` mode B). The audited sums and the
 energy are folded on one thread from per-string records (7.1).
 
+4.3's schedule note of 2026-12-21, items (c) and (d), brings this table to the code's orders (T3's
+energy sums the banks first) and adds the reductions it leaves out and the audited fold order.
+
 ### 2.3 What the thread count changes
 
 Timing, and which core computes which row. Nothing else: not the plan, not the partition,
@@ -1331,6 +1334,86 @@ modes, never set by the participant count), followed by a fold in a fixed order;
 flows need no board event, so $E_2$ disappears. ADR-0004 gives the forms and their
 placement in full.
 
+**Amended 2026-12-21: P3's schedule note.** P3's plan (`artifacts/m3/p3/P3-plan.md`, gitignored;
+PROGRESS.md open question 29) asked you, in its question 4, to correct this section's schedule texts
+and the ones that follow from them (4.6, 4.8, 9.2, 2.2, 7.1, 15.4) where the code P3 builds fixes
+other orders. Your answer of 2026-12-18 ("i agree with the recommendations, but for q4 i say just
+start building out the kernels code for the common 1-4 port strings") approved it as recommended
+except (e), where you chose the alternative; on 2026-12-19 ("yes i approve the follow ups") you
+approved the plan's follow-up B, so the note also carries (b)'s corrected count and (e)'s phase graph.
+The note lands with P3.4, whose code fixes these orders. The texts it names stay as written; where
+they differ from the note, the note supersedes them, and 2.2, 4.6, 4.8, 7.1, 9.2 and 15.4 point here.
+Names are settled in code review; R1, R1b, R3, B4a, B4b, R5, G0 and G6 name the phases of P3's plan
+(`cluster_job.hpp` has them as built).
+
+- **(a) A6's begin and commit run as group units, not "by their row owners" (4.6).** A sub-stepped
+  group's begin (its look, extrapolation, bound, predicate, and its run or idle relation) and its
+  commit span the rows of both polarizations, and its contact compressions mix them, so no row owner
+  can compute them without segment ownership. Each group is a unit of a begin phase (G0, after the
+  sample's host updates and inputs, before R1) and of a commit phase (G6, after the tail), whose
+  per-group audit records the solver participant folds in group order (with `fmin` and `booked`).
+  Its runs are units of each pass: the decisions stay serial on the solver participant (they write
+  the cluster's law-evaluation count), every group is a unit of every pass (an unmarked one completes
+  at once), and the re-solve stays serial. 9.2's "its passes join the parallel step in P4" means they
+  are *placed* in P4 (per key, the board overlapped, G6 merged into R5); P3 builds them, as 9.1 has
+  it.
+- **(b) Joins per sample.** S1 has three joins only without groups and without L0. On the A5
+  piano it has 5 without L0 (R1, R3, R5, G0, G6) and 8 with the board split: L0's port-range phase
+  of the free pass (R1b), and in the apply its mode-range and port-range phases (B4a, B4b); R1's own
+  count closes the board's mode-range units (C_B1a), which share R1's table. G6 merged into R5 in P4
+  makes 7. Each pass with a run adds one. (The approved text said 5-7; round 2 of P3's plan found 8,
+  since C_B1a closes a full phase.) An audited sample runs the board's apply whole (its dissipation
+  is one chain in mode order) and opens neither B4a nor B4b.
+- **(c) 2.2's table, brought to the code's orders.** T3's energy (`Cluster::energy`) sums the banks
+  first, then the strings, the held groups, the junctions and the contacts, not "the strings, then the
+  banks". Reductions 2.2 leaves out, each kept as one chain in this order:
+  - the groups: their energies in group order; their commit audits in group order, the least contact
+    work by `fmin` with `booked` (after the host's contacts);
+  - the tick's discarded energy: the banks in bank order, then the strings' banks in string order;
+  - $Z_H$ per row: the row's strings in string order (at prepare and at host updates);
+  - the solver efforts' scatter onto the effort rows: the solver ports in port order, several onto
+    one slot summed in that order;
+  - a bank's effort term on the generic path: the ports with a nonzero effort, in port order, in
+    blocks of up to four; its one-port elements' scatter onto the port flows in element order, after
+    the modes' sums; its audited dissipation in mode order, then the elements' in element order;
+  - the output path: `radiate`'s two chains per mic in mode order, its carry in sample order; the
+    volume velocity in mode order; the FDN's drive and tail in sample order;
+  - the catch: the caught energy in key order.
+- **(d) The audited fold order, written down** (7.1; 15.4; the research note's A4), as
+  `Cluster::step<true>` builds `ClusterAudit`, each step a chain in the order named:
+  1. the parametric work of the sample's host update (at a tick);
+  2. the strings' bank audits (dissipation, external and gross work), the host-rate strings in string
+     order;
+  3. the banks' audits in bank order (and their elements' dissipation, the high band's part);
+  4. per string, in string order: an engaged dashpot's dissipation (also into the damper part), the
+     gross-work term, the constraint-mode external work;
+  5. the junctions in junction order; then the contacts in contact order (the laws' dissipation, the
+     actual work, its least by `fmin`), added to the dissipation after the junctions';
+  6. the groups in group order (each group's record: dissipation, the damper part, external work, the
+     contacts' parts, the least contact work with `booked`, the gross work);
+  7. the tick's discarded energy: banks, then strings.
+
+  Places reserved for the terms to come: a bank's parametric work every sample, at step 1 beside the
+  tick's; radiated energy per bank, at step 3 beside the bank's audit; external work from delayed inputs
+  (M7's couplings), after step 5; a dissipation part per law kind, inside steps 5 and 6.
+- **(e) A string's mode ranges in P3 (15.4, 7.4): the alternative.** Every string that is not
+  sub-stepped can be split at Level 0: generic-path strings (five or more bank ports) through P3.4's
+  range entry points, one- to four-port strings through the fused kernels' own range form, which P3.5
+  builds with its kernels, tests and benchmarks. A row that holds a split string takes the strings
+  form, a unit per string and two fold units that chain the row's reductions in string order with the
+  same `fmadd`s. Its phase graph: before X2, R1 (the string units' free passes and mode ranges), R1b
+  (their port ranges) and R1c (the free fold units: $R_{0,H}$ in string order, the hybrid terms); after
+  X3, R3 (the apply fold units: the dashpot efforts and the reactions chained onto the board's row
+  effort from the scattered $e_S$), R4s (the mode ranges' applies) and R5 (the port ranges, then the
+  boundary advance), whose count precedes X6. A split string has two counts per pass, the last before
+  X6.
+- **(f) S1 as P3 builds it: two departures from this section's text, both the same bits as
+  `step()` under S1.** The external rows are cleared at the end of the sample, as `step()` clears
+  them, not by the free pass that reads them (4.8 and 2.4 item 5): under S1 no free pass runs early,
+  so the two give the same bits, and S2 needs the move (P4). Every contact's tail runs serially on the
+  solver participant, not the idle ones as per-contact items of the next fork (S1's step 1): telling
+  idle from live needs P2's live set, and P4 makes the idle tails units.
+
 ### 4.4 The serial path, made smaller exactly
 
 This comes first (Q2): it is exact, it helps at every thread count including one, and every
@@ -1464,7 +1547,9 @@ after P3 would mean a hard merge of 5178 inserted lines in 28 files (`git diff -
 fixes).
 
 - **Idle** (the can-close predicate holds): a sub-stepped key's strings are ordinary strings
-  with the collapsed $A_n^K$ map, computed by their row owners. Level 0.
+  with the collapsed $A_n^K$ map, computed by their row owners. Level 0. (4.3's schedule note of
+  2026-12-21, item (a): a group's begin and commit run as group units, its runs as units of each
+  pass.)
 - **In contact:** each pass runs the runs (every live or possibly closing key's $K$
   sub-steps, at the extrapolated or the solved flow) as items, one per key, on the
   participants; a completion count; then the serial host re-solve on the solver participant
@@ -1513,9 +1598,10 @@ fixes).
   two operations as in today's `step()`.
 - **External efforts** are consumed once: each external row is cleared by the free pass that
   reads it (the bank or string keeps its own copy for the sample's apply and audit), not at
-  the end of the step (2.4 item 5). A job carries a per-sample external-input buffer
-  (rows × samples) for efforts that arrive within a block, such as M5's sidechain drive, so
-  that jobs need not shrink to one sample to carry them.
+  the end of the step (2.4 item 5); under S1 as P3 builds it they are cleared at the end of the
+  sample, the same bits (4.3's schedule note of 2026-12-21, item (f)). A job carries a per-sample
+  external-input buffer (rows × samples) for efforts that arrive within a block, such as M5's
+  sidechain drive, so that jobs need not shrink to one sample to carry them.
 - **Host updates.** The rank-one updates of the 32-row block at a tick stay serial: a pedal
   release costs 23.9 µs at one tick, and during a damper ramp (30-100 ms) every tick commits
   updates, about 0.75 µs per sample, all on the critical path (3.5's pedal-release row).
@@ -2428,7 +2514,8 @@ harness's own pool and work interval).
   strings' records (the bank audit, the dashpot dissipation, the gross-work term, the
   constraint-mode external work); the solver participant folds them in the order of 2.2's
   audited row (the strings' bank audits, the banks', the per-string boundary terms, the
-  junctions, the contacts).
+  junctions, the contacts). 4.3's schedule note of 2026-12-21, item (d), writes the whole order
+  down, the groups' records and the tick's discards included, with places for the terms to come.
 - **T3's energy** before and after each sample is a cross-string sum too: in audited builds
   each owner writes its strings' energies at the sample boundary (S2 step 1) and the solver
   folds them in plan order after the barrier, inside the job, per sample.
@@ -2688,7 +2775,8 @@ until the scene fits. Nothing in the model is simplified to fit.
   and writes the catch as a per-sample hook; restrikes of caught hammers join T21; the chord
   benchmark runs on the parallel step and decides Q10.
 - **A6:** integrated, with physical dampers on its sub-stepped keys (4.6), and merged before
-  P1 (9.1); its passes join the parallel step in P4 (4.6).
+  P1 (9.1); its passes join the parallel step in P4 (4.6): P3 builds its group units and P4
+  places them (4.3's schedule note of 2026-12-21, item (a)).
 - **A7:** every engine test also runs at several thread counts; pmrender gets `--threads`.
 - **A8:** T19 reports the deadline and CPU numbers of section 8, the scaling curves and the
   worst blocks, at 44.1, 48 and 96 kHz, with the full board; a scenario that does not fit yet
@@ -4151,7 +4239,8 @@ How to read the requirements:
 - 4.8: at large $H$ the tick's host updates split by rows (Level 0), longer than their tick
   only offline. (With Q12 accepted, this ADR makes this change and the notation's itself;
   ADR-0004 1.5's route for an "amend later" answer no longer applies; 1.4, last row.)
-- 2.2 and 7.1: the audited fold order written with the places of the terms to come.
+- 2.2 and 7.1: the audited fold order written with the places of the terms to come (4.3's
+  schedule note of 2026-12-21, item (d); its item (e) puts a string's mode ranges in P3).
 - 7.4: "Items and phases", which M3 runs whatever the answer over M3's kinds, also runs
   strings and a string's mode ranges as units, and jobs of more than one kind, from the start;
   T21 and the mutants cover them too.
