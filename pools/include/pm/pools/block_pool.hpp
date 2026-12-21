@@ -133,6 +133,13 @@
 // real time. A real-time pool's run() has no wake: its workers that pass the spin cap sit the rest of
 // the block out.
 //
+// Why run() counts only the early parks begun in the open block. A worker that parked early near a
+// block's end sleeps on into the next block: the next begin_block wakes it, but it may not have run yet
+// when that block's first run() looks. Were it counted, that run() would spend the block's one rejoin
+// wake on it, and the workers that park early later in the block would sleep through the rest of it. So
+// each worker tags its early park with its block's seq (early_seq), and run() wakes only for a worker
+// whose tag is the open block's.
+//
 // quiesce()'s handshake. Before it enters a job a worker announces it (inside = g, seq_cst) and then
 // reads the retired floor (seq_cst); quiesce() raises the floor to the last generation published
 // (seq_cst) and then waits until no worker is inside. In the total order of those seq_cst operations,
@@ -684,8 +691,8 @@ class BlockPool final : public rt::Executor {
   /// on the caller as participant 0, its wait_ctx participant 0's record. Refused, in this order, as
   /// rt::Executor::run documents: no block open (not_ready); a cap outside 1 .. max_participants(), or
   /// no fn (invalid_argument); a call from inside a job, R12 (not_ready); the generations spent
-  /// (not_ready). A parking pool's run() may first wake its workers that parked early, once per block
-  /// (the overview: the rejoin bit); a real-time pool's never wakes.
+  /// (not_ready). A parking pool's run() may first wake its workers that parked early in this block,
+  /// once per block (the overview: the rejoin bit); a real-time pool's never wakes.
   [[nodiscard]] Status run(const rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
     const Status s = gate_.admit(job, participants, max_);
     if (s != Status::ok) return s;
@@ -696,11 +703,11 @@ class BlockPool final : public rt::Executor {
     last_published_ = g;
     if constexpr (kParking) {
       // The second wake, once per block, only for a job others may join, and only if a worker parked
-      // early (a relaxed read: one that parks just after it waits for the next run(), absent from this
-      // job, which the job code absorbs). Then the pairing of begin_block: the word (here its rejoin
+      // early in this block (relaxed reads: one that parks just after it waits for the next run(), absent
+      // from this job, which the job code absorbs; one still asleep in an early park from the block
+      // before does not count: the overview). Then the pairing of begin_block: the word (here its rejoin
       // bit), a seq_cst fence, the sleepers, and a wake only if one sleeps.
-      if (word_open_ && !rejoin_sent_ && participants > 1 && !forked_since(born_) &&
-          early_parked_.load(std::memory_order_relaxed) != 0) {
+      if (word_open_ && !rejoin_sent_ && participants > 1 && !forked_since(born_) && early_in_block()) {
         rejoin_sent_ = true;
         block_word_.store(block_word::open(open_.seq) | block_word::kRejoin, std::memory_order_release);
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -823,7 +830,7 @@ class BlockPool final : public rt::Executor {
   };
 
   /// One worker's own state, on a granule of its own: written by the worker (relaxed, but for inside),
-  /// read by the owner's reports and by quiesce().
+  /// read by the owner's reports, by quiesce() and (early_seq) by a parking pool's run().
   struct alignas(rt::kSharingGranule) WorkerState {
     /// The job it is entering or is in (0: none): quiesce()'s handshake, seq_cst on the way in.
     std::atomic<std::uint64_t> inside{0};
@@ -840,6 +847,9 @@ class BlockPool final : public rt::Executor {
     std::atomic<std::uint64_t> retired{0};                 ///< WorkerCounts::retired
     BlockPool* pool = nullptr;                             ///< the thread's argument: its pool
     int index = 0;                                         ///< and its participant index (1 ..)
+    /// The seq of the block whose early park it is in now (0: none): run()'s rejoin counts only the open
+    /// block's (early_in_block).
+    std::atomic<std::uint32_t> early_seq{0};
   };
 
   /// The open block, as the caller knows it (begin_block to end_block).
@@ -888,6 +898,20 @@ class BlockPool final : public rt::Executor {
     return kParking && c.joined && word != c.handled;
   }
 
+  /// A worker is in an early park it began in the open block (parking pools: run()'s rejoin). An early
+  /// park begun in an earlier block does not count: that worker sleeps on until the next begin_block's
+  /// wake reaches it, and counting it would spend the block's one rejoin wake on it (the overview). On the
+  /// caller; relaxed reads, at most one per worker, only while the block's rejoin is still to be made.
+  [[nodiscard]] bool early_in_block() const noexcept PM_NONBLOCKING {
+    if (early_parked_.load(std::memory_order_relaxed) == 0) return false;  // no early park at all
+    const int running = workers_.load(std::memory_order_relaxed);
+    for (int w = 1; w <= running; ++w) {
+      if (state_[static_cast<std::size_t>(w)].early_seq.load(std::memory_order_relaxed) == open_.seq)
+        return true;
+    }
+    return false;
+  }
+
   /// Worker w's state before its thread starts: its argument, its counts zeroed (no thread runs yet).
   void reset(WorkerState& s, int w) noexcept {
     s.pool = this;
@@ -895,6 +919,7 @@ class BlockPool final : public rt::Executor {
     s.inside.store(0, std::memory_order_relaxed);
     s.phase.store(WorkerPhase::starting, std::memory_order_relaxed);
     s.class_ok.store(false, std::memory_order_relaxed);
+    s.early_seq.store(0, std::memory_order_relaxed);
     s.joins.store(0, std::memory_order_relaxed);
     s.rejoins.store(0, std::memory_order_relaxed);
     s.declines.store(0, std::memory_order_relaxed);
@@ -1051,12 +1076,16 @@ class BlockPool final : public rt::Executor {
   /// count itself as a sleeper, fence (seq_cst), reload the word, and wait only on the value it loaded,
   /// only if that holds nothing new. A wait that returns on a word that holds nothing new (a block
   /// closed meanwhile, without a wake) waits again, as the same park. `early`: an early park, counted
-  /// in early_parked_ while it lasts, so that a parking pool's run() knows to wake it.
+  /// in early_parked_ while it lasts and tagged with its block's seq (early_seq), so that a parking
+  /// pool's run() knows to wake it, in that block only.
   Episode park_until_news(int w, Cursor& c, bool early) noexcept {
     WorkerState& me = state_[static_cast<std::size_t>(w)];
     Episode e;
     Clock::time_point first{};
-    if (early) early_parked_.fetch_add(1, std::memory_order_relaxed);
+    if (early) {
+      me.early_seq.store(block_word::seq(c.handled), std::memory_order_relaxed);
+      early_parked_.fetch_add(1, std::memory_order_relaxed);
+    }
     for (;;) {
       holds_.before_count(w);
       sleepers_.fetch_add(1, std::memory_order_relaxed);  // counts itself,
@@ -1084,7 +1113,10 @@ class BlockPool final : public rt::Executor {
       block_word_.wait(word, std::memory_order_relaxed);  // and waits only on the value it loaded
       sleepers_.fetch_sub(1, std::memory_order_relaxed);
     }
-    if (early) early_parked_.fetch_sub(1, std::memory_order_relaxed);
+    if (early) {
+      early_parked_.fetch_sub(1, std::memory_order_relaxed);
+      me.early_seq.store(0, std::memory_order_relaxed);
+    }
     if (e.parked) e.length = Clock::now() - first;
     me.phase.store(WorkerPhase::between, std::memory_order_relaxed);
     return e;
