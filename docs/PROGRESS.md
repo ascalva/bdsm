@@ -8361,6 +8361,10 @@ below.
       normal overnight idle, not quiet. Build trees may sit in a folder whose name ends in
       `.noindex`, which Spotlight does not index (a local measure; no Spotlight setting changed; its
       effect measured in the session). ADR-0003 7.5 records the change.
+    - **A follow-up note (approved 2026-12-20).** After P6.0 merged, you approved a second
+      ADR-0003 note ("yes"): 5.6 and risk 17 point to P6.0's target (11.0, 5a48ae3), and 7.5 gives
+      P3's own session after P3.6 question 11's conditions (Spotlight left on, no load-below-2
+      gate, each number with its load and spread).
 
 ---
 
