@@ -15,9 +15,13 @@
 //   order, with the call's sample index and Audit, and each output's cast equal to the twin's float.
 // - Through jobs (Level 0: bit for bit, signed zeros included). Twins in lockstep again: one processed
 //   serially, one bound to an executor (its process() calls run as the cluster's jobs, the per-sample
-//   work in the job's hooks), both with observers; calls of random length (several jobs when they
-//   cross a tick), audited at random, a random participant cap per call; compared after every call as
-//   above, the observed doubles of the two included. Executors: the serial executor with SerialSync
+//   work in the job's hooks, which each call hands its buffers and observer), both observed; calls of
+//   random length (several jobs when they cross a tick), audited at random, a random participant cap
+//   per call; each call writing somewhere new (from its first sample on, in buffers as long as the
+//   run, its telemetry struct not the last call's), handed one of two observers or none in turn, now
+//   and then no output buffer or no telemetry, so that hooks that kept a former call's would write or
+//   report where this call does not; compared after every call as above (every sample written so
+//   far), the observed doubles of the two included. Executors: the serial executor with SerialSync
 //   and with SpinWait, one of 8 whose workers never come (participant 0 claims every unit), and, in
 //   the tsan label, the test pool's threads at P = 2 .. 8 with every seeded control. And the binding's
 //   API: its refusals, unbinding, init(), an init() that fails (no binding left), a call outside a
@@ -259,8 +263,10 @@ struct ChordPart {
     chord = std::make_unique<pm::KeyChord<T>>();
     REQUIRE(chord->init(*arena, cs) == pm::Status::ok);
     parts.chords = {chord.get()};
-    out.assign(static_cast<std::size_t>(max_block), 0.0f);
+    size(max_block);
   }
+  /// The output buffer, m samples long, zeroed.
+  void size(int m) { out.assign(static_cast<std::size_t>(m), 0.0f); }
   void events(std::int64_t k) {
     if (k == 0)
       for (int key = 0; key < 3; ++key) REQUIRE(chord->strike_velocity(key, 90.0 + 10.0 * key));
@@ -268,9 +274,11 @@ struct ChordPart {
     if (k == 1530) REQUIRE(chord->strike_velocity(2, 120.0));
   }
   [[nodiscard]] bool event_at(std::int64_t k) const { return k == 0 || k == 1500 || k == 1530; }
+  /// One process() call of n samples, observed by obs (nullable), writing its output from sample `at`
+  /// of the buffer (with `buffers`; into none without). The chord has no telemetry to hand on.
   template <bool Audit, class Obs>
-  void run(int n, bool buffers, Obs* obs) {
-    chord->template process<Audit>(buffers ? out.data() : nullptr, n, obs);
+  void run(int n, bool buffers, Obs* obs, int at = 0, bool /*telemetry*/ = true) {
+    chord->template process<Audit>(buffers ? out.data() + at : nullptr, n, obs);
   }
   [[nodiscard]] bool same_outputs(const ChordPart& o, int n) const {
     return same_floats(out, o.out, static_cast<std::size_t>(n));
@@ -299,9 +307,12 @@ struct StringKeyPart {
   std::unique_ptr<pm::HeapArena> arena;
   std::unique_ptr<pm::StringKey<T>> key;
   pm::t21::Parts<T> parts;
-  std::vector<float> out, tf;
+  std::vector<float> out, tf;  ///< the output and the float telemetry (kFloats buffers of out's length)
   std::vector<double> energy, balance;
-  pm::KeyTelemetry tel;
+  /// The telemetry the calls are handed, the two in turn, each pointing at its call's samples: a
+  /// call's struct is not the last call's.
+  pm::KeyTelemetry tel[2];
+  int calls = 0;  ///< run() calls so far
   void build(int max_block) {
     pm::StringKeySpec spec = pm::default_piano_key(note, 48000.0);
     spec.max_participants = bound;
@@ -311,14 +322,15 @@ struct StringKeyPart {
     key = std::make_unique<pm::StringKey<T>>();
     REQUIRE(key->init(*arena, spec) == pm::Status::ok);
     parts.string_keys = {key.get()};
-    const auto m = static_cast<std::size_t>(max_block);
-    out.assign(m, 0.0f);
-    tf.assign(kFloats * m, 0.0f);
-    energy.assign(m, 0.0);
-    balance.assign(m, 0.0);
-    float* f = tf.data();
-    tel = pm::KeyTelemetry{f,         f + m,     f + 2 * m,     f + 3 * m,     f + 4 * m,
-                           f + 5 * m, f + 6 * m, energy.data(), balance.data()};
+    size(max_block);
+  }
+  /// The output and telemetry buffers, m samples each, zeroed.
+  void size(int m) {
+    const auto c = static_cast<std::size_t>(m);
+    out.assign(c, 0.0f);
+    tf.assign(kFloats * c, 0.0f);
+    energy.assign(c, 0.0);
+    balance.assign(c, 0.0);
   }
   void events(std::int64_t k) {
     const bool d = damper;
@@ -338,10 +350,17 @@ struct StringKeyPart {
     return damper &&
            ((k >= 960 && k <= 1280 && (k - 960) % pm::kControlPeriod == 0) || k == 1600 || k == 2400);
   }
+  /// One process() call of n samples, observed by obs (nullable), writing from sample `at` of the
+  /// buffers: with `buffers`, the output and (with `telemetry`) every telemetry output; without, none.
   template <bool Audit, class Obs>
-  void run(int n, bool buffers, Obs* obs) {
+  void run(int n, bool buffers, Obs* obs, int at = 0, bool telemetry = true) {
+    const std::size_t m = out.size();
+    float* f = tf.data() + at;
+    pm::KeyTelemetry& t = tel[calls++ % 2];
+    t = pm::KeyTelemetry{f,         f + m,     f + 2 * m,          f + 3 * m,          f + 4 * m,
+                         f + 5 * m, f + 6 * m, energy.data() + at, balance.data() + at};
     if (buffers)
-      key->template process<Audit>(out.data(), n, &tel, obs);
+      key->template process<Audit>(out.data() + at, n, telemetry ? &t : nullptr, obs);
     else
       key->template process<Audit>(nullptr, n, nullptr, obs);
   }
@@ -368,7 +387,8 @@ struct StringKeyPart {
 /// With `proxy`, the volume-velocity output instead of the mics, and the radiation recorded on every
 /// other call only, so that the radiation's carry is primed after calls that skipped it (begin_call).
 /// Its run() without buffers writes no output but the same telemetry: what a call computes follows
-/// its telemetry (the radiation, the volume velocity), and the parts must compute alike.
+/// its telemetry (the radiation, the volume velocity), and the parts must compute alike. Without
+/// telemetry it records none (the job lockstep's calls, both twins alike).
 template <class T>
 struct BridgeKeyPart {
   static constexpr int kWidth = pm::BridgeKey<T>::kObserved;
@@ -384,8 +404,13 @@ struct BridgeKeyPart {
   int channels = 0;
   int calls = 0;
   pm::t21::Parts<T> parts;
-  std::vector<float> out0, out1, tf, frames;
-  std::vector<double> td;
+  std::vector<float> out0, out1, tf, frames;  ///< the channels, the float telemetry, the drive frames
+  std::vector<double> td;                     ///< the double telemetry
+  /// The telemetry the calls are handed, the two in turn, each pointing at its call's samples: a
+  /// call's struct is not the last call's.
+  pm::BridgeKeyTelemetry tel[2];
+  /// The key built, its drive buffer for calls of up to max_block samples, its buffers max_block
+  /// samples long.
   void build(int max_block) {
     pm::BridgeKeySpec spec = pm::default_bridge_key(60, 48000.0);
     spec.key.max_participants = bound;
@@ -399,45 +424,54 @@ struct BridgeKeyPart {
     REQUIRE(channels <= kMaxDrive);
     REQUIRE(drive.init(*arena, channels, max_block) == pm::Status::ok);
     parts.bridge_keys = {key.get()};
-    const auto m = static_cast<std::size_t>(max_block);
-    out0.assign(m, 0.0f);
-    out1.assign(m, 0.0f);
-    tf.assign(kFloats * m, 0.0f);
-    td.assign(kDoubles * m, 0.0);
-    frames.assign(static_cast<std::size_t>(channels) * m, 0.0f);
+    size(max_block);
+  }
+  /// The output, telemetry and frame buffers, m samples each, zeroed.
+  void size(int m) {
+    const auto c = static_cast<std::size_t>(m);
+    out0.assign(c, 0.0f);
+    out1.assign(c, 0.0f);
+    tf.assign(kFloats * c, 0.0f);
+    td.assign(kDoubles * c, 0.0);
+    frames.assign(static_cast<std::size_t>(channels) * c, 0.0f);
   }
   void events(std::int64_t k) {
     if (k == 0) REQUIRE(key->strike_velocity(100.0));
     if (k == 1200) REQUIRE(key->strike_velocity(60.0));
   }
   [[nodiscard]] bool event_at(std::int64_t k) const { return k == 0 || k == 1200; }
+  /// One process() call of n samples, observed by obs (nullable), writing from sample `at` of the
+  /// buffers: the channels with `buffers` (none without), and with `telemetry` every telemetry output
+  /// and the drive (copied into frames), else no telemetry.
   template <bool Audit, class Obs>
-  void run(int n, bool buffers, Obs* obs) {
+  void run(int n, bool buffers, Obs* obs, int at = 0, bool telemetry = true) {
     const std::size_t m = out0.size();
-    float* f = tf.data();
-    double* d = td.data();
-    pm::BridgeKeyTelemetry tel;
-    tel.vertical = f;
-    tel.horizontal = f + m;
-    tel.volume = f + 2 * m;
-    tel.force = f + 3 * m;
-    tel.radiation[0] = f + 4 * m;
-    tel.radiation[1] = f + 5 * m;
-    tel.fdn[0] = f + 6 * m;
-    tel.fdn[1] = f + 7 * m;
-    tel.energy = d;
-    tel.balance_error = d + m;
-    tel.high_band = d + 2 * m;
-    tel.fdn_energy = d + 3 * m;
-    tel.drive = &drive;
-    if (proxy && calls % 2 == 1) tel.radiation[0] = tel.radiation[1] = nullptr;
+    float* f = tf.data() + at;
+    double* d = td.data() + at;
+    pm::BridgeKeyTelemetry& t = tel[calls % 2];
+    t = pm::BridgeKeyTelemetry{};
+    t.vertical = f;
+    t.horizontal = f + m;
+    t.volume = f + 2 * m;
+    t.force = f + 3 * m;
+    t.radiation[0] = f + 4 * m;
+    t.radiation[1] = f + 5 * m;
+    t.fdn[0] = f + 6 * m;
+    t.fdn[1] = f + 7 * m;
+    t.energy = d;
+    t.balance_error = d + m;
+    t.high_band = d + 2 * m;
+    t.fdn_energy = d + 3 * m;
+    t.drive = &drive;
+    if (proxy && calls % 2 == 1) t.radiation[0] = t.radiation[1] = nullptr;
     drive.rewind();
-    key->template process<Audit>(buffers ? out0.data() : nullptr, buffers ? out1.data() : nullptr, n, &tel,
-                                 obs);
-    REQUIRE(drive.frames_written() == n);
-    for (int i = 0; i < n; ++i)
-      for (int ch = 0; ch < channels; ++ch)
-        frames[static_cast<std::size_t>(i * channels + ch)] = drive.at(i, ch);
+    key->template process<Audit>(buffers ? out0.data() + at : nullptr, buffers ? out1.data() + at : nullptr,
+                                 n, telemetry ? &t : nullptr, obs);
+    REQUIRE(drive.frames_written() == (telemetry ? n : 0));
+    if (telemetry)
+      for (int i = 0; i < n; ++i)
+        for (int ch = 0; ch < channels; ++ch)
+          frames[static_cast<std::size_t>((at + i) * channels + ch)] = drive.at(i, ch);
     ++calls;
   }
   [[nodiscard]] bool same_outputs(const BridgeKeyPart& o, int n) const {
@@ -476,20 +510,29 @@ struct JobCovered {
 };
 
 /// The job lockstep (the file comment) of two parts built alike: a processed serially, b through jobs
-/// on ex (bound by the caller), both writing their outputs and telemetry and seen by observers. Calls
-/// of 1 .. max_block samples (cut at the parts' events), audited at random, b's participant cap drawn
-/// from 1 .. max_cap per call (set_job_participants), each b call inside an executor block of its own,
-/// for `samples` samples. After every call: the outputs and telemetry, every observed double, the
-/// records (T21's) and the balance errors on bit patterns; b's call ran through jobs (its last job
-/// status ok). `tick` feeds a watchdog.
+/// on ex (bound by the caller), both handed the same buffers' places and observers. Calls of 1 ..
+/// max_block samples (cut at the parts' events), audited at random, b's participant cap drawn from 1
+/// .. max_cap per call (set_job_participants), each b call inside an executor block of its own, for
+/// `samples` samples. Each call writes somewhere new, as a renderer hands its successive blocks: from
+/// its first sample k of the parts' buffers (sized to `samples` here, zeroed), its telemetry struct not
+/// the last call's; and each part has two observers, the call handing on the first, the second or
+/// none in turn; every fifth call has no output buffer (unless it has no observer either, so that
+/// every call's outputs show, written or observed) and every seventh no telemetry. So hooks that kept
+/// a former call's buffers, telemetry or observer would write where this call does not, or tell an
+/// observer it was not handed. After every call: the outputs and telemetry so far (every sample
+/// before k + n), each observer's samples (the one handed on: n, with the twin's doubles; the other:
+/// none), the records (T21's) and the balance errors, on bit patterns; b's call ran through jobs (its
+/// last job status ok). `tick` feeds a watchdog.
 template <class T, class Part, class Tick>
 JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std::int64_t samples,
                         int max_block, std::uint64_t seed, Tick&& tick) {
   const pm::t21::Recorder<T> ra(a.parts), rb(b.parts);
   REQUIRE(ra.same_layouts(rb));
   REQUIRE(b.assembly().executor_bound());
-  NotingObserver oa, ob;
-  oa.width = ob.width = Part::kWidth;
+  a.size(static_cast<int>(samples));
+  b.size(static_cast<int>(samples));
+  NotingObserver oa[2], ob[2];  // each twin's two observers
+  for (int i = 0; i < 2; ++i) oa[i].width = ob[i].width = Part::kWidth;
   std::mt19937_64 rng(seed);
   JobCovered cov;
   std::vector<char> was(static_cast<std::size_t>(a.keys()), 0);
@@ -512,25 +555,41 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
     const int cap = 1 + static_cast<int>(rng() % static_cast<unsigned>(max_cap));
     REQUIRE(b.assembly().set_job_participants(cap) == pm::Status::ok);
     const bool multi = n > pm::samples_to_tick(b.assembly().cluster().sample_time());
-    oa.start(audit, n);
-    ob.start(audit, n);
+    // What this call is handed (the comment above): where it writes, which observer, which buffers.
+    const int at = static_cast<int>(k);
+    const int pick = cov.calls % 3;                        // the observer handed on: 0, 1, or none (2)
+    const bool buffers = pick == 2 || cov.calls % 5 != 4;  // none on an observed fifth call
+    const bool telemetry = cov.calls % 7 != 6;
+    for (int i = 0; i < 2; ++i) {
+      oa[i].start(audit, n);
+      ob[i].start(audit, n);
+    }
+    NotingObserver* const pa = pick < 2 ? &oa[pick] : nullptr;
+    NotingObserver* const pb = pick < 2 ? &ob[pick] : nullptr;
     REQUIRE(ex.begin_block(++block, cap) == pm::Status::ok);
     if (audit) {
-      a.template run<true>(n, true, &oa);
-      b.template run<true>(n, true, &ob);
+      a.template run<true>(n, buffers, pa, at, telemetry);
+      b.template run<true>(n, buffers, pb, at, telemetry);
     } else {
-      a.template run<false>(n, true, &oa);
-      b.template run<false>(n, true, &ob);
+      a.template run<false>(n, buffers, pa, at, telemetry);
+      b.template run<false>(n, buffers, pb, at, telemetry);
     }
     ex.end_block();
-    INFO("call at " << k << ", " << n << " samples, audit " << audit << ", cap " << cap);
+    INFO("call at " << k << ", " << n << " samples, audit " << audit << ", cap " << cap << ", observer "
+                    << pick << ", buffers " << buffers << ", telemetry " << telemetry);
     REQUIRE(b.assembly().last_job_status() == pm::Status::ok);
-    REQUIRE(oa.fault == nullptr);
-    REQUIRE(ob.fault == nullptr);
-    REQUIRE(ob.ended == n);
-    REQUIRE(oa.used == ob.used);
-    REQUIRE(a.same_outputs(b, n));
-    REQUIRE(same_doubles(oa.buf, ob.buf, oa.used));
+    for (int i = 0; i < 2; ++i) {
+      INFO("observer " << i);
+      const int seen = i == pick ? n : 0;  // the one handed on sees the call's samples, the other none
+      REQUIRE(oa[i].fault == nullptr);
+      REQUIRE(ob[i].fault == nullptr);
+      REQUIRE(oa[i].ended == seen);
+      REQUIRE(ob[i].begun == seen);
+      REQUIRE(ob[i].ended == seen);
+      REQUIRE(oa[i].used == ob[i].used);
+      REQUIRE(same_doubles(oa[i].buf, ob[i].buf, oa[i].used));
+    }
+    REQUIRE(a.same_outputs(b, at + n));  // every sample so far: nothing written where it should not be
     const std::string diff = compare_records(ra, rb, k + n - 1, audit);
     INFO(diff);
     REQUIRE(diff.empty());
@@ -549,7 +608,8 @@ JobCovered job_lockstep(Part& a, Part& b, pm::rt::Executor& ex, int max_cap, std
 
 /// The job lockstep of one assembly kind through executor ex with wait policy Wait (b bound with it),
 /// caps up to max_cap; the parts set up by `make` before they are built, with a participant bound of 8.
-/// Checks the coverage every run must have: calls crossing ticks, audited calls, `throws` catches.
+/// Checks the coverage every run must have: calls crossing ticks, audited calls, `throws` catches,
+/// and more than six calls (so that each thing job_lockstep varies per call varies).
 template <class T, class Part, class Wait, class Make, class Tick>
 void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint64_t seed, int throws,
              Make&& make, Tick&& tick) {
@@ -561,6 +621,7 @@ void job_run(pm::rt::Executor& ex, int max_cap, std::int64_t samples, std::uint6
   b.build(97);
   REQUIRE(b.assembly().template bind_executor<Wait>(ex) == pm::Status::ok);
   const JobCovered cov = job_lockstep<T>(a, b, ex, max_cap, samples, 97, seed, tick);
+  CHECK(cov.calls > 6);
   CHECK(cov.audited > 5);
   CHECK(cov.multi_job_calls > 5);
   CHECK(cov.catches == throws);
@@ -642,10 +703,14 @@ TEMPLATE_TEST_CASE(
 // sees (through the hooks' SampleObserverRef against the serial loop's direct calls), after every call;
 // for a KeyChord with a host-rate and two sub-stepped keys, a StringKey at the host rate and one
 // sub-stepped and damped through T21's damped-key cycle, and a BridgeKey with its FDN and mics and with
-// the proxy. Calls of 1-97 samples cross ticks (two or more jobs), with a random cap per call. Through
-// the serial executor with SerialSync and with SpinWait (P = 1), and one of 8 whose workers never come
-// (caps 1-8: participant 0 runs every unit in each cap's preferred order). Method: job_lockstep(), float
-// and double. Exact bits, no tolerance.
+// the proxy. Calls of 1-97 samples cross ticks (two or more jobs), with a random cap per call, each
+// call writing where a renderer's next block would (from its first sample of buffers as long as the
+// run), handed the first observer, the second or none in turn, an observed fifth call without an
+// output buffer and every seventh without telemetry: the bits are the serial call's whatever a call
+// is handed, and nothing is written where a call did not ask. Through the serial executor with
+// SerialSync and with SpinWait (P = 1), and one of 8 whose workers never come (caps 1-8: participant 0
+// runs every unit in each cap's preferred order). Method: job_lockstep(), float and double. Exact
+// bits, no tolerance.
 TEMPLATE_TEST_CASE("the assemblies through jobs give the serial process()'s bits, serial executors",
                    "[assembly][job]", float, double) {
   using pm::rt::SerialSync;
@@ -934,7 +999,8 @@ struct BreakingHook {
 // radiation and both channels at every sample, the balance and the telemetry, from the board as it
 // stands; the outputs, telemetry, records and observed doubles the serial twin's, bit for bit, before
 // and after the failure. Method: two BridgeKeys (the mics, the FDN, every telemetry output) in
-// job_lockstep() (b through the serial executor with SerialSync, and with SpinWait on one of 8
+// job_lockstep() (its calls varying where they write, their observer and their buffers, as in the
+// serial executors' case; b through the serial executor with SerialSync, and with SpinWait on one of 8
 // workers that never come), the failing commit staged on string 0 of both at sample 700, after the
 // strike's catch (the hammer thrown again there: the second lockstep's events start at its own 0); the
 // failure checked (both unprepared, with the same clock) and 1,200 samples stepped on.

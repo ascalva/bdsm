@@ -7,7 +7,11 @@
 // cap of each job, the preferred owners (the row maps), the segmentation into blocks and jobs and
 // the order participants arrive in. The serial step itself stays as it was before P3 (the plan's
 // question 3), so the reference here is the step from before P3, and a change to job-only code on the
-// paths the library's scenes take shows here at every P, P = 1 through the serial executor included.
+// paths the library's scenes take shows here at every P, P = 1 through the serial executor included,
+// but for one thing no candidate varies: every process() call of an assembly scene is handed the same
+// call buffers and the same observer (the scene's begin_call(), the candidate's adapter), so bound
+// hooks that kept a former call's buffers or observer pass here; test_assembly_process.cpp's job
+// lockstep shows that, its calls each writing somewhere new with an observer of their own or none.
 // Six of the job's paths no scene takes, which smaller tests show: inputs staged on a sub-stepped
 // key's rows or its fast cluster (test_cluster_job.cpp's chord); a solver port on a host bank, and
 // one on a row that carries strings, whose strings' reactions chain onto the effort the solve
