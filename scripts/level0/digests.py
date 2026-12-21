@@ -18,7 +18,12 @@ digests of every test and every render scene, before and after it, in double and
         "will_fail": true, and a test labelled timing-dependent (its work, and so its digest,
         depends on thread timing; its Catch2 tag [timing-dependent] becomes the label in
         tests/cpp/CMakeLists.txt) with "timing_dependent": true; compare reads both. The count of
-        failed tests is ctest's: an expected failure counts as failed when it passes.
+        failed tests is ctest's: an expected failure counts as failed when it passes. A test ctest
+        runs alone (its RUN_SERIAL property: the threaded tests, whose workers want the cores to
+        themselves) runs alone here too, one at a time after the others' parallel batch, -j or
+        not: beside other tests its workers get fewer cores, and a check of what a test covers
+        within a bound can fail on that alone (test_cluster_plan.cpp's straggler case did, beside
+        seven others).
 
     digests.py render --out FILE.json [--scenes DIR] [--midi FILE ...] [--fs HZ]
         Render every reference scene of DIR (default: the repository's scenes/) with the pmcore
@@ -178,15 +183,20 @@ def ctest_digests(build: Path, out: Path, jobs: int, include_label: str | None) 
                 rec["timing_dependent"] = True
             return key, rec
 
+        # The tests ctest runs alone (RUN_SERIAL) wait for the parallel batch, then run one at a
+        # time with nothing beside them, as ctest runs them (the module docstring).
+        alone = {i for i, (_, _, props) in enumerate(tests) if props.get("RUN_SERIAL") is True}
+        batch = [i for i in range(len(tests)) if i not in alone]
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = [
-                pool.submit(run_one, i, keys[i], cmd, props)
-                for i, (_, cmd, props) in enumerate(tests)
-            ]
+            futures = [pool.submit(run_one, i, keys[i], tests[i][1], tests[i][2]) for i in batch]
             for f in concurrent.futures.as_completed(futures):
                 key, rec = f.result()
                 assert key not in results, key  # _keys made them unique
                 results[key] = rec
+        for i in sorted(alone):
+            key, rec = run_one(i, keys[i], tests[i][1], tests[i][2])
+            assert key not in results, key
+            results[key] = rec
     out.write_text(json.dumps(dict(sorted(results.items())), indent=1) + "\n")
     failed = sum(1 for r in results.values() if _failure(r))
     hooked = sum(1 for r in results.values() if r["digest"] and not r["digest"].startswith("0 "))

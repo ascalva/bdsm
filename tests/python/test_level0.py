@@ -249,11 +249,15 @@ def fake_ctest(
     tmp_path: Path,
     binaries: dict[str, dict[str, tuple[int, str]]],
     properties: dict[str, list[dict]] | None = None,
+    sleep_s: float = 0.0,
+    spans: Path | None = None,
 ) -> tuple[Path, dict]:
     """A build directory, and an environment whose `ctest` lists the tests of stand-in binaries:
     `binaries` maps each binary's path in the build to its tests, each test's name to the exit
     status it returns and the digest it writes to PM_KERNEL_DIGEST_FILE; `properties` maps a test's
-    name to more of its listed properties (ctest's json-v1 form: LABELS, WILL_FAIL)."""
+    name to more of its listed properties (ctest's json-v1 form: LABELS, WILL_FAIL, RUN_SERIAL).
+    Each stand-in runs for `sleep_s` seconds and, given `spans`, appends "<name> <start> <end>"
+    (wall-clock seconds) to that file, so that a test can see which runs overlapped."""
     build = tmp_path / "build"
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -262,12 +266,19 @@ def fake_ctest(
         exe = build / rel
         exe.parent.mkdir(parents=True, exist_ok=True)
         script = exe.with_suffix(".py")
+        record = (
+            f"with open({str(spans)!r}, 'a') as f:\n"
+            "    f.write(f'{sys.argv[1]} {start} {time.time()}\\n')\n"
+            if spans
+            else ""
+        )
         script.write_text(
-            "import os, sys\n"
+            "import os, sys, time\n"
             f"rc, digest = {cases!r}[sys.argv[1]]\n"
+            "start = time.time()\n"
+            f"time.sleep({sleep_s!r})\n"
             "with open(os.environ['PM_KERNEL_DIGEST_FILE'], 'w') as f:\n"
-            "    f.write(digest + '\\n')\n"
-            "sys.exit(rc)\n"
+            "    f.write(digest + '\\n')\n" + record + "sys.exit(rc)\n"
         )
         exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
         exe.chmod(0o755)
@@ -297,6 +308,39 @@ def run_ctest(tmp_path: Path, build: Path, env: dict) -> tuple[subprocess.Comple
         "2",
     ]
     return subprocess.run(cmd, capture_output=True, text=True, env=env, check=False), out
+
+
+def test_ctest_runs_a_run_serial_test_alone_after_the_others(tmp_path: Path) -> None:
+    # ctest runs a test with RUN_SERIAL alone, whatever -j says: the threaded tests' workers want
+    # the cores to themselves, and a check of what such a test covers within a bound can fail beside
+    # other tests (test_cluster_plan.cpp's straggler case did on 2026-12-20, run beside seven others
+    # by digests.py ctest). So digests.py ctest runs those tests alone, after the parallel batch: no
+    # other test's run overlaps theirs, while the others still run two at a time (-j 2).
+    d = "1 00000000000000aa 00000000000000aa 00000000000000aa"
+    spans = tmp_path / "spans.txt"
+    build, env = fake_ctest(
+        tmp_path,
+        {"tests/cpp/test_x": {"p1": (0, d), "alone": (0, d), "p2": (0, d), "p3": (0, d)}},
+        {"alone": [{"name": "RUN_SERIAL", "value": True}]},
+        sleep_s=0.4,
+        spans=spans,
+    )
+    r, out = run_ctest(tmp_path, build, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "4 tests, 0 failed" in r.stdout
+    assert sorted(json.loads(out.read_text())) == ["alone", "p1", "p2", "p3"]
+    runs = {}
+    for line in spans.read_text().splitlines():
+        name, start, end = line.split()
+        runs[name] = (float(start), float(end))
+    assert sorted(runs) == ["alone", "p1", "p2", "p3"], runs
+
+    def overlap(a: str, b: str) -> bool:
+        return runs[a][0] < runs[b][1] and runs[b][0] < runs[a][1]
+
+    assert not [n for n in runs if n != "alone" and overlap(n, "alone")], runs
+    assert min(runs[n][0] for n in runs) == min(runs[n][0] for n in ("p1", "p2", "p3")), runs
+    assert overlap("p1", "p2"), runs  # the batch is still parallel
 
 
 def test_one_test_name_in_two_binaries_keeps_a_record_each(tmp_path: Path) -> None:

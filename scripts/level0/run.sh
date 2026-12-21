@@ -18,8 +18,9 @@
 #      trees that pad segments to different lengths compare), so the two trees' digests compare
 #      whichever patch each took. Then the test suite
 #      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
-#      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
-#      test's exit status and the digest of every string-kernel pass it made;
+#      (PM_FLOAT), and every ctest test run in its own process (those ctest runs alone, RUN_SERIAL,
+#      alone after the others): digests.py ctest records each test's exit status and the digest of
+#      every string-kernel pass it made;
 #   2. Leg B's scene digest (scene_digest.cpp, P3.1) built without the hook against each tree's
 #      core (CMakeLists.txt here), from the working tree's sources and T21's scene library
 #      (tests/cpp/t21) for both, so it is compiled unchanged against both trees: every scene of the
