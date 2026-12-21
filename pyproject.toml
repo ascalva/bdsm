@@ -43,6 +43,9 @@ build-type = "Release"
 PM_BUILD_PYTHON = "ON"
 PM_BUILD_TESTS = "OFF"
 PM_BUILD_BENCH = "OFF"
+# CMakeLists.txt's macOS minimum, repeated: scikit-build-core tags the wheel (macosx_11_0_arm64)
+# from this define or the environment, never from CMakeLists.txt. Other platforms ignore it.
+CMAKE_OSX_DEPLOYMENT_TARGET = "11.0"
 
 [tool.uv]
 # Rebuild the extension when the C++ sources change.
