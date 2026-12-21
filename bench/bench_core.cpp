@@ -947,14 +947,15 @@ void BM_RangeKernels(benchmark::State& state) {
   state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()) * static_cast<std::int64_t>(N));
 }
 /// The args per port count: the whole kernels (R = 0) and 1, 2 and 4 mode ranges, with every port in
-/// one unit and (two or more ports) one unit per port; padded and on a bank's own modes.
+/// one unit and (two or more ports) one unit per port; padded and on a bank's own modes. Each arg set
+/// once: with one port, one unit per port is every port in one unit (until the range form's third
+/// adversarial round a loop over Q in {1, P} registered each one-port set twice, under one name).
 void range_args(benchmark::Benchmark* b, int P) {
   for (const int padded : {1, 0})
-    for (const int R : {0, 1, 2, 4})
-      for (const int Q : {1, P}) {
-        if ((R == 0 || P == 1) && Q != 1) continue;
-        b->Args({R, Q, padded});
-      }
+    for (const int R : {0, 1, 2, 4}) {
+      b->Args({R, 1, padded});
+      if (R > 0 && P > 1) b->Args({R, P, padded});
+    }
 }
 BENCHMARK(BM_RangeKernels<pm::sample_t, 1>)->Apply([](benchmark::Benchmark* b) { range_args(b, 1); });
 BENCHMARK(BM_RangeKernels<pm::sample_t, 2>)->Apply([](benchmark::Benchmark* b) { range_args(b, 2); });
