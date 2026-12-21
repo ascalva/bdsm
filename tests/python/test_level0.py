@@ -175,12 +175,89 @@ def test_a_test_the_working_tree_adds_fails_the_comparison_when_it_fails(tmp_pat
     assert "only in b.json: s2 (added, failing: ValueError: no)" in raised.stdout
 
 
+def test_a_timing_dependent_test_compares_its_exit_status_alone(tmp_path: Path) -> None:
+    # A test whose work depends on thread timing has a digest no two runs share: P3.3's binding
+    # fuzz with threads runs rounds until a worker was held (146,332 kernel passes in one run,
+    # 248,648 in the next), so Leg B's determinism check failed on every run whose base had it
+    # (P3.3's round 1). ctest's timing-dependent label marks such a test, digests.py ctest records
+    # the mark, and compare holds the test's exit status alone, its digest left out.
+    a = {"rc": 0, "digest": "146332 00000000000000aa 00000000000000aa 00000000000000cc"}
+    b = {"rc": 0, "digest": "248648 00000000000000bb 00000000000000bb 00000000000000dd"}
+    marked_a, marked_b = {**a, "timing_dependent": True}, {**b, "timing_dependent": True}
+    r = compare(tmp_path, {"t": marked_a}, {"t": marked_b}, "--nan-bits")
+    assert r.returncode == 0, r.stdout
+    assert "1 common keys, 0 differ" in r.stdout
+    assert "1 compared by exit status alone (timing-dependent)" in r.stdout
+    status = compare(tmp_path, {"t": marked_a}, {"t": {**marked_b, "rc": 42}})
+    assert status.returncode == 1 and "DIFFERS t" in status.stdout, status.stdout
+    # The mark in either record is enough: a base from before the label against a tree with it.
+    assert compare(tmp_path, {"t": a}, {"t": marked_b}).returncode == 0
+    # Unmarked, the digests count.
+    assert compare(tmp_path, {"t": a}, {"t": b}).returncode == 1
+    # --timing-from takes the marks of another file too (the working tree's records), for the
+    # base's two runs when the base predates the label.
+    marks = tmp_path / "marks.json"
+    marks.write_text(json.dumps({"t": marked_b, "u": {"rc": 0, "digest": None}}))
+    borrowed = compare(tmp_path, {"t": a}, {"t": b}, "--timing-from", str(marks))
+    assert borrowed.returncode == 0, borrowed.stdout
+    assert "1 compared by exit status alone (timing-dependent)" in borrowed.stdout
+
+
+def test_an_expected_failure_compares_as_failed_or_passed(tmp_path: Path) -> None:
+    # A test ctest expects to fail (WILL_FAIL: P3.2's mutant_M6a_straggler) may end in one of
+    # several checks, whichever timing reaches first (its exit status 3, the watchdog, or 42,
+    # Catch2's): compared as failed or passed, as ctest's verdict reads it.
+    def rec(rc: int) -> dict:
+        return {"t": {"rc": rc, "digest": None, "will_fail": True}}
+
+    same = compare(tmp_path, rec(42), rec(3))
+    assert same.returncode == 0, same.stdout
+    passed = compare(tmp_path, rec(42), rec(0))
+    assert passed.returncode == 1 and "DIFFERS t" in passed.stdout, passed.stdout
+    # An expected failure the working tree adds fails the comparison when it passes.
+    base = {"u": {"rc": 0, "digest": None}}
+    assert compare(tmp_path, base, {**base, **rec(3)}, "--allow-added").returncode == 0
+    added = compare(tmp_path, base, {**base, **rec(0)}, "--allow-added")
+    assert added.returncode == 1, added.stdout
+    assert "only in b.json: t (added, failing: exit status 0, an expected failure)" in added.stdout
+
+
+def test_ctest_records_an_expected_failure_and_the_timing_dependent_label(tmp_path: Path) -> None:
+    # digests.py ctest reads WILL_FAIL and the timing-dependent label from ctest's listing into
+    # each record (will_fail, timing_dependent), so that compare can read them in either tree's
+    # file; an expected failure counts as failed when it passes, as ctest counts it.
+    d = "1 00000000000000aa 00000000000000aa 00000000000000aa"
+    build, env = fake_ctest(
+        tmp_path,
+        {"tests/cpp/test_x": {"plain": (0, d), "timing": (0, d), "mutant": (3, d)}},
+        {
+            "timing": [{"name": "LABELS", "value": ["bind", "timing-dependent", "tsan"]}],
+            "mutant": [{"name": "LABELS", "value": ["tsan"]}, {"name": "WILL_FAIL", "value": True}],
+        },
+    )
+    r, out = run_ctest(tmp_path, build, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    records = json.loads(out.read_text())
+    assert records["timing"].get("timing_dependent") is True, records
+    assert records["mutant"].get("will_fail") is True, records
+    assert "will_fail" not in records["timing"] and "timing_dependent" not in records["mutant"]
+    assert "will_fail" not in records["plain"] and "timing_dependent" not in records["plain"]
+    assert "3 tests, 0 failed" in r.stdout
+
+
 def fake_ctest(
-    tmp_path: Path, binaries: dict[str, dict[str, tuple[int, str]]]
+    tmp_path: Path,
+    binaries: dict[str, dict[str, tuple[int, str]]],
+    properties: dict[str, list[dict]] | None = None,
+    sleep_s: float = 0.0,
+    spans: Path | None = None,
 ) -> tuple[Path, dict]:
     """A build directory, and an environment whose `ctest` lists the tests of stand-in binaries:
     `binaries` maps each binary's path in the build to its tests, each test's name to the exit
-    status it returns and the digest it writes to PM_KERNEL_DIGEST_FILE."""
+    status it returns and the digest it writes to PM_KERNEL_DIGEST_FILE; `properties` maps a test's
+    name to more of its listed properties (ctest's json-v1 form: LABELS, WILL_FAIL, RUN_SERIAL).
+    Each stand-in runs for `sleep_s` seconds and, given `spans`, appends "<name> <start> <end>"
+    (wall-clock seconds) to that file, so that a test can see which runs overlapped."""
     build = tmp_path / "build"
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -189,17 +266,25 @@ def fake_ctest(
         exe = build / rel
         exe.parent.mkdir(parents=True, exist_ok=True)
         script = exe.with_suffix(".py")
+        record = (
+            f"with open({str(spans)!r}, 'a') as f:\n"
+            "    f.write(f'{sys.argv[1]} {start} {time.time()}\\n')\n"
+            if spans
+            else ""
+        )
         script.write_text(
-            "import os, sys\n"
+            "import os, sys, time\n"
             f"rc, digest = {cases!r}[sys.argv[1]]\n"
+            "start = time.time()\n"
+            f"time.sleep({sleep_s!r})\n"
             "with open(os.environ['PM_KERNEL_DIGEST_FILE'], 'w') as f:\n"
-            "    f.write(digest + '\\n')\n"
-            "sys.exit(rc)\n"
+            "    f.write(digest + '\\n')\n" + record + "sys.exit(rc)\n"
         )
         exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
         exe.chmod(0o755)
         for name in cases:
             props = [{"name": "WORKING_DIRECTORY", "value": str(build)}]
+            props += (properties or {}).get(name, [])
             tests.append({"name": name, "command": [str(exe), name], "properties": props})
     listing = tmp_path / "listing.json"
     listing.write_text(json.dumps({"kind": "ctestInfo", "tests": tests}))
@@ -223,6 +308,39 @@ def run_ctest(tmp_path: Path, build: Path, env: dict) -> tuple[subprocess.Comple
         "2",
     ]
     return subprocess.run(cmd, capture_output=True, text=True, env=env, check=False), out
+
+
+def test_ctest_runs_a_run_serial_test_alone_after_the_others(tmp_path: Path) -> None:
+    # ctest runs a test with RUN_SERIAL alone, whatever -j says: the threaded tests' workers want
+    # the cores to themselves, and a check of what such a test covers within a bound can fail beside
+    # other tests (test_cluster_plan.cpp's straggler case did on 2026-12-20, run beside seven others
+    # by digests.py ctest). So digests.py ctest runs those tests alone, after the parallel batch: no
+    # other test's run overlaps theirs, while the others still run two at a time (-j 2).
+    d = "1 00000000000000aa 00000000000000aa 00000000000000aa"
+    spans = tmp_path / "spans.txt"
+    build, env = fake_ctest(
+        tmp_path,
+        {"tests/cpp/test_x": {"p1": (0, d), "alone": (0, d), "p2": (0, d), "p3": (0, d)}},
+        {"alone": [{"name": "RUN_SERIAL", "value": True}]},
+        sleep_s=0.4,
+        spans=spans,
+    )
+    r, out = run_ctest(tmp_path, build, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "4 tests, 0 failed" in r.stdout
+    assert sorted(json.loads(out.read_text())) == ["alone", "p1", "p2", "p3"]
+    runs = {}
+    for line in spans.read_text().splitlines():
+        name, start, end = line.split()
+        runs[name] = (float(start), float(end))
+    assert sorted(runs) == ["alone", "p1", "p2", "p3"], runs
+
+    def overlap(a: str, b: str) -> bool:
+        return runs[a][0] < runs[b][1] and runs[b][0] < runs[a][1]
+
+    assert not [n for n in runs if n != "alone" and overlap(n, "alone")], runs
+    assert min(runs[n][0] for n in runs) == min(runs[n][0] for n in ("p1", "p2", "p3")), runs
+    assert overlap("p1", "p2"), runs  # the batch is still parallel
 
 
 def test_one_test_name_in_two_binaries_keeps_a_record_each(tmp_path: Path) -> None:
@@ -480,6 +598,93 @@ def test_localize_names_the_first_value_two_traces_differ_in(tmp_path: Path) -> 
     assert "a.json: sample 7, key.cluster.contacts[3] = 4000000000000000" in r.stdout
     assert "b.json: sample 7, key.cluster.contacts[3] = 4000000000000001" in r.stdout
     assert "3 more differing records not traced (--limit)" in r.stdout
+
+
+# The doubles an assembly hands process()'s observer (its outputs before their cast to float, P3.3
+# on: T21's Parts::observed) are a digest of their own, "observed=<values>:<nan1>:<raw>:<zero>",
+# printed only on a tree whose process() takes an observer: a base from before P3.3 has none to
+# show. compare holds the field when both records carry it (classified as the digest is), lists a
+# record that alone carries it, and fails one whose working tree lost it. Round 1 of P3.3 found
+# that without it Leg B saw those doubles only through their float casts: its mutant D5 (BridgeKey's
+# mic channels as g p + g y, not g (p + y)) changed 3,729 doubles and 0 floats, and passed.
+
+OBSERVED = " observed=14:{n}:{r}:{z}"
+
+
+def test_a_scene_line_s_observed_doubles_become_a_field_of_their_own(tmp_path: Path) -> None:
+    plain = LINE.format(n="aa", r="bb", z="cc")
+    binary = fake_scene_digest(
+        tmp_path / "sd", {"key": plain + OBSERVED.format(n="a1", r="b1", z="c1"), "cluster": plain}
+    )
+    r, out = run_scenes(tmp_path, binary)
+    assert r.returncode == 0, r.stdout + r.stderr
+    records = json.loads(out.read_text())
+    assert records["key quick double ieee"]["observed"] == "14 a1 b1 c1"
+    assert records["key quick double ieee"]["digest"] == "2202340 aa bb cc"
+    assert "observed" not in records["cluster quick double ieee"]
+    broken = fake_scene_digest(tmp_path / "sd2", {"key": plain + " observed=14:a1"})
+    r2, out2 = run_scenes(tmp_path, broken, "broken.json")
+    assert r2.returncode == 1, r2.stdout
+    assert "unreadable" in json.loads(out2.read_text())["key quick double ieee"]["error"]
+
+
+def test_observed_doubles_compare_when_both_records_carry_them(tmp_path: Path) -> None:
+    def rec(obs: str | None) -> dict:
+        r = {"rc": 0, "digest": "2202340 aa bb cc", "samples": "480", "events": "11/11"}
+        return {"k quick double ieee": r if obs is None else {**r, "observed": obs}}
+
+    base = rec("14 a1 b1 c1")
+    assert compare(tmp_path, base, rec("14 a1 b1 c1"), "--nan-bits").returncode == 0
+    value = compare(tmp_path, base, rec("14 a2 b2 c2"))
+    assert value.returncode == 1 and "DIFFERS k quick double ieee" in value.stdout, value.stdout
+    nan = compare(tmp_path, base, rec("14 a1 b2 c1"))
+    assert nan.returncode == 0 and "NaN BITS ONLY k quick double ieee" in nan.stdout, nan.stdout
+    assert compare(tmp_path, base, rec("14 a1 b2 c1"), "--nan-bits").returncode == 1
+    signs = compare(tmp_path, base, rec("14 a2 b2 c1"))
+    assert signs.returncode == 1 and "ZERO SIGNS ONLY k quick double ieee" in signs.stdout
+    assert compare(tmp_path, base, rec("14 a2 b2 c1"), "--zero-signs").returncode == 0
+    # A base from before the observer: the field in B alone is listed, not compared, and passes.
+    older = compare(tmp_path, rec(None), base)
+    assert older.returncode == 0, older.stdout
+    assert "OBSERVED NOT COMPARED k quick double ieee: in b.json only" in older.stdout
+    assert "observed doubles: 0 compared, 1 in b.json only, 0 in a.json only" in older.stdout
+    # A working tree that lost it fails: its doubles would go unseen.
+    lost = compare(tmp_path, base, rec(None))
+    assert lost.returncode == 1, lost.stdout
+    assert "OBSERVED LOST k quick double ieee: in a.json only" in lost.stdout
+    both = compare(tmp_path, base, rec("14 a1 b1 c1"))
+    assert "observed doubles: 1 compared, 0 in b.json only, 0 in a.json only" in both.stdout
+
+
+def test_localize_leaves_out_the_observed_values_one_trace_has_alone(tmp_path: Path) -> None:
+    # A base's trace has no observed values; the working tree's has them after each sample. The
+    # first difference localize names is the first in a value both trees show.
+    a_line = LINE.format(n="aa", r="bb", z="cc")
+    b_line = LINE.format(n="a2", r="b2", z="c2") + OBSERVED.format(n="a1", r="b1", z="c1")
+    obs = ["V 0 observed 0 3ff0000000000000", "V 0 observed 1 0000000000000000"]
+    common = ["V 0 key.hammer.modes 0 3ff0000000000000"]
+    a_trace = [*common, "V 1 key.hammer.modes 0 4000000000000000"]
+    b_trace = [*common, *obs, "V 1 key.hammer.modes 0 4000000000000001", "V 1 observed 0 0"]
+    a_bin = fake_scene_digest(tmp_path / "a", {"k": a_line}, a_trace)
+    b_bin = fake_scene_digest(tmp_path / "b", {"k": b_line}, b_trace)
+    _, a_json = run_scenes(tmp_path, a_bin, "a.json")
+    _, b_json = run_scenes(tmp_path, b_bin, "b.json")
+    cmd = [sys.executable, str(SCRIPT), "localize", str(a_json), str(b_json)]
+    cmd += ["--a-binary", str(a_bin), "--b-binary", str(b_bin), "--limit", "1"]
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "a.json: sample 1, key.hammer.modes[0] = 4000000000000000" in r.stdout, r.stdout
+    assert "b.json: sample 1, key.hammer.modes[0] = 4000000000000001" in r.stdout, r.stdout
+    # Both carrying them, an observed value is a value like any other.
+    c_line = LINE.format(n="aa", r="bb", z="cc") + OBSERVED.format(n="a3", r="b3", z="c3")
+    c_trace = [*common, "V 0 observed 0 3ff0000000000001", "V 0 observed 1 0000000000000000"]
+    c_bin = fake_scene_digest(tmp_path / "c", {"k": c_line}, [*c_trace, *b_trace[3:]])
+    _, c_json = run_scenes(tmp_path, c_bin, "c.json")
+    cmd = [sys.executable, str(SCRIPT), "localize", str(b_json), str(c_json)]
+    cmd += ["--a-binary", str(b_bin), "--b-binary", str(c_bin), "--limit", "1"]
+    r2 = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert "b.json: sample 0, observed[0] = 3ff0000000000000" in r2.stdout, r2.stdout
+    assert "c.json: sample 0, observed[0] = 3ff0000000000001" in r2.stdout, r2.stdout
 
 
 needs_cmake = pytest.mark.skipif(shutil.which("cmake") is None, reason="no cmake")

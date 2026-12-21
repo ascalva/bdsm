@@ -14,13 +14,16 @@
 #   gcc        build-test linux-gcc: dev preset with Homebrew gcc, -Werror
 #   asan       sanitizers
 #   rtsan      rtsan: Homebrew clang (CI: clang 20), -Werror (-Wfunction-effects); the job protocol's
-#              block function at P = 1, 2 and 4 with SpinWait, and the pool's canary (a worker's
-#              allocation in a job function must be reported); the block pool's cases (P6.1)
+#              block function at P = 1, 2 and 4 with SpinWait, the cluster's job path the same way on
+#              T21's typical cut and wired key, and the pool's canary (a worker's allocation in a job
+#              function must be reported); the block pool's cases (P6.1)
 #   tsan       tsan: ThreadSanitizer, Homebrew clang (CI: clang 18), the tsan label only (the
 #              threaded tests, the planted race as an expected failure, T4 with 300 scenes); the
 #              job protocol's threaded checks and the block pool's cases at P = 1-8 (PM_P3_MAX_P=8
 #              unless set: the 8 performance cores; CI's 4-vCPU runner sets 4; OfflinePool's
-#              identity at P = 2 and 4), the mutants' checks, and mutant M6a as an expected failure
+#              identity at P = 2 and 4), T21's Leg A in the test pool on the TSan cuts at the same P,
+#              its real-time, elastic and misuse checks, the mutants' checks, and mutant M6a as an
+#              expected failure
 #   float      float: the float configuration (float preset, PM_FLOAT); every other job builds
 #              the default, double
 #   release    build-test macos-arm64: the release preset, -Werror (Apple silicon only: no Intel
@@ -36,7 +39,8 @@
 #              build/python-float), the sample-type check (float), then pytest -m 'not slow'
 #   bench      bench: release benchmarks and the baseline comparison (report only)
 #   fuzz-full  fuzz-full: T4 with 10 000 scenes, the sub-stepping configuration fuzz with 20 000
-#              sequences
+#              sequences, T21's Leg A at full length with 8 seeds (T21_leg_a_full_*, one test per
+#              case; their threaded two alone), N tests at once (the workflow's preset: 4)
 #   plugins    plugins (macOS entry): plugins preset with -Werror (fetches JUCE unless
 #              FETCHCONTENT_SOURCE_DIR_JUCE is set), the plugin-layer tests, then pluginval
 #              at strictness 8 on the VST3 (scripts/pluginval.sh: the pinned release, SHA-256
@@ -45,8 +49,8 @@
 #   plugins-rtsan
 #              plugins-rtsan: the plugin-layer tests under RealtimeSanitizer, Homebrew clang
 #              as C and C++ compiler, -Werror
-#   mutants    the mutants' table (scripts/mutants/run.sh: the protocol's M mutants and the block
-#              pool's W1-W6, each built from its patch and run in build/dev and build/tsan; the
+#   mutants    the mutants' table (scripts/mutants/run.sh: P3.2's protocol mutants, P3.3's and the
+#              block pool's W1-W6, each built from its patch and run in build/dev and build/tsan; the
 #              table in build/mutants-table.md). Local only: CI runs only M6a's expected failure
 #              (tsan)
 #
@@ -162,7 +166,7 @@ for job in "${JOBS[@]}"; do
     bench)
       run bench "cmake --preset release -B build/bench -DPM_BUILD_TESTS=OFF$CFG && cmake --build build/bench --target pm_bench -j $PAR && ./build/bench/bench/pm_bench --benchmark_min_time=0.2s --benchmark_out=build/bench.json --benchmark_out_format=json && uv run --no-project python bench/compare.py bench/baseline.json build/bench.json --threshold 0.15" ;;
     fuzz-full)
-      run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full --output-on-failure --no-tests=error -L fuzz-full" ;;
+      run fuzz-full "cmake --preset release -B build/fuzz-full -DPM_BUILD_BENCH=OFF$CFG && cmake --build build/fuzz-full -j $PAR && ctest --test-dir build/fuzz-full -j $PAR --output-on-failure --no-tests=error -L fuzz-full" ;;
     plugins)
       run plugins "cmake --preset plugins -DPM_WERROR=ON$CFG && cmake --build --preset plugins -j $PAR && ctest --preset plugins -j $PAR && scripts/pluginval.sh 'build/plugins/plugin/piano/PmPiano_artefacts/RelWithDebInfo/VST3/PM Piano.vst3' --output-dir build/pluginval-logs" ;;
     plugins-rtsan)

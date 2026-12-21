@@ -1,0 +1,254 @@
+#pragma once
+// -- Assemblies / process(): an assembly's per-sample work around its cluster's step, through jobs too -----
+// OBJECT:    what the assemblies' process() functions share (StringKey, BridgeKey, KeyChord): the
+//            observer a caller may hand process() to see each sample's outputs in double, before their
+//            cast to float (NoSampleObserver, the default, sees nothing), and the helpers that call it;
+//            and the job path's pieces: the observer behind function pointers (SampleObserverRef) that
+//            the jobs' hooks call, the split of a process() call into jobs (run_jobs), and what an
+//            assembly keeps for its jobs (AssemblyJobs).
+// INVARIANT: an observer changes no state of the assembly and no bit of its outputs: process() with an
+//            observer writes the bits it writes without one, and a sample's output handed to the
+//            observer is the double whose cast process() writes, to the bit; a process() call of an
+//            assembly bound to an executor gives the bits of the serial call (every output, state,
+//            audit, telemetry value and observed double, signed zeros included), at every participant
+//            count and arrival order: its jobs run the same per-sample functions, in the same order,
+//            around the cluster's job, which gives the bits of the cluster's step (cluster_job.hpp); no
+//            job crosses a control tick.
+// ENFORCED:  structural (an observer only reads: process() hands it its sample index, its Audit and
+//            a view of doubles already computed; with NoSampleObserver every call compiles away; the
+//            serial loop and the job hooks call one set of per-sample functions; run_jobs cuts each job
+//            at the next tick); test: test_assembly_process.cpp's "KeyChord: the observer sees each
+//            output in double, the bits process() casts, and changes nothing" and its StringKey and
+//            BridgeKey twins; "the assemblies through jobs give the serial process()'s bits, serial
+//            executors", "... with the test pool's threads" (in the tsan label) and "binding an
+//            assembly: refusals, unbinding, init(), a call outside a block, the participants".
+// SEE:       key_chord.hpp (KeyChord::process), string_key.hpp (StringKey::process), bridge_key.hpp
+//            (BridgeKey::process); cluster_job.hpp (the cluster's job and its hooks); the P3 plan, P3.3
+//            ("the per-sample outputs in double", which T21's records compare: tests/cpp/t21/
+//            records.hpp; "the assemblies' process<Audit>(n) splits n into jobs"); ADR-0003 2.1 (Level
+//            0: every output and double intermediate bit for bit), 2.4 item 9 (the float cast hides
+//            differences, so the doubles are compared), 4.3 (S1: the hooks' places), 4.8 (a job never
+//            crosses a tick).
+//
+// An assembly (a piano key, a chord of keys) owns one cluster (junctions/cluster.hpp) and does its
+// own work around each of the cluster's steps: before the step, with Audit, it takes the stored
+// energy for its balance; after it, the hammers' catch (the backcheck), the outputs (a board
+// velocity, the mics' pressure) and, with Audit, the balance E+ - E = outside work - dissipated. Its
+// process(out, n) runs that loop n times. The work around the step is written as functions that
+// process() calls, so that the cluster's job hooks run the same work in the same order (below).
+//
+// Why an observer. process() writes its outputs as float. Level 0 compares every output and every
+// double intermediate bit for bit (ADR-0003 2.1), and a cast to float hides most differences in the
+// double it rounds: over 4,800 samples it hid every one (ADR-0003 2.4 item 9). So process() takes an
+// optional observer, a template parameter, and hands it each sample's outputs in double, before the
+// cast. The default, NoSampleObserver, does nothing, and its calls compile away: process() without an
+// observer is the same code as before the observer existed. An observer's member functions must be
+// nonblocking (PM_NONBLOCKING), since process() is, and must not call into the assembly.
+//
+// An observer's interface (NoSampleObserver shows it):
+//
+//   call                           when                                         sees
+//   begin_sample(k, audited)       sample k of the call, before the cluster's   the state before
+//                                  step (and after the energy an audited          the sample
+//                                  sample's balance takes)
+//   end_sample(k, audited, y)      after sample k's step, catch, outputs and     y: the sample's outputs
+//                                  balance (and telemetry)                       in double, before the cast
+//
+// k counts the call's samples from 0 (out[k] is sample k's output); `audited` is process()'s Audit.
+// What y holds is each assembly's: KeyChord's and StringKey's one output channel; BridgeKey's two
+// channels, then the output path's double intermediates (BridgeKey::ObservedValue).
+//
+// Through jobs (the P3 plan, P3.3). An assembly's bind_executor<Wait>(executor) binds its cluster
+// (Cluster::bind_executor) with the assembly's job hooks: process() then runs its samples as the
+// cluster's jobs (Cluster::run_job), and the hooks run the assembly's per-sample work at the places
+// the serial loop runs it around step():
+//
+//   hook (cluster_job.hpp)   serial process()                    the assemblies' functions
+//   at_sample_begin          before step(): the audit's energy   sample_energy; the observer's begin
+//   after_tail               after step(): the FDN, the catch    drive_tail (BridgeKey); catch_hammers
+//   at_sample_end            the outputs, balance, telemetry     end_sample (with the observer's end)
+//
+// The hooks run on participant 0, the caller, after the cluster's whole sample (the commit of the
+// sub-stepped keys and the sleep tick included: the catch reads the contacts' compressions the commit
+// rewrites) and before the next sample's host updates (a tick's update may book parametric work, which
+// the balance's energy before must not include). So a job's samples give the bits of the serial
+// process()'s, and the observer sees the same values in the same order. run_jobs splits the call's n
+// samples as the facade will: each job from the cluster's sample_time() to the next control tick at
+// most (a job never crosses one: Cluster::run_job refuses it), or to the call's end; each job's
+// samples are all audited or all plain, as the call's. The caller opens the executor's block around
+// process(), as for any job (Executor::begin_block): a job refused (outside a block, say) runs
+// nothing, and process() steps the call's remaining samples serially, with the same bits, keeping
+// the refusal for last_job_status(). Unbound, process() is the serial loop.
+//
+// Not here: the outputs themselves and their order (each assembly's file); the cluster's job and its
+// hooks' contract (cluster_job.hpp); who opens the blocks (the front ends, P6; the tests and the
+// firmware smoke open their own).
+
+#include <cstdint>
+#include <span>
+#include <type_traits>
+
+#include "pm/config.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/sync.hpp"
+
+namespace pm {
+
+// ===========================================================================================================
+// The observer
+// ===========================================================================================================
+
+/// The default observer of an assembly's process(): it sees nothing, and process() skips every call
+/// to it at compile time (observing). Its members show the interface an observer has (the file
+/// comment); stateless.
+struct NoSampleObserver {
+  /// Before sample k's step: nothing.
+  void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
+  /// After sample k, with its outputs y in double before their cast: nothing.
+  void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
+};
+
+/// Whether process() hands obs anything: false for NoSampleObserver (at compile time) and for a null
+/// pointer, else true. process() computes an output it does not write only when observed.
+template <class Observer>
+[[nodiscard]] constexpr bool observing(const Observer* obs) noexcept PM_NONBLOCKING {
+  if constexpr (std::is_same_v<Observer, NoSampleObserver>) {
+    return false;
+  } else {
+    return obs != nullptr;
+  }
+}
+
+/// obs->begin_sample(k, audited), when observing(obs).
+template <class Observer>
+void observe_begin(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+  if (observing(obs)) obs->begin_sample(k, audited);
+}
+
+/// An observer behind two function pointers: what an assembly's job hooks call. The hooks' type is
+/// fixed when the executor is bound (Cluster::bind_executor takes it), and an observer's type is each
+/// process() call's, so the call hands its observer to the hooks through this. Empty (of(nullptr) or
+/// of a NoSampleObserver): observing() is false and nothing is called. Holds a pointer, valid for the
+/// process() call that made it; real-time safe.
+class SampleObserverRef {
+ public:
+  /// begin_sample's pointer type: (observer, k, audited).
+  using BeginFn = void (*)(void* obs, int k, bool audited) noexcept PM_NONBLOCKING;
+  /// end_sample's pointer type: (observer, k, audited, y).
+  using EndFn = void (*)(void* obs, int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING;
+
+  /// The reference to obs (an observer that observing() calls, else an empty one).
+  template <class Observer>
+  [[nodiscard]] static SampleObserverRef of(Observer* obs) noexcept PM_NONBLOCKING {
+    SampleObserverRef r;
+    if (observing(obs)) {
+      r.obs_ = static_cast<void*>(obs);
+      r.begin_ = &begin_thunk<Observer>;
+      r.end_ = &end_thunk<Observer>;
+    }
+    return r;
+  }
+  /// The observer's begin_sample, if any.
+  void begin_sample(int k, bool audited) const noexcept PM_NONBLOCKING {
+    if (begin_ != nullptr) begin_(obs_, k, audited);
+  }
+  /// The observer's end_sample, if any.
+  void end_sample(int k, bool audited, std::span<const double> y) const noexcept PM_NONBLOCKING {
+    if (end_ != nullptr) end_(obs_, k, audited, y);
+  }
+  /// It refers to an observer.
+  [[nodiscard]] bool active() const noexcept PM_NONBLOCKING { return end_ != nullptr; }
+
+ private:
+  template <class Observer>
+  static void begin_thunk(void* obs, int k, bool audited) noexcept PM_NONBLOCKING {
+    static_cast<Observer*>(obs)->begin_sample(k, audited);
+  }
+  template <class Observer>
+  static void end_thunk(void* obs, int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING {
+    static_cast<Observer*>(obs)->end_sample(k, audited, y);
+  }
+
+  void* obs_ = nullptr;      ///< the observer, or null
+  BeginFn begin_ = nullptr;  ///< its begin_sample, or null
+  EndFn end_ = nullptr;      ///< its end_sample, or null
+};
+
+/// observing() of a reference: whether it refers to an observer (a non-template overload, so it is
+/// chosen over the template for a SampleObserverRef).
+[[nodiscard]] inline bool observing(const SampleObserverRef* r) noexcept PM_NONBLOCKING {
+  return r != nullptr && r->active();
+}
+
+// ===========================================================================================================
+// Through jobs
+// ===========================================================================================================
+
+/// The samples a job may run from a cluster's clock sample_time: up to the next control tick (the
+/// next multiple of kControlPeriod; a job starting on one runs kControlPeriod), as Cluster::run_job
+/// checks it (rt::JobPlan::run's R10, which reads a negative clock as an unsigned one: 2^64 is a
+/// multiple of kControlPeriod, so its place in the period is kept).
+[[nodiscard]] constexpr int samples_to_tick(std::int64_t sample_time) noexcept PM_NONBLOCKING {
+  return kControlPeriod - static_cast<int>(static_cast<std::uint64_t>(sample_time) % kControlPeriod);
+}
+
+/// What an assembly keeps for its jobs (bind_assembly fills it): each job's participant cap, the most
+/// it may be, and the last process() call's refusal.
+struct AssemblyJobs {
+  int participants = 1;        ///< each job's cap (set_job_participants), 1 .. max
+  int max = 1;                 ///< the bound executor's max_participants()
+  Status status = Status::ok;  ///< the last process() call through jobs: ok, or its refused job's status
+};
+
+/// Binds `cluster` (an assembly's) to `executor` with wait policy Wait and the assembly's `hooks`
+/// (Cluster::bind_executor, which refuses as it documents, changing nothing), and on success sets
+/// `jobs` for it: a cap of the executor's max_participants(), no refusal. Off the audio thread.
+template <rt::WaitPolicy Wait, class C, class Hooks>
+Status bind_assembly(C& cluster, rt::Executor& executor, Hooks* hooks, AssemblyJobs& jobs) noexcept {
+  const Status st = cluster.template bind_executor<Wait, Hooks>(executor, hooks);
+  if (st == Status::ok) {
+    jobs.max = executor.max_participants();
+    jobs.participants = jobs.max;
+    jobs.status = Status::ok;
+  }
+  return st;
+}
+
+/// Sets each job's participant cap to p: ok; invalid_argument outside 1 .. jobs.max (unchanged);
+/// not_ready if `bound` is false (no executor: nothing to cap). Between process() calls; real-time
+/// safe.
+[[nodiscard]] inline Status set_assembly_participants(AssemblyJobs& jobs, bool bound,
+                                                      int p) noexcept PM_NONBLOCKING {
+  if (!bound) return Status::not_ready;
+  if (p < 1 || p > jobs.max) return Status::invalid_argument;
+  jobs.participants = p;
+  return Status::ok;
+}
+
+/// Runs the first samples of an assembly's process() call of n samples as jobs of its bound cluster c
+/// (the file comment): each job from c.sample_time() to the next control tick or the call's end, with
+/// at most jobs.participants participants, after setting hooks.base to the call's index of the job's
+/// first sample (the hooks add it to the job's sample index). Returns the samples that ran: n, or
+/// fewer when a job was refused (it ran nothing), whose status goes to jobs.status (ok otherwise); the
+/// caller steps the rest serially. On the audio thread, inside the executor's block; real-time safe.
+template <bool Audit, class C, class Hooks>
+int run_jobs(C& c, Hooks& hooks, int n, AssemblyJobs& jobs) noexcept PM_NONBLOCKING {
+  jobs.status = Status::ok;
+  int s = 0;
+  while (s < n) {
+    // 1. Up to the next tick, where the host updates land: a job never crosses one (rule R10).
+    const int left = samples_to_tick(c.sample_time());
+    const int len = n - s < left ? n - s : left;
+    // 2. The hooks index the call's outputs and telemetry from the job's first sample.
+    hooks.base = s;
+    const Status st = c.template run_job<Audit>(len, jobs.participants);
+    if (st != Status::ok) {
+      jobs.status = st;  // nothing ran: the caller steps samples s .. n - 1 serially
+      break;
+    }
+    s += len;
+  }
+  return s;
+}
+
+}  // namespace pm

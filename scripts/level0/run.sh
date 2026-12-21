@@ -18,20 +18,28 @@
 #      trees that pad segments to different lengths compare), so the two trees' digests compare
 #      whichever patch each took. Then the test suite
 #      built with -DPM_KERNEL_DIGEST=1 in the double default and in the float configuration
-#      (PM_FLOAT), and every ctest test run in its own process: digests.py ctest records each
-#      test's exit status and the digest of every string-kernel pass it made;
+#      (PM_FLOAT), and every ctest test run in its own process (those ctest runs alone, RUN_SERIAL,
+#      alone after the others): digests.py ctest records each test's exit status and the digest of
+#      every string-kernel pass it made;
 #   2. Leg B's scene digest (scene_digest.cpp, P3.1) built without the hook against each tree's
 #      core (CMakeLists.txt here), from the working tree's sources and T21's scene library
 #      (tests/cpp/t21) for both, so it is compiled unchanged against both trees: every scene of the
 #      library stepped serially in double and in float, IEEE and flush-to-zero, audited on odd
 #      samples, every value the public accessors show hashed after every sample (digests.py
-#      scenes); where the trees differ, digests.py localize names the first value that differs;
+#      scenes), and the doubles an assembly hands process()'s observer (its outputs before their
+#      cast) as a digest of their own, where the tree's process() takes one (P3.3 on): compared
+#      where both trees' records carry it, listed where one does; where the trees differ,
+#      digests.py localize names the first value that differs;
 #   3. pmcore built without the hook (uv sync, each tree its own environment) and every reference
 #      scene rendered in double and in float, the MIDI scenes with tests/python/data's T19 files:
 #      digests.py render records the SHA-256 of each output and telemetry array;
 #   4. every pair compared (digests.py compare); the base is run twice for the test digests and the
 #      scene digests, so a test or scene whose digest is not deterministic shows as such rather
-#      than as a difference, and fails the run.
+#      than as a difference, and fails the run. A test whose work depends on thread timing (ctest's
+#      timing-dependent label, from its Catch2 tag) is compared by its exit status alone, in both
+#      comparisons: its digest is not the build's but the run's. The base's two runs take the
+#      marks from the working tree's records (--timing-from), so that a base from before the label
+#      compares so too. A test ctest expects to fail (WILL_FAIL) is compared as failed or passed.
 # Exits non-zero if any digest differs (the base's two runs included), any test fails in one tree
 # and not in the other, a test the working tree adds fails, a scene run fails, or a test or scene of
 # the base is missing from the working tree (the tests the working tree adds are listed: digests.py
@@ -116,7 +124,8 @@ if [ "${LEVEL0_TESTS:-1}" = 1 ]; then
     python3 "$SCRIPTS/digests.py" ctest --build "$WORK/build-base-$c" --out "$WORK/out/ctest-base2-$c.json" -j "$JOBS" ||
       { echo "digests.py ctest failed: $WORK/build-base-$c"; exit 1; }
     echo "=== tests, $c: base against itself (determinism)"
-    python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" || status=1
+    python3 "$SCRIPTS/digests.py" compare "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-base2-$c.json" \
+      --timing-from "$WORK/out/ctest-work-$c.json" || status=1
     echo "=== tests, $c: base against the working tree"
     python3 "$SCRIPTS/digests.py" compare --allow-added ${CMP[@]+"${CMP[@]}"} "$WORK/out/ctest-base-$c.json" "$WORK/out/ctest-work-$c.json" || status=1
   done

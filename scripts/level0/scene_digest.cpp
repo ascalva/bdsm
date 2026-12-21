@@ -21,24 +21,38 @@
 // difference in NaN bits alone shows apart; zero hashes every zero as +0 and every NaN as one value,
 // so a difference in zero signs alone shows apart (a Level-1 step of signed zeros, PROGRESS.md P5b).
 //
+// The observed doubles, a digest of their own. An assembly's process() writes its outputs as float;
+// on a tree whose process() takes an observer (P3.3 on) the scene also shows the doubles it hands
+// the observer, the outputs before their cast (Parts::observed), and a cast hides a change in the
+// doubles it rounds: round 1 of P3.3 changed BridgeKey's mic channels from g (p + y) to g p + g y
+// (its mutant D5), which moved 3,729 of 9,600 doubles of a struck key and none of their floats, and
+// this digest's values passed it. So every sample's observed doubles are hashed into a second set of
+// the three digests, printed as the run's "observed" field, apart from the run's digest: a tree from
+// before the observer shows none and prints no such field, so the two trees' digests still compare
+// (digests.py compares the field where both records carry it).
+//
 //   scene_digest [--length quick|tsan|full] [--scene NAME] [--precision double|float]
 //                [--fp ieee|ftz] [--seed N] [--trace hashes|values] [--list] [--self-test]
 //
 // prints one line per run (every scene, precision and mode the options leave):
 //   SCENE <name> <length> <precision> <fp> samples=<n> events=<applied>/<scheduled>
-//         digest=<values>:<nan1>:<raw>:<zero> nans=<n> negz=<n> subn=<n>
-// or "SCENE <name> <length> <precision> <fp> error=<what>". digests.py scenes runs it per
-// configuration and writes the records digests.py compare reads. --trace, for one scene, precision
-// and mode, also prints after every sample a line per quantity, "T <sample> <label> <nan1 of its
-// values>", or with values a line per value, "V <sample> <label> <index> <bits>", so the first line
-// where two trees differ names the sample, the quantity, the index and both values (digests.py
-// localize). Sample -1 is the state after the build, -2 the end. --self-test (ctest's
-// scene_digest_self_test) checks the hashing of values (a one-ulp change, a zero's sign, a NaN's
-// payload, a subnormal, under flush-to-zero too), changes injected mid-run through the public API
-// (one ulp in a hammer's velocity, a damper lifted with -0 against +0, NaNs of two payloads: each
-// shows at its sample, in the digests it should and no other), and the library (every scene builds
-// at every length, its TSan cut's events all apply, a one-key scene's cut catches the hammer before
-// it restrikes, two runs give one digest); exit status 1 on any failure.
+//         digest=<values>:<nan1>:<raw>:<zero> [observed=<values>:<nan1>:<raw>:<zero>]
+//         nans=<n> negz=<n> subn=<n>
+// (observed: a scene that shows observed doubles) or "SCENE <name> <length> <precision> <fp>
+// error=<what>". digests.py scenes runs it per configuration and writes the records digests.py
+// compare reads. --trace, for one scene, precision and mode, also prints after every sample a line
+// per quantity, "T <sample> <label> <nan1 of its values>", or with values a line per value, "V
+// <sample> <label> <index> <bits>", so the first line where two trees differ names the sample, the
+// quantity, the index and both values (digests.py localize; the observed doubles' lines under the
+// label "observed", after the sample's other lines). Sample -1 is the state after the build, -2 the
+// end. --self-test (ctest's scene_digest_self_test) checks the hashing of values (a one-ulp change,
+// a zero's sign, a NaN's payload, a subnormal, under flush-to-zero too), changes injected mid-run
+// through the public API (one ulp in a hammer's velocity, a damper lifted with -0 against +0, NaNs
+// of two payloads: each shows at its sample, in the digests it should and no other), the observed
+// doubles (wired_key shows its seven at every sample, and one ulp in one of them shows at its sample
+// in the observed digest alone; a cluster scene shows none), and the library (every scene builds at
+// every length, its TSan cut's events all apply, a one-key scene's cut catches the hammer before it
+// restrikes, two runs give one digest and one observed digest); exit status 1 on any failure.
 
 #include <algorithm>
 #include <bit>
@@ -927,6 +941,9 @@ class Hasher {
 
 // ---- a run ----------------------------------------------------------------------------------------
 
+/// One run's outcome: whether the scene built and ran (else the error), its samples and events (all
+/// scheduled, and those applied), its digests, and the digests of its observed doubles when the
+/// scene shows any (observing: an assembly scene on a tree whose process() takes an observer).
 struct Result {
   bool ok = false;
   std::string error;
@@ -934,17 +951,32 @@ struct Result {
   std::size_t events = 0;
   std::size_t applied = 0;
   Digest digest;
+  bool observing = false;  ///< the scene shows observed doubles (Parts::observed not empty)
+  Digest observed;         ///< their digests (values, nan1, raw, zero), when observing
 };
 
 /// The self-test's hold on a run: before the step of sample `at`, `inject` changes the scene's
-/// state (through its parts' non-const accessors); after every sample the run's digests so far go
-/// into nan1, raw and zero (index k: sample k).
+/// state (through its parts' non-const accessors), and after that step, before its hashing, `after`
+/// changes what the scene shows (either may be null); after every sample the run's digests so far go
+/// into nan1, raw and zero, and its observed digest's nan1 into observed (index k: sample k).
 template <class T>
 struct Probe {
   std::int64_t at = -1;
   void (*inject)(const pm::t21::Parts<T>&) = nullptr;
   std::vector<std::uint64_t> nan1, raw, zero;
+  std::vector<std::uint64_t> observed;
+  void (*after)(const pm::t21::Parts<T>&) = nullptr;
 };
+
+/// The observed doubles the scene shows after a sample (Parts::observed: an assembly's outputs before
+/// their cast, on a tree whose process() takes an observer) into d, under the label "observed", in
+/// Parts' order.
+template <class T>
+void hash_observed(Digest& d, const pm::t21::Parts<T>& p) {
+  d.label("observed");
+  for (const std::span<const double> o : p.observed)
+    for (const double x : o) d.add(x);
+}
 
 /// Builds scene `e` at `length` and steps it serially (FTZ: under a DenormalGuard, the build not),
 /// hashing every sample. Odd samples are audited.
@@ -974,30 +1006,45 @@ Result run(const pm::t21::SceneEntry<T>& e, Length length, std::uint64_t seed, b
       return r;
     }
   Hasher h(r.digest);
+  // The observed doubles go into their own digest, after the sample's other values (the file
+  // comment): a tree without them prints the same run digest as one with them.
+  r.observing = !scene->parts().observed.empty();
+  r.observed = Digest(trace);
+  const auto observe = [&r, &scene](std::int64_t k) {
+    if (!r.observing) return;
+    r.observed.begin_sample(k);
+    hash_observed(r.observed, scene->parts());
+    r.observed.end_sample();
+  };
   std::unique_ptr<pm::DenormalGuard> guard;
   if (ftz) guard = std::make_unique<pm::DenormalGuard>();
   r.digest.begin_sample(-1);
   h.parts(scene->parts(), When{false, true});
   r.digest.end_sample();
+  observe(-1);
   std::size_t next = 0;
   for (std::int64_t k = 0; k < scene->samples(); ++k) {
     r.digest.begin_sample(k);
     for (; next < events.size() && events[next].sample == k; ++next)
       r.applied += scene->apply(events[next]) ? 1 : 0;
-    if (probe != nullptr && probe->at == k) probe->inject(scene->parts());
+    if (probe != nullptr && probe->at == k && probe->inject != nullptr) probe->inject(scene->parts());
     const bool audited = k % 2 == 1;
     scene->step(audited);
+    if (probe != nullptr && probe->at == k && probe->after != nullptr) probe->after(scene->parts());
     h.parts(scene->parts(), When{audited, (k + 1) % pm::kControlPeriod == 0});
     r.digest.end_sample();
+    observe(k);
     if (probe != nullptr) {
       probe->nan1.push_back(r.digest.nan1());
       probe->raw.push_back(r.digest.raw());
       probe->zero.push_back(r.digest.zero());
+      probe->observed.push_back(r.observed.nan1());
     }
   }
   r.digest.begin_sample(-2);
   h.parts(scene->parts(), When{false, true});
   r.digest.end_sample();
+  observe(-2);
   r.samples = scene->samples();
   r.events = events.size();
   r.ok = true;
@@ -1010,12 +1057,19 @@ void print(const char* name, Length length, const char* precision, bool ftz, con
     std::printf("error=%s\n", r.error.c_str());
   } else {
     const Digest& d = r.digest;
-    std::printf(
-        "samples=%lld events=%zu/%zu digest=%llu:%016llx:%016llx:%016llx nans=%llu negz=%llu subn=%llu\n",
-        static_cast<long long>(r.samples), r.applied, r.events, static_cast<unsigned long long>(d.values()),
-        static_cast<unsigned long long>(d.nan1()), static_cast<unsigned long long>(d.raw()),
-        static_cast<unsigned long long>(d.zero()), static_cast<unsigned long long>(d.nans()),
-        static_cast<unsigned long long>(d.negative_zeros()), static_cast<unsigned long long>(d.subnormals()));
+    std::printf("samples=%lld events=%zu/%zu digest=%llu:%016llx:%016llx:%016llx ",
+                static_cast<long long>(r.samples), r.applied, r.events,
+                static_cast<unsigned long long>(d.values()), static_cast<unsigned long long>(d.nan1()),
+                static_cast<unsigned long long>(d.raw()), static_cast<unsigned long long>(d.zero()));
+    if (r.observing) {
+      const Digest& o = r.observed;
+      std::printf("observed=%llu:%016llx:%016llx:%016llx ", static_cast<unsigned long long>(o.values()),
+                  static_cast<unsigned long long>(o.nan1()), static_cast<unsigned long long>(o.raw()),
+                  static_cast<unsigned long long>(o.zero()));
+    }
+    std::printf("nans=%llu negz=%llu subn=%llu\n", static_cast<unsigned long long>(d.nans()),
+                static_cast<unsigned long long>(d.negative_zeros()),
+                static_cast<unsigned long long>(d.subnormals()));
   }
   std::fflush(stdout);
 }
@@ -1104,6 +1158,10 @@ void self_test_library(const char* tn) {
     check(b.ok && a.digest.nan1() == b.digest.nan1() && a.digest.raw() == b.digest.raw() &&
               a.digest.values() == b.digest.values(),
           what.c_str());
+    what = std::string(tn) + " " + e.name + ": two runs give one observed digest";
+    check(b.ok && a.observing == b.observing && a.observed.nan1() == b.observed.nan1() &&
+              a.observed.raw() == b.observed.raw() && a.observed.values() == b.observed.values(),
+          what.c_str());
     for (const Length l : {Length::quick, Length::full}) {
       const std::unique_ptr<pm::t21::Scene<T>> s = e.build(l, 1);
       what = std::string(tn) + " " + e.name + ": the " + pm::t21::length_name(l) + " length builds";
@@ -1155,6 +1213,16 @@ void inject_ulp(const pm::t21::Parts<T>& p) {
 template <class T, bool Negative>
 void inject_lift(const pm::t21::Parts<T>& p) {
   (void)p.string_keys.front()->damper().set_engagement(0, Negative ? -0.0 : 0.0);
+}
+
+/// One ulp up in the first observed double the scene shows (after a sample's step, before its
+/// hashing): a change in the doubles alone, every float output and every state as they were. The
+/// doubles are the scene's own array behind Parts' read-only view.
+template <class T>
+void inject_observed_ulp(const pm::t21::Parts<T>& p) {
+  if (p.observed.empty() || p.observed.front().empty()) return;
+  auto* y = const_cast<double*>(p.observed.front().data());
+  y[0] = std::nextafter(y[0], std::numeric_limits<double>::infinity());
 }
 
 /// A quiet NaN with payload bit b (29 or more: a double's payload a float keeps).
@@ -1214,8 +1282,36 @@ void self_test_injections(const char* tn) {
             first_difference(base.raw, base2.raw) < 0,
         what.c_str());
 
+  // The observed doubles: wired_key (a BridgeKey, whose process() takes an observer on this tree)
+  // shows its seven after every sample, the build's and the end's included, and one ulp in one of
+  // them, after sample 24's step, shows in the observed digest from that sample on and in no other
+  // digest: a change in the doubles alone, which no float output shows (the check D5 needed). A
+  // cluster scene shows none, and prints no observed digest.
+  {
+    const Result plain = run(*entry, Length::tsan, 1, false, Trace::none);
+    what = std::string(tn) + ": wired_key's observed doubles are hashed, 7 per sample (" +
+           std::to_string(plain.observed.values()) + ")";
+    check(plain.observing && plain.observed.values() == 7 * static_cast<std::uint64_t>(plain.samples + 2),
+          what.c_str());
+    Probe<T> doubles{24, nullptr, {}, {}, {}, {}, &inject_observed_ulp<T>};
+    (void)run(*entry, Length::tsan, 1, false, Trace::none, &doubles);
+    what = std::string(tn) +
+           ": one ulp in an observed double shows at its sample in the observed digest alone (" +
+           std::to_string(first_difference(base.observed, doubles.observed)) + ", the digest " +
+           std::to_string(first_difference(base.nan1, doubles.nan1)) + ")";
+    check(first_difference(base.observed, doubles.observed) == 24 &&
+              first_difference(base.nan1, doubles.nan1) < 0 && first_difference(base.raw, doubles.raw) < 0 &&
+              first_difference(base.zero, doubles.zero) < 0,
+          what.c_str());
+    const pm::t21::SceneEntry<T>* typical = nullptr;
+    for (const pm::t21::SceneEntry<T>& e : pm::t21::library<T>())
+      if (std::strcmp(e.name, "typical") == 0) typical = &e;
+    what = std::string(tn) + ": a cluster scene (typical) shows no observed doubles";
+    check(typical != nullptr && !run(*typical, Length::tsan, 1, false, Trace::none).observing, what.c_str());
+  }
+
   // One ulp in the hammer's velocity while it is in contact: every digest from that sample on.
-  Probe<T> ulp{24, &inject_ulp<T>, {}, {}, {}};
+  Probe<T> ulp{24, &inject_ulp<T>, {}, {}, {}, {}, nullptr};
   (void)run(*entry, Length::tsan, 1, false, Trace::none, &ulp);
   what = std::string(tn) + ": a one-ulp change mid-run shows at its sample in every digest";
   check(first_difference(base.nan1, ulp.nan1) == 24 && first_difference(base.raw, ulp.raw) == 24 &&
@@ -1224,8 +1320,8 @@ void self_test_injections(const char* tn) {
 
   // A NaN's payload: two runs with NaNs of different payloads agree in nan1 everywhere, and their
   // raw digests part at the injected sample.
-  Probe<T> nan_a{200, &inject_nan<T, 29>, {}, {}, {}};
-  Probe<T> nan_b{200, &inject_nan<T, 30>, {}, {}, {}};
+  Probe<T> nan_a{200, &inject_nan<T, 29>, {}, {}, {}, {}, nullptr};
+  Probe<T> nan_b{200, &inject_nan<T, 30>, {}, {}, {}, {}, nullptr};
   const Result ra = run(*entry, Length::tsan, 1, false, Trace::none, &nan_a);
   (void)run(*entry, Length::tsan, 1, false, Trace::none, &nan_b);
   what = std::string(tn) + ": NaNs injected mid-run show at their sample against the plain run";
@@ -1244,8 +1340,8 @@ void self_test_injections(const char* tn) {
   what = std::string(tn) + ": damped_key_60_k2 is in the library";
   check(damped != nullptr, what.c_str());
   if (damped == nullptr) return;
-  Probe<T> plus{300, &inject_lift<T, false>, {}, {}, {}};
-  Probe<T> minus{300, &inject_lift<T, true>, {}, {}, {}};
+  Probe<T> plus{300, &inject_lift<T, false>, {}, {}, {}, {}, nullptr};
+  Probe<T> minus{300, &inject_lift<T, true>, {}, {}, {}, {}, nullptr};
   (void)run(*damped, Length::tsan, 1, false, Trace::none, &plus);
   (void)run(*damped, Length::tsan, 1, false, Trace::none, &minus);
   what = std::string(tn) +

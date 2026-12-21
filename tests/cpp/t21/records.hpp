@@ -20,8 +20,9 @@
 //   - every string: its boundary record, interior flows, dashpot record, and its bank as above;
 //   - the assemblies' private states behind their outputs (ClusterTestAccess): the catch flags, the
 //     balance's carried gross work, the mics' radiation carry, a StringKey's dashpot targets;
-//   - the FDN tails' outputs, the dampers' tables, the scene's outputs (float until P3.3) and
-//     telemetry;
+//   - the FDN tails' outputs, the dampers' tables, the scene's outputs and telemetry, and the
+//     assemblies' outputs in double before their cast to float (Parts::observed: process()'s
+//     observer, P3.3 on);
 //   - last, under each object's own name, what the accessors compute from the states on access:
 //     every bank's port displacements, a bridge's volume velocity, an FDN tail's stored energy,
 //     and on an audited sample every cluster's, assembly's, bank's and string's energy. So the
@@ -690,6 +691,7 @@ class RecordPlan {
     float_outputs_ = p.float_outputs;
     double_outputs_ = p.double_outputs;
     audit_outputs_ = p.audit_outputs;
+    observed_ = p.observed;
   }
 
   /// The objects' names, in the records' order (a report's legend).
@@ -796,6 +798,13 @@ class RecordPlan {
         s.reals("values", audit_outputs_[i]);
         s.pop();
       }
+    // The assemblies' outputs in double, before their cast (process()'s observer, P3.3 on): the cast
+    // to float hides the differences of the doubles it rounds (ADR-0003 2.4 item 9).
+    for (std::size_t i = 0; i < observed_.size(); ++i) {
+      s.push("observed", static_cast<int>(i));
+      s.reals("values", observed_[i]);
+      s.pop();
+    }
     s.pop();
     computed(s, audited);
   }
@@ -1349,6 +1358,7 @@ class RecordPlan {
   std::vector<std::span<const float>> float_outputs_;
   std::vector<std::span<const double>> double_outputs_;
   std::vector<std::span<const double>> audit_outputs_;
+  std::vector<std::span<const double>> observed_;
 };
 
 // ---- the recorder: a scene's layouts and its fills ------------------------------------------------

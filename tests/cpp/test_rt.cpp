@@ -259,6 +259,65 @@ TEST_CASE("a required_bytes summed from bytes_for is exact with granule-aligned 
   CHECK(short_by_one.used() == kNeed - pm::Arena::bytes_for<Granule>(2));
 }
 
+// SubArena (a block another arena handed out, carved again: a cluster's job plan at every
+// prepare()). Claim: it carves as the owning arenas do, inside its block only, the same offsets on
+// a block carved as granules as on 128-aligned storage, and refuses what its block cannot hold.
+// Method: the six-block Carving on a block of Granules carved from a HeapArena after a 64-byte block
+// (so the outer arena's bump pointer stood at 64 mod 128 before the granule padding), at the exact
+// size and one granule less; then a block at 64 mod 128 and an empty block. Exact bytes, no tolerance.
+TEST_CASE("a sub-arena carves inside its block, exactly as the arenas do", "[rt][arena]") {
+  constexpr std::size_t kNeed = Carving::required_bytes();  // 9.5 granules
+  constexpr std::size_t kGranules = (kNeed + sizeof(Granule) - 1) / sizeof(Granule);
+  constexpr std::size_t kLeft = kGranules * sizeof(Granule) - kNeed;  // after the six blocks: 64
+  static_assert(kLeft == 64);
+  pm::HeapArena outer(4 * kNeed);
+  REQUIRE(outer.alloc<char>(1).size() == 1);  // the next byte is at 64 mod 128
+  // One granule more than the six blocks need: room for the block at 64 mod 128 below.
+  const std::span<Granule> granules = outer.alloc<Granule>(kGranules + 1);
+  REQUIRE(granules.size() == kGranules + 1);
+  REQUIRE(aligned_to(granules.data(), 128));
+  const std::span<Granule> block = granules.first(kGranules);
+  {
+    pm::SubArena sub(std::as_writable_bytes(block));
+    CHECK(sub.capacity() == kNeed + kLeft);
+    const Carving c(sub);
+    REQUIRE(c.ok);
+    // On a granule-aligned block the padding falls where it falls on the owning arenas' storage.
+    CHECK(c.base == reinterpret_cast<const std::byte*>(block.data()));
+    CHECK(c.at == std::array<std::size_t, 6>{0, 128, 512, 640, 768, 896});
+    CHECK(sub.used() == kNeed);
+    CHECK(sub.alloc<char>(kLeft).size() == kLeft);  // the block's last bytes
+    CHECK(sub.alloc<char>(1).empty());              // full: nothing past the block
+    CHECK(sub.failed());
+    sub.reset();  // carved again from the start: what a rebuild does
+    CHECK_FALSE(sub.failed());
+    const Carving again(sub);
+    CHECK(again.ok);
+    CHECK(again.base == c.base);
+  }
+  {
+    // One granule less (kNeed - 64 bytes): the last block is refused, as on such an arena.
+    pm::SubArena sub(std::as_writable_bytes(block.first(kGranules - 1)));
+    const Carving refused(sub);
+    CHECK_FALSE(refused.ok);
+    CHECK(sub.failed());
+  }
+  {
+    // A byte block at 64 mod 128: the same bytes consumed, the padding elsewhere (as BufferArena's).
+    const std::span<std::byte> bytes = std::as_writable_bytes(granules).subspan(64, kNeed);
+    pm::SubArena sub(bytes);
+    REQUIRE(sub.capacity() == kNeed);
+    const Carving c(sub);
+    REQUIRE(c.ok);
+    CHECK(c.at == std::array<std::size_t, 6>{0, 64, 512, 576, 768, 960});
+    CHECK(sub.used() == kNeed);
+  }
+  pm::SubArena none(std::span<std::byte>{});
+  CHECK(none.capacity() == 0);
+  CHECK(none.alloc<int>(1).empty());
+  CHECK(none.failed());
+}
+
 TEST_CASE("the arena refuses a granule-aligned request that does not fit, or whose byte count overflows",
           "[rt][arena]") {
   {

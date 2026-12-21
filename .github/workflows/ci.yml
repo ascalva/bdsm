@@ -116,9 +116,12 @@ jobs:
     runs-on: ubuntu-24.04
     # Debug ASan. On CI's 4 vCPUs, ctest took 40 minutes at P3.1 (2026-12-19), the job 47 of its
     # then 60: one test sets the time, T4's double fuzz with per-step balance (36.5 minutes under
-    # ASan), and the rest runs beside it. P3.2's threaded tests share those cores, so the budget is
-    # 90 minutes. Locally (Apple silicon, 8 performance cores) the whole job takes 17-24 minutes.
-    timeout-minutes: 90
+    # ASan), and the rest runs beside it. P3.2's threaded tests share those cores, so the budget was
+    # 90 minutes, and the job took 50 on main on 2026-12-20. P3.3 adds the cluster's job path and
+    # T21's checks of it, whose threaded cases ctest runs alone (RUN_SERIAL; sized down under ASan):
+    # locally (Apple silicon, loaded) the job's ctest went from 17-24 minutes to 25 on 2026-12-20, so
+    # the budget is 120 minutes.
+    timeout-minutes: 120
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
@@ -128,7 +131,11 @@ jobs:
           key: asan
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
-      - run: cmake --build --preset asan
+      # Four compile jobs, not the build preset's eight. Under ASan P3.3's largest tests take 2.0-3.3 GiB
+      # each to compile (test_t21.cpp 3.33 GiB, test_cluster_job.cpp 2.92; LLVM 23, 2026-12-21), and
+      # eight at once ran this 16 GB runner out of memory: its runner was shut down mid-build twice
+      # (PR #19). On its 4 vCPUs four jobs build as fast.
+      - run: cmake --build --preset asan -j 4
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
         continue-on-error: true
         run: build/asan/tests/cpp/pm_pool_facts
@@ -167,11 +174,13 @@ jobs:
       # The whole suite under RealtimeSanitizer. The job protocol (the P3 plan, P3.2): the synthetic job
       # from a nonblocking block function at P = 1, 2 and 4 with SpinWait (this runner's 4 vCPUs; test_pool
       # "[rtsan]"), and rtsan_pool_canary, which passes only if a worker's allocation inside a job function
-      # is reported. The block pool (the P6 plan, P6.1): test_block_pool's cases on both pools. Every call
-      # of begin_block, run and end_block is a real-time context here (each is itself [[clang::nonblocking]],
-      # wherever it is called from), so a blocking call on those paths outside the two escapes
-      # (begin_block's wake; the offline pool's rejoin wake in run()) is reported, and each escape's
-      # RealtimeOff (the sanitizer's ScopedDisabler around its notify) is exercised.
+      # is reported. P3.3: the cluster's job path the same way, on T21's typical cut and wired key
+      # (test_t21_rt "[rtsan]"), each job against its serial twin. The block pool (the P6 plan, P6.1):
+      # test_block_pool's cases on both pools. Every call of begin_block, run and end_block is a real-time
+      # context here (each is itself [[clang::nonblocking]], wherever it is called from), so a blocking
+      # call on those paths outside the two escapes (begin_block's wake; the offline pool's rejoin wake in
+      # run()) is reported, and each escape's RealtimeOff (the sanitizer's ScopedDisabler around its
+      # notify) is exercised.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
@@ -184,10 +193,14 @@ jobs:
   # elastic controls and the straggler, the real-time probe) and the mutants' checks, each RUN_SERIAL
   # with a TIMEOUT, at P <= 4 (PM_P3_MAX_P: this runner's 4 vCPUs; scripts/ci_local.sh tsan runs 1-8);
   # and mutant M6a (a claim without its generation, the straggler at every job) as an expected failure
-  # (WILL_FAIL). The pools' (the P6 plan, P6.1), each with a TIMEOUT: the platform parts' threaded
-  # cases, the block pool's cases on both pools (RUN_SERIAL; BlockPool<SpinWait> at P <= 4, OfflinePool
-  # in the identity case at P = 2 and 4), and the facts and bench tools' smoke runs. P1.2 and P1.4 add
-  # T21-quick at up to 4 participants. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
+  # (WILL_FAIL). P3.3's, the cluster's job path on physics: T21's Leg A on the TSan cuts in the test
+  # pool at every P up to PM_P3_MAX_P under SpinWait and the hooked spin policy (each scene in one
+  # precision, the caller under flush-to-zero and IEEE in turn), the real-time probe from block one,
+  # the elastic controls and the straggler, the misuse list, and the threaded checks P3.3's mutants
+  # must fail (test_t21, test_t21_rt, test_t21_mutants). The pools' (the P6 plan, P6.1), each with a
+  # TIMEOUT: the platform parts' threaded cases, the block pool's cases on both pools (RUN_SERIAL;
+  # BlockPool<SpinWait> at P <= 4, OfflinePool in the identity case at P = 2 and 4), and the facts and
+  # bench tools' smoke runs. TSan's shadow layout needs vm.mmap_rnd_bits of at most 28, which a
   # runner's kernel may exceed.
   tsan:
     runs-on: ubuntu-24.04
@@ -334,8 +347,12 @@ jobs:
     runs-on: ubuntu-24.04
     # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon), and
     # with sub-stepped keys 1000 of each, about 4 minutes more; the sub-stepping configuration fuzz
-    # with 20 000 sequences: under a minute.
-    timeout-minutes: 90
+    # with 20 000 sequences: under a minute. T21's Leg A at full length with 8 seeds (P3.3), one
+    # test per case: at one seed its ten took 668 s locally (2026-12-20), the serial executors' eight
+    # about 540 s of it, so about 90 minutes of work with 8. The preset runs four tests at once (this
+    # runner's 4 vCPUs): the serial executors' cases beside T4, the pool's two alone (RUN_SERIAL).
+    # The job took 40 minutes on main on 2026-12-20; the budget is 150.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build

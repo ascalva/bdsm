@@ -36,6 +36,15 @@
 
 namespace pm::t21 {
 
+/// Sets x.max_participants = p where x has that member (a Cluster's Capacity, an assembly's spec,
+/// from the P3 plan's P3.3 on: the job path's participant bound), and does nothing where it has none
+/// (a tree from before P3.3, which Leg B's scene digest compiles this library against). A template,
+/// so that the member's absence makes its requirement false rather than an error.
+template <class X>
+void set_participant_bound(X& x, int p) noexcept {
+  if constexpr (requires { x.max_participants = p; }) x.max_participants = p;
+}
+
 /// The benchmarks' and the scenes' sample rate.
 inline constexpr double kSceneFs = 48000.0;
 
@@ -79,7 +88,9 @@ struct DampedStringSpec {
 /// hook); any other string the hammer port only. In the source order the layout's strings are the
 /// damped strings first, so each port count forms one run. A held string's dashpot starts at
 /// engagement_held times its c_full, every other damped string's at c_full; every string's first
-/// mode starts at velocity 1e-3 (every string awake).
+/// mode starts at velocity 1e-3 (every string awake). participants: the cluster's participant bound
+/// (set_participant_bound; 1, Capacity's default, leaves it alone: the benchmarks' clusters carve
+/// what they carved before).
 template <class T>
 struct DampedStrings {
   static constexpr int kBoardModes = 300;
@@ -95,7 +106,8 @@ struct DampedStrings {
   bool ok = true;
 
   DampedStrings(const std::vector<DampedStringSpec>& specs, int rows, bool two_axis,
-                double engagement_held = 0.0, StringOrder string_order = StringOrder::source) {
+                double engagement_held = 0.0, StringOrder string_order = StringOrder::source,
+                int participants = 1) {
     std::vector<const DampedStringSpec*> order;
     for (const DampedStringSpec& s : specs)
       if (s.dk.has_damper) order.push_back(&s);
@@ -115,6 +127,7 @@ struct DampedStrings {
                                       .contacts = 0,
                                       .terms = 1,
                                       .host_ports = rows};
+    if (participants != 1) set_participant_bound(cap, participants);
     bytes += Cluster<T>::required_bytes(cap) + DamperDriver<T>::required_bytes(cap.strings, kDampers);
     arena = std::make_unique<HeapArena>(bytes + 65536);
     ok = board.init(*arena, kBoardModes, rows, kSceneFs) == Status::ok &&
@@ -199,7 +212,8 @@ inline std::vector<DampedStringSpec> piano_strings(bool two_axis) {
 /// their drive's high-pass, n_strings strings x 2 polarizations (string i on the segment of note
 /// 21 + 88 i / n_strings: vertical on v_k, horizontal on h_k, weight 1) in one StringLayout, every
 /// string's first mode at velocity 1e-3. With fdn, BridgeKey's output path as well: the 32-line
-/// FDN tail (one line per element) and the mics' radiation from the board's modes.
+/// FDN tail (one line per element) and the mics' radiation from the board's modes. participants:
+/// the cluster's participant bound, as DampedStrings takes it.
 template <class T>
 struct PianoScaleWired {
   std::unique_ptr<HeapArena> arena;
@@ -213,7 +227,7 @@ struct PianoScaleWired {
   int elements = 0;
 
   PianoScaleWired(int n_strings, int modes_per_string, bool fdn,
-                  StringOrder string_order = StringOrder::source) {
+                  StringOrder string_order = StringOrder::source, int participants = 1) {
     const BoardStandinSpec spec = default_board_standin();
     std::vector<int> mode_counts;
     for (int i = 0; i < n_strings; ++i)
@@ -226,6 +240,7 @@ struct PianoScaleWired {
                                       .contacts = 0,
                                       .terms = 1,
                                       .host_ports = 32};
+    if (participants != 1) set_participant_bound(cap, participants);
     typename StringLayout<T>::Capacity lcap{2 * n_strings, 0, 2};
     for (const int m : mode_counts) lcap.modes += 2 * m;
     HeapArena probe(StandinBoard::required_bytes(spec));

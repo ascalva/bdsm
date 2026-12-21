@@ -1,11 +1,20 @@
 // Bare-metal smoke program for the Cortex-M7 compile job. CI never runs it; it proves the
 // core builds with -fno-exceptions -fno-rtti, a static arena and the scalar backend, and
 // gives a size report for DESIGN.md's embedded target: one 40-mode string with hammer.
+//
+// The key runs through its cluster's job path (the P3 plan, P3.3): bound to the serial executor with
+// SerialSync, the M7's only policy (ADR-0003 5.7), its process() runs each block as the cluster's jobs
+// (at most one control period each), its per-sample work in the job's hooks, inside an executor block
+// per audio block, as a front end opens them. So the M7 compile and its symbol check
+// (check_symbols.cmake: no pthread, std::thread, atomic wait or 64-bit atomic) see the cluster's job
+// as the M7 builds it. A refused binding or job returns a non-zero status (on a board that runs it).
 #include "pm/assemblies/piano_tables.hpp"
 #include "pm/assemblies/string_key.hpp"
 #include "pm/config.hpp"
 #include "pm/rt/arena.hpp"
 #include "pm/rt/denormal.hpp"
+#include "pm/rt/executor.hpp"
+#include "pm/rt/sync.hpp"
 
 // fp.hpp's fusing rule on this target (ADR-0003 2.6): the build log shows which of the macros
 // <cmath> (newlib's math.h) and GCC define; pm::fmadd<T> fuses exactly where FP_FAST_FMAF (float)
@@ -32,6 +41,7 @@
 #endif
 
 namespace {
+pm::rt::SerialExecutor g_executor;  // before the key, whose end quiesces it (the binding's rule)
 pm::StaticArena<64 * 1024> g_arena;
 pm::StringKey<float> g_key;
 float g_block[48];
@@ -44,10 +54,18 @@ int main() {
   spec.unison = 1;
   for (auto& s : spec.strings) s.max_modes = 40;
   if (g_key.init(g_arena, spec) != pm::Status::ok) return 1;
+  // The key's jobs on the serial executor: its participant bound is the default, one.
+  if (g_key.bind_executor<pm::rt::SerialSync>(g_executor) != pm::Status::ok) return 2;
   g_key.strike_velocity(100);
   for (int block = 0; block < 1000; ++block) {
+    // One executor block per audio block; process() splits its 48 samples at the control ticks.
+    if (g_executor.begin_block(static_cast<unsigned>(block), 1) != pm::Status::ok) return 3;
     g_key.process(g_block, 48);
+    g_executor.end_block();
+    if (g_key.last_job_status() != pm::Status::ok) return 4;
     g_sink = g_block[47];
   }
-  return 0;
+  // Every block of 48 samples crosses one control tick, so it ran two jobs (32 + 16 samples, then
+  // 16 + 32): 2,000 in all.
+  return g_executor.generation() == 2000 ? 0 : 5;
 }
