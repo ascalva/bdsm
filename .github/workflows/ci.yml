@@ -167,9 +167,11 @@ jobs:
       # The whole suite under RealtimeSanitizer. The job protocol (the P3 plan, P3.2): the synthetic job
       # from a nonblocking block function at P = 1, 2 and 4 with SpinWait (this runner's 4 vCPUs; test_pool
       # "[rtsan]"), and rtsan_pool_canary, which passes only if a worker's allocation inside a job function
-      # is reported. The block pool (the P6 plan, P6.1): test_block_pool's cases on both pools, whose
-      # identity case runs every seventh block from a nonblocking block function, so begin_block's wake
-      # and run()'s rejoin wake (escapes) are checked here at run time.
+      # is reported. The block pool (the P6 plan, P6.1): test_block_pool's cases on both pools. Every call
+      # of begin_block, run and end_block is a real-time context here (each is itself [[clang::nonblocking]],
+      # wherever it is called from), so a blocking call on those paths outside the two escapes
+      # (begin_block's wake; the offline pool's rejoin wake in run()) is reported, and each escape's
+      # RealtimeOff (the sanitizer's ScopedDisabler around its notify) is exercised.
       - name: Test (nproc printed)
         run: |
           echo "nproc: $(nproc)"
