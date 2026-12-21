@@ -1199,8 +1199,10 @@ constexpr double kShortSwitchShare = 0.10;  ///< the process's context switches:
 /// block_s has passed, the next begin_block right after end_block. With 100 us as rest_min, a rest that
 /// sat out the rest of such a block slept in the kernel, yet was counted as not blocking and retried, so
 /// each worker sat out every other block and begin_block woke a sleeping worker in nearly every block (the
-/// P6.1 check's finding). Checks: per worker, rests that blocked, at least one (the mutant W4: none) and
-/// at most one per rest_after (a rest that blocked restarts the rule's clock); the workers' blocks sat out
+/// P6.1 check's finding). Checks: per worker, rests that blocked, at least one where the worker must rest
+/// (not on Linux, nor where the pool's threads fill the cores: there one with none is reported; the mutant
+/// W4, no rest, is the back-to-back case's) and at most one per rest_after (a rest that blocked restarts
+/// the rule's clock); the workers' blocks sat out
 /// to rest and the rests retried, each at most kShortRestedShare and kShortRetryShare of the workers'
 /// blocks; the process's context switches over the run (process_switches: a worker's sleep and wake are
 /// one) at most kShortSwitchShare of them, so most blocks wake no sleeping worker, and at least the rests
@@ -1251,17 +1253,26 @@ void check_rest_short(const char* what, int p, double seconds, double block_s) {
   pool.stop();
   std::uint64_t rests = 0;
   std::uint64_t retries = 0;
+  // Where a worker may never need a rest here, because its parks last rest_min and so count as blocking:
+  // - on Linux, where libstdc++'s wait yields between the blocks (PR #20's first CI run: two workers of
+  //   three with none; block_pool.hpp's overview, "On Linux");
+  // - wherever the pool's threads fill the cores, where a worker loses its core often enough (main's CI
+  //   run at 224bb9d, the 3-vCPU macOS runner at P = 3: OfflinePool's workers absent from 24% of the
+  //   blocks, worker 2 with 62,067 joins and no rest or retry).
+  // There a worker with none is reported, not failed; the bounds below still hold. The mutant W4 (no
+  // rest) is the back-to-back case's, which checks the rule by its own measure.
+  bool rest_optional = p >= cores();
+#if defined(__linux__)
+  rest_optional = true;
+#endif
   for (int w = 1; w < p; ++w) {
     const WorkerCounts c = pool.worker_counts(w);
     INFO("worker " << w << ": joins " << c.joins << ", rests " << c.rests << ", retries " << c.rest_retries);
-#if defined(__linux__)
-    // On Linux a worker may never need a rest here: libstdc++'s wait yields between the blocks, and parks
-    // that yield for rest_min count as blocking (PR #20's first CI run: two workers of three with none;
-    // block_pool.hpp's overview, "On Linux"). The bounds below still hold.
-    if (c.rests == 0) WARN(what << " worker " << w << ": no rest (its parks counted as blocking)");
-#else
-    CHECK(c.rests >= 1);  // W4: none
-#endif
+    if (rest_optional) {
+      if (c.rests == 0) WARN(what << " worker " << w << ": no rest (its parks counted as blocking)");
+    } else {
+      CHECK(c.rests >= 1);
+    }
     CHECK(static_cast<double>(c.rests) <= seconds / pm::pools::kRestAfterS + 2.0);
     rests += c.rests;
     retries += c.rest_retries;
@@ -1336,9 +1347,10 @@ TEST_CASE(
 // Claim: in back-to-back blocks shorter than 100 us each worker still sits out about one block per
 // rest_after, each rest blocking, and few blocks wake a sleeping worker, on both pools (the P6.1 check's
 // finding: with 100 us as rest_min every rest in such blocks was counted as not blocking, though it
-// slept, and every other block was sat out). On Linux a worker may need no rest at all, its parks
-// counting as blocking (libstdc++'s yields: block_pool.hpp's overview, "On Linux"): there a worker with
-// none is reported, and the shares below hold. Method: check_rest_short, 20 us blocks (shorter than that
+// slept, and every other block was sat out). A worker may need no rest at all where its parks count as
+// blocking: on Linux (libstdc++'s yields: block_pool.hpp's overview, "On Linux"), and wherever the pool's
+// threads fill the cores (CI's runners), where it loses its core often enough. There a worker with none
+// is reported, and the shares below hold. Method: check_rest_short, 20 us blocks (shorter than that
 // old rest_min, longer than the 4 us libc++ polls before its wait sleeps) for PM_P6_SHORT_MS (2,000) ms
 // per pool at P = min(4, the spin range).
 TEST_CASE(
