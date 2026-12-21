@@ -91,6 +91,16 @@ target_link_libraries(pm_pool_facts PRIVATE pm::pools pm_warnings)
 add_test(NAME pool_facts_smoke COMMAND pm_pool_facts)
 set_tests_properties(pool_facts_smoke PROPERTIES LABELS "tsan" TIMEOUT 120)
 
+# The block pool (pools/include/pm/pools/block_pool.hpp: BlockPool<Wait, Holds> and OfflinePool; the P6
+# plan, P6.1) on the synthetic job: the serial twin's bits through the spin pool and the offline pool,
+# start and stop, and every participant's JobCall carrying the cap given. The cases that run threads are
+# in the tsan label, RUN_SERIAL (spinning workers want the cores to themselves), each also under the
+# watchdog, which reports a hang well before the TIMEOUT; the other cases have a TIMEOUT too.
+pm_pools_test_executable(test_block_pool test_block_pool.cpp)
+catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+
 # The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
