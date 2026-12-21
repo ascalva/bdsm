@@ -3,15 +3,22 @@
 // OBJECT:    one arena store for the modes of many Craig-Bampton strings: each string a segment of
 //            slots, its modes padded with inert slots to its kernels' chunk, the columns the fused
 //            kernels read stored in blocks of one chunk each; each string's ModalBank and CBString
-//            are views of their segment; and the run kernels, free_run and apply_run, which take
-//            consecutive segments of one port count through a phase with no call to their banks.
-// INVARIANT: a layout string steps as an arena string does, through its own bank or through the
-//            runs: the same values bit for bit, its audit included, but for the sign of a zero sum
-//            (an end flow, or a free flow with a known effort, may be +0 where the bank's is -0);
-//            the padding stays inert (every coefficient, weight and state +0, the negated
-//            coefficients -0), since no non-finite effort reaches it; each segment's first block
-//            starts on a 64-byte boundary; init carves exactly required_bytes(); the run kernels
-//            never allocate, lock or call the system (PM_NONBLOCKING).
+//            are views of their segment; the run kernels, free_run and apply_run, which take
+//            consecutive segments of one port count through a phase with no call to their banks;
+//            and the range form of one segment's step (the segment_ units), for a string whose step
+//            several participants share.
+// INVARIANT: a layout string steps as an arena string does, through its own bank or through the runs:
+//            the same values bit for bit, its audit included, but for the sign of a zero sum (an end
+//            flow, or a free flow with a known effort, may be +0 where the bank's is -0); a segment's
+//            step made of the range form's units, in a layout of any capacity (rows as wide as the
+//            segment's ports, or wider), in any partition of its slots into ranges on whole blocks
+//            and of its ports (empty ranges included; the bounds: "The range form") and in any order
+//            within each phase, leaves every value its run kernels leave, bit for bit, signed zeros
+//            included (a NaN as a NaN); the padding stays inert (every coefficient, weight and state
+//            +0, the negated coefficients -0), since no non-finite effort reaches it (the run kernels
+//            and the units test the efforts in T: a double beyond T's range is not finite there); each
+//            segment's first block starts on a 64-byte boundary; init carves exactly required_bytes();
+//            the run kernels and the units never allocate, lock or call the system (PM_NONBLOCKING).
 // ENFORCED:  test: test_string_layout.cpp's "the run kernels are bit-identical to the per-bank path
 //            on a mixed scene" and "random scenes: the run kernels and the per-bank path agree bit
 //            for bit" (audits included), "under flush-to-zero the run path matches the per-bank path
@@ -25,6 +32,15 @@
 //            arena bank's at every tail length, zero signs included" and "the build's floating-point
 //            rules: no implicit contraction, fmadd fused where FMA is fast"; test_dampers_layout.cpp
 //            (damped strings' runs and their dashpot terms against the per-bank path);
+//            test_string_ranges.cpp's "a string's step in units gives the whole step's bits in every
+//            partition of a short string", "... in random partitions of long strings" and "a split
+//            segment's port-range units must sum its padding: constructed lanes of -0 show the inert
+//            slots' +0" (the units against the run kernels, every slot of the padding compared after
+//            every pass: partitions with empty ranges, a segment with no padding, a layout whose rows
+//            are wider than the segment's ports, and efforts finite as doubles and infinite in T in
+//            steps that are not audited included; and its mutants), with test_mode_ranges.cpp's
+//            sums of -0 on every sum path of the kernels the units call (the next free sums'
+//            included);
 //            test_realtime.cpp's "T5 no allocation in the StringLayout run kernels"; static:
 //            PM_NONBLOCKING, by -Werror=function-effects in the tests wherever the compiler has it,
 //            and the static_asserts on the run kernels' port counts; at run time CI's rtsan job
@@ -33,8 +49,12 @@
 //            DESIGN.md's rule "Struct-of-arrays layout, double, contiguous mode coefficients";
 //            docs/PROGRESS.md, open question 10 (why a layout); modal_bank.hpp (the bank a segment
 //            holds); cb_string.hpp (the string, its hybrid terms); mode_kernels.hpp (the loops,
-//            "Padding", "Signs"); mode_column.hpp (the strided columns); cluster.hpp (build_runs,
-//            run_free, run_apply: who forms the runs and calls them).
+//            "Padding", "Signs", "The range form"); mode_column.hpp (the strided columns);
+//            cluster.hpp (build_runs, run_free, run_apply: who forms the runs and calls them);
+//            ADR-0003 5.2 and 15.3 item 4 (units the plan defines, mode ranges within one string; a
+//            sum split by ranges stays whole on one participant); docs/PROGRESS.md, open question 29
+//            (the plan of the parallel step's build, P3, and its question 4(e): the range form of the
+//            one- to four-port strings).
 //
 // Why a layout. At piano scale, with every string a bank of its own, the strings cost 172% of a core
 // against a 70% budget, and the per-bank overhead dominated (docs/PROGRESS.md, open question 10;
@@ -153,6 +173,58 @@
 // padding never meets such an effort: through the non-finite steps the flows are the per-bank path's
 // (bit for bit, or NaN where it has NaN), and after a reset of the bank they are bit-identical again.
 //
+// The range form: one segment's step in units. The parallel step may share one string's step among
+// participants (ADR-0003 15.3 item 4; its plan's question 4(e), decided on 2026-12-18:
+// docs/PROGRESS.md, open question 29). Each pass is split into mode-range units, the per-mode work
+// over a range of the padded segment's slots, and port-range units, some ports' flow sums over every
+// slot, run in two phases with a completion count between them (mode_kernels.hpp, "The range form":
+// why a sum cannot be cut, and why each unit gives the whole kernel's bits). What a pass does once
+// per string is one unit's: the free pass's hybrid terms, after its port ranges, and the apply's
+// efforts row, before its mode ranges. Per step, phase by phase (the units of a phase in any order,
+// on any participants; a count between two phases):
+//
+//   pass    unit                                 writes
+//   free    segment_free_modes(seg, m0, m1, xr)  dv over [m0, m1), or nothing (the precomputed sums)
+//           segment_free_ports(seg, a0, a1, xr)  flow_now, ext and flow_free of the ports [a0, a1)
+//           segment_free_terms(seg, dash_port)   v_b_now, R0 and ftilde (an engaged dashpot's terms)
+//   apply   segment_apply_efforts(seg, er, d)    the efforts row: the interior ports', beta's -d / T
+//           segment_apply_modes(seg, m0, m1)     q and v over [m0, m1)
+//           segment_apply_ports(seg, a0, a1)     flow_end (fused: and next_free) of the ports [a0, a1);
+//                                                the first unit (holding port 0) the fresh byte
+//
+// The decisions. free_run and apply_run choose a kernel per segment; every unit of a pass makes the
+// same choice, from values that no unit of the pass writes, so all agree wherever they run. The free
+// pass reads the caller's row of known efforts and the fresh byte: the precomputed sums when the byte
+// is set, the step is not audited (Full) and every known effort is zero (one to three ports); else
+// the free kernel, with its effort term when a double effort is != 0.0, the values then rounded to T
+// (with zero efforts the variant without the term runs, since fmadd(y0, +0, -0) would turn an
+// increment of -0 into +0). The apply reads its efforts row and, fused, this step's known efforts row,
+// and takes the variant from their doubles as apply_run does.
+//
+// The precomputed handshake. A fused apply writes no dv; its port-range units write the next step's
+// free sums (next_free), and its first sets the fresh byte, the byte's one writer in the apply. The
+// next free pass takes the sums as free_run does: its mode-range units do no mode work and write no
+// dv, and its port-range units add the sums to flow_now. dv is then stale, so the fused apply's
+// mode-range units recompute the increment from q and v, as step_modes does
+// (kernels::step_mode_range takes no dv). A change through the bank in between clears the byte
+// (touch), as before. Four ports keep their two passes: the apply's mode ranges read the dv the free
+// pass's stored, and the byte stays 0.
+//
+// The whole-segment cases. Where free_run or apply_run runs another kernel than the split one, the
+// segment's first mode-range unit, the one whose range holds slot 0 (m0 = 0 < m1), runs that whole
+// body and the pass's other units do nothing (an empty range [0, 0) holds no slot: it is not the
+// first, so a partition that has one still runs the body once): an audited apply, whose dissipation
+// is one chain in mode order (apply_run's audited body: the end flows, the bank's audit, the byte 0),
+// and an effort that is not finite in T, which runs on the segment's own modes ("Non-finite efforts"
+// above) with the rows, next_free and the byte as the run kernels write them. An audited step's free
+// pass is split as any other, in full (Full: the audited apply reads its dv).
+//
+// What stays with the caller: the partition (mode ranges on multiples of block_modes(P), the last
+// ending at the padded length; port ranges that cover the ports; any range may be empty, and an empty
+// one does nothing; neither is checked here), the phases and their counts, and loading the string's
+// R0 onto its host after its free terms (a Cluster's fold unit). No asleep mask: a Cluster passes
+// none.
+//
 // String sleep: built here, not yet used. Both run kernels take a per-segment `asleep` mask
 // (nullable) and treat a flagged segment exactly as ModalBank treats a sleeping bank: no mode work
 // and zero free flows, and a nonzero effort wakes it (the mask's byte cleared, the bank woken) and
@@ -168,7 +240,9 @@
 // does not care, and the host elimination and its cost are the Cluster's; sub-stepped strings
 // (cluster_substep.hpp): a layout string in a sub-stepped group takes the per-bank path at its own
 // rate (its group's fast cluster forms no runs, its dashpot terms running on the group's committed
-// records), and its segment keeps the half step of that rate (h_).
+// records), and its segment keeps the half step of that rate (h_); which strings the parallel step
+// splits, where their ranges' bounds fall and the counts between the phases (its job plan, ADR-0003
+// 5.2); a string stepped per bank in units (modal_bank.hpp, "The range form").
 
 #include <cmath>
 #include <cstddef>
@@ -362,6 +436,18 @@ class StringLayout {
     const int P = segment_ports(g);
     return ModeColumn<const T>(segment_q(g) + column_at(P, c), block_stride(P), block_modes(P));
   }
+  /// Segment g's dv over its slots (padding included), as the last free pass stored it, for tests.
+  [[nodiscard]] std::span<const T> segment_dv(int g) const noexcept {
+    return std::span<const T>(dv_).subspan(static_cast<std::size_t>(segment_offset(g)),
+                                           static_cast<std::size_t>(segment_slots(g)));
+  }
+  /// Segment g's precomputed free sum of port a (next_free: the last fused apply's), for tests.
+  [[nodiscard]] double segment_next_free(int g, int a) const noexcept {
+    return next_free_[static_cast<std::size_t>(g) * static_cast<std::size_t>(pw_) +
+                      static_cast<std::size_t>(a)];
+  }
+  /// Whether segment g's precomputed free sums still hold (its fresh byte), for tests.
+  [[nodiscard]] bool segment_fresh(int g) const noexcept { return fresh_[static_cast<std::size_t>(g)] != 0; }
 
   /// Whether string s's storage is still this layout's segment: carved here, and its bank not
   /// re-initialized elsewhere since (str.bank().init(...) rebinds the bank alone). A Cluster
@@ -664,6 +750,245 @@ class StringLayout {
     }
   }
 
+  // =========================================================================================================
+  // Per sample: one segment's step in units, the range form (no allocation, no locks, PM_NONBLOCKING)
+  // =========================================================================================================
+  // The overview's "The range form" says what each unit does, the order a step takes them in, and why
+  // the step they make is free_run's and apply_run's for the segment, bit for bit. Each takes segment
+  // seg with P ports (its segment_ports), as the run kernels take a run of them, and does one unit's
+  // share of a pass: a mode-range unit the slots [m0, m1) of the padded segment, a port-range unit the
+  // ports [a0, a1), the string-wide work once per pass. No asleep mask: a Cluster passes none.
+
+  /// The free pass of segment seg over its slots [m0, m1): a mode-range unit. It decides the pass as
+  /// free_run does, alike in every unit (free_path): with the sums the last fused apply precomputed
+  /// (one to three ports, not Full, no known effort, the fresh byte set) it does nothing, and dv keeps
+  /// what it held; else it stores the free kernel's dv over [m0, m1) of the padded segment
+  /// (kernels::free_mode_range on the blocks, no tail), with the known efforts' term when one is
+  /// nonzero. With a known effort that is not finite in T the first unit, the one whose range holds
+  /// slot 0 (m0 = 0 < m1), runs free_run's whole segment body instead, its rows included ("Non-finite
+  /// efforts" above), and the others do nothing. xr: the row of the interior ports' P - 1 known
+  /// efforts (nullable: none; beta's is zero), as free_run takes it. m0 <= m1: multiples of
+  /// block_modes(P) in [0, segment_slots(seg)], unchecked; an empty range does nothing. Per sample,
+  /// Cluster step 1; real-time safe. Test: test_string_ranges.cpp.
+  template <int P, bool Full>
+  void segment_free_modes(int seg, int m0, int m1, const double* xr) noexcept PM_NONBLOCKING {
+    static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    const auto g = static_cast<std::size_t>(seg);
+    // 1. The pass's decision, from values no unit of it writes (the caller's row, the fresh byte).
+    double x[P];
+    T e[P];
+    const FreePath path = free_path<P, Full>(g, xr, x, e);
+    // 2. The free kernel over the unit's slots of the padded segment: dv for each, padding included.
+    const T* const b = block(g);
+    const T* wp[P];
+    for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
+    T* const dv = dv_.data() + static_cast<std::size_t>(offset_[g]);
+    const auto i0 = static_cast<std::size_t>(m0);
+    const auto i1 = static_cast<std::size_t>(m1);
+    switch (path) {
+      case FreePath::precomputed:  // the port-range units take next_free: no mode work, no dv
+        break;
+      case FreePath::kernel:
+        kernels::free_mode_range<T, P, false, false>(i0, i1, dv, b + column_at(P, kQ), b + column_at(P, kV),
+                                                     b + column_at(P, kNdk), b + column_at(P, kNcq),
+                                                     b + column_at(P, kY0), wp, e, h_[g], Blocks<P>{});
+        break;
+      case FreePath::kernel_effort:
+        kernels::free_mode_range<T, P, true, false>(i0, i1, dv, b + column_at(P, kQ), b + column_at(P, kV),
+                                                    b + column_at(P, kNdk), b + column_at(P, kNcq),
+                                                    b + column_at(P, kY0), wp, e, h_[g], Blocks<P>{});
+        break;
+      case FreePath::own_modes:  // 3. free_run's whole segment body, by the first unit alone
+        // The first unit holds slot 0: an empty range [0, 0) must not run the body a second time
+        // (test_string_ranges.cpp's partitions with empty ranges).
+        if (m0 == 0 && m1 > 0) free_whole_segment<P>(g, x, e, wp);
+        break;
+    }
+  }
+
+  /// The free pass of segment seg for its ports [a0, a1): a port-range unit. With the pass decided as
+  /// segment_free_modes decides it, each of its ports' free sum, over every slot of the padded segment
+  /// (the padding included, as free_run sums it: "Zero signs" above) from the dv the mode-range units
+  /// stored, or the sum the last fused apply precomputed (next_free); then the port's rows, as
+  /// free_run writes them: flow_now = flow_end, exactly; the known effort (a -0 kept); flow_free =
+  /// flow_now + the sum, in double. With a known effort that is not finite in T it does nothing: the
+  /// first mode-range unit wrote every row. Writes nothing of another port's. xr as in
+  /// segment_free_modes; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing). Per sample,
+  /// Cluster step 1, after the free pass's mode-range units; real-time safe.
+  template <int P, bool Full>
+  void segment_free_ports(int seg, int a0, int a1, const double* xr) noexcept PM_NONBLOCKING {
+    static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    const auto g = static_cast<std::size_t>(seg);
+    const auto pw = static_cast<std::size_t>(pw_);
+    // 1. The pass's decision, as every unit of it makes it.
+    double x[P];
+    T e[P];
+    const FreePath path = free_path<P, Full>(g, xr, x, e);
+    if (path == FreePath::own_modes) return;
+    // 2. The unit's sums: precomputed, or each port's over the padded segment's every slot.
+    double out[P] = {};
+    if (path == FreePath::precomputed) {
+      const double* const pre = next_free_.data() + g * pw;
+      for (int a = a0; a < a1; ++a) out[a] = pre[a];
+    } else {
+      const T* const b = block(g);
+      const T* wp[P];
+      for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
+      kernels::free_port_range<T, P, false>(static_cast<std::size_t>(segment_slots(seg)), a0, a1,
+                                            dv_.data() + static_cast<std::size_t>(offset_[g]), wp, out,
+                                            Blocks<P>{});
+    }
+    // 3. The unit's rows, in free_run's expressions.
+    double* const fn = flow_now_.data() + g * pw;
+    double* const ff = flow_free_.data() + g * pw;
+    const double* const fe = flow_end_.data() + g * pw;
+    double* const ex = ext_.data() + g * pw;
+    for (int a = a0; a < a1; ++a) {
+      fn[a] = fe[a];
+      ex[a] = x[a];
+      ff[a] = fn[a] + out[a];
+    }
+  }
+
+  /// The free pass's string-wide work for segment seg, once per pass after its port-range units: the
+  /// string's free hybrid terms (CBString::hybrid_terms: v_b_now, R0 and ftilde, from the rows the
+  /// units wrote), then, for dash_port >= 0, the free terms of its dashpot on that port
+  /// (CBString::dashpot_free, on the layout's rows and the segment's dashpot record), as free_run adds
+  /// them for a segment whose dash_of names that port. -1: no dashpot (the only value with one port).
+  /// A Cluster's fold unit calls it, then loads the string's R0 onto its host row. Per sample, Cluster
+  /// step 1; real-time safe.
+  template <int P>
+  void segment_free_terms(int seg, int dash_port) noexcept PM_NONBLOCKING {
+    static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    const auto g = static_cast<std::size_t>(seg);
+    const auto pw = static_cast<std::size_t>(pw_);
+    const auto iw = static_cast<std::size_t>(iw_);
+    CBString<T>::hybrid_terms(bd_[g], P - 1, psi_.data() + g * iw, ext_.data() + g * pw,
+                              flow_free_.data() + g * pw, flow_now_.data() + g * pw, ftilde_.data() + g * iw);
+    if constexpr (P >= 2) {
+      if (dash_port >= 0) dashpot_terms<P>(g, dash_port);
+    }
+  }
+
+  /// The apply's string-wide work for segment seg, once per pass before its mode-range units: the
+  /// segment's efforts row as apply_run writes it, the interior ports' from er (P - 1 values; nullptr:
+  /// none) and beta's from the boundary velocity change delta (CBString::beta_effort, -delta / T). Every
+  /// unit of the apply reads the row, and none writes it. A Cluster's fold unit calls it after the
+  /// string's reaction. Per sample, Cluster step 6; real-time safe.
+  template <int P>
+  void segment_apply_efforts(int seg, const double* er, double delta) noexcept PM_NONBLOCKING {
+    static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    constexpr int PI = P - 1;
+    const auto g = static_cast<std::size_t>(seg);
+    double* const ef = eff_.data() + g * static_cast<std::size_t>(pw_);
+    for (int a = 0; a < P; ++a)
+      ef[a] = a < PI ? (er != nullptr ? er[a] : 0.0) : CBString<T>::beta_effort(bd_[g], delta);
+  }
+
+  /// The apply of segment seg over its slots [m0, m1): a mode-range unit. From the efforts row
+  /// (segment_apply_efforts) and, with one to three ports, this step's known efforts (the row the free
+  /// pass wrote), every unit decides the apply as apply_run does (apply_whole): the update of the
+  /// unit's slots, by the fused pass's per-mode work with one to three ports (kernels::step_mode_range:
+  /// the increment recomputed from q and v, the known efforts' term, then the solved ones'; no dv read
+  /// or written) or by the two-pass apply's with four (kernels::apply_mode_range: this step's dv, then
+  /// the solved efforts' term), the variant from the doubles. Audited, or with an effort that is not
+  /// finite in T, the first unit, the one whose range holds slot 0 (m0 = 0 < m1), runs apply_run's
+  /// whole segment body instead (the update, the end flows, the audit or the precomputed sums, and
+  /// the fresh byte), and the others do nothing. Bounds as in segment_free_modes. Per sample, Cluster
+  /// step 6, after segment_apply_efforts; real-time safe.
+  template <int P, bool Audit>
+  void segment_apply_modes(int seg, int m0, int m1) noexcept PM_NONBLOCKING {
+    static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    const auto g = static_cast<std::size_t>(seg);
+    // 1. The pass's decision, from rows no unit of the apply writes.
+    T x[P];
+    T e[P];
+    bool has_x = false;
+    bool has_e = false;
+    if (apply_whole<P, Audit>(g, x, has_x, e, has_e)) {
+      // By the first unit alone, the one holding slot 0: an empty range [0, 0) would run the audited
+      // apply or the non-finite step a second time (test_string_ranges.cpp's empty ranges).
+      if (m0 == 0 && m1 > 0) apply_whole_segment<P, Audit>(g, x, has_x, e, has_e);
+      return;
+    }
+    // 2. The update of the unit's slots, the variant fixed at compile time as apply_run fixes it.
+    T* const b = block(g);
+    const T* wp[P];
+    for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
+    T* const q = b + column_at(P, kQ);
+    T* const v = b + column_at(P, kV);
+    const T* const y0 = b + column_at(P, kY0);
+    const auto i0 = static_cast<std::size_t>(m0);
+    const auto i1 = static_cast<std::size_t>(m1);
+    if constexpr (kFused<P>) {
+      const T* const ndk = b + column_at(P, kNdk);
+      const T* const ncq = b + column_at(P, kNcq);
+      if (has_x) {
+        if (has_e)
+          kernels::step_mode_range<T, P, true, true, false>(i0, i1, q, v, ndk, ncq, y0, wp, x, e, h_[g],
+                                                            Blocks<P>{});
+        else
+          kernels::step_mode_range<T, P, true, false, false>(i0, i1, q, v, ndk, ncq, y0, wp, x, e, h_[g],
+                                                             Blocks<P>{});
+      } else {
+        if (has_e)
+          kernels::step_mode_range<T, P, false, true, false>(i0, i1, q, v, ndk, ncq, y0, wp, x, e, h_[g],
+                                                             Blocks<P>{});
+        else
+          kernels::step_mode_range<T, P, false, false, false>(i0, i1, q, v, ndk, ncq, y0, wp, x, e, h_[g],
+                                                              Blocks<P>{});
+      }
+    } else {
+      const T* const dv = dv_.data() + static_cast<std::size_t>(offset_[g]);
+      if (has_e)
+        kernels::apply_mode_range<T, P, true, false>(i0, i1, q, v, dv, y0, wp, e, h_[g], Blocks<P>{});
+      else
+        kernels::apply_mode_range<T, P, false, false>(i0, i1, q, v, dv, y0, wp, e, h_[g], Blocks<P>{});
+    }
+  }
+
+  /// The apply of segment seg for its ports [a0, a1): a port-range unit. With the apply decided as
+  /// segment_apply_modes decides it, each port's end flow, the sum of the v+ the mode-range units
+  /// stored over every slot of the padded segment, written to flow_end, and with one to three ports
+  /// also its next free sum (the next step's free increment recomputed from the stored q+ and v+,
+  /// kernels::step_port_range) to next_free, as apply_run's fused pass writes both. The first unit,
+  /// the one holding port 0 (a0 = 0 < a1), writes the fresh byte as apply_run does: 1 after the fused
+  /// pass (the next free pass may take the sums), 0 after the two-pass apply. Audited, or with an
+  /// effort that is not finite in T, it does nothing: the first mode-range unit ran the segment whole.
+  /// Writes nothing of another port's; 0 <= a0 <= a1 <= P, unchecked (an empty range does nothing).
+  /// Per sample, Cluster step 6, after the apply's mode-range units; real-time safe.
+  template <int P, bool Audit>
+  void segment_apply_ports(int seg, int a0, int a1) noexcept PM_NONBLOCKING {
+    static_assert(P >= 1 && P <= kMaxPorts, "the fused kernels take up to four ports");
+    const auto g = static_cast<std::size_t>(seg);
+    const auto pw = static_cast<std::size_t>(pw_);
+    // 1. The pass's decision, as every unit of it makes it.
+    T x[P];
+    T e[P];
+    bool has_x = false;
+    bool has_e = false;
+    if (apply_whole<P, Audit>(g, x, has_x, e, has_e)) return;
+    // 2. The unit's sums over the padded segment's every slot, into its ports' rows.
+    const T* const b = block(g);
+    const T* wp[P];
+    for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
+    const auto n = static_cast<std::size_t>(segment_slots(seg));
+    double* const fe = flow_end_.data() + g * pw;
+    if constexpr (kFused<P>) {
+      kernels::step_port_range<T, P, false>(n, a0, a1, b + column_at(P, kQ), b + column_at(P, kV),
+                                            b + column_at(P, kNdk), b + column_at(P, kNcq), wp, h_[g], fe,
+                                            next_free_.data() + g * pw, Blocks<P>{});
+      // 3. The fresh byte's one writer in the apply, the unit holding port 0 (an empty range [0, 0)
+      //    is not it): next_free holds once every unit is done.
+      if (a0 == 0 && a1 > 0) fresh_[g] = 1;
+    } else {
+      double out[P] = {};
+      kernels::apply_port_range<T, P, false>(n, a0, a1, b + column_at(P, kV), wp, out, Blocks<P>{});
+      for (int a = a0; a < a1; ++a) fe[a] = out[a];
+      if (a0 == 0 && a1 > 0) fresh_[g] = 0;
+    }
+  }
+
  private:
   // =========================================================================================================
   // Internals
@@ -928,6 +1253,127 @@ class StringLayout {
     else
       kernels::step_modes<T, P, false, true, true>(n, qs, vs, ndks, ncqs, y0s, wp, x, e, h_[g], out_end,
                                                    out_next, blocks);
+  }
+
+  // -- The range form's decisions and whole-segment bodies (the segment_ units) -----------------------------
+  // Every unit of a pass makes its pass's decision on values that no unit of the pass writes, so all
+  // decide alike wherever they run; where free_run or apply_run runs another kernel than the split
+  // one, the first mode-range unit runs it, as these bodies (the overview's "The range form").
+
+  /// How a segment's free pass runs, as free_run decides it (free_path).
+  enum class FreePath : std::uint8_t {
+    precomputed,    ///< the sums the last fused apply stored (next_free): no mode work, no dv
+    kernel,         ///< the free kernel over the padded segment, with no known effort
+    kernel_effort,  ///< the free kernel over the padded segment, with the known efforts' term
+    own_modes,      ///< a known effort not finite in T: free_run's whole segment body, its own modes
+  };
+
+  /// Segment g's free pass as free_run decides it: the known efforts x from the caller's row xr (the
+  /// interior ports'; beta's +0; xr nullable), each rounded to T in e; the precomputed sums with one to
+  /// three ports, not Full, no known effort (x != 0.0 on the doubles) and the fresh byte set; else the
+  /// free kernel, with the efforts' term when one is nonzero, or the own modes when one is not finite
+  /// in T. Reads the fresh byte, which no unit of a free pass writes.
+  template <int P, bool Full>
+  FreePath free_path(std::size_t g, const double* xr, double (&x)[P],
+                     T (&e)[P]) const noexcept PM_NONBLOCKING {
+    bool has_ext = false;
+    for (int a = 0; a < P; ++a) {
+      x[a] = (xr != nullptr && a < P - 1) ? xr[a] : 0.0;
+      e[a] = static_cast<T>(x[a]);
+      has_ext = has_ext || x[a] != 0.0;
+    }
+    if (kFused<P> && !Full && !has_ext && fresh_[g] != 0) return FreePath::precomputed;
+    if (!has_ext) return FreePath::kernel;
+    return finite_efforts<P>(e) ? FreePath::kernel_effort : FreePath::own_modes;
+  }
+
+  /// free_run's body for segment g with a known effort that is not finite in T (FreePath::own_modes),
+  /// by the first mode-range unit: every port's flow_now and known effort, the free kernel on the
+  /// segment's own modes with the scalar tail (free_own_modes: the padding never meets the effort),
+  /// then every port's flow_free; the hybrid terms stay the fold unit's (segment_free_terms).
+  template <int P>
+  void free_whole_segment(std::size_t g, const double (&x)[P], const T (&e)[P],
+                          const T* const* wp) noexcept PM_NONBLOCKING {
+    const auto pw = static_cast<std::size_t>(pw_);
+    double* const fn = flow_now_.data() + g * pw;
+    double* const ff = flow_free_.data() + g * pw;
+    const double* const fe = flow_end_.data() + g * pw;
+    double* const ex = ext_.data() + g * pw;
+    for (int a = 0; a < P; ++a) {
+      fn[a] = fe[a];
+      ex[a] = x[a];
+    }
+    double out[P];
+    free_own_modes<P>(g, wp, e, out);
+    for (int a = 0; a < P; ++a) ff[a] = fn[a] + out[a];
+  }
+
+  /// Segment g's apply as apply_run decides it: its efforts row rounded to T in e (has_e: one is
+  /// nonzero, on the doubles) and its known efforts row, which the free pass wrote, in x (has_x).
+  /// Returns whether the first mode-range unit runs the segment whole: audited, or with an effort that
+  /// is not finite in T (x or e for the fused pass, e for the two-pass apply); else the units split it.
+  /// Reads two rows that no unit of the apply writes.
+  template <int P, bool Audit>
+  bool apply_whole(std::size_t g, T (&x)[P], bool& has_x, T (&e)[P],
+                   bool& has_e) const noexcept PM_NONBLOCKING {
+    const auto pw = static_cast<std::size_t>(pw_);
+    const double* const ef = eff_.data() + g * pw;
+    const double* const ex = ext_.data() + g * pw;
+    has_x = false;
+    has_e = false;
+    for (int a = 0; a < P; ++a) {
+      x[a] = static_cast<T>(ex[a]);
+      e[a] = static_cast<T>(ef[a]);
+      has_x = has_x || ex[a] != 0.0;
+      has_e = has_e || ef[a] != 0.0;
+    }
+    if constexpr (Audit)
+      return true;
+    else if constexpr (kFused<P>)
+      return !finite_efforts<P>(x) || !finite_efforts<P>(e);
+    else
+      return has_e && !finite_efforts<P>(e);
+  }
+
+  /// apply_run's body for segment g where apply_whole says the first mode-range unit runs it, on the
+  /// values apply_whole gave. Audited: the bank's audited kernel on the unpadded modes, reading the dv
+  /// this step's free pass stored, then the end flows, the bank's audit and the fresh byte 0 (the one
+  /// out-of-line kernel the bank's own apply<true> calls too). Else an effort is not finite in T: the
+  /// kernel on the segment's own modes with the scalar tail, then with four ports the end flows and the
+  /// fresh byte 0, fused the end flows, the precomputed sums and the fresh byte 1.
+  template <int P, bool Audit>
+  void apply_whole_segment(std::size_t g, [[maybe_unused]] const T (&x)[P], [[maybe_unused]] bool has_x,
+                           const T (&e)[P], [[maybe_unused]] bool has_e) noexcept PM_NONBLOCKING {
+    const auto pw = static_cast<std::size_t>(pw_);
+    T* const b = block(g);
+    const T* wp[P];
+    for (int a = 0; a < P; ++a) wp[a] = b + column_at(P, kW0 + a);
+    double* const fe = flow_end_.data() + g * pw;
+    if constexpr (Audit) {
+      const auto n = static_cast<std::size_t>(modes_[g]);
+      const auto off = static_cast<std::size_t>(offset_[g]);
+      double out[P];
+      const kernels::Blocked<> blocked{block_stride(P)};
+      const double diss = has_e ? kernels::apply_modes_audited<T, P, true>(
+                                      n, b + column_at(P, kQ), b + column_at(P, kV), dv_.data() + off,
+                                      b + column_at(P, kY0), diss_.data() + off, wp, e, h_[g], out, blocked)
+                                : kernels::apply_modes_audited<T, P, false>(
+                                      n, b + column_at(P, kQ), b + column_at(P, kV), dv_.data() + off,
+                                      b + column_at(P, kY0), diss_.data() + off, wp, e, h_[g], out, blocked);
+      for (int a = 0; a < P; ++a) fe[a] = out[a];
+      bank_[g]->audit_ =
+          ModalBank<T>::step_audit(P, bd_[g].T, ext_.data() + g * pw, eff_.data() + g * pw,
+                                   flow_now_.data() + g * pw, flow_free_.data() + g * pw, fe, diss);
+      fresh_[g] = 0;
+    } else if constexpr (!kFused<P>) {
+      double out[P];
+      apply_own_modes<P>(g, wp, e, out);
+      for (int a = 0; a < P; ++a) fe[a] = out[a];
+      fresh_[g] = 0;
+    } else {
+      step_own_modes<P>(g, has_x, has_e, wp, x, e, fe, next_free_.data() + g * pw);
+      fresh_[g] = 1;
+    }
   }
 
   // -- The uninitialized state ------------------------------------------------------------------------------
