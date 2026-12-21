@@ -224,7 +224,47 @@ std::pair<unsigned, int> own_qos() {
   pthread_get_qos_class_np(pthread_self(), &qos, &relative);
   return {static_cast<unsigned>(qos), relative};
 }
+
+/// What a thread records around a ScopedInteractiveQos (macOS): its QoS before, inside and after the
+/// scope, whether it is real time, and its priority.
+struct QosSeen {
+  std::pair<unsigned, int> before{}, inside{}, after{};
+  QosRaise outcome = QosRaise::unsupported;
+  bool realtime_before = false, realtime_after = false;
+  int priority_before = -1, priority_after = -1;
+};
+
+/// Records `s` around one ScopedInteractiveQos on the calling thread.
+void through_scope(QosSeen& s) {
+  s.before = own_qos();
+  s.realtime_before = pm::pools::own_time_constraint_set();
+  s.priority_before = pm::pools::read_own_class().priority;
+  {
+    const pm::pools::ScopedInteractiveQos scope;
+    s.outcome = scope.outcome();
+    s.inside = own_qos();
+  }
+  s.after = own_qos();
+  s.realtime_after = pm::pools::own_time_constraint_set();
+  s.priority_after = pm::pools::read_own_class().priority;
+}
 #endif
+
+/// Makes the calling thread real time, as a real-time creator is (macOS: a time constraint; Linux:
+/// SCHED_FIFO at priority 1): true if the system allowed it; `refusal` holds Linux's error, else 0.
+bool make_self_realtime(int& refusal) {
+  refusal = 0;
+#if defined(__APPLE__)
+  return set_own_time_constraint() && pm::pools::own_time_constraint_set();
+#elif defined(__linux__)
+  sched_param param{};
+  param.sched_priority = 1;
+  refusal = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+  return refusal == 0;
+#else
+  return false;
+#endif
+}
 
 /// Uses `bytes` of the calling thread's stack below this call, a store every 512 bytes: the test's own
 /// way down the stack, independent of touch_own_stack's.
@@ -419,9 +459,9 @@ TEST_CASE("topology: read_topology() on this machine, against the system's own a
 // Claim: a worker made by create_thread in the interactive class reads that class on itself
 // (macOS: user-interactive QoS, relative priority 0, no time constraint; Linux: SCHED_OTHER at
 // priority 0), with at least the stack it asked for, whoever creates it: the class is set at creation,
-// not inherited. Method: workers made from the test's thread, from a thread at utility QoS (macOS),
-// from a real-time thread (macOS: a time constraint; Linux: SCHED_FIFO where the limits allow it,
-// else skipped); each records on itself, and the test checks after the join.
+// not inherited. Method: workers made from the test's thread and (macOS) from a thread at utility QoS;
+// each records on itself, and the test checks after the join. (A real-time creator, which a system may
+// refuse, is the next case's.)
 TEST_CASE("thread classes: an interactive worker reads back its class on itself, whoever creates it",
           "[thread_class][tsan]") {
   const WorkerSetup setup{};
@@ -443,33 +483,28 @@ TEST_CASE("thread classes: an interactive worker reads back its class on itself,
     CHECK(creator_qos == static_cast<unsigned>(QOS_CLASS_UTILITY));
     check_interactive(seen, setup);
   }
-  SECTION("made from a real-time thread: the worker is not real time, and is user-interactive") {
-    WorkerSeen seen;
-    bool creator_realtime = false;
-    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
-                          [&] {
-                            creator_realtime =
-                                set_own_time_constraint() && pm::pools::own_time_constraint_set();
-                            seen = make_worker(setup);
-                          }));
-    if (!creator_realtime) SKIP("the kernel refused the creator's time constraint here");
-    check_interactive(seen, setup);
-  }
-#elif defined(__linux__)
-  SECTION("made from a SCHED_FIFO thread, where the limits allow one: the worker is SCHED_OTHER") {
-    WorkerSeen seen;
-    int fifo_error = -1;
-    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
-                          [&] {
-                            sched_param param{};
-                            param.sched_priority = 1;
-                            fifo_error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
-                            if (fifo_error == 0) seen = make_worker(setup);
-                          }));
-    if (fifo_error != 0) SKIP("SCHED_FIFO refused here (error " << fifo_error << "): RLIMIT_RTPRIO is 0");
-    check_interactive(seen, setup);
-  }
 #endif
+}
+
+// Claim: a worker made by a real-time thread is interactive, not real time: the class is set at
+// creation, never inherited (macOS: the creator's time constraint is not passed on; Linux:
+// PTHREAD_EXPLICIT_SCHED overrides the creator's SCHED_FIFO). Method: a creator that makes itself real
+// time (macOS: a time constraint; Linux: SCHED_FIFO at priority 1), then a worker, which records on
+// itself. Skipped where the system refuses the creator real time (Linux without RLIMIT_RTPRIO, as on
+// CI's runners): a case of its own, since a skip anywhere in a case reports the whole case skipped.
+TEST_CASE("thread classes: a worker made by a real-time thread is interactive, not real time",
+          "[thread_class][tsan]") {
+  const WorkerSetup setup{};
+  WorkerSeen seen;
+  bool creator_realtime = false;
+  int refusal = 0;
+  REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                        [&] {
+                          creator_realtime = make_self_realtime(refusal);
+                          if (creator_realtime) seen = make_worker(setup);
+                        }));
+  if (!creator_realtime) SKIP("the system refused the creator real time here (error " << refusal << ")");
+  check_interactive(seen, setup);
 }
 
 // Claim: check_setup and create_thread refuse what thread_class.hpp documents, create nothing then,
@@ -586,35 +621,17 @@ TEST_CASE("thread classes: a worker's stack touched at its start", "[thread_clas
 }
 
 // Claim: ScopedInteractiveQos raises a QoS thread below user-interactive for its scope and restores
-// the class and relative priority it found; it leaves a user-interactive thread, a real-time thread
-// and a thread outside the QoS system as they are; on Linux it does nothing. Method: one thread of
-// each kind, made with raw attributes, records its class before, inside and after the scope.
+// the class and relative priority it found; it leaves a user-interactive thread and a thread outside
+// the QoS system as they are (a real-time thread: the next case); on Linux it does nothing. Method:
+// one thread of each kind, made with raw attributes, records its class before, inside and after the
+// scope.
 TEST_CASE(
-    "ScopedInteractiveQos: raises a lower QoS for its scope and restores it, and leaves every other "
-    "thread as it is",
+    "ScopedInteractiveQos: raises a lower QoS for its scope and restores it; leaves an interactive thread "
+    "and one outside QoS alone",
     "[thread_class][tsan]") {
 #if defined(__APPLE__)
-  struct Seen {
-    std::pair<unsigned, int> before{}, inside{}, after{};
-    QosRaise outcome = QosRaise::unsupported;
-    bool realtime_before = false, realtime_after = false;
-    int priority_before = -1, priority_after = -1;
-  };
-  const auto through_scope = [](Seen& s) {
-    s.before = own_qos();
-    s.realtime_before = pm::pools::own_time_constraint_set();
-    s.priority_before = pm::pools::read_own_class().priority;
-    {
-      const pm::pools::ScopedInteractiveQos scope;
-      s.outcome = scope.outcome();
-      s.inside = own_qos();
-    }
-    s.after = own_qos();
-    s.realtime_after = pm::pools::own_time_constraint_set();
-    s.priority_after = pm::pools::read_own_class().priority;
-  };
   SECTION("utility QoS, relative priority -3: raised, then restored exactly") {
-    Seen s;
+    QosSeen s;
     REQUIRE(on_raw_thread([](pthread_attr_t& a) { pthread_attr_set_qos_class_np(&a, QOS_CLASS_UTILITY, -3); },
                           [&] { through_scope(s); }));
     CHECK(s.before == std::pair<unsigned, int>{QOS_CLASS_UTILITY, -3});
@@ -623,14 +640,14 @@ TEST_CASE(
     CHECK(s.after == s.before);
   }
   SECTION("default QoS (a thread made without a QoS): raised, then restored") {
-    Seen s;
+    QosSeen s;
     REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {}, [&] { through_scope(s); }));
     CHECK(s.outcome == QosRaise::raised);
     CHECK(s.inside.first == static_cast<unsigned>(QOS_CLASS_USER_INTERACTIVE));
     CHECK(s.after == s.before);
   }
   SECTION("already user-interactive: left as it is") {
-    Seen s;
+    QosSeen s;
     REQUIRE(on_raw_thread(
         [](pthread_attr_t& a) { pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0); },
         [&] { through_scope(s); }));
@@ -638,23 +655,8 @@ TEST_CASE(
     CHECK(s.inside == s.before);
     CHECK(s.after == s.before);
   }
-  SECTION("a real-time thread (time constraint): left alone, still real time") {
-    Seen s;
-    bool realtime = false;
-    REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
-                          [&] {
-                            realtime = set_own_time_constraint();
-                            through_scope(s);
-                          }));
-    if (!realtime) SKIP("the kernel refused the time constraint here");
-    INFO("QoS read on a real-time thread: " << s.before.first);
-    CHECK(s.realtime_before);
-    CHECK(s.outcome == QosRaise::left_alone);
-    CHECK(s.realtime_after);
-    CHECK(s.after == s.before);
-  }
   SECTION("a thread given a raw priority (outside the QoS system): left alone, its priority kept") {
-    Seen s;
+    QosSeen s;
     int set_error = -1;
     REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
                           [&] {
@@ -685,6 +687,27 @@ TEST_CASE(
   CHECK(policy_after == policy_before);
 #endif
 }
+
+#if defined(__APPLE__)
+// Claim: ScopedInteractiveQos leaves a real-time thread alone: still real time after the scope, its QoS
+// as it was. Method: a thread that gives itself a time constraint, then the scope. Skipped where the
+// kernel refuses the time constraint (a case of its own, so that a refusal skips only this claim).
+TEST_CASE("ScopedInteractiveQos: leaves a real-time thread alone", "[thread_class][tsan]") {
+  QosSeen s;
+  bool realtime = false;
+  REQUIRE(on_raw_thread([](pthread_attr_t& /*a*/) {},
+                        [&] {
+                          realtime = set_own_time_constraint();
+                          through_scope(s);
+                        }));
+  if (!realtime) SKIP("the kernel refused the time constraint here");
+  INFO("QoS read on a real-time thread: " << s.before.first);
+  CHECK(s.realtime_before);
+  CHECK(s.outcome == QosRaise::left_alone);
+  CHECK(s.realtime_after);
+  CHECK(s.after == s.before);
+}
+#endif
 
 // ===========================================================================================================
 // The fork guard

@@ -109,8 +109,9 @@ struct ChildResult {
 
 /// Runs `probe` in a forked child, which writes its values to a pipe and exits; returns them, or the
 /// signal that ended the child. Between fork and _exit the child runs only `probe` (register and
-/// memory reads), write and _exit, which are async-signal-safe.
-ChildResult in_child(void (*probe)(ChildValues&)) {
+/// memory reads), write and _exit, which are async-signal-safe. (Unused on a system with no probe:
+/// Linux off x86-64.)
+[[maybe_unused]] ChildResult in_child(void (*probe)(ChildValues&)) {
   ChildResult result;
   int fds[2];
   if (pipe(fds) != 0) return result;
@@ -148,8 +149,8 @@ ChildResult in_child(void (*probe)(ChildValues&)) {
   return result;
 }
 
-/// A child's outcome as text: "ok", or the signal that ended it.
-std::string child_outcome(const ChildResult& r) {
+/// A child's outcome as text: "readable", or the signal that ended it.
+[[maybe_unused]] std::string child_outcome(const ChildResult& r) {
   if (r.ok) return "readable";
   if (r.signal != 0) return "faulted (signal " + std::to_string(r.signal) + ", " + strsignal(r.signal) + ")";
   return "no answer (the child failed)";

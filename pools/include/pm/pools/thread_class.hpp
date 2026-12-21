@@ -13,10 +13,12 @@
 //            creation the system refuses, creates nothing and returns its Status; the real-time class
 //            is refused (the plan's step P6.2 builds it); nothing here runs on the audio thread.
 // ENFORCED:  test: test_pool_platform.cpp's "thread classes: an interactive worker reads back its
-//            class on itself, whoever creates it", "thread classes: setups and creations refused as
-//            documented", "thread classes: a worker's stack touched at its start" and
-//            "ScopedInteractiveQos: raises a lower QoS for its scope and restores it, and leaves every
-//            other thread as it is"; static: none of these functions is declared nonblocking, so
+//            class on itself, whoever creates it", "thread classes: a worker made by a real-time
+//            thread is interactive, not real time", "thread classes: setups and creations refused as
+//            documented", "thread classes: a worker's stack touched at its start",
+//            "ScopedInteractiveQos: raises a lower QoS for its scope and restores it; leaves an
+//            interactive thread and one outside QoS alone" and "ScopedInteractiveQos: leaves a
+//            real-time thread alone"; static: none of these functions is declared nonblocking, so
 //            -Wfunction-effects rejects a call from a nonblocking function; convention: off the audio
 //            thread, and ScopedInteractiveQos only on a thread lent for a render (pmcore's caller),
 //            never on a plugin host's thread (nothing checks either).
