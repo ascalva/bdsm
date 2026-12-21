@@ -25,14 +25,19 @@
 //            exempt (PM_POOLS_ESCAPE_BEGIN/END); the static_asserts below (no serial policy; the
 //            records' and words' granules; UnitCount a WaitHooks; the block word's encoding); the
 //            rejoin wake is instantiated only when Wait::kRealtime is false (if constexpr, and a
-//            static_assert in its body); test: test_block_pool.cpp's "block pool: start and stop,
-//            refused as documented, restarted; a stopped pool keeps its maximum", "block pool:
-//            SynthJob's serial twin's bits through BlockPool<SpinWait> up to the cores and
-//            OfflinePool above them, every worker running units" and "block pool: every
-//            participant's JobCall carries the cap run() was given, at every cap"; review: the fences
-//            (ThreadSanitizer models none): the fence pairing of begin_block and the workers' park,
-//            and of run()'s rejoin, and quiesce()'s seq_cst pair; the rest of P6.1 (the P6 plan) adds
-//            the hold-point tests of the pairing, the rest rule's, the lifecycle fuzz and the forks.
+//            static_assert in its body); test: test_block_pool.cpp's cases, on both pools: the serial
+//            twin's bits at every P (blocks of one, random caps, early parks, second wakes, rests, a
+//            stopped pool, and in forked children a dead one); every JobCall carrying the cap given;
+//            the protocol's misuse fuzz, R12 and the counts' wrap through the pools; the fence pairing
+//            stopped between its steps by the hold points ("D6b's order", "the worker's half", "D6a's
+//            case"); the rest rule (back to back, each worker blocks at least every rest_after of its
+//            processor time; with idle time, it never rests); the parks and wakes per block id, and
+//            "the parking pool's second wake", whose rounds hold the workers in the block before's
+//            early park and so pin early_in_block; quiesce() with a straggler; the lifecycle fuzz and
+//            1,000 start-stop cycles; the caller handed over between threads; the forks; the
+//            statistics' sequence; the block's facts and kind; no allocation after start (T5's hook);
+//            review: the fences (ThreadSanitizer models none): the fence pairing of begin_block and
+//            the workers' park, and of run()'s rejoin, and quiesce()'s seq_cst pair.
 // SEE:       ADR-0003 5.2 (the executor interface; its protocol note of 2026-12-19: begin_block's wake
 //            and its fence pairing, quiesce; its P6 note of 2026-12-20: items (i) the rest rule and (j)
 //            the offline pool's parks and wakes), 5.3 (spinning and parking), 5.4 (absent workers),
@@ -138,7 +143,8 @@
 // when that block's first run() looks. Were it counted, that run() would spend the block's one rejoin
 // wake on it, and the workers that park early later in the block would sleep through the rest of it. So
 // each worker tags its early park with its block's seq (early_seq), and run() wakes only for a worker
-// whose tag is the open block's.
+// whose tag is the open block's. (test_block_pool.cpp's "the parking pool's second wake" found the
+// defect on 2026-12-20, when its rounds ran block after block on a loaded machine, and now pins it.)
 //
 // quiesce()'s handshake. Before it enters a job a worker announces it (inside = g, seq_cst) and then
 // reads the retired floor (seq_cst); quiesce() raises the floor to the last generation published
