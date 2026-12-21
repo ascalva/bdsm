@@ -113,15 +113,30 @@ jobs:
         run: ctest --preset ${{ matrix.preset }}
 
   sanitizers:
+    name: sanitizers (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
-    # Debug ASan. On CI's 4 vCPUs, ctest took 40 minutes at P3.1 (2026-12-19), the job 47 of its
-    # then 60: one test sets the time, T4's double fuzz with per-step balance (36.5 minutes under
-    # ASan), and the rest runs beside it. P3.2's threaded tests share those cores, so the budget was
-    # 90 minutes, and the job took 50 on main on 2026-12-20. P3.3 adds the cluster's job path and
-    # T21's checks of it, whose threaded cases ctest runs alone (RUN_SERIAL; sized down under ASan):
-    # locally (Apple silicon, loaded) the job's ctest went from 17-24 minutes to 25 on 2026-12-20, so
-    # the budget is 120 minutes.
-    timeout-minutes: 120
+    # Debug ASan, its tests split across two runners. On one runner the job outgrew its limit: ctest
+    # keeps about seven tests running on the 4 vCPUs, so its time is the tests' whole work over that.
+    # It took 40 minutes on a fast runner (P3.1, PR #9) and 79 on a slow one (P6.1, PR #20, each test
+    # a median 1.9 times as long); main's run at a14b247, its build cold, was cancelled at 90 minutes
+    # with 555 of 613 tests done; and with P3.3's tests ctest took 85 minutes (PR #19 at a9c2b88).
+    # - Shard k runs every other test from the k-th (`-I k,,2`). -I counts positions in the list the
+    #   test preset's filter leaves, and both runners discover that list in the same order (Catch2's
+    #   tests by name), so the two shards run every test once. No test needs a fixture's setup, which
+    #   ctest would add to both. The test step checks its shard's count against the whole list's.
+    # - Each shard runs one test per vCPU (`-j $(nproc)`), not the test preset's eight, so its longest
+    #   tests do not share a vCPU: T4's double fuzz with per-step balance, the longest, took 36-69
+    #   minutes beside seven others. A shard's time is then about its longest tests', and its
+    #   RUN_SERIAL tests run alone after them.
+    # - Simulated from the logs' test times (the cores shared among the tests running), the shards
+    #   take 46 and 41 minutes of ctest from a9c2b88's run, and the longer of the two 23-46 in the
+    #   five runs before P3.3. The split goes by position, so the heaviest tests can drift into one
+    #   shard as tests are added: then up to about 68 minutes on the slowest runner seen (PROGRESS.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    timeout-minutes: 90
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
@@ -129,6 +144,9 @@ jobs:
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: asan
+          # Both shards build the same objects, so one saves them: the repository's 10 GB of caches
+          # is full, and main's ASan cache was evicted before a14b247's run.
+          save: ${{ matrix.shard == 1 }}
       - run: sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com '{}' ';' -delete && sudo apt-get update && sudo apt-get install -y ninja-build
       - run: CXX=clang++-18 cmake --preset asan
       # Four compile jobs, not the build preset's eight. Under ASan P3.3's largest tests take 2.0-3.3 GiB
@@ -137,9 +155,20 @@ jobs:
       # (PR #19). On its 4 vCPUs four jobs build as fast.
       - run: cmake --build --preset asan -j 4
       - name: Pool facts (tests/cpp/pool_facts.cpp; facts, not checks)
+        if: matrix.shard == 1
         continue-on-error: true
         run: build/asan/tests/cpp/pm_pool_facts
-      - run: ctest --preset asan
+      - name: Test (shard ${{ matrix.shard }} of 2)
+        run: |
+          # The shard holds every other test of the filtered list from the k-th, or the step fails:
+          # a change in -I or in the list would otherwise drop tests silently.
+          k=${{ matrix.shard }}
+          total=$(ctest --preset asan -N | sed -n 's/^Total Tests: //p')
+          mine=$(ctest --preset asan -N -I "$k,,2" | sed -n 's/^Total Tests: //p')
+          want=$(( (total + 2 - k) / 2 ))
+          echo "shard $k of 2: $mine of $total tests"
+          if [ "$mine" != "$want" ]; then echo "::error::shard $k holds $mine tests, not $want of $total"; exit 1; fi
+          ctest --preset asan -j "$(nproc)" -I "$k,,2"
 
   rtsan:
     runs-on: ubuntu-24.04

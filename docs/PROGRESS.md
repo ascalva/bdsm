@@ -98,8 +98,10 @@ code (the tests) and two in the write-up (one a nit), all fixed on the branch. P
 and the non-real-time pool on synthetic jobs (its entry below), merged as a14b247 (PR #20) after its
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, now stated; a race on the 3-vCPU macOS runner). P3.3, the cluster's
-job path on rows with the assemblies through jobs and T21's Leg A (its entry below), comes as its
-own PR from `m3/p3-3`, merged once CI is green; its adversarial round 1 found no defect in the job
+job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
+224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
+of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
+case); its adversarial round 1 found no defect in the job
 path and two in the checks (Leg B blind to the assemblies' outputs in double, and its exit status
 spoiled by timing-dependent tests), fixed with its write-up defects in one batch. Round 2 found
 none in the job path either, and four in the checks (two job paths no test took, the assemblies'
@@ -343,6 +345,59 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 `artifacts/m3-design/` (gitignored). The main open decision is the budget (Q2): with the
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
+
+### CI: the ASan job on two runners (2026-12-21; your decision of that day, open question 30) — on `ci/asan-split`
+
+CI's `sanitizers` job (Debug ASan on ubuntu-24.04: 4 vCPUs, 16 GB) ran every test on one runner and
+had outgrown its limit. ctest keeps about seven tests running at once there, so its time is the
+tests' whole work over that. It took 40 minutes on a fast runner (P3.1) and 79 on a slow one (P6.1's
+PR, its tests a median 1.9 times as long). Main's run at a14b247 was cancelled at the 90-minute limit
+with 555 of 613 tests done: its cache had been evicted (the repository's 10 GB of caches is full), so
+its build took 12.6 minutes. P3.3's PR passed in 89 minutes only under the 120-minute limit it set.
+
+- **The change** (`.github/workflows/ci.yml` only; no code or test changes). The job is a matrix of
+  two shards, `sanitizers (1/2)` and `sanitizers (2/2)`. Each builds the ASan tree and runs every
+  other test of the preset's list from the k-th (`ctest -I k,,2`), one test per vCPU
+  (`-j $(nproc)`) instead of the preset's eight. Its test step first checks the shard's count against
+  the whole list's and fails on a mismatch, so a change in `-I` or in the list cannot drop tests
+  silently. Shard 1 alone saves the ccache cache and prints the pool facts. The limit is 90 minutes
+  again.
+- **Why one test per vCPU:** the longest test, T4's double fuzz with per-step balance (36-69 minutes
+  beside seven others), then has a vCPU of its own. At eight, the simulation puts its shard 10-12
+  minutes later on the slowest runner (3-6 if the 4 vCPUs are two cores' hyperthreads, which the logs
+  cannot tell).
+- **Expected** (simulated from the job's logs: each test's processor demand from its time and the
+  number of tests beside it, a model that replays the one-runner runs to within a minute): 46 and 41
+  minutes of ctest from P3.3's run, where one runner took 85; the longer shard 23-46 minutes in the
+  five runs before P3.3, where one runner took 40-79. A shard's time is then about its longest tests',
+  with its RUN_SERIAL tests run alone after them (4-6 minutes).
+- **The check:** an independent review found no defect. The shards run every test once: `-I` counts
+  positions in the filtered list, both runners discover it in the same order (Catch2's tests by name),
+  and no test has a fixture, a dependency, a PROCESSORS count or another test's output to read. The
+  cache's `save` input takes the expression at the pinned action, nothing depends on the job's name,
+  and actionlint passes. A second agent's own model agreed with the estimate to within a minute.
+  Their wording points are fixed in the job's comment.
+- **To watch:** the split goes by position, so as tests are added the heaviest can drift into one
+  shard: at worst about 68 minutes of ctest on the slowest runner seen, about 81 with a cold build,
+  still under the limit. A split balanced by measured weights (`ctest --tests-from-file` from a short
+  list) would cap that near 45 minutes, but it gains only 1-2 minutes today, so it waits until a
+  shard's ctest passes about 60 minutes.
+- **CI's first run** (PR #21, at 997efb6, 2026-12-21), against one runner's 89.5 minutes on PR #19
+  (ctest 85.4, a warm cache):
+
+  | shard | job | build | ctest | its longest test |
+  | --- | --- | --- | --- | --- |
+  | 1 | 65.5 min | 13.3 min (cache 62% hits) | 51.5 min | T4's double fuzz, 41.9 min (3.7 to 45.6) |
+  | 2 | 55.6 min | | 42.4 min | 16.0 min |
+
+  - Shard 2 came in as simulated (41). Shard 1 came in 5.5 minutes over (46): T4 took 41.9 minutes
+    on its vCPU, where the model gave it 34.4 of demand, which fits the check's suspicion that the 4
+    vCPUs are two cores' hyperthreads (or a slower runner). Both shards ended 24 minutes or more
+    under the limit, shard 1 with a cache from before P3.3.
+  - Shard 1 failed one check, not in a bit: T21's library pool case in float drew no straggler hold
+    under ASan (`CHECK(cov.straggles > 0)`), a coverage check flaky under the sanitizers' cut. It is
+    fixed in P3.3's test (its entry's "CI on PR #21"); the split did not cause it, since the case
+    runs alone on its runner either way (RUN_SERIAL).
 
 ### P6.1: the block pool, the shared mechanics and the non-real-time pool, on synthetic jobs (ADR-0003 5.2-5.4, 5.7, 5.8; P6's plan) — merged as a14b247 (PR #20)
 
@@ -614,6 +669,8 @@ macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runn
   - a park on the futex itself, whose return says whether it slept (ThreadSanitizer would need
     annotations);
   - or the kernel's switch count, a system call the per-block rule forbids on the audio path.
+  - *Decided 2026-12-21:* P6.2 makes the rule exact on Linux, not P6.1 (open question 30's "Your
+    answers after P6.1's CI"); until then the Linux tests report what P6.2 will check.
 - *9f4e5ab* (above): the check found it correct; review still welcome.
 - *Back-to-back blocks of a few microseconds* (the check's first finding, above): a rest cannot block
   where the library's poll (4 us in libc++) outlasts what is left of the block, so there the workers
@@ -1278,7 +1335,7 @@ TSan at P = 1-8, the mutant table, 16 planted defects, Leg B and the A/B re-run;
   (`test_pool` about 8 s of it, serially, and M6a's 5 s), and 560 in 77 s after the check's fixes.
 - Renders: none (P3.2 adds no sound).
 
-### P3.3: the cluster's S1 job on rows; hooks, inputs and audits; the assemblies through jobs (ADR-0003 4.2, 4.3, 4.8, 7.1; P3's plan) — on `m3/p3-3`
+### P3.3: the cluster's S1 job on rows; hooks, inputs and audits; the assemblies through jobs (ADR-0003 4.2, 4.3, 4.8, 7.1; P3's plan) — merged as 224bb9d (PR #19)
 
 On `m3/p3-3`, cut from `main` at f53a70a, built by four builders in turn (the plan,
 `artifacts/m3/p3/P3-plan.md`, its P3.3; question 29 decided it, its question 3 how it is checked:
@@ -1842,6 +1899,24 @@ job's bits matched the twin's and every child's checks passed.
   failures in 700 runs (8, 8 and 12 copies).
 - Checks: dev build, 0 warnings; ctest 693 tests (692 passed, 1 skipped), 141 s; pytest 659 passed, 2
   skipped. No mutant patch moved (the W patches are of `block_pool.hpp`).
+
+**CI on PR #21** (the ASan job split across two runners, after P3.3 merged; 2026-12-21). Shard 1
+failed one check of T21's library pool case, in float under ASan: `CHECK(cov.straggles > 0)`, no
+straggler hold in the case. Every run's bits matched.
+- The cause: under a sanitizer the runs are the TSan cut, and on CI's 4 vCPUs the case's one elastic
+  run is at P = 4 (its first elastic draw, at the cores; the others run ParkWait above them), a scene
+  of 20-odd jobs. Its three workers make about 26 first claims there, and at all_controls' 3% per
+  worker and job none straggles about one time in two (0.97^26). Locally the same run is at P = 7,
+  with more chances, so it had not failed here. The single runner's run on PR #19 passed by chance.
+- Reproduced here under ASan with `cores()` capped at 4 (a temporary edit of `test_pool.hpp`, not
+  committed): 1, 1 and 0 holds in three float runs, the third failing the check; double 10.
+- The fix (`test_t21.cpp`, `pool_candidate`): under a sanitizer the elastic run's workers straggle
+  at half their jobs (`CandidateSpec::straggle` 0.5), the other half under the other controls. The
+  same capped runs: 13, 11 and 17 holds in float (none only if all 26 draws miss, 2^-26), 186 in
+  double; workers still ran about 36,500 units in the float case, as before. Builds without a
+  sanitizer keep all_controls' 3% at the quick length, where their elastic runs are long.
+- Checks: dev build, 0 warnings; ctest 693 tests (692 passed, 1 skipped), 145 s; pytest 659 passed, 2
+  skipped.
 
 **Open questions and what to watch:**
 - *Signs of zero from std::fmin and std::fmax elsewhere* (CI's first run, above). The contact
@@ -9731,6 +9806,14 @@ below.
       serial step, against the plan's "within noise": reported with its cause (the entry's open
       questions). Its adversarial rounds 1 to 3 found no defect in the job path; their findings
       in the checks and the write-up are fixed, one batch each (the entry's round sections).
+      Then its PR: CI failed in five ways. One was a bit: under GCC one audit value, the least
+      contact work, had another sign of zero in step() than in the job path (fixed with
+      `pm::min_num`). The others were Apple clang 17's function effects, T21's coverage on 4-vCPU
+      runners, the ASan build out of memory, and P6.1's fork case on the 3-vCPU macOS runner (the
+      entry's "CI's first run" and "CI at 5279a3f").
+      Merged into `main` as 224bb9d (PR #19) once CI passed (16 checks; plugins (macos) re-run
+      once, its runner never assigned; the sanitizers job in 89 minutes on one runner, under the
+      120-minute limit P3.3 set).
     - **P3.5's range kernels built on 2026-12-20** on `m3/p3-5-kernels` (their entry under M3,
       above), as follow-up C has them: their own PR at the start of P3.5. The fused kernels' range
       form (80e7169, e2f149f) and its string-level forms, StringLayout's segment units and
@@ -9811,6 +9894,10 @@ below.
       reported by the Linux tests; on the 3-vCPU macOS runner a race of the hold points with the 2 ms
       spin cap), fixed in 44208bc. Merged into `main` as a14b247 (PR #20) once CI passed (16 checks,
       the sanitizers job in 80 minutes on a slow runner).
+    - **Your answers after P6.1's CI (2026-12-21).** You: "yes I'll take your recommendations", on
+      the two questions then open. The rest rule is made exact on Linux in P6.2, not in P6.1 (P6.1's
+      open question "Linux: when does a worker sleep?"; the P6 plan's P6.2 lists it). CI's ASan job
+      is split across two runners now, as its own PR (its entry under M3, above).
 
 ---
 
