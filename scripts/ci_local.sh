@@ -49,6 +49,10 @@
 #              patch and run in build/dev and build/tsan; the table in build/mutants-table.md).
 #              Local only, per adversarial round: CI runs only M6a's expected failure (tsan)
 #
+# The jobs that run the pool tests (apple, gcc, asan, rtsan, tsan, release) print the pool facts
+# (build/<tree>/tests/cpp/pm_pool_facts, tests/cpp/pool_facts.cpp) into their logs after the build,
+# as CI's pool jobs do; the facts never fail a job.
+#
 # Environment: LLVM_PREFIX (default /opt/homebrew/opt/llvm), GCC_CXX (default g++-16),
 # ARM_GNU_BIN (the directory of arm-none-eabi-g++ for embedded; default as above),
 # PM_CMAKE_ARGS (extra configure arguments for every CMake job), and
@@ -122,19 +126,19 @@ for job in "${JOBS[@]}"; do
     lint)
       run lint "git ls-files '*.cpp' '*.hpp' | xargs uv run --only-group dev clang-format --dry-run --Werror && uv run --only-group dev ruff check tools tests/python bench && uv run --only-group dev ruff format --check tools tests/python bench && CXX=$LLVM/bin/clang++ cmake --preset dev -B build/lint -DPM_BUILD_BENCH=OFF$CFG && $LLVM/bin/run-clang-tidy -clang-tidy-binary $LLVM/bin/clang-tidy -p build/lint -quiet 'core/src/.*' 'build/lint/core/pm_all_headers.cpp'" ;;
     apple)
-      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && ctest --preset dev -j $PAR" ;;
+      run apple "cmake --preset dev -DPM_WERROR=ON$CFG && cmake --build --preset dev -j $PAR && (build/dev/tests/cpp/pm_pool_facts || true) && ctest --preset dev -j $PAR" ;;
     gcc)
-      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE fuzz-full" ;;
+      run gcc "CXX=$GCC cmake --preset dev -B build/gcc -DPM_WERROR=ON$CFG && cmake --build build/gcc -j $PAR && (build/gcc/tests/cpp/pm_pool_facts || true) && ctest --test-dir build/gcc -j $PAR --output-on-failure --no-tests=error -LE fuzz-full" ;;
     asan)
-      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && ctest --preset asan -j $PAR" ;;
+      run asan "CXX=$LLVM/bin/clang++ cmake --preset asan$CFG && cmake --build --preset asan -j $PAR && (build/asan/tests/cpp/pm_pool_facts || true) && ctest --preset asan -j $PAR" ;;
     rtsan)
-      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && ctest --preset rtsan -j $PAR" ;;
+      run rtsan "CXX=$LLVM/bin/clang++ cmake --preset rtsan -DPM_WERROR=ON$CFG && cmake --build --preset rtsan -j $PAR && (build/rtsan/tests/cpp/pm_pool_facts || true) && ctest --preset rtsan -j $PAR" ;;
     tsan)
-      run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && ctest --preset tsan -j $PAR" ;;
+      run tsan "export PM_P3_MAX_P=${PM_P3_MAX_P:-8} && CXX=$LLVM/bin/clang++ cmake --preset tsan -DPM_WERROR=ON$CFG && cmake --build --preset tsan -j $PAR && (build/tsan/tests/cpp/pm_pool_facts || true) && ctest --preset tsan -j $PAR" ;;
     float)
       run float "cmake --preset float$CFG && cmake --build --preset float -j $PAR && ctest --preset float -j $PAR" ;;
     release)
-      run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && ctest --preset release -j $PAR" ;;
+      run release "cmake --preset release -DPM_WERROR=ON$CFG && cmake --build --preset release -j $PAR && (build/release/tests/cpp/pm_pool_facts || true) && ctest --preset release -j $PAR" ;;
     embedded)
       ARM_BIN="${ARM_GNU_BIN:-}"
       if [ -z "$ARM_BIN" ] && ! command -v arm-none-eabi-g++ > /dev/null; then
