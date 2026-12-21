@@ -1657,8 +1657,9 @@ void Cluster<T>::substep_idle_commit(SubstepGroup<T>& g, const double* v,
     audit_.dissipated += diss;
     audit_.damper_dissipated += damper;
     if (g.n_con_ > 0) {  // its contacts stay open: each does no work
+      // min_num, as the host's least contact work (fp.hpp: two zeros' sign by the source).
       audit_.contact_actual_dissipated_min =
-          booked ? std::fmin(audit_.contact_actual_dissipated_min, 0.0) : 0.0;
+          booked ? min_num(audit_.contact_actual_dissipated_min, 0.0) : 0.0;
       booked = true;
     }
   }
@@ -1756,7 +1757,7 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
         cdiss = fmadd(ev.phi - ev.fe, d1 - d0, cdiss);
         const double w = (sc.F[i] - ev.fe) * (d1 - d0);
         cact += w;
-        cmin = (c == 0 && i == 0) ? w : std::fmin(cmin, w);
+        cmin = (c == 0 && i == 0) ? w : min_num(cmin, w);  // min_num: two zeros' sign by the source (fp.hpp)
         off0 = off1;
       }
     }
@@ -1775,9 +1776,10 @@ void Cluster<T>::substep_active_commit(SubstepGroup<T>& g, const double* v,
     audit_.damper_dissipated += damper;
     audit_.contact_dissipated += cdiss;
     audit_.contact_actual_dissipated += cact;
-    // The least over every contact of the step: the host-rate ones (apply_phase) and each group's.
+    // The least over every contact of the step: the host-rate ones (apply_phase) and each group's
+    // (min_num: two zeros' sign by the source, as the host's, fp.hpp).
     audit_.contact_actual_dissipated_min =
-        booked ? std::fmin(audit_.contact_actual_dissipated_min, cmin) : cmin;
+        booked ? min_num(audit_.contact_actual_dissipated_min, cmin) : cmin;
     booked = true;
     audit_.gross_work += g.gross_;
   }

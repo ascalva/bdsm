@@ -463,8 +463,13 @@ class ClusterPlan {
   /// rows, for the protocol's record and its disjointness check: one per unit of the free phase's
   /// table, unit u owning row u, so the other tables are prefixes of it. The arrays are this plan's
   /// scratch; rt::JobPlan::init copies them. Plan time.
-  [[nodiscard]] rt::JobSpec spec(rt::DriverStepFn step, void* ctx, const rt::UnitFn (&fns)[kJobPhases],
-                                 int participants) noexcept {
+  ///
+  /// `fns` is a span, not a reference to an array: Apple clang 17 (LLVM 19, macOS 15's Xcode) drops
+  /// the nonblocking attribute from the elements of an array of rt::UnitFn reached through a
+  /// reference or a decayed pointer, and -Wfunction-effects then rejects fns[k]'s conversion back to
+  /// rt::UnitFn (an error under -Werror). A span keeps the elements' type; LLVM 20 and later accept both.
+  [[nodiscard]] rt::JobSpec spec(rt::DriverStepFn step, void* ctx,
+                                 std::span<const rt::UnitFn, kJobPhases> fns, int participants) noexcept {
     const auto all = static_cast<std::size_t>(table_units(JobPhase::free));
     for (std::size_t u = 0; u < all; ++u)
       unit_specs_[u] = rt::UnitSpec{static_cast<std::uint32_t>(u), static_cast<std::uint32_t>(u) + 1};

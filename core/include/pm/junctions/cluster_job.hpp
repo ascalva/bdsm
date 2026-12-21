@@ -181,8 +181,8 @@ Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept 
   //    for Wait stored (rt::JobPlan::bind; SerialSync needs an executor of one participant).
   if (const Status st = job_.template bind<Wait>(executor); st != Status::ok) return st;
   // 3. The driver for both values of Audit, and the hooks: a job picks one by its own Audit.
-  job_drive_[0] = &Cluster::template job_drive<Hooks, false>;
-  job_drive_[1] = &Cluster::template job_drive<Hooks, true>;
+  job_drive_ = &Cluster::template job_drive<Hooks, false>;
+  job_drive_audited_ = &Cluster::template job_drive<Hooks, true>;
   job_hooks_ = static_cast<void*>(hooks);
   return Status::ok;
 }
@@ -190,7 +190,7 @@ Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept 
 template <class T>
 void Cluster<T>::unbind_executor() noexcept {
   job_.unbind();  // quiesces first
-  job_drive_[0] = job_drive_[1] = nullptr;
+  job_drive_ = job_drive_audited_ = nullptr;
   job_hooks_ = nullptr;
 }
 
@@ -342,7 +342,7 @@ template <class T>
 int Cluster<T>::job_step(void* ctx, int sample, int stage, int participant) noexcept PM_NONBLOCKING {
   // The protocol's driver step for this cluster: the bound driver of the running job's Audit.
   Cluster& c = *static_cast<Cluster*>(ctx);
-  const JobDriveFn drive = c.job_drive_[c.job_audit_ ? 1 : 0];
+  const JobDriveFn drive = c.job_audit_ ? c.job_drive_audited_ : c.job_drive_;
   return drive != nullptr ? drive(c, sample, stage, participant) : rt::kSampleEnd;
 }
 
@@ -589,7 +589,8 @@ void Cluster<T>::job_finish() noexcept PM_NONBLOCKING {
       contact_diss = fmadd(ev.phi - ev.fe, d1 - cs.d, contact_diss);
       const double w = (F - ev.fe) * (d1 - cs.d);
       contact_actual += w;
-      contact_actual_min = c == 0 ? w : std::fmin(contact_actual_min, w);
+      // min_num, not std::fmin, as in step(): GCC made the two copies' zeros differ (fp.hpp).
+      contact_actual_min = c == 0 ? w : min_num(contact_actual_min, w);
     }
     cs.d += dd;
     cs.F_prev2 = cs.F_prev;

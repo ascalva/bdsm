@@ -37,7 +37,7 @@
    }
    // X6 (apply_phase's steps 7-11, its statements as they are there). 1. Actual end-of-step solver-port
    //    flows (a string port's with its advanced v_b).
-@@ -778,6 +785,7 @@
+@@ -779,6 +786,7 @@
                               ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port)
                               : ss.bd->v_b;
        CBString<T>::advance(*ss.bd, vb1);

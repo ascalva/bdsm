@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -4913,8 +4913,8 @@
+@@ -4918,8 +4918,8 @@
    void job_banks() noexcept PM_NONBLOCKING;
    /// The audited folds (F3, B4's, F5), X6 (the end flows, the junctions, the contacts' tails, the
    /// clears, the audit), A6's commit and X7 (the tick).
@@ -49,7 +49,7 @@
    // The audited folds, in apply_phase's interleaved order (its steps 4, 5 and 6), from stored state:
    // R3 wrote each string's bank audit, B4 each bank's, R5 advanced each boundary, and nothing has
    // written them since. Each sum is one chain on the driver (ADR-0003 2.2), so it does not matter
-@@ -622,6 +622,8 @@
+@@ -623,6 +623,8 @@
      audit_.high_band_dissipated = high_band;
      audit_.damper_dissipated = damper;
    }
