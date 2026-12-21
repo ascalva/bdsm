@@ -30,13 +30,14 @@ NAMES = (
     *("M5", "M6a", "M6b", "M7", "M8", "M9", "M14", "M22a", "M22b"),  # P3.2's: the job protocol
     *("M1", "M2", "M3", "M4", "M11", "M12a", "M12b", "M13", "M15", "M16", "M18", "M19"),  # P3.3's
     *("W1", "W2", "W3a", "W3b", "W4", "W5", "W6a", "W6b"),  # P6.1's: the block pool
+    *("W8", "W9", "W10", "W10b"),  # P6.2's: the real-time pool and the workers' class
 )
 # The headers each family may change: the protocol's mutants (M) the core's rt/ headers and, from
-# P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call); the block
-# pool's (W) its own header.
+# P3.3 on, its junctions/ headers (the cluster's job path and the code both paths call); the pools'
+# (W) the block pool's header and, from P6.2 on, the workers' class header (the clamp).
 ALLOWED = {
     "M": ("core/include/pm/rt/", "core/include/pm/junctions/"),
-    "W": ("pools/include/pm/pools/block_pool.hpp",),
+    "W": ("pools/include/pm/pools/block_pool.hpp", "pools/include/pm/pools/thread_class.hpp"),
 }
 
 

@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -695,7 +695,7 @@
+@@ -1024,7 +1024,7 @@
      block_word_.store(block_word::open(seq), std::memory_order_release);
      holds_.before_sleeper_read(block_id);
      std::atomic_thread_fence(std::memory_order_seq_cst);

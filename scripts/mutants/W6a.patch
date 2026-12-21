@@ -1,6 +1,6 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -793,7 +793,7 @@
+@@ -1149,7 +1149,7 @@
    /// overview's handshake). A dead pool returns at once: the thread that left a job announced does not
    /// exist in the child.
    void quiesce() noexcept override {

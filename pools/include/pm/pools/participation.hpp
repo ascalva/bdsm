@@ -1,0 +1,299 @@
+#pragma once
+// -- Pools / Participation: the front end's decisions after each block of the real-time pool ----------------
+// OBJECT:    StallDetector, which drops the participant cap to 1 for a while when participant 0 waited too
+//            long on a unit another participant had claimed (ADR-0003 5.2's stall), restores it by a probe
+//            and backs off on repeats; AdaptiveCap, which lowers the cap by one when admitted workers are
+//            absent or late in too many blocks, and tries a step up again later, backing off on repeats
+//            (5.4); and the provisional values both use (StallRules, AdaptiveRules). Plain logic on a
+//            block's statistics (block_pool.hpp's BlockStats), driven by tests without a plugin.
+// INVARIANT: neither ever raises the cap above the ceiling a caller passes, nor lowers it below 1; a block
+//            at P = 1 (or one that admitted no worker) is no evidence for either; the stall detector fires
+//            only on participant 0's longest sample-scope wait or its job-scope excess, never on the total;
+//            the adaptive cap counts only admitted workers that were absent or late, never rests, budget
+//            exclusions or heavy work; every decision changes who runs, never what is computed (the
+//            pool's exactness: the same bits at every cap); every member is nonblocking and allocates
+//            nothing (the front end calls them on the audio thread, after end_block).
+// ENFORCED:  test: test_participation.cpp's cases on synthetic statistics (each rule's threshold at both
+//            sides, the hold and its probe, the doubling and its ceiling, the reset after clean blocks;
+//            the window of evidence, the step down and the step up with its backoff; blocks that are no
+//            evidence) and test_realtime_pool.cpp's cases that drive both from a real pool's blocks (a
+//            held unit fires the detector, a slow but progressing one does not; absent and late workers
+//            lower the cap, rests and budget exclusions do not; the twin's bits while they move the
+//            cap); static: every member PM_NONBLOCKING, compiled inside a nonblocking function by
+//            pools/header_check.cpp under -Werror=function-effects (clang 20+).
+// SEE:       ADR-0003 5.2 (the stall detector), 5.4 (late and absent workers, the adaptation) and 5.2's P6
+//            note of 2026-12-20, item (k) (the measure, the evidence, the backoff); the P6 plan's question
+//            11(b) (provisional values, re-tuned from the sessions of record and at A9); timed_spin.hpp
+//            (participant 0's waits); block_pool.hpp (BlockStats, the joins and absences).
+//
+// What the front end decides after each block, and why here. The plugin's real-time pool runs its
+// workers by pure spinning, so a worker the system takes off its core costs the audio thread the time it
+// waits (ADR-0003 5.2, 5.4). Two rules watch for that from each block's statistics and lower the
+// participant cap the front end asks for next: the stall detector (a worker that held a unit too long)
+// and the adaptive cap (workers that came late or not at all). Both are JUCE-free logic, kept beside the
+// pool so tests drive them with synthetic statistics and with a real pool's blocks; the front end (P6.5)
+// calls after_block after each end_block and takes cap() as the ceiling of the next block's P. They act
+// on the real-time pool only: the offline pool has no deadline and runs every block at its count, as
+// pmrender does (5.7), and the test mode counts but never acts (the P6 plan's question 5). Every value
+// here is provisional (question 11(b)): every firing is reported, and they are re-tuned from the
+// measurements of record and at A9 in Live. They never change the bits.
+//
+// The stall detector (5.2; item (k)). A block fires it when participant 0's longest single sample-scope
+// wait, or its largest job-scope excess (timed_spin.hpp), exceeded the threshold
+//
+//   threshold = max(25% of the period, 250 us)
+//
+// never the total, which counts a slow but progressing unit like a descheduled holder. The worst
+// per-sample synchronization measured in 20 s without a stall was 35-65 us, and the stalls the detector
+// exists for were 255-657 us per sample (the P6 plan's read-p3 5.1-5.2). On a firing the cap drops to 1
+// for a hold of `hold` blocks, after which it is restored and the next block at P > 1 is the probe.
+// Blocks at P = 1 carry no evidence (nothing waits in them), so without the probe the cap would never
+// learn whether the cause has passed. A firing within 64 blocks of a restore doubles the hold, up to
+// 16,384 blocks (about 44 s at 128 samples and 48 kHz), and 4,096 clean evidence blocks at the restored
+// cap reset it to 64: without the doubling, a worker the system keeps descheduled would swing the cap
+// about every 65 blocks.
+//
+//   state              cap()      after a block
+//   held (k left)      1          k - 1; at 0 restored, the restore's block count started
+//   restored           ceiling    an evidence block that fires: held for `hold` (doubled first if within
+//                                 64 blocks of the restore); a clean one: one more toward the reset
+//
+// The adaptive cap (5.4; item (k)). Evidence comes only from blocks that admitted a worker and lasted at
+// least the late threshold,
+//
+//   late threshold = max(100 us, 10% of the period)
+//
+// since in a shorter block a worker on time could not have joined. In such a block an admitted worker
+// is absent if it neither joined nor rested by end_block, and late if it joined more than the late
+// threshold after the block's start (measured: a join's p50 11 us, its maximum 24-27 us). Rests and
+// workers the budget did not admit are neither: the pool counts them apart. A block with an absent or
+// late worker is a bad block; 8 bad blocks in the last 64 evidence blocks lower the cap by one (never
+// below 1) and clear the window. After `retry` more evidence blocks (256 at first) one step up is tried;
+// if the cap falls again within 64 evidence blocks of that step, the wait doubles, up to 16,384, and
+// 4,096 evidence blocks at the raised cap without a fall reset it (counted from the step up, so a wait
+// longer than that still runs out before it resets). It is never lowered because the work is heavy: a
+// heavy but balanced block has every worker on time and fires nothing.
+//
+// Not here: the measurements (timed_spin.hpp, block_pool.hpp's end_block); threads on demand and the
+// thread preference, which choose P below these ceilings (the front end, P6.5); the budget
+// (block_pool.hpp's ProcessBudget, reserved in begin_block).
+
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+
+#include "pm/config.hpp"
+#include "pm/pools/block_pool.hpp"
+
+namespace pm::pools {
+
+// ===========================================================================================================
+// The provisional values
+// ===========================================================================================================
+
+/// The stall detector's values (the overview; provisional, the P6 plan's question 11(b)).
+struct StallRules {
+  double share = 0.25;               ///< the threshold's share of the period
+  double floor_s = 250e-6;           ///< the threshold's floor: 250 us
+  std::uint32_t hold = 64;           ///< blocks at a cap of 1 after a firing, at first
+  std::uint32_t max_hold = 16384;    ///< the most a hold doubles to
+  std::uint32_t repeat_within = 64;  ///< a firing this soon after a restore doubles the hold
+  std::uint32_t reset_after = 4096;  ///< clean evidence blocks at the restored cap that reset the hold
+};
+
+/// The adaptive cap's values (the overview; provisional, the P6 plan's question 11(b)).
+struct AdaptiveRules {
+  double late_share = 0.10;          ///< the late threshold's share of the period
+  double late_floor_s = 100e-6;      ///< the late threshold's floor: 100 us
+  std::uint32_t window = 64;         ///< the evidence blocks looked back on (at most 64)
+  std::uint32_t bad_to_lower = 8;    ///< bad blocks in the window that lower the cap by one
+  std::uint32_t retry = 256;         ///< evidence blocks after a fall before one step up is tried, at first
+  std::uint32_t max_retry = 16384;   ///< the most the wait doubles to
+  std::uint32_t repeat_within = 64;  ///< a fall this soon after a step up doubles the wait
+  std::uint32_t reset_after = 4096;  ///< evidence blocks after a step up, without a fall, that reset the wait
+};
+
+/// A block is evidence for the pool's rules: it ran at P > 1 and admitted a worker (a block of one, or
+/// one that admitted none, has nothing to wait on and no worker to be late).
+[[nodiscard]] constexpr bool admitted_workers(const BlockStats& s) noexcept {
+  return s.participants > 1 && s.admitted > 0;
+}
+
+// ===========================================================================================================
+// StallDetector
+// ===========================================================================================================
+
+/// The stall detector (the overview): after_block once per block, cap() for the next. One per real-time
+/// pool, on the caller's thread (the audio thread). A plain object: copy it to save its state.
+class StallDetector {
+ public:
+  /// A detector with `rules` (the overview's values by default).
+  explicit StallDetector(const StallRules& rules = StallRules{}) noexcept
+      : rules_(rules), hold_(std::max<std::uint32_t>(rules.hold, 1)) {}
+
+  /// The threshold for a block of `period_s` seconds: max(share x period, floor).
+  [[nodiscard]] double threshold_s(double period_s) const noexcept PM_NONBLOCKING {
+    return std::max(rules_.share * period_s, rules_.floor_s);
+  }
+
+  /// The block just ended (its statistics `s`, its period `period_s`): counts down a hold, or, at the
+  /// restored cap, fires on an evidence block whose participant 0 waited past the threshold. Returns
+  /// whether it fired.
+  bool after_block(const BlockStats& s, double period_s) noexcept PM_NONBLOCKING {
+    ++blocks_;
+    // 1. Held: the cap is 1 until the hold runs out (every block counts: the hold is time, not evidence).
+    if (left_ > 0) {
+      if (--left_ == 0) {
+        since_restore_ = 0;
+        clean_ = 0;
+      }
+      return false;
+    }
+    ++since_restore_;
+    // 2. Restored: only a block with a worker in it is evidence.
+    if (!admitted_workers(s)) return false;
+    const double limit = threshold_s(period_s);
+    if (s.p0.sample_longest_s > limit || s.p0.job_excess_s > limit) {
+      // A repeat soon after a restore: the cause has not passed, so the hold doubles.
+      if (restored_once_ && since_restore_ <= rules_.repeat_within) {
+        hold_ = std::min(hold_ * 2, std::max(rules_.max_hold, rules_.hold));
+      }
+      left_ = hold_;
+      restored_once_ = true;
+      clean_ = 0;
+      ++firings_;
+      return true;
+    }
+    if (++clean_ >= rules_.reset_after) hold_ = std::max<std::uint32_t>(rules_.hold, 1);
+    return false;
+  }
+
+  /// The cap for the next block: 1 while held, `ceiling` otherwise (at least 1).
+  [[nodiscard]] int cap(int ceiling) const noexcept PM_NONBLOCKING {
+    return left_ > 0 ? 1 : std::max(ceiling, 1);
+  }
+
+  /// The detector holds the cap at 1 now.
+  [[nodiscard]] bool held() const noexcept PM_NONBLOCKING { return left_ > 0; }
+  /// The hold a firing gives now (doubled by repeats, reset by clean blocks).
+  [[nodiscard]] std::uint32_t hold() const noexcept PM_NONBLOCKING { return hold_; }
+  /// Blocks left in the current hold (0: restored).
+  [[nodiscard]] std::uint32_t left() const noexcept PM_NONBLOCKING { return left_; }
+  /// Firings so far (each reported by the front end).
+  [[nodiscard]] std::uint64_t firings() const noexcept PM_NONBLOCKING { return firings_; }
+  /// Blocks seen so far.
+  [[nodiscard]] std::uint64_t blocks() const noexcept PM_NONBLOCKING { return blocks_; }
+
+ private:
+  StallRules rules_;                 ///< the values
+  std::uint32_t hold_;               ///< the hold the next firing gives
+  std::uint32_t left_ = 0;           ///< blocks left in the hold (0: restored)
+  std::uint32_t since_restore_ = 0;  ///< blocks since the last restore (or the start)
+  std::uint32_t clean_ = 0;          ///< clean evidence blocks at the restored cap in a row
+  bool restored_once_ = false;       ///< a hold has run out before (a firing can be a repeat)
+  std::uint64_t firings_ = 0;        ///< firings so far
+  std::uint64_t blocks_ = 0;         ///< blocks so far
+};
+
+// ===========================================================================================================
+// AdaptiveCap
+// ===========================================================================================================
+
+/// The adaptive cap (the overview): after_block once per block, cap(ceiling) for the next. One per
+/// real-time pool, on the caller's thread. A plain object.
+class AdaptiveCap {
+ public:
+  /// The cap's rules (the overview's values by default; the window clamped into 1 .. 64).
+  explicit AdaptiveCap(const AdaptiveRules& rules = AdaptiveRules{}) noexcept
+      : rules_(rules), retry_(std::max<std::uint32_t>(rules.retry, 1)) {
+    rules_.window = std::clamp<std::uint32_t>(rules_.window, 1, 64);
+  }
+
+  /// The late threshold for a block of `period_s` seconds: max(late share x period, floor).
+  [[nodiscard]] double late_s(double period_s) const noexcept PM_NONBLOCKING {
+    return std::max(rules_.late_share * period_s, rules_.late_floor_s);
+  }
+
+  /// A bad block: an admitted worker absent, or one that joined later than the late threshold. False for
+  /// a block that is no evidence (admitted none, too short, or without the counter's stamps).
+  [[nodiscard]] bool bad(const BlockStats& s, double period_s) const noexcept PM_NONBLOCKING {
+    if (!evidence(s, period_s)) return false;
+    return s.absent > 0 || s.last_join_s > late_s(period_s);
+  }
+
+  /// An evidence block: it admitted a worker, carries the counter's stamps, and lasted the late threshold.
+  [[nodiscard]] bool evidence(const BlockStats& s, double period_s) const noexcept PM_NONBLOCKING {
+    return admitted_workers(s) && s.timed && s.duration_s >= late_s(period_s);
+  }
+
+  /// The block just ended: on an evidence block, adds it to the window, lowers the cap on 8 bad blocks in
+  /// it, and tries a step up once the wait has passed (the overview). Returns -1 if it lowered the cap,
+  /// +1 if it raised it, 0 otherwise.
+  int after_block(const BlockStats& s, double period_s) noexcept PM_NONBLOCKING {
+    if (!evidence(s, period_s)) return 0;
+    ++evidence_;
+    const bool is_bad = s.absent > 0 || s.last_join_s > late_s(period_s);
+    // 1. The window: the last `window` evidence blocks, one bit each.
+    window_ = (window_ << 1U) | (is_bad ? 1U : 0U);
+    if (rules_.window < 64) window_ &= (std::uint64_t{1} << rules_.window) - 1;
+    if (filled_ < rules_.window) ++filled_;
+    ++since_change_;
+    // 2. Too many bad blocks: one step down, the window cleared; a fall soon after a step up doubles the
+    //    wait before the next.
+    if (static_cast<std::uint32_t>(std::popcount(window_)) >= rules_.bad_to_lower) {
+      if (stepped_up_ && since_change_ <= rules_.repeat_within) {
+        retry_ = std::min(retry_ * 2, std::max(rules_.max_retry, rules_.retry));
+      }
+      ++down_;
+      ++lowered_;
+      window_ = 0;
+      filled_ = 0;
+      since_change_ = 0;
+      stepped_up_ = false;
+      return -1;
+    }
+    // 3. Long at the raised cap without a fall: the wait resets. Counted from the step up only (then
+    //    since_change_ counts exactly those blocks), so a wait longer than reset_after runs out first.
+    if (stepped_up_ && since_change_ >= rules_.reset_after) retry_ = std::max<std::uint32_t>(rules_.retry, 1);
+    // 4. Lowered, and the wait has passed: one step up is tried.
+    if (down_ > 0 && since_change_ >= retry_) {
+      --down_;
+      ++raised_;
+      since_change_ = 0;
+      stepped_up_ = true;
+      return 1;
+    }
+    return 0;
+  }
+
+  /// The cap for the next block: `ceiling` less the steps down, at least 1.
+  [[nodiscard]] int cap(int ceiling) const noexcept PM_NONBLOCKING {
+    return std::max(1, ceiling - static_cast<int>(std::min<std::uint32_t>(down_, 64)));
+  }
+
+  /// Steps below the ceiling now.
+  [[nodiscard]] std::uint32_t down() const noexcept PM_NONBLOCKING { return down_; }
+  /// The evidence blocks to wait after a fall before a step up, now.
+  [[nodiscard]] std::uint32_t retry() const noexcept PM_NONBLOCKING { return retry_; }
+  /// Bad blocks in the window now.
+  [[nodiscard]] int bad_in_window() const noexcept PM_NONBLOCKING { return std::popcount(window_); }
+  /// Times it lowered and raised the cap (each reported by the front end).
+  [[nodiscard]] std::uint64_t lowered() const noexcept PM_NONBLOCKING { return lowered_; }
+  [[nodiscard]] std::uint64_t raised() const noexcept PM_NONBLOCKING { return raised_; }
+  /// Evidence blocks so far.
+  [[nodiscard]] std::uint64_t evidence_blocks() const noexcept PM_NONBLOCKING { return evidence_; }
+
+ private:
+  AdaptiveRules rules_;             ///< the values (window clamped)
+  std::uint32_t retry_;             ///< the wait after a fall, in evidence blocks
+  std::uint64_t window_ = 0;        ///< the last evidence blocks, newest in bit 0: 1 bad
+  std::uint32_t filled_ = 0;        ///< evidence blocks in the window (up to its size)
+  std::uint32_t down_ = 0;          ///< steps below the ceiling
+  std::uint32_t since_change_ = 0;  ///< evidence blocks since the last step (down or up)
+  bool stepped_up_ = false;         ///< the last step was up (a fall soon after it backs off)
+  std::uint64_t lowered_ = 0;       ///< steps down so far
+  std::uint64_t raised_ = 0;        ///< steps up so far
+  std::uint64_t evidence_ = 0;      ///< evidence blocks so far
+};
+
+}  // namespace pm::pools

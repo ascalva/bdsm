@@ -1,31 +1,41 @@
 #pragma once
-// -- Pools / Thread classes: a worker's scheduling class, set when it is created and read back on it --------
-// OBJECT:    ThreadClass and WorkerSetup (a worker's class and stack); create_thread, which creates a
-//            joinable thread in its class, and join_thread; the class read back on a thread itself
-//            (read_own_class, own_class_is); touch_own_stack, a worker's first act; and
-//            ScopedInteractiveQos, which raises the calling thread's own QoS for a scope and restores
-//            it. This is the non-real-time half: the interactive class, user-interactive QoS on macOS
-//            and SCHED_OTHER on Linux, both set at creation.
-// INVARIANT: a thread's class is chosen when it is created, and nothing here changes it afterwards:
-//            no function changes another thread's scheduling, and none moves a thread between the
-//            real-time and the QoS classes (ScopedInteractiveQos changes only its own thread's QoS,
-//            only inside the QoS system, and restores it); a setup that check_setup refuses, or a
-//            creation the system refuses, creates nothing and returns its Status; the real-time class
-//            is refused (the plan's step P6.2 builds it); nothing here runs on the audio thread.
-// ENFORCED:  test: test_pool_platform.cpp's "thread classes: an interactive worker reads back its
-//            class on itself, whoever creates it", "thread classes: a worker made by a real-time
-//            thread is interactive, not real time", "thread classes: setups and creations refused as
-//            documented", "thread classes: a worker's stack touched at its start",
-//            "ScopedInteractiveQos: raises a lower QoS for its scope and restores it; leaves an
-//            interactive thread and one outside QoS alone" and "ScopedInteractiveQos: leaves a
-//            real-time thread alone"; static: none of these functions is declared nonblocking, so
-//            -Wfunction-effects rejects a call from a nonblocking function; convention: off the audio
-//            thread, and ScopedInteractiveQos only on a thread lent for a render (pmcore's caller),
-//            never on a plugin host's thread (nothing checks either).
-// SEE:       ADR-0003 5.6 (the scheduling-class rule; workers of their own class for the non-real-time
-//            callers), 5.7 (pmrender's workers at user-interactive QoS), 5.8 (stacks touched before the
-//            first block) and 5.2's P6 note of 2026-12-20, item (f) (class failures); topology.hpp
-//            (how many workers); the P6 plan's P6.2 (the real-time half: time constraints, SCHED_FIFO).
+// -- Pools / Thread classes: a worker's scheduling class, set at its start and read back on it
+// --------------- OBJECT:    ThreadClass and WorkerSetup (a worker's class, its pending period and its
+// stack); create_thread,
+//            which creates a joinable thread in its class, and join_thread; the class read back on a thread
+//            itself (read_own_class, own_class_is); touch_own_stack, a worker's first act;
+//            ScopedInteractiveQos, which raises the calling thread's own QoS for a scope and restores it;
+//            and the real-time half: TimeConstraint (macOS's THREAD_TIME_CONSTRAINT_POLICY values, in Mach
+//            ticks) with its clamp (clamp_time_constraint) and the pending declaration a worker starts with
+//            (pending_time_constraint); a thread's time constraint declared on itself, set and read through
+//            its port; Linux's SCHED_FIFO set through a thread's handle; and CallerClass, the class of the
+//            host's thread that the real-time pool's workers copy (read_thread_class).
+// INVARIANT: a thread's class is chosen when it is created or as it starts, and nothing here moves a
+//            thread between the QoS and the real-time classes after it has run (ScopedInteractiveQos
+//            changes only its own thread's QoS, only inside the QoS system, and restores it; the real-time
+//            calls move a real-time worker's values within the real-time class); no function changes the
+//            scheduling of a thread that is not a pool's worker; every time constraint passed to the
+//            kernel is clamped (clamp_time_constraint: 50 us <= computation <= min(constraint, 50 ms),
+//            constraint >= 50 us), so a period from 0 to beyond 8,192 samples declares a value the kernel
+//            takes; a setup that check_setup refuses, or a creation the system refuses, creates nothing and
+//            returns its Status; nothing here runs on the audio thread.
+// ENFORCED:  test: test_pool_platform.cpp's "thread classes: ..." cases and "ScopedInteractiveQos: ..."
+//            cases (the interactive half); test_realtime_pool.cpp's "thread classes: the clamp ..." (pure,
+//            on every platform: the bounds at 0-8,192 samples and 44.1-96 kHz, its four regimes),
+//            "thread classes: time constraints for 0 to 8,192 samples at 44.1, 48 and 96 kHz, declared and
+//            read back" (macOS), "thread classes: a thread's time constraint copied to the workers through
+//            their ports" (macOS), "thread classes: SCHED_FIFO refused without privilege: class_unmatched"
+//            and its smoke with the limit raised (Linux), and the mutants W10 and W10b (scripts/mutants:
+//            the clamp without its 50 ms cap, and without its 50 us floor); static: none of the functions
+//            that make system calls is declared nonblocking, so -Wfunction-effects rejects a call from a
+//            nonblocking function; convention: off the audio thread, and ScopedInteractiveQos only on a
+//            thread lent for a render (pmcore's caller), never on a plugin host's thread (nothing checks
+//            either).
+// SEE:       ADR-0003 5.6 (the scheduling-class rule; time constraints on macOS, SCHED_FIFO on Linux), 5.7
+//            (pmrender's workers at user-interactive QoS), 5.8 (stacks touched before the first block) and
+//            5.2's P6 note of 2026-12-20, items (c) (the caller's values, clamped) and (f) (class
+//            failures); topology.hpp (how many workers); block_pool.hpp (a pool's start and
+//            apply_caller_class, which use all of this).
 //
 // A pool's workers spin-wait on one another and on the caller, so their scheduling class matters:
 // a worker in a lower class than the caller is preempted while it holds a unit the caller waits for,
@@ -34,10 +44,8 @@
 // caller's in mind:
 //
 //   class         who uses it                          macOS                         Linux
-//   realtime      the plugin's real-time pool          time constraint (P6.2)        SCHED_FIFO (P6.2)
+//   realtime      the plugin's real-time pool          time constraint               SCHED_FIFO
 //   interactive   pmrender, pmcore, offline bounces    user-interactive QoS          SCHED_OTHER
-//
-// This header builds the interactive class; create_thread refuses the real-time one until P6.2.
 //
 // Why user-interactive QoS on macOS. QoS (quality of service) is how macOS ranks ordinary threads,
 // and on Apple silicon it also steers them between core tiers: QOS_CLASS_USER_INTERACTIVE "is a
@@ -61,7 +69,50 @@
 // 27 a thread given THREAD_TIME_CONSTRAINT_POLICY then read QOS_CLASS_UNSPECIFIED and was refused a
 // QoS (EPERM), as was one given a raw priority (2026-12-20). So a pool that changes its workers'
 // class re-creates them, and nothing in the engine ever sets a host thread's policy or priority:
-// on the host's audio thread that would be permanent.
+// on the host's audio thread that would be permanent. A real-time worker's values may change (the
+// caller's, below): it stays in the real-time class.
+//
+// The real-time class, and why it starts pending. A real-time worker must run at its caller's
+// deadline: a worker with a later deadline than the host's thread loses to every other real-time
+// thread under load, and the caller waits for the units it holds. The caller's class is known only
+// once a block has run on it (the front end's monitor reads it, P6.5), so a worker starts with its
+// class pending: a class that lets it start (and, on macOS, join a workgroup interval, P6.3), never
+// yet the caller's; the pool admits no worker to a block until apply_caller_class has given the
+// workers the caller's own class (block_pool.hpp). Per platform:
+//
+//   step              macOS                                         Linux
+//   at the start      the worker declares its own time constraint,  created SCHED_FIFO at priority 1
+//                     pending_time_constraint(max_block's period)   (EPERM without privilege: the
+//                                                                   class cannot be matched at all)
+//   the caller's      every worker given the caller's period,       every worker given the caller's
+//   (off the audio    computation and constraint, clamped, set      policy and priority through its
+//   thread)           through its port from the calling thread      handle (pthread_setschedparam)
+//
+// Why the caller's values and not max_block's (ADR-0003 5.2's P6 note, item (c)). JUCE's AU wrapper
+// prepares with the host's maximum slice (the AU SDK's default is 1,156 frames, and hosts often set it
+// above their I/O buffer), so a declaration from max_block can give the workers deadlines many times
+// later than the host thread's. The computation is the caller's too: workers spin as long as the
+// caller is in the block, and a share of one half would let a heavy block use up a worker's
+// computation at half the period, after which it "may be preempted" (thread_policy.h).
+//
+// The clamp (item (c)), in Mach ticks:
+//
+//   constraint  = max(period, 50 us)
+//   computation = min(max(x, constraint / 2, 50 us), min(constraint, 50 ms))     x: the requested
+//
+// XNU rejects a computation below 50 us or above 50 ms, or above the constraint, before it raises it
+// to constraint / 2 (capped at 50 ms). The 50 us terms keep periods below 100 us valid (max_block of 4
+// or less at 48 kHz, and 0, which the engine's processor passes through); the outer min keeps periods
+// above 100 ms valid (8,192 samples at 44.1-48 kHz), where a lower bound would exceed the upper one,
+// std::clamp's undefined case. Without the 50 ms ceiling the kernel rejects every worker above about
+// 2,400 samples at 48 kHz, silently (PL1 in the P6 plan). The pending declaration asks for x = the
+// period, a busy share of one, as a spinning worker's is. The constraint is the period: the caller's
+// own constraint is not read (the item's formula; a caller with period 0, aperiodic, would so give its
+// workers a 50 us constraint, which no audio thread seen has).
+//
+// Why another thread's values are set through its port. thread_policy_set takes any thread of the
+// task, so the front end's message thread sets every worker's values and no worker makes the call in a
+// block (ADR-0003 5.8's per-thread list). On Linux pthread_setschedparam takes any thread's handle.
 //
 // The scoped QoS (ScopedInteractiveQos). pmcore renders on Python's thread, participant 0, which
 // runs the serial solve while the user-interactive workers wait for it; if that thread is at default
@@ -79,15 +130,21 @@
 // The order a pool is meant to use them in (what matters is that the touch comes before any block):
 //
 //   creator (off the audio thread)                 the new worker, on itself
-//   check_setup(setup), then create_thread(...)    own_class_is(setup.cls): reported to the pool
+//   check_setup(setup), then create_thread(...)    its class: own_class_is, or for the real-time
+//                                                  class on macOS declare_own_time_constraint
 //                                                  touch_own_stack(setup.touch_bytes)
 //                                                  the pool's own start (its blocks, its report)
+//   the caller's class: declare_time_constraint    (nothing: set from outside)
+//   or set_fifo, per worker, off the audio thread
 //   at stop: join_thread(handle)                   returns from its entry
 //
-// Not here: how many workers (topology.hpp); when a class fails or cannot be matched (the pools, with
-// P6.2's real-time half); the pools' parking and waking (block_pool.hpp; park_wait.hpp).
+// Not here: how many workers (topology.hpp); when a class failure leaves a worker out, or the pool at
+// one participant (block_pool.hpp's start and apply_caller_class); the pools' parking and waking
+// (block_pool.hpp; park_wait.hpp).
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <pthread.h>
@@ -98,6 +155,8 @@
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_info.h>
 #include <mach/thread_policy.h>
 #include <pthread/qos.h>
 #endif
@@ -110,7 +169,7 @@ namespace pm::pools {
 
 /// A worker's scheduling class, chosen when the worker is created (the overview's table).
 enum class ThreadClass : std::uint8_t {
-  realtime = 0,     ///< the caller's real time: macOS time constraint, Linux SCHED_FIFO (refused until P6.2)
+  realtime = 0,     ///< the caller's real time: macOS time constraint, Linux SCHED_FIFO (pending at first)
   interactive = 1,  ///< the non-real-time pools': macOS user-interactive QoS, Linux SCHED_OTHER
 };
 
@@ -124,24 +183,35 @@ inline constexpr std::size_t kDefaultTouchBytes = 256 * 1024;
 inline constexpr std::size_t kMinStackBytes = 64 * 1024;
 /// The largest stack check_setup accepts: 64 MB, far above what a worker needs.
 inline constexpr std::size_t kMaxStackBytes = 64 * 1024 * 1024;
+/// The longest pending period check_setup accepts: 10 s, far above 8,192 samples at 8 kHz (1 s).
+inline constexpr double kMaxPeriodS = 10.0;
+/// Linux: the SCHED_FIFO priority a real-time worker is created at, pending (the overview's table).
+inline constexpr int kPendingFifoPriority = 1;
 
-/// How a pool's workers are made: their class and their stack. A plain value, given to the pool's
-/// start (off the audio thread) and to create_thread.
+/// How a pool's workers are made: their class, their pending period and their stack. A plain value,
+/// given to the pool's start (off the audio thread) and to create_thread.
 struct WorkerSetup {
   ThreadClass cls = ThreadClass::interactive;    ///< the workers' class
   std::size_t stack_bytes = kDefaultStackBytes;  ///< kMinStackBytes .. kMaxStackBytes; rounded up to pages
   std::size_t touch_bytes = kDefaultTouchBytes;  ///< touched at the worker's start; at most stack_bytes / 2
+  /// The real-time class on macOS: the period a worker declares at its start while its class is pending
+  /// (pending_time_constraint), max_block / the sample rate, in seconds; 0 .. kMaxPeriodS (0: the
+  /// clamp's floor, 50 us). Unused by the interactive class and on Linux.
+  double period_s = 0.0;
 };
 
-/// ok if create_thread can make a worker with `setup`. Refused (invalid_argument): the real-time
-/// class (P6.2 builds it), a class outside the enumeration, a stack outside kMinStackBytes ..
-/// kMaxStackBytes, a touch above half the stack. Pure: a pool checks its setup before it makes a
-/// thread, so a refusal makes none.
+/// ok if create_thread can make a worker with `setup`. Refused (invalid_argument): a class outside the
+/// enumeration, a stack outside kMinStackBytes .. kMaxStackBytes, a touch above half the stack, a
+/// period outside 0 .. kMaxPeriodS (NaN too). Pure: a pool checks its setup before it makes a thread,
+/// so a refusal makes none.
 [[nodiscard]] constexpr Status check_setup(const WorkerSetup& setup) noexcept {
-  if (setup.cls != ThreadClass::interactive) return Status::invalid_argument;
+  if (setup.cls != ThreadClass::interactive && setup.cls != ThreadClass::realtime)
+    return Status::invalid_argument;
   if (setup.stack_bytes < kMinStackBytes || setup.stack_bytes > kMaxStackBytes)
     return Status::invalid_argument;
   if (setup.touch_bytes > setup.stack_bytes / 2) return Status::invalid_argument;
+  // Written so that NaN fails it ("<=" is false for NaN).
+  if (!(setup.period_s >= 0.0 && setup.period_s <= kMaxPeriodS)) return Status::invalid_argument;
   return Status::ok;
 }
 
@@ -175,30 +245,39 @@ using ThreadEntry = void* (*)(void* arg);
 }
 
 /// Creates a joinable thread that runs entry(arg) in setup's class, with setup's stack (the
-/// overview): macOS, user-interactive QoS on its attributes; Linux, SCHED_OTHER at priority 0, given
-/// explicitly so that no creator's policy is inherited. On ok `out` holds the thread, which the
-/// caller joins once (join_thread); otherwise `out` is left alone and no thread exists. Refused as
-/// check_setup refuses, or with no entry (invalid_argument); the system's refusal as
-/// status_from_pthread maps it. Off the audio thread: it makes system calls and may allocate.
+/// overview): the interactive class on macOS with user-interactive QoS on its attributes, on Linux
+/// SCHED_OTHER at priority 0, given explicitly so that no creator's policy is inherited; the real-time
+/// class on macOS with user-interactive QoS too (the worker declares its time constraint on itself as it
+/// starts: a pool's job, block_pool.hpp), on Linux SCHED_FIFO at kPendingFifoPriority, explicitly (EPERM
+/// without privilege: the class cannot be matched). On ok `out` holds the thread, which the caller joins
+/// once (join_thread); otherwise `out` is left alone and no thread exists. Refused as check_setup
+/// refuses, or with no entry (invalid_argument); the system's refusal as status_from_pthread maps it,
+/// with its error number in `system_error` if given (0 on ok). Off the audio thread: it makes system
+/// calls and may allocate.
 [[nodiscard]] inline Status create_thread(const WorkerSetup& setup, ThreadEntry entry, void* arg,
-                                          ThreadHandle& out) noexcept {
+                                          ThreadHandle& out, int* system_error = nullptr) noexcept {
+  if (system_error != nullptr) *system_error = 0;
   const Status s = check_setup(setup);
   if (s != Status::ok) return s;
   if (entry == nullptr) return Status::invalid_argument;
   pthread_attr_t attr;
   int error = pthread_attr_init(&attr);
-  if (error != 0) return status_from_pthread(error);
+  if (error != 0) {
+    if (system_error != nullptr) *system_error = error;
+    return status_from_pthread(error);
+  }
   // 1. The stack, in whole pages.
   error = pthread_attr_setstacksize(&attr, stack_size_in_pages(setup.stack_bytes));
   // 2. The class, on the attributes, so the worker starts in it (the overview: why at creation).
 #if defined(__APPLE__)
   if (error == 0) error = pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
 #elif defined(__linux__)
+  const bool fifo = setup.cls == ThreadClass::realtime;
   if (error == 0) error = pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-  if (error == 0) error = pthread_attr_setschedpolicy(&attr, SCHED_OTHER);
+  if (error == 0) error = pthread_attr_setschedpolicy(&attr, fifo ? SCHED_FIFO : SCHED_OTHER);
   if (error == 0) {
     sched_param param{};
-    param.sched_priority = 0;  // SCHED_OTHER's only priority
+    param.sched_priority = fifo ? kPendingFifoPriority : 0;  // 0: SCHED_OTHER's only priority
     error = pthread_attr_setschedparam(&attr, &param);
   }
 #endif
@@ -207,6 +286,7 @@ using ThreadEntry = void* (*)(void* arg);
   if (error == 0) error = pthread_create(&made, &attr, entry, arg);
   pthread_attr_destroy(&attr);
   if (error == 0) out = made;
+  if (system_error != nullptr) *system_error = error;
   return status_from_pthread(error);
 }
 
@@ -270,8 +350,8 @@ struct OwnClass {
 
 /// True when the calling thread is in `cls` as create_thread makes it: interactive, macOS
 /// user-interactive QoS and no time constraint, Linux SCHED_OTHER; realtime, a real-time policy of
-/// any values (P6.2 adds whether they are the caller's). What a worker checks at its start and
-/// reports to its pool. System calls: off the audio thread.
+/// any values (whether they are the ones asked for is the pool's check: read_time_constraint,
+/// read_thread_class). System calls: off the audio thread.
 [[nodiscard]] inline bool own_class_is(ThreadClass cls) noexcept {
   const OwnClass c = read_own_class();
   switch (cls) {
@@ -287,6 +367,238 @@ struct OwnClass {
       return c.realtime;
   }
   return false;
+}
+
+// ===========================================================================================================
+// The real-time class: time constraints (macOS) and SCHED_FIFO (Linux)
+// ===========================================================================================================
+
+/// A time constraint, macOS's THREAD_TIME_CONSTRAINT_POLICY values, in Mach absolute-time ticks (the
+/// overview): the period between the starts of the thread's work, the computation it needs in a period,
+/// and the constraint, the time from a period's start by which its work must be done. A plain value,
+/// defined on every platform so that the clamp is tested everywhere; only macOS's kernel takes it.
+struct TimeConstraint {
+  std::uint32_t period = 0;       ///< ticks between the starts of the thread's work; 0: aperiodic
+  std::uint32_t computation = 0;  ///< ticks of work it needs per period
+  std::uint32_t constraint = 0;   ///< ticks from a period's start by which the work must be done
+  /// Field by field.
+  friend constexpr bool operator==(const TimeConstraint&, const TimeConstraint&) = default;
+};
+
+/// The kernel's bounds on a computation, in ticks: 50 us and 50 ms (XNU's minimum and maximum
+/// real-time quanta), the clamp's two constants.
+struct TimeConstraintLimits {
+  std::uint32_t min_computation = 0;  ///< 50 us in ticks
+  std::uint32_t max_computation = 0;  ///< 50 ms in ticks
+};
+
+/// The shortest computation the kernel takes: 50 us.
+inline constexpr double kMinComputationS = 50e-6;
+/// The longest computation the kernel takes: 50 ms.
+inline constexpr double kMaxComputationS = 50e-3;
+
+/// The clamp of the overview, with `limits` as the kernel's bounds: constraint = max(period, 50 us);
+/// computation = min(max(x, constraint / 2, 50 us), min(constraint, 50 ms)), x the requested
+/// computation; the period kept. The requested constraint is not read (the overview says why). Every
+/// result has 50 us <= computation <= min(constraint, 50 ms) and computation >= constraint / 2 or 50 ms,
+/// which the kernel takes as it is. Pure.
+[[nodiscard]] constexpr TimeConstraint clamp_time_constraint(const TimeConstraint& requested,
+                                                             const TimeConstraintLimits& limits) noexcept {
+  TimeConstraint c;
+  c.period = requested.period;
+  c.constraint = std::max(requested.period, limits.min_computation);
+  // The outer min keeps a constraint above 100 ms valid: there the lower bound (constraint / 2) exceeds
+  // the upper (50 ms), and 50 ms is the kernel's largest computation.
+  const std::uint32_t upper = std::min(c.constraint, limits.max_computation);
+  const std::uint32_t lower = std::max({requested.computation, c.constraint / 2, limits.min_computation});
+  c.computation = std::min(lower, upper);
+  return c;
+}
+
+/// Mach absolute time's ratio to nanoseconds: ns = ticks * numer / denom (125/3 on Apple silicon, 24 MHz
+/// ticks). 1/1 (nanoseconds) where there is no Mach time.
+struct MachTimebase {
+  std::uint32_t numer = 1;  ///< mach_timebase_info's numerator
+  std::uint32_t denom = 1;  ///< its denominator
+};
+
+/// This machine's timebase (macOS: mach_timebase_info, which reads the commpage; elsewhere 1/1).
+[[nodiscard]] inline MachTimebase mach_timebase() noexcept {
+  MachTimebase tb;
+#if defined(__APPLE__)
+  mach_timebase_info_data_t info{};
+  if (mach_timebase_info(&info) == KERN_SUCCESS && info.numer != 0 && info.denom != 0) {
+    tb.numer = info.numer;
+    tb.denom = info.denom;
+  }
+#endif
+  return tb;
+}
+
+/// `seconds` in Mach ticks of `tb`, rounded to the nearest, clamped into 0 .. 2^32 - 1 (NaN: 0). Pure.
+[[nodiscard]] constexpr std::uint32_t mach_ticks(double seconds, const MachTimebase& tb) noexcept {
+  const double ticks = seconds * 1e9 * static_cast<double>(tb.denom) / static_cast<double>(tb.numer);
+  if (!(ticks > 0.0)) return 0;
+  if (ticks >= 4294967295.0) return 4294967295U;
+  return static_cast<std::uint32_t>(ticks + 0.5);
+}
+
+/// The kernel's bounds in this machine's ticks.
+[[nodiscard]] inline TimeConstraintLimits time_constraint_limits() noexcept {
+  const MachTimebase tb = mach_timebase();
+  return {mach_ticks(kMinComputationS, tb), mach_ticks(kMaxComputationS, tb)};
+}
+
+/// `requested` clamped with this machine's bounds (clamp_time_constraint).
+[[nodiscard]] inline TimeConstraint clamp_time_constraint(const TimeConstraint& requested) noexcept {
+  return clamp_time_constraint(requested, time_constraint_limits());
+}
+
+/// The time constraint a real-time worker declares as it starts, while its class is pending (the
+/// overview): `period_s` (max_block / the sample rate) as its period and as the computation it asks for
+/// (a busy share of one, as a spinning worker's is), clamped. A period of 0 or NaN gives the clamp's
+/// floor.
+[[nodiscard]] inline TimeConstraint pending_time_constraint(double period_s) noexcept {
+  const std::uint32_t period = mach_ticks(period_s, mach_timebase());
+  return clamp_time_constraint(TimeConstraint{period, period, 0});
+}
+
+#if defined(__APPLE__)
+namespace thread_class_detail {
+/// thread_policy_set of `tc` on `port` as a preemptible time constraint: the kernel's result.
+[[nodiscard]] inline kern_return_t set_time_constraint(thread_act_t port, const TimeConstraint& tc) noexcept {
+  thread_time_constraint_policy_data_t p{};
+  p.period = tc.period;
+  p.computation = tc.computation;
+  p.constraint = tc.constraint;
+  p.preemptible = TRUE;
+  return thread_policy_set(port, THREAD_TIME_CONSTRAINT_POLICY, reinterpret_cast<thread_policy_t>(&p),
+                           THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+}
+/// thread_policy_get of `port`'s time constraint: true, and `out` set, if it has one (the kernel's
+/// get_default false: the policy was set; a thread without one reads the defaults with it true).
+[[nodiscard]] inline bool get_time_constraint(thread_act_t port, TimeConstraint& out) noexcept {
+  thread_time_constraint_policy_data_t p{};
+  mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+  boolean_t get_default = FALSE;
+  const kern_return_t kr = thread_policy_get(port, THREAD_TIME_CONSTRAINT_POLICY,
+                                             reinterpret_cast<thread_policy_t>(&p), &count, &get_default);
+  if (kr != KERN_SUCCESS || get_default != FALSE) return false;
+  out = TimeConstraint{p.period, p.computation, p.constraint};
+  return true;
+}
+/// Sets `tc` on `port` and reads it back: ok if the kernel took it and returns it as given;
+/// invalid_argument if it refused the values (KERN_INVALID_ARGUMENT); not_ready otherwise.
+[[nodiscard]] inline Status declare(thread_act_t port, const TimeConstraint& tc) noexcept {
+  const kern_return_t kr = set_time_constraint(port, tc);
+  if (kr == KERN_INVALID_ARGUMENT) return Status::invalid_argument;
+  if (kr != KERN_SUCCESS) return Status::not_ready;
+  TimeConstraint back;
+  if (!get_time_constraint(port, back) || !(back == tc)) return Status::not_ready;
+  return Status::ok;
+}
+}  // namespace thread_class_detail
+#endif
+
+/// macOS: declares `tc` as the calling thread's time constraint (preemptible) and reads it back: ok if
+/// the kernel took it as given; invalid_argument if it refused the values; not_ready otherwise, and
+/// on every other platform. Pass a clamped value (clamp_time_constraint), which the kernel takes as it
+/// is. A real-time worker's own call as it starts (pending_time_constraint). A system call: off the
+/// audio thread.
+[[nodiscard]] inline Status declare_own_time_constraint([[maybe_unused]] const TimeConstraint& tc) noexcept {
+#if defined(__APPLE__)
+  return thread_class_detail::declare(pthread_mach_thread_np(pthread_self()), tc);
+#else
+  return Status::not_ready;
+#endif
+}
+
+/// macOS: declares `tc` on thread `t` (a pool's worker) through its port, from the calling thread
+/// (thread_policy_set takes any thread of the task: the overview), and reads it back; the results of
+/// declare_own_time_constraint. pthread_mach_thread_np gives the port without a new reference, so
+/// nothing is to be released; `t` must be a running thread. Elsewhere not_ready. Off the audio thread.
+[[nodiscard]] inline Status declare_time_constraint([[maybe_unused]] ThreadHandle t,
+                                                    [[maybe_unused]] const TimeConstraint& tc) noexcept {
+#if defined(__APPLE__)
+  return thread_class_detail::declare(pthread_mach_thread_np(t), tc);
+#else
+  return Status::not_ready;
+#endif
+}
+
+/// macOS: thread t's time constraint, read through its port: true, and `out` set, if it has one; false
+/// if it has none, and on every other platform. Off the audio thread.
+[[nodiscard]] inline bool read_time_constraint([[maybe_unused]] ThreadHandle t,
+                                               [[maybe_unused]] TimeConstraint& out) noexcept {
+#if defined(__APPLE__)
+  return thread_class_detail::get_time_constraint(pthread_mach_thread_np(t), out);
+#else
+  return false;
+#endif
+}
+
+/// macOS: thread t's current scheduling priority (thread_info's THREAD_EXTENDED_INFO, pth_curpri): 97
+/// for a real-time thread the kernel runs as such, lower once its fail-safe has demoted it while
+/// thread_policy_get still reports its time constraint (read-platform 1.3 in the P6 plan); -1 if it
+/// cannot be read, and on every other platform. Off the audio thread.
+[[nodiscard]] inline int current_priority([[maybe_unused]] ThreadHandle t) noexcept {
+#if defined(__APPLE__)
+  thread_extended_info_data_t info{};
+  mach_msg_type_number_t count = THREAD_EXTENDED_INFO_COUNT;
+  if (thread_info(pthread_mach_thread_np(t), THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&info),
+                  &count) != KERN_SUCCESS) {
+    return -1;
+  }
+  return info.pth_curpri;
+#else
+  return -1;
+#endif
+}
+
+/// Linux: gives thread `t` (a pool's worker) `policy` (SCHED_FIFO or SCHED_RR) at `priority`, through
+/// its handle, from the calling thread (pthread_setschedparam takes any thread's handle): ok, or the
+/// refusal as status_from_pthread maps it (EPERM without privilege: not_ready; a priority outside the
+/// policy's range: invalid_argument). Any other policy, and every other platform: invalid_argument and
+/// not_ready. Off the audio thread.
+[[nodiscard]] inline Status set_fifo([[maybe_unused]] ThreadHandle t, [[maybe_unused]] int policy,
+                                     [[maybe_unused]] int priority) noexcept {
+#if defined(__linux__)
+  if (policy != SCHED_FIFO && policy != SCHED_RR) return Status::invalid_argument;
+  sched_param param{};
+  param.sched_priority = priority;
+  return status_from_pthread(pthread_setschedparam(t, policy, &param));
+#else
+  return Status::not_ready;
+#endif
+}
+
+/// The class of a pool's caller, as its front end's monitor reads it off the audio path (the P6 plan's
+/// step P6.5), and as BlockPool::apply_caller_class gives it to the real-time pool's workers. A plain
+/// value.
+struct CallerClass {
+  ThreadClass cls = ThreadClass::interactive;  ///< realtime: a time constraint (macOS), FIFO or RR (Linux)
+  TimeConstraint constraint{};                 ///< macOS: the caller's own values, unclamped, Mach ticks
+  int policy = 0;                              ///< Linux: its policy (SCHED_FIFO or SCHED_RR if real time)
+  int priority = 0;                            ///< Linux: its priority (a hint: PL8 in the P6 plan)
+};
+
+/// The class of thread `t`, read through its port or handle: macOS, real time if it has a time
+/// constraint, with its values; Linux, real time under SCHED_FIFO or SCHED_RR, with its policy and
+/// priority; interactive otherwise (whatever its QoS or nice value). Off the audio thread.
+[[nodiscard]] inline CallerClass read_thread_class([[maybe_unused]] ThreadHandle t) noexcept {
+  CallerClass c;
+#if defined(__APPLE__)
+  if (read_time_constraint(t, c.constraint)) c.cls = ThreadClass::realtime;
+#elif defined(__linux__)
+  int policy = 0;
+  sched_param param{};
+  if (pthread_getschedparam(t, &policy, &param) == 0) {
+    c.policy = policy;
+    c.priority = param.sched_priority;
+    if (policy == SCHED_FIFO || policy == SCHED_RR) c.cls = ThreadClass::realtime;
+  }
+#endif
+  return c;
 }
 
 // ===========================================================================================================
