@@ -742,9 +742,9 @@ inline constexpr int kLargeBoardModes = 3433;
 ///   - large: the same on a board of kLargeBoardModes modes, split by the seed. Quick 1,600 samples,
 ///     TSan 128, full 12,000 (its board costs eleven times typical's);
 ///   - units to split_long: efforts' schedule on strings in the forms, storages and port counts of
-///     typical_options (the overview's 13), split and split_ports4 with nonfinite's NaN too (on a string of
-///     two mode ranges or more, so that other units run beside its free pass). Quick 1,200 samples, TSan 192,
-///     full 12,000.
+///     typical_options (the overview's 13), split and split_ports4 with nonfinite's NaN too (sixteen times,
+///     every third sample, on a string of two mode ranges or more, so that other units run beside its free
+///     pass). Quick 1,200 samples, TSan 192, full 12,000.
 template <class T>
 class TypicalScene final : public Scene<T> {
  public:
@@ -787,14 +787,18 @@ class TypicalScene final : public Scene<T> {
       effort_events(ev, d, 0, s->samples_, n, kRows, two);
       if (v == TypicalVariant::nonfinite || v == TypicalVariant::split || v == TypicalVariant::split_ports4) {
         int str = static_cast<int>(d.below(n));
-        // On a split string it goes on to one of two mode ranges or more (over 16 modes: two blocks of its
-        // kernels at least). A non-finite effort's free pass is the whole segment's, one unit's work, and a
-        // second unit that ran it too would race: ThreadSanitizer sees that only where there is a second
-        // unit, and the draw can fall on a string of one block.
-        if (v != TypicalVariant::nonfinite)
+        int times = 1;
+        // Split strings': a non-finite effort's free pass is the whole segment's, one unit's work, and a
+        // second unit that ran it too would race. ThreadSanitizer sees that only where a worker takes one of
+        // two units: so the string is one of two mode ranges or more (over 16 modes: two blocks of its
+        // kernels at least), and the effort comes 16 times, every third sample, over several jobs and caps.
+        if (v != TypicalVariant::nonfinite) {
+          times = 16;
           while (ds.strings[static_cast<std::size_t>(str)]->bank().modes() <= 16) str = (str + 1) % n;
-        ev.push_back(Event{s->samples_ * 3 / 4, EventKind::string_effort, str, 0,
-                           std::numeric_limits<double>::quiet_NaN()});
+        }
+        for (int k = 0; k < times; ++k)
+          ev.push_back(Event{s->samples_ * 3 / 4 + 3 * k, EventKind::string_effort, str, 0,
+                             std::numeric_limits<double>::quiet_NaN()});
       }
       sort_events(ev);
     }

@@ -486,7 +486,9 @@ struct Call {
 };
 
 /// The calls made, in the order they were noted. Written from any thread, one slot each (nonblocking, no
-/// lock); read once the threads that write it have stopped. Calls beyond its capacity are counted, not kept.
+/// lock); read once the threads that write it have stopped or rest (parked: that alone orders nothing, so
+/// each write is released in `kept_`, which calls() acquires). Calls beyond its capacity are counted, not
+/// kept.
 class CallLog {
  public:
   /// Room for `capacity` calls.
@@ -495,9 +497,11 @@ class CallLog {
   void add(const Call& c) noexcept PM_NONBLOCKING {
     const std::size_t i = made_.fetch_add(1, std::memory_order_relaxed);
     if (i < capacity_) calls_.get()[i] = c;
+    kept_.fetch_add(1, std::memory_order_release);
   }
   /// The calls kept, in order.
   [[nodiscard]] std::vector<Call> calls() const {
+    (void)kept_.load(std::memory_order_acquire);
     return {calls_.get(), calls_.get() + std::min(made_.load(std::memory_order_relaxed), capacity_)};
   }
   /// Every call was kept.
@@ -509,6 +513,7 @@ class CallLog {
   std::unique_ptr<Call[]> calls_;     ///< the calls
   std::size_t capacity_;              ///< how many fit
   std::atomic<std::size_t> made_{0};  ///< calls made
+  std::atomic<std::size_t> kept_{0};  ///< calls written: what orders calls() after them
 };
 
 PM_POOLS_ESCAPE_BEGIN
