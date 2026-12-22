@@ -1,0 +1,851 @@
+\chapter{Beyond the piano}
+\label{chap:beyond}
+
+The piano was chosen first because it sets the hardest constraints. Some 18\,300 modes of its strings are
+coupled with the modes of the board in every sample. The board and the case together were first estimated at
+300 modes, and the full board of Chapter~\ref{chap:board} will have several thousand. This decides how much
+an engine of this kind must be able to compute. But the engine was never meant to be only a piano.
+It was planned from the beginning as one modal physics engine for a prepared grand piano, a drum kit and
+wind instruments, each of which should also be able to take a sound from outside as its exciter.
+
+Behind this plan stands an assumption, that the numerical core is the part to get right, and that every
+instrument is then only a set of data on top of it. The preceding chapters have tested the assumption on
+a single instrument. In this chapter we take the principles that have served for the piano and ask what
+they demand of others: of a drum, a cymbal and a clarinet, of the parallel engine that will have to
+compute them, and of the microphones, the tuning and the machines around them. Where a new instrument
+fits without effort there is little to say. The more instructive cases are those that do not fit,
+because they show which properties of the piano the core has quietly come to rely on.
+
+Almost nothing in this chapter is built. What exists are those parts of the core that were made general
+from the start, and we shall point them out as we meet them. The rest is planned in the project's design
+document, designed in more detail, or so far only studied, and we therefore speak of it in the future
+tense. Figure~\ref{fig:bey-milestones} shows the order in which the project intends to proceed. The
+piano is the milestone M3, which is in progress.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  ms/.style={circle, draw=black!55, fill=white, inner sep=0pt, minimum size=2.4mm},
+  now/.style={circle, draw=black!70, fill=black!60, inner sep=0pt, minimum size=2.8mm},
+  lab/.style={font=\scriptsize, align=center, text width=2.05cm},
+  msname/.style={font=\scriptsize\bfseries}]
+  \draw[black!40, line width=0.8pt] (0,0) -- (14.0,0);
+  \foreach \i/\m in {0/M3, 1/M4, 2/M5, 3/M6, 4/M7, 5/M8, 6/M9, 7/M10, 8/M11} {
+    \node[ms] (m\i) at (1.75*\i, 0) {};
+    \node[msname] at (1.75*\i, 0.32) {\m};
+  }
+  \node[now] at (0,0) {};
+  \node[lab, below=3pt of m0] {Piano v0 (in progress)};
+  \node[lab, above=14pt of m1] {Control: tiers, plan compiler, tuning, tension modulation};
+  \node[lab, below=3pt of m2] {Resonator mode: sidechain as exciter};
+  \node[lab, above=14pt of m3] {Preparations: rattles, buzz, mutes};
+  \node[lab, below=3pt of m4] {Percussion v0: heads, snare, hi-hat, kit air};
+  \node[lab, above=14pt of m5] {Cymbal spike: nonlinear plate};
+  \node[lab, below=3pt of m6] {Winds: bores, reeds, lips, jets, organ};
+  \node[lab, above=14pt of m7] {Materials, calibration, lid and mics};
+  \node[lab, below=3pt of m8] {Ship: CLAP, HQ, UI, wider threading};
+\end{tikzpicture}
+\caption{The milestones of the project after the piano, each with what it adds. M4, M5, M6 and M10 also
+extend the piano; M7, M8 and M9 take the engine past it, and M5 adds the effect plugin.}
+\label{fig:bey-milestones}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------------
+\section{One core, several instruments}
+\label{sec:bey-core}
+
+The core describes every instrument in the same way, as a network of linear modal resonators that are
+joined at ports and driven by exciters. In each sample it finds the free response of the resonators,
+solves for all the port efforts together, and applies them. Nothing in this description mentions a
+string or a hammer. A drum and a clarinet differ from a piano in the tables of their modes, in the
+weights of their ports and in the exciters that set them in motion, but not in this scheme.
+Table~\ref{tab:bey-parts} compares the three families.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.3cm}
+  >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Part & Piano (M3, M10) & Percussion (M7, M8) & Winds (M9) \\
+\midrule
+Resonators & strings, soundboard with its bridge, case, the hammer's mass & membranes, air cavities,
+shells, plates, bars, tubes & bores, as modal impedances per fingering \\
+Ports & hammer, damper and bridge points & strike points, volume ports & the bore's input, an
+acoustic port (pressure, volume flow) \\
+Contacts & felt hammers, action impacts, rattles and buzzes (M6) & sticks, mallets, beaters, snare
+wires, hi-hat rims, rivets & the reed beating against the lay \\
+Couplings & the bridge, unison strings & two heads through their air; the kit air between drums &
+the exciter and the bore, every sample \\
+Nonlinearity & felt; string tension modulation (M4) & membrane tension modulation; the cymbal's
+plate nonlinearity & the reed beating against the lay; the jet's speed against its delay; brass
+wave steepening \\
+Play & 88 fixed keys, no voices & persistent drums, no voice stealing & a pool of 8 voices; an organ
+of fixed pipes \\
+\bottomrule
+\end{tabularx}
+\caption{The parts that each of the three families of instruments uses.}
+\label{tab:bey-parts}
+\end{table}
+
+The resonators in the first row look very different from one another, yet every one of them is to become
+a bank of modes. The contacts, in the third row, are for the most part relatives of the felt hammer. The
+largest differences are in the row of the nonlinearities, and most of what follows on percussion and
+winds is about them. The last row concerns the organization of the engine. A piano has 88 fixed keys, a
+drum kit consists of a few objects that are always present, and a wind instrument is played by voices
+that come and go.
+
+The parts of the engine that surround the physics were written with the same generality. The control
+layer reads everything that is specific to an instrument from a single description. That of the piano is
+one instance, and a drum kit or an extended keyboard would be another. The job protocol of the parallel
+engine can hold several solver clusters in one job, a point to which we return in
+Section~\ref{sec:bey-parallel}. Every plugin of the family is to be made from one build template, from
+which PM Piano is made today. All three of these exist \built.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Resonator mode}
+\label{sec:bey-resonator}
+
+The first step beyond the piano will use the piano itself. In \emph{resonator mode} the exciter is to be
+a sound from another track, which is fed into the instrument and makes it resonate. The keys then change
+their role. A note no longer strikes a string but opens it, by lifting its damper, and so the player
+decides what the instrument may answer with.
+
+The physics needs nothing new for this. A port of a bank takes efforts of two kinds. Those that
+junctions and contacts exert are solved within the sample. Others are known before the step begins, and
+these enter the free response of the bank. A sample of the incoming sound can be treated as such a known
+effort, as a force or, in a bore, as a pressure. It then becomes part of the solution of the same
+sample, so that the mode will add no latency. The work that it does is booked in the energy audit of the
+cluster as external work, $E^+ - E = W_\text{ext} - D + W_\text{param}$, where $D$ is the dissipation
+and $W_\text{param}$ the parametric work of control changes. The core accepts known efforts today. What
+has still to be built are the places in each instrument where the sound is let in \planned.
+
+These places are a musical choice, and each family offers its own. On the piano the default will be a
+\emph{soundboard transducer}, a force at a chosen point $(x, y)$ of the board, from which the undamped
+strings take up the sound through the bridge. The sound may also act as a force on every undamped string
+directly, at its strike point, or it may serve only as a \emph{trigger}. An onset detector will then
+fire the hammers, with a velocity taken from the level of the transient. The sustain pedal is to open
+all the strings, and it will remain possible for the notes to strike as well. A later refinement will
+lift the dampers of those strings that match the pitches detected in the input. In a drum kit the sound
+will go into a head, a cymbal or the air that the drums share, and the trigger will turn the kit into a
+physical drum replacer, in which each onset strikes a chosen drum. In a wind instrument it will go into
+the bore, or it will be added to the pressure in the player's mouth, which is what happens when a player
+sings or growls into the instrument. In every case the sound will meet the same nonlinearities as a
+hammer or a reed, so a loud input will change the character of the response and not only its level.
+
+An input of unknown level calls for some protection. It will pass a 40~Hz high-pass, a gain and a soft
+limiter before it reaches the physics, and a monitor of the total energy will raise the damping of the
+whole instrument for a short time whenever this energy passes a ceiling, so that nothing has to be
+clipped. At the output stands the safety limiter of Section~\ref{sec:brd-output-limiter}, the one part of
+this chain that exists already \built. No part of the audio path is to use an FFT or a lookahead, since
+either would add latency.
+
+The mode is to be available in two forms. The instrument plugins will take the sound at a sidechain
+input, and an audio effect, PM Resonator FX, will take stereo audio together with MIDI. PM Piano already
+declares an optional stereo sidechain bus, which is off by default, and can pass it through to the
+output, so that the routing of a plugin host can be heard before any physics is attached to it. Because
+plugin hosts differ in what they can route, the plan includes a check in Ableton Live, with the piano
+and again with the effect, that sidechain audio arrives in the instruments and MIDI in the effect. If
+one of the two fails, the other build still provides the mode.
+
+\begin{howchecked}
+Resonator mode has an acceptance test of its own, T11. With white noise at the input and the dampers of
+C, E and G lifted, the partials of these strings will have to lie at least 20~dB above those of the
+damped strings.
+\end{howchecked}
+
+\begin{inthecode}
+The description that the control layer reads is \code{ControlSpec} in
+\file{core/include/pm/control/control_spec.hpp}, and the piano's is made by \code{piano_control_spec()}.
+The template for plugins is \file{cmake/PmPlugin.cmake}. The known efforts are the argument \code{ext}
+of the free pass in \file{core/include/pm/resonators/modal_bank.hpp}, and their work is booked in
+\file{core/include/pm/junctions/cluster.hpp}. The parameter of PM Piano that passes the sidechain bus to
+the output is \code{sidechain_monitor}.
+\end{inthecode}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Percussion}
+\label{sec:bey-drums}
+
+A drum kit uses the parts of the piano again. Membranes and plates are resonators in two dimensions,
+sticks and beaters strike them as hammers strike strings, and snare wires and hi-hats are contacts that
+open and close. One problem has no counterpart in the piano. It is the way in which a cymbal, struck
+hard, continues to develop after the stroke. The drums are planned as milestone M7 and the cymbal as M8
+\planned.
+
+\subsection{The resonators of a drum kit}
+\label{sec:bey-drum-resonators}
+
+Table~\ref{tab:bey-drum-res} lists the resonators that the kit and the mallet instruments need. Each
+will be a bank of modes, as the piano's strings and board are. What is new is where the modes come from.
+Some follow from formulas, and others will have to come from finite-element models.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{4.3cm}@{}}
+\toprule
+Resonator & Model & Used for \\
+\midrule
+Membrane & circular, radius $a$, tension and areal density, bending stiffness, per-mode air
+loading & kick, snare, toms, timpani, hand drums \\
+Air cavity & lumped compliance $V/(\rho c^2)$, optional port tube (a Helmholtz neck) & two-head
+coupling, the kick's port \\
+Shell & cylindrical shell modes per material (maple, birch, mahogany, steel, brass, aluminum) &
+drum body color (M10) \\
+Plate & Kirchhoff plate modes from FEM: free edge, clamped center, bell profile & cymbals, gongs,
+tam-tam \\
+Bar & Euler-Bernoulli free-free modes, undercut profiles from FEM & marimba, xylophone, vibraphone,
+glockenspiel \\
+Tube & the wind bore model & mallet-percussion resonators \\
+\bottomrule
+\end{tabularx}
+\caption{The resonators of the percussion instruments.}
+\label{tab:bey-drum-res}
+\end{table}
+
+The membrane is the simplest of them, and it shows how much of the sound of a drum is already contained
+in the shapes of its modes. The mode $(m, n)$ of an ideal circular membrane has $m$ nodal diameters and
+$n$ nodal circles, if we count the rim as one of them. Its frequency follows from $j_{mn}$, the $n$th
+zero of the Bessel function $J_m$,
+\begin{equation}
+  f_{mn} = \frac{j_{mn}}{2\pi a}\sqrt{\frac{T_\text{m}}{\rho_\text{A}}},
+  \label{eq:bey-membrane}
+\end{equation}
+where $a$ is the radius, $T_\text{m}$ the tension per unit length [N/m] and $\rho_\text{A}$ the mass per
+unit area [kg/m$^2$]. The lowest modes have the following frequencies relative to $f_{01}$.
+\begin{center}\small
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+$(m, n)$ & $(0,1)$ & $(1,1)$ & $(2,1)$ & $(0,2)$ & $(3,1)$ & $(1,2)$ & $(4,1)$ & $(2,2)$ & $(0,3)$ & $(5,1)$ \\
+\midrule
+$f_{mn}/f_{01}$ & 1.000 & 1.593 & 2.136 & 2.295 & 2.653 & 2.917 & 3.155 & 3.500 & 3.598 & 3.647 \\
+\bottomrule
+\end{tabular}
+\end{center}
+This is far from a harmonic series, which is why most drums have no definite pitch. A real head departs
+from the formula in two respects. The air that moves with it lowers the low modes, and its bending
+stiffness raises the high ones. Both effects are to be applied as corrections, mode by mode, when the
+tables are made. A head will have 100--250 modes.
+
+The player chooses among these modes by choosing where to strike. For a stroke at the point $(r,
+\theta)$ the weight of a mode is its shape there, $J_m(j_{mn} r/a)\cos(m\theta)$. Since $J_m(0) = 0$ for
+every $m \ge 1$, a stroke at the center excites only the modes with $m = 0$ and gives a boomy sound,
+while a stroke near the edge brings in the ringing overtones. For every $m \ge 1$, moreover, there are
+two modes of the same frequency, one that varies as $\cos(m\theta)$ and one as $\sin(m\theta)$. The
+\emph{lugs} of a real drum, at which the head is tightened around the rim, are never tuned quite alike,
+so that each pair splits a little and its two halves beat slowly against each other, as they do in a
+tom. A control for the imbalance of the lugs is to produce this. A hard stroke, finally, stretches the
+head, and its pitch glides downward as the tension returns to its resting value. This is the same
+modulation of the tension that the strings of the piano are to receive.
+
+Most drums have two heads with air enclosed between them, and here too the shapes of the modes simplify
+the problem. A mode acts on the enclosed air only through the volume that it displaces, which is the
+area integral of its shape. Since $\int_0^{2\pi}\cos(m\theta)\,\dd\theta = 0$ for $m \ge 1$, only the
+modes with $m = 0$ displace any. Each head will therefore have a \emph{volume port}, whose weights are
+the area integrals of these modes, and the two ports are to be joined through the compliance of the
+cavity. The $(0,1)$ modes of the two heads then become a pair, one in which the heads move in phase and
+one in which they move out of phase, and the tuning of the lower, resonant head shapes the sustain of
+the drum. The hole in the front head of a kick drum is to be modeled as the neck of a Helmholtz
+resonator, whose air moves against the compliance of the same cavity, and microphones inside and outside
+the drum are to pick it up.
+
+\subsection{Contacts that buzz}
+\label{sec:bey-drum-contacts}
+
+Some parts of a drum kit are meant to buzz against each other. The wires of a snare on their head
+\cite{bilbao2012} and the plates of a hi-hat form \emph{gap contacts}, in which two parts exert a force on each other only while
+they overlap. The force follows the law of Hunt and Crossley \cite{hunt1975}, as the felt of the piano's
+hammer does (Chapter~\ref{chap:junctions}), so no new law is needed for them. What is new is that the
+contact opens and closes many times during one note.
+
+The wires of a snare will be grouped in 8--20 bundles, each of them a small modal string that touches the
+resonant head at 4--8 points. The strainer, the mechanism that holds the wires, will set their tension
+and the force with which they rest on the head, and its throw-off will open the gap. The buzz then has a
+threshold, as it has on a real drum. Soft strokes hardly make the wires buzz, loud strokes make them buzz
+hard, and a stroke on the kick or a tom sets them buzzing through the air of the kit.
+
+A hi-hat will consist of two plates, the upper one inverted over the lower, that meet in 8 contacts
+around the rim. The pedal (the controller CC4) will set the gap and the force that clamps the plates
+together. Closed, they are in contact under a preload, and the sound is short and tight. Half open, they
+touch intermittently, which is the sizzle. Open, they are free. Since the speed of the pedal drives the
+plates toward each other, the ``chick'' of the foot will be a real collision.
+
+The difficulty lies in the number of these contacts, since each of them is a small nonlinear problem
+that has to be solved in every sample. Contacts that cannot close in a given sample are to be skipped.
+If that is not enough, the iteration could be replaced by energy quadratization \cite{ducceschi2021}, a
+method that the design allows only as a later optimization.
+
+\subsection{The cymbal}
+\label{sec:bey-cymbal}
+
+A cymbal that is computed as a linear bank of modes sounds like a bell. A real crash cymbal
+\emph{blooms}. After a strong stroke its energy moves from the low modes to the high ones through the
+geometric nonlinearity of the plate, and the wash of high frequencies arrives with a delay. After a soft
+stroke the plate remains almost linear, and the sound is a clean ping. A linear model cannot produce the
+difference, because in it the modes exchange no energy.
+
+Three layers are planned. The first will be linear, with 200--400 modes from a finite-element model of
+the plate with its free edge, its clamped center and the profile of its bell. The second is to be the
+nonlinear core. In von K\'arm\'an's theory the transverse modes of a plate are coupled through the
+stress that they produce in its plane, and the coupling can be reduced to a modest number of modes, with
+coefficients that are computed in advance \cite{ducceschi2015}. The plan takes the lowest $N_w =
+32$--$48$ transverse modes and $N_\varphi = 16$--$24$ in-plane stress modes, at a cost of about
+\begin{equation}
+  2\,N_w^2 N_\varphi \text{ multiply-adds per sample}: \quad
+  2\cdot 32^2\cdot 16 \approx 33\,\text{k}, \quad
+  33\,\text{k} \times 48\,\text{kHz} \approx 1.6\ \text{G/s} .
+\end{equation}
+Because this cost grows with the square of the number of transverse modes, a realistic cymbal in real
+time is counted among the risks of the project. The third layer will be the wash itself at the highest
+frequencies, a bank of modes with random frequencies and the modal density of the cymbal, which is to
+receive the energy that leaves the core above a threshold.
+
+It is not certain that the nonlinear core will be worth its cost, and a simpler cymbal is to be built
+before it. It will have the linear modes, a damping and a drift of the frequencies that depend on the
+energy, and noise added in proportion to the energy above a threshold. It is meant to be good enough for
+release, and the nonlinear core will replace it only if it is preferred in a blind listening test.
+Rivets, chains and the edge of a china cymbal can be added to either as preparations of the plate. Gongs
+and tam-tams will use the same machinery, and the curvature of their dome gives them their gliding
+pitch.
+
+\subsection{Bars, exciters and play}
+\label{sec:bey-drum-play}
+
+The bars of the mallet instruments are less demanding. A bar with free ends has modes in the ratios $1 :
+2.756 : 5.404 : 8.933$, and its maker tunes them by cutting away the underside, to $1:4:10$ in a marimba
+and to $1:3$ in a xylophone. Tables for these undercut profiles are to come from finite-element models.
+The tubes below the bars are quarter-wave bores that are coupled to the first mode of the bar, and the
+rotating discs of a vibraphone modulate this coupling at 1--10~Hz.
+
+Almost everything that strikes a drum can be described by the contact law of the hammer with other
+constants. This holds for sticks with tips of hickory or nylon, for beaters of felt, wood or plastic,
+and for mallets of rubber, yarn or brass, and in each of them the radius of the contact patch acts as a
+low-pass on the excitation. A hand is a soft and heavy contact with much damping. Its open, slap and
+mute strokes differ in how long it touches the head, and in a mute stroke it stays there as a damper. A
+kick beater can likewise be buried, so that it remains pressed against the head after the stroke. Two
+exciters are of another kind. The brush is to be a set of small random impacts over a moving footprint,
+together with a light friction, and a bow or a superball needs a law of friction, which the drums will
+share with the winds.
+
+Drums are also played differently from keys. Every drum is a persistent object, and there are no voices
+to be allocated or stolen. A second stroke on a head that is still ringing therefore meets the head in
+motion, and what follows is left to the physics. The notes will be mapped as in General MIDI (36 for the
+kick, 38 for the snare, 42, 44 and 46 for the hi-hat, 49 and 57 for the crash, 51 for the ride and 53
+for its bell, 41--50 for the toms), and each note will stand for a drum, an exciter and a strike point.
+Velocity is to set the speed of the stick. Under MPE a slide will move the strike radius, pressure will
+act like the pressure of a hand, as damping or, on hand drums and timpani, as tension, and a pitch bend
+will change the tension. The drums of a kit also hear one another. A shared air resonator of low order,
+the \emph{kit air}, is to be driven by the volume ports of all of them, so that the snare buzzes when
+the kick is struck. One matrix of microphones will cover the whole kit, and the bleed between them will
+come from the same radiation weights as the direct sound.
+
+\begin{howchecked}
+Four acceptance tests are reserved for the drums. T13 will compare the mode ratios of an ideal membrane
+with the Bessel ratios, to within 0.5\%, and require the modes with $m \ge 1$ to lie at least 40~dB down
+for a stroke at the center. T14 concerns the snare. With the wires off they may hold no energy, the buzz
+above 2~kHz has to grow with velocity, and a stroke on the kick has to excite the wires through the kit
+air. T15 asks of the hi-hat a $T_{60}$ under 150~ms when closed and over 2~s when open, and intermittent
+contacts when it is half open. T16 asks of the cymbal that at ff the energy above 5~kHz reach its peak
+10--100~ms after the stroke and that at pp there be no delayed peak. The full kit may use 40\% of one
+core.
+\end{howchecked}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Winds}
+\label{sec:bey-winds}
+
+A piano string is left to itself as soon as the hammer has rebounded. A reed and its bore are never left
+to themselves. They form a feedback loop that runs for as long as the player blows, and the exciter
+remains coupled to the resonator in every sample of the note. This is what the winds, milestone M9, will
+add to the engine \planned.
+
+\subsection{The bore as a modal impedance}
+\label{sec:bey-bores}
+
+At the mouthpiece of a wind instrument the variables of the port are acoustic. The effort is a pressure
+$p$ [Pa] and the flow a volume flow $u$ [m$^3$/s], and the bore is described by its input impedance
+$Z_\text{in}(\omega) = P/U$. The plan is to compute this impedance in advance and to turn it into modes.
+A Python model of the bore, composed of transfer matrices for its cylinders and cones, its open and
+closed tone holes, the bell and the radiation, will give $Z_\text{in}(\omega)$ for each fingering. (The
+package for it, \file{tools/pmtools/impedance}, is reserved but still empty.) The method of \emph{vector
+fitting} \cite{gustavsen1999}, together with a step that makes the result passive, then approximates the
+impedance by a rational function with 10--30 pairs of poles,
+\begin{equation}
+  Z_\text{in}(s) \approx \sum_{k} \left( \frac{r_k}{s - s_k} + \frac{\bar r_k}{s - \bar s_k}
+  \right) .
+\end{equation}
+Each pair of complex-conjugate terms is a damped resonance of the air column as it is seen from the
+mouthpiece, which is what the core calls a mode. The bore can therefore be loaded as a modal impedance
+at an acoustic port, which returns a pressure for a flow.
+
+The shape of the bore decides its spectrum. A cylinder that is closed at the reed has mostly odd
+harmonics, as in the clarinet, and a cone has the full series, as in the saxophone, the oboe and the
+bassoon. All the fingerings of an instrument will have tables with the same number of modes. In a legato
+the poles and residues can then be interpolated from one fingering to the next while the note continues
+to sound.
+
+\subsection{Exciters that sustain}
+\label{sec:bey-wind-exciters}
+
+A reed, single or double, will be a mass on a spring that beats against the \emph{lay}, the curved edge
+of the mouthpiece on which it closes. The beating is a gap contact, like that of the hi-hat, and the flow
+through the opening follows from Bernoulli's law,
+\begin{equation}
+  u = w\, h\, \sqrt{2\,|\Delta p|/\rho}\;\operatorname{sign}(\Delta p),
+\end{equation}
+in which $w$ is the width of the channel, $h$ its opening, $\Delta p$ the difference in pressure across
+it and $\rho$ the density of the air. The player will control the stiffness of the reed, its resonance
+and its opening at rest $h_0$, which is the embouchure. The other exciters take the same place in the
+loop. The lips of a brass player are a valve that opens outward, again a mass on a spring, for which the
+code of the hammer's mass can be used, and their tension selects the register. The jet of a flute, a
+recorder or a flue pipe arrives after a delay that is proportional to the distance it travels and
+inversely proportional to its speed. Its deflection saturates as a $\tanh$, and its turbulence makes a
+noise that is tied to the speed as well. A bow follows a friction curve on which it sticks and slips in
+turn.
+
+In all of these loops the rule against unit delays, which the core adopted for the junctions of the
+piano, becomes even more important. A delay of one sample between the reed and the bore shifts the pitch
+of the instrument and the pressure at which it begins to speak. The loop is therefore to be solved
+implicitly in every sample. If the reed is quasi-static, that is, if its inertia is neglected, the
+equations have a solution in closed form for a bore that is given by its modes \cite{guillemain2005}. A
+reed with dynamics will need Newton's method, as the contacts of the piano do.
+
+\subsection{Breath, brass and the organ}
+\label{sec:bey-wind-play}
+
+A wind instrument is under the player's control for the whole length of the note. Velocity will shape
+only the attack, through the peak of the mouth pressure and the time in which it is reached, which is
+the difference between soft and hard tonguing. After that the pressure is to come from breath control
+(CC2), from aftertouch or from the pressure of MPE, and a vibrato will modulate this pressure rather
+than the pitch. The embouchure is to follow a controller or the slide of MPE. The MIDI note will select
+the table of the fingering, and the jumps between registers are left to the physics.
+
+Brass instruments and the organ call for something more. A brass instrument played fortissimo sounds
+brassy because the wave steepens as it travels along the bore, and a linear bank of modes cannot
+reproduce this. Two candidates are to be compared by ear and by their cost, a short nonlinear segment of
+propagation between the mouthpiece and the bore \cite{msallam2000}, and an enrichment of the spectrum
+after the radiation that depends on the amplitude. What is new in the organ is the number of its pipes.
+There is to be one resonator for each key and rank, fixed like the strings of a piano. Stops will switch
+the ranks and couplers will map the keys. The wind chest is planned as an acoustic compliance that all
+the pipes share, fed by a blower of finite strength, so that the pressure sags when many pipes speak.
+
+The other wind instruments will share a pool of voices, in the spirit of Erica Synths' Steampipe. There
+are to be 8 by default, each with an exciter and a resonator, and when all are in use a new note will
+take over the quietest, the voice with the lowest energy. A voice will be retuned by scaling a
+dimensionless table of modes, which is exact for the linear part, and the parameters of the reed or the
+jet will be scaled with it. Pitched percussion, and drums that are to be played like a synthesizer, are
+to use the same pool.
+
+\begin{howchecked}
+The acceptance test of the winds is T17. For a clarinet bore in the low register it will require that
+among the harmonics 1--5 the even ones lie at least 10~dB below the odd ones, that the oscillation set in
+at a clear threshold, and that the pitch drift by less than 15 cents across the playable pressures. Eight
+wind voices may use 15\% of one core.
+\end{howchecked}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Demands on the parallel engine}
+\label{sec:bey-parallel}
+
+The parallel engine of Chapters~\ref{chap:exact} and~\ref{chap:pools} is being built for the piano, but
+it is meant to carry the physics of everything that comes after it. What this requires was worked out in
+a study of the physics that a real piano has and the engine does not yet model, from the radiation and
+the air, the body and the losses of the strings to tension modulation, longitudinal modes, the hammer
+and the action. The study arrives at thirteen requirements, and the design of the parallel engine has
+adopted them \designed.
+
+Each requirement has two parts. The first is to be built and tested in the present milestone. The second
+is only kept possible, which means that the interface of the executor, the description of a job and the
+layouts in memory leave room for it, so that adding it later changes neither the protocol nor the tests
+nor the recorded results of what exists. Table~\ref{tab:bey-req} gives both in a shortened form. The
+\emph{core cluster} of requirement 12 is not a solver cluster but a group of processor cores that share
+an L2 cache. On the reference machine, an M2 Pro, it has 4 cores and 16~MiB.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}r >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}X
+  >{\raggedright\arraybackslash}X@{}}
+\toprule
+\# & Requirement & M3 builds & Kept possible \\
+\midrule
+1 & One bank split across participants, both exact ways & L0's split (mode-range units, a
+completion count, port-range units), for any bank, the full board first & the Level-1 forms, as
+ADR-0004 allows them, through the gate; other banks \\
+2 & Host rows as a plan quantity & the row count from the plan everywhere & the tick's updates
+split by rows; table rebuilds as multi-tick jobs \\
+3 & Items that span rows & items that declare the rows they read and write & the nonlinear
+strings' items (M4, M8) \\
+4 & Per-string items, and mode ranges within one string & claim units of several kinds; LPT per
+tick & mode-range items of one string (M4--M8) \\
+5 & A variable number of passes per sample & A6's passes as a general loop & tension modulation's
+and the nonlinear strings' passes \\
+6 & Job kinds beyond the per-sample step & trailing output units; a kind in the job descriptor &
+multi-tick and multi-block units, tick jobs, the lid's projection \\
+7 & The working set per participant & the arena sized at plan compile; shares reported &
+streamed output partitions \\
+8 & Kernels in the SIMD layer's plan & the layer and the board's kernels & the FFT, shifted dot
+products, correlations \\
+9 & Audits & the audited folds, with places for the terms to come & radiated energy, the strings'
+nonlinear energy, a morph's parametric work \\
+10 & Sleep & string sleep per row (A4) & the output stage's sleep; nonlinear active sets \\
+11 & Per-string internal rates & A6's sub-stepped keys & other strings' rates (M8) \\
+12 & Scaling beyond one 4-core cluster & no assumption of one core cluster or 4 participants; 5--8
+measured & more than one core cluster by default \\
+13 & Offline & \code{pmrender}'s pool, no real-time cap, the same bits & tick work that overruns
+its tick \\
+\bottomrule
+\end{tabularx}
+\caption{The thirteen requirements, shortened. A4 and A6 are steps in the assembly of the piano: the sleep
+of its strings, and the keys that run at a higher internal rate. LPT is the rule ``longest processing
+time first'' of Chapter~\ref{chap:exact}.}
+\label{tab:bey-req}
+\end{table}
+
+Many of the requirements ask the same thing in different places. The piano of today has a board with a
+fixed number of rows, one kind of job and one group of cores to run on, and an engine written for it
+alone might build these facts into its structure. The requirements leave them to the plan instead. It is
+the plan that is to state the number of rows (2), the number of passes in a sample (5) and the kind of a
+job (6), and nothing may assume how many cores there are (12). Two reservations apply to the table as a
+whole. The sizes on which it rests are estimates, most of them composed from parts that were measured on
+a loaded machine, and they are to be replaced as better measurements arrive. And none of the requirements
+simplifies a model. A job that does not fit in real time still runs offline, with the same bits (13).
+
+A good part of this exists at the time of writing \built. The description of a job carries its kind,
+although so far there is only one, the step of a sample. Units of work can be claimed in three scopes,
+for a phase, for a whole sample or for a sub-block, and a unit that trails the cluster is one kind of
+sub-block unit. The plan of a cluster's job names the units that each participant should prefer, for
+each phase and number of participants, and can be replaced at a control tick. Keys can run at a higher
+internal rate, the SIMD layer is in use, and the kernel of the strings can compute a range of one
+string's modes with the bits of the whole kernel, although nothing in the core calls it yet. The units
+of the board's L0 form, the sub-stepped keys as units and the trailing output are in progress. The
+offline renderer will follow with a pool of its own, which exists and has been tested on synthetic jobs.
+
+Drums and winds add a requirement that the piano alone would not have suggested. A piano is one solver
+cluster, because every string is coupled to every other through the board. A drum kit is several coupled
+systems at once, and so are eight wind voices or an organ. The job protocol is built for this case as
+well. The description of a job, the claims on its units and the counts of what is done are kept for each
+solver cluster separately, and a cluster that synchronizes with no other may have units that span a
+whole sub-block. Each cluster in a job is driven by its own loop over the samples. The audio thread runs
+the loop of the first, and that of any other is run by whichever participant claims it. A synthetic
+scene with two clusters is to test this arrangement before there is an instrument that needs it. Nothing
+that the piano computes is changed by it.
+
+\begin{inthecode}
+The kind of a job is \code{JobKind} in \file{core/include/pm/rt/executor.hpp}. The scopes, the clusters
+of a job and their drivers are in \file{core/include/pm/rt/job.hpp}, and the plan of the piano's cluster
+is in \file{core/include/pm/junctions/job_plan.hpp}. The pool that \code{pmrender}, the offline
+renderer, will use is \code{OfflinePool} (Chapter~\ref{chap:pools}).
+\end{inthecode}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The study of drums and winds}
+\label{sec:bey-research}
+
+Because the core and the parallel engine are shared by all the instruments, the drums and the winds have
+been studied while the piano is still under construction \research. The study does not change the order
+of the milestones, and whatever it proposes for the code needs a decision of its own. What it asks, of
+each part of these instruments, is the question that we asked at the beginning of this chapter, and it
+gives a first answer.
+
+For the most part the core's model is sufficient. Every part of a drum or a wind instrument in the
+literature that was surveyed can be described by modal banks, by ports with efforts and flows, and by
+junctions that are solved within the sample. One case remains open. If the steepening of the wave in
+brass is computed by a nonlinear segment of propagation, this segment will be the first exception to the
+rule that the core contains neither waveguides nor finite-difference grids.
+
+The study has also put figures on the rule against delays. In the loop between a reed and its bore, a
+lag of one sample moves the pitch by $-4.5$ to $-18.5$ cents at 48~kHz and the threshold of oscillation
+by up to $+6.4\%$. If the loop is solved without the lag, with the pole-matched trapezoidal rule of
+Chapter~\ref{chap:modes}, the errors stay within 0.14 cent and 0.44\%.
+
+Four needs go beyond the present contract of the core, and each of them will require a decision of its
+own. The first is for new nonlinear laws beside that of Hunt and Crossley, for a valve, a quadratic
+resistor, friction and a moving barrier. The argument that the joint Newton iteration finds a unique
+solution assumes that the laws are monotone (Chapter~\ref{chap:junctions}), and the closing branch of
+the valve and the sliding branch of friction are not. The second is for physics that changes in every
+sample, as in a legato, in the movement of the embouchure or of valves, or when the strike point moves.
+The core at present holds the admittance $Y_0$ constant between two control ticks. The third is for a
+joint fit of the levels of broad and overlapping modes when the plan is made, since the anchors of
+Section~\ref{sec:mod-anchors} treat each mode by itself. The last concerns delays that are physical,
+such as the time a jet needs to cross the mouth of a flute or the time that sound needs to travel from
+one drum to another. The rule that forbids unit delays inside a cluster does not yet distinguish them
+from the lags that it was made to exclude.
+
+The most difficult demands on the parallel engine are met by the design of the previous section. It
+already provides for dividing a large bank among threads, for numbers of ports and of passes that the
+plan decides, for outputs that are computed behind the solver, for calling in more threads in the blocks
+that need them, and for rendering offline, with the same bits, whatever does not fit in real time. The
+separate accounts for each solver cluster and the units that span a sub-block were added to it as a
+result of the study. The amount of work is another matter. By the study's estimates eight accurate
+clarinet voices would take 8--78\% of a sample period on one participant, but a kit whose heads keep
+every mode up to the top of the audio band would take 2.7--19 periods per sample on one core, while the
+budget for the whole kit is 40\% of a core. Many smaller questions remain, and they are to be answered
+when the drums and the winds are designed.
+
+% ---------------------------------------------------------------------------------------------------
+\section{A toolkit for instrument physics}
+\label{sec:bey-toolkit}
+
+If the core is as general as this, it need not serve only the instruments that the project has in mind.
+Beneath the piano there are modal resonators, ports with efforts and flows, exact solutions at the
+junctions and audits of the energy, and none of them is specific to a piano. The engine could become a
+general toolkit for the physics of instruments, with its core in C++ and an interface in Python through
+which instruments are built, simulated and studied. Modular systems of this kind have been described for
+sound synthesis on a large scale \cite{bilbao2019}. For this engine it is an idea so far \research, and its
+design is to wait until the piano works.
+
+Two things are missing. The first is a general interface for construction. With it one would make
+resonators from a geometry or from a table of modes, join any of their ports, add exciters, dampers and
+microphones, and have the result validated, compiled, run and inspected. The Python module of today
+exposes complete assemblies, although the C++ classes below them are made of parts, and a solver cluster
+accepts any combination of modal banks, strings, junctions and contacts. The second is a format in which
+an arbitrary network can be written down. A scene names one of a few fixed kinds of assembly today. The
+plan compiler of the next milestone, M4, is to read the graph of a scene outside the audio thread,
+compile it into a flat plan of execution, and put this plan in the place of the running one in a single
+atomic step. It is this compiler that a general format would extend.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Virtual microphones}
+\label{sec:bey-mics}
+
+An engine that computes modes has no sound field in which a microphone could be placed. The signal of a
+microphone is a weighted sum over the modes that radiate, and everything that the position and the type
+of the microphone contribute has to be contained in the weights. The way in which the weights are made
+therefore decides what a virtual microphone can do. Figure~\ref{fig:bey-mics} shows four stages, and
+only the first of them is built.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  layer/.style={draw=black!40, rounded corners=1pt, align=left, font=\scriptsize,
+    text width=10.2cm, inner sep=4pt, fill=white},
+  tag/.style={font=\scriptsize\bfseries, align=right, text width=2.0cm, anchor=east}]
+  \node[layer] (b) at (0,0) {Far-field weights of a baffled plate at each mode's own frequency,
+  two mics (up to four), their delay $r/c$ not applied yet; the board stand-in's placeholders.};
+  \node[layer, above=4pt of b] (d) {Near-field Rayleigh weights at every mode, computed at plan time
+  per rate and cached per rate and material.};
+  \node[layer, above=4pt of d] (p) {Per-mode radiation weights per mic position from the FEM shapes;
+  named positions movable on a grid; lid states; per-mic outputs.};
+  \node[layer, above=4pt of p] (r) {Pressure and particle-velocity transfers per position, so that
+  polar patterns and aiming are exact linear combinations; capsule models; boundary mics
+  (this guide's suggestion; in no design document yet).};
+  \node[tag, text=builtc] at ([xshift=-3pt]b.west) {built};
+  \node[tag, text=designc] at ([xshift=-3pt]d.west) {designed};
+  \node[tag, text=planc] at ([xshift=-3pt]p.west) {planned};
+  \node[tag, text=researchc] at ([xshift=-3pt]r.west) {open};
+\end{tikzpicture}
+\caption{The virtual microphones, from what is built (bottom) to what is still open (top).}
+\label{fig:bey-mics}
+\end{figure}
+
+The first stage is that of Section~\ref{sec:brd-standin-radiation}. The board stand-in has two
+microphones, and up to four are possible. The pressure at each of them is
+\begin{equation}
+  p(t) = \sum_n \Big( g^{a}_{n}\, a_n(t) + g^{v}_{n}\, v_n(t) \Big),
+  \label{eq:bey-mic}
+\end{equation}
+where $a_n$ and $v_n$ are the acceleration and the velocity of mode $n$. The weights $g^{a}_{n}$ and
+$g^{v}_{n}$ are those of a plate in a baffle, seen from far away and evaluated at the frequency of the
+mode. The delay with which the sound should arrive is not applied yet, and all the values are
+placeholders until the finite-element tables exist.
+
+The second stage is designed. Microphones that hang 2.5~m from the board are in its near field at all but
+the lowest frequencies, and Section~\ref{sec:brd-full-physics} has shown that the far-field weights are
+too low there above 2.5~kHz, by up to 18.4~dB. They are to be replaced by weights from the Rayleigh
+integral in the near field (Section~\ref{sec:brd-full-mics}), computed when the plan is made, cached for
+each sample rate and material, and compensated for the warping of the frequency axis.
+
+The third stage will come with the finite-element tables (Section~\ref{sec:brd-output-lid}). Every mode
+of the board and of the case will have weights for each of several named positions, which can be moved on
+a grid, and for each of three states of the lid. The delay of the distance and the absorption of the air
+will be included, and separate outputs for the single microphones will be optional. How the lid and the
+path from the board to the microphones are to be modeled has not been decided.
+
+None of the project's documents goes further than this. Real microphones differ in type as well as in
+position, however, and what follows is a suggestion of this guide for a fourth stage. Suppose that the
+tables held, for every position and every mode, the transfer to the pressure and also those to the three
+components of the particle velocity. The output of a first-order microphone is a weighted sum of the
+pressure $p$ and of the particle velocity along its axis $\hat n$, scaled by $\rho_0 c$ and signed so
+that sound from the front adds. For a plane wave that arrives at the angle $\theta$ from the axis the
+sum is $p\,(\alpha + (1-\alpha)\cos\theta)$. With $\alpha = 1$ the microphone is omnidirectional, with
+$\alpha = 1/2$ it is a cardioid, and with $\alpha = 0$ a figure-eight. Since $\mathbf u\cdot\hat n = n_x
+u_x + n_y u_y + n_z u_z$, the four transfers would make every pattern of this kind and every direction
+of the axis an exact linear combination, which costs little enough to be changed while the instrument is
+played. If the transfers include the near field, they also contain the proximity effect. A model of the
+capsule, physical or fitted to measured polar data, could then give each type of microphone its own
+response on the axis and a pattern that varies with the frequency, and boundary microphones could be
+placed on the lid.
+
+None of the four stages includes the room. Apart from an optional and simple feedback delay network, the
+project does not intend to model its reverberation, which limits what can be expected of a distant
+position such as the pair in the room.
+
+\begin{inthecode}
+A microphone is a \code{VirtualMicSpec} of \file{core/include/pm/assemblies/board_standin.hpp}. At most
+\code{kMaxMics} of them are possible, and the weights $g^{a}_{n}$ and $g^{v}_{n}$ are \code{rad_accel}
+and \code{rad_vel}. Of what the toolkit of Section~\ref{sec:bey-toolkit} would need, the Python module
+\code{pmcore} today exposes \code{StringKey}, \code{BridgeKey}, \code{CaseNoise} and the functions of
+the board stand-in. Scenes are written in the schemas \code{pm-scene/1} and \code{pm-scene/2} and name
+one of the assemblies \code{silence}, \code{string_key} and \code{piano} (Chapter~\ref{chap:using}). The
+class that accepts any combination of parts is \code{Cluster}.
+\end{inthecode}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Tuning}
+\label{sec:bey-tuning}
+
+Tuning belongs to the control layer (Chapter~\ref{chap:control}), but it, too, has to reach every
+instrument. A piano is tuned as a whole. The control milestone, M4, is to give it a reference for A4,
+equal and unequal temperaments in a chosen key, scales in the Scala formats \code{.scl} and \code{.kbm},
+a client for MTS-ESP, and an optional stretch that tunes by the partials \planned. A drum kit will be
+tuned drum by drum and head by head, as a drummer tunes it, by giving a chosen mode of each head the
+pitch that it should have. Both are to rest on one operation, which the engine already has for its
+strings. It solves for the tension that puts a partial on a given frequency, fast enough for control
+rate, so any source of tuning can be attached without a change to the engine.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Other forms of the engine}
+\label{sec:bey-targets}
+
+The same core is to appear in several forms. Four plugins are planned from one template, each with a
+list of parameters that remains stable for automation. PM Piano exists, though today it plays a test
+signal in place of the piano (Chapter~\ref{chap:using}). PM Kit is to take MIDI, MPE and a sidechain,
+and to offer optional outputs for single drums and microphones beside its stereo pair. PM Winds will
+take the same inputs, and PM Resonator FX, the effect of Section~\ref{sec:bey-resonator}, stereo audio
+and MIDI. The output of both will be stereo. A version in the CLAP format is to come later. AAX, iOS
+with AUv3, and the distribution of plugins for Linux are not goals of the first version.
+
+The core is also meant to run in a eurorack module, on a Cortex-M7 processor such as that of a Daisy
+Seed at 480~MHz, where it is to compute a single voice. The target is one string of 40 modes with a
+hammer, or one membrane of 150 modes with a beater, at 48~kHz and in at most 50\% of the processor's
+time. The core is already compiled for this processor. Continuous integration builds small firmware
+programs with \code{arm-none-eabi-gcc} in the job \code{embedded-m7} and reports their size. How many
+cycles they need is not known, because nothing has been measured on the hardware. On an M2 Pro the key
+of 40 modes takes 1.0\% of a core. The precision of the embedded build is to be chosen when the
+measurement is made.
+
+At the other end, where there is time to spare, the engine can compute more than real time requires. The
+offline renderer has a high-quality mode, \code{--hq}, that computes a scene at twice the sample rate
+and decimates it with a linear-phase filter. The plugin is to receive the same mode for offline bounces
+and for scenes with many contacts. All of this runs on macOS with Apple silicon, and the core is also
+built and tested on Linux. Windows is not supported at present.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Principles that carry over}
+\label{sec:bey-principles}
+
+Every instrument that follows the piano will bring decisions of its own. Some decisions, however, have
+been made already, because they concern the way in which any such engine should be built.
+
+The first is that accuracy comes before speed. What does not change while the instrument is played is
+computed in advance, and what reacts to the player is simulated live. The whole system is built first,
+with the most accurate model of each part, and then measurements and listening show what has to be made
+faster and which parts could be changed with the least effect on the sound. This does not mean that
+speed is put off. The live parts are meant to run in real time, and the parallel engine, the SIMD layer,
+the kernels and the exact algebraic reductions are developed beside the physics. But the model is not
+simplified to make it fit. A part that does not fit yet is rendered offline, with the same bits, while
+the work on it goes on. The piano gives several examples. Every damped key has a physical damper,
+whatever this costs. The bridge has a separate degree of freedom for its horizontal motion, where a
+detuned polarization would have been cheaper. Keys whose contact is too short for the sample rate are
+computed at a higher internal rate, one joint Newton iteration solves all the active contacts together,
+and the soundboard is to have all of its modes up to the top of the audio band in place of a statistical
+high band.
+
+The second principle is that dynamics come from the physics. The velocity of a note sets one physical
+input, the speed of a hammer or a stick or the pressure of a breath, and the change of the timbre
+follows from the nonlinearities of the model. Velocity is never mapped to a filter or to a control of
+the brightness. The third is that threads do not change the sound. On a given platform the parallel
+engine produces the bits of the serial step with any number of threads (Chapter~\ref{chap:exact}), and a
+form that rounds differently is admitted only when it has been shown to be at least as accurate as the
+one it replaces. The last principle is that a claim about a sound needs numbers. The milestones M4 to M9
+name the acceptance tests, T10 to T17, that decide when they are complete, M10 is to meet targets that
+its own design will set, and M11 its budgets and a release checklist.
+
+The project is also open source. The core, the tools and the plugins are published under the GNU Affero
+General Public License, version 3 or later. The plugins use JUCE under its AGPLv3 option, so their
+binaries are distributed under the AGPLv3 with their source. The repository is public \cite{pmengine}.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Summary}
+\label{sec:bey-summary}
+
+We began with the assumption that every instrument is a set of data on top of one core. For drums,
+cymbals, bars, reeds, lips and pipes it holds to a large extent. All of them can be described by modal
+banks, by ports, by junctions that are solved within the sample, and by exciters. What each family adds
+are new tables, such as the modes of a membrane or the fitted impedance of a bore, new laws, such as the
+flow through a reed or the coupling between the modes of a plate, and new kinds of jobs, such as several
+solver clusters side by side. Where such an addition touches the contract of the core, as non-monotone
+laws, changing admittances and physical delays do, it will need a decision of its own.
+
+Little of this has been built, and the plans will change as the instruments take shape. The principles
+behind them have less reason to change. A sound is computed from a model whose energy can be audited,
+the model is as accurate as we can make it, everything that is coupled is solved together, and the
+result is the same however many threads have worked on it. The piano is the first test of whether one
+engine can meet all of these demands at once. The instruments to come will show how much of the answer
+belongs to the piano.
+
+\begin{notes}
+The chapter follows DESIGN.md for what is planned and describes the code at commit 328b571 of 21
+December 2026~\cite{pmengine}. The number of modes at its beginning is from DESIGN.md's section on
+performance, which still counts 300 modes for the board and the case, and the plan of one engine for
+several instruments from its product summary. That every assembly is only data on top of the core is
+said in the first paragraph of its numerical core contract. The milestones and their acceptance tests
+are those of the same document, in which M7 is called ``Percussion v0'' and M8 ``Cymbal spike''.
+Table~\ref{tab:bey-parts} is composed from its sections ``Piano assembly'', ``Percussion assembly'' and
+``Wind assembly''.
+
+Resonator mode is described in DESIGN.md under that name, and the remark on loud inputs is from its
+section ``Dynamics''. The limiter was built as step I8 of ADR-0002. The sidechain bus of PM Piano closes
+the gap B28 of the same ADR, and the check in Ableton Live is asked for at M3 and at M5. The resonators,
+contacts, exciters and playing rules of Section~\ref{sec:bey-drums} are from ``Percussion assembly'',
+which writes $T$ and $\sigma$ for the tension and the areal density of a membrane; the subscripts used
+here keep them apart from the time step and the decay rate. The tension modulation of the heads is
+described under ``Global nonlinearities''. The table of risks names the solves for snare wires and
+hi-hats and the cymbal in real time, and the settled decisions admit energy quadratization as a later
+optimization. M8 is done when T16 passes or an ADR keeps the simpler cymbal. Section~\ref{sec:bey-winds}
+follows ``Wind assembly''.
+
+The requirements of Section~\ref{sec:bey-parallel} are in section 15 of ADR-0003: the caution about
+sizes and the rule that no model is simplified in 15.1, the thirteen requirements in 15.2. They come
+from section 8.9 of the physics roadmap, a study under \file{artifacts/physics-roadmap/} that is not
+part of the repository, and they were accepted with the ADR on 7 December 2026, as the answer to its
+question Q12. In Table~\ref{tab:bey-req}, ``M3 builds'' refers to the steps P1 to P6 of that ADR's plan,
+and A4 and A6 are steps of ADR-0002, string sleep and the sub-stepped keys. Better measurements are
+expected from step P1, from step A8 and from the later ADRs. The job plan was built in step P3.3 and the
+range form of the string
+kernels in P3.5. The board's L0 units, the groups of sub-stepped keys and the trailing output units are
+step P3.4, \code{OfflinePool} was built in P6.1, and the renderer's pool is P6.6. The keys by solver
+cluster were decided on 14 December 2026 (PROGRESS.md, open question 28; ADR-0003, section 5.2, as
+amended), and the synthetic scene with two clusters belongs to P3.5.
+
+The research of Section~\ref{sec:bey-research} began on 13 December 2026 and is recorded in open
+question 28, which also states that the order of the milestones stays as it is. Its files, under
+\file{artifacts/research/}, are not part of the repository either: a memo on what drums and winds ask of
+the core and the parallel engine (\file{engine-implications.md}), a roadmap for each family, and four
+surveys, on drum heads, contacts, bores and exciters, all reviewed twice. The findings given here are
+from the first section of the memo, which describes itself as neither an ADR nor a design. It leaves 15
+questions on drums, 16 on winds and 11 on the core to the ADRs of M7 and M9. Three of its inexpensive
+proposals entered step P3 of the parallel engine (the keys by solver cluster, the units that span a
+sub-block and the scene with two clusters), and a fourth, a written order in which the audits are
+folded, entered the plan of that step.
+
+The toolkit is open question 21 of PROGRESS.md, noted on 6 December 2026. The runtime that it would
+extend is described in DESIGN.md and belongs to M4. The near-field weights of Section~\ref{sec:bey-mics}
+are question 4 of ADR-0004, whose section 4.4 contains the measurements, and their compensation follows
+ADR-0005. The third stage is from DESIGN.md, ``Lid and mics'', and belongs to M10; section 9 of ADR-0004
+describes the effect of a closed lid and leaves the lid to an ADR on the air, and the transfers to the
+microphones to one on the output path, both proposed by the physics roadmap and not yet written. The
+delay $r/c$ is to be added in step A5. The fourth stage has no source in the project. That room
+reverberation is no goal of the project is stated in DESIGN.md.
+
+The requirements on tuning are open question 1 of PROGRESS.md and its section ``What M4 needs''. The
+plugins, the platforms and the embedded target are described in DESIGN.md, and the figure of 1.0\% is
+from open question 17. The high-quality mode of the plugin belongs to M11. The restriction to Apple
+silicon is open question 27 (13 December 2026), and Windows left the scope of the project on 7 December
+2026 (open question 24). The principle of accuracy in Section~\ref{sec:bey-principles} is open question
+22, settled on 6 December 2026, as were the physical dampers and the full modal board (ADR-0004); the
+horizontal degree of freedom of the bridge is open question 11, the higher internal rate open question
+12, and the joint Newton iteration question 11 of ADR-0002. The rule on velocity is from DESIGN.md,
+``Dynamics''. That a form with other rounding needs approval and must pass the accuracy gate was laid
+down on 7 December 2026 with ADR-0003, and the rule on numbers is part of CLAUDE.md. The license is open
+question 20. The repository has been public since 5 December 2026.
+\end{notes}
