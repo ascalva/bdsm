@@ -19,7 +19,7 @@
  
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
-@@ -565,6 +570,7 @@
+@@ -566,6 +571,7 @@
          c.job_at_ = JobStep::advance;
          return static_cast<int>(JobPhase::apply_ports);
        case JobStep::advance:
@@ -27,7 +27,7 @@
          if (c.plan_.units() == 0) {
            at = JobStep::finish;
            break;
-@@ -761,7 +767,8 @@
+@@ -762,7 +768,8 @@
        high_band += au.element_dissipated;
      }
      // F5. The boundary terms, in string order, from each string's advanced state.
@@ -37,7 +37,7 @@
    }
    // X6 (apply_phase's steps 7-11, its statements as they are there). 1. Actual end-of-step solver-port
    //    flows (a string port's with its advanced v_b).
-@@ -1053,6 +1060,7 @@
+@@ -1054,6 +1061,7 @@
                               ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port)
                               : ss.bd->v_b;
        CBString<T>::advance(*ss.bd, vb1);

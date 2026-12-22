@@ -144,9 +144,10 @@ struct NotingObserver {
   [[nodiscard]] double at(int k, int j = 0) const { return buf[static_cast<std::size_t>(k * width + j)]; }
 };
 
-/// An observer without a stepped, which is optional, and four whose stepped process() would never call
+/// An observer without a stepped, which is optional, and five whose stepped process() would never call
 /// (pm::ObservesSteps), so that they are refused at compile time (pm::StepsAsDocumented): one that may throw,
-/// one that takes the sample alone, one that takes the outputs too, and a private one.
+/// one that takes the sample alone, one that takes the outputs too, one that takes a pointer (which a literal
+/// 0 would pass for), and a private one.
 struct NoSteps {
   void begin_sample(int /*k*/, bool /*audited*/) noexcept PM_NONBLOCKING {}
   void end_sample(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept PM_NONBLOCKING {}
@@ -162,11 +163,55 @@ struct SampleSteps : NoSteps {
 struct OutputSteps : NoSteps {
   void stepped(int /*k*/, bool /*audited*/, std::span<const double> /*y*/) noexcept {}
 };
+struct PointerSteps : NoSteps {
+  void stepped(const char* /*name*/, bool /*audited*/) noexcept {}
+};
 class HiddenSteps : public NoSteps {
   void stepped(int /*k*/, bool /*audited*/) noexcept {}
 };
 static_assert(!pm::StepsAsDocumented<ThrowingSteps> && !pm::StepsAsDocumented<SampleSteps> &&
-              !pm::StepsAsDocumented<OutputSteps> && !pm::StepsAsDocumented<HiddenSteps>);
+              !pm::StepsAsDocumented<OutputSteps> && !pm::StepsAsDocumented<PointerSteps> &&
+              !pm::StepsAsDocumented<HiddenSteps>);
+
+/// Observers without a stepped, of shapes a lookup that derives from them could refuse, or draw a warning
+/// from: an interface (virtual functions, its destructor protected), one that only it may destroy (a private
+/// virtual destructor) or that nothing destroys (a deleted one), a union, a final class and a const one.
+/// process() takes them all. A stepped of another form is still seen in an interface, and one that may throw
+/// beside a virtual destructor: refused.
+class SinkInterface {
+ public:
+  virtual void begin_sample(int k, bool audited) noexcept PM_NONBLOCKING = 0;
+  virtual void end_sample(int k, bool audited, std::span<const double> y) noexcept PM_NONBLOCKING = 0;
+
+ protected:
+  ~SinkInterface() = default;
+};
+class SelfOwnedSink : public NoSteps {
+  virtual ~SelfOwnedSink() = default;
+};
+struct EndlessSink : NoSteps {
+  virtual ~EndlessSink() = delete;
+};
+union UnionSink {
+  int i;
+  float f;
+};
+class SinkWithSampleSteps : public SinkInterface {
+ public:
+  virtual void stepped(int k) noexcept PM_NONBLOCKING = 0;
+
+ protected:
+  ~SinkWithSampleSteps() = default;
+};
+struct FinalSink final : NoSteps {};
+struct VirtualThrowingSteps : ThrowingSteps {
+  virtual ~VirtualThrowingSteps() = default;
+};
+static_assert(pm::StepsAsDocumented<SinkInterface> && pm::StepsAsDocumented<SelfOwnedSink> &&
+              pm::StepsAsDocumented<EndlessSink> && pm::StepsAsDocumented<UnionSink> &&
+              pm::StepsAsDocumented<FinalSink> && pm::StepsAsDocumented<const NoSteps>);
+static_assert(!pm::StepsAsDocumented<SinkWithSampleSteps> && !pm::StepsAsDocumented<const HiddenSteps> &&
+              !pm::StepsAsDocumented<VirtualThrowingSteps>);
 
 /// The bits of x as float equal f's.
 bool same_float(double x, float f) {
@@ -517,6 +562,7 @@ struct BridgeKeyPart {
     REQUIRE((key->standin().standin().modes > 0) == !described);
     REQUIRE(key->tail().energy() == 0.0);
     REQUIRE(key->tail().network().energy() == 0.0);
+    REQUIRE((key->tail().network().capacity() > 0) == (spec.fdn && elements));
     REQUIRE((key->tail().out(0) == 0.0 && key->tail().out(1) == 0.0));
     REQUIRE(key->tail().last_audit().gross == 0.0);
     key->tail().clear();
@@ -1149,9 +1195,10 @@ enum class Ask { good, refused, refused_on_its_board };
 /// What an init() leaves of assembly `a`, which init(arena, ask) initializes, returning its status, and
 /// strike() strikes. Never initialized, it is check_idle(). Built, bound to `lone` (four participants),
 /// struck and sounding, with a job refused (a call outside a block): a refused init() leaves it so, its cap
-/// and its last refusal kept; one into 256 bytes (out_of_memory) or, where `generates`, one refused on its
-/// generated board leaves it check_idle(), even once the arena it was carved from is gone; and an init() with
-/// room builds it again, with the same bits.
+/// and its last refusal kept; one into an arena too small (out_of_memory), whether the build ends at its
+/// first carve, further on or at its last, or, where `generates`, one refused on its generated board leaves
+/// it check_idle(), even once the arena it was carved from is gone; and an init() with room builds it again,
+/// and its outputs and energy have the first one's bits.
 template <class A, class Init, class Strike>
 void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes, bool generates, Init&& init,
                        Strike&& strike) {
@@ -1167,9 +1214,10 @@ void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes,
     obs.start(true, kSamples);
     one_call(a, out.data(), kSamples, obs);  // the first job refused, the call serial
     REQUIRE(a.last_job_status() == pm::Status::not_ready);
+    return out;
   };
   check_idle(a);
-  sound();
+  const std::vector<float> first = sound();
   const double e = a.energy(), fdn = fdn_energy_of(a);
   REQUIRE(e > 0.0);
   REQUIRE(fdn > 0.0);
@@ -1182,9 +1230,15 @@ void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes,
   CHECK(a.last_job_status() == pm::Status::not_ready);
   CHECK(a.energy() == e);
   CHECK(fdn_energy_of(a) == fdn);
-  CHECK(init(tiny, Ask::good) == pm::Status::out_of_memory);
-  arena.reset();
-  check_idle(a);
+  const std::size_t used = arena->used();
+  for (const std::size_t room : {std::size_t{64}, used / 4, used / 2, used - used / 4, used - 1}) {
+    INFO("an arena of " << room << " bytes for a build of " << used);
+    if (!a.ready()) sound();
+    pm::HeapArena small(room);
+    CHECK(init(small, Ask::good) == pm::Status::out_of_memory);
+    arena.reset();
+    check_idle(a);
+  }
   if (generates) {
     sound();
     pm::HeapArena other(bytes);
@@ -1192,22 +1246,23 @@ void check_init_leaves(A& a, pmtest::job::LoneExecutor& lone, std::size_t bytes,
     arena.reset();
     check_idle(a);
   }
-  sound();
+  CHECK(same_floats(sound(), first, first.size()));
   CHECK(a.energy() == e);
+  CHECK(fdn_energy_of(a) == fdn);
 }
 
 }  // namespace
 
 // Claim: what an init() leaves, for each assembly and each overload. An assembly never initialized, and one
-// whose last init() failed (an arena too small, or a spec refused on the board it has just generated), is
-// idle: process() writes silence and calls no observer, energy() (and a BridgeKey's fdn_energy()) is 0, no
-// executor is bound to it or to its cluster and none can be (not_ready), its cap and its last job's status
-// are a fresh one's, and none of this reads the memory its last good init() carved, which may be gone. (Were
-// a binding left, the destructor would quiesce an executor its caller may have freed, and an init() again
-// would carve over memory a straggler may still read.) An init() refused before it touches anything
-// (invalid_argument: a spec, or a stand-in's) leaves a sounding assembly as it was, its executor bound. An
-// init() with room builds it again. Method: check_init_leaves(); under AddressSanitizer a read of the arena
-// that is gone fails the run.
+// whose last init() failed (an arena too small, for any part of it, or a spec refused on the board it has
+// just generated), is idle: process() writes silence and calls no observer, energy() (and a BridgeKey's
+// fdn_energy()) is 0, no executor is bound to it or to its cluster and none can be (not_ready), its cap and
+// its last job's status are a fresh one's, and none of this reads the memory its last good init() carved,
+// which may be gone. (Were a binding left, the destructor would quiesce an executor its caller may have
+// freed, and an init() again would carve over memory a straggler may still read.) An init() refused before it
+// touches anything (invalid_argument: a spec, a stand-in's, or a stand-in without a mode) leaves a sounding
+// assembly as it was, its executor bound. An init() with room builds it again. Method: check_init_leaves();
+// under AddressSanitizer a read of the arena that is gone fails the run.
 TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one leaves it as it was",
                    "[assembly][job][init]", float, double) {
   pmtest::job::LoneExecutor lone(4);  // before the assemblies, which quiesce it as they go
@@ -1216,10 +1271,16 @@ TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one 
   REQUIRE(board.init(board_arena, pm::default_board_standin()) == pm::Status::ok);
   pm::BoardStandinSpec no_mics = pm::default_board_standin();  // a stand-in that validate() refuses
   no_mics.mic_count = 0;
-  {
-    INFO("StringKey");
+  pm::BoardStandinSpec no_modes = pm::default_board_standin();  // one it takes, its band below its first mode
+  no_modes.plate.max_freq_hz = 29.7;
+  REQUIRE(pm::validate(no_modes) == pm::Status::ok);
+  REQUIRE(pm::StandinBoard::required_bytes(no_modes) == 0);
+  for (const int substeps : {0, 3}) {
+    INFO("StringKey, " << substeps << " sub-steps");
     pm::StringKeySpec spec = pm::default_piano_key(60, 48000.0);
     spec.max_participants = 4;
+    spec.substeps = substeps;
+    if (substeps > 0) spec.damper = pm::default_piano_damper(60);  // carved after the cluster, as its group
     pm::StringKeySpec bad = spec;
     bad.unison = 0;
     auto key = std::make_unique<pm::StringKey<TestType>>();
@@ -1239,7 +1300,10 @@ TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one 
         *key, lone, pm::BridgeKey<TestType>::required_bytes(spec), !described,
         [&](pm::Arena& x, Ask ask) {
           if (described) return key->init(x, ask == Ask::good ? spec : bad, board.description());
-          if (ask == Ask::refused) return key->init(x, spec, no_mics);
+          if (ask == Ask::refused) {
+            CHECK(key->init(x, spec, no_modes) == pm::Status::invalid_argument);
+            return key->init(x, spec, no_mics);
+          }
           return key->init(x, ask == Ask::good ? spec : bad);
         },
         [&] { return key->strike_velocity(100.0); });
@@ -1258,7 +1322,10 @@ TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one 
         *chord, lone, pm::KeyChord<TestType>::required_bytes(cs), !described,
         [&](pm::Arena& x, Ask ask) {
           if (described) return chord->init(x, ask == Ask::good ? cs : bad, board.description());
-          if (ask == Ask::refused) return chord->init(x, cs, no_mics);
+          if (ask == Ask::refused) {
+            CHECK(chord->init(x, cs, no_modes) == pm::Status::invalid_argument);
+            return chord->init(x, cs, no_mics);
+          }
           return chord->init(x, ask == Ask::good ? cs : bad);
         },
         [&] { return chord->strike_velocity(0, 100.0); });
@@ -1266,10 +1333,11 @@ TEMPLATE_TEST_CASE("an init() that fails leaves an assembly idle, a refused one 
 }
 
 // Claim: a BridgeKey may be initialized again, on another arena, on the description() of the stand-in it
-// stands on: init() has read the board before that stand-in goes, its note map too, which gives the key its
-// segment. It then has the bits of a fresh key on the same board. Method: three keys whose segments differ,
-// each against a fresh key on the default stand-in, the same board: the segments, and 400 samples from a
-// strike. Exact bits, no tolerance.
+// stands on, and once more on the same copy of that description, as after an init() that ran out of memory:
+// the stand-in goes with the first, but what a description views in it stays, its note map above all, which
+// gives the key its segment. The key then has the bits of a fresh key on the same board. Method: three keys
+// whose segments differ, each against a fresh key on the default stand-in, the same board: the segments, and
+// 400 samples from a strike, after each init(). Exact bits, no tolerance.
 TEMPLATE_TEST_CASE("a BridgeKey initialized again on its own stand-in's description stands where it stood",
                    "[assembly][init]", float, double) {
   constexpr int kSamples = 400;
@@ -1277,21 +1345,31 @@ TEMPLATE_TEST_CASE("a BridgeKey initialized again on its own stand-in's descript
     INFO("MIDI " << note);
     const pm::BridgeKeySpec spec = pm::default_bridge_key(note, 48000.0);  // segment -1: the note's own
     const std::size_t bytes = pm::BridgeKey<TestType>::required_bytes(spec);
-    pm::HeapArena first(bytes), second(bytes), other(bytes);
+    pm::HeapArena first(bytes), second(bytes), third(bytes), other(bytes), tiny(256);
     auto key = std::make_unique<pm::BridgeKey<TestType>>();
     auto fresh = std::make_unique<pm::BridgeKey<TestType>>();
-    REQUIRE(key->init(first, spec) == pm::Status::ok);
     REQUIRE(fresh->init(other, spec) == pm::Status::ok);
-    REQUIRE(key->init(second, spec, key->standin().description()) == pm::Status::ok);
-    CHECK_FALSE(key->standin().ready());
     REQUIRE(fresh->segment() > 0);  // so that a lost note map, which gives segment 0, shows
-    CHECK(key->segment() == fresh->segment());
-    std::vector<float> x(kSamples), y(kSamples);
-    REQUIRE(key->strike_velocity(100.0));
+    std::vector<float> y(kSamples);
     REQUIRE(fresh->strike_velocity(100.0));
-    key->process(x.data(), kSamples);
     fresh->process(y.data(), kSamples);
-    CHECK(same_floats(x, y, x.size()));
+    const auto stands_where_it_stood = [&] {
+      CHECK_FALSE(key->standin().ready());
+      CHECK(key->standin().segment_of_note(note) == -1);  // the dropped board's map is a description's alone
+      CHECK(key->segment() == fresh->segment());
+      std::vector<float> x(kSamples);
+      REQUIRE(key->strike_velocity(100.0));
+      key->process(x.data(), kSamples);
+      CHECK(same_floats(x, y, x.size()));
+    };
+    REQUIRE(key->init(first, spec) == pm::Status::ok);
+    // Its arrays lie in `first`, its note map in the key itself.
+    const pm::BoardDescription board = key->standin().description();
+    REQUIRE(key->init(second, spec, board) == pm::Status::ok);
+    stands_where_it_stood();
+    REQUIRE(key->init(tiny, spec, board) == pm::Status::out_of_memory);
+    REQUIRE(key->init(third, spec, board) == pm::Status::ok);
+    stands_where_it_stood();
   }
 }
 

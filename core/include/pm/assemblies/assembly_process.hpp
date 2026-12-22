@@ -107,6 +107,7 @@
 #include <type_traits>
 
 #include "pm/config.hpp"
+#include "pm/junctions/job_plan.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
@@ -148,8 +149,8 @@ void observe_begin(Observer* obs, int k, bool audited) noexcept PM_NONBLOCKING {
 
 /// Whether an observer has the optional stepped(k, audited), noexcept.
 template <class Observer>
-concept ObservesSteps = requires(Observer& o) {
-  { o.stepped(0, false) } noexcept;
+concept ObservesSteps = requires(Observer& o, int k, bool audited) {
+  { o.stepped(k, audited) } noexcept;
 };
 /// The optional member's name, for NamesSteps to look up beside an observer's own.
 struct StepsName {
@@ -158,14 +159,18 @@ struct StepsName {
 /// An observer's members and StepsName's in one class, which nothing makes an object of: a name both have is
 /// ambiguous here, whatever the observer calls by it.
 template <class Observer>
-struct ObserverBesideStepsName : Observer, StepsName {};
-/// An observer with a member named stepped, in any form. (Not seen in a final class, which nothing derives
-/// from.)
+struct ObserverBesideStepsName : Observer, StepsName {
+ protected:
+  ~ObserverBesideStepsName();  ///< declared alone, never defined (as job_plan.hpp's HooksBesideTrailNames)
+};
+/// An observer with a member named stepped: in any form where NamesCanBeSeen (job_plan.hpp), else one that
+/// can be called as ObservesSteps calls it.
 template <class Observer>
-concept NamesSteps = !std::is_final_v<Observer> && !requires { &ObserverBesideStepsName<Observer>::stepped; };
+concept NamesSteps = requires(Observer& o, int k, bool audited) { o.stepped(k, audited); } ||
+                     (NamesCanBeSeen<Observer> && !requires { &ObserverBesideStepsName<Observer>::stepped; });
 /// An observer that names no stepped, or has one as ObservesSteps has it. Another (one that may throw, or
 /// that takes something else than the sample and its Audit) would never be called: process() refuses it at
-/// compile time.
+/// compile time, as far as NamesSteps sees it.
 template <class Observer>
 concept StepsAsDocumented = ObservesSteps<Observer> || !NamesSteps<Observer>;
 

@@ -19,7 +19,7 @@
  
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
-@@ -529,6 +534,7 @@
+@@ -530,6 +535,7 @@
            break;
          }
          c.job_at_ = JobStep::resolve;
@@ -27,7 +27,7 @@
          if (marked > 1 && c.job_run_phases_ < kJobRunPhases) {
            ++c.job_run_phases_;
            return static_cast<int>(JobPhase::group_run);
-@@ -538,7 +544,19 @@
+@@ -539,7 +545,19 @@
          break;
        }
        case JobStep::resolve:
@@ -48,7 +48,7 @@
          ++c.job_solves_;
          at = JobStep::pass;
          break;
-@@ -1098,12 +1116,16 @@
+@@ -1099,12 +1117,16 @@
  template <class T>
  template <bool Audit>
  void Cluster<T>::unit_group_run(int u) noexcept PM_NONBLOCKING {

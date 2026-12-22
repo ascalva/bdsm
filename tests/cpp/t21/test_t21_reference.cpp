@@ -349,13 +349,13 @@ TEST_CASE("t21 records: the parts keep apart in a layout, a fill and a compariso
     std::vector<std::uint64_t> whole(rec.slot_words(), 0);
     rec.fill_begin(whole, 39, audited);
     rec.fill_end(whole, 39, audited);
-    REQUIRE((whole[1] & pm::t21::kSlotBad) == 0);
+    REQUIRE((whole.at(1) & pm::t21::kSlotBad) == 0);
     for (pm::t21::PartMask mask = 1; mask <= pm::t21::kAllParts; ++mask) {
       INFO("mask " << mask);
       std::vector<std::uint64_t> some(rec.slot_words(), kUnwritten);
       rec.fill_begin(some, 39, audited, mask);
       rec.fill_end(some, 39, audited, mask);
-      CHECK((some[1] & pm::t21::kSlotBad) == 0);
+      CHECK((some.at(1) & pm::t21::kSlotBad) == 0);
       bool right = true;
       for (const pm::t21::Quantity& q : l.quantities)
         for (std::size_t w = 0; w < q.count; ++w) {

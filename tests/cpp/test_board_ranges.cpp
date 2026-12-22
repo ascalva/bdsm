@@ -204,8 +204,8 @@ std::vector<Step> scenario(int ports, std::uint64_t seed) {
   for (int p = 0; p < ports; p += 2) zeros[static_cast<std::size_t>(p)] = -0.0;
   s.push_back({zeros, zeros, 0});  // 4: rows of zeros, some -0: no term anywhere
   std::vector<double> mixed = zeros;
-  mixed[1] = 0.25;
-  s.push_back({mixed, mixed, 0});                   // 5: one nonzero among signed zeros
+  mixed.at(1) = 0.25;              // at(): GCC 14 sees a null access through [1] where `ports` were 0
+  s.push_back({mixed, mixed, 0});  // 5: one nonzero among signed zeros
   s.push_back({one(1e-50, 2), one(-1e-50, 3), 0});  // 6: zero once rounded to float
   s.push_back({one(1e39, 1), one(-1e39, 4), 101});  // 7: infinite once rounded to float
   s.push_back({one(std::numeric_limits<double>::quiet_NaN(), 0), {}, 102});  // 8: a NaN known effort
