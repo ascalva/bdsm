@@ -99,7 +99,7 @@ and the non-real-time pool on synthetic jobs (its entry below), merged as a14b24
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
 real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P6.3, that pool's
-workgroups on macOS, its own and the host's (its entry below), on `m3/p6-3` (PR #28). P3.3, the cluster's
+workgroups on macOS, its own and the host's (its entry below), merged as 33628ff (PR #28). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -350,7 +350,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — on `m3/p6-3` (PR #28)
+### P6.3: macOS workgroups: the private interval, the host's ring and each worker's membership (ADR-0003 5.6, 5.8; P6's plan) — merged as 33628ff (PR #28)
 
 P6's fourth sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.3), from 4b84e11 with `main` merged in at
 0cc7d17 (PR #26). The API tier: validation written with the code, a random life on a pretend libdispatch and
@@ -374,8 +374,8 @@ The commits:
 - *`workgroup_ring.hpp`:* `WorkgroupRing`, 16 slots through which the audio thread hands the host's workgroups to
   the workers (AU and Standalone). The audio thread only takes references. The message thread drops them, once
   no worker is in the slot or about to be. The same workgroup again is no change, null sends the workers back to
-  the private interval, and a full ring or a 9th change within a second takes them out of any workgroup until
-  the next prepare.
+  the private interval, and so does a ring that is full or changed a 9th time within a second, until the next
+  prepare. (As merged in PR #28, such a ring took them out of any workgroup: "After the merge", below.)
 - *`membership.hpp`:* `Membership`, the seam's implementation. Each worker is in one workgroup at most and moves
   as it wakes, before its region opens. It starts in the private interval, for every format (your decision on
   question 10). The blocks the interval did not cover are counted, by why, for P6.5's report.
@@ -464,6 +464,36 @@ statements said too much, and are corrected:
   the sanitizers' shards (370/370). `plugins (macos)` got no runner, and the other shard was still running at the next
   push.
 
+**After the merge** (`m3/p6-3-fallback`): your two decisions on ADR-0003, both approved on 2026-12-22 ("i approve
+both"). They are the last two bullets of 5.2's P6 note.
+- *A ring that gives up sends the workers back to the private interval,* no longer out of any workgroup. Its word
+  now says what it says after a null, so the word's third state is gone and `Membership`'s code did not change. The
+  driver starts the interval in the next block.
+- *Which threads may join:* the note says what was measured. The code joined only real-time workers already.
+- *Where the workers run* (report-only, real workgroups: the workers in the caller's, as in an AU, and the ring
+  giving up at block 300 of 900; 10 runs each way, at a load of 7 to 10). No worker was on an efficiency core with the
+  old headers or the new, before the ring gave up or after, so this run does not show the gain: P6.3 measured it on a
+  quiet machine (efficiency cores in 7 runs of 10 in no workgroup, in none in the interval). It shows the cost, the
+  driver's call: the last worker is in 9.1 us after the block's start (8.8-9.3) instead of 7.6 (7.5-7.8). The pools'
+  measurement night takes both again.
+- *Tests:* the cases of a ring that gave up now want the interval, driven in every block, on the pretend libdispatch
+  and on real workgroups. One is new: a host that changes workgroups before every block. All of them fail on the
+  headers as merged in PR #28. The random lives had never met a ring that gave up; now their 24 seeds fill it 101
+  times and hurry it 108 times, and break no rule.
+- *The one check* (one reviewer): no code defect. One test was too weak: every block of the new case ran within the
+  second in which the rate rule alone holds, so a ring that opened again by itself would have passed. It now runs past
+  that second and fails on such a ring. Four wording points, corrected (`artifacts/m3/p6/p6-3/check/fallback.md`, with
+  the six wrong versions of the code that were tried: each fails a case).
+- *Numbers* (M2 Pro, dev): `test_workgroups` has 28 cases and 241,669 assertions, ten runs of ten. ctest 812 of 812;
+  pytest 684 passed, 2 skipped. The changed cases 50 times each at P up to 8, 3 and 2, and at 8 and 3 beside twelve
+  busy loops: no failure in 1,275 runs (at P up to 2 one case is skipped: it needs three participants). Three runs each
+  under RealtimeSanitizer, ThreadSanitizer and AddressSanitizer: no report. The mutants W11, W12, W15 and W16 fail their
+  cases, W15 also under RealtimeSanitizer (a `free` on the audio thread), and the controls pass.
+- *CI's nightly run* has a concurrency group of its own now. It shared `main`'s with the pushes, so P6.3's merge stopped
+  the night of 2026-12-22 during fuzz-full, which has not finished on `main` since 86f4814. Its budget goes from 150 to
+  350 minutes until P3.6 splits the job: T21's two pool cases have not finished on a hosted runner yet, and by estimate
+  need 150 there on their own (`ci.yml` has the numbers).
+
 **Level 0** (dev, M2 Pro). The serial twin's bits at every P from 1 to 8 with the membership moving under the jobs:
 400 blocks at each P, the ring moved before one block in three (a workgroup, a null, the same again), a tenth of
 the joins and a twentieth of the starts and finishes made to fail, the workers resting every 5 ms. In ten
@@ -532,13 +562,8 @@ parentheses:
   fail each.
 
 **Open questions and what to watch:**
-- *Where the workers go once the ring gives up* (full, or a 9th change within a second). Built as ADR-0003 5.6 has it:
-  out of any workgroup until the next prepare. On a quiet machine that put them on efficiency cores in 7 runs of 10.
-  Recommended instead: back to the private interval, which the driver drives. It is a few lines and one sentence of
-  5.6's note, for your approval.
-- *ADR-0003 5.6 says that only a time-constraint thread may join a workgroup* (`EINVAL` otherwise). Neither macOS 15
-  nor 27 does so. For your approval, a dated line in the P6 note: "Measured on macOS 15 and 27 on 2026-12-22: any
-  thread may join. The pools join only workers whose class call succeeded, all the same."
+- *The two questions on ADR-0003,* where the workers go once the ring gives up and which threads may join, are
+  decided: "i approve both" (2026-12-22; "After the merge", above).
 - *The private interval cools down after 100 ms without a parallel block* (above). P6.5's Auto mode should give the
   driver a block in every 80 ms while the workers are in the interval, or accept a first loud block on efficiency
   cores; P6.7 should measure it with real jobs, and A9 in Live, before Q6(a) is settled.
@@ -10748,7 +10773,15 @@ below.
       membership, changed outside its region. The serial twin's bits hold at every P from 1 to 8 with
       the membership moving. Its one check found ten things, one of them a code defect that could have
       ended a host's process, provoked only by hand; a second round on the fixes found none in the
-      code. Two changes to ADR-0003's P6 note wait for your approval (its open questions). PR #28.
+      code. Merged into `main` as 33628ff (PR #28).
+    - **ADR-0003's two lines after P6.3 (2026-12-22).** Asked whether the workers should go back to the
+      pool's private interval when the host's ring gives up, and whether 5.2's P6 note should say that
+      any thread may join a workgroup, you: "i approve both". They are the note's last two bullets, and
+      the first is built on `m3/p6-3-fallback` (P6.3's entry, "After the merge").
+    - **On to the end of P3 and P6 (2026-12-22).** Asked whether both sessions should carry on to the end
+      of P3 and P6, coming back to you only for decisions and to pick a night for the measurements, or
+      stop after each step as before, you: "have them carry on to the end of P3 and P6". So P6.4, P6.5,
+      P6.7 and P6.8 follow, one PR each, merged once CI is green; P6.6 goes to the session that builds P3.
 
 ---
 
