@@ -4,8 +4,8 @@
 //            (RtPool, RtTestPool), its timing, its workers' class and its caller's (rt_timing,
 //            realtime_setup, rt_caller, rt_participants, start_workers); busy_counter, a unit's work; and
 //            the per-thread probe on the pool: ProbeObserver, which attaches each worker and opens its
-//            regions, and run_rt_instance, one fresh instance run from its block one, with RtHooks for what
-//            a test adds around the pool.
+//            regions, run_rt_instance, one fresh instance run from its block one, with RtHooks for what a
+//            test adds around the pool, and run_rt_instances, as many of them as the windows need.
 // INVARIANT: every wait here is bounded; ProbeObserver's calls into the probe are named escapes of the
 //            tests, outside what the probe measures; run_rt_instance opens its window and its region only
 //            once every worker is in the block, and closes both before the block ends.
@@ -24,6 +24,12 @@
 // job from the instance's first block on: nothing has run before, so a call or a page fault that only the
 // first use makes is seen too. Each block waits until every worker has joined it, then opens the macOS
 // window (task-wide counters, so no worker may be parking in it) and its own region around the jobs.
+//
+// Judging the windows (run_rt_instances). macOS counts system calls and faults for the whole process, so
+// another thread's can land in a window; one on the measured path recurs in its block in every fresh
+// instance. The first instance in a process is reported, not judged: it takes the faults of the code's first
+// execution. The next one is judged, with up to two more if a window of it had a call or a fault: what counts
+// is a block whose window had one in each of them.
 //
 // Not here: the cases; the pools' own fixture (block_pool_fixture.hpp).
 #include <algorithm>
@@ -298,6 +304,39 @@ inline RtRun run_rt_instance(int p, const RtHooks& hooks = RtHooks{}) {
 
 inline bool any_window(const std::array<std::uint64_t, 4>& set) {
   return (set[0] | set[1] | set[2] | set[3]) != 0;
+}
+
+/// The instances of one probe case, and what their windows say together (the overview: judging them).
+struct RtRuns {
+  std::vector<RtRun> runs;   ///< the first, reported; a fresh one, judged; then up to two more
+  bool calls_recur = true;   ///< a block had a system call in its window in every instance after the first
+  bool faults_recur = true;  ///< or a page fault (both true on Linux, where every count is the thread's own)
+
+  /// The instance judged.
+  [[nodiscard]] const RtRun& fresh() const { return runs[1]; }
+};
+
+/// `instance()`, which runs run_rt_instance with the test's hooks and makes the test's own checks of it, run
+/// as often as the windows need.
+template <class Instance>
+RtRuns run_rt_instances(Instance&& instance) {
+  RtRuns r;
+  r.runs.push_back(instance());
+  r.runs.push_back(instance());
+  if (!Probe::task_wide_counts()) return r;
+  std::array<std::uint64_t, 4> calls = r.fresh().window.call_blocks;
+  std::array<std::uint64_t, 4> faults = r.fresh().window.fault_blocks;
+  for (int again = 0; again < 2 && (any_window(calls) || any_window(faults)); ++again) {
+    r.runs.push_back(instance());
+    const pmtest::rt::WindowCounts& w = r.runs.back().window;
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+      calls[i] &= w.call_blocks[i];
+      faults[i] &= w.fault_blocks[i];
+    }
+  }
+  r.calls_recur = any_window(calls);
+  r.faults_recur = any_window(faults);
+  return r;
 }
 
 }  // namespace pmtest::rt_pool

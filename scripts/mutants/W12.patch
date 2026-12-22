@@ -1,6 +1,6 @@
 --- a/pools/workgroups/include/pm/pools/workgroup_ring.hpp
 +++ b/pools/workgroups/include/pm/pools/workgroup_ring.hpp
-@@ -527,7 +527,7 @@
+@@ -529,7 +529,7 @@
    [[nodiscard]] bool in_use(int k) const noexcept {
      for (const Worker& w : workers_) {
        if (w.syncing.load(std::memory_order_seq_cst)) return true;

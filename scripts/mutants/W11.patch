@@ -1,6 +1,6 @@
 --- a/pools/workgroups/include/pm/pools/work_interval.hpp
 +++ b/pools/workgroups/include/pm/pools/work_interval.hpp
-@@ -316,10 +316,9 @@
+@@ -326,10 +326,9 @@
      if (handle_ == Handle{}) return ENOENT;
      Member& me = members_[index(w)];
      const int error = traits_.join(handle_, me.token);

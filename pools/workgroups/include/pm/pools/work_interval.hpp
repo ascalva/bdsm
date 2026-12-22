@@ -9,9 +9,10 @@
 //            token on its own thread; one worker at most is the driver, fixed once the workers have started;
 //            a start carries the block's own mach_absolute_time stamps, never the duration counter's; every
 //            start that succeeded is finished before the next, and a failed call is followed by the finish
-//            that closes whatever it left open; kMaxFailures failed blocks in a row take every worker out
-//            until the next create(); the interval is released off the audio thread, never while a worker is
-//            in it, and never while it is started: one that nothing could finish is abandoned, not released.
+//            that closes whatever it left open; kMaxFailures failed blocks in a row, or give_up(), take
+//            every worker out until the next create(); the interval is released off the audio thread, never
+//            while a worker is in it, and never while it is started: one that nothing could finish is
+//            abandoned, not released.
 // ENFORCED:  test: test_workgroups.cpp's "private interval: ..." cases, on the system's own intervals (the
 //            platform's rules as this file states them; one start and one finish per block, from the driver,
 //            with the block's stamps; a time constraint declared again keeps the members in) and on fake
@@ -71,11 +72,13 @@
 // An interval must be driven. One that nobody starts is worse than none: on a quiet M2 Pro its members ran
 // on the efficiency cores in 10 runs of 10, workers in no workgroup in 7 of 10, and workers in an interval
 // driven in every block in none (2026-12-22; three workers, blocks of 128 samples). So the front end stamps
-// every block that Membership's wants_stamps() asks for. A few blocks without a start change nothing (21 ms
-// of them). After 200 ms, as when a quiet patch runs on the caller alone and the workers sleep, their next
-// block starts on the efficiency cores, and half the time the one after it too. So does their first block
-// after the pool's start. In the host's workgroup, which the host drives whether the workers work or not, an
-// idle stretch changes nothing.
+// every block that Membership's wants_stamps() asks for. An idle stretch matters too, as when a quiet patch
+// runs on the caller alone and the workers sleep. After up to 80 ms without a start nothing changes; after
+// 100 ms or more the workers' next block starts on the efficiency cores, and at times the one after it: the
+// last worker is in after 31-42 us instead of 9-16. One block in every 80 ms with two participants, so that
+// the driver wakes, prevents it; that is the front end's to decide (P6.5). The first block after the pool's
+// start begins there as well. In the host's workgroup, which the host drives whether the workers work or
+// not, an idle stretch changes nothing.
 //
 // The stamps, and the two clocks. The interval is created on OS_CLOCK_MACH_ABSOLUTE_TIME, so its start and
 // its deadline are mach_absolute_time ticks: the front end reads the clock as processBlock begins, adds the
@@ -94,21 +97,26 @@
 //   start     EINVAL   the start is in the future, the deadline before the start, the interval started
 //                      already or cancelled
 //             EBUSY    another member is in a start or a finish at this moment
-//   finish    EINVAL   the interval is not started
+//   finish    EINVAL   the interval is not started; or the kernel refused, and it is started still
 //             EBUSY    as above
 //
+// Only the driver starts and finishes the interval, so it knows whether it is open: from a start that
+// returned 0 until a finish that returned 0. No error says that it is closed, EINVAL least of all: after the
+// kernel's refusal libdispatch counts the interval as started, and releasing it would end the process.
+//
 // A failed start leaves the interval as it was, which is open if the block before could not finish it. So
-// after a failed start the driver calls finish at once: 0 means it was open and is now closed, EINVAL that it
-// was closed already. That block runs without the interval, and the next starts afresh. A block whose start
-// or finish failed counts as failed; kMaxFailures of them in a row mean that the interval does not work
-// here, and every worker leaves it until the next prepare makes a new one. The scheduling is then what it
-// is without a workgroup; the bits are the same.
+// after a failed start the driver calls finish at once, which closes it; if nothing was open, that finish
+// gives the EINVAL expected of it, which is not counted. That block runs without the interval, and the next
+// starts afresh. A block whose start or finish failed counts as failed; kMaxFailures of them in a row mean
+// that the interval does not work here, and every worker leaves it until the next prepare makes a new one.
+// The scheduling is then what it is without a workgroup; the bits are the same.
 //
 // Which threads may join. ADR-0003 5.6 has it that only a time-constraint (real-time) thread may:
-// XNU refuses any other for the workgroup type it calls CoreAudio's. On macOS 27 a thread of any class
-// joined both an interval from AudioWorkIntervalCreate and the output device's own workgroup (2026-12-21), so
-// a join that succeeded does not show that the thread is real time. The rule is kept all the same, by the
-// caller: only a worker whose time constraint was accepted joins (Membership's worker_started).
+// XNU refuses any other for the workgroup type it calls CoreAudio's. But an ordinary thread joined an
+// interval from AudioWorkIntervalCreate on macOS 15 (CI's virtual machine) and on 27, where threads of every
+// class joined that and the output device's own workgroup (2026-12-22). So a join that succeeded does not
+// show that the thread is real time. The rule is kept all the same, by the caller: only a worker whose time
+// constraint was accepted joins (Membership's worker_started).
 //
 // What ends the process. libdispatch aborts on the misuses it can detect: a start or a finish by a thread
 // that is not a member; a leave with another thread's token, twice, or from another workgroup; the last
@@ -184,9 +192,9 @@ struct OsIntervalTraits {
     return os_workgroup_max_parallel_threads(h, nullptr);
   }
 
-  // The four calls a worker makes, documented as real-time safe but not annotated, so that
-  // -Wfunction-effects needs the marks. They are named escapes (ADR-0003 5.2's P6 note, item (e)), without
-  // RealtimeOff: RealtimeSanitizer stays on and would report a free or a lock inside one.
+  // The four calls a worker makes (ADR-0003 5.2's P6 note, item (e)), documented as real-time safe but not
+  // annotated, so that -Wfunction-effects needs the marks: their second use in escape.hpp, without
+  // RealtimeOff, so that RealtimeSanitizer stays on and would report a free or a lock inside one.
   PM_POOLS_ESCAPE_BEGIN
   /// The calling thread joins; `token` is its proof. 0, or an errno (the overview's table).
   [[nodiscard]] static int join(Handle h, Token& token) noexcept PM_NONBLOCKING {
@@ -195,9 +203,11 @@ struct OsIntervalTraits {
   /// The calling thread, a member by `token`, leaves. Anything else ends the process.
   static void leave(Handle h, Token& token) noexcept PM_NONBLOCKING { os_workgroup_leave(h, &token); }
   /// A cycle began at `start_abs` and is due at `deadline_abs`, in mach_absolute_time ticks. From a member.
+  /// Where the kernel itself refuses, the system returns -1 and leaves the reason in errno: the reason here.
   [[nodiscard]] static int start(Handle h, std::uint64_t start_abs,
                                  std::uint64_t deadline_abs) noexcept PM_NONBLOCKING {
-    return os_workgroup_interval_start(h, start_abs, deadline_abs, nullptr);
+    const int error = os_workgroup_interval_start(h, start_abs, deadline_abs, nullptr);
+    return error == -1 ? errno : error;
   }
   /// The cycle is done. From a member.
   [[nodiscard]] static int finish(Handle h) noexcept PM_NONBLOCKING {
@@ -331,10 +341,7 @@ class PrivateInterval {
   void leave_self(int w) noexcept PM_NONBLOCKING {
     Member& me = members_[index(w)];
     if (!me.in.load(std::memory_order_relaxed)) return;
-    if (open_mine(w)) {
-      const int error = traits_.finish(handle_);
-      if (error == 0 || error == EINVAL) open_ = false;
-    }
+    if (open_mine(w) && traits_.finish(handle_) == 0) open_ = false;
     traits_.leave(handle_, me.token);
     // Release: whoever reads the mark cleared (release(), on the message thread) also sees open_.
     me.in.store(false, std::memory_order_release);
@@ -354,11 +361,12 @@ class PrivateInterval {
     }
     bump(start_failures_);
     count(error);
-    // It may be open still, from a block whose finish failed: this finish closes it, or says it was closed.
+    // It may be open still, from a block whose finish failed: this finish closes it. With nothing open it
+    // says EINVAL, as it should.
     const int closing = traits_.finish(handle_);
-    if (closing == 0 || closing == EINVAL) {
+    if (closing == 0) {
       open_ = false;
-    } else {
+    } else if (open_ || closing != EINVAL) {
       count(closing);
     }
     block_failed();
@@ -366,8 +374,8 @@ class PrivateInterval {
   }
 
   /// The driver finishes the block it started (start() returned true); nothing for any other worker, or
-  /// with nothing started. An error is counted, and the interval stays open unless the system says it is
-  /// not (EINVAL): the next start finds it so, fails, and closes it.
+  /// with nothing started. An error, whichever it is, is counted and leaves the interval open (the
+  /// overview): the next start finds it so, fails, and closes it.
   void finish(int w) noexcept PM_NONBLOCKING {
     if (!open_mine(w)) return;
     const int error = traits_.finish(handle_);
@@ -377,11 +385,15 @@ class PrivateInterval {
       bump(finished_);
       return;
     }
-    if (error == EINVAL) open_ = false;
     bump(finish_failures_);
     count(error);
     block_failed();
   }
+
+  /// Nobody can drive the interval any more (Membership: its driver could not come back to it), so every
+  /// worker leaves it until the next create(), as after kMaxFailures failed blocks: undriven it is worse
+  /// than none (the overview).
+  void give_up() noexcept PM_NONBLOCKING { out_.store(true, std::memory_order_relaxed); }
 
   // -- Reports (any thread: relaxed reads) ------------------------------------------------------------------
 
@@ -403,7 +415,8 @@ class PrivateInterval {
     for (const Member& m : members_) n += m.in.load(std::memory_order_acquire) ? 1 : 0;
     return n;
   }
-  /// kMaxFailures blocks in a row have failed: every worker leaves, until the next create().
+  /// It was given up, after kMaxFailures failed blocks in a row or by give_up(): every worker leaves, until
+  /// the next create().
   [[nodiscard]] bool out() const noexcept PM_NONBLOCKING { return out_.load(std::memory_order_relaxed); }
   /// The counts since create().
   [[nodiscard]] IntervalCounts counts() const noexcept {
@@ -462,7 +475,7 @@ class PrivateInterval {
   // Written on the message thread while no worker runs (create, release), then only read.
   Handle handle_{};  ///< the interval; none before create()
   // The driver's own, on its thread (read by the message thread once the driver has left).
-  bool open_ = false;        ///< started, and not finished
+  bool open_ = false;        ///< started: a start returned 0, and no finish has since
   int failed_in_a_row_ = 0;  ///< failed blocks since the last that succeeded
   // Read from any thread.
   std::atomic<int> width_{0};     ///< width()
