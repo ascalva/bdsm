@@ -366,7 +366,7 @@ The commits:
 - 6afd9a9: the check's findings (below); 2eec747 and d52292d: test faults found by CI's fourth and fifth
   runs and by rehearsing its runners here;
 - 7266937: the priority test's control in sanitizer builds; e5ed9a7: two faults of the bench (below);
-- then this entry.
+- c13ac25: the tests' run-on loops bounded by time, after CI's eighth run (below); and this entry.
 
 **What** (`pools/`, header-only, `pm::pools`):
 - *`timed_spin.hpp`:* `counter_now()` (arm64's CNTVCT_EL0; an invariant TSC on x86-64, its rate
@@ -450,9 +450,15 @@ The commits:
 - *Run 6, at d52292d:* green in every job. Build-test 744/744 with clang and with GCC and 730/730 on
   macOS, tsan 114/114, rtsan 743/743, float 742/742, the sanitizers' shards 370/370 each, the
   `SCHED_FIFO` step (5 cases, 31,645 assertions) and `macos-pools` (21 cases, 54,433 assertions).
-- *Run 7, at 4076157* (7266937 and e5ed9a7, with `main` at 053772b): green in every job that had finished
-  when this entry was pushed, tsan (114/114) and the three build-test jobs among them. The push stopped
-  rtsan and the sanitizers' two shards; its own run is on the PR.
+- *Run 7, at 4076157* (7266937 and e5ed9a7, with `main` at 053772b): green in every job that finished; the
+  next push stopped rtsan and the sanitizers' two shards.
+- *Run 8, at 539ba4b* (this entry's first version, docs only): one P6.1 case failed on the 3-vCPU macOS
+  runner, "the caller on a different thread every block". Neither worker ran a unit in its 360 blocks; the
+  whole case took 0.36 s. A count of blocks had been too short a bound there twice before (P3.3's fork case
+  and run 5's facts case), so every loop of the two pool files that runs on until a worker has taken part is
+  now bounded by time (c13ac25). The cases also require every worker ready first, so that a repeat would
+  tell a starved worker from one the pool left out. The failure could not be made here, with up to 28
+  threads spinning at the workers' own class. The runs after this entry are on the PR.
 
 **The check's findings** (2026-12-21, on 36701b5's tree but for a few lines of its tests: two reviewers,
 one of the pool and one of its evidence, then one verifier who re-ran what could be run): 17 findings,
@@ -574,8 +580,9 @@ lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/log
   us (2.2 and 7.4 there), and a back-to-back `begin_block` 0.04-0.29 us.
 
 **Tests** (M2 Pro, each heavy run under the lock):
-- At e5ed9a7, dev: ctest 730/730 in 159 s, pytest 667 passed and 2 skipped in 65 s, no warning. The
-  merge of 053772b and this entry change docs only.
+- At c13ac25, dev: ctest 730/730 in 162 s, pytest 667 passed and 2 skipped in 64 s, no warning; with 14
+  threads spinning at the workers' own class and P up to 3 and 4, `test_block_pool` 0 of 4 runs fail and
+  `test_realtime_pool` 0 of 6.
 - At d52292d, dev, rehearsing CI's runners: `test_realtime_pool` at P up to 4 and 3 on a quiet machine,
   and at P up to 8, 4 and 3 with 12 busy loops, 0 of 15 runs fail; `test_block_pool` with the loops, 0
   of 2.
