@@ -571,7 +571,8 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # fuzz-full preset runs four at once), the pool's two alone, in parts of their own in CI's nightly (the tests
 # named *_full_pool_*). (The wired key's own threaded cases, and those of the scenes whose strings are units
 # or split, are in the default suite only.) At one seed the ten took 815 s here (2026-12-21, 31 scenes, the
-# machine shared): the serial executors' eight 385 s, the pool's two 430 s; @@NINE@@.
+# machine shared): the serial executors' eight 385 s, the pool's two 430 s; P3.5's nine scenes add 68 s to
+# the eight and, at P = 1, 73 s to the two (2026-12-22).
 # The serial parts' TIMEOUT: under RealtimeSanitizer one took 496 s on a slow CI runner (2026-12-22).
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
