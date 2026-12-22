@@ -1,7 +1,7 @@
 --- a/pools/include/pm/pools/block_pool.hpp
 +++ b/pools/include/pm/pools/block_pool.hpp
-@@ -692,10 +692,12 @@
-     // 4. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
+@@ -1050,10 +1050,12 @@
+     // 5. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
      //    a seq_cst fence, then the sleepers. Reading them before the store would let a worker that counts
      //    itself in between park on the old word, unwoken (D6b).
 +    // W2: the sleepers read before the word's store (D6b), the hold point between the two

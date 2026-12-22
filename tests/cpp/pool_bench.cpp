@@ -1,12 +1,16 @@
 // -- Tests / pm_pool_bench: the block pool's report-only numbers, in interleaved rounds ---------------------
-// OBJECT:    pm_pool_bench, a tool that times BlockPool<SpinWait> and OfflinePool (block_pool.hpp) on this
-//            machine and prints, per pool and worker count, the minimum and the median of: start() and
-//            stop(); begin_block's cost on the caller when it wakes parked workers, and in back-to-back
-//            blocks with and without its notify_all; how long after begin_block began the first and the
-//            last worker enter the block's job; the offline pool's
-//            second wake (run()'s rejoin), on the caller and until its workers enter the job it wakes
-//            them for; and, in back-to-back blocks, the rest rule's rests per second and the share of
-//            the workers' blocks they cost. "--smoke" runs one tiny round (ctest's pool_bench_smoke).
+// OBJECT:    pm_pool_bench, a tool that times the block pools (block_pool.hpp) and the timed spin
+//            (timed_spin.hpp) on this machine and prints the minimum and the median of: per pool of P6.1's
+//            two (BlockPool<SpinWait>, OfflinePool) and worker count, start() and stop(); begin_block's
+//            cost on the caller when it wakes parked workers, and in back-to-back blocks with and without
+//            its wake; how long after begin_block began the first and the last worker enter the
+//            block's job; the offline pool's second wake (run()'s rejoin), on the caller and until its
+//            workers enter the job it wakes them for; and, in back-to-back blocks, the rest rule's rests
+//            per second and the share of the workers' blocks they cost; then P6.2's real-time pool: a
+//            wait's cost under TimedSpin at 16, 64 and 256 lazy checks against SpinWait, alone and on the
+//            synthetic job; and, in blocks paced at 32 to 1,024 samples with idle time between them,
+//            begin_block's wake and the last worker's entry into the job. "--smoke" runs one tiny round
+//            (ctest's pool_bench_smoke).
 // INVARIANT: it reports and judges nothing: it exits 0 after its rounds (1 for a bad argument, 2 if a pool
 //            refuses to start); every wait it makes for a worker is bounded, so a worker that never
 //            comes is counted as missing, never waited for; each round runs every configuration once,
@@ -15,30 +19,33 @@
 //            makes threads), so the tool keeps building and running in every configuration; static: its
 //            job functions are PM_NONBLOCKING and compile under -Werror=function-effects, their clock
 //            read the one escape of the tool's own (stamp_ns); review: the numbers are report-only.
-// SEE:       pools/include/pm/pools/block_pool.hpp (the pools: the wake, the rejoin bit, the rest rule);
-//            the P6 plan's P6.1 "Benchmarks" (report-only at normal load) and "Measurements on a quiet
-//            machine" (interleaved rounds, minimum and median, each round's load); PROGRESS.md's P6.1
-//            entry (the numbers measured); tests/cpp/pool_facts.cpp (the facts tool beside it).
+// SEE:       pools/include/pm/pools/block_pool.hpp (the pools: the wake, the rejoin bit, the rest rule, the
+//            real-time pool); timed_spin.hpp (TimedSpin's lazy checks, participant 0's records);
+//            tests/cpp/job_fixture.hpp (the synthetic job); the P6 plan's P6.1 and P6.2 "Benchmarks"
+//            (report-only at normal load) and "Measurements on a quiet machine" (interleaved rounds,
+//            minimum and median, each round's load); PROGRESS.md's P6.1 and P6.2 entries (the numbers
+//            measured); tests/cpp/pool_facts.cpp (the facts tool beside it).
 //
 // What is measured, and why. A block pool costs the audio thread three things the job code does not
 // show: making and stopping its workers (off the audio thread, at prepare and release), waking them at
-// a block's start (begin_block's one notify_all, made only if a worker counted itself as a sleeper),
+// a block's start (begin_block's one wake, made only if a worker counted itself as a sleeper),
 // and, in an offline pool, a second wake per block for workers that parked between jobs. The rest rule
 // (a worker that has not blocked for 100 ms sits a block out) costs back-to-back blocks some of their
 // workers. None of these is a number of record before the pools' own measurement session (the P6
 // plan's P6.7); here they are measured at the machine's normal load, so that a later change can be
 // compared with them.
 //
-// A wake, and a system call. begin_block calls notify_all when the sleeper count is above 0, which
-// covers a worker in its wait and one that has just counted itself and will find the block open
-// without waiting (the fence pairing lets both happen). The library makes the system call
-// (__ulock_wake on macOS, FUTEX_WAKE on Linux) only if a thread is in the wait: it counts its waiters.
-// So begin_block costs a system call when its workers have parked (idle time between blocks, the usual
-// case) and almost nothing in back-to-back blocks, where its workers are between two blocks; the
-// report keeps the two apart.
+// A wake, and a system call. begin_block wakes when the sleeper count is above 0, which covers a worker
+// in its wait and one that has just counted itself and will find the block open without waiting (the
+// fence pairing lets both happen). On macOS the wake is the library's notify_all, which makes its system
+// call (__ulock_wake) only if a thread is in the wait: it counts its waiters. On Linux it is the futex
+// call itself, a system call either way. So begin_block costs a system call when its workers have parked
+// (idle time between blocks, the usual case) and almost nothing in back-to-back blocks, where they find
+// the next block as they check the word, before they count themselves (Linux) or as the library polls it
+// (macOS); the report keeps the two apart.
 //
-// The measurements, per pool (BlockPool<SpinWait>, OfflinePool) and worker count W (participants W + 1;
-// the spin pool only where W + 1 fits the usable CPUs, where a pure spin cannot stall):
+// P6.1's measurements, per pool (BlockPool<SpinWait>, OfflinePool) and worker count W (participants
+// W + 1; the spin pool only where W + 1 fits the usable CPUs, where a pure spin cannot stall):
 //
 //   name         what one sample is                                            blocks per round
 //   lifecycle    start(W workers), and stop() after three blocks and a park    --cycles pools
@@ -49,21 +56,58 @@
 //                parked early (its 2 ms spin passed): run() until fn starts
 //                on the caller, and each worker's entry into that job
 //   back to back blocks of 500 us, each begun as the last ends, for --seconds:     as many as fit
-//                begin_block's time with and without notify_all; rests
+//                begin_block's time with and without its wake; rests
 //                per second per worker; the workers' blocks lost to rests
+//
+// P6.2's, on the timed spin and the real-time pool RealtimePool<TimedSpin>, at P = 2-4 (--rt-workers,
+// where P fits the usable CPUs):
+//
+//   name         what one sample is                                            samples per round
+//   a wait       the mean time of --waits waits of 8, 100 or 1,000 checks,     1 per policy and
+//                as participant 0 waits at a timed site, on one thread, under  check count
+//                SpinWait and under TimedSpin at 16, 64 and 256 lazy checks
+//   the job      a block of one 32-sample synthetic job (job_fixture.hpp),     --synth-blocks,
+//                back to back, under the same four policies: its time, each    in 16 pools
+//                pool's median block, the timed waits in it, and TimedSpin's
+//                lowest pool median less SpinWait's
+//   paced        a block begun at its period's start (32 to 1,024 samples at   --paced-blocks per
+//                48 kHz), the caller asleep and then spinning until it:        period
+//                begin_block's time, and the last worker's entry into the
+//                block's job from the moment begin_block began
+//
+// The paced blocks are the case an audio host makes: workers park once at each block's end, so
+// begin_block wakes them each time, unless one has not yet counted itself. Back-to-back blocks hide the
+// wake (their workers are awake between two blocks). The caller and the workers are real time where the
+// system grants it (macOS; Linux with a real-time limit), as a host's audio thread and the plugin's workers
+// are; the report says so. Both must be: a real-time worker woken by an ordinary caller can take its core,
+// and begin_block then lasts until the system has moved the caller to another. Measured with three workers
+// and 512 samples: such a caller moved in three blocks of four, and begin_block's median was 59-68 us; a
+// real-time caller never moved, and it was 9 us.
+//
+// A wait's cost has two parts: the time it waited, and what timing it added, two counter reads and the
+// record. Below the lazy checks TimedSpin reads no counter and should cost what SpinWait does; the synthetic
+// job shows the whole in place, where participant 0's waits are the job's.
+//
+// Why the job runs in many pools. Every sample of the synthetic job crosses cores, so a block's time rests
+// on where the system put the pool's threads. With three workers on an M2 Pro the median block takes 33-34 us
+// with all four threads in one cluster of performance cores and 114-120 us across both, and a pool keeps its
+// placement from one block to the next (in 99.9% of them). One pool per policy and round compared placements,
+// not policies (it had TimedSpin 20 us faster than SpinWait). So a round makes 16 pools per policy, the four
+// in turn, a different one first each time: the lowest pool median of each policy is then a well placed
+// pool's, and those compare the policies.
 //
 // The clock. Every time is std::chrono::steady_clock's (mach_absolute_time on macOS, the vDSO's
 // CLOCK_MONOTONIC on Linux: no system call), in microseconds. A worker stamps its entry into a job
 // inside the job function, so "the last worker in the job" includes the wake, its trip out of the
 // kernel's wait, its read of the block's facts and its first look at the job's slots.
 //
-// Interleaved rounds. Load on a shared machine drifts. Each round runs every configuration once, in
-// one fixed order, so that a drift moves every configuration alike; the report gives each number's
-// minimum and median over all rounds, with the range of the rounds' own medians, and each round's
-// 1-minute load. --csv writes every sample.
+// Interleaved rounds. Load on a shared machine drifts. Each round runs every configuration once, in one
+// fixed order (the synthetic job's policies take turns: above), so that a drift moves every configuration
+// alike; the report gives each number's minimum and median over all rounds, with the range of the rounds' own
+// medians, and each round's 1-minute load. --csv writes every sample.
 //
-// Not here: the job code's own cost (P3's benchmarks); the real-time pool's timed spin and its records
-// (the P6 plan's P6.2); workgroups (P6.3); numbers of record (P6.7's session).
+// Not here: the job code's own cost (P3's benchmarks); workgroups (P6.3); numbers of record (P6.7's
+// session).
 
 #include <algorithm>
 #include <array>
@@ -84,16 +128,22 @@
 #include "pm/pools/block_pool.hpp"
 #include "pm/pools/escape.hpp"
 #include "pm/pools/thread_class.hpp"
+#include "pm/pools/timed_spin.hpp"
 #include "pm/pools/topology.hpp"
 #include "pm/rt/executor.hpp"
 #include "pm/rt/job.hpp"
 #include "pm/rt/sync.hpp"
+
+#include "job_fixture.hpp"
 
 namespace {
 
 using pm::Status;
 using pm::pools::OfflinePool;
 using SpinPool = pm::pools::BlockPool<pm::rt::SpinWait>;
+/// TimedSpin at `Lazy` lazy checks on the hardware counter; TimedAt<64> is the production TimedSpin.
+template <std::uint32_t Lazy>
+using TimedAt = pm::pools::BasicTimedSpin<pm::pools::HardwareCounter, Lazy>;
 
 // ===========================================================================================================
 // The clock, and the jobs the measurements run
@@ -156,13 +206,17 @@ void nop_fn(const pm::rt::JobCall& /*call*/) noexcept PM_NONBLOCKING {}
 
 /// How a run measures (the command line's).
 struct Settings {
-  int rounds = 7;                     ///< interleaved rounds
-  int cycles = 20;                    ///< pools started and stopped per configuration and round
-  int blocks = 200;                   ///< wake blocks per configuration and round (rejoin: half)
-  double seconds = 2.0;               ///< back-to-back time per configuration and round
-  std::vector<int> workers{1, 3, 7};  ///< the worker counts W (participants W + 1)
-  const char* csv = nullptr;          ///< every sample to this file (null: none)
-  bool smoke = false;                 ///< one tiny round (ctest)
+  int rounds = 7;                        ///< interleaved rounds
+  int cycles = 20;                       ///< pools started and stopped per configuration and round
+  int blocks = 200;                      ///< wake blocks per configuration and round (rejoin: half)
+  double seconds = 2.0;                  ///< back-to-back time per configuration and round
+  std::vector<int> workers{1, 3, 7};     ///< P6.1's worker counts W (participants W + 1)
+  int waits = 20000;                     ///< waits per policy and check count, per round (P6.2)
+  int synth_blocks = 1600;               ///< the synthetic job's blocks per policy, W and round (P6.2)
+  int paced_blocks = 100;                ///< paced blocks per period, W and round (P6.2)
+  std::vector<int> rt_workers{1, 2, 3};  ///< P6.2's worker counts W, where W + 1 fits the usable CPUs
+  const char* csv = nullptr;             ///< every sample to this file (null: none)
+  bool smoke = false;                    ///< one tiny round (ctest)
 };
 
 // A sanitized build (clang's spelling, then GCC's), which runs several times slower.
@@ -479,9 +533,9 @@ bool rejoin(int workers, int blocks, int round, Report& report) {
 /// Back-to-back blocks for `seconds` on a pool with the default timing (rest_after 100 ms): each block
 /// begun as the last ends, a job that does nothing, and the caller busy until 500 us after the block's
 /// start, so that a worker that joins never parks unless it rests. Timed: every begin_block, apart by
-/// whether it called notify_all (its statistics' wakes) or not. Counted: the rests (those that blocked,
-/// and those retried, from the workers' counts), the blocks the workers sat out (the statistics'
-/// rested), and the notify_all calls. False if the pool refused to start.
+/// whether it woke (its statistics' wakes) or not. Counted: the rests (those that blocked, and those
+/// retried, from the workers' counts), the blocks the workers sat out (the statistics' rested), and the
+/// wakes. False if the pool refused to start.
 template <class Pool>
 bool back_to_back(int workers, double seconds, int round, Report& report) {
   const std::string c = config<Pool>(workers);
@@ -504,12 +558,12 @@ bool back_to_back(int workers, double seconds, int round, Report& report) {
     rested += static_cast<std::uint64_t>(s.rested);
     wakes += static_cast<std::uint64_t>(s.wakes);
     ++blocks;
-    // A block's wake here means its begin_block found the sleeper count above 0 and called notify_all:
-    // a worker that rests is asleep, but one that has just counted itself (it then finds this block open
-    // and does not wait) is counted too. A notify that finds no thread in the wait makes no system call
-    // (the library counts its waiters), so the two costs differ.
-    report.add(s.wakes > 0 ? "begin_block with notify_all, back to back (a worker counted as a sleeper), us"
-                           : "begin_block without notify_all, back to back, us",
+    // A block's wake here means its begin_block found the sleeper count above 0 and woke: a worker that
+    // rests is asleep, but one that has just counted itself (it then finds this block open and does not
+    // wait) is counted too. On macOS a notify that finds no thread in the wait makes no system call (the
+    // library counts its waiters), so the two cost differently; on Linux every wake is one.
+    report.add(s.wakes > 0 ? "begin_block with a wake, back to back (a worker counted as a sleeper), us"
+                           : "begin_block without a wake, back to back, us",
                c, round, us(t0, t1));
   }
   const double elapsed = 1e-9 * static_cast<double>(stamp_ns() - start);
@@ -528,9 +582,284 @@ bool back_to_back(int workers, double seconds, int round, Report& report) {
              static_cast<double>(retries) / elapsed / w);
   report.add("back to back: the workers' blocks sat out to rest, %", c, round,
              blocks == 0 ? 0.0 : 100.0 * static_cast<double>(rested) / (static_cast<double>(blocks) * w));
-  report.add("back to back: begin_block's notify_all calls per second", c, round,
-             static_cast<double>(wakes) / elapsed);
+  report.add("back to back: begin_block's wakes per second", c, round, static_cast<double>(wakes) / elapsed);
   report.add("back to back: blocks per second", c, round, static_cast<double>(blocks) / elapsed);
+  return true;
+}
+
+// ===========================================================================================================
+// P6.2's measurements: the timed spin, and the real-time pool's paced wake
+// ===========================================================================================================
+
+/// The checks a measured wait makes before it is met: within every lazy threshold (8), past 16 and 64 but
+/// not 256 (100), and past all three (1,000).
+constexpr std::array<int, 3> kWaitChecks{8, 100, 1000};
+
+/// The mean time of a wait of `checks` checks under policy W, in ns, over `waits` waits made as
+/// participant 0 makes them at a job-scope site (wait_subblock), with its record timed as the real-time
+/// pool sets it: TimedSpin times each wait that outlasts its lazy checks, SpinWait none. The condition is
+/// a relaxed counter the checks themselves count down, so that every wait makes exactly `checks` checks
+/// before the one that meets it, and no compiler can drop the loop.
+template <class W>
+double ns_per_wait(int checks, int waits) {
+  pm::pools::WaitClock clock;
+  clock.timed = true;
+  pm::rt::Progress progress{};
+  pm::rt::SwitchPoint at{};
+  at.what = pm::rt::Switch::wait_subblock;
+  at.participant = 0;
+  std::atomic<int> left{0};
+  auto done = [&left]() noexcept {
+    const int v = left.load(std::memory_order_relaxed);
+    if (v == 0) return true;
+    left.store(v - 1, std::memory_order_relaxed);
+    return false;
+  };
+  W policy(&clock);
+  const std::int64_t t0 = stamp_ns();
+  for (int k = 0; k < waits; ++k) {
+    left.store(checks, std::memory_order_relaxed);
+    policy.wait_for(at, done, progress);
+  }
+  return static_cast<double>(stamp_ns() - t0) / static_cast<double>(waits);
+}
+
+/// A wait's cost in one round: per check count, SpinWait's mean and TimedSpin's at 16, 64 and 256 lazy
+/// checks, each over `waits` waits, in that order.
+void per_wait(int waits, int round, Report& report) {
+  for (const int checks : kWaitChecks) {
+    const std::string m = "a wait of " + std::to_string(checks) + " checks, ns";
+    report.add(m, "SpinWait", round, ns_per_wait<pm::rt::SpinWait>(checks, waits));
+    report.add(m, "TimedSpin, 16 lazy checks", round, ns_per_wait<TimedAt<16>>(checks, waits));
+    report.add(m, "TimedSpin, 64 lazy checks", round, ns_per_wait<TimedAt<64>>(checks, waits));
+    report.add(m, "TimedSpin, 256 lazy checks", round, ns_per_wait<TimedAt<256>>(checks, waits));
+  }
+}
+
+/// The wait policies the synthetic job runs under, in the report's order: SpinWait first, then TimedSpin at
+/// 16, 64 and 256 lazy checks.
+constexpr std::array<const char*, 4> kSynthPolicies{
+    "SpinWait", "TimedSpin, 16 lazy checks", "TimedSpin, 64 lazy checks", "TimedSpin, 256 lazy checks"};
+/// The pools a policy's synthetic blocks are spread over in one round (the overview: placements).
+constexpr int kSynthPools = 16;
+/// The blocks each of those pools runs before its timed ones: its workers start parked, and cold.
+constexpr int kSynthWarmBlocks = 8;
+
+/// What one policy's pools gave in one round.
+struct SynthRun {
+  std::vector<double> blocks_us;  ///< every timed block's time, us
+  std::vector<double> pools_us;   ///< each pool's median block time, us
+  std::uint64_t waits = 0;        ///< participant 0's timed waits in the timed blocks (none under SpinWait)
+};
+
+/// The synthetic job on one pool of policy Pool::Wait at P = workers + 1, added to `out`: after the warm-up,
+/// `blocks` blocks back to back, each one job of a control tick (32 samples), timed from begin_block's call
+/// to end_block's return. The workers are interactive ones under every policy, so only the policy differs.
+/// False if the pool or the job refused.
+template <class Pool>
+bool synth_pool(int workers, int blocks, SynthRun& out) {
+  auto pool = std::make_unique<Pool>(workers + 1);
+  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return false;
+  pmtest::job::SynthJob job(pmtest::job::Shape{3, true, true, workers + 1});
+  bool ok = job.init() == Status::ok && job.bind<typename Pool::Wait>(*pool) == Status::ok;
+  std::vector<double> times;
+  times.reserve(static_cast<std::size_t>(blocks));
+  for (int b = 0; b < kSynthWarmBlocks + blocks && ok; ++b) {
+    const std::int64_t t0 = stamp_ns();
+    ok = pool->begin_block(static_cast<std::uint64_t>(b), workers + 1) == Status::ok &&
+         job.run(job.left_in_tick(), workers + 1) == Status::ok;
+    pool->end_block();
+    const std::int64_t t1 = stamp_ns();
+    if (b < kSynthWarmBlocks) continue;
+    times.push_back(us(t0, t1));
+    out.waits += pool->last_block().p0.waits;
+  }
+  pool->stop();
+  if (!ok || times.empty()) return false;
+  out.blocks_us.insert(out.blocks_us.end(), times.begin(), times.end());
+  std::sort(times.begin(), times.end());
+  out.pools_us.push_back(times[times.size() / 2]);
+  return true;
+}
+
+/// One pool under policy `policy` (its index in kSynthPolicies): synth_pool on the pool type of that policy.
+bool synth_pool_of(std::size_t policy, int workers, int blocks, SynthRun& out) {
+  switch (policy) {
+    case 0:
+      return synth_pool<SpinPool>(workers, blocks, out);
+    case 1:
+      return synth_pool<pm::pools::RealtimePool<TimedAt<16>>>(workers, blocks, out);
+    case 2:
+      return synth_pool<pm::pools::RealtimePool<TimedAt<64>>>(workers, blocks, out);
+    default:
+      return synth_pool<pm::pools::RealtimePool<TimedAt<256>>>(workers, blocks, out);
+  }
+}
+
+/// The synthetic job at P = workers + 1 in one round: `blocks` timed blocks per policy, spread over
+/// kSynthPools pools (fewer blocks: one each), the four policies in turn and a different one first each time.
+/// Then per policy its blocks and its pools' medians, and per TimedSpin setting its timed waits per block and
+/// its lowest pool median less SpinWait's: everything TimedSpin adds to a block (the units counted, the
+/// counter read as each job starts, the timed waits), as far as both had a pool placed as well as the
+/// other's. False if a pool refused to start.
+bool synth_configuration(int workers, int blocks, int round, Report& report) {
+  const int pools = std::min(kSynthPools, blocks);
+  std::array<SynthRun, kSynthPolicies.size()> runs{};
+  for (int k = 0; k < pools; ++k) {
+    for (std::size_t j = 0; j < runs.size(); ++j) {
+      const std::size_t i = (static_cast<std::size_t>(round + k) + j) % runs.size();
+      if (!synth_pool_of(i, workers, blocks / pools, runs[i])) return false;
+    }
+  }
+  auto config = [workers](std::size_t i) {
+    return std::string(kSynthPolicies[i]) + ", W = " + std::to_string(workers);
+  };
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    for (const double t : runs[i].blocks_us)
+      report.add("the synthetic job: a block of one 32-sample job, back to back, us", config(i), round, t);
+  }
+  for (std::size_t i = 0; i < runs.size(); ++i) {
+    for (const double t : runs[i].pools_us)
+      report.add("the synthetic job: a pool's median block, us", config(i), round, t);
+  }
+  auto lowest = [&runs](std::size_t i) {
+    return *std::min_element(runs[i].pools_us.begin(), runs[i].pools_us.end());
+  };
+  for (std::size_t i = 1; i < runs.size(); ++i) {
+    report.add("the synthetic job: participant 0's timed waits per block", config(i), round,
+               static_cast<double>(runs[i].waits) / static_cast<double>(runs[i].blocks_us.size()));
+  }
+  for (std::size_t i = 1; i < runs.size(); ++i) {
+    report.add("the synthetic job: TimedSpin's lowest pool median less SpinWait's, ns", config(i), round,
+               1e3 * (lowest(i) - lowest(0)));
+  }
+  return true;
+}
+
+/// The periods the paced blocks run at, in samples at 48 kHz: 0.67 to 21.3 ms.
+constexpr std::array<int, 6> kPeriods{32, 64, 128, 256, 512, 1024};
+constexpr double kRateHz = 48000.0;  ///< their sample rate
+
+/// The class of a host's audio thread at this period: on macOS a time constraint of the period, half of it
+/// computation; on Linux SCHED_FIFO at priority 1.
+pm::pools::CallerClass audio_class(double period_s) {
+  pm::pools::CallerClass c;
+  c.cls = pm::pools::ThreadClass::realtime;
+  const std::uint32_t ticks = pm::pools::mach_ticks(period_s, pm::pools::mach_timebase());
+  c.constraint = pm::pools::TimeConstraint{ticks, ticks / 2, ticks};
+#if defined(__linux__)
+  c.policy = SCHED_FIFO;
+#endif
+  c.priority = 1;
+  return c;
+}
+
+/// Gives the calling thread the class `c`; true if the system granted it.
+bool take_class(const pm::pools::CallerClass& c) {
+#if defined(__APPLE__)
+  return pm::pools::declare_own_time_constraint(c.constraint) == Status::ok;
+#else
+  return pm::pools::set_fifo(pthread_self(), c.policy, c.priority) == Status::ok;
+#endif
+}
+
+/// A RealtimePool<TimedSpin> with `workers` running, of the real-time class where the system grants it
+/// (pending at start, then given audio_class at this period), else interactive; `realtime` says which. Null
+/// if even that refused.
+std::unique_ptr<pm::pools::RealtimePool<pm::pools::TimedSpin>> start_realtime(int workers, double period_s,
+                                                                              bool& realtime) {
+  using RtPool = pm::pools::RealtimePool<pm::pools::TimedSpin>;
+  realtime = false;
+  auto pool = std::make_unique<RtPool>(workers + 1);
+  pm::pools::WorkerSetup setup;
+  setup.cls = pm::pools::ThreadClass::realtime;
+  setup.period_s = period_s;
+  if (pool->start(setup, workers) == Status::ok) {
+    if (pool->apply_caller_class(audio_class(period_s)) == Status::ok && pool->ready_workers() == workers) {
+      realtime = true;
+      return pool;
+    }
+    pool->stop();
+  }
+  // Refused (Linux without a real-time limit): interactive workers on a fresh pool.
+  pool = std::make_unique<RtPool>(workers + 1);
+  if (pool->start(pm::pools::WorkerSetup{}, workers) != Status::ok) return nullptr;
+  return pool;
+}
+
+/// Paced blocks at `period` samples on the real-time pool with `workers` workers, called from the calling
+/// thread, which takes a host audio thread's class where the workers have it: `blocks` blocks, each begun at
+/// its period's start (the caller sleeps until 200 us before it, then spins, as a host's callback comes on
+/// time), one job at P = W + 1 whose participant 0 waits for every worker, the block's end, then quiesce().
+/// Between two blocks every worker parks (once per block), so begin_block wakes unless a worker has not yet
+/// counted itself. Timed: begin_block, and the last worker's entry into the job from begin_block's start,
+/// each apart by whether the block woke. A block that overruns its period starts the next at once (a loaded
+/// machine). False if the pool refused to start.
+bool paced_from_here(int workers, int period, int blocks, int round, Report& report) {
+  const double period_s = static_cast<double>(period) / kRateHz;
+  bool realtime = false;
+  auto pool = start_realtime(workers, period_s, realtime);
+  if (!pool) return false;
+  const bool granted = realtime && take_class(audio_class(period_s));
+  const std::string c = std::to_string(period) + " samples, W = " + std::to_string(workers) +
+                        (granted    ? ""
+                         : realtime ? " (ordinary caller)"
+                                    : " (interactive)");
+  const auto period_ns = static_cast<std::int64_t>(period_s * 1e9);
+  Arrivals a;
+  int woke = 0;
+  std::int64_t next = stamp_ns() + period_ns;
+  for (int b = 0; b < blocks; ++b) {
+    const std::int64_t asleep = next - stamp_ns() - 200'000;
+    if (asleep > 0) std::this_thread::sleep_for(std::chrono::nanoseconds(asleep));
+    while (stamp_ns() < next) pm::rt::cpu_relax();
+    next = std::max(next + period_ns, stamp_ns());
+    a.clear(workers, kArrivalLimitNs);
+    const std::int64_t t0 = stamp_ns();
+    const Status begun = pool->begin_block(static_cast<std::uint64_t>(b), workers + 1);
+    const std::int64_t t1 = stamp_ns();
+    if (begun != Status::ok) continue;
+    (void)pool->run(pm::rt::Job{&arrival_fn, &a}, workers + 1);
+    pool->end_block();
+    pool->quiesce();  // every worker out of fn: `a` is final
+    const bool wake = pool->last_block().wakes > 0;
+    if (wake) ++woke;
+    report.add(wake ? "paced: begin_block with a wake, us" : "paced: begin_block without a wake, us", c,
+               round, us(t0, t1));
+    double first = 0;
+    double last = 0;
+    if (first_and_last(a, workers, t0, first, last)) {
+      report.add(wake ? "paced: the last worker in the job after a wake, from begin_block's start, us"
+                      : "paced: the last worker in the job, no wake, from begin_block's start, us",
+                 c, round, last);
+    } else {
+      report.count("paced blocks with a worker that missed the job (its 50 ms)", c);
+    }
+  }
+  pool->stop();
+  report.add("paced: blocks whose begin_block woke a worker, %", c, round,
+             100.0 * static_cast<double>(woke) / static_cast<double>(blocks));
+  return true;
+}
+
+/// paced_from_here on a thread of its own, so that the tool's own thread keeps its class.
+bool paced(int workers, int period, int blocks, int round, Report& report) {
+  bool ok = false;
+  std::thread caller([&] { ok = paced_from_here(workers, period, blocks, round, report); });
+  caller.join();
+  return ok;
+}
+
+/// P6.2's measurements in one round, in a fixed order. False if a pool refused to start.
+bool realtime_measurements(const Settings& s, int usable_cpus, int round, Report& report) {
+  per_wait(s.waits, round, report);
+  for (const int w : s.rt_workers) {
+    if (w + 1 > usable_cpus) continue;  // every spinning participant needs a CPU of its own
+    if (!synth_configuration(w, s.synth_blocks, round, report)) return false;
+    for (const int period : kPeriods) {
+      if (!paced(w, period, s.paced_blocks, round, report)) return false;
+    }
+  }
   return true;
 }
 
@@ -553,7 +882,8 @@ bool one_configuration(const Settings& s, int workers, int round, Report& report
 void usage() {
   std::fprintf(stderr,
                "usage: pm_pool_bench [--smoke] [--rounds N] [--cycles N] [--blocks N] [--seconds S]\n"
-               "                     [--workers W,W,...] [--csv FILE]\n");
+               "                     [--workers W,W,...] [--waits N] [--synth-blocks N]\n"
+               "                     [--paced-blocks N] [--rt-workers W,W,...] [--csv FILE]\n");
 }
 
 /// A positive integer from `text`, or 0 if it is not one.
@@ -561,6 +891,21 @@ int positive(const char* text) {
   char* end = nullptr;
   const long v = std::strtol(text, &end, 10);
   return end != text && *end == '\0' && v > 0 && v <= 1'000'000 ? static_cast<int>(v) : 0;
+}
+
+/// The worker counts of a comma-separated list, each 1 .. kMaxP - 1, into `out`; false for a bad one.
+bool worker_list(const char* value, std::vector<int>& out) {
+  out.clear();
+  const std::string list(value);
+  std::size_t from = 0;
+  while (from <= list.size()) {
+    const std::size_t comma = std::min(list.find(',', from), list.size());
+    const int w = positive(list.substr(from, comma - from).c_str());
+    if (w == 0 || w >= kMaxP) return false;
+    out.push_back(w);
+    from = comma + 1;
+  }
+  return !out.empty();
 }
 
 /// The settings from the command line; false (and the usage) for a bad argument.
@@ -575,6 +920,10 @@ bool parse(int argc, char** argv, Settings& s) {
       s.blocks = 6;
       s.seconds = 0.05;
       s.workers = {1};
+      s.waits = 50;
+      s.synth_blocks = 4;
+      s.paced_blocks = 2;
+      s.rt_workers = {1};
       continue;
     }
     if (value == nullptr) return false;
@@ -593,16 +942,18 @@ bool parse(int argc, char** argv, Settings& s) {
       s.seconds = std::strtod(value, &end);
       if (end == value || *end != '\0' || !(s.seconds > 0.0 && s.seconds <= 600.0)) return false;
     } else if (std::strcmp(arg, "--workers") == 0) {
-      s.workers.clear();
-      std::string list(value);
-      std::size_t from = 0;
-      while (from <= list.size()) {
-        const std::size_t comma = std::min(list.find(',', from), list.size());
-        const int w = positive(list.substr(from, comma - from).c_str());
-        if (w == 0 || w >= kMaxP) return false;
-        s.workers.push_back(w);
-        from = comma + 1;
-      }
+      if (!worker_list(value, s.workers)) return false;
+    } else if (std::strcmp(arg, "--rt-workers") == 0) {
+      if (!worker_list(value, s.rt_workers)) return false;
+    } else if (std::strcmp(arg, "--waits") == 0) {
+      s.waits = positive(value);
+      if (s.waits == 0) return false;
+    } else if (std::strcmp(arg, "--synth-blocks") == 0) {
+      s.synth_blocks = positive(value);
+      if (s.synth_blocks == 0) return false;
+    } else if (std::strcmp(arg, "--paced-blocks") == 0) {
+      s.paced_blocks = positive(value);
+      if (s.paced_blocks == 0) return false;
     } else if (std::strcmp(arg, "--csv") == 0) {
       s.csv = value;
     } else {
@@ -621,11 +972,16 @@ int main(int argc, char** argv) {
     return 1;
   }
   const pm::pools::Topology t = pm::pools::read_topology();
-  std::printf("pm_pool_bench: the block pool's report-only numbers (the P6 plan, P6.1)%s\n",
+  std::printf("pm_pool_bench: the block pools' report-only numbers (the P6 plan, P6.1 and P6.2)%s\n",
               s.smoke ? ", smoke run" : "");
   std::printf("machine: %d usable CPUs, %d tier(s), %d performance cores in clusters of %d (%s)\n",
               t.usable_cpus, t.levels, t.performance_cores, t.cluster_cores,
               t.from_sysctl ? "from sysctl" : "fallbacks");
+  const pm::pools::CounterInfo counter = pm::pools::counter_info();
+  const char* source = counter.source == pm::pools::CounterSource::virtual_counter ? "CNTVCT_EL0"
+                       : counter.source == pm::pools::CounterSource::tsc           ? "the TSC"
+                                                                                   : "none (spins)";
+  std::printf("the timed spin's counter: %s, %.3f MHz\n", source, 1e-6 * counter.hz);
   std::printf(
       "rounds %d (interleaved: each runs every configuration once, in this order), %d start-stop "
       "cycles, %d wake blocks (rejoin %d), %.2f s back to back, per configuration and round\n",
@@ -645,6 +1001,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "pm_pool_bench: OfflinePool refused to start %d workers\n", w);
         return 2;
       }
+    }
+    if (!realtime_measurements(s, t.usable_cpus, round, report)) {
+      std::fprintf(stderr, "pm_pool_bench: the real-time pool refused to start\n");
+      return 2;
     }
     std::printf("round %d of %d done (load at its start %.2f)\n", round + 1, s.rounds, load[0]);
     std::fflush(stdout);

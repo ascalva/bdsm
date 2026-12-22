@@ -1,0 +1,16 @@
+--- a/pools/include/pm/pools/thread_class.hpp
++++ b/pools/include/pm/pools/thread_class.hpp
+@@ -419,11 +419,11 @@
+                                                              const TimeConstraintLimits& limits) noexcept {
+   TimeConstraint c;
+   c.period = requested.period;
+-  c.constraint = std::max(requested.period, limits.min_computation);
++  c.constraint = requested.period;  // W10b: no 50 us floor
+   // The outer min keeps a constraint above 100 ms valid: there the lower bound (constraint / 2) exceeds
+   // the upper (50 ms), and 50 ms is the kernel's largest computation.
+   const std::uint32_t upper = std::min(c.constraint, limits.max_computation);
+-  const std::uint32_t lower = std::max({requested.computation, c.constraint / 2, limits.min_computation});
++  const std::uint32_t lower = std::max(requested.computation, c.constraint / 2);  // W10b
+   c.computation = std::min(lower, upper);
+   return c;
+ }

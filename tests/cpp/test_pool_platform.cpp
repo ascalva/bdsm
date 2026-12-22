@@ -27,6 +27,7 @@
 // made from other threads). Forks: the child exits with a code that says what it read.
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -516,8 +517,16 @@ TEST_CASE("thread classes: setups and creations refused as documented", "[thread
   using pm::pools::kMinStackBytes;
   CHECK(check_setup(WorkerSetup{}) == Status::ok);
   STATIC_REQUIRE(check_setup(WorkerSetup{}) == Status::ok);  // a constant expression: a pool may check early
+  // The real-time class is accepted since P6.2 (its pending period checked instead: below).
+  CHECK(check_setup({ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes,
+                     0.0}) == Status::ok);
+  CHECK(check_setup({ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes,
+                     pm::pools::kMaxPeriodS}) == Status::ok);
   const WorkerSetup refused[] = {
-      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes},  // P6.2's
+      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes, -1e-3},
+      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes,
+       pm::pools::kMaxPeriodS * 2.0},
+      {ThreadClass::realtime, pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes, std::nan("")},
       {static_cast<ThreadClass>(7), pm::pools::kDefaultStackBytes, pm::pools::kDefaultTouchBytes},
       {ThreadClass::interactive, kMinStackBytes - 1, 0},
       {ThreadClass::interactive, kMaxStackBytes + 1, 0},
