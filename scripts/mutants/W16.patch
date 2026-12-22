@@ -1,6 +1,6 @@
 --- a/pools/workgroups/include/pm/pools/work_interval.hpp
 +++ b/pools/workgroups/include/pm/pools/work_interval.hpp
-@@ -353,7 +353,8 @@
+@@ -356,7 +356,8 @@
    /// for any worker that is not the driver and a member.
    bool start(int w, const BlockTiming& timing) noexcept PM_NONBLOCKING {
      if (w != driver() || !member(w)) return false;

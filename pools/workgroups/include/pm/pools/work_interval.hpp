@@ -57,17 +57,20 @@
 //   message thread     release()                  after the pool's stop()
 //
 // These are the calls ADR-0003 5.8 allows a worker besides its park. They are system calls, documented as
-// real-time safe; on an M2 Pro with macOS 27 a start takes 3.0 us and a finish 2.0 us at the median, a join
-// and a leave about 0.5 us each (2026-12-21), and create() 70-125 ms the first time in a process, a few
+// real-time safe. At the median on an M2 Pro with macOS 27 (pm_workgroup_bench, 2026-12-22) a start takes
+// about 3 us, a finish 2.5, a join 1-2 and a leave 0.8; in a pool's block the driver's start takes 1.5-2 us
+// and its finish, after its last unit, 6-8. create() takes 70-125 ms the first time in a process, a few
 // microseconds after that.
 //
 // The driver. A start or a finish from a thread that is not a member ends the process (the header promises
 // an error code; libdispatch crashes), so only a worker whose join returned 0 may drive, and choosing one
 // anew in each block, among the workers that happened to arrive, would need a wait or a race. The driver is
-// therefore fixed when the workers have started: the lowest-numbered one whose join succeeded, which is
-// also the one a block admits first. A block it misses (it rested, slept through it, or was not admitted)
-// runs without the interval, and Membership counts it. So does every block until the next prepare if the
-// caller's class later fails to take on that one worker (BlockPool::apply_caller_class then leaves it out).
+// therefore fixed when the workers have started: the lowest-numbered one whose join succeeded. A block
+// admits the lowest-numbered workers, so whenever it admits one it admits the driver, unless a worker before
+// the driver is real time too and only its join failed. A block the driver misses (it rested, slept through
+// it, or was not admitted) runs without the interval, and Membership counts it. So does every block after the
+// caller's class fails to take on that one worker (BlockPool::apply_caller_class then leaves it out), until a
+// later call matches it.
 //
 // An interval must be driven. One that nobody starts is worse than none: on a quiet M2 Pro its members ran
 // on the efficiency cores in 10 runs of 10, workers in no workgroup in 7 of 10, and workers in an interval

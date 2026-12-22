@@ -1343,14 +1343,14 @@ TEST_CASE("membership: a join that fails is counted, and tried again only when t
   CHECK(world.breaches() == no_breach);
 }
 
-// Claim: no worker stays in the private interval when nobody can drive it, since an undriven one is worse
-// than none (work_interval.hpp). If its driver cannot come back from the host's workgroup, the interval is
-// given up: the others leave it at their next wake, no stamps are wanted, the report says so, and neither a
-// later null nor a start of the pool alone takes anyone there, until the next prepare puts every worker back.
-// If no worker could join it at the start there is no driver, and none goes there later, though its join
-// would work by then. Method: on fakes at P = 3, worker 1's joins made to fail as a null calls the workers
-// back; then every join at a start.
-TEST_CASE("membership: an interval that nobody can drive is given up, or never used",
+// Claim: the private interval is not used without a driver, since an undriven one is worse than none
+// (work_interval.hpp). If its driver cannot come back from the host's workgroup, the interval is given up:
+// the others leave it at their next wake, no stamps are wanted, the report says so, and neither a later null
+// nor a start of the pool alone takes anyone there, until the next prepare puts every worker back. If no
+// worker could join it at the start there is no driver, and none goes there later, though its join would work
+// by then. Method: on fakes at P = 3, worker 1's joins made to fail as a null calls the workers back; then
+// every join at a start.
+TEST_CASE("membership: an interval without a driver is given up, or never used",
           "[workgroups][membership][errors][tsan]") {
   const int p = rt_participants(3);
   if (p < 3) SKIP("fewer than 3 participants: a driver that fails and a worker that does not");

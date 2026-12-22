@@ -10,9 +10,10 @@
 //            its start, at a wake that finds the ring moved or the interval given up, and at its stop),
 //            never inside a region or a job, and tries a join that failed again only when the ring has moved
 //            once more; the driver starts and finishes the private interval once each per block it joins,
-//            with the block's stamps, only while it is in that interval itself; no worker stays in that
-//            interval when nobody can drive it; every worker is in none by the time its thread returns;
-//            prepare() and release() refuse while a worker runs.
+//            with the block's stamps, only while it is in that interval itself; that interval is not used
+//            if no worker could join it at the start, and is given up if its driver cannot come back to it;
+//            every worker is in none by the time its thread returns; prepare() and release() refuse while a
+//            worker runs.
 // ENFORCED:  test: test_workgroups.cpp's "membership: ..." cases (the whole sequence interval, ring, null,
 //            ring, stop, with workers asleep through it; joins that fail; the interval given up after 8
 //            failed blocks, or when its driver cannot come back; the teardown orders; a random life with
@@ -56,9 +57,17 @@
 //   block_exit(w, facts)            finish, if that start succeeded
 //   park
 //
-// Undriven, the interval is worse than none (work_interval.hpp). So if nobody can drive it, nobody is in it:
-// if no worker could join it at the start there is no driver, and no worker goes there later; and if the
-// driver cannot come back to it from the host's workgroup, the interval is given up, until the next prepare.
+// Undriven, the interval is worse than none (work_interval.hpp). So it is not used without a driver: if no
+// worker could join it at the start there is none, and no worker goes there later; and if the driver cannot
+// come back to it from the host's workgroup, the interval is given up, until the next prepare.
+//
+// One case is left: the driver is in the interval but the blocks do not admit it, while a worker they do
+// admit works there undriven. It takes a call that fails for one worker alone, which was never seen:
+//   - The caller's class is refused for the driver. BlockPool::apply_caller_class then leaves it out of the
+//     blocks until a later call matches it.
+//   - A worker numbered below the driver, whose join failed at the start, comes into the interval from the
+//     host's workgroup later. A block with too few participants for both admits that one alone.
+// GroupsReport::missed then rises while IntervalCounts::started stands still.
 //
 // The stamps are the front end's, given to the pool before each block (set_block_timing), and only wanted
 // while the workers belong in the interval: wants_stamps() tells the front end. The blocks it does not cover
