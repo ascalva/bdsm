@@ -1,0 +1,2081 @@
+\chapter{Strings}
+\label{chap:strings}
+
+The sound of a piano begins in its strings. A felt hammer is thrown at one, two or three of them, all
+tuned to the same note; they ring for seconds, and at the bridge their ends push on the soundboard,
+which passes their motion on to the air. Taken by itself, a string is one of the easiest bodies to
+compute. The simple vibrations of which its tone is composed, its \emph{partials}, are known in closed
+form, and the bank of modes built in Chapter~\ref{chap:modes} reproduces each of them with the right
+frequency and the right decay. The difficulty is at the end of the string. The bridge on which it rests
+gives way a little, and it is through this small motion that the energy of the string reaches the board.
+A string whose end was held fast would do no work there at all.
+
+This chapter is about that moving end. We begin with the physics of a stiff, damped string between two
+rigid supports and then let one of the supports move. The modes of the string turn out to be unable to
+describe such a motion, and the remedy, known in structural dynamics as Craig-Bampton reduction, is to
+give the string one more coordinate, carried by one more shape. From the extended model we derive a
+relation between the motion of a string's end and the force that it exerts on the bridge during one time
+step. The relation follows from the discrete equations without any further approximation, and it allows
+us to eliminate all the strings of an instrument from the equations of the step before these are solved.
+The second half of the chapter carries the method to the scale of the whole piano, whose 234 strings,
+each vibrating in two planes, have some 18\,300 modes between them. It describes how so many modes are
+stored and advanced together, when a body that has fallen silent may stop computing, and why the hammer
+contacts of many keys, those of the top octaves above all, have to be computed at a multiple of the
+sample rate.
+
+At the time of writing, what we describe here is built except where the text says otherwise. The main
+exceptions are the sleep of whole strings, for which there is a complete design but no code, and a few
+extensions of the sub-stepping. Table~\ref{tab:str-status}, at the end of the chapter, gives the status
+of each mechanism.
+
+We keep the notation of Chapter~\ref{chap:modes}, in which $T = 1/\fs$ is the length of a step, a
+superscript $^+$ marks a value at its end, and a bar denotes the mean of the values at its two ends,
+$\bar x = (x + x^+)/2$. Since $T$ is taken, we write $T_s$ for the tension of a string.
+
+% ===================================================================================================
+\section{The stiff, damped string}
+\label{sec:str-stiff}
+
+\subsection{Tension and bending}
+
+A piano string is a steel wire under high tension, wound with copper in the bass. When a short piece of
+it is displaced, two forces pull it back. One is the tension, as in any string. The other is the
+stiffness of the wire, which resists being bent and which an ideal string lacks. The standard model of
+the transverse displacement $y(x, t)$ of such a string, for $0 \le x \le L$, is the stiff-string
+equation \cite{fletcher1998,chaigne1994,bilbao2009}
+\begin{equation}
+\mu\,\frac{\partial^2 y}{\partial t^2} = T_s\,\frac{\partial^2 y}{\partial x^2}
+  - EI\,\frac{\partial^4 y}{\partial x^4},
+\qquad I = \frac{\pi d^4}{64},
+\label{eq:str-pde}
+\end{equation}
+where $\mu$ is the mass per unit length [kg/m], $E$ is Young's modulus [Pa] and $d$ the diameter [m] of
+the steel core, and $I$ is the second moment of area of its cross-section [m$^4$]. The first term on the
+right is the pull of the tension, which is proportional to the curvature of the string. The second comes
+from the bending stiffness and is proportional to the second derivative of the curvature. It is
+strongest for short waves, so we may expect it to raise the high partials more than the low ones.
+
+The solution confirms this. We take both ends as hinged, that is, held in place but free to turn, so
+that $y = \partial^2y/\partial x^2 = 0$ there. The shapes $\sin(n\pi x/L)$ satisfy these conditions. If
+we substitute $y = \sin(n\pi x/L)\,e^{\ii\omega t}$ into \eqref{eq:str-pde}, we find $\mu\omega^2 =
+T_s(n\pi/L)^2 + EI(n\pi/L)^4$, and hence the frequencies
+\begin{equation}
+f_n = n f_0\sqrt{1 + Bn^2},\qquad
+f_0 = \frac{1}{2L}\sqrt{\frac{T_s}{\mu}},\qquad
+B = \frac{\pi^2EI}{T_sL^2} = \frac{\pi^3Ed^4}{64\,T_sL^2},
+\label{eq:str-partials}
+\end{equation}
+where $f_0$ is the fundamental that the string would have without its stiffness, and the dimensionless
+number $B$ is the \emph{inharmonicity coefficient}. If $B$ were zero, the partials would form the
+harmonic series $nf_0$. As it is, the $n$th partial is raised by the factor $\sqrt{1 + Bn^2}$, and the
+series is stretched more and more toward the top. The fourth power of the diameter in $B$ explains why
+bass strings are wound. A plain wire heavy enough for a low note would be very stiff, whereas a winding
+adds mass and hardly any stiffness. The model follows the same reasoning. The diameter in $B$ is that of
+the core alone, while the mass per unit length is that of core and winding together,
+$\mu = \rho\pi d^2/4 + \mu_w$, where $\rho$ is the density of the core and $\mu_w$ the mass of the
+winding per unit length.
+
+The engine never steps \eqref{eq:str-pde} itself. It works with the modes that follow from it, and these
+are given completely by the closed forms of this section.
+
+\subsection{Losses}
+
+Each partial also decays at a rate of its own. The engine describes the losses of a string by a law with
+two constants for every note,
+\begin{equation}
+\sigma_n = b_1 + b_2\,\omega_n^2,\qquad \omega_n = 2\pi f_n,\qquad
+T_{60,n} = \frac{3\ln 10}{\sigma_n},
+\label{eq:str-loss}
+\end{equation}
+in which $b_1$ [1/s] stands for a loss that all the partials share and $b_2$ [s] for one that grows with
+the square of the frequency, so that the high partials die away first. The time $T_{60}$ is that in
+which a partial falls by 60~dB, a factor of $10^3$ in amplitude, and its expression follows from
+$e^{-\sigma T_{60}} = 10^{-3}$. The two constants are meant to be fitted to measured strings. Those of
+the present key table are placeholders until the instrument is calibrated. In it $b_1$ rises from
+$0.30$~s$^{-1}$ at A0 to $1.50$~s$^{-1}$ at C8, and $b_2$ is $10^{-9}$~s for every key. With these
+values the second term overtakes the first at about 2.8~kHz on the lowest string and at about 6.2~kHz on
+the highest.
+
+\subsection{The choice of modes}
+
+The string has infinitely many partials, and we must decide how many of them to compute. The engine keeps
+every partial with $f_n < \min(16~\text{kHz}, 0.45\fs)$, but at most 96 for each direction in which the
+string vibrates. The first limit is the top of the band that the engine undertakes to reproduce. Below
+the second a pole-matched mode meets the acceptance test T1, which asks for its frequency within
+0.1~cent and for its $T_{60}$ within 1\% (Section~\ref{sec:mod-separated}). The cap of 96 takes effect
+only in the bass, on the 22 keys from A0 to F\#2. The same strings show how strong the stretching
+becomes. In a harmonic series on 27.5~Hz the 96th partial of A0 would lie at 2640~Hz. Its stiffness
+raises it to 3458~Hz, and the 48th partial from 1320 to 1433~Hz.
+
+Over the whole keyboard, with its 234 strings that vibrate in two planes each
+(Section~\ref{sec:str-unison}), these rules keep 18\,300 modes. A string whose fundamental is not below
+the limit keeps none and cannot be built at that sample rate. The fundamental of C8, at about 4.19~kHz,
+needs a sample rate above 9.30~kHz.
+
+\subsection{Tuning a string}
+
+A tuner changes the pitch of a string by changing its tension, and we have to do the same in the model.
+Given the length, the core and the winding, we look for the tension that puts the first partial at a
+prescribed frequency. The stiffness complicates this less than one might fear. Let us write
+$K_B = BT_s = \pi^3Ed^4/(64L^2)$ [N] for the contribution of bending, which does not depend on the
+tension. The first partial then satisfies
+\begin{equation}
+f_1^2 = f_0^2\,(1 + B) = \frac{T_s + K_B}{\mu\,(2L)^2},
+\end{equation}
+which is linear in $T_s$, so that $T_s = \mu(2Lf_1)^2 - K_B$. If the tension is given and the winding is
+to be found, the same equation yields the mass per unit length, $\mu = (T_s + K_B)/(2Lf_1)^2$. To detune
+a string by $c$~cents we keep $K_B$ and multiply $T_s + K_B$ by the square of the frequency ratio,
+$T_s' + K_B = (T_s + K_B)\,2^{c/600}$. A string that is tightened thus becomes less inharmonic, since
+$B = K_B/T_s$ falls as $1/T_s$.
+
+The default key table tunes every string as if both its ends were rigid, and places its first partial on
+the equal-tempered scale with A4 at 440~Hz. The plain strings, from G2 up, take the tension that their
+geometry requires. For the wound strings the tension is chosen first. It falls along a straight line
+from 1800~N at A0 to 1036~N at F\#2, the last of them, and each string receives the winding that tunes
+it. On a soundboard the pitch we hear is a little different, because the bridge yields under the string
+and shifts every partial. On the lumped board of the project's first key
+(Section~\ref{sec:mod-inversion}), at 48~kHz and with one string struck at the MIDI velocity 64, A0
+sounds 6.6~cents flat at the pickup on the string and 7.4~cents flat at the output of the board, and C4
+is flat by 0.15 and 0.5~cents. To tune a key as it sounds on its board is left to a later stage of the
+project, and so is the modulation of the tension by the string's own motion \planned.
+
+\subsection{From partials to a bank}
+
+Once its partials and its losses are known, the string becomes a modal bank like any other. Mode $k$ is
+the partial $n = k + 1$, designed by pole matching (Section~\ref{sec:mod-poles}) at the frequency $f_n$
+and the decay rate $\sigma_n$, with the modal mass $m_n = \mu L/2$. We take $f_n$ here for the frequency
+of the damped mode, although \eqref{eq:str-partials} was derived without losses. The difference,
+$\sigma_n^2/(2\omega_n)$, is largest for the first partial of A0, where it amounts to
+$2.6\cdot10^{-4}$~rad/s in 173~rad/s, or $2.6\cdot10^{-3}$~cent, and it can be neglected
+(Section~\ref{sec:mod-exactness}). Each interior port $i$, at the fraction $x_i$ of the length, receives
+the weights $\sin(n\pi x_i)$, the values of the mode shapes at that point.
+
+\subsection{Ports that cover a span}
+
+A felt does not touch the string at a point. It presses on a short length of it, and the weights of its
+port are the mode shapes averaged over that length. For a span centered at $x$ with the half-width $h$,
+both measured as fractions of $L$,
+\begin{equation}
+w_n = \frac{1}{2h}\int_{x-h}^{x+h}\sin(n\pi u)\,du = \sin(n\pi x)\,\frac{\sin(n\pi h)}{n\pi h},
+\end{equation}
+which is the shape at the center multiplied by a factor that falls as $n$ grows. A wide felt therefore
+excites the upper partials less than a narrow one. On C7 a hammer 1~cm wide weakens the sixth mode by
+1.9~dB. The hammer widths in the key table, from 20~mm at A0 to 9~mm at C8, are placeholders for the
+time being. The felt of a damper is described in the same way.
+
+The port of a damper needs a further correction. A damper takes energy from the string through its port
+(Section~\ref{sec:str-hybrid}), and we saw in Section~\ref{sec:mod-three-anchors} that the trapezoidal
+rule weakens a loss that arrives in this way. If $\Omega_n$ is the \emph{mapped} frequency of a mode,
+the one that its discretized equation contains, the loss is in effect divided by $1 + (T\Omega_n/2)^2$.
+We therefore give the port the weights of the resonance anchor, which are the averages over the span
+multiplied by $\sqrt{1 + (T\Omega_n/2)^2}$, and this restores to every partial its physical loss to the
+damper. With the placeholder dampers of the key table the $T_{60}$ of a damped string was then within
+0.21\% of the exact solution for partials 1 to 12, and within 1.13\% for all of them, on each of the 19
+keys that were compared. With the plain averages the error reached 187\% at C6.
+
+\begin{inthecode}
+The functions of this section are declared in \file{core/include/pm/resonators/string_modes.hpp} and
+defined in \file{core/src/string_modes.cpp}. A \code{StringPhysics} record holds the length of a string,
+the diameter, density and Young's modulus of its core, its tension, the mass of the winding, $b_1$ and
+$b_2$, and the limits of 16~kHz and 96 modes. The closed forms are \code{string_mu}, \code{string_f0},
+\code{string_inharmonicity}, \code{string_bending_term_n} for $K_B$, \code{string_mode_freq},
+\code{string_mode_decay} and \code{string_mode_count}. Strings are tuned with
+\code{string_tension_for_f0}, \code{string_tension_for_f1}, \code{string_mu_for_f1} and
+\code{string_detuned}. Every multiply-add in these functions is an explicit \code{pm::fmadd}, so that
+they round alike wherever they run.
+
+\code{configure_string_modes} writes a string into a \code{ModalBank}. It designs every mode before it
+writes any, so that a failure (a mode at or above Nyquist, a negative decay, a position that is not
+finite) leaves the bank untouched. \code{configure_cb_string} does the same for a string with a moving
+end (Section~\ref{sec:str-beta}). A port over a span is made by \code{set_span_port} from
+\code{span_averaged_weight}, and \code{warp_compensate_port} applies the correction for a damper. The
+key table is \code{default_piano_key} in \file{core/src/piano_tables.cpp}.
+\end{inthecode}
+
+\begin{howchecked}
+Acceptance test T6 asks for partials within 0.5~cent of \eqref{eq:str-partials}. In
+\file{tests/python/test_m2_string.py}, \code{test_t6_uncoupled_string_partials} strikes one string on a
+rigid bridge and compares its partials up to the twentieth, measured at the pickup, with values of
+$\mu$, $f_0$ and $B$ that the test computes from the physical inputs. The largest deviations are
+$4.4\cdot10^{-5}$, $3.9\cdot10^{-5}$ and $6.0\cdot10^{-5}$~cent at A0, C4 and C7. Partials 8 and 16 have
+a node at the strike point, $L/8$, so their design frequencies are checked directly.
+
+The tuning is covered by \file{tests/cpp/test_string_key.cpp}. There ``stiff-string tuning helpers put
+the first partial exactly where asked'' finds $f_1$ on target to $10^{-13}$ relative and a detuning to
+$10^{-9}$~cent, a detuning of zero being the identity bit for bit. The limits on the modes are the
+subject of ``string\_mode\_count keeps no mode when the fundamental does not fit'' and of ``all 88 keys
+build at 22.05, 44.1, 48 and 96 kHz with every mode below the limit''. The table itself is checked by
+``every default key's isolated first partial is equal-tempered, A4 = 440 Hz'' and ``the board flattens
+the rendered first partial: A0 and C4 regression bands''. In \file{tests/cpp/test_dampers.cpp}, ``the
+table keys' damped decay against the exact complex eigenvalues'' checks the correction of the damper's
+port, with gates of 0.25\% and 1.5\%.
+\end{howchecked}
+
+% ===================================================================================================
+\section{A string with a moving end}
+\label{sec:str-cb}
+
+\subsection{The difficulty at the bridge}
+
+So far we have held both ends of the string fast. We now let the end at $x = L$ rest on a bridge that
+can move. The string should push on the bridge, and it should feel the motion of the bridge in return.
+In a modal description both happen through a port (Chapter~\ref{chap:modes}). A force at the point $x_p$
+drives mode $n$ in proportion to $\phi_n(x_p)$, the value of its shape there, and the velocity of the
+point is $\sum_n\phi_n(x_p)v_n$. At the bridge this description fails. The shapes
+$\phi_n = \sin(n\pi x/L)$ are all zero at $x = L$, so a port there would have no weights, and however
+many modes we kept, the bridge could neither push the string nor feel it.
+
+We might look for other modes, such as those of a string whose end is free to slide. Their shapes do
+move at $x = L$. But a bridge is far heavier than a string and gives way very little, so the true motion
+of the string is close to that of one with a fixed end, and a sum of free-end shapes would approach it
+slowly. It is better to keep the fixed-end modes, which converge fast and whose frequencies we know in
+closed form, and to add the one motion that they lack. This is the method of \emph{Craig-Bampton
+reduction}, which was developed for the analysis of large structures assembled from parts
+\cite{craig1968,craigkurdila2006}. A body is described by its modes with the boundary held fixed, its
+\emph{fixed-interface modes}, together with one further shape for each degree of freedom of the
+boundary. This shape is the \emph{static constraint mode}. It is the one that the body assumes when that
+degree of freedom is displaced by one unit and nothing else acts on it. For a string the fixed-interface
+modes are the modes with fixed ends that we have used so far, and we continue to call them its fixed-end
+modes. The same construction is meant to serve later for the rim of a drumhead and for the input of a
+wind instrument's bore \planned.
+
+\subsection{The reduced model}
+
+Let the string run from a rigid support at $x = 0$, the agraffe that guides it near the tuning pin, to
+the bridge at $x = L$. We write its displacement as
+\begin{equation}
+y(x, t) = \sum_{n=1}^{N} q_n(t)\,\phi_n(x) + u_b(t)\,\psi(x),\qquad
+\phi_n = \sin\frac{n\pi x}{L},\qquad \psi = \frac{x}{L},
+\label{eq:str-cb-split}
+\end{equation}
+where $q_n$ [m] are the coordinates of the fixed-end modes and $u_b$ [m] is the displacement of the
+bridge end, with the velocities $v_n = \dot q_n$ and $v_b = \dot u_b$. The constraint mode $\psi$ is a
+straight line from the fixed end to the moving one. For a stiff string with hinged ends this is the
+exact static shape, because a straight line has no curvature. It satisfies the static equation
+$EI\,y'''' - T_sy'' = 0$ with a unit displacement at the bridge and with $y'' = 0$ at both ends.
+Figure~\ref{fig:str-cb} shows one mode, the constraint mode and their sum.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=11cm,y=1.7cm]
+  % the string's rest line and its two ends
+  \draw[black!40] (0,0) -- (1,0);
+  \fill[black!70] (-0.02,-0.5) rectangle (0,0.5);
+  \node[below] at (0,-0.5) {agraffe, $x = 0$};
+  \fill[black!15,draw=black!60] (0.985,0.6) rectangle (1.035,0.9);
+  \node[right] at (1.04,0.75) {bridge end, $u_b$};
+  \node[below] at (1,-0.5) {$x = L$};
+  % one fixed-interface mode
+  \draw[blue!70!black,dashed,thick] plot[smooth,domain=0:1,samples=60] (\x,{0.45*sin(360*\x)});
+  \node[blue!70!black,below] at (0.75,-0.47) {$q_2\,\phi_2(x)$};
+  % the constraint mode
+  \draw[red!70!black,dashed,thick] (0,0) -- (1,0.75);
+  \node[red!70!black,above] (cm) at (0.55,1.0) {$u_b\,\psi(x) = u_b\,x/L$};
+  \draw[red!70!black,-{Stealth}] (cm.south) -- (0.55,0.44);
+  % their sum
+  \draw[black,thick] plot[smooth,domain=0:1,samples=60] (\x,{0.45*sin(360*\x)+0.75*\x});
+  \node[above] (sum) at (0.2,1.0) {$y(x) = q_2\phi_2 + u_b\psi$};
+  \draw[-{Stealth}] (sum.south) -- (0.22,0.62);
+\end{tikzpicture}
+\caption{The Craig-Bampton split of a string into a fixed-end mode (blue), the static constraint mode
+that carries the displacement $u_b$ of the bridge end (red), and their sum (black). Every fixed-end
+mode is zero at the bridge, and only $\psi$ reaches it.}
+\label{fig:str-cb}
+\end{figure}
+
+To obtain equations of motion we insert \eqref{eq:str-cb-split} into the kinetic energy
+$\tfrac12\int_0^L\mu\,\dot y^2\,dx$ and the potential energy $\tfrac12\int_0^L(T_sy'^2 + EIy''^2)\,dx$.
+The integrals over the products of the shapes form the mass matrix and the stiffness matrix of the
+reduced model,
+\begin{equation}
+M = \begin{bmatrix}\diag(m_n) & M_{qb}\\ M_{qb}^{\mathsf T} & M_{bb}\end{bmatrix},\qquad
+K = \begin{bmatrix}\diag(k_n) & 0\\ 0 & K_{bb}\end{bmatrix},
+\end{equation}
+whose entries are
+\begin{equation}
+\begin{gathered}
+m_n = \int_0^L\mu\phi_n^2\,dx = \frac{\mu L}{2},\qquad
+M_{qb,n} = \int_0^L\mu\,\phi_n\psi\,dx = \mu L\,\frac{(-1)^{n+1}}{n\pi},\\
+M_{bb} = \int_0^L\mu\psi^2\,dx = \frac{\mu L}{3},\qquad
+K_{bb} = \int_0^LT_s\psi'^2\,dx = \frac{T_s}{L}.
+\end{gathered}
+\label{eq:str-cb-constants}
+\end{equation}
+The stiffness matrix has no coupling block. The tension would contribute
+$\int_0^LT_s\phi_n'\psi'\,dx = (T_s/L)\,[\phi_n]_0^L$, which vanishes because the modes are zero at both
+ends, and the bending stiffness would contribute $\int_0^LEI\phi_n''\psi''\,dx$, which vanishes because
+$\psi'' = 0$. For the second reason bending adds nothing to $K_{bb}$ either. The modes therefore keep
+the frequencies that they have with both ends fixed, $k_n = m_n\omega_n^2$, and only their inertia
+couples them to the moving end, through the masses $M_{qb,n}$. This \emph{Craig-Bampton property} is
+what makes the method so convenient. We can design the partials as if the bridge were rigid, and then
+account for its motion without touching them. The constant $K_{bb} = T_s/L$ is the static spring that
+the stretched string adds to the bridge. (In the discrete string $k_n$ will be the mapped stiffness
+$m_n\Omega_n^2$, for the reasons given in Section~\ref{sec:mod-energy}.)
+
+At an interior port $i$, the place $x_i$ where a hammer, a damper or a pickup touches the string, the
+velocity is that of the modes plus that of the constraint mode,
+\begin{equation}
+f_i = \sum_n w_{in}v_n + \psi_iv_b,\qquad w_{in} = \phi_n(x_i),\qquad \psi_i = x_i/L,
+\label{eq:str-interior-flow}
+\end{equation}
+where both shapes are averaged if the port covers a span. The mean of a straight line is its value at
+the center, so $\psi_i = x_i/L$ holds in that case too.
+
+\subsection{The mass left at the end}
+
+It is instructive to ask how much of the mass $M_{bb}$ of the constraint mode is taken up by the modes.
+Mode $n$ accounts for $M_{qb,n}^2/m_n$ of it, and over all the modes this adds up to
+\begin{equation}
+\sum_{n=1}^{\infty}\frac{M_{qb,n}^2}{m_n} = \frac{2\mu L}{\pi^2}\sum_{n=1}^{\infty}\frac{1}{n^2}
+  = \frac{2\mu L}{\pi^2}\cdot\frac{\pi^2}{6} = \frac{\mu L}{3} = M_{bb}.
+\end{equation}
+The infinite set of modes takes up the whole mass of the constraint mode, as it must, since a real
+string has no lump of mass at its end. When only $N$ modes are kept, a remainder is left there,
+\begin{equation}
+S = M_{bb} - \sum_{n=1}^{N}\frac{M_{qb,n}^2}{m_n}
+  = \frac{2\mu L}{\pi^2}\sum_{n > N}\frac{1}{n^2} \approx \frac{2\mu L}{\pi^2N},
+\label{eq:str-schur}
+\end{equation}
+which is the \emph{Schur complement} of the mass matrix with respect to the modes. It stands for the
+mass of all the modes that have been left out, and it falls only as $1/N$. Compared with $M_{bb}$ it is
+about $6/(\pi^2N) = 0.61/N$, which is $0.0063$ for a bass string with 96 modes and much more for a
+treble string with only a few. The quantity $S$ will return several times in this chapter, because the
+mass matrix is positive definite if and only if $S$ and every $m_n$ are positive, and this, together
+with $K_{bb} \ge 0$, is what makes the string passive (Section~\ref{sec:str-hybrid}).
+
+\begin{example}[A string ending on a free mass]
+One case can be followed by hand. Fix an ideal string ($B = 0$, no loss) at $x = 0$ and let it end on a
+mass $M_e$ that is free to move transversely. With $y = \sin(kx)\,e^{\ii\omega t}$ the equation of the
+mass, $M_e\ddot y(L) = -T_sy'(L)$, becomes $M_e\omega^2\sin kL = T_sk\cos kL$. Since $\omega = ck$ with
+$c^2 = T_s/\mu$, the frequencies are given by
+\begin{equation*}
+\tan z = \frac{\beta}{z},\qquad z = kL,\qquad \beta = \frac{\mu L}{M_e},\qquad f = \frac{z}{\pi}f_0 .
+\end{equation*}
+For a heavy mass $\beta$ is small, and the roots lie just above $z = n\pi$, the partials of a string
+with fixed ends. There is also one low root, near $\sqrt\beta$, at which the mass swings on the string
+as on a spring.
+
+One of the engine's tests builds this case from a Craig-Bampton string of $f_0 = 100$~Hz and
+$L = 0.8$~m, attached to a rigid body of mass $\mu L/0.5$, so that $\beta = 0.5$. The second root is
+then $z = 1.048\,\pi$, and the first partial above the swinging motion moves from 100 to 104.8~Hz. The
+first seven peaks of the computed motion lie within 1~cent of the roots, and every peak but the first
+misses its root by less than a tenth of the distance between this root and the frequency that a fixed
+end would give. The energy audit holds within $10^{-10}$ at every step. The pitch is set by the
+moving end, as it should be.
+\end{example}
+
+\begin{keyidea}
+The bridge end of a string is one additional coordinate, carried by a straight-line shape that is added
+to the modes of the string with fixed ends. The modes keep the frequencies they would have on a rigid
+bridge and feel the motion of the end only through their inertia. The mass that the kept modes do not
+account for remains at the end, and it must be positive if the string is to be passive.
+\end{keyidea}
+
+% ===================================================================================================
+\section{The discrete string and its beta port}
+\label{sec:str-beta}
+
+We discretize the reduced model in the same way as a single mode, by the trapezoidal rule with efforts
+that are means over the step (Chapter~\ref{chap:modes}). The one new ingredient is the acceleration of
+the end, which enters through its mean over the step, $(v_b^+ - v_b)/T$. Mode $n$ and the end then obey
+\begin{align}
+m_n\frac{v_n^+ - v_n}{T} + M_{qb,n}\frac{v_b^+ - v_b}{T} + d_n\bar v_n + k_n\bar q_n
+  &= \sum_i w_{in}e_i, \label{eq:str-mode}\\
+M_{bb}\frac{v_b^+ - v_b}{T} + \sum_n M_{qb,n}\frac{v_n^+ - v_n}{T} + K_{bb}\bar u_b
+  &= \sum_i\psi_ie_i + \bar R, \label{eq:str-end}
+\end{align}
+where $e_i$ [N] is the effort at interior port $i$ and $d_n = 2\Sigma_nm_n$ [kg/s] is the damping
+coefficient of the mode, $\Sigma_n$ being its mapped decay rate. The force $\bar R$ [N] is the one that
+the bridge exerts on the end of the string, averaged over the step. The string pushes back on the bridge
+with $-\bar R$.
+
+Let us compare \eqref{eq:str-mode} with the equation of an ordinary bank. It differs only in the term
+with $v_b$, and if we move this term to the right-hand side, it takes its place among the efforts. We
+therefore give the bank one more port, called $\beta$, with the weights $w_{\beta n} = M_{qb,n}$ [kg]
+and the effort
+\begin{equation}
+e_\beta = -\frac{v_b^+ - v_b}{T} = -\frac{\delta}{T}\quad[\text{m/s}^2],
+\end{equation}
+which is minus the mean acceleration of the end. We write $\delta = v_b^+ - v_b$ here and in what
+follows for the change of the end's velocity over the step. The flow of the new port,
+$\sum_nM_{qb,n}v_n$, is a momentum [kg\,m/s]. The modes feel the motion of the bridge as an inertial
+force, much as the load of a vehicle is pressed back when the vehicle accelerates. The advantage of this
+view is that a string with a moving end remains an ordinary modal bank. Its ports are the interior ports
+and $\beta$, and it is completed by the boundary constants $M_{bb}$, $K_{bb}$ and $\psi_i$ and by the
+two boundary states $u_b$ and $v_b$. Everything that Chapter~\ref{chap:modes} says about the update of a
+mode applies to it, and the kernels that carry out this update need no special case.
+
+We still have to verify that the discrete string keeps an exact energy balance. Its stored energy is
+$H_s = \tfrac12\hat v^{\mathsf T}M\hat v + \tfrac12\hat q^{\mathsf T}K\hat q$, with $\hat v = [v; v_b]$
+and $\hat q = [q; u_b]$. We multiply the equation of each mode by $T\bar v_n$ and that of the end by
+$T\bar v_b$, and add the results. The inertial and the elastic terms of the modes and of the end each
+yield the change of an energy, as in Chapter~\ref{chap:modes}. The two coupling terms do so together,
+because for any two quantities $a$ and $b$ of the step
+\begin{equation}
+(a^+ - a)\frac{b + b^+}{2} + (b^+ - b)\frac{a + a^+}{2} = a^+b^+ - ab,
+\end{equation}
+and with $a = v_b$ and $b = v_n$ this shows that $M_{qb,n}(v_b^+ - v_b)\bar v_n + M_{qb,n}(v_n^+ -
+v_n)\bar v_b$ is the change over the step of the coupling energy $M_{qb,n}v_bv_n$. By
+\eqref{eq:str-interior-flow} the interior efforts combine with the velocities of their ports, and we
+arrive at the balance
+\begin{equation}
+H_s^+ - H_s = T\sum_ie_i\bar f_i + T\,\bar R\,\bar v_b - T\sum_nd_n\bar v_n^2 .
+\label{eq:str-balance}
+\end{equation}
+The energy of the string changes by the work done at its interior ports, by the work that the bridge
+does on its end, and by the dissipation in its modes, and in no other way. The equations contain the
+mapped stiffness $k_n = m_n\Omega_n^2$, so $H_s$ must be computed with the same value, as the energy of
+the bank is. (For a mode with the static anchor of Section~\ref{sec:mod-anchors}, the energy takes the
+adjusted mass $m_n'$ and the physical $k_n$.)
+
+In the code, a string is filled in from its physical data by \code{configure_cb_string}
+(\file{core/include/pm/resonators/string_modes.hpp}). Its last steps write the weights of the $\beta$
+port, with their alternating signs, and the boundary constants as \eqref{eq:str-cb-constants} gives
+them:
+\begin{lstlisting}
+  // 2. Beta's weights M_qb,n = mu L (-1)^(n+1) / (n pi), signs alternating: the sign pattern decides
+  //    how much of an interior force reaches the bridge within a step ("Craig-Bampton coupling G
+  //    matches the analytic constraint-mode series" fails on a pattern of one sign).
+  for (int k = 0; k < bank.modes(); ++k) {
+    const int n = k + 1;
+    const double sign = (n % 2 == 1) ? 1.0 : -1.0;
+    bank.set_weight(str.beta_port(), k, mu * L * sign / (n * std::numbers::pi));
+  }
+  // 3. M_bb = mu L / 3, K_bb = T / L, and psi_i = x_i; then the string's prepare(), which checks them.
+  str.set_boundary(mu * L / 3.0, s.tension_n / L);
+  for (std::size_t i = 0; i < positions.size(); ++i) str.set_psi(static_cast<int>(i), positions[i]);
+  return str.prepare();
+\end{lstlisting}
+The $\beta$ port comes after the interior ports, so its index, \code{beta_port()}, equals their number,
+\code{interior_ports()}. What the comment says about the signs will become clear in the next section.
+The weights written here are the plain masses $M_{qb,n}$; Section~\ref{sec:str-unison} explains why a
+compensated form of them is to take their place.
+
+% ===================================================================================================
+\section{The string seen from the bridge}
+\label{sec:str-hybrid}
+
+Many strings rest on the same bridge, and the bridge rests on a board that has hundreds of modes of its
+own. All of them are coupled within the sample. If we treated every mode of every string as an unknown,
+we would have to solve a system of more than 18\,000 equations for each sample of sound. This is out of
+the question, but it is not necessary either. The bridge feels a string only through the force at its
+end, so that all we need to know is how large this force will be, averaged over the coming step, for
+each way in which the end may move. Since the discrete string is linear, the answer is an affine
+function of the motion, and we now derive it.
+
+\subsection{The hybrid relation}
+
+Recall from Chapter~\ref{chap:modes} that the flow of a port at the end of a step is its free flow, the
+value it would have without any effort, plus the one-step admittance $Y_0$ times the efforts. For the
+$\beta$ port, whose flow is a momentum $P$, this gives
+\begin{equation}
+P^+ = P_{\text{free}} + Y_{\beta\beta}\,e_\beta + \sum_iY_{\beta i}\,e_i,\qquad e_\beta = -\delta/T .
+\end{equation}
+Here $P_{\text{free}}$ is the free flow, $Y_{\beta\beta}$ and $Y_{\beta i}$ are entries of the bank's
+$Y_0$, and the $e_i$ are the efforts that are still to be found. An effort that is known beforehand,
+such as a test impulse $e_{\text{ext},i}$, has already been included in the free flow. The displacement
+of the end follows the trapezoidal rule, $u_b^+ = u_b + \tfrac T2(2v_b + \delta)$, so that its mean is
+$\bar u_b = u_b + \tfrac T2v_b + \tfrac T4\delta$. We insert both results into \eqref{eq:str-end}. The
+sum over the modes in that equation is $(P^+ - P_{\text{now}})/T$, where $P_{\text{now}}$ is the
+momentum at the start of the step, and its right-hand side contains all the interior efforts,
+$e_i + e_{\text{ext},i}$. Collecting the terms in $\delta$ and in $e_i$, we obtain
+\begin{equation}
+\boxed{\;\bar R = Z_s\,\delta + R_0 + \sum_iG_ie_i,\qquad
+f_i^+ = \tilde f_i + \sum_jY_{ij}e_j - G_i\,\delta\;}
+\label{eq:str-hybrid}
+\end{equation}
+with the coefficients
+\begin{equation}
+\begin{gathered}
+Z_s = \frac{M_{bb} - Y_{\beta\beta}/T}{T} + \frac{K_{bb}T}{4},\qquad
+R_0 = \frac{P_{\text{free}} - P_{\text{now}}}{T} + K_{bb}\Big(u_b + \frac T2v_b\Big)
+  - \sum_i\psi_ie_{\text{ext},i},\\
+G_i = \frac{Y_{\beta i}}{T} - \psi_i,\qquad
+\tilde f_i = f_{\text{free},i} + \psi_iv_b .
+\end{gathered}
+\label{eq:str-hybrid-terms}
+\end{equation}
+The second equation of \eqref{eq:str-hybrid} follows in the same way. The bank contributes
+$f_{\text{free},i} + \sum_jY_{ij}e_j + Y_{i\beta}e_\beta$ to the flow at port $i$, and the constraint
+mode adds $\psi_iv_b^+ = \psi_i(v_b + \delta)$.
+
+We call this the \emph{hybrid relation} of the string, since it mixes two kinds of description. At the
+boundary a change of flow goes in and a force comes out, as for an impedance. At the interior ports
+efforts go in and flows come out, as for an admittance. This is the form in which the neighbors of the
+string can use it, because the bridge imposes a motion on the string and a hammer imposes a force.
+
+Each of the coefficients has a physical meaning. The \emph{boundary impedance} $Z_s$ [kg/s] is the
+additional force per unit of $\delta$. Its first term contains the mass $M_{bb} - Y_{\beta\beta}/T$, the
+\emph{residual mass}, which is the part of the end's mass that the modes do not take up within one step.
+Taken as a whole, $Z_s$ is of the order of the string's characteristic impedance $\sqrt{T_s\mu}$. This
+is what we should expect. A step is too short for an echo to return from the other end of the string,
+and until one does, the end resists being moved as a dashpot of that size would. The \emph{free
+reaction} $R_0$ is the force on the end when $\delta = 0$ and there are no efforts to be solved for. The
+sum in it belongs to the efforts that are known beforehand. Such an effort enters $P_{\text{free}}$
+through $Y_{\beta i}e_{\text{ext},i}$, but its full share of $\bar R$ is $G_ie_{\text{ext},i}$, and the
+term $-\psi_ie_{\text{ext},i}$, in which $\psi_i$ acts as a lever arm, supplies the difference. The
+coefficient $G_i$ is the part of a force at port $i$ that reaches the end within the same step. The last
+term, $\tilde f_i$, is the velocity that port $i$ would have at the end of the step if $\delta$ and the
+unknown efforts were zero.
+
+The coefficients $Z_s$, $G_i$ and $Y_{ij}$ change only at control rate, when a damper moves or, in a
+later version of the engine, when the tension of the string is altered. The free terms $R_0$ and
+$\tilde f_i$ are computed anew in every step, after the free pass of the bank. In the code this is the
+work of a short function,
+\code{CBString::hybrid_terms}, which follows \eqref{eq:str-hybrid-terms} line by line:
+\begin{lstlisting}
+  static void hybrid_terms(CBBoundary& bd, int pi, const double* psi, const double* ext,
+                           const double* flow_free, const double* flow_now,
+                           double* ftilde) noexcept PM_NONBLOCKING {
+    // The step starts from the last step's end velocity.
+    bd.v_b_now = bd.v_b;
+    double ext_psi = 0.0;
+    for (int i = 0; i < pi; ++i) {
+      ext_psi = fmadd(psi[i], ext[i], ext_psi);
+      ftilde[i] = fmadd(psi[i], bd.v_b, flow_free[i]);
+    }
+    // K_bb (u_b + (T/2) v_b) + (P_free - P_now) / T, less the external efforts' lever arm.
+    bd.R0 =
+        fmadd(bd.k_bb, fmadd(0.5 * bd.T, bd.v_b, bd.u_b), (flow_free[pi] - flow_now[pi]) / bd.T) - ext_psi;
+  }
+\end{lstlisting}
+The momenta \code{flow_free[pi]} and \code{flow_now[pi]} are those of the $\beta$ port, the last entry
+of each row.
+
+\subsection{Passivity}
+
+Before a string is connected to anything, we must be sure that it can never deliver more energy than it
+has received. The hybrid relation itself is a good place to begin. Its off-diagonal terms are
+antisymmetric, $-G_i$ in the flow and $+G_i$ in the reaction, so the symmetric part of its matrix is
+$\diag(Y, Z_s)$. The block $Y$ is a Gram matrix with positive weights and hence positive semidefinite.
+If $Z_s$ is positive as well, the whole symmetric part is positive semidefinite. A relation with this
+property is called \emph{monotone}, and the equations of a step are then well posed.
+
+It is tempting to take $Z_s > 0$ for the condition of passivity, but it is not sufficient. A string is
+passive when its stored energy $H_s$ cannot be negative. This requires a positive definite mass matrix,
+that is, $S > 0$ and $m_n > 0$ for every mode, together with $K_{bb} \ge 0$. We can see how the two
+conditions are related if we write out the residual mass. The one-step admittance of a mode is
+$y_{0,n} = T/(m_n\Delta_n)$, where $\Delta_n = 1 + T\Sigma_n + (T\Omega_n/2)^2$, the denominator of the
+trapezoidal update, is never less than 1. Hence
+\begin{equation}
+M_{bb} - \frac{Y_{\beta\beta}}{T} = M_{bb} - \sum_n\frac{M_{qb,n}^2}{m_n\Delta_n}
+  = S + \sum_n\frac{M_{qb,n}^2}{m_n}\Big(1 - \frac{1}{\Delta_n}\Big) \;\ge\; S,
+\label{eq:str-slack}
+\end{equation}
+so that $S > 0$ and $K_{bb} \ge 0$ together imply $Z_s \ge S/T > 0$, whereas the converse does not hold.
+The residual mass exceeds $S$ by an amount that we call the \emph{warping slack}, and this can be as
+large as $S$ itself. For a string of 220~Hz and 0.6~m with 72 modes it is $9.9\cdot10^{-6}$~kg, against
+$S = 1.03\cdot10^{-5}$~kg. A string whose $S$ is negative by less than its slack passes a test on $Z_s$,
+and then diverges when it is attached to a light body.
+
+The engine therefore tests the masses themselves before it accepts a string. It computes every constant
+from the masses and weights that the bank has stored, and it requires that every $m_n$ and $M_{bb}$ be
+positive, that $S$ exceed $10^{-6}M_{bb}$, that $K_{bb}$ be finite and not negative, and that the
+residual mass and $Z_s$ be positive. Because the stored values are judged, the test also covers the mode
+anchors of Section~\ref{sec:mod-anchors}. An anchor that lightens a mode or raises its coupling weight
+lowers $S$, and one that went too far would be found out here. The analytic constants of a string always
+pass. Over the whole key table $S/M_{bb}$ is at least $6\cdot10^{-3}$, which is the value that we
+estimated above for a string with 96 modes.
+
+\subsection{The part of a force that arrives within the step}
+
+The coefficient $G_i$ deserves a closer look, because it tells us how soon the bridge feels a hammer.
+For the string $Y_{\beta i} = \sum_nM_{qb,n}w_{in}y_{0,n}$, and \eqref{eq:str-hybrid-terms} gives
+\begin{equation}
+G_i = \sum_{n=1}^{N}\frac{2(-1)^{n+1}\sin(n\pi x_i)}{n\pi\,\Delta_n} - x_i,
+\qquad |G_i| < \frac{2}{\pi N(1 - x_i)}
+\label{eq:str-G}
+\end{equation}
+with $x_i$ as a fraction of $L$. Without the factors $\Delta_n$, the sum would be the beginning of the
+Fourier sine series of the function $x$ on $(0, 1)$, and the whole of the series would cancel the last
+term. What remains is the error of a truncated series, which the factors $\Delta_n$ reduce by weakening
+the last of its terms. It is small, about $10^{-3}$ at the strike point of C4, and this is what the
+physics demands. A force applied at the strike point sets off a wave, which needs many samples to travel
+to the bridge, and within a single step the bridge should feel next to nothing.
+
+An error of sign would be hard to notice here. Suppose that the signs of $M_{qb,n}$ did not alternate,
+or that a $\psi_i$ were wrong. The impedance $Z_s$ and the frequencies of a string on a free mass would
+come out unchanged, since they depend only on $M_{qb,n}^2$, and the energy audits would find nothing,
+because the wrong string is consistent with itself. The error would show only in $G_i$. It would be of
+order one, and the force of a hammer would reach the bridge before its wave could. Two tests have been
+written for this case alone.
+
+\subsection{A damper inside the relation}
+
+A piano damper is a felt that presses on the string. The engine models it as a dashpot on one interior
+port $d$, whose weights are averaged over the span of the felt and corrected for warping
+(Section~\ref{sec:str-stiff}). Its effort is $e_d = -c\,\bar f_d$, where $c \ge 0$ [kg/s] is the damping
+coefficient and $\bar f_d$ the mean velocity of the string under the felt, the constraint mode included.
+Unlike the force of a hammer, this effort is a linear function of the motion. We need not leave it to
+the solver as one more unknown, but can eliminate it within the relation of its own string. Let $f_d$ be
+the flow at $d$ at the start of the step, and let $s = f_d + \tilde f_d$. Taking $f_d^+$ from
+\eqref{eq:str-hybrid} and solving $e_d = -\tfrac c2(f_d + f_d^+)$ for the effort, we find
+\begin{equation}
+e_d = -g\Big(s + \sum_{j\ne d}Y_{dj}e_j - G_d\,\delta\Big),\qquad g = \frac{c/2}{1 + cY_{dd}/2}.
+\end{equation}
+When this is substituted into $\bar R$ and into the flows of the other ports, the relation keeps its
+form, and only its constants are new:
+\begin{equation}
+Z' = Z_s + gG_d^2,\quad G_i' = G_i - gG_dY_{di},\quad Y_{ij}' = Y_{ij} - gY_{id}Y_{dj},\quad
+R_0' = R_0 - gG_d\,s,\quad \tilde f_i' = \tilde f_i - gY_{id}\,s .
+\end{equation}
+The off-diagonal terms are still antisymmetric, and $Z' \ge Z_s$ since $g \ge 0$, so the damped string
+is as well behaved as the undamped one. In each step the dashpot absorbs the energy
+$Tc\bar f_d^2 \ge 0$. The coefficient $c$ does not occur in the stored energy, and a damper can
+therefore be lowered or lifted at any time without parametric work. The table of the dampers and the
+mechanism that drives them are described in Section~\ref{sec:jun-dampers} and in
+Chapter~\ref{chap:piano}.
+
+\begin{inthecode}
+The class \code{CBString}, in \file{core/include/pm/resonators/cb_string.hpp}, wraps a \code{ModalBank}
+that holds the fixed-end modes, with the interior ports first and $\beta$ last. Beside the bank it keeps
+a \code{CBBoundary} record, which contains $T$, $M_{bb}$, $K_{bb}$, the Schur mass $S$, the residual
+mass, $Z$, $R_0$, $u_b$, $v_b$ and the velocity \code{v_b_now} at the start of the step. A string with a
+damper has a \code{CBDashpot} record as well, with the port, $c$, $g$, $G_d$, and the $f_d$ and $s$ of
+the step. The function \code{prepare()} computes $Y_0$, $S$ and the residual mass, then $Z$ and $G$ with
+the dashpot eliminated (\code{eliminate_dashpot}), and then makes the tests of this section. It refuses
+a string that fails them with \code{Status::unstable}. The bound on $S$ is \code{kSchurTolerance}.
+
+The arithmetic of a step is a set of static functions. Beside \code{hybrid_terms} there are
+\code{beta_effort} for $-\delta/T$, \code{reaction_of} for $\bar R$, \code{dashpot_free},
+\code{dashpot_effort} and \code{dashpot_dissipation} for the damper, and \code{advance} for
+$u_b^+ = u_b + \tfrac T2(v_b + v_b^+)$. The string's own step, the kernels of
+Section~\ref{sec:str-layout} and the cluster all call them, and so compute the same bits.
+\code{energy()} returns $H_s$ as the energy of the bank, plus $v_b$ times $\sum_nM_{qb,n}v_n$, plus
+$\tfrac12M_{bb}v_b^2 + \tfrac12K_{bb}u_b^2$.
+\end{inthecode}
+
+\begin{howchecked}
+The example of a string on a free mass in Section~\ref{sec:str-cb} is the test ``string on a free mass
+rings at the roots of tan z = beta / z'' in \file{tests/cpp/test_cluster.cpp}. The same file checks the
+constants. ``Craig-Bampton boundary constants are passive and match the residual mass'' compares
+$M_{bb}$ and $K_{bb}$ with $\mu L/3$ and $T_s/L$ by \code{==}, and $S$ with
+$(2\mu L/\pi^2)\sum_{n>N}n^{-2}$ to $10^{-4}$ (the sum in the test stops at $2\cdot10^6$); the residual
+mass must lie above $S$ and below $4S$, and $Z_s$ between $0.1$ and $10$ times $\sqrt{T_s\mu}$.
+``CBString::prepare refuses an indefinite Craig-Bampton mass matrix'' takes the string of 220~Hz, 0.6~m
+and 72 modes and lowers $M_{bb}$ until $S < 0$ while the residual mass and $Z_s$ stay positive, which a
+test on $Z_s$ alone would let pass. It must be refused, and so must strings with a negative $K_{bb}$ or
+with a negative or zero modal mass.
+
+Two tests guard the signs. ``Craig-Bampton coupling G matches the analytic constraint-mode series''
+holds $G_i$ to \eqref{eq:str-G} within $10^{-12}$ and inside its bound. ``an interior impulse reaches
+the bridge no earlier than the wave travel time'' applies a unit impulse at an interior port. The
+largest bridge force before the wave can have traveled half way to the bridge must stay below 2\% of the
+largest once it has arrived. A string with $M_{qb}$ of one sign and one with $\psi = 0$ miss the series
+by more than $0.1$ and exceed 10\% in the second test.
+
+``CBString::required\_bytes is exact, also for a bridge-only string'' gives a string without interior
+ports all its energy through the bridge, on a lossless host, and finds the audit closed within
+$10^{-12}$. The damper is covered by \file{tests/cpp/test_dampers.cpp}, with ``the dashpot's elimination
+equals a monolithic solve of the step'' (within $10^{-12}$ per step, the balance within $10^{-13}$) and
+``the dashpot is passive: Z' >= Z, g >= 0, and a run books its dissipation'', which also shows that
+$c = 0$ restores $Z_s$ bit for bit.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Strings on a common bridge}
+\label{sec:str-hosts}
+
+\subsection{Attachment}
+
+We can now hang strings on a body. The body is a modal bank of its own, such as the bridge and board of
+Chapter~\ref{chap:board}. As in Chapter~\ref{chap:engine}, we call it the \emph{host bank} of the
+strings, or their \emph{host}, and those of its ports that carry strings, or on which the solver acts
+directly, its \emph{host rows}.
+
+String $s$ hangs on the host port $h(s)$ with a weight $w_s$. Its end moves with $w_s$ times the
+velocity of the port, and the port receives $w_s$ times the push of the string:
+\begin{equation}
+v_{b,s} = w_s\,f_{h(s)}\ \text{at all times},\qquad \delta_s = w_s\,\Delta_{h(s)},\qquad
+\text{and the host port takes the effort } -w_s\bar R_s ,
+\label{eq:str-attach}
+\end{equation}
+where $\Delta_h = f_h^+ - f_h$ is the change of the port's flow over the step. The same weight serves in
+both directions, as reciprocity requires (Section~\ref{sec:mod-reciprocity}), and this will make the
+attachment lossless. On the present bridge every weight is 1. An earlier arrangement, in which some were
+smaller, had a surprising consequence, which we shall meet in Section~\ref{sec:str-unison}.
+
+The first condition in \eqref{eq:str-attach} has to hold at all times. Each string keeps its own copy of
+the velocity of its end, and at the end of a step the cluster sets this copy to $w_s$ times the velocity
+that the host port has in fact reached. It does not add $\delta_s$ to the old value, because rounding
+would then let the two drift apart. Every step thus preserves the condition, but none can establish it.
+That is done when the cluster is prepared, by setting $v_{b,s} = w_sf_{h(s)}$ and
+$u_{b,s} = w_sx_{h(s)}$, where $x_h = \sum_nw_{hn}q_n$ is the displacement of the host port. (A string
+that hangs on nothing is given $u_b = v_b = 0$.) It has to be done again whenever a caller changes the
+state of a host directly. Otherwise the next step snaps the end of the string onto the motion of the
+host, with an energy that appears in no audit. In one example it came to $2.4\cdot10^{-2}$ of the energy
+scale of the step.
+
+\subsection{Elimination of the strings}
+
+Let $Y_H$ be the one-step admittance of the host bank between its rows, and let $e_{J,h}$ stand for any
+effort that a junction applies directly to row $h$. The change of a row's flow over the step is its free
+change plus $Y_H$ times all the efforts on the rows, the push of the strings among them:
+\begin{equation}
+\Delta_h = (f_{\text{free},h} - f_h) + \sum_{h'}Y_{H,hh'}\Big(e_{J,h'} - \sum_{s\in h'}w_s\bar R_s\Big).
+\end{equation}
+The inner sum runs over the strings on row $h'$. By the hybrid relation the reaction of each of them,
+$\bar R_s = Z_sw_s\Delta_{h(s)} + R_{0,s} + \sum_iG_{si}e_{si}$, is linear in the motion of the rows. We
+can therefore bring the terms in $\Delta$ to the left-hand side, and obtain
+\begin{equation}
+(I + Y_HZ_H)\,\Delta = (f_{\text{free}} - f)_H + Y_H\big(e_{J,H} - R_{0,H} - \hat Ge_S\big),
+\label{eq:str-host}
+\end{equation}
+where the strings enter through three sums over the rows,
+\begin{equation}
+Z_H = \diag_h\Big(\sum_{s\in h}w_s^2Z_s\Big),\qquad
+R_{0,H} = \Big(\sum_{s\in h}w_sR_{0,s}\Big)_h,\qquad
+(\hat Ge_S)_h = \sum_{s\in h}w_s\sum_iG_{si}e_{si}.
+\end{equation}
+The modes of the strings have disappeared from the problem. However many strings there are, one linear
+system remains, whose size is the number $H$ of host rows. On the lumped board of the first string key
+$H$ is 1. A bridge of 16 segments that moved in one direction only would have 16 rows, and the present
+two-axis bridge has 32. In the design that gives every string its own pair of ports at the place where
+it lands on the bridge (Chapter~\ref{chap:board}), $H$ is to be 468 \designed.
+
+We write $\mathcal M = (I + Y_HZ_H)^{-1}$ for the inverse that solves this system. It depends on the
+strings only through their impedances $Z_s$ and changes only when one of these does. That happens at
+control rate, and so it will be possible to automate the tension of a string without compiling a new
+plan. The product $\mathcal MY_H$ is a symmetric matrix, because
+$(I + Y_HZ_H)^{-1}Y_H = Y_H(I + Z_HY_H)^{-1}$, and every admittance that we derive from it will be
+symmetric too.
+
+No energy is gained or lost on the way from a string to its host. Over the step the host receives
+$-Tw_s\bar R_s\bar f_h$ from the push of string $s$, while by \eqref{eq:str-balance} the string receives
+$T\bar R_s\bar v_b = T\bar R_sw_s\bar f_h$ through the motion of its end. The two amounts cancel.
+Figure~\ref{fig:str-host-flow} shows how the parts of a step follow one another.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm, every node/.style={font=\small},
+  box/.style={draw, rounded corners=1pt, fill=black!3, align=left, text width=11.5cm,
+    inner sep=4pt}]
+  \node[box] (a) {\textbf{1. Free terms.} Each string's bank runs its free pass; then
+    $R_{0,s}$ and $\tilde f_{si}$ (\texttt{hybrid\_terms}). Each host row sums
+    $R_{0,H} = \sum_{s\in h}w_sR_{0,s}$ in string order.};
+  \node[box, below=of a] (b) {\textbf{2. The rows move with no solver effort.}
+    $\Delta^0 = \mathcal M(f_{\text{free}} - f)_H - \mathcal MY_HR_{0,H}$, from $\mathcal MY_H$ and $Z_H$,
+    which \texttt{prepare()} built. Free solver-port flows $\varphi_S$ follow.};
+  \node[box, below=of b] (c) {\textbf{3. Junctions and contacts.} Solve the solver-port efforts $e_S$ on
+    $f_S^+ = \varphi_S + \mathcal Y e_S$ (Section~\ref{sec:str-admittance};
+    Chapter~\ref{chap:junctions}).};
+  \node[box, below=of c] (d) {\textbf{4. Host deltas.} $\Delta = \Delta^0 + \mathcal MY_Hg_e$, $g_e$ the
+    solver efforts that load the rows; each string: $\delta_s = w_s\Delta_{h(s)}$,
+    $\bar R_s = Z_s\delta_s + R_{0,s} + \sum_iG_{si}e_{si}$; its host port takes $-w_s\bar R_s$.};
+  \node[box, below=of d] (e) {\textbf{5. Apply.} Each string's modes take $e_\beta = -\delta_s/T$ and
+    the interior efforts; then the host moves under the strings' $-w_s\bar R_s$; then each string's end
+    is set to $w_sf_{h(s)}^+$ (\texttt{advance}).};
+  \foreach \u/\v in {a/b, b/c, c/d, d/e} \draw[-{Stealth}] (\u) -- (\v);
+\end{tikzpicture}
+\caption{One step of strings on a host. There is no unit delay, because every effort that is applied in
+step 5 has been solved from the flows of step 1. In \texttt{cluster.hpp} the boxes correspond to
+\texttt{free\_phase}, \texttt{host\_free\_phase}, \texttt{solve\_phase}, \texttt{host\_deltas} and
+\texttt{apply\_phase}.}
+\label{fig:str-host-flow}
+\end{figure}
+
+The inverse $\mathcal M$ is never formed in the computation. From $\mathcal M(I + Y_HZ_H) = I$ it
+follows that $\mathcal M = I - \mathcal MY_HZ_H$, so the motion that the rows would make without any
+solver effort can be written with the symmetric product $\mathcal MY_H$ alone,
+\begin{equation}
+\Delta^0 = \mathcal M\,r - \mathcal MY_HR_{0,H} = r - \mathcal MY_H\,(Z_Hr + R_{0,H}),\qquad
+r = (f_{\text{free}} - f)_H
+\end{equation}
+and it is $\mathcal MY_H$ that the cluster stores. Because this matrix is symmetric to the last bit, a
+product $\mathcal MY_Hc$ can be computed column by column, with one accumulator for each row and one
+fused multiply-add for each term. A column with $c_j = 0$ would add zero, which could change nothing but
+the sign of a zero, and is skipped, so that a step in which no solver effort reaches the host rows needs
+no such product to correct their motion. Section~\ref{sec:jun-host} describes how $\mathcal MY_H$ is
+kept up to date when a damper or a tension changes, and Section~\ref{sec:brd-bridge-landing} the
+factorization from which it is first computed.
+
+% ===================================================================================================
+\section{The admittance at the solver ports}
+\label{sec:str-admittance}
+
+With the strings eliminated, what is left to be solved in each step are the junctions and the contacts,
+above all those between hammers and strings. The ports on which they act are called \emph{solver ports}.
+They are the interior ports of strings that a hammer touches, ports of the host, and ports of plain
+banks such as the one that represents a hammer. The port of a damper is not among them, since its
+dashpot has been eliminated inside the relation of its string, and a pickup is only read. To find the
+forces, the solver must know how the flows at all these ports respond to efforts at any of them. After
+the elimination of the previous section the response is again affine,
+\begin{equation}
+f_S^+ = \varphi_S + \mathcal Y\,e_S .
+\end{equation}
+Its coefficients follow from \eqref{eq:str-hybrid} and \eqref{eq:str-host}. At the end of the step port
+$i$ of string $s$ has the flow $f_{si}^+ = \tilde f_{si} + \sum_jY_{s,ij}e_{sj} -
+G_{si}w_s\Delta_{h(s)}$. It responds to an effort on its own string directly, and to an effort on any
+string through the motion of the bridge, because $e_{s'j}$ changes $\Delta$ by $-\mathcal MY_H$ times
+its share $w_{s'}G_{s'j}$ of the load on the rows. Hence
+\begin{equation}
+\begin{gathered}
+\mathcal Y_{si,s'j} = [s = s']\,Y_{s,ij} + G_{si}w_s(\mathcal MY_H)_{h(s)h(s')}w_{s'}G_{s'j},\\
+\mathcal Y_{si,h} = -G_{si}w_s(\mathcal MY_H)_{h(s)h},\qquad
+\mathcal Y_{h,h'} = (\mathcal MY_H)_{hh'},
+\end{gathered}
+\end{equation}
+where the bracket $[s = s']$ is 1 if the two ports belong to the same string and 0 otherwise. The ports
+of plain banks keep their own $Y_0$, and $\varphi_S$ is the same elimination evaluated with $e_S = 0$.
+
+The first line shows how weakly the strings are coupled within a single step. They affect one another
+only through the product $G_{si}G_{s'j}$ of two small numbers, each about $10^{-3}$ at the strike point
+of C4 and at most about $2.5\cdot10^{-2}$ in the top octave (at 48~kHz, with the hammer widths of the
+key table). It also shows that an entry of $\mathcal Y$ takes a small, fixed number of operations once
+$\mathcal MY_H$ is known. The matrix need not be stored. The piano has 234 hammer contacts on 556 ports,
+one on each of its 88 hammers and one on each of its 468 strings when the two polarizations are counted
+separately, but few of these contacts are active at any one time. The solver evaluates the entries that
+belong to the contacts that can close, and leaves the others alone. How it finds the forces is the
+subject of Chapter~\ref{chap:junctions}.
+
+\begin{inthecode}
+The last two sections are realized in \file{core/include/pm/junctions/cluster.hpp}. A string is attached
+with \code{add_string}, which takes the string, its host bank, the host port and the weight.
+\code{prepare()} builds $\mathcal MY_H$ (\code{MY_}) and $Z_H$ (\code{ZH_}) and puts every boundary on
+its host. It refuses a solver port on the port of a dashpot. After a host has been moved directly,
+\code{sync_boundaries()} puts the boundaries back in place.
+
+The step begins with \code{free_phase}, which fills \code{R0H_} and \code{f_start_}.
+\code{host_free_phase} computes \code{delta0_} from \code{rhs_h_} and \code{R0H_}, and then the free
+flows \code{phi_}. After \code{solve_phase}, \code{host_deltas} forms \code{ge_} and \code{delta_}, and
+in \code{apply_phase} the reaction of each string loads its host port with $-w\bar R$. An entry of
+$\mathcal Y$ is computed on demand by \code{Yc}, which is public as
+\code{Cluster::effective_admittance()}; the matrices of the contacts store the rows of those contacts
+that can close. The updates of $Z_H$ and $\mathcal MY_H$ at control rate are in
+\file{core/include/pm/junctions/host_update.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+In \file{tests/cpp/test_cluster.cpp}, ``sync\_boundaries puts string boundaries on a host moved
+directly'' and ``the host elimination adds each row's terms in the documented order and rounding'' check
+the attachment and the elimination. The balance \eqref{eq:str-balance} and the lossless attachment are
+covered by the energy tests T2 and T3 (Section~\ref{sec:eng-rules}) whenever the cluster contains
+strings, for example by ``T2 lossless network conserves energy over 10 s'' in the same file and by ``T3
+energy balance with contacts on the M2 key'' in \file{tests/cpp/test_contact.cpp}. ``host updates agree
+with a full rebuild after long random sequences'' in \file{tests/cpp/test_host_updates.cpp} finds
+$\mathcal MY_H$ symmetric to the bit.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Unisons and polarizations}
+\label{sec:str-unison}
+
+We have so far treated a string as a body that moves in one plane, and a key as if it had one string.
+Neither is true of a piano. Most keys have two or three strings, every string can swing in two
+directions, and all of these motions meet at the bridge. Much of the character of piano tone comes from
+the way they do so.
+
+\subsection{Unisons}
+
+The strings of one key are tuned to the same note and form a \emph{unison}. The key table follows the
+construction of real instruments, with one string on each of the 8 keys from A0 to E1, two on the 14
+keys from F1 to F\#2, and three on the 66 keys from G2 to C8. This makes 234 strings, and since each of
+them is computed once for each of its two directions, the 88 keys have 468 strings in the sense of the
+previous sections.
+
+The strings of a unison are not tuned to quite the same frequency. By means of the tension, the key
+table sets the outer strings of a group of three 1~cent above and 1~cent below the middle one, and one
+string of a pair 1~cent above the other. The design foresees a control with which the detuning can be
+varied from 0 to 3~cents. Together with the coupling through the bridge, the detuning makes the tone
+beat and lets it decay in two stages. The beats are slow. At C4 one cent is $0.15$~Hz, which gives a
+period of 6.6~s, and when the decay of this key was first measured with three strings, the beat
+dominated the windows over which it was fitted. The strings of a unison share their excitation as well,
+since one rigid hammer strikes them all. It makes one contact with each string, and the forces of these
+contacts have to be solved for together (Chapter~\ref{chap:junctions}).
+
+\subsection{Polarizations and the dark mode}
+
+The two directions in which a string can swing are its two \emph{polarizations}. One is vertical, toward
+the board, and the other horizontal, parallel to it. The vertical motion drives the bridge strongly and
+decays fast. The horizontal motion pushes the top of the bridge sideways, which reaches the board only
+through the rocking of the bridge, and it decays slowly. The result is the \emph{double decay} of the
+piano, a prompt sound followed by a long aftersound \cite{weinreich1977}. The hammer favors the vertical
+direction. Its force has the direction $\tan\theta = 0.05/0.95$, which puts $\cos\theta = 99.86\%$ of it
+on the vertical polarization and $\sin\theta = 5.26\%$ on the horizontal one.
+
+It turns out that the aftersound depends delicately on how the two polarizations are attached. In the
+project's first string key both hung on the same port of the board, the horizontal one with the weight
+$w = \sqrt{0.1}$. Suppose that they have the same frequency, and consider the motion in which the
+vertical displacement $y_v$ and the horizontal displacement $y_h$ occur in the combination
+$-w\,y_v + y_h$. The two pushes on the port are then in the ratio $-w$ to $w$ and cancel. The board
+never feels this motion, which is therefore called a \emph{dark mode}. The force of the hammer has a
+component along it, about a quarter of the whole in amplitude. What goes into this component is never
+heard, and the second stage of the decay vanishes from the output. A small difference between the
+frequencies of the two polarizations breaks the cancellation, because the two motions drift out of step,
+and the energy then leaks slowly to the board. This is the mechanism that Weinreich found in coupled
+piano strings \cite{weinreich1977}. With an offset of 0.3~cent, C4 decays with $T_{60} = 2.3$~s at first
+and with 13.7~s in the aftersound (or with 2.30 and 13.2~s, if the decay is fitted to the rendered
+tone).
+
+The present two-axis bridge removes the difficulty at its source (Section~\ref{sec:brd-bridge}). Each
+polarization is attached to a bridge row of its own, the vertical one to the vertical motion $v_k$ of
+its bridge segment $k$ and the horizontal one to the horizontal motion $h_k$, and both have the weight
+1. The rocking of the bridge couples the two rows through the modes of the board. No degree of freedom
+is shared any longer, and so there is no exact dark mode on any key. Energy passes between the
+polarizations through the rocking term $Y_{vh}$ of the bridge's admittance, through the hammer while it
+touches the strings, and through other strings by way of the board. For C4 with a single string and no
+offset, the eigenvalues of the coupled system, computed when the bridge was designed, predict a prompt
+sound with $T_{60} = 3.53$~s and an aftersound of 10.27~s that begins 33.5~dB below it. (What the engine
+does on its present board is described in Section~\ref{sec:brd-bridge-result}.) The offset between the
+polarizations is no longer needed, and its default is now zero. It has been kept as a parameter because
+it has a physical meaning of its own. The horizontal polarization ends at the front bridge pin and the
+vertical one at the edge of the notch, and a difference $\Delta x$ between the two lengths detunes the
+horizontal polarization by about $-1731\,\Delta x/L$~cents.
+
+Two limits remain. The first is a matter of calibration. On the placeholder board with which the bridge
+was designed, only about half of the keys, 43 of 88, have an audible second stage, in the sense that the
+aftersound overtakes the prompt sound before this has fallen by 60~dB, and none has one from E6 up. This
+is to be corrected when a computed board takes the place of the placeholder. The second limit lies in
+the model. Strings that land on the same segment of the bridge share its velocity, so that two landing
+points 12 to 14~cm apart see the same motion, a transfer of 0~dB. In the plate model the transfer
+between such points is 7 to 14~dB lower and, above 1.5~kHz, uncorrelated. A port for every string at its
+own landing point will remove this limit (Section~\ref{sec:brd-full-bridge}) \designed.
+
+\subsection{The frequency warping of the coupling}
+
+There is one more imperfection in the coupling between a string and its bridge, and it comes from the
+discretization. A string and its host together form the bilinear image of a continuous system whose
+modes lie at the warped frequencies $\Omega_n = (2/T)\tan x_n$, with $x_n = \pi f_n/\fs$. Pole matching
+puts the partials back where they belong, but it does not do the same for the coupling. The loss of each
+partial to the board, and the amount by which the board pulls its pitch, come out as $(\sin x_n/x_n)^2$
+times their continuous values, as we shall derive in Section~\ref{sec:brd-full-warp}. At 48~kHz this
+factor is 0.940 at 6.6~kHz and 0.684 at 16~kHz, so the highest partials lose their energy to the board
+too slowly.
+
+The remedy is to multiply each coupling weight $M_{qb,n}$ by $x_n/\sin x_n$. This restores the
+continuous loss to first order, and it leaves $S$ positive on every string of the piano, although the
+range of $S/M_{bb}$ shifts from 0.006--0.17 to 0.005--0.16. The compensation has been approved but is
+not yet in the code, where the weights are still the plain ones \designed. A related correction of the
+hammer's contact port, the resonance anchor of Section~\ref{sec:mod-anchors}, has been approved in
+principle. It is to be built only after a check of its effect under the nonlinear law of the contact.
+
+\begin{inthecode}
+A key of the project's first kind, on its lumped board, is described by a \code{StringKeySpec} in
+\file{core/include/pm/assemblies/string_key.hpp}. Its fields \code{unison}, \code{strings},
+\code{detune_cents}, \code{polarization_detune_cents} and \code{horizontal_admittance_factor} hold the
+quantities of this section, and the functions \code{tuned} and \code{polarized} of \code{StringKey}
+return the physics of a string after its unison detuning, applied by \code{string_detuned}, and after
+that of its polarization. The key on a segment of the two-axis bridge is \code{BridgeKey} in
+\file{core/include/pm/assemblies/bridge_key.hpp}. Its defaults come from \code{default_bridge_key},
+which sets the offset between the polarizations to zero, while the first key keeps its 0.3~cent. The
+unison counts and the default detunings are in \file{core/src/piano_tables.cpp}. A piano of 88 keys on
+one board has not been built yet (Chapter~\ref{chap:piano}).
+\end{inthecode}
+
+\begin{howchecked}
+\code{test_double_decay_from_polarizations} in \file{tests/python/test_m2_string.py} renders the first
+string key and requires the late part of a partial to decay at least 1.5 times more slowly than the
+early part. For the two-axis bridge, \file{tests/python/test_m3_bridge.py} has two tests.
+\code{test_two_stage_decay_without_detune_c4_one_string} runs C4 on a synthetic board with the geometry
+of the design. It holds the engine within 25\% of both the predicted decay times and within 8~dB of the
+level, and finds a single stage when the rocking is removed.
+\code{test_aftersound_present_c4_unison_three} strikes a unison of three with the detuning of the key
+table and requires that the output 3~s after the strike stay above $-80$~dB of the prompt sound. On the
+shared row of the first key the dark mode lay at $-258$~dB.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Many strings in one store}
+\label{sec:str-layout}
+
+\subsection{The cost of separate banks}
+
+We turn from the physics of a string to the cost of all of them together. The engine began in the
+obvious way, by giving every string a modal bank of its own and advancing the banks one after another,
+and it was too slow. A benchmark with 230 synthetic strings in two polarizations of at most 48 modes
+each (13\,866 string modes in all), with one interior port to a string, no contacts and every string
+awake, took 35.9~$\mu$s per sample, or 172\% of one core of the reference machine, an M2 Pro, at
+48~kHz. The design allows 70\% for the whole piano in dense playing. Most of the time went into the work
+that is done once for each bank, however few modes it has.
+
+The remedy is the common store of Section~\ref{sec:mod-layout}, in which the modes of all the strings
+lie side by side and are passed over in long sweeps. As Table~\ref{tab:str-layout-cost} shows, it more
+than halved the time. The engine has since moved to double precision, however, in which the same
+benchmark takes slightly more than one core even with the common store. The strings of a whole piano,
+all sounding, do not yet fit on a single core, and this is one of the reasons for the parallel engine of
+Chapter~\ref{chap:exact}.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Arithmetic & Storage & Minimum & Median \\
+\midrule
+single precision & a bank for each string & 35.39~$\mu$s (169.9\%) & 36.36~$\mu$s (174.5\%) \\
+single precision & one common store & 15.43~$\mu$s (74.1\%) & 15.88~$\mu$s (76.2\%) \\
+double precision & one common store & 21.78~$\mu$s (105\%) & 22.89~$\mu$s (110\%) \\
+\bottomrule
+\end{tabular}
+\caption{Time per sample of the benchmark with 230 synthetic strings in two polarizations, all awake,
+and in parentheses the share of one core of the reference machine at 48~kHz. The first two rows come
+from one interleaved comparison, made while the machine was also doing other work, and the third from
+the project's benchmark baseline.}
+\label{tab:str-layout-cost}
+\end{table}
+
+\subsection{Segments and kernel blocks}
+
+Section~\ref{sec:mod-layout} has described how the store is arranged, and Figure~\ref{fig:str-layout}
+recalls it for two strings. Each string occupies a \emph{segment}, which holds its modes and as many
+inert slots as are needed to fill a whole number of chunks. A chunk has $L_P$ slots, 8 for strings with
+one or two ports and 4 for strings with three or four, and the columns that the fused kernels read are
+stored chunk by chunk, in kernel blocks of the form
+\begin{equation*}
+q[L_P]\ \ v[L_P]\ \ \mathit{ndk}[L_P]\ \ \mathit{ncq}[L_P]\ \ y_0[L_P]\ \ w_0[L_P]\ \cdots\ w_{P-1}[L_P],
+\end{equation*}
+where \textit{ndk} and \textit{ncq} are the coefficients of the decay and of the position with their
+signs reversed. The first block of a segment begins on a 64-byte boundary, so that no vector of a chunk
+crosses a cache line. The store also holds what belongs to a string as a whole, its boundary record and
+the rows of its ports. The string itself is then a view of its segment, and every function that works on
+a single string can still be applied to it.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.42cm,y=0.5cm, every node/.style={font=\small}]
+  % segment 0: two ports, 8-slot chunks, 19 modes -> 3 chunks, 5 padding slots
+  \foreach \c in {0,1,2} \draw (8*\c,0) rectangle (8*\c+8,1);
+  \fill[black!15] (19,0) rectangle (24,1);
+  \draw (16,0) rectangle (24,1);
+  \node[above] at (12,1) {segment 0: 19 modes, 2 ports, chunks of 8};
+  % segment 1: three ports, 4-slot chunks, 10 modes -> 3 chunks, 2 padding
+  \foreach \c in {0,1,2} \draw (25+4*\c,0) rectangle (25+4*\c+4,1);
+  \fill[black!15] (35,0) rectangle (37,1);
+  \draw (33,0) rectangle (37,1);
+  \node[above] at (31,1) {segment 1: 10 modes, 3 ports};
+  \node[below] at (21.5,0) {\footnotesize padding};
+  \node[below] at (36,0) {\footnotesize padding};
+  % one block of segment 0, zoomed
+  \draw[densely dotted] (0,0) -- (0,-1.6);
+  \draw[densely dotted] (8,0) -- (31.5,-1.6);
+  \foreach \k/\n in {0/q,1/v,2/ndk,3/ncq,4/y_0,5/w_0,6/w_1}
+    \draw (4.5*\k,-3) rectangle (4.5*\k+4.5,-1.6) node[midway] {$\n$};
+  \node[below] at (15.75,-3) {one block: each column holds the chunk's 8 slots};
+\end{tikzpicture}
+\caption{The common store of the strings, \texttt{StringLayout}. Each string is a segment, padded with
+inert slots (gray) to a whole number of chunks, and each chunk is stored as a kernel block. The fused
+kernels take every segment in whole chunks, without a scalar tail.}
+\label{fig:str-layout}
+\end{figure}
+
+\subsection{The run kernels}
+
+When a cluster is prepared, consecutive strings of the store that have the same number of ports are
+grouped into \emph{runs}, and each pass of the step then advances a whole run in one sweep. Strings with
+up to three ports, which are enough for a hammer, a damper and the $\beta$ port, take the fused step of
+Section~\ref{sec:mod-layout} and so pass over their modes only once per sample. Strings with four ports
+keep a free pass and an apply pass.
+
+Grouping the strings in this way must not change the result. For each mode, both paths call the same
+function, and for each port they form the sum in the same lanes and in the same order. Since the source
+code and not the compiler decides how every operation is rounded (Section~\ref{sec:mod-fmadd}), a
+cluster that advances its strings in runs gives the same bits as one that advances them singly, the
+energy audit included. The only exception is the sign of a zero. An inert slot adds an exact $+0$ to its
+lane, which can turn a sum of $-0$ into $+0$ under flush-to-zero or when subnormal numbers occur, but no
+nonzero value is ever changed.
+
+The store is also prepared for strings that sleep. A mask marks the segments that are asleep. Such a
+segment does no work on its modes and reports zero free flows, and a nonzero effort wakes it as it would
+wake a sleeping bank. No cluster passes such a mask as yet, since strings will not sleep before the
+design of Section~\ref{sec:str-sleep} is built.
+
+Another arrangement of the store, with a different string in every SIMD lane, has been approved for
+later \designed. It will change the order of the additions, so that its results will agree with the
+present ones only within a tolerance. In the terms of Chapter~\ref{chap:exact} it is a change of
+Level~1, and it must pass the accuracy gate described there before it may be adopted.
+
+\subsection{The range form of a string's step}
+\label{sec:str-ranges}
+
+On several cores the strings are divided among the threads by host row (Chapter~\ref{chap:exact}), and
+each string is computed by one thread from its first mode to its last. A long bass string is a large
+piece of work, and it would be useful to be able to cut it. The \emph{range form} of the kernels
+(Section~\ref{sec:mod-ranges}) makes this possible. Mode-range units update the slots of a range
+$[m_0, m_1)$ of whole chunks and form no sum. When all of them have finished, port-range units form the
+sums. Each takes some of the ports and forms their sums as the whole kernel does, over all the slots of
+the segment, padding included.
+
+A string adds one thing to this scheme, the work that a pass does once per string. It is given to a
+single unit. In the free pass this unit forms the free terms of the hybrid relation, after the port
+ranges, and in the apply pass it forms the row of efforts, before the mode ranges. However the string is
+divided, and in whatever order the units of a phase are computed, the bits are those of the whole step.
+These functions exist, but no part of the core calls them yet. Their use, by which the parallel step
+will be able to share a single string among several threads, is planned in detail \designed.
+
+\begin{inthecode}
+The common store is \code{StringLayout} in \file{core/include/pm/resonators/string_layout.hpp}. Its
+\code{Capacity}, \code{block_modes}, \code{block_stride} and the \code{Column} order describe the
+arrangement in memory, and \code{kFused} says which port counts use the fused pass. A segment is
+allotted by \code{CBString::init} when it is given a layout. The run kernels are \code{free_run} and
+\code{apply_run}. In \file{core/include/pm/junctions/cluster.hpp}, \code{build_runs} forms the runs and
+\code{run_free} and \code{run_apply} call the kernels; \code{set_string_runs(false)} forms no runs, for
+comparison.
+
+The segment units of the range form are \code{segment_free_modes}, \code{segment_free_ports},
+\code{segment_free_terms}, \code{segment_apply_efforts}, \code{segment_apply_modes} and
+\code{segment_apply_ports}. For a string that is stepped as a bank of its own, \code{ModalBank} has
+\code{free_modes_range}, \code{free_ports_range}, \code{apply_modes_range} and \code{apply_ports_range}
+(\file{modal_bank.hpp}, ``The range form''), with \code{CBString::keep_efforts} for the row of efforts.
+All of them rest on \file{core/include/pm/resonators/mode_kernels.hpp}, which holds the whole kernels
+\code{free_modes}, \code{apply_modes} and \code{step_modes} and their counterparts
+\code{free_mode_range}, \code{free_port_range}, \code{apply_mode_range}, \code{apply_port_range},
+\code{step_mode_range} and \code{step_port_range}.
+\end{inthecode}
+
+\begin{howchecked}
+The equality of the two paths is tested in \file{tests/cpp/test_string_layout.cpp} by ``the run kernels
+are bit-identical to the per-bank path on a mixed scene'' and ``random scenes: the run kernels and the
+per-bank path agree bit for bit'', which include the audits, and by ``under flush-to-zero the run path
+matches the per-bank path up to the sign of zero''. ``an asleep segment is skipped and wakes on an
+effort, as a sleeping bank does'' covers the mask. In \file{tests/cpp/test_dampers_layout.cpp}, ``damped
+strings in layout runs match the per-bank path bit for bit'' does the same for strings with dampers, and
+``T5 no allocation in the StringLayout run kernels'' in \file{tests/cpp/test_realtime.cpp} checks that
+the kernels allocate no memory.
+
+The range form is compared with the whole step at Level~0, which means that every bit must agree, the
+signs of zeros included. \file{tests/cpp/test_string_ranges.cpp} has ``a string's step in units gives
+the whole step's bits in every partition of a short string'' (6\,153 runs and 169\,666 checks for each
+sample type and section) and ``... in random partitions of long strings'' (321 runs and 19\,902 checks).
+At the level of the kernels, \file{tests/cpp/test_mode_ranges.cpp} crosses 26\,208 partitions of the
+modes with every partition of the ports. None of them has found a difference.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Sleep}
+\label{sec:str-sleep}
+
+A bank at rest costs as much to advance as a bank in motion. Most of the 468 strings of a piano are
+silent most of the time, and it is natural to ask whether the engine might stop computing whatever makes
+no sound. The design sets the rule for this. A resonator may go to sleep when its ports receive no
+effort and its contribution to the output has stayed for 50~ms below the equivalent of $-110$~dBFS, that
+is, 110~dB below the largest signal that the output can represent. An effort above a threshold wakes it
+again. A sleeping resonator keeps its place in its cluster, where it reports zero free flow, so that the
+plan of the computation never changes when something falls asleep.
+
+What the rule leaves open is how to do this without disturbing the energy balance on which the stability
+of the whole instrument rests. We consider first the sleep of a single bank, which is built, and then
+that of a string on a moving bridge, for which there is a design.
+
+\subsection{The sleep of a bank}
+
+Section~\ref{sec:mod-sleep} has given the rules by which a single bank falls asleep and wakes. We are
+interested here in the reasons for them, because the design for the strings grew out of them. The
+mechanism had three faults in its first form. A sleeping bank ignored any effort below its threshold, as
+the rule above suggests; the threshold did not have the dimension of an effort; and every bank was
+allowed to sleep. Each of them broke the exact audit.
+
+An effort that is ignored has done work on the body at the other side of the junction, and this work
+disappears from the books. A sleeping bank therefore wakes on any nonzero effort, whether the effort was
+known before the step or found by the solver, and integrates it from the zero state bit for bit as an
+awake bank at rest would.
+
+The thresholds now serve only to decide whether an awake bank is quiet, together with a sleep energy
+$E_{\text{sleep}}$ that is chosen from the limit on the output. When the bank has been quiet for the
+hold time, 50~ms by default, its state is set to zero, and all the energy that this discards is booked
+as dissipation, which keeps the audit exact. The thresholds follow from the sleep energy. One step of an
+effort $e$ at port $p$, starting from rest, stores the energy $\tfrac12Te^2\sum_nw_{pn}^2y_{0,n}(1 -
+T\Sigma_n/\Delta_n) \le \tfrac12TY_{0,pp}e^2$, and the effort that puts at most $E_{\text{sleep}}$ into
+the bank through this port in one step is therefore
+\begin{equation}
+  e_{\text{wake},p} = \sqrt{\frac{2E_{\text{sleep}}}{T\,Y_{0,pp}}}\, .
+\end{equation}
+In the first form the factor $T$ under the root was missing. The expression
+$\sqrt{2E_{\text{sleep}}/Y_{0,pp}}$ is not an effort at all, and it is too small by a factor of
+$\sqrt{\fs}$, which is 219 at 48~kHz. Each port needs a threshold of its own, since the effort of a
+$\beta$ port, for instance, is an acceleration.
+
+Finally, some banks must never sleep, namely those whose state is part of an energy that is stored
+elsewhere in the cluster. The bank of a string is one of them. The energy $H_s$ contains the coupling
+term $v_b\sum_nM_{qb,n}v_n$, which would be lost with the modes, and since this term can have either
+sign, sleep could even create energy. A host may not sleep, because the strings on it keep $v_b = wf_h$
+and would be snapped to a standstill, and neither may a bank with a port in a rigid junction, whose
+constraint would be violated if one side of it were set to zero. The cluster refuses to be prepared if
+sleep is enabled on such a bank, and it locks sleep on all of them. It follows that at present no string
+sleeps.
+
+The banks that could profit are those behind open contacts, such as a hammer at rest or a resonator that
+is struck from time to time, and banks without any coupling. A bank that is joined by a spring to a
+moving neighbor sleeps for one step at a time, because the force of the spring is never quite zero. In
+the engine as it stands, sleep is enabled for one bank only, the one that represents the case of the
+piano, and no key makes use of it.
+
+\subsection{A sleeping string on a moving bridge}
+
+The strings are where the savings would be, and they are among the banks that may not sleep. The project
+has a complete design for the sleep of strings, of which nothing is built yet \designed. We describe it
+here because it shows what it means to rest on a bridge that moves. Each string and each host is to have
+a sleep state of its own, and the bank inside a string will never use the mechanism described above.
+
+We must first decide what it means for a string to be at rest while its end is moving. The energy tells
+us. Let $\tilde v_n = v_n + c_nv_b$, with $c_n = M_{qb,n}/m_n$, be the velocity of mode $n$ in the
+absolute frame. The number $c_n$ is the coefficient of $\phi_n$ in the sine series of the straight line
+$\psi$, so that $\tilde v_n$ is the rate at which this shape takes part in the whole motion of the
+string, that of its end included. Completing the square in $H_s$, with $\sum_nm_nc_n^2 = M_{bb} - S$, we
+can write
+\begin{equation}
+H_s = \underbrace{\tfrac12\sum_nm_n\tilde v_n^2 + \tfrac12\sum_nm_n\Omega_n^2q_n^2}_{E_{\text{mod}}\,\ge\,0}
+  + \underbrace{\tfrac12Sv_b^2 + \tfrac12K_{bb}u_b^2}_{H_b\,\ge\,0}.
+\end{equation}
+The second part, $H_b$, is the least energy that a string can have when its end is at $(u_b, v_b)$. It
+belongs to a string that is stretched straight between the agraffe and the present position of the
+bridge and whose interior does not move. This is the state that we call \emph{rest}. The first part,
+$E_{\text{mod}}$, is the energy of the motion relative to rest.
+
+The simplest way of putting a string to sleep would be to freeze its modes, with $q_n = v_n = 0$. The
+energy discarded would then be $E_{\text{mod}} - \tfrac12(M_{bb} - S)v_b^2$, and on a moving bridge this
+can be negative. On a bridge driven by a strike on C4 it was so on 0.1 to 1.6\% of the control ticks,
+reaching $-2.47\,E_{\text{mod}}$ for the string of C\#4 and $-201\,E_{\text{mod}}$ for that of A0.
+Falling asleep would have created energy.
+
+The design therefore replaces a sleeping string by a \emph{rest model}. At every step the string will
+start from rest, with $q_n = 0$ and $v_n = -c_nv_b$. Within the step it will obey the equations of an
+awake string, and at the end it will be returned to rest, the energy that this removes being booked as
+dissipation. If no effort acts on its interior, such a string is equivalent to a mass $S$, a dashpot
+$R_s$ and a spring $K_{bb}$ at its end, where
+\begin{equation}
+R_s = \frac1T\sum_n\frac{M_{qb,n}^2}{m_n}\,c_{v,n} = \frac{2\,\Delta M_w}{T},\qquad
+Z_s = \frac ST + \frac{K_{bb}T}{4} + \frac{R_s}{2},
+\end{equation}
+in which $c_{v,n} = 2(1 - 1/\Delta_n)$ is the velocity coefficient of the mode's update
+$v^+ = v - c_vv - c_qq + y_0u$, and $\Delta M_w$ is the warping slack of \eqref{eq:str-slack}. At 48~kHz
+$R_s$ is 0.82~kg/s at C8 and 2.31~kg/s at C2, and over the 88 keys it lies between 0.74 at F7 and 2.33
+at G1.
+
+The model has been chosen for three properties. A sleeping string keeps the $Z_s$, $G_i$ and $Y_{ij}$
+that it has when awake, so that no matrix of the host or of the contacts will change when a string falls
+asleep or wakes. The energy discarded on falling asleep is $E_{\text{mod}}$, which is never negative,
+and on waking the state of rest is written and nothing is discarded. And since the first step of an
+awake string from rest is the same as the step of a sleeping one, a string will be able to wake at any
+sample, even in the middle of a step, when the solver has found an effort on its interior. The model has
+not been chosen for its accuracy. On a moving board neither the rest model nor a string with frozen
+modes behaves as the real string does, and a string may therefore sleep only while the bridge under it
+is quiet enough for the difference to be inaudible.
+
+\subsection{Falling asleep and waking}
+
+Whether the bridge is quiet enough will be judged by a \emph{bridge gate}. The limit of $-110$~dBFS on
+the output is first translated into a force. If $g_h$ is the output per newton on row $h$ of the bridge,
+an error may push on that row with at most $F_{q,h} = 10^{(-110 - 6)/20}/g_h$. The additional 6~dB
+divide the limit between two errors, so that even their coherent sum does not exceed it.
+
+The first error is the sound that the string itself would still have made. It is limited by requiring
+that $E_{\text{mod}}$ be below $E_{\text{sleep},s} = L_sF_{q,h}^2/(4T_s(1 + BN^2))$, where $N$ is the
+highest partial that the string keeps. The second is the error of the rest model on a moving bridge. For
+a single string its size, per unit of the bridge's velocity, is
+$\zeta_s = \max_nK_{bb}(1 + Bn^2)/\sigma_n$, the analytic peak of $|Z_{\text{awake}} - Z_{\text{rest}}|$
+at a partial, and for all the strings asleep on row $h$ it adds up to
+$Z_{\text{err},h} = \sum_{s\text{ asleep on }h}w_s^2\zeta_s$. A further string may join them when
+$(Z_{\text{err},h} + w_s^2\zeta_s)\max_{\text{hold}}|f_h| \le F_{q,h}$, and the strings of the row must
+wake when $Z_{\text{err},h}|f_h^+| > F_{q,h}$. The gate thus takes one comparison per row and sample.
+
+A string will fall asleep at a control tick if several conditions are met. Sleep must be enabled for it
+and not locked, its $E_{\text{mod}}$ must have been below $E_{\text{sleep},s}$ at every tick of the
+hold, and the gate of its row must have held throughout. No interior effort may have exceeded its
+threshold, no contact of the string may be able to close, and the hammer of its key may not be in
+flight. Once it is asleep, any of the following events will wake it:
+\begin{enumerate}[label=W\arabic*.]
+\item a note-on of its own key;
+\item a note-on of any key, if the string's damper is not fully engaged;
+\item the gate of its row, when it fails;
+\item an interior effort that is known before the step;
+\item an interior effort that the solver finds;
+\item an explicit call.
+\end{enumerate}
+An effort at the $\beta$ port will not wake a string, because the rest model absorbs it.
+Figure~\ref{fig:str-sleep} summarizes the two transitions.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=8.5cm, every node/.style={font=\small},
+  st/.style={draw, rounded corners=3pt, minimum width=2.4cm, minimum height=1cm, fill=black!4}]
+  \node[st] (aw) {AWAKE};
+  \node[st, right=of aw] (as) {ASLEEP};
+  \draw[-{Stealth}, thick] (aw.north east) to[bend left=15]
+    node[above=2pt, align=center, text width=8cm] {at a control tick: quiet over the hold and the
+    row's gate held; book $E_{\text{mod}} \ge 0$ as dissipation; leave the runs; add
+    $w_s^2(S, K_{bb}, R_s, \zeta_s)$ to the row's sums} (as.north west);
+  \draw[-{Stealth}, thick] (as.south west) to[bend left=15]
+    node[below=2pt, align=center, text width=8cm] {at any sample (W1--W6: a note-on, a gate trip, an
+    interior effort, an explicit call): write the rest state $q = 0$, $v_n = -c_nv_b$; the discard
+    is 0} (aw.south east);
+\end{tikzpicture}
+\caption{The sleep of a string as it has been designed; it is not built. Asleep, the string is the
+element \{$S$, $R_s$, $K_{bb}$\} on its row, with the $Z_s$, $G_i$ and $Y_{ij}$ of an awake string. A
+transition changes no matrix and discards no negative energy, and a string can wake exactly at any
+sample.}
+\label{fig:str-sleep}
+\end{figure}
+
+\subsection{The expected saving}
+
+The expected gain is smaller than one might hope. A whole row may sleep only when its output is below
+about $-140$ to $-164$~dBFS, and under this strict condition no string sleeps while anything else is
+sounding. The design contains estimates of the cost, which rest on benchmarks made in single precision,
+before the engine moved to double. With every string awake the strings, the bridge and the board would
+take 88 to 99\% of a core of the reference machine, and in continuous playing at least as much, because
+the gates would stay closed. In silence, with every string asleep, about 31\% would remain, spent on
+idle contacts, ports and hammers. Only if the engine also keeps lists of its active parts, so that idle
+contacts and ports and the work of a sleeping host can be skipped, does the cost in silence fall to
+about zero, or $O(H)$ per sample while the board is still awake. Sleep will thus save work when the
+piano is silent, and only together with such lists. The budgets that the design document sets for the
+piano, 25\% of a core for typical playing and 70\% for dense playing, will be revised once the assembled
+instrument has been measured.
+
+\begin{inthecode}
+The sleep of a bank is in \file{core/include/pm/resonators/modal_bank.hpp}, with \code{set_sleep},
+\code{set_quiet_effort}, \code{set_sleep_locked}, \code{control_tick} and the limit \code{kMaxHoldS} on
+the hold time. \code{Cluster::build_sleep_locks} in \file{cluster.hpp} decides which banks must not
+sleep, and \code{sleep_allowed} reports the decision. The only caller of \code{set_sleep} is
+\file{core/include/pm/assemblies/case_noise.hpp}, for the bank of the piano's case. For the strings
+there is only the \code{asleep} mask in \file{string_layout.hpp}. The constants of the rest model, the
+gate, the sums over the sleeping strings of a row, the triggers and the two policies of the design,
+which let a host and its strings sleep as a group or independently, are not built. In the design of the
+parallel engine the terms of a sleeping string have their place in the sums of its row, at the string's
+position in plan order, so that the parallel step will reproduce the arithmetic that the serial step
+defines.
+\end{inthecode}
+
+\begin{howchecked}
+The rules for a bank are tested in \file{tests/cpp/test_modal_bank.cpp} by ``sleep only after at least
+50 ms of observed quiet, within one control period'', ``a sleeping bank wakes on any nonzero effort and
+integrates it exactly'', ``per-port quiet thresholds: default value, one-step energy, effect on the
+hold'' and ``sleep hold: long holds are refused and the tick count never overflows''. In
+\file{tests/cpp/test_cluster.cpp}, ``sleep is refused on string banks, hosts and banks with a rigid
+port'' covers the locks, and ``T3 balance holds through sleep and wake in a cluster'' the audit, which
+balanced every step to $6\cdot10^{-16}$, the transitions included.
+
+The sleep of strings will need twelve tests of its own, T-S1 to T-S12, which the design lists. In the
+numerical experiments made for the design, the closed form of the rest model agreed with the awake step
+from rest to $3.3\cdot10^{-11}$, and the audits balanced to $1.3$--$1.4\cdot10^{-15}$ per step.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Sub-stepping in the top octaves}
+\label{sec:str-substep}
+
+\subsection{A contact too short for the sample rate}
+
+A mode is exact at its own frequency, whatever the sample rate, so even the highest strings can vibrate
+freely at the ordinary rate. The trouble is the hammer. When a key is struck fortissimo at 48~kHz, with
+the unisons of the key table, the felt stays on the strings for 52 samples at C6, 43 at F6, 34 at C7 and
+only 23 at C8. Within these few samples the force must rise and fall again, following a nonlinear law.
+It is poorly resolved, and the part of its spectrum that lies above half the sample rate is folded back
+into the audible band.
+
+The size of the error can be found by computing the same strike at a higher rate. Take a C7 with one
+string, struck at the highest MIDI velocity, 127. Its spectrum at 48~kHz differs from that of a
+computation at 96~kHz, reduced afterward to the lower rate, by $+2.29$~dB between 2 and 4~kHz, by
+$+8.20$~dB between 8 and 12~kHz and by $-5.49$~dB between 12 and 16~kHz, although the contact lasts
+nearly as long, 1.083 against 1.094~ms. Over the keyboard, 18 keys between F\#6 and C8 are more than
+2~dB off in some octave band when they are compared with a render at four times the rate.
+
+One remedy would be to run the whole piano at 96~kHz. This would make every string 2.2 times as
+expensive at all times, for the sake of contacts that last a few milliseconds at most. The other is to
+raise the rate only where it is needed. A key whose contact is under-resolved then advances in several
+smaller steps for each sample, while the bridge, the board and the other keys keep the ordinary step.
+This is \emph{sub-stepping}. The two rates must be joined with care. The connection may not introduce a
+delay, it must keep the energy balance exact, and it may not bring states of its own into the system,
+which could ring at frequencies that belong to neither side. All of this can be had by a proper choice
+of the one quantity that the two sides share.
+
+\subsection{A fast side and a slow side}
+
+We divide the instrument in two. The \emph{fast side} is the key itself, with its hammer, the fixed-end
+modes of all its strings (every string of the unison, in both polarizations), its contacts and its
+dampers. It advances in $K \ge 2$ equal sub-steps of length $\tau = T/K$, and its modes are designed by
+pole matching at the rate $K\fs$. Their number is not increased. The limit of 16~kHz is in any case the
+lower of the two limits on the partials as soon as $\fs \ge 35.6$~kHz. The \emph{slow side} is
+everything else, and it includes the boundary state $(u_b, v_b)$ of each string of the key. Since the
+slow side contains the host bank, we call its step $T$ the \emph{host step}, its rate the \emph{host
+rate}, and the instants between two host steps the \emph{host nodes}. At every host node the ends of the
+strings follow the bridge by \eqref{eq:str-attach}, as they do for any other key. No state has been
+added in dividing the key from the rest, and so no spurious mode can arise at the interface.
+
+The modes of the fast side have to be told how the ends of their strings move during the step. We let
+them see one constant velocity throughout the $K$ sub-steps, the mean of the end's velocity over the
+host step,
+\begin{equation}
+\hat v = v_b + \frac\delta2 = w\,\bar f_h .
+\end{equation}
+This is the mean over the step that is being computed, so the bridge acts on the key without delay. At
+each host node the held velocity changes abruptly from its old value to the new one. A sudden change in
+the velocity of the end is an impulse on every mode of the string,
+\begin{equation}
+v_n \leftarrow v_n - c_n\,(\hat v - \hat v_{\text{prev}}),\qquad c_n = M_{qb,n}/m_n,
+\label{eq:str-jump}
+\end{equation}
+and it leaves $v_n + c_n\hat v$ unchanged. This sum is the velocity of the mode in the absolute frame,
+which we met in Section~\ref{sec:str-sleep}, and it is the velocity that carries the mode's kinetic
+energy. The jump therefore moves no energy. After it the modes take $K$ ordinary steps, as described in
+Chapter~\ref{chap:modes}, under the interior efforts alone. The $\beta$ port receives no effort, because
+the held velocity does not change between two nodes, and the interior flows are
+$f_i = \sum_nw_{in}v_n + \psi_i\hat v$. Figure~\ref{fig:str-substep} shows one host step.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1.2cm,y=1.3cm, every node/.style={font=\small}]
+  \draw[-{Stealth}] (-0.2,0) -- (8.7,0) node[right] {$t$};
+  \foreach \x/\l in {0/{t_n},4/{t_{n+1}},8/{t_{n+2}}}
+    \draw[thick] (\x,-0.15) -- (\x,0.15) node[below=6pt] {$\l$};
+  \foreach \x in {1,2,3,5,6,7} \draw (\x,-0.08) -- (\x,0.08);
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (0,-0.6) -- (1,-0.6)
+    node[midway,below=5pt] {$\tau = T/K$};
+  \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (4,-0.6) -- (8,-0.6)
+    node[midway,below=5pt] {one host step $T$ ($K = 4$)};
+  % boundary velocity at host nodes (slow side)
+  \draw[blue!70!black,thick] (0,1.2) -- (4,2.6) -- (8,1.8);
+  \foreach \x/\y in {0/1.2,4/2.6,8/1.8} \fill[blue!70!black] (\x,\y) circle (1.6pt);
+  \node[blue!70!black,left] at (-0.05,1.2) {$v_b$, slow side};
+  \node[blue!70!black,above] at (4,2.65) {$v_b$ at the host node};
+  % held flow (fast side)
+  \draw[red!70!black,very thick] (0,1.9) -- (4,1.9);
+  \draw[red!70!black,very thick] (4,2.2) -- (8,2.2);
+  \node[red!70!black,left] at (-0.05,1.9) {held $\hat v = v_b + \delta/2$};
+  \node[red!70!black,right] at (8.05,2.2) {next $\hat v$};
+  % the jump
+  \draw[-{Stealth},thick] (4.15,1.9) -- (4.15,2.2);
+  \node[right,align=left] at (4.25,1.35) {node jump:\\ $v_n \mathrel{-}= c_n\,(\hat v - \hat v_{\text{prev}})$};
+\end{tikzpicture}
+\caption{One host step of a sub-stepped key. The slow side (blue) is the end of the string at the host
+rate, tied to the bridge. The modes of the fast side run $K$ sub-steps against the held velocity
+$\hat v$ (red), which is the mean of the end's velocity over the step. At each host node they take an
+impulse that keeps $v_n + c_n\hat v$ continuous.}
+\label{fig:str-substep}
+\end{figure}
+
+\subsection{The slow equation and the energy balance}
+
+The slow side needs the force $\bar R$ on the end of the string, averaged over the host step. We obtain
+it from \eqref{eq:str-end} by eliminating the accelerations of the modes with the help of
+\eqref{eq:str-mode}. What remains of the modes is the \emph{base force}
+$F_B = \sum_nc_n(k_n\bar q_n + d_n\bar v_n)$, with which their springs and dampers act on the end in
+each sub-step. An effort at interior port $i$ acts on the end with the lever arm
+$\kappa_i = \psi_i - \sum_nc_nw_{in}$, that part of the constraint mode which the modes do not
+represent. If we write $\langle x\rangle = \frac1K\sum_jx^{(j)}$ for the mean over the $K$ sub-steps and
+$S$ for the Schur mass of \eqref{eq:str-schur}, the result is
+\begin{equation}
+\bar R = \frac{S\,\delta}{T} + K_{bb}\Big(u_b + \frac T2v_b + \frac T4\delta\Big)
+  - \langle F_B\rangle - \sum_i\kappa_i\langle e_i\rangle .
+\label{eq:str-slow}
+\end{equation}
+
+The engine evaluates this equation in another form, which avoids the base force. Let
+$X = \sum_nM_{qb,n}v_n$ be the flow of the $\beta$ port. We multiply the update of a mode in one
+sub-step, $m_n\Delta v_n = \tau(-k_n\bar q_n - d_n\bar v_n + \sum_iw_{in}e_i)$, by $c_n$, and sum over
+the modes and the sub-steps. This gives $X_{\text{end}} - X_{\text{jumped}} = T(-\langle F_B\rangle +
+\sum_i\sum_nc_nw_{in}\langle e_i\rangle)$, where $X_{\text{jumped}}$ is the flow immediately after the
+node jump and $X_{\text{end}}$ the flow after the last sub-step. Since
+$\sum_nc_nw_{in} = \psi_i - \kappa_i$, it follows that
+\begin{equation}
+\bar R = \frac{S\,\delta}{T} + K_{bb}\Big(u_b + \frac T2v_b + \frac T4\delta\Big)
+  + \frac{X_{\text{end}} - X_{\text{jumped}}}{T} - \sum_i\psi_i\langle e_i\rangle ,
+\end{equation}
+and it is enough to know the flow of the $\beta$ port before and after the sub-steps.
+
+We can now see why the held velocity has to be the mean and nothing else. At the host nodes the string
+stores the energy $H_s = \sum_n\big(\tfrac12m_n(v_n + c_n\hat v)^2 + \tfrac12k_nq_n^2\big) +
+\tfrac12Sv_b^2 + \tfrac12K_{bb}u_b^2$, which the jump does not change. During sub-step $j$, with
+$\hat v$ constant, the part of $H_s$ that belongs to the modes changes by $\tau[\sum_ie_i\bar f_i -
+D^{(j)} - \hat v(F_B^{(j)} + \sum_i\kappa_ie_i)]$, where $D^{(j)}$ is the dissipation of the modes. The
+change of the other two terms is found by multiplying \eqref{eq:str-slow} by $T\bar v_b$. Adding
+everything up over the host step, we find
+\begin{equation}
+H_s^+ - H_s = W_c - D + T\bar R\,\bar v_b + T(\bar v_b - \hat v)\Big(\langle F_B\rangle + \sum_i\kappa_i\langle e_i\rangle\Big),
+\end{equation}
+with $W_c$ for the work of the contacts and $D$ for the whole dissipation of the modes. The first three
+terms are the balance of an ordinary string, \eqref{eq:str-balance}. The last one is an error, and it
+vanishes for all forces if and only if $\hat v = \bar v_b$. When this holds, the work
+$T\bar R\,\bar v_b$ is canceled by the $-Tw\bar R\bar f_h$ of the host, and the attachment is lossless,
+as in Section~\ref{sec:str-hosts}. The condition governs the rest of the design. Whatever the fast side
+does while a step is being solved, the step is committed with the mean velocity of the end that the host
+has arrived at.
+
+\begin{keyidea}
+A sub-stepped key sees the bridge through one number per host step, the mean velocity of the step that
+is being solved, and holds it constant over its sub-steps. There is no delay, because the mean belongs
+to the present step. The energy balance is exact, because this mean is the velocity with which the
+bridge does its work on the string, and because the change of the held velocity from one step to the
+next acts on the modes as an impulse that leaves their absolute velocities unchanged.
+\end{keyidea}
+
+\subsection{The hybrid relation of a sub-stepped string}
+
+As long as the contact forces are given, the $K$ sub-steps are linear in $\hat v$, and the slow equation
+is affine in $\delta$. The string can therefore be presented to the host in the same form as any other,
+\begin{equation}
+\bar R = Z^{(K)}\delta + R_0^{(K)},\qquad
+Z^{(K)} = \frac ST + \frac{K_{bb}T}{4} - \frac\Gamma2 \;\ge\; \frac ST > 0,\qquad
+\Gamma = -\frac1T\sum_nm_nc_n^2\big(1 - [A_n^K]_{vv}\big),
+\label{eq:str-zk}
+\end{equation}
+where $A_n$ is the $2\times2$ matrix that advances the state $[q_n; v_n]$ of mode $n$ by one sub-step
+when no effort acts. The constant $\Gamma$ is the mean base force per unit change of $\hat v$. Such a
+change moves the velocity of each mode by $-c_n$ at the node, and the sub-steps carry the fraction
+$[A_n^K]_{vv}$ of this to the end of the step. The free reaction is $R_0^{(K)} = K_{bb}(u_b + \tfrac
+T2v_b) - F_B^\circ - \Gamma(v_b - \hat v^\circ) - \sum_i\kappa_i\langle e_i\rangle$, where
+$\hat v^\circ$ is the held velocity with which the sub-steps were computed and $F_B^\circ$ the mean base
+force that they gave. The lower bound on $Z^{(K)}$ holds because $|[A_n^K]_{vv}| \le 1$, since a mode
+that starts from $(0, v)$ cannot gain energy. The host can thus eliminate the strings of a sub-stepped
+key as before, and the elimination remains well posed.
+
+If this relation is right, it must reduce to the ordinary one for $K = 1$. The update of
+Chapter~\ref{chap:modes} has $[A_n]_{vv} = 1 - c_{v,n}$, so that
+$\tfrac12(1 - [A_n]_{vv}) = c_{v,n}/2 = 1 - 1/\Delta_n$, and
+\begin{equation*}
+Z^{(1)} = \frac ST + \frac{K_{bb}T}{4} + \frac1T\sum_n\frac{M_{qb,n}^2}{m_n}\Big(1 - \frac{1}{\Delta_n}\Big)
+  = \frac{M_{bb} - Y_{\beta\beta}/T}{T} + \frac{K_{bb}T}{4} = Z_s
+\end{equation*}
+by \eqref{eq:str-slack}. With a single sub-step the scheme is the ordinary string in other variables,
+and the tests make use of this identity. The impedance hardly depends on $K$. On C7 at 48~kHz,
+$Z^{(1)} = 1.0013$~kg/s and $Z^{(4)} = 1.0012$~kg/s, with $\Gamma = -0.8313$~kg/s.
+
+The matrix $A_n$ is formed in double precision from the coefficients that the bank stores:
+\begin{lstlisting}
+[[nodiscard]] inline ModeMap mode_step_map(double c_q, double delta, double h) noexcept {
+  const double vv = 1.0 - h * c_q - delta;
+  return ModeMap{1.0 - h * c_q, h * (1.0 + vv), -c_q, vv};
+}
+\end{lstlisting}
+Here \code{h} is half the length of the sub-step, $h = \tau/2$, and \code{delta} is the coefficient in
+which a bank stores the decay of a mode, $c_v - hc_q$ (Section~\ref{sec:mod-separated}), so that
+\code{vv} is $1 - c_v$. The power $A_n^K$ is found by $K$ multiplications, also in double precision. If
+it were stored in single precision, the decay rate of a mode would shift by up to 0.04\% on the partials
+of C7 and by 0.28\% on a mode of 100~Hz with a $T_{60}$ of 30~s. It might seem simpler to take the
+matrix $A_T$ of the mode designed at the host rate and to convert it, as $DA_TD^{-1}$ with a diagonal
+matrix $D$ that rescales the position against the velocity. With damping, however, the diagonal of the
+result differs from that of $A_n^K$ by up to $2.7\cdot10^{-4}$, and the $Z^{(K)}$ formed from it would
+not agree with the sub-steps that are computed while the hammer is in contact.
+
+\subsection{Idle steps}
+
+Most of the time the hammer is away from its strings, and the sub-steps need not be computed one by one.
+As long as no contact of the key is live or can close within the step, the $K$ sub-steps of a mode
+amount to a multiplication of its state, taken after the jump, by $A_n^K$, and $\langle F_B\rangle$ is a
+linear function of the same state. We call this the \emph{idle path} and $A_n^K$ the \emph{collapsed
+map} of the mode. By a count of operations the idle path takes about 7 multiply-adds per mode and host
+step, 2 for the base force, 1 for the jump and 4 for the matrix, while an ordinary string with ports for
+the hammer and $\beta$ takes about 11. (The pass as built makes about 10, because it also forms the
+flows.) At the top of the keyboard the measured times are close to one another. In double precision an
+idle C7, which has no dampers and only six modes in each polarization, takes 15.7~$\mu$s per 48 samples
+at the host rate and 16.8 to 16.9~$\mu$s when it is sub-stepped with $K = 1$ to 8, which is 7 to 8\%
+more. For the lower of the sub-stepped keys, which have dampers and many more modes, the difference is
+larger, as we shall see below.
+
+All of this presupposes that we know when a contact may close. If the idle path were taken in a step in
+which the hammer reached the string, the felt would come to store a potential energy for which no work
+had been booked. The engine must therefore exclude a closure before it takes the idle path, and in doubt
+it runs the sub-steps. It relies on a bound. Without contact forces the energy of the modes cannot grow
+within the step. By the inequality of Cauchy and Schwarz, and that of Minkowski for the effect of the
+jump, the part of the flow at port $i$ that comes from the modes satisfies
+\begin{equation}
+\Big|\sum_nw_{in}v_n\Big| \le W_i\Big(\sqrt{2E} + \sqrt{\textstyle\sum_nm_nc_n^2}\;|\hat v - \hat v_{\text{prev}}|\Big),
+\qquad W_i = \sqrt{\textstyle\sum_nw_{in}^2/m_n},
+\end{equation}
+at every sub-step, where $E = \sum_n(m_nv_n^2 + k_nq_n^2)/2$ is the energy of the modes at the last node
+in the held frame, formed with $v_n$ and without the term $c_n\hat v$. The constraint mode adds
+$\psi_i\hat v$, which is known, and the velocity of a free hammer is constant. These three together
+bound the rate at which the compression $d$ of the contact can increase. If the contact is open at the
+start of the step, and $d$ plus $T$ times this bound is still negative, the contact cannot close. The
+test is made at the start of the step with an extrapolated $\hat v$, and it is repeated whenever the
+host has been solved, since the hammers of other keys may have changed the motion of the bridge in the
+meantime.
+
+\subsection{Contact steps}
+
+When a contact is live or may close, the key is no longer affine in $\hat v$. The motion of the end
+changes the compression of the felt, and the force depends on the compression nonlinearly. The fast side
+needs $\hat v$ to find its forces, and the slow side needs the forces to find $\hat v$. The two have to
+come to an agreement by iteration, which proceeds as follows.
+\begin{enumerate}
+\item \emph{Run.} The fast side computes its $K$ sub-steps with a predicted $\hat v$ and solves the
+  contacts in each of them. For the first run of a step, $\hat v$ is extrapolated from the two steps
+  before as $2\hat v_{n-1} - \hat v_{n-2}$.
+\item \emph{Host solve.} The host is solved with the contact forces of the run frozen in $R_0^{(K)}$.
+  Contacts that belong to keys at the host rate are solved again with it, by their own joint Newton
+  iteration.
+\item \emph{Superposition.} The host has found a velocity $\hat v$ that differs from that of the run by
+  $\Delta v = \hat v - \hat v_{\text{run}}$. With the forces frozen the sub-steps are affine in
+  $\hat v$, and the state of the key can be corrected without another run. Each mode receives
+  $(q_n, v_n) \mathrel{+}= \Delta v\,(r_{q,n}, r_{v,n})$, where $(r_q, r_v)$ is its response over $K$
+  sub-steps to a unit change of $\hat v$, computed in advance, and the compression of each contact is
+  corrected in the same way at each of the $K$ sub-steps.
+\item \emph{Acceptance.} If the law of every contact holds at the corrected motion in every sub-step,
+  the step is accepted. Otherwise the key runs again with the $\hat v$ that the host has found, starting
+  from the forces of the previous run.
+\end{enumerate}
+
+One round of these four steps is called a \emph{pass}. The run involves nothing new. The fast side is a
+cluster of its own at the rate $K\fs$, with the admittances of the key, and it uses the contact solver
+of Chapter~\ref{chap:junctions} as it is, with the scalar Newton iteration and its retries, the joint
+iteration of up to 16 evaluations and the checked fallback. The superposition ensures the balance of
+energy. It takes 2 multiply-adds per mode and agrees with a rerun under the same forces to
+$2\cdot10^{-16}$ in the state. The step can therefore be committed at the velocity that the host has
+found, and its energies are consistent to rounding whether or not the iteration has converged.
+
+A key makes at most $P_{\max} = 4$ runs in a step (not to be confused with the runs of strings in
+Section~\ref{sec:str-layout}). The host is solved at most 4 times, and once more for each key that is
+first found able to close at the last solve or later. In double precision, a run that can still be
+followed by another is accepted only if every force is right to $10^{-12}$, so that the next run
+polishes the forces as the last step of the contact solver's own iteration does. This strict rule costs
+about 10\% more runs on single keys and 22 to 36\% more in chords, and it has brought the agreement with
+the ordinary string at $K = 1$ from $2.6\cdot10^{-10}$ to $2\cdot10^{-13}$. The last run is judged by
+the solver's usual $10^{-9}$. If it fails even this, or if a solve within it had to use the fallback,
+the step counts as a failure of the Newton iteration. It is committed all the same, with the superposed
+motion, and the work that its contacts have in fact done is checked as after any failed contact solve.
+
+A better prediction would save runs. The design contains one that computes the linear part of the motion
+exactly and extrapolates only the contribution of the contacts. It has been left for later, and it will
+have to pass the accuracy gate of Chapter~\ref{chap:exact} \designed.
+
+\subsection{The number of sub-steps}
+
+How many sub-steps a key needs is found by measurement, for each key and each sample rate. A selection
+table holds the error $e(K)$ for $K = 1$ to 8 at 44.1, 48, 88.2 and 96~kHz. This is the largest
+difference in level, among a number of frequency bands, between a strike at velocity 127 computed with
+$K$ sub-steps and the same strike computed with 16 sub-steps at the same host rate. The rate of the
+board is the same in both, so that the comparison isolates the error of the contact. The bands are the
+octaves from 250~Hz to 8~kHz and the bands from 8 to 12 and from 12 to 16~kHz, as far as they lie within
+40~dB of the loudest. Their levels are taken from Welch spectra of 0.5~s of the signal at the first
+microphone, for a single key on the board stand-in, the engine's present closed-form soundboard. A key
+then uses
+\begin{equation}
+K = \min\{K \le K_{\max} : e(K) \le e_{\text{tol}}\},\qquad e_{\text{tol}} = 1~\text{dB},\quad K_{\max} = 8
+\end{equation}
+sub-steps. The tolerance is a parameter, and a stricter one selects larger values of $K$ from the same
+table without any change to the code. A key whose $e(1)$ is at most 0.05~dB stores $e(1)$ alone. At a
+sample rate that is not in the table, the key goes by the rate that is nearest in ratio and keeps the
+sub-step rate that it has there. The error falls roughly as $1/K^2$.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l c X@{}}
+\toprule
+Host rate & Keys & $K$ \\
+\midrule
+44.1~kHz & 46 & 2 for 35 keys from G2 to C\#7; 3 for D7--G\#7; 4 for A7, A\#7, C8; 5 for B7 \\
+48~kHz & 48 & 2 for 37 keys from G2 to C\#7 (G2--B2, E3, F3, G3--A3, B3--E4, F\#4, G4, A4--C\#5,
+  A5--C\#6, E6--G\#6, A\#6--C\#7); 3 for D7--G\#7; 4 for A7, A\#7, C8; 5 for B7 \\
+88.2, 96~kHz & 11 & 2 for D7--A\#7 and C8; 3 for B7 \\
+\bottomrule
+\end{tabularx}
+\caption{The number $K$ of sub-steps at $e_{\text{tol}} = 1$~dB, from the generated table in
+\texttt{substep\_table\_data.cpp}. Every other key runs at the host rate.}
+\label{tab:str-selection}
+\end{table}
+
+Table~\ref{tab:str-selection} gives the outcome. At 48~kHz more than half of the keyboard is
+sub-stepped, 48 keys, which is twice the number that the design had predicted from a simpler model of
+the key. Most of these keys need only $K = 2$, and they need it because of a single band. Between 8 and
+12~kHz, about 31~dB below the loudest band, their level at the host rate is a little more than 1~dB too
+low. In their worst band the 37 keys with $K = 2$ miss by 1.05 to 2.8~dB, with a median of 1.7~dB. That
+this is an error of the contact is confirmed by a render at 192~kHz. Compared with it, C4 is off by
+$-1.18$~dB in this band at 48~kHz and by $+0.01$~dB with $K = 16$. In the table C4 has $e(1) = 1.19$~dB
+and $e(2) = 0.26$~dB, while the worst key, B7, has $e(1) = 12.3$~dB and $e(4) = 1.25$~dB. The tolerance
+will be settled when the table has been measured again on the full board of the assembled piano.
+
+\subsection{Dampers on sub-stepped keys}
+
+Of the keys that are sub-stepped at 48~kHz, 30 have dampers. They lie between G2 and F6, and all of them
+have $K = 2$. On these keys an engaged damper upsets what we have said about idle steps. A dashpot acts
+on the sum of all the modes at its port and so couples them to one another, and then neither the
+collapsed map nor the superposition can treat one mode at a time. One could avoid the difficulty by
+giving up the felt on these keys and assigning an extra decay to each mode instead. But then the dampers
+of some keys would be a different kind of thing from those of their neighbors, and the engine is meant
+to have physical dampers on every damped key. We therefore need the collapsed map of the whole damped
+string.
+
+In an idle step the effort of the dashpot in sub-step $j$ is $e_j = -g\,s_j$. Here
+$s_j = 2\psi_d\hat v + a\cdot x_j$ is the sum of the port's flows at the start of the sub-step and at
+its end, as it would be without the dashpot, $x_j$ is the state of all the modes, and
+$g = (c/2)/(1 + cY_{dd}/2)$ is taken at the step $\tau$. The vector $a$ has the entries
+$a_n = w_{dn}([A_n]_{vq}, 1 + [A_n]_{vv})$. A unit effort of the dashpot changes the state of mode $n$
+in one sub-step by $\beta_n = w_{dn}y_{0,n}(\tau/2, 1)$. Starting from the state $x$ after the jump, the
+$K$ sub-steps then lead to
+\begin{equation}
+x_K = A^Kx + \sum_{j=0}^{K-1}U_je_j,\qquad
+e_j = -g\Big(2\psi_d\hat v + p_j + \sum_{i<j}\ell_{j-1-i}\,e_i\Big),
+\end{equation}
+with
+\begin{equation*}
+U_j = A^{K-1-j}\beta,\qquad p_j = \Phi_j\cdot x,\qquad \Phi_j = (A^{\mathsf T})^ja,\qquad
+\ell_m = a\cdot A^m\beta .
+\end{equation*}
+This is the map of the separate modes followed by a correction of rank $K$, which passes through the $K$
+efforts. It takes $O(NK)$ operations per host step, where a full $N\times N$ map would take $O(N^2)$. We
+call it the \emph{collapsed coupled map}.
+
+Much of this can be computed in advance. The vectors that do not contain $c$ are formed when the cluster
+is prepared. When the coefficient of a damper changes, $O(K^2)$ operations are added to the update of
+its host row, and the tables that the key needs for the steps in contact, of size $O(NK)$, are formed at
+the first run after the change. The hybrid relation keeps its form. In it $\Gamma$ becomes the coupled
+response over $K$ sub-steps to a unit change of $\hat v$, and the bound $Z^{(K)} \ge S/T + K_{bb}T/4$
+still holds. The test for a possible closure has to allow for the fact that an engaged dashpot can
+transfer energy from the moving end to the modes, at most $Tc(\psi_d\hat v)^2/4$ in a host step. The
+bound on the closing rate of a contact therefore gains the term
+$\sum_t|\text{coeff}_t|\,W_t\sqrt{Tc/2}\,|\psi_d\hat v|$, where the sum runs over the string ports in
+the row of the contact and $\text{coeff}_t$ is the coefficient with which port $t$ enters the
+compression. When the key runs its sub-steps one by one, nothing special is needed, because the fast
+side steps the dashpot like that of any other string. A string whose damper is lifted ($c = 0$), or that
+has none, keeps the uncoupled path, bit for bit.
+
+On these keys sub-stepping has a price even while no hammer is in contact, as
+Table~\ref{tab:str-damped-cost} shows. At G2, whose strings have the most modes of the three keys, a
+sub-stepped key with its dampers down takes 1.8 times as long as the same key at the host rate. With its
+dampers lifted it takes longer still, 2504~ns for a host step against 866~ns at the host rate. The pass
+for strings without an engaged damper is the older one. It needs a second sweep over the modes to
+prepare the next step and adds up each of its sums as a single chain, whereas the pass for damped
+strings makes one sweep, with its sums in four lanes.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{Double precision} & \multicolumn{2}{c}{Single precision} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Key & $K = 2$ & host rate & $K = 2$ & host rate \\
+\midrule
+G2 & 1638 & 889 & 1854 & 701 \\
+C4 & 779 & 583 & 1040 & 488 \\
+F6 & 475 & 426 & 523 & 402 \\
+\bottomrule
+\end{tabular}
+\caption{The time of one host step of a damped key with three strings, its dampers down, in
+nanoseconds (minima, on the reference machine). The figures in double precision are from the project's
+benchmark baseline, those in single precision from the time when the coupled map was first built.}
+\label{tab:str-damped-cost}
+\end{table}
+
+\subsection{Defects found in verification}
+
+Sub-stepping is the most intricate mechanism of this chapter, and it has gone through many rounds of the
+project's adversarial verification, in which reviewers try to break a finished mechanism and every
+defect must be reproduced by a failing test before it is repaired (Chapter~\ref{chap:proving}). What
+they found shows where a scheme of this kind is fragile.
+
+The review of the undamped scheme confirmed four defects. In single precision, runs were accepted
+outside the tolerance of the contact solver, because the allowance for rounding had been derived from
+the single-precision epsilon. Every build now uses that of double precision, as the contacts at the host
+rate have always done. The second and the third had the same cause. A key whose contact was not yet live
+but could close had its first run only after the first host solve, so that its runs could need
+$P_{\max} + 1$ solves. When the hammers of six top keys on one bridge segment were thrown together at
+high speed, the iteration therefore failed in one step, within the range that test T3 covers. A key
+whose contact could close now runs before the first host solve, because the test for a possible closure
+is made at the extrapolated velocity as well, and no run follows the $P_{\max}$-th solve except in the
+case mentioned above. The fourth defect was in the audit, which records the least energy that any
+contact has dissipated in a step, because a negative value would betray a contact that created energy.
+When the host had no contact of its own, this minimum was taken from the last running key alone. It is
+now taken over every contact, whatever the order of the keys. The rounds that followed found gaps in the
+tests, which had checked neither the limit on the solves nor this minimum and had missed six of the
+faults that were planted to try them.
+
+The dampers of sub-stepped keys went through eight further rounds, and each of these confirmed one or
+two defects. None of them lay in the equations of this section. All of them concerned the way in which
+the fast side of a key is committed, configured, or held between two steps. The fast side is a small
+cluster of its own, with strings and records that other parts of the program can also reach, and most of
+the repairs closed a path by which it could be changed without the knowledge of its host. In one of them,
+for example, a commit of another string rebuilt the contact matrices of the fast side from a damping
+value that had been set outside the proper channel; the fast side now reads the committed record
+everywhere. No repair altered the contract of the ports and junctions, the discretization of the modes or
+the contact laws, and every round left the output of a step that keeps to the contract as it had been,
+bit for bit.
+
+\subsection{Other ways of joining two rates}
+
+Four alternatives were studied and rejected. The first is to hold the force instead of the velocity, so
+that the fast side sees one force for the whole host step. This scheme is exact as well. But the end of
+a string has only the small mass $S$, 0.0115~g on C7, and under a held force it moves freely within the
+step. With $K = 4$ the partials of C7 become flat by 0.15 to 14.9~cents even on a rigid bridge, and a
+step with contact needs up to 12 passes. The second is to interpolate the velocity of the end between
+the host nodes, which may seem more accurate than to hold it. As the energy balance above leads us to
+expect, any fixed interpolation leaves a residual, and it lies between $1.6\cdot10^{-5}$ and
+$8.9\cdot10^{-5}$ per step, where T3 allows $10^{-9}$. The third is to run the whole piano at 96~kHz,
+whose cost we have already seen. The fourth is to switch a key between $K = 1$ and a larger $K$ as its
+contact comes and goes. If the state is converted at each change so that its energy is preserved, the
+part of the base force that comes from the springs jumps, by about 33\% for a partial of 15~kHz between
+48 and 192~kHz. The idle path makes such a change unnecessary, and on the top keys it costs little more
+than the ordinary step.
+
+\subsection{The cost of a strike}
+
+On the top keys the cost of sub-stepping is felt in the strikes. Over the strike and the 192 samples
+that follow it, C7 struck fortissimo takes 140~$\mu$s more with $K = 2$ and 291~$\mu$s more with $K = 4$
+than at the host rate, in double precision. The risk lies in the worst block. If the highest keys of the
+piano are struck together, fortissimo, at the start of a block of 128 samples, which lasts 2.667~ms, the
+block takes on average 78\% of this time with five keys, 116\% with eight and 146\% with ten, on one
+core of the reference machine with nothing else playing. The larger of these chords cannot be computed
+in time by one core. In the parallel engine the runs of a pass are to be shared among the threads, one
+key to a unit of work. The units themselves were being built at the time of writing
+(Chapter~\ref{chap:exact}).
+
+Two extensions are still to come \planned. The first concerns the return of the hammer. A real hammer
+falls back into the action, and this is to be heard in the case of the piano (Chapter~\ref{chap:board}).
+For a sub-stepped key the contact between hammer and case would be a second interface between two rates,
+with a held velocity but without a jump, and it needs a design of its own before it can be built. Until
+then these keys keep the backcheck, which catches the hammer after the blow (Chapter~\ref{chap:piano}).
+The second extension is a fused idle pass for strings without an engaged damper, like the one that
+damped strings already have. In a trial it was 2 to 2.6 times faster than the pass of that time, but it
+changes the order of the additions and has to wait for the accuracy gate.
+
+\begin{inthecode}
+The records of sub-stepping are declared in \file{core/include/pm/junctions/substep.hpp}. A
+\code{SubstepGroup} is one key, with its fast cluster, $K$, the limit \code{kMaxPasses} of 4, and at
+most 6 strings and 3 contacts. A \code{SubstepString} holds the slow side of a string as a
+\code{CBBoundary} at the host rate (\code{slow}), the sum $\sum_nm_nc_n^2$, the number $x_r = -T\Gamma$,
+with which the code writes $Z^{(K)} = S/T + K_{bb}T/4 + x_r/(2T)$, and the held velocities \code{vhat},
+\code{vhat_prev} and \code{vrun}. It also has the tables of $c_n$ and $A_n^K$, of the idle functional
+and of the unit response, and the committed record \code{dash} of its dashpot. \code{SubstepContact}
+describes a contact. The matrix $A_n$ is a \code{ModeMap}, made by \code{mode_step_map} and raised to
+its power by \code{mode_map_power}.
+
+The step itself is in \file{core/include/pm/junctions/cluster_substep.hpp}, as members of
+\code{Cluster}. \code{substep_prepare} works at plan time. In phase 3 of the cluster's step
+\code{substep_begin} forms the idle relation or makes the first run, in phase 7 \code{substep_passes}
+iterates, and in phase 9 \code{substep_commit} ends the step by \code{substep_idle_commit} or
+\code{substep_active_commit}. The bound on the closing rate is \code{substep_can_close}, the test of a
+superposed step \code{substep_accepted}, and \code{substep_check} examines the configuration. Groups are
+added with \code{add_substep_group} and \code{add_substep_string} (\file{cluster.hpp}).
+
+The idle passes are in \file{core/include/pm/junctions/substep_idle.hpp}.
+\code{substep_detail::fused_idle} makes the jump, applies the map, rounded once to the sample type, and
+forms the energy, the displacements of the ports and the sums of the next step in one sweep over the
+modes, on four SIMD lanes; \code{lifted_idle} is the pass for strings without an engaged damper. The
+coupled map keeps no copy of the tables of the uncoupled one, to which it adds $4K$ doubles per mode, or
+33~kB for a G2 with three strings and $K = 2$. When the impedance of a sub-stepped string is committed
+as a value, its hook is not called, and if the port of a dashpot is moved outside \code{prepare()}, the
+dashpot of the group stays lifted until the next \code{prepare()}.
+
+The selection is made by \code{substep_count}, \code{substep_error_db} and \code{substep_table_rate} in
+\file{core/include/pm/assemblies/substep_table.hpp} and \file{core/src/substep_table.cpp}. The data in
+\file{core/src/substep_table_data.cpp} are generated by \file{tools/pmtools/analysis/substep_table.py},
+with \code{uv run python -m pmtools.analysis.substep_table}. A key asks for sub-stepping through
+\code{StringKeySpec::substeps}, where 0 means the host rate.
+\end{inthecode}
+
+\begin{howchecked}
+The scheme is tested in \file{tests/cpp/test_substep.cpp}. Three tests concern its algebra.
+``Sub-stepping: Z\textasciicircum(1) is ADR-0001's string impedance'' holds the identity for $K = 1$ to
+$10^{-12}$. ``Sub-stepping: K = 1 renders ADR-0001's step'' strikes C7 fortissimo and finds the board
+within $3.9\cdot10^{-14}$ of its peak with one string and $2.0\cdot10^{-13}$ with three. ``Sub-stepping:
+the slow equation holds at the committed motion'' asks for $10^{-12}$ of the largest reaction and found
+at most $1.8\cdot10^{-14}$~N of 15~N, for $K = 1, 2, 3, 5$ and 8.
+
+The energy balance is covered by ``Sub-stepping: the T3 matrix'', with 324 configurations over C6 to C8,
+unisons of 1 to 3, three velocities, two felts, $K = 2, 5$ and 8, rates of 44.1 and 96~kHz, and four
+phases of the onset. The worst balance was $6.3\cdot10^{-14}$, no iteration failed, and no step needed
+more than 4 runs. ``Sub-stepping: the contact pulse matches the single rate at K fs'' compares the force
+with that of a key computed at $K\fs$ throughout. With $K = 2$ the step-mean force agrees within
+$2.0\cdot10^{-5}$ of the peak of 106.6~N, and the contact lasts the 1.094~ms of the 96~kHz contact.
+``Sub-stepping: the collapsed map keeps T1's decay and T6's partials, in double and float32'' goes over
+339 modes and 135 partials and finds, in double precision, the decay rates within $6.6\cdot10^{-6}$ and
+the partials within 0.001~cent. The remaining tests of the file are ``Sub-stepping: the idle path runs
+nothing'', ``Sub-stepping: block-size invariance'' and ``Sub-stepping: the selection rule over the
+measured table''.
+
+That the aliasing is cured is shown in \file{tests/python/test_substep.py} by
+\code{test_contact_aliasing_reproduced_and_fixed} and \code{test_contact_aliasing_against_a_4x_render}.
+They take the C7 of the project's first key, with one string and a point hammer, and first reproduce the
+errors quoted at the beginning of this section. Against a render at 192~kHz the worst band is off by
+9.93~dB at 48~kHz, by 2.31~dB with $K = 2$ and by 0.70~dB with $K = 4$, while a render at 96~kHz is
+itself off by 1.74~dB.
+
+The damped keys are tested in \file{tests/cpp/test_substep_dampers.cpp}. ``Damped sub-stepping: K = 1 is
+the host-rate damped key'' agrees within $8.7\cdot10^{-14}$, with the board within $4.3\cdot10^{-13}$ of
+its peak, and ``Damped sub-stepping: T3 across engagement changes, in contact and idle'' balances to
+$1.1\cdot10^{-14}$ with a damper engaged. ``Damped sub-stepping: the collapsed coupled map agrees with
+explicit sub-steps'' steps a key in parallel with one that computes $K$ explicit sub-steps in every host
+step (\code{set_explicit_reference}), on G2, C4 and F6 with $K = 2, 4$ and 8, unisons of 1 and 3 and
+five scenes. The gate is $10^{-11}$ of the peaks. The board agreed within $6.4\cdot10^{-13}$, the states
+of the strings within $1.2\cdot10^{-12}$ and the compressions of the contacts within $2.2\cdot10^{-13}$.
+This is a comparison at Level~1, since the two keys evaluate the same equations in different orders.
+
+The cases of the verification rounds are kept in \file{tests/cpp/test_substep_review.cpp},
+\file{test_substep_contract.cpp} and \file{test_substep_fuzz.cpp}. In \file{test_fuzz.cpp}, ``T4
+stability fuzz with sub-stepped keys in double'' plays 100 random scenes by default and balances to
+$7.7\cdot10^{-14}$ without a failure of the iteration, and in \file{test_realtime.cpp}, ``T5 no
+allocation in sub-stepped keys and chords'' checks that nothing is allocated.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:str-status}
+
+A string whose end rests on a moving bridge can be described by the modes that it would have on a rigid
+one, together with one additional coordinate for the motion of its end. The modes keep their frequencies
+and are coupled to the end by inertia alone, so that the discrete string is an ordinary modal bank with
+one more port. From it follows the hybrid relation, which states without further approximation what
+force the string will exert on the bridge for any motion of its end during the step. The relation is
+passive as long as the mass that the truncated modes leave at the end is positive, it can absorb a
+damper without changing its form, and by means of it all the strings are eliminated from the equations
+of the step. What remains to be solved is a small system, whose size is given by the bridge and not by
+the number of its strings.
+
+The rest of the chapter has applied this to the whole piano. The modes of all its strings are kept in
+one store and advanced in long passes, which give the same bits as separate banks. A bank that has been
+quiet for long enough can go to sleep without upsetting the energy audit. A string on a moving bridge
+cannot do so yet, and the design that will allow it puts a mass, a dashpot and a spring in its place.
+The keys whose hammer contacts are too short for the sample rate compute them in sub-steps, and they
+remain in exact balance with the bridge because they see the mean velocity of the very step that is
+being solved. Table~\ref{tab:str-status} lists the mechanisms with their status and with the documents
+in which they were designed.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}X l l@{}}
+\toprule
+Mechanism & Status & Designed in \\
+\midrule
+Stiff-string partials, losses, mode count, tuning helpers & \built & DESIGN.md, ``Strings'' \\
+Span-averaged ports; warp-compensated loss ports & \built & ADR-0002 Q8, Q3 \\
+Craig-Bampton string: $\beta$ port, hybrid relation, \texttt{prepare()}'s checks & \built & ADR-0001~3.1--3.3 \\
+Dashpot eliminated inside the hybrid relation & \built & ADR-0002 Q3 \\
+Host elimination; effective admittance evaluated on demand & \built & ADR-0001~3.4, 3.5 \\
+Contiguous-mode layout, run kernels, fused passes & \built & ADR-0002~2; ADR-0003~6.3 \\
+Range form of a string's step (units at Level~0) & \built & P3 plan (its question 4(e)) \\
+A string's mode ranges as units of the cluster's job & \designed & P3 plan, P3.5 \\
+Strings across SIMD lanes & \designed & ADR-0003~6.4 \\
+Unisons, detunes, two polarizations per string & \built & DESIGN.md; ADR-0002~4.3 \\
+Strings' coupling weights compensated ($x_n/\sin x_n$) & \designed & ADR-0004 Q9 \\
+Landing-point ports, 468 host rows & \designed & ADR-0004 Q1 \\
+Resonance anchor at the hammer's port & \planned & ADR-0005 Q5 \\
+Bank sleep and wake; the sleep locks & \built & ADR-0001~8 \\
+String sleep: rest model, bridge gate, policies & \designed & ADR-0002~3 \\
+Top-octave sub-stepping and its selection table & \built & ADR-0002~6 \\
+Dampers on sub-stepped keys: the collapsed coupled map & \built & ADR-0002~6.4, 6.6, 6.8 \\
+A better prediction for the first run of a contact step & \designed & ADR-0002~6.5 \\
+Fused idle pass for lifted and undamped sub-stepped strings & \planned & A6 review, decision~7 \\
+Hammer return of sub-stepped keys & \planned & ADR-0002 Q13 \\
+Tension modulation of piano strings & \planned & DESIGN.md, M4 \\
+\bottomrule
+\end{tabularx}
+\caption{The mechanisms of this chapter at the commit of \texttt{main} that this guide describes,
+328b571.}
+\label{tab:str-status}
+\end{table}
+
+\begin{notes}
+The code described in this chapter is that of \texttt{main} at commit 328b571~\cite{pmengine}. The
+string model, its loss law, the limits on the partials and the counts of strings and modes are in
+DESIGN.md, under ``Strings'', and the counts were made exact in ADR-0002, section~1.1. The cap of 96
+modes in the bass was settled as gap~B1 in section~8.3 of the same record. The tests T1 to T6, with
+their tolerances, are among the acceptance tests of DESIGN.md. The key table
+(Section~\ref{sec:str-stiff}) dates from milestone M2, ``Contact and first string'', and its constants
+are to be calibrated in milestone M10, ``Materials and calibration''. In the code the line of the wound
+strings' tensions ends with 1000~N at G2, which is a plain string and does not use it. The pitch of A0
+and C4 on the lumped board is recorded in \file{core/include/pm/assemblies/piano_tables.hpp}. Tuning and
+tension modulation belong to milestone M4, ``Control'', and the rule that $B$ falls as $1/T_s$ is part
+of DESIGN.md's tension control. The convention that the partials are taken as damped frequencies is
+question~8 in section~9 of ADR-0001. That record puts the error below $10^{-6}$~cent, which is too small
+a figure for the losses of the key table. The value given here was computed from the table. The
+averaging over the hammer's width was decided as question Q8 of ADR-0002, and the correction of the
+damper's port as an addendum of 6 December 2026 to its question Q3. It is the resonance anchor of
+ADR-0005. The errors with and without it are listed in
+\file{core/include/pm/resonators/string_modes.hpp}. The results of T6 are in the entry on M2 in
+PROGRESS.md.
+
+The Craig-Bampton string is derived in section~3 of ADR-0001. The reduced model of
+Section~\ref{sec:str-cb} is its section~3.1, the $\beta$ port and the energy balance of
+Section~\ref{sec:str-beta} are its section~3.2, and the hybrid relation of Section~\ref{sec:str-hybrid},
+with the Schur mass, the bound on $G_i$ and the example of the warping slack, is its section~3.3.
+DESIGN.md asks for this coupling under ``Boundary ports'', for strings, membranes and bores alike. Two
+statements of the first draft of section~3.3 were corrected after the review of M2. The draft had left
+the term $-\psi_ie_{\text{ext},i}$ out of $R_0$, although the code always had it, and it had called
+$Z_s > 0$ the condition of passivity. Our notation departs from that of the records in three places,
+because some of their symbols have two meanings. ADR-0001 uses $\delta$ for the change of the end's
+velocity in section~3.3 and for the stored decay coefficient of a mode in section~2.1, and it writes
+$c_n$ for the damping coefficient that we call $d_n$ with ADR-0002, section~6.2, where $c_n$ is the
+ratio $M_{qb,n}/m_n$. The bending term that we call $K_B$ is $K$ in the code. The dashpot of a damper is
+question Q3 of ADR-0002, decided on 5 December 2026. It was built as step A3, and its elimination is
+derived at the head of \file{core/include/pm/resonators/cb_string.hpp}. That every damped key should
+have physical dampers was decided on 6 December 2026.
+
+The attachment and the elimination of Section~\ref{sec:str-hosts} are in section~3.4 of ADR-0001, and
+the order of the step in its section~6. The rule about setting the boundaries again, with the example of
+the unbooked energy, was added after the review of M2. The bridge of 16 rows is that of ADR-0001, and
+the one of 32 rows that of ADR-0002, section~4.5, while the 468 rows are those of ADR-0004. The rank-one
+updates of the host block are in section~3.7 of ADR-0002. The admittance of
+Section~\ref{sec:str-admittance} is in section~3.5 of ADR-0001, which still speaks of about 230 hammer
+ports; the count used here is from ADR-0002, section~1.1. The value of $G_i$ at C4 is given in ADR-0001,
+section~3.3, which explains it by the truncation of the series alone. Without the factors $\Delta_n$ it
+would be $4.5\cdot10^{-3}$. This figure and those for the top octave were computed for this guide from
+the key table.
+
+The unisons and the detuning of Section~\ref{sec:str-unison} are in DESIGN.md, under ``Strings'', and
+the beats of C4 are described in the entry on M2 in PROGRESS.md. The direction of the hammer's force is
+question~4 in section~9 of ADR-0001. The dark mode was found in M2 and is described in its section~5.2,
+with the decay times of 2.3 and 13.7~s; those fitted to the rendered tone are in PROGRESS.md. The
+two-axis bridge is in ADR-0002, sections~4.3 and~4.4, with the decay times of C4 and the count of keys
+with an audible second stage, and the new default of the polarization's detuning is its question Q5. The
+limit of one velocity per segment was accepted for milestone M3, ``Piano v0'', in section~4.7. The
+calibration of the double decay is a matter for M10, and the ports at the landing points are question Q1
+of ADR-0004. The warping of the coupling was found in the work on ADR-0004 and is described in its
+section~4.2. The compensated weights are its question Q9, approved on 7 December 2026. The anchor at the
+hammer's port is question Q5 of ADR-0005, treated in its section~4.2.
+
+The common store of Section~\ref{sec:str-layout} is described in ADR-0002, section~2. It answers open
+question~10 of PROGRESS.md, was decided on 1 December 2026 and was merged as d423ea6 on 5 December 2026.
+The benchmark is \code{BM_PianoScaleCluster} with the arguments \code{230/48}, and the figures in double
+precision are from \file{bench/baseline.json}; double precision became the default on 7 December 2026.
+The arrangement in blocks and the padding are in ADR-0003, section~6.3. When the store was merged, the
+fused pass served strings with one or two ports only, and so ADR-0002 describes it in section~2 and in
+question Q3. It was extended to three ports in 8bdf4f3, as part of the work on the cost of the dampers.
+What happens to the signs of zeros is explained in \file{string_layout.hpp}, under ``Zero signs''. The
+arrangement with one string per lane is in ADR-0003, section~6.4, and was approved on 7 December 2026.
+The accuracy gate that such a change must pass belongs to step P1 of the parallel engine's plan and is
+still to be built. The range form answers item~4 of ADR-0003, section~15.3. It was question~4(e) of the
+plan for step P3, and its kernels were merged as 86f4814 (PR~\#18) after three adversarial rounds. Their
+use in the cluster is step P3.5, which follows P3.4. The counts of the tests are in the entry on P3.5 in
+PROGRESS.md.
+
+The rule for sleep that opens Section~\ref{sec:str-sleep} is in DESIGN.md, under ``Sleep and wake''. The
+sleep of banks is in section~8 of ADR-0001, which was rewritten after the review of M2 and which also
+contains the proposal to freeze the modes of a string. The bank of the case came with step I7. The sleep
+of strings is section~3 of ADR-0002, accepted on 5 December 2026. The absolute frame is in section~3.2,
+the rest model in section~3.3 (question Q1), where its three properties are called P1 to P3, the states
+and the wake triggers in section~3.4, the thresholds and the gate in section~3.5, and the estimates of
+the cost in section~3.9. The record gives $R_s$ for the eight anchor keys of the table; the range over
+all 88 keys was computed for this guide. The sleep of strings is step A4 of the project's plan and comes
+after step P3. The budgets are question Q2 and will be revised after step A8, the performance test of
+the assembled piano. The place of a sleeping string in the parallel step is given in ADR-0003,
+section~4.7, and the tests are listed in ADR-0002, section~9.1.
+
+Sub-stepping (Section~\ref{sec:str-substep}) is section~6 of ADR-0002. That keys with an under-resolved
+contact should run at a higher rate was decided on 1 December 2026. Because this changes the port
+contract of ADR-0001, section~1, an amendment to it was written (section~6.10) and approved on 5
+December 2026 as question Q12. The mechanism was built as step A6 and merged as 5e552aa on 11 December
+2026. The errors at 48~kHz and the lengths of the contacts are in section~6.1, the scheme in
+section~6.2, its energy balance in section~6.3, the hybrid relation in section~6.4, the iteration in
+section~6.5, the idle path in section~6.6, the selection in section~6.7, the cost of a piano at 96~kHz
+in section~6.9 and the rejected alternatives in section~6.11. Section~6.6 left the form of the test for
+a possible closure to the implementation.
+
+The review of step A6, on 8 December 2026, led to several decisions by which this text of ADR-0002 was
+amended. Its decision~2 is the collapsed coupled map for damped keys (sections~6.4, 6.6 and~6.8); the
+first version of A6 had refused a dashpot on a sub-stepped string. The three points in which the code
+departs from the design of the dampers are listed in section~6.8 and described in the box above; the
+design had expected 50~kB of memory for the G2 mentioned there. Decision~3 is the strict acceptance of a
+run, decision~4 leaves the better prediction for later, decision~5 is the additional solve for keys
+first found able to close at the last one, decision~6 leaves the final tolerance to the full piano,
+which is step A5, and decision~7 concerns the fused idle pass, which is to wait for the accuracy gate of
+step P1. The trial of this pass was made with the work on the coupled map, and the pass with which it
+was compared has been made faster since (38ca162). The tolerance of 1~dB is question Q8 of 5 December
+2026. The selection table was last generated on 7 December 2026 (3db8953), after 7 of its 352 rows had
+been found to be out of date by 0.010 to 0.031~dB, and the statistics of the keys with $K = 2$ are in
+the overview of \file{core/include/pm/junctions/substep.hpp}. The number of keys that the design had
+expected, 24, is in section~6.7. The defects found in the review and in the rounds that followed it, and
+the results of the tests, are in the entries on A6 in PROGRESS.md.
+
+The times in double precision are from \file{bench/baseline.json}, recorded on 19 December 2026 with the
+benchmarks \code{BM_SubsteppedKey}, \code{BM_DampedSubsteppedKey} and \code{BM_TopChordFF}. When
+sub-stepping was first built, in single precision, an idle C7 took 17.6 to 18.1~$\mu$s per 48 samples
+with $K = 1$ to 8 and 18.77~$\mu$s at the host rate, and the entry on A6 concluded that an idle key
+costs nothing extra. The later measurements do not bear this out. The additional cost of a strike on C7
+was then 77~$\mu$s with $K = 2$ and 157~$\mu$s with $K = 4$, and after the corrections of the review the
+chords of five, eight and ten keys took 67, 107 and 132\% of the block. The distribution of the runs
+over the threads is in ADR-0003, section~4.6, and the units for it are step P3.4, which was in progress
+on 21 December 2026. The return of the hammer on sub-stepped keys is question Q13 of ADR-0002.
+
+The steps called A1 to A9 are those of ADR-0002, section~8.4, in which milestone M3 is divided. Of those
+that occur in this chapter, A1, the two-axis bridge, was merged as e06a798 on 5 December 2026, A2, the
+updates of the host block, as c133816 and A3, the dampers, as 1c1b5e9, both on the following day. The
+parallel engine is the subject of ADR-0003, whose steps are called P1 to P6. Its section~2.1 defines
+Level~0 and Level~1.
+\end{notes}

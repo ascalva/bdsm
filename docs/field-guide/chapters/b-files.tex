@@ -1,0 +1,509 @@
+\chapter{A map of the repository}
+\label{app:files}
+
+This appendix goes through the repository folder by folder and gives a line to each important file, as
+the tree stood at commit 328b571 on 21 December 2026. The paths in a table are relative to the folder
+that its section names. The \file{CMakeLists.txt} of most folders and the \file{__init__.py} files of the
+Python packages are left out.
+
+Most files say at their head what they are for. By the project's documentation standard,
+\file{docs/CODE-DOCS.md}, a file of the code opens with a block of four entries, and the first of them,
+OBJECT, says at more length what the line here says (Section~\ref{sec:prv-docs}). The files in the folders
+\file{resonators/}, \file{junctions/} and \file{rt/} of the core have this block, and so have the files of
+the pools, the assemblies of single keys and of chords, and some of the newer tests. Most of the others
+open with a shorter comment, from which the lines below are taken. Thirteen C++ files open with no
+comment, and nine of these are the source files of a header that has one.
+
+Two folders are not in the tree, because git ignores them. \file{build/} holds the build trees, one for
+each preset (\file{build/dev}, \file{build/tsan} and so on), and \file{artifacts/} holds renders and
+evidence, which stay on the machine that made them (Chapter~\ref{chap:numbers}). The labels of steps that
+appear in the tables, such as A2 or P3.3, are explained in Section~\ref{sec:rd-steps}.
+
+% ---------------------------------------------------------------------------------------------------
+\section{The top level}
+\label{sec:fil-top}
+
+The files at the root of the repository, with those in \file{cmake/} and \file{.github/}, configure the
+build, the Python package and the checks.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{CMakeLists.txt} & the build: macOS~11.0 as the oldest target, C++20, the options
+\code{PM_BUILD_TESTS}, \code{PM_BUILD_BENCH}, \code{PM_BUILD_PYTHON}, \code{PM_FLOAT},
+\code{PM_EMBEDDED}, \code{PM_WERROR} and \code{PM_BUILD_PLUGINS}, the sanitizer list
+\code{PM_SANITIZE}, and the SIMD level \code{PM_SIMD_LEVEL} (native, scalar or avx2) \\
+\file{CMakePresets.json} & the configure presets \code{dev}, \code{release}, \code{float},
+\code{asan}, \code{rtsan}, \code{tsan}, \code{plugins}, \code{plugins-rtsan} and
+\code{embedded-m7}, and the extra test preset \code{fuzz-full} \\
+\file{pyproject.toml}, \file{uv.lock} & the Python package \code{pm-engine}: \code{pmcore}, built
+by scikit-build-core with pybind11; \code{pmtools}; the \code{pmrender} command; NumPy, SciPy,
+pyloudnorm and Matplotlib \\
+\file{.python-version} & 3.12 (\file{pyproject.toml} asks for 3.12 or later) \\
+\file{.clang-format}, \file{.clang-tidy} & the C++ format (based on Google's) and the core's
+clang-tidy checks; CI's lint job runs both \\
+\file{.gitignore} & build trees, \file{artifacts/}, Python caches, agent worktrees \\
+\file{LICENSE} & the GNU Affero General Public License, version~3; the package declares
+AGPL-3.0-or-later \\
+\file{README.md} & build, test, plugin and render commands, the layout, the license \\
+\file{CLAUDE.md} & the working rules for Claude Code: sources of truth, the core's rules, code
+documentation, evidence, commands \\
+\file{.github/workflows/ci.yml} & GitHub Actions: lint, build-test, sanitizers (two shards),
+rtsan, tsan, float, embedded-m7, python, python-float, bench, fuzz-full, plugins, plugins-rtsan \\
+\file{cmake/PmCompilerOptions.cmake} & the warning set, the core's rules (no exceptions, no RTTI)
+and the sanitizer flags \\
+\file{cmake/PmDependencies.cmake} & Catch2 3.16.1, Google Benchmark 1.10.0 and JUCE 9.0.6, each
+pinned by version and SHA-256; the core links none of them \\
+\file{cmake/PmPlugin.cmake} & \code{pm_add_plugin()}, the CMake half of the plugin template \\
+\file{cmake/PmSimdLevel.cmake} & \code{pm_avx2_flags()}: the flags that build a build's x86-64
+targets at AVX2 with FMA \\
+\file{cmake/toolchains/arm-none-eabi-cortex-m7.cmake} & the Cortex-M7 cross toolchain:
+hard float on the double-precision FPv5-D16 unit, no exceptions, no RTTI \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The core: \texttt{core/}}
+\label{sec:fil-core}
+
+The folder \file{core/} contains the engine itself, written in C++20 without dependencies, without JUCE,
+and without exceptions or run-time type information (RTTI). \file{core/CMakeLists.txt} builds it as the
+static library \code{pm_core}. The headers are in \file{core/include/pm/}, in one folder for each area,
+and most of the code is in them. \file{core/src/} holds the rest, most of which runs when a plan is made
+and not while the engine plays.
+
+\subsection{Base: \texttt{core/include/pm/}}
+\label{sec:fil-base}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{config.hpp} & what every core file includes first: the audio path's sample type (double;
+float under \code{PM_FLOAT}), the control period of 32 samples, the cache line (64 bytes) and the
+sharing granule (128 bytes), \code{Status}, and marks such as \code{PM_NONBLOCKING} \\
+\file{fp.hpp} & \code{pm::fmadd}, the one way the core writes a multiply-add that may fuse, and
+\code{pm::min_num} \\
+\file{version.hpp} & the engine's version and the build's sample type, by name \\
+\bottomrule
+\end{longtable*}
+
+\subsection{Resonators: \texttt{core/include/pm/resonators/}}
+\label{sec:fil-resonators}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{modal_bank.hpp} & \code{ModalBank}: one body as $N$ damped modes in physical state, with $P$
+ports; the port contract, the energy balance, sleep; CODE-DOCS.md's worked example \\
+\file{mode_design.hpp} & one mode's update coefficients: pole matching from a resonance, two real
+poles, a physical mass, damping and stiffness, a free mass; the bilinear design; the readings back
+\\
+\file{mode_kernels.hpp} & the loops over a bank's modes, written once for every SIMD backend: the
+free pass and the apply for one to four ports, both fused in one step for one to three, the dot blocks
+for more than four, and the range form of the one- to four-port passes \\
+\file{mode_column.hpp} & \code{ModeColumn}: a view of one per-mode column, contiguous or in chunks
+at a stride \\
+\file{string_layout.hpp} & \code{StringLayout}: many strings' modes in one arena store, stepped in
+one pass per phase \\
+\file{string_modes.hpp} & the stiff string from its physical inputs to its partials, decay rates,
+mode count and tuning; the functions that write a string into a bank \\
+\file{cb_string.hpp} & \code{CBString}: one polarization as fixed-interface modes plus the
+constraint mode $x/L$, its interior ports, its dashpot and its hybrid relation \\
+\file{orthotropic_plate.hpp} & the stand-in's simply supported orthotropic plate in closed form \\
+\file{fdn_tail.hpp} & \code{FdnTail}: the soundboard's high band as a feedback delay network \\
+\bottomrule
+\end{longtable*}
+
+\subsection{Junctions: \texttt{core/include/pm/junctions/}}
+\label{sec:fil-junctions}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{cluster.hpp} & \code{Cluster}: banks, strings, junctions, contacts and sub-stepped groups,
+solved together each sample, with the energy audit \\
+\file{cluster_job.hpp} & the cluster's job path (step P3.3): binding an executor, \code{run_job},
+the staged inputs, schedule S1's driver, the hooks \\
+\file{cluster_substep.hpp} & the cluster's sub-stepped path (step A6): the host step of keys that
+run $K$ sub-steps \\
+\file{job_plan.hpp} & \code{ClusterPlan}: one cluster's units of work for its parallel step, their
+preferred owners and their memory \\
+\file{contact.hpp} & the Hunt-Crossley law in discrete-gradient form, and the safeguarded scalar
+Newton of one contact \\
+\file{host_update.hpp} & the kernels that keep a host block current at control rate when its
+strings' impedances change (step A2) \\
+\file{substep.hpp} & \code{SubstepGroup}: a key whose contact runs $K$ sub-steps per host step \\
+\file{substep_idle.hpp} & a sub-stepped group's idle passes over a string's modes \\
+\bottomrule
+\end{longtable*}
+
+\subsection{Assemblies: \texttt{core/include/pm/assemblies/}}
+\label{sec:fil-assemblies}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{string_key.hpp} & \code{StringKey}, the M2 key: one to three unison strings of two
+polarizations on one port of a lumped board, a felt hammer, optional dampers and sub-stepping \\
+\file{bridge_key.hpp} & \code{BridgeKey}: one key on a two-axis bridge of its own board, with the
+FDN tail and two virtual mics \\
+\file{key_chord.hpp} & \code{KeyChord}: up to 16 keys on one two-axis bridge of a shared board, in
+one cluster \\
+\file{assembly_process.hpp} & what the assemblies' \code{process()} functions share: the observer
+of each sample's outputs in double, and the split of a call into jobs \\
+\file{bridge.hpp} & the two-axis bridge: a vertical and a horizontal velocity per segment, both
+ports of the board bank \\
+\file{board_frame.hpp} & the board frame: every sign convention the board, the bridge, the hammer
+and the output share \\
+\file{board_standin.hpp} & the analytic board stand-in: plate modes, segment weights, the high-band
+resistance, two mics' radiation weights \\
+\file{standin_board.hpp} & the stand-in as the bridge's board description, \code{BridgeKey}'s
+default \\
+\file{synthetic_board.hpp} & ADR-0002's draft board, kept for the tests that need its geometry \\
+\file{high_band_tail.hpp}, \file{fdn_drive.hpp} & the bridge's high band as one FDN, and the
+bridge's drive into it \\
+\file{dampers.hpp} & the dampers' data and wiring: the per-key table (\code{DamperKeySpec}) and
+\code{DamperDriver}; the physics is \code{CBString}'s dashpot \\
+\file{case_bank.hpp}, \file{case_noise.hpp} & the placeholder case bank, and \code{CaseNoise}, the
+action's impacts on it (step I7) \\
+\file{piano_tables.hpp} & the per-key piano defaults, placeholders until M10's calibration \\
+\file{substep_table.hpp} & the selection table of top-octave sub-stepping: $e(K)$ per key and
+host rate \\
+\bottomrule
+\end{longtable*}
+
+\subsection{Runtime, SIMD, linear algebra and output}
+\label{sec:fil-rt}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{rt/arena.hpp} & \code{Arena}, the bump allocator every \code{init()} carves from;
+\code{StaticArena}, \code{HeapArena} and \code{SubArena} \\
+\file{rt/denormal.hpp} & the floating-point control register, the copy of it a job carries, and
+\code{DenormalGuard} \\
+\file{rt/executor.hpp} & \code{Executor}, \code{JobCall}, \code{BlockGate}, \code{SerialExecutor}
+and \code{JobSlots} \\
+\file{rt/job.hpp} & \code{JobPlan}: one sub-block of several solver clusters, run alike by any
+number of threads \\
+\file{rt/sync.hpp} & the protocol's words, its claim tickets, and the wait policies
+\code{SpinWait} and \code{SerialSync} \\
+\file{rt/spsc_queue.hpp} & \code{SpscQueue}: a wait-free ring from one thread to one other \\
+\file{simd/simd.hpp} & the in-house SIMD layer: fixed-width vector types, one backend per build \\
+\file{la/dense.hpp} & small dense linear algebra in double (Cholesky and LU) in the caller's
+storage \\
+\file{output/safety_limiter.hpp} & the safety limiter on both engine outputs (step I8) \\
+\bottomrule
+\end{longtable*}
+
+\subsection{Control and engine}
+\label{sec:fil-control}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{control/control_layer.hpp} & \code{ControlLayer}: MIDI in, hammer throws and damper
+engagement out (step I2) \\
+\file{control/control_spec.hpp} & the control layer's data: which notes are keys, which key lifts
+which damper, the pedal map, the Tier-B parameters \\
+\file{control/curves.hpp} & the touch curve, the release ramp and the half-pedal lift curve \\
+\file{control/midi.hpp} & MIDI~1.0 decoding for the control layer \\
+\file{engine/engine.hpp} & the engine facade that the plugin layer drives \\
+\file{engine/params.hpp} & parameter tables: stable IDs, names, units, ranges, defaults \\
+\file{engine/piano_params.hpp} & PM Piano's parameter table, version~1 \\
+\file{engine/stub_piano.hpp} & \code{StubPiano}: a quiet sine per key, the routing check behind PM
+Piano until the piano assembly replaces it \\
+\bottomrule
+\end{longtable*}
+
+\subsection{Sources: \texttt{core/src/}}
+\label{sec:fil-src}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{mode_design.cpp} & pole matching from small sums (nothing cancels near $z = 1$), the
+bilinear closed form, the readings back \\
+\file{string_modes.cpp} & the stiff string's closed forms \\
+\file{orthotropic_plate.cpp} & the plate's closed forms \\
+\file{board_standin.cpp}, \file{synthetic_board.cpp} & the two board descriptions, built at plan
+time; \file{board_standin.cpp} mirrors the Python reference operation by operation \\
+\file{fdn_tail.cpp} & \code{FdnTail}'s design: the line lengths, the loss fit, the taps \\
+\file{case_bank.cpp}, \file{dampers.cpp}, \file{piano_tables.cpp} & the placeholder data: the case's
+modes and weights, the damper per key, the piano anchors from A0 to C8 \\
+\file{substep_table.cpp}, \file{substep_table_data.cpp} & the sub-stepping selection rule, and its
+table, generated by \file{tools/pmtools/analysis/substep_table.py} \\
+\file{engine.cpp}, \file{stub_piano.cpp}, \file{version.cpp} & the facade, the stub engine, the
+version \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The pools: \texttt{pools/}}
+\label{sec:fil-pools}
+
+The folder \file{pools/} contains what is kept out of the core, namely threads, the atomic wait and
+notify, and system calls. It consists of headers, which form the target \code{pm_pools}
+(\file{pools/CMakeLists.txt}), and it is not built for the Cortex-M7.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{include/pm/pools/block_pool.hpp} & \texttt{BlockPool<Wait, Holds>} and \code{OfflinePool}:
+workers that park between blocks and take the jobs within them (step P6.1) \\
+\file{include/pm/pools/park_wait.hpp} & \code{ParkWait}: the wait policy that spins, then parks \\
+\file{include/pm/pools/thread_class.hpp} & a worker's scheduling class, set when it is created and
+read back on it \\
+\file{include/pm/pools/topology.hpp} & the machine's core tiers, L2 clusters and usable CPUs \\
+\file{include/pm/pools/fork_guard.hpp} & the fork epoch, by which a pool made before a \code{fork()}
+finds out that it is dead \\
+\file{include/pm/pools/escape.hpp} & the marks of a named escape: a nonblocking function allowed
+one blocking call \\
+\file{header_check.cpp} & the pools' headers compiled with the core's rules, never run \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The plugin: \texttt{plugin/}}
+\label{sec:fil-plugin}
+
+The folder \file{plugin/} contains the layer between JUCE and the engine facade of the core. What all the
+plugins are to share is in \file{common/}, and PM Piano is in \file{piano/}.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{CMakeLists.txt} & the JUCE plugins, built only with \code{PM_BUILD_PLUGINS} \\
+\file{identity.cmake} & the plugin identity: names, AU codes, bundle IDs; all placeholders \\
+\file{common/engine_processor.hpp}, \file{.cpp} & \code{EngineProcessor}, the C++ half of the plugin
+template: the plugin host's parameters and MIDI go to the facade; no plugin code touches a sample \\
+\file{common/state.hpp}, \file{.cpp} & the plugin state: JSON, schema-versioned, with migrations \\
+\file{piano/piano_plugin.hpp}, \file{.cpp}, \file{CMakeLists.txt} & PM Piano, over
+\code{StubPiano} until the piano exists: step A5 builds it, and step A9 puts the plugin on it \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The Python side: \texttt{bindings/} and \texttt{tools/}}
+\label{sec:fil-python}
+
+The module \code{pmcore} is compiled from the files in \file{bindings/}. The package \code{pmtools}, with
+the renderer and the analysis tools, is in \file{tools/}.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{bindings/python/pmcore.cpp} & \code{pmcore}: \code{StringKey}, \code{BridgeKey}, their spec
+structs and the stand-in's functions; it only translates \\
+\file{bindings/python/case_noise.cpp} & \code{CaseNoise} for the tests and the listening renders \\
+\file{tools/pmtools/render/cli.py} & \code{pmrender}: a scene and optional MIDI to a WAV, with
+telemetry, a spectrogram and HQ on request \\
+\file{tools/pmtools/render/engine.py} & from scenes to the \code{pmcore} bindings: one render
+function per assembly type \\
+\file{tools/pmtools/render/scene.py}, \file{scene.schema.json} & scene files: load, validate
+against the schema, merge events; the schema \\
+\file{tools/pmtools/render/piano_scene.py} & the piano assembly of a \code{pm-scene/2} scene \\
+\file{tools/pmtools/render/keyboard.py} & how a piano's keyboard reads a scene's events \\
+\file{tools/pmtools/render/midi.py}, \file{wav.py} & a Standard MIDI File reader and writer; a WAV
+writer and reader \\
+\file{tools/pmtools/render/reference.py} & the reference renders CI uploads \\
+\file{tools/pmtools/render/ladders.py} & M2's listening set: velocity ladders, spectrograms, a
+feature table \\
+\file{tools/pmtools/render/case_demo.py}, \file{t19.py} & a listening render of the case noise; the
+seeded synthetic MIDI files of T19 \\
+\file{tools/pmtools/analysis/features.py} & the feature extractors behind every sound claim:
+partials and their decays, the centroid, loudness, contact times \\
+\file{tools/pmtools/analysis/plots.py} & spectrograms for listening reviews \\
+\file{tools/pmtools/analysis/t9.py} & T9, sympathetic resonance, from telemetry \\
+\file{tools/pmtools/analysis/substep_table.py} & measures the sub-stepping table $e(K)$ and writes
+it \\
+\file{tools/pmtools/fem/board_standin.py}, \file{standin_tables.py} & the board stand-in's Python
+reference, and ADR-0002's stand-in tables recomputed \\
+\file{tools/pmtools/fem/}, \file{impedance/}, \file{calibrate/} & the FEM itself (M10), bore
+impedance and vector fitting (M9), calibration (M10): each package's own docstring says ``Not
+implemented yet'' \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{The tests: \texttt{tests/}}
+\label{sec:fil-tests}
+
+The C++ tests are written with Catch2 and registered in \file{tests/cpp/CMakeLists.txt}, and the Python
+tests are run by pytest. The tables group the files by what they test.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+Files in \file{tests/cpp/} & What they test \\
+\midrule
+\endhead
+\file{test_modal_bank.cpp}, \file{test_mode_column.cpp}, \file{test_string_layout.cpp} & the bank:
+pole matching, T1, the port contract, the energy balance, sleep and wake; the strided columns; the
+layout \\
+\file{test_simd.cpp}, \file{simd_guard.cpp}, \file{check_simd_guard.py},
+\file{check_simd_level.cmake} & the SIMD layer and the string kernels against the scalar reference,
+bit for bit; the check that the kernels keep their vector instructions; the AVX2 flags \\
+\file{test_mode_ranges.cpp}, \file{test_string_ranges.cpp}, \file{range_partitions.hpp} & the range
+form against the whole kernels and steps \\
+\file{test_string_key.cpp}, \file{test_cluster.cpp}, \file{test_contact.cpp} & the M2 key; the
+cluster's junctions and T2; the contact law, Newton and T3 \\
+\file{test_host_updates*.cpp}, \file{test_dampers*.cpp} & the host update service and the dampers,
+their T5 checks, and the review rounds' probes, kept \\
+\file{test_substep*.cpp} & top-octave sub-stepping: the scheme, its contract, its dampers, its fuzz,
+its idle passes, its review fixes \\
+\file{test_board_standin.cpp}, \file{test_bridge.cpp}, \file{test_high_band.cpp},
+\file{test_fdn_tail.cpp}, \file{test_wire.cpp} & the stand-in, the two-axis bridge, the high band,
+the FDN, and the three wired together \\
+\file{test_case_noise.cpp}, \file{test_safety_limiter.cpp} & the case bank and its impacts; the
+limiter \\
+\file{test_control.cpp}, \file{test_control_layer.cpp}, \file{test_engine.cpp} & MIDI decoding and
+the curves; the control layer; the parameter tables and the facade \\
+\file{test_realtime.cpp}, \file{test_rt.cpp}, \file{test_rt_probe.cpp}, \file{rt_probe.hpp},
+\file{rt_probe.cpp} & T5, real-time safety; the real-time building blocks; the per-sample region
+probe \\
+\file{test_fuzz.cpp} & T4, the stability fuzz \\
+\file{test_executor.cpp}, \file{test_protocol.cpp}, \file{test_mutants.cpp} & the executor and the
+protocol's words; the job plan on the synthetic job; the protocol mutants' checks \\
+\file{test_pool.cpp}, \file{test_pool.hpp}, \file{test_park_wait.cpp} & the test pool and
+\code{ParkWait} \\
+\file{test_block_pool.cpp}, \file{test_pool_platform.cpp} & the block pools, and their platform
+parts \\
+\file{pool_facts.cpp}, \file{pool_bench.cpp} & \code{pm_pool_facts}, the platform facts the pools
+rely on, and \code{pm_pool_bench}, the pools' report-only numbers \\
+\file{test_cluster_plan.cpp}, \file{test_cluster_job.cpp}, \file{test_assembly_process.cpp} & the
+cluster's job plan and binding; its job path (Leg A's smoke test); the assemblies through jobs \\
+\file{test_kernel_digest.cpp}, \file{tsan_planted_race.cpp} & Level~0's digest hook; the race that
+ThreadSanitizer must report \\
+\file{legacy_*.hpp}, \file{negated_mode_kernels.hpp} & frozen copies of earlier kernels, the
+references of bit-identity tests \\
+\file{*_util.hpp}, \file{*_fixture*.hpp}, \file{job_check.hpp}, \file{watchdog.hpp} &
+shared helpers: audits and tolerances, eigenvalues, a MIDI driver, the
+synthetic job and other fixtures, the protocol's shared checks, the threaded tests' watchdog \\
+\bottomrule
+\end{longtable*}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+Files in \file{tests/cpp/t21/} & What they hold \\
+\midrule
+\endhead
+\file{test_t21.cpp} & Leg A: the cluster's job path gives the serial step's bits on every scene \\
+\file{test_t21_reference.cpp} & the self-test of the records and of the lockstep driver \\
+\file{test_t21_rt.cpp}, \file{test_t21_mutants.cpp} & the real-time checks, elastic controls and
+misuse list on the job path; P3.3's mutants' checks \\
+\file{scene.hpp}, \file{scenes.hpp}, \file{test_t21_scenes.cpp} & the scene library's interface,
+its 27 scenes, and its own test \\
+\file{builders.hpp}, \file{proxy.hpp} & the piano-scale clusters the benchmarks also build, and the
+piano proxy of ADR-0003's review \\
+\file{candidates.hpp}, \file{driver.hpp}, \file{records.hpp}, \file{census.hpp} & the job path as
+Leg A's candidate, the lockstep driver, the per-sample records, the event counts \\
+\bottomrule
+\end{longtable*}
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+Other test folders & What they hold \\
+\midrule
+\endhead
+\file{tests/python/} & pytest: the milestones' checks (\file{test_m0_scaffold.py},
+\file{test_m2_string.py}, \file{test_m3_bridge.py}); the bindings, the stand-in and the case noise
+from Python; \code{pmrender}, scenes, the piano scene and the render path's MIDI; features, ladders,
+reference renders, T9 and T19 (T19's two MIDI files in \file{data/}); sub-stepping; Level~0's
+comparison; the mutants' patches; \code{docs_check}; clang-format; pluginval in CI (T18) \\
+\file{tests/plugin/} & PM Piano through JUCE's processor API with no plugin host; its T5 test; the
+built VST3's buses as a plugin host sees them \\
+\file{tests/embedded/} & bare-metal smoke programs for the Cortex-M7 compile job (a 40-mode string
+with its hammer, the control layer, the job protocol) and the symbol check: no thread or 64-bit
+atomic symbol \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Scripts and benchmarks: \texttt{scripts/} and \texttt{bench/}}
+\label{sec:fil-scripts}
+
+The folder \file{scripts/} holds the checks that are run from the command line, among them the comparison
+of two commits and the table of mutants (Chapter~\ref{chap:proving}), and \file{bench/} holds the
+benchmarks with their baseline.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{scripts/ci_local.sh} & the CI jobs a macOS machine can run, each in its own build tree \\
+\file{scripts/docs_check.py} & the proof that a documentation-only change changes no code \\
+\file{scripts/pluginval.sh} & Tracktion's pluginval, pinned and checked by SHA-256, at strictness~8
+\\
+\file{scripts/level0/run.sh} & Level~0 against a base commit: both trees' test digests, T21's scene
+digests (Leg~B) and the reference renders, in double and in float, compared \\
+\file{scripts/level0/digests.py}, \file{scene_digest.cpp} & the digests and their comparison; Leg
+B's scene digest \\
+\file{scripts/level0/kernel_digest.hpp}, \file{make_patch.py}, \file{*.patch} & the digest hook at
+the string kernels' call sites, and the patches that add it \\
+\file{scripts/mutants/run.sh}, \file{apply_patch.py}, \file{M*.patch}, \file{W*.patch} & the
+mutants' table: each patch a planted defect (M: the job protocol and the cluster's job path; W: the
+block pool) that a named check must catch \\
+\file{bench/bench_*.cpp}, \file{bench_main.cpp} & \code{pm_bench} (Google Benchmark), one file
+per area: the core's banks, cluster and contacts; the board; the case; control; dampers; the
+facade; the FDN; host updates; the job path; the limiter; the SIMD dot; sub-stepping \\
+\file{bench/baseline.json} & the recorded numbers \file{compare.py} reads (2026-12-19, the double
+build) \\
+\file{bench/compare.py}, \file{test_compare.py} & the comparison against the baseline, and its
+tests \\
+\file{bench/check_counters.py} & the derived counters checked against the measured time \\
+\bottomrule
+\end{longtable*}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Scenes and documents: \texttt{scenes/} and \texttt{docs/}}
+\label{sec:fil-docs}
+
+The scenes are the input of the renderer (Section~\ref{sec:use-scenes}), and the documents are those that
+Section~\ref{sec:rd-sources} describes.
+
+\begin{longtable*}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{10.8cm}@{}}
+\toprule
+File & What it is \\
+\midrule
+\endhead
+\file{scenes/silence.json} & M0's smoke scene: one second of stereo silence \\
+\file{scenes/string_key_a0.json}, \file{string_key_c4.json}, \file{string_key_c7.json} & M2's
+single keys (one string, two polarizations), struck at velocity 100 at 10~ms \\
+\file{scenes/string_key_c4_midi.json} & the C4 key with no scripted events, for MIDI renders \\
+\file{scenes/piano.json} & the placeholder grand (\code{pm-scene/2}); \code{pmrender} renders it
+once steps A5 and A7 have built and bound the piano \\
+\file{scenes/schema/scene.schema.json} & a byte-identical copy of the package's scene schema, for
+people and editors \\
+\file{docs/DESIGN.md} & the design document, the source of truth \\
+\file{docs/adr/} & the five accepted decision records (ADRs): \file{0001-numerical-core.md},
+\file{0002-piano-assembly.md}, \file{0003-parallel-engine.md}, \file{0004-full-modal-board.md},
+\file{0005-modes-away-from-poles.md} \\
+\file{docs/PROGRESS.md} & the progress log: status, numbers, open questions and decisions, newest first \\
+\file{docs/CODE-DOCS.md} & the documentation standard of the code \\
+\file{docs/field-guide/} & this guide: \file{field-guide.tex}, \file{preamble.tex} and
+\file{chapters/}; new, not in 328b571's tree \\
+\bottomrule
+\end{longtable*}
