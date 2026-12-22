@@ -98,7 +98,7 @@ code (the tests) and two in the write-up (one a nit), all fixed on the branch. P
 and the non-real-time pool on synthetic jobs (its entry below), merged as a14b247 (PR #20) after its
 one check and CI's first run, which failed three of the pool's cases on CI's runners, none by a bit
 (the rest rule on Linux, then stated, exact since P6.2; a race on the 3-vCPU macOS runner). P6.2, the
-real-time pool on synthetic jobs (its entry below), is on `m3/p6-2` (PR #23). P3.3, the cluster's
+real-time pool on synthetic jobs (its entry below), merged as a991f3b (PR #23). P3.3, the cluster's
 job path on rows with the assemblies through jobs and T21's Leg A (its entry below), merged as
 224bb9d (PR #19) after five fixes on its PR for CI (Apple clang 17's function effects, GCC's sign
 of a zero, T21's coverage on small runners, the ASan build's memory, and a bound in P6.1's fork
@@ -349,7 +349,7 @@ then checked by two more reviewers (36 issues, all resolved). Its evidence is in
 strict sleep gate no string sleeps while anything sounds, so typical playing costs at
 least all-awake, an estimated 88-99% of a core, against DESIGN.md's 70%.
 
-### P6.2: the real-time pool, the timed spin and the block's records, on synthetic jobs (ADR-0003 5.2, 5.4-5.6, 5.8; P6's plan) — on `m3/p6-2` (PR #23)
+### P6.2: the real-time pool, the timed spin and the block's records, on synthetic jobs (ADR-0003 5.2, 5.4-5.6, 5.8; P6's plan) — merged as a991f3b (PR #23)
 
 P6's third sub-step (the plan, `artifacts/m3/p6/P6-plan.md`, its P6.2), from 299d4e5 with `main` merged
 in at 328b571 (PR #22) and at 053772b (PR #24). The API tier: validation written with the code, the
@@ -460,7 +460,24 @@ The commits:
   and run 5's facts case), so every loop of the two pool files that runs on until a worker has taken part is
   now bounded by time (c13ac25). The cases also require every worker ready first, so that a repeat would
   tell a starved worker from one the pool left out. The failure could not be made here, with up to 28
-  threads spinning at the workers' own class. The runs after this entry are on the PR.
+  threads spinning at the workers' own class.
+- *Run 9, at c646e2f:* green, all 18 checks (GitHub had no runner for one macOS job, run again). Merged.
+
+**After the merge** (`m3/p6-2-second-wake`): one more P6.1 case, from main's CI at 328b571 (the float job on 4
+vCPUs). "The parking pool's second wake", its spin pool's part: 1 worker of 3 arrived in the first job,
+after its 10 s limit.
+- The cause: that part ran with a 2 ms spin cap. A caller that loses its core for 2 ms between
+  `begin_block` and `run()` finds its workers gone (they joined, found no job for the cap and parked early),
+  and a spin pool never wakes them in that block. The offline pool's part had the same fault in PR #20's
+  first run.
+- The fix: 100 ms (x `kSlow`) there too. Shown both ways, at P = 4: with the caller paused 5 ms before the
+  first job, the case fails 3 of 3 runs with the old cap and 0 of 3 with the new; with 14 and 28 threads
+  spinning at the workers' own class it failed 5 of 50 runs before (0 to 2 of the 3 workers came; on CI, 1)
+  and fails 0 of 50 now.
+- Two comments of the core's and one of `pools/`' that P6.1 and P6.2 made stale are corrected (which pools
+  implement the executor's interface, who runs each wait policy); no code changes there
+  (`scripts/docs_check.py`), and the M patches still apply.
+- Tests: ctest 730/730 (168 s), pytest 667 passed and 2 skipped (dev, M2 Pro).
 
 **The check's findings** (2026-12-21, on 36701b5's tree but for a few lines of its tests: two reviewers,
 one of the pool and one of its evidence, then one verifier who re-ran what could be run): 17 findings,
@@ -597,9 +614,10 @@ lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/log
 
 **Open questions and what to watch:**
 - *ADR-0003 5.3* names `std::atomic<uint32_t>::wait` for the park between blocks. On Linux it is now the
-  futex itself, after a 4 us poll. For your approval, one line under 5.2's P6 note: "On Linux the block
-  word's park and wake are the futex calls (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word,
-  so that a rest counts as blocking only if the worker slept."
+  futex itself, after a 4 us poll. You approved one line for it on 2026-12-21 ("i approve adding it"),
+  now the last bullet of 5.2's P6 note: "On Linux the block word's park and wake are the futex calls
+  (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word, so that a rest counts as blocking only if
+  the worker slept."
 - *The rules' values are provisional* (question 11(b)): the detector's share and hold, the adaptive
   cap's thresholds, the 64 lazy checks, the 50 ms spin cap. P6.7's session and A9 re-tune them.
 - *The poll could spare macOS a call too.* There a worker counts itself as a sleeper before libc++
@@ -10369,7 +10387,9 @@ below.
       poll). The serial twin's bits hold at every P from 1 to 8, with a worker's class failed or
       pending, workers left out by the budget, absent or resting, and the cap lowered. Its one check
       found 17 things, all confirmed, none a wrong bit, a race or a hang, fixed in one batch (6afd9a9).
-      One line of ADR-0003 waits for your approval (its entry's open questions).
+      Merged into `main` as a991f3b (PR #23).
+    - **ADR-0003's line on the park on Linux (2026-12-21).** Asked whether 5.2's P6 note should take the
+      line in P6.2's open questions, you: "i approve adding it". It is the note's last bullet.
 
 ---
 
