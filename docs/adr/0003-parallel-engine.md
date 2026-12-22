@@ -1892,6 +1892,10 @@ review.
   detector and the adaptive cap act on the real-time pool only; blocks at $P = 1$ and blocks shorter
   than the late threshold give no evidence, rests and budget exclusions are not absences, and
   repeated firings back off.
+- **The park on Linux, in place of 5.3's `std::atomic<uint32_t>::wait`** (added on 2026-12-21, after
+  P6.2; your words: "i approve adding it"). On Linux the block word's park and wake are the futex
+  calls (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word, so that a rest counts as
+  blocking only if the worker slept.
 
 The values in (i) and (k) are provisional, as the plan's question 11(b) proposes, which your
 exception to question 11, about pausing Spotlight, leaves as recommended: P6 reports every firing and
