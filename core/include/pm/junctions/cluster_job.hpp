@@ -366,8 +366,8 @@ Status Cluster<T>::stage_fast_bank_effort(int group, int sample, int bank, int p
   if (group < 0 || group >= n_groups_) return Status::invalid_argument;
   const SubstepGroup<T>& g = *groups_[static_cast<std::size_t>(group)];
   // Only a group this cluster holds: its fast cluster cannot be initialized again while it is held, so a
-  // checked row stays there until the job, unless a prepare() that fails gives the group back in between
-  // (replay_input looks again).
+  // checked row stays there until the job, unless its bank or string is itself initialized again with fewer
+  // ports, or a prepare() that fails gives the group back in between (replay_input looks again).
   if (g.holder_ != this) return Status::not_ready;
   if (!g.fast_->has_bank_row(bank, port)) return Status::invalid_argument;
   return stage_input(sample,
@@ -419,7 +419,8 @@ Status Cluster<T>::run_job(int samples, int participants) noexcept PM_NONBLOCKIN
   job_running_ = true;
   const Status st = job_.run(samples, participants, static_cast<std::uint64_t>(sample_time_));
   job_running_ = false;
-  // A job that ran has added every staged input (each at its sample); a refused one ran nothing.
+  // A job that ran has added every staged input at its sample, or dropped it there (replay_input); a refused
+  // one ran nothing.
   if (st == Status::ok) plan_.clear_inputs();
   return st;
 }

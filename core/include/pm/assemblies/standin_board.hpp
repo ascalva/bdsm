@@ -29,7 +29,8 @@ class StandinBoard {
   StandinBoard(const StandinBoard&) = delete;
   StandinBoard& operator=(const StandinBoard&) = delete;
 
-  /// Arena bytes init() takes for spec (0 for a spec validate() refuses).
+  /// Arena bytes init() takes for spec: 0 for a spec init() refuses, one that validate() refuses or whose
+  /// board has no mode.
   static std::size_t required_bytes(const BoardStandinSpec& spec) noexcept {
     const std::size_t board = board_standin_bytes(spec);
     if (board == 0) return 0;
@@ -39,8 +40,8 @@ class StandinBoard {
   }
 
   /// Generate the stand-in for spec and its description's arrays (plan time, off the audio
-  /// thread). invalid_argument for a spec validate() refuses, out_of_memory for a small arena;
-  /// either leaves the board not ready().
+  /// thread). invalid_argument for a spec validate() refuses or whose board has no mode, out_of_memory for a
+  /// small arena; either leaves the board not ready().
   Status init(Arena& arena, const BoardStandinSpec& spec) noexcept {
     ready_ = false;
     if (const Status s = make_board_standin(spec, arena, s_); s != Status::ok) return s;
@@ -67,19 +68,26 @@ class StandinBoard {
     return Status::ok;
   }
 
-  /// Forget the board: not ready(), its description and standin() empty, until init() generates one again
-  /// (for an owner initialized again on another board: this one's arrays lie in an arena that may be gone).
-  /// Plan time.
+  /// Forget the board: not ready(), description() empty and standin() without modes or arrays, until init()
+  /// generates one again (for an owner initialized again on another board: this one's arrays lie in an arena
+  /// that may be gone). A description() taken before holds as long as that arena: what it views in this
+  /// object itself, the note map and kappa_hb, stays. Plan time. Test: test_assembly_process.cpp's "a
+  /// BridgeKey initialized again on its own stand-in's description stands where it stood".
   void drop() noexcept {
     ready_ = false;
-    s_ = BoardStandin{};
+    s_.modes = s_.mode_capacity = 0;
+    s_.mode = {};
+    s_.weight = s_.rad_accel = s_.rad_vel = {};
   }
   [[nodiscard]] bool ready() const noexcept { return ready_; }
   [[nodiscard]] const BoardStandin& standin() const noexcept { return s_; }
-  /// The segment that carries MIDI note `note` (21..108), or -1.
-  [[nodiscard]] int segment_of_note(int note) const noexcept { return s_.segment_of_note(note); }
+  /// The segment that carries MIDI note `note` (21..108), or -1 (for every note when not ready()).
+  [[nodiscard]] int segment_of_note(int note) const noexcept {
+    return ready_ ? s_.segment_of_note(note) : -1;
+  }
 
-  /// The description (views into this board's storage; empty when not ready()).
+  /// The description: views into this object and its arena, which hold until init() generates another board
+  /// or either goes. Empty when not ready().
   [[nodiscard]] BoardDescription description() const noexcept {
     BoardDescription d;
     if (!ready_) return d;

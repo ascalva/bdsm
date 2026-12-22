@@ -349,18 +349,19 @@ class BridgeKey {
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     jobs_ = {};                  // the binding's cap and last refusal go with it
     const Status st = build(arena, spec, board);
-    // The key stands on the caller's board: a stand-in the last init() made goes, after the build, which may
-    // have read that stand-in's own description().
+    // The key stands on the caller's board: a stand-in the last init() made goes. The board may be that
+    // stand-in's own description(), read by the build above; the caller's copy of it holds for another init()
+    // (StandinBoard::drop).
     standin_.drop();
     return st;
   }
   /// Build the key on the board stand-in `standin` (default: default_board_standin()), generated in the
-  /// same arena: BridgeKey's default board. invalid_argument, touching nothing, for a stand-in validate()
-  /// refuses; for a key spec refused on the board, once that is generated: the key is then not ready(), and
-  /// unbound.
+  /// same arena: BridgeKey's default board. invalid_argument, touching nothing, for a stand-in that cannot be
+  /// generated (StandinBoard::required_bytes is 0); for a key spec refused on the board, once that is
+  /// generated: the key is then not ready(), and unbound.
   Status init(Arena& arena, const BridgeKeySpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
-    if (validate(standin) != Status::ok) return Status::invalid_argument;
+    if (StandinBoard::required_bytes(standin) == 0) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": the stand-in is carved first
     jobs_ = {};                  // the binding's cap and last refusal go with it
     ready_ = false;

@@ -63,8 +63,9 @@
 // samples or drawn ones, jobs of the longest length or drawn ones, audited and plain jobs drawn or
 // alternating; and inside the run a cap drawn per job and new preferred owners at random ticks.
 // Coverage is asserted per run (every scheduled event taken or refused as the reference did,
-// run_lockstep) and per case (every P and policy of the case ran, every cap, the workers entered jobs
-// and ran units, the input log was used, the maps were redrawn).
+// run_lockstep) and per case (every P and every cap ran where the case has the runs for them, as it does
+// up to 8, and every policy; from P = 2 on, workers entered jobs and ran units; the input log was used,
+// the maps were redrawn).
 //
 // Sizes (driver.hpp's Sizes): PM_T21_SIZE (quick by default; the TSan cut under a sanitizer; full in
 // fuzz-full), PM_T21_SEEDS (2 quick, 8 full, 1 under a sanitizer), PM_T21_MAX_P (8; 4 under
@@ -294,7 +295,8 @@ namespace {
 /// max_p and the policies (SpinWait, the hooked spin policy, it with every control on, ParkWait, the
 /// hooked ParkWait) in turn, P stepping by 3 (by 1 where max_p is a multiple of 3) so that any max_p
 /// consecutive runs meet every P and any 5 every policy; a spinning policy above the cores runs ParkWait
-/// instead, but for the case's first elastic draw (r = 2), which runs at the cores when its P is above them.
+/// instead, but for its first draw of the case (r = 0, 1 and 2), which runs at the cores when its P is above
+/// them. So every policy runs, and every P up to 8, on two cores or more.
 CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   CandidateSpec c;
   c.seed = seed * 977 + r;
@@ -311,9 +313,11 @@ CandidateSpec pool_candidate(std::uint64_t r, std::uint64_t seed, int max_p) {
   // The elastic draws come at r = 2, 7 and 12 of a quick case, with P = 7, 6 and 5 at max_p = 8:
   // all above the cores of CI's runners (4 vCPUs on Linux, 3 on macOS), where every one ran ParkWait
   // and the case saw no straggler and no late entry, which only the elastic controls make (PR #19's
-  // first CI run). So the first runs at the cores instead. The others keep their P under ParkWait:
-  // P = 6 comes only from r = 7 (and from r = 15 where a case has 16 runs), and P = 7 also from r = 10.
-  if (r == 2 && c.policy == Policy::elastic) c.participants = std::min(c.participants, pmtest::pool::cores());
+  // first CI run); and at max_p = 5 the hooked spin policy's all come with P = 4, above 3 cores. So the
+  // first draw of each spinning policy runs at the cores instead. The others keep their P under ParkWait:
+  // at max_p = 8, P = 6 comes only from r = 7 (and from r = 15 where a case has 16 runs), and P = 7 also
+  // from r = 10.
+  if (r <= 2 && pm::t21::spins(c.policy)) c.participants = std::min(c.participants, pmtest::pool::cores());
   if (pm::t21::spins(c.policy) && c.participants > pmtest::pool::cores()) c.policy = Policy::park;
   // Under a sanitizer the runs are the TSan cut, so the one elastic run at the cores has a scene's
   // 20-odd jobs: in float about 26 first claims by its three workers at P = 4, where all_controls' 3%
@@ -426,7 +430,7 @@ void pool_runs() {
       CHECK(policies[static_cast<int>(Policy::elastic)]);
       CHECK(policies[static_cast<int>(Policy::park)]);
       CHECK(policies[static_cast<int>(Policy::hooked_park)]);
-      if (max_p > 1) {
+      if (std::min(max_p, pmtest::pool::cores()) > 1) {  // the elastic policy spins: on one core, at P = 1
         CHECK(cov.straggles > 0);
         CHECK(cov.lates > 0);
       }

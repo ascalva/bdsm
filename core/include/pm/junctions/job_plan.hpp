@@ -363,12 +363,17 @@ struct NoJobHooks {
 ///       trail, before the job's end;
 /// both noexcept and nonblocking (PM_NONBLOCKING).
 template <class Hooks>
-concept TrailingJobHooks = requires(Hooks& h) {
-  { h.template trail<true>(0) } noexcept;
-  { h.template trail<false>(0) } noexcept;
-  { h.template after_job<true>(0) } noexcept;
-  { h.template after_job<false>(0) } noexcept;
+concept TrailingJobHooks = requires(Hooks& h, int k) {
+  { h.template trail<true>(k) } noexcept;
+  { h.template trail<false>(k) } noexcept;
+  { h.template after_job<true>(k) } noexcept;
+  { h.template after_job<false>(k) } noexcept;
 };
+/// Whether a type may be derived from to look its members' names up, as NamesATrail does and
+/// assembly_process.hpp's NamesSteps. Not a union or a final class, which nothing derives from, nor a class
+/// with a virtual destructor: a derived class's overrides it, which a final, private or deleted one forbids.
+template <class C>
+concept NamesCanBeSeen = std::is_class_v<C> && !std::is_final_v<C> && !std::has_virtual_destructor_v<C>;
 /// The names of a trailing unit's two members, for NamesATrail to look up beside a hooks type's own.
 struct TrailNames {
   int trail;      ///< the name trail
@@ -377,15 +382,23 @@ struct TrailNames {
 /// A hooks type's members and TrailNames' in one class, which nothing makes an object of: a name both have is
 /// ambiguous here, whatever Hooks calls by it (a template or not, its parameters, its access).
 template <class Hooks>
-struct HooksBesideTrailNames : Hooks, TrailNames {};
-/// A hooks type with a member named trail or after_job, in any form. (Not seen in a final class, which
-/// nothing derives from.)
+struct HooksBesideTrailNames : Hooks, TrailNames {
+ protected:
+  /// Declared alone, never defined: an implicit one would be public, which draws a warning where Hooks has
+  /// virtual functions (an interface, its own destructor protected).
+  ~HooksBesideTrailNames();
+};
+/// A hooks type with a member named trail or after_job: in any form where NamesCanBeSeen, else one that can
+/// be called as TrailingJobHooks calls it.
 template <class Hooks>
-concept NamesATrail = !std::is_final_v<Hooks> && (!requires { &HooksBesideTrailNames<Hooks>::trail; } ||
-                                                  !requires { &HooksBesideTrailNames<Hooks>::after_job; });
+concept NamesATrail = requires(Hooks& h, int k) { h.template trail<false>(k); } ||
+                      requires(Hooks& h, int k) { h.template after_job<false>(k); } ||
+                      (NamesCanBeSeen<Hooks> && (!requires { &HooksBesideTrailNames<Hooks>::trail; } ||
+                                                 !requires { &HooksBesideTrailNames<Hooks>::after_job; }));
 /// A hooks type that names neither a trail nor an after_job, or has both as TrailingJobHooks has them. One in
 /// between (one of the two missing, not a template on Audit, not callable with a sample, not noexcept) has no
-/// trailing unit, and its trail would never run: Cluster::bind_executor refuses it at compile time.
+/// trailing unit, and its trail would never run: Cluster::bind_executor refuses it at compile time, as far as
+/// NamesATrail sees it.
 template <class Hooks>
 concept TrailsAsDocumented = TrailingJobHooks<Hooks> || !NamesATrail<Hooks>;
 

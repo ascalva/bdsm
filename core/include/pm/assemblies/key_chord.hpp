@@ -142,14 +142,15 @@ class KeyChord {
   ~KeyChord() { cluster_.quiesce(); }
 
   /// Build the chord on the board stand-in `standin`, built in the same arena first. Off the audio
-  /// thread. invalid_argument, touching nothing, for a stand-in validate() refuses: a chord built before
-  /// stays as it was, its executor bound. Otherwise an executor bound to the chord's cluster is unbound
-  /// first (Cluster::unbind_executor, which quiesces it: the stand-in and the keys' parts are carved again
-  /// before the cluster's init()): bind again after it. An arena too small (out_of_memory), or a chord spec
-  /// refused on the generated board (invalid_argument), leaves the chord not ready(), and unbound.
+  /// thread. invalid_argument, touching nothing, for a stand-in that cannot be generated (StandinBoard::
+  /// required_bytes is 0): a chord built before stays as it was, its executor bound. Otherwise an executor
+  /// bound to the chord's cluster is unbound first (Cluster::unbind_executor, which quiesces it: the
+  /// stand-in and the keys' parts are carved again before the cluster's init()): bind again after it. An
+  /// arena too small (out_of_memory), or a chord spec refused on the generated board (invalid_argument),
+  /// leaves the chord not ready(), and unbound.
   Status init(Arena& arena, const KeyChordSpec& spec,
               const BoardStandinSpec& standin = default_board_standin()) noexcept {
-    if (validate(standin) != Status::ok) return Status::invalid_argument;
+    if (StandinBoard::required_bytes(standin) == 0) return Status::invalid_argument;
     cluster_.unbind_executor();  // cluster_job.hpp's "Who quiesces": before any part is carved again
     jobs_ = {};                  // the binding's cap and last refusal go with it
     ready_ = false;

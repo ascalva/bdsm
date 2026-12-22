@@ -612,8 +612,9 @@ class Cluster {
   // =========================================================================================================
 
   /// The most of each kind of part a cluster holds: init carves its arrays for these counts
-  /// (required_bytes), and each add_* call refuses past its count (-1). Every count >= 0; banks and
-  /// strings at most kMaxOwners; the job path's limits with its fields, and capacity_fits checks them all.
+  /// (required_bytes), and each add_* call refuses past its count (-1). Every count >= 0 (but input_log's
+  /// -1); banks and strings at most kMaxOwners; the job path's limits with its fields, and capacity_fits
+  /// checks them all.
   struct Capacity {
     int banks = 4;           ///< banks (add_bank)
     int strings = 4;         ///< strings (add_string, add_substep_string)
@@ -709,10 +710,10 @@ class Cluster {
   /// may carve its other parts before it calls its host cluster's init() (StringKey, BridgeKey and
   /// KeyChord do); of a bound cluster only after its quiesce(), since a worker late to leave the last job
   /// may still read the claim words there (cluster_job.hpp's "Who quiesces"; the keys call
-  /// unbind_executor() first). On a group's fast cluster, until its host's init() releases it, init() returns
-  /// invalid_argument and changes nothing (the host keeps stepping the group). Tests: "a failed
-  /// Cluster::init leaves the cluster uninitialized"; "Sub-stepping contract: a key initialized again
-  /// reads nothing of its previous arena".
+  /// unbind_executor() first). On a group's fast cluster that its host holds (add_substep_group's
+  /// "Holding."), init() returns invalid_argument and changes nothing (the host keeps stepping the group).
+  /// Tests: "a failed Cluster::init leaves the cluster uninitialized"; "Sub-stepping contract: a key
+  /// initialized again reads nothing of its previous arena".
   ///
   /// The job path (cluster_job.hpp). init() first quiesces a bound executor and forgets the binding
   /// (the job's memory is carved again from the new capacity: bind again after it), reading nothing of
@@ -949,21 +950,22 @@ class Cluster {
   /// of the string rebuilt at the commit exactly as prepare() builds them (stage_string_update).
   ///
   /// Holding. From this cluster's prepare() (once it has prepared the fast cluster) until this cluster's
-  /// init(), the fast cluster and the group are this cluster's: this cluster's prepare() prepares the
-  /// fast cluster, its step steps it, and its host update service commits the fast strings (by this
-  /// cluster's string index). Meanwhile every configuration call on the fast cluster refuses, changing
-  /// nothing: its init() and prepare() (invalid_argument), set_string_runs and set_spring_damper
-  /// (invalid_argument), add_bank, add_string, the port, junction and contact calls and the sub-stepping
-  /// calls (-1), and its update service (set_string_impedance, stage_string_update,
-  /// update_string_impedances: invalid_argument); so does the group's init(). Run there, they would leave
-  /// the fast cluster unprepared or re-carved while this cluster keeps stepping the group, or point a
-  /// fast string's step back at the string's own dashpot record (prepare() its G row and boundary as
-  /// well), which the group's tables, idle map and audit do not follow. The fast cluster's control-rate
-  /// calls that leave it prepared take effect (set_contact_law, set_contact_compression,
-  /// set_sample_time, refresh_hosts, refresh_contact_blocks, the testing aids' limits), and so do its
-  /// known efforts (external_bank_effort, external_string_effort: every sub-step of the next host step,
-  /// as an effort given here for the group's string). This cluster's init() releases the fast cluster
-  /// (and the group): reconfigure them then, and prepare() the cluster that holds them.
+  /// init(), or until a later prepare() that fails because the fast cluster's own refuses, the fast cluster
+  /// and the group are this cluster's: this cluster's prepare() prepares the fast cluster, its step steps
+  /// it, and its host update service commits the fast strings (by this cluster's string index). Meanwhile
+  /// every configuration call on the fast cluster refuses, changing nothing: its init() and prepare()
+  /// (invalid_argument), set_string_runs and set_spring_damper (invalid_argument), add_bank, add_string,
+  /// the port, junction and contact calls and the sub-stepping calls (-1), and its update service
+  /// (set_string_impedance, stage_string_update, update_string_impedances: invalid_argument); so does the
+  /// group's init(). Run there, they would leave the fast cluster unprepared or re-carved while this
+  /// cluster keeps stepping the group, or point a fast string's step back at the string's own dashpot
+  /// record (prepare() its G row and boundary as well), which the group's tables, idle map and audit do
+  /// not follow. The fast cluster's control-rate calls that leave it prepared take effect (set_contact_law,
+  /// set_contact_compression, set_sample_time, refresh_hosts, refresh_contact_blocks, the testing aids'
+  /// limits), and so do its known efforts (external_bank_effort, external_string_effort: every sub-step of
+  /// the next host step, as an effort given here for the group's string). This cluster's init(), or such a
+  /// prepare(), releases the fast cluster (and the group): reconfigure them then, and prepare() the cluster
+  /// that holds them.
   ///
   /// Groups of other clusters. A group that another cluster holds is refused here and by
   /// add_substep_string (-1, changing nothing: that cluster keeps stepping it), and its fast cluster by
@@ -1481,12 +1483,12 @@ class Cluster {
   /// its fast side's held flow moves by the change of the record's v_b (substep_carry), so that its modes
   /// are carried with the boundary as a host-rate string's are (v_n + c_n vhat, their velocity, moves by
   /// c_n dv_b: at K = 1 the host-rate string's sync) and a call with nothing changed changes nothing. Only
-  /// a group this cluster holds (from its prepare() until its init(): add_substep_group) is moved so: a
-  /// group another cluster holds, or one no cluster holds (whose string list another cluster or the
-  /// group's init() may have rebuilt since this cluster attached its strings), is left alone, and the
-  /// prepare() that takes a group puts its strings' records on the host. A state set directly on a fast
-  /// string's bank (relative to the string's held flow, its own boundary record's v_b) needs no call: the
-  /// next step takes it (substep_begin). Real-time safe, O(host modes) per string. Tests:
+  /// a group this cluster holds (add_substep_group's "Holding.") is moved so: a group another cluster
+  /// holds, or one no cluster holds (whose string list another cluster or the group's init() may have
+  /// rebuilt since this cluster attached its strings), is left alone, and the prepare() that takes a group
+  /// puts its strings' records on the host. A state set directly on a fast string's bank (relative to the
+  /// string's held flow, its own boundary record's v_b) needs no call: the next step takes it
+  /// (substep_begin). Real-time safe, O(host modes) per string. Tests:
   /// "sync_boundaries puts string boundaries on a host moved directly"; "Sub-stepping contract:
   /// sync_boundaries() with nothing changed changes nothing".
   void sync_boundaries() noexcept PM_NONBLOCKING {
@@ -1721,17 +1723,18 @@ class Cluster {
   // per-step calls on the fast cluster land before the host's step(). Inputs are staged in sample order (a
   // sample before the last staged one is refused), between jobs, on the audio thread; run_job consumes them.
   // Per-step calls made before run_job still act at the job's first sample, before its staged inputs. step()
-  // reads and clears nothing of the log. An effort whose row is gone by its sample is dropped: since it was
-  // staged, a bank or a string may have been initialized again with fewer ports, or a prepare() that failed
-  // may have given a group back to its client, whose fast cluster may have come back with fewer parts.
+  // reads and clears nothing of the log. An effort is dropped if by its sample its row is gone (a bank or a
+  // string initialized again with fewer ports since it was staged, a group's fast cluster with fewer parts),
+  // or its group is no longer this cluster's (a prepare() that failed gave it back to its client), whatever
+  // rows the group's fast cluster has.
   //
   // Each staging call refuses, staging nothing: invalid_argument on a sub-stepped group's fast cluster
   // (its host stages for it), for a sample outside 0 .. kControlPeriod - 1 or before the last staged
   // input's, and for an index out of range (a bank, its port below the bank's ports(); a string, its
   // port below the string's interior ports; a group); not_ready from inside a job (a hook: the running
   // job reads the log), and for a fast target, a group this cluster does not hold (add_substep_group's
-  // "Held state and lifetime"); out_of_memory when the log is full (or carved empty:
-  // Capacity::max_participants 0). Real-time safe, O(1). Tests: test_cluster_job.cpp.
+  // "Holding."); out_of_memory when the log is full (or carved empty: Capacity::max_participants 0).
+  // Real-time safe, O(1). Tests: test_cluster_job.cpp.
 
   /// Stage known effort e [N at a point port] on bank `bank`'s port `port` for sample `sample` of the
   /// next job: there it is added as external_bank_effort(bank, port, e) adds it (the section comment).
@@ -4679,15 +4682,16 @@ class Cluster {
   bool prepared_ = false;
   bool runs_enabled_ = true;         ///< set_string_runs (a testing aid: not reset by init)
   bool string_ext_pending_ = false;  ///< external_string_effort since the last step (rows to clear)
-  /// A sub-stepped group's fast cluster (set by the host cluster's substep_prepare; the host's init()
-  /// clears it, release_groups): its strings' dashpots are the group's committed records
+  /// A sub-stepped group's fast cluster, while its host holds it (with owner_: set by the host's
+  /// substep_prepare, cleared with it): its strings' dashpots are the group's committed records
   /// (sync_dashpot_record), which its admittance entries (string_y) and its strings' reactions
   /// (StringSlot::G) read too.
   bool committed_dash_ = false;
   /// The host cluster that holds this one as a group's fast cluster, from the host's prepare() (once it
-  /// has prepared it) until the host's init() (release_groups), with committed_dash_: every configuration
-  /// call and the update service refuse meanwhile (add_substep_group), so the host's step never meets it
-  /// unprepared and no step checks it.
+  /// has prepared it) until the host's init() (release_groups), or until a prepare() of the host that this
+  /// cluster's own prepare() fails (substep_prepare): every configuration call and the update service
+  /// refuse meanwhile (add_substep_group's "Holding."), so the host's step never meets it unprepared and no
+  /// step checks it.
   const Cluster* owner_ = nullptr;
   /// The groups this cluster holds (SubstepGroup::holder_, set with their fast clusters' owner_), listed
   /// through SubstepGroup::next_held_: in object memory, so that init() releases them without reading the
@@ -5080,8 +5084,8 @@ class Cluster {
   /// One staging call's common part, after the target's checks: the cluster's, the sample's (in.sample
   /// set from it), the order's and the room's, then the input into the log.
   Status stage_input(int sample, JobInput in) noexcept PM_NONBLOCKING;
-  /// One staged input added to its row by the per-step call it names, or dropped where the row is gone since
-  /// it was staged (the job's inputs' section comment).
+  /// One staged input added to its row by the per-step call it names, or dropped where its row is gone or its
+  /// group given back since it was staged (the job's inputs' section comment).
   void replay_input(const JobInput& in) noexcept PM_NONBLOCKING;
 };
 

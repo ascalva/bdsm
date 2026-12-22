@@ -578,13 +578,17 @@ struct TrailLog {
 static_assert(pm::TrailingJobHooks<TrailLog>);
 static_assert(!pm::TrailingJobHooks<HookLog> && !pm::TrailingJobHooks<pm::NoJobHooks>);
 
-/// Hooks that name a trailing unit's member and do not have both as TrailingJobHooks asks: a trail alone, one
-/// that may throw, two that are no templates on Audit, two that take something else, two that are private. A
-/// cluster that took them would never call their trail; Cluster::bind_executor refuses them at compile time
-/// (TrailsAsDocumented, checked below, since a refusal is a build that fails).
+/// Hooks that name a trailing unit's member and do not have both as TrailingJobHooks asks: a trail alone, an
+/// after_job alone, a trail that may throw, two that are no templates on Audit, two that take something else,
+/// two that are private. A cluster that took them would never call them; Cluster::bind_executor refuses them
+/// at compile time (TrailsAsDocumented, checked below, since a refusal is a build that fails).
 struct TrailWithoutEnd : pm::NoJobHooks {
   template <bool Audit>
   void trail(int /*sample*/) noexcept {}
+};
+struct EndWithoutTrail : pm::NoJobHooks {
+  template <bool Audit>
+  void after_job(int /*samples*/) noexcept {}
 };
 struct ThrowingTrail : pm::NoJobHooks {
   template <bool Audit>
@@ -610,8 +614,48 @@ class HiddenTrail : public pm::NoJobHooks {
 };
 static_assert(pm::TrailsAsDocumented<TrailLog> && pm::TrailsAsDocumented<HookLog> &&
               pm::TrailsAsDocumented<pm::NoJobHooks>);
-static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumented<ThrowingTrail> &&
+static_assert(!pm::TrailsAsDocumented<TrailWithoutEnd> && !pm::TrailsAsDocumented<EndWithoutTrail> &&
+              !pm::TrailsAsDocumented<const EndWithoutTrail> && !pm::TrailsAsDocumented<ThrowingTrail> &&
               !pm::TrailsAsDocumented<UntemplatedTrail> && !pm::TrailsAsDocumented<OtherTrail> &&
               !pm::TrailsAsDocumented<HiddenTrail>);
+
+/// Hooks that name neither member, of shapes a lookup that derives from them could refuse, or draw a warning
+/// from: an interface (a virtual function, its destructor protected), hooks that only they may destroy (a
+/// private virtual destructor) or that nothing destroys (a deleted one), a union, a final class and const
+/// ones. All are taken. A trail of another form is still seen in an interface, and one that may throw beside
+/// a virtual destructor: refused.
+class HooksInterface : public pm::NoJobHooks {
+ public:
+  virtual void tell(int sample) noexcept = 0;
+
+ protected:
+  ~HooksInterface() = default;
+};
+class SelfOwnedHooks : public pm::NoJobHooks {
+  virtual ~SelfOwnedHooks() = default;
+};
+struct EndlessHooks : pm::NoJobHooks {
+  virtual ~EndlessHooks() = delete;
+};
+union UnionHooks {
+  int i;
+  float f;
+};
+class InterfaceWithTrail : public HooksInterface {
+ public:
+  virtual void trail(int sample) noexcept = 0;
+
+ protected:
+  ~InterfaceWithTrail() = default;
+};
+struct FinalHooks final : pm::NoJobHooks {};
+struct VirtualThrowingTrail : ThrowingTrail {
+  virtual ~VirtualThrowingTrail() = default;
+};
+static_assert(pm::TrailsAsDocumented<HooksInterface> && pm::TrailsAsDocumented<SelfOwnedHooks> &&
+              pm::TrailsAsDocumented<EndlessHooks> && pm::TrailsAsDocumented<UnionHooks> &&
+              pm::TrailsAsDocumented<FinalHooks> && pm::TrailsAsDocumented<const HookLog>);
+static_assert(!pm::TrailsAsDocumented<InterfaceWithTrail> && !pm::TrailsAsDocumented<const HiddenTrail> &&
+              !pm::TrailsAsDocumented<VirtualThrowingTrail>);
 
 }  // namespace pmtest::plan

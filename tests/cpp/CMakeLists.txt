@@ -487,7 +487,8 @@ target_link_libraries(test_t21_reference PRIVATE pm_rt_probe)
 # candidate under the watchdog. fuzz-full runs the library at full length with 8 seeds, one test per
 # case that steps it (T21_leg_a_full_*): the serial executors' eight beside the other fuzz-full tests (the
 # fuzz-full preset runs four at once), the pool's two alone. (The wired key's own threaded cases are in
-# the default suite only.) @@FULLT21@@
+# the default suite only.) At one seed the ten took 815 s here (2026-12-21, the machine shared): the serial
+# executors' eight 385 s, the pool's two 430 s.
 pm_pools_test_executable(test_t21 t21/test_t21.cpp)
 target_include_directories(test_t21 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_t21 PRIVATE pm_rt_probe)

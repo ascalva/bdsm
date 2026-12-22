@@ -460,10 +460,11 @@ jobs:
     # T4 with 10 000 float and 10 000 double scenes: about 15 minutes locally (Apple silicon), and
     # with sub-stepped keys 1000 of each, about 4 minutes more; the sub-stepping configuration fuzz
     # with 20 000 sequences: under a minute. T21's Leg A at full length with 8 seeds (P3.3), one
-    # test per case: at one seed its ten took 668 s locally (2026-12-20), the serial executors' eight
-    # about 540 s of it, so about 90 minutes of work with 8. The preset runs four tests at once (this
-    # runner's 4 vCPUs): the serial executors' cases beside T4, the pool's two alone (RUN_SERIAL).
-    # The job took 40 minutes on main on 2026-12-20; the budget is 150.
+    # test per case: at one seed its ten took 815 s locally (2026-12-21, with P3.4's four scenes, the
+    # machine shared), the serial executors' eight 385 s of it, so about 110 minutes of work with 8.
+    # The preset runs four tests at once (this runner's 4 vCPUs): the serial executors' cases beside
+    # T4, the pool's two alone (RUN_SERIAL). The job took 40 minutes on main on 2026-12-20, before
+    # those scenes; the budget is 150.
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

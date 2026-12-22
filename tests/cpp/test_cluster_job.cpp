@@ -50,8 +50,8 @@
 //   claim order, the straggler).
 // - The input log (the API tier): each refusal as documented, staging nothing; a job refused for an
 //   input beyond its samples, the log kept; several efforts on one row in one sample, -0.0 and NaN
-//   land as the per-step calls land them; an effort on a sub-stepped group's fast cluster whose row is
-//   gone by its sample is dropped.
+//   land as the per-step calls land them; an effort whose row, the host's own or a fast cluster's, is gone
+//   by its sample, or whose group is, is dropped.
 // - The hooks' places: at_sample_begin before the sample's host update and clock (the energy, the
 //   clock and the sleep tick's count the reference shows before step()), after_tail and at_sample_end
 //   after the sleep tick (those after step()), at every sample; calls from a hook into run_job or the
@@ -527,9 +527,9 @@ struct LateStart {
 /// first run follows it and the host is solved once more. With `wild` (a seed; 0: none), keys 0 and 1 are
 /// thrown or let go at random every seventh sample instead, as CapTwin's: so one of them may start at a host
 /// solve and, in float, still miss at the P_max-th with a run to spare. Where a late key's start there has
-/// the host solved again, the thrown key's must not run again after that solve either, and only the job's
-/// count of solves says so. The arena is a SubArena over the twin's own bytes, so that the search can put a
-/// step's start back.
+/// the host solved again, and a second one's after that solve once more, the thrown key's must not run again
+/// after either, and only the job's count of solves says so. The arena is a SubArena over the twin's own
+/// bytes, so that the search can put a step's start back.
 template <class T>
 struct LateTwin {
   std::vector<std::byte> memory;
@@ -639,9 +639,9 @@ struct LateTwin {
 /// brings its bound highest. Where that is the P_max-th solve, the largest compression that still starts it
 /// there is kept (the run then has the most force to give the host), for late keys 0 and 1; then the same
 /// for late keys 2 and 3 at the solve that follows their runs. With `wild` (LateTwin's), only the samples
-/// where a thrown key's group misses at the P_max-th solve with runs to spare, and one late key started there
-/// while it still does. The search runs again on every toolchain, since the compressions depend on the last
-/// bits of the flows.
+/// where a thrown key's group misses at the P_max-th solve with runs to spare and still does after two more:
+/// one late key started there, another at the solve that follows its run. The search runs again on every
+/// toolchain, since the compressions depend on the last bits of the flows.
 template <class T>
 std::vector<LateStart> late_starts(std::int64_t samples, std::size_t want, std::uint32_t wild) {
   using Chord = pm::KeyChord<T>;
@@ -690,13 +690,19 @@ std::vector<LateStart> late_starts(std::int64_t samples, std::size_t want, std::
       return true;
     };
     if (wild != 0 && k > 20 && trial() == kPmax && s.spares()) {
-      for (int i = 0; i < LateStart::kLate; ++i) {
-        if (tune(i, kPmax) && trial() == kPmax + 1 && s.spares()) {
-          found.push_back(e);
-          break;
-        }
-        e.d[i] = -1.0;
+      // Late key i started at this solve, a thrown key's group still left with runs to spare after the next.
+      const auto starts_beside_a_miss = [&](int i, int solve) {
+        if (tune(i, solve) && trial() == solve + 1 && s.spares()) return true;
+        return e.d[i] = -1.0, false;
+      };
+      bool both = false;
+      for (int i = 0; i < LateStart::kLate && !both; ++i) {
+        if (!starts_beside_a_miss(i, kPmax)) continue;
+        for (int j = 0; j < LateStart::kLate && !both; ++j)
+          both = j != i && starts_beside_a_miss(j, kPmax + 1);
+        if (!both) e.d[i] = -1.0;
       }
+      if (both) found.push_back(e);
     } else if (wild == 0 && k > 20 && trial() == kPmax) {
       // Two keys at each solve, each tuned with the other far off.
       const auto tune_pair = [&](int i, int solve) {
@@ -860,7 +866,7 @@ PhaseUnits phase_units(const Pool& pool) {
 /// it, and none elsewhere. A job that kept a phase's units on its driver, opening none, would give the same
 /// bits, so only these counts tell it from one that shares them out (whoever then runs them:
 /// check_workers_share). The runs' phases open when a pass marks two groups or more, so their count is only
-/// bounded: whole phases, at least those the jobs' last samples showed (some, on a scene with groups).
+/// bounded: whole phases, some on a scene with groups, at least those the jobs' last samples showed.
 template <class T, class Pool>
 void check_phases_opened(const pm::Cluster<T>& c, const Pool& pool, const PhaseUnits& before,
                          const Covered& cov) {
@@ -890,7 +896,7 @@ void check_phases_opened(const pm::Cluster<T>& c, const Pool& pool, const PhaseU
         CHECK(ran == all * groups);
         break;
       case pm::JobPhase::group_run:
-        CHECK((groups == 0 || cov.run_phases_seen > 0));
+        CHECK((groups == 0 || ran > 0));
         CHECK(ran >= static_cast<std::uint64_t>(cov.run_phases_seen) * groups);
         CHECK(ran <= all * static_cast<std::uint64_t>(pm::kJobRunPhases) * groups);
         CHECK((groups == 0 ? ran : ran % groups) == 0);
@@ -910,7 +916,7 @@ void add_worker_units(const Pool& pool, PhaseUnits& by_workers) {
 /// without `groups` every kind but the sub-stepped groups'. Without it a job whose workers passed some kind
 /// over would pass every other check, and ThreadSanitizer would not have seen that kind's units on two
 /// threads. Timing-dependent, over the case's thousands of units of each kind (the least share measured
-/// 2026-12-21: 414 of 4,904, at P = 2).
+/// 2026-12-21: 345 of 7,909, at P = 2).
 void check_workers_share(const PhaseUnits& by_workers, bool groups) {
   for (int k = 0; k < pm::kJobPhases; ++k) {
     const auto kind = static_cast<pm::JobPhase>(k);
@@ -1108,16 +1114,17 @@ TEMPLATE_TEST_CASE("the job path gives the serial step's bits where the cap on h
 // six host solves, a pass's runs in the fourth phase of runs (the last a sample may open, kJobRunPhases: with
 // the board split, a plain sample then opens as many phases as the plan allows) and the next pass's on the
 // driver. A group that started earlier and still misses there with a run to spare does not run again, at
-// that solve or after (LateTwin's `wild`; the job's count of solves alone says so). (The first round's mutant
-// that ended the passes at the P_max-th solve, and the second's that knew the last solve only there, passed
-// every other test.) Method: lockstep() over LateTwin's schedule (late_starts), a job for each of its
-// samples, the board whole and split (kChordRanges), through the serial executor (SerialSync, SpinWait) and
-// one of 8 whose workers never come, float and double; the wild one, in float alone, over the first of 24
-// seeds whose 6,000 samples hold such a miss (14 of 40 seeds did). Exact bits. Coverage (measured
-// 2026-12-21): samples solved more than P_max times, in both precisions (40 or more in 6,000 samples in
-// float, 6 in double); in float, two groups started at the solve after the P_max-th, whose runs the driver
-// takes, a sample of kJobPhasesPerSample phases, and a miss with runs to spare in every run of the wild
-// schedule.
+// that solve or at either after it (LateTwin's `wild`; the job's count of solves alone says so). (The first
+// round's mutant that ended the passes at the P_max-th solve, the second's that knew the last solve only
+// there and the third's that knew it there and at the next alone passed every other test.) Method: lockstep()
+// over LateTwin's schedule (late_starts), a job for each of its samples, the board whole and split
+// (kChordRanges), through the serial executor (SerialSync, SpinWait) and one of 8 whose workers never come,
+// float and double; the wild one, in float alone, over the first of 48 seeds whose 6,000 samples hold a
+// sample with such a miss after six solves (14 of 60 seeds did). Exact bits. Coverage (measured 2026-12-21):
+// samples solved more than P_max times, in both precisions (40 or more in 6,000 samples in float, 6 in
+// double); in float, two groups started at the solve after the P_max-th, whose runs the driver takes, a
+// sample of kJobPhasesPerSample phases, and in every run of the wild schedule a miss with runs to spare after
+// six solves.
 TEMPLATE_TEST_CASE(
     "the job path gives the serial step's bits where a group starts at the last host solve or later",
     "[cluster][job]", float, double) {
@@ -1129,7 +1136,7 @@ TEMPLATE_TEST_CASE(
   std::vector<std::pair<std::uint32_t, std::vector<LateStart>>> schedules;
   schedules.emplace_back(0U, late_starts<TestType>(12000, kFloat ? 10 : 5, 0U));
   if constexpr (kFloat) {
-    for (std::uint32_t seed = 3; seed < 27 && schedules.size() < 2; ++seed)
+    for (std::uint32_t seed = 3; seed < 51 && schedules.size() < 2; ++seed)
       if (std::vector<LateStart> s = late_starts<TestType>(6000, 1, seed); !s.empty())
         schedules.emplace_back(seed, std::move(s));
     REQUIRE(schedules.size() == 2);
@@ -1158,7 +1165,10 @@ TEMPLATE_TEST_CASE(
                                 << a.spared << " of them, two groups started after the P_max-th in "
                                 << a.late_pairs << "; the most phases a job's last sample opened "
                                 << cov.most_phases);
-      if (wild != 0) CHECK(a.spared > 0);
+      if (wild != 0) {
+        CHECK(a.spared > 0);
+        CHECK(a.max_solves == pm::SubstepGroup<TestType>::kMaxPasses + 2);
+      }
       late += a.late;
       late_pairs += a.late_pairs;
       most_phases = std::max(most_phases, cov.most_phases);
