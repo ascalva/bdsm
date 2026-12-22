@@ -11,6 +11,9 @@
 //   solver port of its own, so that the solve's three efforts there are summed into the plate's
 //   effort in port order (the scatter's order). Its expected plan is written out by hand
 //   (expected_rows, expected_rowless). Templated on the sample type T.
+// - BoardPair: two boards on that path at once, neither of them the cluster's first bank, each split as
+//   asked, with a host bank that is never split between them, so that a range unit that took another
+//   bank's modes, ports or rows would show.
 // - snapshot(): every state a step changes, as doubles, compared bit for bit.
 // - HookLog: hooks that log each call (which hook, the sample, Audit), checked against the samples
 //   a job ran.
@@ -390,6 +393,98 @@ struct PlanScene {
                            a.contact_actual_dissipated, a.gross_work, a.prediction_error, a.parametric_work})
       x.push_back(v);
     return x;
+  }
+};
+
+/// Two boards split at once (the file comment). Banks: 0 the hammer (a rigid body, 1 port), 1 board A (9
+/// modes, 5 ports), 2 the bar (3 modes, 2 ports: off the generic path, so never split), 3 board B (14 modes,
+/// 7 ports). Seven strings, each in an arena of its own (the per-bank path), on rows of A, B and the bar in
+/// turn (kPlaces); the hammer in contact with a string of each board; a spring-damper from A's port 4, a
+/// row with no string, to B's port 1, which carries two.
+template <class T>
+struct BoardPair {
+  static constexpr int kA = 1;    ///< board A's bank index
+  static constexpr int kBar = 2;  ///< the bar's
+  static constexpr int kB = 3;    ///< board B's
+  /// One string's place: its host bank and port, its weight there, its fundamental [Hz], its modes at most.
+  struct Place {
+    int bank;
+    int port;
+    double weight;
+    double f0;
+    int max_modes;
+  };
+  static constexpr Place kPlaces[7] = {
+      {kA, 0, 1.0, 110.0, 9},   {kB, 1, 0.8, 147.0, 8}, {kA, 3, 1.0, 196.0, 7}, {kB, 1, 1.0, 220.0, 6},
+      {kBar, 0, 1.0, 262.0, 6}, {kB, 6, 1.0, 330.0, 5}, {kA, 0, 0.6, 392.0, 5}};
+
+  double fs = 48000.0;
+  std::vector<std::unique_ptr<pmtest::OwnedBank<T>>> banks;
+  std::vector<std::unique_ptr<pm::HeapArena>> arenas;
+  std::vector<std::unique_ptr<pm::CBString<T>>> strings;
+  std::unique_ptr<pmtest::OwnedCluster<T>> oc;
+  std::vector<int> contacts;  ///< the hammer's: on string 0 (A) and string 3 (B)
+  int spring = -1;            ///< the spring-damper between the boards
+
+  pm::Cluster<T>& cl() { return oc->cluster; }
+
+  /// Build the scene, prepared, with participant bound `bound`, board A's passes split into a.first mode
+  /// ranges and a.second port ranges and board B's into b's (1 and 1: that board whole), the capacity's
+  /// room just theirs; the hammer flies at its strings.
+  void build(int bound, std::pair<int, int> a, std::pair<int, int> b) {
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(1, 1, fs));   // 0: the hammer
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(9, 5, fs));   // 1: board A
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(3, 2, fs));   // 2: the bar
+    banks.push_back(std::make_unique<pmtest::OwnedBank<T>>(14, 7, fs));  // 3: board B
+    pm::ModeCoeffs hc;
+    REQUIRE(pm::design_rigid_body(0.008, fs, hc) == pm::Status::ok);
+    banks[0]->bank.set_mode(0, hc);
+    banks[0]->bank.set_weight(0, 0, 1.0);
+    banks[0]->bank.prepare();
+    fill_bank(banks[1]->bank, 62.0, 12.0, 0.3, fs, 0.05);
+    fill_bank(banks[2]->bank, 150.0, 8.0, 0.05, fs, 0.21);
+    fill_bank(banks[3]->bank, 48.0, 9.0, 0.5, fs, 0.33);
+    for (const Place& p : kPlaces) {
+      const pm::StringPhysics ph = string_at(p.f0, p.max_modes);
+      const int modes = pm::string_mode_count(ph, fs);
+      arenas.push_back(std::make_unique<pm::HeapArena>(pm::CBString<T>::required_bytes(modes, 1)));
+      strings.push_back(std::make_unique<pm::CBString<T>>());
+      REQUIRE(strings.back()->init(*arenas.back(), modes, 1, fs) == pm::Status::ok);
+      const double pos[1] = {0.13};
+      REQUIRE(pm::configure_cb_string(*strings.back(), ph, pos) == pm::Status::ok);
+    }
+    typename pm::Cluster<T>::Capacity c{
+        .banks = 4, .strings = 7, .ports = 8, .junctions = 1, .contacts = 2, .terms = 8, .host_ports = 8};
+    c.max_participants = bound;
+    const auto split = [](std::pair<int, int> x) { return x.first > 1 || x.second > 1; };
+    c.mode_ranges = (split(a) ? a.first : 0) + (split(b) ? b.first : 0);
+    c.port_ranges = (split(a) ? a.second : 0) + (split(b) ? b.second : 0);
+    oc = std::make_unique<pmtest::OwnedCluster<T>>(c, fs);
+    pm::Cluster<T>& cl = oc->cluster;
+    for (auto& x : banks) REQUIRE(cl.add_bank(&x->bank) >= 0);
+    for (std::size_t s = 0; s < strings.size(); ++s)
+      REQUIRE(cl.add_string(strings[s].get(), kPlaces[s].bank, kPlaces[s].port, kPlaces[s].weight) ==
+              static_cast<int>(s));
+    const int ph = cl.bank_port(0, 0);
+    const pm::ContactLaw felt = pm::ContactLaw::from_reference(130.0, 1e-3, 2.6, 0.1);
+    for (const int s : {0, 3}) {
+      const pm::Term row[2] = {{ph, 1.0}, {cl.string_port(s, 0), -1.0}};
+      contacts.push_back(cl.add_contact(row, felt));
+      REQUIRE(contacts.back() >= 0);
+    }
+    const pm::Term row[2] = {{cl.bank_port(kA, 4), 1.0}, {cl.bank_port(kB, 1), -1.0}};
+    spring = cl.add_spring_damper(row, 2e4, 1.5);
+    REQUIRE(spring >= 0);
+    REQUIRE(cl.set_bank_ranges(kA, a.first, a.second) == pm::Status::ok);
+    REQUIRE(cl.set_bank_ranges(kB, b.first, b.second) == pm::Status::ok);
+    REQUIRE(cl.prepare() == pm::Status::ok);
+    strike(2.5);
+  }
+
+  /// Throw the hammer at its two strings at speed v [m/s] (from just outside contact).
+  void strike(double v) {
+    for (const int k : contacts) cl().set_contact_compression(k, -2e-5);
+    banks[0]->bank.set_state(0, 0.0, v);
   }
 };
 

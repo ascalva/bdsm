@@ -153,10 +153,10 @@ TEMPLATE_TEST_CASE("Cluster::required_bytes is exact with the job's memory, for 
 // the arena is touched): the participant bound in 0 .. 64 (the protocol's sanity limit,
 // rt::JobPlan::kMaxParticipants; no compile-time cap below it), the log at -1 (its default) or more,
 // the range room and the scratch non-negative, the trailing output units 0 or 1, and, with a bound,
-// each table's units at most
-// rt::JobPlan::kMaxEntries, the most a table of the protocol takes: the free table's (a unit per host
-// row and per string, plus the mode-range room) and the ports table's (the port-range room). Method:
-// one field out of range at a time; init on a large arena.
+// each table's units at most rt::JobPlan::kMaxEntries, the most a table of the protocol takes: the free
+// table's (a unit per host row and per string, plus the mode-range room), the ports table's (the port-range
+// room) and the groups table's (the sub-stepped groups). Method: one field out of range at a time; init on
+// a large arena.
 TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant bound's sanity limit, the counts",
                    "[cluster][plan][arena]", float, double) {
   using Cl = pm::Cluster<TestType>;
@@ -199,16 +199,17 @@ TEMPLATE_TEST_CASE("Capacity's job-path fields are checked: the participant boun
     refused(c);
   }
   // Each table's units at most kMaxEntries with a bound: the free table's host rows + strings + mode
-  // ranges, the ports table's port ranges.
+  // ranges, the ports table's port ranges, the groups table's groups.
   constexpr auto kMax = static_cast<int>(pm::rt::JobPlan::kMaxEntries);
   typename Cl::Capacity edge = good;
   edge.mode_ranges = kMax - edge.host_ports - edge.strings;
   edge.port_ranges = kMax;
+  edge.substep_groups = kMax;
   CHECK(Cl::capacity_fits(edge));
-  for (int field = 0; field < 2; ++field) {
+  for (int field = 0; field < 3; ++field) {
     INFO("over by one: field " << field);
     typename Cl::Capacity over = edge;
-    ++(field == 0 ? over.mode_ranges : over.port_ranges);
+    ++(field == 0 ? over.mode_ranges : field == 1 ? over.port_ranges : over.substep_groups);
     refused(over);
     over.max_participants = 0;  // no job path: the room is not carved, so not checked
     CHECK(Cl::capacity_fits(over));
@@ -999,8 +1000,9 @@ TEMPLATE_TEST_CASE("set_bank_ranges refuses as documented, changing nothing", "[
 // in the free table and make the modes table, its port ranges the ports table; a mode range's estimate
 // is its modes, a port range's its ports times the bank's modes; every table's preferred owners are
 // LPT's, a permutation for every cap; a re-prepare keeps the split. The bar (2 ports) stays whole, the
-// plate and the hammer (no string) stay on the driver. Method: PlanScene's board (12 modes, 6 ports)
-// split five ways, two of them clamped (12 x 6 asked as 40 x 9).
+// plate and the hammer (no string) stay on the driver. Two banks split at once share the tables bank by bank,
+// each range costed by its own bank. Method: PlanScene's board (12 modes, 6 ports) split five ways, two of
+// them clamped (12 x 6 asked as 40 x 9); BoardPair's two boards (9 modes and 5 ports, 14 and 7).
 TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the asked split clamped",
                    "[cluster][plan]", float, double) {
   const std::pair<int, int> splits[] = {{2, 3}, {5, 1}, {1, 6}, {12, 6}, {40, 9}};
@@ -1066,6 +1068,34 @@ TEMPLATE_TEST_CASE("a split board's ranges partition its modes and ports, the as
     CHECK(p.port_ranges() == ep);
     check_lpt_maps(c, p);
   }
+  // Two boards at once: A's ranges, then B's, in each table, each covering its own bank.
+  using Pair = pmtest::plan::BoardPair<TestType>;
+  Pair pair;
+  pair.build(5, {2, 3}, {4, 2});
+  const pm::ClusterPlan& p = pair.cl().job_plan();
+  REQUIRE(p.mode_ranges() == 6);
+  REQUIRE(p.port_ranges() == 5);
+  REQUIRE(p.bank_units() == 1);
+  CHECK(p.unit_bank(0) == Pair::kBar);
+  const int cuts_modes[6][3] = {{Pair::kA, 0, 4}, {Pair::kA, 4, 9},  {Pair::kB, 0, 3},
+                                {Pair::kB, 3, 7}, {Pair::kB, 7, 10}, {Pair::kB, 10, 14}};
+  const int cuts_ports[5][3] = {
+      {Pair::kA, 0, 1}, {Pair::kA, 1, 3}, {Pair::kA, 3, 5}, {Pair::kB, 0, 3}, {Pair::kB, 3, 7}};
+  const int before = p.units() + p.bank_units();
+  for (int r = 0; r < 6; ++r) {
+    INFO("mode range " << r);
+    const pm::PlanRange& x = p.mode_range(r);
+    CHECK((x.bank == cuts_modes[r][0] && x.begin == cuts_modes[r][1] && x.end == cuts_modes[r][2]));
+    CHECK(p.cost(pm::JobTable::free, before + r) == x.end - x.begin);
+    CHECK(p.cost(pm::JobTable::modes, r) == x.end - x.begin);
+  }
+  for (int r = 0; r < 5; ++r) {
+    INFO("port range " << r);
+    const pm::PlanRange& x = p.port_range(r);
+    CHECK((x.bank == cuts_ports[r][0] && x.begin == cuts_ports[r][1] && x.end == cuts_ports[r][2]));
+    CHECK(p.cost(pm::JobTable::ports, r) == (x.end - x.begin) * (x.bank == Pair::kA ? 9.0 : 14.0));
+  }
+  check_lpt_maps(pair.cl(), p);
 }
 
 // ---------------------------------------------------------------------------------------------------

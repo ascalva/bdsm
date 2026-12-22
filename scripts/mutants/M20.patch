@@ -1,0 +1,16 @@
+--- a/core/include/pm/rt/job.hpp
++++ b/core/include/pm/rt/job.hpp
+@@ -1383,9 +1383,10 @@
+         // 7. Every unit of every phase opened so far, counted: sum()'s acquire loads give the driver
+         //    every unit's writes (R7) before its next stage reads them. The difference is exact
+         //    modulo 2^32 (the "counts across their 2^32 wrap" cases).
+-        wait_.wait_for(
+-            site(Switch::wait_count, ci, -1, s, r), [&] { return sum(c) - base == expected; },
+-            plan_.progress());
++        if (kind != 4)  // M20: no join after the mode ranges of a split bank's apply (JobPhase::apply_modes)
++          wait_.wait_for(
++              site(Switch::wait_count, ci, -1, s, r), [&] { return sum(c) - base == expected; },
++              plan_.progress());
+       }
+       // 8. The sample's end: the driver's own holds end with it, and the capture is published with
+       //    release (its writes reach the trailing units, R7), (g, s + 1, 0).
