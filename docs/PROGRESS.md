@@ -662,6 +662,22 @@ macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runn
   conditions forced on, under the test's own compile command (`-fsyntax-only`). Their results wait for
   the next CI run.
 
+**Main's CI at 224bb9d** (P3.3's merge, 2026-12-21). The macOS job failed one check of the short
+blocks' rest case: on the 3-vCPU runner at P = 3, `OfflinePool`'s worker 2 took no rest in 2 s of
+20 us blocks (62,067 joins, no rest, no retry), where the case required one per worker. Its other
+checks held, and the spin pool's workers rested.
+- The cause: the pool's threads filled the cores there, and its workers were absent from 24% of the
+  blocks. A worker that loses its core often enough parks for rest_min, which counts as blocking, so
+  the rule never had to make worker 2 rest: the case on Linux, for another reason.
+- The fix (`test_block_pool.cpp`, `check_rest_short`): a worker with no rest is reported, not failed,
+  wherever P fills the cores (`p >= cores()`), as on Linux; elsewhere it still fails. The mutant W4
+  (no rest) is the back-to-back case's, unchanged.
+- Checks: the case with `cores()` capped at 3 (a temporary edit) takes the new path and passes, its
+  workers resting 17-18 times each here; dev build, 0 warnings; ctest 693 tests (692 passed, 1
+  skipped), 142 s; pytest 659 passed, 2 skipped. P6.2's exact rule (whether a worker slept) bears on
+  this case too: a park that only lost its core is no sleep, so there the rule would make the worker
+  rest.
+
 **Open questions and what to watch:**
 - *Linux: when does a worker sleep?* (CI's first run, above). With libstdc++'s wait, a park of
   `rest_min` may only have yielded, so the rest rule bounds the processor time between such parks, not
@@ -702,9 +718,10 @@ macOS 15's AppleClang 17 compiled; three of the pool's cases failed on CI's runn
   the wait the library makes no system call: 0.04-0.29 us against 0.7-7.4 us for a real wake. The pool's
   `wakes` and the observer's note_wake count the calls; P6.2's records and stall detector should know it.
 - *The 3-vCPU macOS runner*: CI's first run failed one case there, "the parking pool's second wake"
-  (above), and P3.3's PR one more, the fork case, whose count of blocks after a fork is now a time
-  bound (P3.3's "CI at 5279a3f"). The spin cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap),
-  and every bound is a margin (`kSlow` x5 under sanitizers and in debug).
+  (above), P3.3's PR one more, the fork case, whose count of blocks after a fork is now a time bound
+  (P3.3's "CI at 5279a3f"), and main's run at 224bb9d the short blocks' rest case (above). The spin
+  cases run at P <= 3 there, G1 runs `OfflinePool` at 8 (a 10 s deadline per cap), and every bound is
+  a margin (`kSlow` x5 under sanitizers and in debug).
 - *The rest rule meets tests that hold workers:* a worker held in `fn` for 100 ms rests at its next
   block, so the hold and fork cases raise `rest_after`.
 - *`M6b.patch`* moved with 37afb15's comment: if P3.3 or P3.5 edits `executor.hpp` above its line, it
