@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster.hpp
 +++ b/core/include/pm/junctions/cluster.hpp
-@@ -5119,10 +5119,10 @@
+@@ -5206,10 +5206,10 @@
    /// bank's free pass or a split bank's mode range of it, a string's free pass and hybrid terms, or a split
    /// string's mode range of its free pass.
    template <bool Audit>
@@ -15,7 +15,7 @@
    void unit_free_ports(int u) noexcept PM_NONBLOCKING;
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -224,6 +224,9 @@
+@@ -233,6 +233,9 @@
  
  namespace pm {
  
@@ -25,7 +25,7 @@
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
  // ===========================================================================================================
-@@ -541,6 +544,8 @@
+@@ -561,6 +564,8 @@
          // Every row's R0H from +0 (free_phase's zeroing): a unit stores its row's chain over it, and a
          // row no string hangs on (a junction's port) keeps +0.
          for (int a = 0; a < c.n_hport_; ++a) c.R0H_[static_cast<std::size_t>(a)] = 0.0;
@@ -34,7 +34,7 @@
          // No unit: no string, hence no host bank, nothing split and no phase; every step on the driver.
          if (c.plan_.units() == 0) {
            at = JobStep::solve;
-@@ -567,6 +572,8 @@
+@@ -587,6 +592,8 @@
          c.job_at_ = JobStep::solve;
          return static_cast<int>(JobPhase::free_folds);
        case JobStep::solve:
@@ -43,7 +43,7 @@
          c.job_solve();
          c.job_solves_ = 1;
          c.job_run_phases_ = 0;
-@@ -951,16 +958,16 @@
+@@ -971,16 +978,16 @@
  
  template <class T>
  template <JobPhase K>
@@ -63,7 +63,7 @@
    } else if constexpr (K == JobPhase::apply) {
      if (c.job_audit_)
        c.template unit_apply<true>(u);
-@@ -1049,13 +1056,13 @@
+@@ -1069,13 +1076,13 @@
  
  template <class T>
  template <bool Audit>
@@ -79,7 +79,7 @@
        break;
      case TaskKind::bank:  // a whole host bank, with its known efforts, as free_phase's step 1 runs it
        banks_[i]->free_pass(&bank_ext_[i * kMaxBankPorts]);
-@@ -1082,14 +1089,17 @@
+@@ -1102,14 +1109,17 @@
  
  template <class T>
  template <bool Audit>
@@ -100,7 +100,7 @@
    for (const PlanPiece& pc : pieces) {
      const StringSlot* const slots = &strings_[static_cast<std::size_t>(pc.first)];
      // A run piece's segments, or a per-bank string's bank; a sub-stepped string's R0^(K) stands since
-@@ -1102,8 +1112,7 @@
+@@ -1122,8 +1132,7 @@
    }
    // The row's chain, stored once at its row as its strings name it now (a host update may renumber
    // rows: their strings stay together, so the unit's strings still share one row).
@@ -112,7 +112,7 @@
  template <class T>
 --- a/core/include/pm/junctions/job_plan.hpp
 +++ b/core/include/pm/junctions/job_plan.hpp
-@@ -1205,7 +1205,8 @@
+@@ -1210,7 +1210,8 @@
        if (x.strings)
          add(JobTable::folds, TaskKind::row, u, terms);
        else

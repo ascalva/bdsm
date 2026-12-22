@@ -423,6 +423,17 @@ target_link_libraries(test_cluster_job PRIVATE pm_rt_probe)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 600)
 catch_discover_tests(test_cluster_job DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+# Several clusters in one job (junctions/multi_cluster_job.hpp; the P3 plan, P3.5), the API tier: the job's
+# memory, its refusals (one case per kind of object two clusters could share among them), who quiesces it, its
+# members against serial twins, the assemblies in it, and the misuse fuzz, with threads too (the test pool, the
+# probe's shim: in the tsan label, RUN_SERIAL, under the watchdog, its work timing-dependent as
+# test_cluster_plan's). Every case has a TIMEOUT.
+pm_pools_test_executable(test_multi_cluster test_multi_cluster.cpp)
+target_include_directories(test_multi_cluster PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_multi_cluster PRIVATE pm_rt_probe)
+catch_discover_tests(test_multi_cluster DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 300)
+catch_discover_tests(test_multi_cluster DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan][timing-dependent]"
+                     ADD_TAGS_AS_LABELS PROPERTIES RUN_SERIAL TRUE TIMEOUT 900)
 # The assemblies' process() (assemblies/assembly_process.hpp; the P3 plan, P3.3): their per-sample work as
 # functions, the observer of each sample's outputs in double, and process() through the cluster's jobs,
 # against twins compared by T21's records (so the t21 headers). The threaded case runs the test pool

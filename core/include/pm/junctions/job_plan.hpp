@@ -49,7 +49,8 @@
 //            at a tick), 15.4 (units of any kind the plan defines); 4.6 (the sub-stepped groups, with its
 //            note of 2026-12-21); rt/job.hpp (rt::JobPlan, the protocol this plan's spec feeds); cluster.hpp
 //            (Cluster::prepare(), which builds the plan; set_bank_ranges, set_string_units and
-//            set_string_ranges; the Capacity fields that size it); cluster_job.hpp (the job that runs it);
+//            set_string_ranges; the Capacity fields that size it); cluster_job.hpp (the job that runs it),
+//            multi_cluster_job.hpp (a job of several clusters' plans);
 //            modal_bank.hpp and string_layout.hpp (the range forms a split bank's and a split string's units
 //            call).
 //
@@ -204,9 +205,10 @@
 // plan the capacity can make. Then each participant's scratch, on 128-byte granules of its own, and the
 // input log.
 //
-// Not here: the job itself (cluster_job.hpp: the driver, the units' work, binding); the protocol
-// (rt/job.hpp); the units' arithmetic on a split bank or string (modal_bank.hpp and string_layout.hpp: their
-// range forms) and on a group (cluster_substep.hpp); what a trailing unit's hooks do (the assemblies').
+// Not here: the job itself (cluster_job.hpp: the driver, the units' work, binding); a job of several
+// clusters, which puts several of these plans into one (multi_cluster_job.hpp); the protocol (rt/job.hpp);
+// the units' arithmetic on a split bank or string (modal_bank.hpp and string_layout.hpp: their range forms)
+// and on a group (cluster_substep.hpp); what a trailing unit's hooks do (the assemblies').
 
 #include <cstddef>
 #include <cstdint>
@@ -438,12 +440,14 @@ struct JobInput {
 };
 
 /// The per-sample hooks a cluster's job calls on its driver (cluster_job.hpp), when none are bound:
-/// nothing. A hooks type has these three member templates; the driver calls them on participant 0,
-/// with the job's sample index (0 .. samples - 1) and the job's Audit, statically (Hooks is a template
-/// parameter of the driver): at_sample_begin before anything else of the sample, after_tail and then
-/// at_sample_end after all of it, where the serial process() of an assembly runs its catch, its outputs
-/// and its balance around step(). An assembly binds its own (Cluster::bind_executor). A hooks type may
-/// also have a trailing output unit's two members (TrailingJobHooks).
+/// nothing. A hooks type has these three member templates; the driver calls them on the participant that
+/// runs it (participant 0; in a job of several clusters, for every cluster but the first, whichever claimed
+/// its driver: multi_cluster_job.hpp), with the job's sample index (0 .. samples - 1) and the job's Audit,
+/// statically (Hooks is a template parameter of the driver): at_sample_begin before anything else of the
+/// sample, after_tail and then at_sample_end after all of it, where the serial process() of an assembly
+/// runs its catch, its outputs and its balance around step(). An assembly binds its own
+/// (Cluster::bind_executor). A hooks type may also have a trailing output unit's two members
+/// (TrailingJobHooks).
 struct NoJobHooks {
   /// Before the sample: nothing.
   template <bool Audit>
@@ -803,7 +807,8 @@ class ClusterPlan {
     for (std::size_t u = 0; u < n; ++u) order_[cursor_[owner_[u]]++] = static_cast<std::uint32_t>(u);
   }
 
-  /// The job protocol's spec of the built plan: one cluster (its driver `step` with `ctx`), a table per
+  /// The job protocol's spec of the built plan (of the cluster's own job, and the part of it in a job of
+  /// several clusters: MultiClusterJob::prepare): one cluster (its driver `step` with `ctx`), a table per
   /// JobTable (phase scope: claimed per phase instance, ADR-0003 5.2's protocol note 1(f)) holding its
   /// built units (table_units), and a phase per JobPhase running fns[k] on table job_table(k), at most
   /// kJobPhasesPerSample of them opened per sample. The cluster's rows, for the protocol's record and its

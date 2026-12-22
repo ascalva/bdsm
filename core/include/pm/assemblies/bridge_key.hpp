@@ -105,6 +105,7 @@
 #include "pm/config.hpp"
 #include "pm/fp.hpp"
 #include "pm/junctions/cluster.hpp"
+#include "pm/junctions/multi_cluster_job.hpp"
 #include "pm/resonators/cb_string.hpp"
 #include "pm/resonators/fdn_tail.hpp"
 #include "pm/resonators/modal_bank.hpp"
@@ -482,14 +483,12 @@ class BridgeKey {
   /// serially again. Off the audio thread.
   void unbind_executor() noexcept { cluster_.unbind_executor(); }
   /// process() runs through jobs: an executor is bound to the key's cluster with the key's hooks.
-  [[nodiscard]] bool executor_bound() const noexcept {
-    return cluster_.executor_bound_with(trailing_ ? static_cast<const void*>(&trailing_hooks_)
-                                                  : static_cast<const void*>(&hooks_));
-  }
-  /// process() through jobs calls its observer's end_sample for a job's samples after the whole job, not
-  /// after each sample (assembly_process.hpp): the outputs trail the cluster (the file comment's "The
-  /// trailing output unit"), which a key of participant bound above 1 has them do. False unbound.
-  [[nodiscard]] bool outputs_deferred() const noexcept { return trailing_ && executor_bound(); }
+  [[nodiscard]] bool executor_bound() const noexcept { return cluster_.executor_bound_with(job_hooks()); }
+  /// process() through jobs, or a job the key has joined, calls its observer's end_sample for a job's samples
+  /// after the whole job, not after each sample (assembly_process.hpp): the outputs trail the cluster (the
+  /// file comment's "The trailing output unit"), which a key of participant bound above 1 has them do. False
+  /// unbound and out of such a job.
+  [[nodiscard]] bool outputs_deferred() const noexcept { return trailing_ && (executor_bound() || joined()); }
   /// Each job's participant cap, 1 .. the bound executor's max_participants() (bind_executor sets the
   /// maximum): ok; invalid_argument outside that range and not_ready unbound, changing nothing. Between
   /// process() calls; real-time safe. It changes no bit, only how many share the work.
@@ -501,6 +500,46 @@ class BridgeKey {
   /// The last process() call through jobs: ok, or the status of the job it had refused (Cluster::
   /// run_job's), after which it stepped the rest of the call serially.
   [[nodiscard]] Status last_job_status() const noexcept { return jobs_.status; }
+
+  // -- In a job of several clusters (multi_cluster_job.hpp) ------------------------------------------------
+  // Off the audio thread: join, join_whole. On it, between that job's jobs: open_job. assembly_process.hpp's
+  // "In a job of several clusters" says what each kind runs.
+
+  /// The objects join and join_whole declare to a job (MultiClusterJob::Capacity::objects): the bridge and
+  /// the FDN tail.
+  static constexpr int kJobObjects = 2;
+  /// List the key's cluster in `job` as stepped per sample, with the key's hooks (MultiClusterJob::
+  /// add_cluster), its outputs in their trailing unit where the key's participant bound is above 1. Its
+  /// index there, or -1: a key not ready(), and as add_cluster refuses. The key must outlive its membership;
+  /// init(), unbind_executor() and the key's end dissolve the job.
+  int join(MultiClusterJob<T>& job) noexcept {
+    if (!ready_) return -1;
+    const void* const holds[kJobObjects] = {&board_, &tail_};
+    return trailing_ ? job.add_cluster(cluster_, &trailing_hooks_, holds)
+                     : job.add_cluster(cluster_, &hooks_, holds);
+  }
+  /// List it in `job` as stepped whole by `unit`, the caller's, whose run<Audit>(n) calls process<Audit> for
+  /// the job's n samples (MultiClusterJob::add_whole). False: a key not ready(), and as add_whole refuses.
+  template <WholeJobUnit Unit>
+  bool join_whole(MultiClusterJob<T>& job, Unit* unit) noexcept {
+    const void* const holds[kJobObjects] = {&board_, &tail_};
+    return ready_ && job.add_whole(cluster_, unit, holds);
+  }
+  /// The key is stepped per sample in a job of several clusters (join()).
+  [[nodiscard]] bool joined() const noexcept { return cluster_.joined_with(job_hooks()); }
+  /// The buffers, telemetry and observer of the next job of the job the key has joined, as process()'s
+  /// arguments of those names, index 0 the job's first sample: call it before every run_job, since a call's
+  /// plan (begin_call) also readies the mics' carry. The observer sees the job's samples from the participant
+  /// that drives the key, their ends as outputs_deferred() says. Audio thread; real-time safe.
+  template <class Observer = NoSampleObserver>
+  void open_job(float* out0, float* out1, const BridgeKeyTelemetry* tel = nullptr,
+                Observer* obs = nullptr) noexcept PM_NONBLOCKING {
+    const Call call = begin_call(out0, out1, tel);
+    if (trailing_)
+      open_hooks(trailing_hooks_, call, SampleObserverRef::of(obs));
+    else
+      open_hooks(hooks_, call, SampleObserverRef::of(obs));
+  }
 
   // ---------------------------------------------------------------- queries
   // The parts these return (the clusters, the strings, the board, ...) are those of a key that is ready():
@@ -1021,21 +1060,32 @@ class BridgeKey {
     }
   }
 
-  /// The first samples of a process() call of n samples as jobs with these hooks (run_jobs): the call's plan
-  /// and observer handed to them first. The samples that ran.
+  /// The hooks the key's jobs call: the trailing ones at a participant bound above 1, else the plain ones.
+  [[nodiscard]] const void* job_hooks() const noexcept {
+    return trailing_ ? static_cast<const void*>(&trailing_hooks_) : static_cast<const void*>(&hooks_);
+  }
+  /// The call's plan and observer handed to the hooks, for jobs whose first sample is the call's.
+  template <class Hooks>
+  static void open_hooks(Hooks& hooks, const Call& call,
+                         const SampleObserverRef& obs) noexcept PM_NONBLOCKING {
+    hooks.call = call;
+    hooks.obs = obs;
+    hooks.base = 0;
+  }
+  /// The first samples of a process() call of n samples as jobs with these hooks (run_jobs, which moves
+  /// their base from job to job). The samples that ran.
   template <bool Audit, class Hooks, class Observer>
   int run_through(Hooks& hooks, const Call& call, Observer* obs, int n) noexcept PM_NONBLOCKING {
-    hooks.call = call;
-    hooks.obs = SampleObserverRef::of(obs);
+    open_hooks(hooks, call, SampleObserverRef::of(obs));
     return run_jobs<Audit>(cluster_, hooks, n, jobs_);
   }
 
   /// The key's hooks in its cluster's job (Cluster::bind_executor's Hooks; cluster_job.hpp calls them
-  /// on participant 0 around each sample) at a participant bound of 1: the serial loop's per-sample
+  /// on the driver around each sample) at a participant bound of 1: the serial loop's per-sample
   /// work, around the job's sample instead of step(). process() sets the call's plan (begin_call: its
   /// buffers, telemetry and what it computes), its observer and (run_jobs) the job's first sample's index
-  /// in the call; the energy before the step and the caught energy pass from one hook to the next as the
-  /// loop's locals do.
+  /// in the call, or open_job a job's of several clusters; the energy before the step and the caught energy
+  /// pass from one hook to the next as the loop's locals do.
   struct JobHooks {
     BridgeKey* key = nullptr;  ///< the key (set where the key is made)
     Call call{};               ///< the process() call's plan (begin_call)
@@ -1065,10 +1115,10 @@ class BridgeKey {
     }
   };
   /// The key's hooks at a participant bound above 1, its outputs trailing the cluster (the file comment's
-  /// "The trailing output unit"; job_plan.hpp's TrailingJobHooks): the first three on participant 0
+  /// "The trailing output unit"; job_plan.hpp's TrailingJobHooks): the first three on the driver
   /// around each sample, trail on whichever participant claimed the unit, after_job on participant 0.
-  /// process() and run_jobs set the call's plan, its observer and the job's first sample as JobHooks';
-  /// the unit reads them alone (set before the job, not written while it runs).
+  /// process() and run_jobs, or open_job, set the call's plan, its observer and the job's first sample as
+  /// JobHooks'; the unit reads them alone (set before the job, not written while it runs).
   struct TrailingHooks {
     BridgeKey* key = nullptr;  ///< the key (set where the key is made)
     Call call{};               ///< the process() call's plan (begin_call)

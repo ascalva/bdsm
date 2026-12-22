@@ -1,6 +1,6 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -212,6 +212,7 @@
+@@ -221,6 +221,7 @@
  // tests' TestPool, P6's); the assemblies' hooks (assemblies/); a split bank's or string's arithmetic (the
  // range forms of modal_bank.hpp and string_layout.hpp) and a group's (cluster_substep.hpp).
  
@@ -8,7 +8,7 @@
  #include <cstddef>
  #include <cstdint>
  #include <span>
-@@ -223,6 +224,10 @@
+@@ -232,6 +233,10 @@
  #include "pm/rt/job.hpp"
  
  namespace pm {
@@ -19,7 +19,7 @@
  
  // ===========================================================================================================
  // Plan time: binding, quiescing, the plan's build
-@@ -627,6 +632,7 @@
+@@ -647,6 +652,7 @@
          c.job_at_ = JobStep::advance;
          return static_cast<int>(JobPhase::apply_ports);
        case JobStep::advance:
@@ -27,7 +27,7 @@
          if (c.plan_.units() == 0) {
            at = JobStep::finish;
            break;
-@@ -823,7 +829,8 @@
+@@ -843,7 +849,8 @@
        high_band += au.element_dissipated;
      }
      // F5. The boundary terms, in string order, from each string's advanced state.
@@ -37,7 +37,7 @@
    }
    // X6 (apply_phase's steps 7-11, its statements as they are there). 1. Actual end-of-step solver-port
    //    flows (a string port's with its advanced v_b).
-@@ -1220,6 +1227,7 @@
+@@ -1240,6 +1247,7 @@
                               ? ss.w * banks_[static_cast<std::size_t>(ss.host)]->flow_end(ss.host_port)
                               : ss.bd->v_b;
        CBString<T>::advance(*ss.bd, vb1);

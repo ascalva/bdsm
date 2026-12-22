@@ -24,9 +24,11 @@
 //            executors", "... with the test pool's threads" (in the tsan label) and "binding an
 //            assembly: refusals, unbinding, init(), a call outside a block, the participants";
 //            test_cluster_plan.cpp's "an assembly's spec takes its cluster's participant bound and its
-//            board's ranges" (BoardRanges).
+//            board's ranges" (BoardRanges); test_multi_cluster.cpp (the assemblies in a job of several
+//            clusters).
 // SEE:       key_chord.hpp (KeyChord::process), string_key.hpp (StringKey::process), bridge_key.hpp
-//            (BridgeKey::process); cluster_job.hpp (the cluster's job and its hooks); the P3 plan, P3.3
+//            (BridgeKey::process); cluster_job.hpp (the cluster's job and its hooks), multi_cluster_job.hpp
+//            (a job of several clusters: join, join_whole, open_job); the P3 plan, P3.3
 //            ("the per-sample outputs in double", which T21's records compare: tests/cpp/t21/
 //            records.hpp; "the assemblies' process<Audit>(n) splits n into jobs"); ADR-0003 2.1 (Level
 //            0: every output and double intermediate bit for bit), 2.4 item 9 (the float cast hides
@@ -98,9 +100,27 @@
 // nothing, and process() steps the call's remaining samples serially, with the same bits, keeping
 // the refusal for last_job_status(). Unbound, process() is the serial loop.
 //
+// In a job of several clusters (multi_cluster_job.hpp; ADR-0003 5.2's amendment of 2026-12-14). An assembly
+// can share one executor's job with other clusters in either of its two kinds:
+//
+//   call                         what the job then runs                     before each job, the caller
+//   join(job)                    the assembly's cluster per sample, with    open_job(buffers, telemetry,
+//                                the hooks above around each sample (and    observer), whose index 0 is the
+//                                BridgeKey's trailing unit)                 job's first sample
+//   join_whole(job, unit)        the caller's unit, whole, on one           whatever its unit reads: its
+//                                participant: its run<Audit>(n) is the      run calls process<Audit> with
+//                                assembly's serial process() of n samples   the caller's buffers
+//
+// Each declares to the job what the assembly holds beside its cluster (BridgeKey: its bridge and its FDN
+// tail), so that a job of two clusters that share one is refused. In such a job process() is not the way in:
+// the job's own run_job advances every member at once (called between two jobs, process() steps the assembly
+// alone, serially). The bits are the serial process()'s either way; the hooks and the observer then run on
+// the participant that drives the cluster, a worker for every member but the job's first. init(),
+// unbind_executor() and the assembly's end take its cluster out, which dissolves the job.
+//
 // Not here: the outputs themselves and their order (each assembly's file); the cluster's job and its
-// hooks' contract (cluster_job.hpp); who opens the blocks (the front ends, P6; the tests and the
-// firmware smoke open their own).
+// hooks' contract (cluster_job.hpp); a job of several clusters (multi_cluster_job.hpp); who opens the blocks
+// (the front ends, P6; the tests and the firmware smoke open their own).
 
 #include <cstdint>
 #include <span>

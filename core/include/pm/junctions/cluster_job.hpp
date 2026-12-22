@@ -41,9 +41,10 @@
 // SEE:       ADR-0003 2.2 (the reductions and their orders), 4.3 (S1), 4.8 (inputs inside a job), 5.2
 //            (the job protocol and its note of 2026-12-19: who quiesces), 5.4 (late and absent
 //            participants), 15.4 (strings as units), 4.3's note of 2026-12-21, item (e) (a string's
-//            ranges); job_plan.hpp (the plan's units, pieces, memory and input log); rt/job.hpp
-//            (rt::JobPlan: drivers, phases, claims, counts); rt/executor.hpp (the executor interface);
-//            cluster.hpp (the declarations, the Capacity fields, the serial step).
+//            ranges); job_plan.hpp (the plan's units, pieces, memory and input log); multi_cluster_job.hpp
+//            (these drivers and units in one job of several clusters); rt/job.hpp (rt::JobPlan: drivers,
+//            phases, claims, counts); rt/executor.hpp (the executor interface); cluster.hpp (the
+//            declarations, the Capacity fields, the serial step).
 //
 // How a cluster runs as a job. The front end owns the threads (ADR-0003 5.1): an executor hands a job
 // to its participants, participant 0 being the caller, the audio thread. The cluster's job is an
@@ -61,6 +62,12 @@
 //                                               claims them; the log is consumed
 //   plan time        prepare()                  quiesce; rebuild the plan and the protocol's words
 //   plan time        init(), the destructor     quiesce; forget the plan and the binding
+//
+// Several clusters that share nothing can also run in one job of one executor (multi_cluster_job.hpp's
+// MultiClusterJob). Such a job takes the place of the binding and of run_job here; the driver and the units
+// below are the same functions, and only who drives changes: participant 0 drives the job's first cluster,
+// and whichever participant claims it any other's. So where this file says participant 0 of a driver, read
+// there "the participant that drives the cluster".
 //
 // One sample of a job (ADR-0003 4.3's schedule S1). The driver (job_drive) is a step function: the
 // protocol calls it stage by stage, and each stage runs serial work on participant 0 (the driver)
@@ -200,7 +207,9 @@
 // bind again after it), its assembly's init() (StringKey's, BridgeKey's and KeyChord's carve the
 // key's parts again before the cluster's init()), and the destructors (rt::JobPlan's, the cluster's
 // last member, and the assemblies' own, before any of their parts goes). An arena a bound cluster
-// was carved from must not be freed or reset before one of them, or quiesce(), has run.
+// was carved from must not be freed or reset before one of them, or quiesce(), has run. In a job of several
+// clusters the same calls quiesce that job's executor (multi_cluster_job.hpp's table says what they leave
+// of the job).
 //
 // One part, one use. Two units stepping one object at once would race, and the serial step would
 // advance it twice: the same bank added twice, a string's bank also added as a plain bank, the same
@@ -236,11 +245,12 @@ Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept 
                 "hooks that name a trail or an after_job have trail<Audit>(int) and after_job<Audit>(int), "
                 "both noexcept");
   // 1. The refusals, each before anything changes: a held fast cluster (its host steps it); no
-  //    plan yet; an executor larger than the capacity's participant bound (a bound of 0: every one);
-  //    a hooks type without its hooks; hooks with a trailing unit where the plan has none; a topology
-  //    that uses one part twice.
+  //    plan yet; a member of a job of several clusters (that job has its executor); an executor larger
+  //    than the capacity's participant bound (a bound of 0: every one); a hooks type without its hooks;
+  //    hooks with a trailing unit where the plan has none; a topology that uses one part twice.
   if (owner_ != nullptr) return Status::invalid_argument;
   if (!initialized_) return Status::not_ready;
+  if (multi_job_ != nullptr) return Status::invalid_argument;
   if (executor.max_participants() > cap_.max_participants) return Status::invalid_argument;
   if constexpr (!std::is_same_v<Hooks, NoJobHooks>) {
     if (hooks == nullptr) return Status::invalid_argument;
@@ -253,20 +263,27 @@ Status Cluster<T>::bind_executor(rt::Executor& executor, Hooks* hooks) noexcept 
   //    release and captured words zeroed (a new executor's generations start again), the job function
   //    for Wait stored (rt::JobPlan::bind; SerialSync needs an executor of one participant).
   if (const Status st = job_.template bind<Wait>(executor); st != Status::ok) return st;
-  // 3. The driver for both values of Audit, and the hooks: a job picks one by its own Audit.
+  // 3. The driver for both values of Audit, and the hooks.
+  set_hooks(hooks);
+  return Status::ok;
+}
+
+template <class T>
+template <class Hooks>
+void Cluster<T>::set_hooks(Hooks* hooks) noexcept {
+  // The driver for both values of Audit: a job picks one by its own (job_step).
   forget_hooks();
   job_drive_ = &Cluster::template job_drive<Hooks, false>;
   job_drive_audited_ = &Cluster::template job_drive<Hooks, true>;
   job_hooks_ = static_cast<void*>(hooks);
-  // 4. Their trailing output unit, if they have one (a cluster whose plan has the unit runs it empty
-  //    for hooks without a trail).
+  // Their trailing output unit, if they have one (a cluster whose plan has the unit runs it empty for
+  // hooks without a trail).
   if constexpr (TrailingJobHooks<Hooks>) {
     job_trail_ = &Cluster::template hooks_trail<Hooks, false>;
     job_trail_audited_ = &Cluster::template hooks_trail<Hooks, true>;
     job_after_ = &Cluster::template hooks_after<Hooks, false>;
     job_after_audited_ = &Cluster::template hooks_after<Hooks, true>;
   }
-  return Status::ok;
 }
 
 template <class T>
@@ -279,6 +296,7 @@ void Cluster<T>::forget_hooks() noexcept {
 
 template <class T>
 void Cluster<T>::unbind_executor() noexcept {
+  leave_multi_job();
   job_.unbind();  // quiesces first
   forget_hooks();
 }
@@ -345,10 +363,7 @@ Status Cluster<T>::build_job_plan() noexcept {
 }
 
 template <class T>
-Status Cluster<T>::job_init() noexcept {
-  // The protocol's records and words, carved again from the start of the block (zeroed: older than
-  // every ticket) from the plan's spec; init quiesces a bound executor first. The block holds the
-  // largest plan the capacity allows (ClusterPlan::job_granules), so a spec of this plan fits.
+rt::JobSpec Cluster<T>::job_spec(int participants) noexcept {
   static constexpr rt::UnitFn kUnits[kJobPhases] = {
       &Cluster::template job_unit<JobPhase::free>,         &Cluster::template job_unit<JobPhase::apply>,
       &Cluster::template job_unit<JobPhase::advance>,      &Cluster::template job_unit<JobPhase::free_ports>,
@@ -357,17 +372,27 @@ Status Cluster<T>::job_init() noexcept {
       &Cluster::template job_unit<JobPhase::group_commit>, &Cluster::template job_unit<JobPhase::free_folds>,
       &Cluster::template job_unit<JobPhase::apply_strings>};
   static_assert(kJobRunPhases >= SubstepGroup<T>::kMaxPasses, "the regular reruns' passes open phases");
+  return plan_.spec(&Cluster::job_step, this, kUnits, &Cluster::job_trail, &Cluster::job_mix, participants);
+}
+
+template <class T>
+Status Cluster<T>::job_init() noexcept {
+  // The protocol's records and words, carved again from the start of the block (zeroed: older than
+  // every ticket) from the plan's spec; init quiesces a bound executor first. The block holds the
+  // largest plan the capacity allows (ClusterPlan::job_granules), so a spec of this plan fits.
   SubArena block(plan_.job_block());
-  if (const Status st = job_.init(block, plan_.spec(&Cluster::job_step, this, kUnits, &Cluster::job_trail,
-                                                    &Cluster::job_mix, cap_.max_participants));
-      st != Status::ok)
-    return st;
+  if (const Status st = job_.init(block, job_spec(cap_.max_participants)); st != Status::ok) return st;
+  return job_preferences(job_, 0, cap_.max_participants);
+}
+
+template <class T>
+Status Cluster<T>::job_preferences(rt::JobPlan& job, std::uint32_t index, int participants) noexcept {
   // LPT's maps for every table and cap (rt::JobPlan::init left identity maps in contiguous shares).
   for (int t = 0; t < kJobTables; ++t)
-    for (int cap = 1; cap <= cap_.max_participants; ++cap) {
+    for (int cap = 1; cap <= participants; ++cap) {
       plan_.lpt(static_cast<JobTable>(t), cap);
       if (const Status st =
-              job_.set_preference(0, static_cast<std::uint32_t>(t), cap, plan_.order(), plan_.starts(cap));
+              job.set_preference(index, static_cast<std::uint32_t>(t), cap, plan_.order(), plan_.starts(cap));
           st != Status::ok)
         return st;  // never: lpt makes a permutation in shares
     }
@@ -456,14 +481,9 @@ Status Cluster<T>::run_job(int samples, int participants) noexcept PM_NONBLOCKIN
   // 0 writes it before the job is published, and only participant 0 runs the driver. The protocol
   // checks the length against the next tick from the cluster's absolute clock (rule R10: a uint64 view of
   // a negative clock keeps its place modulo kControlPeriod, since 2^64 is a multiple of it), and the cap.
-  job_audit_ = Audit;
-  job_input_next_ = 0;
-  job_running_ = true;
+  job_opens(Audit);
   const Status st = job_.run(samples, participants, static_cast<std::uint64_t>(sample_time_));
-  job_running_ = false;
-  // A job that ran has added every staged input at its sample, or dropped it there (replay_input); a refused
-  // one ran nothing.
-  if (st == Status::ok) plan_.clear_inputs();
+  job_closes(st == Status::ok);
   return st;
 }
 
