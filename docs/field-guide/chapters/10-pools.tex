@@ -1,0 +1,2304 @@
+% Chapter 10 of the field guide: the threads that run the engine's jobs. Its sources are named in the
+% notes at the end of the chapter.
+\chapter{Jobs, executors and pools}
+\label{chap:pools}
+
+In Chapter~\ref{chap:exact} we divided the work of one sample into units whose results do not depend on
+who computes them. We now turn to the question of who does compute them. The threads that share the work
+must be woken in time, they must agree on which of them takes which unit, and they must know when a unit
+they depend on is finished. All of this has to happen between one sample and the next, on an operating
+system that may take any of the threads away at any moment.
+
+The machinery that achieves this has three layers. The lowest is the \emph{job protocol}, by which a
+number of threads share one job and agree on what has been done. Above it is the \emph{executor
+interface}, through which the core hands a job to threads that it does not own. Both belong to the core.
+The third layer, which does not, consists of the \emph{pools}: the threads themselves, together with the
+rules for when they wake, when they sleep, which scheduling class they run in, and what happens when the
+system takes one of them away. The tests that support each mechanism are described in
+Chapter~\ref{chap:proving}, and we mention them here only where a decision rests on one.
+
+At the time of writing, the job protocol and the executor interface are built, and the parallel step of
+Chapter~\ref{chap:exact} runs on them, so far only in tests and benchmarks. The first two pools, the
+block pool and its offline variant, are built as well. The real-time pool, the macOS workgroups and the
+use of the pools by the plugin and by the offline renderer are designed but not built, and the sections
+on them describe the design.
+
+\begin{keyidea}
+The core describes parallel work, and the front ends own the threads that carry it out. Inside a block
+the participants wait for one another by spinning; between blocks the workers sleep, and the audio
+thread wakes them at most once per block. The audio thread never waits for a thread that has not yet
+claimed any work. A pool cannot change the result of a computation, because the only decision it ever
+makes is to do without a worker.
+\end{keyidea}
+
+% ===================================================================================================
+\section{One deadline, many threads}
+\label{sec:pool-problem}
+
+The plugin host calls the plugin once for every block of audio, and it expects the samples back before
+the block's own duration has passed. For a block of $n$ samples the deadline is therefore the block's
+period, $n/\fs$. At 48~kHz one sample lasts 20.83~$\mu$s and a block of 128 samples lasts 2.667~ms. The
+thread on which this call arrives, the audio thread, is participant~0 in every job. We shall also name it
+the \emph{caller}. The other participants are \emph{workers}, and $P$ is again the number of
+participants, the caller included.
+
+Since no force inside a solver cluster may arrive a sample late, the threads that share one cannot go off
+with a block each and report back at the end. They have to meet several times in every sample, and in the
+schedule S1, the one that has been built, they meet three times (Section~\ref{sec:exa-schedules}). The cost
+of such a meeting determines how threads should wait for one another, and so the design began by measuring
+it. The simplest meeting is the fork-join, in which one thread releases the others and then waits until all
+of them are done. If they are given nothing to do, the time that it takes is the cost of the meeting alone.
+
+Table~\ref{tab:pool-sync} gives the results for the reference machine, an M2 Pro with 8 performance cores in
+two clusters of 4 and with 4 efficiency cores. The machine was busy with other work at the time, with a
+one-minute load between 2.6 and 35, so the figures remain to be confirmed on a quiet one. The engine was
+then still built in single precision, and the times quoted below for a sample or a block of the piano are
+for that reason shorter than those of today's build in double precision.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Xp{6.3cm}@{}}
+\toprule
+Operation & Measured (ADR-0003 3.7) \\
+\midrule
+Empty fork-join, real-time threads in a workgroup, inside one 4-core cluster & 94~ns (2 threads),
+108~ns (3), 125--134~ns (4) \\
+The same with 5--8 threads, at least one in the other cluster & 325--393~ns \\
+Blocking hand-off through semaphores, per fork-join & 2.8--5.5~$\mu$s (2), 10--20 (4), 24--31 (8) \\
+One atomic update, another thread's word in the same 128-byte line & 7.6--11.8~ns; 2.0~ns on a line
+of its own \\
+Completion through per-thread done flags, against one shared counter, 4 threads & 268 against
+372~ns per sample \\
+Waking 3 parked workers with one call, at load 2.6--3.0 & 0.83--0.88~$\mu$s (p50); p99 5.8--12.5;
+max 9.3--16.0 \\
+\bottomrule
+\end{tabularx}
+\caption{The cost of synchronization on the reference machine. For comparison, a sample at 48~kHz lasts
+20.83~$\mu$s.}
+\label{tab:pool-sync}
+\end{table}
+
+We can draw four conclusions from these measurements, and between them they settle the shape of the
+design.
+
+\paragraph{Spinning within a block.} A thread that waits by \emph{blocking} asks the operating system to
+suspend it and to resume it when there is something to do. The table shows that a fork-join made in this
+way costs from 2.8~$\mu$s with two threads to 31~$\mu$s with eight. Three of them in every sample would
+take a large part of its 20.83~$\mu$s at best, and with four threads or more they would take longer than
+the sample lasts. The alternative is to \emph{spin}, that is, to read a shared word again and again
+until it changes, and a fork-join of spinning threads inside one cluster of cores costs only about
+0.1~$\mu$s. Within a block that has a deadline, therefore, participants always wait by spinning.
+
+The table also shows the price of leaving the cluster of cores. A fork-join that crosses to the other
+one costs about three times as much. The effect was plain on the typical scene of
+Section~\ref{sec:exa-budget}, which teams of 5 to 8 threads computed more slowly than a team of 4. The
+real-time pool is therefore to stay inside one performance cluster by default.
+
+\paragraph{Sleeping between blocks.} One might then be tempted to let the workers spin all the time.
+macOS does not permit it. It has a fail-safe against real-time threads that monopolize a core, and in
+our measurements a thread that computed for about a second without blocking was demoted from priority 97
+to priority 0, the time-sharing class, between the checks made 1~s and 2~s after it started, and was
+moved to the efficiency cores. From then on a sample took 22 to 34~$\mu$s, and 58 to 100\% of the blocks
+missed their deadline. Workers that slept between blocks, by contrast, kept priority 97 for all of a
+15~s run with blocks of 1024 samples. Workers must therefore sleep between blocks, and something must
+wake them. The audio thread does it, once per block, and this is the one system call that it is allowed to
+make (Section~\ref{sec:pool-rt}).
+
+\paragraph{Never waiting for an absent thread.} The fastest arrangement we measured is a \emph{static
+gang}, in which each participant owns a fixed share of the work and everyone waits for everyone else. It
+is also fragile, since the whole sample stalls when the operating system suspends any one of them. With
+12 threads the static gang never finished. With 8 threads at the default quality of service (QoS), the
+rank that macOS gives to ordinary threads, its median block took 9.3~ms against a period of 2.67~ms,
+whereas an \emph{elastic} job, whose units may be taken by any thread, finished in 1.2 to 1.8~ms. We
+therefore adopt a rule that will govern the rest of the chapter: \emph{the audio thread never waits for
+a participant that has not claimed work}. Work is claimed rather than assigned, and any participant may
+take a unit that nobody has claimed.
+
+\paragraph{The price of working together.} Threads bring the end of the block closer, but they do not
+reduce the work. We have seen that four participants, which spin while they wait, spent about 1.8 cores on
+the typical scene, for which one thread needs 1.06 (Section~\ref{sec:exa-budget}). The difference is taken
+from the other tracks of the session. What the threads provide is headroom: a heavy block that one core
+could not finish in time now meets its deadline. The performance budgets accordingly count both quantities
+(Section~\ref{sec:pool-howmany}), and workers are meant to be used only by the blocks that need them.
+
+The rest of the chapter works these conclusions out. Section~\ref{sec:pool-protocol} describes elastic
+claiming inside a job, Section~\ref{sec:pool-wait} the ways of waiting inside a block, and
+Section~\ref{sec:pool-block} the pool that sleeps between blocks and is woken once for each.
+
+% ===================================================================================================
+\section{The ownership of the threads}
+\label{sec:pool-layers}
+
+Before we look at how the threads cooperate, we have to settle to whom they belong. The engine draws a
+firm line here. The core describes parallel work, and the front ends, the programs that use the core,
+own the threads that carry it out. One reason for this division is that the core must also run where
+there are no threads at all. It is compiled for the Cortex-M7, a microcontroller, and there it can use
+neither \code{std::thread} nor an atomic variable on which a thread can sleep. Another is that the front
+ends need threads of different kinds. A plugin needs real-time threads that meet a deadline, an offline
+renderer is content with ordinary threads that finish as soon as they can, and the tests need threads
+that come late, leave early or do not come at all.
+
+Everything that creates a thread or puts one to sleep is therefore kept outside the core, in code that a
+front end chooses to link. Figure~\ref{fig:pool-layers} shows the layers that result. The core contains
+the executor interface, an executor that runs everything on the calling thread, and the job code, whose
+participants synchronize through \code{std::atomic} variables and nothing else. It provides two ways of
+waiting: \code{SpinWait}, which spins, and \code{SerialSync}, the policy of the serial executor, which
+never has anything to wait for. The core creates no thread, sleeps on no atomic variable, reads no clock
+of the operating system, makes no system call and allocates no memory.
+
+What the core leaves out is collected in the directory \file{pools/}, a header-only CMake target named
+\code{pm::pools} that is never built for the Cortex-M7. Here we find the wait policy that first spins
+and then sleeps, the block pool, the scheduling classes of the workers, a description of the machine's
+cores, a guard against \texttt{fork()}, and the marks that identify the few blocking calls a pool is
+allowed to make. The real-time pool is to be added to it. A second target, \code{pm::pools_workgroups},
+will hold the code for the workgroups of macOS (Section~\ref{sec:pool-classes}). It is kept separate for
+the sake of \code{pmcore}, the engine's Python module, which will not link it and so will never load the
+audio frameworks of macOS into a Python process.
+
+The top layer consists of the front ends, which are PM Piano (the plugin), the offline renderer
+\code{pmrender}, and \code{pmcore}. Each of them is to choose a pool, own it, start and stop its
+workers, and hand it to the engine \designed. The tests already have a pool of their own, which delays,
+drops and reorders its participants on purpose (Section~\ref{sec:pool-testpool}), and on the Cortex-M7
+there is only the serial executor.
+
+There is a reason why the pools share one directory. If the plugin's pool belonged to the plugin's own
+sources and the other pools to the Python bindings, as was first intended, each place would need its own
+version of the logic by which sleeping workers are woken, and we shall see in Section~\ref{sec:pool-wake}
+how easily that logic goes wrong. Moreover, the code for macOS can now be compiled and checked in
+continuous integration without JUCE, the framework on which the plugin is built.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >={Stealth[length=2mm]},
+  part/.style={draw=black!45, fill=white, rounded corners=2pt, inner sep=3pt, align=left,
+    text width=4.3cm, minimum height=1.3cm},
+  title/.style={anchor=south west, font=\footnotesize\bfseries, inner sep=1pt},
+  layer/.style={draw=black!30, fill=black!3, rounded corners=3pt, inner sep=5pt}]
+\node[part] (plug) at (0,0) {\textbf{The plugin} (PM Piano)\\ a real-time pool and an offline pool,
+  one chosen at each prepare \designed};
+\node[part, right=0.3cm of plug] (render) {\textbf{pmrender and pmcore}\\ an offline pool per key
+  object; \texttt{-{}-threads}, \texttt{threads=} \designed};
+\node[part, right=0.3cm of render] (tests) {\textbf{The tests}\\ \texttt{TestPool<Wait>}, the hooked
+  policies, the watchdog \built};
+\node[title] (t1) at ([yshift=0.12cm]plug.north west) {Front ends: they own the threads};
+\node[part, below=1.8cm of plug] (bp) {\texttt{BlockPool<Wait,Holds>}, \texttt{OfflinePool},
+  \texttt{ParkWait}; thread classes (interactive), topology, fork guard, escapes \built};
+\node[part, right=0.3cm of bp] (rt) {\texttt{RealtimePool<TimedSpin>}, the real-time class, the
+  stall detector, the adaptive cap, the budget (P6.2) \designed};
+\node[part, right=0.3cm of rt] (wg) {\texttt{pm::pools\_workgroups} (macOS): the private interval,
+  the ring, the membership (P6.3) \designed};
+\node[title] (t2) at ([yshift=0.12cm]bp.north west) {\texttt{pools/} (\texttt{pm::pools},
+  header-only; never on the Cortex-M7)};
+\node[part, below=1.8cm of bp] (ex) {\textbf{executor.hpp}: \texttt{Executor}, \texttt{BlockGate},
+  \texttt{SerialExecutor}, \texttt{JobSlots} \built};
+\node[part, right=0.3cm of ex] (job) {\textbf{job.hpp}: \texttt{JobPlan}, its participants, the
+  rules R1--R12 \built};
+\node[part, right=0.3cm of job] (sync) {\textbf{sync.hpp}: tickets, words, \texttt{SpinWait},
+  \texttt{SerialSync} \built};
+\node[title] (t3) at ([yshift=0.12cm]ex.north west) {\texttt{core/}: no threads, no atomic wait, no
+  OS clock, no system call, no allocation};
+\begin{scope}[on background layer]
+\node[layer, fit=(t1)(plug)(render)(tests)] (fe) {};
+\node[layer, fit=(t2)(bp)(rt)(wg)] (pl) {};
+\node[layer, fit=(t3)(ex)(job)(sync)] (co) {};
+\end{scope}
+\draw[->] (fe.south) -- node[right, font=\scriptsize] {start, stop; begin\_block, run, end\_block}
+  (pl.north);
+\draw[->] (pl.south) -- node[right, font=\scriptsize] {implement \texttt{rt::Executor}; call the job
+  function} (co.north);
+\end{tikzpicture}
+\caption{The three layers. The core describes the jobs, \texttt{pools/} contains the machinery of the threads,
+and the front ends own the pools. The tags give the status at commit 328b571.}
+\label{fig:pool-layers}
+\end{figure}
+
+% ===================================================================================================
+\section{The executor interface}
+\label{sec:pool-executor}
+
+An \emph{executor} is anything that can run a job on 1 to $P$ participants. To the executor a \emph{job}
+is a function that every participant calls, together with one pointer to its context. How the
+participants divide the work is a matter for the code inside that function
+(Section~\ref{sec:pool-protocol}). The executor's own part is small. It hands the job to each
+participant, and it can say when no worker is still inside the function. It is called once per job and
+once per block but never once per sample, so its functions can be virtual without breaking the rule that
+the per-sample loops of the core contain no virtual calls.
+
+Let us follow the audio thread through one block, with the help of Table~\ref{tab:pool-cycle}. It begins
+by calling \code{begin_block}, which opens the block for up to $P$ participants and, if workers are
+asleep, wakes them. The engine divides the block into short sub-blocks (Section~\ref{sec:pool-job}), and
+for each of these the audio thread calls \code{run}. This function publishes a job and then calls the
+job's function on the audio thread itself, as participant~0. Each worker that is awake finds the job and
+calls the same function as one of the participants $1$ to $P-1$. When the call of participant~0 returns,
+the job is complete, and \code{run} returns as well. After the last job the audio thread calls
+\code{end_block}, and the workers may go back to sleep. One more function, \code{quiesce}, does not
+belong to the course of a block. It is called off the audio thread when the engine is rebuilt or taken
+apart, and it waits until no worker is inside any job function.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+Thread & Call & What it does \\
+\midrule
+audio & \texttt{begin\_block(id, P)} & opens a block for up to $P$ participants; may wake parked workers,
+only when $P > 1$ and a worker sleeps: the audio thread's one system call \\
+audio & \texttt{run(job, P)} & per sub-block: publishes the job as the next generation and calls its
+function as participant~0; returns when that call returns \\
+each worker & \texttt{fn(call)} & for each job it finds, as one of participants $1 \ldots P-1$ \\
+audio & \texttt{end\_block()} & closes the block; workers may park after it \\
+off audio & \texttt{quiesce()} & waits until no worker is inside any job function (teardown,
+rebinding) \\
+\bottomrule
+\end{tabularx}
+\caption{The calls of an executor in the course of a block.}
+\label{tab:pool-cycle}
+\end{table}
+
+A worker can be slow to arrive at a job, and it can be slow to leave. It may still be inside the function
+for one job when the next has already been published, and nothing in the function or in its context tells it
+so, because the same function is called with the same context again and again. The executor therefore numbers
+its jobs. Each call of \code{run} publishes the next \emph{generation}, $1, 2, \ldots$, counted separately
+for every executor, and hands it to all the participants. The job code marks its claims with this number and
+so needs no job counter of its own. A worker that is still inside an older job finds that job closed and can
+claim nothing, as we shall prove in Section~\ref{sec:pool-claims}. The last generation is $2^{44}-1$, after
+which \code{run} refuses.
+
+What the caller hands to \code{run} is a small record, a \code{Job}. It holds the function, its context,
+the kind of the job, and a copy of the caller's floating-point control register, made anew for every job
+(Section~\ref{sec:pool-fp}). From it the executor prepares a \code{JobCall} for each participant. This
+adds the generation, the index of the participant, which is 0 for the caller, and the \emph{cap} of the
+job, the largest number of participants that may take part in it. It also carries a pointer,
+\code{wait_ctx}, to whatever state the executor keeps for its way of waiting, which is null for the
+spinning and the serial policies and in the block pool leads to the participant's own record. The
+function has the type \texttt{void (*)(const JobCall\&) noexcept PM\_NONBLOCKING}, so that every job
+body is declared nonblocking, a promise that we examine in Section~\ref{sec:pool-rt}. There is one kind
+of job at present, the one that advances the engine sample by sample. A kind for the work done at
+control ticks is to follow, and a place is reserved for jobs that span several ticks or blocks.
+
+\paragraph{Refusals.} The core uses no exceptions. Every call that can fail returns a \code{Status}
+instead, and a call that is refused runs nothing and changes nothing. The checks that all executors
+share are written once, in the class \code{BlockGate}. It makes \code{begin_block} refuse a cap outside
+$1 \ldots$ \code{max_participants} (\texttt{invalid\_argument}) and a block that is already open
+(\texttt{not\_ready}). It makes \code{run} refuse when no block is open (\texttt{not\_ready}), and
+likewise for a cap out of range or a null function (\texttt{invalid\_argument}). To these the \code{run}
+of each executor adds two refusals of its own, both \texttt{not\_ready}: one for a call from inside a
+job, which is rule R12 of Section~\ref{sec:pool-rules}, and one for any call once the generations are
+spent. It is not an error, on the other hand, if the cap of a job exceeds the cap of its block. The
+workers that the block left asleep are then absent, and the protocol does without them.
+
+\paragraph{The published cap.} An executor has one obligation that is easily overlooked. The
+\code{JobCall} of every participant must carry the cap with which \code{run} was called, even if the
+executor has reason to expect fewer workers. Participant~0 waits for completions that are summed over
+the participants of the job, and if it were told of a smaller cap it could wait forever, for a reason
+that we give in Section~\ref{sec:pool-claims}. A pool that wants fewer workers must therefore leave them
+out and may never lower the cap.
+
+The caller has obligations of its own. The functions \code{run}, \code{begin_block} and \code{end_block}
+must be called from one thread at a time (rule R11), and nothing in the code checks that they are. It
+need not always be the same thread. A plugin host may move its audio callback from one thread to another
+between blocks, and the tests of the block pool hand the role of the caller from thread to thread, in
+order, to confirm that this works. A job function must never call \code{run}, and if it does the call is
+refused (rule R12). Finally, \code{quiesce} must be called off the audio thread and never while
+\code{run} is running.
+
+The simplest executor has no workers. \code{SerialExecutor} runs every job on the caller, with $P = 1$,
+and touches no atomic variable. Its \code{begin_block} has nobody to wake, and its \code{quiesce} has
+nothing to wait for. It is the only executor of the Cortex-M7. Elsewhere a job plan can also be bound to
+it together with the spinning policy, which runs the threaded path with a single participant and thereby
+checks it.
+
+\subsection{The publication of a job}
+\label{sec:pool-slots}
+
+The caller describes a job in a \emph{descriptor}, which holds the function, the context, the state of
+the wait policy, the floating-point control, the cap and the kind, and each worker reads the descriptor
+when it sees that there is a new generation. This sounds harmless, but the two sides act at the same
+time, and nothing so far prevents the caller from overwriting the descriptor while a worker is halfway
+through it. The worker would then hold the function of one job and the context of another, and it would
+run the code of one on the data of the other, which nothing in the later protocol could prevent. A read
+that mixes two writes in this way is said to be \emph{torn}. The danger is not hypothetical. When the
+first prototype of the executor was run under ThreadSanitizer, a tool that watches every access to
+memory and reports those that are not properly ordered between threads, it was found that a worker which
+had taken no part in one job could read the descriptor of the next while the caller was writing it.
+
+We need to say, then, how one thread can reliably tell another that something is ready. A compiler or a
+processor may reorder the memory accesses of a thread as long as the thread itself cannot tell the
+difference, so another thread does not in general see them in the order in which the program makes them.
+C++ lets us ask for order where we need it. A \emph{release} store publishes: a thread that reads the
+stored value with an \emph{acquire} load also sees everything that the storing thread had written before
+it. An atomic operation that asks for no order is called \emph{relaxed}. It still reads or writes its
+variable in one piece, but it tells us nothing about any other variable. A \emph{fence}, finally,
+supplies such an order to the relaxed operations around it without touching a variable of its own. None
+of these operations can suspend the thread that makes it, and this is what makes them suitable for an
+audio thread. The customary tool, a lock, is not suitable, because the audio thread would have to wait
+for whichever thread holds it. Herlihy et al.~\cite{herlihy2020} give a systematic account of
+programming without locks.
+
+The descriptor is protected by a \emph{sequence lock}, which in spite of its name never makes the writer
+wait. The writer gives every version of the data a number, and it publishes the number after the data. A
+reader notes the number, copies the data, and then looks at the number once more. If it has changed, the
+copy may be torn, and the reader throws it away and starts again. In our case the number is already
+there, since every job has its generation. The class that implements the scheme, \code{JobSlots}, adds
+one refinement. It has two slots and writes generation $g$ into slot $g \bmod 2$, the slot that
+generation $g-2$ used, so that a reader of generation $g-1$ still finds its own slot intact while $g$ is
+being written. The steps on the two sides are as follows.
+
+\begin{center}\small
+\begin{tabular}{@{}p{7.2cm}p{7.2cm}@{}}
+\toprule
+Publish (the caller only), generation $g$ & Read (any worker) \\
+\midrule
+1. a release fence & 1. $g \leftarrow$ the generation (acquire) \\
+2. the fields into slot $g \bmod 2$, relaxed & 2. the fields of slot $g \bmod 2$, relaxed \\
+3. the generation $\leftarrow g$ (release) & 3. an acquire fence \\
+ & 4. the generation again (relaxed): equal to $g$, or discard and retry \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The two fences make this sound. Suppose that one of the reader's field loads has returned a value
+written by a later publication. The writer made that store after its release fence, and the reader made
+the load before its acquire fence. In this situation the rules of C++ guarantee that everything the
+writer had done before its fence is visible to the reader after its own. Among these things are the
+earlier publications, so the reader's second look at the generation returns a number greater than $g$,
+and the copy is discarded. No reader can therefore act on a torn descriptor. Every field in the slots is
+itself an atomic variable, and no ordinary data relies on the fences. The tests require this, because
+ThreadSanitizer does not model a fence that stands alone and would report ordinary data that depended on
+one.
+
+\begin{inthecode}
+The interface is in \file{core/include/pm/rt/executor.hpp}, whose overview tabulates the calls of a
+block and gives the argument for the fences. \code{Executor} is an abstract class with the functions
+\code{max_participants}, \code{begin_block}, \code{end_block}, \code{run} and \code{quiesce} and a
+protected, non-virtual destructor. A \code{Job} has the fields \code{fn}, \code{ctx}, \code{kind} (a
+\code{JobKind}) and \code{fp_control}, and its \code{fn}, a \code{JobFn}, receives a \code{JobCall}.
+\code{BlockGate} holds the shared refusals, \code{SerialExecutor} is the executor without workers, and
+\code{JobSlots} publishes the descriptors, which a worker reads as a \code{PublishedJob}. The last
+generation, \code{kMaxGeneration}, is defined in \file{core/include/pm/rt/sync.hpp}.
+\end{inthecode}
+
+\begin{howchecked}
+The cases are in \file{tests/cpp/test_executor.cpp}. ``BlockGate refuses as Executor documents'' and
+``SerialExecutor runs fn on the caller and refuses misuse as documented'' check the refusals, and
+``JobSlots: publish and read, slots alternating, the generation limit'' checks an undisturbed
+publication. ``JobSlots: a reader held between its field loads while its slot is published over rejects
+every read (the positive control)'' stops a reader in the middle of 1\,000 reads, so that each of them is
+torn. All of them are rejected, whereas a build without the second look at the generation accepts all
+1\,000. In ``JobSlots under a publisher at full rate: no torn tuple accepted'', 400\,000 publications
+(40\,000 under ThreadSanitizer) run against 3 readers; no torn descriptor was accepted, and
+ThreadSanitizer gave 0 reports. The mutant M6b, a copy of the code without the second look, accepts torn
+reads, as it should. No test fails without the publication's release fence, since ThreadSanitizer models
+no fence, and it is kept by review.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The job protocol}
+\label{sec:pool-protocol}
+
+We now turn to the code inside the job function. The job protocol is the set of rules by which $P$
+participants share one job and obtain the results of the serial computation, bit for bit, whoever runs
+which part of it and whenever they arrive. It was first built and tested on synthetic jobs, made up for the
+purpose, and the jobs of a real solver cluster now run on it.
+
+The problem is hard because so little can be taken for granted. The operating system may stop a
+participant between any two instructions, and a participant that has been stopped does not notice, when
+it resumes, that time has gone by. We therefore begin with a description of what a job consists of, then
+follow one phase of a job through an execution, including a case in which something goes wrong, and only
+after that introduce the words, the tickets and the rules that make such executions safe.
+
+\subsection{The structure of a job}
+\label{sec:pool-job}
+
+In Section~\ref{sec:exa-s1} we followed the job of a single cluster. The protocol sees a job in more
+general terms, since it has to serve any number of clusters, and kinds of work that schedule S1 does not
+have yet. A job runs one sub-block, a piece of 1 to 32 samples into which the engine facade divides a
+block at its events and control ticks (Section~\ref{sec:eng-block}). It never crosses a control tick,
+because changes to the strings and to the body that carries them take effect there. It may, on the other
+hand, advance several solver clusters at once. The first piano has only one cluster, but a drum kit, a
+group of wind voices or an organ will have several.
+
+What there is to do in a job is laid down in a \emph{job plan}, which is fixed when it is built and does
+not change until it is built again. For each cluster it contains a driver, the loop over the samples of
+the job. The driver is written as a \emph{step function}. Each call of this function does the serial work
+of one stage, and then names the phase that is to follow or reports that the sample is finished.
+Participant~0 always drives cluster~0, the main one, so that the solver stays on the audio thread, the only
+participant that is certain to be present. The driver of any other cluster is itself a piece of work that
+some participant claims.
+
+The plan arranges the units of a cluster in tables. A unit owns a range of the cluster's rows, and no two
+units of one table share a row. (Where a unit has no host row, such as the free pass of a bank, it is given
+a row number of its own for this purpose.) The units of a table therefore write to disjoint memory, and they
+can be run in any order and by any participant. A phase is one pass over the units of a table. What is done
+to a unit differs from phase to phase, so the plan describes each \emph{phase kind} by a table and a function
+that runs one unit of it.
+
+Some work is taken up only once in a job, in what we call \emph{sub-block units}. A \emph{plain} unit
+steps a cluster that need not synchronize with any other during the job, and it does so for all the
+samples at once. A \emph{claimable driver} is the driver of a cluster other than the main one. A
+\emph{trailing unit} computes something on which the cluster itself does not depend, such as the signal
+of a microphone, and may therefore follow a little behind the driver. For its sake the cluster copies
+out, at every sample, the quantities that the trailing unit will need, for instance the velocities of
+the board's modes. Such a copy is called a \emph{capture}, and the captures are kept in a ring over the
+samples of the block.
+
+Before a participant runs a unit it has to claim it, and claims differ in how long they last. We
+distinguish three \emph{scopes}. In phase scope a unit is claimed afresh in every phase that uses its
+table. In sample scope it is claimed in the one phase that opens its table in a sample, and the
+participant that has claimed it \emph{holds} it through the later phases of that sample which continue
+the table, so that all the parts of such a unit in one sample run on one participant. In sub-block scope
+a unit is claimed once for the whole job. How a cluster fills its tables is described in
+Section~\ref{sec:exa-plan-file}.
+
+\subsection{One phase from beginning to end}
+\label{sec:pool-walk}
+
+Consider a cluster that is driven by participant~0. The next phase has four units, and there are two
+workers, both of them spinning on the shared words of the job. Participant~0 has done the serial work of
+the stage and has left in memory whatever the units are going to read. It now opens the phase by storing
+a number that identifies it in a word that belongs to the cluster, the \emph{release word}. This is a
+release store, and the workers look at the word with acquire loads. A worker that sees the phase
+therefore also sees the results on which the phase depends.
+
+Worker~1 is the first to see it and wants a unit. Participant~0, which does not stand idle while the
+phase is open, wants one too, and only one of them may have it. The question is settled by an operation
+that processors provide for this purpose, the \emph{compare-and-swap}. It compares a word with an
+expected value and replaces it by a new one only if the two agree, and it does all of this in one step
+that no other thread can interrupt. Every unit has a word of its own, the \emph{claim word}. The
+participant that succeeds in changing it has claimed the unit, and the other looks for another one.
+Suppose that worker~1 obtains the first unit in this way and participant~0 the second, and that they go
+on until none is left.
+
+That a unit has been taken does not mean that it has been completed, and the driver may not begin its
+next stage until all four have been. Every participant therefore keeps a \emph{completion count}, which
+it advances after each unit that it completes. This too is a release store, so that a thread which reads
+the count with an acquire load also sees what the unit has written. When participant~0 finds no more
+units to claim, it reads the counts of all the participants, again and again, until they add up to the
+four units that it has opened. It never asks which participants ran them or how many workers took part.
+
+Suppose now that worker~2 had also seen the phase open, and that the operating system suspended it when
+it was about to claim the first unit. Perhaps several milliseconds later it is resumed. It has noticed
+nothing, and it carries out the next instruction of its program, which is the claim. By this time the
+phase is long past, perhaps the whole job with it, and the memory of the unit serves a later one. If the
+claim succeeded now, the worker would write into the middle of a computation that has nothing to do with
+it. We call a participant a \emph{straggler} if it is still inside a job after the job has ended. Much
+of what follows has the purpose of making every claim of a straggler fail.
+
+\subsection{The shared words}
+\label{sec:pool-words}
+
+The participants communicate only through the words of Table~\ref{tab:pool-words}. We have already met
+the claim word, the release word and the completion counts. The captured word tells the trailing units
+how many samples of their cluster have been captured, and the sub-block counts do for the sub-block
+units what the completion counts do for the units of a phase. The progress word is used by threads that
+sleep while they wait (Section~\ref{sec:pool-parkwait}).
+
+Each word that another participant writes sits alone in a \emph{sharing granule} of 128 bytes, the
+length of a cache line on Apple silicon. The cores of a processor exchange memory in whole lines. Two
+threads that write different words of the same line therefore take the line from each other again and
+again, although neither has any interest in the other's word. In our measurements one atomic update took
+7.6--11.8~ns with another thread's word in the same line, and 2.0~ns on a line of its own.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lp{2.5cm}Xp{1.9cm}p{2.3cm}@{}}
+\toprule
+Word & One per & Holds & Written by & Read by \\
+\midrule
+claim & unit, sub-block unit & its last claim's ticket & its claimants & claimants \\
+release & cluster & its open phase's ticket, or end & its driver & everyone \\
+captured & cluster & $(g, s, 0)$: $s$ samples captured & its driver & trailing units, holders \\
+count & cluster $\times$ participant & units completed, mod $2^{32}$ & its owner & the driver \\
+sub-block count & participant & sub-block units completed & its owner & participant~0 \\
+progress & job plan & a counter that parking waiters sleep on & \code{signal()} & \code{ParkWait} \\
+\bottomrule
+\end{tabularx}
+\caption{The shared words of the job protocol. ``Holders'' are participants that hold units of sample scope;
+their hold ends when the sample has been captured.}
+\label{tab:pool-words}
+\end{table}
+
+\subsection{Tickets}
+\label{sec:pool-tickets}
+
+The number by which a driver opens a phase has to do more than tell this phase from the next one. It
+must differ from the number of every other phase in which the same units are ever claimed, and from two
+such numbers it must be possible to see which is the older. A \emph{ticket} has both properties.
+
+\begin{definition}[Ticket]
+A \emph{ticket} names one phase of one job, or the job's sub-block scope or its end, as a 64-bit
+unsigned integer
+\[
+t = (g, i, k) = g \cdot 2^{20} + i \cdot 2^{6} + k,
+\]
+with $g$ the job's generation ($1 \le g \le 2^{44}-1$), $i$ the phase instance (the phases a
+cluster's driver has opened in this job, counted from 1; 0 for the sub-block scope; 16383 only in the
+end ticket) and $k$ the kind (a cluster's phase kind, $0 \ldots 61$; 62 for the sub-block scope; 63
+for the release word's end).
+\end{definition}
+
+When tickets are compared as unsigned integers, the generation decides first, then the instance and then
+the kind (Figure~\ref{fig:pool-words}). Within job $g$ their order is therefore
+\[
+(g,0,0) < (g,0,62) < (g,1,k) < (g,2,k') < \cdots < (g,16383,63) < (g+1,0,0).
+\]
+The first of these tickets is older than anything that belongs to the job. The second is the one with
+which its sub-block units are claimed. Then come the phases, in the order in which the driver opens
+them, and the last ticket closes the job.
+
+The first design of the protocol was more modest. It had a generation of 32 bits, and a claim word
+contained the generation and the sample, $(g, s)$. A counter of 32 bits wraps around, and of two of its
+values we can tell which is the newer only as long as they lie within half its range of each other. Now
+consider a unit whose phase stays closed for a long time. The units that are to run the sub-stepped keys at
+the top of the piano (Chapter~\ref{chap:strings}) will be of this kind, since they have no work while none of
+these keys is struck. After $2^{31}$ jobs, which is about 12 hours of one-sample jobs at 48~kHz or 16 days of
+32-sample jobs, the old ticket in the claim word would seem to be newer than the current one. When the phase
+was opened at last, every claim would be refused, and the block would hang. A ticket of 64 bits has room for
+a generation of 44 bits, which last 11.6 years of one-sample jobs at 48~kHz.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize, x=0.22cm, y=1cm]
+\draw[fill=designc!12] (0,0) rectangle (44,0.8) node[midway] {generation (44 bits): the job's,
+  $1 \ldots 2^{44}-1$};
+\draw[fill=builtc!12] (44,0) rectangle (58,0.8) node[midway] {phase instance (14)};
+\draw[fill=planc!14] (58,0) rectangle (64,0.8) node[midway] {kind (6)};
+\node[anchor=south west] at (0,0.8) {63};
+\node[anchor=south east] at (44,0.8) {20};
+\node[anchor=south west] at (44,0.8) {19};
+\node[anchor=south east] at (58,0.8) {6};
+\node[anchor=south west] at (58,0.8) {5};
+\node[anchor=south east] at (64,0.8) {0};
+\node[anchor=east] at (-0.6,0.4) {ticket};
+\draw[fill=designc!12] (0,-1.8) rectangle (30,-1.0) node[midway] {seq (30 bits): $1 \ldots
+  2^{30}-2$, never 0};
+\draw[fill=builtc!12] (30,-1.8) rectangle (31,-1.0);
+\draw[fill=planc!14] (31,-1.8) rectangle (32,-1.0);
+\node[anchor=south west] at (0,-1.0) {31};
+\node[anchor=south east] at (32,-1.0) {0};
+\node[anchor=north east] at (30.6,-1.85) {rejoin (bit 1)};
+\node[anchor=north west] at (31.4,-1.85) {open (bit 0)};
+\node[anchor=east] at (-0.6,-1.4) {block word};
+\end{tikzpicture}
+\caption{Top: a claim ticket, 64 bits compared as one unsigned integer. Bottom: the 32-bit block word of the
+block pool (Section~\ref{sec:pool-blockword}), drawn at the same scale per bit.}
+\label{fig:pool-words}
+\end{figure}
+
+\subsection{Claims and counts}
+\label{sec:pool-claims}
+
+A participant claims a unit by writing a ticket into the unit's claim word. For a unit of a phase this
+is the ticket of the open phase, which the participant has read from the release word. The function that
+makes the claim is short enough to be shown in full.
+
+\begingroup
+\begin{lstlisting}
+[[nodiscard]] inline bool try_claim(TicketWord& w, Ticket t) noexcept {
+  Ticket v = w.ticket.load(std::memory_order_acquire);
+  if (v >= t) return false;
+  return w.ticket.compare_exchange_strong(v, t, std::memory_order_acq_rel, std::memory_order_acquire);
+}
+\end{lstlisting}
+\endgroup
+
+It begins by loading the word. If the word already holds this ticket or a newer one, the unit has been
+taken, and the function returns without having written to the cache line. Otherwise it attempts a single
+compare-and-swap. There is no need to try again if this fails. As long as the phase with ticket $t$ is
+open, every earlier phase of its cluster has closed and the next one cannot open, so a rival can only
+have written $t$ itself, and then the unit is taken. Since a claim succeeds only over an older ticket,
+the ticket in a claim word can only grow, and a unit is claimed at most once for each ticket. We are now
+in a position to settle the fate of worker~2.
+
+\begin{proposition}[A straggler never claims]
+Suppose that a participant is still inside job $g$ after that job has closed, that is, when every
+cluster's release word is at $(g,16383,63)$ or past it and every sub-block unit has been claimed. This
+straggler claims nothing.
+\end{proposition}
+
+\begin{proof}[Argument]
+Consider first the units of a phase. A participant looks for them only in a cluster whose release word
+carries the generation $g$ of its own job. The job has closed, so every release word is at the end
+ticket of $g$ or past it, and the straggler finds no open phase. It may, however, have read the ticket
+$t$ of a phase while that phase was still open and try the claim only now, as worker~2 did in
+Section~\ref{sec:pool-walk}. A phase does not close before every unit in it has been claimed, so each of
+these claim words by now holds $t$ or a later ticket, and \code{try_claim} fails. There remain the
+sub-block units, for which the straggler's ticket is $(g,0,62)$. Every sub-block unit was claimed in job
+$g$ or in a later one, so none of their claim words holds an older ticket than this, and these claims
+fail as well.
+\end{proof}
+
+The proposition is part of a more general rule. A participant touches the shared state of a job, and
+this includes reading it, only through a unit that it has claimed for that job's generation. Before its
+first claim it may read four things only (rule R1): the descriptor, once it has been validated, those
+parts of the plan that never change, the words of the protocol, and the preference maps, which we shall
+meet in Section~\ref{sec:pool-workers}.
+
+Once a unit has been claimed and run, its completion has to be counted. The participant advances its own
+count for the unit's cluster by means of this function.
+
+\begingroup
+\begin{lstlisting}
+inline void advance(CountWord& w) noexcept {
+  w.count.store(w.count.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+}
+\end{lstlisting}
+\endgroup
+
+\noindent The load can be relaxed because only the owner writes the count and therefore always reads its
+own last value. The store must be a release store, for it is what carries the results of the unit to the
+driver. An ordinary test cannot see whether it does. A version of the code that stored the count relaxed
+computed identical bits, and only ThreadSanitizer found the error. We write $n_{c,q}$ for participant
+$q$'s count for cluster $c$, taken modulo $2^{32}$. The driver of cluster $c$ then waits until
+\[
+\Bigl(\sum_{q=0}^{P-1} n_{c,q}\Bigr) - b_c \equiv e_c \pmod{2^{32}},
+\]
+where $b_c$ is the same sum taken when the driver began the job, before the cluster's first phase
+opened, and $e_c$ is the number of units in the phases it has opened since.
+
+The obvious alternative would have been a single counter for each cluster, incremented by everybody,
+whose cache line would travel from core to core with every unit. With one count per participant, written
+only by its owner, no two threads ever write the same word, and at 4 threads this form took 268~ns per
+sample against 372~ns for the shared counter. The counts are never set back to zero, so they wrap around
+at $2^{32}$, and the driver compares differences in 32-bit unsigned arithmetic. The comparison is exact
+as long as fewer than $2^{32}$ units complete between the baseline and the check, and a job completes
+far fewer.
+
+The baseline $b_c$ is needed because the counts carry on from one job to the next. It can be taken
+safely, since every count of the cluster stands still at that moment. The previous job ended with all
+its units complete, a straggler claims nothing, and no unit of the cluster can be claimed before its
+first phase opens. The sum runs over the participants of this job only, because the cap may change from
+one job to the next, and the participants above a smaller cap keep the counts that earlier jobs have
+left them.
+
+Participant~0 waits for the sub-block units in the same way. In this case the baseline has to be taken
+before the job is even published, because a worker may finish a sub-block unit before participant~0 has
+entered the job function. We can now give the reason that we owed in Section~\ref{sec:pool-executor}.
+The baseline is summed over the cap with which \code{run} was called, and the wait sums over the cap in
+participant~0's \code{JobCall}. If an executor lowered the second of these, the two sums would run over
+different participants and might never agree.
+
+\subsection{The driver's loop}
+\label{sec:pool-driver}
+
+A driver runs the samples of its cluster in order. For each sample it calls the step function stage by
+stage and opens every phase that a stage names. The table lists what it does and why, with references to
+the numbered rules of Section~\ref{sec:pool-rules}.
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Step & What it does, and why \\
+\midrule
+$k \leftarrow$ \texttt{step(ctx, s, stage, p)} & the stage's serial work (solves, folds,
+reductions); it names the next phase kind $k$, or the sample's end \\
+\texttt{admit(...)} & checks the plan's bounds; a phase beyond them runs on the driver alone,
+unpublished, and is reported (\code{last_fault()}) \\
+release $\leftarrow (g, \textit{++instance}, k)$ & a release store: the step's writes reach the units
+(rule R7) \\
+work the phase & the driver itself claims every unit still unclaimed (rule R6), so it waits only on
+units that run \\
+wait for the counts & their acquire loads: every unit's writes reach the driver (R7) before its next
+stage reads them \\
+after the sample & captured $\leftarrow (g, s+1, 0)$, a release store: the sample's captures reach the
+trailing units \\
+after the job's last sample & release $\leftarrow$ end$(g)$, and only then (rule R5) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\noindent Figure~\ref{fig:pool-sample} shows one phase of one sample. Every reduction, that is, every
+sum over units, is made inside the driver's step, on one thread and in its source order, while the units
+of a phase write to disjoint rows. These two facts together are the reason why the bits do not depend on
+who ran which unit (Chapter~\ref{chap:exact}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\scriptsize, x=1.22cm, y=1cm, >={Stealth[length=1.6mm]}]
+\node[anchor=east, align=right] at (-0.1,0) {participant 0\\ (drives cluster $c$)};
+\node[anchor=east] at (-0.1,-1.3) {worker 1};
+\node[anchor=east] at (-0.1,-2.6) {worker 2};
+% driver
+\draw[fill=black!8] (0,-0.28) rectangle (1.6,0.28) node[midway] {step$(s,0)$};
+\draw[very thick, designc] (1.75,-0.4) -- (1.75,0.4);
+\node[anchor=south, designc] at (1.75,0.4) {release $\leftarrow (g,i,k)$};
+\draw[fill=builtc!14] (1.9,-0.28) rectangle (3.35,0.28) node[midway] {runs units};
+\draw[dashed] (3.45,-0.28) rectangle (6.25,0.28) node[midway] {waits: $\sum_q n_{c,q} - b_c = e_c$};
+\draw[fill=black!8] (6.35,-0.28) rectangle (8.4,0.28) node[midway] {step$(s,1)$: end};
+\draw[very thick, designc] (8.55,-0.4) -- (8.55,0.4);
+\node[anchor=south, designc] at (8.55,0.4) {captured $\leftarrow (g,s{+}1,0)$};
+\draw[fill=black!8] (8.7,-0.28) rectangle (10.4,0.28) node[midway] {step$(s{+}1,0)$};
+\node[anchor=west] at (10.45,0) {$\cdots$};
+% worker 1
+\draw[dashed] (0,-1.58) rectangle (1.95,-1.02) node[midway] {waits for work};
+\draw[fill=builtc!14] (2.05,-1.58) rectangle (4.75,-1.02) node[midway] {claim, run, advance};
+\draw[dashed] (4.85,-1.58) rectangle (10.4,-1.02) node[midway] {waits for work};
+% worker 2
+\draw[dashed] (0,-2.88) rectangle (2.4,-2.32) node[midway] {waits for work};
+\draw[fill=builtc!14] (2.5,-2.88) rectangle (5.6,-2.32) node[midway] {claim, run, advance};
+\draw[dashed] (5.7,-2.88) rectangle (10.4,-2.32) node[midway] {waits for work};
+% edges
+\draw[->, designc] (1.75,-0.4) -- (2.05,-1.02);
+\draw[->, designc] (1.75,-0.4) .. controls (2.0,-1.9) .. (2.5,-2.32);
+\draw[->, builtc!70!black] (4.75,-1.02) -- (5.0,-0.28);
+\draw[->, builtc!70!black] (5.6,-2.32) .. controls (5.9,-1.3) .. (6.15,-0.28);
+\end{tikzpicture}
+\caption{One phase of one sample. The driver's release store of the phase's ticket (blue) carries the step's
+writes to the units. Each unit's count, advanced with a release store (green), carries its writes back
+to the driver, whose wait sums the counts with acquire loads. The driver claims whatever is left before
+it waits (rule R6). Any participant may run any unit, and data travels only along the arrows (rule
+R7).}
+\label{fig:pool-sample}
+\end{figure}
+
+The number of phases in a sample need not be known in advance. A computation that has to be repeated until
+its result is good enough is written as a step function that returns the same phase kind again until its
+serial reduction says that it may stop. The plan nevertheless sets an upper bound,
+\code{max_phases_per_sample}, which is itself at most 511. A job of 32 samples then opens at most
+$32 \cdot 511 = 16\,352$ phases, and their instance numbers stay below 16\,383, the largest that a ticket can
+hold, which is reserved for the end of the job. If a sample asks for more phases than its bound allows, the
+driver runs the excess alone, without publishing it, and the job reports the fact through \code{last_fault}.
+The bits are again the same for every number of participants.
+
+When its last sample is complete the driver closes the cluster by storing the end ticket in the release
+word, and it must not do so before that sample has been captured. Every wait in a job is allowed to end
+when the release word shows the end ticket or a newer generation (rule R5). Were the end announced
+earlier, a trailing unit might leave before the last captures had reached it. In the code as it stands a
+trailing unit waits for its own captures and pays no attention to the end, so an early announcement
+would change nothing that a test could see, as was confirmed by planting the error. The order is kept
+because the rule asks for it.
+
+\subsection{The workers and the end of a job}
+\label{sec:pool-workers}
+
+A worker goes round a simple cycle until the job is over for it. At the beginning of a round it notes
+the state of the protocol's words. It looks for clusters that have a phase of its own generation open
+(rule R4) and claims units there, and if it holds nothing it also claims one sub-block unit. After any
+work it begins the next round at once. When there was none, it leaves the job if this is closed for it, and
+otherwise it waits until a release word, a captured word or a sub-block claim word changes. A worker that
+arrives late needs no special treatment. It finds the open phase and claims what is left of it, and under
+schedule S1, in which the rows are claimed anew in every phase, it takes its full part from the next phase
+on.
+
+\paragraph{Preferred units.} If all the participants looked for work in the same order, they would all
+reach for the same unit first. Each of them therefore begins with the units that the plan assigns to it
+by preference, following the rule of the longest processing time first (Section~\ref{sec:exa-rows}). It
+then tries all the others, starting from its own contiguous share of the table and wrapping around at the
+end. In the usual case a participant claims its own units, with a compare-and-swap that nobody contests, on
+cache lines that nobody else touches. The preference maps are stored as relaxed atomic variables (rule R3),
+because participant~0 may replace them at a control tick while a straggler is still reading them. A
+straggler that reads a mixture of the old map and the new only tries the units in an unusual order.
+
+\paragraph{The order of claims.} The units of a phase never wait for anything, but a driver waits for
+the counts of its phases, and a trailing unit waits for the captures of its cluster. Where units wait,
+participants can end up waiting for each other. Suppose that two participants have each claimed the
+driver of a cluster, and that each of them, while it waits for a phase to be completed, looks for
+something else to do and claims the trailing unit of the other one's cluster. Both are now running
+trailing units that wait for captures which only the other can produce, and neither will ever return to
+its driver. This is a \emph{deadlock}. There is a simpler way to get into trouble. Participant~0 might
+take a trailing unit before anyone drives its cluster. With the spinning policy it would hang, and with
+the serial policy, whose waits do nothing, it would silently read an empty ring of captures. Four rules
+exclude both cases.
+\begin{description}[leftmargin=2.6em, labelwidth=2.2em]
+\item[R8] A unit that waits on a driver is never claimed by that driver's participant before its
+loop ends.
+\item[R8a] A participant that holds a unit that waits (a driver, a trailing unit, or sample-scope
+units) claims only its own cluster's phase units until that unit ends, never a sub-block unit.
+\item[R8b] A trailing unit is claimable only by a participant that holds nothing, and only once its
+cluster's driver is claimed or done. The main cluster's driver counts as claimed from the job's
+start.
+\item[R8c] After its own driver, participant~0 takes the sub-block units still unclaimed, drivers
+first, and the plan puts every driver before its trailing units (\code{init} refuses otherwise).
+\end{description}
+With these rules a driver always makes progress, because it claims the unclaimed units of its phase
+itself (rule R6), and its captures therefore keep coming. Since phase units never wait, a participant
+holds at most one unit that waits, and no two participants can wait on each other.
+
+\paragraph{The end of a job.} When participant~0 has driven the main cluster to its end, it claims every
+sub-block unit that is still unclaimed, drivers first, and goes round again for any that its wait policy
+made it pass over. It never leaves a job early. When nothing is left to claim it waits until every
+sub-block unit has been counted, and then calls the optional \code{mix} function of each unit in the
+order of the plan, so that the mixed output is that of the serial order whoever ran the units. When its
+job function returns, every unit of the job is complete, and \code{run} may return. For a worker the job
+is closed once it holds nothing, every cluster's release word is at the end ticket or at a newer
+generation, and every sub-block unit has been claimed. A straggler finds the job closed at once.
+
+After \code{run} has returned, a worker may still be inside the job function, on its way out. This does
+no harm to the jobs that follow, as we have seen. It would do harm if the plan were being rebuilt or
+freed at that moment, for the straggler would then meet claim words that have been set back to zero, or
+memory that has been given away. This is the purpose of \code{quiesce}. It blocks, which it may do
+because it runs off the audio thread, and on its return no worker is inside any job function. The job
+plan calls it before it is bound to an executor, built again or destroyed.
+Section~\ref{sec:pool-quiesce} shows how the block pool implements it.
+
+\subsection{The rules of the protocol}
+\label{sec:pool-rules}
+
+The protocol was designed as a list of twelve rules, and the comments in the job code name the place at
+which each of them is kept. We have met most of them on the way. Table~\ref{tab:pool-rules} collects
+them, since the later sections refer to them by number.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+Rule & What & Where the code keeps it \\
+\midrule
+R1 & before its first claim a participant reads only the descriptor, immutable plan data, the
+protocol's words and the preference maps & \code{participate()}; the job's inputs are read after a
+claim \\
+R2 & every phase's unit set is fixed by the plan; rows disjoint within a table & \code{init()},
+\code{fill()}, \code{validate()} \\
+R3 & the preference maps are relaxed atomics & \code{set_preference()}, \code{for_each_candidate()} \\
+R4 & a claim only in a phase whose release word carries the participant's generation &
+\code{worker()}, \code{trail()} \\
+R5 & every wait leaves on a newer generation or on end, so end is released after the last capture &
+\code{closed()}; \code{drive()} stores end last \\
+R6 & a driver claims its open phase's unclaimed units before it waits & \code{drive()} \\
+R7 & data moves only along release and acquire pairs on the protocol's words & the release,
+captured and count words; \code{JobSlots} \\
+R8--R8c & the claim order of units that wait & \code{drive()}, \code{worker()},
+\code{claim_subblock()}, \code{caller()}, \code{validate()} \\
+R9 & a worker loads the caller's floating-point control at its first claim and restores its own at
+exit & \code{enter_fp()}, \code{leave_fp()} \\
+R10 & a job never crosses a control tick & \code{run()}, checked at entry \\
+R11 & one caller per executor & a convention: nothing checks it \\
+R12 & a job function never calls \code{run} & \code{run()}: refused before any write \\
+\bottomrule
+\end{tabularx}
+\caption{The rules of the job protocol, and the functions of \texttt{job.hpp} that keep them.}
+\label{tab:pool-rules}
+\end{table}
+
+The last rule deserves a remark, because its history shows that a rule can be observed in one place and
+broken in another. The executor has refused a call of \code{run} from inside a job from the beginning.
+Such a call reaches the executor through the job plan, however, and the plan used to prepare the new job
+first. By the time the executor refused, the length of the job that was running, its record of faults
+and its sub-block baseline had been overwritten. An independent check brought the consequences to light:
+a fault was erased, units ran 1 sample of 8, and at $P = 2$ participant~0 hung. The plan now refuses the
+call itself, before it writes anything.
+
+\subsection{Floating-point control}
+\label{sec:pool-fp}
+
+Arithmetic with subnormal numbers is slow on some processors, and every thread that runs audio work
+therefore flushes them to zero (Section~\ref{sec:mod-denormal}). The flushing is switched on by bits in a
+control register, and every thread has such a register to itself. A job must see to it that its
+participants agree on the setting, or a unit could give different bits on different threads. The object
+that switches the flushing on, \code{DenormalGuard}, covers only the thread that creates it, whereas the
+workers of a job are other threads, which might even belong to a pool of the plugin host. The caller
+therefore reads its own control register into each job, leaving out the six sticky status flags that x86
+keeps in the same place. Each worker loads this value at its first claim and restores its own when it
+leaves the job (rule R9). Participant~0 has to do neither. When the copy was disabled on purpose, 299 of
+300 jobs of a test that works in the subnormal range differed from their serial twin.
+
+\subsection{The serial path}
+\label{sec:pool-serial}
+
+Under the serial policy, \code{SerialSync}, participant~0 runs the whole job by itself. It takes the
+main driver first, then the claimable drivers, then the other sub-block units, each group in the order
+of the plan, and it runs the units of each phase in the order of the preference map for a cap of 1. It
+touches none of the protocol's words. This path is the \emph{serial twin} with which the tests compare
+every threaded job, bit for bit.
+
+It is also the only path on the Cortex-M7. That processor lacks the exclusive load and store of 64-bit
+words from which a compare-and-swap could be built. A 64-bit atomic variable would be compiled into
+calls of library functions that newlib, the C library of the firmware, does not contain, and the
+firmware would not link. In a build for the Cortex-M7 (\code{PM_EMBEDDED}) the plan therefore sets up no
+64-bit word and accepts no other policy.
+
+\subsection{The limits of the protocol}
+\label{sec:pool-absorb}
+
+The protocol copes with workers that are absent, late or slow to leave. It cannot cope with a
+participant that is suspended while it holds a unit. The unit cannot be taken away again, because its
+owner may be in the middle of writing, and so the sample has to wait for as long as the operating system
+keeps the owner off a core. If the unit is a sub-block unit, the whole job waits. The studies that
+preceded the design give an idea of what this can cost. With 8 spinning threads the 99th percentile of
+the time per sample was 255~$\mu$s, and the worst block took 29 times its period. In one run with
+time-constraint threads that spun without a pause, a sample took 657~$\mu$s.
+
+Since such a stall cannot be cured within the protocol, it has to be made rare. The workers of the
+plugin are to have real-time priority and belong to a workgroup, there is to be at most one participant
+for each performance core, and a \emph{stall detector} is to watch the blocks. After a block in which
+participant~0 has waited too long for a unit that another participant had claimed, it will lower the cap
+to 1 (Section~\ref{sec:pool-p6}) \designed.
+
+\begin{inthecode}
+The job side of the protocol is \code{JobPlan} in \file{core/include/pm/rt/job.hpp}, whose overview
+follows a job from start to end. A job is described by the structures \code{JobSpec},
+\code{ClusterSpec}, \code{TableSpec}, \code{PhaseSpec} and \code{SubBlockSpec}. From them \code{init}
+builds the plan and checks its rules, \code{bind} ties it to an executor, and \code{set_preference}
+replaces a preference map; \code{run} and \code{quiesce} are the calls described above. The part of one
+participant in one job is the class \code{JobPlan::Participant}, whose functions \code{serial},
+\code{caller} and \code{worker} are its three roles. The job function itself is
+\code{JobPlan::entry<Wait>}, with one instantiation for each wait policy. \code{enter_fp} and
+\code{leave_fp} load and restore the floating-point control.
+
+The words are in \file{core/include/pm/rt/sync.hpp}, with \code{Ticket}, \code{TicketWord},
+\code{CountWord}, \code{try_claim} and \code{advance}. The first, the sub-block and the end ticket of a
+job are \code{first_ticket(g)}, \code{subblock_ticket(g)} and \code{end_ticket(g)}, and static
+assertions fix the layout: the generation dominates the order, and the largest ticket is all ones. The
+sharing granule is \code{kSharingGranule}, and the 32 samples between two control ticks are
+\code{kControlPeriod}. The sub-blocks are cut by \code{Engine::process}, and the job of a solver cluster
+is in \file{core/include/pm/junctions/cluster_job.hpp}. The firmware's smoke test for jobs,
+\file{tests/embedded/firmware_job.cpp}, runs a synthetic job through \code{SerialExecutor} on a static
+arena.
+\end{inthecode}
+
+\begin{howchecked}
+The synthetic jobs have three per-sample clusters with claimed drivers, trailing units, a plain unit, a
+pass count that depends on the data, and all three scopes, and every job is compared with its serial
+twin (the numbers are from PROGRESS.md, P3.2). In \file{tests/cpp/test_pool.cpp}, ``SpinWait in the test
+pool: the serial twin's bits at P = 1 up to the cores, every worker claiming units'' found the twin's
+bits at $P = 1$--8, with workers running 13--53\% of the units, and 0 ThreadSanitizer reports. The case
+``the elastic controls and the straggler under the hooked spin policy: the twin's bits, no deadlock, a
+straggler that claims nothing'' held back 116 stragglers, which ran 0 units.
+\file{tests/cpp/test_protocol.cpp} covers the refusals of the plan's builder, rules R9 and R12, the
+counts across their $2^{32}$ wrap, a used plan bound to a fresh executor, and a misuse fuzz. The mutants
+of the protocol, M5 (a count stored relaxed, caught only by ThreadSanitizer, with 550 reports), M6a, M7,
+M8, M9, M14 (a barrier that counts participants), M22a (a trailing unit claimed before anyone drives its
+cluster) and M22b (two drivers that take each other's trailing units), are each caught.
+Chapter~\ref{chap:proving} describes the machinery behind these tests.
+\end{howchecked}
+
+% ===================================================================================================
+\section{Wait policies}
+\label{sec:pool-wait}
+
+We have said several times that a participant waits, without saying how it does so. The job code waits
+in four places. A driver waits for the counts of its phase, a trailing unit for a capture, participant~0
+for the sub-block units, and a worker with nothing to do for new work. Which way of waiting is the right
+one depends on the pool. A real-time pool has to spin, for the reasons given at the beginning of this
+chapter. An offline pool, which may have more threads than there are cores, does better to sleep if a
+wait grows long. The job code leaves the matter to a \emph{wait policy}, a class that is a template
+parameter of the job function.
+
+A policy states two facts about itself and supplies five functions. The flag \code{kSerial} says that
+there is only one participant, so that every wait is already over when it is reached. The flag
+\code{kRealtime} says that no function of the policy ever makes a blocking call, so that a real-time
+pool may use it. The function \code{wait_for} returns once a given condition holds and may put the
+thread to sleep in the meantime, \code{signal} is called after every store for which someone may be
+waiting, and \code{relax} is the hint that a spinning thread gives to the processor between two looks at
+a word. The remaining two, \code{before_claim} and \code{unit_boundary}, are called at the \emph{switch
+points} of the job, before every claim and at the beginning and end of every unit. Here the policy of a
+test may delay a participant, make it pass over a unit, disturb the order of its claims, or tell it to
+leave the job, which is honored only if the participant holds nothing.
+
+As a template parameter the policy costs no virtual call at a wait, and it gives the tests access to
+every switch point. One may ask whether a test that runs under a policy of its own tells us anything
+about the program that ships. As far as the arithmetic is concerned it does. All the arithmetic is in
+the functions of the plan, and these are not templates on the policy, so every instantiation of the job
+code calls the same machine code for them. The bits that are computed under a test's policy are those of
+the production policy.
+
+Table~\ref{tab:pool-policies} lists the policies and says who runs them. The simplest, \code{SpinWait},
+has no state and never sleeps, which is what a real-time pool needs. Where there are more threads than
+cores it is a weakness. The thread for which a participant is waiting may then be off its core, and the
+participant spins for as long as the operating system leaves it there. The tests therefore never run a
+spinning policy with more participants than cores.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lccXX@{}}
+\toprule
+Policy & serial & real time & Waits by & Run by, at 328b571 \\
+\midrule
+\code{SpinWait} & no & yes & spinning (\code{cpu_relax}) & the tests' harnesses and pools,
+\code{BlockPool<SpinWait>} in the tests, the job benchmark \built \\
+\code{SerialSync} & yes & yes & never: every wait already met & \code{SerialExecutor}; the
+Cortex-M7 \built \\
+\code{ParkWait} & no & no & spinning, then parking on the progress word & \code{OfflinePool}; the
+test pools \built \\
+\code{HookedSpinWait} & no & no & spinning, with the tests' seeded controls & the test pool \built \\
+\code{TimedSpin} & no & yes & \code{SpinWait}'s spin, timing participant~0's waits & the real-time
+pool (P6.2) \designed \\
+\bottomrule
+\end{tabularx}
+\caption{The wait policies. A policy marked as real time (\texttt{kRealtime}) never makes a blocking call.}
+\label{tab:pool-policies}
+\end{table}
+
+Between two looks at a word a spinning thread calls \code{cpu_relax}, which executes one instruction that
+makes a short pause. On arm64 this is \texttt{isb}, with which the measurements came out 1 to 5\% better than
+without any hint, and on x86-64 it is \texttt{pause}. The arm64 instruction \texttt{wfe}, which halts the core
+until an event arrives, looks like the better choice. After a plain load, however, nothing announces the
+change of the word as an event, and the core waits for whatever event or interrupt comes next. Linux sends
+such an event on arm64 every 100~$\mu$s, which is the length of about five samples. The situation is different
+if the word has been read by an exclusive load, because a write to it then produces the event. A \texttt{wfe}
+armed in this way may be measured at a later stage, and it will be adopted only if it gains \planned.
+
+\subsection{Spinning, then parking}
+\label{sec:pool-parkwait}
+
+When a wait may be long, a thread should give up its core and let the operating system wake it. C++
+provides for this with a pair of operations on an atomic variable. A thread that calls \code{wait} on a
+word, giving the value that it has found there, is suspended until it is notified and the word holds a
+different value. If the value is already different when the call is made, the call returns at once.
+Another thread, having changed the word, calls \code{notify_all} and wakes every thread that is
+suspended on it. On Linux the two are built on a system call named \emph{futex}, short for fast
+user-space mutex, and on macOS on the calls of the \texttt{\_\_ulock} family. We say that a thread
+\emph{parks} on a word when it goes to sleep in this way.
+
+\code{ParkWait} is the policy of the pools that may have more participants than there are cores, namely
+the offline pool and the pools of the tests. A wait first spins for 4\,096 checks of its condition, which
+the code estimates at 20 to 100~$\mu$s, a figure that has not been measured. If the condition still does
+not hold, the thread parks on the \emph{progress word} of the job plan, which every signal changes.
+
+Whoever changes the word has to wake the sleepers, and that is a system call. To make it after every
+completed unit would be wasteful, since inside a block there is usually nobody asleep. A thread
+therefore adds itself to a \emph{sleeper count} before it parks, and a thread that signals makes the
+call only if the count is not zero. This economy brings a danger with it. Suppose that a waiter looks at
+its condition, finds that it does not hold, and is about to count itself and park. At this moment the
+signaler makes the condition true, reads a sleeper count of zero, and goes on without waking anyone. The
+waiter now parks. The signal for which it is waiting has already been given, and it may sleep forever.
+This is called a \emph{lost wake}. To prevent it, the waiter must look at its condition once more after
+it has counted itself, and the order in which the two sides do things must be enforced. The loop of the
+waiter is this.
+
+\begingroup\lstset{gobble=4}
+\begin{lstlisting}
+    for (;;) {
+      progress.sleepers.fetch_add(1, std::memory_order_relaxed);                 // counts itself,
+      const std::uint32_t seen = progress.word.load(std::memory_order_relaxed);  // loads the word,
+      std::atomic_thread_fence(std::memory_order_seq_cst);                       // fences,
+      const bool met = done();                                                   // re-checks its predicate,
+      if (!met) {
+        hooks_.wait_park(at);
+        park(progress.word, seen);  // and only then parks, on the value it loaded
+      }
+      progress.sleepers.fetch_sub(1, std::memory_order_relaxed);
+      if (met || done()) break;
+    }
+\end{lstlisting}
+\endgroup
+
+\noindent The signaler comes to this point after the job code has made its store, for example the store
+of a completion count. It makes a fence, advances the progress word with a read-modify-write, makes a
+second fence, reads the sleeper count, and wakes only if the count is not zero. If nobody sleeps, as is
+usual, it makes no system call.
+
+We can now see that no wake is lost. The fences on both sides are \emph{sequentially consistent}
+(\texttt{seq\_cst}), a stronger kind than those of Section~\ref{sec:pool-slots}. All the sequentially
+consistent fences of a program fall into one order on which every thread agrees, so there are two cases
+to consider. In the first, the waiter's fence comes before the signaler's first fence. The signaler's
+read of the sleeper count then sees the waiter, and its advance of the word follows the value that the
+waiter has loaded, so its notification wakes the waiter. In the second case the signaler's first fence
+comes before the waiter's. The store that preceded it is then visible to the waiter when it looks at its
+condition again, and the waiter does not park. The argument uses only the first of the signaler's two
+fences, and that one is needed: without it, a waiter that had read the new value of the word could still
+miss the store and sleep through the notification. The code also makes the second one, between the
+advance of the word and the read of the sleeper count.
+
+Every operation on the progress word and on the sleeper count is relaxed, and this is deliberate. The
+default operations of C++ are sequentially consistent. With these, a signal and the return of a waiter would
+by themselves establish an order between the thread that has completed a unit and the thread that waits for
+it, and ThreadSanitizer would see that order. Suppose now that the completion count were stored relaxed by
+mistake, the error that we discussed in Section~\ref{sec:pool-claims}. Whenever the driver parked before the
+count arrived, the order established by the progress word would hide the error from the one tool that can
+find it. With relaxed operations this order comes only from the release stores and acquire loads of the
+counts, as it should, and the lost wake is excluded by fences that guard no data. The standard library may
+still synchronize inside its own implementation of the wait. For this reason the evidence from
+ThreadSanitizer for the protocol comes from the spinning runs, while the runs of \code{ParkWait} itself show
+that it adds no data race and loses no wake.
+
+Parking and waking are the only blocking calls that \code{ParkWait} makes. Each is confined to a small
+function of its own, \code{park} or \code{wake}, and marked as an intended exception in the way that the
+next section describes. The policy declares \code{kRealtime} to be false, and since the real-time pool
+is to assert at compile time that its policy is real time, it will not be possible to build that pool
+with this policy.
+
+\begin{inthecode}
+The concept \code{WaitPolicy}, the switch points (\code{Switch} and \code{SwitchPoint}), the advice that
+\code{before_claim} returns (\code{ClaimAdvice}: claim, skip or leave), \code{SpinWait} and
+\code{SerialSync} are in \file{core/include/pm/rt/sync.hpp}, as is \code{Progress}, the progress word
+with its sleeper count. \code{ParkWait} is in \file{pools/include/pm/pools/park_wait.hpp}, where
+\code{kParkSpins} is the number of checks before the first park. Parking is
+\code{std::atomic<uint32_t>::wait}.
+\end{inthecode}
+
+\begin{howchecked}
+\file{tests/cpp/test_park_wait.cpp} has the case ``ParkWait: waiters parking on every round lose no wake
+and see what the signaler wrote''. In \file{tests/cpp/test_pool.cpp}, ``ParkWait in the test pool: the
+serial twin's bits at every P (TSan: P = 2 and 4), parking in jobs'' made about 93\,000--96\,000 parks
+inside jobs when delays were added. The case ``no lost wake: ParkWait above the core count under the
+seeded controls, the watchdog on guard'' runs $P = 13$ and 26 participants on the reference machine;
+with 40\,462 parks and 43 straggler holds there was no hang. The signaler's first fence has no test that
+fails without it, because ThreadSanitizer models no fence. Its removal was planted as a trial (D5) and
+nothing caught it, so it is kept by review.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The real-time rules and their enforcement}
+\label{sec:pool-rt}
+
+An audio thread has to deliver its samples on time in every block, and so it must do nothing whose
+duration it cannot bound. The rule of Section~\ref{sec:eng-realtime} holds for the audio thread and, while
+they run audio work, for the workers too: they allocate no memory, take no locks, make no system calls, write
+no logs, and read or write no files. For the pools the rule needs exceptions, since their workers must sleep
+and be woken. It allows three, all of them outside the per-sample loop. The audio thread may wake the parked
+workers once per block, from one function that has been reviewed for the purpose. Each worker may park at most
+once per block. On macOS, finally, the workers may make the calls by which they enter and leave a workgroup
+and mark its working intervals. Pools that are not real time may in addition park and wake within a block.
+
+\paragraph{The need for the wake.} A system call on the audio thread is a serious exception, and it was
+adopted only after the alternatives had been weighed. We have seen that workers cannot spin between the
+blocks, because macOS then demotes them. A second possibility is that each worker sets a timer and sleeps
+until just before the next block is expected. Such \emph{self-timed} workers need nothing from the audio
+thread, and with a regular cadence of callbacks they ran at 10.6--11.2~$\mu$s per sample. But not every
+plugin host calls regularly. When the callbacks were given 25\% of jitter the samples took
+16.5--18.3~$\mu$s, and 15--73\% of the blocks were missed. Self-timed workers were therefore rejected as the
+default. They remain an option for plugin hosts with a regular cadence, and so does a variant that has not
+been measured, in which a single self-timed worker, a \emph{sentinel}, wakes the others \research.
+
+The mechanism of the wake was also chosen among several. Mach semaphores, which belong to the kernel of
+macOS, need one call of \code{semaphore_signal} for every parked worker. The atomic wait of C++ wakes
+all of them with one call, and it costs the same as \code{os_sync}, the interface that macOS itself
+offers for the purpose. A mutex with a condition variable is never used on the audio path, since both
+can block.
+
+\paragraph{The cost of the wake.} The single call is \code{std::atomic<uint32_t>::notify_all}, which is
+one \texttt{\_\_ulock} call in libc++ on macOS 11 and later and a futex call in libstdc++ on Linux. For
+three parked workers it took 0.83--0.88~$\mu$s at the median, with the tail that
+Table~\ref{tab:pool-sync} shows, as long as the load of the machine was 2.6--3.0. At a load of 9--28 the
+median rose to 2.8--3.8~$\mu$s, and waking 7 workers took 8.5--9.6~$\mu$s. There is a second cost,
+because the workers need a while to arrive. At the median the last of them was running 10.8--11.1~$\mu$s
+after the block had started, so that the first sample took about 22~$\mu$s instead of the 9.1~$\mu$s of
+the steady state. The difference is about 13~$\mu$s per block, which is 2\% of the period for blocks of
+32 samples and 0.5\% for blocks of 128. An elastic job absorbs a part of it, since the audio thread can
+start on the first sample alone; how large a part has not been measured.
+
+\paragraph{Two tools.} The rule is easily broken by accident, somewhere deep in a chain of calls, and two
+tools therefore watch over it. The first works at compile time. By the mark \code{PM_NONBLOCKING}, which
+stands for clang's attribute \texttt{[[clang::nonblocking]]} \cite{clangeffects}, a function promises that it
+will not block, and from version 20 on clang checks the promise under the warning
+\texttt{-Wfunction-effects}, which the tests turn into an error. The second tool, RealtimeSanitizer
+\cite{clangrtsan}, works at run time and reports any blocking call that is made while a nonblocking function
+is executing; \code{pthread_mutex_lock} and \code{pthread_cond_signal}, the calls behind a mutex and a
+condition variable, are among them. Every job body is declared nonblocking, and so are the calls that the
+audio thread makes in a block (\code{begin_block}, \code{run} and \code{end_block}). The functions of a wait
+policy bear no mark of their own. They are called from job code that bears it, however, so a blocking call in
+one of them makes the instantiation of that job fail to compile.
+
+\paragraph{Named escapes.} The blocking calls that are intended need a way past the two tools. Each of
+them is put into a small function of its own, a \emph{named escape}, which is still declared nonblocking
+so that its callers can be nonblocking too. The macros \code{PM_POOLS_ESCAPE_BEGIN} and
+\code{PM_POOLS_ESCAPE_END} switch off the compile-time check for the function definitions between them,
+and an object of type \code{RealtimeOff} switches off RealtimeSanitizer for as long as the body runs.
+The wake of the block pool shows the pattern.
+
+\begingroup\lstset{gobble=2}
+\begin{lstlisting}
+  PM_POOLS_ESCAPE_BEGIN
+  /// begin_block's wake: the one escape on the real-time path (ADR-0003 5.8; 5.2's protocol note). The
+  /// observer's note_wake, then one notify_all on the block word, under RealtimeSanitizer's
+  /// ScopedDisabler (RealtimeOff). It may make a system call (__ulock_wake, FUTEX_WAKE).
+  void wake_block(std::uint64_t block_id) noexcept PM_NONBLOCKING {
+    [[maybe_unused]] const RealtimeOff off{};
+    if (observer_now_ != nullptr) observer_now_->note_wake(block_id);
+    block_word_.notify_all();
+  }
+\end{lstlisting}
+\endgroup
+
+\noindent Table~\ref{tab:pool-escapes} lists all the escapes. Since the marks take the tools out of
+action, the escapes are counted in review, and a new one requires a recorded decision.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+Escape & Where & Pools \\
+\midrule
+\code{wake_block} & \code{begin_block}: one \code{notify_all} on the block word & every pool; the
+only one on the real-time path \\
+\code{park}, \code{wake} & \code{ParkWait} inside jobs & non-real-time pools only \\
+\code{wake_rejoin} & the offline pool's \code{run()}: one more wake per block id & parking pools only
+(a static assertion) \\
+\midrule
+workgroup calls & macOS, allowed by name: the interval's start and finish by its driver, a join and a
+leave at a worker's start, at a membership change and at its stop (P6.3) & \designed \\
+\bottomrule
+\end{tabularx}
+\caption{The named escapes and, below the rule, the workgroup calls that the workers of a real-time pool may
+make on macOS.}
+\label{tab:pool-escapes}
+\end{table}
+
+How closely the rule can be watched at run time depends on the system. On Linux, RealtimeSanitizer
+intercepts \texttt{syscall()}, through which a \texttt{FUTEX\_WAKE} reaches the kernel. It would report
+the wake if the escape did not switch it off, and it goes on reporting every other system call. On macOS
+it does not intercept the families \texttt{\_\_ulock\_*} and \texttt{os\_sync\_*}. A probe belonging to
+the tests therefore counts the wakes of each thread in each block, and it counts the system calls of the
+whole process during stretches of time in which no worker can park (Chapter~\ref{chap:proving}). At
+compile time a file that is never run, \file{pools/header_check.cpp}, makes every audio-thread call of
+the pools from a nonblocking function, with \texttt{-Werror=function-effects} wherever the compiler has
+the warning, so that a blocking call outside an escape fails the build. The compiler on the macOS
+machines of the continuous integration, AppleClang 17, is one that has it. There remains the possibility
+that the sanitizer itself has stopped working without anyone noticing. A \emph{canary} guards against
+this: the test \code{rtsan_pool_canary} passes only if an allocation that a worker makes on purpose
+inside a job is reported.
+
+\begin{inthecode}
+\code{PM_NONBLOCKING} is defined in \file{core/include/pm/config.hpp}, and the marks of an escape,
+\code{PM_POOLS_ESCAPE_BEGIN}, \code{PM_POOLS_ESCAPE_END} and \code{RealtimeOff}, in
+\file{pools/include/pm/pools/escape.hpp}. \code{RealtimeOff} holds an object of RealtimeSanitizer's
+class \code{ScopedDisabler}. The wake shown above is in \file{pools/include/pm/pools/block_pool.hpp}.
+\end{inthecode}
+
+% ===================================================================================================
+\section{The block pool}
+\label{sec:pool-block}
+
+We can now put a pool together. The \emph{block pool} is the pool from which the others are made. Its
+workers, up to \code{max_participants} $-\,1$ of them, are created once, off the audio thread, when the
+pool is started. Between the blocks they sleep, and during a block they run its jobs beside the caller.
+A pool can have as many as 64 participants. The class is a template, \code{BlockPool<Wait, Holds>},
+whose first parameter is the wait policy that is used inside the jobs. The second gives the tests a way
+to stop a thread at certain points and is empty in production.
+
+Let us follow a block that is opened for three participants (Figure~\ref{fig:pool-block}, part a). The
+workers are asleep. The caller writes down the facts that the workers will need, changes the word on
+which they sleep, and wakes them with one call. Worker~1 is running a few microseconds later. It reads
+the facts, finds that it is admitted, and joins the block. In the meantime the caller has published the
+first job and has begun to work on it, and worker~1 now helps. Worker~2 is slower and claims what is
+left. Worker~3 has been woken as well, but the block was not opened for so many, and it goes back to
+sleep. Between the two jobs the workers spin, because the next job may come at any moment. When the
+caller closes the block they see it and park until the next one. The table lists these events once more.
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+Thread & Call or event & What happens \\
+\midrule
+caller & \texttt{begin\_block(id, P)} & the block's facts go into a slot, the block word opens, and the
+workers are woken if one sleeps (only for $P > 1$) \\
+worker & woken & reads the facts, and joins if admitted (workers $1 \ldots P-1$) \\
+caller & \texttt{run(job, cap)} & publishes the job (\code{JobSlots}) and runs it as participant~0 \\
+worker & in the block & runs the job function for every job it finds whose cap includes it \\
+caller & \texttt{end\_block()} & the block word closes; the block's statistics are taken \\
+worker & the block over & parks until the next block opens, or rests
+(Section~\ref{sec:pool-rest}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\noindent The pool decides nothing about the arithmetic. Whether a worker is absent, late, resting or
+left out changes who runs a unit and never what the unit computes. Part (b) of the figure shows blocks
+that follow one another without a pause, a case to which we return in Section~\ref{sec:pool-rest}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm, >={Stealth[length=1.6mm]},
+  run/.style={draw, fill=builtc!14}, ctl/.style={draw, fill=planc!22},
+  park/.style={draw=black!55, dashed}, spin/.style={draw=black!55, densely dotted}]
+\node[anchor=west, font=\footnotesize\bfseries] at (-2.3,1.25) {(a) A block with idle time
+  around it, $P = 3$};
+\node[anchor=east] at (-0.15,0) {caller (p.\ 0)};
+\node[anchor=east] at (-0.15,-1.0) {worker 1};
+\node[anchor=east] at (-0.15,-2.0) {worker 2};
+\node[anchor=east] at (-0.15,-3.0) {worker 3};
+% caller
+\draw[black!40] (0,0) -- (0.8,0);
+\draw[ctl] (0.8,-0.22) rectangle (1.3,0.22);
+\node[anchor=south, align=center] at (1.05,0.22) {begin\_block:\\ facts, word, fence, wake};
+\draw[run] (1.4,-0.22) rectangle (5.5,0.22) node[midway] {run(job $g$): participant 0};
+\draw[run] (5.6,-0.22) rectangle (9.7,0.22) node[midway] {run(job $g{+}1$)};
+\draw[ctl] (9.8,-0.22) rectangle (10.3,0.22);
+\node[anchor=south, align=center] at (10.05,0.22) {end\_block:\\ word closed};
+\draw[black!40] (10.3,0) -- (13.2,0);
+% worker 1
+\draw[park] (0,-1.0) -- (1.5,-1.0);
+\node[anchor=south] at (0.6,-1.0) {parked};
+\draw[->] (1.2,-0.22) -- (1.55,-0.82);
+\draw[draw, fill=black!8] (1.55,-1.18) rectangle (1.95,-0.82);
+\draw[run] (2.0,-1.18) rectangle (5.3,-0.82) node[midway] {fn($g$)};
+\draw[spin] (5.3,-1.0) -- (5.8,-1.0);
+\draw[run] (5.8,-1.18) rectangle (9.5,-0.82) node[midway] {fn($g{+}1$)};
+\draw[spin] (9.5,-1.0) -- (10.3,-1.0);
+\draw[park] (10.3,-1.0) -- (13.2,-1.0);
+\node[anchor=south] at (11.75,-1.0) {parks: its one park of the block};
+% worker 2
+\draw[park] (0,-2.0) -- (3.1,-2.0);
+\node[anchor=south, align=center] at (1.6,-2.0) {woken, but late:\\ claims what is left};
+\draw[draw, fill=black!8] (3.1,-2.18) rectangle (3.5,-1.82);
+\draw[run] (3.55,-2.18) rectangle (5.4,-1.82) node[midway] {fn($g$)};
+\draw[spin] (5.4,-2.0) -- (5.9,-2.0);
+\draw[run] (5.9,-2.18) rectangle (9.6,-1.82) node[midway] {fn($g{+}1$)};
+\draw[spin] (9.6,-2.0) -- (10.3,-2.0);
+\draw[park] (10.3,-2.0) -- (13.2,-2.0);
+% worker 3
+\draw[park] (0,-3.0) -- (1.6,-3.0);
+\draw[draw, fill=black!8] (1.6,-3.18) rectangle (2.0,-2.82);
+\draw[park] (2.0,-3.0) -- (13.2,-3.0);
+\node[anchor=south west] at (2.1,-3.0) {reads the facts: not admitted ($P - 1 = 2$ workers); parks
+  again};
+\end{tikzpicture}
+
+\vspace{4mm}
+\begin{tikzpicture}[font=\scriptsize, x=1cm, y=1cm, >={Stealth[length=1.6mm]},
+  run/.style={draw, fill=builtc!14}, ctl/.style={draw, fill=planc!22},
+  park/.style={draw=black!55, dashed}]
+\node[anchor=west, font=\footnotesize\bfseries] at (-2.3,0.8) {(b) Blocks back to back, and a
+  rest};
+\node[anchor=east] at (-0.15,0) {caller (p.\ 0)};
+\node[anchor=east] at (-0.15,-1.0) {worker A};
+\node[anchor=east] at (-0.15,-2.0) {worker B};
+\foreach \k/\x in {k/0, k{+}1/4.3, k{+}2/8.6} {
+  \draw[ctl] (\x,-0.22) rectangle (\x+0.3,0.22);
+  \draw[run] (\x+0.35,-0.22) rectangle (\x+4.2,0.22) node[midway] {block $\k$: its jobs};
+}
+\draw[run] (0.45,-1.18) rectangle (4.2,-0.82) node[midway] {in block $k$};
+\draw[run] (4.4,-1.18) rectangle (8.5,-0.82) node[midway] {joins $k{+}1$ at once: it is open};
+\draw[run] (8.7,-1.18) rectangle (12.8,-0.82) node[midway] {in block $k{+}2$};
+\draw[run] (0.45,-2.18) rectangle (4.2,-1.82) node[midway] {in block $k$};
+\draw[park] (4.25,-2.0) -- (8.75,-2.0);
+\node[anchor=south, align=center] at (6.4,-2.0) {rests: has not blocked for 100~ms;\\ parks on
+  $k{+}1$'s word};
+\draw[->] (8.75,-0.22) -- (8.95,-1.82);
+\node[anchor=west] at (8.95,-1.55) {wake};
+\draw[run] (9.0,-2.18) rectangle (12.8,-1.82) node[midway] {in block $k{+}2$};
+\end{tikzpicture}
+\caption{(a) One block with idle time before and after it. \texttt{begin\_block} wakes the parked workers once.
+Worker~1 joins and takes both jobs, worker~2 arrives late and claims what is left of job $g$, and each
+of them parks once, after the block has closed. Worker~3 is not admitted and parks again at once, its
+one park of the block. (b) Blocks back to back. A worker that finds the next block already open joins it
+without parking; one that has not blocked for \texttt{rest\_after} (100~ms) rests instead, and the next
+\texttt{begin\_block} wakes it.}
+\label{fig:pool-block}
+\end{figure}
+
+\subsection{The block word and the facts of a block}
+\label{sec:pool-blockword}
+
+All the workers sleep on one word, the \emph{block word}. It has 32 bits, because that is the width of
+the word on which a futex works, and it combines three pieces of information,
+$(\mathit{seq} \ll 2) \mid (\mathit{rejoin} \ll 1) \mid \mathit{open}$ (Figure~\ref{fig:pool-words}).
+The number \emph{seq} counts the blocks that are run with $P > 1$. It takes the values
+$1, 2, \ldots, 2^{30}-2$ and then begins again at 1. The value 0 is left out, so that a record which has
+never been written, and is still tagged 0, matches no block. The bit \emph{open} says that a block is
+under way. The bit \emph{rejoin} is used by the offline pool alone (Section~\ref{sec:pool-offline}). A
+block at $P = 1$ does not touch the word and wakes nobody. Its jobs run on the caller alone, whatever
+their caps, with every worker absent.
+
+The word is too small for everything that a worker has to be told about a block, namely its identifier,
+the last generation that was published before it, its participants, the number of workers admitted, its
+kind, and two time stamps that the front end may supply for the working intervals of macOS. These
+\emph{facts} are handed over in the way that we know from the descriptors of jobs. The caller writes
+them into slot $\mathit{seq} \bmod 2$, which was last used by the block before last, and only then
+stores the word. A worker that has loaded the word copies the slot, makes a fence, and accepts the copy
+only if the word still shows the same \emph{seq}. While the next block begins, the slot that the worker
+is reading remains intact. Only the block after that writes to it, and by then \emph{seq} has moved on.
+
+This argument requires that two blocks in succession never use the same slot, and it nearly failed at
+the point where \emph{seq} begins again. At first the largest value was $2^{30}-1$. Both this number and the
+1 that follows it are odd, so the two blocks used the same slot, and a worker that was still reading the
+facts of the older one might have kept a mix of the two. Nothing is done at present with the facts of a block
+that has ended, and the error did no harm. But the worker that is to mark the working intervals of macOS will
+read its time stamps there, and it would then have been exposed to the error once in $2^{30}$ blocks, which
+is once in 8 to 16 days at 48~kHz with blocks of 32 to 64 samples. For this reason the largest value is now
+$2^{30}-2$, an even number. A static assertion rejects an odd one, and a test checks the encoding around the
+wrap.
+
+\subsection{Admission}
+\label{sec:pool-admission}
+
+The call \code{begin_block(id, P)} admits $\min(P-1, \textit{workers started})$ workers, those with the
+lowest numbers. A worker joins a block only if it is admitted, and in the block it takes only the jobs
+that are published while the block is open. A job from before the block is not for it, because
+\code{quiesce} may have retired that job in the meantime. The worker therefore starts from the last
+generation given in the facts. Nor may it take a job from after the block, and so it looks at the word
+once more after it has read a job.
+
+The pool publishes each job with the cap that \code{run} was given, as the executor interface requires
+(Section~\ref{sec:pool-executor}). If the cap of a job exceeds that of the block, the workers which the
+block did not admit are absent, and the job code does without them. All the pool's decisions are of this
+one kind. A worker may be left out because it is not admitted, not woken, resting, stopped or dead, but
+the cap of a job is never rewritten.
+
+\subsection{The wake at the beginning of a block}
+\label{sec:pool-wake}
+
+A wake costs a system call, and so \code{begin_block} makes it only if a worker may be asleep. As in
+\code{ParkWait}, every worker counts itself in a sleeper count before it parks, and as before there is
+the danger of a lost wake. A worker may be on the point of parking at the very moment at which the
+caller opens a block. Either the worker must then notice the block, or the caller must notice the
+worker. Table~\ref{tab:pool-fence} gives the order of operations that ensures this.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{@{}p{7cm}p{7.4cm}@{}}
+\toprule
+\code{begin_block} (the caller) & A worker about to park \\
+\midrule
+1. the facts, then the word (release) & 1. sleepers $+= 1$ \\
+2. a seq\_cst fence & 2. a seq\_cst fence \\
+3. sleepers, relaxed; wake if not 0 & 3. the word, reloaded (acquire) \\
+ & 4. park only if it holds nothing new, and only on the value it loaded \\
+\bottomrule
+\end{tabular}
+\caption{The pairing of the fences between \texttt{begin\_block} and a worker that is about to park. The same
+pairing is used by \texttt{ParkWait}.}
+\label{tab:pool-fence}
+\end{table}
+
+\begin{proposition}[Either the worker sees the block, or the caller sees the worker]
+A worker that parks as a block opens either sees that block's word, and so does not go to sleep on the
+old one, or is woken by its \texttt{begin\_block}.
+\end{proposition}
+
+\begin{proof}[Argument]
+The two fences have a place in the single order of all sequentially consistent fences. If the caller's
+comes first, everything that the caller did before it, the store of the word included, is visible to the
+worker after its own fence. The worker's reload then returns the new word, and it does not park. If the
+worker's fence comes first, the worker's count is visible to the caller when it reads the sleeper count
+after its own fence, and the caller wakes it. In the second case the worker may not yet have gone to
+sleep when the wake is made. It waits only on the value that it has loaded, however, so a word that has
+changed since makes its wait return at once.
+\end{proof}
+
+\noindent In \code{BlockPool::begin_block} the caller's side reads as follows.
+
+\begingroup\lstset{gobble=4}
+\begin{lstlisting}
+    // 4. The fence pairing (the overview): the word (release; a worker that acquires it sees the facts),
+    //    a seq_cst fence, then the sleepers. Reading them before the store would let a worker that counts
+    //    itself in between park on the old word, unwoken (D6b).
+    block_word_.store(block_word::open(seq), std::memory_order_release);
+    holds_.before_sleeper_read(block_id);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (sleepers_.load(std::memory_order_relaxed) != 0) {  // only if one may sleep (D6a)
+      wake_block(block_id);
+      ++open_.wakes;
+    }
+    return Status::ok;
+\end{lstlisting}
+\endgroup
+
+\noindent Each half of this code guards against an error that was once planted, as a trial, in the pool
+of the tests, and that no test of that time detected. The first (D6a) is a wake without a look at the
+sleeper count, which costs a system call in every block although nobody sleeps. The second (D6b) is to
+read the sleeper count before the word is stored. A worker that counts itself between the two loads the
+old word and parks. The caller has read a count of zero and wakes nobody, and the worker sleeps through
+the block. ThreadSanitizer is of no use here because it models no fence. The tests of the block pool
+therefore bring about the dangerous orders themselves, by means of \emph{hold points}. Through the
+template parameter \code{Holds} a test can stop a worker before and after it counts itself, and it can
+stop the caller between the store of the word and the read of the sleeper count, which is the call of
+\code{before_sleeper_read} in the listing.
+
+A wake, as the pool counts it (in \code{BlockStats::wakes}), is a call of \code{notify_all} and need not
+be a system call. With blocks back to back, \code{begin_block} found the sleeper count above zero in
+98.7--99.6\% of them, since a worker that has just left a block counts itself before it finds that the
+next one is already open. The library then sees that no thread is waiting and makes no system call. Such
+a call took 0.04--0.29~$\mu$s, against 0.7--7.4~$\mu$s for a real wake.
+
+\subsection{Inside a block}
+\label{sec:pool-inblock}
+
+A worker that finds a block it has not handled reads the facts and joins if it is admitted. From then on
+it spins on the job slots and runs the function of every newer job whose cap includes it. If two jobs
+were published while it was busy, it takes the later one and is absent from the other. With each call it
+hands the function a pointer to its own \emph{record}, which no other thread writes.
+
+The worker stays until the word shows that the block is over, until the pool is stopped, or until it has
+seen no job for the length of its \emph{spin cap}. The spin cap is 50~ms by default in a pool that
+spins, a value that was proposed for the real-time pool and is to be settled when that pool is built. In
+a pool that may park it is 2~ms. To notice that this time has passed, the loop looks at the steady clock
+of the operating system after every 1024 spins. Both macOS and Linux let a process read this clock
+without a system call, from memory that the kernel shares with it. The loop has not been declared
+nonblocking all the same, and this will change only with the real-time pool, which is to read the
+hardware's own counter instead.
+
+\subsection{The rest rule}
+\label{sec:pool-rest}
+
+At the beginning of this chapter we saw that a real-time thread must block from time to time, or macOS
+demotes it. The original design took care of this in the simplest way and let every worker park at the
+end of every block. This works as long as there is some idle time between the blocks. It fails when they
+follow each other without a pause, as happens with tests, validators and plugin hosts that compute
+ahead, and also when the machine is overloaded. The next block is then already open when the worker is
+about to park. An atomic wait returns at once if the word has changed, so the worker does not block at
+all, and to force it to do so would cost every other block.
+
+The pool follows a \emph{rest rule} instead. In the usual case, where the plugin host leaves idle time
+between its callbacks, a worker parks at the end of each block it took part in and sleeps until the next
+one opens. If the next block is already open when it looks, it joins at once, unless it has not blocked
+for the time \code{rest_after}. This is 100~ms by default, a tenth of the second after which the
+fail-safe of macOS intervenes. In that case the worker \emph{rests}. It parks on the word of the open
+block, sits that block out, and is woken by the next \code{begin_block}.
+
+We still have to say when a park has blocked. The standard library does not put a thread to sleep
+immediately. It first polls the word for a few microseconds, 4~$\mu$s in libc++, and a park that ends
+within this time has never slept. The pool therefore counts a park as blocking only if it lasted for
+\code{rest_min}, which is 10~$\mu$s by default. With libc++ such a park has got past the poll into the
+kernel's wait, or else it was preempted while it polled. A rest that did not block is tried again at the
+end of the next block. Time spent inside a job function counts as time without blocking, so a worker
+that has spent \code{rest_after} in long jobs rests at its next block as well.
+
+It follows that no worker runs for a second without blocking. Each worker parks at most once per block
+and blocks at least once in every \code{rest_after}, and with blocks back to back this costs it one
+block in every such interval. In a benchmark with blocks of 500~$\mu$s there were 9.50 rests per second
+and worker, every one of them blocking, and the workers sat out 0.475\% of their blocks. (The load was
+6.96--7.58, and the figures are for information only.) With 2~ms of idle time between the blocks no
+worker rested.
+
+The value of \code{rest_min} was 100~$\mu$s at first, and an independent check showed that this was too
+long. A rest parks on the word of the open block. When that block closes, the word changes but nobody is
+woken, so the worker sleeps until the next \code{begin_block}. With blocks back to back and shorter than
+100~$\mu$s such a sleep did not count as blocking. The rest was therefore tried again, and the clock of
+the rule never advanced. In blocks of 20~$\mu$s the workers sat out 43--45\% of their blocks. With
+10~$\mu$s they sit out 0.017--0.018\%. One difficulty remains. In blocks of a few microseconds a rest
+cannot block at all, since the poll of the library outlasts what is left of the block, and the repeated
+attempts cost 3--4\% of the workers' blocks (measured in blocks of 3~$\mu$s at $P = 4$). What a
+real-time worker should do there is an open question.
+
+\subsection{The rest rule on Linux}
+\label{sec:pool-linux}
+
+On Linux the rule holds by the pool's own measure but not always by the kernel's. Before the wait of
+libstdc++ goes to sleep, it polls the word, first with pauses and then with calls of
+\texttt{sched\_yield}, which offer the core to other threads. Such a yield can let other threads run for
+10~$\mu$s without putting the yielding thread to sleep, and the pool then takes for a sleep what was
+none. This came to light when the block pool first ran in continuous integration, on Linux machines with
+4 virtual processors. The kernel records a voluntary context switch whenever a thread goes to sleep. In
+blocks back to back one worker used 385~ms of processor time without a single such switch, while by the
+pool's measure no worker had gone for longer than 100.3--100.5~ms without blocking. In blocks of
+20~$\mu$s two of the three workers of the spinning pool never rested at all.
+
+Linux has no fail-safe that would act on this. For the present, therefore, the code states the
+limitation, and the tests on Linux report the gap instead of failing. For the real-time pool the rule is
+to be made exact, so that a rest counts as blocking only if the worker has slept \designed. A worker could
+find this out in two ways. It could park on the futex directly, whose return value says whether it slept,
+although ThreadSanitizer would then need annotations. Or it could ask the kernel for its count of context
+switches, but this is a system call, which the rule of one park per block forbids.
+
+A related effect appeared on the macOS machine of the continuous integration, which has 3 virtual
+processors. When the threads of a pool fill all the cores, a worker often loses its core for a while.
+Some of its parks then last for \code{rest_min} and count as blocking, and the rule never has to make it
+rest. The test for short blocks now reports such a worker instead of failing. A park that has only lost
+its core is no sleep either, and the exact rule will apply to this case too.
+
+\subsection{The offline pool}
+\label{sec:pool-offline}
+
+A render that is written to a file has no deadline, and its pool can be freer with sleep. The
+\emph{offline pool}, \code{OfflinePool}, is a block pool whose jobs run under \code{ParkWait}. It is
+meant for the offline bounces of the plugin, for \code{pmrender} and for \code{pmcore}, and it works
+with any number of participants, more than there are cores included. Its workers are ordinary threads of
+the interactive class (Section~\ref{sec:pool-classes}), and \code{start} refuses to make them real time.
+Its instance of \code{ParkWait} also counts the units that each participant runs, for the reports.
+
+Between the jobs of a block the workers of this pool spin for only 2~ms. Then they \emph{park early},
+that is, before the block has ended, and \code{run} has to wake them for the next job. Here we meet a
+difficulty. The workers sleep on the block word, and the word still describes the same open block. To
+notify them would be useless, because an atomic wait returns only when the word has a different value.
+For this purpose the word has its \emph{rejoin} bit. \code{run} sets the bit, makes a fence, reads the
+sleeper count, and wakes only if someone sleeps, as \code{begin_block} does. A worker that had joined
+the block and parked early takes the bit as news and joins again. A worker that was resting, or had not
+been admitted, does not, and sleeps on.
+
+The second wake is made at most once per block. A worker of the offline pool can therefore park twice in
+a block and its caller can wake twice, which the real-time rules allow only to pools that are not real
+time. In a real-time pool \code{run} never wakes anybody. A worker that has reached its spin cap there
+sits out the rest of the block.
+
+This one wake must not be spent on the wrong workers. A worker that parked early in the block before has
+been woken by the present block's \code{begin_block}, but it may not have run yet when the block's first
+\code{run} looks. In the first version of the pool \code{run} counted such workers too, and the tests found
+the consequence. The one rejoin wake went to them, and workers that parked early at a later point slept
+through the rest of the block. The bits were the same, but participants were lost. Now each worker marks an
+early park with the \emph{seq} of its block, and \code{run} makes the wake only if one of the marks is that
+of the open block.
+
+\subsection{Quiescence, starting and stopping}
+\label{sec:pool-quiesce}
+
+In Section~\ref{sec:pool-workers} we relied on a function that returns only when no worker is inside a
+job function. The difficult case is that of a worker which has read the descriptor of a job and is about
+to call its function. Either the pool must see this worker, or the worker must see that the job has been
+withdrawn. As with the wake, the solution is to have each side write first and read afterward. Before a
+worker enters job $g$, it announces the job by storing $g$ in a word of its own, called \code{inside},
+and then reads a word of the pool, the \emph{retired floor}. In the other direction, \code{quiesce}
+raises the floor to the last generation that has been published and then waits until no worker shows a
+job in its \code{inside}. A worker that finds its job at or below the floor passes it over. All four
+operations are sequentially consistent.
+
+\begin{proposition}[After quiesce, no worker is inside a job]
+When \texttt{quiesce()} returns, no worker is inside a job function, and none enters a job published
+before it.
+\end{proposition}
+
+\begin{proof}[Argument]
+Consider the single total order of the seq\_cst operations. In it the worker's read of the floor comes
+either after the floor is raised or before. If it comes after, the worker sees the new floor and passes
+the job over. If it comes before, then the worker's announcement, which precedes its read, comes before
+the reads of \code{inside} that \code{quiesce} makes, and so \code{quiesce} waits for this worker. When
+the worker leaves the job it clears \code{inside} with a release store. The caller of \code{quiesce}
+thereby sees every access that the worker made inside the job.
+\end{proof}
+
+\paragraph{Starting and stopping.} The workers are made by \code{start(setup, workers)}, which runs off
+the audio thread and outside any \code{DenormalGuard}, since a new thread on Linux inherits the
+floating-point state of its creator. Each worker is created in the class that the setup names. On its
+own thread it then reads back that class, touches its stack, makes the state that RealtimeSanitizer
+keeps for every thread, and writes for the first time to the memory that belongs to it. Finally it
+reports, and \code{start} returns when every worker has done so. None of these first-time costs can
+therefore fall into a block. If the system refuses to create one of the threads, the workers already
+made are stopped and joined, so that the pool has either all of its workers or none.
+
+When the pool is stopped, \code{stop} first quiesces it and sets a flag for the workers. It then moves
+the block word on to a new, closed block, because workers that sleep on an unchanged word would sleep
+through any notification, makes a fence, wakes every sleeper, and joins the threads. A stopped pool can
+still be used. It keeps its \code{max_participants}, and its jobs run at the cap that is given, with
+every worker absent.
+
+\paragraph{Statistics and provisions.} Every participant keeps a record of what it did in a block. It
+says whether the participant joined or rested and how many units it ran, and it is tagged with the
+\emph{seq} of the block that it describes. \code{end_block} reads the records of all the workers and
+uses those that carry the \emph{seq} of the block it is closing. A worker that is suspended after it has
+read the facts, and writes its record late, is thus never counted in the next block. The result, which
+\code{last_block} returns, is a \code{BlockStats}. It contains the identifier and the \emph{seq} of the
+block, the number of participants, the numbers of workers admitted, joined, rested and absent, the
+number of calls of \code{notify_all}, and the units that each participant ran. The stall detector and
+the adaptive cap of the real-time pool are to be based on these records.
+
+A pointer to an observer, which is null in production, lets a test see the start of every worker, its
+entry into a block, its parks, and the wakes made by the caller. Together with the hold points this is
+all that the tests need inside the pool. One further provision looks ahead. The parallel engine reserves
+a place for a second class of work, which would be done between the blocks and not within them. The
+facts of a block accordingly have a kind, which is always \code{BlockKind::step} at present, and the
+loop of a worker has one documented point, after the end of a block and before the park, at which such
+work would be served \designed.
+
+\subsection{The pool after a fork}
+\label{sec:pool-fork}
+
+The POSIX function \texttt{fork()} creates a child process that has a copy of the whole address space of
+its parent but only one thread, the one that made the call. If the parent had a pool, the memory of the
+child still describes its workers, but the workers do not exist. A \code{quiesce} in the child might
+wait for a worker that will never leave its job, and a \code{stop} would join threads that are not
+there. This is a practical concern for \code{pmcore}, because Python can fork a process that holds its
+pools. The standard module for multiprocessing has a start method that does so. Since Python 3.14 this
+method is no longer the default, but it is still offered.
+
+A pool must therefore be able to find out that it has been copied into a child. The \emph{fork guard} is
+a counter, the \emph{fork epoch}, that a handler registered through \texttt{pthread\_atfork} increments
+in every child. A pool remembers the epoch in which it was made, and if the current epoch is newer, the
+pool is \emph{dead}. A dead pool can still be used. It runs every job on the caller alone, at the cap it
+is given and with every worker absent. It wakes nobody, returns from \code{quiesce} at once, refuses
+\code{start}, and neither joins its threads nor touches them.
+
+The handler does no more than increment a lock-free atomic variable, because in the child of a
+multi-threaded process only functions that are async-signal-safe may be called. It is registered only
+once, by means of \texttt{pthread\_once}, since handlers cannot be removed. For the same reason the
+plugin never installs it. On macOS a handler that a plugin bundle has registered would outlive the
+bundle when the plugin host unloads it, and the host's next fork would call into code that is no longer
+mapped. The tests install the guard, and \code{pmcore} is to do so. A plugin host that forks while a
+pool of the plugin is running is not supported.
+
+\begin{inthecode}
+The pool is in \file{pools/include/pm/pools/block_pool.hpp}. The caller's functions are \code{start},
+\code{stop}, \code{begin_block}, \code{run}, \code{end_block}, \code{quiesce} and \code{last_block}. A
+worker's life is \code{worker_main}, which calls \code{park_until_news} to sleep, \code{in_block} while
+a block is open, and \code{take} for each job. The two escapes are \code{wake_block} and
+\code{wake_rejoin}, and the functions in the namespace \code{block_word::} encode the block word. The
+defaults of \code{PoolTiming} are the constants \code{kSpinPoolSpinCapS} and \code{kParkingSpinCapS} for
+the spin caps, \code{rest_after} and \code{rest_min}. The loop in a block reads \code{steady_clock},
+which is served from the commpage on macOS and the vDSO on Linux. \code{OfflinePool} is
+\code{BlockPool<ParkWait<UnitCount>>}, where \code{UnitCount} counts the units through the hooks of
+\code{ParkWait}, and the \code{wait_ctx} of every call points to the participant's record. The fork
+guard is \file{pools/include/pm/pools/fork_guard.hpp}, with \code{install_fork_guard} and
+\code{forked_since}.
+\end{inthecode}
+
+\begin{howchecked}
+\file{tests/cpp/test_block_pool.cpp} runs 24 cases on both pools (the numbers are from PROGRESS.md,
+P6.1). The bits are checked by ``block pool: SynthJob's serial twin's bits through BlockPool<SpinWait>
+at every P up to the cores and OfflinePool at every P, above the cores too; early parks, second wakes
+and rests keep them'', with a random $P$ for every block, random caps for the jobs, forced rests and a
+stopped pool. A longer run made 20\,000 jobs per configuration at $P = 1$--8 (spinning) and 1--14
+(offline). Other cases check that every \code{JobCall} carries the cap given to \code{run}, the pairing
+of the fences at the three hold points, the second wake, \code{quiesce} with a straggler, the forks,
+1\,000 cycles of starting and stopping, a fuzz test of the pool's life cycle, and that nothing is
+allocated after \code{start}. In ``block pool: the rest rule, back to back: each worker blocks at least
+every rest\_after of its processor time, on both pools'' the longest processor time of a worker between
+two parks that blocked was 99.9--106.7~ms, against a bound of 250~ms.
+
+The six mutants of the pool, W1 to W6, are each caught. They wake without looking at the sleeper count,
+read the count before storing the word, quiesce without a floor, never rest, publish a smaller cap, and
+let a dead pool wait or join. ThreadSanitizer ($P = 1$--8) gave 0 reports and RealtimeSanitizer none (at
+9f75574).
+\end{howchecked}
+
+% ===================================================================================================
+\section{Scheduling classes and the machine's cores}
+\label{sec:pool-classes}
+
+Participants spin while they wait for one another, and it therefore matters which of them the operating
+system prefers. A worker in a lower scheduling class than the caller may be preempted while it holds a unit
+for which the caller is waiting. However high the caller's own priority may be, it then has to wait for a
+thread of low priority, which is known as \emph{priority inversion}. A worker in a higher class can do harm
+in the opposite direction, by starving a caller that is running the serial solve. The pools therefore observe
+a \emph{scheduling-class rule}: a worker participates only if it is in the caller's scheduling class and has
+the caller's priority. If the workers cannot be matched to the caller, the pool runs with one participant and
+reports it.
+
+The rule leads to two classes of worker, which Table~\ref{tab:pool-classes} shows. A caller that works
+in real time gets real-time workers and a policy that only spins. Any other caller gets workers of its
+own ordinary class and the policy that spins and then parks. Such callers are a plugin host that
+declares a render to be offline (through \code{isNonRealtime}), the render threads of the programs that
+validate plugins, an offline export, and \code{pmrender}.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lp{3.3cm}Xp{2.4cm}l@{}}
+\toprule
+Class & Who uses it & macOS & Linux & Status \\
+\midrule
+real time & the plugin's real-time pool & the time-constraint policy, with the caller's values &
+\texttt{SCHED\_FIFO} & \designed\ P6.2 \\
+interactive & pmrender, pmcore, offline bounces & user-interactive QoS, set at creation &
+\texttt{SCHED\_OTHER}, explicit & \built\ P6.1 \\
+\bottomrule
+\end{tabularx}
+\caption{The scheduling classes of the workers.}
+\label{tab:pool-classes}
+\end{table}
+
+\paragraph{The interactive class.} Ordinary threads are ranked on macOS by their \emph{quality of
+service} (QoS), and on Apple silicon the rank also influences whether a thread is placed on a
+performance core or on an efficiency core. A thread that is created without a QoS gets the default one,
+and in our measurements threads of the default QoS touched the efficiency cores in 90 of 136 runs. The
+workers therefore get \texttt{QOS\_CLASS\_USER\_INTERACTIVE}, and they get it through the attributes
+with which they are created, so that they never run in another class even for a moment. On Linux the
+danger is a different one. A new thread inherits the policy of its creator unless it is told otherwise,
+and a pool made by a thread with the real-time policy \texttt{SCHED\_FIFO} would consist of real-time
+workers that spin. The workers are therefore given the ordinary policy \texttt{SCHED\_OTHER} explicitly,
+whoever creates them.
+
+\paragraph{The class of a thread is permanent.} A pool chooses the class of a worker when it creates it
+and never changes it afterward. The reason is again to be found in macOS, where a thread that has once
+been given a raw priority or a time constraint leaves the QoS system for good. When we tried this on the
+M2 Pro under macOS 27, such a thread read its own QoS as ``unspecified'' and was refused a new one. A
+pool that needs workers of another class therefore has to make new workers. For the same reason nothing
+in the engine ever sets the policy of a thread that belongs to the plugin host, since on the host's
+audio thread the change would be permanent too. There is one helper, \code{ScopedInteractiveQos}, that
+raises the QoS of the calling thread to user-interactive for a while and restores it afterward. It is
+intended for \code{pmcore}, whose renders run on Python's own thread; that thread is participant~0 and
+runs the serial solve. The helper leaves a real-time thread alone, and also a thread that is outside the
+QoS system.
+
+\paragraph{Stacks.} A worker has a stack of 512~KB by default and touches 256~KB of it before its first
+block. The operating system provides the pages of a stack only when they are touched for the first time,
+each time through a page fault, which is an entry into the kernel and must not occur during a block. On
+the M2 Pro the first touch of 256~KB caused 16 page faults, one for each page of 16~KB, and a later use
+caused none.
+
+\paragraph{The real-time class.} The real-time workers present a further difficulty, because they have
+to match a caller that is not known until the first block arrives. They are to start with their class
+\emph{pending}, and until they have been matched the pool will admit a single participant \designed. On
+macOS a real-time thread declares a period, the computation it needs in every period, and a constraint,
+the time by which that computation must be finished. The pool will read the values that the caller
+itself has declared, off the audio thread and through the caller's thread port, and will give them to
+every worker, limited as follows:
+\begin{align*}
+\text{constraint} &= \max(\text{period},\ 50~\mu\text{s}),\\
+\text{computation} &= \min\bigl(\max(x,\ \text{constraint}/2,\ 50~\mu\text{s}),\
+\min(\text{constraint},\ 50~\text{ms})\bigr),
+\end{align*}
+where $x$ is the requested computation. Until this class has been built, \code{create_thread} refuses
+it.
+
+It would be simpler to derive the values from the plugin's maximum block size, but plugin hosts often
+announce a maximum that is far above the buffer they use, Audio Unit hosts in particular, and the
+deadlines of the workers would then be many times later than that of the host's own thread. The limits
+in the formula are needed because the kernel accepts only declarations within a certain range. Without
+them it would reject every worker for blocks of more than about 2\,400 samples at 48~kHz, and likewise
+for blocks of 4 samples or fewer.
+
+On Linux the workers are to start at \texttt{SCHED\_FIFO} priority 1 and will then be given the caller's
+policy and priority. If the system answers with the error \texttt{EPERM}, the class cannot be matched. A
+worker whose class call fails will stay out of every block, which leaves one participant fewer, and if
+the class cannot be matched at all there will be one participant. What the pool must never do is to put
+workers of normal priority under a \texttt{SCHED\_FIFO} caller. They would run only in the small share
+of time that the kernel withholds from real-time threads.
+
+\paragraph{Workgroups.} A high priority does not tell the scheduler that several threads belong
+together. On macOS this is the purpose of a workgroup (\texttt{os\_workgroup}), a set of threads that work
+toward one deadline. Only threads with a time constraint may join it. The effect can be seen in where the
+threads run. We counted the runs in which more than 5\% of the work was done on efficiency cores, at a load of
+9--35. With real-time workers in the workgroup of the plugin host there were 0 such runs of 135, and with
+real-time workers in a private work interval, a workgroup made by the pool itself, 0 of 151. With real-time
+workers and no workgroup there were 23 of 133. The real-time pool is therefore to have its workers in a
+workgroup \designed.
+
+\paragraph{The machine's topology.} A pool also needs to know how many cores there are and how they are
+arranged. It reads this off the audio thread. On macOS the system describes its cores through a set of
+named values, four of which are of interest here. The table gives them for the M2 Pro and for the
+virtual machine on which the macOS tests run in continuous integration.
+\begin{center}\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Key & Meaning & M2 Pro & Virtual machine \\
+\midrule
+\texttt{hw.nperflevels} & tiers of cores & 2 & 1 \\
+\texttt{hw.perflevel0.physicalcpu} & cores of tier 0, the fastest & 8 & 3 \\
+\texttt{hw.perflevel0.cpusperl2} & cores of tier 0 that share one L2 cache & 4 & 3 \\
+\texttt{hw.ncpu} & all processors & 12 & 3 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The tiers are read by index and never by name. On the M5 Pro and Max they are called ``super'' and
+``performance'', and there are no efficiency cores, so a program that went by the names would go wrong.
+Every key has a fallback of its own for the case that the system does not report it. This may happen in
+a virtual machine, although the one in the table reports them all.
+
+On Linux the pool goes by the number of processors on which the calling thread is allowed to run, its
+affinity mask. A \texttt{SCHED\_FIFO} pool is to use at most one fewer than that. If real-time threads
+that spin outnumber the processors, none of them ever gives way to the thread for which the others are
+waiting, and the group makes no progress although every processor is busy. This is a \emph{livelock}.
+
+\begin{inthecode}
+The classes are in \file{pools/include/pm/pools/thread_class.hpp}, with \code{create_thread}, the
+functions that read back a thread's class and touch its stack, and \code{ScopedInteractiveQos}. The
+description of the cores is in \file{pools/include/pm/pools/topology.hpp}. The tool \code{pm_pool_facts}
+prints what a machine reports.
+\end{inthecode}
+
+\begin{howchecked}
+The cases are in \file{tests/cpp/test_pool_platform.cpp}. For the classes they are ``thread classes: an
+interactive worker reads back its class on itself, whoever creates it'', ``thread classes: a worker made
+by a real-time thread is interactive, not real time'', ``thread classes: setups and creations refused as
+documented'', ``thread classes: a worker's stack touched at its start'' and ``ScopedInteractiveQos:
+leaves a real-time thread alone''. The topology is checked by ``topology: each key's rule and fallback,
+level 0 by index (a fake sysctl)'' and ``topology: read\_topology() on this machine, against the
+system's own answers''.
+\end{howchecked}
+
+% ===================================================================================================
+\section{The pool of the tests}
+\label{sec:pool-testpool}
+
+The first pool that was written is one that never leaves the test suite. \code{TestPool<Wait>}, in
+\file{tests/cpp/test_pool.hpp}, was made together with the protocol, in order to exercise it, and it
+became the model of the block pool. Its workers sleep on a block word between the blocks and are woken
+by \code{begin_block} with the same pairing of fences. Inside a block they spin on \code{JobSlots}, and
+\code{quiesce} uses the same announcement and the same floor. The test pool still has its own copy of
+these mechanics, with a simpler block word, $(\mathit{seq} \ll 1) \mid \mathit{open}$. The parallel step
+is being built on the evidence that this pool provides, and the evidence is not to be disturbed halfway.
+When that work is finished the test pool can be moved onto the block pool, which will change nothing but
+the tests.
+
+What the real pools lack are its \emph{seeded controls}, which make its participants misbehave on
+purpose. Every participant has a random generator of its own, and all of them are seeded from one
+number, so that a run that fails can be repeated. Some controls act from outside the job and work under
+any wait policy. They let a worker sit a job out, or enter it late, or they run the workers one after
+another, as a plugin host's pool might do. Others act inside the job, at the switch points, where the
+policies \code{HookedSpinWait} and \code{HookedParkWait} can delay a participant, stop it, or disturb
+the order of its claims. One of them produces the straggler of Section~\ref{sec:pool-walk}, by holding a
+worker that has read the descriptor of a job, and has not yet made its first claim, until the next job
+has been published. None of this orders the data of the job, because the controls use only relaxed
+operations on words that belong to a single participant. Under ThreadSanitizer these runs therefore
+count as runs of \code{SpinWait}. A \emph{watchdog} (\file{tests/cpp/watchdog.hpp}) turns a hang into a
+report that names the last switch point of every participant.
+
+Chapter~\ref{chap:proving} describes the runs. Two of their results have shaped the code of this
+chapter. The test pool found two hangs in the job plan before the protocol was merged. The two planted
+errors D6a and D6b, which it failed to find, are the reason why the block pool has hold points
+(Section~\ref{sec:pool-wake}).
+
+% ===================================================================================================
+\section{The number of threads and their cost}
+\label{sec:pool-howmany}
+
+It remains to be decided how many threads a pool should have and how many of them should work on a given
+block. What follows is the design for the plugin, which has not been built yet \designed.
+
+\paragraph{The preference.} The plugin is to offer a choice between Off, Auto, and a fixed number of 2
+to 8 threads. This will be a preference for the whole program, not saved with presets, since the sound
+does not depend on it, and its default on macOS is to be Auto. With Off there will be no executor, and the
+engine will render serially without any threads. In the other cases the workers are to be created when the
+plugin host prepares the plugin for playing. From then on the preference will act as a cap that can be
+changed safely while the audio is running. Lowering it will take effect at the next block, whereas a number
+higher than that of the threads already created will have to wait for the next time the host prepares the
+plugin. Windows is outside the scope of the project, and the pools contain nothing for it.
+
+\paragraph{Threads on demand.} The setting Auto stands for \emph{threads on demand}. At the beginning of
+a block the front end can predict how much work the block contains, from the numbers of active rows,
+live contacts and sub-stepped keys. It is to choose the smallest number of participants whose predicted
+time fits a target share of the period. A light block will then run on the audio thread alone, without a
+wake and without any spinning. The cost model on which the prediction rests is a placeholder until the
+budgets have been measured on the assembled piano.
+
+\paragraph{The caps.} The choice is to be bounded in several ways. A pool may use at most the cores of one
+performance cluster (4 on the M2 Pro), it has to leave at least one performance core to the plugin host and
+to respect the width that the workgroup recommends, and all the instances of the plugin in one process are
+to share a budget of workers. None of these limits takes account of the other tracks of the session. The
+program Live, for instance, joins its own engine threads to the same workgroup (version 11.3.43), so the
+caps cannot prevent the machine from having more threads to run than it has cores, and the budget counts
+only the workers of this engine. During playing the cap will be lowered if workers are absent or late, or if
+the stall detector fires. It will never be lowered because the work is heavy, for a heavy block needs more
+participants. More than one cluster of cores will be used only where a measurement shows a gain, and not in
+the first version. The offline renderer, which has no deadline, may use more.
+
+\paragraph{The budgets.} With several threads it is no longer obvious how to state what the engine may
+cost. Read as processor time against one core, a budget cannot be met by using threads, which add to
+that time. Read as the share of the period in which the audio thread is busy, it conceals what the other
+tracks of the session lose. This is why each scenario is to have the two numbers of
+Section~\ref{sec:eng-budget}, its deadline, which is the time of the worst block as a share of the period,
+and its CPU, the mean processor time of all the participants together, spinning included, in cores. Both are
+to be taken on the reference machine at 48~kHz with blocks of 128 samples and the default choice of
+participants, and their values will come from measurements on the assembled piano \planned. A scenario that
+misses its targets is rendered offline until further work has made it fit (Section~\ref{sec:eng-budget-decisions}).
+
+% ===================================================================================================
+\section{The plan for the pools}
+\label{sec:pool-p6}
+
+The pools are being built in nine steps, which the project numbers P6.0 to P6.8 and merges one at a
+time. Figure~\ref{fig:pool-p6} shows them with their dependencies. At the end of the plan the plugin is
+to have a pool of real-time workers, with workgroups on macOS and with \texttt{SCHED\_FIFO} on Linux,
+while its offline bounce, \code{pmrender} and \code{pmcore} have pools that are not real time. The
+engine facade is to accept an executor when it is prepared, and the scheduling-class rule, the checks on
+the wake, the protection against a fork, threads on demand, the stall detector and the adaptive cap are
+to be in place. Two conditions decide when this has been achieved. The programs that validate plugins
+must pass with threads switched on in a virtual machine with 3 processors, and the plugin's tests with
+the real-time pool must run cleanly under RealtimeSanitizer. It is also to be measured what is gained when
+the participants claim their preferred units first. About 33\,000 lines are expected in all, two thirds of
+them tests and tools; the step that built the block pool alone added 8\,271.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.6mm]},
+  st/.style={draw, rounded corners=2pt, align=center, text width=2.55cm, minimum height=1.15cm,
+    inner sep=2pt},
+  done/.style={st, draw=builtc, fill=builtc!12}, todo/.style={st, draw=designc, fill=designc!8}]
+\node[done] (p60) at (0,0) {\textbf{P6.0} macOS 11 target\\ 5a48ae3, PR \#16};
+\node[done] (p61) at (3.15,0) {\textbf{P6.1} block pool, offline pool\\ a14b247, PR \#20};
+\node[todo] (p62) at (6.3,0) {\textbf{P6.2} real-time pool, \texttt{TimedSpin}, records, stall
+  detector};
+\node[todo] (p63) at (9.45,0.85) {\textbf{P6.3} macOS workgroups};
+\node[todo] (p64) at (9.45,-0.85) {\textbf{P6.4} facade, StubPiano's job};
+\node[todo] (p65) at (12.6,0) {\textbf{P6.5} the plugin's pool};
+\node[done] (p33) at (3.15,-2.6) {\textbf{P3.3} the cluster's job\\ 224bb9d, PR \#19};
+\node[todo] (p66) at (6.3,-2.6) {\textbf{P6.6} pmcore \texttt{threads=}, pmrender
+  \texttt{-{}-threads}};
+\node[todo] (p67) at (9.45,-2.6) {\textbf{P6.7} measurements, two overnight sessions};
+\node[todo] (p68) at (12.6,-2.6) {\textbf{P6.8} the exit: validators, RealtimeSanitizer};
+\draw[->] (p61) -- (p62);
+\draw[->] (p62) -- (p63);
+\draw[->] (p62) -- (p64);
+\draw[->] (p60.north) |- ([yshift=0.25cm]p63.north) -- (p63.north);
+\draw[->] (p63) -- (p65);
+\draw[->] (p64) -- (p65);
+\draw[->] (p33) -- (p66);
+\draw[->] (p65) -- (p68);
+\draw[->] (p66.south) -- ++(0,-0.35) -| ([xshift=-0.4cm]p68.south);
+\draw[->] (p67) -- (p68);
+\end{tikzpicture}
+\caption{The steps of the plan for the pools, and what each of them waits for. Green steps had been merged into
+\texttt{main} by commit 328b571. Blue steps are designed but not built; P6.2 was in progress on its own
+branch on 21 December 2026. The measurements of P6.7 are made as each step is completed. P6.8 can run
+after P6.5 and is closed after P6.6 and P6.7.}
+\label{fig:pool-p6}
+\end{figure}
+
+\paragraph{The steps that have been taken.} The first step settled the oldest version of macOS that the
+engine supports. Workgroups and the atomic wait of libc++ need macOS 11, so every target is now built
+for version 11.0, the wheel of \code{pmcore} is tagged accordingly, and a call to a newer interface that
+does not first check for its availability is reported by the compiler. The second step brought the block
+pool, together with the interactive thread class, the description of the cores, the fork guard, and two
+tools. One of these, \code{pm_pool_facts}, prints the facts about a machine on which the later steps
+depend, so that the logs of the continuous integration show them for its machines. The other,
+\code{pm_pool_bench}, measures the pool.
+
+\paragraph{The real-time pool.} The third step is the real-time pool, \code{RealtimePool<Wait>}
+\designed. It will be the block pool with a static assertion that its wait policy is real time, so that
+an attempt to build it with \code{ParkWait} fails to compile, and in production it will have a policy of
+its own. This policy, \code{TimedSpin}, spins as \code{SpinWait} does and in addition measures how long
+participant~0 waits for units that others have claimed. Schedule S1 has several short waits in every
+sample, and the measurement must not make these longer. A wait will therefore read the hardware's
+counter only after 64 checks have failed, which is estimated at 1 to 2~$\mu$s. For the waits inside a
+sample the policy keeps the longest single wait. For the wait at the end of a job, where other
+participants may still be busy with units of the same size, it keeps the excess over participant~0's own
+busy time in the job. The total is reported and not used for any decision. The counter is
+\texttt{cntvct\_el0} on arm64, which runs at 24~MHz on the M2 Pro, and \texttt{rdtsc} on x86-64 Linux,
+and it will serve for durations only. It must never stand in for \texttt{mach\_absolute\_time}, the
+clock in which macOS expects the start of a work interval, because the two differ by an offset that
+changes when the machine sleeps and wakes. Since the policy makes no blocking call and adds no order to
+the words of the protocol, its runs under ThreadSanitizer will count as those of \code{SpinWait}. The
+mutants of the protocol will be tried under it again all the same.
+
+These measurements will feed the stall detector that was announced in Section~\ref{sec:pool-absorb}. It is
+to compare participant~0's longest wait inside a sample, and its excess wait at the end of a job, with a
+threshold that is the larger of 250~$\mu$s and 25\% of the period, and lower the cap to 1 if either of
+them exceeds it. The total wait would be a poor criterion, because a slow unit that is making progress
+adds to it in the same way as a unit whose owner has been suspended. The threshold may be compared with
+what has been measured. In 20~s without a stall the worst synchronization took 35--65~$\mu$s per sample,
+and the stalls for which the detector is intended took 255--657~$\mu$s. Blocks at $P = 1$ provide no
+evidence either way. After 64 of them a single block will therefore be run at the old cap as a probe. If
+the detector fires again within 64 blocks of a restoration, the time for which it holds the cap down is
+doubled, up to 16\,384 blocks (about 44~s with 128 samples at 48~kHz), and 4\,096 clean blocks set it back
+to its first value.
+
+The \emph{adaptive cap} deals with workers that do not come. A worker that was admitted and has not
+joined by the end of the block is absent. A worker is late if it joins after a threshold that is the
+larger of 100~$\mu$s and 10\% of the period, and only blocks at least as long as this threshold count as
+evidence. A worker that rests, or one that the shared budget has not admitted, is neither absent nor
+late. If workers were absent or late in 8 of the last 64 blocks that count, the cap is lowered by one,
+and after 256 more such blocks it is raised by one on trial.
+
+The same step will bring the real-time thread class of Section~\ref{sec:pool-classes} and the budget
+that the instances of the plugin share, from which a block takes its workers when it opens and to which
+it returns them when it ends. The spin cap will be read from the counter, so that the worker's loop
+inside a block can be declared nonblocking, and the records of a block will also contain the times at
+which it started and at which each worker joined. On Linux the rest rule will be made exact
+(Section~\ref{sec:pool-linux}). All the thresholds in this design are provisional. They will be adjusted
+to the measurements, and they never change the bits.
+
+\paragraph{The remaining steps.} Table~\ref{tab:pool-p6} summarizes the steps that follow the real-time
+pool, and two points in it need an explanation. The first is that the plugin must have something to run
+on its pool before the piano is ready. This will be \code{StubPiano}, the engine that stands behind PM
+Piano at present, which sounds a quiet sine for every key and contains no physics. The second concerns
+the tests. The shared budget, the adaptive cap and the check of the scheduling class have in common that
+they fall back to one participant when something is amiss. A validator could then pass with its threads
+effectively switched off, and only a line in a log would show it. The plugin will therefore have a
+\emph{test mode} in which every block runs at a fixed $P$ and every run writes a report, so that the
+continuous integration validates the binary that ships with its threads really at work \designed.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}p{2.3cm}X@{}}
+\toprule
+Sub-step & What it builds (P6's plan) \\
+\midrule
+P6.3 macOS workgroups & AU and the Standalone: the host's workgroup, pushed by the audio thread into
+a small ring that each worker re-joins from on its own thread; the audio thread never releases one,
+and the message thread releases retired ones (the P6 note's item (d)). VST3, which exposes no
+workgroup: a private interval from \texttt{AudioWorkIntervalCreate}, started and finished each block
+by a fixed driver, the lowest-index worker whose join succeeded (item (h)). The private interval is
+every format's initial state. Its own target, \code{pm::pools_workgroups}, tested through fake traits
+that record every call. \\
+P6.4 the facade & \texttt{Engine::prepare(sample\_rate\_hz, max\_block, rt::Executor* = nullptr)},
+null meaning serial; \code{bind_executor<Wait>} per instrument, called through the concrete type, so
+the core never instantiates \code{TimedSpin} or \code{ParkWait}; \code{process()} chooses the block's
+$P$ and calls \code{begin_block} and \code{end_block}; \code{set_participants()} acts from the next
+block and never changes the output. Until the piano builder (step A5) the pool runs StubPiano's job:
+its 88 keys as plain sub-block units, mixed in key order, its serial render kept as the reference. \\
+P6.5 the plugin's pool & One \code{RealtimePool<TimedSpin>} and one \code{OfflinePool} per processor;
+each prepare chooses the class (offline if the host says \code{isNonRealtime()}) and restarts that
+pool's workers, and a prepare made on a real-time thread stays serial; per block the cap is the
+smallest of the preference, the stall detector's, the adaptive cap, the workgroup's width and the
+workers ready; a class monitor on the message thread matches the workers to the caller; the test mode,
+\texttt{PM\_PIANO\_TEST\_POOL=<mode>:<N>} (Chapter~\ref{chap:using}). \\
+P6.6 pmcore, pmrender & \texttt{threads=} on pmcore's string and bridge keys, one \code{OfflinePool}
+per key object; \code{render()} releases the GIL, raises the calling thread's QoS and renders in
+1024-sample blocks; a fork-aware key lock, and the fork guard installed at import.
+\texttt{pmrender -{}-threads N}, 1 by default until step A7 (the bindings and pmrender on the piano),
+then one performance cluster; no real-time cap, the same bits. It waited for P3.3, now merged. \\
+P6.7 measurements & A benchmark whose audio thread sleeps to each period, so wakes are not hidden by
+back-to-back blocks: the wake and the last worker's arrival at 32 to 1024 samples, the join
+latencies and the stall detector's false firings under 0 to 12 hog threads, \code{TimedSpin}'s cost,
+the spin cap's margin, the rest rule's cost, total CPU, placement; after P3, affinity-first against
+dynamic claiming under S1 (a condition of P6, ADR-0003 5.4). Two overnight sessions give the numbers
+of record. \\
+P6.8 the exit & pluginval (VST3, AU) and auval with threads on in CI's 3-vCPU macOS virtual machine
+(test modes \texttt{offline:2} and \texttt{offline:3}, one pass in \texttt{realtime:2}), each run
+followed by a checker of the pool's report; the plugin's RealtimeSanitizer harness in
+\texttt{realtime-normal} at $P = 1$, 2 and 4; done on three consecutive green pushes. \\
+\bottomrule
+\end{tabularx}
+\caption{Steps P6.3 to P6.8 as the plan of 20 December 2026 designs them. None of them is built at commit
+328b571.}
+\label{tab:pool-p6}
+\end{table}
+
+\paragraph{After the pools.} When the pools are complete, the piano is to be rendered through them,
+first by \code{pmrender} with its option \texttt{-{}-threads}. Then the budgets will be measured and the
+cost model of threads on demand calibrated. Finally the plugin will be connected to the piano and
+checked in Live, with Off against Auto and with buffers of 64 to 1024 samples. Among other things the
+check will bounce the same passage offline with and without threads, which must give identical results,
+and it will find out whether the Audio Unit receives the workgroup of Live and where the threads of the
+VST3 plugin run \planned. Further ahead are the thread pools that hosts offer to CLAP plugins, the use
+of more than one cluster of cores by default, and some day perhaps the second class of work between the
+blocks for which the block pool has kept a place (Section~\ref{sec:pool-quiesce}).
+
+% ===================================================================================================
+\section{Summary}
+\label{sec:pool-keep}
+
+The job protocol makes the threads that share a job interchangeable. A unit is claimed with a ticket
+that no participant of an older job can use, each participant counts the units that it has completed and
+the driver compares the sum of these counts with a baseline, and every reduction runs on one thread in
+its source order. The result is therefore the same whoever did the work, and all that is left for a pool
+to decide is who is present. Within a block the participants spin, because a team of four that went to
+sleep at every meeting would need more than the length of a sample for the meetings alone. Between the
+blocks the workers park, because macOS demotes a real-time thread that never blocks. The audio thread
+has to wake them, and for this purpose it makes one call per block, the only system call that its rules
+allow. The difficult part of the design is the hand-off at the moments when a thread goes to sleep or a
+job is withdrawn, and in each case it has the same solution: each side first makes its own intention
+visible and then looks at the other's, so that at least one of the two notices.
+
+The protocol, the wait policies, the block pool and its offline variant are built and tested. The
+real-time pool, the workgroups and the use of the pools by the plugin, by the renderer and by the Python
+module are designed. Table~\ref{tab:pool-status} lists the mechanisms with their status and with the
+step of the plan to which each belongs.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Xll@{}}
+\toprule
+Mechanism & Status & Where \\
+\midrule
+Executor interface, \texttt{BlockGate}, \texttt{SerialExecutor}, \texttt{JobSlots} & \built & P3.2 \\
+Job protocol: tickets, claims, counts, drivers, scopes, claim order, R1--R12 & \built & P3.2 \\
+\texttt{SpinWait}, \texttt{SerialSync}, \texttt{ParkWait} & \built & P3.2 \\
+Named escapes and their static and dynamic checks & \built & P3.2, P6.1 \\
+Block pool: block word, facts, fence pairing, admission, quiesce, statistics & \built & P6.1 \\
+Rest rule, by the pool's measure of a park that blocked & \built & P6.1 \\
+Offline pool: early parks, the rejoin wake & \built & P6.1 \\
+Interactive thread class, topology, fork guard & \built & P6.1 \\
+Test pool, hooked policies, watchdog & \built & P3.2 \\
+Rest rule exact on Linux; \texttt{TimedSpin}; real-time pool and class & \designed & P6.2 \\
+Stall detector, adaptive cap, process-wide budget & \designed & P6.2 \\
+macOS workgroups: ring, private interval, membership & \designed & P6.3 \\
+Facade's executor, threads on demand, the plugin's pool, pmcore and pmrender threads & \designed &
+P6.4--P6.6 \\
+Budgets' values & \planned & A8 \\
+Self-timed workers, a sentinel & \research & ADR-0003 Q3 \\
+\bottomrule
+\end{tabularx}
+\caption{The mechanisms of this chapter and their status at commit 328b571. The last column gives the step of
+the plan, or the question of the decision record, to which each belongs.}
+\label{tab:pool-status}
+\end{table}
+
+\begin{notes}
+The parallel engine is specified in ADR-0003, accepted on 7 December 2026; its section 5, ``Threading
+model'', is the source of most of this chapter, together with two notes that amend it, on the job
+protocol (19 December 2026) and on the pools (20 December 2026; Table~\ref{tab:pool-p6} calls it the P6
+note). The code described is that of \code{main} at commit 328b571 of 21 December 2026~\cite{pmengine}.
+
+The measurements of Section~\ref{sec:pool-problem} are in ADR-0003, section 3.7; their confirmation on a
+quiet machine is its risk~1. That they were made with the single-precision build is stated in its
+section~3. The comparison of the static gang with the elastic job, and the rule about absent workers,
+are in its section 5.4, the default of one performance cluster in 5.5, and the processor time of the
+parallel engine in section 8. Blocking synchronization within a sample is rejected in section 12. The
+single wake per block was granted as the answer to the ADR's question Q3 on 7 December 2026.
+
+The project's records refer to this work by step labels. The executor interface, the job protocol and
+the cluster's parallel step are step P3, divided into P3.1 to P3.6, and the pools are step P6, divided
+into P6.0 to P6.8; both belong to milestone M3, ``Piano v0''. The protocol and the interface were merged
+as 90fec46 (P3.2), the cluster's own job as 224bb9d (P3.3), and the block pool as a14b247 (P6.1). The
+real-time pool (P6.2) was under construction on 21 December 2026.
+
+The division between the core and the front ends (Section~\ref{sec:pool-layers}) is section 5.1 of
+ADR-0003, and the serial form for the Cortex-M7 is in 5.7. Section 5.1 first placed the plugin's pool in
+\file{plugin/common/worker_pool} and the others in \file{bindings/}. The protocol note moved the policy
+that spins and then parks to a target outside \file{core/} (its question 2(c)), and the note on the
+pools moved all the machinery that does not depend on JUCE to the same place (its item (a)). Of the
+parts still to be built, the real-time pool belongs to step P6.2, the target for the workgroups to P6.3,
+and the front ends to P6.4 to P6.6.
+
+The executor interface (Section~\ref{sec:pool-executor}) is specified in section 5.2 of ADR-0003, and
+the rule against virtual calls in per-sample loops is in DESIGN.md. The kinds of job are discussed in
+section 15.4; a kind for control ticks comes with step P3.5. The data race of the first prototype was
+found by the review of ADR-0003 (section 5.2). That plugin hosts may move their callback between threads
+is risk~18. The obligation to publish the cap that was given was implied by the code of step P3 but not
+stated. The plan for the pools recorded it as its gap G1, and step P6.1 added it to the documentation of
+\code{Executor::run}, a change to comments only and the only one that this step made to the core. The
+numbers in the box of Section~\ref{sec:pool-slots} are from PROGRESS.md, under P3.2.
+
+The protocol of Section~\ref{sec:pool-protocol} follows section 5.2 of ADR-0003 as amended on 14
+December 2026, when it was extended to several clusters in one job, and by the note of 19 December 2026;
+where the note differs from the first sketch, the note holds. Level 0 is defined in section 2.1 and the
+rule for reductions in 2.2. Participant~0 drives the main cluster by section 5.4. Trailing units and
+captures are from 4.9, and that a row's phases in one sample are never split between participants is
+item~4 of section 5.2. The costs of a shared cache line and of a shared counter are in 3.7. The 64-bit
+tickets are the answer to question 1(a) of the protocol note. That shared state is touched only through
+a claimed unit is item~10 of section 2.4. A variable number of passes in a sample is among the
+requirements of section 15. Section~\ref{sec:pool-driver} mentions that the end of a cluster was
+announced too early as a trial; this was done by the independent check of step P3.2, which found the
+change to be equivalent. Claims by sample and phase under schedule S1 are item 1(f) of the protocol
+note, and \code{quiesce} is item 1(c). The rules R8 to R8c for the order of claims come from follow-up A
+of P3's plan, approved on 19 December 2026. The preference maps are described in section 5.4; the costs
+that they balance are to be measured in steps P3.6 and P4. The return of \code{run} is item~6 of section
+5.2.
+
+The twelve rules of Table~\ref{tab:pool-rules} were first written down in P3's plan. The error in the
+handling of R12 was found by the check of step P3.2 and repaired in 3ab8b42. The requirement that every
+thread flushes subnormal numbers is in DESIGN.md, and the copy of the floating-point control for each
+participant is item~3 of ADR-0003, section 2.4. The 299 jobs of 300 are from PROGRESS.md, under P3.2, as is
+the failure to link on the Cortex-M7. The limits of the protocol are named at the end of section 5.2, and
+the stalls quoted in Section~\ref{sec:pool-absorb} are from risk~3.
+
+Wait policies and the spin hint are in section 5.3 of ADR-0003, which also gives the condition under
+which a \texttt{wfe} may be used; step P6.7 may measure one. That every thread runs the same compiled
+kernels is item~7 of section 2.4. \code{ParkWait} was built in step P3.2.
+
+The real-time rules of Section~\ref{sec:pool-rt} are stated in DESIGN.md (line 547, and line 570 for the
+acceptance test T5) and in CLAUDE.md, in the wording that the note on the pools gave them on 20 December
+2026. Sections 5.8 and 7.2 of ADR-0003 discuss them and the ways in which they are checked. The
+alternatives to the wake are weighed in 5.8 and in section 12. The figures for the wake and for
+self-timed workers are from 3.7, the remark that an elastic job absorbs a part of the latency is from
+5.4, and the measurement of that part is still outstanding (risk~16). The workgroup calls in
+Table~\ref{tab:pool-escapes} are item (e) of the note on the pools. The version of the compiler on the
+macOS machines is recorded in PROGRESS.md, under P6.1.
+
+The block pool (Section~\ref{sec:pool-block}) was built in step P6.1, and the entry on that step in
+PROGRESS.md is the source of its numbers. The slots at the wrap of \emph{seq} were corrected in 9f75574.
+The errors D6a and D6b were planted by the check of step P3.2. The spin cap of 50~ms is a proposal of
+P6's plan, which step P6.2 is to settle, and the 2~ms of the offline pool are item (j) of the note on
+the pools. The rest rule is item (i) of the same note. It replaces the unconditional park of section 5.3
+of ADR-0003, and the phrase ``one park per block'' in section 5.8 is to be read accordingly. The value
+of \code{rest_min} was changed in afea784. The figure for blocks of 3~$\mu$s was measured on 21 December
+2026, and the question that it leaves is one for step P6.2. The behavior on Linux was seen in the first
+run of PR~\#20 in continuous integration, on 21 December 2026, and it was decided on the same day that
+step P6.2 is to make the rule exact there. The effect on the macOS machine with 3 processors appeared at
+224bb9d and was taken into account in PR~\#22, merged as 328b571. The offline pool is described in
+section 5.7 of ADR-0003, and the error in its second wake was corrected in 9f4e5ab. The second class of
+work between blocks is requirement~6 of section 15.
+
+The scheduling-class rule and the classes of Section~\ref{sec:pool-classes} are in section 5.6 of
+ADR-0003, the runs with the default QoS in 5.7, the rule about stacks in 5.8, and the placement of
+threads with and without a workgroup in 3.7. The behavior of the QoS under macOS 27 was observed on 20
+December 2026 (PROGRESS.md, under P6.1). From the note on the pools come the values of the time
+constraint (item (c)), the treatment of workers whose class call fails (item (f)) and the reading of the
+tiers by index (item (g)). The interactive class was built in step P6.1. The real-time class and the
+limit for \texttt{SCHED\_FIFO} pools belong to step P6.2. The values of the virtual machine are those
+that \code{pm_pool_facts} printed in the job \texttt{build-test (macos-arm64)} on 21 December 2026.
+
+The controls of the test pool (Section~\ref{sec:pool-testpool}) implement what section 7.4 of ADR-0003
+calls elastic participation. The pool was built in step P3.2 and keeps its own mechanics until the end
+of step P3 (P3.6). The two hangs that it found were repaired in 55f1638.
+
+The preference for the number of threads (Section~\ref{sec:pool-howmany}) is the answer to question Q5
+of ADR-0003, and the budget in two numbers the answer to Q4, both of 7 December 2026. Threads on demand
+and the caps are in section 5.5, the blindness of the caps to other tracks is risk~9, and the budgets
+are in section 8. The preference and threads on demand belong to steps P6.4 and P6.5, and the values of
+the budgets to step A8. Windows left the scope of the project on 7 December 2026 (PROGRESS.md, open
+question 24). What ADR-0003 says about Windows stands as it was written, and step P6 builds none of it.
+That a scenario which misses its budget is rendered offline, and that the model is not simplified to make it
+fit, was decided on 6 December 2026.
+
+What the pools must deliver (Section~\ref{sec:pool-p6}) is row P6 of the table in section 9.1 of
+ADR-0003. The plan for step P6 is a working document outside the public repository. It put eleven
+questions, which were settled on 20 December 2026 as the plan recommended, with one change. Question 4
+led to the note on the pools, which entered ADR-0003 on the same day together with the corresponding
+lines of DESIGN.md and CLAUDE.md. By question 3 the plugin's pool runs the keys of \code{StubPiano}
+until the piano replaces it. By question 11 the provisional thresholds stand, every firing of the
+detectors is reported, and the values are adjusted to the measurements. The change concerns the two
+measurement sessions of question 11, which run with Spotlight's indexing left on, so that each number is
+reported with its one-minute load and its spread. The measures that the stall detector and the adaptive
+cap use are item (k) of the note on the pools. On 21 December 2026 it was also decided to split the
+AddressSanitizer job of the continuous integration across two machines (PR~\#21).
+
+Step P6.0 was merged as 5a48ae3 (PR~\#16). It sets \texttt{CMAKE\_OSX\_DEPLOYMENT\_TARGET} to 11.0 for
+every target and tags the wheel \texttt{macosx\_11\_0\_arm64}; under \texttt{-Werror} the warning about
+newer interfaces is an error. The minimum of macOS 11 is the answer to question Q6 of ADR-0003. Step
+P6.1 was merged as a14b247 (PR~\#20). The independent check of this step found two errors in the code, the
+length of the shortest park that counts and the shared slot at the wrap of the block's number, and each was
+repaired together with a test that fails without the repair. The steps that follow the pools are A7 (the piano through
+\code{pmrender}), A8 (the budgets) and A9 (the plugin on the piano) of milestone M3. The thread pools of
+CLAP and the use of more than one cluster of cores by default belong to milestone M11.
+\end{notes}
