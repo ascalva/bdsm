@@ -75,6 +75,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -220,6 +221,25 @@ bool wait_until(Pred&& pred, double seconds) {
   return true;
 }
 
+/// The bound of a loop of blocks that runs on until something has happened on a worker (it joined one, ran a
+/// unit, held one). It is a time, not a count of blocks: a few hundred short blocks last 10-40 ms, and on a
+/// loaded machine, or on a runner's shared virtual CPU, a worker can be without a core for longer (a count
+/// failed so on CI's 3-vCPU macOS runner in the fork, facts and handover cases). A margin, as wait_until's: a
+/// pass never waits it out.
+class TimeBound {
+ public:
+  /// Begins now and ends `seconds` later.
+  explicit TimeBound(double seconds)
+      : until_(std::chrono::steady_clock::now() +
+               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                   std::chrono::duration<double>(seconds))) {}
+  /// Whether it has not ended yet.
+  [[nodiscard]] bool left() const { return std::chrono::steady_clock::now() < until_; }
+
+ private:
+  std::chrono::steady_clock::time_point until_;  ///< its end
+};
+
 /// Busy for `seconds` on the calling thread (a block's own length: a caller that works, not one that
 /// sleeps, so that blocks stay back to back).
 inline void busy_for(double seconds) {
@@ -269,8 +289,9 @@ struct alignas(pm::rt::kSharingGranule) HoldPoint {
 
 /// The pool's three hold points (block_pool.hpp's PoolHolds), for the fence-pairing tests: worker w
 /// before and after it counts itself as a sleeper, and the caller in begin_block between the word's
-/// store and the sleeper read. A pool built with it (BlockPool<Wait, TestHolds>) is the production pool
-/// with these calls in place of NoHolds' empty ones.
+/// store and the sleeper read; and its fault point, a worker's class call made to fail (the class
+/// tests and the lifecycle fuzz). A pool built with it (BlockPool<Wait, TestHolds>) is the production
+/// pool with these calls in place of NoHolds' empty ones.
 struct TestHolds {
   /// Worker w's point before it counts itself (before_count(w)), by participant index.
   std::array<HoldPoint, pm::rt::JobPlan::kMaxParticipants> before_count_at{};
@@ -278,6 +299,9 @@ struct TestHolds {
   std::array<HoldPoint, pm::rt::JobPlan::kMaxParticipants> after_count_at{};
   /// The caller's point in begin_block, after the word's store and before the sleeper read.
   HoldPoint sleeper_read{};
+  /// Worker w's class calls fail while set (class_fault(w)): read at its start and by
+  /// apply_caller_class, off the audio thread. The test's, relaxed.
+  std::array<std::atomic<bool>, pm::rt::JobPlan::kMaxParticipants> fault_at{};
 
   /// A worker before it counts itself as a sleeper.
   void before_count(int w) noexcept PM_NONBLOCKING { before_count_at[index(w)].pass(); }
@@ -285,6 +309,14 @@ struct TestHolds {
   void after_count(int w) noexcept PM_NONBLOCKING { after_count_at[index(w)].pass(); }
   /// The caller in begin_block, between the word's store and its fence and sleeper read.
   void before_sleeper_read(std::uint64_t /*block_id*/) noexcept PM_NONBLOCKING { sleeper_read.pass(); }
+  /// Worker w's class call fails (the pool gives it a value the kernel refuses).
+  [[nodiscard]] bool class_fault(int w) noexcept {
+    return fault_at[index(w)].load(std::memory_order_relaxed);
+  }
+  /// Every worker's fault cleared.
+  void clear_faults() noexcept {
+    for (std::atomic<bool>& f : fault_at) f.store(false, std::memory_order_relaxed);
+  }
 
  private:
   /// The slot of participant w (clamped: a pool never passes one outside its maximum).
@@ -883,17 +915,52 @@ int in_child(Body&& body, double limit_s) {
 struct FuzzCounts {
   int starts = 0, starts_refused = 0, stops = 0, begins = 0, begins_refused = 0, ends = 0;
   int jobs = 0, jobs_refused = 0, nested = 0, raw_refused = 0, misuse_in_job = 0;
-  int quiesces = 0, rebinds = 0, stamps = 0, strikes = 0;
+  int quiesces = 0, rebinds = 0, stamps = 0, strikes = 0, applied = 0;
+  int worker_starts = 0;  ///< starts that made a worker
+  int faults = 0;         ///< workers' class calls made to fail, at a start or by apply_caller_class
+  int admitted = 0;       ///< ended blocks that admitted a worker
+  int joined = 0;         ///< of them, those a worker joined
 };
 
-/// The workers' setup the fuzz draws from `kind`: the default six times in ten, else one of the four
-/// setups start() refuses (`refused` says which it is).
-inline pm::pools::WorkerSetup fuzz_setup(unsigned kind, bool& refused) {
+/// The most real-time workers a block pool takes here (block_pool.hpp's start): on Linux the usable CPUs
+/// less two, so that one CPU stays free of the pool's SCHED_FIFO threads; no limit of its own elsewhere.
+inline int most_realtime_workers() {
+#if defined(__linux__)
+  return std::max(pm::pools::read_topology().usable_cpus - 2, 0);
+#else
+  return pm::rt::JobPlan::kMaxParticipants;
+#endif
+}
+
+/// Whether the system grants this process the real-time class: macOS does; Linux refuses a SCHED_FIFO
+/// thread (EPERM) unless its real-time limit is raised. Asked once, by making a thread in the class.
+inline bool realtime_granted() {
+  static const bool granted = [] {
+    pm::pools::WorkerSetup setup;
+    setup.cls = pm::pools::ThreadClass::realtime;
+    pm::pools::ThreadHandle thread{};
+    const pm::Status made =
+        pm::pools::create_thread(setup, [](void*) -> void* { return nullptr; }, nullptr, thread);
+    if (made == pm::Status::ok) pm::pools::join_thread(thread);
+    return made == pm::Status::ok;
+  }();
+  return granted;
+}
+
+/// The workers' setup the fuzz draws from `kind`: the default six times in ten (the real-time class with
+/// a random pending period of 0 .. 8,192 samples at 48 kHz if `realtime`, else the interactive class),
+/// else one of the setups start() refuses, or the real-time class, which only a parking pool refuses
+/// (`parking`); `refused` says whether start() must refuse it.
+inline pm::pools::WorkerSetup fuzz_setup(unsigned kind, bool realtime, bool parking, std::uint64_t draw,
+                                         bool& refused) {
   pm::pools::WorkerSetup s{};
   refused = true;
+  const double period_s = static_cast<double>(draw % 8193) / 48000.0;
   switch (kind % 10) {
     case 6:
-      s.cls = pm::pools::ThreadClass::realtime;  // a parking pool's own refusal, and check_setup's until P6.2
+      s.cls = pm::pools::ThreadClass::realtime;  // a parking pool's own refusal
+      s.period_s = period_s;
+      refused = parking;
       return s;
     case 7:
       s.stack_bytes = 1024;  // below kMinStackBytes
@@ -905,22 +972,44 @@ inline pm::pools::WorkerSetup fuzz_setup(unsigned kind, bool& refused) {
       s.stack_bytes = pm::pools::kMaxStackBytes + 1;  // above kMaxStackBytes
       return s;
     default:
-      refused = false;
+      refused = parking && realtime;
+      if (realtime) {
+        s.cls = pm::pools::ThreadClass::realtime;
+        s.period_s = period_s;
+      }
       return s;
   }
 }
 
-/// The lifecycle fuzz (the P6 plan's P6.1): from one caller, random start (refused setups and counts
-/// among them), stop (inside blocks too), begin_block and end_block with caps in and out of range, the
-/// synthetic job's jobs with lengths and caps in and out of range (every second one calling run() from
-/// inside: R12), raw runs without a function, misuse from inside a job (end_block, begin_block, run),
-/// quiesce, rebinding, the front end's stamps and strikes, on a pool of `max_participants` (at most 4
-/// workers' worth: the job's shape is 4). Each call's status is the one documented, from a model of the
-/// pool (block open, workers running); every job that runs gives its serial twin's bits; after every
+/// A real-time caller's class, as the front end's monitor would read it (the lifecycle fuzz's
+/// apply_caller_class): macOS, a time constraint of `period_s`; Linux, SCHED_FIFO at `priority`.
+inline pm::pools::CallerClass realtime_caller(double period_s, int priority) {
+  pm::pools::CallerClass c;
+  c.cls = pm::pools::ThreadClass::realtime;
+  const std::uint32_t ticks = pm::pools::mach_ticks(period_s, pm::pools::mach_timebase());
+  c.constraint = pm::pools::TimeConstraint{ticks, ticks / 2, ticks};
+#if defined(__linux__)
+  c.policy = SCHED_FIFO;
+#endif
+  c.priority = priority;
+  return c;
+}
+
+/// The lifecycle fuzz (the P6 plan's P6.1, and P6.2's real-time pool): from one caller, random start
+/// (refused setups and counts among them), stop (inside blocks too), begin_block and end_block with caps in
+/// and out of range, the synthetic job's jobs with lengths and caps in and out of range (every second one
+/// calling run() from inside: R12), raw runs without a function, misuse from inside a job (end_block,
+/// begin_block, run), quiesce, rebinding, the front end's stamps and strikes, and apply_caller_class, on a
+/// pool of `max_participants` (at most 4 workers' worth: the job's shape is 4). Every other block that
+/// admits a worker waits for one to join it. With `realtime`, most starts make real-time workers with a
+/// random pending period; without it, interactive ones. With `faults`, on a pool built with TestHolds, each
+/// start and apply_caller_class fails a random fifth of the workers' class calls (of an interactive worker,
+/// its read-back). Each call's status is the one documented, from a model of the pool (block open, workers
+/// running and ready, the class pending); every job that runs gives its serial twin's bits; after every
 /// end_block the block's statistics are consistent with the model. Under its own watchdog (`what`).
 template <class Pool>
 FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int max_participants,
-                          const pm::pools::PoolTiming& timing) {
+                          const pm::pools::PoolTiming& timing, bool realtime = false, bool faults = false) {
   using pm::Status;
   using pmtest::job::Shape;
   using pmtest::job::SynthJob;
@@ -939,14 +1028,62 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
   misuse.executor = &pool;
   std::mt19937_64 rng(seed);
   FuzzCounts n;
-  bool open = false;       // the model: a block is open
-  int running = 0;         // workers started and not stopped
-  int block_p = 1;         // the open block's participants
+  bool open = false;              // the model: a block is open
+  int running = 0;                // workers started and not stopped
+  std::uint64_t ready = 0;        // of them, bit w: a block may admit worker w (its class matched, given)
+  bool realtime_workers = false;  // the running workers are of the real-time class
+  int block_p = 1;                // the open block's participants
   int block_admitted = 0;  // its workers admitted, fixed at begin_block (a stop inside it changes none)
   int ran_ok = 0;          // jobs that ran (every second one nests)
+  // The class faults: on a pool built with TestHolds, a random fifth of the workers fail their next
+  // class call (start's or apply_caller_class's). Returns the workers of 1 .. count whose call will
+  // succeed, as bits.
+  auto draw_faults = [&](int count) {
+    std::uint64_t good = 0;
+    for (int w = 1; w < 4; ++w) {
+      bool f = false;
+      if constexpr (requires { pool.holds().fault_at; }) {
+        f = faults && rng() % 5 == 0;
+        pool.holds().fault_at[static_cast<std::size_t>(w)].store(f, std::memory_order_relaxed);
+      }
+      if (w > count) continue;
+      if (f) {
+        ++n.faults;
+      } else {
+        good |= std::uint64_t{1} << static_cast<unsigned>(w);
+      }
+    }
+    return good;
+  };
   auto pick_cap = [&rng] {
     static constexpr int kCaps[] = {-3, -1, 0, 1, 1, 2, 2, 3, 4, 4, 5, 9};
     return kCaps[rng() % std::size(kCaps)];
+  };
+  // apply_caller_class, inside a block too: a real-time caller's class (the monitor's), its period random;
+  // refused with no worker (not_ready) or with workers that are not real time (invalid_argument); else each
+  // worker whose call succeeded is ready from the next block, and if none did, not_ready with
+  // class_unmatched: none is ready, and the workers sleep on.
+  auto apply = [&] {
+    const double period_s = static_cast<double>(1 + rng() % 4096) / 48000.0;
+    const pm::pools::CallerClass caller = realtime_caller(period_s, 1 + static_cast<int>(rng() % 3));
+    Status want = running == 0        ? Status::not_ready
+                  : !realtime_workers ? Status::invalid_argument
+                                      : Status::ok;
+    const bool given = want == Status::ok;
+    const std::uint64_t good = given ? draw_faults(running) : 0;
+    if (given && good == 0) want = Status::not_ready;  // every call failed
+    REQUIRE(pool.apply_caller_class(caller) == want);
+    if (!given) return;
+    ready = good;
+    REQUIRE_FALSE(pool.class_pending());
+    REQUIRE(pool.class_unmatched() == (good == 0));
+    ++n.applied;
+  };
+  // The workers' joins since their start, summed.
+  auto joins = [&pool, max] {
+    std::uint64_t sum = 0;
+    for (int w = 1; w < max; ++w) sum += pool.worker_counts(w).joins;
+    return sum;
   };
   for (int i = 0; i < steps; ++i) {
     INFO("lifecycle fuzz seed " << seed << ", step " << i << ": block open " << open << ", workers "
@@ -956,47 +1093,77 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
     const unsigned op = static_cast<unsigned>(rng() % 100);
     if (op < 8) {
       // start: refused while workers run or a block is open (not_ready, first), then a count outside
-      // 0 .. max - 1 or a refused setup (invalid_argument); else every worker reported.
+      // 0 .. max - 1, a refused setup or, on Linux, too many real-time workers (invalid_argument); else
+      // every worker reported. Real-time workers: pending (none ready) with their own class calls'
+      // failures counted, or, where the class cannot be matched at all (Linux without privilege, or every
+      // call failed), not_ready with class_unmatched and no worker.
       const int want_workers = static_cast<int>(rng() % static_cast<std::uint64_t>(max + 2)) - 1;
       bool bad_setup = false;
-      const pm::pools::WorkerSetup setup = fuzz_setup(static_cast<unsigned>(rng() % 10), bad_setup);
+      const pm::pools::WorkerSetup setup =
+          fuzz_setup(static_cast<unsigned>(rng() % 10), realtime, Pool::kParking, rng(), bad_setup);
+      const bool rt = setup.cls == pm::pools::ThreadClass::realtime;
       Status want = Status::ok;
       if (running > 0 || open) {
         want = Status::not_ready;
-      } else if (want_workers < 0 || want_workers > max - 1 || bad_setup) {
+      } else if (want_workers < 0 || want_workers > max - 1 || bad_setup ||
+                 (rt && want_workers > most_realtime_workers())) {
         want = Status::invalid_argument;
       }
-      REQUIRE(pool.start(setup, want_workers) == want);
-      if (want == Status::ok) {
-        running = want_workers;
-        ++n.starts;
-        REQUIRE(pool.class_matched() == running);
-      } else {
+      const std::uint64_t good = want == Status::ok ? draw_faults(want_workers) : 0;
+      const Status got = pool.start(setup, want_workers);
+      if (want == Status::ok && rt && got == Status::not_ready) {
+        REQUIRE(pool.class_unmatched());  // the class could not be matched: no worker runs
         ++n.starts_refused;
+      } else {
+        REQUIRE(got == want);
+        if (want == Status::ok) {
+          running = want_workers;
+          realtime_workers = rt;
+          ready = rt ? 0 : good;  // real time: pending until the caller's class
+          ++n.starts;
+          if (running > 0) ++n.worker_starts;
+          REQUIRE(pool.class_matched() == std::popcount(good));
+          REQUIRE(pool.class_pending() == (rt && running > 0));
+          REQUIRE_FALSE(pool.class_unmatched());
+        } else {
+          ++n.starts_refused;
+        }
       }
       REQUIRE(pool.workers() == running);
-    } else if (op < 15) {
+      REQUIRE(pool.ready_mask() == ready);
+      // Every other pool of real-time workers is given the caller's class at once, as a front end's monitor
+      // does within a few blocks; the others stay pending until one of the calls below.
+      if (got == Status::ok && rt && running > 0 && n.starts % 2 == 0) apply();
+    } else if (op < 12) {
       pool.stop();  // inside a block too: the block's later jobs run with every worker absent
       running = 0;
+      ready = 0;
       ++n.stops;
       REQUIRE(pool.workers() == 0);
-    } else if (op < 31) {
+      REQUIRE(pool.ready_workers() == 0);
+    } else if (op < 32) {
       const int p = pick_cap();
       if (rng() % 3 == 0) {
         pool.set_block_timing(pm::pools::BlockTiming{rng() | 1U, rng() | 1U});
         ++n.stamps;
       }
       const Status want = p < 1 || p > max ? Status::invalid_argument : open ? Status::not_ready : Status::ok;
+      const std::uint64_t joins_before = joins();
       REQUIRE(pool.begin_block(static_cast<std::uint64_t>(i), p) == want);
       if (want == Status::ok) {
         open = true;
         block_p = p;
-        block_admitted = p > 1 ? std::min(p - 1, running) : 0;
+        // The ready workers the cap has a share for: 1 .. p - 1.
+        block_admitted = std::popcount(ready & ((std::uint64_t{1} << static_cast<unsigned>(p)) - 1));
         ++n.begins;
+        // Every other block waits for a worker it admitted to join it (one that rests never does: 5 ms at
+        // most), so that the calls that follow meet workers inside the block, not only ones still waking.
+        if (block_admitted > 0 && n.begins % 2 == 0)
+          (void)wait_until([&] { return joins() > joins_before; }, 5e-3 * kSlow);
       } else {
         ++n.begins_refused;
       }
-    } else if (op < 39) {
+    } else if (op < 50) {
       pool.end_block();
       if (open) {
         // The block's statistics, against the model: its facts as begun, its records consistent.
@@ -1004,7 +1171,8 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         REQUIRE(s.participants == block_p);
         REQUIRE(s.kind == pm::pools::BlockKind::step);
         REQUIRE(s.admitted == block_admitted);
-        REQUIRE((s.seq != 0) == (block_p > 1));
+        REQUIRE(s.wanted == block_admitted);  // no budget attached: every wanted worker is admitted
+        REQUIRE((s.seq != 0) == (block_admitted > 0));
         REQUIRE(s.joined >= 0);
         REQUIRE(s.rested >= 0);
         REQUIRE(s.absent >= 0);
@@ -1012,9 +1180,11 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         REQUIRE(s.wakes <= (Pool::kParking ? 2 : 1));
         if (block_p == 1) REQUIRE(s.wakes == 0);
         ++n.ends;
+        if (s.admitted > 0) ++n.admitted;
+        if (s.joined > 0) ++n.joined;
       }
       open = false;
-    } else if (op < 77) {
+    } else if (op < 80) {
       // The synthetic job, as job_check.hpp's misuse_fuzz: its length first (R10), then its cap, then
       // the block; every second job that runs calls run() from inside, refused as documented.
       const int left = job.left_in_tick();
@@ -1060,14 +1230,14 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         ++n.jobs_refused;
         REQUIRE(job.digest() == before);
       }
-    } else if (op < 81) {
+    } else if (op < 83) {
       // A raw job without a function: not_ready outside a block (the gate's first check), else
       // invalid_argument; nothing runs.
       const int p = pick_cap();
       Status want = !open ? Status::not_ready : Status::invalid_argument;
       REQUIRE(pool.run(pm::rt::Job{nullptr, nullptr}, p) == want);
       ++n.raw_refused;
-    } else if (op < 86) {
+    } else if (op < 87) {
       // Misuse from inside a job: refused inside, and the block still open after.
       const int p = 1 + static_cast<int>(rng() % static_cast<std::uint64_t>(max));
       const int calls = misuse.calls;
@@ -1081,13 +1251,15 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
         ++n.misuse_in_job;
       }
       pool.quiesce();  // the raw job's workers out of fn before `misuse` is touched again
-    } else if (op < 90) {
+    } else if (op < 91) {
       pool.quiesce();
       ++n.quiesces;
     } else if (op < 94) {
       REQUIRE(job.bind<typename Pool::Wait>(pool) == Status::ok);  // a rebinding: quiesce, words zeroed
       REQUIRE(job.digest() == before);
       ++n.rebinds;
+    } else if (op < 97) {
+      apply();
     } else {
       const int c = static_cast<int>(rng() % 3);
       const double amount = 0.125 * static_cast<double>(static_cast<int>(rng() % 9) - 4);
@@ -1096,6 +1268,7 @@ FuzzCounts lifecycle_fuzz(const char* what, std::uint64_t seed, int steps, int m
       ++n.strikes;
     }
     REQUIRE(pool.workers() == running);
+    REQUIRE(pool.ready_mask() == ready);
   }
   if (open) pool.end_block();
   pool.stop();

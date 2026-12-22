@@ -6,15 +6,22 @@
 # - the protocol's, M, change a core header and are built from tests/cpp/test_mutants.cpp (M6b:
 #   test_executor.cpp; P3.3's, M1-M19: t21/test_t21_mutants.cpp). Each must fail the checks named for it,
 #   run under SpinWait or the hooked spin policy (never ParkWait), in a plain build (Leg A: the serial
-#   twin's bits; the watchdog) and under ThreadSanitizer. A row marked "pass" is a control the mutant must
-#   pass: P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and M18 and M19, which change code both the
-#   serial step and the job path call, so Leg A passes them and only Leg B (scripts/level0/run.sh with the
-#   patch applied to a copy of the tree) sees them. A T21 run that fails names its first difference (its
-#   "[t21-mut]" report line), which the table keeps;
+#   twin's bits; the watchdog) and under ThreadSanitizer. P3.2's run once more under TimedSpin, the
+#   real-time pool's policy (the P6 plan's P6.2; the tags with a "t"): caught there as under SpinWait, they
+#   are the evidence that its timing adds no edge. M22a's serial half and M6b run no such policy. A row
+#   marked "pass" is a control the mutant must pass: P3.3's M1 and M2 at P = 1, M3 with an IEEE caller, and
+#   M18 and M19, which change code both the serial step and the job path call, so Leg A passes them and only
+#   Leg B (scripts/level0/run.sh with the patch applied to a copy of the tree) sees them. A T21 run that
+#   fails names its first difference (its "[t21-mut]" report line), which the table keeps;
 # - the block pool's, W, change pools/include/pm/pools/block_pool.hpp and are built from
 #   tests/cpp/test_block_pool.cpp. Each must fail the case tagged with its number ([W1] .. [W6]), which
 #   runs both pools (BlockPool<SpinWait> and OfflinePool's ParkWait<UnitCount>), in a plain build; W1 and
-#   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too.
+#   W2, the fence pairing that ThreadSanitizer does not model, under ThreadSanitizer too. The real-time
+#   pool's (P6.2): W9 of block_pool.hpp and W10, W10b of pools/include/pm/pools/thread_class.hpp, built from
+#   tests/cpp/test_realtime_pool.cpp, each failing its tagged case ([W9], [W10]) in a plain build. Not in
+#   this table: W7, a compile that must fail (ctest's mutant_W7_compile, in every build), and W8, the wake
+#   outside RealtimeOff, which only RealtimeSanitizer on Linux sees (ctest's mutant_W8_wake in a Linux
+#   rtsan build, CI's rtsan job: an expected failure, as M6a's).
 # Neither the core nor the pools carry a mutant switch. The real headers' checks must pass in both builds
 # (the controls).
 #
@@ -27,8 +34,8 @@
 #
 # Build trees: build/dev (the dev preset) and build/tsan (the tsan preset, Homebrew clang as
 # scripts/ci_local.sh tsan configures it: LLVM_PREFIX, default /opt/homebrew/opt/llvm), each configured
-# here if it is not yet. Logs: build/mutants/<mutant>-<build>.log. Exit 0 if every mutant was caught in
-# every run and every control passed.
+# here if it is not yet. Logs, one per row: build/mutants/<mutant>-<build>-<test spec>.log. Exit 0 if
+# every mutant was caught in every run and every control passed.
 set -uo pipefail
 
 OUT=""
@@ -69,6 +76,18 @@ ROWS=(
   "M22a|dev|[M22a][serial]|1|SerialSync (the serial executor)|a trailing unit claimable before its driver (R8b removed, R8c's order unchecked, sub-block units in plan order)"
   "M22a|dev|[M22a][spin]|min(4, cores)|SpinWait; every worker dropped|(the same)"
   "M22b|dev|[M22b]|3|hooked spin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (R8a broken; R8b kept)"
+  "M5|tsan|[M5t]|2 to min(4, cores)|TimedSpin|a count stored relaxed (as M5 above)"
+  "M6a|dev|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|a claim without its generation (as M6a above)"
+  "M6a|tsan|[M6t]|2 to min(4, cores)|hooked TimedSpin; the straggler held at every job and worker|(the same)"
+  "M7|dev|[M7t]|2 to min(4, cores)|TimedSpin|completion counts shared across clusters (as M7 above)"
+  "M7|tsan|[M7t]|2 to min(4, cores)|TimedSpin|(the same)"
+  "M8|dev|[M8t]|2 to min(4, cores)|TimedSpin|a sub-block claim without its scope (as M8 above)"
+  "M8|tsan|[M8t]|2 to min(4, cores)|TimedSpin|(the same)"
+  "M9|dev|[M9t]|2 to min(4, cores)|TimedSpin|run() returning before the sub-block units finish (as M9 above)"
+  "M9|tsan|[M9t]|2 to min(4, cores)|TimedSpin|(the same)"
+  "M14|dev|[M14t]|min(4, cores)|TimedSpin; every worker dropped, then the caller first|a barrier that counts participants (as M14 above)"
+  "M22a|dev|[M22at]|min(4, cores)|TimedSpin; every worker dropped|a trailing unit claimable before its driver (as M22a above)"
+  "M22b|dev|[M22bt]|3|hooked TimedSpin; free workers pass over the trailing units|a driver that claims another cluster's trailing unit while it waits (as M22b above)"
   "M1|dev|[M1]|2 to min(4, cores)|SpinWait; LPT's maps|R0H summed in per-participant partials (the free phase's units the plan's pieces, each participant chaining its pieces into its own partial of the row, the partials added in participant order)"
   "M1|dev|[M1p1]|1|SerialSync; LPT's maps|(the same: one participant chains every piece of a row in string order)|pass"
   "M2|dev|[M2]|2 to min(4, cores)|SpinWait; LPT's maps; every job audited|the audited boundary terms (F5) folded in arrival order (the order the advance units ran their strings)"
@@ -96,6 +115,9 @@ ROWS=(
   "W5|dev|[W5]|every cap, up to min(8, cores) (spin) and 8 (offline)|BlockPool<SpinWait> and OfflinePool|a cap one smaller published than run() was given (G1)||30"
   "W6a|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's quiesce() waits for its workers||90"
   "W6b|dev|[W6]|min(4, cores) (spin) and 4 (offline), three forks each|BlockPool<SpinWait> and OfflinePool|a dead pool's stop() runs a live one's: the word moved, a wake, the joins||90"
+  "W9|dev|[W9]|min(4, cores), 3 at least (one worker's class calls made to fail)|RealtimePool<TimedSpin, TestHolds>|a worker whose class call failed still admitted (every running worker, once not pending)"
+  "W10|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 ms ceiling on the computation"
+  "W10b|dev|[W10]|none (the clamp, pure; macOS: declarations on fresh threads)|the clamp; time constraints|the clamp without its 50 us floor (the constraint's and the computation's)"
 )
 
 build_target() { # build target -> status
@@ -140,13 +162,14 @@ status=0
 TABLE+=("| mutant | form | expected | how caught | P | policy | build | result |")
 TABLE+=("| --- | --- | --- | --- | --- | --- | --- | --- |")
 for b in dev tsan; do # the controls: the real headers' checks pass
-  for t in test_mutants test_executor test_t21_mutants test_block_pool; do
+  for t in test_mutants test_executor test_t21_mutants test_block_pool test_realtime_pool; do
     if ! build_target "$b" "$t"; then
       echo "control $t ($b): build failed ($LOGS/build-$t-$b.log)"; status=1; continue
     fi
     spec=""
     [ "$t" = test_executor ] && spec="[slots]"
     [ "$t" = test_block_pool ] && spec="[W1],[W2],[W3],[W4],[W5],[W6]" # the cases the W mutants must fail
+    [ "$t" = test_realtime_pool ] && spec="[W8],[W9],[W10]"
     log="$LOGS/control-$t-$b.log"
     TSAN_OPTIONS="abort_on_error=0" run_capped 1800 "$log" "build/$b/tests/cpp/$t" $spec
     rc=$?
@@ -162,7 +185,7 @@ for row in "${ROWS[@]}"; do
   IFS='|' read -r name build spec p policy form expect watch <<< "$row"
   expect="${expect:-fail}"
   target="mutant_$name"
-  log="$LOGS/$name-$build.log"
+  log="$LOGS/$name-$build-$(printf '%s' "$spec" | tr -cd 'A-Za-z0-9').log" # one log per row
   if ! build_target "$build" "$target"; then
     result="BUILD FAILED"; caught="($LOGS/build-$target-$build.log)"; status=1
   else

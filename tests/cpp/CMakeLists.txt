@@ -116,6 +116,36 @@ catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]"
 catch_discover_tests(test_block_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
                      PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
 
+# The real-time pool (the P6 plan, P6.2): TimedSpin's records and lazy reads (timed_spin.hpp), the
+# workers' real-time class (thread_class.hpp: the clamp, time constraints declared and copied through
+# ports on macOS, SCHED_FIFO refused or matched on Linux) and RealtimePool<TimedSpin> (block_pool.hpp: the
+# class pending, matched, failed and unmatched; the budget; the block's stamps and participant 0's waits;
+# the stall detector and the adaptive cap on real blocks; the twin's bits; the probe from block one;
+# RealtimeSanitizer around a block function; W8's paced wake; the lifecycle fuzz); and the rules on
+# synthetic statistics (test_participation.cpp). As the block pool's: the threaded cases in the tsan label,
+# RUN_SERIAL, under the watchdog; every case with a TIMEOUT. "[fifo]" and "[class]" run again in CI's Linux
+# step that raises the real-time limit (the P6 plan's question 8(b)).
+pm_pools_test_executable(test_realtime_pool test_realtime_pool.cpp)
+target_link_libraries(test_realtime_pool PRIVATE pm_rt_probe)
+catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_realtime_pool DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 900)
+pm_pools_test_executable(test_participation test_participation.cpp)
+catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "~[tsan]" PROPERTIES TIMEOUT 120)
+catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan]"
+                     PROPERTIES LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+
+# The mutant W7 (the P6 plan, P6.2): a real-time pool instantiated with ParkWait, a policy that parks,
+# must not compile (block_pool.hpp's RealtimePool static_asserts a real-time policy). w7_realtime_parkwait
+# is that instantiation, outside `all`; mutant_W7_compile builds it and passes only on the static_assert's
+# message (a build that fails for any other reason fails the test).
+add_library(w7_realtime_parkwait OBJECT EXCLUDE_FROM_ALL w7_realtime_parkwait.cpp)
+target_link_libraries(w7_realtime_parkwait PRIVATE pm::pools pm_warnings)
+add_test(NAME mutant_W7_compile
+         COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target w7_realtime_parkwait)
+set_tests_properties(mutant_W7_compile PROPERTIES
+                     PASS_REGULAR_EXPRESSION "a real-time pool runs a real-time wait policy" TIMEOUT 300)
+
 # The test pool (test_pool.hpp: TestPool<Wait> with the probe's shim, the seeded controls, the
 # straggler, coverage counts and the watchdog; the hooked spin policy) and ParkWait in jobs, on the
 # synthetic job (the P3 plan, P3.2, "Tests (the synthetic job)"). Every case runs threads, so every
@@ -206,6 +236,22 @@ if(PM_PYTHON3)
   foreach(m W1 W2 W3a W3b W4 W5 W6a W6b)
     pm_add_mutant(${m} test_block_pool.cpp)
   endforeach()
+  # The real-time pool's (P6.2): W9 (a worker whose class failed admitted) of block_pool.hpp, W10 and W10b
+  # (the clamp without its 50 ms ceiling, without its 50 us floor) of thread_class.hpp, built from
+  # test_realtime_pool.cpp, whose cases tagged [W9] and [W10] must fail on them (scripts/mutants/run.sh).
+  foreach(m W9 W10 W10b)
+    pm_add_mutant(${m} test_realtime_pool.cpp)
+  endforeach()
+  # W8, begin_block's wake outside RealtimeOff: RealtimeSanitizer reports its futex call on Linux, where it
+  # intercepts syscall (on macOS it does not intercept __ulock_wake). So in a Linux rtsan build W8 is built
+  # with the real build, and ctest runs its case, which passes only if the sanitizer reports (the report is
+  # the pass condition; the sanitizer is told not to abort, so that the case runs to its end).
+  if("realtime" IN_LIST PM_SANITIZE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    pm_add_mutant(W8 test_realtime_pool.cpp ALL)
+    add_test(NAME mutant_W8_wake COMMAND mutant_W8 "[W8]")
+    set_tests_properties(mutant_W8_wake PROPERTIES ENVIRONMENT "RTSAN_OPTIONS=abort_on_error=0"
+                         PASS_REGULAR_EXPRESSION "RealtimeSanitizer" LABELS "tsan" RUN_SERIAL TRUE TIMEOUT 300)
+  endif()
 else()
   message(STATUS "protocol and block pool mutants: not built (no python3 to apply their patches)")
 endif()
