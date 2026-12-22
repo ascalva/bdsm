@@ -1,9 +1,9 @@
 // -- Tests / Engine jobs: an instrument behind the facade, its keys shared among a pool's threads -----------
 // OBJECT:    the stub piano (stub_piano.hpp) on the pools made for the front ends, the real-time one
 //            (RealtimePool<TimedSpin>) and the offline one (OfflinePool): the serial render's bits at every
-//            count of participants, block size and split; one wake per block at a fixed count, and none where
-//            there is nothing to share; the job's life across pools that come and go; and the per-thread
-//            probe over the facade's blocks, from the first one on.
+//            count of participants, block size and split; one wake per block at most at a fixed count, and
+//            none where there is nothing to share; the job's life across pools that come and go; and the
+//            per-thread probe over the facade's blocks, from the first one on.
 // INVARIANT: every wait for a thread is bounded, and so is every loop that runs on until a worker has taken
 //            part: by a time, the probe's by 200 blocks; each case that runs a pool does so under the
 //            watchdog, but the probe's, which only its TIMEOUT ends if it hangs (its counts on macOS are the
@@ -206,12 +206,18 @@ TEST_CASE("engine jobs: the serial render's bits on the offline pool", "[engine_
   }
 }
 
-// Claim: at a fixed count of participants every block opens on the pool, wakes its workers once and is closed
-// again: with the workers asleep before each block, 48 blocks make 48 wakes and none is refused, although the
-// stub's light blocks alone would ask for one participant. A block left open (the mutant W14) would refuse
-// every later one: they would run on one thread with the right bits and no wake. Method: blocks of 128
-// samples at P = 2 and min(4, cores), each begun once every worker is parked.
-TEST_CASE("engine jobs: at a fixed count every block wakes the workers once, and none is refused",
+// Claim: at a fixed count of participants every block opens on the pool, wakes its workers and is closed
+// again, although the stub's light blocks alone would ask for one participant: none of 48 is refused, none
+// makes two wakes, and 24 or more make one. A block left open (the mutant W14) would refuse every later one:
+// they would run on one thread with the right bits and no wake. Method: blocks of 128 samples at P = 2 and
+// min(4, cores), each begun once every worker is parked by its own word.
+//
+// Why not 48 wakes. These blocks last a few microseconds, so a worker that one of them woke may arrive after
+// its end. It finds nothing new and waits again, as the same park, by its own word "parked" all the while;
+// but on Linux it first looks for news for 4 us, awake. A block that begins just then needs no wake and
+// makes none (once in 48 blocks on a CI runner, 2026-12-22). Each such block follows a wake that no other one
+// follows, so they are half of all blocks at most.
+TEST_CASE("engine jobs: at a fixed count the blocks wake the workers, and none is refused",
           "[engine_jobs][W14][tsan]") {
   const int top = rt_participants(4);
   if (top < 2) SKIP("one core: no worker can run beside the caller");
@@ -228,6 +234,7 @@ TEST_CASE("engine jobs: at a fixed count every block wakes the workers once, and
     std::array<float, 128> l{};
     std::array<float, 128> r{};
     int wakes = 0;
+    int most = 0;  // of one block
     int shared = 0;
     for (int b = 0; b < 48; ++b) {
       REQUIRE(wait_until([&] { return all_parked(pool, p - 1); }, kBoundS * kSlow));
@@ -236,11 +243,13 @@ TEST_CASE("engine jobs: at a fixed count every block wakes the workers once, and
       const pm::pools::BlockStats& s = pool.last_block();
       if (b == 0 || s.id != before) {  // a block of its own
         wakes += s.wakes;
+        most = std::max(most, s.wakes);
         if (s.participants == p) ++shared;
       }
       wd.tick();
     }
-    CHECK(wakes == 48);
+    INFO(wakes << " wakes, at most " << most << " in one block");
+    CHECK((most == 1 && wakes >= 24));
     CHECK(shared == 48);
     CHECK(piano->refused_blocks() == 0);
   }

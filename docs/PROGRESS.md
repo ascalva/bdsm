@@ -396,14 +396,14 @@ The commits:
 
 **The real-time evidence:**
 - *The probe* over the facade's blocks, from block one of a fresh instance at P = 2 and 4: no allocation on any
-  thread, no system call and no page fault inside a block, one wake per block and one park per worker outside it. In
-  three runs the workers played 4,755 to 5,264 of the 11,330 units at P = 2, and 8,004 to 8,188 at P = 4.
+  thread, no system call and no page fault inside a block, at most one wake per block and one park per worker outside
+  it. In three runs the workers played 4,755 to 5,264 of the 11,330 units at P = 2, and 8,004 to 8,188 at P = 4.
 - *Sanitizers:* no report from RealtimeSanitizer (3 runs of the new file, one each of `test_engine` and
   `test_realtime`), ThreadSanitizer (3 runs of the new file) or AddressSanitizer with UBSan (both engine files),
   Homebrew clang 23.
 - *The mutants:* W13 (the units mixed in the order they finished) fails the identity cases, and only through the null
-  test; W14 (a block never closed) fails the case that counts one wake per block. The controls, the same cases on the
-  real sources, pass.
+  test; W14 (a block never closed) fails the case that counts the wakes. The controls, the same cases on the real
+  sources, pass.
 
 **The check's findings** (2026-12-22; `artifacts/m3/p6/p6-4/check/`): no defect in the code. Between them the two
 reviewers planted 114 wrong versions and 35 survived: 17 of those showed holes in the tests, now closed and each wrong
@@ -437,6 +437,12 @@ this build), pytest 688 passed and 2 skipped. `test_engine` has 30 cases and 13,
 cases and 131,685. The first commit's own tree: ctest 816 of 816, pytest 684 passed and 2 skipped. With the ring's
 fallback merged in, as pushed: ctest 828 of 828, pytest 688 passed and 2 skipped. GCC 16, upstream clang 23, the float
 build and the Cortex-M7 compile the changed files without a warning.
+
+**CI found two things** (PR #31), neither in the code. The lint job read the patched copies of two core files that W13
+and W14 are made of; its pattern now begins at the checkout's root. And a case asked for 48 wakes in 48 blocks, which the
+pool does not promise. On Linux a worker that comes too late for a block looks for news for 4 us before it sleeps again,
+and a block that begins just then needs no wake. The GCC job had 47. The case now asks for 24, the least the rules allow;
+with Linux's look given to this Mac's pool, and a random pause before each block, 60 runs had 42 to 48.
 
 **Departures from the plan's text**, for review:
 - *`Count::exactly`* (above), and a hook the plan did not name, `has_jobs()`: false, the default, keeps an instrument
