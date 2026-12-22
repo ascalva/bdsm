@@ -612,9 +612,10 @@ lock, the 1-minute load 3.8-4.9 at the rounds' starts; `artifacts/m3/p6/p6-2/log
 
 **Open questions and what to watch:**
 - *ADR-0003 5.3* names `std::atomic<uint32_t>::wait` for the park between blocks. On Linux it is now the
-  futex itself, after a 4 us poll. For your approval, one line under 5.2's P6 note: "On Linux the block
-  word's park and wake are the futex calls (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word,
-  so that a rest counts as blocking only if the worker slept."
+  futex itself, after a 4 us poll. You approved one line for it on 2026-12-21 ("i approve adding it"),
+  now the last bullet of 5.2's P6 note: "On Linux the block word's park and wake are the futex calls
+  (`FUTEX_WAIT`, `FUTEX_WAKE`), after a 4 us poll of the word, so that a rest counts as blocking only if
+  the worker slept."
 - *The rules' values are provisional* (question 11(b)): the detector's share and hold, the adaptive
   cap's thresholds, the 64 lazy checks, the 50 ms spin cap. P6.7's session and A9 re-tune them.
 - *The poll could spare macOS a call too.* There a worker counts itself as a sleeper before libc++
@@ -10245,8 +10246,9 @@ below.
       poll). The serial twin's bits hold at every P from 1 to 8, with a worker's class failed or
       pending, workers left out by the budget, absent or resting, and the cap lowered. Its one check
       found 17 things, all confirmed, none a wrong bit, a race or a hang, fixed in one batch (6afd9a9).
-      Merged into `main` as a991f3b (PR #23). One line of ADR-0003 waits for your approval (its entry's
-      open questions).
+      Merged into `main` as a991f3b (PR #23).
+    - **ADR-0003's line on the park on Linux (2026-12-21).** Asked whether 5.2's P6 note should take the
+      line in P6.2's open questions, you: "i approve adding it". It is the note's last bullet.
 
 ---
 
