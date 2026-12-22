@@ -1,10 +1,11 @@
 #pragma once
 // Test fixtures for a cluster's job plan and job path (core/include/pm/junctions/{job_plan,
-// cluster_job}.hpp; the P3 plan, P3.3 and P3.4):
+// cluster_job}.hpp; the P3 plan, P3.3 to P3.5):
 // - PlanScene: a hand-built cluster whose plan has every kind of unit and piece: host rows of two
 //   hosts holding run pieces of one and of two strings, per-bank pieces, rows that carry only a
 //   junction's port, strings on no row (a run piece of two, a per-bank string), and, when asked
-//   (set_split), the board (6 ports: ModalBank's generic path) split into mode and port ranges; a
+//   (set_split), the board (6 ports: ModalBank's generic path) split into mode and port ranges, or
+//   (set_forms) strings that are units of their own or split, their rows in the strings form; a
 //   hammer with contacts on three strings, a rigid junction and two spring-dampers, one of them on a
 //   row that carries strings (the board's port 0, so that its strings' reactions chain onto the effort
 //   the solve scatters there, e_S). The three junctions meet on the plate's one port, each through a
@@ -138,6 +139,35 @@ inline std::vector<PieceView> expected_rowless(bool runs) {
   return {{5, 1, false}, {6, 1, false}, {11, 1, false}};
 }
 
+/// What a test asks of one string of a scene, before prepare(): to be a unit of its own
+/// (Cluster::set_string_units), or its passes split (set_string_ranges).
+struct StringForm {
+  int string = 0;       ///< the string's index
+  bool unit = false;    ///< a unit of its own
+  int mode_ranges = 1;  ///< the mode ranges asked (with port_ranges 1: not split)
+  int port_ranges = 1;  ///< the port ranges asked
+  /// A split is asked.
+  [[nodiscard]] bool split() const { return mode_ranges != 1 || port_ranges != 1; }
+};
+/// Asks cluster c for `forms`; every ask accepted.
+template <class T>
+void ask_forms(pm::Cluster<T>& c, const std::vector<StringForm>& forms) {
+  for (const StringForm& f : forms) {
+    if (f.unit) REQUIRE(c.set_string_units(f.string, true) == pm::Status::ok);
+    if (f.split()) REQUIRE(c.set_string_ranges(f.string, f.mode_ranges, f.port_ranges) == pm::Status::ok);
+  }
+}
+/// The range room `forms` take, as Cluster::set_string_ranges counts them: mode ranges, port ranges.
+inline std::pair<int, int> range_room(const std::vector<StringForm>& forms) {
+  std::pair<int, int> room{0, 0};
+  for (const StringForm& f : forms)
+    if (f.split()) {
+      room.first += f.mode_ranges;
+      room.second += f.port_ranges;
+    }
+  return room;
+}
+
 /// The scene (the file comment). Its banks: 0 board (12 modes, 6 ports), 1 bar (3 modes, 2 ports),
 /// 2 plate (5 modes, 1 port), 3 hammer (a rigid body, 1 port).
 template <class T>
@@ -160,6 +190,7 @@ struct PlanScene {
   int split_modes_ = 1;                          ///< the board's mode ranges asked (set_split)
   int split_ports_ = 1;                          ///< the board's port ranges asked (set_split)
   bool trailing_ = false;                        ///< the job's trailing output unit asked (set_trailing)
+  std::vector<StringForm> forms_;                ///< the strings asked to be units or split (set_forms)
   /// The strings build() gives a dashpot (on their one interior port, c = kDashC) when asked: two of
   /// run A (so its pieces take the dashpot path), one of run B, a per-bank string on a row and the
   /// rowless per-bank one. None of them carries a contact (strings 0, 3 and 7 do: a dashpot's port is
@@ -171,9 +202,11 @@ struct PlanScene {
 
   /// The capacity: room for the scene and for `extra_strings` more, with participant bound `bound`,
   /// room for `mode_room` mode ranges and `port_room` port ranges (Capacity::mode_ranges and
-  /// port_ranges), and `trailing` trailing output units (Capacity::trailing_units).
+  /// port_ranges), `trailing` trailing output units (Capacity::trailing_units), and room for
+  /// `string_units` strings that are units or split (Capacity::string_units).
   static typename pm::Cluster<T>::Capacity capacity(int bound, int extra_strings = 0, int mode_room = 0,
-                                                    int port_room = 0, int trailing = 0) {
+                                                    int port_room = 0, int trailing = 0,
+                                                    int string_units = 0) {
     typename pm::Cluster<T>::Capacity c{.banks = 6,
                                         .strings = 13 + extra_strings,
                                         .ports = 16,
@@ -185,13 +218,16 @@ struct PlanScene {
     c.mode_ranges = mode_room;
     c.port_ranges = port_room;
     c.trailing_units = trailing;
+    c.string_units = string_units;
     return c;
   }
-  /// The capacity build() and rebuild_cluster() carve: build()'s arguments, the split's room and the
-  /// trailing unit asked.
+  /// The capacity build() and rebuild_cluster() carve: build()'s arguments, the splits' room, the trailing
+  /// unit and the strings' forms asked (room for every string to be a unit or split, where any is).
   [[nodiscard]] typename pm::Cluster<T>::Capacity asked_capacity() const {
-    return capacity(bound_, extra_, split() ? split_modes_ : 0, split() ? split_ports_ : 0,
-                    trailing_ ? 1 : 0);
+    const auto [m, q] = range_room(forms_);
+    const int units = forms_.empty() ? 0 : static_cast<int>(scene_strings().size()) + extra_;
+    return capacity(bound_, extra_, (split() ? split_modes_ : 0) + m, (split() ? split_ports_ : 0) + q,
+                    trailing_ ? 1 : 0, units);
   }
 
   /// Ask build() (and rebuild_cluster()) to split the board's passes into m mode ranges and p port
@@ -203,6 +239,10 @@ struct PlanScene {
   }
   /// A split is asked (set_split other than 1 and 1): the capacity has room for just that one.
   [[nodiscard]] bool split() const { return split_modes_ != 1 || split_ports_ != 1; }
+  /// Ask build() (and rebuild_cluster()) to make the scene's strings units or to split them as `forms` say
+  /// (ask_forms, before prepare()), with the splits' room just that and room for every string to be a unit;
+  /// none by default. Call before build().
+  void set_forms(std::vector<StringForm> forms) { forms_ = std::move(forms); }
   /// Ask build() (and rebuild_cluster()) for a trailing output unit in the cluster's jobs, which a
   /// hooks type with a trail needs (pm::TrailingJobHooks); none by default. Call before build().
   void set_trailing(bool on) { trailing_ = on; }
@@ -342,8 +382,9 @@ struct PlanScene {
     string_row_junction = c.add_spring_damper(string_row, 2e4, 1.5);
     REQUIRE(string_row_junction >= 0);
     plate_junctions[2] = string_row_junction;
-    // The board's split, asked before prepare() builds the plan (init() forgets it).
+    // The splits and the strings' forms, asked before prepare() builds the plan (init() forgets them).
     if (split()) REQUIRE(c.set_bank_ranges(0, split_modes_, split_ports_) == pm::Status::ok);
+    ask_forms(c, forms_);
   }
 
   /// Throw the hammer at its strings at speed v [m/s] (from just outside contact).

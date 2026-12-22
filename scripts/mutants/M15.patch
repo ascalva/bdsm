@@ -1,22 +1,22 @@
 --- a/core/include/pm/junctions/cluster_job.hpp
 +++ b/core/include/pm/junctions/cluster_job.hpp
-@@ -967,8 +967,12 @@
-   // 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
-   // itself, without a store per string into a line other rows' units store to. A rowless unit's
-   // chain is never stored (its strings load no row).
+@@ -1088,9 +1088,12 @@
+   // (ADR-0003 2.2), in a local stored once at the end: the arithmetic of add_free_reaction's chain in R0H_
+   // itself, without a store per string into a line other rows' units store to. A rowless unit's chain is
+   // never stored (its strings load no row).
 -  double r0h = 0.0;
-+  double r0h_first = 0.0;  // M15: the first half of the row's pieces
++  double r0h_first = 0.0;   // M15: the first half of the row's pieces
 +  double r0h_second = 0.0;  // M15: the second half
-+  const std::size_t m15_half = plan_.pieces(u).size() / 2;
-+  std::size_t m15_i = 0;
-   for (const PlanPiece& pc : plan_.pieces(u)) {
-+    double& r0h = m15_i++ < m15_half ? r0h_first : r0h_second;
-     switch (pc.kind) {
-       case PieceKind::run: {
-         // The piece's segments in one pass of the run's kernel (run_free's, the dashpot path by the
-@@ -1013,7 +1017,8 @@
-   // rows: their strings stay together, so the unit's strings still share one row).
    const std::span<const PlanPiece> pieces = plan_.pieces(u);
++  std::size_t m15_i = 0;
+   for (const PlanPiece& pc : pieces) {
++    double& r0h = m15_i++ < pieces.size() / 2 ? r0h_first : r0h_second;
+     const StringSlot* const slots = &strings_[static_cast<std::size_t>(pc.first)];
+     // A run piece's segments, or a per-bank string's bank; a sub-stepped string's R0^(K) stands since
+     // substep_begin set it (its group moves its modes).
+@@ -1103,7 +1106,8 @@
+   // The row's chain, stored once at its row as its strings name it now (a host update may renumber
+   // rows: their strings stay together, so the unit's strings still share one row).
    if (plan_.unit(u).row >= 0 && !pieces.empty())
 -    R0H_[static_cast<std::size_t>(strings_[static_cast<std::size_t>(pieces.front().first)].hidx)] = r0h;
 +    R0H_[static_cast<std::size_t>(strings_[static_cast<std::size_t>(pieces.front().first)].hidx)] =
