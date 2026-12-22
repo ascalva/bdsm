@@ -140,8 +140,8 @@ catch_discover_tests(test_participation DISCOVERY_MODE PRE_TEST TEST_SPEC "[tsan
 # finish per block, the driver, the errors, the teardown orders and the clock on a pretend libdispatch
 # (workgroup_fakes.hpp), the ring's handshake step by step and at full speed, device changes on real
 # workgroups, the twin's bits and the probe with the workers in them, and a random life. As the other pool
-# tests: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog (all but the probe's, whose
-# counts are the whole process's); every case with a TIMEOUT.
+# tests: the threaded cases in the tsan label, RUN_SERIAL, under the watchdog where a pool runs (but for the
+# probe's case, whose counts are the whole process's); every case with a TIMEOUT.
 if(TARGET pm_pools_workgroups)
   pm_pools_test_executable(test_workgroups test_workgroups.cpp)
   target_link_libraries(test_workgroups PRIVATE pm::pools_workgroups pm_rt_probe)
