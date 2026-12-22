@@ -1,8 +1,13 @@
-// pm/engine: the parameter tables and the pinned PM Piano table (spec map B26); the engine
-// facade checked through a probe instrument: event timing (B24), parameters by index and ID,
-// MIDI intake, the sidechain and output buffers (B28), the safety limiter on both outputs
-// (I8); and the stub engine behind PM Piano, whose output does not depend on how a host splits
-// the stream into blocks (B24), with the limiter idle or engaged.
+// -- Tests / Engine: the parameter table, the facade through a probe instrument, and the stub piano --------
+// OBJECT:    the tests of pm/engine on one thread: the parameter tables and the pinned PM Piano table (spec
+//            map B26); the facade, through an instrument that writes down every hook call (Probe): event
+//            timing (B24), parameters by index and ID, MIDI intake, the sidechain and output buffers (B28),
+//            the safety limiter on both outputs (I8), and the block's threads, on an executor that writes
+//            down every call (RecordingExecutor); and the stub engine behind PM Piano, whose output does not
+//            depend on how a host splits the stream into blocks (B24), with the limiter idle or engaged.
+// INVARIANT: no case here starts a thread; the executor runs a job on the calling thread alone.
+// ENFORCED:  test (these cases), in every configuration's ctest, under the sanitizers too.
+// SEE:       test_realtime.cpp (no allocation); engine.hpp, stub_piano.hpp.
 
 #include <algorithm>
 #include <array>
@@ -27,6 +32,7 @@
 #include "pm/engine/piano_params.hpp"
 #include "pm/engine/stub_piano.hpp"
 #include "pm/output/safety_limiter.hpp"
+#include "pm/rt/executor.hpp"
 
 namespace {
 
@@ -248,12 +254,14 @@ bool all_zero(const float* x, std::size_t n) {
 /// hooks run inside PM_NONBLOCKING code) and passes the sidechain through to the outputs.
 class Probe final : public Engine {
  public:
-  enum class Kind : std::uint8_t { midi, param, tick, render, reset };
+  /// What was called: a hook of the instrument's; the question how many participants it needs (ask); or, from
+  /// the RecordingExecutor that shares its log, a block opened or closed.
+  enum class Kind : std::uint8_t { midi, param, tick, render, reset, ask, open, close };
   struct Call {
     Kind kind = Kind::midi;
-    std::uint64_t t = 0;
-    int a = 0;       ///< midi: first data byte; param: index; render: n
-    float v = 0.0F;  ///< param: value; render: 1 with a sidechain, 0 without
+    std::uint64_t t = 0;  ///< sample_time(); open, close: the block's id
+    int a = 0;       ///< midi: first data byte; param: index; render: n; ask: the cap; open: participants
+    float v = 0.0F;  ///< param: value; render: 1 with a sidechain, 0 without; close: the output so far
     bool operator==(const Call&) const = default;
   };
   static constexpr std::array<ParamSpec, 2> kTable{{
@@ -270,37 +278,52 @@ class Probe final : public Engine {
   }
   [[nodiscard]] bool overflowed() const noexcept { return lost_ > 0; }
   void clear() noexcept { count_ = 0; }
+  /// One more call in the log (a hook's, or the executor's).
+  void add(const Call& c) noexcept PM_NONBLOCKING {
+    if (count_ < kCapacity) {
+      calls_[count_++] = c;
+    } else {
+      ++lost_;
+    }
+  }
 
   bool fail_prepare = false;
   int prepares = 0;
+  int replayed = 0;                    ///< on_param() calls since the last on_prepare() began
+  bool jobs = false;                   ///< has_jobs()'s answer
+  int needs = 0;                       ///< on_block_participants()'s answer
+  int seen = 0;                        ///< block_participants() in the last render()
+  pm::rt::Executor* handed = nullptr;  ///< executor() in the last on_prepare()
 
  private:
   pm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override {
     ++prepares;
+    replayed = 0;
+    handed = executor();
     return fail_prepare ? pm::Status::invalid_argument : pm::Status::ok;
+  }
+  [[nodiscard]] bool has_jobs() const noexcept PM_NONBLOCKING override { return jobs; }
+  [[nodiscard]] int on_block_participants(int cap) noexcept PM_NONBLOCKING override {
+    add({Kind::ask, sample_time(), cap, 0.0F});
+    return needs;
   }
   void on_reset() noexcept PM_NONBLOCKING override { add({Kind::reset, sample_time(), 0, 0.0F}); }
   void on_midi(const MidiMessage& m) noexcept PM_NONBLOCKING override {
     add({Kind::midi, sample_time(), m.size > 1 ? m.bytes[1] : -1, 0.0F});
   }
   void on_param(int index, float value) noexcept PM_NONBLOCKING override {
+    ++replayed;
     add({Kind::param, sample_time(), index, value});
   }
   void on_control_tick() noexcept PM_NONBLOCKING override { add({Kind::tick, sample_time(), 0, 0.0F}); }
   void render(const float* in_l, const float* in_r, float* out_l, float* out_r,
               int n) noexcept PM_NONBLOCKING override {
     const bool side = in_l != nullptr && in_r != nullptr;
+    seen = block_participants();
     add({Kind::render, sample_time(), n, side ? 1.0F : 0.0F});
     for (int i = 0; i < n; ++i) {
       out_l[i] = side ? in_l[i] : 0.0F;
       out_r[i] = side ? in_r[i] : 0.0F;
-    }
-  }
-  void add(const Call& c) noexcept PM_NONBLOCKING {
-    if (count_ < kCapacity) {
-      calls_[count_++] = c;
-    } else {
-      ++lost_;
     }
   }
 
@@ -318,6 +341,63 @@ Call tick_call(std::uint64_t t) { return {Kind::tick, t, 0, 0.0F}; }
 Call render_call(std::uint64_t t, int n, bool side = false) {
   return {Kind::render, t, n, side ? 1.0F : 0.0F};
 }
+Call ask_call(std::uint64_t t, int cap) { return {Kind::ask, t, cap, 0.0F}; }
+Call open_call(std::uint64_t id, int participants) { return {Kind::open, id, participants, 0.0F}; }
+Call close_call(std::uint64_t id, float output) { return {Kind::close, id, 0, output}; }
+
+/// An executor whose workers never come: a job runs on the caller alone, whatever its cap (the protocol
+/// absorbs absent workers). It refuses what every executor refuses (BlockGate), counts its blocks and jobs,
+/// and, given a Probe, notes each block opened and closed in the Probe's log, a close with the value `watch`
+/// then points to.
+class RecordingExecutor final : public pm::rt::Executor {
+ public:
+  /// Up to `most` participants; `log`: where the blocks are noted.
+  explicit RecordingExecutor(int most, Probe* log = nullptr) noexcept : most_(most), log_(log) {}
+
+  [[nodiscard]] int max_participants() const noexcept PM_NONBLOCKING override { return most_; }
+  [[nodiscard]] pm::Status begin_block(std::uint64_t id, int participants) noexcept PM_NONBLOCKING override {
+    const pm::Status s = gate_.begin(participants, most_);
+    if (s != pm::Status::ok) return s;
+    id_ = id;
+    ++blocks;
+    if (participants > 1) ++shared;
+    last = participants;
+    if (log_ != nullptr) log_->add({Kind::open, id, participants, 0.0F});
+    return s;
+  }
+  void end_block() noexcept PM_NONBLOCKING override {
+    ++closes;
+    if (keep_open) return;
+    if (log_ != nullptr) log_->add({Kind::close, id_, 0, watch != nullptr ? *watch : 0.0F});
+    gate_.end();
+  }
+  [[nodiscard]] pm::Status run(const pm::rt::Job& job, int participants) noexcept PM_NONBLOCKING override {
+    const pm::Status s = gate_.admit(job, participants, most_);
+    if (s != pm::Status::ok) return s;
+    ++jobs;
+    if (participants > last) ++over;
+    job.fn(pm::rt::JobCall{job.ctx, nullptr, ++generation_, job.fp_control, 0, participants, job.kind});
+    return s;
+  }
+  void quiesce() noexcept override { ++quiesces; }
+
+  std::uint64_t blocks = 0;      ///< blocks opened
+  std::uint64_t shared = 0;      ///< of them, for more than one participant
+  std::uint64_t closes = 0;      ///< end_block() calls
+  std::uint64_t jobs = 0;        ///< jobs run
+  std::uint64_t over = 0;        ///< of them, asked for more participants than their block has
+  int last = 0;                  ///< the last block's participants
+  int quiesces = 0;              ///< quiesce() calls
+  bool keep_open = false;        ///< end_block() does nothing: every block after this one is refused
+  const float* watch = nullptr;  ///< a sample to note at each close
+
+ private:
+  int most_;                      ///< max_participants()
+  Probe* log_;                    ///< the shared log; null: none
+  pm::rt::BlockGate gate_;        ///< the refusals
+  std::uint64_t id_ = 0;          ///< the open block's id
+  std::uint64_t generation_ = 0;  ///< the last job's
+};
 
 /// Drives a fresh Probe through `s` with the given block sizes and returns every hook call
 /// after prepare().
@@ -480,6 +560,7 @@ TEST_CASE("Engine parameters: by index or ID, queued with MIDI, replayed by prep
   // prepare() hands every value to the instrument.
   REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
   CHECK(p->calls() == std::vector<Call>{param_call(0, 0, 0.0F), param_call(0, 1, 5.0F)});
+  CHECK(p->replayed == 2);  // after on_prepare() had rebuilt it
   p->clear();
 
   // Queued: param() is the value once the queue has run, so a later sample wins over a later push.
@@ -584,6 +665,8 @@ TEST_CASE("Engine refuses bad sample rates and renders silence until prepared", 
   CHECK(p->prepare(kFs, -1) == pm::Status::invalid_argument);
   CHECK(p->prepares == 0);  // refused before the instrument saw them
   CHECK(p->prepare(Engine::kMaxSampleRateHz, 0) == pm::Status::ok);
+  CHECK(p->prepare(-1.0, 0) == pm::Status::invalid_argument);  // and of a prepared engine: silent again
+  CHECK_FALSE(p->prepared());
 
   // A failing instrument leaves the engine unprepared: silence, and values stored at once.
   p->fail_prepare = true;
@@ -763,6 +846,204 @@ TEST_CASE("I8 the facade passes each output through the safety limiter after the
   CHECK(peak(l) == ref_custom.ceiling());
   CHECK(static_cast<double>(peak(l)) <= std::pow(10.0, -0.5 / 20.0));
   CHECK(peak(r) <= ref_custom.ceiling());
+}
+
+// -- The block's threads ------------------------------------------------------------------------------------
+
+// Claim: with an executor and an instrument that has jobs, process() asks the instrument how many
+// participants it needs, before the block's events; opens one block on the executor, for that many; renders
+// its sub-blocks inside it; and closes it before the output stage: at the close the output still holds what
+// the instrument wrote (2.0), above the limiter's ceiling. Each block has an id of its own, over a reset()
+// too. Method: the calls of the instrument and of the executor in one log.
+TEST_CASE("Engine: the executor's block is opened once around the sub-blocks, closed before the limiter",
+          "[engine][threads]") {
+  auto p = std::make_unique<Probe>();
+  RecordingExecutor ex(4, p.get());
+  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  CHECK(p->handed == &ex);
+  p->jobs = true;
+  p->needs = 3;
+  std::array<float, 64> in{};
+  in.fill(2.0F);
+  std::array<float, 64> l{};
+  std::array<float, 64> r{};
+  ex.watch = &l[63];
+  p->clear();
+  const std::array<std::uint8_t, 3> on60{0x90, 60, 1};
+  REQUIRE(p->push_midi(on60.data(), 3, 0));
+  REQUIRE(p->push_midi(on60.data(), 3, 40));
+  p->process(in.data(), in.data(), l.data(), r.data(), 64);
+  CHECK(p->calls() == std::vector<Call>{ask_call(0, 4), open_call(0, 3), midi_call(0, 60), tick_call(0),
+                                        render_call(0, 32, true), tick_call(32), render_call(32, 8, true),
+                                        midi_call(40, 60), render_call(40, 24, true), close_call(0, 2.0F)});
+  CHECK(p->seen == 3);
+  CHECK(l[63] <= 1.0F);  // the limiter came after
+  p->reset();
+  p->clear();
+  p->process(l.data(), r.data(), 1);
+  CHECK(p->calls().at(1) == open_call(1, 3));
+  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  p->clear();
+  p->process(l.data(), r.data(), 1);
+  CHECK(p->calls().at(1) == open_call(2, 3));
+  CHECK(p->opened_blocks() == 3);
+  CHECK(p->refused_blocks() == 0);
+}
+
+// Claim: a block's participants are the instrument's need, of at most the front end's ceiling, or the front
+// end's exact count, which the instrument is not asked about; the executor's maximum bounds both, and 1 is
+// the least of each; a choice holds from the next block on, over a prepare() too. Method: every ceiling and
+// count from -1 to 6, and none, against needs of 0 to 6, on an executor of 4.
+TEST_CASE("Engine: set_participants caps a block's participants, or fixes them", "[engine][threads]") {
+  auto p = std::make_unique<Probe>();
+  RecordingExecutor ex(4, p.get());
+  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  p->jobs = true;
+  std::array<float, 32> l{};
+  std::array<float, 32> r{};
+  const auto block = [&] {
+    p->clear();
+    p->process(l.data(), r.data(), 32);
+    CHECK(p->seen == ex.last);
+    return ex.last;
+  };
+  for (int need = 0; need <= 6; ++need) {
+    p->needs = need;
+    for (int count = -1; count <= 6; ++count) {
+      INFO("the instrument needs " << need << ", the front end says " << count);
+      const int cap = std::clamp(count, 1, 4);
+      p->set_participants(count);
+      CHECK(block() == std::clamp(need, 1, cap));
+      CHECK(p->calls().at(0) == ask_call(p->sample_time() - 32, cap));
+      p->set_participants(count, Engine::Count::exactly);
+      CHECK(block() == cap);
+      CHECK(p->calls().at(0).kind == Kind::open);  // not asked
+    }
+  }
+  p->needs = 1;
+  p->set_participants(3, Engine::Count::exactly);
+  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  CHECK(block() == 3);  // still exactly 3: a forgotten choice would give the 1 that the instrument needs
+  p->reset();
+  CHECK(block() == 3);
+  auto fresh = std::make_unique<Probe>();
+  RecordingExecutor other(4);
+  REQUIRE(fresh->prepare(kFs, 32, &other) == pm::Status::ok);
+  fresh->jobs = true;
+  fresh->needs = 9;
+  fresh->process(l.data(), r.data(), 32);
+  CHECK(other.last == 4);  // no ceiling unless one is set
+}
+
+// Claim: the executor is not touched for an instrument without jobs, whatever count the front end fixes, nor
+// for a block without samples, nor before a prepare() succeeds; and without an executor nothing changes for
+// an instrument with jobs. Method: the executor's counts after such blocks.
+TEST_CASE("Engine: no block is opened where there is nothing to share", "[engine][threads]") {
+  auto p = std::make_unique<Probe>();
+  RecordingExecutor ex(4);
+  std::array<float, 64> l{};
+  std::array<float, 64> r{};
+  p->jobs = true;
+  p->set_participants(4, Engine::Count::exactly);
+  p->process(l.data(), r.data(), 64);  // unprepared
+  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  CHECK(p->handed == nullptr);
+  p->process(l.data(), r.data(), 64);  // no executor
+  CHECK(p->seen == 1);
+  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  p->process(l.data(), r.data(), 0);
+  p->process(l.data(), r.data(), -1);
+  p->jobs = false;
+  p->process(l.data(), r.data(), 64);
+  CHECK(p->seen == 1);
+  CHECK(ex.blocks + ex.closes == 0);
+  p->fail_prepare = true;
+  p->jobs = true;
+  CHECK(p->prepare(kFs, 64, &ex) == pm::Status::invalid_argument);
+  p->process(l.data(), r.data(), 64);
+  CHECK(ex.blocks + ex.closes == 0);
+  CHECK(p->opened_blocks() == 0);
+  p->fail_prepare = false;
+  REQUIRE(p->prepare(kFs, 64, &ex) == pm::Status::ok);
+  p->process(l.data(), r.data(), 64);
+  CHECK(p->seen == 4);  // a shared block, and after it, on one participant again:
+  p->jobs = false;
+  p->process(l.data(), r.data(), 64);  // no jobs any more
+  CHECK(p->seen == 1);
+  p->jobs = true;
+  REQUIRE(p->prepare(kFs, 64) == pm::Status::ok);
+  CHECK(p->handed == nullptr);
+  p->process(l.data(), r.data(), 64);  // no executor any more
+  CHECK(p->seen == 1);
+  CHECK(ex.blocks == 1);
+  CHECK(p->refused_blocks() == 0);
+}
+
+/// An instrument that leaves the block's hooks at their defaults, has_jobs() too unless `Jobs`.
+template <bool Jobs>
+class Bare final : public Engine {
+ public:
+  Bare() noexcept : Engine(Probe::kTable) {}
+
+ private:
+  pm::Status on_prepare(double /*fs*/, int /*max_block*/) noexcept override { return pm::Status::ok; }
+  void on_reset() noexcept PM_NONBLOCKING override {}
+  void on_midi(const MidiMessage& /*m*/) noexcept PM_NONBLOCKING override {}
+  void on_param(int /*index*/, float /*value*/) noexcept PM_NONBLOCKING override {}
+  void render(const float* /*in_l*/, const float* /*in_r*/, float* out_l, float* out_r,
+              int n) noexcept PM_NONBLOCKING override {
+    std::fill(out_l, out_l + n, 0.0F);
+    std::fill(out_r, out_r + n, 0.0F);
+  }
+  [[nodiscard]] bool has_jobs() const noexcept PM_NONBLOCKING override { return Jobs || Engine::has_jobs(); }
+};
+
+// Claim: an instrument that says nothing has no jobs, so no block is opened for it; one that says only that
+// it has jobs gets every participant the front end allows. Method: the blocks opened on an executor of 4.
+TEST_CASE("Engine: the hooks' defaults are no jobs, and every participant", "[engine][threads]") {
+  std::array<float, 32> l{};
+  std::array<float, 32> r{};
+  RecordingExecutor ex(4);
+  Bare<false> none;
+  REQUIRE(none.prepare(kFs, 32, &ex) == pm::Status::ok);
+  none.set_participants(4, Engine::Count::exactly);
+  none.process(l.data(), r.data(), 32);
+  CHECK(ex.blocks + ex.closes == 0);
+  Bare<true> all;
+  REQUIRE(all.prepare(kFs, 32, &ex) == pm::Status::ok);
+  all.process(l.data(), r.data(), 32);
+  CHECK(ex.last == 4);
+}
+
+// Claim: a block that the executor refuses to open runs with one participant, is counted, and is not closed,
+// since it was not opened; its successor is opened again once the executor lets it. Method: an executor whose
+// end_block does nothing for a while, so that its block stays open.
+TEST_CASE("Engine: a block the executor refuses runs with one participant, and is counted",
+          "[engine][threads]") {
+  auto p = std::make_unique<Probe>();
+  RecordingExecutor ex(4);
+  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  p->jobs = true;
+  p->needs = 4;
+  std::array<float, 32> l{};
+  std::array<float, 32> r{};
+  ex.keep_open = true;
+  for (int b = 0; b < 3; ++b) {
+    p->process(l.data(), r.data(), 32);
+    CHECK(p->seen == (b == 0 ? 4 : 1));
+  }
+  CHECK(p->refused_blocks() == 2);
+  CHECK(p->opened_blocks() == 1);
+  CHECK(ex.blocks == 1);
+  CHECK(ex.closes == 1);
+  ex.keep_open = false;
+  ex.end_block();
+  p->process(l.data(), r.data(), 32);
+  CHECK(p->seen == 4);
+  CHECK(ex.blocks == 2);
+  p->reset();
+  REQUIRE(p->prepare(kFs, 32, &ex) == pm::Status::ok);
+  CHECK(p->refused_blocks() == 2);  // since construction
 }
 
 // The stub engine behind PM Piano.
