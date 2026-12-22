@@ -1516,7 +1516,8 @@ TEST_CASE(
 // each is still in that block's early park when the next block's first job runs; a helper releases them
 // 20 ms into that job, after its run() has decided on the rejoin. Spending the rejoin there (the defect
 // this case found, 2026-12-20, when rounds ran block after block under load) leaves the second job with
-// no worker. Then the spin pool with a 2 ms spin cap, whose second job nobody joins.
+// no worker. Then the spin pool, whose second job, run once every worker has parked early, nobody joins.
+// Both run with a spin cap of 100 ms (x kSlow), so that no worker parks early before the case wants it.
 TEST_CASE(
     "block pool: the parking pool's second wake: a worker parked early rejoins its block and runs a "
     "later job; a spin pool's sit the block out",
@@ -1613,8 +1614,11 @@ TEST_CASE(
   }
   const int p = std::min(4, max_spin_p());
   if (p < 2) return;
+  // 100 ms, not 2 ms: a worker that joins and finds no job for the spin cap parks early, which a spin pool
+  // never undoes. If the caller loses its core for that long between begin_block and run(), job 1 waits its
+  // whole limit for workers that will not come (main's CI at 328b571, the float job on 4 vCPUs: 1 of 3 came).
   PoolTiming timing = no_rest();
-  timing.spin_cap_s = 0.002;
+  timing.spin_cap_s = 0.1 * kSlow;
   auto rec = std::make_unique<Recorder>();
   SpinPool pool(p, timing);
   pool.set_observer(rec.get());

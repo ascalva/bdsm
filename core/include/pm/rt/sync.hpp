@@ -103,12 +103,12 @@
 // runs the same machine code for it.
 //
 //   policy           kSerial  kRealtime  waits by                       run by
-//   SpinWait         false    true       spinning (cpu_relax)           the tests' harnesses and pools; the
-//                                                                       plugin's real-time pool, to come
+//   SpinWait         false    true       spinning (cpu_relax)           the tests' harnesses and pools
+//   TimedSpin        false    true       SpinWait's spin, timed         pools/'s RealtimePool, for the plugin
 //   SerialSync       true     true       never: one participant, every  SerialExecutor; the Cortex-M7
 //                                        wait already met
-//   ParkWait         false    false      spinning, then parking on the  non-real-time pools (pools/):
-//                                        progress word                  the tests' pools today
+//   ParkWait         false    false      spinning, then parking on the  pools/'s OfflinePool; the
+//                                        progress word                  tests' pools
 //   HookedSpinWait   false    false      spinning, with the tests'      the test pool (tests/cpp)
 //                                        seeded controls
 //
@@ -322,9 +322,9 @@ struct AlwaysDone {
 /// JobCall::wait_ctx (the executor's state for its policy; null for SpinWait and SerialSync).
 /// - kSerial: one participant at compile time; claims succeed with no atomic and waits are met in
 ///   serial order, so the job code touches no protocol word (SerialExecutor, the Cortex-M7).
-/// - kRealtime: no blocking call anywhere. The plugin's real-time worker pool, still to be built
-///   (plugin/common/worker_pool, ADR-0003 5.1), is to static-assert it (the protocol note's
-///   question 2(a)); today test_park_wait.cpp checks that ParkWait declares it false.
+/// - kRealtime: no blocking call anywhere. The plugin's real-time pool (pools/'s RealtimePool)
+///   static-asserts it (the protocol note's question 2(a)): instantiated with ParkWait, which
+///   declares it false (test_park_wait.cpp checks that), it does not compile (the mutant W7).
 /// - before_claim, unit_boundary: the switch points (SwitchPoint).
 /// - wait_for(at, done, progress): returns once done() holds; may park on progress.word.
 /// - signal(progress): after a store someone may wait on (a count, a release, a capture).
